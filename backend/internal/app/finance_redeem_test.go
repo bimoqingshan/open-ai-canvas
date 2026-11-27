@@ -52,3 +52,61 @@ func TestRedeemBatchCanBeReviewedAndRecordsAuditIP(t *testing.T) {
 		t.Fatalf("redeemed code = %#v", redeemed.Codes)
 	}
 }
+
+func TestAdminAdjustCreditsSupportsLegacyAccountIDAndRollsBackWithAuditFailure(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.AdminAuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := &model.User{ID: "admin-1", Username: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	user := &model.User{ID: "user-1", Username: "jett", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO credit_accounts (id, kind, user_id, available_microcredits, reserved_microcredits, version) VALUES (?, ?, ?, ?, ?, ?)`, "legacy-random-id", model.CreditAccountPersonal, user.ID, 522_289_972, 0, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db)}
+
+	account, err := svc.AdminAdjustCredits(admin, user.ID, AdminCreditAdjustmentRequest{AmountMicrocredits: -100_000_000, Note: "11"})
+	if err != nil {
+		t.Fatalf("AdminAdjustCredits() error = %v", err)
+	}
+	if account.ID != "legacy-random-id" || account.AvailableMicrocredits != 422_289_972 {
+		t.Fatalf("adjusted account = %+v", account)
+	}
+	var entry model.CreditLedgerEntry
+	if err := db.First(&entry, "user_id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if entry.AccountID != account.ID || entry.AmountMicrocredits != -100_000_000 {
+		t.Fatalf("adjustment ledger = %+v", entry)
+	}
+	var auditCount int64
+	if err := db.Model(&model.AdminAuditEvent{}).Where("action = ? AND target_id = ?", "credits.adjust", user.ID).Count(&auditCount).Error; err != nil || auditCount != 1 {
+		t.Fatalf("adjustment audit count = %d, error = %v", auditCount, err)
+	}
+
+	if err := db.Exec(`CREATE TRIGGER fail_admin_audit BEFORE INSERT ON admin_audit_events BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AdminAdjustCredits(admin, user.ID, AdminCreditAdjustmentRequest{AmountMicrocredits: -1_000_000, Note: "rollback"}); err == nil {
+		t.Fatal("AdminAdjustCredits() audit failure = nil")
+	}
+	if err := db.First(&account, "user_id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if account.AvailableMicrocredits != 422_289_972 {
+		t.Fatalf("audit failure changed balance to %d", account.AvailableMicrocredits)
+	}
+	var ledgerCount int64
+	if err := db.Model(&model.CreditLedgerEntry{}).Where("user_id = ?", user.ID).Count(&ledgerCount).Error; err != nil || ledgerCount != 1 {
+		t.Fatalf("audit failure ledger count = %d, error = %v", ledgerCount, err)
+	}
+}

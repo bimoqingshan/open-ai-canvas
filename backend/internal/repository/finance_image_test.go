@@ -28,6 +28,31 @@ func imageTestOrder() *model.BillingOrder {
 	return &model.BillingOrder{ID: "image-order", UserID: "image-user", IdempotencyKey: "image-test", Capability: "image", BillingMode: "image_usage", MultiplierBasisPoints: 10_000, AmountMicrocredits: 2_350_000, ReservedAmountMicrocredits: 2_350_000, ImageInputImages: 1, ImageMaxOutputImages: 10, Status: model.BillingStatusReserved, ImagePricing: &model.ImagePricing{InputPriceMicrocredits: 50_000, OutputTiers: []model.ImagePriceTier{{MaxPixels: 2_610_000, UnitPriceMicrocredits: 130_000}, {MaxPixels: 4_630_000, UnitPriceMicrocredits: 230_000}}}}
 }
 
+func TestReserveBillingOrderUsesLegacyPersonalAccountID(t *testing.T) {
+	repo, db := imageBillingTestRepo(t)
+	if err := db.Model(&model.CreditAccount{}).Where("user_id = ?", "image-user").Update("id", "legacy-image-account").Error; err != nil {
+		t.Fatal(err)
+	}
+	order := imageTestOrder()
+	if err := repo.ReserveBillingOrder(order); err != nil {
+		t.Fatalf("ReserveBillingOrder() error = %v", err)
+	}
+	var account model.CreditAccount
+	if err := db.First(&account, "user_id = ?", "image-user").Error; err != nil {
+		t.Fatal(err)
+	}
+	if order.BillingAccountID != account.ID || account.AvailableMicrocredits != 7_650_000 || account.ReservedMicrocredits != 2_350_000 {
+		t.Fatalf("order/account = %+v/%+v", order, account)
+	}
+	var entry model.CreditLedgerEntry
+	if err := db.First(&entry, "billing_order_id = ? AND type = ?", order.ID, model.CreditLedgerReserve).Error; err != nil {
+		t.Fatal(err)
+	}
+	if entry.AccountID != account.ID || entry.AvailableAfterMicrocredits != account.AvailableMicrocredits || entry.ReservedAfterMicrocredits != account.ReservedMicrocredits {
+		t.Fatalf("reservation ledger = %+v", entry)
+	}
+}
+
 func TestImageBillingPersistsUsageRefundsDifferenceAndIsIdempotent(t *testing.T) {
 	repo, db := imageBillingTestRepo(t)
 	order := imageTestOrder()

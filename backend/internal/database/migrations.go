@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 115
+const CurrentSchemaVersion int64 = 117
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -389,6 +389,78 @@ var schemaMigrations = []migration{
 		return tx.AutoMigrate(&model.Inspiration{})
 	}},
 	{version: 115, name: "remove_obsolete_legacy_tables", checksum: "sha256:remove-obsolete-legacy-tables-v115-20261126", apply: removeObsoleteLegacyTables},
+	{version: 116, name: "normalize_personal_credit_account_ids", checksum: "sha256:normalize-personal-credit-account-ids-v116-20261127", apply: migratePersonalCreditAccountIDs},
+	{version: 117, name: "repair_ecommerce_active_round_schema", checksum: "sha256:repair-ecommerce-active-round-schema-v117-20261127", apply: migrateEcommerceActiveRoundID},
+}
+
+func migrateEcommerceActiveRoundID(tx *gorm.DB) error {
+	project := &model.EcommerceProject{}
+	if !tx.Migrator().HasTable(project) {
+		return nil
+	}
+	if !tx.Migrator().HasColumn(project, "ActiveRoundID") {
+		if err := tx.Migrator().AddColumn(project, "ActiveRoundID"); err != nil {
+			return fmt.Errorf("补齐电商项目活动轮次字段：%w", err)
+		}
+	}
+	if !tx.Migrator().HasIndex(project, "ActiveRoundID") {
+		if err := tx.Migrator().CreateIndex(project, "ActiveRoundID"); err != nil {
+			return fmt.Errorf("补齐电商项目活动轮次索引：%w", err)
+		}
+	}
+	return nil
+}
+
+func migratePersonalCreditAccountIDs(tx *gorm.DB) error {
+	type personalAccountIdentity struct {
+		ID     string
+		UserID string
+	}
+	var accounts []personalAccountIdentity
+	if err := tx.Model(&model.CreditAccount{}).
+		Select("id, user_id").
+		Where("kind = ? AND user_id <> '' AND id <> ('personal:' || user_id)", model.CreditAccountPersonal).
+		Find(&accounts).Error; err != nil {
+		return err
+	}
+	if len(accounts) == 0 {
+		return nil
+	}
+
+	canonicalIDs := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		canonicalIDs = append(canonicalIDs, model.PersonalCreditAccountID(account.UserID))
+	}
+	var collisions int64
+	if err := tx.Model(&model.CreditAccount{}).Where("id IN ?", canonicalIDs).Count(&collisions).Error; err != nil {
+		return err
+	}
+	if collisions != 0 {
+		return fmt.Errorf("规范个人积分账户 ID 已被占用，拒绝迁移 %d 个旧账户", collisions)
+	}
+
+	for index, account := range accounts {
+		canonicalID := canonicalIDs[index]
+		for _, reference := range []struct {
+			table  string
+			column string
+		}{{"billing_orders", "billing_account_id"}, {"credit_ledger_entries", "account_id"}, {"credit_transfers", "source_account_id"}, {"credit_transfers", "target_account_id"}} {
+			if !tx.Migrator().HasTable(reference.table) {
+				continue
+			}
+			if err := tx.Table(reference.table).Where(reference.column+" = ?", account.ID).UpdateColumn(reference.column, canonicalID).Error; err != nil {
+				return fmt.Errorf("更新 %s.%s 积分账户引用：%w", reference.table, reference.column, err)
+			}
+		}
+		updated := tx.Table("credit_accounts").Where("id = ? AND user_id = ? AND kind = ?", account.ID, account.UserID, model.CreditAccountPersonal).UpdateColumn("id", canonicalID)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return fmt.Errorf("旧个人积分账户迁移数量不符：%s", account.ID)
+		}
+	}
+	return nil
 }
 
 func removeObsoleteLegacyTables(tx *gorm.DB) error {

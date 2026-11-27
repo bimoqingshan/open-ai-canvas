@@ -143,7 +143,7 @@ func TestMigrateSchemaRejectsUnknownLegacyLineage(t *testing.T) {
 	}
 }
 
-func TestMigrateSchemaPreservesCreditAccountIdentityLineage(t *testing.T) {
+func TestMigrateSchemaNormalizesLegacyCreditAccountIDsAndPreservesLineage(t *testing.T) {
 	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +165,18 @@ func TestMigrateSchemaPreservesCreditAccountIdentityLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Model(&model.CreditAccount{}).Where("id = ?", account.ID).Update("id", "legacy-random-account").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.BillingOrder{ID: "legacy-order", UserID: account.UserID, BillingAccountID: "legacy-random-account", IdempotencyKey: "legacy-order", Status: model.BillingStatusRunning}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditLedgerEntry{ID: "legacy-entry", UserID: account.UserID, AccountID: "legacy-random-account", AmountMicrocredits: -10}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditTransfer{ID: "legacy-transfer", TeamID: "team", ActorUserID: account.UserID, Operation: "withdraw", SourceAccountID: "legacy-random-account", TargetAccountID: model.TeamPoolCreditAccountID("team"), IdempotencyKey: "legacy-transfer", RequestHash: "legacy-transfer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 116).Delete(&schemaMigration{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Migrator().DropIndex(&model.ChannelModel{}, "ProtocolRelease"); err != nil {
@@ -189,7 +201,69 @@ func TestMigrateSchemaPreservesCreditAccountIdentityLineage(t *testing.T) {
 	if err := db.First(&preserved, "user_id = ?", "legacy-user").Error; err != nil {
 		t.Fatal(err)
 	}
-	if preserved.ID != "legacy-random-account" || preserved.AvailableMicrocredits != 1234 || preserved.ReservedMicrocredits != 56 {
+	if preserved.ID != model.PersonalCreditAccountID("legacy-user") || preserved.AvailableMicrocredits != 1234 || preserved.ReservedMicrocredits != 56 {
 		t.Fatalf("legacy credit account changed: %+v", preserved)
+	}
+	var order model.BillingOrder
+	if err := db.First(&order, "id = ?", "legacy-order").Error; err != nil || order.BillingAccountID != preserved.ID {
+		t.Fatalf("legacy billing account reference was not normalized: %+v %v", order, err)
+	}
+	var entry model.CreditLedgerEntry
+	if err := db.First(&entry, "id = ?", "legacy-entry").Error; err != nil || entry.AccountID != preserved.ID || entry.AmountMicrocredits != -10 {
+		t.Fatalf("legacy ledger account reference changed: %+v %v", entry, err)
+	}
+	var transfer model.CreditTransfer
+	if err := db.First(&transfer, "id = ?", "legacy-transfer").Error; err != nil || transfer.SourceAccountID != preserved.ID {
+		t.Fatalf("legacy transfer account reference was not normalized: %+v %v", transfer, err)
+	}
+}
+
+func TestMigrateSchemaRejectsPersonalCreditAccountIDCollisionAtomically(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 116).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	account := model.CreditAccount{UserID: "collision-user", AvailableMicrocredits: 1234, ReservedMicrocredits: 56}
+	if err := db.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.CreditAccount{}).Where("id = ?", account.ID).Update("id", "legacy-random-account").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.BillingOrder{ID: "collision-order", UserID: account.UserID, BillingAccountID: "legacy-random-account", IdempotencyKey: "collision-order", Status: model.BillingStatusRunning}).Error; err != nil {
+		t.Fatal(err)
+	}
+	conflicting := model.CreditAccount{Kind: model.CreditAccountTeamPool, TeamID: "team"}
+	if err := db.Create(&conflicting).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.CreditAccount{}).Where("id = ?", conflicting.ID).Update("id", model.PersonalCreditAccountID(account.UserID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err == nil {
+		t.Fatal("MigrateSchema() accepted a personal account ID collision")
+	}
+	var preserved model.CreditAccount
+	if err := db.First(&preserved, "user_id = ?", account.UserID).Error; err != nil || preserved.ID != "legacy-random-account" || preserved.AvailableMicrocredits != 1234 || preserved.ReservedMicrocredits != 56 {
+		t.Fatalf("account changed after rejected migration: %+v %v", preserved, err)
+	}
+	var order model.BillingOrder
+	if err := db.First(&order, "id = ?", "collision-order").Error; err != nil || order.BillingAccountID != "legacy-random-account" {
+		t.Fatalf("account reference changed after rejected migration: %+v %v", order, err)
+	}
+	var applied int64
+	if err := db.Model(&schemaMigration{}).Where("version = ?", 116).Count(&applied).Error; err != nil || applied != 0 {
+		t.Fatalf("rejected migration was recorded: count=%d err=%v", applied, err)
 	}
 }

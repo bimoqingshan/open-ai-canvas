@@ -25,6 +25,34 @@ func TestTokenUsageAmountSettlesArkVideoCompletionTokens(t *testing.T) {
 	}
 }
 
+func TestAdjustCreditsUsesLegacyPersonalAccountID(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:adjust-legacy-account-id?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.CreditAccount{}, &model.CreditLedgerEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO credit_accounts (id, kind, user_id, available_microcredits, reserved_microcredits, version) VALUES (?, ?, ?, ?, ?, ?)`, "legacy-random-id", model.CreditAccountPersonal, "user-1", 522_289_972, 0, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	account, err := New(db).AdjustCredits("user-1", "admin-1", -100_000_000, "manual correction")
+	if err != nil {
+		t.Fatalf("AdjustCredits() error = %v", err)
+	}
+	if account.ID != "legacy-random-id" || account.AvailableMicrocredits != 422_289_972 {
+		t.Fatalf("account after adjustment = %+v", account)
+	}
+	var entry model.CreditLedgerEntry
+	if err := db.First(&entry, "user_id = ?", "user-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if entry.AccountID != account.ID || entry.AmountMicrocredits != -100_000_000 || entry.AvailableAfterMicrocredits != account.AvailableMicrocredits {
+		t.Fatalf("ledger entry does not match account: %+v", entry)
+	}
+}
+
 func TestTokenUsageAmountSettlesQwenAudioInputAndOutput(t *testing.T) {
 	amount, _, err := tokenUsageAmount(model.BillingOrder{
 		Capability: "audio", InputTokenPriceMicrocredits: 15_000_000,

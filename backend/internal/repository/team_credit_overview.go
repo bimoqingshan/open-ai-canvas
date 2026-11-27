@@ -41,7 +41,7 @@ func (r *Repository) MySpaceCredits(userID string) (*SpaceCreditOverview, error)
 		own.available_microcredits, own.reserved_microcredits, pool.available_microcredits AS pool_available_microcredits,
 		(own.id IS NOT NULL AND pool.id IS NOT NULL) AS accounts_ready,
 		COALESCE(p.available_microcredits, 0) AS personal_available, COALESCE(p.reserved_microcredits, 0) AS personal_reserved`).
-		Joins("LEFT JOIN credit_accounts p ON p.id = ? AND p.kind = ?", model.PersonalCreditAccountID(userID), model.CreditAccountPersonal).
+		Joins("LEFT JOIN credit_accounts p ON p.user_id = ? AND p.kind = ?", userID, model.CreditAccountPersonal).
 		Joins("LEFT JOIN (?) s ON 1 = 1", spaces).
 		Joins("LEFT JOIN credit_accounts own ON own.id = (? || s.membership_id) AND own.team_id = s.team_id", model.TeamMemberCreditAccountID("")).
 		Joins("LEFT JOIN credit_accounts pool ON pool.id = (? || s.team_id) AND pool.team_id = s.team_id", model.TeamPoolCreditAccountID("")).

@@ -305,14 +305,24 @@ func (s *Service) AdminAdjustCredits(actor *model.User, userID string, req Admin
 	if _, err := s.repo.User(userID); err != nil {
 		return nil, err
 	}
-	account, err := s.repo.AdjustCredits(userID, actor.ID, req.AmountMicrocredits, truncateRunes(note, 500))
+	adjustmentNote := truncateRunes(note, 500)
+	event, err := newAdminAuditEvent(actor, "credits.adjust", "user", userID, "管理员调整用户积分", map[string]any{"amountMicrocredits": req.AmountMicrocredits, "note": adjustmentNote})
+	if err != nil {
+		return nil, err
+	}
+	var account *model.CreditAccount
+	err = s.repo.Transaction(func(tx *repository.Repository) error {
+		var adjustErr error
+		account, adjustErr = tx.AdjustCredits(userID, actor.ID, req.AmountMicrocredits, adjustmentNote)
+		if adjustErr != nil {
+			return adjustErr
+		}
+		return tx.AppendAdminAudit(event)
+	})
 	if errors.Is(err, repository.ErrInsufficientCredits) {
 		return nil, BadAuthRequest("用户可用积分不足，不能执行本次扣减")
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := s.appendAdminAudit(actor, "credits.adjust", "user", userID, "管理员调整用户积分", map[string]any{"amountMicrocredits": req.AmountMicrocredits, "note": truncateRunes(note, 500)}); err != nil {
 		return nil, err
 	}
 	return account, nil

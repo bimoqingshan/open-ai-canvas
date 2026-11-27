@@ -88,7 +88,15 @@ func (r *Repository) CreditAccounts(userIDs []string) ([]model.CreditAccount, er
 func (r *Repository) CreditLedger(userID string, entryType string, limit int, offset int) ([]model.CreditLedgerEntry, int64, error) {
 	var items []model.CreditLedgerEntry
 	var total int64
-	query := r.db.Model(&model.CreditLedgerEntry{}).Where("account_id = ? AND type <> ?", model.PersonalCreditAccountID(userID), model.CreditLedgerReserve)
+	var account model.CreditAccount
+	if err := r.db.First(&account, "user_id = ? AND kind = ?", userID, model.CreditAccountPersonal).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, 0, err
+	}
+	if account.ID == "" {
+		account.ID = model.PersonalCreditAccountID(userID)
+	}
+	query := r.db.Model(&model.CreditLedgerEntry{}).
+		Where("user_id = ? AND COALESCE(team_id, '') = '' AND COALESCE(membership_id, '') = '' AND (account_id = ? OR account_id = ? OR account_id = '') AND type <> ?", userID, account.ID, model.PersonalCreditAccountID(userID), model.CreditLedgerReserve)
 	switch entryType {
 	case "income":
 		query = query.Where("type IN ?", []model.CreditLedgerType{model.CreditLedgerRedeem, model.CreditLedgerAdminGrant, model.CreditLedgerAdminAdjust, model.CreditLedgerSignupBonus, model.CreditLedgerCheckinBonus})

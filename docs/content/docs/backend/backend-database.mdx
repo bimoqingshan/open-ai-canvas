@@ -43,6 +43,8 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 | `canvas_projects`、`creation_conversations`、`tasks` | 个人内容归属键是账号 ID；团队使用 `t:` 加空间 ID。它不是登录身份或付款人。任务 `submission_hash` 识别同一次提交。 |
 | `assets`、`asset_versions`、`resources` | 两种空间共用素材和媒体模型，`assets.created_by` 记录贡献者。跨空间复制由 `team_asset_publications` 记录幂等结果并在复制期间保护源资源。 |
 
+版本 116 `normalize_personal_credit_account_ids` 将历史个人账户主键统一为 `personal:<user_id>`，并同步账单、积分流水和团队划拨中的账户引用。迁移前先检查规范 ID 冲突；发生冲突时整笔事务回滚，不覆盖余额或删除账户。余额、冻结额、账户版本和历史账单金额均保持不变。此修复确保积分展示、Agent/任务预扣、结算、退款和团队划拨使用同一账户身份。升级前备份数据库，按部署方式执行 `migrate-schema up` 与 `migrate-schema verify`；回滚程序须恢复匹配版本的数据库备份。
+
 升级前停止旧程序写入，备份数据库与后端数据目录。按部署既有方式执行新版 `migrate-schema up`、`migrate-schema verify`，再启动前后端。迁移在事务中重建个人账户主键，逐账户核对可用余额、冻结和版本后才删除旧表，不重算历史费用。个人账本与已有订单仍使用原金额。
 
 版本 108 `shared_workspace_content` 将旧编辑器的画布、节点位置、固定素材版本和已结束的生成记录迁入通用表。已结算的订单沿用原 ID 和金额，任务不重新排队。未完成发布、尚未对账的订单、缺失的媒体或不一致的版本引用会中止升级，数据库事务回滚。先在旧版核对或完成相关记录，再重试；不要删除记录或重发生成。

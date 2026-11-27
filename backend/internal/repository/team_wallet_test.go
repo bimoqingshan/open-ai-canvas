@@ -74,6 +74,9 @@ func requireTeamBalance(t *testing.T, repo *Repository, id string, available, re
 
 func TestTeamCreditOverviewKeepsHoldsSeparateAndFailsOnMissingTeamAccount(t *testing.T) {
 	repo, db := newTeamWalletTestRepo(t)
+	if err := db.Model(&model.CreditAccount{}).Where("user_id = ?", "member").Update("id", "legacy-personal-member").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Model(&model.CreditAccount{}).Where("id = ?", model.TeamMemberCreditAccountID("member-1")).Updates(map[string]any{"available_microcredits": 22, "reserved_microcredits": 31}).Error; err != nil {
 		t.Fatal(err)
 	}

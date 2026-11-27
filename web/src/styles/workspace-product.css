@@ -2085,6 +2085,12 @@
     padding: 0 12px;
     font-size: var(--fs-ui);
     font-weight: 500;
+    justify-content: flex-start !important;
+    text-align: left;
+}
+.app-workspace-nav-submenu .app-workspace-nav-main {
+    justify-content: flex-start !important;
+    text-align: left;
 }
 .app-workspace-nav-submenu .app-workspace-nav-icon {
     width: 18px;

@@ -849,6 +849,14 @@
     color: var(--user-ink-muted);
     font-size: var(--fs-caption);
 }
+.commerce-planning-spin {
+    animation: commerce-planning-turn 1.3s linear infinite;
+}
+@keyframes commerce-planning-turn {
+    to {
+        transform: rotate(360deg);
+    }
+}
 .ecs-followup {
     display: inline-flex;
     align-items: center;

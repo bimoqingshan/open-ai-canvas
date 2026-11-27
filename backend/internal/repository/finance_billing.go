@@ -37,10 +37,15 @@ func reserveBillingOrder(tx *gorm.DB, order *model.BillingOrder) error {
 			return err
 		}
 	} else {
-		order.BillingAccountID = model.PersonalCreditAccountID(order.UserID)
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&account).Error; err != nil {
 			return err
 		}
+		var persistedAccount model.CreditAccount
+		if err := tx.Where("user_id = ? AND kind = ?", order.UserID, model.CreditAccountPersonal).Take(&persistedAccount).Error; err != nil {
+			return err
+		}
+		account = persistedAccount
+		order.BillingAccountID = account.ID
 	}
 	updated := billingAccountQuery(tx, *order).
 		Where("available_microcredits >= ? AND reserved_microcredits <= ?", order.AmountMicrocredits, int64(1<<63-1)-order.AmountMicrocredits).

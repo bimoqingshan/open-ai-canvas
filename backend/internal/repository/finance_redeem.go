@@ -35,15 +35,18 @@ func (r *Repository) AdjustCredits(userID string, actorUserID string, amount int
 		if updated.RowsAffected != 1 {
 			return ErrInsufficientCredits
 		}
-		if err := tx.First(&account, "user_id = ?", userID).Error; err != nil {
+		var persistedAccount model.CreditAccount
+		if err := tx.Where("user_id = ?", userID).Take(&persistedAccount).Error; err != nil {
 			return err
 		}
+		account = persistedAccount
 		entryType := model.CreditLedgerAdminAdjust
 		if amount > 0 {
 			entryType = model.CreditLedgerAdminGrant
 		}
 		return tx.Create(&model.CreditLedgerEntry{
 			ID:                         newRepositoryID(),
+			AccountID:                  account.ID,
 			UserID:                     userID,
 			Type:                       entryType,
 			AmountMicrocredits:         amount,
