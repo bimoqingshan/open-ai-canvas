@@ -14,6 +14,11 @@
 .app-user-workspace.app-product-workspace .app-page-header {
     background: transparent;
 }
+.app-user-workspace.app-product-workspace .skills-library-page .app-page-header {
+    position: static;
+    z-index: auto;
+    backdrop-filter: none;
+}
 .app-user-workspace .collection-toolbar {
     display: flex;
     flex-wrap: wrap;

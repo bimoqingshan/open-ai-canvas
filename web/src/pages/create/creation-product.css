@@ -1144,6 +1144,14 @@
     max-width: 100%;
 }
 
+.creation-parameter-menu .creation-choice-grid.is-duration {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.creation-duration-settings {
+    min-width: 0;
+}
+
 .creation-parameter-menu .image-size-ratios,
 .creation-parameter-menu .image-size-tiers {
     grid-template-columns: repeat(4, minmax(0, 1fr)) !important;

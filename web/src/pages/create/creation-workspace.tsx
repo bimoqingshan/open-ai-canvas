@@ -12,29 +12,7 @@ import { Reorder, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import type { Transition } from "motion/react";
 import type { ThinkingLevel, ThinkingRequest } from "@/lib/text-thinking";
 import { ThinkingLevelSlider } from "@/components/thinking-level-slider";
-import {
-    ArrowUp,
-    ChevronDown,
-    ChevronLeft,
-    ChevronRight,
-    Clapperboard,
-    Clock3,
-    Film,
-    History,
-    Image as ImageIcon,
-    LoaderCircle,
-    Maximize2,
-    MessageSquareText,
-    Minimize2,
-    Plus,
-    SlidersHorizontal,
-    Trash2,
-    Waves,
-    X,
-    Orbit,
-    PenLine,
-    Music2,
-} from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Film, History, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Minimize2, Plus, SlidersHorizontal, Trash2, Waves, X, Orbit, PenLine, Music2 } from "lucide-react";
 
 import { WorkingGlow } from "@/components/ai/working-indicator";
 import { formatVideoResolutionLabel as videoResolutionLabel } from "@/lib/video-generation-options";
@@ -694,7 +672,6 @@ export function CreationComposer(props: ComposerProps) {
                         </Popover>
                     ) : null}
                     {props.mode === "video" || (props.mode === "image" && imageSettingsSupported) ? <GenerationSettingsMenu {...props} /> : null}
-                    {props.mode === "video" ? <DurationMenu profile={props.videoProfile} seconds={props.seconds} onChange={props.setSeconds} /> : null}
                     {props.mode === "text" ? (
                         <>
                             <Tooltip title={interactionBusy ? t("create.composer.streamingBusy") : props.textStreaming ? t("create.composer.streamingOn") : t("create.composer.streamingOff")}>
@@ -953,7 +930,15 @@ function GenerationSettingsMenu(props: ComposerProps) {
         ...(imageBatchLimit > 1 ? [props.count] : []),
     ].join(" · ");
     const videoRatioSupported = props.mode === "video" && ratios.length > 0;
-    const summary = props.mode === "video" ? [...(videoRatioSupported ? [props.ratio] : []), ...(videoResolutionSupported ? [videoResolutionLabel(props.videoQuality)] : [])].join(" · ") : imageSummary;
+    const durationValue = Number(normalizeVideoValue(props.videoProfile, { seconds: props.seconds }).seconds);
+    const durationOptions = props.videoProfile.duration.selection === "enum" ? videoDurationOptions(props.videoProfile) : [];
+    const durationMin = props.videoProfile.duration.selection === "range" ? props.videoProfile.duration.min || 1 : Math.min(...durationOptions);
+    const durationMax = props.videoProfile.duration.selection === "range" ? props.videoProfile.duration.max || durationMin : Math.max(...durationOptions);
+    const durationStep = Math.max(1, props.videoProfile.duration.step || 1);
+    const summary =
+        props.mode === "video"
+            ? [...(videoRatioSupported ? [props.ratio] : []), ...(videoResolutionSupported ? [videoResolutionLabel(props.videoQuality)] : []), ...(props.videoProfile.durationSupported !== false ? [`${durationValue}s`] : [])].join(" · ")
+            : imageSummary;
     const panel =
         props.mode === "image" && props.imageProfile.parameters ? (
             <div className="creation-parameter-menu max-h-[65vh] overflow-y-auto">
@@ -975,7 +960,7 @@ function GenerationSettingsMenu(props: ComposerProps) {
                 />
             </div>
         ) : (
-            <div className="creation-parameter-menu">
+            <div className="creation-parameter-menu max-h-[65vh] overflow-y-auto">
                 {props.mode === "image" ? (
                     <ImageSizePicker
                         profile={mergedProfile}
@@ -1008,17 +993,68 @@ function GenerationSettingsMenu(props: ComposerProps) {
                     </button>
                 ) : null}
                 {props.mode === "video" ? (
-                    videoResolutionSupported ? (
-                        <SettingSection title={t("create.composer.videoQuality")} value={videoResolutionLabel(props.videoQuality)}>
-                            <div className="creation-choice-grid is-resolution">
-                                {resolutions.map((option) => (
-                                    <button key={option.value} type="button" aria-pressed={option.value === props.videoQuality} className={option.value === props.videoQuality ? "is-selected" : ""} onClick={() => props.setVideoQuality(option.value)}>
-                                        {option.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </SettingSection>
-                    ) : null
+                    <>
+                        {videoResolutionSupported ? (
+                            <SettingSection title={t("create.composer.videoQuality")} value={videoResolutionLabel(props.videoQuality)}>
+                                <div className="creation-choice-grid is-resolution">
+                                    {resolutions.map((option) => (
+                                        <button key={option.value} type="button" aria-pressed={option.value === props.videoQuality} className={option.value === props.videoQuality ? "is-selected" : ""} onClick={() => props.setVideoQuality(option.value)}>
+                                            {option.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </SettingSection>
+                        ) : null}
+                        {props.videoProfile.durationSupported !== false ? (
+                            <SettingSection title={t("create.composer.duration")} value={t("create.composer.secondsValue", { seconds: durationValue })}>
+                                {props.videoProfile.duration.selection === "range" ? (
+                                    <div className="creation-duration-settings">
+                                        <input
+                                            className="h-8 w-full"
+                                            style={{ accentColor: "var(--creation-text)" }}
+                                            type="range"
+                                            min={durationMin}
+                                            max={durationMax}
+                                            step={durationStep}
+                                            value={durationValue}
+                                            aria-label={t("create.composer.durationAria")}
+                                            onChange={(event) => props.setSeconds(event.target.value)}
+                                        />
+                                        <div className="flex justify-between px-0.5 text-[var(--fs-tiny)] text-[var(--creation-muted)]">
+                                            <span>{durationMin}s</span>
+                                            <span>{durationMax}s</span>
+                                        </div>
+                                        <label className="creation-custom-value is-duration">
+                                            <span>{t("create.composer.customDuration")}</span>
+                                            <span className="creation-duration-custom-field">
+                                                <input
+                                                    type="number"
+                                                    min={durationMin}
+                                                    max={durationMax}
+                                                    step={durationStep}
+                                                    inputMode="numeric"
+                                                    value={props.seconds}
+                                                    onFocus={(event) => event.currentTarget.select()}
+                                                    onBlur={() => props.setSeconds(String(durationValue))}
+                                                    onChange={(event) => props.setSeconds(event.target.value)}
+                                                    aria-label={t("create.composer.customDurationAria")}
+                                                />
+                                                <em>{t("create.composer.seconds")}</em>
+                                            </span>
+                                        </label>
+                                    </div>
+                                ) : (
+                                    <div className="creation-choice-grid is-duration">
+                                        {durationOptions.map((value) => (
+                                            <button key={value} type="button" aria-pressed={value === durationValue} className={value === durationValue ? "is-selected" : ""} onClick={() => props.setSeconds(String(value))}>
+                                                {value}s
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </SettingSection>
+                        ) : null}
+                    </>
                 ) : (
                     <>
                         {props.imageProfile.quality.supported && !imageResolutionUsesQuality(mergedProfile) ? (
@@ -1116,78 +1152,6 @@ function ThinkingControl({ levels, value, resolvedLevel, onChange, disabled }: {
             <button type="button" className="creation-chat-control creation-thinking-trigger" aria-label={t("create.composer.thinkingLevel", { level: activeLevel })} aria-expanded={open} disabled={disabled}>
                 <Orbit aria-hidden="true" />
                 <span>{t("create.composer.thinking")}</span>
-            </button>
-        </Popover>
-    );
-}
-
-function DurationMenu({ profile, seconds, onChange, protocol }: { profile: VideoCapabilityConfig; seconds: string; onChange: (value: string) => void; protocol?: string }) {
-    const { t } = useTranslation();
-    const [open, setOpen] = useState(false);
-    const value = Number(normalizeVideoValue(profile, { seconds }, protocol).seconds);
-    const presets = profile.duration.selection === "enum" ? videoDurationOptions(profile) : [];
-    const fallbackPreset = presets.length ? presets : [profile.duration.default];
-    const min = profile.duration.selection === "range" ? profile.duration.min || 1 : Math.min(...fallbackPreset);
-    const max = profile.duration.selection === "range" ? Math.max(min, profile.duration.max || min) : Math.max(...fallbackPreset);
-    const step = Math.max(1, profile.duration.step || 1);
-    const durationControl =
-        profile.duration.selection === "range" ? (
-            <>
-                <input className="h-8 w-full" style={{ accentColor: "var(--creation-text)" }} type="range" min={min} max={max} step={step} value={value} aria-label={t("create.composer.durationAria")} onChange={(event) => onChange(event.target.value)} />
-                <div className="flex justify-between px-0.5 text-[var(--fs-tiny)] text-[var(--creation-muted)]">
-                    <span>{min}s</span>
-                    <span>{max}s</span>
-                </div>
-                <label className="creation-custom-value is-duration">
-                    <span>{t("create.composer.customDuration")}</span>
-                    <span className="creation-duration-custom-field">
-                        <input
-                            type="number"
-                            min={min}
-                            max={max}
-                            step={step}
-                            inputMode="numeric"
-                            value={seconds}
-                            onFocus={(event) => event.currentTarget.select()}
-                            onBlur={() => onChange(String(value))}
-                            onChange={(event) => onChange(event.target.value)}
-                            aria-label={t("create.composer.customDurationAria")}
-                        />
-                        <em>{t("create.composer.seconds")}</em>
-                    </span>
-                </label>
-            </>
-        ) : (
-            <div className="creation-duration-choices">
-                {presets.map((item) => (
-                    <button key={item} type="button" className={item === value ? "is-selected" : ""} onClick={() => onChange(String(item))}>
-                        {item}s
-                    </button>
-                ))}
-            </div>
-        );
-    return (
-        <Popover
-            open={open}
-            onOpenChange={setOpen}
-            trigger="click"
-            placement="bottom"
-            arrow={false}
-            classNames={{ root: "creation-control-popover", container: "creation-control-popover-surface", content: "creation-control-popover-content" }}
-            content={
-                <div className="creation-duration-menu">
-                    <div className="creation-duration-heading">
-                        <span>{t("create.composer.duration")}</span>
-                        <strong>{t("create.composer.secondsValue", { seconds: value })}</strong>
-                    </div>
-                    {durationControl}
-                </div>
-            }
-        >
-            <button type="button" className="creation-chat-control is-duration" aria-label={t("create.composer.durationButtonAria", { seconds: value })}>
-                <Clock3 />
-                <span>{value}s</span>
-                <ChevronDown className={open ? "is-open" : ""} />
             </button>
         </Popover>
     );

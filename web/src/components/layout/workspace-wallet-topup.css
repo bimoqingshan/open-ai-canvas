@@ -861,8 +861,7 @@
     min-height: 164px;
     flex: 0 0 auto;
     align-items: center;
-    justify-content: space-between;
-    gap: 24px;
+    justify-content: flex-start;
     overflow: hidden;
     border-radius: 26px;
     background: linear-gradient(106deg, #009ff5 0%, #11b4ec 46%, #82d9e7 76%, #ecd6da 91%, #f4c737 100%);
@@ -924,25 +923,6 @@
     color: rgba(255, 255, 255, 0.88);
     font-size: 14px;
     line-height: 1.5;
-}
-
-.wallet-topup-banner-art {
-    display: grid;
-    width: 112px;
-    height: 112px;
-    flex: 0 0 112px;
-    place-items: center;
-    border: 1px solid rgba(255, 255, 255, 0.58);
-    border-radius: 22px;
-    background: rgba(255, 255, 255, 0.8);
-    color: #119fe9;
-    box-shadow: 0 10px 26px rgba(15, 84, 120, 0.12);
-}
-
-.wallet-topup-banner-art svg {
-    width: 48px;
-    height: 48px;
-    stroke-width: 1.5;
 }
 
 .wallet-topup-category-nav {
@@ -1497,17 +1477,5 @@
 
     .wallet-topup-checkout .ant-btn-primary {
         width: 100%;
-    }
-
-    .wallet-topup-banner-art {
-        width: 76px;
-        height: 76px;
-        flex-basis: 76px;
-        border-radius: 16px;
-    }
-
-    .wallet-topup-banner-art svg {
-        width: 34px;
-        height: 34px;
     }
 }

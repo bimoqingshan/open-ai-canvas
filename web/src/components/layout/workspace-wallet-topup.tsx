@@ -1,5 +1,5 @@
 import { Button, Skeleton } from "antd";
-import { Check, CircleAlert, Coins, FolderOpen, HardDrive } from "lucide-react";
+import { Check, CircleAlert, FolderOpen, HardDrive, Zap } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -18,8 +18,8 @@ import "./workspace-wallet-topup.css";
 export type TopupCategory = "all" | TopupProductKind;
 
 /** 文案保存为 account.wallet.topup.kinds 下的键前缀，渲染时翻译。 */
-const KIND_META: Record<TopupProductKind, { key: string; icon: typeof Coins }> = {
-    credits: { key: "account.wallet.topup.kinds.credits", icon: Coins },
+const KIND_META: Record<TopupProductKind, { key: string; icon: typeof Zap }> = {
+    credits: { key: "account.wallet.topup.kinds.credits", icon: Zap },
     storage: { key: "account.wallet.topup.kinds.storage", icon: HardDrive },
 };
 
@@ -54,7 +54,7 @@ function ProductCard({ product, selected, onSelect }: { product: TopupProduct; s
         >
             <span className="wallet-topup-card-head">
                 <span className="wallet-topup-kind-icon is-small" aria-hidden="true">
-                    <Icon />
+                    <Icon fill={product.kind === "credits" ? "currentColor" : "none"} />
                 </span>
                 <span className="wallet-topup-card-name">{product.name}</span>
                 {selected ? <Check className="wallet-topup-card-check" aria-hidden="true" /> : null}
@@ -88,7 +88,7 @@ function TopupGroup({ kind, products, selectedProductId, onSelectProduct, aside,
         <section className={cn("wallet-topup-group", `is-${kind}`)} data-topup-kind={kind} aria-labelledby={`wallet-topup-group-${kind}`}>
             <header className="wallet-topup-group-head">
                 <span className="wallet-topup-kind-icon is-small" aria-hidden="true">
-                    <Icon />
+                    <Icon fill={kind === "credits" ? "currentColor" : "none"} />
                 </span>
                 <div>
                     <h3 id={`wallet-topup-group-${kind}`}>{t(`${meta.key}.group`)}</h3>
@@ -152,14 +152,11 @@ function TopupBanner({ kind }: { kind: TopupProductKind }) {
             <div className="wallet-topup-banner-copy">
                 <span className="wallet-topup-banner-kicker">{t("account.wallet.topupCenter")}</span>
                 <h2>
-                    <Icon aria-hidden="true" />
+                    <Icon aria-hidden="true" fill={kind === "credits" ? "currentColor" : "none"} />
                     {t(`${kindMeta.key}.group`)}
                 </h2>
                 <p>{t(`${kindMeta.key}.description`)}</p>
             </div>
-            <span className="wallet-topup-banner-art" aria-hidden="true">
-                <Icon />
-            </span>
         </section>
     );
 }
@@ -315,7 +312,7 @@ export function WalletTopupPanel({
                         {selectedProduct && SelectedIcon ? (
                             <>
                                 <span className="wallet-topup-kind-icon" aria-hidden="true">
-                                    <SelectedIcon />
+                                    <SelectedIcon fill={selectedProduct.kind === "credits" ? "currentColor" : "none"} />
                                 </span>
                                 <span>
                                     <strong>{selectedProduct.name}</strong>

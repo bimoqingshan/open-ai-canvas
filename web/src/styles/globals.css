@@ -27245,8 +27245,18 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
    悬停只加深表面，不再浮起投影或做成胶囊（docs/ui-design-system.md §3.0）。 */
 .app-user-workspace .creation-chat-controls {
     gap: 8px !important;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+}
+.app-user-workspace .creation-chat-controls > * {
+    flex-shrink: 0;
+}
+.app-user-workspace .creation-chat-controls > :has(> .creation-model-picker) {
+    flex-shrink: 1;
+    min-width: 112px;
 }
 .app-user-workspace .creation-chat-control {
+    white-space: nowrap;
     min-height: var(--button-height) !important;
     border-radius: var(--button-radius) !important;
     background: var(--button-tonal-bg) !important;
@@ -28271,7 +28281,7 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
 }
 
 .app-user-workspace :is(.academy-page, .community-page) {
-    background: var(--workspace-content) !important;
+    background: var(--user-page-bg) !important;
 }
 
 .dark .app-user-workspace .app-workspace-topbar {
