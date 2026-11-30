@@ -21,14 +21,19 @@ package_plugin() {
     if [ "$package_id" = kling-v4-official ]; then
       paths="manifest.json README.md docs LICENSE"
     fi
+    case "$package_id" in
+      manchuang-seedance|naonao|video-order-v1) paths="manifest.json README.md docs" ;;
+    esac
     for path in $paths; do
       if [ -e "$path" ]; then cp -R "$path" "$stage/"; fi
     done
     cd "$stage"
-    if [ "$package_id" = kling-v4-official ]; then
+    case "$package_id" in
+      kling-v4-official|manchuang-seedance|naonao|video-order-v1)
       export TZ=UTC
       find . -type f -exec chmod 644 {} +
-    fi
+      ;;
+    esac
     find . -type f -exec touch -t 200001010000 {} +
     find manifest.json README.md docs assets web backend LICENSE -type f 2>/dev/null | LC_ALL=C sort | zip -X -q "$temporary_file" -@
   )

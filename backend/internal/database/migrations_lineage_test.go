@@ -35,6 +35,54 @@ func TestMigrateSchemaPreservesInspirationsTable(t *testing.T) {
 	}
 }
 
+func TestNormalizeLinghuaSchemaMigrationLineage(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&schemaMigration{}); err != nil {
+		t.Fatal(err)
+	}
+	appliedAt := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	legacy := []struct {
+		version int64
+		name    string
+		sum     string
+	}{
+		{113, "drop_obsolete_inspirations", "sha256:drop-obsolete-inspirations-v113-20261126"},
+		{114, "preserve_inspirations_table", "sha256:preserve-inspirations-table-v114-20261126"},
+		{115, "remove_obsolete_legacy_tables", "sha256:remove-obsolete-legacy-tables-v115-20261126"},
+		{116, "normalize_personal_credit_account_ids", "sha256:normalize-personal-credit-account-ids-v116-20261127"},
+		{117, "repair_ecommerce_active_round_schema", "sha256:repair-ecommerce-active-round-schema-v117-20261127"},
+	}
+	for _, item := range legacy {
+		if err := db.Create(&schemaMigration{Version: item.version, Name: item.name, Checksum: item.sum, AppliedAt: appliedAt}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := normalizeLinghuaSchemaMigrationLineage(db); err != nil {
+		t.Fatal(err)
+	}
+	for index, item := range legacy {
+		var moved schemaMigration
+		if err := db.First(&moved, "version = ?", int64(index+120)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if moved.Name != item.name || moved.Checksum != item.sum || !moved.AppliedAt.Equal(appliedAt) {
+			t.Fatalf("migration %d was not preserved: %+v", item.version, moved)
+		}
+		var oldCount int64
+		if err := db.Model(&schemaMigration{}).Where("version = ?", item.version).Count(&oldCount).Error; err != nil || oldCount != 0 {
+			t.Fatalf("old migration version %d remains: count=%d error=%v", item.version, oldCount, err)
+		}
+	}
+}
+
 func legacyFolderMigrationDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
@@ -176,7 +224,7 @@ func TestMigrateSchemaNormalizesLegacyCreditAccountIDsAndPreservesLineage(t *tes
 	if err := db.Create(&model.CreditTransfer{ID: "legacy-transfer", TeamID: "team", ActorUserID: account.UserID, Operation: "withdraw", SourceAccountID: "legacy-random-account", TargetAccountID: model.TeamPoolCreditAccountID("team"), IdempotencyKey: "legacy-transfer", RequestHash: "legacy-transfer"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("version = ?", 116).Delete(&schemaMigration{}).Error; err != nil {
+	if err := db.Where("version = ?", 123).Delete(&schemaMigration{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Migrator().DropIndex(&model.ChannelModel{}, "ProtocolRelease"); err != nil {
@@ -231,7 +279,7 @@ func TestMigrateSchemaRejectsPersonalCreditAccountIDCollisionAtomically(t *testi
 	if err := MigrateSchema(db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("version = ?", 116).Delete(&schemaMigration{}).Error; err != nil {
+	if err := db.Where("version = ?", 123).Delete(&schemaMigration{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	account := model.CreditAccount{UserID: "collision-user", AvailableMicrocredits: 1234, ReservedMicrocredits: 56}
@@ -263,7 +311,7 @@ func TestMigrateSchemaRejectsPersonalCreditAccountIDCollisionAtomically(t *testi
 		t.Fatalf("account reference changed after rejected migration: %+v %v", order, err)
 	}
 	var applied int64
-	if err := db.Model(&schemaMigration{}).Where("version = ?", 116).Count(&applied).Error; err != nil || applied != 0 {
+	if err := db.Model(&schemaMigration{}).Where("version = ?", 123).Count(&applied).Error; err != nil || applied != 0 {
 		t.Fatalf("rejected migration was recorded: count=%d err=%v", applied, err)
 	}
 }

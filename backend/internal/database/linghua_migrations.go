@@ -102,7 +102,7 @@ func moveUnreleasedLinghuaMigration(tx *gorm.DB) error {
 		{version: 111, name: "community_home", checksum: "sha256:linghua-community-home-v111-20261125"},
 		{version: 112, name: "personalized_navigation_menu", checksum: "sha256:linghua-navigation-menu-v112-20261125"},
 	}
-	found := false
+	matched := make([]migration, 0, len(legacy))
 	for _, expected := range legacy {
 		var row schemaMigration
 		err := tx.First(&row, "version = ?", expected.version).Error
@@ -112,19 +112,15 @@ func moveUnreleasedLinghuaMigration(tx *gorm.DB) error {
 		if err != nil {
 			return err
 		}
-		found = true
-		if err := validateMigrationRecord(row, expected); err != nil {
-			return fmt.Errorf("旧 Linghua 迁移记录不匹配：%w", err)
+		if row.Name == expected.name && row.Checksum == expected.checksum {
+			matched = append(matched, expected)
 		}
 	}
-	if !found {
+	if len(matched) == 0 {
 		return nil
 	}
-	for _, expected := range legacy {
-		var row schemaMigration
-		if err := tx.First(&row, "version = ?", expected.version).Error; err != nil {
-			return fmt.Errorf("旧 Linghua 迁移账本不完整：%w", err)
-		}
+	if len(matched) != len(legacy) {
+		return fmt.Errorf("旧 Linghua 迁移账本不完整：仅匹配到 %d/%d 条记录", len(matched), len(legacy))
 	}
 	for _, pair := range [][2]string{
 		{"community_works", "linghua_community_works"},
@@ -154,7 +150,7 @@ func moveUnreleasedLinghuaMigration(tx *gorm.DB) error {
 			}
 		}
 	}
-	for _, expected := range legacy {
+	for _, expected := range matched {
 		if err := tx.Delete(&schemaMigration{}, "version = ?", expected.version).Error; err != nil {
 			return fmt.Errorf("移除未发布的 Linghua 主迁移记录 %d：%w", expected.version, err)
 		}

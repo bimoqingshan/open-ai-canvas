@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 117
+const CurrentSchemaVersion int64 = 124
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -384,13 +385,13 @@ var schemaMigrations = []migration{
 		}
 		return reconcileAgentStorageUsage(tx)
 	}},
-	{version: 113, name: "drop_obsolete_inspirations", checksum: "sha256:drop-obsolete-inspirations-v113-20261126", apply: func(tx *gorm.DB) error { return nil }},
-	{version: 114, name: "preserve_inspirations_table", checksum: "sha256:preserve-inspirations-table-v114-20261126", apply: func(tx *gorm.DB) error {
+	{version: 120, name: "drop_obsolete_inspirations", checksum: "sha256:drop-obsolete-inspirations-v113-20261126", apply: func(tx *gorm.DB) error { return nil }},
+	{version: 121, name: "preserve_inspirations_table", checksum: "sha256:preserve-inspirations-table-v114-20261126", apply: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.Inspiration{})
 	}},
-	{version: 115, name: "remove_obsolete_legacy_tables", checksum: "sha256:remove-obsolete-legacy-tables-v115-20261126", apply: removeObsoleteLegacyTables},
-	{version: 116, name: "normalize_personal_credit_account_ids", checksum: "sha256:normalize-personal-credit-account-ids-v116-20261127", apply: migratePersonalCreditAccountIDs},
-	{version: 117, name: "repair_ecommerce_active_round_schema", checksum: "sha256:repair-ecommerce-active-round-schema-v117-20261127", apply: migrateEcommerceActiveRoundID},
+	{version: 122, name: "remove_obsolete_legacy_tables", checksum: "sha256:remove-obsolete-legacy-tables-v115-20261126", apply: removeObsoleteLegacyTables},
+	{version: 123, name: "normalize_personal_credit_account_ids", checksum: "sha256:normalize-personal-credit-account-ids-v116-20261127", apply: migratePersonalCreditAccountIDs},
+	{version: 124, name: "repair_ecommerce_active_round_schema", checksum: "sha256:repair-ecommerce-active-round-schema-v117-20261127", apply: migrateEcommerceActiveRoundID},
 }
 
 func migrateEcommerceActiveRoundID(tx *gorm.DB) error {
@@ -484,6 +485,105 @@ func removeObsoleteLegacyTables(tx *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+var upstreamSchemaMigrations = []migration{
+	{version: 111, name: "redeem_batch_limits_and_capability_pools", checksum: "sha256:redeem-batch-limits-and-capability-pools-v111-20261125", apply: migrateRedeemBatchLimitsAndCapabilityPools},
+	{version: 112, name: "drama_cast_category", checksum: "sha256:drama-cast-category-v112", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&model.DramaCast{}) || tx.Migrator().HasColumn(&model.DramaCast{}, "Category") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.DramaCast{}, "Category")
+	}},
+	{version: 113, name: "drama_episode_rewrite_review", checksum: "sha256:drama-episode-rewrite-review-v113", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasColumn(&model.DramaEpisode{}, "RewriteReviewRequired") {
+			if err := tx.Migrator().AddColumn(&model.DramaEpisode{}, "RewriteReviewRequired"); err != nil {
+				return err
+			}
+		}
+		if !tx.Migrator().HasColumn(&model.DramaJob{}, "RunWhilePaused") {
+			return tx.Migrator().AddColumn(&model.DramaJob{}, "RunWhilePaused")
+		}
+		return nil
+	}},
+	{version: 114, name: "api_log_protocol_snapshot", checksum: "sha256:api-log-protocol-snapshot-v114", apply: migrateAPILogProtocol},
+	{version: 115, name: "drama_episode_novel_dialogue_mode", checksum: "sha256:drama-episode-novel-dialogue-mode-v115", apply: func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&model.DramaEpisode{}, "NovelDialogueMode") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.DramaEpisode{}, "NovelDialogueMode")
+	}},
+	{version: 116, name: "drama_episode_source_windows", checksum: "sha256:drama-episode-source-windows-v116", apply: func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&model.DramaEpisode{}, "SourceWindowsJSON") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.DramaEpisode{}, "SourceWindowsJSON")
+	}},
+	{version: 117, name: "drama_settings_presets", checksum: "sha256:drama-settings-presets-v117", apply: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.DramaSettingsPreset{})
+	}},
+	{version: 118, name: "drama_video_edit_points", checksum: "sha256:drama-video-edit-points-v118", apply: func(tx *gorm.DB) error {
+		for _, column := range []struct {
+			entity any
+			field  string
+		}{{&model.DramaSegment{}, "PromptContentDurationMs"}, {&model.DramaSegment{}, "VideoContentDurationMs"}, {&model.DramaTake{}, "ContentDurationMs"}} {
+			if !tx.Migrator().HasColumn(column.entity, column.field) {
+				if err := tx.Migrator().AddColumn(column.entity, column.field); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}},
+	{version: 119, name: "creative_mcp_market_templates", checksum: "sha256:creative-mcp-market-templates-v119", apply: seedCreativeMCPMarketTemplates},
+}
+
+func migrateRedeemBatchLimitsAndCapabilityPools(tx *gorm.DB) error {
+	for _, change := range []struct {
+		entity  any
+		columns []string
+	}{
+		{&model.RedeemBatch{}, []string{"one_per_user", "allowed_capability"}},
+		{&model.CreditAccount{}, []string{"image_available_microcredits", "image_reserved_microcredits", "video_available_microcredits", "video_reserved_microcredits"}},
+		{&model.BillingOrder{}, []string{"image_reserved_microcredits", "video_reserved_microcredits", "image_actual_microcredits", "video_actual_microcredits"}},
+	} {
+		if !tx.Migrator().HasTable(change.entity) {
+			if err := tx.AutoMigrate(change.entity); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, column := range change.columns {
+			if !tx.Migrator().HasColumn(change.entity, column) {
+				if err := tx.Migrator().AddColumn(change.entity, column); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !tx.Migrator().HasTable(&model.RedeemCode{}) {
+		return tx.AutoMigrate(&model.RedeemCode{})
+	}
+	if !tx.Migrator().HasIndex(&model.RedeemCode{}, "idx_redeem_codes_batch_status_user") {
+		return tx.Migrator().CreateIndex(&model.RedeemCode{}, "idx_redeem_codes_batch_status_user")
+	}
+	return nil
+}
+
+func migrateAPILogProtocol(tx *gorm.DB) error {
+	for _, column := range []string{"ProtocolPluginID", "ProtocolPluginName", "ProtocolPluginVersion", "ProtocolProviderID"} {
+		if !tx.Migrator().HasColumn(&model.ApiCallLog{}, column) {
+			if err := tx.Migrator().AddColumn(&model.ApiCallLog{}, column); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func init() {
+	schemaMigrations = append(schemaMigrations, upstreamSchemaMigrations...)
+	sort.Slice(schemaMigrations, func(i, j int) bool { return schemaMigrations[i].version < schemaMigrations[j].version })
 }
 
 func migrateAPILogGenerationContent(tx *gorm.DB) error {
@@ -1464,6 +1564,9 @@ func MigrateSchema(db *gorm.DB) error {
 		if err := normalizeLegacyModelProtocolMigration(tx); err != nil {
 			return err
 		}
+		if err := normalizeLinghuaSchemaMigrationLineage(tx); err != nil {
+			return err
+		}
 		plan, err := migrationsForDatabase(tx)
 		if err != nil {
 			return err
@@ -1512,6 +1615,52 @@ func MigrateSchema(db *gorm.DB) error {
 		return err
 	}
 	return RequireSchemaVersion(db)
+}
+
+func normalizeLinghuaSchemaMigrationLineage(tx *gorm.DB) error {
+	legacy := []struct {
+		from     int64
+		to       int64
+		name     string
+		checksum string
+	}{
+		{113, 120, "drop_obsolete_inspirations", "sha256:drop-obsolete-inspirations-v113-20261126"},
+		{114, 121, "preserve_inspirations_table", "sha256:preserve-inspirations-table-v114-20261126"},
+		{115, 122, "remove_obsolete_legacy_tables", "sha256:remove-obsolete-legacy-tables-v115-20261126"},
+		{116, 123, "normalize_personal_credit_account_ids", "sha256:normalize-personal-credit-account-ids-v116-20261127"},
+		{117, 124, "repair_ecommerce_active_round_schema", "sha256:repair-ecommerce-active-round-schema-v117-20261127"},
+	}
+	for _, item := range legacy {
+		var record schemaMigration
+		err := tx.First(&record, "version = ?", item.from).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("读取旧 Linghua 迁移 %d：%w", item.from, err)
+		}
+		if record.Name != item.name || record.Checksum != item.checksum {
+			continue
+		}
+		var target schemaMigration
+		err = tx.First(&target, "version = ?", item.to).Error
+		if err == nil {
+			return fmt.Errorf("Linghua 迁移版本重排目标 %d 已被占用", item.to)
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("读取 Linghua 迁移重排目标 %d：%w", item.to, err)
+		}
+		result := tx.Model(&schemaMigration{}).
+			Where("version = ? AND name = ? AND checksum = ?", item.from, item.name, item.checksum).
+			Update("version", item.to)
+		if result.Error != nil {
+			return fmt.Errorf("重排 Linghua 迁移 %d 到 %d：%w", item.from, item.to, result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("重排 Linghua 迁移 %d 到 %d 数量不符", item.from, item.to)
+		}
+	}
+	return nil
 }
 
 // relocateLegacyOfficialMigrations recognizes only the complete released local

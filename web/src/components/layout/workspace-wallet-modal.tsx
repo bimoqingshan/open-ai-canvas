@@ -252,6 +252,20 @@ export function WorkspaceWalletModal({
         await payment.start(selectedProduct.id, selectedOption.providerId, selectedOption.method);
     };
 
+    // 定位到某类套餐：滚动到分组，并在当前选中项不属于该类时改选该类第一个可买套餐。
+    const focusProducts = (kind: TopupProductKind) => {
+        setTab("topup");
+        setFocusKind(kind);
+        setFocusToken((value) => value + 1);
+        if (selectedProduct?.kind === kind) return;
+        const next = products.find((item) => item.kind === kind && item.canPurchase);
+        if (next) setSelectedProductId(next.id);
+    };
+
+    const account = wallet?.account;
+    const available = account ? account.availableMicrocredits + (account.imageAvailableMicrocredits || 0) + (account.videoAvailableMicrocredits || 0) : 0;
+    const reserved = account ? account.reservedMicrocredits + (account.imageReservedMicrocredits || 0) + (account.videoReservedMicrocredits || 0) : 0;
+    const hasRestrictedCredits = Boolean(account && ((account.imageAvailableMicrocredits || 0) > 0 || (account.videoAvailableMicrocredits || 0) > 0));
     const totalPages = Math.max(1, Math.ceil((historyWallet?.total || 0) / 20));
 
     return (
@@ -266,7 +280,18 @@ export function WorkspaceWalletModal({
                             {creditsEnabled ? (
                                 <span className="wallet-topup-balance">
                                     <span>{t("shell.account.availableCredits")}</span>
-                                    <b>{wallet ? formatCredits(wallet.account.availableMicrocredits, 6) : "--"}</b>
+                                    <b>{wallet ? formatCredits(available, 6) : "--"}</b>
+                                    <small>
+                                        {hasRestrictedCredits && account
+                                            ? [
+                                                  `通用 ${formatCredits(account.availableMicrocredits, 6)}`,
+                                                  (account.imageAvailableMicrocredits || 0) > 0 ? `仅图片 ${formatCredits(account.imageAvailableMicrocredits || 0, 6)}` : null,
+                                                  (account.videoAvailableMicrocredits || 0) > 0 ? `仅视频 ${formatCredits(account.videoAvailableMicrocredits || 0, 6)}` : null,
+                                              ]
+                                                  .filter(Boolean)
+                                                  .join(" · ")
+                                            : t("account.wallet.reserved", { amount: wallet ? formatCredits(reserved, 6) : "--" })}
+                                    </small>
                                 </span>
                             ) : null}
                         </div>

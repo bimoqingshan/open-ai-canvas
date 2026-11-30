@@ -128,13 +128,16 @@ export const AgentLauncher = memo(function AgentLauncher({
     const showBuiltinPoster = appearanceResolved && !collapsed && appearance.avatarType === "bundle" && !appearance.avatarBundleResourceId && (bundleManifestLoading || media);
     const aspectRatio = live ? 0.75 : bundleManifest ? bundleManifest.width / bundleManifest.height : appearance.avatarType === "bundle" ? 480 / 432 : 1;
     const largeAvatar = live || media || bundleManifestLoading;
-    const inCanvasEditor = Boolean(matchPath("/canvas/:id", workspacePagePath(useLocation().pathname)));
+    const pathname = workspacePagePath(useLocation().pathname);
+    const inCanvasEditor = Boolean(matchPath("/canvas/:id", pathname));
+    // 正文距右边缘 20px，额外留出滚动条和拖动热区。
+    const minRight = matchPath("/admin/channels", pathname) ? 44 : 0;
     // 收起后只留小圆球入口：不加载 Live2D / 动画，也不挡画布。位置以右下角为锚点，收起展开不跳位。
     const keepsAvatarSize = largeAvatar && !collapsed;
     const orbSize = resolveAgentLauncherOrbSize(appearance.avatarHeight);
     const height = collapsed ? AGENT_LAUNCHER_COLLAPSED_SIZE : keepsAvatarSize ? resolveAgentLauncherAvatarHeight(appearance.avatarHeight, aspectRatio, viewport, inCanvasEditor) : orbSize;
     const width = collapsed ? AGENT_LAUNCHER_COLLAPSED_SIZE : keepsAvatarSize ? Math.round(height * aspectRatio) : orbSize;
-    const { position, dragging, handlers } = useAgentLauncherPosition(onOpen, width, height, inCanvasEditor);
+    const { position, dragging, handlers } = useAgentLauncherPosition(onOpen, width, height, inCanvasEditor, minRight);
     const { onClick, onKeyDown, onDoubleClick, ...pointerHandlers } = handlers;
     // 大形象的外框大多是透明像素：外框不接收指针，只有身体热区可点、可拖，透明处的点击落到下面的页面。
     // 键盘聚焦与激活仍在按钮上；小圆球和默认 76px 入口整块可点。
@@ -553,6 +556,8 @@ export function AgentConversation({
     busy,
     activity = "running",
     nodeCount = null,
+    dramaPageLabel,
+    workspacePageLabel,
     onChooseSkill,
     onDraftPrompt,
     approval,
@@ -580,6 +585,8 @@ export function AgentConversation({
     busy: boolean;
     activity?: "submitting" | "queued" | "running" | "stopping";
     nodeCount?: number | null;
+    dramaPageLabel?: string;
+    workspacePageLabel?: string;
     onChooseSkill?: () => void;
     /** 欢迎页的创作入口只填草稿；历史恢复完成前不提供。 */
     onDraftPrompt?: (prompt: string) => void;
@@ -687,7 +694,9 @@ export function AgentConversation({
     return (
         <div className="agent-conversation-frame">
             <div ref={scrollRef} data-agent-conversation className="agent-conversation thin-scrollbar min-h-0 flex-1 overflow-y-auto" onScroll={(event) => syncScrollPosition(event.currentTarget)}>
-                {showWelcome && onDraftPrompt && onChooseSkill ? <AgentWelcome appearance={appearance} nodeCount={nodeCount} onChooseSkill={onChooseSkill} onDraftPrompt={onDraftPrompt} /> : null}
+                {showWelcome && onDraftPrompt && onChooseSkill ? (
+                    <AgentWelcome appearance={appearance} dramaPageLabel={dramaPageLabel} workspacePageLabel={workspacePageLabel} nodeCount={nodeCount} onChooseSkill={onChooseSkill} onDraftPrompt={onDraftPrompt} />
+                ) : null}
                 <div ref={contentRef} className="agent-conversation-messages">
                     {startIndex > 0 ? (
                         <button type="button" className="agent-load-earlier" onClick={() => setVisibleCount((count) => count + 80)}>
@@ -1010,21 +1019,29 @@ export function ApprovalPreviewItemView({ item, theme, onFocusNode }: { item: Re
                   ? "整理"
                   : item.operation === "create_storyboard"
                     ? "创建分镜"
-                    : item.operation === "edit_storyboard" || item.operation === "update_drama_shot"
-                      ? "修改分镜"
-                      : item.operation === "create_character"
-                        ? "创建角色卡"
-                        : item.operation === "plan_step"
-                          ? "计划"
-                          : item.operation === "adopt_drama_media"
-                            ? "采用到短剧"
-                            : item.operation === "build_board"
-                              ? "搭建看板"
-                              : item.operation === "previs_scene_create"
-                                ? "创建场景"
-                                : item.operation === "previs_apply_patch"
-                                  ? "修改场景"
-                                  : "生成";
+                    : item.operation === "page_control"
+                      ? "操作页面"
+                      : item.operation === "update_channel"
+                        ? "修改渠道"
+                        : item.operation === "create_canvas"
+                          ? "新建画布"
+                          : item.operation === "update_drama_settings"
+                            ? "修改制作参数"
+                            : item.operation === "edit_storyboard" || item.operation === "update_drama_shot"
+                              ? "修改分镜"
+                              : item.operation === "create_character"
+                                ? "创建角色卡"
+                                : item.operation === "plan_step"
+                                  ? "计划"
+                                  : item.operation === "adopt_drama_media"
+                                    ? "采用到短剧"
+                                    : item.operation === "build_board"
+                                      ? "搭建看板"
+                                      : item.operation === "previs_scene_create"
+                                        ? "创建场景"
+                                        : item.operation === "previs_apply_patch"
+                                          ? "修改场景"
+                                          : "生成";
     const renderNode = (title: string | undefined, id: string | undefined, typeLabel: string | undefined, role: "source" | "target" | "node") => {
         if (!title) return null;
         const content = (

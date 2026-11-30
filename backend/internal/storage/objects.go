@@ -120,17 +120,21 @@ func GetOSSObjectRange(setting Settings, objectKey string, rangeHeader string) (
 }
 
 func GetOriginObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	return GetOriginObjectRangeContext(context.Background(), setting, objectKey, rangeHeader)
+}
+
+func GetOriginObjectRangeContext(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
 	setting = NormalizeSettings(setting)
 	if usesS3Protocol(setting.Provider) {
-		return GetS3ObjectRange(setting, objectKey, rangeHeader)
+		return getS3ObjectRange(ctx, setting, objectKey, rangeHeader)
 	}
 	if setting.Provider == tencentCOSProvider {
-		return GetCOSObjectRange(setting, objectKey, rangeHeader)
+		return getCOSObjectRange(ctx, setting, objectKey, rangeHeader)
 	}
 	if setting.Provider == qiniuKodoProvider {
-		return GetQiniuObjectRange(setting, objectKey, rangeHeader)
+		return getQiniuObjectRange(ctx, setting, objectKey, rangeHeader)
 	}
-	return GetAliyunOSSObjectRange(setting, objectKey, rangeHeader)
+	return getAliyunOSSObjectRange(ctx, setting, objectKey, rangeHeader)
 }
 
 func getCDNObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
@@ -167,6 +171,10 @@ func getCDNObjectRange(setting Settings, objectKey string, rangeHeader string) (
 }
 
 func GetAliyunOSSObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	return getAliyunOSSObjectRange(context.Background(), setting, objectKey, rangeHeader)
+}
+
+func getAliyunOSSObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
 	setting = NormalizeSettings(setting)
 	req, err := NewOSSRequest(http.MethodGet, setting, objectKey, "", nil)
 	if err != nil {
@@ -175,7 +183,7 @@ func GetAliyunOSSObjectRange(setting Settings, objectKey string, rangeHeader str
 	if rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
 	}
-	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req)
+	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -399,13 +407,17 @@ func putQiniuObject(ctx context.Context, setting Settings, objectKey string, mim
 }
 
 func GetCOSObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	return getCOSObjectRange(context.Background(), setting, objectKey, rangeHeader)
+}
+
+func getCOSObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
 	setting = NormalizeSettings(setting)
 	client, err := NewCOSClient(setting, transferTimeout(setting))
 	if err != nil {
 		return nil, err
 	}
 	options := &cos.ObjectGetOptions{Range: rangeHeader}
-	resp, err := client.Object.Get(context.Background(), objectKey, options)
+	resp, err := client.Object.Get(ctx, objectKey, options)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 			return &ObjectStream{Body: io.NopCloser(bytes.NewReader(nil)), StatusCode: resp.StatusCode, ContentRange: resp.Header.Get("Content-Range"), AcceptRanges: kernel.FirstNonEmpty(resp.Header.Get("Accept-Ranges"), "bytes")}, nil
@@ -416,12 +428,16 @@ func GetCOSObjectRange(setting Settings, objectKey string, rangeHeader string) (
 }
 
 func GetQiniuObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	return getQiniuObjectRange(context.Background(), setting, objectKey, rangeHeader)
+}
+
+func getQiniuObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
 	setting = NormalizeSettings(setting)
 	signedURL, err := SignedQiniuS3ObjectURL(setting, objectKey, time.Now().Add(accessURLTTL(setting)))
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, signedURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signedURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -498,6 +514,16 @@ func SignedQiniuObjectURL(setting Settings, objectKey string, expiresAt time.Tim
 	return qiniuStorage.MakePrivateURLv2(mac, strings.TrimRight(setting.CDNBaseURL, "/"), objectKey, deadline), nil
 }
 
+const maxSigV4PresignTTL = 7 * 24 * time.Hour
+
+func sigV4PresignTTL(signedAt, expiresAt time.Time) time.Duration {
+	ttl := expiresAt.Sub(signedAt)
+	if ttl > maxSigV4PresignTTL {
+		return maxSigV4PresignTTL
+	}
+	return ttl
+}
+
 // SignedQiniuS3ObjectURL 用七牛兼容 S3 的 AWS Signature V4 访问私有空间。
 // 没有绑定域名时，浏览器不直接访问该地址，而是由后端代理读取并返回文件。
 func SignedQiniuS3ObjectURL(setting Settings, objectKey string, expiresAt time.Time) (string, error) {
@@ -531,7 +557,7 @@ func signedQiniuS3ObjectURL(setting Settings, objectKey string, signing objectUR
 	credentialsValue := credentials.NewStaticCredentials(setting.AccessKeyID, setting.AccessKeySecret, "")
 	signer := awsv4.NewSigner(credentialsValue)
 	signedAt := signingTime(signing.SignedAt)
-	if _, err := signer.Presign(req, nil, "s3", region, signing.ExpiresAt.Sub(signedAt), signedAt); err != nil {
+	if _, err := signer.Presign(req, nil, "s3", region, sigV4PresignTTL(signedAt, signing.ExpiresAt), signedAt); err != nil {
 		return "", fmt.Errorf("七牛云 Kodo S3 签名失败：%w", err)
 	}
 	return req.URL.String(), nil

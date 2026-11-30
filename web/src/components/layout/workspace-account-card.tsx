@@ -29,11 +29,18 @@ export function WorkspaceAccountCard({ onWallet, onNavigate, onAccountManagement
     const setThemeMode = useThemeStore((state) => state.setThemeMode);
     const { t } = useTranslation();
     const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-    const { availableMicrocredits, refreshing, refresh } = useWalletBalance(user?.id, creditsEnabled);
+    const { availableMicrocredits, account, refreshing, refresh } = useWalletBalance(user?.id, creditsEnabled);
     const { handleLogout, loggingOut } = useWorkspaceLogout();
     if (!user) return null;
-    const balance = availableMicrocredits === null ? null : (availableMicrocredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+    const formatCompact = (value: number) => (value / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+    const balance = availableMicrocredits === null ? null : formatCompact(availableMicrocredits);
     const loadingBalance = balance === null && refreshing;
+    const poolParts: string[] = [];
+    if (account && ((account.imageAvailableMicrocredits || 0) > 0 || (account.videoAvailableMicrocredits || 0) > 0)) {
+        poolParts.push(`通用 ${formatCompact(account.availableMicrocredits)}`);
+        if ((account.imageAvailableMicrocredits || 0) > 0) poolParts.push(`图片 ${formatCompact(account.imageAvailableMicrocredits || 0)}`);
+        if ((account.videoAvailableMicrocredits || 0) > 0) poolParts.push(`视频 ${formatCompact(account.videoAvailableMicrocredits || 0)}`);
+    }
 
     return (
         <section className="workspace-account-card" aria-label={t("shell.account.region")}>
@@ -65,6 +72,7 @@ export function WorkspaceAccountCard({ onWallet, onNavigate, onAccountManagement
                         <button type="button" onClick={balance === null ? () => void refresh() : onWallet}>
                             {balance === null ? (loadingBalance ? t("nav.sidebar.loading") : t("shell.account.refreshBalance")) : t("shell.account.topup")}
                         </button>
+                        {poolParts.length ? <small className="workspace-account-card-meta">{poolParts.join(" · ")}</small> : null}
                     </div>
                 </div>
             ) : null}
