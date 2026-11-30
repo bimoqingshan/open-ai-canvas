@@ -779,7 +779,7 @@
     white-space: nowrap;
 }
 .ecs-submit.ant-btn {
-    min-width: 96px;
+    min-width: var(--button-height);
 }
 
 /* 本轮流程区：已发送需求、方向选择、方案审阅、进度与错误 */

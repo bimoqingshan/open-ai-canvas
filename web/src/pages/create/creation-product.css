@@ -713,7 +713,8 @@
         gap: var(--button-gap);
         width: auto;
         height: var(--button-height);
-        padding: 0 14px 0 12px;
+        min-width: var(--button-height);
+        padding: 0 10px;
         border-radius: var(--button-radius);
         background: var(--button-primary-bg);
         color: var(--button-primary-fg);

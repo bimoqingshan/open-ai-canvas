@@ -509,12 +509,14 @@ type CreateBannerAnnouncementRequest struct {
 	TitleRuns []model.BannerTitleRun `json:"titleRuns"`
 	// NoticeType 通知类型，决定通知条底色；空值按默认类型（公告）处理。
 	// 图标素材（emoji）内嵌在 TitleRuns 的文本里，不单独存字段。
-	NoticeType string     `json:"noticeType"`
-	Link       string     `json:"link"`
-	Status     string     `json:"status"` // "active" | "disabled"
-	SortOrder  int        `json:"sortOrder"`
-	StartsAt   *time.Time `json:"startsAt"`
-	EndsAt     *time.Time `json:"endsAt"`
+	NoticeType       string     `json:"noticeType"`
+	CustomColor      string     `json:"customColor"`
+	BackgroundEffect string     `json:"backgroundEffect"`
+	Link             string     `json:"link"`
+	Status           string     `json:"status"` // "active" | "disabled"
+	SortOrder        int        `json:"sortOrder"`
+	StartsAt         *time.Time `json:"startsAt"`
+	EndsAt           *time.Time `json:"endsAt"`
 }
 
 type UpdateBannerAnnouncementRequest = CreateBannerAnnouncementRequest
@@ -620,7 +622,7 @@ func normalizeBannerTitleRuns(runs []model.BannerTitleRun) ([]model.BannerTitleR
 		}
 		run.FontFamily = family
 		color := strings.ToUpper(strings.TrimSpace(run.Color))
-		if color != "" && !isBannerTitleHexColor(color) {
+		if color != "" && !isBannerHexColor(color) {
 			return nil, BadAuthRequest("标题颜色需为 #RRGGBB 格式")
 		}
 		run.Color = color
@@ -659,7 +661,7 @@ func equalIntPointer(left *int, right *int) bool {
 	return *left == *right
 }
 
-func isBannerTitleHexColor(value string) bool {
+func isBannerHexColor(value string) bool {
 	if len(value) != 7 || value[0] != '#' {
 		return false
 	}
@@ -708,7 +710,11 @@ func normalizeBannerLink(link string) (string, error) {
 // web/test/banner-notice.test.ts 会读本文件做双向校验。
 // 图标素材（emoji）是普通文本，随 TitleRuns 走，不需要单独白名单。
 var bannerNoticeTypes = map[string]struct{}{
-	"notice": {}, "activity": {}, "update": {}, "warning": {},
+	"notice": {}, "activity": {}, "update": {}, "warning": {}, "custom": {},
+}
+
+var bannerBackgroundEffects = map[string]struct{}{
+	"none": {}, "shimmer": {}, "aurora": {}, "rainbow": {},
 }
 
 const bannerNoticeDefaultType = "notice"
@@ -720,7 +726,29 @@ func normalizeBannerNoticeType(value string) (string, error) {
 		return bannerNoticeDefaultType, nil
 	}
 	if _, ok := bannerNoticeTypes[normalized]; !ok {
-		return "", BadAuthRequest("通知类型无效，仅支持公告、活动、更新或警告")
+		return "", BadAuthRequest("通知类型无效")
+	}
+	return normalized, nil
+}
+
+func normalizeBannerNoticeColor(noticeType string, value string) (string, error) {
+	if noticeType != "custom" {
+		return "", nil
+	}
+	color := strings.ToUpper(strings.TrimSpace(value))
+	if !isBannerHexColor(color) {
+		return "", BadAuthRequest("自定义通知条底色需为 #RRGGBB 格式")
+	}
+	return color, nil
+}
+
+func normalizeBannerBackgroundEffect(value string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	if normalized == "" {
+		return "none", nil
+	}
+	if _, ok := bannerBackgroundEffects[normalized]; !ok {
+		return "", BadAuthRequest("通知横条背景动效无效")
 	}
 	return normalized, nil
 }
@@ -741,6 +769,14 @@ func (s *Service) CreateBannerAnnouncement(actor *model.User, req CreateBannerAn
 	if err != nil {
 		return nil, err
 	}
+	customColor, err := normalizeBannerNoticeColor(noticeType, req.CustomColor)
+	if err != nil {
+		return nil, err
+	}
+	backgroundEffect, err := normalizeBannerBackgroundEffect(req.BackgroundEffect)
+	if err != nil {
+		return nil, err
+	}
 	status := strings.TrimSpace(req.Status)
 	if status != "active" && status != "disabled" {
 		return nil, BadAuthRequest("通知状态无效，仅支持 active 或 disabled")
@@ -750,18 +786,20 @@ func (s *Service) CreateBannerAnnouncement(actor *model.User, req CreateBannerAn
 	}
 	now := time.Now()
 	banner := &model.BannerAnnouncement{
-		ID:         newID(),
-		Title:      title,
-		TitleRuns:  titleRuns,
-		NoticeType: noticeType,
-		Link:       link,
-		Status:     status,
-		SortOrder:  req.SortOrder,
-		StartsAt:   req.StartsAt,
-		EndsAt:     req.EndsAt,
-		CreatedBy:  actor.ID,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:               newID(),
+		Title:            title,
+		TitleRuns:        titleRuns,
+		NoticeType:       noticeType,
+		CustomColor:      customColor,
+		BackgroundEffect: backgroundEffect,
+		Link:             link,
+		Status:           status,
+		SortOrder:        req.SortOrder,
+		StartsAt:         req.StartsAt,
+		EndsAt:           req.EndsAt,
+		CreatedBy:        actor.ID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	if err := s.repo.CreateBannerAnnouncement(banner); err != nil {
 		return nil, err
@@ -792,6 +830,14 @@ func (s *Service) UpdateBannerAnnouncement(actor *model.User, id string, req Upd
 	if err != nil {
 		return nil, err
 	}
+	customColor, err := normalizeBannerNoticeColor(noticeType, req.CustomColor)
+	if err != nil {
+		return nil, err
+	}
+	backgroundEffect, err := normalizeBannerBackgroundEffect(req.BackgroundEffect)
+	if err != nil {
+		return nil, err
+	}
 	status := strings.TrimSpace(req.Status)
 	if status != "active" && status != "disabled" {
 		return nil, BadAuthRequest("通知状态无效，仅支持 active 或 disabled")
@@ -802,6 +848,8 @@ func (s *Service) UpdateBannerAnnouncement(actor *model.User, id string, req Upd
 	banner.Title = title
 	banner.TitleRuns = titleRuns
 	banner.NoticeType = noticeType
+	banner.CustomColor = customColor
+	banner.BackgroundEffect = backgroundEffect
 	banner.Link = link
 	banner.Status = status
 	banner.SortOrder = req.SortOrder

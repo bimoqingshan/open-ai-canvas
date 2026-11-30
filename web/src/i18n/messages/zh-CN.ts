@@ -60,7 +60,7 @@ export const zhCN = {
             history: "创作历史",
             headingTools: "资源与工具",
             headingAssets: "资产与历史",
-            communityHeading: "社区",
+            communityHeading: "灵画社区",
             inspirations: "灵感广场",
             creationWorkshop: "创作工坊",
             learning: "学习广场",

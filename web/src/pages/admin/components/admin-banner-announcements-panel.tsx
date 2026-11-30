@@ -7,8 +7,18 @@ import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { createAdminBanner, deleteAdminBanner, listAdminBanners, updateAdminBanner, type BannerAnnouncement } from "@/services/api/announcements";
-import { BANNER_NOTICE_DEFAULT_TYPE, bannerNoticeTypeLabel, normalizeBannerNoticeType, type BannerNoticeType } from "@/lib/announcements/banner-notice";
-import { bannerAnnouncementBarStyle } from "@/components/layout/banner-announcement-content";
+import {
+    BANNER_BACKGROUND_EFFECTS,
+    BANNER_NOTICE_CUSTOM_DEFAULT_COLOR,
+    BANNER_NOTICE_DEFAULT_TYPE,
+    bannerNoticeTypeLabel,
+    normalizeBannerBackgroundEffect,
+    normalizeBannerNoticeColor,
+    normalizeBannerNoticeType,
+    type BannerBackgroundEffect,
+    type BannerNoticeType,
+} from "@/lib/announcements/banner-notice";
+import { BannerAnnouncementCountdown, bannerAnnouncementBarStyle } from "@/components/layout/banner-announcement-content";
 import { BANNER_TITLE_MAX_CHARS, bannerTitleCharCount, bannerTitlePlainText, normalizeBannerTitleRuns, type BannerTitleRun } from "@/lib/announcements/banner-title";
 import { AdminDataTable } from "./admin-ui";
 import { AdminFieldTag, AdminRecordCell, AdminRecordTime } from "../ui/record";
@@ -18,6 +28,8 @@ import { Select } from "@/components/ui/base/select";
 
 type FormValues = {
     noticeType: BannerNoticeType;
+    customColor?: string;
+    backgroundEffect: BannerBackgroundEffect;
     link?: string;
     status: boolean;
     sortOrder?: number;
@@ -31,6 +43,9 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
     const queryClient = useQueryClient();
     const [form] = Form.useForm<FormValues>();
     const linkValue = Form.useWatch("link", form);
+    const customColorValue = Form.useWatch("customColor", form);
+    const dateRangeValue = Form.useWatch("dateRange", form);
+    const backgroundEffectValue = normalizeBannerBackgroundEffect(Form.useWatch("backgroundEffect", form));
     const [banners, setBanners] = useState<BannerAnnouncement[]>([]);
     const [keyword, setKeyword] = useState("");
     const [status, setStatus] = useState<string>("all");
@@ -75,6 +90,7 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
         form.resetFields();
         form.setFieldsValue({
             noticeType: BANNER_NOTICE_DEFAULT_TYPE,
+            backgroundEffect: "none",
             status: true,
             sortOrder: 0,
         });
@@ -97,6 +113,8 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
         setDirty(false);
         form.setFieldsValue({
             noticeType: type,
+            customColor: type === "custom" ? normalizeBannerNoticeColor(banner.customColor) || BANNER_NOTICE_CUSTOM_DEFAULT_COLOR : undefined,
+            backgroundEffect: normalizeBannerBackgroundEffect(banner.backgroundEffect),
             link: banner.link || undefined,
             status: banner.status === "active",
             sortOrder: banner.sortOrder ?? 0,
@@ -134,11 +152,14 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
 
     const handleToggleStatus = async (banner: BannerAnnouncement, nextStatus: boolean) => {
         try {
+            const noticeType = normalizeBannerNoticeType(banner.noticeType);
             await updateAdminBanner(banner.id, {
                 title: banner.title,
                 // 必须带上样式分段与通知类型：后端更新走显式字段表，漏传会把它们清空。
                 titleRuns: banner.titleRuns,
-                noticeType: normalizeBannerNoticeType(banner.noticeType),
+                noticeType,
+                customColor: noticeType === "custom" ? normalizeBannerNoticeColor(banner.customColor) || BANNER_NOTICE_CUSTOM_DEFAULT_COLOR : undefined,
+                backgroundEffect: normalizeBannerBackgroundEffect(banner.backgroundEffect),
                 link: banner.link,
                 status: nextStatus ? "active" : "disabled",
                 startsAt: banner.startsAt,
@@ -164,15 +185,22 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
             message.error(`通知标题不能超过 ${BANNER_TITLE_MAX_CHARS} 个字符`);
             return;
         }
+        const selectedNoticeType = values.noticeType || noticeType;
+        const customColor = selectedNoticeType === "custom" ? normalizeBannerNoticeColor(values.customColor) : undefined;
+        if (selectedNoticeType === "custom" && !customColor) {
+            message.error("请选择有效的自定义通知条底色");
+            return;
+        }
         setSubmitting(true);
         try {
             const startsAt = values.dateRange?.[0] ? values.dateRange[0].toISOString() : undefined;
             const endsAt = values.dateRange?.[1] ? values.dateRange[1].toISOString() : undefined;
-            const selectedNoticeType = values.noticeType || noticeType;
             const payload = {
                 title: plain,
                 titleRuns: runs,
                 noticeType: selectedNoticeType,
+                customColor,
+                backgroundEffect: normalizeBannerBackgroundEffect(values.backgroundEffect),
                 link: values.link?.trim() || undefined,
                 status: (values.status ? "active" : "disabled") as "active" | "disabled",
                 sortOrder: values.sortOrder || 0,
@@ -212,7 +240,7 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
             width: 92,
             // 用真实底色渲染类型，和前台/预览看到的是同一个 token。
             render: (_, record) => (
-                <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[var(--fs-micro)] font-semibold text-white" style={bannerAnnouncementBarStyle(record.noticeType)}>
+                <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[var(--fs-micro)] font-semibold text-white" style={bannerAnnouncementBarStyle(record.noticeType, record.customColor)}>
                     {bannerNoticeTypeLabel(record.noticeType)}
                 </span>
             ),
@@ -339,15 +367,27 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
                     onFinish={(values) => void handleSubmit(values)}
                     onValuesChange={() => setDirty(true)}
                 >
-                    <Form.Item name="noticeType" label="通知类型" extra="决定通知条底色；浅色 / 深色主题各有一档取值">
+                    <Form.Item name="noticeType" label="通知类型" extra="预设底色随浅色 / 深色主题变化；自定义颜色在两种主题下保持一致">
                         <BannerNoticeTypeSelector
                             value={noticeType}
+                            customColor={customColorValue}
                             onChange={(next) => {
                                 setNoticeType(next);
                                 form.setFieldValue("noticeType", next);
+                                if (next === "custom" && !normalizeBannerNoticeColor(customColorValue)) {
+                                    form.setFieldValue("customColor", BANNER_NOTICE_CUSTOM_DEFAULT_COLOR);
+                                }
+                                setDirty(true);
+                            }}
+                            onCustomColorChange={(color) => {
+                                setNoticeType("custom");
+                                form.setFieldsValue({ noticeType: "custom", customColor: color });
                                 setDirty(true);
                             }}
                         />
+                    </Form.Item>
+                    <Form.Item name="customColor" hidden>
+                        <Input />
                     </Form.Item>
 
                     <Form.Item
@@ -366,10 +406,14 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
                         />
                     </Form.Item>
 
+                    <Form.Item name="backgroundEffect" label="横条背景动效预设" extra="动效覆盖整条通知横幅背景，不改变标题文字；开启减少动态效果后会暂停">
+                        <Select aria-label="横条背景动效预设" options={BANNER_BACKGROUND_EFFECTS.map((effect) => ({ value: effect.key, label: `${effect.label} · ${effect.hint}` }))} />
+                    </Form.Item>
+
                     {/* 预览放在 Form 内但不用 Form.Item：避免 AntD 向非表单控件注入 value/onChange/ref。 */}
                     <div className="mb-6">
                         <div className="mb-2 text-sm text-foreground/85">前台效果预览</div>
-                        <BannerNoticePreview runs={titleRuns} hasLink={Boolean(linkValue?.trim())} noticeType={noticeType} />
+                        <BannerNoticePreview runs={titleRuns} hasLink={Boolean(linkValue?.trim())} noticeType={noticeType} customColor={customColorValue} backgroundEffect={backgroundEffectValue} endsAt={dateRangeValue?.[1]?.toISOString()} />
                     </div>
 
                     <Form.Item name="link" label="跳转链接（可选）" extra="支持 https:// 外链或以 / 开头的站内路径（如 /projects）；留空表示不可点击" rules={[{ max: 500, message: "链接最多 500 字符" }]}>

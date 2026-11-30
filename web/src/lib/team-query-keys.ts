@@ -12,7 +12,7 @@ export function teamIdFromPath(pathname: string): string | undefined {
 }
 
 export function teamCredits(microcredits: number) {
-    return (microcredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+    return (microcredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
 }
 
 export function parseTeamCreditAmount(value: string): number | undefined {

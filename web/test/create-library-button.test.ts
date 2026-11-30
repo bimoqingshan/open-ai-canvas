@@ -28,7 +28,7 @@ describe("creation library button", () => {
         expect(dockStart).toBeGreaterThanOrEqual(0);
         expect(dockEnd).toBeGreaterThan(dockStart);
         const dockSource = compactSource(source.slice(dockStart, dockEnd));
-        const modePickerIndex = dockSource.indexOf("<ModePicker mode={props.mode}");
+        const modePickerIndex = dockSource.indexOf("<CreationModeDropdown mode={props.mode}");
 
         expect(modePickerIndex).toBeGreaterThanOrEqual(0);
         expect(source).not.toContain("creation-composer-mode-row");
@@ -85,7 +85,7 @@ describe("creation library button", () => {
         const source = readCreateWorkspaceSource();
         const styles = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
 
-        expect(source).toContain('import { Reorder, LayoutGroup, motion, useReducedMotion } from "motion/react"');
+        expect(source).toContain('import { Reorder, motion, useReducedMotion } from "motion/react"');
         expect(source).toContain("<Reorder.Group");
         expect(source).toContain('axis="x"');
         expect(source).toContain("values={visibleAttachments}");
@@ -178,7 +178,8 @@ describe("creation homepage default mode", () => {
         expect(source).not.toContain('if (workspaceTeamId && next !== "text") return');
         expect(source).not.toContain('asset.kind === "text" : asset.kind === "image"');
         expect(workspace).toContain("workspaceTeamId ? creationModeItems");
-        expect(workspace).toContain("workspaceTeamId ? <CreationModeDropdown");
+        expect(compactSource(workspace)).toContain('{props.variant === "thread" ? <CreationModeDropdown mode={props.mode} onModeChange={props.onModeChange} /> : null}');
+        expect(workspace).not.toContain("<ModePicker");
         expect(workspace).toContain('resolveModelChannel(props.config, model).scope === "system"');
     });
 });

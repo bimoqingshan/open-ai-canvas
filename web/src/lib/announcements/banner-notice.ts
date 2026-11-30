@@ -8,10 +8,28 @@
  * 本模块只放纯数据与纯函数，不 import 任何组件。
  */
 
-export type BannerNoticeType = "notice" | "activity" | "update" | "warning";
+export type BannerNoticeType = "notice" | "activity" | "update" | "warning" | "custom";
+export type BannerBackgroundEffect = "none" | "shimmer" | "aurora" | "rainbow";
+
+export const BANNER_BACKGROUND_EFFECTS: { key: BannerBackgroundEffect; label: string; hint: string }[] = [
+    { key: "none", label: "无动效", hint: "保持通知横条原有底色" },
+    { key: "shimmer", label: "流光扫过", hint: "白色光带扫过整条通知横幅" },
+    { key: "aurora", label: "极光流彩", hint: "青紫渐变光彩覆盖整条横幅" },
+    { key: "rainbow", label: "彩虹渐变", hint: "多彩渐变光带覆盖整条横幅" },
+];
+
+export function normalizeBannerBackgroundEffect(value?: string | null): BannerBackgroundEffect {
+    return BANNER_BACKGROUND_EFFECTS.some((effect) => effect.key === value) ? (value as BannerBackgroundEffect) : "none";
+}
+
+export function bannerBackgroundEffectClass(value?: string | null) {
+    const effect = normalizeBannerBackgroundEffect(value);
+    return effect === "none" ? "" : `banner-background-effect-${effect}`;
+}
 
 /** 未指定类型时的兜底：平台公告。 */
 export const BANNER_NOTICE_DEFAULT_TYPE: BannerNoticeType = "notice";
+export const BANNER_NOTICE_CUSTOM_DEFAULT_COLOR = "#5C67E2";
 
 export const BANNER_NOTICE_TYPES: {
     key: BannerNoticeType;
@@ -27,15 +45,22 @@ export const BANNER_NOTICE_TYPES: {
 ];
 
 const BANNER_NOTICE_TYPE_KEYS = new Set<string>(BANNER_NOTICE_TYPES.map((item) => item.key));
+const BANNER_NOTICE_CUSTOM_META = {
+    key: "custom",
+    label: "自定义",
+    hint: "选择自己的通知条底色",
+    surfaceVar: "--notice-banner-surface-notice",
+} as const;
 
 /** 未知 / 空类型一律回落到默认类型，通知条不会因为脏数据失去底色。 */
 export function normalizeBannerNoticeType(value?: string | null): BannerNoticeType {
     const raw = (value || "").trim().toLowerCase();
-    return BANNER_NOTICE_TYPE_KEYS.has(raw) ? (raw as BannerNoticeType) : BANNER_NOTICE_DEFAULT_TYPE;
+    return BANNER_NOTICE_TYPE_KEYS.has(raw) || raw === "custom" ? (raw as BannerNoticeType) : BANNER_NOTICE_DEFAULT_TYPE;
 }
 
 export function bannerNoticeTypeMeta(value?: string | null) {
     const key = normalizeBannerNoticeType(value);
+    if (key === "custom") return BANNER_NOTICE_CUSTOM_META;
     return BANNER_NOTICE_TYPES.find((item) => item.key === key) as (typeof BANNER_NOTICE_TYPES)[number];
 }
 
@@ -48,12 +73,20 @@ export function bannerNoticeTypeHint(value?: string | null) {
 }
 
 /** 该类型底色的 CSS 引用（含 var()）；scope 内可被预览容器覆盖成明暗指定档。 */
-export function bannerNoticeSurfaceCSS(value?: string | null) {
+export function normalizeBannerNoticeColor(value?: string | null) {
+    const color = (value || "").trim().toUpperCase();
+    return /^#[0-9A-F]{6}$/.test(color) ? color : "";
+}
+
+export function bannerNoticeSurfaceCSS(value?: string | null, customColor?: string | null) {
+    if (normalizeBannerNoticeType(value) === "custom") {
+        return normalizeBannerNoticeColor(customColor) || `var(${BANNER_NOTICE_CUSTOM_META.surfaceVar})`;
+    }
     return `var(${bannerNoticeTypeMeta(value).surfaceVar})`;
 }
 
 /** 合法类型键，供后端白名单与前端一致性测试使用。 */
-export const BANNER_NOTICE_TYPE_VALUES = BANNER_NOTICE_TYPES.map((item) => item.key);
+export const BANNER_NOTICE_TYPE_VALUES: BannerNoticeType[] = [...BANNER_NOTICE_TYPES.map((item) => item.key), "custom"];
 
 /**
  * 标题可插入的 emoji 图标素材，按用途分组。
@@ -153,9 +186,7 @@ export const BANNER_NOTICE_EMOJI_GROUPS: { key: string; label: string; emoji: { 
 ];
 
 /** 扁平化的 emoji 清单，顺序与分组一致。 */
-export const BANNER_NOTICE_EMOJIS = BANNER_NOTICE_EMOJI_GROUPS.flatMap((group) =>
-    group.emoji.map((item) => ({ ...item, group: group.key, groupLabel: group.label })),
-);
+export const BANNER_NOTICE_EMOJIS = BANNER_NOTICE_EMOJI_GROUPS.flatMap((group) => group.emoji.map((item) => ({ ...item, group: group.key, groupLabel: group.label })));
 
 /** 按关键字过滤（匹配中文名、分组名或字符本身），空关键字返回全量。 */
 export function searchBannerNoticeEmojis(keyword: string) {
@@ -168,12 +199,12 @@ export function searchBannerNoticeEmojis(keyword: string) {
  * 读取指定类型在当前主题下的通知条实底色，避免把设计 token 的色值复制到 TS 里。
  * scope 传后台预览容器可在该容器强制指定的明 / 暗档里取值。
  */
-export function readBannerNoticeSurface(noticeType?: string | null, scope?: HTMLElement | null) {
+export function readBannerNoticeSurface(noticeType?: string | null, scope?: HTMLElement | null, customColor?: string | null) {
     if (typeof window === "undefined") return "";
     const host = scope || window.document.body || window.document.documentElement;
     if (!host) return "";
     const probe = window.document.createElement("span");
-    probe.style.cssText = `position:absolute;left:-9999px;top:-9999px;background-color:${bannerNoticeSurfaceCSS(noticeType)}`;
+    probe.style.cssText = `position:absolute;left:-9999px;top:-9999px;background-color:${bannerNoticeSurfaceCSS(noticeType, customColor)}`;
     host.appendChild(probe);
     const resolved = window.getComputedStyle(probe).backgroundColor;
     probe.remove();

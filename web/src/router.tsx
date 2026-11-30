@@ -240,7 +240,7 @@ const routes: RouteObject[] = [
                     </RequireAuth>
                 ),
                 children: [
-                    { index: true, element: <Navigate to="canvas" replace /> },
+                    { index: true, element: <Navigate to="create" replace /> },
                     { path: "canvas", element: deferred(<CanvasPage />) },
                     { path: "canvas/:id", element: deferred(<CanvasProjectPage />, <CanvasRefreshShell />) },
                     { path: "assets", element: <RequireFeature feature="assetsEnabled">{deferred(<AssetsPage />)}</RequireFeature> },

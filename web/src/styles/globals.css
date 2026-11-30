@@ -362,6 +362,9 @@
     .canvas-connection-draft,
     .canvas-task-progress-shimmer,
     .ai-title-aurora,
+    .banner-background-effect-shimmer::before,
+    .banner-background-effect-aurora::before,
+    .banner-background-effect-rainbow::before,
     .creation-intro-mark,
     .creation-intro-word,
     .creation-intro-signal {
@@ -373,6 +376,9 @@
 .no-motion .canvas-connection-draft,
 .no-motion .canvas-task-progress-shimmer,
 .no-motion .ai-title-aurora,
+.no-motion .banner-background-effect-shimmer::before,
+.no-motion .banner-background-effect-aurora::before,
+.no-motion .banner-background-effect-rainbow::before,
 .no-motion .creation-intro-mark,
 .no-motion .creation-intro-word,
 .no-motion .creation-intro-signal {
@@ -28429,4 +28435,66 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
 .app-user-workspace .app-workspace-credit-mark.is-compact {
     width: 18px;
     height: 18px;
+}
+
+.banner-background-effect {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+}
+
+.banner-background-effect::before {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    content: "";
+    pointer-events: none;
+}
+
+.banner-background-effect-shimmer::before {
+    background: linear-gradient(100deg, transparent 25%, rgb(255 255 255 / 28%) 48%, transparent 72%);
+    background-size: 220% 100%;
+    mix-blend-mode: screen;
+    animation: banner-background-shimmer 2.4s linear infinite;
+}
+
+.banner-background-effect-aurora::before {
+    background: linear-gradient(110deg, rgb(73 255 220 / 28%), rgb(182 103 255 / 42%), rgb(255 105 190 / 32%));
+    background-size: 220% 100%;
+    mix-blend-mode: screen;
+    animation: banner-background-aurora 4.8s ease-in-out infinite alternate;
+}
+
+.banner-background-effect-rainbow::before {
+    background: linear-gradient(100deg, rgb(255 88 148 / 30%), rgb(255 219 101 / 34%), rgb(93 246 211 / 30%), rgb(121 151 255 / 36%), rgb(255 88 148 / 30%));
+    background-size: 240% 100%;
+    mix-blend-mode: screen;
+    animation: banner-background-rainbow 3.8s linear infinite;
+}
+
+@keyframes banner-background-shimmer {
+    from {
+        background-position: 120% 0;
+    }
+    to {
+        background-position: -120% 0;
+    }
+}
+
+@keyframes banner-background-aurora {
+    from {
+        background-position: 0 50%;
+    }
+    to {
+        background-position: 100% 50%;
+    }
+}
+
+@keyframes banner-background-rainbow {
+    from {
+        background-position: 0 50%;
+    }
+    to {
+        background-position: 100% 50%;
+    }
 }

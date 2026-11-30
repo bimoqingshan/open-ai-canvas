@@ -124,9 +124,7 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
                         <ArrowRight size={13} />
                     </a>
                 </nav>
-                <Button className="welcome-header-cta" type="primary" href="/create" icon={<ArrowRight size={16} />} iconPlacement="end">
-                    {t("account.welcome.start")}
-                </Button>
+                <Button className="welcome-header-cta" type="primary" href="/create" aria-label={t("account.welcome.start")} icon={<ArrowRight size={16} />} iconPlacement="end" />
                 <IconButton className="welcome-icon mobile-menu" variant="ghost" size="lg" icon={menu ? X : Menu} aria-label={menu ? t("account.welcome.closeMenu") : t("account.welcome.openMenu")} aria-expanded={menu} onClick={() => setMenu(!menu)} />
             </header>
             <aside className="welcome-look-picker" aria-label={t("account.welcome.lookPicker")}>

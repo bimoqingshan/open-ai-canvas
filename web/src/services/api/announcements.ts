@@ -1,9 +1,10 @@
 import { http, apiBaseURL } from "@/services/api/request";
 import type { RemoteResource } from "@/services/api/resources";
-import type { BannerNoticeType } from "@/lib/announcements/banner-notice";
+import type { BannerBackgroundEffect, BannerNoticeType } from "@/lib/announcements/banner-notice";
 import type { BannerTitleRun } from "@/lib/announcements/banner-title";
 
 export type { BannerTitleRun };
+export type { BannerBackgroundEffect };
 
 export type AnnouncementLevel = "info" | "success" | "warning" | "critical";
 export type AnnouncementStatus = "active" | "closed";
@@ -35,7 +36,6 @@ export type AdminAnnouncementListParams = {
     page?: number;
     pageSize?: number;
 };
-
 
 export function getAnnouncementFeed() {
     return http.get<AnnouncementFeed>("/announcements");
@@ -85,6 +85,9 @@ export type BannerAnnouncement = {
     titleRuns?: BannerTitleRun[];
     /** 通知类型，决定通知条底色；未知值按「公告」处理。 */
     noticeType?: BannerNoticeType;
+    /** 通知类型为 custom 时使用的 #RRGGBB 底色。 */
+    customColor?: string;
+    backgroundEffect?: BannerBackgroundEffect;
     link?: string;
     status: "active" | "disabled";
     sortOrder?: number;
@@ -106,6 +109,8 @@ export type AdminBannerPayload = {
     title: string;
     titleRuns?: BannerTitleRun[];
     noticeType?: BannerNoticeType;
+    customColor?: string;
+    backgroundEffect?: BannerBackgroundEffect;
     link?: string;
     status: "active" | "disabled";
     sortOrder?: number;

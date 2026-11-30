@@ -2713,9 +2713,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                             disabled={submitDisabled || adminBlocked}
                             icon={busyIndicator ? <LoaderCircle className="commerce-planning-spin" size={15} /> : <ArrowUp size={15} />}
                             onClick={() => void requestGenerationConfirmation()}
-                        >
-                            开始创作
-                        </Button>
+                        />
                     </footer>
                 </aside>
             </div>

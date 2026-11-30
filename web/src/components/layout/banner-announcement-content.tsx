@@ -1,8 +1,9 @@
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { bannerNoticeSurfaceCSS } from "@/lib/announcements/banner-notice";
+import { bannerBackgroundEffectClass, bannerNoticeSurfaceCSS } from "@/lib/announcements/banner-notice";
 import { bannerTitleRunStyle, type BannerTitleRun } from "@/lib/announcements/banner-title";
+import { useEffect, useState } from "react";
 
 /**
  * 通知条的展示单元：底色、富文本标题、详情入口。
@@ -13,8 +14,13 @@ import { bannerTitleRunStyle, type BannerTitleRun } from "@/lib/announcements/ba
  */
 
 /** 通知条底色：由通知类型决定，明暗两档交给 token 在各自主题下解析，组件不感知主题。 */
-export function bannerAnnouncementBarStyle(noticeType?: string | null) {
-    return { backgroundColor: bannerNoticeSurfaceCSS(noticeType) };
+export function bannerAnnouncementBarStyle(noticeType?: string | null, customColor?: string | null) {
+    return { backgroundColor: bannerNoticeSurfaceCSS(noticeType, customColor) };
+}
+
+export function bannerAnnouncementBarEffectClass(effect?: string | null) {
+    const effectClass = bannerBackgroundEffectClass(effect);
+    return effectClass ? `banner-background-effect ${effectClass}` : "";
 }
 
 /** 「详情 ›」入口；仅在通知可点击时由调用方渲染。 */
@@ -41,15 +47,54 @@ export function BannerAnnouncementTitle({ runs, fallbackText }: { runs?: BannerT
             {runs.map((run, index) => {
                 const style = bannerTitleRunStyle(run);
                 return (
-                    <span
-                        key={`${index}:${run.text}`}
-                        style={style}
-                        className={!run.color ? "text-white" : undefined}
-                    >
+                    <span key={`${index}:${run.text}`} style={style} className={!run.color ? "text-white" : undefined}>
                         {run.text}
                     </span>
                 );
             })}
         </>
+    );
+}
+
+/** 有截止时间时展示日、时、分、秒；截止后自动收起。 */
+export function BannerAnnouncementCountdown({ endsAt }: { endsAt?: string | null }) {
+    const [now, setNow] = useState(() => Date.now());
+
+    useEffect(() => {
+        const deadline = endsAt ? Date.parse(endsAt) : NaN;
+        if (!Number.isFinite(deadline)) return;
+        setNow(Date.now());
+        const timer = window.setInterval(() => {
+            const current = Date.now();
+            setNow(current);
+            if (current >= deadline) window.clearInterval(timer);
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [endsAt]);
+
+    const deadline = endsAt ? Date.parse(endsAt) : NaN;
+    const remainingSeconds = Number.isFinite(deadline) ? Math.ceil((deadline - now) / 1000) : 0;
+    if (remainingSeconds <= 0) return null;
+
+    const days = Math.floor(remainingSeconds / 86_400);
+    const hours = Math.floor((remainingSeconds % 86_400) / 3_600);
+    const minutes = Math.floor((remainingSeconds % 3_600) / 60);
+    const seconds = remainingSeconds % 60;
+    const values = [String(days).padStart(2, "0"), ...[hours, minutes, seconds].map((value) => String(value).padStart(2, "0"))];
+    return (
+        <span className="flex shrink-0 items-center gap-1 font-mono text-[var(--fs-label)] font-bold tabular-nums" aria-label={`距通知截止还有 ${days} 天 ${hours} 小时 ${minutes} 分 ${seconds} 秒`}>
+            {values.map((value, index) => (
+                <span key={index} className="flex items-center gap-1">
+                    {index > 0 ? (
+                        <span aria-hidden="true" className="opacity-80">
+                            :
+                        </span>
+                    ) : null}
+                    <span aria-hidden="true" className="rounded bg-white px-1 py-0.5 text-black">
+                        {value}
+                    </span>
+                </span>
+            ))}
+        </span>
     );
 }

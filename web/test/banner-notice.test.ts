@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+    BANNER_BACKGROUND_EFFECTS,
+    BANNER_NOTICE_CUSTOM_DEFAULT_COLOR,
     BANNER_NOTICE_DEFAULT_TYPE,
     BANNER_NOTICE_EMOJI_GROUPS,
     BANNER_NOTICE_EMOJIS,
@@ -8,6 +10,8 @@ import {
     BANNER_NOTICE_TYPES,
     bannerNoticeSurfaceCSS,
     bannerNoticeTypeLabel,
+    normalizeBannerNoticeColor,
+    normalizeBannerBackgroundEffect,
     normalizeBannerNoticeType,
     searchBannerNoticeEmojis,
 } from "@/lib/announcements/banner-notice";
@@ -33,6 +37,15 @@ describe("通知类型", () => {
         expect(normalizeBannerNoticeType("")).toBe(BANNER_NOTICE_DEFAULT_TYPE);
         expect(normalizeBannerNoticeType("rainbow")).toBe(BANNER_NOTICE_DEFAULT_TYPE);
         expect(normalizeBannerNoticeType(" ACTIVITY ")).toBe("activity");
+    });
+
+    test("自定义类型使用经过规范化的用户颜色，其他输入回落到默认底色", () => {
+        expect(normalizeBannerNoticeType("custom")).toBe("custom");
+        expect(normalizeBannerNoticeColor(" #a1b2c3 ")).toBe("#A1B2C3");
+        expect(normalizeBannerNoticeColor("#FFF")).toBe("");
+        expect(bannerNoticeSurfaceCSS("custom", "#A1B2C3")).toBe("#A1B2C3");
+        expect(bannerNoticeSurfaceCSS("custom", "invalid")).toBe(`var(--notice-banner-surface-notice)`);
+        expect(BANNER_NOTICE_CUSTOM_DEFAULT_COLOR).toBe("#5C67E2");
     });
 
     test("每种类型都有中文名与独立的底色 token", () => {
@@ -80,11 +93,7 @@ describe("emoji 图标素材库", () => {
     test("emoji 是普通文本：标题纯文本拼接函数必须原样保留它", async () => {
         // 防止未来有人给 run.text 做字符过滤，把 emoji 丢掉。
         const { bannerTitlePlainText } = await import("@/lib/announcements/banner-title");
-        const runs = [
-            { text: "🔥", fontSize: 20 },
-            { text: "限时", color: "#FFE58F" },
-            { text: "大促" },
-        ];
+        const runs = [{ text: "🔥", fontSize: 20 }, { text: "限时", color: "#FFE58F" }, { text: "大促" }];
         expect(bannerTitlePlainText(runs as never)).toBe("🔥限时大促");
     });
 });
@@ -100,12 +109,16 @@ describe("与后端白名单保持一致", () => {
         expect(goSource).toContain(`bannerNoticeDefaultType = "${BANNER_NOTICE_DEFAULT_TYPE}"`);
     });
 
+    test("横条背景动效预置与后端白名单一致，未知值安全回落为无动效", async () => {
+        const goSource = await readSource("../../backend/internal/app/announcement.go");
+        expect(new Set(goMapKeys(goSource, "bannerBackgroundEffects"))).toEqual(new Set(BANNER_BACKGROUND_EFFECTS.map((effect) => effect.key)));
+        expect(normalizeBannerBackgroundEffect(undefined)).toBe("none");
+        expect(normalizeBannerBackgroundEffect("not-a-preset")).toBe("none");
+        expect(normalizeBannerBackgroundEffect("shimmer")).toBe("shimmer");
+    });
+
     test("后端不保存独立图标字段：emoji 必须内嵌在标题分段里", async () => {
-        const [goModel, goApp, goRepo] = await Promise.all([
-            readSource("../../backend/internal/model/models_project.go"),
-            readSource("../../backend/internal/app/announcement.go"),
-            readSource("../../backend/internal/repository/announcement.go"),
-        ]);
+        const [goModel, goApp, goRepo] = await Promise.all([readSource("../../backend/internal/model/models_project.go"), readSource("../../backend/internal/app/announcement.go"), readSource("../../backend/internal/repository/announcement.go")]);
         // 防止 icon 字段被加回来却没人维护白名单：图标的存储形态就是 TitleRuns 的文本。
         expect(goModel).not.toMatch(/\bIcon\s+string/);
         expect(goApp).not.toContain("normalizeBannerIcon");

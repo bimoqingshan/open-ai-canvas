@@ -580,7 +580,11 @@ func TestBannerAnnouncementNoticeType(t *testing.T) {
 
 	// 边界：全部合法取值都必须被接受，否则后台选了却被静默丢弃。
 	for value := range bannerNoticeTypes {
-		created, err := svc.CreateBannerAnnouncement(admin, CreateBannerAnnouncementRequest{Title: "类型 " + value, NoticeType: value, Status: "active"})
+		req := CreateBannerAnnouncementRequest{Title: "类型 " + value, NoticeType: value, Status: "active"}
+		if value == "custom" {
+			req.CustomColor = "#5C67E2"
+		}
+		created, err := svc.CreateBannerAnnouncement(admin, req)
 		if err != nil {
 			t.Fatalf("notice type %q should be accepted: %v", value, err)
 		}
@@ -596,6 +600,65 @@ func TestBannerAnnouncementNoticeType(t *testing.T) {
 	}
 	if normalized.NoticeType != "activity" {
 		t.Fatalf("normalized = %+v", normalized)
+	}
+}
+
+func TestBannerAnnouncementCustomColor(t *testing.T) {
+	svc, _ := newAnnouncementImageTestService(t)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+
+	banner, err := svc.CreateBannerAnnouncement(admin, CreateBannerAnnouncementRequest{
+		Title: "自定义底色", NoticeType: "custom", CustomColor: " #a1B2c3 ", Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if banner.NoticeType != "custom" || banner.CustomColor != "#A1B2C3" {
+		t.Fatalf("custom color was not normalized: %+v", banner)
+	}
+	stored, err := svc.repo.BannerAnnouncement(banner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.CustomColor != "#A1B2C3" {
+		t.Fatalf("custom color did not survive storage: %+v", stored)
+	}
+
+	updated, err := svc.UpdateBannerAnnouncement(admin, banner.ID, UpdateBannerAnnouncementRequest{
+		Title: "修改自定义色", NoticeType: "custom", CustomColor: "#334455", Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err = svc.repo.BannerAnnouncement(banner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.CustomColor != "#334455" || stored.CustomColor != "#334455" {
+		t.Fatalf("custom color did not survive update: updated=%q stored=%q", updated.CustomColor, stored.CustomColor)
+	}
+
+	updated, err = svc.UpdateBannerAnnouncement(admin, banner.ID, UpdateBannerAnnouncementRequest{
+		Title: "改回活动色", NoticeType: "activity", CustomColor: "#FFFFFF", Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.CustomColor != "" {
+		t.Fatalf("preset type retained an unused custom color: %q", updated.CustomColor)
+	}
+	if _, err := svc.UpdateBannerAnnouncement(admin, banner.ID, UpdateBannerAnnouncementRequest{
+		Title: "无效更新", NoticeType: "custom", CustomColor: "#FFF", Status: "active",
+	}); err == nil {
+		t.Fatal("update with invalid custom color should be rejected")
+	}
+
+	for _, value := range []string{"", "red", "#FFF", "#112233; color:red"} {
+		if _, err := svc.CreateBannerAnnouncement(admin, CreateBannerAnnouncementRequest{
+			Title: "无效自定义底色", NoticeType: "custom", CustomColor: value, Status: "active",
+		}); err == nil {
+			t.Fatalf("custom color %q should be rejected", value)
+		}
 	}
 }
 
@@ -623,6 +686,45 @@ func TestBannerAnnouncementRejectsUnknownNoticeType(t *testing.T) {
 	}
 	if _, err := svc.UpdateBannerAnnouncement(admin, created.ID, UpdateBannerAnnouncementRequest{Title: "改坏", NoticeType: "rainbow", Status: "active"}); err == nil {
 		t.Fatal("update with unknown notice type should be rejected")
+	}
+}
+
+func TestBannerAnnouncementBackgroundEffect(t *testing.T) {
+	svc, _ := newAnnouncementImageTestService(t)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+
+	defaultBanner, err := svc.CreateBannerAnnouncement(admin, CreateBannerAnnouncementRequest{Title: "默认动效", Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaultBanner.BackgroundEffect != "none" {
+		t.Fatalf("default backgroundEffect = %q, want none", defaultBanner.BackgroundEffect)
+	}
+
+	for effect := range bannerBackgroundEffects {
+		created, err := svc.CreateBannerAnnouncement(admin, CreateBannerAnnouncementRequest{Title: "横条背景动效 " + effect, BackgroundEffect: effect, Status: "active"})
+		if err != nil {
+			t.Fatalf("title effect %q should be accepted: %v", effect, err)
+		}
+		if created.BackgroundEffect != effect {
+			t.Fatalf("background effect %q normalized to %q", effect, created.BackgroundEffect)
+		}
+	}
+
+	updated, err := svc.UpdateBannerAnnouncement(admin, defaultBanner.ID, UpdateBannerAnnouncementRequest{Title: "更新动效", BackgroundEffect: "aurora", Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := svc.repo.BannerAnnouncement(defaultBanner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.BackgroundEffect != "aurora" || stored.BackgroundEffect != "aurora" {
+		t.Fatalf("background effect did not survive update: updated=%q stored=%q", updated.BackgroundEffect, stored.BackgroundEffect)
+	}
+
+	if _, err := svc.CreateBannerAnnouncement(admin, CreateBannerAnnouncementRequest{Title: "无效动效", BackgroundEffect: "url(javascript:alert(1))", Status: "active"}); err == nil {
+		t.Fatal("unknown background effect should be rejected")
 	}
 }
 

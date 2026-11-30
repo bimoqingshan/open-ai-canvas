@@ -655,6 +655,114 @@ func TestMigrateSchemaV22AddsBannerAnnouncementNoticeType(t *testing.T) {
 	}
 }
 
+func TestMigrateSchemaV125AddsBannerAnnouncementTitleEffect(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-banner-title-effect-v125?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasColumn(&model.BannerAnnouncement{}, "title_effect") {
+		t.Fatal("v125 migration did not add banner_announcements.title_effect")
+	}
+	legacy := &model.BannerAnnouncement{ID: "legacy-banner-v124", Title: "旧库通知", Status: "active"}
+	if err := db.Create(legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropColumn(&model.BannerAnnouncement{}, "title_effect"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 125).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v124: %v", err)
+	}
+	if !db.Migrator().HasColumn(&model.BannerAnnouncement{}, "title_effect") {
+		t.Fatal("v125 upgrade did not restore banner_announcements.title_effect")
+	}
+	var stored model.BannerAnnouncement
+	if err := db.First(&stored, "id = ?", "legacy-banner-v124").Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Title != "旧库通知" {
+		t.Fatalf("legacy banner lost during upgrade: %+v", stored)
+	}
+}
+
+func TestMigrateSchemaV127AddsBannerAnnouncementBackgroundEffect(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-banner-background-effect-v127?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasColumn(&model.BannerAnnouncement{}, "background_effect") {
+		t.Fatal("v127 migration did not add banner_announcements.background_effect")
+	}
+	legacy := &model.BannerAnnouncement{ID: "legacy-banner-v126", Title: "旧库通知", TitleEffect: "aurora", Status: "active"}
+	if err := db.Create(legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropColumn(&model.BannerAnnouncement{}, "background_effect"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 127).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v126: %v", err)
+	}
+	if !db.Migrator().HasColumn(&model.BannerAnnouncement{}, "background_effect") {
+		t.Fatal("v127 upgrade did not restore banner_announcements.background_effect")
+	}
+	var stored model.BannerAnnouncement
+	if err := db.First(&stored, "id = ?", "legacy-banner-v126").Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Title != "旧库通知" || stored.BackgroundEffect != "aurora" {
+		t.Fatalf("legacy banner lost during upgrade: %+v", stored)
+	}
+}
+
+func TestMigrateSchemaV126AddsBannerAnnouncementCustomColor(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-banner-custom-color-v126?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasColumn(&model.BannerAnnouncement{}, "custom_color") {
+		t.Fatal("v126 migration did not add banner_announcements.custom_color")
+	}
+	legacy := &model.BannerAnnouncement{ID: "legacy-banner-v125", Title: "旧库通知", Status: "active"}
+	if err := db.Create(legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropColumn(&model.BannerAnnouncement{}, "custom_color"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 126).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v125: %v", err)
+	}
+	if !db.Migrator().HasColumn(&model.BannerAnnouncement{}, "custom_color") {
+		t.Fatal("v126 upgrade did not restore banner_announcements.custom_color")
+	}
+	var stored model.BannerAnnouncement
+	if err := db.First(&stored, "id = ?", "legacy-banner-v125").Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Title != "旧库通知" {
+		t.Fatalf("legacy banner lost during upgrade: %+v", stored)
+	}
+}
+
 func TestMigrateSchemaV23BackfillsCanvasRevisions(t *testing.T) {
 	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-canvas-revisions-v23?mode=memory&cache=shared"})
 	if err != nil {

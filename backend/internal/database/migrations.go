@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 124
+const CurrentSchemaVersion int64 = 127
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -392,6 +392,32 @@ var schemaMigrations = []migration{
 	{version: 122, name: "remove_obsolete_legacy_tables", checksum: "sha256:remove-obsolete-legacy-tables-v115-20261126", apply: removeObsoleteLegacyTables},
 	{version: 123, name: "normalize_personal_credit_account_ids", checksum: "sha256:normalize-personal-credit-account-ids-v116-20261127", apply: migratePersonalCreditAccountIDs},
 	{version: 124, name: "repair_ecommerce_active_round_schema", checksum: "sha256:repair-ecommerce-active-round-schema-v117-20261127", apply: migrateEcommerceActiveRoundID},
+	{version: 125, name: "banner_announcement_title_effect", checksum: "sha256:banner-announcement-title-effect-v125-20261130", apply: func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&model.BannerAnnouncement{}, "TitleEffect") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.BannerAnnouncement{}, "TitleEffect")
+	}},
+	{version: 126, name: "banner_announcement_custom_color", checksum: "sha256:banner-announcement-custom-color-v126-20261130", apply: func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&model.BannerAnnouncement{}, "CustomColor") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.BannerAnnouncement{}, "CustomColor")
+	}},
+	{version: 127, name: "banner_announcement_background_effect", checksum: "sha256:banner-announcement-background-effect-v127-20261130", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasColumn(&model.BannerAnnouncement{}, "BackgroundEffect") {
+			if err := tx.Migrator().AddColumn(&model.BannerAnnouncement{}, "BackgroundEffect"); err != nil {
+				return err
+			}
+		}
+		if !tx.Migrator().HasColumn(&model.BannerAnnouncement{}, "TitleEffect") {
+			return nil
+		}
+		return tx.Model(&model.BannerAnnouncement{}).
+			Where("title_effect IN ?", []string{"none", "shimmer", "aurora", "rainbow"}).
+			Where("background_effect IS NULL OR background_effect = ?", "").
+			Update("background_effect", gorm.Expr("title_effect")).Error
+	}},
 }
 
 func migrateEcommerceActiveRoundID(tx *gorm.DB) error {

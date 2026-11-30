@@ -8,7 +8,7 @@ import { Button, Dropdown, Popover } from "antd";
 import { useTranslation } from "react-i18next";
 import { useWorkspaceTopBarMount } from "@/components/layout/workspace-top-bar-extension";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { Reorder, LayoutGroup, motion, useReducedMotion } from "motion/react";
+import { Reorder, motion, useReducedMotion } from "motion/react";
 import type { Transition } from "motion/react";
 import type { ThinkingLevel, ThinkingRequest } from "@/lib/text-thinking";
 import { ThinkingLevelSlider } from "@/components/thinking-level-slider";
@@ -21,7 +21,6 @@ import { VoiceRecordingButton } from "@/components/conversation/voice-recording-
 import { HoverBorderGradient } from "@/components/ui/aceternity/hover-border-gradient";
 import { SpotlightSurface } from "@/components/ui/aceternity/spotlight-surface";
 import { ModelPicker } from "@/components/model-picker";
-import { aceternityMotion } from "@/lib/aceternity-motion";
 import { CreditSymbol, requestCreditCost } from "@/constant/credits";
 import { AudioSettingsPanel } from "@/components/audio-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -617,7 +616,7 @@ export function CreationComposer(props: ComposerProps) {
             <footer className="creation-chat-dock">
                 <div className="creation-chat-controls">
                     {props.variant === "empty" && props.modePicker ? props.modePicker : null}
-                    {props.variant === "thread" ? workspaceTeamId ? <CreationModeDropdown mode={props.mode} onModeChange={props.onModeChange} /> : <ModePicker mode={props.mode} onModeChange={props.onModeChange} /> : null}
+                    {props.variant === "thread" ? <CreationModeDropdown mode={props.mode} onModeChange={props.onModeChange} /> : null}
                     {referencesSupported && !props.attachments.length ? (
                         <Tooltip title={addReferenceLabel}>
                             <button type="button" className="creation-chat-control" onClick={props.onOpenLibrary} disabled={interactionBusy || !canAddMoreReferences} aria-label={addReferenceLabel}>
@@ -716,7 +715,7 @@ export function CreationComposer(props: ComposerProps) {
                     ) : null}
                     <span className="creation-submit-action" aria-hidden>
                         {showWorkingSpinner ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-                        <span>{showWorkingSpinner ? t("create.composer.generating") : t("create.composer.startCreating")}</span>
+                        {showWorkingSpinner ? <span>{t("create.composer.generating")}</span> : null}
                     </span>
                 </Button>
             </footer>
@@ -878,28 +877,6 @@ function CreationModeFolderWing({ side }: { side: "start" | "end" }) {
             <path d="M30 0H28C14 0 14 48 0 48H30Z" />
         </svg>
     );
-}
-
-function CreationModeTabs({ mode, onModeChange, orientation = "horizontal" }: { mode: CreationMode; onModeChange: (mode: CreationMode) => void; orientation?: "horizontal" | "vertical" }) {
-    const reducedMotion = useReducedMotion();
-    const indicator = (pressed: boolean) => (pressed ? <motion.span layoutId={`creation-mode-indicator-${orientation}`} className="creation-mode-indicator" aria-hidden transition={reducedMotion ? { duration: 0 } : aceternityMotion.spring.dock} /> : null);
-    return (
-        <LayoutGroup id={`creation-mode-tabs-${orientation}`}>
-            <div className="creation-mode-tabs" role="group" aria-label="创作模式" data-active-mode={mode} data-orientation={orientation} style={{ gridTemplateColumns: orientation === "vertical" ? "minmax(0, 1fr)" : "repeat(4, minmax(0, 1fr))" }}>
-                {creationModeItems.map((item) => (
-                    <button key={item.mode} type="button" className="creation-mode-button" data-mode={item.mode} aria-pressed={item.mode === mode} aria-label={`${item.label}生成`} onClick={() => onModeChange(item.mode)}>
-                        {indicator(item.mode === mode)}
-                        {item.icon}
-                        <span>{item.label}</span>
-                    </button>
-                ))}
-            </div>
-        </LayoutGroup>
-    );
-}
-
-function ModePicker({ mode, onModeChange }: { mode: CreationMode; onModeChange: (mode: CreationMode) => void }) {
-    return <CreationModeTabs mode={mode} onModeChange={onModeChange} />;
 }
 
 function GenerationSettingsMenu(props: ComposerProps) {

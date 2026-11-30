@@ -350,7 +350,7 @@ test("banner announcement editor keeps title styles through edit, save and statu
     expect(panel).toContain("titleRuns: banner.titleRuns");
     expect(panel).toContain("titleRuns: runs");
     expect(panel).toContain("noticeType: selectedNoticeType");
-    expect(panel).toContain("noticeType: normalizeBannerNoticeType(banner.noticeType)");
+    expect(panel).toContain("const noticeType = normalizeBannerNoticeType(banner.noticeType)");
     // 编辑入口不能被新建信号重置：父级 createOpen 消费后立即复位，编辑路径不再写回该标志。
     expect(panel).toContain("onCreateOpenChange(false)");
     expect(panel).toContain('setDialog({ mode: "edit", banner })');
@@ -363,9 +363,10 @@ test("banner announcement editor keeps title styles through edit, save and statu
     expect(panel).toContain("<AdminModal");
     expect(panel).not.toContain("<Modal");
     // 非表单控件不能放进 Form.Item（会被注入 value/onChange/ref）。
-    expect(panel).toContain("<BannerNoticePreview runs={titleRuns} hasLink={Boolean(linkValue?.trim())} noticeType={noticeType} />");
-    // 通知类型在后台要有独立入口；emoji 图标不设独立字段，经编辑器「图标」按钮插入。
+    expect(panel).toContain("customColor={customColorValue}");
     expect(panel).toContain("<BannerNoticeTypeSelector");
+    expect(panel).toContain("onCustomColorChange");
+    // 通知类型在后台要有独立入口；emoji 图标不设独立字段，经编辑器「图标」按钮插入。
     expect(panel).not.toContain("BannerNoticeIconPicker");
     expect(panel).not.toContain("normalizeBannerNoticeIcon");
 
@@ -379,12 +380,16 @@ test("banner announcement editor keeps title styles through edit, save and statu
     expect(editorSource).toContain("insertContent(emoji)");
     expect(editorSource).not.toContain("BannerAnnouncementIcon");
     // 预览必须走前台同一份展示单元，否则「预览即前台」不成立。
-    expect(editorSource).toContain("bannerAnnouncementBarStyle(noticeType)");
+    expect(editorSource).toContain("bannerAnnouncementBarStyle(noticeType, customColor)");
+    expect(editorSource).toContain("bannerAnnouncementBarEffectClass(backgroundEffect)");
+    expect(editorSource).not.toContain("BannerAnnouncementTitleEffect");
 
     // 前台通知条必须按分段渲染，不能退回纯文本；底色来自当前通知的类型，标题前不再有固定图标。
     expect(sliderSource).toContain("BannerAnnouncementTitle");
     expect(sliderSource).toContain("currentBanner.titleRuns");
-    expect(slider).toContain("bannerAnnouncementBarStyle(currentBanner.noticeType)");
+    expect(slider).toContain("bannerAnnouncementBarStyle(currentBanner.noticeType, currentBanner.customColor)");
+    expect(slider).toContain("bannerAnnouncementBarEffectClass(currentBanner.backgroundEffect)");
+    expect(slider).not.toContain("BannerAnnouncementTitleEffect");
     expect(slider).not.toContain("BannerAnnouncementIcon");
     expect(slider).not.toContain("notice-banner-surface");
 

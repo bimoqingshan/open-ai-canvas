@@ -11247,6 +11247,28 @@ html[data-magicui-theme-vt="active"] .admin-shell * {
     background: var(--control-selected-bg);
 }
 
+.admin-banner-type-custom-card {
+    position: relative;
+    min-width: 0;
+}
+
+.admin-banner-type-custom-card > .admin-banner-type-card {
+    width: 100%;
+    height: 100%;
+    padding-right: 36px;
+}
+
+.admin-banner-type-custom-card .admin-banner-type-card-preview {
+    padding-right: 30px;
+}
+
+.admin-banner-type-custom-picker {
+    position: absolute;
+    right: 16px;
+    bottom: 14px;
+    z-index: 1;
+}
+
 .admin-banner-type-card:focus-visible {
     outline: 1px solid color-mix(in srgb, var(--ring) 62%, transparent);
     outline-offset: 1px;

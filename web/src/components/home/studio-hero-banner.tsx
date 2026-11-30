@@ -144,12 +144,12 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
         );
         if (external)
             return (
-                <a className={className} href={href} target="_blank" rel="noopener noreferrer">
+                <a className={className} href={href} target="_blank" rel="noopener noreferrer" aria-label={label}>
                     {content}
                 </a>
             );
         return (
-            <Link className={className} to={href}>
+            <Link className={className} to={href} aria-label={label}>
                 {content}
             </Link>
         );
@@ -195,6 +195,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                     onSelect(index);
                 }}
                 onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
                     if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
                         onSelect(index);
@@ -214,7 +215,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                     <span className="home-hero__eyebrow">{isMain ? t("create.home.heroCanvas") : variant === "banner" ? t("create.home.heroEvent") : t("create.home.heroTutorial")}</span>
                     <h1>{item.title}</h1>
                     <p>{item.description}</p>
-                    {isMain && (itemHasDetail || item.actionLabel) ? (
+                    {itemHasDetail || item.actionLabel ? (
                         itemHasDetail ? (
                             <button
                                 className="home-hero__action"
@@ -254,16 +255,6 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                     if (event.key === "ArrowRight") primaryCarousel.select(primaryCarousel.currentIndex + 1);
                 }}
             >
-                <header className="home-hero__heading">
-                    <div className="home-hero__heading-copy">
-                        <h2>{t("create.home.heroTitle")}</h2>
-                        <span>{t("create.home.heroSubtitle")}</span>
-                    </div>
-                    <Link className="home-section-link" to="/create">
-                        {t("create.home.heroLearn")}
-                        <ArrowRight aria-hidden="true" />
-                    </Link>
-                </header>
                 <div className="home-hero__mosaic" role="list" aria-label={t("create.home.heroSectionLabel")}>
                     {primarySlide ? renderMosaicCard(primarySlide, primaryCarousel.currentIndex, "main", primarySlide.id, primaryCarousel.select) : null}
                     <div className="home-hero__mosaic-side">
