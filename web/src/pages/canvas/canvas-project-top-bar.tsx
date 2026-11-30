@@ -1,7 +1,7 @@
 import { workspacePath } from "@/lib/workspace-routes";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router";
-import { ChevronDown, Clapperboard, CloudDownload, CopyPlus, Focus, FolderKanban, FolderTree, Home, LayoutGrid, Workflow, LoaderCircle, PanelsLeftBottom, Pencil, Plus, Redo2, Save, Search, Share2, Trash2, Undo2, Upload } from "lucide-react";
+import { ChevronDown, Clapperboard, CloudDownload, CopyPlus, Focus, FolderKanban, FolderTree, Home, ImagePlus, LayoutGrid, Workflow, LoaderCircle, PanelsLeftBottom, Pencil, Plus, Redo2, Save, Search, Share2, Trash2, Undo2, Upload } from "lucide-react";
 import { Button, Dropdown } from "antd";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 
@@ -40,6 +40,7 @@ type CanvasProjectHeadingProps = {
     onRedo: () => void;
     onImportLibTV: () => void;
     onImportTapNow: () => void;
+    onImportJimeng: () => void;
     syncIcon?: ReactNode;
     onOpenSearch: () => void;
     /** kind=drama 表示关联的是自动制作短剧，链接回短剧制作台。 */
@@ -75,6 +76,7 @@ export function CanvasProjectHeading({
     onRedo,
     onImportLibTV,
     onImportTapNow,
+    onImportJimeng,
     syncIcon,
     onOpenSearch,
     projectContext,
@@ -124,6 +126,7 @@ export function CanvasProjectHeading({
                                     children: [
                                         { key: "libtv", icon: <CopyPlus className="size-4" />, label: "导入 LibTV 画布", onClick: onImportLibTV },
                                         { key: "tapnow", icon: <CloudDownload className="size-4" />, label: "导入 TapNow 画布", onClick: onImportTapNow },
+                                        { key: "jimeng", icon: <ImagePlus className="size-4" />, label: "导入即梦画布", onClick: onImportJimeng },
                                     ],
                                 },
                                 { key: "search", icon: <Search className="size-4" />, label: <MenuLabel text="搜索节点" shortcut="⌘ F" />, onClick: onOpenSearch },
