@@ -11,6 +11,7 @@ import { WorkspaceTopBarExtensionProvider } from "@/components/layout/workspace-
 import { WorkspaceStorageLimitNotice } from "@/components/layout/workspace-storage-limit-notice";
 import { WorkspaceWalletHost } from "@/components/layout/workspace-wallet-modal";
 import { GenerationSuccessNotifier } from "@/components/layout/generation-success-notifier";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useWorkspaceDocumentTitle } from "@/hooks/use-workspace-document-title";
 import { cn } from "@/lib/utils";
 import { isSpatialWorkbenchPath, workspacePagePath } from "@/lib/workspace-routes";
@@ -21,6 +22,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const { t } = useTranslation();
     const { pathname, search } = useLocation();
     const navigate = useNavigate();
+    const mobileViewport = useMediaQuery("(width < 1024px)");
     const [mobileSidebarExpanded, setMobileSidebarExpanded] = useState(false);
     const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(readWorkspaceSidebarCollapsed);
     const [paletteOpen, setPaletteOpen] = useState(false);
@@ -35,24 +37,15 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const spatialWorkbench = isSpatialWorkbenchPath(pathname);
     const creationWorkspace = pagePath === "/" || pagePath === "/create";
     const teamWorkspace = pathname.startsWith("/teams/");
+    const mobileSidebarOpen = mobileViewport && mobileSidebarExpanded;
+    const sidebarCollapsed = !mobileViewport && desktopSidebarCollapsed;
 
     useEffect(() => {
-        if (dramaStudio) setMobileSidebarExpanded(false);
-    }, [dramaStudio]);
+        if (hideChrome || !mobileViewport) setMobileSidebarExpanded(false);
+    }, [hideChrome, mobileViewport]);
 
-    const isMobileViewport = () => window.innerWidth < 1024;
-
-    const toggleSidebar = () => {
-        if (isMobileViewport()) {
-            setMobileSidebarExpanded((current) => !current);
-            return;
-        }
-        setDesktopSidebarCollapsed((current) => {
-            const next = !current;
-            writeWorkspaceSidebarCollapsed(next);
-            return next;
-        });
-    };
+    const toggleMobileSidebar = () => setMobileSidebarExpanded((open) => !open);
+    const closeMobileSidebar = () => setMobileSidebarExpanded(false);
 
     const expandDesktopSidebar = () => {
         setDesktopSidebarCollapsed(false);
@@ -65,7 +58,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     };
 
     const handleNavClick = () => {
-        if (isMobileViewport()) setMobileSidebarExpanded(false);
+        if (mobileViewport) closeMobileSidebar();
     };
 
     // ⌘K / Ctrl+K 全局呼出搜索面板。
@@ -96,19 +89,26 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
         <>
             <WorkspaceTopBarExtensionProvider>
                 <div className={cn("app-workspace-shell flex h-dvh min-h-0 w-full flex-col overflow-hidden", spatialWorkbench && "is-spatial", creationWorkspace && "is-creation-workspace")}>
-                    {!hideChrome && mobileSidebarExpanded ? <button type="button" className="app-workspace-sidebar-scrim lg:hidden" aria-label={t("shell.collapseSidebar")} onClick={() => setMobileSidebarExpanded(false)} /> : null}
+                    {!hideChrome && mobileSidebarOpen ? <button type="button" className="app-workspace-sidebar-scrim" tabIndex={-1} aria-label={t("shell.collapseSidebar")} onClick={closeMobileSidebar} /> : null}
 
                     {showGlobalTopBar ? <BannerAnnouncementsSlider /> : null}
 
                     <div className="app-workspace-main-row flex min-h-0 min-w-0 flex-1 overflow-hidden">
                         {!hideChrome ? (
-                            <aside className={cn("app-workspace-sidebar flex h-full shrink-0 flex-col overflow-hidden", mobileSidebarExpanded && "is-mobile-expanded", desktopSidebarCollapsed && "is-collapsed")}>
-                                <WorkspaceSidebarNav collapsed={desktopSidebarCollapsed} onNavigate={handleNavClick} onOpenSearch={() => setPaletteOpen(true)} onExpand={expandDesktopSidebar} onCollapse={collapseDesktopSidebar} />
+                            <aside id="workspace-sidebar" className={cn("app-workspace-sidebar flex h-full shrink-0 flex-col overflow-hidden", mobileSidebarOpen && "is-mobile-expanded", sidebarCollapsed && "is-collapsed")}>
+                                <WorkspaceSidebarNav
+                                    collapsed={sidebarCollapsed}
+                                    mobile={mobileViewport}
+                                    onNavigate={handleNavClick}
+                                    onOpenSearch={() => setPaletteOpen(true)}
+                                    onExpand={expandDesktopSidebar}
+                                    onCollapse={mobileViewport ? closeMobileSidebar : collapseDesktopSidebar}
+                                />
                             </aside>
                         ) : null}
 
                         <div className="app-workspace-stage relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                            {showGlobalTopBar ? <WorkspaceTopBar sidebarOpen={isMobileViewport() ? mobileSidebarExpanded : !desktopSidebarCollapsed} onToggleSidebar={toggleSidebar} /> : null}
+                            {showGlobalTopBar ? <WorkspaceTopBar sidebarOpen={mobileSidebarOpen} onToggleSidebar={toggleMobileSidebar} /> : null}
                             <div className={cn("relative min-h-0 min-w-0 flex-1 overflow-hidden", showGlobalTopBar && "workspace-route-content")}>{children}</div>
                         </div>
                     </div>

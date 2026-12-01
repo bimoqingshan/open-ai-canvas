@@ -71,7 +71,8 @@
     --dock-border: var(--ly-hair);
     --dock-shadow: var(--ly-shadow-float);
 }
-:root[data-skin="longying-ink"] .app-user-workspace .canvas-topbar > .canvas-topbar-cluster {
+:root[data-skin="longying-ink"] .app-user-workspace .canvas-topbar > .canvas-topbar-cluster,
+:root[data-skin="longying-ink"] .app-user-workspace .canvas-workspace-corner > .canvas-project-heading-group > .canvas-topbar-project-cluster {
     --dock-surface: var(--ly-sheet);
     border-color: var(--ly-hair);
     border-radius: var(--ly-r-float);

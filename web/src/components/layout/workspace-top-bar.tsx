@@ -33,7 +33,14 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
 
     return (
         <header className="app-workspace-topbar">
-            <button type="button" className="app-workspace-mobile-menu app-workspace-topbar-icon-button" aria-expanded={sidebarOpen} aria-label={sidebarOpen ? t("shell.collapseSidebar") : t("shell.expandSidebar")} onClick={onToggleSidebar}>
+            <button
+                type="button"
+                className="app-workspace-mobile-menu app-workspace-topbar-icon-button"
+                aria-controls="workspace-sidebar"
+                aria-expanded={sidebarOpen}
+                aria-label={sidebarOpen ? t("shell.collapseSidebar") : t("shell.expandSidebar")}
+                onClick={onToggleSidebar}
+            >
                 {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
             </button>
             <WorkspaceTopBarExtensionSlot />

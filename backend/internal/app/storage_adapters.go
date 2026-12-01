@@ -68,3 +68,5 @@ var (
 	cloneOSSProviderCredentials = storage.CloneCredentials
 	normalizeOSSSetting         = storage.NormalizeSettings
 )
+
+var putGeneratedMediaObjectContext = storage.PutGeneratedMediaObjectContext

@@ -8,6 +8,7 @@ import { WorkspaceAccountCard } from "./workspace-account-card";
 import { WorkspaceAccountManagementDialog } from "./workspace-account-management-dialog";
 import { UserAvatar } from "./user-avatar";
 import { UserGroupAvatarRing } from "./user-group-badge";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -15,6 +16,7 @@ import { useUserStore } from "@/stores/use-user-store";
 export function WorkspaceAccountMenu() {
     const user = useUserStore((state) => state.user);
     const hydrated = useUserStore((state) => state.hydrated);
+    const canHover = useMediaQuery("(hover: hover) and (pointer: fine)");
     const [menuOpen, setMenuOpen] = useState(false);
     const [managementOpen, setManagementOpen] = useState(false);
     const { t } = useTranslation();
@@ -25,7 +27,7 @@ export function WorkspaceAccountMenu() {
     return user ? (
         <>
             <Popover
-                trigger={["hover", "focus", "click"]}
+                trigger={canHover ? ["hover", "click"] : ["click"]}
                 placement="bottomRight"
                 arrow={false}
                 rootClassName="workspace-account-popover"
@@ -47,7 +49,7 @@ export function WorkspaceAccountMenu() {
                     </div>
                 }
             >
-                <button type="button" className="app-workspace-topbar-icon-button app-workspace-account-trigger" aria-label={t("shell.accountMenu")} title={user.displayName || user.username}>
+                <button type="button" className="app-workspace-topbar-icon-button app-workspace-account-trigger" aria-label={t("shell.accountMenu")} aria-expanded={menuOpen} title={user.displayName || user.username}>
                     <UserGroupAvatarRing>
                         <UserAvatar user={user} className="size-6" />
                     </UserGroupAvatarRing>

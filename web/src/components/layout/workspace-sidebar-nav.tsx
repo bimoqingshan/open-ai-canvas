@@ -10,6 +10,7 @@ import {
     LibraryBig,
     MessageCircle,
     ChevronLeft,
+    PanelLeftClose,
     PanelsTopLeft,
     Palette,
     PenTool,
@@ -153,7 +154,7 @@ function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: Navi
     };
 }
 
-function WorkspaceSwitcher({ collapsed, onNavigate, onExpand, onCollapse }: { collapsed: boolean; onNavigate: () => void; onExpand: () => void; onCollapse: () => void }) {
+function WorkspaceSwitcher({ collapsed, mobile, onNavigate, onExpand, onCollapse }: { collapsed: boolean; mobile: boolean; onNavigate: () => void; onExpand: () => void; onCollapse: () => void }) {
     const appearance = useAppearanceStore((state) => state.appearance);
     const { t } = useTranslation();
     const user = useUserStore((state) => state.user);
@@ -193,14 +194,19 @@ function WorkspaceSwitcher({ collapsed, onNavigate, onExpand, onCollapse }: { co
             <button
                 type="button"
                 className="product-icon-button app-workspace-brand-toggle"
+                aria-controls="workspace-sidebar"
                 aria-label={t(collapsed ? "shell.expandSidebarMenu" : "shell.collapseSidebar")}
                 title={t(collapsed ? "shell.expandSidebarMenu" : "shell.collapseSidebar")}
                 onClick={collapsed ? onExpand : onCollapse}
             >
-                <span className="app-workspace-brand-toggle-glyph" aria-hidden="true">
-                    {collapsed ? <ChevronRight strokeWidth={1.8} /> : <ChevronLeft strokeWidth={1.8} />}
-                    <span className="app-workspace-brand-toggle-divider" />
-                </span>
+                {mobile ? (
+                    <PanelLeftClose aria-hidden="true" />
+                ) : (
+                    <span className="app-workspace-brand-toggle-glyph" aria-hidden="true">
+                        {collapsed ? <ChevronRight strokeWidth={1.8} /> : <ChevronLeft strokeWidth={1.8} />}
+                        <span className="app-workspace-brand-toggle-divider" />
+                    </span>
+                )}
             </button>
         </div>
     );
@@ -213,6 +219,7 @@ function NavItem({
     onOpenSearch,
     onLogout,
     onContact,
+    mobile,
     level = 0,
     collapsed = false,
 }: {
@@ -222,6 +229,7 @@ function NavItem({
     onOpenSearch: () => void;
     onLogout: () => void;
     onContact: () => void;
+    mobile: boolean;
     level?: number;
     collapsed?: boolean;
 }) {
@@ -283,7 +291,7 @@ function NavItem({
                         {item.badge}
                     </span>
                 ) : null}
-                {hasChildren ? <ChevronRight className="size-3.5 shrink-0 text-foreground/40" strokeWidth={2} /> : null}
+                {hasChildren ? <ChevronRight className={cn("size-3.5 shrink-0 text-foreground/40", mobile && isOpen && "rotate-90")} strokeWidth={2} /> : null}
             </span>
         </>
     );
@@ -309,6 +317,7 @@ function NavItem({
             return;
         }
         if (hasChildren) {
+            if (mobile) setIsOpen((open) => !open);
             return;
         }
         if (item.to === "/" || item.to === "/create") trackSiteTrafficAction("open_create");
@@ -319,8 +328,9 @@ function NavItem({
     // 局部 const：闭包内 TS 保留窄化，供 preload 回调使用。
     const linkTo = item.to;
 
+    const submenuItems = isOpen ? item.children?.map((child) => <NavItem key={child.id} item={child} activeId={activeId} onSelect={onSelect} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} mobile={mobile} />) : null;
     const submenu =
-        hasChildren && isOpen && submenuPosition && typeof document !== "undefined"
+        !mobile && submenuItems && submenuPosition
             ? createPortal(
                   <div
                       className="app-workspace-nav-submenu fixed z-[1200] min-w-[196px] rounded-[var(--r-md)] border border-border bg-surface p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.16)]"
@@ -331,18 +341,19 @@ function NavItem({
                       onMouseLeave={scheduleClose}
                   >
                       <div className="mb-1 px-2.5 py-1 text-xs font-medium text-foreground/45">{item.title}</div>
-                      <div className="flex flex-col gap-0.5">
-                          {item.children!.map((child) => (
-                              <NavItem key={child.id} item={child} activeId={activeId} onSelect={onSelect} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} level={0} collapsed={false} />
-                          ))}
-                      </div>
+                      <div className="flex flex-col gap-0.5">{submenuItems}</div>
                   </div>,
                   document.body,
               )
             : null;
 
     return (
-        <div className="relative flex w-full flex-col" onMouseEnter={(event) => openSubmenu(event.currentTarget)} onMouseLeave={scheduleClose} onFocusCapture={(event) => openSubmenu(event.currentTarget)}>
+        <div
+            className="relative flex w-full flex-col"
+            onMouseEnter={!mobile && hasChildren ? (event) => openSubmenu(event.currentTarget) : undefined}
+            onMouseLeave={!mobile && hasChildren ? scheduleClose : undefined}
+            onFocusCapture={!mobile && hasChildren ? (event) => openSubmenu(event.currentTarget) : undefined}
+        >
             {linkTo ? (
                 <Tooltip title={collapsed ? item.title : undefined} placement="right" delay={250} className="workspace-nav-tooltip" triggerClassName="w-full">
                     <Link
@@ -371,7 +382,7 @@ function NavItem({
                         style={rowStyle}
                         aria-label={collapsed ? item.title : undefined}
                         onClick={handleClick}
-                        aria-haspopup={hasChildren ? "true" : undefined}
+                        aria-haspopup={!mobile && hasChildren ? "true" : undefined}
                         aria-expanded={hasChildren ? isOpen : undefined}
                     >
                         {activePill}
@@ -379,7 +390,7 @@ function NavItem({
                     </button>
                 </Tooltip>
             )}
-            {submenu}
+            {mobile && submenuItems ? <div className="flex flex-col gap-0.5 ps-4">{submenuItems}</div> : submenu}
         </div>
     );
 }
@@ -392,6 +403,7 @@ function NavGroup({
     onLogout,
     onContact,
     collapsed,
+    mobile,
 }: {
     group: WorkspaceNavGroup;
     activeId: string;
@@ -400,6 +412,7 @@ function NavGroup({
     onLogout: () => void;
     onContact: () => void;
     collapsed: boolean;
+    mobile: boolean;
 }) {
     const hasActive = group.items.some((item) => item.id === activeId || (item.id === "settings" && activeId.startsWith("settings:")));
     const [isOpen, setIsOpen] = useState(true);
@@ -412,7 +425,7 @@ function NavGroup({
     const content = (
         <div className="flex flex-col gap-1">
             {group.items.map((item) => (
-                <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} collapsed={collapsed} />
+                <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} collapsed={collapsed} mobile={mobile} />
             ))}
         </div>
     );
@@ -452,7 +465,7 @@ function configuredNavigationActiveID(groups: WorkspaceNavGroup[], pathname: str
     return matches.sort((left, right) => (right.to?.length || 0) - (left.to?.length || 0))[0]?.id;
 }
 
-export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExpand, onCollapse }: { collapsed: boolean; onNavigate: () => void; onOpenSearch: () => void; onExpand: () => void; onCollapse: () => void }) {
+export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearch, onExpand, onCollapse }: { collapsed: boolean; mobile: boolean; onNavigate: () => void; onOpenSearch: () => void; onExpand: () => void; onCollapse: () => void }) {
     const { pathname } = useLocation();
     const [searchParams] = useSearchParams();
     const [contactOpen, setContactOpen] = useState(false);
@@ -495,6 +508,7 @@ export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExp
             onLogout={() => void handleLogout()}
             onContact={() => setContactOpen(true)}
             collapsed={collapsed}
+            mobile={mobile}
         />
     ));
 
@@ -522,7 +536,7 @@ export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExp
 
     return (
         <div className={cn("app-workspace-sidebar-nav flex h-full shrink-0 flex-col", collapsed && "is-collapsed")}>
-            <WorkspaceSwitcher collapsed={collapsed} onNavigate={onNavigate} onExpand={onExpand} onCollapse={onCollapse} />
+            <WorkspaceSwitcher collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} onExpand={onExpand} onCollapse={onCollapse} />
             <Link to="/projects/new" onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("create.home.newProject")} title={collapsed ? t("create.home.newProject") : undefined}>
                 <span className="app-workspace-sidebar-create-icon" aria-hidden>
                     <Plus />
@@ -544,7 +558,17 @@ export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExp
                     <div ref={sectionsRef} className="app-workspace-sidebar-sections">
                         <nav className="app-workspace-sidebar-navigation" aria-label={t("nav.sections.create")}>
                             {groups.map((group, index) => (
-                                <NavGroup key={index} group={group} activeId={activeId} onNavigate={onNavigate} onOpenSearch={onOpenSearch} onLogout={() => void handleLogout()} onContact={() => setContactOpen(true)} collapsed={collapsed} />
+                                <NavGroup
+                                    key={index}
+                                    group={group}
+                                    activeId={activeId}
+                                    onNavigate={onNavigate}
+                                    onOpenSearch={onOpenSearch}
+                                    onLogout={() => void handleLogout()}
+                                    onContact={() => setContactOpen(true)}
+                                    collapsed={collapsed}
+                                    mobile={mobile}
+                                />
                             ))}
                         </nav>
                     </div>
