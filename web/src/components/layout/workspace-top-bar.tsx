@@ -11,6 +11,7 @@ import { useWalletBalance } from "@/hooks/use-wallet-balance";
 import { useSpaceCreditOverview } from "@/hooks/use-space-credit-overview";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
 import { teamCredits, teamIdFromPath } from "@/lib/team-query-keys";
+import { TeamInvitationTrigger } from "./team-invitation-center";
 import { openSpaceDirectory } from "./team-space-directory";
 
 export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolean; onToggleSidebar: () => void }) {
@@ -72,6 +73,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                         )}
                     </div>
                 )}
+                {user && teamsEnabled ? <TeamInvitationTrigger userId={user.id} /> : null}
                 <WorkspaceAccountMenu />
             </div>
         </header>
