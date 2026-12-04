@@ -12,12 +12,6 @@ test("Create exposes one accessible copy action beside each displayed user promp
     expect(source).toContain('copyText(visiblePrompt, "提示词已复制")');
 });
 
-test("Create submit button does not forward the browser click event as retry context", async () => {
-    const source = await Bun.file(new URL("../src/pages/create/index.tsx", import.meta.url)).text();
-    expect(source).toMatch(/onSubmit:\s*\(\)\s*=>\s*\{[^}]*\bvoid submit\(\);\s*\}/);
-    expect(source).not.toContain("onSubmit: submit,");
-});
-
 test("Create keeps optimistic messages when the first local task binds immediately", () => {
     const initial = [{ id: "conversation-0001", title: "新创作", updatedAt: "2026-08-14T00:00:00.000Z", messages: [] as Array<Record<string, unknown>> }];
     const optimistic = updateCreationConversationSnapshot(initial, "conversation-0001", (conversation) => ({

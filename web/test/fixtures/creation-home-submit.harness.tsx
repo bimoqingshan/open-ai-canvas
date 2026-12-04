@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import type { SiteTrafficEvent } from "@/services/api/site-traffic";
 import type { CreateTaskInput } from "@/services/api/task-center";
 
 const dom = new Window({ url: "http://localhost/" });
@@ -18,6 +19,7 @@ for (const key of [
     "Element",
     "Node",
     "Event",
+    "CustomEvent",
     "KeyboardEvent",
     "MutationObserver",
     "ResizeObserver",
@@ -38,6 +40,7 @@ const { createMemoryRouter, RouterProvider } = await import("react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { App } = await import("antd");
 const { apiClient } = await import("@/services/api/request");
+const { installSiteTrafficCollector } = await import("@/services/site-traffic");
 const { setActiveUserScope } = await import("@/lib/user-scope");
 const { useUserStore } = await import("@/stores/use-user-store");
 const { useConfigStore, defaultConfig, createModelChannel } = await import("@/stores/use-config-store");
@@ -47,12 +50,19 @@ const { queueHomeCreation } = await import("@/pages/create/creation-home-launch"
 const { default: StudioHomePage } = await import("@/pages/studio-home");
 const { default: CreatePage } = await import("@/pages/create");
 
-test("首页登录后可提交，浏览记录不重发，图片任务保留参数与参考图", async () => {
+test("首页交接与创作页提交保留请求参数，且仅显式提交计入埋点", async () => {
     const requests: CreateTaskInput[] = [];
+    const traffic: SiteTrafficEvent[] = [];
+    const submissionActions = () => traffic.flatMap((event) => (event.type === "action" && event.action.startsWith("creation_submit_") ? [event.action] : []));
     apiClient.defaults.adapter = async (config) => {
         let data: unknown = {};
         if (config.url?.includes("/linghua/community/works")) data = { works: [] };
         if (config.url === "/creation-conversations") data = { items: [], next: "" };
+        if (config.url === "/traffic/events") {
+            const { events } = JSON.parse(config.data) as { events: SiteTrafficEvent[] };
+            traffic.push(...events);
+            data = { accepted: events.length };
+        }
         if (config.url === "/tasks" && config.method === "post") {
             const input: CreateTaskInput = JSON.parse(config.data);
             const id = `queued-task-${requests.push(input)}`;
@@ -61,10 +71,23 @@ test("首页登录后可提交，浏览记录不重发，图片任务保留参�
         const queuedTask = config.url?.match(/^\/tasks\/(queued-task-(\d+))$/);
         if (queuedTask) {
             const input = requests[Number(queuedTask[2]) - 1];
-            data = { id: queuedTask[1], type: input.type, operation: input.operation, status: "queued", stage: "queued" };
+            const result =
+                input.type === "canvas_text"
+                    ? input.prompt.includes("按钮提交测试") && !input.input?.metadata?.retryOf
+                        ? { status: "failed", stage: "failed", error: "测试任务失败" }
+                        : { status: "succeeded", stage: "completed", resultJson: JSON.stringify({ text: "测试回复" }) }
+                    : { status: "queued", stage: "queued" };
+            data = { id: queuedTask[1], type: input.type, operation: input.operation, ...result };
         }
         return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data, msg: "" } };
     };
+    const trafficInterceptor = apiClient.interceptors.request.use((config) => {
+        if (config.url === "/traffic/events") config.adapter = apiClient.defaults.adapter;
+        return config;
+    });
+    localStorage.setItem("creation.composer.text-streaming", "0");
+    localStorage.setItem("creation.composer.text-thinking", "off");
+    localStorage.setItem("creation.composer.text-thinking-levels", JSON.stringify({ "demo::text-model": "medium" }));
     useUserStore.setState({ user: null, hydrated: true });
     useConfigStore.setState({
         config: {
@@ -85,6 +108,26 @@ test("首页登录后可提交，浏览记录不重发，图片任务保留参�
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
+    const stopTraffic = installSiteTrafficCollector(router);
+    const enterPrompt = (text: string) =>
+        act(async () => {
+            const editor = host.querySelector<HTMLTextAreaElement>(".creation-chat-mention-editor")!;
+            editor.focus();
+            editor.dispatchEvent(new dom.CompositionEvent("compositionstart", { bubbles: true }));
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, text);
+            editor.dispatchEvent(new dom.CompositionEvent("compositionend", { bubbles: true, data: text }));
+        });
+    const waitFor = async (condition: () => boolean) => {
+        for (let attempt = 0; attempt < 30 && !condition(); attempt++)
+            await act(async () => {
+                await Bun.sleep(10);
+            });
+    };
+    const flushTraffic = () =>
+        act(async () => {
+            await Bun.sleep(0);
+            dom.dispatchEvent(new dom.Event("pagehide"));
+        });
     try {
         await act(async () =>
             root.render(
@@ -100,18 +143,15 @@ test("首页登录后可提交，浏览记录不重发，图片任务保留参�
         const editor = host.querySelector<HTMLTextAreaElement>(".creation-chat-mention-editor")!;
         const send = host.querySelector<HTMLButtonElement>(".creation-submit")!;
         expect(send.disabled).toBe(true);
-        await act(async () => {
-            editor.focus();
-            editor.dispatchEvent(new dom.CompositionEvent("compositionstart", { bubbles: true }));
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "画一个月球基地");
-            editor.dispatchEvent(new dom.CompositionEvent("compositionend", { bubbles: true, data: "画一个月球基地" }));
-        });
+        await enterPrompt("画一个月球基地");
         expect(host.querySelector<HTMLButtonElement>(".creation-submit")?.disabled, `${editor.outerHTML}\n${send.outerHTML}`).toBe(false);
         await act(async () => send.click());
         expect(useAuthDialogStore.getState()).toMatchObject({ open: true, view: "login" });
         expect(router.state.location.pathname).toBe("/");
         expect(editor.value).toBe("画一个月球基地");
         expect(requests).toHaveLength(0);
+        await flushTraffic();
+        expect(submissionActions()).toEqual([]);
 
         await act(async () => {
             setActiveUserScope("test-user");
@@ -121,21 +161,45 @@ test("首页登录后可提交，浏览记录不重发，图片任务保留参�
             send.click();
             send.click();
         });
-        for (let attempt = 0; attempt < 30 && !requests.length; attempt++)
-            await act(async () => {
-                await Bun.sleep(10);
-            });
+        await waitFor(() => host.textContent?.includes("测试回复") === true);
         expect(router.state.location.pathname).toBe("/create");
         const conversationId = new URLSearchParams(router.state.location.search).get("conversation");
         expect(conversationId).toBeTruthy();
         expect(requests).toHaveLength(1);
-        expect(requests[0]).toMatchObject({ type: "canvas_text", model: "demo::text-model", prompt: expect.stringContaining("画一个月球基地"), input: { metadata: { conversationId } } });
-        expect(host.textContent).toContain("画一个月球基地");
+        expect(requests[0]).toMatchObject({ type: "canvas_text", model: "demo::text-model", prompt: expect.stringContaining("画一个月球基地"), input: { textOptions: { thinkingLevel: "off" }, metadata: { conversationId } } });
+        expect(host.textContent).toContain("测试回复");
+        await flushTraffic();
+        expect(submissionActions()).toEqual(["creation_submit_text"]);
 
         await act(async () => router.navigate(-1));
         await act(async () => router.navigate(1));
         expect(router.state.location.pathname).toBe("/create");
         expect(requests).toHaveLength(1);
+
+        await enterPrompt("按钮提交测试");
+        expect(host.querySelector<HTMLButtonElement>(".creation-submit")?.disabled, host.querySelector(".creation-chat-mention-editor")?.outerHTML).toBe(false);
+        await act(async () => host.querySelector<HTMLButtonElement>(".creation-submit")!.click());
+        await waitFor(() => Boolean(host.querySelector(".creation-message-error button")));
+        expect(requests, host.textContent || "").toHaveLength(2);
+        expect(requests[1].input).toMatchObject({ textOptions: { thinkingLevel: "medium" } });
+        expect(requests[1].input?.metadata).not.toHaveProperty("retryOf");
+        await flushTraffic();
+        expect(submissionActions()).toEqual(["creation_submit_text", "creation_submit_text"]);
+
+        await act(async () => host.querySelector<HTMLButtonElement>(".creation-message-error button")!.click());
+        await waitFor(() => requests.length === 3 && !host.querySelector(".creation-message-error button"));
+        expect(requests).toHaveLength(3);
+        expect(requests[2].input).toMatchObject({ textOptions: { thinkingLevel: "medium" }, metadata: { retryOf: "queued-task-2" } });
+        await flushTraffic();
+        expect(submissionActions()).toEqual(["creation_submit_text", "creation_submit_text"]);
+
+        await enterPrompt("键盘提交测试");
+        await act(async () => host.querySelector(".creation-chat-mention-editor")!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+        await waitFor(() => requests.length === 4);
+        expect(requests).toHaveLength(4);
+        expect(requests[3]).toMatchObject({ prompt: expect.stringContaining("键盘提交测试"), input: { textOptions: { thinkingLevel: "medium" } } });
+        await flushTraffic();
+        expect(submissionActions()).toEqual(["creation_submit_text", "creation_submit_text", "creation_submit_text"]);
 
         await act(async () => router.navigate(-1));
         await act(async () =>
@@ -152,16 +216,17 @@ test("首页登录后可提交，浏览记录不重发，图片任务保留参�
                 }),
             }),
         );
-        for (let attempt = 0; attempt < 30 && requests.length < 2; attempt++)
-            await act(async () => {
-                await Bun.sleep(10);
-            });
+        await waitFor(() => requests.length === 5);
         const imageConversationId = new URLSearchParams(router.state.location.search).get("conversation");
         expect(imageConversationId).toBeTruthy();
         expect(imageConversationId).not.toBe(conversationId);
-        expect(requests).toHaveLength(2);
-        expect(requests[1]).toMatchObject({ type: "canvas_image", model: "demo-image::image-model", input: { config: { size: "9:16" }, referenceImages: [{ storageKey: "resource:reference" }], metadata: { conversationId: imageConversationId } } });
+        expect(requests).toHaveLength(5);
+        expect(requests[4]).toMatchObject({ type: "canvas_image", model: "demo-image::image-model", input: { config: { size: "9:16" }, referenceImages: [{ storageKey: "resource:reference" }], metadata: { conversationId: imageConversationId } } });
+        await flushTraffic();
+        expect(submissionActions()).toEqual(["creation_submit_text", "creation_submit_text", "creation_submit_text", "creation_submit_image"]);
     } finally {
+        stopTraffic();
+        apiClient.interceptors.request.eject(trafficInterceptor);
         await act(async () => root.unmount());
         queryClient.clear();
         await dom.happyDOM.abort();

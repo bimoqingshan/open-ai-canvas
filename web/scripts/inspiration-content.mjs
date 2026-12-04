@@ -184,19 +184,20 @@ export async function loadInspirationFiles(root) {
 async function main([command, ...args]) {
     if (command === "--help" || command === "-h") {
         console.log(`bun scripts/inspiration-content.mjs prepare [--archive <输入.zip>] [--lock <清单>] [--cache <缓存目录>] [--offline] [--out <独立内容目录>] [--package <输出.zip>]
-bun scripts/inspiration-content.mjs pack --input <内容目录> --out <输出.zip> [--write-lock <清单> --version <YYYY.MM.DD[.N]> --repository <owner/repo>]
+bun scripts/inspiration-content.mjs pack --input <内容目录> --out <输出.zip> [--credits <署名文件>] [--write-lock <清单> --version <YYYY.MM.DD[.N]> --repository <owner/repo>]
 v1 ZIP 大小上限为 64 MiB。发行包文件名为 ${packageName}。`);
         return;
     }
     if (command === "pack") {
-        const { values } = parseArgs({ args, options: { input: { type: "string" }, out: { type: "string" }, "write-lock": { type: "string" }, version: { type: "string" }, repository: { type: "string" } } });
+        const { values } = parseArgs({ args, options: { input: { type: "string" }, out: { type: "string" }, credits: { type: "string" }, "write-lock": { type: "string" }, version: { type: "string" }, repository: { type: "string" } } });
         if (!values.input || !values.out) throw new Error("用法：pack --input <内容目录> --out <输出.zip>");
         if (values["write-lock"] || values.version || values.repository) {
             if (!values["write-lock"] || !versionPattern.test(values.version) || !repositoryPattern.test(values.repository)) throw new Error("生成锁文件需要 --write-lock <文件> --version <YYYY.MM.DD[.N]> --repository <owner/repo>");
             if (basename(values.out) !== packageName) throw new Error(`发行包文件名必须为 ${packageName}`);
         }
         const files = catalogFiles((path) => readFileSync(join(resolve(values.input), path)));
-        files[creditsPath] = readFileSync(join(webDir, "scripts/inspiration-credits.txt"));
+        files[creditsPath] = readFileSync(values.credits ?? join(webDir, "scripts/inspiration-credits.txt"));
+        if (!files[creditsPath].length) throw new Error("灵感内容包的署名文件不能为空");
         const bytes = encode(files);
         if (bytes.length > maxPackageBytes) throw new Error("灵感内容 v1 ZIP 上限为 64 MiB");
         const sha256 = digest(bytes);

@@ -43,7 +43,7 @@ test("the source bootstrap installs offline and repacks byte-for-byte with a ful
     const initialLock = join(directory, "initial.json");
     writeFileSync(initialLock, JSON.stringify(lock));
     cli("prepare", "--lock", initialLock, "--offline", "--cache", join(directory, "cache"), "--out", material);
-    cli("pack", "--input", material, "--out", output, "--write-lock", updatedLock, "--version", lock.version, "--repository", lock.repository);
+    cli("pack", "--input", material, "--out", output, "--credits", join(material, "inspirations/credits.txt"), "--write-lock", updatedLock, "--version", lock.version, "--repository", lock.repository);
     const published = JSON.parse(readFileSync(updatedLock, "utf8"));
     expect(lock).toMatchObject(published);
     expect(readFileSync(join(directory, "cache", `${lock.sha256}.zip`)).equals(readFileSync(output))).toBe(true);
@@ -76,7 +76,7 @@ test("a fork installs its pinned content release, and its cache supports a secon
         }, actualFetch);
         const files = await loadInspirationFiles(root);
         expect(Object.keys(files)).toHaveLength(5);
-        expect(new TextDecoder().decode(files["inspirations/credits.txt"])).toContain("CC BY 4.0");
+        expect(Buffer.from(files["inspirations/credits.txt"]).equals(readFileSync(join(webRoot, "scripts/inspiration-credits.txt")))).toBe(true);
         expect(urls).toEqual(["https://github.com/example-org/fork/releases/download/inspirations-v1-2026.11.25.1/inspiration-content-v1.zip"]);
     } finally {
         globalThis.fetch = actualFetch;

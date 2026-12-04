@@ -31,6 +31,8 @@ docker compose -f docker-compose.deploy.yml exec -T web canvas-web-entrypoint ro
 
 ## 维护者发布
 
+`pack` 默认使用当前源码的 `scripts/inspiration-credits.txt`。重建已有版本时，将原包解出后给 `pack` 加上 `--credits "$work/content/inspirations/credits.txt"`，以该版本随包发布的署名重建，并核对生成的 SHA-256。
+
 1. 在 `web/` 下准备当前包，再刷新需要的来源。`--out` 使用专用工作目录。按需更新 `scripts/data/inspiration-prompts-zh.json` 中的译稿，并核对来源授权与署名。
 
 ```bash

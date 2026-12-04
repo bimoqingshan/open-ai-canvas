@@ -248,6 +248,7 @@ export function CreationComposer(props: ComposerProps) {
         .map((item) => item.message)
         .join("；");
     const canSubmit = Boolean(props.prompt.trim()) && !interactionBusy && !settingsError;
+    const handleSubmit = () => props.onSubmit();
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const userId = useUserStore((state) => state.user?.id);
     const priceChannel = resolveModelChannel(props.config, props.model);
@@ -471,7 +472,7 @@ export function CreationComposer(props: ComposerProps) {
                             sendOnEnter
                             onFocus={props.onPromptFocus}
                             onChange={props.setPrompt}
-                            onSubmit={props.onSubmit}
+                            onSubmit={handleSubmit}
                             onContentSizeChange={props.variant === "empty" ? handlePromptContentSizeChange : undefined}
                             containerClassName={`creation-chat-mention-container${props.variant === "empty" ? " h-full" : ""}`}
                             className="creation-chat-mention-editor creation-scrollbar"
@@ -702,7 +703,7 @@ export function CreationComposer(props: ComposerProps) {
                             color: "var(--user-ink)",
                         } as CSSProperties
                     }
-                    onClick={interactionBusy ? undefined : props.onSubmit}
+                    onClick={handleSubmit}
                     aria-label={actionLabel}
                     title={!canSubmit && !interactionBusy ? t("create.composer.submitHint") : actionLabel}
                 >
