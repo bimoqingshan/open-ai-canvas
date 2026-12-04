@@ -13,7 +13,7 @@ import (
 
 func createUnrelatedUpgradeTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	if err := db.AutoMigrate(&model.DramaCast{}, &model.DramaEpisode{}, &model.DramaJob{}, &model.DramaSegment{}, &model.DramaTake{}, &model.ApiCallLog{}, &model.BannerAnnouncement{}); err != nil {
+	if err := db.AutoMigrate(&model.DramaCast{}, &model.DramaEpisode{}, &model.DramaShot{}, &model.DramaJob{}, &model.DramaSegment{}, &model.DramaTake{}, &model.ApiCallLog{}, &model.BannerAnnouncement{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -724,6 +724,56 @@ func TestMigrateSchemaV127AddsBannerAnnouncementBackgroundEffect(t *testing.T) {
 	}
 	if stored.Title != "旧库通知" || stored.BackgroundEffect != "aurora" {
 		t.Fatalf("legacy banner lost during upgrade: %+v", stored)
+	}
+}
+
+func TestMigrateSchemaV128UpgradesExistingDrama(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"DROP INDEX idx_drama_shots_delete_after",
+		"ALTER TABLE drama_shots DROP COLUMN delete_after",
+		"ALTER TABLE drama_shots DROP COLUMN source_number",
+		"ALTER TABLE drama_episodes DROP COLUMN passthrough",
+		"ALTER TABLE drama_segments DROP COLUMN reference_order_json",
+		"ALTER TABLE drama_jobs DROP COLUMN auto_retry",
+		"ALTER TABLE drama_jobs DROP COLUMN retry_limit",
+		"ALTER TABLE drama_jobs DROP COLUMN next_retry_at",
+		"DELETE FROM schema_migrations WHERE version = 128",
+		"INSERT INTO drama_shots (id, position) VALUES ('legacy-shot', 2)",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := MigrateSchema(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var shot model.DramaShot
+	if err := db.Where("source_number IS NULL AND delete_after IS NULL").First(&shot, "id = ?", "legacy-shot").Error; err != nil {
+		t.Fatal(err)
+	}
+	if shot.Position != 2 || !db.Migrator().HasIndex(&model.DramaShot{}, "DeleteAfter") {
+		t.Fatalf("upgrade must preserve the existing shot and index the deletion deadline: %+v", shot)
+	}
+	if !db.Migrator().HasColumn(&model.DramaEpisode{}, "Passthrough") ||
+		!db.Migrator().HasColumn(&model.DramaSegment{}, "ReferenceOrderJSON") ||
+		!db.Migrator().HasColumn(&model.DramaJob{}, "AutoRetry") ||
+		!db.Migrator().HasColumn(&model.DramaJob{}, "RetryLimit") ||
+		!db.Migrator().HasColumn(&model.DramaJob{}, "NextRetryAt") {
+		t.Fatal("drama batch columns missing after upgrade")
 	}
 }
 

@@ -124,6 +124,7 @@ cd web && bun run dev
 
 ## 6. 画布、UI 和设计系统
 
+- 上游同步必须保留灵画首页（含创作首页）和画布（含列表与编辑器）的现有样式与布局。合并前检查页面、共享导航、工作区外壳、全局样式与主题的影响，提交前复核相对同步前灵画分支的最终差异，包括 Git 自动合并的内容。上游功能修复按现有界面接入，涉及这些页面改版时须经用户明确授权。
 - 画布组件、状态、算法分别放在 `web/src/components/canvas/`、`web/src/stores/canvas/`、`web/src/lib/canvas/`。事件忽略选择器必须覆盖 modal、popover、dropdown 等浮层。
 - 画布拖拽、连接、缩放和快捷键要考虑 pointer capture、滚轮冒泡、焦点以及 `data-canvas-no-zoom` / `data-canvas-wheel-scroll` 边界。
 - 节点和对象名称要有可发现的铅笔入口并支持单击编辑；双击或右键不能是唯一入口。图片节点保持原始比例，面板不能长期遮挡主要画布空间。

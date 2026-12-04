@@ -20,6 +20,15 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 | `linghua_academy_settings` | 管理员维护学习广场课程分类、课程信息、章节正文和全站开放状态 | 配置以 JSON 存储；封面及课程正文媒体引用不复制上游资源记录 |
 
 升级沿用 `migrate-schema up` 与 `migrate-schema verify`，命令会依次校验上游、出彩和 Linghua 三条迁移账本。SQLite → PostgreSQL 复制清单包含以上扩展表。回退程序时应恢复升级前匹配版本的数据库备份；不要直接删除迁移记录或新表。
+
+## 短剧批产流水线（Schema 128）
+
+灵画将上游迁移 `drama_batch_pipeline` 登记为主账本版本 128，保留已使用的版本 120。该迁移为 `drama_episodes` 增加单集保真标记 `passthrough`，为 `drama_shots` 增加原始镜号 `source_number` 和带索引的撤销截止时间 `delete_after`。原镜号与可重排的 `position` 独立保存。截止时间使用 UTC，调度器在到期后清理镜头，暂停的作品也会清理。
+
+`drama_segments.reference_order_json` 保存按设定或资源 ID 排列的关联项。`drama_jobs.auto_retry`、`retry_limit`、`next_retry_at` 保存当前自动重试次数、此轮上限与最早重发时间。并发、附图配额、默认导入模式与确认偏好保存在作品的 `settings_json`。既有分集继续采用原导入方式，新策略默认重试三次。
+
+前后端与迁移一起升级。关闭自动迁移的实例运行 `migrate-schema up` 和 `migrate-schema verify`。回退前应待延迟删除及重试队列收尾，并使用匹配的应用版本与数据库备份。
+
 ## 兑换码单账号限兑与能力池（Schema 111）
 
 版本 111 `redeem_batch_limits_and_capability_pools` 为 `redeem_batches` 增加非空布尔列 `one_per_user`（默认 `false`）和 `allowed_capability`（默认 `''` 无限制，可选 `'image'` / `'video'`），为 `redeem_codes` 增加复合索引 `idx_redeem_codes_batch_status_user`（`batch_id`、`status`、`redeemed_by`）。开启单账号限兑后同一用户在同一批次下仅能成功核销 1 个兑换码；历史批次默认保持不限次数。
