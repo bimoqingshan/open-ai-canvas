@@ -23,7 +23,7 @@ func TestWritingSkillReachesAllPromptBuildersWithoutTruncation(t *testing.T) {
 		prompt string
 		want   []string
 	}{
-		{"作品圣经", BibleSystemPrompt(), BiblePrompt("来信", settings, chapters, 1000, skill), []string{`"characters"`, "appearance 必须留空", source}},
+		{"作品圣经", BibleSystemPrompt(), BibleBatchPrompt("来信", settings, chapters, skill), []string{`"characters"`, "appearance 必须留空", source}},
 		{"后续补充资产", LateAssetSystemPrompt(), LateAssetPrompt("来信", settings, []LateAsset{{Kind: "prop", Name: "信封"}}, chapters, "信差递出信封", skill), []string{"- 道具：信封", "appearance 必须留空", source, "信差递出信封"}},
 		{"分集", PlanSystemPrompt(), PlanPrompt("来信", settings, "信差要进城", chapters, 2, "", skill), []string{`"episodes"`, "sourceWindows", "信差要进城", source}},
 		{"分镜", ScriptSystemPrompt(SourceNovel, NovelDialogueAdapted), ScriptPrompt(ScriptContext{Settings: settings, SourceFormat: SourceNovel, SourceChapters: chapters, Skill: skill}), []string{`"shots"`, "sourceQuote 必须逐字连续摘录", source}},

@@ -57,6 +57,7 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         watchNow: "Watch now",
         unlike: "Unlike",
         like: "Like",
+        likeRetry: "Couldn't load likes. Click to retry.",
         linkCopied: "Link copied",
         share: "Share",
         switchWorks: "Switch community works",

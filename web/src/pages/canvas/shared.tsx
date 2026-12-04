@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { App, Button } from "antd";
 import { Clapperboard, Eye, FileText, Image as ImageIcon, LockKeyhole, LogIn, Send, Share2, Video } from "lucide-react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { nanoid } from "nanoid";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { AuthLoginLink } from "@/components/auth/auth-login-link";
 import { ConnectionPath } from "@/components/canvas/canvas-connections";
@@ -12,6 +13,8 @@ import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasCharacterReferenceNodeContent } from "@/components/canvas/canvas-character-reference-node";
 import { CanvasCharacterReferenceModal } from "@/components/canvas/canvas-character-reference-modal";
 import { CanvasBatchTableNodeContent } from "@/components/canvas/canvas-batch-table-node";
+import { CanvasAssetView } from "@/components/canvas/canvas-asset-view";
+import { CanvasNodeActionContext } from "@/components/canvas/canvas-node-action-context";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { CanvasViewport } from "@/components/canvas/canvas-viewport";
 import { FullScreenLoader } from "@/components/ui/aceternity/full-screen-loader";
@@ -19,21 +22,33 @@ import { WorkspaceState } from "@/components/layout/workspace-state";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { canvasAppearanceBaseTheme, canvasAppearanceForTheme, DEFAULT_CANVAS_BACKGROUND_MODE, normalizeCanvasAppearance, resolveCanvasAppearance, type CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, isCanvasFolderNode, isFrameNode, isNodeHiddenByCollapsedFrame, resolveFrameConnection } from "@/lib/canvas/canvas-frame";
+import { FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, isCanvasFolderNode, isFrameNode } from "@/lib/canvas/canvas-frame";
 import { ensureMediaNodeMinimumSize } from "@/lib/canvas/canvas-node-size";
+import { buildCanvasConnectionIndex } from "@/lib/canvas/canvas-connection-index";
+import { canvasNodeRenderBudget, canvasNodeRenderPadding } from "@/lib/canvas/canvas-render-budget";
+import { buildCanvasSpatialIndex, canvasNodeBounds } from "@/lib/canvas/canvas-spatial-index";
+import { canvasOverviewMode, resolveCanvasNodeLOD } from "@/lib/canvas/canvas-node-lod";
+import { selectCanvasVisibleNodes, intersectsCanvasBounds } from "@/lib/canvas/canvas-node-visibility";
+import { useCanvasProgressiveNodeMount } from "./use-canvas-progressive-node-mount";
 import { getContextResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getPublicCanvasShare } from "@/services/api/canvas-share";
+import { myCommunityActivityKey, recordCommunityProcessView } from "@/services/api/community";
 import { useCanvasThemeStore, useCanvasThemeScope } from "@/stores/canvas/use-canvas-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type Position, type ViewportTransform } from "@/types/canvas";
 import { nodeGenerationPrompt } from "@/lib/canvas/generation-contract";
 import { useThemePack } from "@/themes/use-theme-pack";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
+import { useUserStore } from "@/stores/use-user-store";
 type ContextMenu = { x: number; y: number; world: Position; nodeId?: string };
 type DragState = { primaryId: string; nodeIds: string[]; startX: number; startY: number; origins: Map<string, Position>; moved: boolean };
 
 export default function SharedCanvasPage() {
     useCanvasThemeScope();
     const { token = "" } = useParams();
+    const [searchParams] = useSearchParams();
+    const communityWorkId = searchParams.get("communityWork");
+    const userId = useUserStore((state) => state.user?.id);
+    const queryClient = useQueryClient();
     const { message } = App.useApp();
     const colorTheme = useCanvasThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -47,6 +62,9 @@ export default function SharedCanvasPage() {
     const [appearance, setAppearance] = useState<CanvasAppearance>(() => canvasAppearanceForTheme(colorTheme));
     const [backgroundMode, setBackgroundMode] = useState<"lines" | "dots" | "blank">("dots");
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, k: 1 });
+    const [viewportSize, setViewportSize] = useState({ width: 1200, height: 720 });
+    const [canvasView, setCanvasView] = useState<"canvas" | "assets">("canvas");
+    const [activeVideoNodeId, setActiveVideoNodeId] = useState<string | null>(null);
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
@@ -54,40 +72,149 @@ export default function SharedCanvasPage() {
     const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");
+    const [loadedToken, setLoadedToken] = useState<string>();
     const pack = useThemePack();
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
+    const canvasNodeActions = useMemo(
+        () => ({
+            persistVideoPreview: false,
+            updateMediaNode: (nodeId: string, update: (node: CanvasNodeData) => CanvasNodeData) => {
+                setNodes((current) => current.map((node) => (node.id === nodeId ? update(node) : node)));
+            },
+        }),
+        [],
+    );
 
     const unauthorized = useCallback(() => message.warning("未授权：分享画布仅供查看，该操作不会执行。"), [message]);
     const infoNode = nodes.find((node) => node.id === infoNodeId) || null;
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const collapsedBatchChildIds = useMemo(() => {
+        const result = new Set<string>();
+        for (const node of nodes) {
+            const rootId = node.metadata?.batchRootId;
+            if (rootId && nodeById.get(rootId)?.metadata?.imageBatchExpanded !== true) result.add(node.id);
+        }
+        return result;
+    }, [nodeById, nodes]);
+    const hiddenNodeIds = useMemo(() => {
+        const result = new Set(collapsedBatchChildIds);
+        for (const node of nodes) {
+            const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+            if (parent?.metadata?.frame?.collapsed) result.add(node.id);
+        }
+        return result;
+    }, [collapsedBatchChildIds, nodeById, nodes]);
+    const nodeSpatialIndex = useMemo(() => buildCanvasSpatialIndex(nodes.map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node.id }))), [nodes]);
+    const renderBounds = useMemo(() => {
+        const viewLeft = -viewport.x / viewport.k;
+        const viewTop = -viewport.y / viewport.k;
+        const viewWidth = viewportSize.width / viewport.k;
+        const viewHeight = viewportSize.height / viewport.k;
+        const enterPadding = canvasNodeRenderPadding(false) / viewport.k;
+        const retainPadding = canvasNodeRenderPadding(true) / viewport.k;
+        const view = { left: viewLeft, top: viewTop, right: viewLeft + viewWidth, bottom: viewTop + viewHeight };
+        return {
+            view,
+            enter: { left: view.left - enterPadding, top: view.top - enterPadding, right: view.right + enterPadding, bottom: view.bottom + enterPadding },
+            retain: { left: view.left - retainPadding, top: view.top - retainPadding, right: view.right + retainPadding, bottom: view.bottom + retainPadding },
+        };
+    }, [viewport.k, viewport.x, viewport.y, viewportSize.height, viewportSize.width]);
+    const connectionBounds = useMemo(
+        () => ({
+            left: renderBounds.retain.left,
+            top: renderBounds.retain.top,
+            width: Math.max(2, renderBounds.retain.right - renderBounds.retain.left),
+            height: Math.max(2, renderBounds.retain.bottom - renderBounds.retain.top),
+        }),
+        [renderBounds.retain],
+    );
+    const renderedNodeIdsRef = useRef(new Set<string>());
+    const forcedRenderNodeIds = useMemo(() => new Set([...(selectedNodeId ? [selectedNodeId] : []), ...(activeVideoNodeId ? [activeVideoNodeId] : [])]), [activeVideoNodeId, selectedNodeId]);
+    const candidateNodes = useMemo(
+        () =>
+            selectCanvasVisibleNodes({
+                index: nodeSpatialIndex,
+                nodeById,
+                ...renderBounds,
+                hiddenIds: hiddenNodeIds,
+                retainedIds: renderedNodeIdsRef.current,
+                forcedIds: forcedRenderNodeIds,
+                budget: canvasNodeRenderBudget(viewport.k),
+            }),
+        [forcedRenderNodeIds, hiddenNodeIds, nodeById, nodeSpatialIndex, renderBounds, viewport.k],
+    );
+    const immediateRenderNodeIds = useMemo(() => {
+        const ids = new Set(forcedRenderNodeIds);
+        candidateNodes.forEach((node) => {
+            if (ids.has(node.id) || intersectsCanvasBounds(canvasNodeBounds(node), renderBounds.view)) ids.add(node.id);
+        });
+        return ids;
+    }, [candidateNodes, forcedRenderNodeIds, renderBounds.view]);
+    const renderNodes = useCanvasProgressiveNodeMount(candidateNodes, immediateRenderNodeIds, renderBounds.view);
+    useEffect(() => {
+        renderedNodeIdsRef.current = new Set(renderNodes.map((node) => node.id));
+    }, [renderNodes]);
+    const overviewRef = useRef(false);
+    const overview = canvasOverviewMode(viewport.k, overviewRef.current);
+    useEffect(() => {
+        overviewRef.current = overview;
+    }, [overview]);
+    const nodeRenderLODById = useMemo(() => {
+        const result = new Map<string, "shell" | "preview" | "full">();
+        for (const node of renderNodes) {
+            const bounds = canvasNodeBounds(node);
+            const inView = intersectsCanvasBounds(bounds, renderBounds.view);
+            const inEntry = intersectsCanvasBounds(bounds, renderBounds.enter);
+            result.set(node.id, resolveCanvasNodeLOD(overview, inView, inEntry, selectedNodeId === node.id || activeVideoNodeId === node.id));
+        }
+        return result;
+    }, [activeVideoNodeId, overview, renderBounds.enter, renderBounds.view, renderNodes, selectedNodeId]);
+    const connectionIndex = useMemo(() => buildCanvasConnectionIndex(nodes, connections), [connections, nodes]);
+    const visibleConnections = useMemo(() => {
+        return connectionIndex.index.query(renderBounds.retain, 5000).flatMap(({ connection, fromId, toId }) => {
+            if (collapsedBatchChildIds.has(connection.fromNodeId) || collapsedBatchChildIds.has(connection.toNodeId)) return [];
+            const from = nodeById.get(fromId);
+            const to = nodeById.get(toId);
+            return from && to ? [{ connection, from, to }] : [];
+        });
+    }, [collapsedBatchChildIds, connectionIndex, nodeById, renderBounds.retain]);
     const frameChildrenById = useMemo(() => {
         const result = new Map<string, CanvasNodeData[]>();
-        nodes.forEach((node) => {
-            if (!node.parentId) return;
+        for (const node of nodes) {
+            if (!node.parentId) continue;
             const children = result.get(node.parentId) || [];
             children.push(node);
             result.set(node.parentId, children);
-        });
+        }
         return result;
     }, [nodes]);
-    const visibleNodes = useMemo(() => nodes.filter((node) => !isNodeHiddenByCollapsedFrame(node, nodes)), [nodes]);
-    const visibleConnections = useMemo(
-        () =>
-            connections.flatMap((connection) => {
-                const resolved = resolveFrameConnection(connection, nodes);
-                return resolved ? [{ connection, ...resolved }] : [];
-            }),
-        [connections, nodes],
-    );
-    const connectionBounds = useMemo(() => {
-        if (!nodes.length) return { left: -1, top: -1, width: 2, height: 2 };
-        const padding = 320;
-        const left = Math.min(...nodes.map((node) => node.position.x)) - padding;
-        const top = Math.min(...nodes.map((node) => node.position.y)) - padding;
-        const right = Math.max(...nodes.map((node) => node.position.x + node.width)) + padding;
-        const bottom = Math.max(...nodes.map((node) => node.position.y + node.height)) + padding;
-        return { left, top, width: right - left, height: bottom - top };
-    }, [nodes]);
+
+    useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            if (event.origin !== window.location.origin || event.source !== window.parent) return;
+            if (!event.data || typeof event.data !== "object" || event.data.type !== "community-canvas-view") return;
+            if (event.data.view === "canvas" || event.data.view === "assets") setCanvasView(event.data.view);
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+    }, []);
+
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const measure = () => {
+            const rect = container.getBoundingClientRect();
+            setViewportSize((current) => (current.width === rect.width && current.height === rect.height ? current : { width: rect.width, height: rect.height }));
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(container);
+        return () => observer.disconnect();
+    }, [loading]);
+
+    useEffect(() => {
+        if (activeVideoNodeId && !nodeById.has(activeVideoNodeId)) setActiveVideoNodeId(null);
+    }, [activeVideoNodeId, nodeById]);
 
     useEffect(() => {
         let active = true;
@@ -98,6 +225,8 @@ export default function SharedCanvasPage() {
             if (appliedShareTheme && state.theme !== previous.theme && state.theme !== appliedShareTheme) themeChangedAfterApply = true;
         });
         setLoading(true);
+        setLoadError("");
+        setLoadedToken(undefined);
         getPublicCanvasShare(token)
             .then(({ project }) => {
                 if (!active) return;
@@ -112,6 +241,7 @@ export default function SharedCanvasPage() {
                 const initial = project.viewport || { x: 0, y: 0, k: 1 };
                 viewportRef.current = initial;
                 setViewport(initial);
+                setLoadedToken(token);
             })
             .catch((error) => {
                 if (active) setLoadError(error instanceof Error ? error.message : "分享链接无效或已失效");
@@ -127,6 +257,15 @@ export default function SharedCanvasPage() {
             }
         };
     }, [token]);
+
+    useEffect(() => {
+        if (!userId || !communityWorkId || !loadedToken || loadedToken !== token) return;
+        void recordCommunityProcessView(communityWorkId, token)
+            .then(() => queryClient.invalidateQueries({ queryKey: myCommunityActivityKey(userId, "history") }))
+            .catch((error: unknown) => {
+                if (!(error instanceof DOMException && error.name === "AbortError")) message.warning("创作过程已打开，浏览记录保存失败");
+            });
+    }, [communityWorkId, loadedToken, message, queryClient, token, userId]);
 
     useEffect(() => {
         const onMove = (event: MouseEvent) => {
@@ -213,6 +352,29 @@ export default function SharedCanvasPage() {
         const bottom = Math.max(...nodes.map((node) => node.position.y + node.height));
         const scale = Math.min(1, Math.max(0.05, Math.min((rect.width - 120) / Math.max(right - left, 1), (rect.height - 140) / Math.max(bottom - top, 1))));
         onViewportChange({ x: rect.width / 2 - ((left + right) / 2) * scale, y: rect.height / 2 - ((top + bottom) / 2) * scale, k: scale });
+    };
+    const locateSharedAsset = (nodeId: string) => {
+        setCanvasView("canvas");
+        const node = nodeById.get(nodeId);
+        const container = containerRef.current;
+        if (!node || !container) return;
+        const rect = container.getBoundingClientRect();
+        const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+        if (parent?.metadata?.frame?.collapsed) toggleFrame(parent.id);
+        setSelectedNodeId(nodeId);
+        onViewportChange({
+            x: rect.width / 2 - (node.position.x + node.width / 2) * viewportRef.current.k,
+            y: rect.height / 2 - (node.position.y + node.height / 2) * viewportRef.current.k,
+            k: viewportRef.current.k,
+        });
+    };
+    const downloadSharedAsset = (node: CanvasNodeData) => {
+        const url = node.metadata?.content;
+        if (!url) return;
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = node.title || "asset";
+        link.click();
     };
     const openContextMenu = (event: ReactMouseEvent, nodeId?: string) => {
         event.preventDefault();
@@ -339,177 +501,189 @@ export default function SharedCanvasPage() {
                 </AuthLoginLink>
             </header>
 
-            <CanvasViewport
-                containerRef={containerRef}
-                viewport={viewport}
-                appearance={appearance}
-                backgroundMode={backgroundMode}
-                onViewportChange={onViewportChange}
-                onViewportPreviewChange={(next) => {
-                    viewportRef.current = next;
-                }}
-                onCanvasDeselect={() => {
-                    setSelectedNodeId(null);
-                    setContextMenu(null);
-                }}
-                onContextMenu={(event) => openContextMenu(event)}
-                onDrop={(event) => {
-                    event.preventDefault();
-                    unauthorized();
-                }}
-            >
-                <svg
-                    className="absolute overflow-visible"
-                    viewBox={`${connectionBounds.left} ${connectionBounds.top} ${connectionBounds.width} ${connectionBounds.height}`}
-                    style={{ left: connectionBounds.left, top: connectionBounds.top, width: connectionBounds.width, height: connectionBounds.height, pointerEvents: "none", zIndex: 0 }}
-                >
-                    {visibleConnections.map(({ connection, from, to }) => (
-                        <ConnectionPath key={connection.id} connection={connection} from={from} to={to} active={false} onSelect={() => setInfoNodeId(to.id)} />
-                    ))}
-                </svg>
-                {visibleNodes.map((node) =>
-                    isFrameNode(node) ? (
-                        <CanvasFrameNode
-                            key={node.id}
-                            data={node}
-                            dragOffset={dragRef.current?.nodeIds.includes(node.id) && dragOffset ? dragOffset : undefined}
-                            childNodes={frameChildrenById.get(node.id) || []}
-                            scale={viewport.k}
-                            isSelected={selectedNodeId === node.id}
-                            isDropTarget={false}
-                            readOnly
-                            onMouseDown={(event, nodeId) => {
-                                event.stopPropagation();
-                                if (event.button !== 0) return;
-                                setSelectedNodeId(nodeId);
-                                setContextMenu(null);
-                                const dragged = [node, ...(frameChildrenById.get(nodeId) || [])];
-                                dragRef.current = { primaryId: nodeId, nodeIds: dragged.map((item) => item.id), startX: event.clientX, startY: event.clientY, origins: new Map(dragged.map((item) => [item.id, item.position])), moved: false };
-                                document.body.style.cursor = "grabbing";
-                            }}
-                            onResize={() => undefined}
-                            onToggleCollapsed={toggleFrame}
-                            onFolderStyleChange={() => undefined}
-                            onTitleChange={unauthorized}
-                            onHoverStart={keepToolbar}
-                            onHoverEnd={hideToolbar}
-                            onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
-                        />
-                    ) : (
-                        <CanvasNode
-                            key={node.id}
-                            data={node}
-                            dragOffset={dragRef.current?.nodeIds.includes(node.id) && dragOffset ? dragOffset : undefined}
-                            scale={viewport.k}
-                            isSelected={selectedNodeId === node.id}
-                            isRelated={false}
-                            isFocusRelated={false}
-                            isConnectionTarget={false}
-                            showImageInfo={false}
-                            readOnly
-                            renderNodeContent={renderSharedNode}
-                            onMouseDown={(event, nodeId) => {
-                                event.stopPropagation();
-                                if (event.button !== 0) return;
-                                const target = nodes.find((item) => item.id === nodeId);
-                                if (!target) return;
-                                setSelectedNodeId(nodeId);
-                                setContextMenu(null);
-                                dragRef.current = { primaryId: nodeId, nodeIds: [nodeId], startX: event.clientX, startY: event.clientY, origins: new Map([[nodeId, target.position]]), moved: false };
-                                document.body.style.cursor = "grabbing";
-                            }}
-                            onHoverStart={keepToolbar}
-                            onHoverEnd={hideToolbar}
-                            onConnectStart={unauthorized}
-                            onResize={() => undefined}
-                            onContentChange={unauthorized}
-                            onRetry={unauthorized}
-                            onOpenTaskDetails={unauthorized}
-                            onViewImage={(target) => setInfoNodeId(target.id)}
-                            onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
-                        />
-                    ),
-                )}
-            </CanvasViewport>
-
-            <CanvasNodeToolbar
-                node={dragRef.current ? null : toolbarNode}
-                viewport={viewport}
-                containerRef={containerRef}
-                onKeep={keepToolbar}
-                onLeave={hideToolbar}
-                onInfo={(node) => setInfoNodeId(node.id)}
-                onEditText={unauthorized}
-                onDecreaseFont={unauthorized}
-                onIncreaseFont={unauthorized}
-                onToggleDialog={unauthorized}
-                onAnnotate={unauthorized}
-                onAnnotationEdit={unauthorized}
-                onTextEdit={unauthorized}
-                onGenerateImage={unauthorized}
-                onUpload={unauthorized}
-                onDownload={unauthorized}
-                onSaveAsset={unauthorized}
-                onRegionEdit={unauthorized}
-                onRemoveBackground={unauthorized}
-                onLayerDecomposition={unauthorized}
-                onEmotion={unauthorized}
-                onPortraitTexture={unauthorized}
-                onCrop={unauthorized}
-                onSplit={unauthorized}
-                onUpscale={unauthorized}
-                onSuperResolve={unauthorized}
-                onAngle={unauthorized}
-                onLighting={unauthorized}
-                onPanorama={unauthorized}
-                onPrevis={unauthorized}
-                onViewImage={unauthorized}
-                onExtractVideoFrames={unauthorized}
-                onExtractAudioFromVideo={unauthorized}
-                onTrimVideoSegments={unauthorized}
-                extractingVideoFrames={false}
-                extractingAudio={false}
-                trimmingVideo={false}
-                onReversePrompt={unauthorized}
-                onRetry={unauthorized}
-                onToggleFreeResize={unauthorized}
-                onToggleLocked={unauthorized}
-                onDelete={unauthorized}
-                onNineGrid={unauthorized}
-            />
-
-            <div className="absolute bottom-5 left-5 z-[var(--z-panel-floating)]">
-                <CanvasZoomControls scale={viewport.k} containerRef={containerRef} onScaleChange={setZoom} onFitContent={resetViewport} isMiniMapOpen={false} onToggleMiniMap={unauthorized} onOpenShortcuts={unauthorized} />
-            </div>
-            <div className="pointer-events-none absolute bottom-5 right-5 z-[var(--z-panel-floating)] max-w-[340px] text-right text-xs leading-5" style={{ color: theme.node.muted }}>
-                访客操作仅在当前页面临时生效
-                {pack?.copy?.sealGlyph ? (
-                    <span className="shared-canvas-signature">
-                        <i aria-hidden="true">{pack.copy.sealGlyph}</i>
-                        {brandName}
-                    </span>
-                ) : null}
-            </div>
-
-            {contextMenu ? (
-                <SharedContextMenu
-                    menu={contextMenu}
-                    onAdd={addNode}
-                    onInfo={() => {
-                        if (contextMenu.nodeId) setInfoNodeId(contextMenu.nodeId);
+            <CanvasNodeActionContext.Provider value={canvasNodeActions}>
+                <CanvasViewport
+                    containerRef={containerRef}
+                    viewport={viewport}
+                    appearance={appearance}
+                    backgroundMode={backgroundMode}
+                    onViewportChange={onViewportChange}
+                    onViewportPreviewChange={(next) => {
+                        viewportRef.current = next;
+                    }}
+                    onCanvasDeselect={() => {
+                        setSelectedNodeId(null);
                         setContextMenu(null);
                     }}
-                    onUnauthorized={() => {
-                        setContextMenu(null);
+                    onContextMenu={(event) => openContextMenu(event)}
+                    onDrop={(event) => {
+                        event.preventDefault();
                         unauthorized();
                     }}
+                >
+                    <svg
+                        className="absolute overflow-visible"
+                        viewBox={`${connectionBounds.left} ${connectionBounds.top} ${connectionBounds.width} ${connectionBounds.height}`}
+                        style={{ left: connectionBounds.left, top: connectionBounds.top, width: connectionBounds.width, height: connectionBounds.height, pointerEvents: "none", zIndex: 0 }}
+                    >
+                        {visibleConnections.map(({ connection, from, to }) => (
+                            <ConnectionPath key={connection.id} connection={connection} from={from} to={to} active={false} onSelect={() => setInfoNodeId(to.id)} />
+                        ))}
+                    </svg>
+                    {renderNodes.map((node) =>
+                        isFrameNode(node) ? (
+                            <CanvasFrameNode
+                                key={node.id}
+                                data={node}
+                                renderLOD={nodeRenderLODById.get(node.id) || "full"}
+                                dragOffset={dragRef.current?.nodeIds.includes(node.id) && dragOffset ? dragOffset : undefined}
+                                childNodes={frameChildrenById.get(node.id) || []}
+                                scale={viewport.k}
+                                isSelected={selectedNodeId === node.id}
+                                isDropTarget={false}
+                                readOnly
+                                onMouseDown={(event, nodeId) => {
+                                    event.stopPropagation();
+                                    if (event.button !== 0) return;
+                                    setSelectedNodeId(nodeId);
+                                    setContextMenu(null);
+                                    const dragged = [node, ...(frameChildrenById.get(nodeId) || [])];
+                                    dragRef.current = { primaryId: nodeId, nodeIds: dragged.map((item) => item.id), startX: event.clientX, startY: event.clientY, origins: new Map(dragged.map((item) => [item.id, item.position])), moved: false };
+                                    document.body.style.cursor = "grabbing";
+                                }}
+                                onResize={() => undefined}
+                                onToggleCollapsed={toggleFrame}
+                                onFolderStyleChange={() => undefined}
+                                onTitleChange={unauthorized}
+                                onHoverStart={keepToolbar}
+                                onHoverEnd={hideToolbar}
+                                onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
+                            />
+                        ) : (
+                            <CanvasNode
+                                key={node.id}
+                                data={node}
+                                renderLOD={nodeRenderLODById.get(node.id) || "full"}
+                                dragOffset={dragRef.current?.nodeIds.includes(node.id) && dragOffset ? dragOffset : undefined}
+                                scale={viewport.k}
+                                isSelected={selectedNodeId === node.id}
+                                mediaActive={activeVideoNodeId === node.id}
+                                isRelated={false}
+                                isFocusRelated={false}
+                                isConnectionTarget={false}
+                                showImageInfo={false}
+                                readOnly
+                                renderNodeContent={renderSharedNode}
+                                onMouseDown={(event, nodeId) => {
+                                    event.stopPropagation();
+                                    if (event.button !== 0) return;
+                                    const target = nodes.find((item) => item.id === nodeId);
+                                    if (!target) return;
+                                    setSelectedNodeId(nodeId);
+                                    setContextMenu(null);
+                                    dragRef.current = { primaryId: nodeId, nodeIds: [nodeId], startX: event.clientX, startY: event.clientY, origins: new Map([[nodeId, target.position]]), moved: false };
+                                    document.body.style.cursor = "grabbing";
+                                }}
+                                onHoverStart={keepToolbar}
+                                onHoverEnd={hideToolbar}
+                                onConnectStart={unauthorized}
+                                onResize={() => undefined}
+                                onMediaPlayRequest={(nodeId) => setActiveVideoNodeId(nodeId)}
+                                onContentChange={unauthorized}
+                                onRetry={unauthorized}
+                                onOpenTaskDetails={unauthorized}
+                                onViewImage={(target) => setInfoNodeId(target.id)}
+                                onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
+                            />
+                        ),
+                    )}
+                </CanvasViewport>
+
+                {canvasView === "assets" ? (
+                    <div className="canvas-asset-view-layer absolute bottom-0 left-0 right-0 top-16 z-[var(--z-panel-floating)] flex min-h-0">
+                        <CanvasAssetView nodes={nodes} readOnly onLocate={locateSharedAsset} onRename={() => undefined} onPromoteVersion={() => undefined} onDownloadMedia={downloadSharedAsset} onUpload={() => undefined} />
+                    </div>
+                ) : null}
+
+                <CanvasNodeToolbar
+                    node={dragRef.current ? null : toolbarNode}
+                    viewport={viewport}
+                    containerRef={containerRef}
+                    onKeep={keepToolbar}
+                    onLeave={hideToolbar}
+                    onInfo={(node) => setInfoNodeId(node.id)}
+                    onEditText={unauthorized}
+                    onDecreaseFont={unauthorized}
+                    onIncreaseFont={unauthorized}
+                    onToggleDialog={unauthorized}
+                    onAnnotate={unauthorized}
+                    onAnnotationEdit={unauthorized}
+                    onTextEdit={unauthorized}
+                    onGenerateImage={unauthorized}
+                    onUpload={unauthorized}
+                    onDownload={unauthorized}
+                    onSaveAsset={unauthorized}
+                    onRegionEdit={unauthorized}
+                    onRemoveBackground={unauthorized}
+                    onLayerDecomposition={unauthorized}
+                    onEmotion={unauthorized}
+                    onPortraitTexture={unauthorized}
+                    onCrop={unauthorized}
+                    onSplit={unauthorized}
+                    onUpscale={unauthorized}
+                    onSuperResolve={unauthorized}
+                    onAngle={unauthorized}
+                    onLighting={unauthorized}
+                    onPanorama={unauthorized}
+                    onPrevis={unauthorized}
+                    onViewImage={unauthorized}
+                    onExtractVideoFrames={unauthorized}
+                    onExtractAudioFromVideo={unauthorized}
+                    onTrimVideoSegments={unauthorized}
+                    extractingVideoFrames={false}
+                    extractingAudio={false}
+                    trimmingVideo={false}
+                    onReversePrompt={unauthorized}
+                    onRetry={unauthorized}
+                    onToggleFreeResize={unauthorized}
+                    onToggleLocked={unauthorized}
+                    onDelete={unauthorized}
+                    onNineGrid={unauthorized}
                 />
-            ) : null}
-            {infoNode?.metadata?.sharedCharacter ? (
-                <CanvasCharacterReferenceModal node={infoNode} open onClose={() => setInfoNodeId(null)} />
-            ) : (
-                <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} readOnly onUnauthorized={unauthorized} />
-            )}
+
+                <div className="absolute bottom-5 left-5 z-[var(--z-panel-floating)]">
+                    <CanvasZoomControls scale={viewport.k} containerRef={containerRef} onScaleChange={setZoom} onFitContent={resetViewport} isMiniMapOpen={false} onToggleMiniMap={unauthorized} onOpenShortcuts={unauthorized} />
+                </div>
+                <div className="pointer-events-none absolute bottom-5 right-5 z-[var(--z-panel-floating)] max-w-[340px] text-right text-xs leading-5" style={{ color: theme.node.muted }}>
+                    访客操作仅在当前页面临时生效
+                    {pack?.copy?.sealGlyph ? (
+                        <span className="shared-canvas-signature">
+                            <i aria-hidden="true">{pack.copy.sealGlyph}</i>
+                            {brandName}
+                        </span>
+                    ) : null}
+                </div>
+
+                {contextMenu ? (
+                    <SharedContextMenu
+                        menu={contextMenu}
+                        onAdd={addNode}
+                        onInfo={() => {
+                            if (contextMenu.nodeId) setInfoNodeId(contextMenu.nodeId);
+                            setContextMenu(null);
+                        }}
+                        onUnauthorized={() => {
+                            setContextMenu(null);
+                            unauthorized();
+                        }}
+                    />
+                ) : null}
+                {infoNode?.metadata?.sharedCharacter ? (
+                    <CanvasCharacterReferenceModal node={infoNode} open onClose={() => setInfoNodeId(null)} />
+                ) : (
+                    <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} readOnly onUnauthorized={unauthorized} />
+                )}
+            </CanvasNodeActionContext.Provider>
         </main>
     );
 }

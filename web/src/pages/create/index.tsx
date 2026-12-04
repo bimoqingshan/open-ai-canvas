@@ -1,6 +1,6 @@
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { captureSkillLibraryAccess, hasSkillLibraryAccess, isSkillLibraryAccessCurrent, useSkillLibraryAccess } from "@/lib/skill-access";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Spin } from "antd";
 import { Tooltip } from "@/components/ui/base/tooltip";
 import { History, Maximize2, PenLine } from "lucide-react";
@@ -99,6 +99,7 @@ import { CreationHistoryConflicts } from "./creation-history-conflicts";
 import { createCreationSubmitGate } from "./creation-submit-gate";
 import { useCreationConversationRoute } from "./use-creation-conversation-route";
 import { creationVideoConfig, creationVideoSettings } from "./creation-generation-config";
+import { takeHomeCreation } from "./creation-home-launch";
 import { trackSiteTrafficAction } from "@/services/site-traffic";
 
 const AssetLibraryPickerModal = lazy(() => import("@/components/assets/asset-library-picker-modal").then((module) => ({ default: module.AssetLibraryPickerModal })));
@@ -146,7 +147,8 @@ function writeComposerPref(key: string, value: boolean) {
 export default function CreatePage() {
     const { t } = useTranslation();
     const location = useLocation();
-    const inspirationLaunch = location.state as { inspirationPrompt?: unknown; inspirationMode?: unknown } | null;
+    const inspirationLaunch = location.state as { inspirationPrompt?: unknown; inspirationMode?: unknown; homeCreationId?: unknown } | null;
+    const homeCreationId = typeof inspirationLaunch?.homeCreationId === "string" ? inspirationLaunch.homeCreationId : "";
     const [agentMode, setAgentMode] = useState(false);
     const { message: toast, modal } = App.useApp();
     const navigate = useNavigate();
@@ -246,6 +248,7 @@ export default function CreatePage() {
     const submitGateRef = useRef(createCreationSubmitGate());
     const pendingRetryRef = useRef<{ context: CreationRetryContext; lockKey: string } | null>(null);
     const [retrySequence, setRetrySequence] = useState(0);
+    const [homeSubmission, setHomeSubmission] = useState<{ conversationId: string; scope: string; model: string; thinking: ThinkingRequest } | null>(null);
     // 递增即重建恢复监听：订阅服务会缓存已结束的任务快照，任务被重新拉起或交接时需要重新订阅。
     const [recoveryEpoch, setRecoveryEpoch] = useState(0);
     const resultRefreshIdsRef = useRef(new Set<string>());
@@ -260,7 +263,7 @@ export default function CreatePage() {
         () => conversations.filter((conversation) => conversation.id === activeId || conversation.messages.length > 0).sort((left, right) => conversationTimestamp(right.updatedAt) - conversationTimestamp(left.updatedAt)),
         [activeId, conversations],
     );
-    const preferredModel = mode === "text" ? config.textModel : mode === "image" ? config.imageModel : mode === "audio" ? config.audioModel : config.videoModel;
+    const preferredModel = homeSubmission?.model ?? (mode === "text" ? config.textModel : mode === "image" ? config.imageModel : mode === "audio" ? config.audioModel : config.videoModel);
     const hasPrompt = Boolean(prompt.trim());
     const modelRequirements = useMemo<ModelRequirements>(
         () => ({
@@ -382,7 +385,7 @@ export default function CreatePage() {
     }, [composerPreferencesHydrated, composerPreferencesInitialized]);
 
     useEffect(() => {
-        if (!composerPreferencesHydrated || !composerPreferencesInitialized || mode !== "image") return;
+        if (!composerPreferencesHydrated || !composerPreferencesInitialized || homeSubmission || mode !== "image") return;
         const saved = useCreationPreferencesStore.getState().preferences.image;
         // 优先恢复用户上次选择；只有当前模型不支持该值时，normalizeImageValue 才回退到模型默认值。
         const normalized = normalizeImageValue(
@@ -405,7 +408,7 @@ export default function CreatePage() {
     }, [composerPreferencesHydrated, composerPreferencesInitialized, mode, selectedModel, imageProfile]);
 
     useEffect(() => {
-        if (!composerPreferencesHydrated || !composerPreferencesInitialized || mode !== "video") return;
+        if (!composerPreferencesHydrated || !composerPreferencesInitialized || homeSubmission || mode !== "video") return;
         const saved = useCreationPreferencesStore.getState().preferences.video;
         // 恢复旧消息或偏好时使用与最终提交相同的目标协议适配。
         const normalized = creationVideoSettings(config, selectedModel, saved);
@@ -1032,7 +1035,7 @@ export default function CreatePage() {
         [addAsset, busy, referenceReplacementBusy, replaceAttachmentReference, requireCreationLogin, toast],
     );
 
-    const submit = async (retryContext?: CreationRetryContext, retryLockKey?: string) => {
+    const submit = async (retryContext?: CreationRetryContext, retryLockKey?: string, thinking: ThinkingRequest = textThinkingRequest) => {
         const releaseRetryLock = () => {
             if (retryLockKey) retryPreparingRef.current.delete(retryLockKey);
         };
@@ -1203,7 +1206,7 @@ export default function CreatePage() {
                         metadata: { source: "create-page", conversationId: activeConversation.id, messageId: assistantMessage.id, ...referenceMetadata },
                         onTaskUpdate: bindTask,
                         streamText: textStreaming,
-                        thinkingLevel: textThinkingRequest,
+                        thinkingLevel: thinking,
                         onTextDelta: textStreaming ? (value) => updateOriginAssistant((item) => ({ ...item, content: value })) : undefined,
                         ...retryContext,
                     }),
@@ -1429,6 +1432,45 @@ export default function CreatePage() {
         setHistoryOpen(false);
         return next.id;
     };
+
+    const sendDraft = (thinking?: ThinkingRequest) => {
+        if (prompt.trim() && !busy && !referenceReplacementBusy && mode !== "audio") trackSiteTrafficAction(mode === "text" ? "creation_submit_text" : mode === "image" ? "creation_submit_image" : "creation_submit_video");
+        void submit(undefined, undefined, thinking);
+    };
+
+    const prepareHomeSubmission = useEffectEvent(() => {
+        const draft = takeHomeCreation(homeCreationId, activeConversationScope);
+        if (!draft || !useUserStore.getState().user) return;
+
+        const conversationId = startNewConversation();
+        setMode(draft.mode);
+        setPrompt(draft.prompt);
+        setAttachments(draft.attachments);
+        setDraftReferences(draft.references);
+        setRatio(draft.settings.ratio);
+        setSeconds(draft.settings.seconds);
+        setQuality(draft.settings.quality);
+        setImageResolution(draft.settings.imageResolution);
+        setImageParameters(draft.settings.imageParameters);
+        setVideoQuality(draft.settings.videoQuality);
+        setCount(draft.settings.count);
+        setTextStreaming(draft.textStreaming);
+        setHomeSubmission({ conversationId, scope: activeConversationScope, model: draft.model, thinking: draft.textThinking });
+        navigate({ pathname: location.pathname, search: `?conversation=${conversationId}` }, { replace: true });
+    });
+    useEffect(() => {
+        if (!homeCreationId || !composerPreferencesInitialized || !conversationStorageReady || conversationScope !== activeConversationScope || busy || openingCanvas) return;
+        prepareHomeSubmission();
+    }, [homeCreationId, composerPreferencesInitialized, conversationStorageReady, conversationScope, activeConversationScope, busy, openingCanvas]);
+
+    const submitHomeDraft = useEffectEvent(() => {
+        if (!homeSubmission || homeSubmission.conversationId !== activeConversation?.id || homeSubmission.scope !== getActiveUserScope()) return;
+        sendDraft(homeSubmission.thinking);
+        setHomeSubmission(null);
+    });
+    useEffect(() => {
+        if (homeSubmission) submitHomeDraft();
+    }, [homeSubmission, activeConversation?.id]);
 
     const continueOnCanvas = async (selectedAssetIds?: string[]) => {
         if (!activeConversation || openingCanvasRef.current) return;
@@ -1745,10 +1787,7 @@ export default function CreatePage() {
         promptOptimizerProvider,
         composerFocusRef,
         onPromptFocus: loadAddedSkills,
-        onSubmit: () => {
-            if (prompt.trim() && !busy && !referenceReplacementBusy && mode !== "audio") trackSiteTrafficAction(mode === "text" ? "creation_submit_text" : mode === "image" ? "creation_submit_image" : "creation_submit_video");
-            void submit();
-        },
+        onSubmit: sendDraft,
     };
     const homeModePicker = (
         <CreationModeDropdown
@@ -1820,16 +1859,18 @@ export default function CreatePage() {
                                             <History aria-hidden="true" />
                                             <span>{t("create.history.title")}</span>
                                         </button>
-                                        <div className="creation-history-sync" role="status" aria-live="polite">
-                                            <span title={historySync.message}>{t(`create.historySync.${historySync.phase}`)}</span>
-                                            {historySync.message ? <span> · {historySync.message}</span> : null}
-                                            {historySync.phase === "error" ? (
-                                                <button type="button" onClick={() => void historySessionRef.current?.sync()}>
-                                                    {t("create.historySync.retry")}
-                                                </button>
-                                            ) : null}
-                                            <CreationHistoryConflicts key={activeConversationScope} session={historySessionRef.current} status={historySync} busy={busy} />
-                                        </div>
+                                        {historySync.phase === "error" || historySync.phase === "conflict" || Boolean(historySync.unresolvedCount) || historySync.message ? (
+                                            <div className="creation-history-sync" role="status" aria-live="polite">
+                                                <span title={historySync.message}>{t(`create.historySync.${historySync.phase}`)}</span>
+                                                {historySync.message ? <span> · {historySync.message}</span> : null}
+                                                {historySync.phase === "error" ? (
+                                                    <button type="button" onClick={() => void historySessionRef.current?.sync()}>
+                                                        {t("create.historySync.retry")}
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                        ) : null}
+                                        <CreationHistoryConflicts key={activeConversationScope} session={historySessionRef.current} status={historySync} busy={busy} />
                                     </div>
                                 </header>
                                 <div className={cn("creation-composer-stage is-home-mode", agentMode && "is-agent-mode")}>

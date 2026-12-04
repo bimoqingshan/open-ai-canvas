@@ -11,6 +11,7 @@ type CachedResourceImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src">
     fallback?: ReactNode;
     loadingFallback?: ReactNode;
     eager?: boolean;
+    lazy?: boolean;
     variant?: ResourceAccessVariant;
 };
 
@@ -19,14 +20,14 @@ type CachedResourceImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src">
  * Blob 缓存仍可用于导出、抽帧等字节处理，但不作为媒体展示 src，避免把
  * `blob:http(s)://...` 泄露到节点、素材库和浏览器媒体链路中。
  */
-export function CachedResourceImage({ storageKey, src = "", fallback = null, loadingFallback = fallback, eager = false, variant = "original", onError, ...props }: CachedResourceImageProps) {
+export function CachedResourceImage({ storageKey, src = "", fallback = null, loadingFallback = fallback, eager = false, lazy = false, variant = "original", onError, ...props }: CachedResourceImageProps) {
     const resourceId = resourceIdFromStorageKey(storageKey);
     const remoteResource = Boolean(resourceId);
     const localImageResource = Boolean(storageKey && storageKey.startsWith("image:"));
     const scope = getActiveUserScope();
     const identity = `${scope}:${resourceId || storageKey || src}`;
     const targetRef = useRef<HTMLSpanElement>(null);
-    const [nearViewport, setNearViewport] = useState(eager || !remoteResource);
+    const [nearViewport, setNearViewport] = useState(eager || (!remoteResource && !lazy));
     const [displayed, setDisplayed] = useState<{ identity: string; src: string } | null>(null);
     const displayedRef = useRef(displayed);
     displayedRef.current = displayed;
@@ -34,7 +35,7 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
     const cachedSrc = displayed?.identity === identity ? displayed.src : "";
 
     useEffect(() => {
-        if (!remoteResource || eager) {
+        if ((!remoteResource && !lazy) || eager) {
             setNearViewport(true);
             return;
         }
@@ -54,10 +55,10 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
         );
         observer.observe(image);
         return () => observer.disconnect();
-    }, [eager, remoteResource]);
+    }, [eager, lazy, remoteResource]);
 
     useEffect(() => {
-        if (remoteResource && !nearViewport) return;
+        if ((remoteResource || lazy) && !nearViewport) return;
         const controller = new AbortController();
         let cancelled = false;
         const isCurrent = () => !cancelled && !controller.signal.aborted && getActiveUserScope() === scope;
@@ -102,7 +103,7 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
             cancelled = true;
             controller.abort();
         };
-    }, [identity, localImageResource, nearViewport, remoteResource, resourceId, scope, src, storageKey, variant]);
+    }, [identity, lazy, localImageResource, nearViewport, remoteResource, resourceId, scope, src, storageKey, variant]);
 
     const handleImgError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
         if (localImageResource && storageKey && cachedSrc.startsWith("blob:")) {
@@ -110,10 +111,12 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
                 .then((url) => {
                     if (url && url !== cachedSrc) {
                         const controller = new AbortController();
-                        void prepareCanvasImage(url, controller.signal).then(() => setDisplayed({ identity, src: url })).catch(() => {
-                            setFailedIdentity(identity);
-                            onError?.(e);
-                        });
+                        void prepareCanvasImage(url, controller.signal)
+                            .then(() => setDisplayed({ identity, src: url }))
+                            .catch(() => {
+                                setFailedIdentity(identity);
+                                onError?.(e);
+                            });
                         return;
                     }
                     setFailedIdentity(identity);
@@ -130,7 +133,7 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
     };
 
     if (failedIdentity === identity && fallback) return <>{fallback}</>;
-    if (!remoteResource) return <img {...props} src={cachedSrc || undefined} onError={handleImgError} />;
+    if (!remoteResource && !lazy) return <img {...props} src={cachedSrc || undefined} onError={handleImgError} />;
     return (
         <span ref={targetRef} className="cached-resource-image-shell">
             {cachedSrc ? <img {...props} src={cachedSrc} onError={handleImgError} /> : failedIdentity === identity ? fallback : loadingFallback}

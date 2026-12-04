@@ -74,9 +74,45 @@ func retryInvalidDramaPlan(repo *repository.Repository, row *model.DramaProducti
 	if payload.InvalidOutput == "" || payload.Start != row.PlanCursor {
 		return nil
 	}
-	previousTask := job.TaskID
-	job.Status, job.TaskID, job.Error = model.DramaJobQueued, "", ""
-	job.StartedAt, job.FinishedAt = nil, nil
-	job.Attempt++
-	return repo.BindDramaJobTask(job, model.DramaJobFailed, previousTask)
+	return requeueDramaPlan(repo, job, payload, false)
+}
+
+func (r *dramaRun) rejectDramaPlanOutput(job *model.DramaJob, payload dramaPlanPayload, text string, cause error) error {
+	payload.InvalidOutput = truncateRunes(cause.Error(), 400)
+	if production.JSONObjectTruncated(text) {
+		payload.InvalidOutput = "上游模型的分集 JSON 被截断"
+		if r.production.Status == model.DramaStatusRunning && payload.End-payload.Start > 1 {
+			payload.End = payload.Start + (payload.End-payload.Start)/2
+			if err := requeueDramaPlan(r.s.repo, job, payload, true); err != nil {
+				return &dramaSyncDeferred{err: err}
+			}
+			return nil
+		}
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	job.PayloadJSON = string(encoded)
+	return &dramaResultIssue{message: "分集规划未通过，请核对原文后重试分集：" + payload.InvalidOutput}
+}
+
+func requeueDramaPlan(repo *repository.Repository, job *model.DramaJob, payload dramaPlanPayload, automatic bool) error {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	next := *job
+	next.PayloadJSON = string(encoded)
+	next.Status, next.TaskID, next.Error = model.DramaJobQueued, "", ""
+	next.StartedAt, next.FinishedAt = nil, nil
+	next.Attempt++
+	if automatic {
+		recordDramaAttempt(&next, "", dramaAttemptAutoRewrite, payload.InvalidOutput, 0)
+	}
+	if err := repo.BindDramaJobTask(&next, job.Status, job.TaskID); err != nil {
+		return err
+	}
+	*job = next
+	return nil
 }

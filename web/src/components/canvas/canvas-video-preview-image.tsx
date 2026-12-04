@@ -9,6 +9,7 @@ type CanvasVideoPreviewImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "s
     fallback?: ReactNode;
     loadingFallback?: ReactNode;
     eager?: boolean;
+    lazy?: boolean;
 };
 
 /**
@@ -16,17 +17,8 @@ type CanvasVideoPreviewImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "s
  * their resource storage key so remote media is served by OSS/CDN rather than
  * an obsolete platform proxy URL embedded in older canvas snapshots.
  */
-export function CanvasVideoPreviewImage({ node, fallback = null, loadingFallback = fallback, eager = false, ...props }: CanvasVideoPreviewImageProps) {
+export function CanvasVideoPreviewImage({ node, fallback = null, loadingFallback = fallback, eager = false, lazy = false, ...props }: CanvasVideoPreviewImageProps) {
     const preview = canvasNodeVideoPreviewReference(node);
     if (!preview) return <>{fallback}</>;
-    return (
-        <CachedResourceImage
-            {...props}
-            storageKey={preview.storageKey}
-            src={preview.src}
-            fallback={fallback}
-            loadingFallback={loadingFallback}
-            eager={eager}
-        />
-    );
+    return <CachedResourceImage {...props} storageKey={preview.storageKey} src={preview.src} fallback={fallback} loadingFallback={loadingFallback} eager={eager} lazy={lazy} />;
 }

@@ -3,13 +3,13 @@ import { AdminModal } from "@/pages/admin/ui/overlays";
 import { AdminFieldTag, AdminRecordCell, AdminRecordTime } from "@/pages/admin/ui/record";
 import type { ColumnsType } from "antd/es/table";
 import { Download, Eye, Search, Trash2 } from "lucide-react";
-import { saveAs } from "file-saver";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import { PaginationBar } from "@/pages/admin/components/admin-ui";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { adminResourceFileUrl, deleteAdminResources, downloadAdminResource, getAdminStorageStats, listAdminResources, type AdminStorageResource, type AdminStorageStats } from "@/services/api/admin-storage";
+import { adminResourceFileUrl, deleteAdminResources, getAdminResourceDownloadUrl, getAdminStorageStats, listAdminResources, type AdminStorageResource, type AdminStorageStats } from "@/services/api/admin-storage";
+import { startBrowserDownload } from "@/services/browser-download";
 import { AdminBatchBar, AdminDataTable, AdminFilterChip, AdminStatTile, AdminStatusBadge, AdminTableEmpty } from "./admin-ui";
 import { Select } from "@/components/ui/base/select";
 import { AdminSearchInput } from "./admin-search-input";
@@ -140,8 +140,8 @@ export default function StorageResourcesPanel() {
     const download = async (resource: AdminStorageResource) => {
         setDownloadingId(resource.id);
         try {
-            const blob = await downloadAdminResource(resource);
-            saveAs(blob, fileName(resource.objectKey) || resource.id);
+            const url = await getAdminResourceDownloadUrl(resource.id);
+            startBrowserDownload(url, fileName(resource.objectKey) || resource.id);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "下载资源失败");
         } finally {

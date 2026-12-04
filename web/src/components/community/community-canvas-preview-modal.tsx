@@ -5,7 +5,7 @@ import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { communityCanvasEmbedUrl, publicCanvasShareToken } from "@/pages/community/community-canvas-url";
+import { communityCanvasProcessUrl, publicCanvasShareToken } from "@/pages/community/community-canvas-url";
 import { getPublicCanvasShare } from "@/services/api/canvas-share";
 import type { PublicCommunityWork } from "@/services/api/community";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -55,7 +55,7 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
     let previewUrl = "";
     if (work?.canvasUrl) {
         try {
-            previewUrl = communityCanvasEmbedUrl(work.canvasUrl, window.location.origin);
+            previewUrl = communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin, true);
         } catch {
             previewUrl = "";
         }

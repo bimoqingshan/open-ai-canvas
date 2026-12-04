@@ -69,4 +69,4 @@ var (
 	normalizeOSSSetting         = storage.NormalizeSettings
 )
 
-var putGeneratedMediaObjectContext = storage.PutGeneratedMediaObjectContext
+var putMediaObjectContext = storage.PutMediaObjectContext

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -226,6 +227,26 @@ func ParseBible(raw string) (Bible, error) {
 // ParseAssetBible 解析与作品圣经相同结构的角色、道具与场景；允许只有道具或场景，供后续集补全新设定。
 func ParseAssetBible(raw string) (Bible, error) {
 	return parseBibleDocument(raw)
+}
+
+func ParseBibleBatch(raw string) (Bible, error) {
+	bible, err := parseBibleDocument(raw)
+	if err != nil {
+		return bible, err
+	}
+	if bible.Characters == nil || bible.Props == nil || bible.Scenes == nil {
+		return bible, errors.New("作品圣经缺少角色、道具或场景数组")
+	}
+	return bible, nil
+}
+
+func JSONObjectTruncated(raw string) bool {
+	_, candidate, ok := strings.Cut(raw, "{")
+	if !ok {
+		return false
+	}
+	var value json.RawMessage
+	return errors.Is(json.NewDecoder(strings.NewReader("{"+candidate)).Decode(&value), io.ErrUnexpectedEOF)
 }
 
 func parseBibleDocument(raw string) (Bible, error) {

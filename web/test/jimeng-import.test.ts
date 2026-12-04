@@ -128,7 +128,7 @@ describe("Jimeng canvas import helpers", () => {
         const stored = new Map<string, StoredJimengMedia>([["resource-video", { url: "/api/resources/res-1/file", storageKey: "resource:res-1", width: 720, height: 1280, durationMs: 30050, mimeType: "video/mp4", bytes: 49050143 }]]);
         const [, image, video] = buildJimengCanvasNodes(importResult(), { x: 0, y: 0, k: 1 }, { width: 1000, height: 800 }, stored);
         expect(video.metadata).toMatchObject({ content: "/api/resources/res-1/file", storageKey: "resource:res-1", naturalWidth: 720, naturalHeight: 1280, durationMs: 30050, mimeType: "video/mp4", bytes: 49050143 });
-        // 临时封面会过期，转存后交给影策自己的缩略图。
+        // 临时封面会过期，转存后交给灵画自己的缩略图。
         expect(video.metadata.previewContent).toBeUndefined();
         expect(video.metadata.importSource?.provider).toBe("jimeng");
         expect(image.metadata.content).toBe("https://p26-dreamina-sign.byteimg.com/temp.image?x-expires=1900000000");

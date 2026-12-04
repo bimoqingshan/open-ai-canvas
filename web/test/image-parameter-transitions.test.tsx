@@ -155,4 +155,36 @@ describe("图片尺寸与分辨率配置顺序", () => {
         expect(html).toContain("请填写所选比例的宽度和高度");
         expect(html).toContain('aria-label="PANORAMA 17:11 宽度像素"');
     });
+
+    test("复制到不支持型号时保留但禁用型号专属扩展参数", () => {
+        const modelScoped: ImageParameter[] = [
+            {
+                name: "maxImages",
+                label: "最多输出张数",
+                type: "integer",
+                min: 2,
+                max: 100,
+                default: 30,
+                binding: "providerOptions.volcengine-ark-image.max_images",
+                models: ["doubao-seedream-5-5-261028"],
+            },
+            {
+                name: "layerSize",
+                label: "拆层输出尺寸",
+                type: "string",
+                values: ["1K", "1.5K", "2K", "auto"],
+                default: "auto",
+                binding: "providerOptions.volcengine-ark-image.layer_size",
+                models: ["doubao-seedream-5-5-261028"],
+            },
+        ];
+        const source = projectImageParameters(defaultImageCapabilityConfig(), modelScoped.map((field) => ({ ...field, enabled: true })));
+        const copied = resolveImageParameters(source, modelScoped, "doubao-seedream-5-0-pro-260628");
+
+        expect(copied.parameters).toEqual([
+            { ...modelScoped[0], enabled: false },
+            { ...modelScoped[1], enabled: false },
+        ]);
+        expect(imageParameterRequest(copied, { imageParameters: '{"maxImages":30,"layerSize":"auto"}' }, true)).toEqual({});
+    });
 });

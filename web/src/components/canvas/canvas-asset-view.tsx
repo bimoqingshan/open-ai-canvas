@@ -19,6 +19,7 @@ type CanvasAssetViewProps = {
     onPromoteVersion: (version: CanvasAssetVersion) => void;
     onDownloadMedia: (node: CanvasNodeData) => void | Promise<void>;
     onUpload: () => void;
+    readOnly?: boolean;
 };
 
 type Selection = { type: "kind"; kind: CanvasAssetKind } | { type: "asset"; entryKey: string } | { type: "version"; entryKey: string; versionKey: string };
@@ -47,7 +48,7 @@ function matchesQuery(entry: CanvasAssetEntry, query: string) {
  * 画布的结构化资产视图：左侧按类型 → 资产 → 版本的目录，右侧是分类网格或资产详情。
  * 数据完全由当前画布节点派生；所有写操作（重命名、设为主版本）都回到画布的现有写路径。
  */
-export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, onDownloadMedia, onUpload }: CanvasAssetViewProps) {
+export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, onDownloadMedia, onUpload, readOnly = false }: CanvasAssetViewProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const groups = useMemo(() => buildCanvasAssetCatalog(nodes), [nodes]);
@@ -104,9 +105,11 @@ export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, o
                 <div className="flex h-12 shrink-0 items-center gap-2 px-4">
                     <strong className="text-sm font-semibold">{t("canvasA.assetView.title")}</strong>
                     <span className="text-xs text-muted-foreground tabular-nums">{totalCount}</span>
-                    <Button className="!ml-auto" size="small" type="text" icon={<Upload className="size-3.5" />} onClick={onUpload} aria-label={t("canvasA.assetView.uploadLabel")}>
-                        {t("canvasA.assetView.upload")}
-                    </Button>
+                    {!readOnly ? (
+                        <Button className="!ml-auto" size="small" type="text" icon={<Upload className="size-3.5" />} onClick={onUpload} aria-label={t("canvasA.assetView.uploadLabel")}>
+                            {t("canvasA.assetView.upload")}
+                        </Button>
+                    ) : null}
                 </div>
                 <div className="shrink-0 px-3 pb-2">
                     <Input
@@ -140,7 +143,15 @@ export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, o
             </aside>
             <section className="flex min-w-0 flex-1 flex-col" aria-live="polite">
                 {selection.type === "kind" ? (
-                    <KindGrid group={visibleGroups.find((group) => group.kind === selection.kind)!} nodeById={nodeById} totalCount={totalCount} onOpen={(entry) => select({ type: "asset", entryKey: entry.key })} onLocate={onLocate} onUpload={onUpload} />
+                    <KindGrid
+                        group={visibleGroups.find((group) => group.kind === selection.kind)!}
+                        nodeById={nodeById}
+                        totalCount={totalCount}
+                        onOpen={(entry) => select({ type: "asset", entryKey: entry.key })}
+                        onLocate={onLocate}
+                        onUpload={onUpload}
+                        readOnly={readOnly}
+                    />
                 ) : selectedEntry ? (
                     <AssetDetail
                         key={selectedEntry.key}
@@ -153,6 +164,7 @@ export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, o
                         onRename={onRename}
                         onPromoteVersion={onPromoteVersion}
                         onDownload={download}
+                        readOnly={readOnly}
                     />
                 ) : null}
             </section>
@@ -167,6 +179,7 @@ function KindGrid({
     onOpen,
     onLocate,
     onUpload,
+    readOnly,
 }: {
     group: CanvasAssetGroup;
     nodeById: Map<string, CanvasNodeData>;
@@ -174,6 +187,7 @@ function KindGrid({
     onOpen: (entry: CanvasAssetEntry) => void;
     onLocate: (nodeId: string) => void;
     onUpload: () => void;
+    readOnly: boolean;
 }) {
     const { t } = useTranslation();
     return (
@@ -213,7 +227,7 @@ function KindGrid({
                 ) : (
                     <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground">
                         <span>{totalCount ? t("canvasA.assetView.emptyKind", { kind: group.label }) : t("canvasA.assetView.empty")}</span>
-                        {!totalCount ? (
+                        {!totalCount && !readOnly ? (
                             <Button icon={<Upload className="size-4" />} onClick={onUpload}>
                                 {t("canvasA.assetView.uploadFiles")}
                             </Button>
@@ -250,9 +264,10 @@ type AssetDetailProps = {
     onRename: CanvasAssetViewProps["onRename"];
     onPromoteVersion: CanvasAssetViewProps["onPromoteVersion"];
     onDownload: (node: CanvasNodeData, kind: CanvasAssetKind) => Promise<void>;
+    readOnly: boolean;
 };
 
-function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLocate, onRename, onPromoteVersion, onDownload }: AssetDetailProps) {
+function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLocate, onRename, onPromoteVersion, onDownload, readOnly }: AssetDetailProps) {
     const { t } = useTranslation();
     const activeVersion = version || entry.versions.find((item) => item.primary) || entry.versions[0];
     const baseNode = nodeById.get(activeVersion?.nodeId || entry.nodeId) || nodeById.get(entry.nodeId);
@@ -281,7 +296,7 @@ function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLoca
                 <span className="text-xs text-muted-foreground" aria-hidden="true">
                     /
                 </span>
-                {editing ? (
+                {editing && !readOnly ? (
                     <Input
                         autoFocus
                         size="small"
@@ -300,14 +315,20 @@ function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLoca
                     />
                 ) : (
                     <>
-                        <button type="button" className="min-w-0 truncate text-sm font-semibold" title={t("canvasA.assetView.renameHint")} onClick={() => setEditing(true)}>
-                            {entry.title}
-                        </button>
-                        <Button type="text" size="small" aria-label={t("canvasA.assetView.rename")} icon={<Pencil className="size-3.5" />} onClick={() => setEditing(true)} />
+                        {readOnly ? (
+                            <span className="min-w-0 truncate text-sm font-semibold" title={entry.title}>
+                                {entry.title}
+                            </span>
+                        ) : (
+                            <button type="button" className="min-w-0 truncate text-sm font-semibold" title={t("canvasA.assetView.renameHint")} onClick={() => setEditing(true)}>
+                                {entry.title}
+                            </button>
+                        )}
+                        {!readOnly ? <Button type="text" size="small" aria-label={t("canvasA.assetView.rename")} icon={<Pencil className="size-3.5" />} onClick={() => setEditing(true)} /> : null}
                     </>
                 )}
                 <div className="ml-auto flex shrink-0 items-center gap-2">
-                    {activeVersion && activeVersion.promotable && !activeVersion.primary && entry.versions.length > 1 ? (
+                    {!readOnly && activeVersion && activeVersion.promotable && !activeVersion.primary && entry.versions.length > 1 ? (
                         <Button size="small" icon={<Star className="size-3.5" />} onClick={() => onPromoteVersion(activeVersion)}>
                             {t("canvasA.assetView.setPrimary")}
                         </Button>

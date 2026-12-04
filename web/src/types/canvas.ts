@@ -317,7 +317,7 @@ export type CanvasNodeMetadata = {
               provider: "jimeng";
               projectId: string;
               nodeId: string;
-              /** 即梦侧的素材 ID。画布保存会把名为 resourceId 的字段当作影策资源校验，不能沿用那个名字。 */
+              /** 即梦侧的素材 ID。画布保存会把名为 resourceId 的字段当作灵画资源校验，不能沿用那个名字。 */
               mediaResourceId?: string;
               batchId: string;
               sourceType?: string;

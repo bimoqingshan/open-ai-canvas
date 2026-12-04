@@ -43,7 +43,7 @@ var publicCanvasMetadataKeys = map[string]bool{
 	"audioVoice": true, "audioFormat": true, "audioSpeed": true, "audioInstructions": true,
 	"naturalWidth": true, "naturalHeight": true, "freeResize": true, "isBatchRoot": true,
 	"batchRootId": true, "batchChildIds": true, "batchUsesReferenceImages": true, "primaryImageId": true,
-	"imageBatchExpanded": true, "mimeType": true, "bytes": true, "durationMs": true, "hasAudio": true, "assetTags": true,
+	"imageBatchExpanded": true, "mimeType": true, "bytes": true, "durationMs": true, "hasAudio": true, "videoPreview": true, "assetTags": true,
 	"workflowKind": true, "workflowTitle": true, "workflowDescription": true, "shotIndex": true,
 	"sceneId": true, "characterIds": true, "referenceSetId": true, "referenceAssetNodeIds": true, "assetBindings": true,
 	"characterName": true, "characterPrompt": true, "characterAliases": true, "characterView": true, "characterViewNodeIds": true,
@@ -331,6 +331,19 @@ func publicCanvasNode(value any, token string, allowedResources map[string]bool)
 		publicMetadata["content"] = sharedCanvasResourceURL(token, resourceID)
 	} else if nodeType := kernel.StringValue(node["type"]); nodeType == "image" || nodeType == "video" || nodeType == "audio" {
 		delete(publicMetadata, "content")
+	}
+	if preview, ok := publicMetadata["videoPreview"].(map[string]any); ok {
+		if resourceID := assets.ResourceID(kernel.StringValue(preview["storageKey"])); resourceID != "" {
+			allowedResources[resourceID] = true
+			preview["content"] = sharedCanvasResourceURL(token, resourceID)
+		} else if resourceID := assets.ResourceID(kernel.StringValue(preview["content"])); resourceID != "" {
+			allowedResources[resourceID] = true
+			preview["content"] = sharedCanvasResourceURL(token, resourceID)
+		} else {
+			delete(preview, "content")
+		}
+		delete(preview, "storageKey")
+		publicMetadata["videoPreview"] = preview
 	}
 	delete(publicMetadata, "storageKey")
 	result["metadata"] = publicMetadata

@@ -127,7 +127,7 @@ func (s *Service) processResourceOffloadJob(ctx context.Context, job *model.Reso
 	}
 	started := time.Now()
 	uploadCtx, cancel := context.WithTimeout(ctx, resourceOffloadUploadTimeout)
-	etag, err := putGeneratedMediaObjectContext(uploadCtx, s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey, resource.MimeType, resource.Size, file)
+	etag, err := putMediaObjectContext(uploadCtx, s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey, resource.MimeType, resource.Size, file)
 	cancel()
 	_ = file.Close()
 	mediaStorageBreaker.record(key, err)

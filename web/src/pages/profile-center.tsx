@@ -1,19 +1,21 @@
 import { App, Button, Skeleton } from "antd";
-import { ArrowRight, Check, Clock3, ExternalLink, Heart, Plus, Share2, Sparkles, ThumbsUp, Upload } from "lucide-react";
+import { ArrowRight, Check, Clock3, ExternalLink, Heart, Share2, Sparkles, Upload } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, type UseQueryResult } from "@tanstack/react-query";
 
 import { EmptyState } from "@/components/ui/product/empty-state";
 import { UserAvatar } from "@/components/layout/user-avatar";
 import { UserGroupAvatarRing, UserGroupBadge } from "@/components/layout/user-group-badge";
+import { CommunityPublishButton } from "@/components/community/community-publish-button";
 import { loadProfileSession } from "@/services/profile-session";
-import { getMyCommunityWorks, type CommunityWorkRecord } from "@/services/api/community";
+import { getMyCommunityActivity, getMyCommunityWorks, myCommunityActivityKey, myCommunityWorksKey, type CommunityActivityTab, type CommunityWorkRecord } from "@/services/api/community";
 import { listRemoteAssetsPage } from "@/services/api/user-data";
 import { useUserStore } from "@/stores/use-user-store";
+import { communityCanvasProcessUrl } from "./community/community-canvas-url";
 import "./profile-center.css";
 
-type ProfileTab = "published" | "history" | "liked";
+type ProfileTab = "published" | CommunityActivityTab;
 type ProfileSubmissionsResponse = { works: CommunityWorkRecord[] };
 
 export default function ProfileCenterPage() {
@@ -29,10 +31,11 @@ export default function ProfileCenterPage() {
         refetchOnWindowFocus: false,
     });
     const submissionsQuery = useQuery<ProfileSubmissionsResponse, Error>({
-        queryKey: ["profile-center-submissions", userId],
-        queryFn: getMyCommunityWorks,
+        queryKey: myCommunityWorksKey(userId),
+        queryFn: ({ signal }) => getMyCommunityWorks(signal),
         enabled: Boolean(userId),
-        staleTime: 30_000,
+        staleTime: 0,
+        refetchOnWindowFocus: true,
     });
     const assetsQuery = useQuery({
         queryKey: ["profile-center-assets", userId],
@@ -115,31 +118,7 @@ export default function ProfileCenterPage() {
                 </nav>
 
                 <section className="profile-center-panel" role="tabpanel" aria-live="polite">
-                    {activeTab === "published" ? (
-                        <PublishedWorksPanel submissions={submissions} query={submissionsQuery} />
-                    ) : activeTab === "history" ? (
-                        <EmptyState
-                            icon={Clock3}
-                            title="还没有浏览记录"
-                            description="你浏览过的创作过程会显示在这里。"
-                            action={
-                                <Link className="profile-center-empty-action" to="/">
-                                    去首页看看
-                                </Link>
-                            }
-                        />
-                    ) : (
-                        <EmptyState
-                            icon={ThumbsUp}
-                            title="还没有点赞作品"
-                            description="喜欢的作品会集中保存在这里。"
-                            action={
-                                <Link className="profile-center-empty-action" to="/linghua/community">
-                                    发现作品
-                                </Link>
-                            }
-                        />
-                    )}
+                    {activeTab === "published" ? <PublishedWorksPanel submissions={submissions} query={submissionsQuery} /> : <CommunityActivityPanel key={activeTab} tab={activeTab} userId={profileUser.id} />}
                 </section>
             </div>
         </main>
@@ -176,11 +155,9 @@ function PublishedWorksPanel({ submissions, query }: { submissions: CommunityWor
                 description="作品不会自动发布。完成投稿并通过审核后，作品会显示在这里。"
                 action={
                     <div className="profile-center-empty-actions">
-                        <Link className="profile-center-empty-action" to="/linghua/community/mine">
+                        <CommunityPublishButton className="profile-center-empty-action" />
+                        <Link className="profile-center-empty-action is-secondary" to="/linghua/community/mine">
                             查看我的投稿 <ArrowRight aria-hidden="true" />
-                        </Link>
-                        <Link className="profile-center-empty-action is-secondary" to="/canvas">
-                            去画布投稿 <Plus aria-hidden="true" />
                         </Link>
                     </div>
                 }
@@ -195,9 +172,12 @@ function PublishedWorksPanel({ submissions, query }: { submissions: CommunityWor
                     <p className="profile-center-eyebrow">社区作品</p>
                     <h2>已发布作品</h2>
                 </div>
-                <Link className="profile-center-panel-link" to="/linghua/community/mine">
-                    管理投稿 <ArrowRight aria-hidden="true" />
-                </Link>
+                <div className="profile-center-empty-actions">
+                    <CommunityPublishButton className="profile-center-empty-action" />
+                    <Link className="profile-center-panel-link" to="/linghua/community/mine">
+                        管理投稿 <ArrowRight aria-hidden="true" />
+                    </Link>
+                </div>
             </div>
             <div className="profile-center-submission-list">
                 {publishedWorks.map((submission) => (
@@ -216,6 +196,71 @@ function PublishedWorksPanel({ submissions, query }: { submissions: CommunityWor
                         </span>
                     </Link>
                 ))}
+            </div>
+        </div>
+    );
+}
+
+function CommunityActivityPanel({ tab, userId }: { tab: CommunityActivityTab; userId: string }) {
+    const history = tab === "history";
+    const Icon = history ? Clock3 : Heart;
+    const query = useInfiniteQuery({
+        queryKey: myCommunityActivityKey(userId, tab),
+        queryFn: ({ pageParam, signal }) => getMyCommunityActivity(tab, pageParam, signal),
+        initialPageParam: 1,
+        getNextPageParam: (lastPage, _pages, lastPageParam) => (lastPage.hasMore ? lastPageParam + 1 : undefined),
+        staleTime: 0,
+        refetchOnWindowFocus: true,
+    });
+
+    if (query.isPending) {
+        return (
+            <div className="profile-center-grid-loading">
+                <Skeleton active paragraph={{ rows: 4 }} />
+            </div>
+        );
+    }
+    const works = [...new Map(query.data?.pages.flatMap((page) => page.works).map((work) => [work.id, work])).values()];
+    if (query.isError && !works.length && !query.hasNextPage) {
+        return <EmptyState icon={Icon} title={history ? "浏览记录暂时无法加载" : "点赞作品暂时无法加载"} action={<Button onClick={() => void query.refetch()}>重新加载</Button>} />;
+    }
+
+    if (!works.length && !query.hasNextPage) {
+        return (
+            <EmptyState
+                icon={Icon}
+                title={history ? "还没有浏览记录" : "还没有点赞作品"}
+                action={
+                    <Link className="profile-center-empty-action" to="/linghua/community">
+                        发现作品
+                    </Link>
+                }
+            />
+        );
+    }
+
+    return (
+        <div className="profile-center-published-list profile-center-submission-list">
+            {works.map((work) => (
+                <Link key={work.id} to={work.canvasUrl ? communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin) : `/linghua/community/${encodeURIComponent(work.id)}`} className="profile-center-submission-row">
+                    <Icon className="size-4" aria-hidden="true" />
+                    <span className="profile-center-submission-copy">
+                        <strong>{work.title}</strong>
+                        <span>{work.creatorName}</span>
+                    </span>
+                    <span className="profile-center-submission-meta">
+                        <time dateTime={work.occurredAt}>{new Date(work.occurredAt).toLocaleString("zh-CN")}</time>
+                        <ArrowRight aria-hidden="true" />
+                    </span>
+                </Link>
+            ))}
+            <div className="profile-center-activity-more">
+                {query.isRefetchError ? <Button onClick={() => void query.refetch()}>重新加载</Button> : null}
+                {query.hasNextPage ? (
+                    <Button disabled={query.isFetching && !query.isFetchingNextPage} loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+                        {query.isFetchNextPageError ? "加载失败，点击重试" : "加载更多"}
+                    </Button>
+                ) : null}
             </div>
         </div>
     );

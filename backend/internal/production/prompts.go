@@ -117,11 +117,10 @@ func writingSkillBlock(skill *WritingSkill, usage string) string {
 	return fmt.Sprintf("【写作技能参考】\n%s\n<skill name=\"%s\" path=\"%s\">\n%s\n</skill>\n\n", usage, html.EscapeString(skill.Name), html.EscapeString(skill.Path), WritingSkillReferenceText(skill.Content))
 }
 
-// BiblePrompt 基于抽样后的全书文本建立角色、场景与整体风格；skill 不为空时按技能的方法提取。
-func BiblePrompt(title string, settings Settings, chapters []Chapter, maxChars int, skill *WritingSkill) string {
+func BibleBatchPrompt(title string, settings Settings, chapters []Chapter, skill *WritingSkill) string {
 	settings = settings.Normalized()
 	var b strings.Builder
-	fmt.Fprintf(&b, "作品：%s\n画幅：%s\n视觉风格：%s\n对白语言：%s\n章节总数：%d\n\n", title, settings.AspectRatio, firstNonEmpty(RenderStylePrompt(settings.StylePrompt), "写实电影感"), settings.Language, len(chapters))
+	fmt.Fprintf(&b, "作品：%s\n画幅：%s\n视觉风格：%s\n对白语言：%s\n本批章节数：%d\n\n", title, settings.AspectRatio, firstNonEmpty(RenderStylePrompt(settings.StylePrompt), "写实电影感"), settings.Language, len(chapters))
 	b.WriteString(writingSkillBlock(skill, structuredSkillUsage))
 	b.WriteString("请输出：\n")
 	b.WriteString(`{"logline":"一句话卖点","tone":"整体基调","visualRules":"统一的色调与光线","eraAnchor":"原文可确定的年代、地域、技术与器物材质","forbiddenElements":[],"allowedExceptions":[],` +
@@ -136,50 +135,16 @@ func BiblePrompt(title string, settings Settings, chapters []Chapter, maxChars i
 	fmt.Fprintf(&b, "造型：同一角色在不同时期、身份或场合的服装与妆造明显不同时（如修仙者从散修到外门弟子、内门弟子、长老；都市人物的学生时代、刚工作、成为总裁），appearance 写第一次登场的造型，其余造型按时间顺序写进 looks，每个角色最多 %d 套；同一人物的五官、脸型与体态在各套造型里保持一致，只写服装、发型与妆容的变化。fromChapter / toChapter 用原文抽样里方括号中的章节序号，不确定的一端写 0；造型没有明显变化的角色 looks 给空数组。\n\n", MaxCharacterLooks)
 	b.WriteString("角色本体的 appearance 已是基础造型，禁止为了填充 looks 再建一套默认、初始、首次登场或与基础外观相同的造型；没有原文明示的换装依据时 looks 必须为 []。\n\n")
 	b.WriteString("只有确有额外换装时，looks 中才加入这样的对象：{\"name\":\"夜行装\",\"appearance\":\"这套造型的外貌、发型、服装与妆容\",\"fromChapter\":0,\"toChapter\":0}。章节序号必须是数字。characters、props、scenes 的每个条目都必须是独立的完整对象；所有条目结束后再闭合数组。每个字段名与字符串值必须分别用双引号包围，字段之间用逗号分隔。输出前检查整份 JSON 的括号和引号成对。\n\n")
-	b.WriteString("【小说原文抽样】\n")
-	b.WriteString(SampleNovel(chapters, maxChars))
-	return b.String()
-}
-
-// SampleNovel 把长篇小说压缩到预算内：前段完整保留（人物多在开篇登场），
-// 其余章节按均匀间隔截取开头，保证后期新角色和地点也能被看到。
-func SampleNovel(chapters []Chapter, maxChars int) string {
-	if maxChars <= 0 {
-		maxChars = 40000
-	}
-	headBudget := maxChars * 3 / 4
-	var b strings.Builder
-	used := 0
-	next := 0
-	for ; next < len(chapters) && used < headBudget; next++ {
-		chunk := chapterHeading(chapters[next], "") + chapters[next].Text + "\n\n"
-		if remaining := headBudget - used; utf8.RuneCountInString(chunk) > remaining {
-			chunk = truncateRunes(chunk, remaining) + "\n\n"
-		}
-		b.WriteString(chunk)
-		used += utf8.RuneCountInString(chunk)
-	}
-	rest := chapters[next:]
-	if len(rest) == 0 {
-		return b.String()
-	}
-	tailBudget := maxChars - used
-	samples := 12
-	if len(rest) < samples {
-		samples = len(rest)
-	}
-	per := tailBudget / samples
-	if per < 200 {
-		return b.String()
-	}
-	for i := 0; i < samples; i++ {
-		chapter := rest[i*len(rest)/samples]
-		b.WriteString(chapterHeading(chapter, "（节选）") + truncateRunes(chapter.Text, per) + "\n\n")
+	b.WriteString("仅提取本批原文有依据的设定。三个资产数组必须返回，没有对应素材时用空数组。每条描述只写一到两句，不复述情节。forbiddenElements 与 allowedExceptions 均为字符串数组。\n\n【本批原文】\n")
+	for _, chapter := range chapters {
+		b.WriteString(chapterHeading(chapter, ""))
+		b.WriteString(chapter.Text)
+		b.WriteString("\n\n")
 	}
 	return b.String()
 }
 
-// chapterHeading 是抽样里的章节标题，方括号里是原著章节序号，供模型标注造型适用的章节范围。
+// chapterHeading 保留原著章节序号，供模型标注造型适用范围。
 func chapterHeading(chapter Chapter, suffix string) string {
 	if chapter.RevisitReason != "" {
 		suffix += "\n本集回看用途：" + chapter.RevisitReason

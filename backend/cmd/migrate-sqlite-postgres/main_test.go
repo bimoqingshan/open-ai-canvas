@@ -12,7 +12,7 @@ import (
 )
 
 func TestMigrationListCoversSchemaModels(t *testing.T) {
-	linghuaModels := []any{&model.CommunityWork{}, &model.CommunityCategory{}, &model.CreatorChallenge{}, &model.HomeCarouselSetting{}, &model.NavigationMenuItem{}, &model.LearningSquareSetting{}}
+	linghuaModels := []any{&model.CommunityWork{}, &model.CommunityWorkLike{}, &model.CommunityProcessView{}, &model.CommunityCategory{}, &model.CreatorChallenge{}, &model.HomeCarouselSetting{}, &model.NavigationMenuItem{}, &model.LearningSquareSetting{}}
 	want := make(map[string]bool, len(database.Models())+len(linghuaModels))
 	cache := &sync.Map{}
 	for _, value := range database.Models() {
@@ -121,6 +121,10 @@ func TestMigrationDependencyOrder(t *testing.T) {
 		{"mcp_connections", "mcp_connection_grants"},
 		{"users", "mcp_storage_usages"},
 		{"users", "agent_storage_usages"},
+		{"users", "linghua_community_work_likes"},
+		{"users", "linghua_community_process_views"},
+		{"linghua_community_works", "linghua_community_work_likes"},
+		{"linghua_community_works", "linghua_community_process_views"},
 	} {
 		parent, parentFound := positions[dependency[0]]
 		child, childFound := positions[dependency[1]]

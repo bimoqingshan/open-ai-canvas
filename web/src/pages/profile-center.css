@@ -189,12 +189,17 @@
     min-height: 34px;
     align-items: center;
     gap: 6px;
+    border: 0;
     padding: 0 12px;
     border-radius: var(--user-radius-button);
     background: var(--user-ink);
     color: var(--user-surface);
     font-size: var(--fs-caption);
     text-decoration: none;
+    cursor: pointer;
+}
+.profile-center-empty-action:disabled {
+    cursor: wait;
 }
 .profile-center-empty-action:hover {
     opacity: 0.84;
@@ -261,6 +266,9 @@
 .profile-center-submission-list {
     display: grid;
     gap: 8px;
+}
+.profile-center-activity-more {
+    justify-self: start;
 }
 .profile-center-submission-row {
     display: grid;

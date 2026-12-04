@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ExternalLink, Grid2X2, Heart, Play, Search, Share2, Trophy } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ExternalLink, Grid2X2, Play, Search, Share2, Trophy } from "lucide-react";
 import { Tag } from "antd";
 import { Link, useParams } from "react-router";
 
@@ -11,8 +11,11 @@ import { CommunityCategoryTabs } from "@/components/community/community-category
 import { CommunityCanvasPreviewModal } from "@/components/community/community-canvas-preview-modal";
 import { CommunityPublishButton } from "@/components/community/community-publish-button";
 import { CommunityWorkCard } from "@/components/community/community-work-card";
-import { getCommunityWork, getCommunityWorks, getCreatorChallenges, getMyCommunityWorks, type CreatorChallenge } from "@/services/api/community";
+import { CommunityWorkLikeButton } from "@/components/community/community-work-like-button";
+import { getCommunityWork, getCommunityWorks, getCreatorChallenges, getMyCommunityWorks, myCommunityWorksKey, type CreatorChallenge } from "@/services/api/community";
 import { CommunityVideoPlayer } from "@/components/community-video-player";
+import { useUserStore } from "@/stores/use-user-store";
+import { communityCanvasProcessUrl } from "./community-canvas-url";
 import "./community-pages.css";
 
 type PublicWork = NonNullable<Awaited<ReturnType<typeof getCommunityWorks>>["works"]>[number];
@@ -104,7 +107,6 @@ export function CommunityWorkDetailPage() {
         enabled: Boolean(work),
         staleTime: 30_000,
     });
-    const [liked, setLiked] = useState(false);
     const [shared, setShared] = useState(false);
     const [playRequest, setPlayRequest] = useState(0);
     const railRef = useRef<HTMLDivElement>(null);
@@ -177,22 +179,13 @@ export function CommunityWorkDetailPage() {
                             立即观看
                         </button>
                         {work.publicCanvas && work.canvasUrl ? (
-                            <a className="community-detail__toolbar-action" href={work.canvasUrl} target="_blank" rel="noreferrer noopener">
+                            <a className="community-detail__toolbar-action" href={communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin)} target="_blank" rel="noreferrer noopener">
                                 <Grid2X2 aria-hidden="true" />
                                 查看制作过程
                             </a>
                         ) : null}
                         <span className="community-detail__toolbar-divider" aria-hidden="true" />
-                        <button
-                            type="button"
-                            className={`community-detail__toolbar-icon${liked ? " is-active" : ""}`}
-                            aria-label={liked ? "取消喜欢" : "喜欢"}
-                            aria-pressed={liked}
-                            onClick={() => setLiked((value) => !value)}
-                            title={liked ? "取消喜欢" : "喜欢"}
-                        >
-                            <Heart aria-hidden="true" />
-                        </button>
+                        <CommunityWorkLikeButton key={work.id} workId={work.id} />
                         <button type="button" className="community-detail__toolbar-icon" aria-label={shared ? "链接已复制" : "分享"} onClick={handleShare} title={shared ? "链接已复制" : "分享"}>
                             <Share2 aria-hidden="true" />
                         </button>
@@ -231,7 +224,8 @@ export function CommunityWorkDetailPage() {
 }
 
 export function MyCommunityWorksPage() {
-    const query = useQuery({ queryKey: ["my-community-works"], queryFn: getMyCommunityWorks });
+    const userId = useUserStore((state) => state.user?.id);
+    const query = useQuery({ queryKey: myCommunityWorksKey(userId), queryFn: ({ signal }) => getMyCommunityWorks(signal), enabled: Boolean(userId), staleTime: 0 });
     return (
         <main className="community-page">
             <div className="community-page__inner">

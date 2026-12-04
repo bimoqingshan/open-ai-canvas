@@ -33,7 +33,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { arkLibraryProgressMap } from "@/lib/ark-assets";
 import { ARK_ASSET_CATEGORY, ASSET_ASSIGNABLE_CATEGORY_OPTIONS, ASSET_CATEGORY_LABELS, ASSET_CATEGORY_OPTIONS, defaultAssetCategoryForKind, normalizeAssetCategory } from "@/lib/asset-category";
-import { downloadBrowserMedia } from "@/services/browser-download";
+import { downloadAssetMedia } from "./asset-media-transfer";
 import { flushAssetStorePersistence, useAssetStore, type AssetCategory, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
 import { loadAssetLibraryPage, loadAssetsForUse, saveRemoteUserDataNow, localSavedRemotePendingMessage, deleteAssetsWithRemoteSync, deleteAssetWithRemoteSync } from "@/services/user-data-sync";
 import { useUserStore } from "@/stores/use-user-store";
@@ -502,12 +502,10 @@ export default function AssetsPage() {
         copyText(asset.data.content, t("library.assets.textCopied"));
     };
 
-    const downloadImage = async (asset: LibraryAsset) => {
+    const downloadAsset = async (asset: LibraryAsset) => {
         if (asset.kind !== "image" && asset.kind !== "video" && asset.kind !== "audio" && asset.kind !== "model") return;
-        const url = asset.kind === "image" ? asset.data.dataUrl : asset.data.url;
-        const extension = asset.kind === "model" ? asset.data.fileName.split(".").pop() || "glb" : asset.data.mimeType.split("/")[1] || "png";
         try {
-            await downloadBrowserMedia({ storageKey: asset.data.storageKey, url, fileName: `${asset.title || "asset"}.${extension}` });
+            await downloadAssetMedia(asset);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.downloadFailed"));
         }
@@ -1006,7 +1004,7 @@ export default function AssetsPage() {
                                                     onEdit={() => void openEdit(asset)}
                                                     onRename={() => setRenamingAsset(asset)}
                                                     onCopy={copyAssetText}
-                                                    onDownload={downloadImage}
+                                                    onDownload={downloadAsset}
                                                     onRestore={() => void changeAssetStatus([asset.id], "confirmed")}
                                                     onArchive={() => setArchivingAsset(asset)}
                                                     onDelete={() => setDeletingAsset(asset)}
@@ -1208,7 +1206,7 @@ export default function AssetsPage() {
                 asset={previewAsset}
                 onClose={() => setPreviewAsset(null)}
                 onCopy={copyAssetText}
-                onDownload={downloadImage}
+                onDownload={downloadAsset}
                 ark={
                     arkEnabled && previewAsset
                         ? {

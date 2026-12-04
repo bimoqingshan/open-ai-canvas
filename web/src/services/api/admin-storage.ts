@@ -1,4 +1,5 @@
 import { http, apiBaseURL, compactApiParams } from "@/services/api/request";
+import type { ResourceAccess } from "@/services/api/resources";
 
 export type AdminStorageResource = {
     id: string;
@@ -94,22 +95,17 @@ export function deleteAdminResources(resourceIds: string[]) {
     return http.post<AdminResourceDeleteResult>("/admin/resources/delete", { resourceIds });
 }
 
-export function adminResourceFileUrl(id: string, download = false) {
-    const base = String(apiBaseURL).replace(/\/+$/, "");
-    return `${base}/admin/resources/${encodeURIComponent(id)}/file${download ? "?download=1" : ""}`;
+function adminResourceFilePath(id: string) {
+    return `/admin/resources/${encodeURIComponent(id)}/file`;
 }
 
-export async function downloadAdminResource(resource: AdminStorageResource) {
-    const response = await fetch(adminResourceFileUrl(resource.id, true), { credentials: "include" });
-    if (!response.ok) {
-        let message = "下载资源失败";
-        try {
-            const body = (await response.json()) as { msg?: string };
-            if (body.msg) message = body.msg;
-        } catch {
-            // 文件接口失败时不保证返回 JSON。
-        }
-        throw new Error(message);
-    }
-    return response.blob();
+export function adminResourceFileUrl(id: string) {
+    const base = String(apiBaseURL).replace(/\/+$/, "");
+    return `${base}${adminResourceFilePath(id)}`;
+}
+
+export async function getAdminResourceDownloadUrl(id: string) {
+    const { access } = await http.get<{ access: ResourceAccess }>(adminResourceFilePath(id), { params: { access: 1, download: 1 } });
+    // Platform delivery uses the admin route so it checks the session and serves an attachment.
+    return access.delivery === "origin" || access.delivery === "cdn" ? access.url : `${adminResourceFileUrl(id)}?download=1`;
 }

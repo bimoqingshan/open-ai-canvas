@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -438,9 +437,12 @@ func TestDramaCastImportBibleMergePreservesManualDrafts(t *testing.T) {
 	}
 	run := &dramaRun{s: svc, project: project, production: row, settings: parseDramaSettings(row.SettingsJSON), active: map[string]bool{}}
 	text := `{"characters":[{"name":"林逸","appearance":"不得覆盖导入外观","looks":[{"name":"夜行","appearance":"不得覆盖导入造型"},{"name":"本季正装","appearance":"灰色西服"}]},{"name":"手动角色","appearance":"不得覆盖手动外观"},{"name":"本季新角色","appearance":"短发","looks":[{"name":"工作服","appearance":"蓝色制服"}]}],"props":[{"name":"本季道具","appearance":"铜钥匙"}],"scenes":[{"name":"本季地点","appearance":"车站"}]}`
-	body, _ := json.Marshal(map[string]string{"text": text})
+	bible, err := production.ParseBible(text)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
-		if err := run.applyBible(&model.Task{ResultJSON: string(body)}); err != nil {
+		if err := run.mergeBibleCasts(svc.repo, bible); err != nil {
 			t.Fatal(err)
 		}
 	}

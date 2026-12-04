@@ -2763,7 +2763,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         ) : null;
 
     const studioLauncherStatus = approval ? "待审批" : running ? statusLabel : "";
-    const studioLauncherLabel = `${open ? "收起" : "打开"}小影助手${studioLauncherStatus ? `（${studioLauncherStatus}）` : ""}`;
+    const studioLauncherLabel = `${open ? "收起" : "打开"}灵画助手${studioLauncherStatus ? `（${studioLauncherStatus}）` : ""}`;
 
     return (
         <>
@@ -2789,7 +2789,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                             </svg>
                         }
                     >
-                        小影
+                        灵画
                     </Button>,
                     launcherHost,
                 )
@@ -3100,7 +3100,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                         running={running}
                                         placeholder={
                                             pageContext?.kind === "workspace"
-                                                ? `问问${pageLabel}怎么用，或告诉小影你要做什么…`
+                                                ? `问问${pageLabel}怎么用，或告诉灵画你要做什么…`
                                                 : pageContext?.kind === "drama"
                                                   ? "问制作进度、比较模型，或打开某集剧本…"
                                                   : ["说说你的创作想法", canvasId && "@ 引用节点", canUseSkills && "/ 或 、 引用技能"].filter(Boolean).join("，")

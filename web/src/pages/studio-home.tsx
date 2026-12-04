@@ -12,7 +12,8 @@ import { CommunityPublishButton } from "@/components/community/community-publish
 import { CommunityWorkCard } from "@/components/community/community-work-card";
 import { StudioFeaturedSkills } from "@/components/home/studio-project-grid";
 import { StudioHeroBanner } from "@/components/home/studio-hero-banner";
-import { HomeCreationComposer, type HomeCreationLaunchState } from "@/components/home/home-creation-composer";
+import { HomeCreationComposer } from "@/components/home/home-creation-composer";
+import { queueHomeCreation, type HomeCreationDraft } from "@/pages/create/creation-home-launch";
 import { CreationRecentCanvases } from "@/pages/create/creation-recent-canvases";
 import { getCommunityWorks, type PublicCommunityWork } from "@/services/api/community";
 import { getPublicHomeCarousel } from "@/services/api/home-carousel";
@@ -20,6 +21,7 @@ import { DEFAULT_HOME_CAROUSEL } from "@/lib/home-carousel";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
+import { getActiveUserScope } from "@/lib/user-scope";
 import "@/pages/studio-home.css";
 
 const PROMPT_FLOW_PATHS = [
@@ -97,8 +99,12 @@ export default function StudioHomePage() {
         return () => observer.disconnect();
     }, [communityWorksQuery.fetchNextPage, communityWorksQuery.hasNextPage, communityWorksQuery.isFetchNextPageError, communityWorksQuery.isFetchingNextPage]);
 
-    const startCreation = (launch: HomeCreationLaunchState) => {
-        navigate("/create", { state: launch });
+    const startCreation = (draft: HomeCreationDraft) => {
+        if (!useUserStore.getState().user) {
+            openAuth({ preferDialog: true });
+            return;
+        }
+        navigate("/create", { state: queueHomeCreation(getActiveUserScope(), draft) });
     };
 
     const movePromptSpotlight = (event: ReactPointerEvent<HTMLElement>) => {

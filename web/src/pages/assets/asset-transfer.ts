@@ -8,21 +8,42 @@ import { setMediaBlob } from "@/services/file-storage";
 import { setImageBlob } from "@/services/image-storage";
 import type { Asset } from "@/stores/use-asset-store";
 import type { CanvasExportAsset } from "@/types/canvas-export";
+import { prepareAssetMedia } from "./asset-media-transfer";
 
 type AssetExportFile = { app: "yingce"; version: 1; exportedAt: string; assets: Asset[]; files: CanvasExportAsset[] };
 
 export async function exportAssets(assets: Asset[]): Promise<void> {
-    const media = assets.filter((asset) => ["image", "video", "audio", "model"].includes(asset.kind));
-    const images = new Set<string>();
-    const keys: string[] = [];
-    for (const asset of media) {
-        if (!("storageKey" in asset.data) || typeof asset.data.storageKey !== "string" || !asset.data.storageKey) continue;
-        keys.push(asset.data.storageKey);
-        if (asset.kind === "image") images.add(asset.data.storageKey);
-    }
+    saveAs(await buildAssetPackage(assets), translate("library.assets.transfer.fileName"));
+}
+
+export async function buildAssetPackage(assets: Asset[]): Promise<Blob> {
     const archive = new MediaPackage();
-    const manifest: AssetExportFile = { app: "yingce", version: 1, assets, exportedAt: new Date().toISOString(), files: await archive.collect(keys, "files", images) };
-    saveAs(await archive.finish("assets.json", manifest), translate("library.assets.transfer.fileName"));
+    const files = new Map<string, CanvasExportAsset>();
+    const paths = new Set<string>();
+    const packagedAssets: Asset[] = [];
+    for (const asset of assets) {
+        if (asset.kind === "text" || asset.kind === "entity") {
+            packagedAssets.push(asset);
+            continue;
+        }
+        const storageKey = asset.data.storageKey || `export:${asset.id}`;
+        let entry = files.get(storageKey);
+        if (!entry) {
+            const { blob, mimeType, fileName } = await prepareAssetMedia(asset);
+            const extensionStart = fileName.lastIndexOf(".");
+            let path = `files/${fileName}`;
+            for (let suffix = 2; paths.has(path.toLowerCase()); suffix += 1) {
+                path = `files/${fileName.slice(0, extensionStart)} (${suffix})${fileName.slice(extensionStart)}`;
+            }
+            paths.add(path.toLowerCase());
+            archive.put(path, blob);
+            entry = { storageKey, path, mimeType, bytes: blob.size };
+            files.set(storageKey, entry);
+        }
+        packagedAssets.push({ ...asset, data: { ...asset.data, storageKey, mimeType: entry.mimeType, bytes: entry.bytes } } as Asset);
+    }
+    const manifest: AssetExportFile = { app: "yingce", version: 1, assets: packagedAssets, exportedAt: new Date().toISOString(), files: [...files.values()] };
+    return archive.finish("assets.json", manifest);
 }
 
 export async function readAssetPackage(file: File): Promise<Asset[]> {

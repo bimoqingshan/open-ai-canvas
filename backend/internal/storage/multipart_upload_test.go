@@ -70,7 +70,7 @@ func TestMultipartUploadConcurrencyCapsAtTwenty(t *testing.T) {
 	}
 }
 
-func TestPutGeneratedMediaObjectContextUsesConcurrentCOSMultipartUpload(t *testing.T) {
+func TestPutMediaObjectContextUsesConcurrentCOSMultipartUpload(t *testing.T) {
 	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	data := bytes.Repeat([]byte("video"), (multipartTestSize+4)/5)
 	data = data[:multipartTestSize]
@@ -118,7 +118,7 @@ func TestPutGeneratedMediaObjectContextUsesConcurrentCOSMultipartUpload(t *testi
 	}))
 	defer server.Close()
 
-	etag, err := PutGeneratedMediaObjectContext(context.Background(), Settings{
+	etag, err := PutMediaObjectContext(context.Background(), Settings{
 		Provider: tencentCOSProvider, Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "access-id", AccessKeySecret: "secret",
 	}, "generated/video.mp4", "video/mp4", int64(len(data)), bytes.NewReader(data))
 	if err != nil {
@@ -136,7 +136,7 @@ func TestPutGeneratedMediaObjectContextUsesConcurrentCOSMultipartUpload(t *testi
 	}
 }
 
-func TestPutGeneratedMediaObjectContextAbortsFailedCOSMultipartUpload(t *testing.T) {
+func TestPutMediaObjectContextAbortsFailedCOSMultipartUpload(t *testing.T) {
 	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	data := bytes.Repeat([]byte("video"), (multipartTestSize+4)/5)
 	data = data[:multipartTestSize]
@@ -164,7 +164,7 @@ func TestPutGeneratedMediaObjectContextAbortsFailedCOSMultipartUpload(t *testing
 	}))
 	defer server.Close()
 
-	_, err := PutGeneratedMediaObjectContext(context.Background(), Settings{
+	_, err := PutMediaObjectContext(context.Background(), Settings{
 		Provider: tencentCOSProvider, Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "access-id", AccessKeySecret: "secret",
 	}, "generated/video.mp4", "video/mp4", int64(len(data)), bytes.NewReader(data))
 	if err == nil || aborts.Load() != 1 {
@@ -172,7 +172,7 @@ func TestPutGeneratedMediaObjectContextAbortsFailedCOSMultipartUpload(t *testing
 	}
 }
 
-func TestPutGeneratedMediaObjectContextUsesConcurrentS3MultipartUpload(t *testing.T) {
+func TestPutMediaObjectContextUsesConcurrentS3MultipartUpload(t *testing.T) {
 	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	data := bytes.Repeat([]byte("video"), (multipartTestSize+4)/5)
 	data = data[:multipartTestSize]
@@ -224,7 +224,7 @@ func TestPutGeneratedMediaObjectContextUsesConcurrentS3MultipartUpload(t *testin
 	}))
 	defer server.Close()
 
-	etag, err := PutGeneratedMediaObjectContext(context.Background(), Settings{
+	etag, err := PutMediaObjectContext(context.Background(), Settings{
 		Provider: s3Provider, Region: "us-east-1", Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "access-id", AccessKeySecret: "secret",
 	}, "generated/video.mp4", "video/mp4", int64(len(data)), bytes.NewReader(data))
 	if err != nil {
@@ -242,7 +242,7 @@ func TestPutGeneratedMediaObjectContextUsesConcurrentS3MultipartUpload(t *testin
 	}
 }
 
-func TestPutGeneratedMediaObjectContextKeepsSmallCOSUploadSingleRequest(t *testing.T) {
+func TestPutMediaObjectContextKeepsSmallCOSUploadSingleRequest(t *testing.T) {
 	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	data := bytes.Repeat([]byte("video"), int((multipartUploadThreshold-1+4)/5))
 	data = data[:multipartUploadThreshold-1]
@@ -258,7 +258,7 @@ func TestPutGeneratedMediaObjectContextKeepsSmallCOSUploadSingleRequest(t *testi
 	}))
 	defer server.Close()
 
-	etag, err := PutGeneratedMediaObjectContext(context.Background(), Settings{
+	etag, err := PutMediaObjectContext(context.Background(), Settings{
 		Provider: tencentCOSProvider, Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "access-id", AccessKeySecret: "secret",
 	}, "generated/small.mp4", "video/mp4", int64(len(data)), bytes.NewReader(data))
 	if err != nil || etag != "small-etag" || fmt.Sprint(methods) != "[PUT]" {

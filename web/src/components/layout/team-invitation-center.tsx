@@ -10,9 +10,6 @@ import { listMyTeamInvitations, respondTeamInvitation } from "@/services/api/tea
 import { useUserStore } from "@/stores/use-user-store";
 
 const OPEN_INVITATIONS_EVENT = "teams:open-invitations";
-export function openTeamInvitations() {
-    window.dispatchEvent(new Event(OPEN_INVITATIONS_EVENT));
-}
 
 function useTeamInvitations(userId: string, enabled: boolean) {
     return useQuery({
@@ -26,18 +23,25 @@ function useTeamInvitations(userId: string, enabled: boolean) {
     });
 }
 
-export function TeamInvitationTrigger({ userId }: { userId: string }) {
-    // 邀请中心负责刷新，顶栏订阅同一账号的查询结果。
+export function TeamInvitationButton({ userId }: { userId: string }) {
+    // 邀请中心负责刷新，按钮订阅同一账号的查询结果。
     const invitations = useTeamInvitations(userId, false);
     const pendingCount = invitations.isError ? 0 : (invitations.data?.length ?? 0);
 
     return (
-        <button type="button" className="app-workspace-topbar-icon-button" aria-haspopup="dialog" aria-label={pendingCount ? `团队邀请，${pendingCount} 个待处理邀请` : "团队邀请"} title="团队邀请" onClick={openTeamInvitations}>
-            <span className="relative shrink-0">
-                <UserPlus aria-hidden />
-                {pendingCount > 0 ? <span className="absolute -right-1 -top-1 size-2 rounded-full border border-background bg-red-500" aria-hidden /> : null}
-            </span>
-        </button>
+        <Button
+            icon={
+                <span className="relative inline-flex">
+                    <UserPlus className="size-4" aria-hidden />
+                    {pendingCount > 0 ? <span className="absolute -right-1 -top-1 size-2 rounded-full border border-background bg-red-500" aria-hidden /> : null}
+                </span>
+            }
+            aria-haspopup="dialog"
+            aria-label={pendingCount ? `团队邀请，${pendingCount} 个待处理邀请` : "团队邀请"}
+            onClick={() => window.dispatchEvent(new Event(OPEN_INVITATIONS_EVENT))}
+        >
+            团队邀请
+        </Button>
     );
 }
 

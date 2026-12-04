@@ -40,11 +40,13 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 5 || status.LinghuaExpected != 5 {
+	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 6 || status.LinghuaExpected != 6 {
 		t.Fatalf("unexpected schema status: %#v", status)
 	}
 	for _, table := range []string{
 		"linghua_community_works",
+		"linghua_community_work_likes",
+		"linghua_community_process_views",
 		"linghua_community_categories",
 		"linghua_creator_challenges",
 		"linghua_home_carousel_settings",

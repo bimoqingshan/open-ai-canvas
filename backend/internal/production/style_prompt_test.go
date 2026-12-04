@@ -31,7 +31,7 @@ func TestProductionPromptsProjectStyleWithoutEditingStoryFacts(t *testing.T) {
 	settings := Settings{StylePrompt: oldPalaceStyle}
 	chapters := []Chapter{{Text: source}}
 	for label, prompt := range map[string]string{
-		"bible":       BiblePrompt("边镇", settings, chapters, 2000, nil),
+		"bible":       BibleBatchPrompt("边镇", settings, chapters, nil),
 		"late assets": LateAssetPrompt("边镇", settings, []LateAsset{{Kind: "scene", Name: "议事厅"}}, chapters, "", nil),
 		"script":      ScriptPrompt(ScriptContext{Settings: settings, VisualRules: oldPalaceStyle, SourceChapters: chapters}),
 		"segment":     SegmentVideoPrompt(SegmentPromptInput{Style: oldPalaceStyle, VisualRules: oldPalaceStyle, Shots: []SegmentShot{{Action: source, DurationMs: 2500}}}),

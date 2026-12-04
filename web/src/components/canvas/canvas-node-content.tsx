@@ -141,6 +141,7 @@ function CanvasNodePreviewContent({ node, theme }: { node: CanvasNodeData; theme
                 node={node}
                 alt={node.title}
                 loading="lazy"
+                lazy
                 decoding="async"
                 draggable={false}
                 className="pointer-events-none block size-full select-none object-contain"

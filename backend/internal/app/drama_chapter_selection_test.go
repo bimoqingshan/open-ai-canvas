@@ -57,7 +57,7 @@ func TestDramaSelectedChaptersReserveTheRest(t *testing.T) {
 	runDramaTicks(t, svc, project, 2)
 	bible := ""
 	for _, req := range fake.requests {
-		if strings.Contains(req.Prompt, "小说原文抽样") {
+		if strings.Contains(req.Prompt, "【本批原文】") {
 			bible = req.Prompt
 		}
 	}

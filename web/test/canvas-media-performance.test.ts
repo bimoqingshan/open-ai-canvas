@@ -21,7 +21,7 @@ const canvasGenerationTaskSource = readFileSync(resolve(import.meta.dir, "../src
 const canvasProjectGenerationSource = readFileSync(resolve(import.meta.dir, "../src/lib/canvas/canvas-project-generation.ts"), "utf8");
 const browserDownloadSource = readFileSync(resolve(import.meta.dir, "../src/services/browser-download.ts"), "utf8");
 const canvasNodeEditorSource = readFileSync(resolve(import.meta.dir, "../src/pages/canvas/use-canvas-node-editor.ts"), "utf8");
-const assetLibrarySource = moduleGroupSource("pages/assets/index.tsx");
+const assetLibrarySource = readFileSync(resolve(import.meta.dir, "../src/pages/assets/asset-media-transfer.ts"), "utf8");
 const dramaSharedSource = readFileSync(resolve(import.meta.dir, "../src/pages/projects/drama-shared.tsx"), "utf8");
 const videoPlayerSource = readFileSync(resolve(import.meta.dir, "../src/components/video-player.tsx"), "utf8");
 const canvasProjectSource = moduleGroupSource("pages/canvas/project.tsx");
@@ -69,12 +69,12 @@ describe("large canvas media rendering", () => {
 
     test("keeps inactive video nodes on a viewport-gated static first frame", () => {
         const inactivePreviewSource = canvasNodeContentSource.match(/function InactiveVideoPreview[\s\S]*?\n}\n\n(?:export )?function VideoPreviewPlayButton/)?.[0] || "";
-        expect(canvasNodeContentSource).toContain("if (hasPersistedPreview || !nearViewport || (!node.metadata?.content && !node.metadata?.storageKey) || !updateMetadataRef.current)");
+        expect(canvasNodeContentSource).toContain("if (hasPersistedPreview || !nearViewport || (!node.metadata?.content && !node.metadata?.storageKey) || (!updateMetadataRef.current && persistVideoPreview))");
         expect(canvasNodeContentSource).not.toContain("hydrateMediaPreview");
         expect(inactivePreviewSource).toContain("hasPersistedPreview || !nearViewport");
         expect(inactivePreviewSource).toContain("URL.revokeObjectURL(localPreviewUrlRef.current)");
         expect(inactivePreviewSource).not.toContain("<video");
-        expect(inactivePreviewSource).toContain("hydrateCanvasVideoPreview(node, controller.signal)");
+        expect(inactivePreviewSource).toContain("hydrateCanvasVideoPreview(node, controller.signal, { persist: persistVideoPreview })");
         expect(canvasVideoPreviewSource).toContain("captureVideoPoster(source, { signal, maxWidth: 400 })");
         expect(inactivePreviewSource).toContain("hydrated.persisted.then");
         expect(inactivePreviewSource).not.toContain("autoPlay");
@@ -105,7 +105,7 @@ describe("large canvas media rendering", () => {
         expect(browserDownloadSource).not.toContain("response.blob()");
         expect(browserDownloadSource).not.toContain("new Blob(");
         expect(canvasNodeEditorSource).toContain("downloadBrowserMedia({ storageKey, url: content, fileName: downloadName })");
-        expect(assetLibrarySource).toContain("downloadBrowserMedia({ storageKey: asset.data.storageKey");
+        expect(assetLibrarySource).toContain("downloadBrowserMedia({ storageKey, fileName:");
         // 短剧成片下载走授权下载地址，不把大视频读进 Blob。
         expect(dramaSharedSource).toContain('getResourceAccess(`resource:${resourceId}`, "download"');
         expect(dramaSharedSource).not.toContain("response.blob()");

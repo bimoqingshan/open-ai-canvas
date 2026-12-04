@@ -245,20 +245,6 @@ func TestCastIndexMatchesAliases(t *testing.T) {
 	}
 }
 
-func TestSampleNovelRespectsBudget(t *testing.T) {
-	chapters := make([]Chapter, 100)
-	for i := range chapters {
-		chapters[i] = Chapter{Index: i + 1, Title: "章", Text: strings.Repeat("字", 2000)}
-	}
-	sample := SampleNovel(chapters, 10000)
-	if n := len([]rune(sample)); n > 11000 {
-		t.Fatalf("sample too long: %d", n)
-	}
-	if !strings.Contains(sample, "节选") {
-		t.Fatal("later chapters should be sampled")
-	}
-}
-
 func TestSegmentShotsGroupsScenesIntoReviewableBlocks(t *testing.T) {
 	scenes := []string{"大厅", "大厅", "大厅", "大厅", "后山", "后山", "后山", "后山", "后山", "后山", "后山", "后山", "后山", "后山", "后山", "后山", "门口"}
 	durations := make([]int64, len(scenes))
@@ -500,7 +486,7 @@ func TestSegmentCondenseKeepsShotAndHandoffConstraints(t *testing.T) {
 func TestAdaptationUsesConfiguredRatioCameraAndAssetEvidence(t *testing.T) {
 	settings := Settings{AspectRatio: "16:9"}
 	script := ScriptPrompt(ScriptContext{Settings: settings})
-	bible := BiblePrompt("作品", settings, nil, 100, nil)
+	bible := BibleBatchPrompt("作品", settings, nil, nil)
 	late := LateAssetPrompt("作品", settings, nil, nil, "", nil)
 	for _, prompt := range []string{script, bible, late} {
 		if !strings.Contains(prompt, "画幅：16:9") || !strings.Contains(prompt, "appearance 必须留空") || strings.Contains(prompt, "按身份合理补全") {

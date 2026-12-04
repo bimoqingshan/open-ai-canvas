@@ -56,7 +56,7 @@ func TestBibleJSONRecoveryPreservesEscapesAndRemovesTrailingCommas(t *testing.T)
 }
 
 func TestBiblePromptUsesValidJSONAndEmptyDefaultLooks(t *testing.T) {
-	prompt := BiblePrompt("测试", Settings{}, nil, 1000, nil)
+	prompt := BibleBatchPrompt("测试", Settings{}, nil, nil)
 	for _, line := range strings.Split(prompt, "\n") {
 		if strings.HasPrefix(line, `{"logline"`) {
 			if !json.Valid([]byte(line)) {

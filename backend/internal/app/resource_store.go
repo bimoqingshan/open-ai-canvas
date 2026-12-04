@@ -6,6 +6,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -418,11 +419,11 @@ func (s *Service) storeResourceObject(resource *model.Resource, fileName string,
 	if settingErr != nil {
 		return "", settingErr
 	}
-	etag, err := putOSSObject(s.storageSettingWithRuntimePolicy(setting), resource.ObjectKey, resource.MimeType, resource.Size, body)
-	if err != nil {
-		return "", err
+	setting = s.storageSettingWithRuntimePolicy(setting)
+	if setting.Provider == s3Provider && resource.Kind == "video" && resource.Size > (50<<20) {
+		return putMediaObjectContext(context.Background(), setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
 	}
-	return etag, nil
+	return putOSSObject(setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
 }
 
 func (s *Service) retryStoredResource(userID string, resource *model.Resource, kind string, mimeType string, size int64, body io.Reader) (*model.Resource, error) {

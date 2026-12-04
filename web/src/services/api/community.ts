@@ -92,6 +92,16 @@ export type AdminCommunityWork = CommunityWorkRecord & {
 
 export type CreatorChallengeInput = Omit<CreatorChallenge, "status">;
 
+export type CommunityWorkLikeState = { liked: boolean; likeCount: number };
+export type CommunityActivityTab = "history" | "liked";
+export type CommunityActivityPage = {
+    works: Array<{ id: string; title: string; creatorName: string; canvasUrl?: string; occurredAt: string }>;
+    hasMore: boolean;
+};
+
+export const myCommunityWorksKey = (userId?: string) => ["my-community-works", userId] as const;
+export const myCommunityActivityKey = (userId: string | undefined, tab: CommunityActivityTab) => ["my-community-activity", userId, tab] as const;
+
 export function getCommunityWorks(params: { keyword?: string; challengeId?: string; categoryId?: string; pageSize?: number; cursor?: string } = {}, options: { signal?: AbortSignal } = {}) {
     const query = serializeApiParams(compactApiParams(params));
     return http.get<{ works: PublicCommunityWork[]; nextCursor?: string }>(`/public/linghua/community/works?${query.toString()}`, { signal: options.signal });
@@ -103,6 +113,24 @@ export function getCommunityCategories() {
 
 export function getCommunityWork(id: string) {
     return http.get<{ work: PublicCommunityWork }>(`/public/linghua/community/works/${encodeURIComponent(id)}`);
+}
+
+export function getCommunityWorkLike(id: string, authenticated: boolean, signal: AbortSignal) {
+    return http.get<CommunityWorkLikeState>(`${authenticated ? "" : "/public"}/linghua/community/works/${encodeURIComponent(id)}/like`, { signal });
+}
+
+export function setCommunityWorkLike(id: string, liked: boolean) {
+    const path = `/linghua/community/works/${encodeURIComponent(id)}/like`;
+    return liked ? http.put<CommunityWorkLikeState>(path) : http.delete<CommunityWorkLikeState>(path);
+}
+
+export function recordCommunityProcessView(workId: string, token: string) {
+    return http.post(`/linghua/community/works/${encodeURIComponent(workId)}/process-views`, { token });
+}
+
+export function getMyCommunityActivity(tab: CommunityActivityTab, page: number, signal: AbortSignal) {
+    const path = tab === "history" ? "my-process-views" : "my-likes";
+    return http.get<CommunityActivityPage>(`/linghua/community/${path}?${serializeApiParams({ page })}`, { signal });
 }
 
 export function getCreatorChallenges() {
@@ -117,8 +145,8 @@ export function submitCommunityWork(payload: CommunityWorkSubmission) {
     return http.post<{ work: CommunityWorkRecord }>("/linghua/community/works", payload);
 }
 
-export function getMyCommunityWorks() {
-    return http.get<{ works: CommunityWorkRecord[] }>("/linghua/community/my-works");
+export function getMyCommunityWorks(signal?: AbortSignal) {
+    return http.get<{ works: CommunityWorkRecord[] }>("/linghua/community/my-works", { signal });
 }
 
 export function getAdminCommunityWorks(params: { status?: string; categoryId?: string; keyword?: string; page?: number; pageSize?: number }) {

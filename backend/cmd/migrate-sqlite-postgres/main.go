@@ -517,6 +517,8 @@ func migrations() []tableMigration {
 		migrateTable[model.InspirationFeedEntry]("inspiration_feed_entries"),
 		migrateTable[model.Inspiration]("inspirations"),
 		migrateTable[model.CommunityWork]("linghua_community_works"),
+		migrateTable[model.CommunityWorkLike]("linghua_community_work_likes"),
+		migrateTable[model.CommunityProcessView]("linghua_community_process_views"),
 		migrateTable[model.CommunityCategory]("linghua_community_categories"),
 		migrateTable[model.CreatorChallenge]("linghua_creator_challenges"),
 		migrateTable[model.HomeCarouselSetting]("linghua_home_carousel_settings"),

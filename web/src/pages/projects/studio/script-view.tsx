@@ -197,7 +197,7 @@ export function ScriptView({
                                                             在后面插入镜头
                                                         </Button>
                                                         <Button size="small" type="text" icon={<MessageCircle className="size-3.5" />} disabled={busy} onClick={() => onDiscussShot(shot)}>
-                                                            与小影讨论
+                                                            与灵画讨论
                                                         </Button>
                                                         <span className="flex-1" />
                                                         <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} disabled={busy} onClick={() => onDeleteShot(shot)}>

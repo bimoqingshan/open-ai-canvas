@@ -47,8 +47,7 @@ type CutRenderer = typeof import("../../src/services/drama-cut-render").renderEp
 const renderCut = mock<CutRenderer>(async () => ({ blob: new Blob(["mp4"], { type: "video/mp4" }), durationMs: 2800 }));
 mock.module("@/services/drama-cut-render", () => ({ renderEpisodeCut: renderCut }));
 
-const generation = await import("../../src/services/api/generation-task");
-const { createModelChannel, useConfigStore } = await import("../../src/stores/use-config-store");
+const tasks = await import("../../src/services/api/task-center");
 
 const { http } = await import("../../src/services/api/request");
 
@@ -759,17 +758,16 @@ test("切换上一段下一段时生成设置卡片不会叠加", async () => {
 });
 
 test("剧情段采用 AI 候选等待保存，失败不替换正文并可重试", async () => {
-    const previousConfig = useConfigStore.getState().config;
-    const channel = createModelChannel({ id: "text-channel", scope: "system", models: ["text-model"], modelCosts: [{ model: "text-model", capability: "text", billingMode: "fixed_request", unitPriceMicrocredits: 0 }] });
-    useConfigStore.setState({ config: { ...previousConfig, channels: [channel] } });
-    const model = { channelId: channel.id, modelKey: "text-model" };
+    const model = { channelId: "text-channel", modelKey: "text-model" };
     const candidate = "@参考图 1在远景中对峙，用反应镜头表现冲突。";
     const savedPrompt = "参考图1在远景中对峙，用反应镜头表现冲突。";
     let episodeDetail: DramaEpisodeDetail = {
         ...detail,
         segments: detail.segments.map((current) => ({ ...current, request: { ...current.request, references: [{ castId: "cast-1", label: "参考图1", name: "主角", kind: "character", sent: true }] } })),
     };
-    const generate = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: candidate });
+    const task = { id: "rewrite-task", type: "canvas_text", status: "queued" as const, prompt: "", attempts: 0, createdAt: "", updatedAt: "" };
+    const generate = spyOn(tasks, "createGenerationTask").mockResolvedValue(task);
+    const wait = spyOn(tasks, "waitForGenerationTask").mockResolvedValue({ ...task, status: "succeeded", resultJson: JSON.stringify({ text: candidate }) });
     let rejectSave!: (reason: Error) => void;
     const patch = spyOn(http, "patch").mockImplementation(
         () =>
@@ -842,6 +840,7 @@ test("剧情段采用 AI 候选等待保存，失败不替换正文并可重试"
         expect(editorValue()).toBe(savedPrompt);
         expect(document.querySelector(".drama-sd-pane-foot")!.textContent).not.toContain("未保存");
     } finally {
-        await act(async () => useConfigStore.setState({ config: previousConfig }));
+        generate.mockRestore();
+        wait.mockRestore();
     }
 });

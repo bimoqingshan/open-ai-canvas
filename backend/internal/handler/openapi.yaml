@@ -23,6 +23,7 @@ tags:
   - name: teams
     description: 已登录账号的公司与小组空间、邀请、积分划拨与团队素材。teamsEnabled 默认关闭，关闭后所有团队接口返回 403 team_feature_disabled。
   - name: canvas
+  - name: community
   - name: resources
   - name: tasks
   - name: assets
@@ -47,6 +48,68 @@ tags:
   - name: pose-library
     description: 站点姿势库：浏览、选用，管理员导入与图片同步
 paths:
+  /public/linghua/community/works/{id}/like:
+    parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+    get:
+      tags: [community]
+      security: []
+      summary: 查询公开作品的总点赞数
+      responses:
+        '200': { description: 'data 包含 likeCount 与 liked，公开接口的 liked 为 false' }
+        '404': { $ref: '#/components/responses/Error' }
+  /linghua/community/works/{id}/like:
+    parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+    get:
+      tags: [community]
+      summary: 查询作品总点赞数与本人点赞状态
+      responses:
+        '200': { description: 'data 包含 likeCount 与 liked' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [community]
+      summary: 点赞已发布的作品
+      responses:
+        '200': { description: 'data 包含写入后的 likeCount 与 liked' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [community]
+      summary: 取消本人对作品的点赞
+      responses:
+        '200': { description: 'data 包含写入后的 likeCount 与 liked' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /linghua/community/works/{id}/process-views:
+    parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+    post:
+      tags: [community]
+      summary: 记录本人最近一次打开作品创作过程的时间
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string, minLength: 1, maxLength: 256 } } } } } }
+      responses:
+        '200': { description: '浏览记录已保存' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /linghua/community/my-likes:
+    get:
+      tags: [community]
+      summary: 按点赞时间倒序列出本人点赞的公开作品
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses:
+        '200': { description: 'data 包含 works 与 hasMore，作品条目包含 id、title、creatorName 和 occurredAt' }
+        '401': { $ref: '#/components/responses/Error' }
+  /linghua/community/my-process-views:
+    get:
+      tags: [community]
+      summary: 按最近打开时间倒序列出本人浏览过的有效创作过程
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses:
+        '200': { description: 'data 包含 works 与 hasMore，作品条目包含 id、title、creatorName、occurredAt 和 canvasUrl' }
+        '401': { $ref: '#/components/responses/Error' }
   /teams:
     get:
       tags: [teams]

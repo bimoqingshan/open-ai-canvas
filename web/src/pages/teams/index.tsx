@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Input, Select, Tag } from "antd";
-import { ArrowRight, Building2, Plus, UserPlus, Users } from "lucide-react";
+import { ArrowRight, Building2, Plus, Users } from "lucide-react";
 import { Link, Outlet, useNavigate, useParams, useSearchParams } from "react-router";
 import { WorkspacePage, PageHeader } from "@/components/layout/workspace-page";
-import { openTeamInvitations } from "@/components/layout/team-invitation-center";
+import { TeamInvitationButton } from "@/components/layout/team-invitation-center";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { teamKeys } from "@/lib/team-query-keys";
 import { createTeam, createTeamGroup, getTeam, listTeams } from "@/services/api/teams";
@@ -48,9 +48,7 @@ export default function TeamsPage({ embedded = false, onNavigate }: { embedded?:
                 description="进入已加入的公司和小组，管理成员与共享素材。"
                 actions={
                     <>
-                        <Button icon={<UserPlus className="size-4" />} onClick={openTeamInvitations}>
-                            团队邀请
-                        </Button>
+                        <TeamInvitationButton userId={userId} />
                         <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openCreate()}>
                             创建空间
                         </Button>

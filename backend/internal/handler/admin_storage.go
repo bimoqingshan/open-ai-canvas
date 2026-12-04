@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"mime"
 	"net/http"
+	"path"
 
 	"yingce/backend/internal/service"
 
@@ -81,7 +83,11 @@ func RegisterAdminStorageRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		disposition := ""
 		if c.Query("download") == "1" {
-			disposition = "attachment"
+			name := path.Base(delivery.Resource.ObjectKey)
+			if name == "." {
+				name = delivery.Resource.ID
+			}
+			disposition = mime.FormatMediaType("attachment", map[string]string{"filename": name})
 		}
 		serveResourceDelivery(c, delivery, "private, no-cache", disposition)
 	})

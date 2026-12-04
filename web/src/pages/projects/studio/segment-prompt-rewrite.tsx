@@ -3,7 +3,6 @@ import { PenLine } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DramaModelChoice, DramaSegment } from "@/services/api/drama";
 import { rewriteDramaVideoPrompt } from "@/services/drama-prompt-rewrite";
-import { useEffectiveConfig } from "@/stores/use-config-store";
 import { CanvasResourceMentionTextarea } from "@/components/canvas/canvas-resource-mention-textarea";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 
@@ -28,7 +27,6 @@ export function SegmentPromptRewrite({
     inlineReferences?: CanvasResourceReference[];
     onRegenerate?: () => void;
 }) {
-    const config = useEffectiveConfig();
     const [instruction, setInstruction] = useState("");
     const [candidate, setCandidate] = useState("");
     const [source, setSource] = useState("");
@@ -60,7 +58,6 @@ export function SegmentPromptRewrite({
                 prompt: !stale && candidate ? candidate : prompt,
                 instruction: quick ? (rerun ? "将受拦截内容改写成适合公开呈现的非暴力或含蓄表达，保留镜号、台词与随图引用。" : "精简并润色镜头表达，保持时长、台词、分镜和所有随图引用。") : instruction,
                 model,
-                config,
                 signal: controller.signal,
                 onTextDelta: setStreamed,
                 preserveMentions: Boolean(inlineReferences),

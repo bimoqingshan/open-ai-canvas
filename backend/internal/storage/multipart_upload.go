@@ -42,9 +42,8 @@ func multipartUploadConcurrencyForSize(size int64) int {
 	return min(multipartUploadPartCount(size), multipartUploadMaxConcurrency)
 }
 
-// PutGeneratedMediaObjectContext uses parallel multipart writes for large staged
-// media files while leaving unrelated object-storage writes on their existing path.
-func PutGeneratedMediaObjectContext(ctx context.Context, setting Settings, objectKey string, mimeType string, size int64, body io.Reader) (string, error) {
+// PutMediaObjectContext uses parallel multipart writes for large staged media files.
+func PutMediaObjectContext(ctx context.Context, setting Settings, objectKey string, mimeType string, size int64, body io.Reader) (string, error) {
 	setting = NormalizeSettings(setting)
 	if size < multipartUploadThreshold {
 		return PutOSSObjectContext(ctx, setting, objectKey, mimeType, size, body)

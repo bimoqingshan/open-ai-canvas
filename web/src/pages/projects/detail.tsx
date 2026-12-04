@@ -7,6 +7,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { WorkspacePage } from "@/components/layout/workspace-page";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
+import { dramaPromptTextChoice } from "@/lib/drama/model-choice";
 import {
     approveDramaEpisode,
     scheduleDramaShotDeletion,
@@ -135,7 +136,7 @@ export default function DramaStudioPage() {
     const shots = useMemo(() => detail?.shots || [], [detail]);
     const currentShot = shots.find((shot) => shot.id === shotParam);
 
-    // 短剧制作台向全局小影助手发布当前页面的资源身份。正文始终由服务端读取，
+    // 短剧制作台向全局灵画助手发布当前页面的资源身份。正文始终由服务端读取，
     // 页面只冻结项目、集和镜头 ID，避免助手拿到切页前的旧脚本继续写入。
     const agentView = view === "production" ? (isOverview ? "overview" : tab) : view;
     const agentShot = routeEpisodeId && (agentView === "script" || agentView === "board") ? shotParam : "";
@@ -1211,7 +1212,7 @@ export default function DramaStudioPage() {
                                 reprocessing={reprocessSegment.isPending}
                                 onReprocess={(segment) => reprocessSegment.mutate(segment.index)}
                                 defaultVideoModel={production.settings.models.video}
-                                promptModel={production.settings.models.promptText || production.settings.models.text}
+                                promptModel={dramaPromptTextChoice(production.settings.models)}
                                 videoResolution={production.settings.videoResolution}
                                 onOpenCast={(id) => openView("cast", { cast: id, assets: null, segment: null, shot: null })}
                                 onOpenAssets={() => openView("cast", { assets: "episodes", segment: null, shot: null })}

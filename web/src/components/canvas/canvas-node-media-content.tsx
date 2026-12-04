@@ -231,7 +231,7 @@ export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeCon
     const persistedPreviewSource = persistedPreview?.src || "";
     const persistedPreviewStorageKey = persistedPreview?.storageKey || "";
     const hasPersistedPreview = Boolean(persistedPreviewSource || persistedPreviewStorageKey);
-    const { updateMetadata, updateMediaNode } = useCanvasNodeActions();
+    const { updateMetadata, updateMediaNode, persistVideoPreview = true } = useCanvasNodeActions();
     const updateMetadataRef = useRef(updateMetadata);
     const updateMediaNodeRef = useRef(updateMediaNode);
     const [hydrating, setHydrating] = useState(false);
@@ -259,7 +259,7 @@ export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeCon
     );
 
     useEffect(() => {
-        if (hasPersistedPreview || !nearViewport || (!node.metadata?.content && !node.metadata?.storageKey) || !updateMetadataRef.current) {
+        if (hasPersistedPreview || !nearViewport || (!node.metadata?.content && !node.metadata?.storageKey) || (!updateMetadataRef.current && persistVideoPreview)) {
             if (hasPersistedPreview && localPreviewUrlRef.current) {
                 URL.revokeObjectURL(localPreviewUrlRef.current);
                 localPreviewUrlRef.current = "";
@@ -275,7 +275,7 @@ export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeCon
         }
         const controller = new AbortController();
         setHydrating(true);
-        void hydrateCanvasVideoPreview(node, controller.signal)
+        void hydrateCanvasVideoPreview(node, controller.signal, { persist: persistVideoPreview })
             .then((hydrated) => {
                 if (!hydrated || controller.signal.aborted) {
                     if (hydrated?.localUrl) URL.revokeObjectURL(hydrated.localUrl);
@@ -306,7 +306,7 @@ export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeCon
         return () => {
             controller.abort();
         };
-    }, [hasPersistedPreview, nearViewport, node.id, node.metadata?.content, node.metadata?.storageKey, persistedPreviewSource, persistedPreviewStorageKey]);
+    }, [hasPersistedPreview, nearViewport, node.id, node.metadata?.content, node.metadata?.storageKey, persistVideoPreview, persistedPreviewSource, persistedPreviewStorageKey]);
 
     if (hasPersistedPreview || localPreviewUrl) {
         return (

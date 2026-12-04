@@ -81,7 +81,7 @@ const skill: Skill = {
 const file = { path: "SKILL.md", kind: "markdown", mimeType: "text/markdown", size: 30, sha256: "hash" };
 const cover = { type: "image", showcaseUri: "", showcaseUrl: "/skill-covers/shot-board.webp" } as const;
 const clip = { type: "video", showcaseUri: "", showcaseUrl: "https://media.example.com/storyboard.mp4" } as const;
-const workflow = { skillId: "yingce-short-drama-workflow", skillName: "影策短剧制作工作流" };
+const workflow = { skillId: "yingce-short-drama-workflow", skillName: "灵画短剧制作工作流" };
 const presetMethods = {
     bible: { skillId: "zen-drama-assets", skillName: "ZenStory 资产", path: "SKILL.md" },
     script: { ...workflow, path: "references/studio-storyboard.md" },

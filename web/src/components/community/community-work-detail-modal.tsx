@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronLeft, ChevronRight, Grid2X2, Heart, Play, Share2 } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Grid2X2, Play, Share2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { CommunityCreatorAvatar } from "@/components/community/community-creator-avatar";
+import { CommunityWorkLikeButton } from "@/components/community/community-work-like-button";
 import { CommunityVideoPlayer } from "@/components/community-video-player";
+import { communityCanvasProcessUrl } from "@/pages/community/community-canvas-url";
 import { getCommunityWorks, type PublicCommunityWork } from "@/services/api/community";
 
 import "@/pages/community/community-pages.css";
@@ -19,7 +21,6 @@ type CommunityWorkDetailModalProps = {
 
 export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: CommunityWorkDetailModalProps) {
     const { t } = useTranslation();
-    const [liked, setLiked] = useState(false);
     const [shared, setShared] = useState(false);
     const [playRequest, setPlayRequest] = useState(0);
     const railRef = useRef<HTMLDivElement>(null);
@@ -31,7 +32,6 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
     });
 
     useEffect(() => {
-        setLiked(false);
         setShared(false);
         setPlayRequest(0);
     }, [work?.id]);
@@ -84,22 +84,13 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
                                     {t("create.home.watchNow")}
                                 </button>
                                 {work.publicCanvas && work.canvasUrl ? (
-                                    <a className="community-detail__toolbar-action" href={work.canvasUrl} target="_blank" rel="noreferrer noopener">
+                                    <a className="community-detail__toolbar-action" href={communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin)} target="_blank" rel="noreferrer noopener">
                                         <Grid2X2 aria-hidden="true" />
                                         {t("create.home.viewProcess")}
                                     </a>
                                 ) : null}
                                 <span className="community-detail__toolbar-divider" aria-hidden="true" />
-                                <button
-                                    type="button"
-                                    className={`community-detail__toolbar-icon${liked ? " is-active" : ""}`}
-                                    aria-label={liked ? t("create.home.unlike") : t("create.home.like")}
-                                    aria-pressed={liked}
-                                    onClick={() => setLiked((value) => !value)}
-                                    title={liked ? t("create.home.unlike") : t("create.home.like")}
-                                >
-                                    <Heart aria-hidden="true" />
-                                </button>
+                                <CommunityWorkLikeButton key={work.id} workId={work.id} />
                                 <button
                                     type="button"
                                     className="community-detail__toolbar-icon"

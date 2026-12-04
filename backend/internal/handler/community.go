@@ -11,6 +11,8 @@ import (
 )
 
 func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
+	registerCommunityActivityRoutes(r, svc)
+
 	r.GET("/public/linghua/community/works", func(c *gin.Context) {
 		if !enforceRateLimit(c, "public-community:"+c.ClientIP(), 120, time.Minute) {
 			return
@@ -302,4 +304,98 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		ok(c, gin.H{"challenge": challenge})
 	})
+}
+
+func registerCommunityActivityRoutes(r *gin.RouterGroup, svc *service.Service) {
+	const publicWorks = "/public/linghua/community/works/:id"
+	const works = "/linghua/community/works/:id"
+	r.GET(publicWorks+"/like", func(c *gin.Context) {
+		if !enforceRateLimit(c, "public-community-like:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
+		state, err := svc.CommunityWorkLikes(c.Param("id"), nil)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		ok(c, state)
+	})
+	like := func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		if c.Request.Method == http.MethodGet {
+			state, err := svc.CommunityWorkLikes(c.Param("id"), user)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			ok(c, state)
+			return
+		}
+		if !enforceRateLimit(c, "community-like:"+user.ID, 120, time.Minute) {
+			return
+		}
+		state, err := svc.SetCommunityWorkLike(user, c.Param("id"), c.Request.Method == http.MethodPut)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, state)
+	}
+	r.GET(works+"/like", like)
+	r.PUT(works+"/like", like)
+	r.DELETE(works+"/like", like)
+
+	r.POST(works+"/process-views", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		if !enforceRateLimit(c, "community-process-view:"+user.ID, 120, time.Minute) {
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+		var request struct {
+			Token string `json:"token" binding:"required,max=256"`
+		}
+		if err := c.ShouldBindJSON(&request); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		if err := svc.RecordCommunityProcessView(user, c.Param("id"), request.Token); err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{})
+	})
+
+	activity := func(history bool) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			user, err := currentUser(c, svc)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			page, pageSize, err := parsePaginationQuery(c, 24)
+			if err != nil {
+				fail(c, http.StatusBadRequest, err)
+				return
+			}
+			result, err := svc.MyCommunityActivity(user, history, page, pageSize)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			c.Header("Cache-Control", "private, no-store")
+			ok(c, result)
+		}
+	}
+	r.GET("/linghua/community/my-likes", activity(false))
+	r.GET("/linghua/community/my-process-views", activity(true))
 }

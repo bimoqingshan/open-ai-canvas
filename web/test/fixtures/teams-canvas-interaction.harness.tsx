@@ -37,6 +37,7 @@ const { AssetsBatchBar } = await import("@/pages/assets/asset-library-panels");
 const { TeamInvitationCenter } = await import("@/components/layout/team-invitation-center");
 const { PersonalSpaceCreditOverview, TeamSpaceDirectoryHost, openSpaceDirectory } = await import("@/components/layout/team-space-directory");
 const { WorkspaceTopBar } = await import("@/components/layout/workspace-top-bar");
+const { default: TeamsPage } = await import("@/pages/teams");
 const { useUserStore, defaultFeatureAvailability } = await import("@/stores/use-user-store");
 const originalAdapter = apiClient.defaults.adapter;
 afterAll(() => {
@@ -163,7 +164,7 @@ test("the actual personal asset batch toolbar exposes sharing for all selected i
     }
 });
 
-test("the workspace invitation dot tracks pending invitations for the signed-in account", async () => {
+test("the team management invitation button tracks pending invitations for the signed-in account", async () => {
     const original = useUserStore.getState();
     const user = { id: "invitee", username: "invitee", displayName: "受邀人", role: "user" as const, status: "active" as const };
     const features = { ...defaultFeatureAvailability, teamsEnabled: true, creditsEnabled: false };
@@ -180,7 +181,7 @@ test("the workspace invitation dot tracks pending invitations for the signed-in 
     ];
     let inboxReads = 0;
     apiClient.defaults.adapter = async (config) => {
-        let data: unknown = { unreadCount: 0, announcements: [] };
+        let data: unknown = config.url === "/teams" ? [] : { unreadCount: 0, announcements: [] };
         if (config.url === "/team-invitations") {
             inboxReads++;
             data = useUserStore.getState().user?.id === user.id ? pending : [];
@@ -196,16 +197,17 @@ test("the workspace invitation dot tracks pending invitations for the signed-in 
         return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data } };
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    function WorkspaceHeader() {
+    function TeamManagementView() {
         const userId = useUserStore((state) => state.user?.id);
         return (
             <>
                 <WorkspaceTopBar sidebarOpen={false} onToggleSidebar={() => {}} />
+                <TeamsPage embedded />
                 <TeamInvitationCenter key={userId} />
             </>
         );
     }
-    const router = createMemoryRouter([{ path: "/", element: <WorkspaceHeader /> }]);
+    const router = createMemoryRouter([{ path: "/", element: <TeamManagementView /> }]);
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -213,7 +215,7 @@ test("the workspace invitation dot tracks pending invitations for the signed-in 
         act(async () => {
             await Bun.sleep(35);
         });
-    const getTrigger = () => host.querySelector<HTMLButtonElement>('button[title="团队邀请"]')!;
+    const getTrigger = () => host.querySelector<HTMLButtonElement>('.teams-page-embedded button[aria-label^="团队邀请"]')!;
     const getDialog = () => document.querySelector('[role="dialog"]')!;
     const getAction = (teamName: string, action: string) => {
         const row = Array.from(getDialog().querySelectorAll("article")).find((article) => article.querySelector("strong")?.textContent === teamName);
@@ -232,6 +234,8 @@ test("the workspace invitation dot tracks pending invitations for the signed-in 
         await settle();
         expect(getTrigger().getAttribute("aria-label")).toBe("团队邀请，2 个待处理邀请");
         expect(getTrigger().querySelector(".bg-red-500")).not.toBeNull();
+        expect(host.querySelector('.app-workspace-topbar button[aria-label^="团队邀请"]')).toBeNull();
+        expect(host.textContent).toContain("你有 2 个团队邀请");
         expect(inboxReads).toBe(1);
 
         await act(async () => getTrigger().click());

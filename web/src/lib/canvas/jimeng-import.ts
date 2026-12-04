@@ -20,7 +20,7 @@ export function parseJimengProjectId(value: string) {
     return JIMENG_PROJECT_ID_PATTERN.test(candidate) ? candidate.toLowerCase() : "";
 }
 
-/** 转存成功后可用于画布节点的影策资源信息。 */
+/** 转存成功后可用于画布节点的灵画资源信息。 */
 export type StoredJimengMedia = {
     url: string;
     storageKey: string;
@@ -43,7 +43,7 @@ export function collectJimengMediaResourceIds(result: JimengImportResult) {
 
 /**
  * 把后端的即梦节点换成画布节点：分组映射为背板，子节点挂在背板下，
- * 已转存的素材改用影策自己的资源地址，其余保留即梦的临时链接。
+ * 已转存的素材改用灵画自己的资源地址，其余保留即梦的临时链接。
  */
 export function buildJimengCanvasNodes(result: JimengImportResult, viewport: ViewportTransform, viewportSize: { width: number; height: number }, stored: ReadonlyMap<string, StoredJimengMedia> = new Map()) {
     const xs = result.nodes.map((node) => node.x);
@@ -85,7 +85,7 @@ export function buildJimengCanvasNodes(result: JimengImportResult, viewport: Vie
             metadata: {
                 content: media ? media.url : node.content,
                 storageKey: media?.storageKey,
-                // 临时封面同样会过期；转存后交给影策自己的缩略图。
+                // 临时封面同样会过期；转存后交给灵画自己的缩略图。
                 previewContent: media ? undefined : node.previewContent || undefined,
                 prompt: node.prompt,
                 model: node.model,

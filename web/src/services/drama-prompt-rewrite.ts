@@ -1,8 +1,7 @@
 import { DRAMA_IMAGE_REFERENCE_TOKEN } from "@/lib/drama/asset-references";
-import { dramaChoiceToModel } from "@/lib/drama/model-choice";
 import type { DramaModelChoice, DramaSegment } from "@/services/api/drama";
-import { runBackendGenerationTask } from "@/services/api/generation-task";
-import type { AiConfig } from "@/stores/use-config-store";
+import { parseBackendGenerationResult } from "@/services/api/generation-task";
+import { createGenerationTask, waitForGenerationTask } from "@/services/api/task-center";
 
 export async function rewriteDramaVideoPrompt(input: {
     projectId: string;
@@ -11,7 +10,6 @@ export async function rewriteDramaVideoPrompt(input: {
     prompt: string;
     instruction: string;
     model: DramaModelChoice;
-    config: AiConfig;
     signal: AbortSignal;
     onTextDelta?: (text: string) => void;
     preserveMentions?: boolean;
@@ -20,27 +18,32 @@ export async function rewriteDramaVideoPrompt(input: {
     const instruction = input.instruction.trim();
     if (!prompt || !instruction) throw new Error("请填写原提示词和修改要求");
     if (Array.from(prompt).length > 12000 || Array.from(instruction).length > 2000) throw new Error("原提示词最多 12000 字，修改要求最多 2000 字");
-    const model = dramaChoiceToModel(input.config, "text", input.model);
-    if (!model) throw new Error("视频提示词文本模型不可用，请在制作设置中重新选择");
+    const { logicalModelId, channelId, modelKey } = input.model;
+    if (!logicalModelId && !(channelId && modelKey)) throw new Error("请在制作设置中选择视频提示词文本模型");
     const { request } = input.segment;
     const maxChars = Math.min(12000, request.promptMaxChars ? request.promptMaxChars - Array.from(request.header || "").length - (request.header ? 2 : 0) : 12000);
     if (maxChars <= 0) throw new Error("参考说明已超出模型提示词上限，请先减少本段参考素材");
     const referenceRule = request.referenceAttachmentsOnly ? "图片按普通附件发送。用人物、造型或道具名称指代图片，将原文中的参考图编号改为对应名称。" : "只使用本段实际发送的参考图编号，其余素材按名称和文字设定描述。";
     const references = request.references.map(({ label, name, sent }) => (request.referenceAttachmentsOnly ? { name, sent } : { label, name, sent }));
-    const result = await runBackendGenerationTask({
+    const systemPrompt = `你是短剧视频提示词编辑。按用户修改要求改写当前提示词，只输出修改后的完整正文。保留未要求改变的剧情、人物身份、镜头顺序、时长和台词。${referenceRule}用户要求弱化暴力或敏感描写时，改成非血腥、含蓄、适合公开呈现的镜头表达，不用谐音、编码或暗语规避审核。不输出解释、Markdown 代码围栏或系统自动附加的参考图说明。`;
+    const taskPrompt = JSON.stringify({ currentPrompt: prompt, instruction, seconds: request.seconds, maxChars, references });
+    input.signal.throwIfAborted();
+    const task = await createGenerationTask({
         projectId: input.projectId,
-        mode: "text",
-        config: {
-            ...input.config,
-            model,
-            taskWorkflowProvider: "model",
-            systemPrompt: `你是短剧视频提示词编辑。按用户修改要求改写当前提示词，只输出修改后的完整正文。保留未要求改变的剧情、人物身份、镜头顺序、时长和台词。${referenceRule}用户要求弱化暴力或敏感描写时，改成非血腥、含蓄、适合公开呈现的镜头表达，不用谐音、编码或暗语规避审核。不输出解释、Markdown 代码围栏或系统自动附加的参考图说明。`,
+        type: "canvas_text",
+        operation: "text",
+        ...(logicalModelId ? { logicalModelId } : { model: modelKey }),
+        prompt: taskPrompt,
+        input: {
+            mode: "text",
+            prompt: taskPrompt,
+            config: logicalModelId ? { systemPrompt } : { channelId, model: modelKey, systemPrompt },
+            textOptions: { stream: true },
+            metadata: { source: "drama-prompt-rewrite", domainProjectId: input.projectId, episodeId: input.episodeId, segmentId: input.segment.id },
         },
-        prompt: JSON.stringify({ currentPrompt: prompt, instruction, seconds: request.seconds, maxChars, references }),
-        metadata: { source: "drama-prompt-rewrite", domainProjectId: input.projectId, episodeId: input.episodeId, segmentId: input.segment.id },
-        signal: input.signal,
-        onTextDelta: input.onTextDelta,
     });
+    const completed = await waitForGenerationTask(task.id, { signal: input.signal, initialTask: task, onTextDelta: input.onTextDelta });
+    const result = parseBackendGenerationResult(completed);
     const rewritten = (result.text || "")
         .trim()
         .replace(/^```[^\n]*\n([\s\S]*?)\n```$/, "$1")

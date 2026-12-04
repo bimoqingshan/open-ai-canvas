@@ -140,3 +140,31 @@ func TestDramaInvalidSourcePlanWaitsForExplicitRetry(t *testing.T) {
 		t.Fatalf("corrected request or original billing record missing, %v", err)
 	}
 }
+
+func TestDramaTruncatedPlanResumesFromSmallerBatch(t *testing.T) {
+	service, upstream := newDramaTestService(t)
+	project := createTestDramaWithMedia(t, service, DramaReviewAuto, DramaMediaManual).Project.ID
+	runDramaTicks(t, service, project, 2)
+	plan, err := service.repo.LatestDramaJob(project, model.DramaJobPlan, "")
+	if err != nil || plan.Status != model.DramaJobRunning {
+		t.Fatalf("initial plan was not dispatched: %+v %v", plan, err)
+	}
+	const cutOff = `{"text":"{\"episodes\":[{\"synopsis\":\"未完成"}`
+	if err := upstream.db.Model(&model.Task{}).Where("id = ?", plan.TaskID).Update("result_json", cutOff).Error; err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, service, project, 1)
+	retry, err := service.repo.DramaJob(project, plan.ID)
+	if err != nil || retry.Status != model.DramaJobRunning || retry.TaskID == plan.TaskID {
+		t.Fatalf("expected a new task for the same plan job: %+v %v", retry, err)
+	}
+	var payload dramaPlanPayload
+	if err := json.Unmarshal([]byte(retry.PayloadJSON), &payload); err != nil || payload.Start != 0 || payload.End != 1 {
+		t.Fatalf("expected a smaller range at the same cursor: %+v %v", payload, err)
+	}
+	runDramaTicks(t, service, project, 3)
+	row, err := service.repo.DramaProduction(project)
+	if err != nil || row.Status != model.DramaStatusRunning || !row.PlanDone || row.PlanCursor != 3 || upstream.byKind["plan"] != 3 {
+		t.Fatalf("expected remaining chapters to be planned: %+v calls=%d %v", row, upstream.byKind["plan"], err)
+	}
+}

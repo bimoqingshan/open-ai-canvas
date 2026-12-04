@@ -56,6 +56,9 @@ var linghuaSchemaMigrations = []migration{
 	{version: 5, name: "linghua_challenge_poster_resource", checksum: "sha256:linghua-challenge-poster-resource-v5-20261126", apply: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.CreatorChallenge{})
 	}},
+	{version: 6, name: "linghua_community_activity", checksum: "sha256:linghua-community-activity-v6-20261204", apply: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.CommunityWorkLike{}, &model.CommunityProcessView{})
+	}},
 }
 
 func MigrateLinghuaSchema(db *gorm.DB) error {

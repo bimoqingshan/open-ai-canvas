@@ -23,15 +23,16 @@ export type HydratedCanvasVideoPreview = {
     persisted: Promise<VideoPreview | null>;
 };
 
-export function hydrateCanvasVideoPreview(node: CanvasNodeData, signal?: AbortSignal) {
+export function hydrateCanvasVideoPreview(node: CanvasNodeData, signal?: AbortSignal, options: { persist?: boolean } = {}) {
     const sourceKey = node.metadata?.storageKey || node.metadata?.content || "";
     if (!sourceKey) return Promise.resolve(null);
-    const key = `${getActiveUserScope()}:${sourceKey}`;
+    const persist = options.persist !== false;
+    const key = `${getActiveUserScope()}:${persist ? "persist" : "local"}:${sourceKey}`;
     let entry = canvasVideoHydrationBySource.get(key);
     if (!entry) {
         const controller = new AbortController();
         entry = { promise: Promise.resolve(null), controller, subscribers: 0, settled: false };
-        const request = generateCanvasVideoPreview(node, controller.signal).then(
+        const request = generateCanvasVideoPreview(node, controller.signal, persist).then(
             (result) => {
                 entry!.settled = true;
                 return result;
@@ -81,7 +82,7 @@ function clearCanvasVideoHydration(key: string, entry: CanvasVideoHydrationEntry
     if (canvasVideoHydrationBySource.get(key) === entry) canvasVideoHydrationBySource.delete(key);
 }
 
-async function generateCanvasVideoPreview(node: CanvasNodeData, signal?: AbortSignal): Promise<HydratedPoster | null> {
+async function generateCanvasVideoPreview(node: CanvasNodeData, signal?: AbortSignal, persist = true): Promise<HydratedPoster | null> {
     await waitForBrowserIdle(signal);
     throwIfAborted(signal);
     const storageKey = node.metadata?.storageKey;
@@ -97,20 +98,22 @@ async function generateCanvasVideoPreview(node: CanvasNodeData, signal?: AbortSi
     }
     throwIfAborted(signal);
     if (!captured.poster) return null;
-    const persisted = uploadImage(captured.poster)
-        .then((preview) => ({
-            content: preview.url,
-            storageKey: preview.storageKey,
-            width: preview.width,
-            height: preview.height,
-            bytes: preview.bytes,
-            mimeType: preview.mimeType,
-        }))
-        .catch((error) => {
-            // 首帧已经在本地可见；预览图持久化失败只影响后续刷新，不阻断视频节点。
-            console.warn("视频首帧持久化失败，保留本地首帧", { nodeId: node.id, error });
-            return null;
-        });
+    const persisted = persist
+        ? uploadImage(captured.poster)
+              .then((preview) => ({
+                  content: preview.url,
+                  storageKey: preview.storageKey,
+                  width: preview.width,
+                  height: preview.height,
+                  bytes: preview.bytes,
+                  mimeType: preview.mimeType,
+              }))
+              .catch((error) => {
+                  // 首帧已经在本地可见；预览图持久化失败只影响后续刷新，不阻断视频节点。
+                  console.warn("视频首帧持久化失败，保留本地首帧", { nodeId: node.id, error });
+                  return null;
+              })
+        : Promise.resolve(null);
     return { poster: captured.poster, persisted };
 }
 

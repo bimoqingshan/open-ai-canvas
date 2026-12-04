@@ -9,7 +9,9 @@ export function publicCanvasShareToken(canvasUrl: string, origin: string) {
     return token;
 }
 
-export function communityCanvasEmbedUrl(canvasUrl: string, origin: string) {
+export function communityCanvasProcessUrl(canvasUrl: string, workId: string, origin: string, embed = false) {
     const token = publicCanvasShareToken(canvasUrl, origin);
-    return `/share/canvas/${encodeURIComponent(token)}?embed=1`;
+    const params = new URLSearchParams({ communityWork: workId });
+    if (embed) params.set("embed", "1");
+    return `/share/canvas/${encodeURIComponent(token)}?${params}`;
 }

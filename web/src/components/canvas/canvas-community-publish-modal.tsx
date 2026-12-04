@@ -2,10 +2,12 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { App, Button, Checkbox, Input, Modal, Progress, Select, Switch } from "antd";
 import { Check, ImagePlus, LoaderCircle, Upload, Video } from "lucide-react";
 import { Link } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { getCommunityWorkOptions, getMyCommunityWorks, submitCommunityWork, type CommunityWorkRecord, type CreatorChallenge } from "@/services/api/community";
+import { getCommunityWorkOptions, getMyCommunityWorks, myCommunityWorksKey, submitCommunityWork, type CommunityWorkRecord, type CreatorChallenge } from "@/services/api/community";
 import { uploadResourceFile, type RemoteResource } from "@/services/api/resources";
+import { useUserStore } from "@/stores/use-user-store";
 import "./canvas-community-publish-modal.css";
 
 export type CanvasCommunityPublishProjectOption = { id: string; title: string };
@@ -50,6 +52,8 @@ function videoDuration(file: File) {
 
 export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId, projectTitle, open, onClose, beforeSubmit }: Props) {
     const { message } = App.useApp();
+    const userId = useUserStore((state) => state.user?.id);
+    const queryClient = useQueryClient();
     const videoInput = useRef<HTMLInputElement>(null);
     const coverInput = useRef<HTMLInputElement>(null);
     const [video, setVideo] = useState<UploadState>(emptyUpload);
@@ -173,6 +177,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                 termsAccepted,
             });
             setMyWorks((current) => [{ ...result.work, canvasProjectId: boundProjectId }, ...(current || []).filter((work) => work.id !== result.work.id)]);
+            void queryClient.invalidateQueries({ queryKey: myCommunityWorksKey(userId) });
             message.success("作品已提交，审核通过后将在社区展示");
             onClose();
         } catch (error) {

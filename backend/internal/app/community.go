@@ -465,9 +465,9 @@ func (s *Service) MoveCommunityWork(actor *model.User, req CommunityWorkReorderR
 }
 
 func (s *Service) PublicCommunityWork(id string) (*PublicCommunityWork, error) {
-	work, err := s.repo.CommunityWork(strings.TrimSpace(id))
-	if err != nil || work.Status != model.CommunityWorkApproved {
-		return nil, NotFound("社区作品不存在")
+	work, err := s.approvedCommunityWork(id)
+	if err != nil {
+		return nil, err
 	}
 	publishedAt := work.CreatedAt
 	if work.ReviewedAt != nil {
@@ -483,6 +483,14 @@ func (s *Service) PublicCommunityWork(id string) (*PublicCommunityWork, error) {
 		return nil, err
 	}
 	return &view, nil
+}
+
+func (s *Service) approvedCommunityWork(id string) (*model.CommunityWork, error) {
+	work, err := s.repo.CommunityWork(strings.TrimSpace(id))
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && work.Status != model.CommunityWorkApproved) {
+		return nil, NotFound("社区作品不存在")
+	}
+	return work, err
 }
 
 func (s *Service) publicCommunityCanvasURL(work model.CommunityWork) (string, error) {

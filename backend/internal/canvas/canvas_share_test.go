@@ -141,3 +141,27 @@ func TestPublicCanvasProjectDropsUnmanagedMediaURL(t *testing.T) {
 		t.Fatalf("unexpected public payload: %s", encoded)
 	}
 }
+
+func TestPublicCanvasProjectRewritesVideoPreviewResource(t *testing.T) {
+	payload := `{"id":"p","nodes":[{"id":"video","type":"video","title":"片段","position":{"x":0,"y":0},"width":720,"height":405,"metadata":{"storageKey":"resource:video_123","content":"/api/resources/video_123/file","videoPreview":{"storageKey":"resource:poster_123","content":"/api/resources/poster_123/file","width":400,"height":225}}}],"connections":[]}`
+	public, resources, err := publicCanvasProject(&model.CanvasProject{ID: "p", PayloadJSON: payload}, "share-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(public)
+	text := string(encoded)
+	for _, expected := range []string{
+		`"content":"/api/public/canvas-shares/share-token/resources/video_123/file"`,
+		`"videoPreview":{"content":"/api/public/canvas-shares/share-token/resources/poster_123/file","height":225,"width":400}`,
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("missing %s in public canvas: %s", expected, text)
+		}
+	}
+	if strings.Contains(text, "storageKey") {
+		t.Fatalf("storage key exposed in public canvas: %s", text)
+	}
+	if !resources["video_123"] || !resources["poster_123"] {
+		t.Fatalf("video or preview resource was not authorized: %v", resources)
+	}
+}

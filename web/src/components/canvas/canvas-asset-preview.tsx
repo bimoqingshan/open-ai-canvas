@@ -44,7 +44,7 @@ export function CanvasAssetThumbnail({ node, kind, iconClassName = "size-6" }: {
             />
         );
     }
-    if (kind === "video") return <CanvasVideoPreviewImage node={node} alt="" loading="lazy" decoding="async" draggable={false} className="size-full object-cover" fallback={fallback} />;
+    if (kind === "video") return <CanvasVideoPreviewImage node={node} alt="" loading="lazy" lazy decoding="async" draggable={false} className="size-full object-cover" fallback={fallback} />;
     if (kind === "txt" || kind === "markdown") {
         const text = canvasAssetText(node).trim();
         if (text) return <span className="line-clamp-6 size-full overflow-hidden whitespace-pre-wrap break-words p-3 text-left text-[var(--fs-label)] leading-4 text-muted-foreground">{text}</span>;

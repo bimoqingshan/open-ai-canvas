@@ -351,9 +351,13 @@ export function resolveImageParameters(profile: ImageCapabilityConfig, definitio
         const field = { ...definition, enabled, values: selected };
         return { ...field, default: imageParameterAccepts(field, initial) ? initial : (selected?.[0] ?? definition.default) };
     });
-    // Keep private extensions visible until the target plugin can validate their
-    // mapping. A protocol change must never silently delete model settings.
-    for (const field of configured.values()) if (!parameters.some((p) => p.name === field.name)) parameters.push({ ...field });
+    // Preserve private extension settings, but keep model-scoped values disabled
+    // when the selected model is outside their declared protocol scope.
+    for (const field of configured.values()) {
+        if (parameters.some((parameter) => parameter.name === field.name)) continue;
+        const definition = definitions.find((parameter) => parameter.name === field.name);
+        parameters.push(definition && !imageParameterAppliesTo(definition, model) ? { ...field, enabled: false } : { ...field });
+    }
     if (importAutomaticResolution) for (const field of parameters) if (field.name === "imageResolution" && imageParameterAccepts(field, "auto")) field.default = "auto";
     let resolved = projectImageParameters(profile, parameters);
     const defaultResolution = definitions.find((p) => p.name === "imageResolution")?.default;

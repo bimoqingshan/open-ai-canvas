@@ -21,6 +21,17 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 升级沿用 `migrate-schema up` 与 `migrate-schema verify`，命令会依次校验上游、出彩和 Linghua 三条迁移账本。SQLite → PostgreSQL 复制清单包含以上扩展表。回退程序时应恢复升级前匹配版本的数据库备份；不要直接删除迁移记录或新表。
 
+## 社区点赞与创作过程浏览记录（Linghua Schema 6）
+
+| 表 | 记录内容 |
+| --- | --- |
+| `linghua_community_work_likes` | `(work_id, user_id)` 为主键，`created_at` 记录点赞时间。作品的点赞数按表中实际记录统计。取消点赞移除当前账号的记录。 |
+| `linghua_community_process_views` | `(work_id, user_id)` 为主键，`viewed_at` 记录最近一次成功打开公开创作过程的时间。重复打开更新同一行。 |
+
+两张表按账号和时间建立列表索引。数据库删除作品或账号时级联删除关联记录。作品下架或画布分享失效后，相应记录从个人列表隐藏。
+
+升级前备份数据库，然后执行新版 `migrate-schema up` 和 `migrate-schema verify`。SQLite 和 PostgreSQL 均新增两张空表，旧版页面上的临时点赞没有可回填的数据。回滚使用与旧版程序匹配的备份，备份后产生的点赞和浏览记录会丢失。
+
 ## 短剧批产流水线（Schema 128）
 
 灵画将上游迁移 `drama_batch_pipeline` 登记为主账本版本 128，保留已使用的版本 120。该迁移为 `drama_episodes` 增加单集保真标记 `passthrough`，为 `drama_shots` 增加原始镜号 `source_number` 和带索引的撤销截止时间 `delete_after`。原镜号与可重排的 `position` 独立保存。截止时间使用 UTC，调度器在到期后清理镜头，暂停的作品也会清理。
@@ -486,6 +497,8 @@ SQLite 写事务与 PostgreSQL 行锁串行化同一对话的修订检查；读�
 参考图方案 `settings_json.assets` 新增可选的 `resolution`（`1k` / `1.5k` / `2k` / `4k`，空串按图片模型默认档位），不改表结构；旧作品没有该字段，按模型默认档位处理。
 
 短剧任务派发时，任务、计费预留与 `drama_jobs.task_id/status/started_at` 在同一事务中提交，绑定只在作业仍处于派发前的状态时生效（被取消或已绑定其他任务时整笔回滚），提交后才唤醒执行队列；提示词精简续任务和本地成片渲染也遵循这一边界。任务结算后先在 `drama_jobs` 上按 `attempts_json` 乐观锁原子写入去重记录与作业花费，再应用生成结果，中断恢复不会重复记账。作品花费仍以订单汇总为准，`drama_productions.spent_microcredits` 由调度按汇总回写。此调整不改变表结构。
+
+作品圣经批次的章节 ID 和原文字符范围保存在 `drama_jobs.payload_json`。最近完成批次的结束位置用于规划下一批。设定、作业状态和作品阶段在同一事务写入。截断的响应继续保存在原文本任务，新请求沿用同一批次作业及其历史记录。沿用现有表结构。
 精修画布不新增表或列：作品的精修画布是 `canvas_projects.project_id` 等于作品 ID 的画布；作品花费（流水线与画布）都在读取时按 `tasks.billing_order_id` 关联 `billing_orders` 汇总（`repository.DramaBillingTotals`）：已结算取 `actual_amount_microcredits`，已退回不计，其余状态按 `amount_microcredits` 计为冻结额。`drama_productions.spent_microcredits` 只是流水线实收的缓存，调度时按汇总结果回写，展示与预算不以它为准；投送到画布的媒体在 `assets` 登记 ID 为 `drama-<resourceId>` 的素材入口（`payload_json.metadata.source=short-drama`），不复制文件。从画布采用的版本在 `drama_takes` 中按产出任务所属画布或 `prompt="画布采用"` 判断来源。
 
 剧情段按连续场景切分，并保证每段总时长不超过所选视频模型的单次上限；单个镜头超过上限时改编失败并提示调整分镜规则。第 2 段起的视频请求以上一段视频的最后一帧作为首帧（`image_to_video`），上一段未生成时本段排队等待；开场段使用参考图（`reference_to_video`），模型不支持时退回 `text_to_video`。参考图按“角色 → 道具 → 场景”编号，与提示词里的“参考图N”一致，提交时在提示词开头追加对应说明。最后一帧由后端用 ffmpeg 抽取，镜像需包含 ffmpeg。

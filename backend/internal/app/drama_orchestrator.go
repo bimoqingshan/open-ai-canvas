@@ -29,7 +29,6 @@ const (
 	dramaEpisodeWindow          = 12
 	dramaPlanBatchRunes         = 30000
 	dramaPlanBatchChapters      = 12
-	dramaBibleSampleRunes       = 40000
 	dramaBudgetPauseReason      = "已达到预算上限，提高预算后可继续"
 	dramaCreditsReason          = "积分不足，充值后点击继续制作"
 	dramaPromptAutoRewriteLimit = 1
@@ -310,6 +309,9 @@ func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
 		} else if reading != nil {
 			return r.queueDramaSkillWriter(job, reading, task.ID)
 		}
+		if job.Kind == model.DramaJobBible {
+			return r.applyBibleJob(job, task)
+		}
 		if applyErr := r.applyJob(job, task); applyErr != nil {
 			var deferred *dramaSyncDeferred
 			if errors.As(applyErr, &deferred) {
@@ -333,6 +335,9 @@ func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
 				return r.resolveInvalidTextOutput(job, textIssue)
 			}
 			return r.failJob(job, "结果处理失败（保留原任务，重试不重复生成）："+applyErr.Error())
+		}
+		if job.Status != model.DramaJobRunning {
+			return nil
 		}
 		now := time.Now()
 		job.Status, job.FinishedAt, job.Error = model.DramaJobSucceeded, &now, ""
@@ -590,8 +595,7 @@ type dramaPlanPayload struct {
 func (r *dramaRun) plan() error {
 	p := r.production
 	if p.Stage == model.DramaStageBible {
-		r.enqueue(model.DramaJobBible, "", "", "", dramaPriorityBible, "建立作品圣经：角色、场景与风格", nil)
-		return nil
+		return r.planBible()
 	}
 	chapters, err := r.s.repo.DramaChapterSummaries(r.project.ID)
 	if err != nil {
@@ -1006,6 +1010,10 @@ func (r *dramaRun) dispatch(allowGeneration bool) error {
 			// 派发期间作业被取消或重试：任务与计费预留已随绑定一起回滚，按最新状态在下一轮处理。
 			continue
 		}
+		var deferred *dramaSyncDeferred
+		if errors.As(err, &deferred) {
+			return deferred.err
+		}
 		if err != nil {
 			message := err.Error()
 			switch {
@@ -1090,8 +1098,6 @@ func bindDramaRunningTask(repo *repository.Repository, job *model.DramaJob, task
 
 func (r *dramaRun) applyJob(job *model.DramaJob, task *model.Task) error {
 	switch job.Kind {
-	case model.DramaJobBible:
-		return r.applyBible(task)
 	case model.DramaJobPlan:
 		return r.applyPlan(job, task)
 	case model.DramaJobScript:
@@ -1120,28 +1126,36 @@ func dramaTaskText(task *model.Task) (string, error) {
 	return result.Text, nil
 }
 
-func (r *dramaRun) applyBible(task *model.Task) error {
-	text, err := dramaTaskText(task)
-	if err != nil {
-		return err
-	}
-	bible, err := production.ParseBible(text)
-	if err != nil {
-		return fmt.Errorf("作品圣经解析失败：%w", err)
-	}
-	existing, err := r.s.repo.DramaCasts(r.project.ID)
+func (r *dramaRun) mergeBibleCasts(repo *repository.Repository, bible production.Bible) error {
+	existing, err := repo.DramaCasts(r.project.ID)
 	if err != nil {
 		return err
 	}
 	// 提前手动创建或跨季导入的设定不能阻止本季提取其余素材；同类型同名只补缺失项。
 	// 重名角色存在歧义时保留现状，不把模型提取的造型挂到任意一条角色上。
 	byName := map[string][]model.DramaCast{}
+	byAlias := map[string]map[string]model.DramaCast{}
+	indexAliases := func(cast model.DramaCast) {
+		for _, alias := range decodeStringList(cast.AliasesJSON) {
+			key := production.NormalizeName(alias)
+			if key == "" {
+				continue
+			}
+			if byAlias[key] == nil {
+				byAlias[key] = map[string]model.DramaCast{}
+			}
+			byAlias[key][cast.ID] = cast
+		}
+	}
 	lookNames, lookCounts := map[string]map[string]bool{}, map[string]int{}
 	positions := map[string]int{}
 	for _, cast := range existing {
 		if cast.ParentID == "" {
 			key := cast.Kind + "|" + production.NormalizeName(cast.Name)
 			byName[key] = append(byName[key], cast)
+			if cast.Kind == "character" {
+				indexAliases(cast)
+			}
 			positions[cast.Kind] = max(positions[cast.Kind], cast.Position+1)
 		} else {
 			if lookNames[cast.ParentID] == nil {
@@ -1163,7 +1177,13 @@ func (r *dramaRun) applyBible(task *model.Task) error {
 	}
 	for index, character := range bible.Characters {
 		name := truncateRunes(character.Name, 60)
-		matches := byName["character|"+production.NormalizeName(name)]
+		key := production.NormalizeName(name)
+		matches := byName["character|"+key]
+		if len(matches) == 0 {
+			for _, cast := range byAlias[key] {
+				matches = append(matches, cast)
+			}
+		}
 		if len(matches) > 1 {
 			continue
 		}
@@ -1172,6 +1192,7 @@ func (r *dramaRun) applyBible(task *model.Task) error {
 			base = matches[0]
 		} else {
 			base = addBase(model.DramaCast{ID: newID(), ProjectID: r.project.ID, Kind: "character", Name: name, AliasesJSON: encodeStringList(character.Aliases), Role: truncateRunes(character.Role, 60), Description: truncateRunes(character.Description, 1000), Appearance: truncateRunes(dramaCharacterAppearance(character), 1000), VoiceInstructions: truncateRunes(dramaCharacterVoice(character), 500), Importance: len(bible.Characters) - index, CreatedAt: now, UpdatedAt: now})
+			indexAliases(base)
 		}
 		if lookNames[base.ID] == nil {
 			lookNames[base.ID] = map[string]bool{}
@@ -1198,14 +1219,7 @@ func (r *dramaRun) applyBible(task *model.Task) error {
 			addBase(model.DramaCast{ID: newID(), ProjectID: r.project.ID, Kind: "scene", Name: name, AliasesJSON: "[]", Description: truncateRunes(scene.Description, 1000), Appearance: truncateRunes(scene.Appearance, 1000), CreatedAt: now, UpdatedAt: now})
 		}
 	}
-	if err := r.s.repo.CreateDramaCasts(casts); err != nil {
-		return err
-	}
-	meta, _ := json.Marshal(dramaBibleMeta{WorldAnchor: bible.WorldAnchor, Logline: bible.Logline, Tone: bible.Tone, VisualRules: bible.VisualRules})
-	r.production.BibleJSON = string(meta)
-	r.meta = parseDramaBibleMeta(string(meta))
-	r.production.Stage = model.DramaStageProduce
-	return nil
+	return repo.CreateDramaCasts(casts)
 }
 
 func nonEmpty(values ...string) []string {
@@ -1229,11 +1243,11 @@ func (r *dramaRun) applyPlan(job *model.DramaJob, task *model.Task) error {
 	}
 	text, err := dramaTaskText(task)
 	if err != nil {
-		return err
+		return r.rejectDramaPlanOutput(job, payload, "", err)
 	}
 	chapters, err := r.s.repo.DramaChapterSummaries(r.project.ID)
 	if err != nil {
-		return err
+		return &dramaSyncDeferred{err: err}
 	}
 	if payload.End > len(chapters) {
 		payload.End = len(chapters)
@@ -1244,7 +1258,7 @@ func (r *dramaRun) applyPlan(job *model.DramaJob, task *model.Task) error {
 	}
 	batch, err := r.loadChapters(batchIDs)
 	if err != nil {
-		return err
+		return &dramaSyncDeferred{err: err}
 	}
 	chapterIDs := make(map[int]string, len(batch))
 	for _, chapter := range batch {
@@ -1252,17 +1266,11 @@ func (r *dramaRun) applyPlan(job *model.DramaJob, task *model.Task) error {
 	}
 	planned, err := production.ParsePlan(text, batch)
 	if err != nil {
-		payload.InvalidOutput = truncateRunes(err.Error(), 400)
-		encoded, encodeErr := json.Marshal(payload)
-		if encodeErr != nil {
-			return encodeErr
-		}
-		job.PayloadJSON = string(encoded)
-		return &dramaResultIssue{message: "分集规划未通过，请核对原文后重试分集：" + payload.InvalidOutput}
+		return r.rejectDramaPlanOutput(job, payload, text, err)
 	}
 	next, err := r.s.repo.MaxDramaEpisodeNumber(r.project.ID)
 	if err != nil {
-		return err
+		return &dramaSyncDeferred{err: err}
 	}
 	now := time.Now()
 	episodes := make([]model.DramaEpisode, 0, len(planned))
@@ -1287,9 +1295,14 @@ func (r *dramaRun) applyPlan(job *model.DramaJob, task *model.Task) error {
 		episodes = append(episodes, episode)
 	}
 	expected := r.production.PlanCursor
-	r.production.PlanCursor = payload.End
-	r.production.PlanDone = payload.End >= len(chapters)
-	return r.s.repo.AppendDramaEpisodes(r.production, episodes, expected)
+	progress := *r.production
+	progress.PlanCursor = payload.End
+	progress.PlanDone = payload.End >= len(chapters)
+	if err := r.s.repo.AppendDramaEpisodes(&progress, episodes, expected); err != nil {
+		return &dramaSyncDeferred{err: err}
+	}
+	*r.production = progress
+	return nil
 }
 
 // groupRemainingChapters 把尚未分集的章节按“每 N 章一集”直接建集，写入与模型规划同一游标 CAS。
@@ -1311,11 +1324,11 @@ func (r *dramaRun) groupRemainingChapters(chapters []model.ProjectUnit) error {
 func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	text, err := dramaTaskText(task)
 	if err != nil {
-		return err
+		return &dramaTextOutputIssue{message: err.Error()}
 	}
 	scripted, err := production.ParseScript(text)
 	if err != nil {
-		return fmt.Errorf("分镜脚本解析失败：%w", err)
+		return &dramaTextOutputIssue{message: "分镜脚本解析失败：" + err.Error()}
 	}
 	episode, err := r.s.repo.DramaEpisode(r.project.ID, job.EpisodeID)
 	if err != nil {
@@ -2119,26 +2132,6 @@ func dramaSourceChapters(units []model.ProjectUnit) []production.Chapter {
 		chapters = append(chapters, production.Chapter{ID: unit.ID, Index: unit.Position + 1, Title: unit.Title, Text: unit.SourceText})
 	}
 	return chapters
-}
-
-func (r *dramaRun) submitBible(job *model.DramaJob, reading *dramaSkillReading) (*model.Task, bool, error) {
-	chapters, err := r.loadChapters(nil)
-	if err != nil {
-		return nil, false, err
-	}
-	method, err := r.writingMethod(r.settings.Models.textFor(DramaStepBible), r.settings.BibleSkill, DramaStepBible, "资产提取", nil, reading)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(chapters) > 0 {
-		method.focus = fmt.Sprintf("从《%s》到《%s》共 %d 章提取角色、造型、道具与场景。作品画风《%s》。", chapters[0].Title, chapters[len(chapters)-1].Title, len(chapters), r.settings.StyleName)
-	}
-	prompt := production.BiblePrompt(r.project.Name, r.settings.Settings, chapters, dramaBibleSampleRunes, method.promptSkill())
-	if notes := strings.TrimSpace(r.settings.WorldNotes); notes != "" {
-		prompt = "【作者指定的作品世界锚卡】\n" + notes + "\n本卡优先于画风和推测。\n" + prompt
-	}
-	task, err := r.createWritingTask(job, method, prompt, production.BibleSystemPrompt())
-	return task, false, err
 }
 
 func (r *dramaRun) bibleSummary() string {

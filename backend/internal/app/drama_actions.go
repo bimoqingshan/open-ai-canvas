@@ -938,6 +938,9 @@ func (s *Service) RetryFailedDrama(userID, projectID, scope string) (map[string]
 			if err := retryInvalidDramaPlan(tx, p); err != nil {
 				return err
 			}
+			if err := retryDramaBible(tx, p); err != nil {
+				return err
+			}
 			if err := retryEpisodeRewriteJobs(tx, project.ID, timingEpisodes); err != nil {
 				return err
 			}

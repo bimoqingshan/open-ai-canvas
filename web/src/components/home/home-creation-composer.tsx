@@ -17,10 +17,11 @@ import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-s
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { captureSkillLibraryAccess, isSkillLibraryAccessCurrent, useSkillLibraryAccess } from "@/lib/skill-access";
 import type { Skill } from "@/services/api/skills";
-import { creationAudioAsset, creationImageAsset, creationVideoAsset, creationAttachmentFromExternalAsset, creationUploadAccept, creationAttachmentKind, type CreationAttachment, type CreationMode } from "@/pages/create/creation-assets";
+import { creationAudioAsset, creationImageAsset, creationVideoAsset, creationUploadAccept, creationAttachmentKind, type CreationAttachment, type CreationMode } from "@/pages/create/creation-assets";
 import { creationLibraryDisabledReason, creationLibrarySelectionToAttachments } from "@/pages/create/creation-library";
-import { buildCreationMentionReferences } from "@/pages/create/creation-references";
+import { buildCreationMentionReferences, reconcileCreationAttachmentLimit, reconcileCreationAttachmentLimits, selectedCreationReferences } from "@/pages/create/creation-references";
 import { creationVideoConfig } from "@/pages/create/creation-generation-config";
+import type { HomeCreationDraft } from "@/pages/create/creation-home-launch";
 import { CreationComposer, CreationModeDropdown, creationAssetCategoryLabels } from "@/pages/create/creation-workspace";
 import type { CanvasAudioSettingKey } from "@/components/canvas/canvas-audio-settings-popover";
 
@@ -30,20 +31,11 @@ const TEXT_STREAMING_PREF_KEY = "creation.composer.text-streaming";
 const TEXT_THINKING_PREF_KEY = "creation.composer.text-thinking";
 const homeAssetCategoryLabels = { ...creationAssetCategoryLabels };
 
-export type HomeCreationLaunchState = {
-    homePrompt: string;
-    homeMode: CreationMode;
-    homeTextStreaming: boolean;
-    homeTextThinking: ThinkingRequest;
-    homeReferenceIds: string[];
-    homeExternalAttachments: CreationAttachment[];
-};
-
 type Props = {
     prompt: string;
     onPromptChange: (value: string) => void;
     promptRef: RefObject<HTMLTextAreaElement | null>;
-    onStart: (state: HomeCreationLaunchState) => void;
+    onStart: (draft: HomeCreationDraft) => void;
 };
 
 function readPreference(key: string, fallback: boolean) {
@@ -180,7 +172,15 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     const videoReferenceLimits = useMemo(() => (mode === "video" ? modelGroupReferenceLimits(config, preferredModel || selectedModel, "video") || { maxImages: 0, maxVideos: 0, maxAudios: 0 } : undefined), [config, mode, preferredModel, selectedModel]);
     const pickerVideoLimits = useMemo(() => (mode === "video" ? modelGroupReferenceLimits(config, selectedModel, "video", modelRequirements) : undefined), [config, mode, modelRequirements, selectedModel]);
     const maxReferences = mode === "video" ? (videoReferenceLimits?.maxImages || 0) + (videoReferenceLimits?.maxVideos || 0) + (videoReferenceLimits?.maxAudios || 0) : mode === "image" ? imageProfile.references.maxImages : 6;
-    const generationConfig = useMemo(() => (mode === "video" ? creationVideoConfig(config, selectedModel, { ratio, seconds, videoQuality }) : config), [config, mode, ratio, seconds, selectedModel, videoQuality]);
+    const generationConfig = useMemo(
+        () =>
+            mode === "video"
+                ? creationVideoConfig(config, selectedModel, { ratio, seconds, videoQuality })
+                : mode === "image"
+                  ? { ...config, model: selectedModel, imageModel: selectedModel, size: ratio, quality, imageResolution, imageParameters, count }
+                  : config,
+        [config, mode, ratio, seconds, selectedModel, videoQuality, quality, imageResolution, imageParameters, count],
+    );
     const referenceImageSize = useMemo(() => {
         const images = attachments.filter((item) => creationAttachmentKind(item) === "image");
         if (images.length !== 1 || !("width" in images[0]) || !("height" in images[0])) return undefined;
@@ -383,26 +383,34 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     };
 
     const start = () => {
-        if (!prompt.trim()) return;
-        let externalAttachments: CreationAttachment[] = [];
+        const text = prompt.trim();
+        if (!text) return;
+        let launchAttachments: CreationAttachment[];
         try {
-            externalAttachments = selectableLibraryItems.flatMap((item) => {
-                const reference = item.external;
-                if (!reference) return [];
-                if (!reference.item.fileUrl) throw new Error(t("create.composer.externalUnreadable", { title: item.title }));
-                return [creationAttachmentFromExternalAsset(reference)];
-            });
+            launchAttachments = creationLibrarySelectionToAttachments(
+                selectedIds,
+                selectableLibraryItems.map((item) => ({ ...item, disabledReason: undefined })),
+                mode,
+                videoReferenceLimits,
+            );
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("create.composer.referenceUnreadable"));
             return;
         }
+        const reconciled = videoReferenceLimits ? reconcileCreationAttachmentLimits(launchAttachments, [], videoReferenceLimits) : reconcileCreationAttachmentLimit(launchAttachments, [], maxReferences);
+        if (reconciled.attachments !== launchAttachments) {
+            message.warning(t("create.page.referenceLimitExceeded"));
+            return;
+        }
         onStart({
-            homePrompt: prompt.trim(),
-            homeMode: mode,
-            homeTextStreaming: textStreaming,
-            homeTextThinking: textThinkingRequest,
-            homeReferenceIds: selectedIds.filter((id) => !id.startsWith("external:")),
-            homeExternalAttachments: externalAttachments,
+            prompt: text,
+            mode,
+            model: selectedModel,
+            attachments: launchAttachments,
+            references: selectedCreationReferences(text, references),
+            settings: { ratio, seconds, quality, videoQuality, count, imageResolution, imageParameters },
+            textStreaming,
+            textThinking: textThinkingRequest,
         });
     };
 
