@@ -111,18 +111,25 @@ let activePreparations = 0;
 // 正在真正下载/解码的图片地址（受并发上限约束，最多 MAX_ACTIVE_IMAGE_PREPARATIONS 个）。
 // 加载骨架只给这些节点播放微光：排队中的上百个节点若同时播放整块尺寸的动画图层，平移缩放会明显掉帧。
 const activeSources = new Map<string, number>();
-const activeListeners = new Set<() => void>();
+const activeListeners = new Map<string, Set<() => void>>();
 
 function markActiveSource(src: string, delta: 1 | -1) {
-    const next = (activeSources.get(src) || 0) + delta;
+    const previous = activeSources.get(src) || 0;
+    const next = previous + delta;
     if (next > 0) activeSources.set(src, next);
     else activeSources.delete(src);
-    activeListeners.forEach((listener) => listener());
+    if (previous > 0 !== next > 0) activeListeners.get(src)?.forEach((listener) => listener());
 }
 
-export function subscribeCanvasImageActivity(listener: () => void) {
-    activeListeners.add(listener);
-    return () => activeListeners.delete(listener);
+export function subscribeCanvasImageActivity(src: string, listener: () => void) {
+    if (!src) return () => {};
+    let listeners = activeListeners.get(src);
+    if (!listeners) activeListeners.set(src, (listeners = new Set()));
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+        if (!listeners.size) activeListeners.delete(src);
+    };
 }
 
 export function isCanvasImageActive(src: string) {

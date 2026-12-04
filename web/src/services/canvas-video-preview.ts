@@ -1,4 +1,5 @@
 import { getActiveUserScope } from "@/lib/user-scope";
+import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { captureVideoPoster } from "@/lib/video-poster";
 import { loadCachedResourceObjectUrl } from "@/services/resource-blob-cache";
 import { resolveVideoMediaUrl } from "@/services/file-storage";
@@ -125,14 +126,21 @@ function waitForBrowserIdle(signal?: AbortSignal) {
         }
         let idleId: number | undefined;
         let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
+        let stopObserving: (() => void) | undefined;
         const idleWindow = window as unknown as {
             requestIdleCallback?: Window["requestIdleCallback"];
             cancelIdleCallback?: Window["cancelIdleCallback"];
         };
-        const cleanup = () => {
-            signal?.removeEventListener("abort", handleAbort);
+        const cancelIdle = () => {
             if (idleId !== undefined) idleWindow.cancelIdleCallback?.(idleId);
             if (timerId !== undefined) globalThis.clearTimeout(timerId);
+            idleId = undefined;
+            timerId = undefined;
+        };
+        const cleanup = () => {
+            signal?.removeEventListener("abort", handleAbort);
+            stopObserving?.();
+            cancelIdle();
         };
         const finish = () => {
             cleanup();
@@ -143,8 +151,16 @@ function waitForBrowserIdle(signal?: AbortSignal) {
             reject(abortError());
         };
         signal?.addEventListener("abort", handleAbort, { once: true });
-        if (idleWindow.requestIdleCallback) idleId = idleWindow.requestIdleCallback(finish, { timeout: 1_000 });
-        else timerId = globalThis.setTimeout(finish, 250);
+        const schedule = (gestureActive: boolean) => {
+            if (gestureActive) {
+                cancelIdle();
+                return;
+            }
+            if (idleId !== undefined || timerId !== undefined) return;
+            if (idleWindow.requestIdleCallback) idleId = idleWindow.requestIdleCallback(finish, { timeout: 1_000 });
+            else timerId = globalThis.setTimeout(finish, 250);
+        };
+        stopObserving = observeCanvasGestureActive(window.document, schedule);
     });
 }
 

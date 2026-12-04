@@ -8,9 +8,11 @@ import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
 import { defaultToolbarPrefs, readToolbarPrefs, resolveToolbarEntries, type ToolContext, type ToolbarHandlers } from "@/lib/canvas/tool-registry";
 import type { CanvasAlignmentMode } from "@/lib/canvas/canvas-layout";
 import { useCanvasThemeStore } from "@/stores/canvas/use-canvas-theme-store";
+import type { ViewportTransform } from "@/types/canvas";
 
 type CanvasProjectSelectionToolbarProps = {
-    anchorRef: RefObject<HTMLDivElement | null>;
+    bounds: { left: number; top: number; width: number; height: number };
+    viewport: ViewportTransform;
     containerRef: RefObject<HTMLDivElement | null>;
     count: number;
     selectedVideoCount: number;
@@ -27,7 +29,8 @@ type CanvasProjectSelectionToolbarProps = {
 };
 
 export function CanvasProjectSelectionToolbar({
-    anchorRef,
+    bounds,
+    viewport,
     containerRef,
     count,
     selectedVideoCount,
@@ -80,7 +83,7 @@ export function CanvasProjectSelectionToolbar({
     const items = resolveToolbarEntries("selection", ctx, prefs);
 
     return (
-        <CanvasSelectionToolbar anchorRef={anchorRef} containerRef={containerRef} count={count}>
+        <CanvasSelectionToolbar bounds={bounds} viewport={viewport} containerRef={containerRef} count={count}>
             <FloatingDock items={items} size="compact" className="canvas-floating-dock" style={canvasDockStyle(theme)} ariaLabel={t("canvasPage.selectionToolbar.ariaLabel")} />
         </CanvasSelectionToolbar>
     );

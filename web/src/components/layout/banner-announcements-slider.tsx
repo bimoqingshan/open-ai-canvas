@@ -79,13 +79,12 @@ export function BannerAnnouncementsSlider() {
                 type="button"
                 onClick={handleClick}
                 disabled={!hasLink}
-                className="group relative z-10 flex h-full w-full min-w-0 items-center justify-center px-8 transition-opacity enabled:hover:opacity-90 disabled:cursor-default"
+                className="group relative z-10 flex h-full w-full min-w-0 items-center justify-center px-6 transition-opacity enabled:hover:opacity-90 disabled:cursor-default tablet:px-8"
                 title={hasLink ? t("account.layout.banner.viewDetails") : undefined}
             >
-                <span className="flex min-w-0 items-center justify-center gap-2">
+                <span className="flex min-w-0 items-center justify-center gap-x-2 gap-y-1 max-tablet:flex-wrap">
                     <BannerAnnouncementCountdown endsAt={currentBanner.endsAt} />
-                    {/* 标题内容区：通过外层弹性居中对齐，不用固定高度控制 */}
-                    <span className="relative flex min-w-0 items-center justify-center">
+                    <span className="relative flex min-w-0 items-center justify-center max-tablet:order-first max-tablet:w-full">
                         <AnimatePresence mode="wait">
                             <motion.span
                                 key={currentBanner.id}
@@ -93,7 +92,7 @@ export function BannerAnnouncementsSlider() {
                                 animate={{ opacity: 1, y: 0 }}
                                 exit={reducedMotion ? { opacity: 0, y: 0 } : { opacity: 0, y: -10 }}
                                 transition={{ duration: 0.2, ease: "easeOut" }}
-                                className="inline-flex items-center justify-center truncate font-semibold tracking-wide drop-shadow-sm"
+                                className="block min-w-0 wrap-anywhere text-center font-semibold tracking-wide drop-shadow-sm tablet:truncate"
                             >
                                 <BannerAnnouncementTitle runs={currentBanner.titleRuns} fallbackText={currentBanner.title} />
                             </motion.span>

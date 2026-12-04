@@ -40,6 +40,7 @@ for (const [key, value] of Object.entries({
     Node: dom.Node,
     SVGElement: dom.SVGElement,
     MouseEvent: dom.MouseEvent,
+    FileReader: dom.FileReader,
     Image: FakeImage,
     localStorage: dom.localStorage,
     sessionStorage: dom.sessionStorage,
@@ -52,8 +53,12 @@ for (const [key, value] of Object.entries({
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { apiClient } = await import("../src/services/api/request");
-const { RetainedCanvasImage } = await import("../src/components/canvas/canvas-node-media-content");
+const { RetainedCanvasImage, useNodeResourceUrl } = await import("../src/components/canvas/canvas-node-media-content");
+const { isCanvasImageActive, prepareCanvasImage, subscribeCanvasImageActivity } = await import("../src/services/canvas-image-loader");
+const { primeResourceBlobCache } = await import("../src/services/resource-blob-cache");
+const { getActiveUserScope, setActiveUserScope } = await import("../src/lib/user-scope");
 const { canvasThemes } = await import("../src/lib/canvas-theme");
+const { CanvasNodeType } = await import("../src/types/canvas");
 
 const accessRequests: unknown[] = [];
 let nextAccessUrl = "https://cdn.example.com/fresh.png";
@@ -172,4 +177,65 @@ test("非资源图片失败时不请求访问地址，直接显示失败态", as
     expect(view.host.querySelector('.canvas-image-state[data-state="error"]')).not.toBeNull();
     expect(accessRequests).toHaveLength(0);
     await view.unmount();
+});
+
+test("图片下载只通知该地址的订阅者，共享下载只切换一次活动状态", async () => {
+    const src = "https://cdn.example.com/activity.png";
+    const signal = new AbortController().signal;
+    const states: boolean[] = [];
+    let unrelatedNotifications = 0;
+    const stop = subscribeCanvasImageActivity(src, () => states.push(isCanvasImageActive(src)));
+    const stopUnrelated = subscribeCanvasImageActivity(`${src}?different`, () => unrelatedNotifications++);
+    try {
+        const [first, second] = await Promise.all([prepareCanvasImage(src, signal), prepareCanvasImage(src, signal)]);
+        expect(first).toBe(second);
+        expect(states).toEqual([true, false]);
+        expect(unrelatedNotifications).toBe(0);
+    } finally {
+        stop();
+        stopUnrelated();
+    }
+});
+
+test("上传后的 Blob 即时可见，缩略图解码后接管同一张图片", async () => {
+    const storageKey = "resource:recent-upload";
+    const previousScope = getActiveUserScope();
+    const thumbnail = "https://cdn.example.com/recent-upload-thumbnail.png";
+    const decodeGate = Promise.withResolvers<void>();
+    const decode = FakeImage.prototype.decode;
+    const adapter = apiClient.defaults.adapter;
+    FakeImage.prototype.decode = function () {
+        return this.src === thumbnail ? decodeGate.promise : decode.call(this);
+    };
+    apiClient.defaults.adapter = async (config) => {
+        const requested = JSON.parse(String(config.data));
+        expect(requested).toEqual([{ resourceId: "recent-upload", purpose: "display", variant: "thumbnail" }]);
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { items: [{ access: { url: thumbnail, delivery: "platform-local", actualVariant: "thumbnail" } }] } } };
+    };
+    function UploadedImage() {
+        const { url, loading } = useNodeResourceUrl({ id: "recent-upload", title: "Upload", type: CanvasNodeType.Image, position: { x: 0, y: 0 }, width: 720, height: 400, metadata: { storageKey } }, true, "thumbnail");
+        return <RetainedCanvasImage identity={storageKey} src={url} storageKey={storageKey} fallbackSrc="" originalSize={{}} fitToImage={() => {}} className="" loading={loading} theme={canvasThemes.dark} />;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        setActiveUserScope("canvas-image-upload-test");
+        await primeResourceBlobCache(storageKey, new Blob(["original"], { type: "image/png" }));
+        await act(() => root.render(<UploadedImage />));
+        await settle();
+        const image = host.querySelector("img");
+        expect(image?.getAttribute("src")).toStartWith("blob:");
+        await act(async () => decodeGate.resolve());
+        await settle();
+        expect(host.querySelector("img")).toBe(image);
+        expect(image?.getAttribute("src")).toBe(thumbnail);
+    } finally {
+        decodeGate.resolve();
+        await act(() => root.unmount());
+        host.remove();
+        FakeImage.prototype.decode = decode;
+        apiClient.defaults.adapter = adapter;
+        setActiveUserScope(previousScope === "guest" ? null : previousScope);
+    }
 });

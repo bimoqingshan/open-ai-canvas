@@ -674,7 +674,7 @@ export function CreationComposer(props: ComposerProps) {
                     {props.mode === "text" ? (
                         <>
                             <Tooltip title={interactionBusy ? t("create.composer.streamingBusy") : props.textStreaming ? t("create.composer.streamingOn") : t("create.composer.streamingOff")}>
-                                <button type="button" className="creation-chat-control" aria-pressed={props.textStreaming} disabled={interactionBusy} onClick={() => props.setTextStreaming(!props.textStreaming)}>
+                                <button type="button" className="creation-chat-control" aria-label={t("create.composer.streaming")} aria-pressed={props.textStreaming} disabled={interactionBusy} onClick={() => props.setTextStreaming(!props.textStreaming)}>
                                     <Waves />
                                     <span>{t("create.composer.streaming")}</span>
                                     {props.textStreaming ? <span className="size-1.5 rounded-full bg-blue-400 shrink-0 shadow-sm" /> : null}

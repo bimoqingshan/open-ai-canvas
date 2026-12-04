@@ -8,6 +8,12 @@ const canvasAssetViewSource = readFileSync(resolve(import.meta.dir, "../src/comp
 const videoMediaSource = readFileSync(resolve(import.meta.dir, "../src/components/canvas/canvas-node-media-content.tsx"), "utf8");
 
 describe("embedded shared canvas preview", () => {
+    test("hides the standalone share header and node toolbar", () => {
+        expect(sharedCanvasSource).toContain('const embed = searchParams.get("embed") === "1";');
+        expect(sharedCanvasSource).toContain("{!embed ? (");
+        expect(sharedCanvasSource).toContain("node={!embed && !dragRef.current ? toolbarNode : null}");
+    });
+
     test("handles the parent frame view-switch messages", () => {
         expect(sharedCanvasSource).toContain('window.addEventListener("message"');
         expect(sharedCanvasSource).toContain("event.source !== window.parent");

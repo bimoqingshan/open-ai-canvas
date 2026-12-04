@@ -38,13 +38,13 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const creationWorkspace = pagePath === "/" || pagePath === "/create";
     const teamWorkspace = pathname.startsWith("/teams/");
     const mobileSidebarOpen = mobileViewport && mobileSidebarExpanded;
-    const sidebarCollapsed = !mobileViewport && desktopSidebarCollapsed;
+    const sidebarCollapsed = mobileViewport ? !mobileSidebarOpen : desktopSidebarCollapsed;
 
     useEffect(() => {
-        if (hideChrome || !mobileViewport) setMobileSidebarExpanded(false);
-    }, [hideChrome, mobileViewport]);
+        setMobileSidebarExpanded(false);
+    }, [pathname, hideChrome, mobileViewport]);
 
-    const toggleMobileSidebar = () => setMobileSidebarExpanded((open) => !open);
+    const expandMobileSidebar = () => setMobileSidebarExpanded(true);
     const closeMobileSidebar = () => setMobileSidebarExpanded(false);
 
     const expandDesktopSidebar = () => {
@@ -89,26 +89,35 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
         <>
             <WorkspaceTopBarExtensionProvider>
                 <div className={cn("app-workspace-shell flex h-dvh min-h-0 w-full flex-col overflow-hidden", spatialWorkbench && "is-spatial", creationWorkspace && "is-creation-workspace")}>
-                    {!hideChrome && mobileSidebarOpen ? <button type="button" className="app-workspace-sidebar-scrim" tabIndex={-1} aria-label={t("shell.collapseSidebar")} onClick={closeMobileSidebar} /> : null}
-
                     {showGlobalTopBar ? <BannerAnnouncementsSlider /> : null}
 
-                    <div className="app-workspace-main-row flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                    <div className={cn("app-workspace-main-row flex min-h-0 min-w-0 flex-1 overflow-hidden", !hideChrome && "has-workspace-sidebar")}>
                         {!hideChrome ? (
-                            <aside id="workspace-sidebar" className={cn("app-workspace-sidebar flex h-full shrink-0 flex-col overflow-hidden", mobileSidebarOpen && "is-mobile-expanded", sidebarCollapsed && "is-collapsed")}>
+                            <aside
+                                id="workspace-sidebar"
+                                className={cn("app-workspace-sidebar flex h-full shrink-0 flex-col overflow-hidden", mobileSidebarOpen && "is-mobile-expanded", sidebarCollapsed && "is-collapsed")}
+                                onKeyDown={(event) => {
+                                    if (!mobileSidebarOpen || event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
+                                    event.preventDefault();
+                                    event.currentTarget.querySelector<HTMLButtonElement>(".app-workspace-brand-toggle")?.focus();
+                                    closeMobileSidebar();
+                                }}
+                            >
                                 <WorkspaceSidebarNav
                                     collapsed={sidebarCollapsed}
                                     mobile={mobileViewport}
                                     onNavigate={handleNavClick}
                                     onOpenSearch={() => setPaletteOpen(true)}
-                                    onExpand={expandDesktopSidebar}
+                                    onExpand={mobileViewport ? expandMobileSidebar : expandDesktopSidebar}
                                     onCollapse={mobileViewport ? closeMobileSidebar : collapseDesktopSidebar}
                                 />
                             </aside>
                         ) : null}
 
-                        <div className="app-workspace-stage relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                            {showGlobalTopBar ? <WorkspaceTopBar sidebarOpen={mobileSidebarOpen} onToggleSidebar={toggleMobileSidebar} /> : null}
+                        {showGlobalTopBar && mobileSidebarOpen ? <button type="button" className="app-workspace-sidebar-scrim" tabIndex={-1} aria-label={t("shell.collapseSidebar")} onClick={closeMobileSidebar} /> : null}
+
+                        <div className="app-workspace-stage relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" inert={showGlobalTopBar && mobileSidebarOpen}>
+                            {showGlobalTopBar ? <WorkspaceTopBar /> : null}
                             <div className={cn("relative min-h-0 min-w-0 flex-1 overflow-hidden", showGlobalTopBar && "workspace-route-content")}>{children}</div>
                         </div>
                     </div>

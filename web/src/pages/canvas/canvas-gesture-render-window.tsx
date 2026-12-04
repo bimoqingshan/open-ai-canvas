@@ -1,13 +1,14 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { observeCanvasGestureActive, subscribeCanvasGraphicsViewportPreview } from "@/lib/canvas/canvas-live-viewport";
+import { intersectsCanvasBounds } from "@/lib/canvas/canvas-node-visibility";
 import { canvasNodeRenderPadding } from "@/lib/canvas/canvas-render-budget";
-import type { CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
+import { canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
 import type { CanvasViewportSize } from "@/lib/canvas/canvas-viewport";
 import type { CanvasDisplayConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 
 type Preview = { nodes: CanvasNodeData[]; connections: CanvasDisplayConnection[] };
-type Query = (view: CanvasSpatialBounds, bounds: CanvasSpatialBounds, scale: number) => Preview;
+type Query = (bounds: CanvasSpatialBounds) => Preview;
 const EMPTY: Preview = { nodes: [], connections: [] };
 
 function screenBounds(view: ViewportTransform, size: CanvasViewportSize, padding: number): CanvasSpatialBounds {
@@ -38,15 +39,35 @@ export function CanvasGestureRenderWindow({
         const container = containerRef.current;
         if (!container) return;
         const padding = canvasNodeRenderPadding(false);
-        let covered = screenBounds(viewport, size, padding);
+        let covered = screenBounds(viewport, size, 0);
         let previous = EMPTY;
+        const pendingNodes = new Map<CanvasNodeData, CanvasSpatialBounds>();
         const update = (next: ViewportTransform) => {
             if (container.dataset.canvasViewportInteracting !== "true") return;
             latest.current = next;
             const view = screenBounds(next, size, 0);
-            if (view.left >= covered.left && view.top >= covered.top && view.right <= covered.right && view.bottom <= covered.bottom) return;
-            covered = screenBounds(next, size, padding);
-            const result = query(view, covered, next.k);
+            let result = previous;
+            if (view.left < covered.left || view.top < covered.top || view.right > covered.right || view.bottom > covered.bottom) {
+                covered = screenBounds(next, size, padding);
+                const { nodes, connections } = query(covered);
+                const retained = new Set(nodes);
+                const mounted = previous.nodes.filter((node) => retained.has(node));
+                const mountedNodes = new Set(mounted);
+                pendingNodes.clear();
+                for (const node of nodes) {
+                    if (!mountedNodes.has(node)) pendingNodes.set(node, canvasNodeBounds(node));
+                }
+                result = { nodes: mounted, connections };
+            }
+            // 查询缓冲区只收集候选。真正进入屏幕时才挂载，已进入的节点保留到离开缓冲区。
+            const entering: CanvasNodeData[] = [];
+            for (const [node, bounds] of pendingNodes) {
+                if (!intersectsCanvasBounds(bounds, view)) continue;
+                entering.push(node);
+                pendingNodes.delete(node);
+            }
+            if (entering.length) result = { ...result, nodes: [...result.nodes, ...entering] };
+            if (result === previous) return;
             if (
                 result.nodes.length === previous.nodes.length &&
                 result.connections.length === previous.connections.length &&
@@ -59,13 +80,18 @@ export function CanvasGestureRenderWindow({
         };
         const stopPreview = subscribeCanvasGraphicsViewportPreview(container, update);
         if (latest.current) update(latest.current);
-        const stopGesture = observeCanvasGestureActive(container.ownerDocument, () => {
-            if (container.dataset.canvasViewportInteracting) return;
-            latest.current = null;
-            covered = screenBounds(viewport, size, padding);
-            previous = EMPTY;
-            setSnapshot(null);
-        });
+        const stopGesture = observeCanvasGestureActive(
+            container.ownerDocument,
+            () => {
+                if (container.dataset.canvasViewportInteracting) return;
+                latest.current = null;
+                covered = screenBounds(viewport, size, 0);
+                previous = EMPTY;
+                pendingNodes.clear();
+                setSnapshot(null);
+            },
+            container,
+        );
         return () => {
             stopPreview();
             stopGesture();

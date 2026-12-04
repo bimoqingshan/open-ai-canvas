@@ -6,7 +6,7 @@ import { useCanvasOverlayLayer } from "@/components/canvas/canvas-overlay-layer"
 import { canvasThemes } from "@/lib/canvas-theme";
 import { aceternityMotion } from "@/lib/aceternity-motion";
 import { canvasOverlayBounds, observeCanvasOverlayBounds, updateCanvasNodePanelBounds } from "@/lib/canvas/canvas-overlay-layout";
-import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
+import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview } from "@/lib/canvas/canvas-live-viewport";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ConnectionHandle, type Position, type ViewportTransform } from "@/types/canvas";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
@@ -18,71 +18,70 @@ export type PendingConnectionCreate = {
     batchSourceNodeIds?: string[];
 };
 
-export function CanvasSelectionToolbar({ anchorRef, containerRef, count, children }: { anchorRef: RefObject<HTMLDivElement | null>; containerRef: RefObject<HTMLDivElement | null>; count: number; children: ReactNode }) {
+export function CanvasSelectionToolbar({
+    bounds,
+    viewport,
+    containerRef,
+    count,
+    children,
+}: {
+    bounds: { left: number; top: number; width: number; height: number };
+    viewport: ViewportTransform;
+    containerRef: RefObject<HTMLDivElement | null>;
+    count: number;
+    children: ReactNode;
+}) {
     const theme = canvasThemes[useActiveTheme()];
     const reducedMotion = useReducedMotion();
     const toolbarRef = useRef<HTMLDivElement>(null);
-    const [anchor, setAnchor] = useState<{ left: number; top: number; placement: "above" | "below" } | null>(null);
-
     useLayoutEffect(() => {
-        const element = anchorRef.current;
         const container = containerRef.current;
-        if (!element || !container) {
-            setAnchor(null);
-            return;
-        }
-
-        const update = () => {
-            const bounds = element.getBoundingClientRect();
-            const containerBounds = container.getBoundingClientRect();
-            const toolbarWidth = toolbarRef.current?.offsetWidth || 320;
-            const toolbarHeight = toolbarRef.current?.offsetHeight || 38;
-            const halfWidth = Math.min(toolbarWidth / 2, Math.max(0, containerBounds.width / 2 - 12));
-            const center = bounds.left - containerBounds.left + bounds.width / 2;
-            const left = Math.min(Math.max(center, 12 + halfWidth), Math.max(12 + halfWidth, containerBounds.width - 12 - halfWidth));
-            const boundsTop = bounds.top - containerBounds.top;
-            const boundsBottom = bounds.bottom - containerBounds.top;
-            const placement = boundsTop - toolbarHeight - 8 >= 68 ? "above" : "below";
-            const top = placement === "above" ? boundsTop - 8 : Math.min(boundsBottom + 8, containerBounds.height - toolbarHeight - 12);
-            if (toolbarRef.current) {
-                toolbarRef.current.style.left = `${left}px`;
-                toolbarRef.current.style.top = `${top}px`;
-                toolbarRef.current.classList.toggle("-translate-y-full", placement === "above");
-                return;
-            }
-            setAnchor((current) => (current?.left === left && current.top === top && current.placement === placement ? current : { left, top, placement }));
+        const toolbar = toolbarRef.current;
+        if (!container || !toolbar) return;
+        const measure = () => ({ width: container.clientWidth, height: container.clientHeight, toolbarWidth: toolbar.offsetWidth || 320, toolbarHeight: toolbar.offsetHeight || 38 });
+        let dimensions = measure();
+        let liveViewport = viewport;
+        const update = (nextViewport: ViewportTransform) => {
+            liveViewport = nextViewport;
+            const { x, y, k } = nextViewport;
+            const { width, height, toolbarWidth, toolbarHeight } = dimensions;
+            const halfWidth = Math.min(toolbarWidth / 2, Math.max(0, width / 2 - 12));
+            const center = x + (bounds.left + bounds.width / 2) * k;
+            const left = clamp(center, 12 + halfWidth, width - 12 - halfWidth);
+            const padding = (12 * k) / viewport.k;
+            const boundsTop = y + bounds.top * k - padding;
+            const boundsBottom = y + (bounds.top + bounds.height) * k + padding;
+            const above = boundsTop - toolbarHeight - 8 >= 68;
+            const top = above ? boundsTop - 8 : Math.min(boundsBottom + 8, height - toolbarHeight - 12);
+            toolbar.style.transform = `translate3d(${left}px, ${top}px, 0) translate(-50%, ${above ? "-100%" : "0"})`;
+            toolbar.style.transformOrigin = above ? "bottom center" : "top center";
         };
-
-        update();
-        const resizeObserver = new ResizeObserver(update);
-        resizeObserver.observe(element);
+        const resizeObserver = new ResizeObserver(() => {
+            dimensions = measure();
+            update(liveViewport);
+        });
         resizeObserver.observe(container);
-        if (toolbarRef.current) resizeObserver.observe(toolbarRef.current);
-        const viewportLayer = element.parentElement;
-        const mutationObserver = new MutationObserver(update);
-        if (viewportLayer) mutationObserver.observe(viewportLayer, { attributes: true, attributeFilter: ["style"] });
-        const unsubscribeViewport = subscribeCanvasViewportPreview(container, update);
-        window.addEventListener("resize", update);
+        resizeObserver.observe(toolbar);
+        update(viewport);
+        const unsubscribeViewport = subscribeCanvasGraphicsViewportPreview(container, update);
         return () => {
             resizeObserver.disconnect();
-            mutationObserver.disconnect();
             unsubscribeViewport();
-            window.removeEventListener("resize", update);
         };
-    }, [anchorRef, containerRef, count]);
+    }, [bounds.left, bounds.top, bounds.width, bounds.height, containerRef, viewport]);
 
-    if (!anchor) return null;
     return (
         <div
             ref={toolbarRef}
             data-canvas-no-zoom
-            className={`absolute z-[var(--z-panel-floating)] max-w-[calc(100%_-_24px)] -translate-x-1/2 ${anchor.placement === "above" ? "-translate-y-full" : ""}`}
-            style={{ left: anchor.left, top: anchor.top, color: theme.node.text, transformOrigin: anchor.placement === "above" ? "bottom center" : "top center" }}
+            data-canvas-selection-toolbar
+            className="absolute left-0 top-0 z-[var(--z-panel-floating)] max-w-[calc(100%_-_24px)]"
+            style={{ color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
             <motion.div
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9, y: anchor.placement === "above" ? 8 : -8 }}
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9, y: viewport.y + bounds.top * viewport.k - 12 - 38 - 8 >= 68 ? 8 : -8 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 transition={aceternityMotion.spring.panel}
                 className="flex items-center gap-2"
@@ -130,23 +129,22 @@ export function CanvasNodePanelOverlay({
         if (!container || !panel) return;
         let liveViewport = viewport;
         let liveDragOffset = dragOffset;
-        let availableBounds = canvasOverlayBounds({ width: container.clientWidth, height: container.clientHeight });
+        const measureViewportSize = () => ({ width: container.clientWidth, height: container.clientHeight });
+        let viewportSize = measureViewportSize();
+        let availableBounds = canvasOverlayBounds(viewportSize);
         let measuredHeight = panel.scrollHeight || panelHeight;
         const update = (nextViewport: ViewportTransform) => {
             liveViewport = nextViewport;
             const visualNode = resizeMotion?.resolveNode(node) || node;
             const nextWidth = Math.min(resolveNodePanelWidth(visualNode, nextViewport, panelWidth), Math.max(0, availableBounds.right - availableBounds.left));
             const availableHeight = Math.max(0, availableBounds.bottom - availableBounds.top);
-            panel.style.width = `${nextWidth}px`;
-            panel.style.maxHeight = "none";
-            panel.style.overflowY = "visible";
-            // 视口预览期间世界层刚写入 transform，读取节点布局会强制浏览器同步
-            // layout。节点位置和拖拽偏移已经在这里可用，直接用世界坐标计算浮层位置。
-            const position = getNodePanelPosition(visualNode, nextViewport, { width: container.clientWidth, height: container.clientHeight }, nextWidth, liveDragOffset);
+            const width = `${nextWidth}px`;
+            if (panel.style.width !== width) panel.style.width = width;
+            // 视口预览与样式写入共用一帧，尺寸只在布局观察回调中读取。
+            const position = getNodePanelPosition(visualNode, nextViewport, viewportSize, nextWidth, liveDragOffset);
             panel.style.transform = `translate3d(${position.left}px, ${position.top}px, 0)`;
             updateCanvasNodePanelBounds(container, panel, { left: position.left, top: position.top, right: position.left + nextWidth, bottom: position.top + Math.min(measuredHeight, availableHeight) });
         };
-        update(viewport);
         const resizeObserver = new ResizeObserver(() => {
             measuredHeight = panel.scrollHeight || panelHeight;
             update(liveViewport);
@@ -154,6 +152,7 @@ export function CanvasNodePanelOverlay({
         resizeObserver.observe(panel);
         if (panel.firstElementChild) resizeObserver.observe(panel.firstElementChild);
         const stopBounds = observeCanvasOverlayBounds(container, (bounds) => {
+            viewportSize = measureViewportSize();
             availableBounds = bounds;
             update(liveViewport);
         });
@@ -181,7 +180,7 @@ export function CanvasNodePanelOverlay({
             data-popover-anchor-container
             data-canvas-wheel-scroll
             className="thin-scrollbar absolute max-w-[calc(100%_-_24px)] overflow-visible"
-            style={{ left: 0, top: 0, transform: `translate3d(${initialPosition.left}px, ${initialPosition.top}px, 0)`, width: initialWidth, zIndex }}
+            style={{ left: 0, top: 0, transform: `translate3d(${initialPosition.left}px, ${initialPosition.top}px, 0)`, width: initialWidth, maxHeight: "none", overflowY: "visible", zIndex }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
@@ -248,7 +247,6 @@ export function CanvasConnectionCreateMenu({
     // 行高 40 + 间距 2，加列表内边距与底部 52px 说明区；只用于首帧定位，随后按实际高度修正。
     const menuHeight = options.length * 42 + 14 + 52;
     const gap = 12;
-    const initialPosition = getConnectionMenuPosition(pending.position, viewport, viewportSize, menuWidth, menuHeight, gap);
 
     useLayoutEffect(() => {
         bringToFront();
@@ -258,14 +256,27 @@ export function CanvasConnectionCreateMenu({
         const container = containerRef.current;
         const menu = menuRef.current;
         if (!container || !menu) return;
+        const measure = () => ({ width: container.clientWidth, height: container.clientHeight, menuWidth: menu.offsetWidth || menuWidth, menuHeight: menu.offsetHeight || menuHeight });
+        let dimensions = measure();
+        let liveViewport = viewport;
         const update = (nextViewport: ViewportTransform) => {
-            const position = getConnectionMenuPosition(pending.position, nextViewport, { width: container.clientWidth, height: container.clientHeight }, menu.offsetWidth || menuWidth, menu.offsetHeight || menuHeight, gap);
-            menu.style.left = `${position.left}px`;
-            menu.style.top = `${position.top}px`;
+            liveViewport = nextViewport;
+            const position = getConnectionMenuPosition(pending.position, nextViewport, dimensions, dimensions.menuWidth, dimensions.menuHeight, gap);
+            menu.style.translate = `${position.left}px ${position.top}px`;
         };
+        const resizeObserver = new ResizeObserver(() => {
+            dimensions = measure();
+            update(liveViewport);
+        });
+        resizeObserver.observe(container);
+        resizeObserver.observe(menu);
         update(viewport);
-        return subscribeCanvasViewportPreview(container, update);
-    }, [containerRef, pending.position, viewport, viewportSize.height, viewportSize.width]);
+        const unsubscribeViewport = subscribeCanvasGraphicsViewportPreview(container, update);
+        return () => {
+            resizeObserver.disconnect();
+            unsubscribeViewport();
+        };
+    }, [containerRef, pending.position, viewport, menuWidth, menuHeight]);
 
     return (
         <motion.div
@@ -283,7 +294,7 @@ export function CanvasConnectionCreateMenu({
                     onClose();
                 }
             }}
-            style={{ width: menuWidth, maxHeight: Math.max(120, viewportSize.height - 84), left: initialPosition.left, top: initialPosition.top, zIndex, background: theme.spatial.elevated, borderColor: theme.toolbar.border, color: theme.node.text }}
+            style={{ width: menuWidth, maxHeight: Math.max(120, viewportSize.height - 84), left: 0, top: 0, zIndex, background: theme.spatial.elevated, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDownCapture={bringToFront}
             onFocusCapture={(event) => {

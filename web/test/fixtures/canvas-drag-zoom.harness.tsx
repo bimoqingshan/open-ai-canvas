@@ -9,12 +9,16 @@ Object.assign(globalThis, {
     window: dom,
     document: dom.document,
     navigator: dom.navigator,
+    localStorage: dom.localStorage,
+    sessionStorage: dom.sessionStorage,
     Element: dom.Element,
     HTMLElement: dom.HTMLElement,
     Node: dom.Node,
     Event: dom.Event,
     CustomEvent: dom.CustomEvent,
     MouseEvent: dom.MouseEvent,
+    PointerEvent: dom.PointerEvent,
+    MutationObserver: dom.MutationObserver,
     ResizeObserver: dom.ResizeObserver,
     requestAnimationFrame: (callback: FrameRequestCallback) => {
         frames.set(++frameId, callback);
@@ -25,13 +29,160 @@ Object.assign(globalThis, {
 });
 const { act, useLayoutEffect, useRef, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { CanvasNode } = await import("@/components/canvas/canvas-node");
 const { CanvasViewport } = await import("@/components/canvas/canvas-viewport");
+const { CanvasConnectionCreateMenu, CanvasNodePanelOverlay, CanvasSelectionToolbar } = await import("@/components/canvas/canvas-workspace-overlays");
 const { useCanvasSelectionController } = await import("@/pages/canvas/use-canvas-selection-controller");
 const { subscribeCanvasNodeDragPreview, observeCanvasGestureActive, setCanvasGestureActive, applyCanvasLiveViewport } = await import("@/lib/canvas/canvas-live-viewport");
 const { CanvasGestureRenderWindow } = await import("@/pages/canvas/canvas-gesture-render-window");
+const { useCanvasProgressiveNodeMount } = await import("@/pages/canvas/use-canvas-progressive-node-mount");
 const { buildCanvasSpatialIndex, canvasNodeBounds } = await import("@/lib/canvas/canvas-spatial-index");
 const { CanvasNodeType } = await import("@/types/canvas");
 const noop = () => {};
+
+test("多选工具栏和连线菜单随实时视口移动，手势回调不读取布局尺寸", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    let layoutReads = 0;
+    const measure = (value: number) => ({
+        configurable: true,
+        get: () => {
+            layoutReads++;
+            return value;
+        },
+    });
+    function Harness() {
+        const containerRef = useRef<HTMLDivElement>(null);
+        const viewport = { x: 0, y: 0, k: 1 };
+        return (
+            <>
+                <div ref={containerRef} data-canvas-viewport />
+                <CanvasSelectionToolbar bounds={{ left: 200, top: 160, width: 200, height: 80 }} viewport={viewport} containerRef={containerRef} count={2}>
+                    <button type="button">对齐</button>
+                </CanvasSelectionToolbar>
+                <CanvasConnectionCreateMenu
+                    pending={{ connection: { nodeId: "source", handleType: "source" }, position: { x: 160, y: 160 } }}
+                    viewport={viewport}
+                    viewportSize={{ width: 800, height: 600 }}
+                    containerRef={containerRef}
+                    canCreateDrawing={false}
+                    getDisabledReason={() => ""}
+                    onCreate={noop}
+                    onClose={noop}
+                />
+            </>
+        );
+    }
+    try {
+        await act(() => root.render(<Harness />));
+        const viewport = host.querySelector<HTMLDivElement>("[data-canvas-viewport]")!;
+        const toolbar = host.querySelector<HTMLDivElement>("[data-canvas-selection-toolbar]")!;
+        const menu = host.querySelector<HTMLDivElement>("[data-connection-create-menu]")!;
+        Object.defineProperties(viewport, { clientWidth: measure(800), clientHeight: measure(600) });
+        Object.defineProperties(toolbar, { offsetWidth: measure(300), offsetHeight: measure(38) });
+        Object.defineProperties(menu, { offsetWidth: measure(288), offsetHeight: measure(400) });
+        await act(() => root.render(<Harness />));
+        const readsAfterMeasure = layoutReads;
+        expect(readsAfterMeasure).toBeGreaterThan(0);
+        act(() => {
+            applyCanvasLiveViewport(viewport, { x: 70, y: 54, k: 0.5 }, false);
+            expect(toolbar.style.transform).toBe("translate3d(220px, 120px, 0) translate(-50%, -100%)");
+            expect(menu.style.translate).toBe("150px 134px");
+            applyCanvasLiveViewport(viewport, { x: -200, y: -40, k: 0.5 }, false);
+            expect(toolbar.style.transform).toBe("translate3d(162px, 94px, 0) translate(-50%, 0)");
+            expect(menu.style.translate).toBe("12px 72px");
+            expect(layoutReads).toBe(readsAfterMeasure);
+        });
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+    }
+});
+
+function touchPointer(type: string, point: { x: number; y: number }, pointerId = 1) {
+    const event = new dom.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y, pointerId });
+    Object.defineProperty(event, "pointerType", { value: "touch" });
+    return event;
+}
+
+function flushFrames() {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach((callback) => callback(performance.now()));
+}
+
+test("触摸节点拖拽通过节点指针事件提交位置", async () => {
+    const node: CanvasNodeData = { id: "touch-node", type: CanvasNodeType.Text, title: "触摸节点", position: { x: 100, y: 100 }, width: 240, height: 160, metadata: {} };
+    let written = node;
+    function Harness() {
+        const containerRef = useRef<HTMLDivElement>(null);
+        const nodesRef = useRef([node]);
+        const selectedNodeIdsRef = useRef(new Set<string>());
+        const controller = useCanvasSelectionController({
+            containerRef,
+            nodesRef,
+            viewportRef: useRef({ x: 0, y: 0, k: 1 }),
+            selectedNodeIdsRef,
+            historyPausedRef: useRef(false),
+            screenToCanvas: (x, y) => ({ x, y }),
+            setNodes: (update) => {
+                const next = typeof update === "function" ? update([written]) : update;
+                written = next[0];
+            },
+            setSelectedNodeIds: noop,
+            setSelectedConnectionId: noop,
+            cancelPendingConnectionCreate: noop,
+            onCanvasSelectionStart: noop,
+            onNodeInteractionStart: noop,
+            onNodeClick: noop,
+            onDeselect: noop,
+        });
+        return (
+            <div ref={containerRef} data-canvas-viewport>
+                <CanvasNode
+                    data={node}
+                    scale={1}
+                    isSelected={false}
+                    isRelated={false}
+                    isFocusRelated={false}
+                    isConnectionTarget={false}
+                    showImageInfo={false}
+                    onMouseDown={controller.handleNodeMouseDown}
+                    onHoverStart={noop}
+                    onHoverEnd={noop}
+                    onConnectStart={noop}
+                    onResize={noop}
+                    onContentChange={noop}
+                    onContextMenu={noop}
+                />
+            </div>
+        );
+    }
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<Harness />));
+        const nodeElement = host.querySelector<HTMLElement>("[data-node-id='touch-node'] .canvas-node-shell")!;
+        await act(async () => nodeElement.dispatchEvent(touchPointer("pointerdown", { x: 140, y: 140 })));
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBe("true");
+        await act(async () => {
+            window.dispatchEvent(touchPointer("pointermove", { x: 220, y: 190 }));
+            flushFrames();
+        });
+        const preview = host.querySelector<HTMLElement>("[data-node-id='touch-node']")!.style.translate;
+        expect(preview).toContain("80px");
+        await act(async () => window.dispatchEvent(touchPointer("pointerup", { x: 220, y: 190 })));
+        expect(written.position).toEqual({ x: 180, y: 150 });
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
 // happy-dom 的 WheelEvent 未初始化 MouseEvent 坐标，显式补齐浏览器会提供的字段。
 function wheelAt(point: { x: number; y: number }, deltaY: number) {
     const event = new dom.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY });
@@ -235,7 +386,7 @@ test("平移中补入新视区，折返或结束后不累积预览节点", async
                 size={{ width: 400, height: 200 }}
                 connections={[]}
                 filterConnections={(entries) => entries}
-                query={(_view, bounds) => {
+                query={(bounds) => {
                     queryCount++;
                     const visible = index.query(bounds);
                     return { nodes: visible, connections: visible.includes(nodes[0]) ? [connection] : [] };
@@ -250,10 +401,19 @@ test("平移中补入新视区，折返或结束后不累积预览节点", async
         );
     }
     try {
-        await act(async () => root.render(<Harness />));
+        await act(async () =>
+            root.render(
+                <main id="canvas-main">
+                    <Harness />
+                </main>,
+            ),
+        );
+        const main = host.querySelector("#canvas-main")!;
         const container = host.querySelector<HTMLDivElement>("[data-canvas-viewport]")!;
         const move = (x: number) => act(async () => applyCanvasLiveViewport(container, { x, y: 0, k: 1 }));
+        expect(main.hasAttribute("data-canvas-reduce-effects")).toBe(false);
         await act(async () => setCanvasGestureActive(container, "canvasViewportInteracting", true));
+        expect(main.hasAttribute("data-canvas-reduce-effects")).toBe(true);
         await move(-1400);
         expect(container.textContent).toBe("1600,1650,adjacent");
         await move(-1410);
@@ -264,10 +424,107 @@ test("平移中补入新视区，折返或结束后不累积预览节点", async
         expect(container.textContent).toBe("");
         await move(-1400);
         await act(async () => setCanvasGestureActive(container, "canvasViewportInteracting", false));
+        expect(main.hasAttribute("data-canvas-reduce-effects")).toBe(false);
         expect(container.textContent).toBe("");
         expect(pageCommits).toBe(1);
     } finally {
         await act(async () => root.unmount());
         host.remove();
+    }
+});
+
+test("节点面板跟随实时视口，容器尺寸只在布局变化时重新读取", async () => {
+    const node: CanvasNodeData = { id: "image", type: CanvasNodeType.Image, title: "图片", position: { x: 200, y: 100 }, width: 100, height: 80 };
+    const viewport = { x: 0, y: 0, k: 1 };
+    const host = document.createElement("div");
+    const container = document.createElement("div") as HTMLDivElement;
+    let viewportWidth = 600;
+    let dimensionReads = 0;
+    Object.defineProperties(container, {
+        clientWidth: { get: () => (++dimensionReads, viewportWidth) },
+        clientHeight: { get: () => (++dimensionReads, 400) },
+    });
+    container.getBoundingClientRect = () => new dom.DOMRect(0, 0, viewportWidth, 400) as DOMRect;
+    document.body.append(host, container);
+    const root = createRoot(host);
+    const containerRef = { current: container };
+    try {
+        await act(async () =>
+            root.render(
+                <CanvasNodePanelOverlay node={node} viewport={viewport} containerRef={containerRef} panelWidth={200}>
+                    参数
+                </CanvasNodePanelOverlay>,
+            ),
+        );
+        const panel = host.querySelector<HTMLElement>("[data-canvas-node-panel]")!;
+        const readsAfterMount = dimensionReads;
+        await act(async () => applyCanvasLiveViewport(container, { ...viewport, x: 200, y: 40 }));
+        expect(panel.style.transform).toBe("translate3d(350px, 230px, 0)");
+        expect(dimensionReads).toBe(readsAfterMount);
+
+        viewportWidth = 380;
+        await act(async () => window.dispatchEvent(new Event("resize")));
+        expect(panel.style.transform).toBe("translate3d(168px, 230px, 0)");
+        expect(dimensionReads).toBeGreaterThan(readsAfterMount);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        container.remove();
+    }
+});
+
+test("平移暂停屏外挂载，跨入缓冲区时立即显示进入屏幕的节点", async () => {
+    const nodes: CanvasNodeData[] = [0, 410, 550].map((x) => ({ id: String(x), type: CanvasNodeType.Text, title: `节点 ${x}`, position: { x, y: 0 }, width: 30, height: 30 }));
+    const viewport = { x: 0, y: 0, k: 1 };
+    const view = { left: 0, right: 400, top: 0, bottom: 200 };
+    const size = { width: 400, height: 200 };
+    const immediate = new Set(["0"]);
+    const index = buildCanvasSpatialIndex(nodes.slice(1).map((node) => ({ id: node.id, value: node, bounds: canvasNodeBounds(node) })));
+    const query = (bounds: typeof view) => ({ nodes: index.query(bounds), connections: [] });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    function World({ containerRef, incoming }: { containerRef: React.RefObject<HTMLDivElement | null>; incoming: CanvasNodeData[] }) {
+        const mounted = useCanvasProgressiveNodeMount(nodes, immediate, view, containerRef);
+        return <div ref={containerRef}>{[...new Set([...mounted, ...incoming])].map((node) => node.id).join(",")}</div>;
+    }
+
+    function Harness() {
+        const containerRef = useRef<HTMLDivElement>(null);
+        return (
+            <CanvasGestureRenderWindow containerRef={containerRef} viewport={viewport} size={size} connections={[]} filterConnections={(entries) => entries} query={query}>
+                {(incoming) => <World containerRef={containerRef} incoming={incoming} />}
+            </CanvasGestureRenderWindow>
+        );
+    }
+
+    const flushFrame = () => {
+        const pending = [...frames.values()];
+        frames.clear();
+        pending.forEach((frame) => frame(performance.now()));
+    };
+    try {
+        await act(async () => root.render(<Harness />));
+        const container = host.firstElementChild as HTMLDivElement;
+        expect(container.textContent).toBe("0");
+        await act(async () => {
+            setCanvasGestureActive(container, "canvasViewportInteracting", true);
+            flushFrame();
+        });
+        expect(container.textContent).toBe("0");
+        await act(async () => applyCanvasLiveViewport(container, { ...viewport, x: -25 }));
+        expect(container.textContent).toBe("0,410");
+        await act(async () => applyCanvasLiveViewport(container, { ...viewport, x: -175 }));
+        expect(container.textContent).toBe("0,410,550");
+        await act(async () => {
+            setCanvasGestureActive(container, "canvasViewportInteracting", false);
+            flushFrame();
+        });
+        expect(container.textContent).toBe("0,410,550");
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        frames.clear();
     }
 });

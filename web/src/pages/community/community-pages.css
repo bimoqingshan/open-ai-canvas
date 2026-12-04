@@ -640,7 +640,8 @@ button.community-page__state {
     font-weight: 600;
 }
 
-.community-page :focus-visible {
+.community-page :focus-visible,
+.community-detail-modal__page :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
 }
@@ -910,32 +911,22 @@ button.community-page__state {
     height: 100dvh;
     min-height: 100dvh;
     overflow: hidden;
-    --detail-foreground: #25272b;
-    --detail-muted: rgba(37, 39, 43, 0.62);
-    --detail-border: rgba(37, 39, 43, 0.12);
-    --detail-surface: rgba(255, 255, 255, 0.78);
-    --detail-surface-hover: rgba(255, 255, 255, 0.96);
-    --detail-control-surface: rgba(255, 255, 255, 0.88);
-    background: radial-gradient(circle at 50% -12%, rgba(218, 224, 234, 0.72), transparent 42%), #f4f5f7;
+}
+
+.community-detail-page,
+.community-detail-modal__page {
+    --detail-foreground: var(--foreground);
+    --detail-muted: var(--muted-foreground);
+    --detail-border: var(--border);
+    --detail-surface: var(--card);
+    --detail-surface-hover: color-mix(in srgb, var(--surface-hover), var(--detail-surface));
+    --detail-background: radial-gradient(circle at 50% -12%, color-mix(in srgb, var(--detail-foreground) 7%, transparent), transparent 42%), var(--workspace-content);
+    background: var(--detail-background);
     color: var(--detail-foreground);
 }
 
-.app-user-workspace .community-detail-page {
-    background: radial-gradient(circle at 50% -12%, rgba(218, 224, 234, 0.72), transparent 42%), #f4f5f7 !important;
-}
-
-.dark .community-detail-page {
-    --detail-foreground: #f6f7f9;
-    --detail-muted: rgba(255, 255, 255, 0.52);
-    --detail-border: rgba(255, 255, 255, 0.1);
-    --detail-surface: rgba(255, 255, 255, 0.06);
-    --detail-surface-hover: rgba(255, 255, 255, 0.12);
-    --detail-control-surface: rgba(19, 21, 26, 0.9);
-    background: radial-gradient(circle at 50% -12%, rgba(65, 81, 103, 0.28), transparent 38%), #090b0f;
-}
-
-.dark .app-user-workspace .community-detail-page {
-    background: radial-gradient(circle at 50% -12%, rgba(65, 81, 103, 0.28), transparent 38%), #090b0f !important;
+.app-user-workspace .community-page.community-detail-page {
+    background: var(--detail-background) !important;
 }
 
 .community-detail {
@@ -1075,7 +1066,7 @@ button.community-page__state {
     height: 100%;
     border-color: var(--detail-border);
     border-radius: 20px;
-    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.42);
+    box-shadow: var(--shadow-lg);
 }
 
 .community-detail__body {
@@ -1112,8 +1103,8 @@ button.community-page__state {
     border: 1px solid var(--detail-border);
     border-radius: 999px;
     padding: 4px;
-    background: var(--detail-control-surface);
-    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.22);
+    background: var(--popover);
+    box-shadow: var(--shadow-md);
     scrollbar-width: none;
 }
 
@@ -1135,29 +1126,20 @@ button.community-page__state {
     white-space: nowrap;
 }
 
-.community-detail__action-bar .community-detail__watch {
-    background: var(--detail-foreground);
-    color: #fff;
-}
-
-.community-detail__action-bar .community-detail__watch:hover {
-    opacity: 0.86;
-}
-
 .community-detail__watch {
     min-height: 38px;
     gap: 7px;
     border-radius: 999px;
     padding: 0 17px;
-    background: #fff;
-    color: #101216;
+    background: var(--button-primary-bg);
+    color: var(--button-primary-fg);
     font-size: 12px;
     font-weight: 650;
     cursor: pointer;
 }
 
 .community-detail__watch:hover {
-    background: #e9edf3;
+    background: var(--button-primary-hover-bg);
 }
 
 .community-detail__toolbar-action {
@@ -1171,7 +1153,7 @@ button.community-page__state {
 .community-detail__toolbar-action:hover,
 .community-detail__toolbar-icon:hover,
 .community-detail__toolbar-icon.is-active {
-    background: var(--detail-surface-hover);
+    background: var(--surface-hover);
     color: var(--detail-foreground);
 }
 
@@ -1339,7 +1321,7 @@ button.community-page__state {
 
 .community-detail__rail-item.is-active img {
     transform: translateY(-10px) scale(1.04);
-    box-shadow: 0 10px 22px rgba(0, 0, 0, 0.4);
+    box-shadow: var(--shadow-md);
 }
 
 .community-detail__rail-item.is-active span {

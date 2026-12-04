@@ -23,6 +23,8 @@ async function run(scenario: string) {
     const storage = new Map<string, string>();
     const stores = new Map<string, Map<string, unknown>>();
     const windowEvents = new EventTarget();
+    const document = Object.assign(new EventTarget(), { querySelector: () => (viewport.dataset.canvasViewportInteracting ? viewport : null) });
+    const viewport = { dataset: {} as DOMStringMap, ownerDocument: document, closest: () => null };
     const revoked: string[] = [];
     const created: string[] = [];
     const stored = (name: string) => {
@@ -54,6 +56,7 @@ async function run(scenario: string) {
     Object.defineProperty(globalThis, "window", {
         configurable: true,
         value: {
+            document,
             localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
             addEventListener: windowEvents.addEventListener.bind(windowEvents),
             removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
@@ -145,6 +148,47 @@ async function run(scenario: string) {
         await assert.rejects(pending, { name: "AbortError" });
         await tick();
         assert.deepEqual(revoked, created);
+    } else if (scenario === "poster-gesture") {
+        const { setCanvasGestureActive } = await import("../../src/lib/canvas/canvas-live-viewport");
+        const { hydrateCanvasVideoPreview } = await import("../../src/services/canvas-video-preview");
+        const node = { id: "video", type: "video", title: "视频", width: 1, height: 1, position: { x: 0, y: 0 }, metadata: { storageKey: "resource:video" } } as import("../../src/types/canvas").CanvasNodeData;
+        const pendingIdle = new Map<number, () => void>();
+        let nextIdleId = 0;
+        Object.assign(window, {
+            requestIdleCallback: (callback: () => void) => {
+                pendingIdle.set(++nextIdleId, callback);
+                return nextIdleId;
+            },
+            cancelIdleCallback: (id: number) => pendingIdle.delete(id),
+        });
+        const setGesture = (active: boolean) => setCanvasGestureActive(viewport as unknown as HTMLDivElement, "canvasViewportInteracting", active);
+        let captures = 0;
+        capture = async () => {
+            captures++;
+            return {};
+        };
+        const preview = hydrateCanvasVideoPreview(node);
+        assert.equal(pendingIdle.size, 1);
+        setGesture(true);
+        assert.equal(pendingIdle.size, 0);
+        assert.equal(captures, 0);
+        setGesture(false);
+        assert.equal(pendingIdle.size, 1);
+        const [id, runIdle] = [...pendingIdle][0];
+        pendingIdle.delete(id);
+        runIdle();
+        assert.equal(await preview, null);
+        assert.equal(captures, 1);
+
+        setGesture(true);
+        const controller = new AbortController();
+        const cancelled = hydrateCanvasVideoPreview(node, controller.signal);
+        assert.equal(pendingIdle.size, 0);
+        controller.abort();
+        await assert.rejects(cancelled, { name: "AbortError" });
+        setGesture(false);
+        assert.equal(pendingIdle.size, 0);
+        assert.equal(captures, 1);
     } else if (scenario === "memory-budget") {
         const huge = sized(33 * 1024 * 1024);
         await cache.primeResourceBlobCache("resource:a", huge);

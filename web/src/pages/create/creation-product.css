@@ -111,16 +111,8 @@
     background: color-mix(in srgb, var(--user-surface, var(--creation-surface)) 82%, transparent) !important;
     box-shadow: none;
 }
-.creation-inspiration-layout .creation-chat-composer.is-empty .creation-chat-writing-surface {
-    min-height: 0 !important;
-    padding: 14px 20px 6px !important;
-}
 .creation-inspiration-layout .creation-chat-composer.is-empty .creation-chat-mention-editor {
     min-height: 3.1em !important;
-}
-.creation-inspiration-layout .creation-chat-dock {
-    min-height: 56px !important;
-    padding: 8px 16px 10px !important;
 }
 /* 与工作台文字按钮同一语言：透明底、弱化文字，hover 只换表面。 */
 .creation-history-entry {
@@ -938,6 +930,146 @@
     background: var(--button-tonal-hover-bg);
     color: var(--button-ghost-hover-fg);
 }
+
+.creation-empty-composer {
+    container: creation-composer / inline-size;
+}
+
+.app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-composer.is-empty .creation-chat-writing-surface {
+    min-height: 0 !important;
+    padding: 14px 20px 6px !important;
+}
+
+.app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-dock {
+    min-height: 56px !important;
+    padding: 8px 16px 10px !important;
+}
+
+@container creation-composer (width <= 620px) {
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-dock {
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: 5px;
+        padding: 6px 8px 8px !important;
+    }
+
+    .app-user-workspace .creation-empty-composer .creation-chat-controls {
+        flex: 1 1 0;
+        width: auto;
+        max-width: none;
+        flex-wrap: nowrap;
+        gap: 5px !important;
+        padding-block: 2px;
+        scroll-padding-inline: 2px;
+    }
+
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-control {
+        gap: 4px;
+        padding-inline: 7px;
+    }
+
+    .creation-empty-composer .creation-chat-controls > :has(> .creation-model-picker) {
+        container: creation-composer-model / inline-size;
+        flex: 1 1 180px;
+        min-width: var(--button-height-sm);
+        max-width: 180px;
+    }
+
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-model-picker.canvas-composer-model-picker {
+        width: 100% !important;
+        min-width: 0;
+        padding-inline: 7px;
+    }
+
+    .creation-empty-composer .creation-model-picker .canvas-model-picker-label {
+        flex: 1;
+        gap: 4px;
+    }
+
+    .creation-empty-composer .creation-submit.ant-btn {
+        margin-inline-start: 0;
+        padding-inline: 0;
+        gap: 4px;
+    }
+
+    .creation-empty-composer .creation-submit-cost {
+        padding-inline: 2px;
+    }
+
+    .creation-empty-composer .creation-submit-action {
+        padding-inline: 0;
+    }
+
+    .creation-empty-composer .creation-submit-action > span {
+        display: none;
+    }
+
+    .creation-empty-composer .creation-chat-controls:has(> :is(.voice-recording-inline, [role="status"])) > :not(.voice-recording-inline, [role="status"]) {
+        display: none;
+    }
+
+    .creation-home .creation-empty-composer .creation-chat-controls > .voice-recording-inline {
+        max-width: none;
+    }
+}
+
+@container creation-composer (width <= 500px) {
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-composer.is-empty .creation-chat-writing-surface {
+        padding-inline: 12px !important;
+    }
+
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-control:not(.creation-mode-dropdown-trigger) {
+        width: var(--button-height-sm);
+        padding-inline: 0;
+    }
+
+    .creation-empty-composer .creation-chat-control:not(.creation-mode-dropdown-trigger) > :not(:first-child),
+    .creation-empty-composer .creation-model-picker .canvas-model-picker-label > span:nth-child(n + 3) {
+        display: none;
+    }
+}
+
+@container creation-composer (width <= 370px) {
+    .app-user-workspace .creation-empty-composer .creation-chat-controls {
+        gap: 4px !important;
+    }
+
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-mode-dropdown-trigger {
+        width: var(--button-height-sm);
+        padding-inline: 0;
+    }
+
+    .creation-empty-composer .creation-mode-dropdown-trigger > :not(:first-child) {
+        display: none;
+    }
+}
+
+@container creation-composer (width <= 260px) {
+    .app-user-workspace .creation-empty-composer .creation-chat-controls {
+        gap: 2px !important;
+    }
+}
+
+@container creation-composer-model (width < 100px) {
+    .creation-empty-composer .creation-model-picker .canvas-model-picker-chevron {
+        display: none;
+    }
+}
+
+@container creation-composer-model (width < 74px) {
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-model-picker.canvas-composer-model-picker {
+        padding-inline: 0;
+    }
+
+    .creation-empty-composer .creation-model-picker .canvas-model-picker-label {
+        justify-content: center;
+    }
+
+    .creation-empty-composer .creation-model-picker .canvas-model-picker-trigger-text {
+        display: none;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .creation-mode-button:active,
     .creation-mode-folder-button:active {

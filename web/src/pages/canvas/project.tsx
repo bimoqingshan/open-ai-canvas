@@ -38,6 +38,7 @@ import {
     type CanvasAppearance,
 } from "@/lib/canvas/canvas-appearance";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
+import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections, readCanvasHideNodeConnections } from "@/lib/canvas/canvas-connection-visibility";
 import { summarizeCanvasContext } from "@/lib/canvas/canvas-context-summary";
 import { refreshCanvasCharacterReferenceNodes } from "@/lib/canvas/canvas-character-reference";
@@ -1687,15 +1688,13 @@ function CanvasViewportPage() {
     }, []);
     const pendingMediaUpdatesRef = useRef(new Map<string, (node: CanvasNodeData) => CanvasNodeData>());
     const mediaUpdateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const updateMediaNodeFromContent = useCallback((nodeId: string, update: (node: CanvasNodeData) => CanvasNodeData) => {
-        const previous = pendingMediaUpdatesRef.current.get(nodeId);
-        pendingMediaUpdatesRef.current.set(nodeId, previous ? (node) => update(previous(node)) : update);
-        if (mediaUpdateTimerRef.current) return;
+    const mediaGestureActiveRef = useRef(false);
+    const scheduleMediaUpdates = useCallback(() => {
+        if (mediaGestureActiveRef.current || mediaUpdateTimerRef.current || !pendingMediaUpdatesRef.current.size) return;
         mediaUpdateTimerRef.current = setTimeout(() => {
+            mediaUpdateTimerRef.current = null;
             const updates = pendingMediaUpdatesRef.current;
             pendingMediaUpdatesRef.current = new Map();
-            mediaUpdateTimerRef.current = null;
-            if (!updates.size) return;
             setNodesState((current) => {
                 const next = updateCanvasNodes(current, updates);
                 nodesRef.current = next;
@@ -1703,6 +1702,36 @@ function CanvasViewportPage() {
             });
         }, 120);
     }, []);
+    useLayoutEffect(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const pause = () => {
+            if (mediaUpdateTimerRef.current) clearTimeout(mediaUpdateTimerRef.current);
+            mediaUpdateTimerRef.current = null;
+        };
+        // The media is already visible. Geometry and metadata can wait for the gesture to commit.
+        const unsubscribe = observeCanvasGestureActive(
+            container.ownerDocument,
+            (active) => {
+                mediaGestureActiveRef.current = active;
+                if (active) pause();
+                else scheduleMediaUpdates();
+            },
+            container,
+        );
+        return () => {
+            unsubscribe();
+            pause();
+        };
+    }, [projectLoaded, scheduleMediaUpdates]);
+    const updateMediaNodeFromContent = useCallback(
+        (nodeId: string, update: (node: CanvasNodeData) => CanvasNodeData) => {
+            const previous = pendingMediaUpdatesRef.current.get(nodeId);
+            pendingMediaUpdatesRef.current.set(nodeId, previous ? (node) => update(previous(node)) : update);
+            scheduleMediaUpdates();
+        },
+        [scheduleMediaUpdates],
+    );
     const updateNodeMetadataFromContent = useCallback(
         (nodeId: string, patch: CanvasNodeMetadata) => {
             updateNodeFromContent(nodeId, (node) => ({ ...node, metadata: { ...node.metadata, ...patch } }));
@@ -3139,6 +3168,7 @@ function CanvasViewportPage() {
                                                 <CanvasNodeActionContext.Provider value={canvasNodeActions}>
                                                     <CanvasNodeGraphContext.Provider value={nodeGraphContext}>
                                                         <CanvasProjectWorldLayers
+                                                            containerRef={containerRef}
                                                             connectionApproach={connectionApproach}
                                                             isConnecting={Boolean(connectingParams || batchConnectionPreview)}
                                                             projectId={projectId}
@@ -3377,7 +3407,8 @@ function CanvasViewportPage() {
 
                             {selectedNodeBounds && !selectionBox && !isCanvasNodeMoving ? (
                                 <CanvasProjectSelectionToolbar
-                                    anchorRef={selectionBoundsElementRef}
+                                    bounds={selectedNodeBounds}
+                                    viewport={viewport}
                                     containerRef={containerRef}
                                     count={selectedNodeBounds.count}
                                     selectedVideoCount={selectedVideoNodes.length}

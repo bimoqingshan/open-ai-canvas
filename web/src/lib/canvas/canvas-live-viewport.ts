@@ -13,11 +13,18 @@ export function setCanvasGestureActive(container: HTMLDivElement | null, attribu
     if (!container || (container.dataset[attribute] === "true") === active) return;
     if (active) container.dataset[attribute] = "true";
     else delete container.dataset[attribute];
+    if (attribute === "canvasViewportInteracting") container.closest("#canvas-main")?.toggleAttribute("data-canvas-reduce-effects", active);
     container.ownerDocument.dispatchEvent(new Event(CANVAS_INTERACTION_CHANGE_EVENT));
 }
 
-export function observeCanvasGestureActive(doc: Document, listener: (active: boolean) => void) {
-    const update = () => listener(Boolean(doc.querySelector('[data-canvas-viewport-interacting="true"],[data-canvas-node-dragging="true"]')));
+export function observeCanvasGestureActive(doc: Document, listener: (active: boolean) => void, viewport?: HTMLDivElement) {
+    const update = () => {
+        if (viewport) {
+            listener(viewport.dataset.canvasViewportInteracting === "true" || viewport.dataset.canvasNodeDragging === "true");
+            return;
+        }
+        listener(Boolean(doc.querySelector('[data-canvas-viewport-interacting="true"],[data-canvas-node-dragging="true"]')));
+    };
     doc.addEventListener(CANVAS_INTERACTION_CHANGE_EVENT, update);
     update();
     return () => doc.removeEventListener(CANVAS_INTERACTION_CHANGE_EVENT, update);

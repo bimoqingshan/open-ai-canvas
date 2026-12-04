@@ -10,7 +10,6 @@ import {
     LibraryBig,
     MessageCircle,
     ChevronLeft,
-    PanelLeftClose,
     PanelsTopLeft,
     Palette,
     PenTool,
@@ -171,7 +170,7 @@ function WorkspaceSwitcher({ collapsed, mobile, onNavigate, onExpand, onCollapse
     );
     return (
         <div className={cn("app-workspace-sidebar-brand-row relative shrink-0", collapsed && "is-collapsed")}>
-            {user && teamsEnabled ? (
+            {mobile && collapsed ? null : user && teamsEnabled ? (
                 <button
                     type="button"
                     onClick={() => {
@@ -195,18 +194,15 @@ function WorkspaceSwitcher({ collapsed, mobile, onNavigate, onExpand, onCollapse
                 type="button"
                 className="product-icon-button app-workspace-brand-toggle"
                 aria-controls="workspace-sidebar"
+                aria-expanded={!collapsed}
                 aria-label={t(collapsed ? "shell.expandSidebarMenu" : "shell.collapseSidebar")}
                 title={t(collapsed ? "shell.expandSidebarMenu" : "shell.collapseSidebar")}
                 onClick={collapsed ? onExpand : onCollapse}
             >
-                {mobile ? (
-                    <PanelLeftClose aria-hidden="true" />
-                ) : (
-                    <span className="app-workspace-brand-toggle-glyph" aria-hidden="true">
-                        {collapsed ? <ChevronRight strokeWidth={1.8} /> : <ChevronLeft strokeWidth={1.8} />}
-                        <span className="app-workspace-brand-toggle-divider" />
-                    </span>
-                )}
+                <span className="app-workspace-brand-toggle-glyph" aria-hidden="true">
+                    {collapsed ? <ChevronRight strokeWidth={1.8} /> : <ChevronLeft strokeWidth={1.8} />}
+                    <span className="app-workspace-brand-toggle-divider" />
+                </span>
             </button>
         </div>
     );
@@ -219,6 +215,7 @@ function NavItem({
     onOpenSearch,
     onLogout,
     onContact,
+    onExpandSidebar,
     mobile,
     level = 0,
     collapsed = false,
@@ -229,6 +226,7 @@ function NavItem({
     onOpenSearch: () => void;
     onLogout: () => void;
     onContact: () => void;
+    onExpandSidebar?: () => void;
     mobile: boolean;
     level?: number;
     collapsed?: boolean;
@@ -317,7 +315,10 @@ function NavItem({
             return;
         }
         if (hasChildren) {
-            if (mobile) setIsOpen((open) => !open);
+            if (mobile) {
+                if (collapsed) onExpandSidebar?.();
+                setIsOpen((open) => collapsed || !open);
+            }
             return;
         }
         if (item.to === "/" || item.to === "/create") trackSiteTrafficAction("open_create");
@@ -390,7 +391,7 @@ function NavItem({
                     </button>
                 </Tooltip>
             )}
-            {mobile && submenuItems ? <div className="flex flex-col gap-0.5 ps-4">{submenuItems}</div> : submenu}
+            {mobile && !collapsed && submenuItems ? <div className="flex flex-col gap-0.5 ps-4">{submenuItems}</div> : submenu}
         </div>
     );
 }
@@ -402,6 +403,7 @@ function NavGroup({
     onOpenSearch,
     onLogout,
     onContact,
+    onExpandSidebar,
     collapsed,
     mobile,
 }: {
@@ -411,6 +413,7 @@ function NavGroup({
     onOpenSearch: () => void;
     onLogout: () => void;
     onContact: () => void;
+    onExpandSidebar: () => void;
     collapsed: boolean;
     mobile: boolean;
 }) {
@@ -425,7 +428,7 @@ function NavGroup({
     const content = (
         <div className="flex flex-col gap-1">
             {group.items.map((item) => (
-                <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} collapsed={collapsed} mobile={mobile} />
+                <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} onExpandSidebar={onExpandSidebar} collapsed={collapsed} mobile={mobile} />
             ))}
         </div>
     );
@@ -566,6 +569,7 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
                                     onOpenSearch={onOpenSearch}
                                     onLogout={() => void handleLogout()}
                                     onContact={() => setContactOpen(true)}
+                                    onExpandSidebar={onExpand}
                                     collapsed={collapsed}
                                     mobile={mobile}
                                 />

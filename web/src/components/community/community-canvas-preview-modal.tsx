@@ -62,7 +62,7 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
     }
 
     return (
-        <AppModal open={Boolean(work)} onCancel={closePreview} footer={null} closable={false} centered width="min(1480px, 96vw)" rootClassName="community-canvas-modal" flush>
+        <AppModal open={Boolean(work)} onCancel={closePreview} footer={null} closable={false} width="100vw" rootClassName="community-canvas-modal" flush>
             {work && previewUrl ? (
                 <div className="community-canvas-modal__shell">
                     <div className="community-canvas-modal__bar">

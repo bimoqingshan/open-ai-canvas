@@ -8,7 +8,7 @@ import "./canvas-image-state.css";
 import "./canvas-video-preview-play.css";
 import { type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useCanvasNodeActions } from "./canvas-node-action-context";
-import { canvasNodeVideoPreviewReference } from "@/lib/canvas/canvas-media-preview";
+import { canvasMediaPreviewVariant, canvasNodeVideoPreviewReference } from "@/lib/canvas/canvas-media-preview";
 import { createDefaultSubtitleStyle } from "@/types/timeline";
 import { CanvasVideoPreviewImage } from "./canvas-video-preview-image";
 import { VideoPlayer } from "@/components/video-player";
@@ -57,6 +57,7 @@ export function ImageNodeContent(props: CanvasNodeContentProps) {
     return (
         <ImageContent
             renderLOD={props.renderLOD}
+            viewportScale={props.viewportScale}
             batchPreviewNodes={props.batchPreviewNodes}
             node={props.node}
             theme={props.theme}
@@ -96,7 +97,7 @@ export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchP
     return content;
 }
 
-export function VideoNodeContent({ node, theme, mediaActive = false, onMediaPlayRequest }: CanvasNodeContentProps) {
+export function VideoNodeContent({ node, theme, viewportScale, mediaActive = false, onMediaPlayRequest }: CanvasNodeContentProps) {
     const playerBoxRef = useRef<HTMLDivElement>(null);
     const { updateMediaNode } = useCanvasNodeActions();
     const { url, loading, onError } = useVideoPlaybackUrl(node, mediaActive);
@@ -131,6 +132,7 @@ export function VideoNodeContent({ node, theme, mediaActive = false, onMediaPlay
             if (width <= 0 && height <= 0 && durationMs <= 0) return;
             updateMediaNode?.(node.id, (current) => {
                 const metadata = current.metadata;
+                if (metadata?.storageKey !== node.metadata?.storageKey || metadata?.content !== node.metadata?.content) return current;
                 const nextMetadata = { ...metadata };
                 let changed = false;
                 if (width > 0 && height > 0 && (metadata?.naturalWidth !== width || metadata?.naturalHeight !== height)) {
@@ -157,10 +159,10 @@ export function VideoNodeContent({ node, theme, mediaActive = false, onMediaPlay
             video.removeEventListener("timeupdate", handleTimeUpdate);
             video.removeEventListener("loadedmetadata", handleLoadedMetadata);
         };
-    }, [node.id, node.metadata?.naturalHeight, node.metadata?.naturalWidth, subtitleEntries.length, updateMediaNode, url]);
+    }, [node.id, node.metadata?.content, node.metadata?.storageKey, node.metadata?.naturalHeight, node.metadata?.naturalWidth, subtitleEntries.length, updateMediaNode, url]);
 
     if (!node.metadata?.content && !node.metadata?.storageKey) return <EmptyMediaContent icon={<Video className="size-7 opacity-35" />} label="空视频节点" color={theme.node.placeholder} />;
-    if (!mediaActive) return <InactiveVideoPreview node={node} theme={theme} onPlay={() => onMediaPlayRequest?.(node.id)} />;
+    if (!mediaActive) return <InactiveVideoPreview node={node} theme={theme} viewportScale={viewportScale} onPlay={() => onMediaPlayRequest?.(node.id)} />;
 
     const sourceRatio = (videoSize?.width || node.metadata?.naturalWidth || node.width) / Math.max(1, videoSize?.height || node.metadata?.naturalHeight || node.height);
     const fitHeight = Math.min(node.height, node.width / Math.max(0.01, sourceRatio));
@@ -224,7 +226,7 @@ export function AudioNodeContent({ node, theme }: CanvasNodeContentProps) {
     return <CanvasAudioPlayer node={node} theme={theme} />;
 }
 
-export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeContentProps, "node" | "theme"> & { onPlay: () => void }) {
+export function InactiveVideoPreview({ node, theme, viewportScale, onPlay }: Pick<CanvasNodeContentProps, "node" | "theme" | "viewportScale"> & { onPlay: () => void }) {
     const previewRef = useRef<HTMLDivElement>(null);
     const nearViewport = useNearViewport(previewRef);
     const persistedPreview = canvasNodeVideoPreviewReference(node);
@@ -293,6 +295,7 @@ export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeCon
                     }
                     // 首帧就是画面本身：未播放过的节点也按首帧比例校正，不再横着显示竖屏视频。
                     update(node.id, (current) => {
+                        if (current.metadata?.storageKey !== node.metadata?.storageKey || current.metadata?.content !== node.metadata?.content || canvasNodeVideoPreviewReference(current)) return current;
                         const withPreview = { ...current, metadata: { ...current.metadata, videoPreview } };
                         const natural = current.metadata?.naturalWidth && current.metadata.naturalHeight ? { width: current.metadata.naturalWidth, height: current.metadata.naturalHeight } : { width: videoPreview.width, height: videoPreview.height };
                         return fitVideoNodeToSource(withPreview, natural.width, natural.height);
@@ -314,6 +317,7 @@ export function InactiveVideoPreview({ node, theme, onPlay }: Pick<CanvasNodeCon
                 {hasPersistedPreview ? (
                     <CanvasVideoPreviewImage
                         node={node}
+                        viewportScale={viewportScale}
                         alt={`${node.title || "视频"} 静态预览`}
                         loading="lazy"
                         decoding="sync"
@@ -506,6 +510,7 @@ export function EmptyMediaContent({ icon, label, color }: { icon: ReactNode; lab
 
 export function ImageContent({
     renderLOD = "full",
+    viewportScale = 1,
     node,
     theme,
     isBatchRoot,
@@ -515,11 +520,15 @@ export function ImageContent({
     batchOpening,
     batchRecovering,
     onToggleBatch,
-}: Pick<CanvasNodeContentProps, "renderLOD" | "node" | "theme" | "isBatchRoot" | "batchCount" | "batchPreviewNodes" | "batchExpanded" | "batchOpening" | "batchRecovering" | "onToggleBatch">) {
+}: Pick<CanvasNodeContentProps, "renderLOD" | "viewportScale" | "node" | "theme" | "isBatchRoot" | "batchCount" | "batchPreviewNodes" | "batchExpanded" | "batchOpening" | "batchRecovering" | "onToggleBatch">) {
     const imageContainerRef = useRef<HTMLDivElement>(null);
     const nearViewport = useNearViewport(imageContainerRef, renderLOD !== "shell");
-    const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : "thumbnail";
-    const { url, loading, failed: accessFailed, originalWidth, originalHeight } = useNodeResourceUrl(node, nearViewport, resourceVariant);
+    const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : canvasMediaPreviewVariant(node, viewportScale, globalThis.devicePixelRatio);
+    const { url, loading, failed: accessFailed, originalWidth, originalHeight, isThumbnail } = useNodeResourceUrl(node, nearViewport, resourceVariant);
+    const originalSize = {
+        width: originalWidth || (isThumbnail ? node.metadata?.naturalWidth : undefined),
+        height: originalHeight || (isThumbnail ? node.metadata?.naturalHeight : undefined),
+    };
     const importedFromLibTV = node.metadata?.importSource?.provider === "libtv";
     const { updateMediaNode } = useCanvasNodeActions();
     const measuredSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -544,6 +553,7 @@ export function ImageContent({
         measuredSizeRef.current = { width: naturalWidth, height: naturalHeight };
         updateMediaNode?.(node.id, (current) => {
             const metadata = current.metadata;
+            if (metadata?.storageKey !== node.metadata?.storageKey || metadata?.content !== node.metadata?.content) return current;
             const needsMetadata = metadata?.naturalWidth !== naturalWidth || metadata?.naturalHeight !== naturalHeight;
             if (current.metadata?.freeResize || current.metadata?.manualSize || current.metadata?.locked) {
                 return needsMetadata ? { ...current, metadata: { ...metadata, naturalWidth, naturalHeight } } : current;
@@ -577,7 +587,7 @@ export function ImageContent({
                     src={url}
                     storageKey={node.metadata?.storageKey}
                     fallbackSrc={node.metadata?.content || ""}
-                    originalSize={{ width: originalWidth, height: originalHeight }}
+                    originalSize={originalSize}
                     alt={node.title}
                     fitToImage={fitToImage}
                     className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
@@ -636,8 +646,9 @@ export function RetainedCanvasImage({
     const [retry, setRetry] = useState({ identity: "", count: 0 });
     // 当前这次加载实际请求的地址；只有它占用了下载并发位时骨架才播放微光。
     const [attemptSrc, setAttemptSrc] = useState("");
+    const subscribeActivity = useCallback((listener: () => void) => subscribeCanvasImageActivity(attemptSrc, listener), [attemptSrc]);
     const activeSnapshot = useCallback(() => isCanvasImageActive(attemptSrc), [attemptSrc]);
-    const downloading = useSyncExternalStore(subscribeCanvasImageActivity, activeSnapshot, () => false);
+    const downloading = useSyncExternalStore(subscribeActivity, activeSnapshot, () => false);
     const displayedRef = useRef(displayed);
     displayedRef.current = displayed;
     const originalWidth = originalSize.width;
@@ -794,7 +805,11 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
     const initialUrl = sessionBlobUrl || (eager && !isRemoteResource && isLazyVisual && isHttpUrl ? fallback : isRemoteResource || isLazyVisual ? "" : fallback);
     const scope = getActiveUserScope();
     const identity = `${scope}:${node.id}:${storageKey || fallback}`;
-    const [resolved, setResolved] = useState<{ identity: string; url: string; loading: boolean; failed?: boolean; originalWidth?: number; originalHeight?: number }>(() => ({ identity, url: initialUrl, loading: !initialUrl && isRemoteResource && eager }));
+    const [resolved, setResolved] = useState<{ identity: string; url: string; loading: boolean; failed?: boolean; isThumbnail?: boolean; originalWidth?: number; originalHeight?: number }>(() => ({
+        identity,
+        url: initialUrl,
+        loading: !initialUrl && isRemoteResource && eager,
+    }));
     const current = resolved.identity === identity ? resolved : { identity, url: initialUrl, loading: !initialUrl && isRemoteResource && eager };
 
     useEffect(() => {
@@ -807,27 +822,41 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
             return;
         }
         const localUrl = sessionBlobUrl;
-        if (localUrl) {
+        if (localUrl && variant === "original") {
             setResolved({ identity, url: localUrl, loading: false });
             return;
         }
         let cancelled = false;
-        setResolved({ identity, url: "", loading: true });
-        void getResourceAccess(storageKey, "display", variant)
-            .then((access) => {
-                if (!cancelled) setResolved({ identity, url: resolveResourceAccessURL(access.url), loading: false, originalWidth: access.originalWidth, originalHeight: access.originalHeight });
-            })
-            .catch(() => {
-                // 没有可用的回退地址时标记失败，节点显示「加载失败 + 重新加载」，而不是一块无提示的空白。
-                if (!cancelled) setResolved({ identity, url: fallback, loading: false, failed: !fallback });
-            });
+        let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+        setResolved((previous) => (previous.identity === identity ? { ...previous, url: previous.url || localUrl, loading: true, failed: false } : { identity, url: localUrl, loading: true }));
+        const load = async (refresh = false) => {
+            try {
+                const access = await getResourceAccess(storageKey, "display", variant, "", refresh ? { forceRefresh: true } : undefined);
+                if (cancelled) return;
+                const url = localUrl && access.actualVariant === "original" ? localUrl : resolveResourceAccessURL(access.url);
+                setResolved({ identity, url, loading: false, isThumbnail: access.actualVariant === "thumbnail", originalWidth: access.originalWidth, originalHeight: access.originalHeight });
+                // 首次访问会按需触发旧资源的缩略图生成，按服务端给出的刷新时间接手当前预览。
+                const refreshAt = Date.parse(access.refreshAt);
+                if (!refresh && access.fallbackReason === "thumbnail_processing" && Number.isFinite(refreshAt)) {
+                    refreshTimer = setTimeout(() => void load(true), Math.max(0, refreshAt - Date.now()));
+                }
+            } catch {
+                if (cancelled) return;
+                setResolved((previous) => {
+                    if (previous.identity === identity && previous.url) return { ...previous, loading: false };
+                    const url = localUrl || fallback;
+                    return { identity, url, loading: false, failed: !url };
+                });
+            }
+        };
+        void load();
         return () => {
             cancelled = true;
+            if (refreshTimer) clearTimeout(refreshTimer);
         };
     }, [eager, fallback, identity, isLazyVisual, isRemoteResource, storageKey, variant, sessionBlobUrl]);
 
-    const isThumbnail = variant === "thumbnail";
-    return { url: current.url, loading: current.loading, failed: Boolean(current.failed), originalWidth: isThumbnail ? current.originalWidth : undefined, originalHeight: isThumbnail ? current.originalHeight : undefined };
+    return { url: current.url, loading: current.loading, failed: Boolean(current.failed), originalWidth: current.originalWidth, originalHeight: current.originalHeight, isThumbnail: current.isThumbnail };
 }
 
 export function useNearViewport(ref: RefObject<Element | null>, enabled = true) {
@@ -857,7 +886,7 @@ export function useNearViewport(ref: RefObject<Element | null>, enabled = true) 
 export function BatchPreviewImage({ node }: { node: CanvasNodeData }) {
     const ref = useRef<HTMLDivElement>(null);
     const nearViewport = useNearViewport(ref);
-    const { url } = useNodeResourceUrl(node, nearViewport);
+    const { url } = useNodeResourceUrl(node, nearViewport, "thumbnail");
     return (
         <div ref={ref} className="h-full w-full overflow-hidden rounded-[inherit]">
             {url ? <img src={url} alt={`子图预览：${node.title}`} className="h-full w-full object-contain" draggable={false} /> : null}

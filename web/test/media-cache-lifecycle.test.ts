@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 const scenarios = [
     ["leases", "上传预热不创建URL，两个消费者共享地址且最后释放才撤销"],
     ["poster-leases", "视频抽帧失败和取消都会释放实际使用的缓存租约"],
+    ["poster-gesture", "画布手势推迟后台视频抽帧，结束后继续且取消的任务不会恢复"],
     ["memory-budget", "64MiB闲置缓存预算淘汰旧Blob但保留活动租约"],
     ["entry-budget", "闲置缓存最多128项且读取更新LRU顺序"],
     ["disk-budget", "磁盘淘汰可清理活动媒体副本但不会撤销其URL"],

@@ -1687,10 +1687,9 @@
     .app-workspace-sidebar-scrim {
         position: absolute;
         z-index: 30;
-        inset: 0;
+        inset: 0 0 0 var(--workspace-sidebar-collapsed-width);
         border: 0;
-        background: rgba(0, 0, 0, 0.42);
-        backdrop-filter: blur(2px);
+        background: rgb(0 0 0 / 16%);
     }
 
     /* 分组标题：小号大写标签，弱化但可读；有标题的分组支持折叠，padding/间距由折叠按钮接管 */
@@ -1974,24 +1973,6 @@
         background: color-mix(in srgb, var(--workspace-accent) 5%, transparent);
     }
 
-    @media (width < 1024px) {
-        .app-workspace-shell .app-workspace-sidebar {
-            position: absolute;
-            z-index: 40;
-            inset: 0 auto 0 0;
-            visibility: hidden;
-            width: min(264px, calc(100vw - 48px)) !important;
-        }
-
-        .app-workspace-shell .app-workspace-sidebar.is-mobile-expanded {
-            visibility: visible;
-        }
-
-        .app-workspace-sidebar.is-mobile-expanded + .app-workspace-stage {
-            isolation: isolate;
-        }
-    }
-
     .app-user-workspace {
         /* 页面、导航和内容共用默认背景；用户皮肤仍可覆盖语义源。 */
         --workspace-canvas: var(--background);
@@ -2252,6 +2233,12 @@
             0 10px 28px color-mix(in srgb, black 16%, transparent);
         -webkit-backdrop-filter: blur(22px) saturate(140%);
         backdrop-filter: blur(22px) saturate(140%);
+    }
+
+    [data-canvas-reduce-effects] :is(.canvas-topbar > .canvas-topbar-cluster, .canvas-workspace-corner > .canvas-project-heading-group > .canvas-topbar-project-cluster) {
+        background: var(--dock-surface) !important;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
     }
 
     /* 顶部操作区复用底部 FloatingDock 的命令状态，保持两组浮层在不同主题下有同一套反馈。 */
@@ -24724,10 +24711,6 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
     height: 15px;
 }
 
-.app-user-workspace .app-workspace-mobile-menu {
-    display: none;
-}
-
 /* 首页：把视觉重心从装饰图改到标题、模式切换和真实 Composer。 */
 .app-user-workspace .creation-home {
     background: #ffffff;
@@ -24935,13 +24918,6 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
 }
 
 @media (width < 1024px) {
-    .app-user-workspace .app-workspace-mobile-menu {
-        display: grid;
-        place-items: center;
-        width: 44px;
-        height: 44px;
-        margin-inline-end: auto;
-    }
     .app-user-workspace .app-workspace-topbar {
         padding: 0 16px;
     }
@@ -27008,7 +26984,7 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
 @media (max-width: 640px) {
     .app-user-workspace .app-workspace-topbar {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr);
         padding-block: var(--space-2);
         row-gap: var(--space-1);
     }
@@ -27027,7 +27003,7 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
     .app-user-workspace .app-workspace-topbar-utilities {
         gap: 0;
     }
-    .app-workspace-topbar .app-workspace-topbar-icon-button:not(.app-workspace-mobile-menu) {
+    .app-workspace-topbar .app-workspace-topbar-icon-button {
         width: var(--button-height-sm);
         height: var(--button-height-sm);
     }
@@ -28357,20 +28333,6 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
     color: var(--user-ink) !important;
 }
 
-@media (width < 1024px) {
-    .app-user-workspace .app-workspace-sidebar.is-mobile-expanded .app-workspace-brand-toggle {
-        width: 44px !important;
-        height: 44px !important;
-        flex-basis: 44px !important;
-    }
-
-    .app-user-workspace .app-workspace-sidebar.is-mobile-expanded .app-workspace-brand-toggle > svg {
-        width: var(--button-icon-size);
-        height: var(--button-icon-size);
-        stroke-width: var(--button-icon-stroke);
-    }
-}
-
 .app-user-workspace .app-workspace-brand-toggle-glyph {
     display: inline-flex;
     align-items: center;
@@ -28411,6 +28373,74 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
 .app-user-workspace .app-workspace-sidebar-brand-row.is-collapsed > .app-workspace-brand-toggle:focus-visible {
     opacity: 1;
     pointer-events: auto;
+}
+
+@media (width < 1024px) {
+    .app-user-workspace .app-workspace-main-row.has-workspace-sidebar {
+        --workspace-sidebar-collapsed-width: 48px;
+        position: relative;
+        display: grid;
+        grid-template-columns: var(--workspace-sidebar-collapsed-width) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+        gap: 0;
+        isolation: isolate;
+    }
+
+    .app-user-workspace .has-workspace-sidebar > .app-workspace-sidebar {
+        position: relative;
+        z-index: 40;
+        grid-area: 1 / 1;
+    }
+
+    .app-user-workspace .app-workspace-sidebar.is-mobile-expanded {
+        width: clamp(176px, 52vw, 224px) !important;
+        border-inline-end: 1px solid var(--user-border) !important;
+    }
+
+    .app-user-workspace .has-workspace-sidebar > .app-workspace-stage {
+        grid-area: 1 / 2;
+        isolation: isolate;
+    }
+
+    .app-user-workspace .app-workspace-sidebar .app-workspace-sidebar-brand-row {
+        padding-block-start: 0 !important;
+    }
+
+    .app-user-workspace .app-workspace-sidebar .app-workspace-brand-toggle::after {
+        position: absolute;
+        inset: -8px;
+        content: "";
+    }
+
+    .app-user-workspace .app-workspace-sidebar .app-workspace-brand-toggle {
+        position: relative;
+    }
+
+    .app-user-workspace .app-workspace-sidebar-brand-row.is-collapsed {
+        justify-content: center;
+        padding-inline: 0 !important;
+    }
+
+    .app-user-workspace .app-workspace-sidebar-brand-row.is-collapsed > .app-workspace-brand-toggle {
+        position: relative;
+        inset: auto;
+        transform: none;
+        opacity: 1;
+        pointer-events: auto;
+    }
+
+    .app-user-workspace .app-workspace-sidebar.is-collapsed :is(.app-workspace-sidebar-scroll-area, .app-workspace-sidebar-footer) {
+        padding-inline: 2px !important;
+    }
+
+    .app-user-workspace .app-workspace-sidebar.is-collapsed .app-workspace-nav-link.is-collapsed {
+        width: 44px !important;
+        min-height: 44px !important;
+    }
+
+    .app-user-workspace .app-workspace-sidebar.is-collapsed .app-workspace-sidebar-create {
+        min-height: 44px;
+    }
 }
 
 .app-user-workspace .app-workspace-credit-mark {

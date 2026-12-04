@@ -33,6 +33,7 @@ export type CanvasNodeContentProps = {
     node: CanvasNodeData;
     theme: CanvasTheme;
     renderLOD?: CanvasNodeRenderLOD;
+    viewportScale?: number;
     isEditingContent: boolean;
     contentReadOnly?: boolean;
     textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -92,7 +93,7 @@ export function CanvasNodeContent(props: CanvasNodeContentProps) {
         return <ImageNodeContent {...props} />;
     }
     if (props.renderLOD === "shell") return <CanvasNodeShellContent node={props.node} theme={props.theme} />;
-    if (props.renderLOD === "preview") return <CanvasNodePreviewContent node={props.node} theme={props.theme} />;
+    if (props.renderLOD === "preview") return <CanvasNodePreviewContent node={props.node} theme={props.theme} viewportScale={props.viewportScale} />;
     const hasCustomContent = canvasNodeUsesCustomContent(props.node, props.isEditingContent);
     if (hasCustomContent && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === ART_CRITIQUE_NODE_TYPE) return <ArtCritiqueNodeContent node={props.node} />;
@@ -119,7 +120,7 @@ function CanvasNodeShellContent({ node, theme }: { node: CanvasNodeData; theme: 
     );
 }
 
-function CanvasNodePreviewContent({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
+function CanvasNodePreviewContent({ node, theme, viewportScale }: Pick<CanvasNodeContentProps, "node" | "theme" | "viewportScale">) {
     if (node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.storageKey)) {
         return (
             <CachedResourceImage
@@ -139,6 +140,7 @@ function CanvasNodePreviewContent({ node, theme }: { node: CanvasNodeData; theme
         return (
             <CanvasVideoPreviewImage
                 node={node}
+                viewportScale={viewportScale ?? 1}
                 alt={node.title}
                 loading="lazy"
                 lazy

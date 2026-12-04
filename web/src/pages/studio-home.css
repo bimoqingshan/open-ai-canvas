@@ -529,11 +529,6 @@
     min-width: 230px;
 }
 
-.home-page .home-prompt-section .creation-home .creation-chat-composer.is-empty .creation-chat-writing-surface {
-    min-height: 0 !important;
-    padding: 14px 20px 6px !important;
-}
-
 .home-page .home-prompt-section .creation-home .creation-chat-composer.is-empty {
     border: 0 !important;
     border-radius: 16px !important;
@@ -554,11 +549,6 @@
 
 .home-page .home-prompt-section .creation-home .creation-chat-mention-container {
     min-height: 0 !important;
-}
-
-.home-page .home-prompt-section .creation-home .creation-chat-dock {
-    min-height: 56px !important;
-    padding: 8px 16px 10px !important;
 }
 
 .home-page .creation-canvas-tile {
@@ -1130,7 +1120,7 @@
 
 @media (max-width: 560px) {
     .home-page__content {
-        padding: 14px 14px 40px;
+        padding: 8px 8px 40px;
     }
 
     .home-hero,
@@ -1614,11 +1604,28 @@
 
 @media (max-width: 560px) {
     .home-command-center {
-        padding: 14px 10px 12px;
+        padding: 12px 8px;
+    }
+
+    .app-user-workspace .home-command-center > h2 {
+        font-size: 20px !important;
+        text-wrap: balance;
     }
 
     .home-command-center .creation-section-heading h2 {
         margin-left: 0;
+    }
+
+    .home-command-center .creation-canvas-tile {
+        height: 56px;
+        gap: 6px;
+    }
+
+    .home-command-center .creation-canvas-thumbnail {
+        width: 42px;
+        height: 42px;
+        flex-basis: 42px;
+        border-radius: var(--r-md);
     }
 
     .home-hero--mosaic {

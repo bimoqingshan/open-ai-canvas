@@ -201,7 +201,7 @@ test("the team management invitation button tracks pending invitations for the s
         const userId = useUserStore((state) => state.user?.id);
         return (
             <>
-                <WorkspaceTopBar sidebarOpen={false} onToggleSidebar={() => {}} />
+                <WorkspaceTopBar />
                 <TeamsPage embedded />
                 <TeamInvitationCenter key={userId} />
             </>

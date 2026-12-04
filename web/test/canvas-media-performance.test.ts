@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 
 import { canvasNodeRenderPadding } from "../src/lib/canvas/canvas-render-budget";
 import { videoMetadata } from "../src/lib/canvas/canvas-generation-task-sync";
-import { canvasNodeVideoPreviewReference, canvasNodeVideoPreviewUrl, canvasVideoAssetPreviewUrl } from "../src/lib/canvas/canvas-media-preview";
+import { canvasMediaPreviewVariant, canvasNodeVideoPreviewReference, canvasNodeVideoPreviewUrl, canvasVideoAssetPreviewUrl } from "../src/lib/canvas/canvas-media-preview";
 import { collectImageStorageKeys } from "../src/services/image-storage";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 import { detectVideoAudioTrack, detectVideoAudioTrackFromBlob, detectVideoAudioTrackFromUrl } from "../src/lib/video-poster";
@@ -20,6 +20,18 @@ const fileStorageSource = readFileSync(resolve(import.meta.dir, "../src/services
 const canvasGenerationTaskSource = readFileSync(resolve(import.meta.dir, "../src/lib/canvas/canvas-generation-task-sync.ts"), "utf8");
 const canvasProjectGenerationSource = readFileSync(resolve(import.meta.dir, "../src/lib/canvas/canvas-project-generation.ts"), "utf8");
 const browserDownloadSource = readFileSync(resolve(import.meta.dir, "../src/services/browser-download.ts"), "utf8");
+
+test("媒体预览按显示长边的物理像素选择缩略图或原件", () => {
+    for (const size of [
+        { width: 1024, height: 512 },
+        { width: 512, height: 1024 },
+    ]) {
+        expect(canvasMediaPreviewVariant(size, 0.25, 2)).toBe("thumbnail");
+        expect(canvasMediaPreviewVariant(size, 0.25, 3)).toBe("original");
+        expect(canvasMediaPreviewVariant(size, 0.5, 1)).toBe("thumbnail");
+        expect(canvasMediaPreviewVariant(size, 1, 1)).toBe("original");
+    }
+});
 const canvasNodeEditorSource = readFileSync(resolve(import.meta.dir, "../src/pages/canvas/use-canvas-node-editor.ts"), "utf8");
 const assetLibrarySource = readFileSync(resolve(import.meta.dir, "../src/pages/assets/asset-media-transfer.ts"), "utf8");
 const dramaSharedSource = readFileSync(resolve(import.meta.dir, "../src/pages/projects/drama-shared.tsx"), "utf8");

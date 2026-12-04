@@ -135,7 +135,7 @@ export function CanvasViewport({
         });
     }, [containerRef]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const container = containerRef.current;
         return () => {
             if (frameRef.current) cancelAnimationFrame(frameRef.current);

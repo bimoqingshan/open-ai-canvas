@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 
+import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
 import type { CanvasNodeData } from "@/types/canvas";
 
@@ -10,7 +11,7 @@ const MOUNT_FRAME_BUDGET_MS = 4;
  * 屏内节点立即挂载；屏外缓冲节点按离视口距离分帧补齐。
  * 状态只存在于世界层，补齐进度不会重渲染画布页面和它的派生数据。
  */
-export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], immediateNodeIds: ReadonlySet<string>, view: CanvasSpatialBounds) {
+export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], immediateNodeIds: ReadonlySet<string>, view: CanvasSpatialBounds, liveViewportRef?: RefObject<HTMLDivElement | null>) {
     const [mountedNodeIds, setMountedNodeIds] = useState<Set<string>>(() => new Set());
     useEffect(() => {
         const candidateIds = new Set(candidateNodes.map((node) => node.id));
@@ -26,10 +27,13 @@ export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], 
             .filter((node) => !immediateNodeIds.has(node.id))
             .map((node) => ({ id: node.id, distance: distanceToBounds(canvasNodeBounds(node), view) }))
             .sort((left, right) => left.distance - right.distance);
+        if (!queue.length) return;
         let cursor = 0;
         let frameId = 0;
         const schedule = () => {
+            if (frameId || cursor >= queue.length) return;
             frameId = requestAnimationFrame(() => {
+                frameId = 0;
                 const startedAt = performance.now();
                 const additions: string[] = [];
                 while (cursor < queue.length && additions.length < MOUNT_BATCH_SIZE && performance.now() - startedAt < MOUNT_FRAME_BUDGET_MS) additions.push(queue[cursor++].id);
@@ -41,12 +45,21 @@ export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], 
                         return next;
                     });
                 }
-                if (cursor < queue.length) schedule();
+                schedule();
             });
         };
-        if (queue.length && typeof window !== "undefined") schedule();
-        return () => cancelAnimationFrame(frameId);
-    }, [candidateNodes, immediateNodeIds, view]);
+        const pause = () => {
+            cancelAnimationFrame(frameId);
+            frameId = 0;
+        };
+        const viewport = liveViewportRef?.current;
+        const stopObserving = viewport && observeCanvasGestureActive(viewport.ownerDocument, (active) => (active ? pause() : schedule()), viewport);
+        if (!viewport) schedule();
+        return () => {
+            stopObserving?.();
+            pause();
+        };
+    }, [candidateNodes, immediateNodeIds, view, liveViewportRef]);
     return useMemo(() => candidateNodes.filter((node) => immediateNodeIds.has(node.id) || mountedNodeIds.has(node.id)), [candidateNodes, immediateNodeIds, mountedNodeIds]);
 }
 

@@ -47,6 +47,7 @@ export default function SharedCanvasPage() {
     const { token = "" } = useParams();
     const [searchParams] = useSearchParams();
     const communityWorkId = searchParams.get("communityWork");
+    const embed = searchParams.get("embed") === "1";
     const userId = useUserStore((state) => state.user?.id);
     const queryClient = useQueryClient();
     const { message } = App.useApp();
@@ -55,7 +56,6 @@ export default function SharedCanvasPage() {
     const containerRef = useRef<HTMLDivElement>(null);
     const viewportRef = useRef<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const dragRef = useRef<DragState | null>(null);
-    const toolbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [title, setTitle] = useState("共享画布");
     const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
     const [connections, setConnections] = useState<Awaited<ReturnType<typeof getPublicCanvasShare>>["project"]["connections"]>([]);
@@ -67,7 +67,6 @@ export default function SharedCanvasPage() {
     const [activeVideoNodeId, setActiveVideoNodeId] = useState<string | null>(null);
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
-    const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [dragOffset, setDragOffset] = useState<Position | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
     const [loading, setLoading] = useState(true);
@@ -268,14 +267,14 @@ export default function SharedCanvasPage() {
     }, [communityWorkId, loadedToken, message, queryClient, token, userId]);
 
     useEffect(() => {
-        const onMove = (event: MouseEvent) => {
+        const onMove = (event: MouseEvent | PointerEvent) => {
             const drag = dragRef.current;
             if (!drag) return;
             const next = { x: (event.clientX - drag.startX) / viewportRef.current.k, y: (event.clientY - drag.startY) / viewportRef.current.k };
             if (Math.abs(event.clientX - drag.startX) > 3 || Math.abs(event.clientY - drag.startY) > 3) drag.moved = true;
             setDragOffset(next);
         };
-        const onUp = (event: MouseEvent) => {
+        const onUp = (event: MouseEvent | PointerEvent) => {
             const drag = dragRef.current;
             if (!drag) return;
             const offset = { x: (event.clientX - drag.startX) / viewportRef.current.k, y: (event.clientY - drag.startY) / viewportRef.current.k };
@@ -291,27 +290,25 @@ export default function SharedCanvasPage() {
             setDragOffset(null);
             document.body.style.cursor = "default";
         };
+        const onCancel = () => {
+            if (!dragRef.current) return;
+            dragRef.current = null;
+            setDragOffset(null);
+            document.body.style.cursor = "default";
+        };
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
         return () => {
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onCancel);
             document.body.style.cursor = "default";
-            if (toolbarTimerRef.current) clearTimeout(toolbarTimerRef.current);
         };
-    }, []);
-
-    const keepToolbar = useCallback((nodeId: string) => {
-        if (toolbarTimerRef.current) clearTimeout(toolbarTimerRef.current);
-        toolbarTimerRef.current = null;
-        setToolbarNodeId(nodeId);
-    }, []);
-    const hideToolbar = useCallback(() => {
-        if (toolbarTimerRef.current) clearTimeout(toolbarTimerRef.current);
-        toolbarTimerRef.current = setTimeout(() => {
-            toolbarTimerRef.current = null;
-            setToolbarNodeId(null);
-        }, 160);
     }, []);
 
     useEffect(() => {
@@ -485,21 +482,23 @@ export default function SharedCanvasPage() {
 
     return (
         <main data-canvas-viewport className="relative h-screen overflow-hidden" style={{ background: resolveCanvasAppearance(appearance, colorTheme).background, color: theme.node.text }}>
-            <header className="pointer-events-none absolute inset-x-0 top-0 z-[var(--z-panel-floating)] flex h-16 items-center justify-between px-5">
-                <div className="pointer-events-auto flex min-w-0 items-center gap-3">
-                    <Share2 className="size-4" style={{ color: theme.node.muted }} />
-                    <span className="max-w-[45vw] truncate text-base font-semibold">{title}</span>
-                    <span className="inline-flex items-center gap-1 text-xs" style={{ color: theme.node.muted }}>
-                        <Eye className="size-3.5" />
-                        只读分享
-                    </span>
-                </div>
-                <AuthLoginLink className="pointer-events-auto">
-                    <Button type="text" icon={<LogIn className="size-4" />}>
-                        登录
-                    </Button>
-                </AuthLoginLink>
-            </header>
+            {!embed ? (
+                <header className="pointer-events-none absolute inset-x-0 top-0 z-[var(--z-panel-floating)] flex h-16 items-center justify-between px-5">
+                    <div className="pointer-events-auto flex min-w-0 items-center gap-3">
+                        <Share2 className="size-4" style={{ color: theme.node.muted }} />
+                        <span className="max-w-[45vw] truncate text-base font-semibold">{title}</span>
+                        <span className="inline-flex items-center gap-1 text-xs" style={{ color: theme.node.muted }}>
+                            <Eye className="size-3.5" />
+                            只读分享
+                        </span>
+                    </div>
+                    <AuthLoginLink className="pointer-events-auto">
+                        <Button type="text" icon={<LogIn className="size-4" />}>
+                            登录
+                        </Button>
+                    </AuthLoginLink>
+                </header>
+            ) : null}
 
             <CanvasNodeActionContext.Provider value={canvasNodeActions}>
                 <CanvasViewport
@@ -555,8 +554,6 @@ export default function SharedCanvasPage() {
                                 onToggleCollapsed={toggleFrame}
                                 onFolderStyleChange={() => undefined}
                                 onTitleChange={unauthorized}
-                                onHoverStart={keepToolbar}
-                                onHoverEnd={hideToolbar}
                                 onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
                             />
                         ) : (
@@ -584,8 +581,8 @@ export default function SharedCanvasPage() {
                                     dragRef.current = { primaryId: nodeId, nodeIds: [nodeId], startX: event.clientX, startY: event.clientY, origins: new Map([[nodeId, target.position]]), moved: false };
                                     document.body.style.cursor = "grabbing";
                                 }}
-                                onHoverStart={keepToolbar}
-                                onHoverEnd={hideToolbar}
+                                onHoverStart={() => undefined}
+                                onHoverEnd={() => undefined}
                                 onConnectStart={unauthorized}
                                 onResize={() => undefined}
                                 onMediaPlayRequest={(nodeId) => setActiveVideoNodeId(nodeId)}
@@ -600,17 +597,17 @@ export default function SharedCanvasPage() {
                 </CanvasViewport>
 
                 {canvasView === "assets" ? (
-                    <div className="canvas-asset-view-layer absolute bottom-0 left-0 right-0 top-16 z-[var(--z-panel-floating)] flex min-h-0">
+                    <div className={`canvas-asset-view-layer absolute bottom-0 left-0 right-0 ${embed ? "top-0" : "top-16"} z-[var(--z-panel-floating)] flex min-h-0`}>
                         <CanvasAssetView nodes={nodes} readOnly onLocate={locateSharedAsset} onRename={() => undefined} onPromoteVersion={() => undefined} onDownloadMedia={downloadSharedAsset} onUpload={() => undefined} />
                     </div>
                 ) : null}
 
                 <CanvasNodeToolbar
-                    node={dragRef.current ? null : toolbarNode}
+                    node={!embed && !dragRef.current ? toolbarNode : null}
                     viewport={viewport}
                     containerRef={containerRef}
-                    onKeep={keepToolbar}
-                    onLeave={hideToolbar}
+                    onKeep={() => undefined}
+                    onLeave={() => undefined}
                     onInfo={(node) => setInfoNodeId(node.id)}
                     onEditText={unauthorized}
                     onDecreaseFont={unauthorized}

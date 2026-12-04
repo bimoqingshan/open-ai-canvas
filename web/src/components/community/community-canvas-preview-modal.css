@@ -1,7 +1,18 @@
+.community-canvas-modal .ant-modal-wrap {
+    padding: 0;
+}
+
+.community-canvas-modal .ant-modal {
+    top: 0;
+    max-width: none;
+    margin: 0;
+    padding-bottom: 0;
+}
+
 .community-canvas-modal .ant-modal-container {
     overflow: hidden;
-    border: 1px solid var(--workspace-overlay-border, var(--border));
-    border-radius: var(--r-lg, 10px);
+    border: 0;
+    border-radius: 0;
     background: var(--workspace-overlay-bg-strong, var(--card));
     box-shadow: var(--workspace-overlay-shadow, 0 28px 84px rgba(15, 23, 42, 0.18));
 }
@@ -13,8 +24,8 @@
 .community-canvas-modal__shell {
     display: grid;
     grid-template-rows: 54px minmax(0, 1fr);
-    height: min(88vh, 900px);
-    min-height: min(480px, calc(100vh - 24px));
+    height: 100dvh;
+    min-height: 100dvh;
 }
 
 .community-canvas-modal__bar {
@@ -149,7 +160,6 @@
 }
 
 .dark .community-canvas-modal .ant-modal-container {
-    border-color: rgba(255, 255, 255, 0.12);
     box-shadow: 0 32px 96px rgba(0, 0, 0, 0.5);
 }
 
@@ -183,8 +193,8 @@
 @media (max-width: 520px) {
     .community-canvas-modal__shell {
         grid-template-rows: 58px minmax(0, 1fr);
-        height: min(88vh, 900px);
-        min-height: min(420px, calc(100vh - 24px));
+        height: 100dvh;
+        min-height: 100dvh;
     }
 
     .community-canvas-modal__bar {

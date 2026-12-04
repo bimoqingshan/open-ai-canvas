@@ -310,18 +310,11 @@ export function useCanvasRenderModel({
     const queryGesturePreview = useMemo(() => {
         const mountedEdges = new Set(displayConnections.map(({ connection }) => connection.id));
         const coveredIds = new Set(renderHiddenNodeIds);
-        for (const [id, lod] of nodeRenderLODById) if (lod !== "shell") coveredIds.add(id);
-        return (view: CanvasSpatialBounds, bounds: CanvasSpatialBounds, scale: number) => {
-            const previewNodes = selectCanvasVisibleNodes({
-                index: nodeSpatialIndex,
-                nodeById,
-                view,
-                enter: bounds,
-                retain: bounds,
-                hiddenIds: coveredIds,
-                retainedIds: forcedRenderNodeIds,
-                forcedIds: forcedRenderNodeIds,
-                budget: Math.max(0, canvasNodeRenderBudget(scale) - nodeRenderLODById.size),
+        for (const id of immediateRenderNodeIds) coveredIds.add(id);
+        return (bounds: CanvasSpatialBounds) => {
+            const previewNodes = nodeSpatialIndex.query(bounds).flatMap((id) => {
+                const node = nodeById.get(id);
+                return node && !coveredIds.has(id) ? [node] : [];
             });
             const extraConnections = connectionSpatialIndex.index.query(bounds, CANVAS_MAX_RENDERED_CONNECTIONS).flatMap(({ connection, fromId, toId }) => {
                 if (mountedEdges.has(connection.id)) return [];
@@ -331,7 +324,7 @@ export function useCanvasRenderModel({
             });
             return { nodes: previewNodes, connections: extraConnections };
         };
-    }, [displayConnections, connectionSpatialIndex, nodeSpatialIndex, nodeById, nodeRenderLODById, renderHiddenNodeIds, forcedRenderNodeIds]);
+    }, [displayConnections, connectionSpatialIndex, nodeSpatialIndex, nodeById, immediateRenderNodeIds, renderHiddenNodeIds]);
 
     const configInputsById = useMemo(() => {
         const map = new Map<string, NodeGenerationInput[]>();

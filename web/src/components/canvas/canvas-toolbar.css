@@ -26,6 +26,12 @@
     backdrop-filter: blur(22px) saturate(140%);
 }
 
+[data-canvas-reduce-effects] .canvas-toolbar-root.is-rail .canvas-floating-dock {
+    background: var(--dock-surface) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+
 .canvas-toolbar-root.is-rail .aceternity-dock-command,
 .canvas-toolbar-root.is-rail .aceternity-dock-switch-option {
     width: var(--dock-item-size);

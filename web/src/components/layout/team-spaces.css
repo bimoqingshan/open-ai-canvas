@@ -162,22 +162,27 @@
         padding-left: var(--space-3);
     }
     .app-workspace-topbar-credit-pill.space-credit-pill {
-        max-width: 36vw;
+        max-width: 48vw;
     }
-    .app-workspace-topbar-credit-pill.space-credit-pill:has(small) {
+    .app-workspace-topbar-credit-pill.space-credit-pill:has(> small) {
         display: grid;
-        grid-template-columns: auto 1fr;
+        grid-template-columns: auto auto minmax(0, 1fr);
+        height: auto;
+        min-height: var(--button-height-sm);
         gap: 0 var(--space-1);
+        padding-block: var(--space-half);
+        align-content: center;
         line-height: 1.1;
     }
-    .app-workspace-topbar-credit-pill.space-credit-pill:has(small) > svg {
-        display: none;
+    .space-credit-pill:has(> small) > .app-workspace-credit-mark {
+        grid-row: span 2;
     }
     .app-workspace-topbar-credit-pill.space-credit-pill small {
-        grid-column: 1 / -1;
+        grid-column: 2 / -1;
         padding-inline-start: 0;
         border: 0;
         overflow: hidden;
+        text-align: start;
         text-overflow: ellipsis;
     }
 }
