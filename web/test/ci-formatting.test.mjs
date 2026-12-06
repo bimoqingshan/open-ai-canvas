@@ -63,9 +63,17 @@ describe("changed-file formatting gate", () => {
         await repo.check();
     });
 
-    test("syntax errors are failures, not legacy-format skips", async () => {
-        const repo = fixture({ "broken.ts": "const value = ;\n" });
-        repo.write("broken.ts", "const value = 1;\n");
+    test("repairs legacy syntax errors while checking the current file", async () => {
+        const repo = fixture({ "broken.css": ".old { color: red; }\n}\n" });
+        repo.write("broken.css", ".current {\n  color: red;\n}\n");
+        repo.commit();
+        await repo.check();
+        expect(repo.messages).toContain("Checking current syntax after legacy syntax error: broken.css");
+    });
+
+    test("syntax errors in the current file fail before skipping legacy formatting", async () => {
+        const repo = fixture({ "legacy.css": ".old{color:red}\n" });
+        repo.write("legacy.css", ".current { color: red; }}\n");
         repo.commit();
         await expect(repo.check()).rejects.toThrow();
         expect(repo.messages).toEqual([]);

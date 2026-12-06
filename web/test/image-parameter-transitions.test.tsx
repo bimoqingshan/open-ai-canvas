@@ -178,7 +178,10 @@ describe("图片尺寸与分辨率配置顺序", () => {
                 models: ["doubao-seedream-5-5-261028"],
             },
         ];
-        const source = projectImageParameters(defaultImageCapabilityConfig(), modelScoped.map((field) => ({ ...field, enabled: true })));
+        const source = projectImageParameters(
+            defaultImageCapabilityConfig(),
+            modelScoped.map((field) => ({ ...field, enabled: true })),
+        );
         const copied = resolveImageParameters(source, modelScoped, "doubao-seedream-5-0-pro-260628");
 
         expect(copied.parameters).toEqual([

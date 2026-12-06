@@ -36,13 +36,25 @@ export async function checkChangedFormatting({ cwd = process.cwd(), baseSha = pr
         const info = await prettier.getFileInfo(filepath, { ignorePath: path.join(cwd, ".prettierignore") });
         if (info.ignored) continue;
         const options = { ...(await prettier.resolveConfig(filepath)), filepath };
-        // 只允许明确的历史格式问题跳过；语法、Git、文件读取错误全部向上抛出。
+        const current = await readFile(filepath, "utf8");
+        const currentIsFormatted = await prettier.check(current, options);
         const previous = previousFiles.has(file) ? git(["show", `${base}:${prefix}${file}`]) : null;
-        if (previous !== null && !(await prettier.check(previous, options))) {
-            log(`Skipping legacy unformatted file: ${file}`);
-            continue;
+        if (previous !== null) {
+            let previousIsFormatted;
+            try {
+                previousIsFormatted = await prettier.check(previous, options);
+            } catch (error) {
+                if (!(error instanceof SyntaxError)) throw error;
+                log(`Checking current syntax after legacy syntax error: ${file}`);
+                if (!currentIsFormatted) log(`Skipping legacy unformatted file: ${file}`);
+                continue;
+            }
+            if (!previousIsFormatted) {
+                log(`Skipping legacy unformatted file: ${file}`);
+                continue;
+            }
         }
-        if (!(await prettier.check(await readFile(filepath, "utf8"), options))) failures.push(file);
+        if (!currentIsFormatted) failures.push(file);
     }
     if (failures.length) throw new Error(`Code style issues found:\n${failures.join("\n")}\nRun Prettier with --write to fix.`);
     log("Changed web files passed formatting checks.");
