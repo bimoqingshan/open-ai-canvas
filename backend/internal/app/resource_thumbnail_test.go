@@ -190,6 +190,69 @@ func TestResourceThumbnailFallbackForInvalidAndSmallImages(t *testing.T) {
 	}
 }
 
+func TestResourceThumbnailBackfillsLargeCameraJPEG(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	const width, height = 7008, 3944
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewGray(image.Rect(0, 0, width, height)), nil); err != nil {
+		t.Fatal(err)
+	}
+	resource, _, err := svc.storeResource("user-1", "image", "camera.jpg", "image/jpeg", int64(original.Len()), width, height, 0, bytes.NewReader(original.Bytes()), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(resource).UpdateColumn("thumbnail_status", model.ThumbnailStatusNone).Error; err != nil {
+		t.Fatal(err)
+	}
+	project := model.CanvasProject{ID: "camera-canvas", UserID: resource.UserID, PayloadJSON: `{"nodes":[{"id":"photo","type":"image","metadata":{"storageKey":"resource:` + resource.ID + `"}}]}`}
+	if err := db.Create(&project).Error; err != nil {
+		t.Fatal(err)
+	}
+	share, err := svc.CreateCanvasShare(resource.UserID, project.ID, CanvasShareRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.startResourceThumbnailWorker()
+	var preview *ResourceDelivery
+	waitForResourceThumbnail(t, func() bool {
+		preview, err = svc.PrepareSharedCanvasResourceDelivery(share.Token, resource.ID, ResourceAccessOptions{Variant: assets.VariantThumbnail, DescribeOnly: true}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return preview.Access.FallbackReason != "thumbnail_processing"
+	})
+	if preview.Access.ActualVariant != assets.VariantThumbnail || preview.Stream != nil {
+		t.Fatalf("camera preview variant = %s (%s), stream = %v", preview.Access.ActualVariant, preview.Access.FallbackReason, preview.Stream != nil)
+	}
+	current, err := svc.repo.Resource(resource.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ThumbnailWidth != 512 || current.ThumbnailHeight != 288 || current.Width != width || current.Height != height {
+		t.Fatalf("camera preview = %dx%d, original = %dx%d", current.ThumbnailWidth, current.ThumbnailHeight, current.Width, current.Height)
+	}
+	for _, variant := range []assets.ResourceVariant{assets.VariantThumbnail, assets.VariantOriginal} {
+		delivery, err := svc.PrepareSharedCanvasResourceDelivery(share.Token, resource.ID, ResourceAccessOptions{Variant: variant}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(delivery.Stream.Body)
+		delivery.Stream.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if variant == assets.VariantOriginal && !bytes.Equal(data, original.Bytes()) {
+			t.Fatal("original delivery changed the file")
+		}
+		if variant == assets.VariantThumbnail {
+			size, err := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil || size.Width != 512 || size.Height != 288 {
+				t.Fatalf("shared thumbnail = %dx%d, %v", size.Width, size.Height, err)
+			}
+		}
+	}
+}
+
 func TestResourceThumbnailOffloadRejectsStaleSignatureAndMetadata(t *testing.T) {
 	svc, _, _ := newResourceDeletionTestService(t)
 	svc.startResourceThumbnailWorker()

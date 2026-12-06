@@ -8,7 +8,7 @@ import "./canvas-image-state.css";
 import "./canvas-video-preview-play.css";
 import { type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useCanvasNodeActions } from "./canvas-node-action-context";
-import { canvasMediaPreviewVariant, canvasNodeVideoPreviewReference } from "@/lib/canvas/canvas-media-preview";
+import { CANVAS_MEDIA_THUMBNAIL_EDGE, canvasImagePreviewVariant, canvasNodeVideoPreviewReference, canvasUsesBoundedImagePreview } from "@/lib/canvas/canvas-media-preview";
 import { createDefaultSubtitleStyle } from "@/types/timeline";
 import { CanvasVideoPreviewImage } from "./canvas-video-preview-image";
 import { VideoPlayer } from "@/components/video-player";
@@ -24,6 +24,7 @@ import { fitImageMaterialNodeSize, fitImageNodeSize, fitVideoNodeToSource } from
 import { getActiveUserScope } from "@/lib/user-scope";
 import { isCanvasImageActive, prepareCanvasImage, subscribeCanvasImageActivity } from "@/services/canvas-image-loader";
 import { useCachedResourceUrl } from "@/hooks/use-cached-resource-url";
+import { getPublicCanvasThumbnailAccess, publicCanvasResourcePath } from "@/services/api/canvas-share";
 import { getResourceAccess, refreshResource, resourceIdFromStorageKey, resolveResourceAccessURL } from "@/services/api/resources";
 import type { CanvasNodeContentProps } from "./canvas-node-content";
 import { ErrorContent, LoadingContent } from "./canvas-node-status-content";
@@ -172,19 +173,24 @@ export function VideoNodeContent({ node, theme, viewportScale, mediaActive = fal
 
     return (
         <div ref={playerBoxRef} className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-[var(--node-radius)] bg-black">
-            {preview ? (
-                <CanvasVideoPreviewImage
-                    node={node}
-                    alt={`${node.title || "视频"} 静态预览`}
-                    loading="eager"
-                    decoding="sync"
-                    draggable={false}
-                    className={`absolute inset-0 size-full select-none object-contain transition-opacity duration-150 ${videoReady ? "opacity-0" : "opacity-100"}`}
-                    loadingFallback={<LoaderCircle className="size-5 animate-spin text-white/55" />}
-                    fallback={<Video className="size-7 text-white/40" />}
-                />
-            ) : !url || loading ? (
-                <MediaLoadingState icon={<LoaderCircle className="size-5 animate-spin" />} label={loading ? "正在加载视频" : "视频资源不可用"} />
+            {/* 封面组件可能渲染占满节点的外壳，整层脱离 flex 布局才能保持播放器居中。 */}
+            {preview || !url || loading ? (
+                <div className={`pointer-events-none absolute inset-0 grid place-items-center transition-opacity duration-150 ${videoReady ? "opacity-0" : "opacity-100"}`}>
+                    {preview ? (
+                        <CanvasVideoPreviewImage
+                            node={node}
+                            alt={`${node.title || "视频"} 静态预览`}
+                            loading="eager"
+                            decoding="sync"
+                            draggable={false}
+                            className="absolute inset-0 size-full select-none object-contain"
+                            loadingFallback={<LoaderCircle className="size-5 animate-spin text-white/55" />}
+                            fallback={<Video className="size-7 text-white/40" />}
+                        />
+                    ) : (
+                        <MediaLoadingState icon={<LoaderCircle className="size-5 animate-spin" />} label={loading ? "正在加载视频" : "视频资源不可用"} />
+                    )}
+                </div>
             ) : null}
             {url ? (
                 <div className={`relative z-[1] transition-opacity duration-150 ${videoReady ? "opacity-100" : "opacity-0"}`} style={{ width: fitWidth, height: Math.round(fitHeight) }}>
@@ -523,7 +529,7 @@ export function ImageContent({
 }: Pick<CanvasNodeContentProps, "renderLOD" | "viewportScale" | "node" | "theme" | "isBatchRoot" | "batchCount" | "batchPreviewNodes" | "batchExpanded" | "batchOpening" | "batchRecovering" | "onToggleBatch">) {
     const imageContainerRef = useRef<HTMLDivElement>(null);
     const nearViewport = useNearViewport(imageContainerRef, renderLOD !== "shell");
-    const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : canvasMediaPreviewVariant(node, viewportScale, globalThis.devicePixelRatio);
+    const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : canvasImagePreviewVariant(node, viewportScale, globalThis.devicePixelRatio);
     const { url, loading, failed: accessFailed, originalWidth, originalHeight, isThumbnail } = useNodeResourceUrl(node, nearViewport, resourceVariant);
     const originalSize = {
         width: originalWidth || (isThumbnail ? node.metadata?.naturalWidth : undefined),
@@ -546,6 +552,7 @@ export function ImageContent({
     const fitToImage = (element: HTMLImageElement, sourceSize?: { width?: number; height?: number }) => {
         // LibTV 已提供原图尺寸和节点尺寸；960px 缩略图不能反向覆盖这些数据。
         if (importedFromLibTV) return;
+        if (isThumbnail && (!sourceSize?.width || !sourceSize.height)) return;
         const naturalWidth = sourceSize?.width || element.naturalWidth;
         const naturalHeight = sourceSize?.height || element.naturalHeight;
         if (!naturalWidth || !naturalHeight) return;
@@ -588,6 +595,7 @@ export function ImageContent({
                     storageKey={node.metadata?.storageKey}
                     fallbackSrc={node.metadata?.content || ""}
                     originalSize={originalSize}
+                    boundedPreview={resourceVariant === "thumbnail" && canvasUsesBoundedImagePreview(node.metadata)}
                     alt={node.title}
                     fitToImage={fitToImage}
                     className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
@@ -619,6 +627,7 @@ export function RetainedCanvasImage({
     storageKey,
     fallbackSrc,
     originalSize,
+    boundedPreview = false,
     alt,
     fitToImage,
     className,
@@ -631,6 +640,7 @@ export function RetainedCanvasImage({
     storageKey?: string;
     fallbackSrc: string;
     originalSize: { width?: number; height?: number };
+    boundedPreview?: boolean;
     alt?: string;
     fitToImage: (image: HTMLImageElement, size?: { width?: number; height?: number }) => void;
     className: string;
@@ -639,7 +649,8 @@ export function RetainedCanvasImage({
     accessFailed?: boolean;
     theme: CanvasTheme;
 }) {
-    const [displayed, setDisplayed] = useState<{ identity: string; src: string } | null>(null);
+    const [displayed, setDisplayed] = useState<{ identity: string; src: string; rasterized: boolean; boundedPreview: boolean } | null>(null);
+    const previewCanvasRef = useRef<HTMLCanvasElement>(null);
     const [preparing, setPreparing] = useState(false);
     const [slowIdentity, setSlowIdentity] = useState("");
     const [failedIdentity, setFailedIdentity] = useState("");
@@ -656,13 +667,14 @@ export function RetainedCanvasImage({
     const currentRef = useRef({ identity, src, storageKey, fallbackSrc, originalSize, fitToImage });
     currentRef.current = { identity, src, storageKey, fallbackSrc, originalSize, fitToImage };
     const currentDisplayedSrc = displayed?.identity === identity ? displayed.src : "";
+    const rasterized = Boolean(currentDisplayedSrc && displayed?.rasterized);
     const retryCount = retry.identity === identity ? retry.count : 0;
 
     useEffect(() => {
         const controller = new AbortController();
         const target = currentRef.current;
         const resourceKey = target.storageKey?.startsWith("resource:") ? target.storageKey : "";
-        const alreadyShown = displayedRef.current?.identity === identity && displayedRef.current.src === target.src;
+        const alreadyShown = displayedRef.current?.identity === identity && displayedRef.current.src === target.src && displayedRef.current.boundedPreview === boundedPreview;
         // 手动重试时即使没有地址也要重新换取访问地址；其他情况下没有地址就等待上游给出。
         if (alreadyShown || (!target.src && !(retryCount > 0 && resourceKey))) {
             setPreparing(false);
@@ -675,8 +687,21 @@ export function RetainedCanvasImage({
         const isCurrent = () => !controller.signal.aborted && currentRef.current.identity === identity && currentRef.current.src === target.src;
         const isAbort = (error: unknown) => controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError");
         const show = (image: HTMLImageElement, url: string, size: { width?: number; height?: number }) => {
+            const canvas = previewCanvasRef.current;
+            const longest = Math.max(image.naturalWidth, image.naturalHeight);
+            let rasterized = false;
+            if (boundedPreview && longest > CANVAS_MEDIA_THUMBNAIL_EDGE && canvas) {
+                const context = canvas.getContext("2d");
+                if (!context) throw new Error("无法绘制图片缩略图");
+                const scale = CANVAS_MEDIA_THUMBNAIL_EDGE / longest;
+                canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+                canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+                // 直接显示画布，跨域图片无需导出像素或具备 CORS 授权。
+                context.drawImage(image, 0, 0, canvas.width, canvas.height);
+                rasterized = true;
+            }
             currentRef.current.fitToImage(image, size);
-            setDisplayed({ identity, src: url });
+            setDisplayed({ identity, src: url, rasterized, boundedPreview });
         };
         const attempt = (url: string) => {
             if (!controller.signal.aborted) setAttemptSrc(url);
@@ -723,7 +748,7 @@ export function RetainedCanvasImage({
             window.clearTimeout(slowTimer);
             controller.abort();
         };
-    }, [identity, originalHeight, originalWidth, retryCount, src, storageKey]);
+    }, [boundedPreview, identity, originalHeight, originalWidth, retryCount, src, storageKey]);
 
     const failed = !currentDisplayedSrc && !preparing && (failedIdentity === identity || (accessFailed && !loading));
     const surfaceStyle = { "--canvas-gen-ink": theme.node.text, "--canvas-gen-surface": theme.node.fill, "--canvas-image-muted": theme.node.muted } as CSSProperties;
@@ -735,7 +760,7 @@ export function RetainedCanvasImage({
     return (
         <>
             <img
-                src={currentDisplayedSrc || undefined}
+                src={(!rasterized && currentDisplayedSrc) || undefined}
                 alt={alt || ""}
                 // 世界层每次缩放提交都会按新倍率重新栅格化；async 解码会让 Chromium 先画出
                 // 空白再补图（缩放时白闪）。图片已由 prepareCanvasImage 预解码，同步解码只阻塞栅格不阻塞主线程。
@@ -744,9 +769,20 @@ export function RetainedCanvasImage({
                 onDragStart={(event) => event.preventDefault()}
                 className={`absolute inset-0 ${className}`}
                 // 刚生成完成的节点只在图片真正解码可见时播放出现动画（见 globals.css 的 data-generation-reveal）。
-                data-canvas-image-ready={currentDisplayedSrc ? "true" : "false"}
-                style={{ visibility: currentDisplayedSrc ? "visible" : "hidden" }}
+                data-canvas-image-ready={currentDisplayedSrc && !rasterized ? "true" : "false"}
+                style={{ visibility: currentDisplayedSrc && !rasterized ? "visible" : "hidden" }}
             />
+            {boundedPreview || rasterized ? (
+                <canvas
+                    ref={previewCanvasRef}
+                    role="img"
+                    aria-label={alt || undefined}
+                    aria-hidden={!rasterized}
+                    data-canvas-image-ready={rasterized ? "true" : "false"}
+                    className={`absolute inset-0 ${className}`}
+                    style={{ visibility: rasterized ? "visible" : "hidden" }}
+                />
+            ) : null}
             {currentDisplayedSrc ? (
                 <span className="canvas-image-reveal-sweep" aria-hidden="true" style={{ "--canvas-gen-surface": theme.node.fill } as CSSProperties} />
             ) : loading || preparing ? (
@@ -798,23 +834,27 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
     // still expensive. Images must wait for the same viewport gate as remote
     // resources; otherwise DOM virtualization does not reduce image work.
     const isLazyVisual = node.type === CanvasNodeType.Image;
+    const sharedImagePath = isLazyVisual && !isRemoteResource ? publicCanvasResourcePath(content) : "";
+    const sharedPreviewUrl = sharedImagePath ? resolveResourceAccessURL(`${sharedImagePath}?variant=thumbnail`) : "";
     const isHttpUrl = Boolean(fallback && !fallback.startsWith("data:"));
     // 上传后的有界缓存可直接借用；节点卸载再释放租约，不会被磁盘/LRU 淘汰撤销正在显示的地址。
     // 只用于图片：音视频播放仍走播放副本合同。
-    const sessionBlobUrl = useCachedResourceUrl(isRemoteResource && isLazyVisual ? storageKey : undefined, eager);
-    const initialUrl = sessionBlobUrl || (eager && !isRemoteResource && isLazyVisual && isHttpUrl ? fallback : isRemoteResource || isLazyVisual ? "" : fallback);
+    const waitForThumbnail = isLazyVisual && (Boolean(sharedImagePath) || (isRemoteResource && variant === "thumbnail")) && canvasUsesBoundedImagePreview(node.metadata);
+    const resolveAccess = isRemoteResource || (Boolean(sharedImagePath) && waitForThumbnail);
+    const sessionBlobUrl = useCachedResourceUrl(isRemoteResource && isLazyVisual && !waitForThumbnail ? storageKey : undefined, eager);
+    const initialUrl = sessionBlobUrl || (eager && !resolveAccess && isLazyVisual && isHttpUrl ? sharedPreviewUrl || fallback : resolveAccess || isLazyVisual ? "" : fallback);
     const scope = getActiveUserScope();
     const identity = `${scope}:${node.id}:${storageKey || fallback}`;
     const [resolved, setResolved] = useState<{ identity: string; url: string; loading: boolean; failed?: boolean; isThumbnail?: boolean; originalWidth?: number; originalHeight?: number }>(() => ({
         identity,
         url: initialUrl,
-        loading: !initialUrl && isRemoteResource && eager,
+        loading: !initialUrl && resolveAccess && eager,
     }));
-    const current = resolved.identity === identity ? resolved : { identity, url: initialUrl, loading: !initialUrl && isRemoteResource && eager };
+    const current = resolved.identity === identity ? resolved : { identity, url: initialUrl, loading: !initialUrl && resolveAccess && eager };
 
     useEffect(() => {
-        if (!isRemoteResource) {
-            setResolved({ identity, url: isLazyVisual && !eager ? "" : fallback, loading: false });
+        if (!resolveAccess) {
+            setResolved({ identity, url: isLazyVisual && !eager ? "" : sharedPreviewUrl || fallback, loading: false, isThumbnail: Boolean(sharedPreviewUrl) });
             return;
         }
         if (!eager) {
@@ -827,34 +867,43 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
             return;
         }
         let cancelled = false;
+        const controller = new AbortController();
         let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+        const thumbnailDeadline = Date.now() + 60_000;
         setResolved((previous) => (previous.identity === identity ? { ...previous, url: previous.url || localUrl, loading: true, failed: false } : { identity, url: localUrl, loading: true }));
         const load = async (refresh = false) => {
             try {
-                const access = await getResourceAccess(storageKey, "display", variant, "", refresh ? { forceRefresh: true } : undefined);
+                const access = sharedImagePath ? await getPublicCanvasThumbnailAccess(sharedImagePath, controller.signal) : await getResourceAccess(storageKey, "display", variant, "", refresh ? { forceRefresh: true } : undefined);
                 if (cancelled) return;
-                const url = localUrl && access.actualVariant === "original" ? localUrl : resolveResourceAccessURL(access.url);
-                setResolved({ identity, url, loading: false, isThumbnail: access.actualVariant === "thumbnail", originalWidth: access.originalWidth, originalHeight: access.originalHeight });
-                // 首次访问会按需触发旧资源的缩略图生成，按服务端给出的刷新时间接手当前预览。
                 const refreshAt = Date.parse(access.refreshAt);
-                if (!refresh && access.fallbackReason === "thumbnail_processing" && Number.isFinite(refreshAt)) {
+                const thumbnailPending = access.fallbackReason === "thumbnail_processing" || access.fallbackReason === "thumbnail_queue_full";
+                if (waitForThumbnail && thumbnailPending && Number.isFinite(refreshAt) && refreshAt < thumbnailDeadline) {
+                    // 浏览大照片时等小图就绪，避免每个节点在等待期间先解码一遍原片。
+                    refreshTimer = setTimeout(() => void load(true), Math.max(0, refreshAt - Date.now()));
+                    return;
+                }
+                const url = sharedPreviewUrl || (localUrl && access.actualVariant === "original" ? localUrl : resolveResourceAccessURL(access.url));
+                setResolved({ identity, url, loading: false, isThumbnail: Boolean(sharedPreviewUrl) || access.actualVariant === "thumbnail", originalWidth: access.originalWidth, originalHeight: access.originalHeight });
+                // 首次访问会按需触发旧资源的缩略图生成，按服务端给出的刷新时间接手当前预览。
+                if (!waitForThumbnail && !refresh && access.fallbackReason === "thumbnail_processing" && Number.isFinite(refreshAt)) {
                     refreshTimer = setTimeout(() => void load(true), Math.max(0, refreshAt - Date.now()));
                 }
             } catch {
                 if (cancelled) return;
                 setResolved((previous) => {
                     if (previous.identity === identity && previous.url) return { ...previous, loading: false };
-                    const url = localUrl || fallback;
-                    return { identity, url, loading: false, failed: !url };
+                    const url = sharedPreviewUrl || localUrl || fallback;
+                    return { identity, url, loading: false, failed: !url, isThumbnail: Boolean(sharedPreviewUrl) };
                 });
             }
         };
         void load();
         return () => {
             cancelled = true;
+            controller.abort();
             if (refreshTimer) clearTimeout(refreshTimer);
         };
-    }, [eager, fallback, identity, isLazyVisual, isRemoteResource, storageKey, variant, sessionBlobUrl]);
+    }, [eager, fallback, identity, isLazyVisual, resolveAccess, sharedImagePath, sharedPreviewUrl, storageKey, variant, sessionBlobUrl, waitForThumbnail]);
 
     return { url: current.url, loading: current.loading, failed: Boolean(current.failed), originalWidth: current.originalWidth, originalHeight: current.originalHeight, isThumbnail: current.isThumbnail };
 }

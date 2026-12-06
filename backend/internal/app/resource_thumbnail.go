@@ -29,6 +29,7 @@ const (
 	resourceThumbnailRefreshDelay = 2 * time.Second
 	resourceThumbnailSourceBytes  = 32 << 20
 	resourceThumbnailSourcePixels = 20 << 20
+	resourceThumbnailJPEGPixels   = 32 << 20
 	resourceThumbnailEdge         = 512
 	resourceThumbnailSmallBytes   = 64 << 10
 	resourceThumbnailMimeType     = "image/jpeg"
@@ -50,6 +51,19 @@ func resourceThumbnailEligible(resource *model.Resource) bool {
 	default:
 		return false
 	}
+}
+
+func resourceThumbnailPending(resource *model.Resource) bool {
+	if !resourceThumbnailEligible(resource) {
+		return false
+	}
+	if resource.ThumbnailStatus == "" {
+		return true
+	}
+	// 旧版把超过 20 Mi 像素的相机 JPEG 记为 none。只补处理新上限以内的历史照片。
+	return resource.ThumbnailStatus == model.ThumbnailStatusNone && resource.MimeType == "image/jpeg" &&
+		resource.Width > 0 && resource.Height > 0 &&
+		resource.Width > resourceThumbnailSourcePixels/resource.Height && resource.Width <= resourceThumbnailJPEGPixels/resource.Height
 }
 
 func (s *Service) startResourceThumbnailWorker() {
@@ -77,7 +91,7 @@ func (s *Service) startResourceThumbnailWorker() {
 }
 
 func (s *Service) describePendingResourceThumbnail(resource *model.Resource, access *ResourceAccess) {
-	if access.RequestedVariant != assets.VariantThumbnail || resource.ThumbnailStatus != "" || !resourceThumbnailEligible(resource) {
+	if access.RequestedVariant != assets.VariantThumbnail || !resourceThumbnailPending(resource) {
 		return
 	}
 	worker := &s.resourceThumbnails
@@ -114,13 +128,13 @@ func (s *Service) prepareResourceThumbnail(ctx context.Context, id string) {
 		}
 		return
 	}
-	if resource.Status != model.ResourceStatusReady || resource.ThumbnailStatus != "" || !resourceThumbnailEligible(resource) {
+	if resource.Status != model.ResourceStatusReady || !resourceThumbnailPending(resource) {
 		return
 	}
 	buildCtx, cancel := context.WithTimeout(ctx, resourceThumbnailTimeout)
 	defer cancel()
 	thumbnail, stage, err := s.buildResourceThumbnail(buildCtx, resource)
-	values := map[string]any{"thumbnail_status": model.ThumbnailStatusNone}
+	values := map[string]any{"thumbnail_status": model.ThumbnailStatusSkipped}
 	if err != nil {
 		if ctx.Err() != nil {
 			if stage == "write" {
@@ -195,12 +209,16 @@ func resizeResourceThumbnail(data []byte) (resourceThumbnail, error) {
 	if len(data) > resourceThumbnailSourceBytes {
 		return resourceThumbnail{}, nil
 	}
-	metadata, _, err := image.DecodeConfig(bytes.NewReader(data))
+	metadata, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return resourceThumbnail{}, err
 	}
 	longest := max(metadata.Width, metadata.Height)
-	if metadata.Width <= 0 || metadata.Height <= 0 || metadata.Width > resourceThumbnailSourcePixels/metadata.Height || (longest <= resourceThumbnailEdge && len(data) <= resourceThumbnailSmallBytes) {
+	maxPixels := resourceThumbnailSourcePixels
+	if format == "jpeg" {
+		maxPixels = resourceThumbnailJPEGPixels
+	}
+	if metadata.Width <= 0 || metadata.Height <= 0 || metadata.Width > maxPixels/metadata.Height || (longest <= resourceThumbnailEdge && len(data) <= resourceThumbnailSmallBytes) {
 		return resourceThumbnail{}, nil
 	}
 	source, _, err := image.Decode(bytes.NewReader(data))

@@ -264,7 +264,8 @@ func resourceDeletionJobs(userID string, physicalObjects map[string]*model.Resou
 	for _, key := range keys {
 		resource := physicalObjects[key]
 		jobs = append(jobs, resourceObjectDeletionJob(userID, resource, resource.ObjectKey, now))
-		if resource.ThumbnailStatus == model.ThumbnailStatusReady || (resource.Status == model.ResourceStatusReady && resourceThumbnailEligible(resource) && resource.ThumbnailStatus != model.ThumbnailStatusNone) {
+		if resource.ThumbnailStatus == model.ThumbnailStatusReady || (resource.Status == model.ResourceStatusReady &&
+			(resourceThumbnailPending(resource) || (resource.ThumbnailStatus == model.ThumbnailStatusFailed && resourceThumbnailEligible(resource)))) {
 			jobs = append(jobs, resourceObjectDeletionJob(userID, resource, assets.ThumbnailObjectKey(resource.ObjectKey), now))
 		}
 		// 云端播放副本是独立对象；资源记录删除后只能由 outbox 保留其对象键。

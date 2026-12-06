@@ -155,7 +155,7 @@ func (r *Repository) SaveResource(resource *model.Resource) error {
 }
 
 func (r *Repository) UpdateResourceThumbnail(source *model.Resource, values map[string]any) (bool, error) {
-	previousStatuses := []string{""}
+	previousStatuses := []string{source.ThumbnailStatus}
 	if values["thumbnail_status"] == model.ThumbnailStatusReady {
 		previousStatuses = append(previousStatuses, model.ThumbnailStatusFailed)
 	}

@@ -14708,7 +14708,7 @@
 
     /* 新作品出现：只在本次会话里亲眼看到“生成中 → 完成”的节点上播放一次（canvas-node.tsx useGenerationReveal）。
        图片等真正解码可见（data-canvas-image-ready）才开始，避免动画在图片加载前就已播完。 */
-    .canvas-node-shell[data-generation-reveal="true"] img:not([data-canvas-image-ready="false"]) {
+    .canvas-node-shell[data-generation-reveal="true"] :is(img, canvas[data-canvas-image-ready]):not([data-canvas-image-ready="false"]) {
         animation: canvas-media-reveal 680ms var(--motion-ease-out) both;
     }
     .canvas-image-reveal-sweep {
@@ -14822,7 +14822,7 @@
             opacity: 0.45;
             transform: none;
         }
-        .canvas-node-shell[data-generation-reveal="true"] img:not([data-canvas-image-ready="false"]) {
+        .canvas-node-shell[data-generation-reveal="true"] :is(img, canvas[data-canvas-image-ready]):not([data-canvas-image-ready="false"]) {
             animation-name: canvas-media-fade;
         }
     }
@@ -14831,7 +14831,7 @@
     .no-motion .generation-phase-steps-fill,
     .no-motion .canvas-node-status-chip,
     .no-motion .canvas-node-status-chip-dot,
-    .no-motion .canvas-node-shell[data-generation-reveal="true"] img {
+    .no-motion .canvas-node-shell[data-generation-reveal="true"] :is(img, canvas[data-canvas-image-ready]) {
         animation: none;
     }
     .no-motion .canvas-node-shell[data-generation-reveal="true"] .canvas-image-reveal-sweep {
@@ -25285,6 +25285,7 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
 .workspace-wallet-redeem-user .wallet-topup-avatar {
     width: 44px;
     height: 44px;
+    flex: none;
 }
 
 .workspace-wallet-redeem-user strong {

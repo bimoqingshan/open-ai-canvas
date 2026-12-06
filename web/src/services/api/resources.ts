@@ -158,7 +158,7 @@ const pendingResourceAccess = new Map<string, PendingResourceAccess>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
 
 function persistedDisplayAccessKey(resourceId: string, variant: ResourceAccessVariant) {
-    const version = variant === "thumbnail" ? 2 : 1;
+    const version = variant === "thumbnail" ? 3 : 1;
     return `resource-access-v${version}:${resourceId}:${variant}`;
 }
 

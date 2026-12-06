@@ -1,6 +1,6 @@
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { http } from "@/services/api/request";
-
+import type { ResourceAccess } from "@/services/api/resources";
 
 export type CanvasShareStatus = {
     enabled: boolean;
@@ -28,4 +28,13 @@ export function deleteCanvasShare(projectId: string) {
 
 export function getPublicCanvasShare(token: string) {
     return http.get<PublicCanvasShare>(`/public/canvas-shares/${encodeURIComponent(token)}`);
+}
+
+export function publicCanvasResourcePath(content: string) {
+    return /^\/api\/public\/canvas-shares\/[\w-]+\/resources\/[\w-]+\/file$/.test(content) ? content : "";
+}
+
+export async function getPublicCanvasThumbnailAccess(path: string, signal: AbortSignal) {
+    const { access } = await http.get<{ access: ResourceAccess }>(path.slice("/api".length), { params: { variant: "thumbnail", access: "1" }, session: "public", signal });
+    return access;
 }

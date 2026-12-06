@@ -5,7 +5,8 @@ import { describe, expect, test } from "bun:test";
 
 import { canvasNodeRenderPadding } from "../src/lib/canvas/canvas-render-budget";
 import { videoMetadata } from "../src/lib/canvas/canvas-generation-task-sync";
-import { canvasMediaPreviewVariant, canvasNodeVideoPreviewReference, canvasNodeVideoPreviewUrl, canvasVideoAssetPreviewUrl } from "../src/lib/canvas/canvas-media-preview";
+import { canvasImagePreviewVariant, canvasMediaPreviewVariant, canvasNodeVideoPreviewReference, canvasNodeVideoPreviewUrl, canvasVideoAssetPreviewUrl } from "../src/lib/canvas/canvas-media-preview";
+import { fitImageNodeSize } from "../src/lib/canvas/canvas-node-size";
 import { collectImageStorageKeys } from "../src/services/image-storage";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 import { detectVideoAudioTrack, detectVideoAudioTrackFromBlob, detectVideoAudioTrackFromUrl } from "../src/lib/video-poster";
@@ -30,6 +31,17 @@ test("媒体预览按显示长边的物理像素选择缩略图或原件", () =>
         expect(canvasMediaPreviewVariant(size, 0.25, 3)).toBe("original");
         expect(canvasMediaPreviewVariant(size, 0.5, 1)).toBe("thumbnail");
         expect(canvasMediaPreviewVariant(size, 1, 1)).toBe("original");
+    }
+});
+
+test("普通画布浏览在 41% 下不会把相机照片切换成原图", () => {
+    for (const [naturalWidth, naturalHeight] of [
+        [7008, 3944],
+        [5472, 3078],
+    ]) {
+        const photo = { ...fitImageNodeSize(naturalWidth, naturalHeight), metadata: { naturalWidth, naturalHeight } };
+        expect(canvasImagePreviewVariant(photo, 0.41, 2)).toBe("thumbnail");
+        expect(canvasImagePreviewVariant(photo, 1, 2)).toBe("thumbnail");
     }
 });
 const canvasNodeEditorSource = readFileSync(resolve(import.meta.dir, "../src/pages/canvas/use-canvas-node-editor.ts"), "utf8");
