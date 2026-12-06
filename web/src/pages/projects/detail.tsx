@@ -924,7 +924,7 @@ export default function DramaStudioPage() {
                     <StudioGenesis summary={summary} />
                 ) : (
                     <div
-                        className={`drama-body ${tab !== "board" || !detail || boardLayout === "pipeline" ? "is-inspector-hidden" : ""} ${pipeline ? "is-pipeline" : ""} ${openSegmentIndex !== undefined ? "is-covered" : ""} ${isFinal && finalRailCollapsed ? "is-rail-hidden" : ""}`}
+                        className={`drama-body ${tab !== "board" || !detail || boardLayout === "pipeline" ? "is-inspector-hidden" : ""} ${openSegmentIndex !== undefined ? "is-covered" : ""} ${isFinal && finalRailCollapsed ? "is-rail-hidden" : ""}`}
                         data-mobile-pane={mobilePane}
                     >
                         <div className="drama-mobile-tabs">

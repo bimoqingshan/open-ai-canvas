@@ -126,8 +126,8 @@ export function EpisodeRail({
     return (
         <aside className="drama-rail" aria-label="分集">
             <div className="drama-rail-head">
-                <div className="flex items-center gap-2">
-                    <label className="drama-search flex-1">
+                <div className="drama-rail-tools">
+                    <label className="drama-search">
                         <Search className="size-3.5 shrink-0 opacity-40" />
                         <input
                             value={query}
@@ -145,19 +145,19 @@ export function EpisodeRail({
                         ) : null}
                     </label>
                     <Tooltip title={`添加第 ${nextNumber} 集：粘贴或导入下一集的原文、剧本或分镜`}>
-                        <button type="button" className="drama-title-edit !h-8 !w-8" aria-label={`添加第 ${nextNumber} 集`} onClick={onAdd}>
+                        <button type="button" className="drama-title-edit" aria-label={`添加第 ${nextNumber} 集`} onClick={onAdd}>
                             <Plus className="size-4" />
                         </button>
                     </Tooltip>
                     {onPickChapters ? (
                         <Tooltip title={reservedChapters > 0 ? `原著章节：还有 ${reservedChapters} 章未加入制作，勾选后建成新的集` : "原著章节：查看全部章节与所在集"}>
-                            <button type="button" className="drama-title-edit !h-8 !w-8" aria-label="原著章节" onClick={onPickChapters}>
+                            <button type="button" className="drama-title-edit" aria-label="原著章节" onClick={onPickChapters}>
                                 <BookOpenText className="size-4" />
                             </button>
                         </Tooltip>
                     ) : null}
                     <Tooltip title={matrix ? "列表视图" : "矩阵视图：一屏看清全剧进度"}>
-                        <button type="button" className="drama-title-edit !h-8 !w-8" aria-pressed={matrix} aria-label="切换矩阵视图" onClick={() => setMatrix((value) => !value)}>
+                        <button type="button" className="drama-title-edit" aria-pressed={matrix} aria-label="切换矩阵视图" onClick={() => setMatrix((value) => !value)}>
                             {matrix ? <List className="size-4" /> : <Grid3x3 className="size-4" />}
                         </button>
                     </Tooltip>

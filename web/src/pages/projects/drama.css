@@ -1352,8 +1352,27 @@
 .drama-rail-head {
     padding: 8px 8px 8px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     border-bottom: 1px solid var(--drama-line);
+}
+.drama-rail-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.drama-rail-tools .drama-search {
+    flex: 1;
+    min-width: 0;
+}
+.drama-rail-tools .drama-title-edit {
+    flex: none;
+    height: 32px;
+}
+@media (max-width: 720px) {
+    .drama-rail-tools .drama-title-edit {
+        width: 32px;
+    }
 }
 .drama-search {
     display: flex;

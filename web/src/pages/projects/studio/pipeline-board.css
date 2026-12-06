@@ -94,20 +94,6 @@
         display: none;
     }
 }
-@media (min-width: 721px) {
-    .is-pipeline .drama-rail-head .drama-title-edit {
-        width: 26px !important;
-    }
-    .is-pipeline .drama-rail-head > div:first-child {
-        gap: 6px;
-    }
-    .is-pipeline .drama-rail,
-    .is-pipeline .drama-rail-head,
-    .is-pipeline .drama-rail-head > div,
-    .is-pipeline .drama-search {
-        min-width: 0;
-    }
-}
 .drama-sheet {
     container-type: inline-size;
     color: var(--foreground);
