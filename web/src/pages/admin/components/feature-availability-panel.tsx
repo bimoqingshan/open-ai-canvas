@@ -1,7 +1,29 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { App, Button, Skeleton } from "antd";
 import { Switch } from "@/pages/admin/ui/controls";
-import { AlertTriangle, ArrowRight, ArrowUpRight, Boxes, Clapperboard, Coins, CornerDownRight, History, ImageIcon, Images, LayoutGrid, MonitorCog, PlugZap, Quote, RadioTower, RefreshCw, ShieldCheck, ShoppingBag, SlidersHorizontal, Video, Wallet } from "lucide-react";
+import {
+    AlertTriangle,
+    ArrowRight,
+    ArrowUpRight,
+    Boxes,
+    Clapperboard,
+    Coins,
+    CornerDownRight,
+    History,
+    ImageIcon,
+    Images,
+    LayoutGrid,
+    MonitorCog,
+    PlugZap,
+    Quote,
+    RadioTower,
+    RefreshCw,
+    ShieldCheck,
+    ShoppingBag,
+    SlidersHorizontal,
+    Video,
+    Wallet,
+} from "lucide-react";
 
 import { Link } from "react-router";
 

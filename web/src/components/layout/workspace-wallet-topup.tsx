@@ -155,7 +155,14 @@ function TopupGroup({
             {products.length ? (
                 <div className={cn("wallet-topup-grid", products.length === 1 && "is-single", products.length === 2 && "is-double", products.length === 3 && "is-triple")}>
                     {products.map((product) => (
-                        <Card key={product.id} product={product} selected={selectedProductId === product.id} onSelect={() => { onSelectProduct(product.id); }} />
+                        <Card
+                            key={product.id}
+                            product={product}
+                            selected={selectedProductId === product.id}
+                            onSelect={() => {
+                                onSelectProduct(product.id);
+                            }}
+                        />
                     ))}
                 </div>
             ) : (
@@ -304,13 +311,7 @@ export function WalletTopupPanel({
             <div className="wallet-topup-category-nav" role="tablist" aria-label={t("account.wallet.topupCenter")}>
                 {kinds.map((kind) => {
                     return (
-                        <button
-                            key={kind}
-                            type="button"
-                            role="tab"
-                            aria-selected={activeKind === kind}
-                            onClick={() => setRequestedKind(kind)}
-                        >
+                        <button key={kind} type="button" role="tab" aria-selected={activeKind === kind} onClick={() => setRequestedKind(kind)}>
                             <span>{t(`${KIND_META[kind].key}.group`)}</span>
                         </button>
                     );

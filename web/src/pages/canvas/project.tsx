@@ -3143,11 +3143,15 @@ function CanvasViewportPage() {
             onImportLibTV={() => setLibTVImportOpen(true)}
             onImportTapNow={() => setTapNowImportOpen(true)}
             onImportJimeng={() => setJimengImportOpen(true)}
-            onImportCanvas={transferAccess.allowed ? () => {
-                const x = (size.width / 2 - viewport.x) / viewport.k;
-                const y = (size.height / 2 - viewport.y) / viewport.k;
-                useCanvasTransferStore.getState().openImport({ target: { canvasId: projectId, revision: currentProject?.revision, x, y } });
-            } : undefined}
+            onImportCanvas={
+                transferAccess.allowed
+                    ? () => {
+                          const x = (size.width / 2 - viewport.x) / viewport.k;
+                          const y = (size.height / 2 - viewport.y) / viewport.k;
+                          useCanvasTransferStore.getState().openImport({ target: { canvasId: projectId, revision: currentProject?.revision, x, y } });
+                      }
+                    : undefined
+            }
             syncIcon={<CanvasSyncStatus projectId={projectId} />}
             onOpenSearch={() => setNodeSearchOpen(true)}
             projectContext={
