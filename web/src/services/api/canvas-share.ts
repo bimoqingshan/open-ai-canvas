@@ -2,6 +2,8 @@ import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { http } from "@/services/api/request";
 import type { ResourceAccess } from "@/services/api/resources";
 
+export type PublicCanvasShareProject = CanvasProject;
+
 export type CanvasShareStatus = {
     enabled: boolean;
     token?: string;

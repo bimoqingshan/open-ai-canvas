@@ -1,4 +1,5 @@
 import { AnimatePresence } from "motion/react";
+import { createPortal } from "react-dom";
 import { useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
     ArrowLeft,
@@ -219,7 +220,7 @@ export function CanvasNodeContextMenu({
         />
     ) : null;
 
-    return (
+    return createPortal(
         <>
             {!(menu.type === "canvas" && menu.createOpen) ? (
                 <SpotlightSurface
@@ -409,7 +410,8 @@ export function CanvasNodeContextMenu({
                     />
                 ) : null}
             </AnimatePresence>
-        </>
+        </>,
+        document.body,
     );
 }
 

@@ -38,7 +38,7 @@ func (s *Service) cloudAgentModelList(userID string, intent *ModelRequestIntent)
 			if !cloudAgentVideoCatalogMatches(intent, m.CapabilitySpec.Operations, "") {
 				continue
 			}
-			items = append(items, map[string]any{"name": m.Name, "capability": m.Capability, "selection": map[string]any{"logicalModelId": m.ID}, "priceLabel": m.PriceLabel, "priceTiers": m.PriceTiers, "options": m.CapabilitySpec, "profiles": m.CapabilityProfiles, "defaults": m.DefaultOptions})
+			items = append(items, map[string]any{"name": m.Name, "capability": m.Capability, "selection": map[string]any{"logicalModelId": m.ID}, "priceLabel": m.PriceLabel, "priceTiers": cloudAgentPriceTiersWithCredits(m.PriceTiers), "options": m.CapabilitySpec, "profiles": m.CapabilityProfiles, "defaults": m.DefaultOptions})
 		}
 	}
 	for _, channel := range catalog.Channels {
@@ -50,7 +50,7 @@ func (s *Service) cloudAgentModelList(userID string, intent *ModelRequestIntent)
 						continue
 					}
 				}
-				items = append(items, map[string]any{"name": m.DisplayName, "capability": m.Capability, "selection": map[string]any{"channelId": channel.ID, "channelModelKey": m.ModelKey}, "priceLabel": m.PriceLabel, "priceTiers": m.PriceTiers, "options": m.CapabilityConfig, "defaults": m.DefaultOptions})
+				items = append(items, map[string]any{"name": m.DisplayName, "capability": m.Capability, "selection": map[string]any{"channelId": channel.ID, "channelModelKey": m.ModelKey}, "priceLabel": m.PriceLabel, "priceTiers": cloudAgentChannelPriceTiersWithCredits(m.PriceTiers), "options": m.CapabilityConfig, "defaults": m.DefaultOptions})
 			}
 		}
 	}
@@ -64,8 +64,37 @@ func (s *Service) cloudAgentModelList(userID string, intent *ModelRequestIntent)
 	}
 	return map[string]any{
 		"source": catalog.Source, "models": items, "intent": intent,
+		"pricingUnit":        "credits",
+		"pricingScale":       CreditScale,
+		"pricingGuidance":    "所有价格字段 unitPriceMicrocredits 和 Token 单价均为微积分；1 积分 = 1,000,000 微积分。优先使用每个价格档的 priceCredits，不要自行猜测或移动小数点。报价、预算和用户回复统一使用 priceCredits / 积分。",
 		"generationGuidance": "复制 generationArguments，补 prompt 和 referenceNodeIds 即可；续用草稿传 nodeId，新节点 ID/标题/连线交执行器。规格默认省略；用户本轮要求改变时传支持值与 configurationChange，其他已有配置继承。不要传 parameters、binding、count 或 image_to_image。",
 	}, nil
+}
+
+func cloudAgentPriceTiersWithCredits(tiers []PublicLogicalModelPriceTier) []PublicLogicalModelPriceTier {
+	result := make([]PublicLogicalModelPriceTier, len(tiers))
+	copy(result, tiers)
+	for i := range result {
+		result[i].UnitPriceCredits = formatCreditAmount(result[i].UnitPriceMicrocredits)
+		result[i].InputTokenPriceCredits = formatCreditAmount(result[i].InputTokenPriceMicrocredits)
+		result[i].OutputTokenPriceCredits = formatCreditAmount(result[i].OutputTokenPriceMicrocredits)
+		result[i].CachedTokenPriceCredits = formatCreditAmount(result[i].CachedTokenPriceMicrocredits)
+		result[i].CacheWriteTokenPriceCredits = formatCreditAmount(result[i].CacheWriteTokenPriceMicrocredits)
+	}
+	return result
+}
+
+func cloudAgentChannelPriceTiersWithCredits(tiers []PublicChannelModelPriceTier) []PublicChannelModelPriceTier {
+	result := make([]PublicChannelModelPriceTier, len(tiers))
+	copy(result, tiers)
+	for i := range result {
+		result[i].UnitPriceCredits = formatCreditAmount(result[i].UnitPriceMicrocredits)
+		result[i].InputTokenPriceCredits = formatCreditAmount(result[i].InputTokenPriceMicrocredits)
+		result[i].OutputTokenPriceCredits = formatCreditAmount(result[i].OutputTokenPriceMicrocredits)
+		result[i].CachedTokenPriceCredits = formatCreditAmount(result[i].CachedTokenPriceMicrocredits)
+		result[i].CacheWriteTokenPriceCredits = formatCreditAmount(result[i].CacheWriteTokenPriceMicrocredits)
+	}
+	return result
 }
 
 // Resolve actual canvas resources before filtering the shared catalog. Counts
@@ -139,6 +168,7 @@ func (s *Service) cloudAgentModelIntent(userID, canvasID, arguments string) (*Mo
 }
 
 type cloudAgentMediaArgs struct {
+	imageCount                 *int
 	ConfigurationChange        *cloudAgentMediaConfigurationChange `json:"configurationChange,omitempty"`
 	Prepared                   *cloudAgentPreparedMedia            `json:"-"`
 	DraftRunID                 string                              `json:"-"`
@@ -856,6 +886,10 @@ func (s *Service) prepareCloudAgentMedia(run *model.CloudAgentExecution, state *
 				}
 			}
 		}
+	} else if a.Prepared == nil {
+		if err := s.normalizeCloudAgentImageOptions(&a, refs, true); err != nil {
+			return CreateTaskRequest{}, nil, err
+		}
 	}
 	// Validate materialized values as well as the original tool shape.
 	if err := validateCloudAgentMediaShape(a, state); err != nil {
@@ -914,6 +948,12 @@ func (s *Service) prepareCloudAgentMedia(run *model.CloudAgentExecution, state *
 		return CreateTaskRequest{}, nil, err
 	}
 	config := spec.Options.TaskConfig()
+	if a.Mode == "image" && a.Prepared != nil {
+		approvedConfig, _ := a.Prepared.Input["config"].(map[string]any)
+		if count, declared := approvedConfig["count"]; declared {
+			config["count"] = count
+		}
+	}
 	if a.ChannelID != "" {
 		config["channelId"], config["channelModelKey"], config["model"] = a.ChannelID, a.ChannelModelKey, a.ChannelModelKey
 	}
@@ -1010,6 +1050,12 @@ func applyCloudAgentResolvedMediaDefaults(req *CreateTaskRequest, plan *cloudAge
 	}
 	if err := validateCloudAgentResolvedMediaOptions(requested, input); err != nil {
 		return err
+	}
+	if plan.Args.Mode == "image" {
+		options, _ := input["capabilityOptions"].(map[string]any)
+		if count := firstNonEmpty(stringValue(options["count"]), stringValue(config["count"])); count != "" && count != "1" {
+			return BadAuthRequest(cloudAgentSingleImageOnly)
+		}
 	}
 
 	plan.Args.Size = stringValue(config["size"])

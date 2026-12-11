@@ -46,6 +46,7 @@ import { AdminPageFrame } from "../components/admin-shell";
 import { AdminDataTable, AdminExportButton, AdminRowActions, AdminStatusBadge, AdminTableEmpty, configuredSecretText } from "../components/admin-ui";
 import { AdminUserDetailDrawer } from "../components/admin-user-detail-drawer";
 import "./payments-page.css";
+import { MembershipCardsPanel } from "./membership-cards-panel";
 import { Select } from "@/components/ui/base/select";
 
 type ProviderFormValues = {
@@ -92,6 +93,8 @@ const paymentOrderStatus: Record<string, { label: string; tone: "neutral" | "suc
 };
 
 const reconciliationResult: Record<string, { label: string; tone: "neutral" | "success" | "warning" | "error" | "info" }> = {
+    unchecked: { label: "待核对", tone: "neutral" },
+    invalid_bill_record: { label: "账单明细异常", tone: "error" },
     matched: { label: "一致", tone: "success" },
     recovered: { label: "已自动补发", tone: "info" },
     local_order_not_found: { label: "本地订单缺失", tone: "error" },
@@ -101,11 +104,11 @@ const reconciliationResult: Record<string, { label: string; tone: "neutral" | "s
     credit_failed: { label: "补发失败", tone: "error" },
 };
 
-const reconciliationStatus = {
-    completed: { label: "已完成", tone: "success" },
-    running: { label: "执行中", tone: "info" },
-    failed: { label: "失败", tone: "error" },
-} as const;
+function reconciliationStatus(run: PaymentReconciliationRun) {
+    if (run.status === "running") return { label: "执行中", tone: "info" } as const;
+    if (run.status === "failed") return { label: run.billImportedAt ? "核对未完成" : "账单未导入", tone: "error" } as const;
+    return { label: run.errorItems ? "核对完成，有差异" : "核对完成，无差异", tone: run.errorItems ? "warning" : "success" } as const;
+}
 
 export default function AdminPaymentsPage() {
     const { message, modal } = App.useApp();
@@ -670,9 +673,9 @@ export default function AdminPaymentsPage() {
         {
             title: "状态",
             dataIndex: "status",
-            width: 110,
+            width: 130,
             align: "center",
-            render: (value: PaymentReconciliationRun["status"]) => <AdminStatusBadge {...reconciliationStatus[value]} />,
+            render: (_, run) => <AdminStatusBadge {...reconciliationStatus(run)} />,
         },
         { title: "一致", dataIndex: "matchItems", width: 80, align: "right" },
         { title: "自动补发", dataIndex: "recoveredItems", width: 100, align: "right", render: (value) => <span className={value ? "font-medium text-status-success" : ""}>{value}</span> },
@@ -696,11 +699,14 @@ export default function AdminPaymentsPage() {
             title: "商户订单号",
             dataIndex: "merchantOrderNo",
             width: 250,
-            render: (value: string) => (
-                <Typography.Text className="font-mono text-xs" copyable>
-                    {value}
-                </Typography.Text>
-            ),
+            render: (value: string) =>
+                value ? (
+                    <Typography.Text className="break-all font-mono text-xs" copyable>
+                        {value}
+                    </Typography.Text>
+                ) : (
+                    "—"
+                ),
         },
         {
             title: "渠道交易号",
@@ -708,7 +714,7 @@ export default function AdminPaymentsPage() {
             width: 220,
             render: (value?: string) =>
                 value ? (
-                    <Typography.Text className="font-mono text-xs" copyable>
+                    <Typography.Text className="break-all font-mono text-xs" copyable>
                         {value}
                     </Typography.Text>
                 ) : (
@@ -783,10 +789,15 @@ export default function AdminPaymentsPage() {
                                         新增商品
                                     </Button>
                                 }
-                                table={{ rowKey: "id", loading, columns: productColumns, dataSource: products, pagination: false, scroll: { x: 820 } }}
+                                table={{ rowKey: "id", loading, columns: productColumns, dataSource: products.filter((p) => p.kind !== "membership"), pagination: false, scroll: { x: 820 } }}
                                 empty={<AdminTableEmpty title="还没有充值商品" />}
                             />
                         ),
+                    },
+                    {
+                        key: "membership",
+                        label: "会员卡",
+                        children: <MembershipCardsPanel products={products} loading={loading} defaultCurrency={defaultCurrency} reload={loadBase} />,
                     },
                     {
                         key: "orders",
@@ -874,7 +885,7 @@ export default function AdminPaymentsPage() {
                                     <Button type="primary" loading={runningBill} disabled={!billProviderId} onClick={() => void runReconciliation()}>
                                         执行对账
                                     </Button>
-                                    <span className="text-xs text-foreground/45">系统每天 10:15 后自动对账昨日账单；也可在此手动重跑最近三个月账单。</span>
+                                    <span className="text-xs text-foreground/45">每日 10:15 后核对昨日账单，并补跑近三个月内未完成的支付宝账单。</span>
                                 </div>
                                 <AdminDataTable
                                     toolbar={
@@ -939,6 +950,9 @@ export default function AdminPaymentsPage() {
                                 ["状态", <AdminStatusBadge {...(paymentOrderStatus[selectedOrder.status] || { label: selectedOrder.status, tone: "neutral" })} />],
                                 ["订单金额", formatPaymentAmount(selectedOrder.amountFen, selectedOrder.currency)],
                                 ["到账权益", paymentOrderGrantLabel(selectedOrder)],
+                                ...(selectedOrder.membershipStartsAt && selectedOrder.membershipEndsAt
+                                    ? [["会员权益时段", `${formatDateTime(selectedOrder.membershipStartsAt)} – ${formatDateTime(selectedOrder.membershipEndsAt)}`] as [string, string]]
+                                    : []),
                                 [
                                     "用户",
                                     selectedOrder.user ? (
@@ -1202,7 +1216,7 @@ export default function AdminPaymentsPage() {
                             entries={[
                                 ["账单日期", detailRun.billDate],
                                 ["支付渠道", providerNames[detailRun.providerId] || detailRun.providerId],
-                                ["执行状态", <AdminStatusBadge {...reconciliationStatus[detailRun.status]} />],
+                                ["执行状态", <AdminStatusBadge {...reconciliationStatus(detailRun)} />],
                                 ["开始时间", formatDateTime(detailRun.startedAt)],
                                 ["完成时间", detailRun.completedAt ? formatDateTime(detailRun.completedAt) : "—"],
                                 ["交易总数", detailRun.totalItems],
@@ -1214,7 +1228,7 @@ export default function AdminPaymentsPage() {
                         <section className="admin-record-section">
                             <h2>交易明细</h2>
                             {detailRun?.error ? (
-                                <Callout className="mb-4" tone="error" title="对账执行失败">
+                                <Callout className="mb-4" tone="error" title={detailRun.status === "running" ? "上次执行失败" : "本次对账未完成"}>
                                     {detailRun.error}
                                 </Callout>
                             ) : null}

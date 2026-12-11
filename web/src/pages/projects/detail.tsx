@@ -7,7 +7,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { WorkspacePage } from "@/components/layout/workspace-page";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
-import { dramaPromptTextChoice } from "@/lib/drama/model-choice";
+import { dramaTextModelFor } from "@/lib/drama/model-choice";
 import {
     approveDramaEpisode,
     scheduleDramaShotDeletion,
@@ -1212,7 +1212,7 @@ export default function DramaStudioPage() {
                                 reprocessing={reprocessSegment.isPending}
                                 onReprocess={(segment) => reprocessSegment.mutate(segment.index)}
                                 defaultVideoModel={production.settings.models.video}
-                                promptModel={dramaPromptTextChoice(production.settings.models)}
+                                promptModel={dramaTextModelFor(production.settings.models, "promptText")}
                                 videoResolution={production.settings.videoResolution}
                                 onOpenCast={(id) => openView("cast", { cast: id, assets: null, segment: null, shot: null })}
                                 onOpenAssets={() => openView("cast", { assets: "episodes", segment: null, shot: null })}

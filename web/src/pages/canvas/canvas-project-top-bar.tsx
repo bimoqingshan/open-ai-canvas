@@ -41,6 +41,7 @@ type CanvasProjectHeadingProps = {
     onImportLibTV: () => void;
     onImportTapNow: () => void;
     onImportJimeng: () => void;
+    onImportCanvas?: () => void;
     syncIcon?: ReactNode;
     onOpenSearch: () => void;
     /** kind=drama 表示关联的是自动制作短剧，链接回短剧制作台。 */
@@ -77,6 +78,7 @@ export function CanvasProjectHeading({
     onImportLibTV,
     onImportTapNow,
     onImportJimeng,
+    onImportCanvas,
     syncIcon,
     onOpenSearch,
     projectContext,
@@ -118,6 +120,7 @@ export function CanvasProjectHeading({
                                 { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: "删除当前画布", onClick: onDeleteProject },
                                 { key: "save", icon: <Save className="size-4" />, label: <MenuLabel text="保存" shortcut="⌘ S" />, onClick: () => void onSave() },
                                 { type: "divider" },
+                                ...(onImportCanvas ? [{ key: "canvas-zip", icon: <CopyPlus className="size-4" />, label: "导入画布 ZIP", onClick: onImportCanvas }] : []),
                                 { key: "import", icon: <Upload className="size-4" />, label: "导入素材", onClick: onImportImage },
                                 {
                                     key: "third-party-import",

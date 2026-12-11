@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
+/** Subscribe to breakpoint changes, including rotation and desktop window resizing. */
 export function useMediaQuery(query: string) {
-    const [matches, setMatches] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
-
-    useEffect(() => {
-        const media = window.matchMedia(query);
-        const update = () => setMatches(media.matches);
-        update();
-        media.addEventListener("change", update);
-        return () => media.removeEventListener("change", update);
-    }, [query]);
-
-    return matches;
+    const subscribe = useCallback(
+        (notify: () => void) => {
+            const media = window.matchMedia(query);
+            media.addEventListener("change", notify);
+            return () => media.removeEventListener("change", notify);
+        },
+        [query],
+    );
+    return useSyncExternalStore(
+        subscribe,
+        () => window.matchMedia(query).matches,
+        () => false,
+    );
 }

@@ -27,7 +27,7 @@ const { createRoot } = await import("react-dom/client");
 const { SegmentPromptRewrite } = await import("@/pages/projects/studio/segment-prompt-rewrite");
 const { rewriteDramaVideoPrompt } = await import("@/services/drama-prompt-rewrite");
 const tasks = await import("@/services/api/task-center");
-const { dramaPromptTextChoice } = await import("@/lib/drama/model-choice");
+const { dramaTextModelFor } = await import("@/lib/drama/model-choice");
 const { http } = await import("@/services/api/request");
 const { defaultConfig, createModelChannel, useConfigStore } = await import("@/stores/use-config-store");
 const channel = createModelChannel({ id: "text-channel", scope: "system", models: ["text-model"], modelCosts: [{ model: "text-model", capability: "text", billingMode: "fixed_request", unitPriceMicrocredits: 0 }] });
@@ -42,7 +42,7 @@ test.each([
     { name: "提示词模型跟随默认", text: { channelId: "saved-channel", modelKey: "saved-model" }, promptText: {}, selection: { model: "saved-model" }, providerConfig: { channelId: "saved-channel", model: "saved-model" } },
 ])("点击润色使用作品的模型（$name）", async ({ text, promptText, selection, providerConfig }) => {
     useConfigStore.setState({ config });
-    const savedModel = dramaPromptTextChoice({ text, promptText, image: {}, video: {} });
+    const savedModel = dramaTextModelFor({ text, promptText, image: {}, video: {} }, "promptText");
     const candidate = "参考图1从远景进入画面。";
     const post = spyOn(http, "post").mockResolvedValue(task);
     const get = spyOn(http, "get").mockResolvedValue(completed(candidate));

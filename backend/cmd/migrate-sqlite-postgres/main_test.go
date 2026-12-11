@@ -106,6 +106,43 @@ func TestDramaSettingsPresetMigration(t *testing.T) {
 	t.Fatal("settings preset migration not registered")
 }
 
+func TestTaskResourceReferencesMigration(t *testing.T) {
+	open := func() *gorm.DB {
+		t.Helper()
+		db, err := database.Open(database.Config{Driver: "sqlite", DSN: t.TempDir() + "/task-refs.db"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := db.AutoMigrate(&model.Task{}, &model.TaskResourceReference{}); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	source, target := open(), open()
+	task := model.Task{ID: "task", UserID: "owner", ResourceReferencesIndexed: true}
+	if err := source.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	references := []model.TaskResourceReference{
+		{TaskID: task.ID, ResourceID: "shared", Role: model.TaskResourceInput},
+		{TaskID: task.ID, ResourceID: "shared", Role: model.TaskResourceResult},
+	}
+	if err := source.Create(&references).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrateTable[model.Task]("tasks").run(source, target, true); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := migrateTable[model.TaskResourceReference]("task_resource_references").run(source, target, true); err != nil || count != len(references) {
+		t.Fatalf("task resource reference copy: %d rows, %v", count, err)
+	}
+}
+
 func TestMigrationDependencyOrder(t *testing.T) {
 	positions := make(map[string]int)
 	for i, migration := range migrations() {
@@ -125,6 +162,9 @@ func TestMigrationDependencyOrder(t *testing.T) {
 		{"users", "linghua_community_process_views"},
 		{"linghua_community_works", "linghua_community_work_likes"},
 		{"linghua_community_works", "linghua_community_process_views"},
+		{"resource_objects", "resources"},
+		{"resource_objects", "resource_object_pins"},
+		{"canvas_transfer_exports", "canvas_transfer_imports"},
 	} {
 		parent, parentFound := positions[dependency[0]]
 		child, childFound := positions[dependency[1]]

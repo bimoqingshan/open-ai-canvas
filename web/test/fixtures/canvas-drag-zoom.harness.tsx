@@ -101,7 +101,7 @@ test("多选工具栏和连线菜单随实时视口移动，手势回调不读�
 });
 
 function touchPointer(type: string, point: { x: number; y: number }, pointerId = 1) {
-    const event = new dom.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y, pointerId });
+    const event = new dom.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y, pointerId, isPrimary: pointerId === 1 });
     Object.defineProperty(event, "pointerType", { value: "touch" });
     return event;
 }
