@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { appearanceLogoURL, normalizePublicAppearance } from "../src/stores/use-appearance-store";
+import { appearanceFaviconURL, appearanceLogoURL, normalizePublicAppearance } from "../src/stores/use-appearance-store";
 import { moduleGroupSource } from "./helpers/module-group-source";
 
 test("initial HTML exposes crawlable default metadata before the public appearance is resolved", async () => {
@@ -69,6 +69,21 @@ test("appearance selects theme logos and falls back to the single configured log
     expect(appearanceLogoURL(single, "light")).toBe(single.logoUrl);
     expect(appearanceLogoURL(single, "dark")).toBe(single.logoUrl);
     expect(single.logoFrameEnabled).toBe(true);
+});
+
+test("default favicon follows the color scheme until a logo is configured", () => {
+    const defaults = normalizePublicAppearance({});
+    expect(appearanceFaviconURL(defaults, "light")).toBe("/favicon-light.png");
+    expect(appearanceFaviconURL(defaults, "dark")).toBe("/favicon-dark.png");
+
+    const configured = normalizePublicAppearance({
+        logoConfigured: true,
+        darkLogoConfigured: true,
+        logoUrl: "/api/public/appearance/assets/logo?v=dual",
+        darkLogoUrl: "/api/public/appearance/assets/logo-dark?v=dual",
+    });
+    expect(appearanceFaviconURL(configured, "light")).toContain("/logo?");
+    expect(appearanceFaviconURL(configured, "dark")).toContain("/logo-dark?");
 });
 
 test("auth scene consumes resolved appearance instead of hardcoded media constants", async () => {

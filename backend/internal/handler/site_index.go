@@ -27,6 +27,8 @@ const (
 	defaultSiteTitle       = "影策"
 	defaultSiteDescription = "影策，面向 AI 影视与短剧创作的工作台。"
 	defaultSiteIcon        = "/favicon.ico"
+	defaultSiteLightIcon   = "/favicon-light.png"
+	defaultSiteDarkIcon    = "/favicon-dark.png"
 	defaultSiteTouchIcon   = "/apple-touch-icon.png"
 )
 
@@ -130,15 +132,16 @@ func replaceSiteMetadata(body []byte, block string) []byte {
 }
 
 type siteMetadata struct {
-	title       string
-	description string
-	keywords    string
-	siteName    string
-	canonical   string
-	iconURL     string
-	touchIcon   string
-	themeColor  string
-	imageURL    string
+	title          string
+	description    string
+	keywords       string
+	siteName       string
+	canonical      string
+	logoConfigured bool
+	iconURL        string
+	touchIcon      string
+	themeColor     string
+	imageURL       string
 }
 
 func renderSiteMetadata(origin string, path string, appearance *service.PublicAppearanceSetting) string {
@@ -166,6 +169,7 @@ func renderSiteMetadata(origin string, path string, appearance *service.PublicAp
 			// 图标走专用公开路径而不是 /api：robots.txt 屏蔽了 /api/，
 			// 爬虫不会去抓被 robots 规则排除的 favicon。
 			icon := "/brand-icon?v=" + strings.TrimSpace(appearance.Revision)
+			meta.logoConfigured = true
 			meta.iconURL = icon
 			meta.touchIcon = icon
 			meta.imageURL = joinSiteOrigin(origin, icon)
@@ -198,7 +202,13 @@ func renderSiteMetadata(origin string, path string, appearance *service.PublicAp
 	}
 	line(`<link rel="canonical" href="%s" />`, html.EscapeString(meta.canonical))
 	line(`<link rel="sitemap" type="application/xml" href="/sitemap.xml" />`)
-	line(`<link rel="icon" href="%s" />`, html.EscapeString(meta.iconURL))
+	if meta.logoConfigured {
+		line(`<link rel="icon" href="%s" />`, html.EscapeString(meta.iconURL))
+	} else {
+		line(`<link rel="icon" href="%s" sizes="any" />`, html.EscapeString(meta.iconURL))
+		line(`<link rel="icon" href="%s" type="image/png" media="(prefers-color-scheme: light)" />`, defaultSiteLightIcon)
+		line(`<link rel="icon" href="%s" type="image/png" media="(prefers-color-scheme: dark)" />`, defaultSiteDarkIcon)
+	}
 	line(`<link rel="apple-touch-icon" href="%s" />`, html.EscapeString(meta.touchIcon))
 	line(`<title>%s</title>`, html.EscapeString(meta.title))
 	return strings.TrimSuffix(builder.String(), "\n")

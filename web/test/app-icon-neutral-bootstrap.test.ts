@@ -15,8 +15,9 @@ describe("app icon bootstrap", () => {
         expect(indexHtml).not.toContain('href="data:,"');
         expect(indexHtml).toContain("<!--site-metadata:start-->");
         expect(indexHtml).toContain("<!--site-metadata:end-->");
-        expect(indexHtml).toContain('<link rel="icon" href="/favicon.ico"');
-        expect(indexHtml).toContain('<link rel="icon" href="/favicon-32x32.png" type="image/png"');
+        expect(indexHtml).toContain('<link rel="icon" href="/favicon.ico" sizes="any" />');
+        expect(indexHtml).toContain('<link rel="icon" href="/favicon-light.png" type="image/png" media="(prefers-color-scheme: light)" />');
+        expect(indexHtml).toContain('<link rel="icon" href="/favicon-dark.png" type="image/png" media="(prefers-color-scheme: dark)" />');
         expect(indexHtml).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png" />');
     });
 
@@ -25,9 +26,11 @@ describe("app icon bootstrap", () => {
     });
 
     test("the appearance store keeps writing the configured brand icon", () => {
-        expect(appearanceStore).toContain('link[rel~="icon"]');
-        expect(appearanceStore).toContain("favicon.href = appearanceLogoURL(");
+        expect(appearanceStore).toContain("querySelectorAll<HTMLLinkElement>('link[rel~=\"icon\"]')");
+        expect(appearanceStore).toContain("favicon.href = appearanceFaviconURL(");
         expect(appearanceStore).toContain('favicon.removeAttribute("type")');
         expect(appearanceStore).toContain('favicon.removeAttribute("sizes")');
+        expect(appearanceStore).toContain('favicon.removeAttribute("media")');
+        expect(appearanceStore).toContain("duplicate.remove()");
     });
 });

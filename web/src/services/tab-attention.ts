@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { appearanceLogoURL, applyAppearanceMetadata, useAppearanceStore } from "@/stores/use-appearance-store";
+import { appearanceFaviconURL, applyAppearanceMetadata, useAppearanceStore } from "@/stores/use-appearance-store";
 import { useDocumentTitleStore } from "@/stores/use-document-title-store";
 
 let unseenCount = 0;
@@ -38,7 +38,7 @@ function ensureVisibilityListener() {
 async function applyFaviconBadge() {
     const request = ++badgeRequest;
     const appearance = useAppearanceStore.getState().appearance;
-    const source = appearanceLogoURL(appearance, document.documentElement.classList.contains("dark") ? "dark" : "light");
+    const source = appearanceFaviconURL(appearance, document.documentElement.classList.contains("dark") ? "dark" : "light");
     try {
         const href = await faviconWithBadge(source, badgeColor());
         const favicon = document.querySelector<HTMLLinkElement>('link[rel~="icon"]');

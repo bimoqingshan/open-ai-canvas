@@ -39,6 +39,9 @@ export const DEFAULT_PUBLIC_APPEARANCE: PublicAppearance = {
     revision: "builtin",
 };
 
+const DEFAULT_FAVICON_LIGHT = "/favicon-light.png";
+const DEFAULT_FAVICON_DARK = "/favicon-dark.png";
+
 type AppearanceStore = {
     appearance: PublicAppearance;
     resolved: boolean;
@@ -142,17 +145,34 @@ export function applyAppearanceMetadata(appearance: PublicAppearance, targetDocu
     setMeta(targetDocument, "name", "twitter:description", appearance.seoDescription);
     const mode = targetDocument.documentElement.classList.contains("dark") ? "dark" : "light";
     setMeta(targetDocument, "name", "theme-color", appearance.activeSkin.tokens[mode].canvas);
-    let favicon = targetDocument.querySelector<HTMLLinkElement>('link[rel~="icon"]');
+    const favicons = Array.from(targetDocument.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'));
+    let favicon = favicons.shift();
     if (!favicon) {
         favicon = targetDocument.createElement("link");
-        favicon.rel = "icon";
         targetDocument.head.appendChild(favicon);
     }
-    favicon.href = appearanceLogoURL(appearance, targetDocument.documentElement.classList.contains("dark") ? "dark" : "light");
+    favicon.rel = "icon";
+    favicon.href = appearanceFaviconURL(appearance, mode);
     // 后台配置的 Logo 可能是 PNG / WebP / SVG，服务端写的 type、sizes 不再适用，
     // 留着会让浏览器按错误的格式声明挑图。图标本身已由服务端按外观渲染。
     favicon.removeAttribute("type");
     favicon.removeAttribute("sizes");
+    favicon.removeAttribute("media");
+    // 静态模板里的多尺寸回退会让 Chrome 继续选中旧图标，配置完成后只保留当前图标。
+    for (const duplicate of favicons) duplicate.remove();
+
+    if (appearance.logoConfigured) {
+        let touchIcon = targetDocument.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+        if (!touchIcon) {
+            touchIcon = targetDocument.createElement("link");
+            touchIcon.rel = "apple-touch-icon";
+            targetDocument.head.appendChild(touchIcon);
+        }
+        touchIcon.href = appearanceLogoURL(appearance, "light");
+        touchIcon.removeAttribute("type");
+        touchIcon.removeAttribute("sizes");
+        touchIcon.removeAttribute("media");
+    }
 
     const location = targetDocument.defaultView?.location;
     if (location && (location.protocol === "http:" || location.protocol === "https:")) {
@@ -182,6 +202,11 @@ function setMeta(targetDocument: Document, attribute: "name" | "property", key: 
 
 export function appearanceLogoURL(appearance: PublicAppearance, theme: "light" | "dark") {
     return theme === "dark" ? appearance.darkLogoUrl || appearance.logoUrl : appearance.logoUrl || appearance.darkLogoUrl;
+}
+
+export function appearanceFaviconURL(appearance: PublicAppearance, theme: "light" | "dark") {
+    if (!appearance.logoConfigured) return theme === "dark" ? DEFAULT_FAVICON_DARK : DEFAULT_FAVICON_LIGHT;
+    return appearanceLogoURL(appearance, theme);
 }
 
 export function brandStudioLabel(appearance: PublicAppearance) {

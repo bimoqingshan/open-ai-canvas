@@ -13,7 +13,9 @@ func TestRenderSiteMetadataDefaults(t *testing.T) {
 		`<title>影策</title>`,
 		`<meta name="description" content="影策，面向 AI 影视与短剧创作的工作台。" />`,
 		`<link rel="canonical" href="https://canvas.example/" />`,
-		`<link rel="icon" href="/favicon.ico" />`,
+		`<link rel="icon" href="/favicon.ico" sizes="any" />`,
+		`<link rel="icon" href="/favicon-light.png" type="image/png" media="(prefers-color-scheme: light)" />`,
+		`<link rel="icon" href="/favicon-dark.png" type="image/png" media="(prefers-color-scheme: dark)" />`,
 		`<link rel="apple-touch-icon" href="/apple-touch-icon.png" />`,
 	} {
 		if !strings.Contains(block, want) {
@@ -55,6 +57,9 @@ func TestRenderSiteMetadataUsesConfiguredAppearance(t *testing.T) {
 	}
 	if strings.Contains(block, "影策") {
 		t.Fatalf("configured metadata leaked the built-in brand:\n%s", block)
+	}
+	if strings.Contains(block, "favicon-light.png") || strings.Contains(block, "favicon-dark.png") {
+		t.Fatalf("configured metadata must not mix in static theme icons:\n%s", block)
 	}
 }
 
