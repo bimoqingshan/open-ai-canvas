@@ -2551,7 +2551,7 @@ func TestNewAPIChannel1VideoBodyMapsFramesAndReferences(t *testing.T) {
 		}
 	}
 	parameters := body["parameters"].(map[string]any)
-	if parameters["resolution"] != "1080P" || parameters["ratio"] != "9:16" || parameters["duration"] != float64(15) || parameters["watermark"] != true {
+	if parameters["resolution"] != "1080P" || parameters["ratio"] != "adaptive" || parameters["duration"] != float64(15) || parameters["watermark"] != true || parameters["prompt_extend"] != false {
 		t.Fatalf("parameters = %#v", parameters)
 	}
 }
