@@ -40,8 +40,8 @@ export function CommunityWorkCard({ work, basePath = "/community", onOpen, onVie
                         <span>{t("create.home.coverUnavailable")}</span>
                     </div>
                 ) : null}
-                <img className={coverFailed ? "is-failed" : undefined} src={work.coverUrl} alt="" loading="lazy" onError={() => setCoverFailed(true)} />
-                <video ref={videoRef} src={work.videoUrl} muted loop playsInline preload="none" aria-hidden="true" onError={() => setHovered(false)} />
+                <img className={coverFailed ? "is-failed" : undefined} src={work.coverUrl} alt="" loading="lazy" draggable={false} onError={() => setCoverFailed(true)} />
+                <video ref={videoRef} src={work.videoUrl} muted loop playsInline preload="none" aria-hidden="true" draggable={false} controlsList="nodownload" onError={() => setHovered(false)} />
                 <div className="community-work-card__cover-shade" />
             </div>
             <div className="community-work-card__body">
@@ -59,7 +59,7 @@ export function CommunityWorkCard({ work, basePath = "/community", onOpen, onVie
     );
 
     return (
-        <article className={`community-work-card${hovered ? " is-hovered" : ""}`} onMouseEnter={showPreview} onMouseLeave={hidePreview}>
+        <article className={`community-work-card${hovered ? " is-hovered" : ""}`} onMouseEnter={showPreview} onMouseLeave={hidePreview} onContextMenu={(event) => event.preventDefault()}>
             {onOpen ? (
                 <button type="button" className="community-work-card__link community-work-card__open" aria-label={t("create.home.openWork", { title: work.title })} aria-haspopup="dialog" onClick={() => onOpen(work)}>
                     {cardContent}

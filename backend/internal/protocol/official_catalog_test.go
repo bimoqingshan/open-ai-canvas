@@ -468,12 +468,13 @@ func TestOfficialVideoProfilesPreserveExplicitMediaRoles(t *testing.T) {
 			packageName: "newapi-media-task-v1.yingce-plugin", providerID: "newapi-channel-1", model: "minimax-h3", resolution: "720P",
 			assert: func(t *testing.T, spec RequestSpec) {
 				body := manifestTestBody(t, spec)
+				parameters, _ := body["parameters"].(map[string]any)
 				input, _ := body["input"].(map[string]any)
 				media, _ := input["media"].([]any)
 				first, _ := media[0].(map[string]any)
 				last, _ := media[1].(map[string]any)
-				if first["type"] != "first_frame" || last["type"] != "last_frame" {
-					t.Fatalf("NewAPI media = %#v", media)
+				if first["type"] != "first_frame" || last["type"] != "last_frame" || parameters["ratio"] != "adaptive" {
+					t.Fatalf("NewAPI keyframe payload = %#v", body)
 				}
 			},
 		},
@@ -514,6 +515,53 @@ func TestOfficialVideoProfilesPreserveExplicitMediaRoles(t *testing.T) {
 				t.Fatal(err)
 			}
 			test.assert(t, spec)
+		})
+	}
+}
+
+func TestOfficialNewAPIMediaTaskRatioForFrames(t *testing.T) {
+	adapter := officialPackageAdapter(t, "newapi-media-task-v1.yingce-plugin", "newapi-channel-1")
+	for _, test := range []struct {
+		name   string
+		images []MediaReference
+		want   string
+	}{
+		{
+			name:   "first frame",
+			images: []MediaReference{{URL: "https://cdn.example/first.png", Role: "first_frame"}},
+			want:   "adaptive",
+		},
+		{
+			name:   "last frame",
+			images: []MediaReference{{URL: "https://cdn.example/last.png", Role: "last_frame"}},
+			want:   "adaptive",
+		},
+		{
+			name: "keyframes",
+			images: []MediaReference{
+				{URL: "https://cdn.example/first.png", Role: "first_frame", Order: 1},
+				{URL: "https://cdn.example/last.png", Role: "last_frame", Order: 2},
+			},
+			want: "adaptive",
+		},
+		{
+			name:   "reference image",
+			images: []MediaReference{{URL: "https://cdn.example/reference.png", Role: "reference_image"}},
+			want:   "16:9",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			create, err := adapter.BuildCreate(context.Background(), RequestContext{Request: GenerationRequest{
+				Model: "minimax-h3", AspectRatio: "16:9", Images: test.images,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := manifestTestBody(t, create)
+			parameters, _ := body["parameters"].(map[string]any)
+			if parameters["ratio"] != test.want {
+				t.Fatalf("ratio = %#v, want %q", parameters["ratio"], test.want)
+			}
 		})
 	}
 }

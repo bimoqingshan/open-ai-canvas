@@ -3,7 +3,7 @@ import { Check, CircleAlert, Coins, Crown, FolderOpen, Gift, HardDrive, ShieldCh
 import { MembershipSchedule } from "@/components/payment/membership";
 import type { MembershipStatus } from "@/services/api/membership";
 import { paymentOrderGrantLabel } from "@/lib/payment-order-grant";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import { PaymentBrandIcon } from "@/components/payment-brand-icons";
@@ -225,7 +225,7 @@ export function WalletTopupPanel({
     usdCnyRate,
     focusKind,
     focusToken,
-    selectedProduct,
+    selectedProduct: requestedProduct,
     onSelectProduct,
     selectedOptionKey,
     onSelectOption,
@@ -244,7 +244,7 @@ export function WalletTopupPanel({
     paymentOptions: PaymentOption[];
     /** 1 USD 兑换的 CNY，用于预估跨币种渠道的实付金额。 */
     usdCnyRate?: string;
-    /** 从容量入口进入时滚动到对应分组；focusToken 变化时重新定位。 */
+    /** 从外部入口进入时切换到对应分类；focusToken 变化时重新定位。 */
     focusKind?: TopupProductKind;
     focusToken?: number;
     selectedProduct?: TopupProduct;
@@ -260,42 +260,27 @@ export function WalletTopupPanel({
     onCleanAssets: () => void;
 }) {
     const { t } = useTranslation();
-    const groupsRef = useRef<HTMLDivElement>(null);
     const byKind: Record<TopupProductKind, TopupProduct[]> = {
         membership: products.filter((item) => item.kind === "membership").sort((a, b) => (a.membershipDays ?? a.sortOrder) - (b.membershipDays ?? b.sortOrder)),
         credits: products.filter((item) => item.kind === "credits"),
         storage: products.filter((item) => item.kind === "storage"),
     };
-    const [activeKind, setActiveKind] = useState<TopupProductKind>(focusKind || "credits");
+    const [requestedKind, setRequestedKind] = useState<TopupProductKind>(focusKind || "credits");
+    const kinds = (["credits", "storage", "membership"] as const).filter((kind) => byKind[kind].length || kind === "storage" || (kind === "membership" && (membership?.periods.length || membershipError)));
+    const activeKind = loading || kinds.includes(requestedKind) ? requestedKind : (kinds[0] ?? "storage");
+    const activeProducts = byKind[activeKind];
+    const selectedProduct = requestedProduct?.kind === activeKind ? requestedProduct : undefined;
+    const selectedProductId = selectedProduct?.id;
+    const defaultProductId = activeProducts.find((item) => item.canPurchase)?.id || "";
 
     useEffect(() => {
-        if (focusKind) setActiveKind(focusKind);
+        if (focusKind) setRequestedKind(focusKind);
     }, [focusKind, focusToken]);
 
     useEffect(() => {
-        if (loading || byKind[activeKind].length || activeKind === "storage" || (activeKind === "membership" && (membership?.periods.length || membershipError))) return;
-        setActiveKind(byKind.credits.length ? "credits" : "storage");
-    }, [loading, products, activeKind, membership, membershipError]);
+        if (!loading && !selectedProductId) onSelectProduct(defaultProductId);
+    }, [defaultProductId, loading, onSelectProduct, selectedProductId]);
 
-    useEffect(() => {
-        if (selectedProduct?.kind === activeKind) return;
-        const next = products.find((item) => item.kind === activeKind && item.canPurchase) || products.find((item) => item.kind === activeKind);
-        onSelectProduct(next?.id || "");
-    }, [activeKind, onSelectProduct, products, selectedProduct?.kind]);
-
-    useEffect(() => {
-        if (loading || !focusKind) return;
-        const container = groupsRef.current;
-        const target = container?.querySelector<HTMLElement>(`[data-topup-kind="${focusKind}"]`);
-        if (!container || !target) return;
-        // 只滚动分组列表本身。scrollIntoView 会连带滚动 overflow: hidden 的祖先（弹窗外壳、内容区），
-        // 把页头和页签推出可视区且无法滚回。
-        const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-        container.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    }, [loading, focusKind, focusToken]);
-
-    // 只展示有商品的分类；存储分类即使没有商品也展示容量信息，便于用户先清理。
-    const kinds = (["credits", "storage", "membership"] as const).filter((kind) => byKind[kind].length || kind === "storage" || (kind === "membership" && (membership?.periods.length || membershipError)));
     if (loading) {
         return (
             <div className="workspace-wallet-content wallet-topup">
@@ -324,33 +309,26 @@ export function WalletTopupPanel({
                             type="button"
                             role="tab"
                             aria-selected={activeKind === kind}
-                            onClick={() => {
-                                setActiveKind(kind);
-                                const next = products.find((item) => item.kind === kind && item.canPurchase);
-                                onSelectProduct(next?.id || "");
-                            }}
+                            onClick={() => setRequestedKind(kind)}
                         >
                             <span>{t(`${KIND_META[kind].key}.group`)}</span>
                         </button>
                     );
                 })}
             </div>
-            <div ref={groupsRef} className="wallet-topup-groups">
-                {kinds.map((kind) => (
-                    <TopupGroup
-                        key={kind}
-                        kind={kind}
-                        products={byKind[kind]}
-                        selectedProductId={selectedProduct?.id || ""}
-                        onSelectProduct={onSelectProduct}
-                        belowCards={kind === "membership" && (membershipError ? <p role="alert">{membershipError}</p> : membership && <MembershipSchedule state={membership} selected={selectedProduct} />)}
-                    >
-                        {kind === "storage" ? <StorageSummary usage={storageUsage} grants={storageGrants} onCleanAssets={onCleanAssets} /> : null}
-                    </TopupGroup>
-                ))}
+            <div key={activeKind} className="wallet-topup-groups">
+                <TopupGroup
+                    kind={activeKind}
+                    products={activeProducts}
+                    selectedProductId={selectedProductId || ""}
+                    onSelectProduct={onSelectProduct}
+                    belowCards={activeKind === "membership" && (membershipError ? <p role="alert">{membershipError}</p> : membership && <MembershipSchedule state={membership} selected={selectedProduct} />)}
+                >
+                    {activeKind === "storage" ? <StorageSummary usage={storageUsage} grants={storageGrants} onCleanAssets={onCleanAssets} /> : null}
+                </TopupGroup>
             </div>
 
-            {products.length ? (
+            {activeProducts.length ? (
                 <footer className="wallet-topup-checkout">
                     <div className={cn("wallet-topup-checkout-summary", selectedProduct && `is-${selectedProduct.kind}`)}>
                         {selectedProduct && SelectedIcon ? (
@@ -411,7 +389,7 @@ export function WalletTopupPanel({
                         {t("account.wallet.topup.payNow")}
                     </Button>
                 </footer>
-            ) : (
+            ) : !products.length ? (
                 <div className="workspace-wallet-inline-state">
                     <CircleAlert />
                     <div>
@@ -419,7 +397,7 @@ export function WalletTopupPanel({
                         <span>{t("account.wallet.topup.unavailableDescription")}</span>
                     </div>
                 </div>
-            )}
+            ) : null}
         </div>
     );
 }

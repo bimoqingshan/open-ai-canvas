@@ -105,7 +105,14 @@ async function renderWallet() {
         const response = (data: unknown) => ({ status: 200, statusText: "OK", headers: {}, config: request, data: { code: 0, data } });
         switch (request.url) {
             case "/payments/products":
-                return response({ products: [product, { ...product, id: "credits", kind: "credits", name: "积分补充" }, { ...product, id: "membership-week", name: "周卡", membershipDays: 7, creditsMicrocredits: 0 }] });
+                return response({
+                    products: [
+                        product,
+                        { ...product, id: "credits", kind: "credits", name: "积分补充" },
+                        { ...product, id: "storage", kind: "storage", name: "扩容包", creditsMicrocredits: 0, storageBytes: 10 * 1024 ** 3, storageDurationDays: 30 },
+                        { ...product, id: "membership-week", name: "周卡", membershipDays: 7, creditsMicrocredits: 0 },
+                    ],
+                });
             case "/payments/membership":
                 return response({
                     salesEnabled: true,
@@ -181,8 +188,14 @@ test("wallet shows the queued switch and sends the displayed membership offer to
         await act(async () => {
             await new Promise((resolve) => setTimeout(resolve, 20));
         });
-        expect([...document.querySelectorAll("[data-topup-kind] h3")].map((heading) => heading.textContent)).toEqual(["加油包套餐", "存储空间套餐", "会员卡"]);
-        await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".wallet-topup-category-nav button")].find((button) => button.textContent?.includes("会员卡"))?.click());
+        expect([...document.querySelectorAll(".wallet-topup-category-nav button")].map((tab) => tab.textContent)).toEqual(["加油包套餐", "存储空间套餐", "会员卡"]);
+        expect([...document.querySelectorAll("[data-topup-kind] h3")].map((heading) => heading.textContent)).toEqual(["加油包套餐"]);
+        expect(document.querySelector(".wallet-topup-checkout-summary strong")?.textContent).toBe("积分补充");
+        await clickButton("存储空间套餐");
+        expect([...document.querySelectorAll("[data-topup-kind] h3")].map((heading) => heading.textContent)).toEqual(["存储空间套餐"]);
+        expect(document.querySelector(".wallet-topup-checkout-summary strong")?.textContent).toBe("扩容包");
+        await clickButton("会员卡");
+        expect([...document.querySelectorAll("[data-topup-kind] h3")].map((heading) => heading.textContent)).toEqual(["会员卡"]);
         await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
         const month = document.querySelector<HTMLButtonElement>('[data-plan="membership-month"]')!;
         const week = document.querySelector<HTMLButtonElement>('[data-plan="membership-week"]')!;
@@ -196,6 +209,8 @@ test("wallet shows the queued switch and sends the displayed membership offer to
         expect(week.className).toContain("wallet-membership-card");
         expect(week.disabled).toBe(false);
         expect(document.querySelector(".wallet-topup-checkout-summary")?.textContent).not.toContain("赠 0");
+        await clickButton("会员卡");
+        expect(week.getAttribute("aria-pressed")).toBe("true");
         await act(async () => month.click());
         expect(month.disabled).toBe(false);
         expect(document.body.textContent).toContain("全部会员时段结束后恢复分组 partner");

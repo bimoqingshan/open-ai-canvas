@@ -23,6 +23,7 @@ import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-i
 import { isValidGridSplit, layoutGridSplitCells } from "@/lib/canvas/canvas-grid-split";
 import { audioMetadata, buildSourceImageLayerNodeResult, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { commitProducedModel } from "@/lib/canvas/produced-model";
+import { resourceIdFromStorageKey } from "@/services/api/resources";
 import { findAvailableGenerationGroupPosition, imageGenerationChildPosition, imageGenerationGroupSize } from "@/lib/canvas/canvas-generation-layout";
 import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-submission";
 import { cancelIncompleteImageBatch, reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
@@ -379,7 +380,15 @@ export function useCanvasMediaTools({
             setExtractingVideoFramesNodeId(node.id);
             setFrameDialogNodeId(null);
             try {
-                const storedBlob = node.metadata?.storageKey ? await getMediaBlob(node.metadata.storageKey).catch(() => null) : null;
+                const storageKey = node.metadata?.storageKey;
+                const resourceId = resourceIdFromStorageKey(storageKey);
+                const storedBlob = storageKey
+                    ? await getMediaBlob(storageKey).catch((error) => {
+                          if (resourceId) throw error;
+                          return null;
+                      })
+                    : null;
+                if (resourceId && !storedBlob) throw new Error("历史版本关联的视频资源不可用，无法提取画面");
                 progress.update(translate("canvasPage.mediaTools.drawingFrames"), 2);
                 const captured = await captureVideoFrames(storedBlob || content, params.timesMs);
                 const uploadedFrames = [];

@@ -1,10 +1,10 @@
-# 米粒 BD Seedance2.5 接口
+# 米粒 Seedance2.5 接口
 
 ## 配置
 
 - 插件 ID / Provider ID：`mili-bd-seedance25`。
 - 能力：`video`；认证配置字段：`apiKey`。
-- 服务地址固定为 `https://miliapi.com`，请求路径包含 `/v1`。
+- 默认服务地址为 `https://api.miliapi.com`，请求路径包含 `/v1`。
 - 请求使用 `Authorization: Bearer <API_KEY>`。密钥由宿主注入，不进入插件包、URL、请求 JSON 或日志。
 - 请求使用宿主为每笔创建任务生成的 `Idempotency-Key`。声明式运行时会在有限的网络、429 和临时 5xx 情况下复用同一键重试。
 
@@ -31,12 +31,16 @@
 | --- | --- | --- |
 | `model` | `model` | 可选，不限制模型名称并原样传给上游；未指定时默认为 `bd-seedance2.5`。上游是否支持该名称由米粒接口决定。 |
 | `prompt` | `prompt` | 必填，1-45000 个字符；可用 `@图片1`、`@视频1`、`@音频1` 引用同类素材。 |
-| `duration` | `seconds` | 未指定时为 30；纯文字或不超过 9 张图片时 4-30 秒，含音视频或超过 9 张图片时 5-30 秒。 |
-| `aspectRatio` | `ratio` | `auto`、`16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`；默认 `auto`。 |
-| `resolution` | `resolution` | 仅支持 `720p`，未指定时使用 `720p`。 |
+| `duration` | `seconds` | `nv-seedance2.5-02` 为 4–30 秒，默认 5 秒。BD 默认 30 秒，纯文字或不超过 9 张图片时为 4–30 秒，含音视频或超过 9 张图片时为 5–30 秒。 |
+| `aspectRatio` | `ratio` | 两个模型都支持 `16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`。NV 默认为 `16:9`，BD 默认为 `auto`。 |
+| `resolution` | `resolution` | 按渠道配置发送所选值。可配置 `480p`、`720p`、`1080p`、`4k` 等档位。没有提供值时省略该字段，由米粒决定默认值。 |
 | `images` | `images` | 最多 30 项。每项可为 `url` 或 Base64 `data`，也可带 `name`。 |
-| `videos` | `videos` | 最多 10 项；总素材最多 30 项。 |
-| `audios` | `audios` | 最多 10 项；总素材最多 30 项。 |
+| `videos` | `videos` | 最多 10 项。 |
+| `audios` | `audios` | 最多 10 项。 |
+
+在渠道模型配置中选择此插件的 `2.1.1` 版本，在「输出分辨率」中添加上游接受的档位。插件将配置值原样传给上游，包括大小写。米粒决定该模型接受的档位和计费方式。[米粒接口文档](https://www.miliapi.com/docs)
+
+NV 的参考素材合计最多 50 项，参考音频需要搭配图片或视频。NV 按请求的输出秒数和分辨率计费，参考视频按其实际总时长和所选分辨率另计。BD 的参考素材合计最多 30 项。
 
 Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 URL 或 Base64 应提供真实后缀的 `name`，例如 `reference.png`。米粒支持公开 HTTP(S) 直链和 Base64；不要把内部素材 ID 当作 URL。
 
@@ -65,10 +69,10 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
 {
   "apiVersion": "yingce.plugin/v2",
   "id": "mili-bd-seedance25",
-  "name": "米粒 BD Seedance2.5",
-  "version": "2.0.0",
+  "name": "米粒 Seedance2.5",
+  "version": "2.1.1",
   "author": "影策",
-  "description": "米粒 bd-seedance2.5 视频生成插件，支持文字和多模态参考素材。",
+  "description": "米粒 Seedance2.5 视频生成插件，支持 bd-seedance2.5 和 nv-seedance2.5-02 的文字和多模态参考素材。",
   "permissions": [
     "generation.run",
     "media.read"
@@ -87,7 +91,7 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
     "providers": [
       {
         "id": "mili-bd-seedance25",
-        "label": "米粒 BD Seedance2.5",
+        "label": "米粒 Seedance2.5",
         "capabilities": [
           "video"
         ],
@@ -98,7 +102,7 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
           "creation",
           "agent"
         ],
-        "baseUrl": "https://miliapi.com",
+        "baseUrl": "https://api.miliapi.com",
         "idempotentCreate": true,
         "auth": {
           "type": "bearer",
@@ -123,7 +127,7 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
             "name": "duration",
             "type": "integer",
             "mapping": "seconds",
-            "description": "输出秒数；纯文字或不超过 9 张图片时 4-30 秒，含音视频或超过 9 张图片时 5-30 秒。"
+            "description": "输出秒数。NV 为 4-30 秒，默认 5 秒。BD 默认 30 秒，含音视频或超过 9 张图片时最短 5 秒。"
           },
           {
             "name": "aspectRatio",
@@ -138,16 +142,19 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
               "3:4",
               "21:9"
             ],
-            "description": "画幅比例，默认 auto。"
+            "description": "画幅比例。BD 默认 auto，NV 默认 16:9。"
           },
           {
             "name": "resolution",
             "type": "string",
             "mapping": "resolution",
             "values": [
-              "720p"
+              "480p",
+              "720p",
+              "1080p",
+              "4k"
             ],
-            "description": "固定为 720p。"
+            "description": "渠道可配置输出档位，所选值原样传给米粒。未提供时由米粒决定。"
           },
           {
             "name": "images",
@@ -166,6 +173,42 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
             "type": "media[]",
             "mapping": "audios",
             "description": "最多 10 段音频参考素材。"
+          }
+        ],
+        "requestBindings": [
+          {
+            "name": "nvModel",
+            "value": {
+              "$eq": [
+                {
+                  "$ref": "request.model"
+                },
+                "nv-seedance2.5-02"
+              ]
+            }
+          },
+          {
+            "name": "ratio",
+            "value": {
+              "$coalesce": [
+                {
+                  "$lower": {
+                    "$trim": {
+                      "$ref": "request.aspectRatio"
+                    }
+                  }
+                },
+                {
+                  "$if": {
+                    "condition": {
+                      "$ref": "bindings.nvModel"
+                    },
+                    "then": "16:9",
+                    "else": "auto"
+                  }
+                }
+              ]
+            }
           }
         ],
         "validations": [
@@ -231,11 +274,14 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
                 }
               ]
             },
-            "message": "米粒纯文字或少量图片时长应为 4-30 秒"
+            "message": "米粒视频时长应为 4-30 秒"
           },
           {
             "assert": {
               "$or": [
+                {
+                  "$ref": "bindings.nvModel"
+                },
                 {
                   "$and": [
                     {
@@ -304,7 +350,7 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
                 }
               ]
             },
-            "message": "含音视频或超过 9 张图片时，米粒时长应为 5-30 秒"
+            "message": "该米粒型号含音视频或超过 9 张图片时，时长应为 5-30 秒"
           },
           {
             "assert": {
@@ -367,47 +413,24 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
                     }
                   ]
                 },
-                30
+                {
+                  "$if": {
+                    "condition": {
+                      "$ref": "bindings.nvModel"
+                    },
+                    "then": 50,
+                    "else": 30
+                  }
+                }
               ]
             },
-            "message": "米粒混合参考素材总数不能超过 30 个"
+            "message": "混合参考素材总数超出米粒型号限制（NV 50 个，BD 30 个）"
           },
           {
             "assert": {
               "$in": [
                 {
-                  "$lower": {
-                    "$trim": {
-                      "$coalesce": [
-                        {
-                          "$ref": "request.resolution"
-                        },
-                        "720p"
-                      ]
-                    }
-                  }
-                },
-                [
-                  "720p"
-                ]
-              ]
-            },
-            "message": "米粒仅支持 720p"
-          },
-          {
-            "assert": {
-              "$in": [
-                {
-                  "$lower": {
-                    "$trim": {
-                      "$coalesce": [
-                        {
-                          "$ref": "request.aspectRatio"
-                        },
-                        "auto"
-                      ]
-                    }
-                  }
+                  "$ref": "bindings.ratio"
                 },
                 [
                   "auto",
@@ -421,6 +444,26 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
               ]
             },
             "message": "米粒画幅仅支持 auto、16:9、9:16、1:1、4:3、3:4 或 21:9"
+          },
+          {
+            "assert": {
+              "$not": {
+                "$and": [
+                  {
+                    "$ref": "bindings.nvModel"
+                  },
+                  {
+                    "$eq": [
+                      {
+                        "$ref": "bindings.ratio"
+                      },
+                      "auto"
+                    ]
+                  }
+                ]
+              }
+            },
+            "message": "米粒 nv-seedance2.5-02 需要指定画幅比例"
           }
         ],
         "create": {
@@ -454,25 +497,28 @@ Base64 会从宿主的 data URL 中提取正文后写入 `data`。无扩展名 U
                     0
                   ]
                 },
-                "then": 30,
+                "then": {
+                  "$if": {
+                    "condition": {
+                      "$ref": "bindings.nvModel"
+                    },
+                    "then": 5,
+                    "else": 30
+                  }
+                },
                 "else": {
                   "$ref": "request.duration"
                 }
               }
             },
             "ratio": {
-              "$coalesce": [
-                {
-                  "$lower": {
-                    "$trim": {
-                      "$ref": "request.aspectRatio"
-                    }
-                  }
-                },
-                "auto"
-              ]
+              "$ref": "bindings.ratio"
             },
-            "resolution": "720p",
+            "resolution": {
+              "$omitEmpty": {
+                "$ref": "request.resolution"
+              }
+            },
             "images": {
               "$omitEmpty": {
                 "$map": {

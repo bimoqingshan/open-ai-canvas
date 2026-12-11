@@ -214,7 +214,7 @@ export default function StudioHomePage() {
 
                 <StudioHeroBanner brandName={brandName} config={homeCarousel} />
 
-                <section className="home-inspirations" aria-labelledby="home-inspirations-title">
+                <section className="home-inspirations" aria-labelledby="home-inspirations-title" onContextMenu={(event) => event.preventDefault()}>
                     <div className="home-section-heading">
                         <h2 id="home-inspirations-title">{t("create.home.communityTitle")}</h2>
                         <div className="home-section-heading__links">

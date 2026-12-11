@@ -14,6 +14,7 @@ import { getWallet, type WalletHistoryEntry } from "@/services/api/wallet";
 import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/api/ark-portraits";
 import { settingsConfigSections, type ConfigSection, type ConfigSectionKey } from "@/pages/settings";
 import { RUNNINGHUB_PLUGIN_ID } from "@/lib/plugins/builtin/workflows";
+import { userOSSSettingQuery } from "@/lib/user-oss-query";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useUserStore } from "@/stores/use-user-store";
 import "./workspace-account-management-dialog.css";
@@ -36,7 +37,7 @@ const accountNavItems: AccountNavItem[] = [
 ];
 
 export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { open: boolean; onClose: () => void; onWallet: () => void }) {
-    const [activeSection, setActiveSection] = useState<AccountSection>("profile");
+    const [selectedSection, setSelectedSection] = useState<AccountSection>("profile");
     const navigate = useNavigate();
     const { t } = useTranslation();
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -44,9 +45,15 @@ export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { 
     const user = useUserStore((state) => state.user);
     const runningHubEnabled = usePluginStore((state) => state.runtimeStatuses[RUNNINGHUB_PLUGIN_ID] === "enabled");
     const arkOverviewQuery = useQuery({ queryKey: arkPortraitOverviewQueryKey, queryFn: ({ signal }) => getArkPortraitOverview(signal), enabled: Boolean(user && open), staleTime: 60_000 });
+    const userOSSQuery = useQuery({ ...userOSSSettingQuery(user?.id), enabled: Boolean(user), subscribed: open });
+    const storageVisible = userOSSQuery.data?.allowUserS3 === true;
+    const activeSection = selectedSection === "storage" && !storageVisible ? "profile" : selectedSection;
     const enabledConfigSections = useMemo(
-        () => settingsConfigSections.filter(({ key }) => key !== "profile" && (key !== "channels" || features.customChannelsEnabled) && (key !== "runninghub" || runningHubEnabled) && (key !== "ark-assets" || arkOverviewQuery.data?.enabled)),
-        [arkOverviewQuery.data?.enabled, features.customChannelsEnabled, runningHubEnabled],
+        () =>
+            settingsConfigSections.filter(
+                ({ key }) => key !== "profile" && (key !== "channels" || features.customChannelsEnabled) && (key !== "runninghub" || runningHubEnabled) && (key !== "ark-assets" || arkOverviewQuery.data?.enabled) && (key !== "storage" || storageVisible),
+            ),
+        [arkOverviewQuery.data?.enabled, features.customChannelsEnabled, runningHubEnabled, storageVisible],
     );
     const groupedSettings = useMemo(() => {
         const ordered = configNavOrder.map((key) => enabledConfigSections.find((section) => section.key === key)).filter((section): section is ConfigSection => Boolean(section));
@@ -78,10 +85,14 @@ export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { 
 
     useEffect(() => {
         if (open) {
-            setActiveSection("profile");
+            setSelectedSection("profile");
             if (scrollRef.current) scrollRef.current.scrollTop = 0;
         }
     }, [open]);
+
+    useEffect(() => {
+        if (activeSection !== selectedSection) setSelectedSection(activeSection);
+    }, [activeSection, selectedSection]);
 
     useEffect(() => {
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -96,7 +107,7 @@ export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { 
         window.setTimeout(onWallet, 220);
     };
     const renderNavItem = ({ key, label, icon, beta }: AccountNavItem) => (
-        <button key={key} type="button" className={"workspace-account-management-nav-item" + (activeSection === key ? " is-active" : "")} aria-current={activeSection === key ? "page" : undefined} onClick={() => setActiveSection(key)}>
+        <button key={key} type="button" className={"workspace-account-management-nav-item" + (activeSection === key ? " is-active" : "")} aria-current={activeSection === key ? "page" : undefined} onClick={() => setSelectedSection(key)}>
             {icon}
             <span>{label}</span>
             {beta ? <Tag className="workspace-account-management-beta">Beta</Tag> : null}

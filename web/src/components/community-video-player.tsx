@@ -248,7 +248,13 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     };
 
     return (
-        <div ref={containerRef} className="community-video-player" style={playerSize ? { width: playerSize.width, height: playerSize.height, aspectRatio: videoAspectRatio } : undefined} onDoubleClick={toggleFullscreen}>
+        <div
+            ref={containerRef}
+            className="community-video-player"
+            style={playerSize ? { width: playerSize.width, height: playerSize.height, aspectRatio: videoAspectRatio } : undefined}
+            onDoubleClick={toggleFullscreen}
+            onContextMenu={(event) => event.preventDefault()}
+        >
             <div className="community-video-player__backdrop" style={poster ? { backgroundImage: `url("${poster}")` } : undefined} aria-hidden="true" />
             <video
                 ref={videoRef}
@@ -256,6 +262,9 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
                 poster={poster}
                 playsInline
                 preload="metadata"
+                draggable={false}
+                controlsList="nodownload"
+                disablePictureInPicture
                 aria-label={title}
                 onClick={togglePlay}
                 onError={fallbackToAvailableSource}

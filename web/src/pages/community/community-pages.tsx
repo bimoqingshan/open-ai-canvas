@@ -32,7 +32,7 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
     const visibleWorks = query.data?.works || [];
     const isTvShow = basePath === "/linghua/community";
     return (
-        <main className={`community-page${isTvShow ? " community-page--tv-show" : ""}`}>
+        <main className={`community-page${isTvShow ? " community-page--tv-show" : ""}`} onContextMenu={(event) => event.preventDefault()}>
             <div className="community-page__inner">
                 <header className={`community-page__heading community-page__heading--gallery${isTvShow ? " community-page__heading--tv-show" : ""}`}>
                     {isTvShow ? (
@@ -153,7 +153,7 @@ export function CommunityWorkDetailPage() {
             </main>
         );
     return (
-        <main className="community-page community-detail-page">
+        <main className="community-page community-detail-page" onContextMenu={(event) => event.preventDefault()}>
             <div className="community-detail">
                 <header className="community-detail__topbar">
                     <Link to="/" className="community-detail__back">
@@ -207,7 +207,7 @@ export function CommunityWorkDetailPage() {
                                         aria-label={`切换到作品：${item.title}`}
                                         aria-current={item.id === work.id ? "page" : undefined}
                                     >
-                                        <img src={item.coverUrl} alt="" loading="lazy" />
+                                        <img src={item.coverUrl} alt="" loading="lazy" draggable={false} />
                                         <span>{item.title}</span>
                                     </Link>
                                 ))}

@@ -15,10 +15,6 @@ func (r *Repository) NavigationMenuItems(enabledOnly bool) ([]model.NavigationMe
 	return items, err
 }
 
-func (r *Repository) SaveNavigationMenuItem(item *model.NavigationMenuItem) error {
-	return r.db.Save(item).Error
-}
-
 func (r *Repository) SaveNavigationMenuItems(items []model.NavigationMenuItem) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for index := range items {

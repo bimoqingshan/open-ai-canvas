@@ -90,7 +90,7 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
                 <div className="mb-4 flex flex-wrap items-end gap-2">
                     <Input aria-label="菜单标识" placeholder="菜单标识，如 academy" value={draft.id} onChange={(event) => setDraft({ ...draft, id: event.target.value })} className="w-44" />
                     <Input aria-label="菜单名称" placeholder="菜单名称" value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} className="w-40" />
-                    <Input aria-label="站内路径" placeholder="/feature" value={draft.path} onChange={(event) => setDraft({ ...draft, path: event.target.value })} className="w-52" />
+                    <Input aria-label="站内路径" placeholder="/linghua/feature" value={draft.path} onChange={(event) => setDraft({ ...draft, path: event.target.value })} className="w-52" />
                     <Input aria-label="分组名称" placeholder="分组名称" value={draft.groupTitle} onChange={(event) => setDraft({ ...draft, groupTitle: event.target.value })} className="w-36" />
                     <Select aria-label="菜单图标" value={draft.icon} options={menuIcons.map((icon) => ({ value: icon, label: icon }))} onChange={(icon) => setDraft({ ...draft, icon })} className="w-40" />
                     <Space>
@@ -103,7 +103,7 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
                 </div>
             ) : null}
             {!contactOnly ? <Table rowKey="id" columns={columns} dataSource={items} loading={query.isLoading || query.isFetching} pagination={false} scroll={{ x: 1200 }} size="middle" /> : null}
-            <section className={contactOnly ? "" : "mt-8 border-t border-border pt-6"} aria-labelledby="contact-cards-heading">
+            {contactOnly ? <section aria-labelledby="contact-cards-heading">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <h2 id="contact-cards-heading" className="text-base font-semibold">
@@ -155,7 +155,7 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
                     })}
                     {!items.find((item) => item.id === "contact-us")?.contactCards.length ? <p className="py-6 text-sm text-foreground/50">暂无联系卡片</p> : null}
                 </div>
-            </section>
+            </section> : null}
         </AdminPageFrame>
     );
 }

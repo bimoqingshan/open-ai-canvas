@@ -59,11 +59,15 @@ func (s *Service) SaveAdminNavigationMenu(actor *model.User, inputs []Navigation
 		if err != nil {
 			return nil, err
 		}
+		current, exists := currentByID[item.ID]
+		if _, reserved := reservedNavigationMenuIDs[item.ID]; reserved && !current.BuiltIn && item.ID != "contact-us" {
+			return nil, BadAuthRequest("该菜单标识由系统保留，请使用新的标识")
+		}
 		if _, duplicate := seen[item.ID]; duplicate {
 			return nil, BadAuthRequest("菜单标识不能重复")
 		}
 		seen[item.ID] = struct{}{}
-		if current, exists := currentByID[item.ID]; exists {
+		if exists {
 			item.BuiltIn = current.BuiltIn
 			item.CreatedAt = current.CreatedAt
 		} else {
@@ -79,32 +83,11 @@ func (s *Service) SaveAdminNavigationMenu(actor *model.User, inputs []Navigation
 }
 
 func (s *Service) SaveAdminNavigationMenuItem(actor *model.User, input NavigationMenuItemInput) (*model.NavigationMenuItem, error) {
-	if err := s.RequireAdmin(actor); err != nil {
-		return nil, err
-	}
-	item, err := normalizeNavigationMenuItem(input)
+	items, err := s.SaveAdminNavigationMenu(actor, []NavigationMenuItemInput{input})
 	if err != nil {
 		return nil, err
 	}
-	currentItems, err := s.repo.NavigationMenuItems(false)
-	if err != nil {
-		return nil, err
-	}
-	for _, current := range currentItems {
-		if current.ID == item.ID {
-			item.CreatedAt = current.CreatedAt
-			item.BuiltIn = current.BuiltIn
-			break
-		}
-	}
-	if item.CreatedAt.IsZero() {
-		item.CreatedAt = time.Now().UTC()
-	}
-	item.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveNavigationMenuItem(item); err != nil {
-		return nil, err
-	}
-	return item, nil
+	return &items[0], nil
 }
 
 func (s *Service) DeleteAdminNavigationMenuItem(actor *model.User, id string) error {
@@ -134,9 +117,6 @@ func normalizeNavigationMenuItem(input NavigationMenuItemInput) (*model.Navigati
 	input.Icon = strings.TrimSpace(input.Icon)
 	if !navigationMenuIDPattern.MatchString(input.ID) {
 		return nil, BadAuthRequest("菜单标识只能使用小写字母、数字和连字符")
-	}
-	if _, reserved := reservedNavigationMenuIDs[input.ID]; reserved && input.ID != "contact-us" {
-		return nil, BadAuthRequest("该菜单标识由系统保留，请使用新的标识")
 	}
 	isContactMenu := input.ID == "contact-us"
 	if input.Title == "" || len([]rune(input.Title)) > 80 || (!isContactMenu && input.GroupTitle == "") || len([]rune(input.GroupTitle)) > 80 {

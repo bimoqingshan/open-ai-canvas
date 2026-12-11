@@ -61,7 +61,7 @@
 | `create.contentType` | `application/json` |
 | `create.body.model` | `request.model` |
 | `create.body.content` | 文本（若非空）+ 按顺序排列的图片、视频、音频内容块 |
-| `create.body.ratio` | 显式 edit/extend 固定为 `adaptive`；其他任务使用 `request.aspectRatio`，缺省为 `adaptive` |
+| `create.body.ratio` | 首尾帧以及显式 edit/extend 固定为 `adaptive`；其他任务使用 `request.aspectRatio`，缺省为 `adaptive` |
 | `create.body.resolution` | `request.resolution`，缺省为 `720p` |
 | `create.body.duration` | 显式 edit 固定为 `-1`；其他任务 `request.duration > 0` 时使用请求值，否则为 `-1` |
 | `create.body.generate_audio` | `request.generateAudio` |
@@ -87,7 +87,7 @@ Draft 创建必须使用 `draft=true` 与 `resolution=480p`。正式升级请求
 
 - 最多 30 张参考图片、10 个参考视频、10 个参考音频。
 - 参考视频和音频的公网地址或 `asset://` 素材 ID由宿主提供；插件不上传素材，也不把本地路径放进请求。
-- 首帧和尾帧最多各一张，尾帧必须同时提供首帧。首尾帧不得与普通参考图、视频或音频混用；首尾帧请求显式填写非 `adaptive` 比例时拒绝请求。
+- 首帧和尾帧最多各一张，尾帧必须同时提供首帧。首尾帧不得与普通参考图、视频或音频混用；包含首帧或尾帧的请求会自动将比例设为 `adaptive`。
 - 显式 `omni_reference_task_type=edit/extend` 必须有参考视频，插件将比例固定为 `adaptive`；`edit` 同时将输出时长固定为 `-1`，覆盖宿主传入的比例/时长。`auto` 的任务类型由模型判定，上游仍可能因实际任务不符合参数限制而报错。
 - `draft=true` 必须同时选择 `resolution=480p`。视频和音频各自总时长均不得超过 30 秒；媒体格式、大小、实际时长及模型判定由上游继续校验。
 - 插件允许纯音频请求，因为 Seedance 2.5 官方支持该组合；Seedance 2.0 应继续使用 `volcengine-ark-seedance` 旧版插件。
@@ -339,41 +339,29 @@ Draft 创建必须使用 `draft=true` 与 `resolution=480p`。正式升级请求
             "value": {
               "$if": {
                 "condition": {
-                  "$and": [
+                  "$gt": [
                     {
-                      "$eq": [
-                        {
-                          "$ref": "request.operation"
-                        },
-                        "image_to_video"
-                      ]
-                    },
-                    {
-                      "$eq": [
-                        {
-                          "$len": {
+                      "$len": {
+                        "$filter": {
+                          "from": {
                             "$ref": "request.images"
+                          },
+                          "as": "media",
+                          "where": {
+                            "$in": [
+                              {
+                                "$ref": "media.role"
+                              },
+                              [
+                                "first_frame",
+                                "last_frame"
+                              ]
+                            ]
                           }
-                        },
-                        1
-                      ]
+                        }
+                      }
                     },
-                    {
-                      "$eq": [
-                        {
-                          "$ref": "request.images.0.id"
-                        },
-                        "first-frame"
-                      ]
-                    },
-                    {
-                      "$eq": [
-                        {
-                          "$ref": "request.images.0.role"
-                        },
-                        "first_frame"
-                      ]
-                    }
+                    0
                   ]
                 },
                 "then": "adaptive",

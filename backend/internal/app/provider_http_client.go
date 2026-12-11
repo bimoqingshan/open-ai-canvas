@@ -85,7 +85,7 @@ func geminiVeoURL(baseURL string, path string) string {
 	return apiURLWithDefaultPrefix(baseURL, path, "/v1beta")
 }
 
-func postStreamingBinary(ctx context.Context, config providerConfig, path string, body interface{}, onChunk func(string, []byte)) ([]byte, string, error) {
+func postStreamingBinary(ctx context.Context, config providerConfig, path string, body interface{}, onChunk func(string, []byte) error) ([]byte, string, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, "", fmt.Errorf("序列化上游请求失败：%w", err)
@@ -262,7 +262,7 @@ func doBinary(req *http.Request) ([]byte, string, error) {
 // doBinaryWithConsumer 是 Provider 出站响应的统一安全边界。JSON、SSE 和媒体下载最终都在这里执行
 // 渠道并发/熔断、SSRF、超时、响应大小、HTTP 状态和审计检查；onChunk 仅观察已读取的流片段，
 // 不会绕过完整响应的大小上限或错误判定。
-func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte)) ([]byte, string, error) {
+func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error) ([]byte, string, error) {
 	startedAt := time.Now()
 	requestTimeout := providerHTTPTimeout
 	if deadline, ok := req.Context().Deadline(); ok {
@@ -345,6 +345,7 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte)) ([]by
 	}
 	mimeType := resp.Header.Get("Content-Type")
 	var buffered bytes.Buffer
+	var streamErr error
 	reader := io.LimitReader(resp.Body, responseLimit+1)
 	chunk := make([]byte, 32<<10)
 	for {
@@ -356,8 +357,8 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte)) ([]by
 				return nil, "", err
 			}
 			_, _ = buffered.Write(chunk[:readCount])
-			if onChunk != nil {
-				onChunk(mimeType, chunk[:readCount])
+			if onChunk != nil && streamErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				streamErr = onChunk(mimeType, chunk[:readCount])
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
@@ -382,6 +383,11 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte)) ([]by
 		httpErr := providerHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: string(data), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 		recordProviderRequest(req, startedAt, resp.StatusCode, data, httpErr)
 		return nil, "", httpErr
+	}
+	if streamErr != nil {
+		// Keep the real HTTP status and the final usage frame in the audit log.
+		recordProviderRequest(req, startedAt, resp.StatusCode, data, streamErr)
+		return nil, "", streamErr
 	}
 	recordProviderRequest(req, startedAt, resp.StatusCode, data, nil)
 	if runtimeService != nil && !cacheManagementRequest {

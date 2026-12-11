@@ -58,7 +58,7 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
     return (
         <AppModal open={Boolean(work)} onCancel={onClose} footer={null} closable={false} centered width="100vw" rootClassName="community-detail-modal" flush>
             {work ? (
-                <div className="community-detail-modal__page">
+                <div className="community-detail-modal__page" onContextMenu={(event) => event.preventDefault()}>
                     <div className="community-detail">
                         <header className="community-detail__topbar">
                             <button type="button" className="community-detail__back" onClick={onClose} aria-label={t("create.home.closeDetails")}>
@@ -119,7 +119,7 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
                                                 aria-current={item.id === work.id ? "page" : undefined}
                                                 onClick={() => onSelectWork?.(item)}
                                             >
-                                                <img src={item.coverUrl} alt="" loading="lazy" />
+                                                <img src={item.coverUrl} alt="" loading="lazy" draggable={false} />
                                                 <span>{item.title}</span>
                                             </button>
                                         ))}

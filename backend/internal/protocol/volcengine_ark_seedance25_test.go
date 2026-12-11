@@ -181,7 +181,9 @@ func TestOfficialVolcengineArkSeedance25SceneConstraints(t *testing.T) {
 		{"mixed image", GenerationRequest{Images: []MediaReference{frame, regular}}, true},
 		{"mixed video", GenerationRequest{Images: []MediaReference{frame}, Videos: []MediaReference{video}}, true},
 		{"mixed audio", GenerationRequest{Images: []MediaReference{frame}, Audios: []MediaReference{{URL: "https://cdn.example/music.mp3"}}}, true},
-		{"keyframe ratio", GenerationRequest{Images: []MediaReference{frame}, AspectRatio: "16:9"}, true},
+		{"first frame ratio", GenerationRequest{Images: []MediaReference{frame}, AspectRatio: "16:9"}, false},
+		{"last frame ratio", GenerationRequest{Images: []MediaReference{last, frame}, AspectRatio: "16:9"}, false},
+		{"keyframes ratio", GenerationRequest{Images: []MediaReference{frame, last}, AspectRatio: "16:9"}, false},
 		{"unknown role", GenerationRequest{Images: []MediaReference{{URL: regular.URL, Role: "unknown"}}}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

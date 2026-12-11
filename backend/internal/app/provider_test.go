@@ -2645,6 +2645,49 @@ func TestVolcengineArkDeclarativeRequestUsesResolutionSuffix(t *testing.T) {
 	}
 }
 
+func TestMiliVideoModelProfileAndCreateResolution(t *testing.T) {
+	const provider = "mili-bd-seedance25"
+	suggested := []string{"480p", "720p", "1080p", "4k"}
+	for _, tc := range []struct {
+		model, configured, selection string
+	}{
+		{"bd-seedance2.5", "1080p", "1080"},
+		{"nv-seedance2.5-02", "4k", "2160"},
+		{"custom-model", "2160p", "2160"},
+		{"custom-model", "2k", "2k"},
+	} {
+		t.Run(tc.model+"/"+tc.selection, func(t *testing.T) {
+			profile := DefaultModelCapabilityConfigForModel(provider, tc.model)
+			if !reflect.DeepEqual(profile.Video.Resolutions, suggested) {
+				t.Fatalf("preset resolutions = %v, want %v", profile.Video.Resolutions, suggested)
+			}
+			profile.Video.Resolutions = []string{"720p", tc.configured}
+			profile, err := NormalizeModelCapabilityConfigForModel("video", provider, tc.model, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := canvasGenerationInput{
+				Mode:   "video",
+				Prompt: "make it move",
+				Config: providerConfig{
+					InterfaceType: provider,
+					Model:         tc.model,
+					Size:          profile.Video.DefaultRatio,
+					VQuality:      tc.selection,
+					VideoSeconds:  "5",
+				},
+				VideoCapability: profile.Video,
+			}
+			if err := validateVideoTask(profile.Video, input); err != nil {
+				t.Fatal(err)
+			}
+			if got := officialVideoCreateBody(t, input)["resolution"]; got != tc.configured {
+				t.Fatalf("resolution = %#v, want %q", got, tc.configured)
+			}
+		})
+	}
+}
+
 func TestNewAPIChannel1VideoPluginKeepsInlineDataURL(t *testing.T) {
 	body := officialVideoCreateBody(t, canvasGenerationInput{
 		Mode:            "video",

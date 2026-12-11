@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 
 import { UserOSSSettingsForm } from "@/components/layout/user-oss-settings-form";
 import { secretKeyProtocolIds, useUserProtocolCatalog } from "@/hooks/use-user-protocol-catalog";
+import { userOSSSettingQuery } from "@/lib/user-oss-query";
 import { refreshSystemChannels } from "@/lib/user-session";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -23,7 +24,7 @@ import { FeedbackInboxPane } from "./feedback-inbox-pane";
 import { ArkAssetsPane } from "./ark-assets-pane";
 import { PreferencesPane } from "./preferences-pane";
 import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/api/ark-portraits";
-import { getUserOSSSetting, type UserOSSSetting } from "@/services/api/resources";
+import type { UserOSSSetting } from "@/services/api/resources";
 import "./settings-page.css";
 
 export type ConfigSectionKey = "profile" | "channels" | "models" | "runninghub" | "preferences" | "prompts" | "agent-memory" | "storage" | "ark-assets" | "diagnostics" | "feedbacks";
@@ -75,16 +76,8 @@ export default function SettingsPage({ embeddedSection }: { embeddedSection?: Co
     const userChannels = config.channels.filter((channel) => channel.scope !== "system");
     const protocolCatalog = useUserProtocolCatalog(customChannelsEnabled);
     const secretKeyProtocols = useMemo(() => secretKeyProtocolIds(protocolCatalog), [protocolCatalog]);
-    const userOSSQueryKey = ["user-oss-setting", userId] as const;
-    const userOSSQuery = useQuery({
-        queryKey: userOSSQueryKey,
-        queryFn: async ({ signal }) => (await getUserOSSSetting(signal)).setting,
-        enabled: Boolean(userId),
-        staleTime: 0,
-        gcTime: 0,
-        refetchOnWindowFocus: true,
-        refetchInterval: 30_000,
-    });
+    const storageQueryOptions = userOSSSettingQuery(userId);
+    const userOSSQuery = useQuery({ ...storageQueryOptions, enabled: Boolean(userId) && !embeddedSection });
     const storageSetting = userOSSQuery.data?.allowUserS3 === true ? userOSSQuery.data : undefined;
     const storageVisible = Boolean(storageSetting);
     // 方舟素材库只在管理员开放后显示；读取中或读取失败时，仅在链接直达该分类时保留入口，由分类内展示加载与重试。
@@ -103,11 +96,11 @@ export default function SettingsPage({ embeddedSection }: { embeddedSection?: Co
     const activeTab = visibleConfigSections.find((section) => section.key === requestedSection)?.key ?? fallbackSection;
 
     useEffect(() => {
-        if (requestedSection !== "storage" || !userOSSQuery.isSuccess || storageVisible) return;
+        if (embeddedSection || requestedSection !== "storage" || !userOSSQuery.isSuccess || storageVisible) return;
         const next = new URLSearchParams(searchParams);
         next.set("section", "profile");
         setSearchParams(next, { replace: true });
-    }, [requestedSection, searchParams, setSearchParams, storageVisible, userOSSQuery.isSuccess]);
+    }, [embeddedSection, requestedSection, searchParams, setSearchParams, storageVisible, userOSSQuery.isSuccess]);
 
     useEffect(() => {
         const navigation = navigationRef.current;
@@ -146,7 +139,7 @@ export default function SettingsPage({ embeddedSection }: { embeddedSection?: Co
     };
 
     const applySavedStorage = (setting: UserOSSSetting) => {
-        const query = { queryKey: userOSSQueryKey, exact: true };
+        const query = { queryKey: storageQueryOptions.queryKey, exact: true };
         // 个人配置保存期间，管理员可能已关闭权限。
         queryClient.setQueriesData<UserOSSSetting>(query, (current) => (current?.allowUserS3 === true ? setting : current));
         void queryClient.invalidateQueries(query);

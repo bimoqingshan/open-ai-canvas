@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,8 +52,11 @@ func TestMiliBDSeedance25CreatePollAndResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaultBody := manifestTestBody(t, defaults)
-	if defaultBody["model"] != "bd-seedance2.5" || defaultBody["seconds"] != float64(30) || defaultBody["ratio"] != "auto" || defaultBody["resolution"] != "720p" {
+	if defaultBody["model"] != "bd-seedance2.5" || defaultBody["seconds"] != float64(30) || defaultBody["ratio"] != "auto" {
 		t.Fatalf("default body = %#v", defaultBody)
+	}
+	if _, exists := defaultBody["resolution"]; exists {
+		t.Fatalf("default body sent a resolution: %#v", defaultBody)
 	}
 
 	customModel := "vendor-model-v99"
@@ -106,6 +110,46 @@ func TestMiliBDSeedance25CreatePollAndResult(t *testing.T) {
 	}
 }
 
+func TestMiliBDSeedance25Resolutions(t *testing.T) {
+	adapter := officialPackageAdapter(t, "mili-bd-seedance25.yingce-plugin", "mili-bd-seedance25")
+	supported := []string{"480p", "720p", "1080p", "4k"}
+	var declared []string
+	for _, parameter := range adapter.Metadata().Parameters {
+		if parameter.Name == "resolution" {
+			declared = parameter.Values
+		}
+	}
+	if !slices.Equal(declared, supported) {
+		t.Errorf("declared resolutions = %v, want %v", declared, supported)
+	}
+	for _, tc := range []struct {
+		model, resolution, ratio string
+		seconds                  float64
+	}{
+		{model: "bd-seedance2.5", resolution: "1080p", ratio: "auto", seconds: 30},
+		{model: "BD Seedance2.5", resolution: "4k", ratio: "auto", seconds: 30},
+		{model: "nv-seedance2.5-02", resolution: "480p", ratio: "16:9", seconds: 5},
+		{model: "nv-seedance2.5-02", resolution: "720p", ratio: "16:9", seconds: 5},
+		{model: "custom-model", resolution: "4K", ratio: "auto", seconds: 30},
+		{model: "custom-model", resolution: "2160p", ratio: "auto", seconds: 30},
+	} {
+		t.Run(tc.model+"/"+tc.resolution, func(t *testing.T) {
+			request := GenerationRequest{Model: tc.model, Prompt: "valid", Resolution: tc.resolution}
+			create, err := adapter.BuildCreate(context.Background(), RequestContext{Request: request})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := manifestTestBody(t, create)
+			if body["model"] != request.Model || body["seconds"] != tc.seconds || body["ratio"] != tc.ratio {
+				t.Errorf("create body = %#v", body)
+			}
+			if got := body["resolution"]; got != tc.resolution {
+				t.Fatalf("resolution = %#v, want %q", got, tc.resolution)
+			}
+		})
+	}
+}
+
 func TestMiliBDSeedance25Validations(t *testing.T) {
 	adapter := officialPackageAdapter(t, "mili-bd-seedance25.yingce-plugin", "mili-bd-seedance25")
 	valid := GenerationRequest{Prompt: "valid", Duration: 5}
@@ -130,7 +174,6 @@ func TestMiliBDSeedance25Validations(t *testing.T) {
 			r.Audios = make([]MediaReference, 1)
 		}},
 		{name: "invalid ratio", edit: func(r *GenerationRequest) { r.AspectRatio = "2:1" }},
-		{name: "invalid resolution", edit: func(r *GenerationRequest) { r.Resolution = "1080p" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

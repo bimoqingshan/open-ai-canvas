@@ -45,7 +45,7 @@
 | `create.body.input.prompt` | `{"$ref":"request.prompt"}` |
 | `create.body.input.media` | `{"$omitEmpty":{"$concatArrays":[{"$map":{"from":{"$sortByOrder":{"$ref":"request.images"}},"as":"media","in":{"type":{"$coalesce":[{"$ref":"media.role"},"reference_image"]},"url":{"$ref":"media.value"}}}},{"$map":{"from":{"$sortByOrder":{"$ref":"request.videos"}},"as":"media","in":{"type":{"$coalesce":[{"$ref":"media.role"},"reference_video"]},"url":{"$ref":"media.value"}}}},{"$map":{"from":{"$sortByOrder":{"$ref":"request.audios"}},"as":"media","in":{"type":{"$coalesce":[{"$ref":"media.role"},"reference_voice"]},"url":{"$ref":"media.value"}}}}]}}` |
 | `create.body.parameters.resolution` | `{"$coalesce":[{"$ref":"request.resolution"},"720P"]}` |
-| `create.body.parameters.ratio` | `{"$coalesce":[{"$ref":"request.aspectRatio"},"16:9"]}` |
+| `create.body.parameters.ratio` | `{"$if":{"condition":{"$gt":[{"$len":{"$filter":{"from":{"$ref":"request.images"},"as":"media","where":{"$in":[{"$ref":"media.role"},["first_frame","last_frame"]]}}}},0]},"then":"adaptive","else":{"$coalesce":[{"$ref":"request.aspectRatio"},"16:9"]}}}` |
 | `create.body.parameters.duration` | `{"$if":{"condition":{"$gt":[{"$ref":"request.duration"},0]},"then":{"$ref":"request.duration"},"else":5}}` |
 | `create.body.parameters.watermark` | `{"$ref":"request.watermark"}` |
 | `create.body.parameters.prompt_extend` | `{"$coalesce":[{"$ref":"request.providerOptions.newapi-channel-1.prompt_extend"},false]}` |
@@ -75,7 +75,7 @@
 
 ## 兼容边界
 
-该包只代表上述线协议 profile；同一品牌的其他 endpoint、云区域或网关包装必须使用独立插件，不能根据模型名猜测。
+输入图片包含 first_frame 或 last_frame role 时 parameters.ratio 固定为 adaptive；普通参考图继续使用请求画幅。
 
 <!-- YINGCE_MANIFEST_CONTRACT_START -->
 ## Manifest 完整接口定义
@@ -87,7 +87,7 @@
   "apiVersion": "yingce.plugin/v2",
   "id": "newapi-media-task-v1",
   "name": "NewAPI Media Task Channel 1",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "author": "NewAPI / 影策",
   "description": "NewAPI Media Task Channel 1 独立请求协议插件。",
   "documentation": "<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>",
@@ -308,12 +308,43 @@
                 ]
               },
               "ratio": {
-                "$coalesce": [
-                  {
-                    "$ref": "request.aspectRatio"
+                "$if": {
+                  "condition": {
+                    "$gt": [
+                      {
+                        "$len": {
+                          "$filter": {
+                            "from": {
+                              "$ref": "request.images"
+                            },
+                            "as": "media",
+                            "where": {
+                              "$in": [
+                                {
+                                  "$ref": "media.role"
+                                },
+                                [
+                                  "first_frame",
+                                  "last_frame"
+                                ]
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      0
+                    ]
                   },
-                  "16:9"
-                ]
+                  "then": "adaptive",
+                  "else": {
+                    "$coalesce": [
+                      {
+                        "$ref": "request.aspectRatio"
+                      },
+                      "16:9"
+                    ]
+                  }
+                }
               },
               "duration": {
                 "$if": {

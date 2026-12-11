@@ -741,8 +741,9 @@ const newAPITaskMessage = coalesce(
 );
 
 add({
-  id: "newapi-media-task-v1", version: "2.0.2", providerId: "newapi-channel-1", name: "NewAPI Media Task Channel 1", vendor: "NewAPI", capability: "video",
+  id: "newapi-media-task-v1", version: "2.0.3", providerId: "newapi-channel-1", name: "NewAPI Media Task Channel 1", vendor: "NewAPI", capability: "video",
   videoReferences: { ...numberedImages("input-media"), dramaTailFrame: "reference-image" },
+  notes: "输入图片包含 first_frame 或 last_frame role 时 parameters.ratio 固定为 adaptive；普通参考图继续使用请求画幅。",
   baseUrl: "http://127.0.0.1:3000", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
   create: jsonCreate("/v1/videos", {
     model: ref("request.model"),
@@ -755,7 +756,12 @@ add({
       ] })
     },
     parameters: {
-      resolution: coalesce(ref("request.resolution"), "720P"), ratio: coalesce(ref("request.aspectRatio"), "16:9"),
+      resolution: coalesce(ref("request.resolution"), "720P"),
+      ratio: conditional(
+        gt(len(filter(ref("request.images"), "media", { $in: [ref("media.role"), ["first_frame", "last_frame"]] })), 0),
+        "adaptive",
+        coalesce(ref("request.aspectRatio"), "16:9")
+      ),
       duration: conditional(gt(ref("request.duration"), 0), ref("request.duration"), 5), watermark: ref("request.watermark"),
       prompt_extend: coalesce(ref("request.providerOptions.newapi-channel-1.prompt_extend"), false)
     }

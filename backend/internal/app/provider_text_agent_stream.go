@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -107,11 +108,12 @@ func (p *streamingAgentParser) streamFailure(failure string, cause error) error 
 	return &agentToolStreamError{error: cause, diagnostic: diagnostic}
 }
 
-func (p *streamingAgentParser) consume(mimeType string, chunk []byte) {
-	if p == nil || p.err != nil || !strings.Contains(strings.ToLower(mimeType), "event-stream") || len(chunk) == 0 {
-		return
+func (p *streamingAgentParser) consume(mimeType string, chunk []byte) error {
+	if p == nil || !strings.Contains(strings.ToLower(mimeType), "event-stream") || len(chunk) == 0 {
+		return nil
 	}
 	p.frames.Feed(chunk, p.consumeEvent)
+	return p.err
 }
 
 func (p *streamingAgentParser) flush() {
@@ -191,6 +193,10 @@ func (p *streamingAgentParser) responseToolCallIndex(payload map[string]interfac
 	return intField(payload, "output_index", len(p.toolCalls))
 }
 
+// 万有引力的 DeepSeek 渠道把已重试的 502 放在首个 assistant delta 中，并在随后发出 usage。
+// 使用上游完整的诊断头，避免把正常回答里对 502 的描述判成失败。
+var deepSeekGateway502Banner = regexp.MustCompile(`^AI provider temporarily unavailable\n----\nRequest ID: req_[a-zA-Z0-9]+\nRef: [0-9.]+\nUpstreamResponseCode: 502\nModel: deepseek-v4\.1-flash-1017\n----\n`)
+
 func (p *streamingAgentParser) consumeChatCompletionEvent(payload map[string]interface{}) {
 	if usage, _ := payload["usage"].(map[string]interface{}); usage != nil {
 		if tokens := intField(usage, "completion_tokens", -1); tokens >= 0 {
@@ -214,7 +220,12 @@ func (p *streamingAgentParser) consumeChatCompletionEvent(payload map[string]int
 			}
 		}
 		delta, _ := choice["delta"].(map[string]interface{})
-		p.appendText(streamContentText(delta["content"]))
+		text := streamContentText(delta["content"])
+		if p.text.Len() == 0 && stringField(payload, "model") == "deepseek-v4.1-flash-1017" && stringField(delta, "role") == "assistant" && deepSeekGateway502Banner.MatchString(text) && strings.Contains(text, "\n- This was retried automatically.") {
+			p.err = errors.New("模型服务暂时不可用（HTTP 502），上游已重试")
+			return
+		}
+		p.appendText(text)
 		p.appendReasoning(firstRawString(stringField(delta, "reasoning_content"), stringField(delta, "reasoning"), stringField(delta, "reasoning_text")))
 		for fallbackIndex, toolValue := range interfaceSlice(delta["tool_calls"]) {
 			tool, _ := toolValue.(map[string]interface{})
