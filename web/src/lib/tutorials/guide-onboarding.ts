@@ -194,3 +194,49 @@ export function shouldShowGuideOnboarding(userId: string | undefined, pathname: 
     if (isGuideOnboardingPending()) return true;
     return !isGuideOnboardingDismissedForSession(userId);
 }
+
+export type GuideAnchorRect = {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    right: number;
+    bottom: number;
+};
+
+export const GUIDE_POPOVER_WIDTH = 360;
+export const GUIDE_POPOVER_HEIGHT_ESTIMATE = 350;
+export const GUIDE_SPOTLIGHT_PADDING = 5;
+export const GUIDE_VIEWPORT_EDGE_MARGIN = 16;
+
+export function computeGuidePopoverLayout(anchorRect: GuideAnchorRect | null, viewport: { width: number; height: number }, topSafeInset = GUIDE_VIEWPORT_EDGE_MARGIN) {
+    const hasAnchor = Boolean(anchorRect && anchorRect.right + GUIDE_POPOVER_WIDTH + 28 <= viewport.width);
+    if (!hasAnchor || !anchorRect) {
+        return {
+            hasAnchor: false,
+            spotlightStyle: undefined,
+            popoverTop: undefined,
+            popoverLeft: undefined,
+            arrowOffset: 48,
+        };
+    }
+
+    const minTop = Math.max(GUIDE_VIEWPORT_EDGE_MARGIN, topSafeInset);
+    const maxTop = Math.max(minTop, viewport.height - GUIDE_POPOVER_HEIGHT_ESTIMATE - GUIDE_VIEWPORT_EDGE_MARGIN);
+    const popoverTop = Math.min(Math.max(minTop, anchorRect.top + anchorRect.height / 2 - 78), maxTop);
+    const popoverLeft = anchorRect.right + 18;
+    const arrowOffset = Math.min(Math.max(24, anchorRect.top + anchorRect.height / 2 - popoverTop), GUIDE_POPOVER_HEIGHT_ESTIMATE - 28);
+
+    return {
+        hasAnchor: true,
+        spotlightStyle: {
+            top: anchorRect.top - GUIDE_SPOTLIGHT_PADDING,
+            left: anchorRect.left - GUIDE_SPOTLIGHT_PADDING,
+            width: anchorRect.width + GUIDE_SPOTLIGHT_PADDING * 2,
+            height: anchorRect.height + GUIDE_SPOTLIGHT_PADDING * 2,
+        },
+        popoverTop,
+        popoverLeft,
+        arrowOffset,
+    };
+}

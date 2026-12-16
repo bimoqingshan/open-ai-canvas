@@ -4,38 +4,68 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 
 import { CANVAS_BASICS_CHAPTERS, CANVAS_BASICS_COVER_URL, CANVAS_BASICS_EPISODES, CANVAS_BASICS_ROUTE, CANVAS_BASICS_TOTAL_SECONDS, formatTutorialMinutes } from "@/lib/tutorials/canvas-basics";
-import { markGuideOnboardingDismissedForSession, markGuideOnboardingMuted, shouldShowGuideOnboarding, useCanvasBasicsProgress } from "@/lib/tutorials/guide-onboarding";
+import { computeGuidePopoverLayout, GUIDE_VIEWPORT_EDGE_MARGIN, markGuideOnboardingDismissedForSession, markGuideOnboardingMuted, shouldShowGuideOnboarding, useCanvasBasicsProgress, type GuideAnchorRect } from "@/lib/tutorials/guide-onboarding";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 import "./guide-onboarding-popover.css";
 
-type AnchorRect = {
-    top: number;
-    left: number;
-    width: number;
-    height: number;
-    right: number;
-    bottom: number;
+type GuideAnchorSnapshot = {
+    rect: GuideAnchorRect | null;
+    topSafeInset: number;
 };
 
-const POPOVER_WIDTH = 360;
-const POPOVER_HEIGHT_ESTIMATE = 350;
-const SPOTLIGHT_PADDING = 5;
+function roundHalfPx(value: number) {
+    return Math.round(value * 2) / 2;
+}
 
-function readGuideAnchorRect(): AnchorRect | null {
+function readTopSafeInset() {
+    const mainRow = document.querySelector<HTMLElement>(".app-workspace-main-row");
+    if (!mainRow) return GUIDE_VIEWPORT_EDGE_MARGIN;
+    const mainTop = mainRow.getBoundingClientRect().top;
+    return Math.max(GUIDE_VIEWPORT_EDGE_MARGIN, roundHalfPx(mainTop) + 12);
+}
+
+function readGuideAnchorSnapshot(options?: { ensureVisible?: boolean }): GuideAnchorSnapshot {
+    const topSafeInset = readTopSafeInset();
     const target = document.querySelector<HTMLElement>('[data-onboarding-target="sidebar-guide"]');
-    if (!target) return null;
-    const rect = target.getBoundingClientRect();
-    if (rect.width < 12 || rect.height < 12) return null;
-    if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= window.innerWidth || rect.top >= window.innerHeight) return null;
+    if (!target) return { rect: null, topSafeInset };
+    const scrollArea = target.closest<HTMLElement>(".app-workspace-sidebar-scroll-area");
+    let rect = target.getBoundingClientRect();
+    if (options?.ensureVisible && scrollArea && scrollArea.scrollHeight > scrollArea.clientHeight) {
+        const bounds = scrollArea.getBoundingClientRect();
+        if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+            target.scrollIntoView({ block: "nearest", inline: "nearest" });
+            rect = target.getBoundingClientRect();
+        }
+    }
+    if (rect.width < 12 || rect.height < 12) return { rect: null, topSafeInset };
+    if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= window.innerWidth || rect.top >= window.innerHeight) {
+        return { rect: null, topSafeInset };
+    }
+    if (scrollArea) {
+        const bounds = scrollArea.getBoundingClientRect();
+        if (rect.top < bounds.top - 2 || rect.bottom > bounds.bottom + 2) {
+            return { rect: null, topSafeInset };
+        }
+    }
     return {
-        top: rect.top,
-        left: rect.left,
-        width: rect.width,
-        height: rect.height,
-        right: rect.right,
-        bottom: rect.bottom,
+        topSafeInset,
+        rect: {
+            top: roundHalfPx(rect.top),
+            left: roundHalfPx(rect.left),
+            width: roundHalfPx(rect.width),
+            height: roundHalfPx(rect.height),
+            right: roundHalfPx(rect.right),
+            bottom: roundHalfPx(rect.bottom),
+        },
     };
+}
+
+function isSameAnchorSnapshot(prev: GuideAnchorSnapshot, next: GuideAnchorSnapshot) {
+    if (prev.topSafeInset !== next.topSafeInset) return false;
+    if (prev.rect === next.rect) return true;
+    if (!prev.rect || !next.rect) return false;
+    return prev.rect.top === next.rect.top && prev.rect.left === next.rect.left && prev.rect.width === next.rect.width && prev.rect.height === next.rect.height;
 }
 
 export function GuideOnboardingPopover({ hidden = false }: { hidden?: boolean }) {
@@ -45,7 +75,10 @@ export function GuideOnboardingPopover({ hidden = false }: { hidden?: boolean })
     const user = useUserStore((state) => state.user);
     const brandName = useAppearanceStore((state) => state.appearance.brandName) || "LingHuaTV";
     const [sessionClosedForUser, setSessionClosedForUser] = useState<string | null>(null);
-    const [anchorRect, setAnchorRect] = useState<AnchorRect | null>(null);
+    const [anchorSnapshot, setAnchorSnapshot] = useState<GuideAnchorSnapshot>({
+        rect: null,
+        topSafeInset: GUIDE_VIEWPORT_EDGE_MARGIN,
+    });
 
     const userId = user?.id;
     const { watchedIds, watchedCount, totalCount, nextUnwatchedId } = useCanvasBasicsProgress(userId);
@@ -83,20 +116,116 @@ export function GuideOnboardingPopover({ hidden = false }: { hidden?: boolean })
 
     useLayoutEffect(() => {
         if (!open) {
-            setAnchorRect(null);
+            setAnchorSnapshot({ rect: null, topSafeInset: GUIDE_VIEWPORT_EDGE_MARGIN });
             return;
         }
-        const update = () => setAnchorRect(readGuideAnchorRect());
-        update();
-        const raf = requestAnimationFrame(update);
-        const timer = window.setTimeout(update, 180);
-        window.addEventListener("resize", update);
-        window.addEventListener("scroll", update, true);
+        let disposed = false;
+        let rafId = 0;
+        let pendingEnsureVisible = false;
+        let userScrolledSidebar = false;
+        const observedResizeNodes = new Set<Element>();
+
+        const applyMeasure = (ensureVisible: boolean) => {
+            if (disposed) return;
+            const next = readGuideAnchorSnapshot({ ensureVisible: ensureVisible && !userScrolledSidebar });
+            setAnchorSnapshot((prev) => (isSameAnchorSnapshot(prev, next) ? prev : next));
+        };
+
+        const scheduleMeasure = (ensureVisible = false) => {
+            if (disposed) return;
+            if (ensureVisible) pendingEnsureVisible = true;
+            if (rafId) return;
+            rafId = requestAnimationFrame(() => {
+                rafId = 0;
+                const shouldEnsure = pendingEnsureVisible;
+                pendingEnsureVisible = false;
+                applyMeasure(shouldEnsure);
+            });
+        };
+
+        const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => scheduleMeasure(true)) : null;
+
+        const syncResizeTargets = () => {
+            if (!resizeObserver) return;
+            const nextNodes = new Set<Element>();
+            const selectors = [".app-workspace-shell", ".app-workspace-main-row", "#workspace-sidebar", ".app-workspace-sidebar-scroll-area", ".app-workspace-sidebar-sections", '[data-onboarding-target="sidebar-guide"]'];
+            for (const selector of selectors) {
+                const node = document.querySelector(selector);
+                if (node) nextNodes.add(node);
+            }
+            for (const node of observedResizeNodes) {
+                if (!nextNodes.has(node)) {
+                    resizeObserver.unobserve(node);
+                    observedResizeNodes.delete(node);
+                }
+            }
+            for (const node of nextNodes) {
+                if (!observedResizeNodes.has(node)) {
+                    resizeObserver.observe(node);
+                    observedResizeNodes.add(node);
+                }
+            }
+        };
+
+        applyMeasure(true);
+        syncResizeTargets();
+        scheduleMeasure(true);
+        const settleTimer = window.setTimeout(() => {
+            syncResizeTargets();
+            scheduleMeasure(true);
+        }, 240);
+
+        const shellRoot = document.querySelector(".app-workspace-shell");
+        const sidebar = document.getElementById("workspace-sidebar");
+        const mutationObserver =
+            typeof MutationObserver !== "undefined"
+                ? new MutationObserver(() => {
+                      syncResizeTargets();
+                      scheduleMeasure(true);
+                  })
+                : null;
+        if (mutationObserver) {
+            if (shellRoot) {
+                mutationObserver.observe(shellRoot, { childList: true });
+            }
+            if (sidebar) {
+                mutationObserver.observe(sidebar, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ["class", "style", "data-onboarding-target"],
+                });
+            }
+        }
+
+        const handleResize = () => scheduleMeasure(true);
+        const handleScroll = () => scheduleMeasure(false);
+        const markUserScrolled = () => {
+            userScrolledSidebar = true;
+        };
+        const scrollArea = sidebar?.querySelector<HTMLElement>(".app-workspace-sidebar-scroll-area");
+        const handleTransitionEnd = () => scheduleMeasure(false);
+
+        window.addEventListener("resize", handleResize);
+        window.addEventListener("scroll", handleScroll, true);
+        scrollArea?.addEventListener("wheel", markUserScrolled, { passive: true });
+        scrollArea?.addEventListener("touchstart", markUserScrolled, { passive: true });
+        scrollArea?.addEventListener("pointerdown", markUserScrolled, { passive: true });
+        sidebar?.addEventListener("transitionend", handleTransitionEnd);
+        document.fonts?.ready?.then(() => scheduleMeasure(false));
+
         return () => {
-            cancelAnimationFrame(raf);
-            window.clearTimeout(timer);
-            window.removeEventListener("resize", update);
-            window.removeEventListener("scroll", update, true);
+            disposed = true;
+            if (rafId) cancelAnimationFrame(rafId);
+            window.clearTimeout(settleTimer);
+            resizeObserver?.disconnect();
+            mutationObserver?.disconnect();
+            window.removeEventListener("resize", handleResize);
+            window.removeEventListener("scroll", handleScroll, true);
+            scrollArea?.removeEventListener("wheel", markUserScrolled);
+            scrollArea?.removeEventListener("touchstart", markUserScrolled);
+            scrollArea?.removeEventListener("pointerdown", markUserScrolled);
+            sidebar?.removeEventListener("transitionend", handleTransitionEnd);
         };
     }, [open, pathname]);
 
@@ -116,20 +245,7 @@ export function GuideOnboardingPopover({ hidden = false }: { hidden?: boolean })
 
     const inProgress = watchedCount > 0;
     const progressPercent = totalCount > 0 ? Math.round((watchedCount / totalCount) * 100) : 0;
-    const hasAnchor = Boolean(anchorRect && anchorRect.right + POPOVER_WIDTH + 28 <= window.innerWidth);
-    const spotlightStyle =
-        hasAnchor && anchorRect
-            ? {
-                  top: anchorRect.top - SPOTLIGHT_PADDING,
-                  left: anchorRect.left - SPOTLIGHT_PADDING,
-                  width: anchorRect.width + SPOTLIGHT_PADDING * 2,
-                  height: anchorRect.height + SPOTLIGHT_PADDING * 2,
-              }
-            : undefined;
-
-    const popoverTop = hasAnchor && anchorRect ? Math.min(Math.max(16, anchorRect.top + anchorRect.height / 2 - 78), Math.max(16, window.innerHeight - POPOVER_HEIGHT_ESTIMATE - 16)) : undefined;
-    const popoverLeft = hasAnchor && anchorRect ? anchorRect.right + 18 : undefined;
-    const arrowOffset = hasAnchor && anchorRect && popoverTop !== undefined ? Math.min(Math.max(24, anchorRect.top + anchorRect.height / 2 - popoverTop), 180) : 48;
+    const { hasAnchor, spotlightStyle, popoverTop, popoverLeft, arrowOffset } = computeGuidePopoverLayout(anchorSnapshot.rect, { width: window.innerWidth, height: window.innerHeight }, anchorSnapshot.topSafeInset);
 
     return createPortal(
         <div className={`guide-onboarding-layer ${hasAnchor ? "is-anchored" : "is-centered"}`} role="presentation">

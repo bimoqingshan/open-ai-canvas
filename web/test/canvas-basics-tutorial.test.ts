@@ -6,7 +6,7 @@ import { isGuestWorkspacePath } from "../src/lib/guest-workspace";
 import { DEFAULT_HOME_CAROUSEL } from "../src/lib/home-carousel";
 import { workspacePageTitleKey } from "../src/lib/workspace-page-title";
 import { CANVAS_BASICS_CHAPTERS, CANVAS_BASICS_COVER_URL, CANVAS_BASICS_EPISODES, CANVAS_BASICS_ROUTE, formatTutorialDuration } from "../src/lib/tutorials/canvas-basics";
-import { getNextUnwatchedEpisodeId, isCanvasBasicsCompleted, isGuideOnboardingEligiblePath } from "../src/lib/tutorials/guide-onboarding";
+import { computeGuidePopoverLayout, getNextUnwatchedEpisodeId, isCanvasBasicsCompleted, isGuideOnboardingEligiblePath } from "../src/lib/tutorials/guide-onboarding";
 
 const PUBLIC_DIR = resolve(import.meta.dir, "../public");
 
@@ -65,5 +65,28 @@ describe("canvas basics tutorial setup", () => {
         expect(getNextUnwatchedEpisodeId([])).toBe(allIds[0]);
         expect(getNextUnwatchedEpisodeId(allIds.slice(0, 3))).toBe(allIds[3]);
         expect(getNextUnwatchedEpisodeId(allIds)).toBe(allIds[0]);
+    });
+
+    test("popover layout adapts accurately with and without top announcement banner", () => {
+        const viewport = { width: 1440, height: 900 };
+        const withoutBanner = computeGuidePopoverLayout({ top: 430, left: 12, width: 196, height: 44, right: 208, bottom: 474 }, viewport, 16);
+        const withBanner = computeGuidePopoverLayout({ top: 470, left: 12, width: 196, height: 44, right: 208, bottom: 514 }, viewport, 52);
+
+        expect(withoutBanner.hasAnchor).toBe(true);
+        expect(withBanner.hasAnchor).toBe(true);
+        expect(withoutBanner.spotlightStyle?.top).toBe(425);
+        expect(withBanner.spotlightStyle?.top).toBe(465);
+        expect((withBanner.popoverTop ?? 0) - (withoutBanner.popoverTop ?? 0)).toBe(40);
+        expect(withBanner.arrowOffset).toBe(withoutBanner.arrowOffset);
+
+        // When anchor sits high in the sidebar while a 40px announcement banner is active,
+        // the popover card respects the banner safe inset and keeps the arrow aligned.
+        const highAnchorWithBanner = computeGuidePopoverLayout({ top: 64, left: 12, width: 196, height: 44, right: 208, bottom: 108 }, viewport, 52);
+        expect(highAnchorWithBanner.popoverTop).toBe(52);
+        expect(highAnchorWithBanner.arrowOffset).toBe(34);
+
+        // Falls back to centered modal on narrow viewports.
+        const narrow = computeGuidePopoverLayout({ top: 470, left: 12, width: 196, height: 44, right: 208, bottom: 514 }, { width: 520, height: 900 }, 52);
+        expect(narrow.hasAnchor).toBe(false);
     });
 });

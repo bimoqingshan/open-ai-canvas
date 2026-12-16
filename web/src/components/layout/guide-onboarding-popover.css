@@ -50,6 +50,9 @@
     background: var(--card);
     color: var(--foreground);
     box-shadow: var(--elevation-overlay);
+    transition:
+        top 180ms var(--motion-ease-out),
+        left 180ms var(--motion-ease-out);
     animation: guide-onboarding-in 200ms var(--motion-ease-out);
 }
 
@@ -66,6 +69,7 @@
     border-left: 1px solid var(--border);
     border-bottom: 1px solid var(--border);
     background: var(--card);
+    transition: top 180ms var(--motion-ease-out);
 }
 
 .guide-onboarding-head {
@@ -319,6 +323,7 @@
 @media (prefers-reduced-motion: reduce) {
     .guide-onboarding-card,
     .guide-onboarding-spotlight,
+    .guide-onboarding-arrow,
     .guide-onboarding-preview img {
         animation: none !important;
         transition-duration: 0.01ms !important;
