@@ -67,14 +67,44 @@ func (s *Service) backfillTaskResourceReferences(ctx context.Context) {
 
 func (s *Service) cleanupDetachedResources() {
 	now := time.Now()
-	candidates, err := s.repo.ResourceCleanupCandidates(
-		now.Add(-incompleteResourceRetention),
-		now.Add(-detachedReadyResourceRetention),
-		500,
-	)
+	const batchLimit = 500
+	incomplete, err := s.repo.ResourceCleanupIncompleteCandidates(now.Add(-incompleteResourceRetention), batchLimit)
 	if err != nil {
-		log.Printf("detached resource cleanup query failed: %v", err)
-		return
+		log.Printf("detached incomplete resource cleanup query failed: %v", err)
+	}
+	s.detachedCleanupMu.Lock()
+	afterAt := s.detachedCleanupAfterAt
+	afterID := s.detachedCleanupAfterID
+	s.detachedCleanupMu.Unlock()
+
+	ready, readyErr := s.repo.ResourceCleanupReadyCandidatesAfter(now.Add(-detachedReadyResourceRetention), afterAt, afterID, batchLimit)
+	if readyErr != nil {
+		log.Printf("detached ready resource cleanup query failed: %v", readyErr)
+	} else {
+		s.detachedCleanupMu.Lock()
+		if len(ready) < batchLimit {
+			s.detachedCleanupAfterAt = time.Time{}
+			s.detachedCleanupAfterID = ""
+		} else {
+			last := ready[len(ready)-1]
+			s.detachedCleanupAfterAt = last.CreatedAt
+			s.detachedCleanupAfterID = last.ID
+		}
+		s.detachedCleanupMu.Unlock()
+	}
+
+	candidates := make([]model.Resource, 0, len(incomplete)+len(ready))
+	seen := make(map[string]struct{}, len(incomplete)+len(ready))
+	for _, r := range incomplete {
+		seen[r.ID] = struct{}{}
+		candidates = append(candidates, r)
+	}
+	for _, r := range ready {
+		if _, dup := seen[r.ID]; dup {
+			continue
+		}
+		seen[r.ID] = struct{}{}
+		candidates = append(candidates, r)
 	}
 	byUser := map[string][]model.Resource{}
 	for _, resource := range candidates {
@@ -104,6 +134,20 @@ func (s *Service) findDetachedCandidates(userID string, candidates []model.Resou
 		return nil, err
 	}
 	for resourceID := range retained {
+		referenced[resourceID] = struct{}{}
+	}
+	discoverRetained, err := s.repo.DiscoverProtectedResourceIDs()
+	if err != nil {
+		return nil, err
+	}
+	for resourceID := range discoverRetained {
+		referenced[resourceID] = struct{}{}
+	}
+	linghuaRetained, err := s.repo.ProtectedLinghuaResourceIDs(resourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for resourceID := range linghuaRetained {
 		referenced[resourceID] = struct{}{}
 	}
 	// Site assets are global references and are not part of a user's canvas snapshot.

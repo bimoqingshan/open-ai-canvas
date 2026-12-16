@@ -87,12 +87,29 @@ export function computeWaveformPeaks(buffer: AudioBuffer, barCount = AUDIO_WAVEF
     });
 }
 
+let sharedDecodeAudioContext: AudioContext | null = null;
+
+function getSharedDecodeAudioContext(): AudioContext {
+    if (sharedDecodeAudioContext && sharedDecodeAudioContext.state !== "closed") {
+        return sharedDecodeAudioContext;
+    }
+    const AudioContextClass = typeof window !== "undefined" ? window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext : undefined;
+    if (!AudioContextClass) throw new Error("当前环境不支持 Web Audio API");
+    sharedDecodeAudioContext = new AudioContextClass();
+    return sharedDecodeAudioContext;
+}
+
+export function clearWaveformMemoryCache() {
+    waveformMemoryCache.clear();
+}
+
 /**
  * 优先从本地 IndexedDB 缓存或网络拉取音频，并通过 Web Audio API 解码得到真实声波轮廓。
  */
 export async function loadAudioWaveform(source: CanvasAudioSource, barCount = AUDIO_WAVEFORM_BARS): Promise<number[]> {
-    const key = source.storageKey || source.content;
-    if (!key) return [];
+    const rawKey = source.storageKey || source.content;
+    if (!rawKey) return [];
+    const key = `${rawKey}#bars=${barCount}`;
     if (waveformMemoryCache.has(key)) return waveformMemoryCache.get(key)!;
     const inFlight = waveformInFlight.get(key);
     if (inFlight) return inFlight;
@@ -115,17 +132,10 @@ export async function loadAudioWaveform(source: CanvasAudioSource, barCount = AU
             arrayBuffer = await response.arrayBuffer();
         }
 
-        const AudioContextClass = typeof window !== "undefined" ? window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext : undefined;
-        if (!AudioContextClass) throw new Error("当前环境不支持 Web Audio API");
-        const ctx = new AudioContextClass();
-        let buffer: AudioBuffer;
-        try {
-            buffer = await new Promise<AudioBuffer>((resolve, reject) => {
-                ctx.decodeAudioData(arrayBuffer!.slice(0), resolve, reject);
-            });
-        } finally {
-            void ctx.close?.();
-        }
+        const ctx = getSharedDecodeAudioContext();
+        const buffer = await new Promise<AudioBuffer>((resolve, reject) => {
+            ctx.decodeAudioData(arrayBuffer!, resolve, reject);
+        });
         const peaks = computeWaveformPeaks(buffer, barCount);
         setWaveformMemoryCache(key, peaks);
         return peaks;

@@ -1,6 +1,6 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { Sky } from "@react-three/drei";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BufferAttribute, BufferGeometry, Color, FogExp2, MeshStandardMaterial, Object3D, RingGeometry, Vector3, type DirectionalLight, type LineSegments, type Points } from "three";
 
 import { previsRandom } from "@/lib/canvas/previs/previs-prop-kit";
@@ -157,35 +157,51 @@ function PrevisPrecipitation({ kind, heavy }: { kind: "snow" | "rain"; heavy: bo
     useEffect(() => () => geometry.dispose(), [geometry]);
     const objectRef = useRef<Points | LineSegments>(null);
 
-    const update = (time: number, center: Vector3) => {
-        const attribute = geometry.getAttribute("position") as BufferAttribute;
-        const array = attribute.array as Float32Array;
-        const speed = kind === "snow" ? 1.6 : heavy ? 26 : 18;
-        for (let index = 0; index < count; index++) {
-            const base = index * 4;
-            const x = center.x + (seeds[base] - 0.5) * PRECIP_BOX.width;
-            const z = center.z + (seeds[base + 1] - 0.5) * PRECIP_BOX.width;
-            const fall = (seeds[base + 2] * PRECIP_BOX.height + time * speed * (0.7 + seeds[base + 3] * 0.6)) % PRECIP_BOX.height;
-            const y = PRECIP_BOX.height - fall;
-            if (kind === "snow") {
-                const drift = Math.sin(time * 0.8 + seeds[base] * 40) * 0.6;
-                array.set([x + drift, y, z + Math.cos(time * 0.6 + seeds[base + 1] * 40) * 0.6], index * 3);
-            } else {
-                array.set([x, y, z, x + 0.12, y - (heavy ? 1.1 : 0.8), z + 0.05], index * 6);
+    const update = useCallback(
+        (time: number, center: { x: number; y: number; z: number }) => {
+            const attribute = geometry.getAttribute("position") as BufferAttribute;
+            const array = attribute.array as Float32Array;
+            const speed = kind === "snow" ? 1.6 : heavy ? 26 : 18;
+            const rainDropLength = heavy ? 1.1 : 0.8;
+            for (let index = 0; index < count; index++) {
+                const base = index * 4;
+                const x = center.x + (seeds[base] - 0.5) * PRECIP_BOX.width;
+                const z = center.z + (seeds[base + 1] - 0.5) * PRECIP_BOX.width;
+                const fall = (seeds[base + 2] * PRECIP_BOX.height + time * speed * (0.7 + seeds[base + 3] * 0.6)) % PRECIP_BOX.height;
+                const y = PRECIP_BOX.height - fall;
+                if (kind === "snow") {
+                    const offset = index * 3;
+                    const drift = Math.sin(time * 0.8 + seeds[base] * 40) * 0.6;
+                    array[offset] = x + drift;
+                    array[offset + 1] = y;
+                    array[offset + 2] = z + Math.cos(time * 0.6 + seeds[base + 1] * 40) * 0.6;
+                } else {
+                    const offset = index * 6;
+                    array[offset] = x;
+                    array[offset + 1] = y;
+                    array[offset + 2] = z;
+                    array[offset + 3] = x + 0.12;
+                    array[offset + 4] = y - rainDropLength;
+                    array[offset + 5] = z + 0.05;
+                }
             }
-        }
-        attribute.needsUpdate = true;
-        geometry.computeBoundingSphere();
-    };
+            attribute.needsUpdate = true;
+        },
+        [count, geometry, heavy, kind, seeds],
+    );
 
     useEffect(() => {
         const object = objectRef.current;
         if (!object) return;
-        object.userData.previsEvaluate = (time: number) => update(time, camera.position);
+        object.userData.previsEvaluate = (time: number, renderTarget?: Vector3 | { x: number; y: number; z: number } | { position?: { x: number; y: number; z: number } }) => {
+            const candidate = renderTarget && "position" in renderTarget && renderTarget.position ? renderTarget.position : renderTarget;
+            const center = candidate && "x" in candidate && typeof candidate.x === "number" && typeof candidate.y === "number" && typeof candidate.z === "number" ? candidate : camera.position;
+            update(time, center);
+        };
         return () => {
             delete object.userData.previsEvaluate;
         };
-    });
+    }, [camera, update]);
 
     useEffect(() => {
         let frame = 0;

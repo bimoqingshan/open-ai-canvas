@@ -131,6 +131,7 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         if (!isPlaying || !durationMs) return;
 
         let animationFrameId: number;
+        let lastPassedIndex = -2;
         const tick = () => {
             const currentMs = getCanvasAudioCurrentTimeMs(node.id);
             const currentProgress = Math.min(1, Math.max(0, currentMs / durationMs));
@@ -144,15 +145,19 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
             if (barsContainerRef.current) {
                 const bars = barsContainerRef.current.children;
                 const totalBars = bars.length;
-                for (let i = 0; i < totalBars; i++) {
-                    const barSpan = bars[i].firstElementChild as HTMLElement | null;
-                    if (barSpan) {
-                        const isPassed = i / totalBars <= currentProgress;
-                        const targetColor = isPassed ? "#ef4444" : "rgba(255, 255, 255, 0.35)";
-                        if (barSpan.style.backgroundColor !== targetColor) {
-                            barSpan.style.backgroundColor = targetColor;
+                const nextPassedIndex = Math.floor(currentProgress * totalBars);
+                // 浏览器会把 hex 序列化为 rgb(...)，避免逐帧比对字符串导致 60fps 全量重绘 64 个柱条。
+                if (nextPassedIndex !== lastPassedIndex) {
+                    const start = lastPassedIndex < -1 ? 0 : Math.max(0, Math.min(lastPassedIndex, nextPassedIndex));
+                    const end = lastPassedIndex < -1 ? totalBars - 1 : Math.min(totalBars - 1, Math.max(lastPassedIndex, nextPassedIndex));
+                    for (let i = start; i <= end; i++) {
+                        const barSpan = bars[i].firstElementChild as HTMLElement | null;
+                        if (barSpan) {
+                            const isPassed = i / totalBars <= currentProgress;
+                            barSpan.style.backgroundColor = isPassed ? "#ef4444" : "rgba(255, 255, 255, 0.35)";
                         }
                     }
+                    lastPassedIndex = nextPassedIndex;
                 }
             }
             animationFrameId = requestAnimationFrame(tick);

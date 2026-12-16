@@ -38,11 +38,39 @@ func ecommerceAgentFailure(c *gin.Context, err error) {
 	failService(c, err)
 }
 
+const maxEcommerceAgentSSEPerUser = 4
+
+var ecommerceAgentSSEConns = struct {
+	mu     sync.Mutex
+	counts map[string]int
+}{counts: make(map[string]int)}
+
+func acquireEcommerceAgentSSESlot(userID string) (func(), bool) {
+	ecommerceAgentSSEConns.mu.Lock()
+	defer ecommerceAgentSSEConns.mu.Unlock()
+	if ecommerceAgentSSEConns.counts[userID] >= maxEcommerceAgentSSEPerUser {
+		return nil, false
+	}
+	ecommerceAgentSSEConns.counts[userID]++
+	return func() {
+		ecommerceAgentSSEConns.mu.Lock()
+		defer ecommerceAgentSSEConns.mu.Unlock()
+		if ecommerceAgentSSEConns.counts[userID] <= 1 {
+			delete(ecommerceAgentSSEConns.counts, userID)
+		} else {
+			ecommerceAgentSSEConns.counts[userID]--
+		}
+	}, true
+}
+
 func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.POST("/agent/quote", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {
 			failService(c, err)
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:quote:"+user.ID, 60, time.Minute) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
@@ -64,6 +92,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:analyze:"+user.ID, 12, time.Minute) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -83,6 +114,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:analyze:"+user.ID, 12, time.Minute) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -100,6 +134,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		user, err := currentUser(c, svc)
 		if err != nil {
 			failService(c, err)
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:help-write:"+user.ID, 15, time.Minute) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
@@ -125,6 +162,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:generate:"+user.ID, 8, time.Minute) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -144,6 +184,15 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:generate:"+user.ID, 8, time.Minute) {
+			return
+		}
+		releaseSSE, okSlot := acquireEcommerceAgentSSESlot(user.ID)
+		if !okSlot {
+			failService(c, service.RateLimited("同时打开的电商生成流过多，请等待当前任务完成"))
+			return
+		}
+		defer releaseSSE()
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {

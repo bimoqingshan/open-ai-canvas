@@ -187,6 +187,9 @@ export default function CreatePage() {
     const [conversationLoadAttempt, setConversationLoadAttempt] = useState(0);
     const historySessionRef = useRef<CreationHistorySync | null>(null);
     const historyTimerRef = useRef<number | null>(null);
+    const persistHistoryTimerRef = useRef<number | null>(null);
+    const lastSavedConversationsRef = useRef<CreationConversation[] | null>(null);
+    const mountedRef = useRef(true);
     const remoteHistorySnapshots = useRef(new WeakSet<CreationConversation[]>());
     const [historySync, setHistorySync] = useState<HistorySyncStatus>({ phase: "local" });
     const inspirationSourcesVisible = useUserStore((state) => state.features.inspirationSourcesVisible);
@@ -235,7 +238,8 @@ export default function CreatePage() {
         setLibraryOpen(true);
     };
     const externalAssetSources = useExternalAssetSources(libraryOpen && !workspaceTeamId);
-    const abortRef = useRef<AbortController | null>(null);
+    const activeAbortControllersRef = useRef(new Set<AbortController>());
+    const submittingControllerRef = useRef<AbortController | null>(null);
     const composerFocusRef = useRef<HTMLTextAreaElement>(null);
     const threadScrollRef = useRef<HTMLElement>(null);
     const launchpadRef = useRef<HTMLElement>(null);
@@ -365,11 +369,11 @@ export default function CreatePage() {
     useEffect(() => {
         if (!composerPreferencesHydrated || composerPreferencesInitialized) return;
         const saved = useCreationPreferencesStore.getState().preferences;
-        const preferredTeamMode =
+        const launchMode =
             inspirationLaunch?.inspirationMode === "image" || inspirationLaunch?.inspirationMode === "video" || inspirationLaunch?.inspirationMode === "audio" || inspirationLaunch?.inspirationMode === "text"
                 ? inspirationLaunch.inspirationMode
-                : saved.mode;
-        const nextMode = workspaceTeamId ? preferredTeamMode || "text" : saved.mode || defaultCreationMode;
+                : undefined;
+        const nextMode = workspaceTeamId ? launchMode || saved.mode || "text" : launchMode || saved.mode || defaultCreationMode;
         setMode(nextMode);
         if (nextMode === "image" && saved.image) {
             if (saved.image.ratio) setRatio(saved.image.ratio);
@@ -425,6 +429,13 @@ export default function CreatePage() {
     }, [attachments, maxReferences, mentionReferences, mode, videoReferenceLimits]);
 
     useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    useEffect(() => {
         if (!userSessionHydrated) return;
         const scope = getActiveUserScope();
         const controller = new AbortController();
@@ -434,9 +445,10 @@ export default function CreatePage() {
         setConversationStorageError("");
         setHydrated(false);
         const display = (items: CreationConversation[]) => {
-            if (!active()) return;
+            if (!mountedRef.current || !active()) return;
             const next = items.length ? items.map((item) => ({ ...item, messages: item.messages.map(restoreHistoryMedia) })) : [newConversation()];
             remoteHistorySnapshots.current.add(next);
+            lastSavedConversationsRef.current = next;
             conversationsRef.current = next;
             writeCreationConversationSnapshot(scope, next);
             setConversations(next);
@@ -455,30 +467,39 @@ export default function CreatePage() {
             active,
             onChange: display,
             onStatus: (status) => {
-                if (active()) setHistorySync(status);
+                if (mountedRef.current && active()) setHistorySync(status);
             },
         });
         historySessionRef.current = session;
         void session
             .load()
             .then((items) => {
-                if (!active()) return;
+                if (!mountedRef.current || !active()) return;
                 display(items);
                 setConversationStorageReady(true);
                 setHydrated(true);
                 void session.sync();
             })
             .catch((error: unknown) => {
-                if (active()) setConversationStorageError(error instanceof Error ? error.message : "读取本地创作记录失败");
+                if (mountedRef.current && active()) setConversationStorageError(error instanceof Error ? error.message : "读取本地创作记录失败");
             });
         const refresh = () => {
-            if (active() && document.visibilityState !== "hidden") void session.sync();
+            if (mountedRef.current && active() && document.visibilityState !== "hidden") void session.sync();
         };
         window.addEventListener("online", refresh);
         window.addEventListener("focus", refresh);
         document.addEventListener("visibilitychange", refresh);
         const poll = window.setInterval(refresh, 15000);
         return () => {
+            if (persistHistoryTimerRef.current) {
+                window.clearTimeout(persistHistoryTimerRef.current);
+                persistHistoryTimerRef.current = null;
+                const latest = conversationsRef.current;
+                if (active() && latest.length && !remoteHistorySnapshots.current.has(latest) && lastSavedConversationsRef.current !== latest) {
+                    lastSavedConversationsRef.current = latest;
+                    void session.save(latest).catch(() => {});
+                }
+            }
             controller.abort();
             session.dispose();
             if (historySessionRef.current === session) historySessionRef.current = null;
@@ -494,7 +515,17 @@ export default function CreatePage() {
     const saveConversationHistory = useCallback(async (items: CreationConversation[]) => {
         const session = historySessionRef.current;
         if (!session) throw new Error("创作历史尚未就绪");
-        await session.save(items);
+        if (persistHistoryTimerRef.current) {
+            window.clearTimeout(persistHistoryTimerRef.current);
+            persistHistoryTimerRef.current = null;
+        }
+        lastSavedConversationsRef.current = items;
+        try {
+            await session.save(items);
+        } catch (error) {
+            if (lastSavedConversationsRef.current === items) lastSavedConversationsRef.current = null;
+            throw error;
+        }
         if (session !== historySessionRef.current) return;
         if (!historyTimerRef.current)
             historyTimerRef.current = window.setTimeout(() => {
@@ -503,7 +534,16 @@ export default function CreatePage() {
             }, 700);
     }, []);
 
-    useEffect(() => () => abortRef.current?.abort(), []);
+    useEffect(
+        () => () => {
+            for (const controller of activeAbortControllersRef.current) controller.abort();
+            activeAbortControllersRef.current.clear();
+            submittingControllerRef.current = null;
+            for (const controller of resultRefreshControllersRef.current) controller.abort();
+            resultRefreshControllersRef.current.clear();
+        },
+        [activeConversationScope, userId],
+    );
 
     useEffect(() => {
         activeIdRef.current = activeId;
@@ -513,19 +553,21 @@ export default function CreatePage() {
         conversationsRef.current = conversations;
         if (!userSessionHydrated || !hydrated || !conversationStorageReady || conversationScope !== getActiveUserScope()) return;
         writeCreationConversationSnapshot(conversationScope, conversations);
-        if (remoteHistorySnapshots.current.has(conversations)) return;
-        void saveConversationHistory(conversations).catch((error) => {
-            setHistorySync({ phase: "error", message: error instanceof Error ? error.message : "本地缓存写入失败" });
-        });
-    }, [conversations, conversationScope, hydrated, userSessionHydrated]);
-
-    useEffect(
-        () => () => {
-            for (const controller of resultRefreshControllersRef.current) controller.abort();
-            resultRefreshControllersRef.current.clear();
-        },
-        [],
-    );
+        if (remoteHistorySnapshots.current.has(conversations) || lastSavedConversationsRef.current === conversations) return;
+        if (persistHistoryTimerRef.current) window.clearTimeout(persistHistoryTimerRef.current);
+        const pendingConversations = conversations;
+        const session = historySessionRef.current;
+        const scope = conversationScope;
+        persistHistoryTimerRef.current = window.setTimeout(() => {
+            persistHistoryTimerRef.current = null;
+            if (!mountedRef.current || session !== historySessionRef.current || scope !== getActiveUserScope()) return;
+            void saveConversationHistory(pendingConversations).catch((error) => {
+                if (mountedRef.current && session === historySessionRef.current) {
+                    setHistorySync({ phase: "error", message: error instanceof Error ? error.message : "本地缓存写入失败" });
+                }
+            });
+        }, 500);
+    }, [conversations, conversationScope, conversationStorageReady, hydrated, saveConversationHistory, userSessionHydrated]);
 
     useEffect(() => {
         setAddedSkills([]);
@@ -538,9 +580,11 @@ export default function CreatePage() {
         void import("@/services/api/skills")
             .then(({ listAddedSkills }) => listAddedSkills())
             .then(({ skills }) => {
-                if (isSkillLibraryAccessCurrent(access)) setAddedSkills(skills);
+                if (mountedRef.current && isSkillLibraryAccessCurrent(access)) setAddedSkills(skills);
             })
-            .catch(() => setAddedSkills([]));
+            .catch(() => {
+                if (mountedRef.current) setAddedSkills([]);
+            });
     }, []);
 
     useEffect(() => {
@@ -561,16 +605,21 @@ export default function CreatePage() {
         [activeId],
     );
 
-    const updateConversationMessage = useCallback(async (conversationId: string, id: string, updater: (item: CreationMessage) => CreationMessage) => {
-        const next = updateCreationConversationSnapshot(conversationsRef.current, conversationId, (conversation) => ({
-            ...conversation,
-            updatedAt: new Date().toISOString(),
-            messages: conversation.messages.map((item) => (item.id === id ? updater(item) : item)),
-        }));
-        conversationsRef.current = next;
-        setConversations(next);
-        await saveConversationHistory(next);
-    }, []);
+    const updateConversationMessage = useCallback(
+        (conversationId: string, id: string, updater: (item: CreationMessage) => CreationMessage, options?: { flush?: boolean }) => {
+            if (!mountedRef.current) return Promise.resolve();
+            const next = updateCreationConversationSnapshot(conversationsRef.current, conversationId, (conversation) => ({
+                ...conversation,
+                updatedAt: new Date().toISOString(),
+                messages: conversation.messages.map((item) => (item.id === id ? updater(item) : item)),
+            }));
+            conversationsRef.current = next;
+            setConversations(next);
+            if (!options?.flush) return Promise.resolve();
+            return saveConversationHistory(next);
+        },
+        [saveConversationHistory],
+    );
 
     /**
      * 把后端任务快照接回创作消息：成功的任务先资源化再挂到对应消息上。
@@ -618,6 +667,7 @@ export default function CreatePage() {
                                         ...(resultUrls.length ? { resultUrls: Array.from(new Set([...(current.resultUrls || []), ...resultUrls])) } : {}),
                                         ...(resultStorageKeys.length ? { resultStorageKeys: Array.from(new Set([...(current.resultStorageKeys || []), ...resultStorageKeys])) } : {}),
                                     })).value,
+                                { flush: true },
                             );
                         },
                         { signal, materialize: async () => task, materializedUrls: runtime.generationTaskMaterializedUrls, materializedStorageKeys: runtime.generationTaskMaterializedStorageKeys },
@@ -699,7 +749,7 @@ export default function CreatePage() {
             finish() {
                 resultRefreshControllersRef.current.delete(controller);
                 resultRefreshIdsRef.current.delete(messageId);
-                setResultRefreshIds(new Set(resultRefreshIdsRef.current));
+                if (mountedRef.current) setResultRefreshIds(new Set(resultRefreshIdsRef.current));
             },
         };
     };
@@ -911,7 +961,7 @@ export default function CreatePage() {
         }
         const scope = getActiveUserScope();
         const conversationId = activeId;
-        const active = () => scope === getActiveUserScope() && conversationId === activeIdRef.current;
+        const active = () => mountedRef.current && scope === getActiveUserScope() && conversationId === activeIdRef.current;
         referenceDropLock.current = true;
         setReferenceDropBusy(true);
         try {
@@ -951,10 +1001,10 @@ export default function CreatePage() {
                 }
             }
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : "添加参考图失败");
+            if (active()) toast.error(error instanceof Error ? error.message : "添加参考图失败");
         } finally {
             referenceDropLock.current = false;
-            setReferenceDropBusy(false);
+            if (mountedRef.current) setReferenceDropBusy(false);
         }
     };
 
@@ -1020,16 +1070,18 @@ export default function CreatePage() {
                 toast.warning(t("create.page.dropImageToReplace"));
                 return;
             }
+            const scope = getActiveUserScope();
             setReferenceReplacementBusy(true);
             try {
                 const { asset, attachment } = await uploadCreationAsset(file);
+                if (!mountedRef.current || scope !== getActiveUserScope()) return;
                 if (creationAttachmentKind(attachment) !== "image") throw new Error(t("create.page.uploadNotImage"));
                 if (asset) addAsset(asset);
                 if (replaceAttachmentReference(targetAttachmentId, attachment)) toast.success(t("create.page.referenceReplaced"));
             } catch (error) {
-                toast.error(error instanceof Error ? error.message : t("create.page.uploadReplaceFailed"));
+                if (mountedRef.current && scope === getActiveUserScope()) toast.error(error instanceof Error ? error.message : t("create.page.uploadReplaceFailed"));
             } finally {
-                setReferenceReplacementBusy(false);
+                if (mountedRef.current) setReferenceReplacementBusy(false);
             }
         },
         [addAsset, busy, referenceReplacementBusy, replaceAttachmentReference, requireCreationLogin, toast],
@@ -1100,11 +1152,19 @@ export default function CreatePage() {
             characterCount: 0,
         });
         const skillReferences = hasSkillLibraryAccess() ? references.flatMap((reference) => (reference.skill ? [reference.skill] : [])) : [];
+        const submitSession = historySessionRef.current;
+        const submitScope = getActiveUserScope();
+        const isSubmitActive = () => mountedRef.current && historySessionRef.current === submitSession && getActiveUserScope() === submitScope;
         let runtime: CreationRuntime;
         try {
             runtime = await loadCreationRuntime();
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : t("create.page.runtimeLoadFailed"));
+            if (isSubmitActive()) toast.error(error instanceof Error ? error.message : t("create.page.runtimeLoadFailed"));
+            releaseRetryLock();
+            releaseSubmitGate();
+            return;
+        }
+        if (!isSubmitActive()) {
             releaseRetryLock();
             releaseSubmitGate();
             return;
@@ -1118,7 +1178,12 @@ export default function CreatePage() {
                 selectedSkillIds: skillReferences.map((skill) => skill.skillId),
             });
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : t("create.page.skillContextFailed"));
+            if (isSubmitActive()) toast.error(error instanceof Error ? error.message : t("create.page.skillContextFailed"));
+            releaseRetryLock();
+            releaseSubmitGate();
+            return;
+        }
+        if (!isSubmitActive()) {
             releaseRetryLock();
             releaseSubmitGate();
             return;
@@ -1129,16 +1194,26 @@ export default function CreatePage() {
         const userMessage = newMessage("user", text, { mode, model: selectedModel, attachments, references, settings });
         const assistantMessage = newMessage("assistant", "", { mode, model: selectedModel, status: mode === "text" && textStreaming ? "streaming" : "pending", settings, ...retryContext });
         const originConversationId = activeConversation.id;
-        const updateOriginAssistant = (updater: (item: CreationMessage) => CreationMessage) => updateConversationMessage(originConversationId, assistantMessage.id, updater);
+        const updateOriginAssistant = (updater: (item: CreationMessage) => CreationMessage, options?: { flush?: boolean }) => {
+            if (!isSubmitActive()) return Promise.resolve();
+            return updateConversationMessage(originConversationId, assistantMessage.id, updater, options);
+        };
+        const flushOriginAssistant = (updater: (item: CreationMessage) => CreationMessage) =>
+            void updateOriginAssistant(updater, { flush: true }).catch((error) => {
+                if (isSubmitActive()) {
+                    setHistorySync({ phase: "error", message: error instanceof Error ? error.message : "本地缓存写入失败" });
+                }
+            });
         const boundTaskIds = new Set<string>();
         const boundTaskIdsByBatchIndex = new Map<number, string>();
         const boundTasks = new Map<string, GenerationTask>();
         const bindTask = (task: GenerationTask) => {
+            if (!isSubmitActive()) return;
             if (typeof task.clientContext?.batchIndex === "number") boundTaskIdsByBatchIndex.set(task.clientContext.batchIndex, task.id);
             boundTaskIds.add(task.id);
             activeGenerationTaskIdsRef.current.add(task.id);
             boundTasks.set(task.id, task);
-            updateOriginAssistant((item) => ({
+            void updateOriginAssistant((item) => ({
                 ...item,
                 generationStage: task.stage,
                 generationStatus: task.status,
@@ -1152,11 +1227,12 @@ export default function CreatePage() {
                 retryOf: task.retryOf,
                 attemptGroupId: task.attemptGroupId,
             }));
-            if (abortRef.current === controller) {
-                abortRef.current = null;
+            if (submittingControllerRef.current === controller) {
+                submittingControllerRef.current = null;
                 setBusy(false);
                 // 任务已经建出来了：提交阶段到此结束。立刻放闸，这样上一条还在生成时
-                // 也能继续提交下一条，不必等它跑完。
+                // 也能继续提交下一条，不必等它跑完；controller 保留在 activeAbortControllersRef 中，
+                // 直到轮询/流式结束或页面卸载/切换账号时统一中止。
                 releaseSubmitGate();
             }
         };
@@ -1172,7 +1248,8 @@ export default function CreatePage() {
         setBusy(true);
         const controller = new AbortController();
         const requestLifecycle = runtime.beginGenerationConsumer(controller.signal);
-        abortRef.current = controller;
+        activeAbortControllersRef.current.add(controller);
+        submittingControllerRef.current = controller;
         const normalizedImage =
             mode === "image"
                 ? imageProfile.parameters
@@ -1207,12 +1284,12 @@ export default function CreatePage() {
                         onTaskUpdate: bindTask,
                         streamText: textStreaming,
                         thinkingLevel: thinking,
-                        onTextDelta: textStreaming ? (value) => updateOriginAssistant((item) => ({ ...item, content: value })) : undefined,
+                        onTextDelta: textStreaming ? (value) => void updateOriginAssistant((item) => ({ ...item, content: value })) : undefined,
                         ...retryContext,
                     }),
                 );
                 if (!result.text?.trim()) throw new Error(t("create.page.noTextResult"));
-                updateOriginAssistant((item) => ({ ...item, content: result.text || "", reasoning: result.reasoning }));
+                void updateOriginAssistant((item) => ({ ...item, content: result.text || "", reasoning: result.reasoning }));
             } else if (mode === "image") {
                 const taskCount = Math.max(1, Math.min(imageBatchLimit, Math.floor(Number(count) || 1)));
                 const settled = await runtime.runGenerationOperationOnce(retryContext?.clientOperationId, () =>
@@ -1267,6 +1344,7 @@ export default function CreatePage() {
                                             ...(resultUrls.length ? { resultUrls: Array.from(new Set([...(current.resultUrls || []), ...resultUrls])) } : {}),
                                             ...(resultStorageKeys.length ? { resultStorageKeys: Array.from(new Set([...(current.resultStorageKeys || []), ...resultStorageKeys])) } : {}),
                                         })).value,
+                                    { flush: true },
                                 );
                             },
                             { signal: requestLifecycle.signal },
@@ -1290,8 +1368,8 @@ export default function CreatePage() {
                     throw reason instanceof Error ? reason : new Error(t("create.page.noImageResult"));
                 }
                 const done = resultStorageKeys.length || resultUrls.length;
-                if (failedCount) toast.warning(t("create.page.imagesPartiallyGenerated", { done, failed: failedCount }));
-                updateOriginAssistant((item) => ({
+                if (failedCount && isSubmitActive()) toast.warning(t("create.page.imagesPartiallyGenerated", { done, failed: failedCount }));
+                void updateOriginAssistant((item) => ({
                     ...item,
                     content: failedCount ? t("create.status.imagesPartiallyGenerated", { done, failed: failedCount }) : t("create.status.imageGenerated"),
                     ...(resultUrls.length ? { resultUrls: Array.from(new Set([...(item.resultUrls || []), ...resultUrls])) } : {}),
@@ -1327,6 +1405,7 @@ export default function CreatePage() {
                                     resultUrls,
                                     ...(resultStorageKeys.length ? { resultStorageKeys } : {}),
                                 })).value,
+                            { flush: true },
                         );
                     },
                     { signal: requestLifecycle.signal },
@@ -1364,16 +1443,17 @@ export default function CreatePage() {
                                     resultUrls,
                                     ...(resultStorageKeys.length ? { resultStorageKeys } : {}),
                                 })).value,
+                            { flush: true },
                         );
                     },
                     { signal: requestLifecycle.signal },
                 );
                 if (!runtime.generationTaskMaterializedUrls(materialized)[0]) throw new Error(t("create.page.videoResultUnavailable"));
             }
-            updateOriginAssistant((item) => ({ ...item, status: "done" }));
+            flushOriginAssistant((item) => ({ ...item, status: "done" }));
         } catch (error) {
             if (runtime.isGenerationTaskCancelled(error, requestLifecycle.signal)) {
-                updateOriginAssistant((item) => ({ ...item, status: "cancelled", content: t("create.status.stopped") }));
+                flushOriginAssistant((item) => ({ ...item, status: "cancelled", content: t("create.status.stopped") }));
                 return;
             }
             if (boundTaskIds.size && !runtime.isGenerationTaskTerminalError(error)) {
@@ -1381,12 +1461,12 @@ export default function CreatePage() {
                 // 这不是生成失败。交给恢复监听继续跟进原任务；默认引导重新生成会让用户再付一次费。
                 handedOverToRecovery = true;
                 console.warn("创作任务等待中断，转交恢复监听继续跟进原任务", error);
-                updateOriginAssistant((item) => ({ ...item, status: "pending", syncInterrupted: true, error: undefined, errorKind: undefined, createdAt: assistantMessage.createdAt }));
+                flushOriginAssistant((item) => ({ ...item, status: "pending", syncInterrupted: true, error: undefined, errorKind: undefined, createdAt: assistantMessage.createdAt }));
                 return;
             }
             const message = generationErrorMessage(error);
             const failedTask = runtime.isGenerationTaskTerminalError(error) ? error.task : undefined;
-            updateOriginAssistant((item) => ({
+            flushOriginAssistant((item) => ({
                 ...item,
                 status: "error",
                 error: message,
@@ -1399,14 +1479,15 @@ export default function CreatePage() {
                 content: t("create.status.failed"),
             }));
         } finally {
+            activeAbortControllersRef.current.delete(controller);
             for (const taskId of boundTaskIds) activeGenerationTaskIdsRef.current.delete(taskId);
-            if (handedOverToRecovery) setRecoveryEpoch((value) => value + 1);
+            if (handedOverToRecovery && isSubmitActive()) setRecoveryEpoch((value) => value + 1);
             requestLifecycle.release();
             releaseRetryLock();
             releaseSubmitGate();
-            if (abortRef.current === controller) {
-                abortRef.current = null;
-                setBusy(false);
+            if (submittingControllerRef.current === controller) {
+                submittingControllerRef.current = null;
+                if (mountedRef.current) setBusy(false);
             }
         }
     };
@@ -1495,12 +1576,12 @@ export default function CreatePage() {
             const assetIds = [...generatedAssetIds, ...referenceAssetIds];
             if (assetIds.length) await saveRemoteUserDataNow([]);
             const result = await continueCreationConversationOnCanvas(source);
-            if (scope !== getActiveUserScope()) return;
+            if (!mountedRef.current || scope !== getActiveUserScope()) return;
             const next = updateCreationConversationSnapshot(conversationsRef.current, source.id, (item) => ({ ...item, canvasId: result.id }));
             conversationsRef.current = next;
             setConversations(next);
             await saveConversationHistory(next);
-            if (scope !== getActiveUserScope()) return;
+            if (!mountedRef.current || scope !== getActiveUserScope()) return;
             if (result.syncError) toast.warning(t("create.page.handoffSyncPending"));
             const params = new URLSearchParams({ conversation: result.sessionId });
             if (assetIds.length) {
@@ -1509,10 +1590,10 @@ export default function CreatePage() {
             }
             navigate(workspacePath(`/canvas/${result.id}?${params.toString()}`));
         } catch (cause) {
-            if (scope === getActiveUserScope()) toast.error(cause instanceof Error ? cause.message : t("create.page.handoffFailed"));
+            if (mountedRef.current && scope === getActiveUserScope()) toast.error(cause instanceof Error ? cause.message : t("create.page.handoffFailed"));
         } finally {
             openingCanvasRef.current = false;
-            setOpeningCanvas(false);
+            if (mountedRef.current) setOpeningCanvas(false);
         }
     };
 

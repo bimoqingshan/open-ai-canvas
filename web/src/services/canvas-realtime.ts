@@ -40,3 +40,10 @@ export function subscribeCanvasRealtime(canvasId: string, listener: (state: Canv
 export function updateCanvasPresence(canvasId: string, cursor: PresencePoint | null, drag: PresenceNode[] | null, immediate = false) {
     clients.get(keyFor(canvasId))?.client.update(cursor, drag, immediate);
 }
+
+export function closeAllCanvasRealtimeClients() {
+    for (const [key, entry] of clients) {
+        entry.client.close();
+        clients.delete(key);
+    }
+}

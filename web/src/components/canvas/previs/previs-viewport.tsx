@@ -38,7 +38,7 @@ import {
 } from "three";
 import { GLTFLoader, SkeletonUtils } from "three-stdlib";
 
-import { applyClaySceneMaterials } from "@/lib/canvas/previs/previs-clay-materials";
+import { applyClaySceneMaterials, restoreClayOriginalMaterials } from "@/lib/canvas/previs/previs-clay-materials";
 import { createPrevisTransaction, installPrevisTerminalListeners } from "@/lib/canvas/previs/previs-gesture-transaction";
 import { emptyPrevisPlacementIntent, finitePrevisGroundPoint, type PrevisGroundPoint, type PrevisPlacementIntent } from "@/lib/canvas/previs/previs-placement";
 import { previsDiagnosticObjectKind } from "@/lib/canvas/previs/previs-diagnostics";
@@ -1096,13 +1096,21 @@ function PrevisSceneContent({
 }
 
 function PrevisEnvironmentView({ environment, fallbackColor }: { environment?: PrevisEnvironment; fallbackColor: string }) {
-    const { scene } = useThree();
+    const { scene, invalidate } = useThree();
     const textureRef = useRef<Texture | null>(null);
+    const url = environment?.mode === "panorama" ? environment.url : undefined;
+    const rotationY = environment?.rotationY || 0;
+    const rotationYRef = useRef(rotationY);
+    rotationYRef.current = rotationY;
+    const fallbackColorRef = useRef(fallbackColor);
+    fallbackColorRef.current = fallbackColor;
+
     useEffect(() => {
-        scene.background = new Color(fallbackColor);
-        const activeEnvironment = environment;
-        const url = activeEnvironment?.mode === "panorama" ? activeEnvironment.url : undefined;
-        if (!url) return;
+        if (!url) {
+            scene.background = new Color(fallbackColorRef.current);
+            invalidate();
+            return;
+        }
         const loader = new TextureLoader();
         let disposed = false;
         loader.load(
@@ -1115,22 +1123,44 @@ function PrevisEnvironmentView({ environment, fallbackColor }: { environment?: P
                 texture.colorSpace = SRGBColorSpace;
                 texture.mapping = EquirectangularReflectionMapping;
                 texture.center.set(0.5, 0.5);
-                texture.rotation = activeEnvironment?.rotationY || 0;
+                texture.rotation = rotationYRef.current;
                 textureRef.current = texture;
                 scene.background = texture;
+                invalidate();
             },
             undefined,
             () => {
-                if (!disposed) scene.background = new Color(fallbackColor);
+                if (!disposed) {
+                    scene.background = new Color(fallbackColorRef.current);
+                    invalidate();
+                }
             },
         );
         return () => {
             disposed = true;
-            if (scene.background === textureRef.current) scene.background = new Color(fallbackColor);
+            if (scene.background === textureRef.current) {
+                scene.background = new Color(fallbackColorRef.current);
+                invalidate();
+            }
             textureRef.current?.dispose();
             textureRef.current = null;
         };
-    }, [environment?.mode, environment?.rotationY, environment?.url, fallbackColor, scene]);
+    }, [invalidate, scene, url]);
+
+    useEffect(() => {
+        const texture = textureRef.current;
+        if (!texture) return;
+        texture.rotation = rotationY;
+        invalidate();
+    }, [invalidate, rotationY]);
+
+    useEffect(() => {
+        if (!url && !textureRef.current) {
+            scene.background = new Color(fallbackColor);
+            invalidate();
+        }
+    }, [fallbackColor, invalidate, scene, url]);
+
     return null;
 }
 
@@ -1157,6 +1187,23 @@ function PrevisTransformPath({
 }) {
     const sorted = useMemo(() => finitePrevisTransformKeyframes(keyframes).toSorted((left, right) => left.time - right.time), [keyframes]);
     const [drag, setDrag] = useState<{ index: number; point: PrevisVec3 } | null>(null);
+    const draggingRef = useRef(false);
+    const hoveredRef = useRef(false);
+    const onDraggingRef = useRef(onDragging);
+    onDraggingRef.current = onDragging;
+    useEffect(
+        () => () => {
+            if (draggingRef.current) {
+                draggingRef.current = false;
+                onDraggingRef.current?.(false);
+                document.body.style.cursor = "";
+            } else if (hoveredRef.current) {
+                hoveredRef.current = false;
+                document.body.style.cursor = "";
+            }
+        },
+        [],
+    );
     const points = useMemo(() => sorted.map((keyframe, index) => (drag && drag.index === index ? drag.point : keyframe.transform.position)), [drag, sorted]);
     const current = interpolatePrevisTransform(sorted[0].transform, sorted, playhead).position;
     const previous = points[points.length - 2];
@@ -1182,13 +1229,21 @@ function PrevisTransformPath({
                 <mesh
                     key={index}
                     position={point}
-                    onPointerOver={() => editable && (document.body.style.cursor = "grab")}
-                    onPointerOut={() => editable && !drag && (document.body.style.cursor = "")}
+                    onPointerOver={() => {
+                        if (!editable) return;
+                        hoveredRef.current = true;
+                        document.body.style.cursor = "grab";
+                    }}
+                    onPointerOut={() => {
+                        hoveredRef.current = false;
+                        if (editable && !drag) document.body.style.cursor = "";
+                    }}
                     onPointerDown={(event) => {
                         event.stopPropagation();
                         if (objectId && onSelectObject) onSelectObject(objectId);
                         if (!editable) return;
                         (event.target as Element | null)?.setPointerCapture?.(event.pointerId);
+                        draggingRef.current = true;
                         setDrag({ index, point });
                         onDragging?.(true);
                         document.body.style.cursor = "grabbing";
@@ -1204,10 +1259,24 @@ function PrevisTransformPath({
                         event.stopPropagation();
                         (event.target as Element | null)?.releasePointerCapture?.(event.pointerId);
                         const moved = Math.hypot(drag.point[0] - sorted[index].transform.position[0], drag.point[2] - sorted[index].transform.position[2]) > 0.01;
+                        draggingRef.current = false;
                         setDrag(null);
                         onDragging?.(false);
                         document.body.style.cursor = "";
                         if (moved) onMoveWaypoint?.(index, { x: drag.point[0], z: drag.point[2] });
+                    }}
+                    onPointerCancel={(event) => {
+                        hoveredRef.current = false;
+                        if (!drag || drag.index !== index) {
+                            if (editable && !drag) document.body.style.cursor = "";
+                            return;
+                        }
+                        event.stopPropagation();
+                        (event.target as Element | null)?.releasePointerCapture?.(event.pointerId);
+                        draggingRef.current = false;
+                        setDrag(null);
+                        onDragging?.(false);
+                        document.body.style.cursor = "";
                     }}
                 >
                     <sphereGeometry args={[index === 0 || index === points.length - 1 ? 0.13 : 0.1, 12, 8]} />
@@ -1341,6 +1410,23 @@ function PrevisMotionPathEditor({
 }) {
     const { camera } = useThree();
     const [drag, setDrag] = useState<{ index: number; point: PrevisVec3; plane: Plane; vertical: boolean; moved: boolean } | null>(null);
+    const draggingRef = useRef(false);
+    const hoveredRef = useRef(false);
+    const onDraggingRef = useRef(onDragging);
+    onDraggingRef.current = onDragging;
+    useEffect(
+        () => () => {
+            if (draggingRef.current) {
+                draggingRef.current = false;
+                onDraggingRef.current?.(false);
+                document.body.style.cursor = "";
+            } else if (hoveredRef.current) {
+                hoveredRef.current = false;
+                document.body.style.cursor = "";
+            }
+        },
+        [],
+    );
     const points = useMemo(() => path.points.map((point, index) => (drag?.index === index ? drag.point : point)), [drag, path.points]);
     const line = useMemo(() => previsMotionPathDisplayPoints({ points, curve: path.curve }).filter((point) => point.every(Number.isFinite)), [path.curve, points]);
     const editable = Boolean(onMoveWaypoint);
@@ -1361,8 +1447,15 @@ function PrevisMotionPathEditor({
                     {!flat || index === 0 || index === points.length - 1 || drag?.index === index ? <PrevisHeightStem point={point} color={color} label={drag?.index === index || index === 0 || (!flat && index === points.length - 1)} /> : null}
                     <mesh
                         position={point}
-                        onPointerOver={() => editable && (document.body.style.cursor = "grab")}
-                        onPointerOut={() => editable && !drag && (document.body.style.cursor = "")}
+                        onPointerOver={() => {
+                            if (!editable) return;
+                            hoveredRef.current = true;
+                            document.body.style.cursor = "grab";
+                        }}
+                        onPointerOut={() => {
+                            hoveredRef.current = false;
+                            if (editable && !drag) document.body.style.cursor = "";
+                        }}
                         onPointerDown={(event) => {
                             if (event.button === 2) {
                                 // 右键：删除 / 插入途经点、删除整条路径。
@@ -1386,6 +1479,7 @@ function PrevisMotionPathEditor({
                                 if (normal.lengthSq() < 1e-6) normal.set(1, 0, 0);
                                 plane = new Plane().setFromNormalAndCoplanarPoint(normal.normalize(), new Vector3(...point));
                             }
+                            draggingRef.current = true;
                             setDrag({ index, point, plane, vertical, moved: false });
                             onDragging?.(true);
                             document.body.style.cursor = vertical ? "ns-resize" : "grabbing";
@@ -1403,10 +1497,24 @@ function PrevisMotionPathEditor({
                             event.stopPropagation();
                             (event.target as Element | null)?.releasePointerCapture?.(event.pointerId);
                             const done = drag;
+                            draggingRef.current = false;
                             setDrag(null);
                             onDragging?.(false);
                             document.body.style.cursor = "";
                             if (done.moved) onMoveWaypoint?.(index, { x: done.point[0], y: locked ? Math.max(0, done.point[1]) : done.point[1], z: done.point[2] });
+                        }}
+                        onPointerCancel={(event) => {
+                            hoveredRef.current = false;
+                            if (!drag || drag.index !== index) {
+                                if (editable && !drag) document.body.style.cursor = "";
+                                return;
+                            }
+                            event.stopPropagation();
+                            (event.target as Element | null)?.releasePointerCapture?.(event.pointerId);
+                            draggingRef.current = false;
+                            setDrag(null);
+                            onDragging?.(false);
+                            document.body.style.cursor = "";
                         }}
                     >
                         <sphereGeometry args={[index === 0 || index === points.length - 1 ? 0.14 : 0.11, 12, 8]} />
@@ -1700,6 +1808,7 @@ function PrevisObjectView({
                     onPickLayoutInstance={onPickLayoutInstance}
                     onSelectBone={onSelectBone}
                     onBoneTransform={onBoneTransform}
+                    onTransforming={onTransforming}
                     onActorRigReady={onActorRigReady}
                     onLoadStateChange={onLoadStateChange}
                 />
@@ -1786,6 +1895,7 @@ function PrevisCameraView({
     // 直接拖动机身：沿地面平移、保持高度与焦点（提交走 onTransform，未旋转时 target 不变，镜头继续盯住原焦点）。
     const { camera: viewCamera, gl } = useThree();
     const dragRef = useRef<{ pointerId: number; start: Vector3; from: PrevisTransform; to: PrevisTransform; moved: boolean } | null>(null);
+    const hoveredRef = useRef(false);
     const dragHandlers = useRef({ onTransform, onTransforming });
     dragHandlers.current = { onTransform, onTransforming };
     useEffect(() => {
@@ -1803,6 +1913,7 @@ function PrevisCameraView({
                 /* pointer capture may already be gone */
             }
             dragHandlers.current.onTransforming(false);
+            document.body.style.cursor = "";
             if (!cancel && drag.moved) dragHandlers.current.onTransform(drag.from, drag.to);
             setFrozen(null);
         };
@@ -1829,8 +1940,29 @@ function PrevisCameraView({
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             window.removeEventListener("pointercancel", onCancel);
+            const activeDrag = dragRef.current;
+            if (activeDrag) {
+                dragRef.current = null;
+                try {
+                    if (gl.domElement.hasPointerCapture(activeDrag.pointerId)) gl.domElement.releasePointerCapture(activeDrag.pointerId);
+                } catch {
+                    /* pointer capture may already be gone */
+                }
+                dragHandlers.current.onTransforming(false);
+                document.body.style.cursor = "";
+            }
         };
     }, [gl, invalidate, target, viewCamera]);
+
+    useEffect(
+        () => () => {
+            if (hoveredRef.current || dragRef.current) {
+                hoveredRef.current = false;
+                document.body.style.cursor = "";
+            }
+        },
+        [],
+    );
 
     const palette = useMemo(() => resolvePrevisCameraPalette(camera), [camera.id, camera.name]);
     const label = camera.name.trim() || "摄影机";
@@ -1862,11 +1994,29 @@ function PrevisCameraView({
                     }
                     setFrozen(from);
                     onTransforming(true);
+                    document.body.style.cursor = "grabbing";
                 }}
                 onPointerOver={() => {
+                    hoveredRef.current = true;
                     document.body.style.cursor = transformMode === "translate" ? "grab" : "pointer";
                 }}
                 onPointerOut={() => {
+                    hoveredRef.current = false;
+                    if (!dragRef.current) document.body.style.cursor = "";
+                }}
+                onPointerCancel={(event) => {
+                    hoveredRef.current = false;
+                    const activeDrag = dragRef.current;
+                    if (activeDrag && activeDrag.pointerId === event.pointerId) {
+                        dragRef.current = null;
+                        try {
+                            if (gl.domElement.hasPointerCapture(event.pointerId)) gl.domElement.releasePointerCapture(event.pointerId);
+                        } catch {
+                            /* pointer capture may already be gone */
+                        }
+                        dragHandlers.current.onTransforming(false);
+                        setFrozen(null);
+                    }
                     document.body.style.cursor = "";
                 }}
             >
@@ -2101,6 +2251,7 @@ function PrevisObjectVisual({
     onPickLayoutInstance,
     onSelectBone,
     onBoneTransform,
+    onTransforming,
     onActorRigReady,
     onLoadStateChange,
 }: {
@@ -2111,12 +2262,26 @@ function PrevisObjectVisual({
     onPickLayoutInstance?: (index: number) => void;
     onSelectBone: (bone: string | null) => void;
     onBoneTransform: (bone: string, rotation: PrevisQuat) => void;
+    onTransforming?: (active: boolean) => void;
     onActorRigReady: (rig: PrevisRig, animations: AnimationClip[]) => void;
     onLoadStateChange: (id: string, signal: PrevisLoadSignal, retry: () => void) => void;
 }) {
-    if (isPrevisStandardActor(object)) return <PrevisMannequinActor object={object} selected={selected} selectedBone={selectedBone} playhead={playhead} onSelectBone={onSelectBone} onBoneTransform={onBoneTransform} onActorRigReady={onActorRigReady} />;
+    if (isPrevisStandardActor(object))
+        return <PrevisMannequinActor object={object} selected={selected} selectedBone={selectedBone} playhead={playhead} onSelectBone={onSelectBone} onBoneTransform={onBoneTransform} onTransforming={onTransforming} onActorRigReady={onActorRigReady} />;
     if ((object.kind === "model" || object.kind === "actor") && object.url)
-        return <PrevisModel object={object} selected={selected} selectedBone={selectedBone} playhead={playhead} onSelectBone={onSelectBone} onBoneTransform={onBoneTransform} onActorRigReady={onActorRigReady} onLoadStateChange={onLoadStateChange} />;
+        return (
+            <PrevisModel
+                object={object}
+                selected={selected}
+                selectedBone={selectedBone}
+                playhead={playhead}
+                onSelectBone={onSelectBone}
+                onBoneTransform={onBoneTransform}
+                onTransforming={onTransforming}
+                onActorRigReady={onActorRigReady}
+                onLoadStateChange={onLoadStateChange}
+            />
+        );
     if (object.kind === "billboard" && object.url) return <PrevisBillboard object={object} selected={selected} />;
     if (object.kind === "prop" && object.propId) return <PrevisPropVisual object={object} selected={selected} />;
     if (object.kind === "layout" && object.layout) return <PrevisLayoutVisual object={object} selected={selected} playhead={playhead} onPickInstance={onPickLayoutInstance} />;
@@ -2144,6 +2309,7 @@ function PrevisModel({
     playhead,
     onSelectBone,
     onBoneTransform,
+    onTransforming,
     onActorRigReady,
     onLoadStateChange,
 }: {
@@ -2153,6 +2319,7 @@ function PrevisModel({
     playhead: number;
     onSelectBone: (bone: string | null) => void;
     onBoneTransform: (bone: string, rotation: PrevisQuat) => void;
+    onTransforming?: (active: boolean) => void;
     onActorRigReady: (rig: PrevisRig, animations: AnimationClip[]) => void;
     onLoadStateChange: (id: string, signal: PrevisLoadSignal, retry: () => void) => void;
 }) {
@@ -2306,10 +2473,11 @@ function PrevisModel({
             .catch(failLoad);
         return () => {
             active = false;
-            // 替换/重试/卸载：释放本 generation 拥有的 clone 与 mixer（共享资源随之恰好释放一次）。
+            // 替换/重试/卸载：先还原白膜模式暂存的原材质，避免销毁共享 clay 材质并漏掉原材质/纹理。
             const owned = ownedRef.current;
             ownedRef.current = { model: null, mixer: null };
             mixerRef.current = null;
+            restoreClayOriginalMaterials(owned.model);
             disposePrevisModelResources({ model: owned.model, mixer: owned.mixer });
         };
     }, [identity, modelUrl, object.storageKey]);
@@ -2400,7 +2568,7 @@ function PrevisModel({
                           );
                       })
                 : null}
-            {selected && selectedBoneObject && selectedBone ? <PrevisBoneGizmo bone={selectedBoneObject} onCommit={(rotation) => onBoneTransform(selectedBone, rotation)} /> : null}
+            {selected && selectedBoneObject && selectedBone ? <PrevisBoneGizmo bone={selectedBoneObject} onTransforming={onTransforming} onCommit={(rotation) => onBoneTransform(selectedBone, rotation)} /> : null}
         </group>
     );
 }
@@ -2416,6 +2584,7 @@ function PrevisMannequinActor({
     playhead,
     onSelectBone,
     onBoneTransform,
+    onTransforming,
     onActorRigReady,
 }: {
     object: PrevisObject;
@@ -2424,6 +2593,7 @@ function PrevisMannequinActor({
     playhead: number;
     onSelectBone: (bone: string | null) => void;
     onBoneTransform: (bone: string, rotation: PrevisQuat) => void;
+    onTransforming?: (active: boolean) => void;
     onActorRigReady: (rig: PrevisRig, animations: AnimationClip[]) => void;
 }) {
     // 模板（本地 GLB）全局只加载一次；加载完成前不渲染演员，失败时退回错误占位。
@@ -2441,7 +2611,19 @@ function PrevisMannequinActor({
     }, []);
     if (templateError) return <PrevisMannequinFallback />;
     if (!template) return null;
-    return <PrevisMannequinBody template={template} object={object} selected={selected} selectedBone={selectedBone} playhead={playhead} onSelectBone={onSelectBone} onBoneTransform={onBoneTransform} onActorRigReady={onActorRigReady} />;
+    return (
+        <PrevisMannequinBody
+            template={template}
+            object={object}
+            selected={selected}
+            selectedBone={selectedBone}
+            playhead={playhead}
+            onSelectBone={onSelectBone}
+            onBoneTransform={onBoneTransform}
+            onTransforming={onTransforming}
+            onActorRigReady={onActorRigReady}
+        />
+    );
 }
 
 /** 人偶模型加载失败时的占位：一根带朝向的柱体，保证场景仍可摆位。 */
@@ -2462,6 +2644,7 @@ function PrevisMannequinBody({
     playhead,
     onSelectBone,
     onBoneTransform,
+    onTransforming,
     onActorRigReady,
 }: {
     template: Object3D;
@@ -2471,6 +2654,7 @@ function PrevisMannequinBody({
     playhead: number;
     onSelectBone: (bone: string | null) => void;
     onBoneTransform: (bone: string, rotation: PrevisQuat) => void;
+    onTransforming?: (active: boolean) => void;
     onActorRigReady: (rig: PrevisRig, animations: AnimationClip[]) => void;
 }) {
     const invalidate = useThree((state) => state.invalidate);
@@ -2501,7 +2685,13 @@ function PrevisMannequinBody({
     objectRef.current = object;
     // 御剑飞行：脚下的飞剑跟随离地高度，只在御剑段可见。视口与捕捉共用同一求值。
     const sword = useMemo(() => createPrevisFlyingSword(), []);
-    useEffect(() => () => disposePrevisObject3D(sword), [sword]);
+    useEffect(
+        () => () => {
+            restoreClayOriginalMaterials(sword);
+            disposePrevisObject3D(sword);
+        },
+        [sword],
+    );
     const profileHeight = profile.height;
     const applyActorPose = useCallback(
         (time: number) => {
@@ -2538,6 +2728,7 @@ function PrevisMannequinBody({
             {selected && selectedBoneObject && selectedBone ? (
                 <PrevisBoneGizmo
                     bone={selectedBoneObject}
+                    onTransforming={onTransforming}
                     onChange={() => {
                         mannequin.sync();
                         invalidate();
@@ -2608,7 +2799,7 @@ function createPrevisFlyingSword() {
 }
 
 /** 骨骼 gizmo 与对象 gizmo 共用事务接线，取消时恢复骨骼 quaternion。 */
-function PrevisBoneGizmo({ bone, onCommit, onChange }: { bone: Object3D; onCommit: (rotation: PrevisQuat) => void; onChange?: () => void }) {
+function PrevisBoneGizmo({ bone, onCommit, onChange, onTransforming }: { bone: Object3D; onCommit: (rotation: PrevisQuat) => void; onChange?: () => void; onTransforming?: (active: boolean) => void }) {
     const transaction = usePrevisGizmoTransaction<PrevisQuat>({
         read: () => bone.quaternion.toArray() as PrevisQuat,
         restore: (snapshot) => {
@@ -2617,7 +2808,7 @@ function PrevisBoneGizmo({ bone, onCommit, onChange }: { bone: Object3D; onCommi
             onChange?.();
         },
         commit: (_from, to) => onCommit(to),
-        onActive: () => undefined,
+        onActive: (active) => onTransforming?.(active),
     });
     return <TransformControls object={bone} mode="rotate" size={0.55} onObjectChange={onChange} onMouseDown={() => transaction.begin()} onMouseUp={() => transaction.end("commit")} />;
 }

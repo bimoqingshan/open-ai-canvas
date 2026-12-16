@@ -631,17 +631,15 @@ func (r *dramaRun) plan() error {
 			// 没有外貌或外形描述时不凭名字和画风编造参考图，等补全后再生成。
 			continue
 		}
-		// 造型以角色本体参考图为底图：本体失败或已删除时直接落失败，避免每轮重复排队又被取消。
+		// 造型以角色本体参考图为底图：优先复用本轮已加载的 r.castByID，避免每轮 N+1 查库。
 		if cast.ParentID != "" {
-			base, baseErr := r.s.repo.DramaCast(r.project.ID, cast.ParentID)
+			base, ok := r.castByID[cast.ParentID]
 			switch {
-			case errors.Is(baseErr, gorm.ErrRecordNotFound):
+			case !ok:
 				if err := r.failCastLook(cast, "角色本体已被删除，无法生成造型参考图"); err != nil {
 					return err
 				}
 				continue
-			case baseErr != nil:
-				return baseErr
 			case base.ImageStatus == model.DramaMediaFailed:
 				if err := r.failCastLook(cast, "角色本体参考图生成失败，请先重试本体"); err != nil {
 					return err

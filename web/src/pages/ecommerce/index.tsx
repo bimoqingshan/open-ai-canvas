@@ -125,6 +125,8 @@ const referenceRoles: Array<[EcommerceReferenceRole, string]> = [
     ["model", "模特参考"],
 ];
 const terminal = (status: GenerationTask["status"]) => ["succeeded", "failed", "cancelled"].includes(status);
+const DETERMINISTIC_REJECT_STATUSES = new Set([400, 401, 402, 403, 404, 422, 429]);
+const QUOTE_DEBOUNCE_MS = 300;
 type ComposerPanel = "platform" | "material";
 /** Short knowledge rules from a direction's planning context (titles/content, max 12, 120 chars each). */
 function commerceKnowledgeRules(context: unknown): string {
@@ -782,6 +784,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             planningSettling.current = task.id;
             setPlanningSaveError(false);
             try {
+                const existingProjectPlan = session.project ? projectPlan(session.project) : null;
                 let nextPlan: EcommercePlan | null = null;
                 let failure = task.error || "策划失败，可重新策划";
                 if (task.status === "succeeded") {
@@ -789,14 +792,14 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                         const result = parseBackendGenerationResult(task);
                         if (!result.text) throw new Error("策划模型没有返回文本");
                         sourceDraft = commercePlanningSource(task);
-                        nextPlan = continueCommercePlan(parsePlannerOutput(result.text, sourceDraft), projectPlan(session.project!));
+                        nextPlan = continueCommercePlan(parsePlannerOutput(result.text, sourceDraft), existingProjectPlan);
                     } catch (cause) {
                         failure = `策划结果未通过校验：${errorText(cause)}`;
                     }
                 }
                 const nextDraft = { ...ensureModelDraft(sourceDraft), ...(nextPlan && sourceDraft.referenceMode === "detail" ? { count: nextPlan.images.length } : {}), planningTaskId: undefined };
                 if (nextPlan) nextPlan.inputSignature = commerceInputSignature(nextDraft);
-                nextPlan ||= archiveCommercePlan(projectPlan(session.project!));
+                nextPlan ||= archiveCommercePlan(existingProjectPlan);
                 await save(nextDraft, nextPlan);
                 if (session.project) clearEcommercePlanningReceipt(scope, session.project.id);
                 if (!isCurrent(session)) return;
@@ -922,60 +925,102 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         };
     }, [draft.directionsTaskId, draft.creativeDirectionId, session, restoring]);
 
+    const quoteSignature = commerceQuoteSignature(draft, plan, requestedCount);
+    const quoteRef = useRef(quote);
+    quoteRef.current = quote;
+    const hasQuotedRef = useRef(false);
+    const pendingQuoteRef = useRef<{ run: () => Promise<typeof quote> } | null>(null);
+    const resolveQuoteNow = useCallback(async () => {
+        if (quoteRef.current) return quoteRef.current;
+        if (!pendingQuoteRef.current) return null;
+        return await pendingQuoteRef.current.run();
+    }, []);
+
     useEffect(() => {
         if (!draft.imageModel) {
+            pendingQuoteRef.current = null;
+            quoteRef.current = null;
             setQuote(null);
             return;
         }
+        quoteRef.current = null;
         setQuote(null);
         const controller = new AbortController();
-        const usingPlan = plan?.inputSignature === commerceInputSignature(draft);
-        const plannedImages =
-            usingPlan && plan?.images.length
-                ? plan.images
-                : draft.imageType === "sku"
-                  ? draft.skus.flatMap((sku) => Array.from({ length: sku.count }, () => ({ imageModel: draft.imageModel, ratio: draft.ratio, resolution: draft.resolution, skuId: sku.id })))
-                  : draft.imageType === "marketing"
-                    ? marketingPlanSlots(draft).map((item) => ({ imageModel: draft.imageModel, ratio: item.ratio, resolution: draft.resolution }))
-                    : [{ imageModel: draft.imageModel, ratio: draft.ratio, resolution: draft.resolution }];
-        const imageRequests = plannedImages.map((image) => {
-            const referenceCount =
-                draft.referenceMode === "detail"
-                    ? commerceRequiredImageReferenceCount(draft)
-                    : activeCommerceReferences(draft).filter((ref) => ref.role !== "sku" || ref.resourceId === draft.skus.find((sku) => sku.id === ("skuId" in image ? image.skuId : undefined))?.resourceId).length || 1;
-            // Quote the size the image is generated at (自动 resolves to the platform recommendation).
-            const ratio = commerceGenerationRatio(config, draft, { imageModel: image.imageModel, ratio: image.ratio, imageType: "imageType" in image && typeof image.imageType === "string" ? image.imageType : undefined });
-            return systemModelQuoteRequest(config, image.imageModel, "image", {
-                capability: "image",
-                input: { textCount: 1, imageCount: referenceCount, referenceImageCount: referenceCount, videoCount: 0, audioCount: 0, characterCount: 0 },
-                imageSize: ratio,
-                options: { size: ratio, imageResolution: image.resolution, count: 1 },
+        let timer: number | undefined;
+        let inflight: Promise<typeof quote> | null = null;
+        const executeQuote = () => {
+            if (inflight) return inflight;
+            if (timer !== undefined) {
+                window.clearTimeout(timer);
+                timer = undefined;
+            }
+            hasQuotedRef.current = true;
+            const usingPlan = plan?.inputSignature === commerceInputSignature(draft);
+            const plannedImages =
+                usingPlan && plan?.images.length
+                    ? plan.images
+                    : draft.imageType === "sku"
+                      ? draft.skus.flatMap((sku) => Array.from({ length: sku.count }, () => ({ imageModel: draft.imageModel, ratio: draft.ratio, resolution: draft.resolution, skuId: sku.id })))
+                      : draft.imageType === "marketing"
+                        ? marketingPlanSlots(draft).map((item) => ({ imageModel: draft.imageModel, ratio: item.ratio, resolution: draft.resolution }))
+                        : [{ imageModel: draft.imageModel, ratio: draft.ratio, resolution: draft.resolution }];
+            const imageRequests = plannedImages.map((image) => {
+                const referenceCount =
+                    draft.referenceMode === "detail"
+                        ? commerceRequiredImageReferenceCount(draft)
+                        : activeCommerceReferences(draft).filter((ref) => ref.role !== "sku" || ref.resourceId === draft.skus.find((sku) => sku.id === ("skuId" in image ? image.skuId : undefined))?.resourceId).length || 1;
+                // Quote the size the image is generated at (自动 resolves to the platform recommendation).
+                const ratio = commerceGenerationRatio(config, draft, { imageModel: image.imageModel, ratio: image.ratio, imageType: "imageType" in image && typeof image.imageType === "string" ? image.imageType : undefined });
+                return systemModelQuoteRequest(config, image.imageModel, "image", {
+                    capability: "image",
+                    input: { textCount: 1, imageCount: referenceCount, referenceImageCount: referenceCount, videoCount: 0, audioCount: 0, characterCount: 0 },
+                    imageSize: ratio,
+                    options: { size: ratio, imageResolution: image.resolution, count: 1 },
+                });
             });
-        });
-        const agentImageCount = commercePlanningReferenceCount(draft);
-        const textQuote = (model: string) =>
-            systemModelQuoteRequest(config, model, "text", {
-                capability: "text",
-                input: { textCount: 1, imageCount: agentImageCount, referenceImageCount: agentImageCount, videoCount: 0, audioCount: 0, characterCount: 0 },
+            const agentImageCount = commercePlanningReferenceCount(draft);
+            const textQuote = (model: string) =>
+                systemModelQuoteRequest(config, model, "text", {
+                    capability: "text",
+                    input: { textCount: 1, imageCount: agentImageCount, referenceImageCount: agentImageCount, videoCount: 0, audioCount: 0, characterCount: 0 },
+                });
+            const agentRequest = textQuote(planningModel);
+            const separateVision = Boolean(directionsModel) && directionsModel !== planningModel;
+            const visionRequest = separateVision ? textQuote(directionsModel) : null;
+            inflight = Promise.all([
+                Promise.allSettled(imageRequests.map((request) => (request ? quoteModel(request, controller.signal) : Promise.reject(new Error("图片模型无法报价"))))),
+                creationMode === "ai" && agentRequest ? quoteModel(agentRequest, controller.signal).catch(() => null) : Promise.resolve(null),
+                creationMode === "ai" && visionRequest ? quoteModel(visionRequest, controller.signal).catch(() => null) : Promise.resolve(null),
+            ]).then(([images, agent, vision]) => {
+                if (controller.signal.aborted) return null;
+                const costs = images.map((result) => (result.status === "fulfilled" ? result.value.quote.amountMicrocredits / 1_000_000 : null));
+                const imageTotal = costs.length && costs.every((cost): cost is number => cost !== null) ? costs.reduce((sum, cost) => sum + cost, 0) * (usingPlan || draft.imageType === "sku" || draft.imageType === "marketing" ? 1 : requestedCount) : null;
+                const agentCost = agent ? agent.quote.amountMicrocredits / 1_000_000 : null;
+                // One recognition call plus one planning call, each priced on its own model.
+                const visionCost = !directionsModel ? null : separateVision ? (vision ? vision.quote.amountMicrocredits / 1_000_000 : null) : agentCost;
+                const nextQuote = { image: costs.length === 1 ? costs[0] : imageTotal === null ? null : imageTotal / costs.length, imageTotal, agent: agentCost, vision: visionCost };
+                quoteRef.current = nextQuote;
+                setQuote(nextQuote);
+                if (pendingQuoteRef.current?.run === executeQuote) pendingQuoteRef.current = null;
+                return nextQuote;
             });
-        const agentRequest = textQuote(planningModel);
-        const separateVision = Boolean(directionsModel) && directionsModel !== planningModel;
-        const visionRequest = separateVision ? textQuote(directionsModel) : null;
-        void Promise.all([
-            Promise.allSettled(imageRequests.map((request) => (request ? quoteModel(request, controller.signal) : Promise.reject(new Error("图片模型无法报价"))))),
-            creationMode === "ai" && agentRequest ? quoteModel(agentRequest, controller.signal).catch(() => null) : Promise.resolve(null),
-            creationMode === "ai" && visionRequest ? quoteModel(visionRequest, controller.signal).catch(() => null) : Promise.resolve(null),
-        ]).then(([images, agent, vision]) => {
-            if (controller.signal.aborted) return;
-            const costs = images.map((result) => (result.status === "fulfilled" ? result.value.quote.amountMicrocredits / 1_000_000 : null));
-            const imageTotal = costs.length && costs.every((cost): cost is number => cost !== null) ? costs.reduce((sum, cost) => sum + cost, 0) * (usingPlan || draft.imageType === "sku" || draft.imageType === "marketing" ? 1 : requestedCount) : null;
-            const agentCost = agent ? agent.quote.amountMicrocredits / 1_000_000 : null;
-            // One recognition call plus one planning call, each priced on its own model.
-            const visionCost = !directionsModel ? null : separateVision ? (vision ? vision.quote.amountMicrocredits / 1_000_000 : null) : agentCost;
-            setQuote({ image: costs.length === 1 ? costs[0] : imageTotal === null ? null : imageTotal / costs.length, imageTotal, agent: agentCost, vision: visionCost });
-        });
-        return () => controller.abort();
-    }, [config, creationMode, planningModel, directionsModel, commerceQuoteSignature(draft, plan, requestedCount)]);
+            return inflight;
+        };
+        pendingQuoteRef.current = { run: executeQuote };
+        if (!hasQuotedRef.current && !restoring) {
+            void executeQuote();
+        } else {
+            timer = window.setTimeout(() => {
+                timer = undefined;
+                void executeQuote();
+            }, QUOTE_DEBOUNCE_MS);
+        }
+        return () => {
+            if (timer !== undefined) window.clearTimeout(timer);
+            if (pendingQuoteRef.current?.run === executeQuote) pendingQuoteRef.current = null;
+            controller.abort();
+        };
+    }, [config, creationMode, planningModel, directionsModel, quoteSignature, restoring]);
 
     function composerFingerprint(source: EcommerceDraft) {
         const input = JSON.stringify([source.instruction, source.references.filter((ref) => ref.role !== "model").map((ref) => ref.resourceId), (source.layoutReferences || []).map((ref) => ref.resourceId)]);
@@ -1134,7 +1179,8 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             message.error("图片模型无法接收当前商品参考图，请更换模型");
             return;
         }
-        if (!ratioChoices.includes(draft.ratio) || !resolutionChoices.includes(draft.resolution) || quote?.agent == null || quote.vision == null || quote.imageTotal == null) {
+        const activeQuote = await resolveQuoteNow();
+        if (!ratioChoices.includes(draft.ratio) || !resolutionChoices.includes(draft.resolution) || activeQuote?.agent == null || activeQuote.vision == null || activeQuote.imageTotal == null) {
             message.error("请等待当前图片参数和模型的服务端报价");
             return;
         }
@@ -1221,6 +1267,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             message.warning("创作参数已修改，请重新获取四个方向");
             return;
         }
+        const owner = session;
         directionSelectionLock.current = true;
         try {
             setBusy(true);
@@ -1231,6 +1278,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             const description = directionDescription(direction);
             const rewrite = !stored || stored.name !== direction.name || directionDescription(stored) !== description ? { name: direction.name, description } : undefined;
             const selection = await selectEcommerceCreativeDirection(recommendationId, direction.id, rewrite);
+            if (!isCurrent(owner)) return;
             const confirmed = selection.direction ?? { ...direction, id: selection.directionId || direction.id };
             selectedRecommendationRef.current = recommendationId;
             selectedDirectionRef.current = confirmed;
@@ -1248,8 +1296,10 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setBusy(false);
             await startPlanning();
         } catch (cause) {
-            setBusy(false);
-            message.error(errorText(cause));
+            if (isCurrent(owner)) {
+                setBusy(false);
+                message.error(errorText(cause));
+            }
         } finally {
             directionSelectionLock.current = false;
         }
@@ -1318,15 +1368,16 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             message.error("所选比例或分辨率不被图片模型支持");
             return;
         }
-        if (!quote) {
+        const activeQuote = await resolveQuoteNow();
+        if (!activeQuote) {
             message.error("当前配置尚未完成服务端报价，请稍后重试");
             return;
         }
-        if (quote.agent == null) {
+        if (activeQuote.agent == null) {
             message.error("后台指定的视觉策划模型暂时无法报价，请稍后重试或联系管理员");
             return;
         }
-        if (quote.imageTotal == null) {
+        if (activeQuote.imageTotal == null) {
             message.error("图片模型暂时无法报价，请稍后重试或更换图片模型");
             return;
         }
@@ -1437,110 +1488,119 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             message.error(errorText(cause));
             return;
         }
-        if (quote?.imageTotal == null) {
+        const activeQuote = await resolveQuoteNow();
+        if (activeQuote?.imageTotal == null) {
             message.error("当前图片方案尚未完成服务端报价，请稍后重试");
             return;
         }
-        if (!alreadySubmitting && !owner.beginSubmission()) return;
-        if (isCurrent(owner)) setBusy(true);
-        let currentPlan = { ...selectedPlan, images: [...selectedPlan.images] };
-        try {
-            currentPlan = await prepareCommerceReferencePlan(selectedDraft, currentPlan, {
-                assertCurrent: () => {
-                    if (!isCurrent(owner)) throw new Error("当前项目已切换，已停止参考图处理");
-                },
-                onProgress: (screen, count) => setStage(`正在准备第 ${screen} / ${count} 屏的对应参考图`),
-                onSaved: async (prepared) => {
-                    await save(selectedDraft, prepared, owner);
-                    if (isCurrent(owner)) setPlan(prepared);
-                },
-            });
-        } catch (cause) {
-            if (!alreadySubmitting) owner.endSubmission();
-            if (isCurrent(owner)) {
-                setBusy(false);
-                setStage(`参考图片准备未完成：${errorText(cause)}。已保存完成的裁片，可以重试。`);
-                message.error(errorText(cause));
-            }
-            return;
+        if (!alreadySubmitting) {
+            if (submissionLock.current) return;
+            if (!owner.beginSubmission()) return;
+            submissionLock.current = true;
         }
-        const submittedThisRun: string[] = [];
-        for (const [index, planned] of currentPlan.images.entries()) {
-            if (planned.taskId) continue;
+        if (isCurrent(owner)) setBusy(true);
+        try {
+            let currentPlan = { ...selectedPlan, images: [...selectedPlan.images] };
             try {
-                if (getActiveUserScope() !== scope) throw new Error("登录账号已切换，已停止提交");
-                const profile = modelCapabilityConfigFor(config, planned.imageModel).image;
-                if (!profile || !imageModels.includes(planned.imageModel)) throw new Error("图片模型已不可用，请重新选择");
-                const refs = commerceImageReferences(selectedDraft, planned, index, false);
-                assertCommerceImageReferenceCapacity(refs.length, profile.references.maxImages);
-                if (!profile.size.values.includes(planned.ratio) || (profile.resolution.supported && !profile.resolution.values.includes(planned.resolution))) throw new Error("当前模型不支持所选画幅或分辨率");
-                // 自动 is generated at the platform recommendation when the model supports it; the plan keeps "auto".
-                const image = { ...planned, ratio: commerceGenerationRatio(config, selectedDraft, planned) };
-                const parameters = commerceImageParameters(profile, image.ratio, image.resolution);
-                const channel = resolveModelChannel(config, image.imageModel);
-                const logicalModelId = logicalModelIDForConfig({ ...config, model: image.imageModel });
-                const receiptKey = `ecommerce-task:${scope}:${destination.id}:${image.id}`;
-                const previousTaskId = sessionStorage.getItem(receiptKey);
-                const task = previousTaskId
-                    ? await queryGenerationTask(previousTaskId)
-                    : await submitCommerceTaskWhenSlotAvailable({
-                          checkBatch: async () => {
-                              const latest = await Promise.all(submittedThisRun.map((id) => queryGenerationTask(id)));
-                              if (isCurrent(owner))
-                                  setTasks((current) => {
-                                      const next = { ...current };
-                                      for (const task of latest) next[task.id] = mergeTaskAssets(task, current[task.id]);
-                                      return next;
-                                  });
-                              assertCommerceBatchHealthy(latest);
-                          },
-                          activeLimit: () => useUserStore.getState().runtimeLimits.activeTaskLimit,
-                          listActive: (limit) => listGenerationTasks(limit, { activeOnly: true }),
-                          assertCurrent: () => {
-                              if (!isCurrent(owner) || getActiveUserScope() !== scope) throw new Error("当前项目或登录账号已切换，剩余图片尚未提交");
-                          },
-                          onWaiting: (_active, limit) => setStage(`账号的 ${limit} 个任务名额正在使用，等待空位后继续第 ${index + 1} / ${currentPlan.images.length} 张；已有创作继续运行`),
-                          submit: () => {
-                              if (isCurrent(owner)) setStage(`正在提交第 ${index + 1} / ${currentPlan.images.length} 张图片任务`);
-                              return createWorkbenchTask({
-                                  ecommerceProjectId: destination.id,
-                                  kind: "image",
-                                  prompt: commerceImagePrompt(selectedDraft, image, selectedPlan.productSummary, selectedPlan.visualStrategy, parameters),
-                                  model: modelOptionName(image.imageModel),
-                                  ...(logicalModelId ? { logicalModelId } : { channelId: channel.id }),
-                                  parameters,
-                                  references: refs.map((ref) => ({ resourceId: ref.resourceId, kind: "image" as const, role: "reference" as const })),
-                              });
-                          },
-                      });
-                sessionStorage.setItem(receiptKey, task.id);
-                submittedThisRun.push(task.id);
-                if (alreadySubmitting && index === 0) sessionStorage.setItem(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(selectedDraft));
-                currentPlan = { ...currentPlan, images: currentPlan.images.map((entry, entryIndex) => (entryIndex === index ? { ...entry, taskId: task.id } : entry)) };
-                await save(selectedDraft, currentPlan, owner);
-                sessionStorage.removeItem(receiptKey);
-                if (isCurrent(owner)) {
-                    setPlan(currentPlan);
-                    setTasks((existing) => ({ ...existing, [task.id]: task }));
-                    if (alreadySubmitting && index === 0) clearSubmittedComposer(selectedDraft);
-                }
+                currentPlan = await prepareCommerceReferencePlan(selectedDraft, currentPlan, {
+                    assertCurrent: () => {
+                        if (!isCurrent(owner)) throw new Error("当前项目已切换，已停止参考图处理");
+                    },
+                    onProgress: (screen, count) => setStage(`正在准备第 ${screen} / ${count} 屏的对应参考图`),
+                    onSaved: async (prepared) => {
+                        await save(selectedDraft, prepared, owner);
+                        if (isCurrent(owner)) setPlan(prepared);
+                    },
+                });
             } catch (cause) {
-                if (cause instanceof CommerceBatchPausedError) {
+                if (isCurrent(owner)) {
+                    setStage(`参考图片准备未完成：${errorText(cause)}。已保存完成的裁片，可以重试。`);
+                    message.error(errorText(cause));
+                }
+                return;
+            }
+            const submittedThisRun: string[] = [];
+            for (const [index, planned] of currentPlan.images.entries()) {
+                if (planned.taskId) continue;
+                try {
+                    if (getActiveUserScope() !== scope) throw new Error("登录账号已切换，已停止提交");
+                    const profile = modelCapabilityConfigFor(config, planned.imageModel).image;
+                    if (!profile || !imageModels.includes(planned.imageModel)) throw new Error("图片模型已不可用，请重新选择");
+                    const refs = commerceImageReferences(selectedDraft, planned, index, false);
+                    assertCommerceImageReferenceCapacity(refs.length, profile.references.maxImages);
+                    if (!profile.size.values.includes(planned.ratio) || (profile.resolution.supported && !profile.resolution.values.includes(planned.resolution))) throw new Error("当前模型不支持所选画幅或分辨率");
+                    // 自动 is generated at the platform recommendation when the model supports it; the plan keeps "auto".
+                    const image = { ...planned, ratio: commerceGenerationRatio(config, selectedDraft, planned) };
+                    const parameters = commerceImageParameters(profile, image.ratio, image.resolution);
+                    const channel = resolveModelChannel(config, image.imageModel);
+                    const logicalModelId = logicalModelIDForConfig({ ...config, model: image.imageModel });
+                    const receiptKey = `ecommerce-task:${scope}:${destination.id}:${image.id}`;
+                    const previousTaskId = sessionStorage.getItem(receiptKey);
+                    const task = previousTaskId
+                        ? await queryGenerationTask(previousTaskId)
+                        : await submitCommerceTaskWhenSlotAvailable({
+                              checkBatch: async () => {
+                                  const latest = await Promise.all(submittedThisRun.map((id) => queryGenerationTask(id)));
+                                  if (isCurrent(owner))
+                                      setTasks((current) => {
+                                          const next = { ...current };
+                                          for (const task of latest) next[task.id] = mergeTaskAssets(task, current[task.id]);
+                                          return next;
+                                      });
+                                  assertCommerceBatchHealthy(latest);
+                              },
+                              activeLimit: () => useUserStore.getState().runtimeLimits.activeTaskLimit,
+                              listActive: (limit) => listGenerationTasks(limit, { activeOnly: true }),
+                              assertCurrent: () => {
+                                  if (!isCurrent(owner) || getActiveUserScope() !== scope) throw new Error("当前项目或登录账号已切换，剩余图片尚未提交");
+                              },
+                              onWaiting: (_active, limit) => setStage(`账号的 ${limit} 个任务名额正在使用，等待空位后继续第 ${index + 1} / ${currentPlan.images.length} 张；已有创作继续运行`),
+                              submit: () => {
+                                  if (isCurrent(owner)) setStage(`正在提交第 ${index + 1} / ${currentPlan.images.length} 张图片任务`);
+                                  return createWorkbenchTask({
+                                      ecommerceProjectId: destination.id,
+                                      kind: "image",
+                                      prompt: commerceImagePrompt(selectedDraft, image, selectedPlan.productSummary, selectedPlan.visualStrategy, parameters),
+                                      model: modelOptionName(image.imageModel),
+                                      ...(logicalModelId ? { logicalModelId } : { channelId: channel.id }),
+                                      parameters,
+                                      references: refs.map((ref) => ({ resourceId: ref.resourceId, kind: "image" as const, role: "reference" as const })),
+                                  });
+                              },
+                          });
+                    sessionStorage.setItem(receiptKey, task.id);
+                    submittedThisRun.push(task.id);
+                    if (alreadySubmitting && index === 0) sessionStorage.setItem(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(selectedDraft));
+                    currentPlan = { ...currentPlan, images: currentPlan.images.map((entry, entryIndex) => (entryIndex === index ? { ...entry, taskId: task.id } : entry)) };
+                    await save(selectedDraft, currentPlan, owner);
+                    sessionStorage.removeItem(receiptKey);
                     if (isCurrent(owner)) {
-                        setStage(cause.message);
-                        message.warning(cause.message);
+                        setPlan(currentPlan);
+                        setTasks((existing) => ({ ...existing, [task.id]: task }));
+                        if (alreadySubmitting && index === 0) clearSubmittedComposer(selectedDraft);
+                    }
+                } catch (cause) {
+                    if (cause instanceof CommerceBatchPausedError) {
+                        if (isCurrent(owner)) {
+                            setStage(cause.message);
+                            message.warning(cause.message);
+                        }
+                        break;
+                    }
+                    if (isCurrent(owner)) {
+                        setStage(`第 ${index + 1} 张提交状态未确认：${errorText(cause)}。请先核对创作历史，避免重复扣费。`);
+                        message.error(errorText(cause));
                     }
                     break;
                 }
-                if (isCurrent(owner)) {
-                    setStage(`第 ${index + 1} 张提交状态未确认：${errorText(cause)}。请先核对创作历史，避免重复扣费。`);
-                    message.error(errorText(cause));
-                }
-                break;
             }
+        } finally {
+            if (!alreadySubmitting) {
+                owner.endSubmission();
+                if (isCurrent(owner)) submissionLock.current = false;
+            }
+            if (isCurrent(owner)) setBusy(false);
         }
-        if (!alreadySubmitting) owner.endSubmission();
-        if (isCurrent(owner)) setBusy(false);
     };
     generationRef.current = startGeneration;
 
@@ -1557,7 +1617,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     const retryImage = async (image: EcommercePlanImage) => {
         if (!image.taskId || !projectRef.current || !plan) return;
         if (!session.beginSubmission()) return;
-        const receiptKey = `ecommerce-retry:${projectRef.current.id}:${image.id}`;
+        const receiptKey = `ecommerce-retry:${scope}:${projectRef.current.id}:${image.id}`;
         setBusy(true);
         try {
             // 作品已生成、只是保存失败时，重新保存原任务：不重新生成、不重复扣费，任务 ID 不变。
@@ -1614,14 +1674,27 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         if (!profile.size.values.includes(edited.ratio) || (profile.resolution.supported && !profile.resolution.values.includes(edited.resolution))) throw new Error("当前模型不支持所选比例或分辨率");
         const generated = { ...edited, ratio: commerceGenerationRatio(config, source, edited) };
         const parameters = commerceImageParameters(profile, generated.ratio, generated.resolution);
-        const receiptKey = `ecommerce-edit:${originalProject.id}:${edited.id}`;
+        const receiptKey = `ecommerce-edit:${scope}:${originalProject.id}:${edited.id}`;
         const signature = JSON.stringify([edited.prompt, edited.copy, edited.negativePrompt, edited.imageModel, edited.ratio, edited.resolution]);
         type EditReceipt = { projectId: string; signature: string; taskId?: string; submitting?: boolean };
-        let receipt: EditReceipt | null = JSON.parse(sessionStorage.getItem(receiptKey) || "null");
+        let receipt: EditReceipt | null = null;
+        try {
+            const rawReceipt = sessionStorage.getItem(receiptKey);
+            const parsed = rawReceipt ? (JSON.parse(rawReceipt) as unknown) : null;
+            if (parsed && typeof parsed === "object" && typeof (parsed as EditReceipt).projectId === "string" && typeof (parsed as EditReceipt).signature === "string") {
+                receipt = parsed as EditReceipt;
+            } else if (rawReceipt) {
+                sessionStorage.removeItem(receiptKey);
+            }
+        } catch {
+            sessionStorage.removeItem(receiptKey);
+        }
         if (receipt && (receipt.signature !== signature || (receipt.submitting && !receipt.taskId))) throw new Error("上次提交的回执尚未确认，请先查看创作历史，避免重复扣费");
         if (!session.beginSubmission()) throw new Error("上一项操作仍在提交，请稍候");
         submissionLock.current = true;
         setBusy(true);
+        let wroteSubmittingReceipt = false;
+        let taskRequestDispatched = false;
         try {
             if (receipt && receipt.projectId !== originalProject.id) throw new Error("先前的重生成任务已保存在历史项目，请先查看任务回执");
             let destination = await getEcommerceProject(originalProject.id);
@@ -1632,20 +1705,23 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             receipt ||= { projectId: destination.id, signature };
             receipt.submitting = true;
             sessionStorage.setItem(receiptKey, JSON.stringify(receipt));
+            wroteSubmittingReceipt = true;
             const logicalModelId = logicalModelIDForConfig({ ...config, model: edited.imageModel });
             // An unedited regeneration asks for a new take; otherwise the same prompt returns the same picture.
             const variation = originalImage.prompt === edited.prompt ? `\n\n${commerceRegenerationVariation(source, edited)}` : "";
-            const task = receipt.taskId
-                ? await queryGenerationTask(receipt.taskId)
-                : await createWorkbenchTask({
+            const taskPayload = receipt.taskId
+                ? null
+                : {
                       ecommerceProjectId: destination.id,
-                      kind: "image",
+                      kind: "image" as const,
                       prompt: `${commerceImagePrompt(source, generated, originalImage.sourceDraft ? source.productName : plan.productSummary, originalImage.sourceDraft ? originalImage.prompt : plan.visualStrategy, parameters)}${variation}`,
                       model: modelOptionName(edited.imageModel),
                       ...(logicalModelId ? { logicalModelId } : { channelId: resolveModelChannel(config, edited.imageModel).id }),
                       parameters,
                       references: refs.map((ref) => ({ resourceId: ref.resourceId, kind: "image" as const, role: "reference" as const })),
-                  });
+                  };
+            taskRequestDispatched = true;
+            const task = receipt.taskId ? await queryGenerationTask(receipt.taskId) : await createWorkbenchTask(taskPayload!);
             receipt.taskId = task.id;
             sessionStorage.setItem(receiptKey, JSON.stringify(receipt));
             const updatedImage = { ...edited, taskId: task.id, sourceDraft: originalImage.sourceDraft };
@@ -1673,6 +1749,12 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             navigate(`/ecommerce?project=${encodeURIComponent(destination.id)}`, { replace: true });
             sessionStorage.removeItem(receiptKey);
             setStage(target ? "已为这轮历史图片提交新任务，历史轮次参数保持不变" : "已在当前项目提交这张图片的新任务，原作品仍保留在资产库与任务历史中");
+        } catch (cause) {
+            const deterministicReject = cause instanceof ApiError && cause.status !== undefined && DETERMINISTIC_REJECT_STATUSES.has(cause.status);
+            if (wroteSubmittingReceipt && !receipt?.taskId && (!taskRequestDispatched || deterministicReject)) {
+                sessionStorage.removeItem(receiptKey);
+            }
+            throw cause;
         } finally {
             session.endSubmission();
             if (isCurrent(session)) {
@@ -1974,7 +2056,8 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             const source = ensureModelDraft({ ...draft, count: requestedCount });
             const next = continueCommercePlan(directCommercePlan(source), plan, owner.project ? projectDraft(owner.project) : undefined);
             assertCommerceImageReferenceCapacity(commerceRequiredImageReferenceCount(source), imageProfile?.references.maxImages || 0);
-            if (quote?.imageTotal == null) throw new Error("请等待图片服务端报价后再生成");
+            const activeQuote = await resolveQuoteNow();
+            if (activeQuote?.imageTotal == null) throw new Error("请等待图片服务端报价后再生成");
             await save(source, next, owner, { advanceRound: Boolean(plan?.images.length) });
             if (isCurrent(owner)) {
                 setDraft(source);
@@ -2019,7 +2102,13 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 message.error(adminModelIssue);
                 return;
             }
-            if (estimate === null && (creationMode === "direct" || quote?.agent == null)) {
+            const activeQuote = await resolveQuoteNow();
+            const resolvedAgentEstimate = (activeQuote?.agent || 0) + (activeQuote?.vision || 0);
+            const resolvedEstimate =
+                pendingScreenCount || !activeQuote || activeQuote.imageTotal === null || (creationMode === "ai" && (activeQuote.agent === null || activeQuote.vision === null))
+                    ? null
+                    : (creationMode === "direct" ? 0 : resolvedAgentEstimate) + activeQuote.imageTotal;
+            if (resolvedEstimate === null && (creationMode === "direct" || activeQuote?.agent == null)) {
                 message.error("当前配置尚未完成服务端报价，请稍后重试");
                 return;
             }

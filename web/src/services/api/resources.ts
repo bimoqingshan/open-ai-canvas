@@ -1,4 +1,4 @@
-import { getActiveUserScope } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { workspaceApiPath } from "@/lib/workspace-routes";
 import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { http, apiBaseURL, ApiError } from "@/services/api/request";
@@ -153,11 +153,11 @@ type PendingResourceAccess = {
     scope: string;
     generation: number;
     payload: ResourceAccessRequestPayload;
-    resolve: (value: ResourceAccess) => void;
-    reject: (reason?: unknown) => void;
+    waiters: Array<{ resolve: (value: ResourceAccess) => void; reject: (reason?: unknown) => void }>;
 };
 const accessCache = new Map<string, CachedResourceAccess>();
 const accessRequests = new Map<string, Promise<ResourceAccess>>();
+const nonForcedAccessRequests = new Map<string, Promise<ResourceAccess>>();
 const pendingResourceAccess = new Map<string, PendingResourceAccess>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -220,10 +220,11 @@ export function clearResourceAccessCache() {
         resourceAccessBatchTimer = undefined;
     }
     const abortError = new DOMException("资源访问请求已因账号切换失效", "AbortError");
-    pendingResourceAccess.forEach((entry) => entry.reject(abortError));
+    pendingResourceAccess.forEach((entry) => entry.waiters.forEach((waiter) => waiter.reject(abortError)));
     pendingResourceAccess.clear();
     accessCache.clear();
     accessRequests.clear();
+    nonForcedAccessRequests.clear();
     resourceCache.clear();
     resourceRequests.clear();
     missingResourceIds.clear();
@@ -266,12 +267,15 @@ export function resourceIdFromStorageKey(storageKey?: string) {
 export function isResourceUrl(url?: string) {
     const base = String(apiBaseURL).replace(/\/+$/, "");
     const path = url?.split(/[?#]/, 1)[0] || "";
-    return path.startsWith(`${base}/resources/`) && path.endsWith("/file");
+    if (!path.startsWith(base)) return false;
+    const suffix = path.slice(base.length);
+    return /^(?:\/teams\/[^/]+\/workspace)?\/resources\/[^/]+\/file$/.test(suffix);
 }
 
 // 超过 2MB 或社区作品视频走会话上传（对象存储支持时优先浏览器直传 S3，不绕经服务端跨洋中转；不支持时自动回落服务端分片）。
 const DIRECT_SESSION_THRESHOLD = 2 << 20;
 const CHUNK_UPLOAD_RETRIES = 2;
+const SERVER_CHUNK_MAX_RETRIES = 2;
 const DIRECT_PART_RETRIES = 3;
 
 type DirectUploadPlanResponse = {
@@ -355,15 +359,27 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
     });
 }
 
+function matchesExpectedUser(expectedUserId: string | undefined, snapshot: { scope: string; userId: string }) {
+    return !expectedUserId || expectedUserId === snapshot.scope || expectedUserId === snapshot.userId;
+}
+
 async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
-    const initialScope = meta?.expectedUserId || getActiveUserScope();
+    const initialSession = captureUserSession();
+    const expectedUserId = meta?.expectedUserId;
+    if (!matchesExpectedUser(expectedUserId, initialSession)) throw new DOMException("账号已切换", "AbortError");
     let directPreferred = true;
     for (let attempt = 0; attempt < CHUNK_UPLOAD_RETRIES; attempt++) {
         try {
             return await runUploadSession(file, name, kind, meta, directPreferred, onProgress);
         } catch (error) {
             if (error instanceof DOMException && error.name === "AbortError") throw error;
-            if (meta?.signal?.aborted || (initialScope && initialScope !== getActiveUserScope())) throw error;
+            if (meta?.signal?.aborted) throw error;
+            try {
+                assertCurrentUserSession(initialSession);
+                if (!matchesExpectedUser(expectedUserId, captureUserSession())) throw error;
+            } catch {
+                throw error;
+            }
             if (error instanceof DirectUploadFallbackError && directPreferred) {
                 // 浏览器直传被 CORS 或客户端网络策略拦截时，立刻降级走服务端分片上传。
                 directPreferred = false;
@@ -416,13 +432,25 @@ async function runUploadSession(file: Blob, name: string, kind: "image" | "video
             const start = index * session.chunkSize;
             const end = Math.min(file.size, start + session.chunkSize);
             const blob = file.slice(start, end);
-            // raw 二进制直传，与后端按裸 body 逐片落盘对齐。
-            await http.put<{ index: number }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/chunks/${index}`, blob, {
-                ...scopedUploadConfig(meta),
-                timeout: uploadTimeoutMs(blob.size),
-                headers: { ...scopedUploadConfig(meta).headers, "Content-Type": "application/octet-stream" },
-                onUploadProgress: onProgress ? ({ loaded }) => onProgress(start + Math.min(loaded, blob.size), file.size) : undefined,
-            });
+            for (let chunkAttempt = 0; ; chunkAttempt++) {
+                try {
+                    const chunkConfig = scopedUploadConfig(meta);
+                    // raw 二进制直传，与后端按裸 body 逐片落盘对齐。
+                    await http.put<{ index: number }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/chunks/${index}`, blob, {
+                        ...chunkConfig,
+                        timeout: uploadTimeoutMs(blob.size),
+                        headers: { ...chunkConfig.headers, "Content-Type": "application/octet-stream" },
+                        onUploadProgress: onProgress ? ({ loaded }) => onProgress(start + Math.min(loaded, blob.size), file.size) : undefined,
+                    });
+                    break;
+                } catch (error) {
+                    if (error instanceof DOMException && error.name === "AbortError") throw error;
+                    if (meta?.signal?.aborted) throw error;
+                    if (error instanceof ApiError && error.status !== undefined && !error.retryable) throw error;
+                    if (chunkAttempt >= SERVER_CHUNK_MAX_RETRIES) throw error;
+                    await abortableDelay(500 * (chunkAttempt + 1), meta?.signal);
+                }
+            }
             onProgress?.(Math.min(end, file.size), file.size);
         }
         // 合并时后端要把整份文件写入存储（对象存储为同步上传），超时按整份大小计算。
@@ -496,7 +524,8 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
             );
         }
 
-        const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(uploadId)}/complete`, { parts: completedParts }, { ...scopedUploadConfig(meta), timeout: 60_000 });
+        const completeTimeoutMs = Math.min(600_000, Math.max(120_000, partUrls.length * 3_000));
+        const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(uploadId)}/complete`, { parts: completedParts }, { ...scopedUploadConfig(meta), timeout: completeTimeoutMs });
         onProgress?.(file.size, file.size);
         return complete.resource;
     } catch (error) {
@@ -512,7 +541,7 @@ async function putBlobDirectWithRetry(url: string, blob: Blob, contentType: stri
     const maxAttempts = allowFallbackOnNetworkError ? 2 : DIRECT_PART_RETRIES;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-            return await putBlobDirectXHR(url, blob, contentType, signal, onProgress);
+            return await putBlobDirectXHR(url, blob, contentType, signal, onProgress, allowFallbackOnNetworkError);
         } catch (error) {
             if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
             if (error instanceof DirectUploadFallbackError && allowFallbackOnNetworkError) throw error;
@@ -531,7 +560,7 @@ async function putBlobDirectWithRetry(url: string, blob: Blob, contentType: stri
     throw new Error("对象存储直传失败");
 }
 
-function putBlobDirectXHR(url: string, blob: Blob, contentType: string | undefined, signal: AbortSignal | undefined, onProgress: (loadedBytes: number) => void): Promise<string> {
+function putBlobDirectXHR(url: string, blob: Blob, contentType: string | undefined, signal: AbortSignal | undefined, onProgress: (loadedBytes: number) => void, allowFallbackOnNetworkError = false): Promise<string> {
     return new Promise<string>((resolve, reject) => {
         if (signal?.aborted) {
             reject(new DOMException("上传已取消", "AbortError"));
@@ -562,7 +591,7 @@ function putBlobDirectXHR(url: string, blob: Blob, contentType: string | undefin
         };
         xhr.onerror = () => {
             cleanup();
-            if (bytesUploaded === 0) {
+            if (bytesUploaded === 0 || allowFallbackOnNetworkError) {
                 reject(new DirectUploadFallbackError("浏览器直传对象存储被拦截或网络不可达"));
                 return;
             }
@@ -570,6 +599,10 @@ function putBlobDirectXHR(url: string, blob: Blob, contentType: string | undefin
         };
         xhr.ontimeout = () => {
             cleanup();
+            if (allowFallbackOnNetworkError) {
+                reject(new DirectUploadFallbackError("对象存储直传超时，已切换服务端分片上传"));
+                return;
+            }
             reject(new Error("对象存储分片上传超时，请重试"));
         };
         xhr.onabort = () => {
@@ -606,7 +639,7 @@ function normalizeUploadError(error: unknown): ResourceUploadError {
 }
 
 export async function importResourceFromUrl(url: string, kind: "image" | "video" | "audio" | "file", meta?: Omit<ResourceUploadMeta, "fileName">) {
-    const data = await http.post<{ resource: RemoteResource }>("/resources/import", { url, kind, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs }, uploadRequestConfig(meta?.idempotencyKey));
+    const data = await http.post<{ resource: RemoteResource }>("/resources/import", { url, kind, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs }, scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)));
     resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
     return data.resource;
 }
@@ -628,7 +661,8 @@ function uploadRequestConfig(idempotencyKey?: string, bytes?: number) {
 }
 
 function scopedUploadConfig(meta?: ResourceUploadMeta, config?: ReturnType<typeof uploadRequestConfig>) {
-    if (meta?.signal?.aborted || (meta?.expectedUserId && meta.expectedUserId !== getActiveUserScope())) throw new DOMException("账号已切换", "AbortError");
+    const snapshot = captureUserSession();
+    if (meta?.signal?.aborted || !matchesExpectedUser(meta?.expectedUserId, snapshot)) throw new DOMException("账号已切换", "AbortError");
     return { ...config, signal: meta?.signal, headers: { ...config?.headers, ...(meta?.expectedUserId ? { "X-Canvas-Expected-User": meta.expectedUserId } : {}) } };
 }
 
@@ -694,9 +728,18 @@ function scheduleResourceAccessBatch() {
     }, RESOURCE_ACCESS_BATCH_DELAY_MS);
 }
 
-function enqueueResourceAccess(entry: Omit<PendingResourceAccess, "resolve" | "reject">) {
+function enqueueResourceAccess(entry: Omit<PendingResourceAccess, "waiters">) {
     return new Promise<ResourceAccess>((resolve, reject) => {
-        pendingResourceAccess.set(entry.key, { ...entry, resolve, reject });
+        const existing = pendingResourceAccess.get(entry.key);
+        if (existing && existing.scope === entry.scope && existing.generation === entry.generation) {
+            existing.waiters.push({ resolve, reject });
+        } else {
+            if (existing) {
+                const abortError = resourceAccessAbortError();
+                existing.waiters.forEach((waiter) => waiter.reject(abortError));
+            }
+            pendingResourceAccess.set(entry.key, { ...entry, waiters: [{ resolve, reject }] });
+        }
         scheduleResourceAccessBatch();
     });
 }
@@ -724,8 +767,10 @@ async function flushResourceAccessBatch() {
     pendingResourceAccess.clear();
     const entries: PendingResourceAccess[] = [];
     for (const entry of queuedEntries) {
-        if (entry.scope !== currentScope || entry.generation !== currentGeneration) entry.reject(resourceAccessAbortError());
-        else if (entries.length < RESOURCE_ACCESS_BATCH_LIMIT) entries.push(entry);
+        if (entry.scope !== currentScope || entry.generation !== currentGeneration) {
+            const abortError = resourceAccessAbortError();
+            entry.waiters.forEach((waiter) => waiter.reject(abortError));
+        } else if (entries.length < RESOURCE_ACCESS_BATCH_LIMIT) entries.push(entry);
         else pendingResourceAccess.set(entry.key, entry);
     }
     if (!entries.length) {
@@ -742,14 +787,15 @@ async function flushResourceAccessBatch() {
         await Promise.all(
             entries.map(async (entry, index) => {
                 try {
-                    entry.resolve(await completeResourceAccessBatchEntry(entry, data.items?.[index]));
+                    const resolved = await completeResourceAccessBatchEntry(entry, data.items?.[index]);
+                    entry.waiters.forEach((waiter) => waiter.resolve(resolved));
                 } catch (error) {
-                    entry.reject(error);
+                    entry.waiters.forEach((waiter) => waiter.reject(error));
                 }
             }),
         );
     } catch (error) {
-        entries.forEach((entry) => entry.reject(error));
+        entries.forEach((entry) => entry.waiters.forEach((waiter) => waiter.reject(error)));
     } finally {
         if (pendingResourceAccess.size) scheduleResourceAccessBatch();
     }
@@ -764,28 +810,55 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
     const forceRefresh = fetchOptions.forceRefresh === true;
     if (forceRefresh) {
         accessCache.delete(key);
+        nonForcedAccessRequests.delete(key);
         const inFlightRefresh = accessRequests.get(key);
         if (inFlightRefresh) return inFlightRefresh;
-        if (purpose === "display") {
+        let promise!: Promise<ResourceAccess>;
+        promise = (async () => {
             try {
-                await localForageStorageForScope(scope).removeItem(persistedDisplayAccessKey(id, variant));
-            } catch {
-                // Persisted address caching is optional; the network request below remains authoritative.
+                if (purpose === "display") {
+                    try {
+                        await localForageStorageForScope(scope).removeItem(persistedDisplayAccessKey(id, variant));
+                    } catch {
+                        // Persisted address caching is optional; the network request below remains authoritative.
+                    }
+                }
+                return await enqueueResourceAccess({
+                    key,
+                    scope,
+                    generation,
+                    payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
+                });
+            } catch (error) {
+                if (error instanceof ApiError) throw new Error(error.message || "获取对象存储地址失败");
+                throw error;
+            } finally {
+                if (accessRequests.get(key) === promise) accessRequests.delete(key);
             }
-        }
+        })();
+        accessRequests.set(key, promise);
+        return promise;
     }
+
     const cached = accessCache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.value;
-    const pending = accessRequests.get(key);
+    const pendingRefresh = accessRequests.get(key);
+    if (pendingRefresh) return pendingRefresh;
+    const pending = nonForcedAccessRequests.get(key);
     if (pending) return pending;
-    let request!: Promise<ResourceAccess>;
-    request = (async () => {
+    let promise!: Promise<ResourceAccess>;
+    promise = (async () => {
         try {
             // 只跨页面复用普通展示地址。下载和模型输入地址可能包含更敏感的权限/文件名，仍只保留内存缓存。
             if (purpose === "display") {
                 const persisted = await readPersistedDisplayAccess(scope, id, variant);
                 assertResourceRequestCurrent(generation, scope);
-                if (persisted) {
+                if (nonForcedAccessRequests.get(key) !== promise) {
+                    const latest = accessRequests.get(key);
+                    if (latest) return await latest;
+                    const refreshed = accessCache.get(key);
+                    if (refreshed && refreshed.expiresAt > Date.now()) return refreshed.value;
+                } else if (persisted) {
                     accessCache.set(key, persisted);
                     return persisted.value;
                 }
@@ -800,11 +873,11 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
             if (error instanceof ApiError) throw new Error(error.message || "获取对象存储地址失败");
             throw error;
         } finally {
-            if (accessRequests.get(key) === request) accessRequests.delete(key);
+            if (nonForcedAccessRequests.get(key) === promise) nonForcedAccessRequests.delete(key);
         }
     })();
-    accessRequests.set(key, request);
-    return request;
+    nonForcedAccessRequests.set(key, promise);
+    return promise;
 }
 
 /** 模型上游读取资源使用更长 TTL，但仍走统一资源访问合同。 */
@@ -851,8 +924,7 @@ export function resolveResourceVariantUrl(storageKey: string | undefined, varian
 // playbackVariantUrl 返回浏览器兼容播放副本 URL（H.265→H.264 转码结果）。
 // 副本就绪前由后端回退原件，调用方再按需降级。
 export function playbackVariantUrl(id: string) {
-    const base = String(apiBaseURL).replace(/\/+$/, "");
-    return `${base}/resources/${encodeURIComponent(id)}/file?variant=playback`;
+    return `${resourceFileUrl(id)}?variant=playback`;
 }
 
 export async function getResourceBlob(storageKey: string, purpose: ResourceAccessPurpose = "browser-process") {

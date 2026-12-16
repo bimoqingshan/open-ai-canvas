@@ -44,7 +44,8 @@ export class ApiError extends Error {
 
 // 所有后端 JSON 请求共用同一实例，避免认证、Base URL 和错误语义在模块间漂移。
 export const apiBaseURL = import.meta.env.VITE_CANVAS_BACKEND_URL || "/api";
-export const apiClient = axios.create({ baseURL: apiBaseURL, withCredentials: true });
+export const DEFAULT_API_TIMEOUT_MS = 60_000;
+export const apiClient = axios.create({ baseURL: apiBaseURL, withCredentials: true, timeout: DEFAULT_API_TIMEOUT_MS });
 
 /**
  * 解包后端业务信封的唯一边界。这里把非零业务 code 转成 ApiError，保留 reason、重试语义和 Retry-After；
@@ -55,6 +56,14 @@ export async function request<T>(promise: Promise<{ data: BackendEnvelope<T>; st
     try {
         const response = await promise;
         if (response.status === 304 && options.allowNotModified) return { notModified: true } as T;
+        if (!response.data || typeof response.data !== "object" || Array.isArray(response.data)) {
+            throw new ApiError(transportFailureMessage(response.status, translate("errors.requestFailed")), {
+                status: response.status,
+                reason: "invalid_response",
+                retryable: isRetryableStatus(response.status),
+                retryAfterMs: retryAfterMilliseconds(response.headers),
+            });
+        }
         if (response.data.code !== 0) {
             throw new ApiError(localizedApiErrorMessage(response.data.reason, response.data.msg || translate("errors.requestFailed")), {
                 status: response.status,
@@ -80,13 +89,14 @@ function unwrapTransportError(error: unknown): never {
     }
     if (axios.isAxiosError<BackendEnvelope<unknown>>(error)) {
         const status = error.response?.status;
-        const code = error.response?.data?.code;
-        const reason = error.response?.data?.reason;
-        throw new ApiError(localizedApiErrorMessage(reason, error.response?.data?.msg || transportFailureMessage(status, error.message)), {
+        const payload = error.response?.data && typeof error.response.data === "object" ? error.response.data : undefined;
+        const code = payload?.code;
+        const reason = payload?.reason;
+        throw new ApiError(localizedApiErrorMessage(reason, payload?.msg || transportFailureMessage(status, error.message)), {
             status,
             code,
             reason,
-            details: error.response?.data?.details,
+            details: payload?.details,
             // 没有 response 的 AxiosError 代表请求没有拿到 HTTP 响应（断网、连接重置、DNS、超时等）。
             // 这类错误不能靠 status 判断，但对保存来说通常是暂时性的，应交给上层有限退避重试。
             retryable: status === undefined || isRetryableStatus(status) || isRetryableStatus(code),

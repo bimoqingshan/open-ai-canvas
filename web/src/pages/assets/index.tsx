@@ -265,7 +265,11 @@ export default function AssetsPage() {
     }, [pageSize, totalAssets]);
 
     useEffect(() => {
-        window.localStorage.setItem(ASSET_GRID_DENSITY_KEY, String(gridDensity));
+        try {
+            window.localStorage.setItem(ASSET_GRID_DENSITY_KEY, String(gridDensity));
+        } catch {
+            // 浏览器隐私模式或配额不足时忽略本地密度偏好写入。
+        }
     }, [gridDensity]);
 
     useEffect(() => {
@@ -460,8 +464,12 @@ export default function AssetsPage() {
 
     const readCoverFile = async (file?: File) => {
         if (!file) return;
-        const dataUrl = await readFileAsDataUrl(file);
-        form.setFieldValue("coverUrl", dataUrl);
+        try {
+            const dataUrl = await readFileAsDataUrl(file);
+            form.setFieldValue("coverUrl", dataUrl);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : t("library.assets.imageReadFailed"));
+        }
     };
 
     const readImageFile = async (file?: File) => {
@@ -481,20 +489,34 @@ export default function AssetsPage() {
 
     const readModelFile = async (file?: File) => {
         if (!file || !/\.(glb|gltf)$/i.test(file.name)) return;
-        const uploaded = await uploadMediaFile(file, "model");
-        void queryClient.invalidateQueries({ queryKey: assetStorageUsageQueryKey });
-        addAsset({
-            kind: "model",
-            title: file.name.replace(/\.(glb|gltf)$/i, ""),
-            coverUrl: "",
-            tags: ["3D模型"],
-            source: "手动上传",
-            data: { url: uploaded.url, storageKey: uploaded.storageKey, bytes: uploaded.bytes, mimeType: uploaded.mimeType, fileName: file.name },
-            metadata: { source: "manual" },
-        });
-        // 直传失败时文件只落在本机，云端同步会重传；此时不能说成"已保存"。
-        if (uploaded.pendingRemoteUpload) message.warning(uploaded.remoteUploadError ? t("library.assets.modelPendingWithError", { error: uploaded.remoteUploadError }) : t("library.assets.modelPending"));
-        else message.success(t("library.assets.modelSaved"));
+        try {
+            const uploaded = await uploadMediaFile(file, "model");
+            void queryClient.invalidateQueries({ queryKey: assetStorageUsageQueryKey });
+            addAsset({
+                kind: "model",
+                title: file.name.replace(/\.(glb|gltf)$/i, ""),
+                coverUrl: "",
+                tags: ["3D模型"],
+                source: "手动上传",
+                data: { url: uploaded.url, storageKey: uploaded.storageKey, bytes: uploaded.bytes, mimeType: uploaded.mimeType, fileName: file.name },
+                metadata: { source: "manual" },
+            });
+            await flushAssetStorePersistence();
+            // 直传失败时文件只落在本机，云端同步会重传；此时不能说成"已保存"。
+            if (uploaded.pendingRemoteUpload) {
+                message.warning(uploaded.remoteUploadError ? t("library.assets.modelPendingWithError", { error: uploaded.remoteUploadError }) : t("library.assets.modelPending"));
+                return;
+            }
+            try {
+                await saveRemoteUserDataNow([]);
+                await invalidateAssetLibrary();
+                message.success(t("library.assets.modelSaved"));
+            } catch (error) {
+                message.warning(localSavedRemotePendingMessage(t("library.assets.savedLocal"), error));
+            }
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "3D 模型上传失败");
+        }
     };
 
     const copyAssetText = async (asset: LibraryAsset) => {
@@ -567,7 +589,12 @@ export default function AssetsPage() {
             }
             await loadAssetsForUse(ids);
             const byId = new Map(useAssetStore.getState().assets.map((asset) => [asset.id, asset]));
-            await exportAssets(ids.map((id) => byId.get(id)!));
+            const targets = ids.map((id) => byId.get(id)).filter((asset): asset is NonNullable<typeof asset> => Boolean(asset));
+            if (!targets.length) {
+                message.warning(t("library.assets.nothingToExport"));
+                return;
+            }
+            await exportAssets(targets);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.exportFailed"));
         } finally {
@@ -593,7 +620,14 @@ export default function AssetsPage() {
                 }
                 addAsset(payload as Parameters<typeof addAsset>[0]);
             });
-            message.success(t("library.assets.imported", { count: importedAssets.length }));
+            await flushAssetStorePersistence();
+            try {
+                await saveRemoteUserDataNow([]);
+                await invalidateAssetLibrary();
+                message.success(t("library.assets.imported", { count: importedAssets.length }));
+            } catch (error) {
+                message.warning(localSavedRemotePendingMessage(t("library.assets.imported", { count: importedAssets.length }), error));
+            }
         } catch {
             message.error(t("library.assets.importFailed"));
         } finally {
@@ -655,13 +689,16 @@ export default function AssetsPage() {
     };
 
     const confirmDelete = async () => {
-        if (!deletingAsset) return;
+        if (!deletingAsset || batchWorking) return;
+        setBatchWorking(true);
         try {
             await deleteAssetWithRemoteSync(deletingAsset.id);
             message.success(t("library.assets.deleted"));
             setDeletingAsset(null);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.deleteFailed"));
+        } finally {
+            setBatchWorking(false);
         }
     };
 
@@ -672,7 +709,12 @@ export default function AssetsPage() {
         try {
             await loadAssetsForUse(ids);
             const byId = new Map(useAssetStore.getState().assets.map((asset) => [asset.id, asset]));
-            await exportAssets(ids.map((id) => byId.get(id)!));
+            const targets = ids.map((id) => byId.get(id)).filter((asset): asset is NonNullable<typeof asset> => Boolean(asset));
+            if (!targets.length) {
+                message.warning(t("library.assets.nothingToExport"));
+                return;
+            }
+            await exportAssets(targets);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.exportFailed"));
         } finally {
@@ -1315,8 +1357,12 @@ export default function AssetsPage() {
                 className="library-modal library-confirm-modal"
                 title={t("library.assets.delete.title")}
                 open={Boolean(deletingAsset)}
-                onCancel={() => setDeletingAsset(null)}
+                onCancel={() => {
+                    if (!batchWorking) setDeletingAsset(null);
+                }}
                 onOk={() => void confirmDelete()}
+                confirmLoading={batchWorking}
+                cancelButtonProps={{ disabled: batchWorking }}
                 okText={t("library.picker.deletePermanently")}
                 okButtonProps={{ danger: true }}
                 cancelText={t("common.cancel")}

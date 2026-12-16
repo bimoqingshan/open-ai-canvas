@@ -152,6 +152,20 @@ export function getExternalCLIModels(type?: string, signal?: AbortSignal) {
     });
 }
 
+const CLI_SKILL_FETCH_TIMEOUT_MS = 15_000;
+
+function fetchSignalWithTimeout(signal?: AbortSignal, timeoutMs = CLI_SKILL_FETCH_TIMEOUT_MS): AbortSignal {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    if (!signal) return timeoutSignal;
+    if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, timeoutSignal]);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    timeoutSignal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted || timeoutSignal.aborted) controller.abort();
+    return controller.signal;
+}
+
 /**
  * 使用纯 Bearer Token（不携带浏览器 Cookie）真实校验外部接入密钥。
  */
@@ -167,7 +181,7 @@ export async function verifyExternalCLIToken(plainToken: string, signal?: AbortS
         headers: {
             Authorization: `Bearer ${trimmed}`,
         },
-        signal,
+        signal: fetchSignalWithTimeout(signal),
     });
     const text = await response.text();
     let envelope: BackendEnvelope<ExternalCLIWhoAmI> | undefined;
@@ -175,6 +189,9 @@ export async function verifyExternalCLIToken(plainToken: string, signal?: AbortS
         envelope = JSON.parse(text) as BackendEnvelope<ExternalCLIWhoAmI>;
     } catch {
         throw new ApiError(`服务端返回非 JSON 响应 (HTTP ${response.status})`, { status: response.status });
+    }
+    if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
+        throw new ApiError(`服务端返回格式异常 (HTTP ${response.status})`, { status: response.status });
     }
     if (!response.ok || envelope.code !== 0) {
         throw new ApiError(envelope.msg || `验证失败 (HTTP ${response.status})`, {
@@ -211,7 +228,7 @@ export async function verifyExternalMCPEndpoint(plainToken: string, signal?: Abo
             method: "initialize",
             params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "linghua-web-tester", version: "1.0.0" } },
         }),
-        signal,
+        signal: fetchSignalWithTimeout(signal),
     });
     const initJson = (await initResp.json().catch(() => null)) as {
         result?: { protocolVersion?: string; serverInfo?: { name?: string; version?: string } };
@@ -226,7 +243,7 @@ export async function verifyExternalMCPEndpoint(plainToken: string, signal?: Abo
         credentials: "omit",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-        signal,
+        signal: fetchSignalWithTimeout(signal),
     });
     const listJson = (await listResp.json().catch(() => null)) as {
         result?: { tools?: Array<{ name: string; description: string }> };
@@ -249,7 +266,7 @@ export async function fetchSkillMarkdownPreview(signal?: AbortSignal): Promise<s
     const response = await fetch(`${base}/linghua/cli/download/skill.md`, {
         method: "GET",
         credentials: "include",
-        signal,
+        signal: fetchSignalWithTimeout(signal),
     });
     if (!response.ok) {
         throw new ApiError(`加载 SKILL.md 失败 (HTTP ${response.status})`, { status: response.status });
@@ -258,15 +275,18 @@ export async function fetchSkillMarkdownPreview(signal?: AbortSignal): Promise<s
 }
 
 export function externalCLIDownloadUrls(origin: string) {
-    const clean = origin.replace(/\/+$/, "");
+    const configuredBase = String(apiBaseURL || "/api")
+        .trim()
+        .replace(/\/+$/, "");
+    const apiRoot = /^https?:\/\//i.test(configuredBase) ? configuredBase : `${origin.replace(/\/+$/, "")}${configuredBase.startsWith("/") ? configuredBase : `/${configuredBase}`}`;
     return {
-        mcpEndpoint: `${clean}/api/linghua/mcp`,
-        installSh: `${clean}/api/linghua/cli/download/install.sh`,
-        installPs1: `${clean}/api/linghua/cli/download/install.ps1`,
-        cliMjs: `${clean}/api/linghua/cli/download/cli.mjs`,
-        skillMd: `${clean}/api/linghua/cli/download/skill.md`,
-        skillMdDownload: `${clean}/api/linghua/cli/download/skill.md?download=1`,
-        apiMd: `${clean}/api/linghua/cli/download/api.md`,
-        skillBundleZip: `${clean}/api/linghua/cli/download/skill-bundle.zip`,
+        mcpEndpoint: `${apiRoot}/linghua/mcp`,
+        installSh: `${apiRoot}/linghua/cli/download/install.sh`,
+        installPs1: `${apiRoot}/linghua/cli/download/install.ps1`,
+        cliMjs: `${apiRoot}/linghua/cli/download/cli.mjs`,
+        skillMd: `${apiRoot}/linghua/cli/download/skill.md`,
+        skillMdDownload: `${apiRoot}/linghua/cli/download/skill.md?download=1`,
+        apiMd: `${apiRoot}/linghua/cli/download/api.md`,
+        skillBundleZip: `${apiRoot}/linghua/cli/download/skill-bundle.zip`,
     };
 }

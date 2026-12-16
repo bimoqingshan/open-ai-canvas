@@ -143,13 +143,24 @@ func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window t
 			}
 		}
 		if len(c.localRate) >= maxLocalRateEntries {
-			// 极端洪峰下按批裁剪，防止本地限流 Map 无界增长导致 OOM。
-			trimmed := 0
-			for k := range c.localRate {
-				delete(c.localRate, k)
-				trimmed++
-				if trimmed >= maxLocalRateEntries/4 {
-					break
+			// 表内全为未过期活跃记录时，优先淘汰最临近过期的条目且不淘汰已有限流高计数的 key；
+			// 若仍满载且当前 key 为全新键，则 fail-closed 拒绝，防止通过泛洪新 key 绕过限流。
+			if _, exists := c.localRate[key]; !exists {
+				var victimKey string
+				var earliest time.Time
+				for k, v := range c.localRate {
+					if v.count >= limit {
+						continue
+					}
+					if victimKey == "" || v.expiresAt.Before(earliest) {
+						victimKey = k
+						earliest = v.expiresAt
+					}
+				}
+				if victimKey != "" {
+					delete(c.localRate, victimKey)
+				} else {
+					return false, nil
 				}
 			}
 		}

@@ -44,6 +44,7 @@ export const fixtureWindow = {
     setTimeout: (callback, delay) => { if (!fixture.manualTimers) return setTimeout(callback, delay); const id = fixture.nextTimer++; fixture.timers.set(id, { callback, delay }); return id; },
     clearTimeout: id => { if (!fixture.timers.delete(id)) clearTimeout(id); },
     addEventListener: () => {},
+    removeEventListener: () => {},
 };
 const remoteFor = id => id === "canvas" ? fixture.remoteState?.project ?? fixture.remote : fixture.remoteById.get(id);
 const setRemote = (id, project) => { if (id === "canvas") { fixture.remote = project; if (fixture.remoteState) fixture.remoteState.project = project; } fixture.remoteById.set(id, project); };
@@ -56,6 +57,10 @@ export const useCanvasStore = createStore((set, get) => ({
 }));
 export const useAssetStore = createStore(() => ({ assets: [] }));
 export const getActiveUserScope = () => fixture.scope;
+export const captureUserSession = () => ({ scope: fixture.scope, userId: fixture.scope, version: 1, signal: new AbortController().signal });
+export const assertCurrentUserSession = (snapshot) => {
+    if (snapshot?.scope && snapshot.scope !== fixture.scope) throw new DOMException("账号已切换", "AbortError");
+};
 export const localForageStorageForScope = () => ({ getItem: async key => fixture.data.get(key) ?? null, setItem: async (key, value) => { await fixture.saveHook?.(key, value); if (fixture.setError) throw fixture.setError; fixture.data.set(key, value); }, removeItem: async key => { fixture.data.delete(key); } });
 export async function flushCanvasStorePersistence() { fixture.flushes++; const hook = fixture.beforeFlush; fixture.beforeFlush = undefined; hook?.(); if (fixture.flushError) throw fixture.flushError; }
 export const flushAssetStorePersistence = async () => {};

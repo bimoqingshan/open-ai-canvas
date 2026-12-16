@@ -2,6 +2,7 @@ package handler
 
 import (
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -245,7 +246,15 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		defer file.Body.Close()
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Disposition", "attachment; filename=\""+file.Name+"\"")
+		safeName := strings.NewReplacer("\r", "", "\n", "", `"`, "", "/", "_", "\\", "_").Replace(file.Name)
+		if safeName == "" {
+			safeName = "eagle-asset"
+		}
+		if disposition := mime.FormatMediaType("attachment", map[string]string{"filename": safeName}); disposition != "" {
+			c.Header("Content-Disposition", disposition)
+		} else {
+			c.Header("Content-Disposition", "attachment")
+		}
 		c.DataFromReader(http.StatusOK, file.Size, file.MimeType, file.Body, nil)
 	})
 	pluginRoutes.GET("/eagle/items/:itemId/thumbnail", func(c *gin.Context) {

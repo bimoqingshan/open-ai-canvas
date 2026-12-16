@@ -14,13 +14,14 @@ const (
 // Decoder belongs to one response. Discard it on EOF: only a blank line
 // dispatches an event, even when the final data line contains valid JSON.
 type Decoder struct {
-	line         bytes.Buffer
-	lineOverflow bool
-	dataBytes    int
-	afterCR      bool
-	started      bool
-	event        string
-	data         []string
+	line          bytes.Buffer
+	lineOverflow  bool
+	eventOverflow bool
+	dataBytes     int
+	afterCR       bool
+	started       bool
+	event         string
+	data          []string
 }
 
 func (d *Decoder) writeLineBytes(chunk []byte) {
@@ -29,6 +30,7 @@ func (d *Decoder) writeLineBytes(chunk []byte) {
 	}
 	if d.line.Len()+len(chunk) > maxSSELineBytes {
 		d.lineOverflow = true
+		d.eventOverflow = true
 		d.line.Reset()
 		return
 	}
@@ -64,20 +66,27 @@ func (d *Decoder) Feed(chunk []byte, emit func(event, data string)) {
 			d.started = true
 		}
 		if line == "" {
-			if len(d.data) > 0 {
+			if !d.eventOverflow && len(d.data) > 0 {
 				emit(d.event, strings.Join(d.data, "\n"))
 			}
-			d.event, d.data, d.dataBytes = "", nil, 0
+			d.event, d.data, d.dataBytes, d.eventOverflow = "", nil, 0, false
+			continue
+		}
+		if d.eventOverflow {
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")
 		switch field {
 		case "data":
 			v := strings.TrimPrefix(value, " ")
-			if d.dataBytes+len(v) <= maxSSEEventBytes {
-				d.data = append(d.data, v)
-				d.dataBytes += len(v)
+			if d.dataBytes+len(v) > maxSSEEventBytes {
+				d.eventOverflow = true
+				d.data = nil
+				d.dataBytes = 0
+				continue
 			}
+			d.data = append(d.data, v)
+			d.dataBytes += len(v)
 		case "event":
 			d.event = strings.TrimPrefix(value, " ")
 		}

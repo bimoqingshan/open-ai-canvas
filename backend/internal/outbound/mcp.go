@@ -61,7 +61,7 @@ func ValidateMCPURL(ctx context.Context, raw string) (*url.URL, error) {
 }
 
 func newMCPTransport() *http.Transport {
-	transport := newOutboundTransport(resolveMCPHost)
+	transport := newOutboundTransport(resolveMCPHost, false)
 	// An environment proxy can resolve a different/private target after local
 	// validation. MCP always dials the validated IP and has no proxy exception.
 	transport.Proxy = nil
@@ -75,7 +75,18 @@ func newMCPTransport() *http.Transport {
 		if err != nil {
 			return nil, err
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].String(), port))
+		var lastErr error
+		for _, ip := range addresses {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, lastErr
 	}
 	transport.MaxConnsPerHost = 16
 	return transport

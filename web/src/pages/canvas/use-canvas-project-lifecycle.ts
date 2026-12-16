@@ -4,6 +4,7 @@ import { translate } from "@/i18n";
 import { markAgentCanvasEntrance } from "@/lib/canvas/agent-canvas-entrance";
 import { agentCanvasFocusTargets, type AgentCanvasFocus } from "@/lib/canvas/agent-canvas-focus";
 import { mergeAgentCanvasEditor } from "@/lib/canvas/agent-canvas-patch";
+import { sameCanvasContent } from "@/lib/canvas/canvas-content";
 import { rebaseCanvasLocalEdits } from "@/lib/canvas/canvas-sync-rebase";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { App } from "antd";
@@ -58,7 +59,7 @@ type UseCanvasProjectLifecycleOptions = {
     setViewport: Dispatch<SetStateAction<ViewportTransform>>;
     setProjectLoaded: Dispatch<SetStateAction<boolean>>;
     resetHistory: (snapshot: CanvasHistorySnapshot) => void;
-    syncRemoteHistory?: (nodes: CanvasNodeData[], connections: CanvasConnection[]) => void;
+    syncRemoteHistory?: (nodes: CanvasNodeData[], connections: CanvasConnection[], extra?: Partial<Omit<CanvasHistorySnapshot, "nodes" | "connections">>) => void;
     cleanupAssetImages: (options?: unknown) => void;
     cleanupCanvasFiles: (extra?: unknown) => void;
 };
@@ -120,10 +121,23 @@ export function useCanvasProjectLifecycle({
         return persistentNodesRef.current;
     }, [nodes]);
     const editorReadyRef = useRef(false);
+    const loadedProjectIdRef = useRef<string | null>(null);
+    const canvasAppearanceRef = useRef(canvasAppearance);
+    const backgroundModeRef = useRef(backgroundMode);
+    const showImageInfoRef = useRef(showImageInfo);
+    const syncRemoteHistoryRef = useRef(syncRemoteHistory);
+    canvasAppearanceRef.current = canvasAppearance;
+    backgroundModeRef.current = backgroundMode;
+    showImageInfoRef.current = showImageInfo;
+    syncRemoteHistoryRef.current = syncRemoteHistory;
 
     useEffect(() => {
         if (!hydrated || !sessionHydrated) return;
         let cancelled = false;
+        if (loadedProjectIdRef.current !== projectId) {
+            editorReadyRef.current = false;
+            loadedProjectIdRef.current = projectId;
+        }
         // Keep load intent on the refs until this attempt finishes. React Strict
         // Mode remounts the effect; consuming the flags here would turn "load
         // latest" into a normal open and immediately recreate the conflict.
@@ -151,22 +165,73 @@ export function useCanvasProjectLifecycle({
                 backgroundMode: targetProject.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
                 showImageInfo: targetProject.showImageInfo || false,
             };
+            if (editorReadyRef.current && observedContentRef.current) {
+                const observedProject = projectFromHistorySnapshot(targetProject, observedContentRef.current);
+                const remoteProject = projectFromHistorySnapshot(targetProject, snapshot);
+                if (sameCanvasContent(observedProject, remoteProject)) {
+                    // 缓存秒开后远端内容未变：保留当前拖拽、未落盘视口缩放与撤销历史，元数据已由 store 更新。
+                    setLoadError("");
+                    return;
+                }
+                const liveViewport = isValidViewport(viewportRef.current) ? viewportRef.current : resolveSafeViewport(targetProject.viewport);
+                const editorProject: CanvasProject = {
+                    ...remoteProject,
+                    nodes: nodesRef.current,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                    activeChatId: activeChatIdRef.current,
+                    appearance: canvasAppearanceRef.current,
+                    backgroundMode: backgroundModeRef.current,
+                    showImageInfo: showImageInfoRef.current,
+                    viewport: liveViewport,
+                };
+                const hasLiveLocalEdits = historyPausedRef.current || !sameCanvasContent(observedProject, editorProject);
+                const mergedProject = hasLiveLocalEdits ? rebaseCanvasLocalEdits(observedProject, remoteProject, editorProject) : remoteProject;
+                const mergedAppearance = mergedProject.appearance ? normalizeCanvasAppearance(mergedProject.appearance, fallbackTheme) : snapshot.canvasAppearance;
+                const mergedSnapshot: CanvasHistorySnapshot = hasLiveLocalEdits
+                    ? {
+                          nodes: mergedProject.nodes,
+                          connections: mergedProject.connections,
+                          chatSessions: mergedProject.chatSessions || [],
+                          activeChatId: mergedProject.activeChatId || null,
+                          canvasAppearance: mergedAppearance,
+                          backgroundMode: mergedProject.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
+                          showImageInfo: mergedProject.showImageInfo || false,
+                      }
+                    : snapshot;
+                const historyTarget = historyPausedRef.current ? snapshot : mergedSnapshot;
+                observedContentRef.current = snapshot;
+                nodesRef.current = mergedSnapshot.nodes;
+                connectionsRef.current = mergedSnapshot.connections;
+                chatSessionsRef.current = mergedSnapshot.chatSessions;
+                activeChatIdRef.current = mergedSnapshot.activeChatId;
+                viewportRef.current = liveViewport;
+                if (syncRemoteHistoryRef.current) {
+                    syncRemoteHistoryRef.current(historyTarget.nodes, historyTarget.connections, {
+                        chatSessions: historyTarget.chatSessions,
+                        activeChatId: historyTarget.activeChatId,
+                        canvasAppearance: historyTarget.canvasAppearance,
+                        backgroundMode: historyTarget.backgroundMode,
+                        showImageInfo: historyTarget.showImageInfo,
+                    });
+                } else {
+                    resetHistory(historyTarget);
+                }
+                setNodes(mergedSnapshot.nodes);
+                setConnections(mergedSnapshot.connections);
+                setChatSessions(mergedSnapshot.chatSessions);
+                setActiveChatId(mergedSnapshot.activeChatId);
+                setCanvasAppearance(mergedSnapshot.canvasAppearance);
+                useCanvasThemeStore.getState().setTheme(canvasAppearanceBaseTheme(mergedSnapshot.canvasAppearance, fallbackTheme));
+                setBackgroundMode(mergedSnapshot.backgroundMode);
+                setShowImageInfo(mergedSnapshot.showImageInfo);
+                setLoadError("");
+                return;
+            }
             observedContentRef.current = snapshot;
             chatSessionsRef.current = snapshot.chatSessions;
             activeChatIdRef.current = snapshot.activeChatId;
-            const rawViewport = targetProject.viewport;
-            const safeViewport =
-                rawViewport &&
-                typeof rawViewport === "object" &&
-                typeof rawViewport.x === "number" &&
-                Number.isFinite(rawViewport.x) &&
-                typeof rawViewport.y === "number" &&
-                Number.isFinite(rawViewport.y) &&
-                typeof rawViewport.k === "number" &&
-                Number.isFinite(rawViewport.k) &&
-                rawViewport.k > 0
-                    ? rawViewport
-                    : { x: 0, y: 0, k: 1 };
+            const safeViewport = resolveSafeViewport(targetProject.viewport);
             nodesRef.current = snapshot.nodes;
             connectionsRef.current = snapshot.connections;
             viewportRef.current = safeViewport;
@@ -551,6 +616,37 @@ export function useCanvasProjectLifecycle({
         saveCanvasProject,
         persistLocalEdits,
         updateProject,
+    };
+}
+
+function isValidViewport(rawViewport: unknown): rawViewport is ViewportTransform {
+    return Boolean(
+        rawViewport &&
+        typeof rawViewport === "object" &&
+        typeof (rawViewport as ViewportTransform).x === "number" &&
+        Number.isFinite((rawViewport as ViewportTransform).x) &&
+        typeof (rawViewport as ViewportTransform).y === "number" &&
+        Number.isFinite((rawViewport as ViewportTransform).y) &&
+        typeof (rawViewport as ViewportTransform).k === "number" &&
+        Number.isFinite((rawViewport as ViewportTransform).k) &&
+        (rawViewport as ViewportTransform).k > 0,
+    );
+}
+
+function resolveSafeViewport(rawViewport: ViewportTransform | null | undefined): ViewportTransform {
+    return isValidViewport(rawViewport) ? rawViewport : { x: 0, y: 0, k: 1 };
+}
+
+function projectFromHistorySnapshot(base: CanvasProject, snapshot: CanvasHistorySnapshot): CanvasProject {
+    return {
+        ...base,
+        nodes: snapshot.nodes,
+        connections: snapshot.connections,
+        chatSessions: snapshot.chatSessions,
+        activeChatId: snapshot.activeChatId,
+        appearance: snapshot.canvasAppearance,
+        backgroundMode: snapshot.backgroundMode,
+        showImageInfo: snapshot.showImageInfo,
     };
 }
 

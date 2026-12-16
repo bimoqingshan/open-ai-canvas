@@ -210,6 +210,9 @@ func downloadRemoteResource(rawURL string, maxBytes int64) (remoteResourcePayloa
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return remoteResourcePayload{}, WrapAppError(http.StatusBadGateway, fmt.Sprintf("远程资源下载失败：%s", resp.Status), nil)
 	}
+	if resp.ContentLength >= maxBytes {
+		return remoteResourcePayload{}, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)))
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

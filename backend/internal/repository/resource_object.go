@@ -257,6 +257,13 @@ func (r *Repository) WithResourceObjectDeletion(resource *model.Resource, remove
 		if locked.RowsAffected != 1 {
 			return ErrResourceObjectUnavailable
 		}
+		// 加行锁后重新读取最新对象快照，防止 PostgreSQL READ COMMITTED 下漏删并发刚提交的转码/缩略图派生键。
+		if err := tx.First(&object, "id = ?", objectID).Error; err != nil {
+			return err
+		}
+		if object.Status == "deleted" {
+			return nil
+		}
 		source := ResourceFromObject(&object)
 		count, err := New(tx).ResourceStorageReferenceCount(source, []string{resource.ID})
 		if err != nil {

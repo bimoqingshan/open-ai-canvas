@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import axios from "axios";
+import localforage from "localforage";
 
 import { apiClient } from "@/services/api/request";
-import { ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
+import { clearResourceAccessCache, getResourceAccess, importResourceFromUrl, isResourceUrl, playbackVariantUrl, resourceFileUrl, ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
 
 type AdapterResult = { status: number; body: unknown };
 
@@ -77,5 +78,302 @@ describe("资源直传失败分类", () => {
             body: { code: 0, msg: "", data: { resource: { id: "res-1", kind: "image", status: "ready", publicUrl: "", size: 1 } } },
         });
         expect(resource.id).toBe("res-1");
+    });
+
+    test("isResourceUrl 同时匹配个人与团队工作区路径，playbackVariantUrl 复用 resourceFileUrl", () => {
+        expect(isResourceUrl("/api/resources/abc123/file")).toBe(true);
+        expect(isResourceUrl("/api/resources/abc123/file?variant=playback")).toBe(true);
+        expect(isResourceUrl("/api/teams/team-9/workspace/resources/abc123/file")).toBe(true);
+        expect(isResourceUrl("/api/teams/team-9/workspace/resources/abc123/file?variant=thumbnail")).toBe(true);
+        expect(isResourceUrl("/api/resources//file")).toBe(false);
+        expect(isResourceUrl("https://evil.example/api/resources/abc123/file")).toBe(false);
+        expect(playbackVariantUrl("res-42")).toBe(`${resourceFileUrl("res-42")}?variant=playback`);
+    });
+
+    test("importResourceFromUrl 校验并透传 expectedUserId 与 signal", async () => {
+        const previous = apiClient.defaults.adapter;
+        let capturedHeaders: Record<string, unknown> | undefined;
+        apiClient.defaults.adapter = async (config) => {
+            capturedHeaders = config.headers as Record<string, unknown>;
+            return {
+                data: { code: 0, msg: "", data: { resource: { id: "imp-1", kind: "image", status: "ready", publicUrl: "", size: 10 } } },
+                status: 200,
+                statusText: "OK",
+                headers: {},
+                config,
+            };
+        };
+        try {
+            await expect(importResourceFromUrl("https://cdn.example/a.png", "image", { expectedUserId: "other-user" })).rejects.toMatchObject({ name: "AbortError" });
+            const resource = await importResourceFromUrl("https://cdn.example/a.png", "image", { expectedUserId: "guest", idempotencyKey: "idem-1" });
+            expect(resource.id).toBe("imp-1");
+            expect(capturedHeaders?.["X-Canvas-Expected-User"]).toBe("guest");
+            expect(capturedHeaders?.["X-Idempotency-Key"]).toBe("idem-1");
+        } finally {
+            apiClient.defaults.adapter = previous;
+            clearResourceAccessCache();
+        }
+    });
+
+    test("server-chunks 单片瞬时失败时先片内退避重试，不立即中止整个会话", async () => {
+        const previous = apiClient.defaults.adapter;
+        const size = 3 * 1024 * 1024;
+        let chunkAttempts = 0;
+        let aborts = 0;
+        apiClient.defaults.adapter = async (config) => {
+            if (config.method === "delete" && config.url?.includes("/resources/uploads/")) {
+                aborts += 1;
+                return { data: { code: 0, msg: "", data: {} }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url === "/resources/uploads") {
+                return { data: { code: 0, msg: "", data: { uploadId: "up-retry", mode: "server-chunks", chunkSize: size, chunkCount: 1 } }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url?.includes("/chunks/0")) {
+                chunkAttempts += 1;
+                if (chunkAttempts === 1) {
+                    throw new axios.AxiosError("Request failed with status code 503", "ERR_BAD_RESPONSE", config, undefined, {
+                        data: { code: 503, msg: "busy" },
+                        status: 503,
+                        statusText: "Service Unavailable",
+                        headers: {},
+                        config,
+                    });
+                }
+                return { data: { code: 0, msg: "", data: { index: 0 } }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url?.endsWith("/complete")) {
+                return { data: { code: 0, msg: "", data: { resource: { id: "chunk-ok", kind: "video", status: "ready", publicUrl: "", size } } }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            throw new Error(`Unexpected request: ${config.method} ${config.url}`);
+        };
+        try {
+            const resource = await uploadResourceFile(new Blob([new Uint8Array(size)]), "video", { fileName: "clip.mp4" });
+            expect(resource.id).toBe("chunk-ok");
+            expect(chunkAttempts).toBe(2);
+            expect(aborts).toBe(0);
+        } finally {
+            apiClient.defaults.adapter = previous;
+        }
+    });
+
+    test("direct-s3 探测超时或已传部分字节后断网触发回落 server-chunks，multipart /complete 按片数放大超时", async () => {
+        const previousAdapter = apiClient.defaults.adapter;
+        const originalXHR = globalThis.XMLHttpRequest;
+        const size = 3 * 1024 * 1024;
+        const requestedModes: boolean[] = [];
+        let completeTimeoutSeen = 0;
+
+        class FakeTimeoutXHR {
+            timeout = 0;
+            status = 0;
+            upload: { onprogress?: (event: { lengthComputable: boolean; loaded: number }) => void } = {};
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            open() {}
+            setRequestHeader() {}
+            getResponseHeader() {
+                return "";
+            }
+            abort() {
+                this.onabort?.();
+            }
+            send() {
+                queueMicrotask(() => {
+                    this.upload.onprogress?.({ lengthComputable: true, loaded: 1024 });
+                    this.ontimeout?.();
+                });
+            }
+        }
+        Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, writable: true, value: FakeTimeoutXHR });
+        apiClient.defaults.adapter = async (config) => {
+            if (config.method === "delete") {
+                return { data: { code: 0, msg: "", data: {} }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url === "/resources/uploads") {
+                const body = JSON.parse(String(config.data)) as { directPreferred?: boolean };
+                requestedModes.push(Boolean(body.directPreferred));
+                if (body.directPreferred) {
+                    return {
+                        data: {
+                            code: 0,
+                            msg: "",
+                            data: {
+                                uploadId: "up-direct",
+                                mode: "direct-s3",
+                                chunkSize: size,
+                                chunkCount: 1,
+                                direct: { multipart: false, partSize: size, partCount: 1, concurrency: 1, putUrl: "https://s3.example/put" },
+                            },
+                        },
+                        status: 200,
+                        statusText: "OK",
+                        headers: {},
+                        config,
+                    };
+                }
+                return { data: { code: 0, msg: "", data: { uploadId: "up-fallback", mode: "server-chunks", chunkSize: size, chunkCount: 1 } }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url?.includes("/chunks/0")) {
+                return { data: { code: 0, msg: "", data: { index: 0 } }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url?.endsWith("/complete")) {
+                return { data: { code: 0, msg: "", data: { resource: { id: "fallback-ok", kind: "video", status: "ready", publicUrl: "", size } } }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            throw new Error(`Unexpected request: ${config.method} ${config.url}`);
+        };
+        try {
+            const fallbackRes = await uploadResourceFile(new Blob([new Uint8Array(size)]), "video", { fileName: "fallback.mp4" });
+            expect(fallbackRes.id).toBe("fallback-ok");
+            expect(requestedModes).toEqual([true, false]);
+
+            class FakeSuccessXHR extends FakeTimeoutXHR {
+                override getResponseHeader() {
+                    return '"etag-part"';
+                }
+                override send() {
+                    queueMicrotask(() => {
+                        this.status = 200;
+                        this.onload?.();
+                    });
+                }
+            }
+            Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, writable: true, value: FakeSuccessXHR });
+            const partCount = 60;
+            apiClient.defaults.adapter = async (config) => {
+                if (config.url === "/resources/uploads") {
+                    return {
+                        data: {
+                            code: 0,
+                            msg: "",
+                            data: {
+                                uploadId: "up-mp",
+                                mode: "direct-s3",
+                                chunkSize: 64 * 1024,
+                                chunkCount: partCount,
+                                direct: {
+                                    multipart: true,
+                                    partSize: 64 * 1024,
+                                    partCount,
+                                    concurrency: 4,
+                                    partUrls: Array.from({ length: partCount }, (_, i) => `https://s3.example/part-${i}`),
+                                },
+                            },
+                        },
+                        status: 200,
+                        statusText: "OK",
+                        headers: {},
+                        config,
+                    };
+                }
+                if (config.url?.endsWith("/complete")) {
+                    completeTimeoutSeen = Number(config.timeout || 0);
+                    return { data: { code: 0, msg: "", data: { resource: { id: "mp-ok", kind: "video", status: "ready", publicUrl: "", size } } }, status: 200, statusText: "OK", headers: {}, config };
+                }
+                throw new Error(`Unexpected request: ${config.method} ${config.url}`);
+            };
+            const mpRes = await uploadResourceFile(new Blob([new Uint8Array(size)]), "video", { fileName: "mp.mp4" });
+            expect(mpRes.id).toBe("mp-ok");
+            expect(completeTimeoutSeen).toBe(180_000);
+        } finally {
+            Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, writable: true, value: originalXHR });
+            apiClient.defaults.adapter = previousAdapter;
+        }
+    });
+
+    test("getResourceAccess({ forceRefresh: true }) 不合并到进行中的非强制 IndexedDB 读取，且跳过持久化缓存", async () => {
+        clearResourceAccessCache();
+        const previousAdapter = apiClient.defaults.adapter;
+        const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+        const originalGet = localforage.getItem;
+        const originalSet = localforage.setItem;
+        const originalRemove = localforage.removeItem;
+        const storage = new Map<string, string>();
+        Object.defineProperty(globalThis, "window", {
+            configurable: true,
+            value: {
+                localStorage: {
+                    getItem: (key: string) => storage.get(key) ?? null,
+                    setItem: (key: string, value: string) => void storage.set(key, value),
+                    removeItem: (key: string) => void storage.delete(key),
+                },
+            },
+        });
+        let releasePersistedRead!: (raw: string) => void;
+        let persistedGetCalls = 0;
+        let networkCalls = 0;
+        const staleEntry = JSON.stringify({
+            value: {
+                resourceId: "res-force",
+                requestedVariant: "original",
+                actualVariant: "original",
+                url: "https://cdn.example/stale.png",
+                delivery: "cdn",
+                issuedAt: new Date().toISOString(),
+                refreshAt: new Date(Date.now() + 60_000).toISOString(),
+                revision: "1",
+            },
+            expiresAt: Date.now() + 60_000,
+        });
+        localforage.getItem = (async () => {
+            persistedGetCalls += 1;
+            return await new Promise<string>((resolve) => {
+                releasePersistedRead = resolve;
+            });
+        }) as typeof localforage.getItem;
+        localforage.setItem = (async (_k: string, v: unknown) => v) as typeof localforage.setItem;
+        localforage.removeItem = async () => {};
+        apiClient.defaults.adapter = async (config) => {
+            networkCalls += 1;
+            return {
+                data: {
+                    code: 0,
+                    msg: "",
+                    data: {
+                        items: [
+                            {
+                                resourceId: "res-force",
+                                access: {
+                                    resourceId: "res-force",
+                                    requestedVariant: "original",
+                                    actualVariant: "original",
+                                    url: "https://cdn.example/fresh.png",
+                                    delivery: "cdn",
+                                    issuedAt: new Date().toISOString(),
+                                    refreshAt: new Date(Date.now() + 60_000).toISOString(),
+                                    revision: "2",
+                                },
+                            },
+                        ],
+                    },
+                },
+                status: 200,
+                statusText: "OK",
+                headers: {},
+                config,
+            };
+        };
+        try {
+            const normalPromise = getResourceAccess("resource:res-force", "display", "original");
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const forcedPromise = getResourceAccess("resource:res-force", "display", "original", "", { forceRefresh: true });
+            const forced = await forcedPromise;
+            expect(forced.url).toBe("https://cdn.example/fresh.png");
+            expect(networkCalls).toBe(1);
+            expect(persistedGetCalls).toBe(1);
+
+            releasePersistedRead(staleEntry);
+            const normal = await normalPromise;
+            expect(normal.url).toBe("https://cdn.example/fresh.png");
+        } finally {
+            localforage.getItem = originalGet;
+            localforage.setItem = originalSet;
+            localforage.removeItem = originalRemove;
+            if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+            else Reflect.deleteProperty(globalThis, "window");
+            apiClient.defaults.adapter = previousAdapter;
+            clearResourceAccessCache();
+        }
     });
 });

@@ -183,6 +183,9 @@ func (r *Repository) ToggleDiscoverCanvasLike(discoverID string, userID string, 
 }
 
 func (r *Repository) DiscoverProtectedResourceIDs() (map[string]struct{}, error) {
+	if !hasTableCached(r.db, &model.DiscoverCanvas{}) {
+		return map[string]struct{}{}, nil
+	}
 	var rows []model.DiscoverCanvas
 	if err := r.db.Select("cover_resource_id", "snapshot_resource_ids_json").Where("deleted_at IS NULL").Find(&rows).Error; err != nil {
 		return nil, err

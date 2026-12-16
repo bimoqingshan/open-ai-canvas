@@ -47,7 +47,11 @@ function loadIcon(icon?: string) {
             iconRegistry.set(icon, loaded);
             return loaded;
         })
-        .catch(() => undefined);
+        .catch(() => {
+            // 加载失败后移出缓存，允许后续渲染重试（避免一次网络抖动永久降级为占位图标）。
+            iconLoadPromises.delete(icon);
+            return undefined;
+        });
     iconLoadPromises.set(icon, promise);
     return promise;
 }

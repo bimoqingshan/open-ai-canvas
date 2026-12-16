@@ -329,7 +329,9 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	if err != nil {
 		err = providerConnectionError(err)
 		if runtimeService != nil && !cacheManagementRequest {
-			_ = runtimeService.RecordChannelResult(req.Context(), channelID, !errors.Is(err, context.Canceled))
+			cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
+			_ = runtimeService.RecordChannelResult(cbCtx, channelID, !errors.Is(err, context.Canceled))
+			cbCancel()
 		}
 		recordProviderRequest(req, startedAt, 0, nil, err)
 		return nil, "", err
@@ -366,6 +368,11 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		}
 		if readErr != nil {
 			readErr = providerConnectionError(readErr)
+			if runtimeService != nil && !cacheManagementRequest && !errors.Is(readErr, context.Canceled) {
+				cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
+				_ = runtimeService.RecordChannelResult(cbCtx, channelID, true)
+				cbCancel()
+			}
 			recordProviderRequest(req, startedAt, resp.StatusCode, buffered.Bytes(), readErr)
 			return nil, "", readErr
 		}
@@ -442,21 +449,26 @@ func recordProviderRequest(req *http.Request, startedAt time.Time, statusCode in
 	}
 	status := model.ApiCallStatusSucceeded
 	errorCode := ""
-	errorText := ""
-	if requestErr != nil || statusCode < 200 || statusCode >= 300 {
-		status = model.ApiCallStatusFailed
-		errorCode, errorText = providerRequestErrorDetails(requestErr)
-	} else if businessCode, businessMessage, failed := providerResponseBusinessFailure(responseBody); failed {
-		status = model.ApiCallStatusFailed
-		errorCode = businessCode
-		errorText = businessMessage
-	}
 	requestKind := providerRequestKind(req.Method, req.URL.Path)
 	if metadata.RequestKind != "" {
 		requestKind = metadata.RequestKind
 	}
+	// 二进制媒体下载不进入 JSON/SSE 业务错误检测与用量日志解析，避免几十/上百 MB 媒体引发 CPU/内存抖动。
+	logResponseBody := responseBody
+	if requestKind == "download" || len(logResponseBody) > maxProviderPayloadDecodeBytes || looksLikeBinaryMediaPayload(logResponseBody) {
+		logResponseBody = nil
+	}
+	errorText := ""
+	if requestErr != nil || statusCode < 200 || statusCode >= 300 {
+		status = model.ApiCallStatusFailed
+		errorCode, errorText = providerRequestErrorDetails(requestErr)
+	} else if businessCode, businessMessage, failed := providerResponseBusinessFailure(logResponseBody); failed {
+		status = model.ApiCallStatusFailed
+		errorCode = businessCode
+		errorText = businessMessage
+	}
 	if status == model.ApiCallStatusSucceeded && (requestKind == "create" || requestKind == "poll") && (metadata.Capability == "image" || metadata.Capability == "video") {
-		metadata.Service.syncProviderTaskProgress(metadata.TaskID, responseBody)
+		metadata.Service.syncProviderTaskProgress(metadata.TaskID, logResponseBody)
 	}
 	apiFormat := "openai"
 	if req.Header.Get("x-goog-api-key") != "" {
@@ -470,7 +482,7 @@ func recordProviderRequest(req *http.Request, startedAt time.Time, statusCode in
 		APIFormat: apiFormat, Method: req.Method, Path: req.URL.Path, Model: metadata.Model,
 		Status: status, StatusCode: statusCode, DurationMs: time.Since(startedAt).Milliseconds(),
 		ErrorCode: errorCode, Error: errorText, ConcurrencyLimit: metadata.ConcurrencyLimit, UpstreamURL: req.URL.Scheme + "://" + req.URL.Host + req.URL.Path,
-		ProviderRequestID: metadata.ProviderRequestID, RequestContentType: req.Header.Get("Content-Type"), RequestBody: requestPayloadForLog(req), ResponseBody: SanitizeAPICallPayload(responseBody, ""),
+		ProviderRequestID: metadata.ProviderRequestID, RequestContentType: req.Header.Get("Content-Type"), RequestBody: requestPayloadForLog(req), ResponseBody: SanitizeAPICallPayload(logResponseBody, ""),
 	}
 	if requestKind == "create" {
 		callLog.GenerationContentJSON = metadata.GenerationContentJSON
@@ -491,7 +503,7 @@ func recordProviderRequest(req *http.Request, startedAt time.Time, statusCode in
 			}
 		}
 	}
-	metadata.Service.EnrichAPICallLog(&callLog, responseBody)
+	metadata.Service.EnrichAPICallLog(&callLog, logResponseBody)
 	if metadata.ProtocolReceipt != nil && (requestKind == "create" || requestKind == "poll") {
 		if requestKind == "create" {
 			callLog.ProviderRequestID = ""

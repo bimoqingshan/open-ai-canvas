@@ -225,8 +225,21 @@ func videoCompletionTokens(payload map[string]any, arkProtocol bool) (int64, boo
 	return tokens, true
 }
 
+const maxProviderPayloadDecodeBytes = 4 << 20
+
+func looksLikeBinaryMediaPayload(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	sample := data
+	if len(sample) > 512 {
+		sample = sample[:512]
+	}
+	return bytes.IndexByte(sample, 0) >= 0
+}
+
 func providerResponsePayloads(responseBody []byte) []map[string]any {
-	if len(responseBody) == 0 {
+	if len(responseBody) == 0 || len(responseBody) > maxProviderPayloadDecodeBytes || looksLikeBinaryMediaPayload(responseBody) {
 		return nil
 	}
 	if payload, ok := decodeProviderResponsePayload(responseBody); ok {

@@ -66,6 +66,12 @@ func PutMediaObjectContext(ctx context.Context, setting Settings, objectKey stri
 }
 
 func putCOSMultipartObject(ctx context.Context, setting Settings, objectKey string, mimeType string, size int64, body io.ReaderAt) (etag string, err error) {
+	select {
+	case serverMultipartUploadSlots <- struct{}{}:
+		defer func() { <-serverMultipartUploadSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	client, err := NewCOSClient(setting, transferTimeout(setting))
 	if err != nil {
 		return "", err

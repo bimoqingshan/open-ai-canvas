@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import axios from "axios";
 
-import { ApiError, apiClient, compactApiParams, http, request, serializeApiParams } from "../src/services/api/request";
+import { ApiError, apiClient, compactApiParams, DEFAULT_API_TIMEOUT_MS, http, request, serializeApiParams } from "../src/services/api/request";
+import { channelRequest } from "../src/services/api/custom-channel-relay";
+import { createChannelTransport } from "../src/services/api/channel-transport";
+import { verifyExternalCLIToken } from "../src/services/api/cli-skill";
 
 describe("backend API request error semantics", () => {
     test("unwraps a successful backend envelope", async () => {
@@ -87,10 +91,12 @@ describe("backend API request error semantics", () => {
     });
 
     test("quota exceeded is not retryable", async () => {
-        const thrown = await request(Promise.resolve({
-            data: { code: 40301, data: null, msg: "账号素材数量已达到 100 个上限", reason: "quota_exceeded" },
-            status: 403,
-        })).catch((error) => error);
+        const thrown = await request(
+            Promise.resolve({
+                data: { code: 40301, data: null, msg: "账号素材数量已达到 100 个上限", reason: "quota_exceeded" },
+                status: 403,
+            }),
+        ).catch((error) => error);
 
         expect(thrown).toBeInstanceOf(ApiError);
         expect(thrown).toMatchObject({ status: 403, code: 40301, reason: "quota_exceeded", retryable: false });
@@ -101,19 +107,99 @@ describe("backend API request error semantics", () => {
 
         expect(thrown).toMatchObject({ name: "AbortError", message: "请求已取消" });
     });
+
+    test("throws structured ApiError when response body is null or non-object", async () => {
+        for (const body of [null, "<html>502</html>", [1, 2]]) {
+            const thrown = await request(Promise.resolve({ data: body as never, status: 502 })).catch((error) => error);
+            expect(thrown).toBeInstanceOf(ApiError);
+            expect(thrown).toMatchObject({ status: 502, reason: "invalid_response", retryable: true });
+        }
+    });
+
+    test("sets a sane default timeout on apiClient", () => {
+        expect(apiClient.defaults.timeout).toBe(DEFAULT_API_TIMEOUT_MS);
+        expect(DEFAULT_API_TIMEOUT_MS).toBe(60_000);
+    });
+});
+
+describe("custom channel relay, transport and cli-skill guards", () => {
+    test("channelRequest omits Authorization instead of sending Bearer undefined when API key is missing or blank", () => {
+        const blank = channelRequest({ baseUrl: "https://api.example.com/v1", apiKey: "   ", apiFormat: "openai" }, "https://api.example.com/v1/images/generations");
+        expect(blank.headers.authorization).toBeUndefined();
+        expect(blank.headers.Authorization).toBeUndefined();
+
+        const missing = channelRequest({ baseUrl: "https://api.example.com/v1", apiKey: undefined as unknown as string, apiFormat: "openai" }, "https://api.example.com/v1/images/generations");
+        expect(missing.headers.authorization).toBeUndefined();
+        expect(missing.headers.Authorization).toBeUndefined();
+
+        const valid = channelRequest({ baseUrl: "https://api.example.com/v1", apiKey: "  sk-test  ", apiFormat: "openai" }, "https://api.example.com/v1/images/generations");
+        expect(valid.headers.authorization).toBe("Bearer sk-test");
+    });
+
+    test("createChannelTransport binds expected user header and sane default timeouts", async () => {
+        const originalRequest = axios.request;
+        const originalGet = axios.get;
+        const relayCalls: Array<{ headers?: Record<string, string>; timeout?: number; signal?: AbortSignal }> = [];
+        const externalCalls: Array<{ headers?: Record<string, string>; timeout?: number; signal?: AbortSignal }> = [];
+        axios.request = (async (config: { headers?: Record<string, string>; timeout?: number; signal?: AbortSignal }) => {
+            relayCalls.push({ headers: config.headers, timeout: config.timeout, signal: config.signal });
+            return { data: { ok: true } };
+        }) as typeof axios.request;
+        axios.get = (async (_url: string, config?: { headers?: Record<string, string>; timeout?: number; signal?: AbortSignal }) => {
+            externalCalls.push({ headers: config?.headers, timeout: config?.timeout, signal: config?.signal });
+            return { data: new Blob(["ok"]) };
+        }) as typeof axios.get;
+        try {
+            const transport = createChannelTransport({ baseUrl: "https://api.example.com/v1", apiKey: "sk-test", apiFormat: "openai" }, "image");
+            await transport.postJson("https://api.example.com/v1/images/generations", { prompt: "hi" });
+            await transport.getExternalBlob("https://cdn.example.com/out.png");
+
+            expect(relayCalls).toHaveLength(1);
+            expect(relayCalls[0].headers?.["X-Canvas-Expected-User"]).toBeTruthy();
+            expect(relayCalls[0].timeout).toBe(300_000);
+            expect(relayCalls[0].signal).toBeInstanceOf(AbortSignal);
+
+            expect(externalCalls).toHaveLength(1);
+            expect(externalCalls[0].headers?.["X-Canvas-Expected-User"]).toBeUndefined();
+            expect(externalCalls[0].timeout).toBe(120_000);
+            expect(externalCalls[0].signal).toBeInstanceOf(AbortSignal);
+        } finally {
+            axios.request = originalRequest;
+            axios.get = originalGet;
+        }
+    });
+
+    test("verifyExternalCLIToken rejects non-object JSON envelopes with structured ApiError and passes timeout signal", async () => {
+        const originalFetch = globalThis.fetch;
+        let receivedSignal: AbortSignal | null | undefined;
+        globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            receivedSignal = init?.signal;
+            return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
+        }) as typeof globalThis.fetch;
+        try {
+            const thrown = await verifyExternalCLIToken("lhtv_test_token").catch((error) => error);
+            expect(thrown).toBeInstanceOf(ApiError);
+            expect((thrown as ApiError).status).toBe(200);
+            expect(receivedSignal).toBeInstanceOf(AbortSignal);
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
 });
 
 describe("backend API list query params", () => {
     test("serializes pagination filters as camelCase pageSize keys", () => {
-        const query = serializeApiParams(compactApiParams({
-            page: 2,
-            pageSize: 40,
-            projectId: "project-1",
-            folderId: "folder-1",
-            mediaType: "image",
-            unitId: "unit-1",
-            q: "夜戏",
-        }));
+        const query = serializeApiParams(
+            compactApiParams({
+                page: 2,
+                pageSize: 40,
+                projectId: "project-1",
+                folderId: "folder-1",
+                mediaType: "image",
+                unitId: "unit-1",
+                q: "夜戏",
+            }),
+        );
 
         expect(query.get("page")).toBe("2");
         expect(query.get("pageSize")).toBe("40");

@@ -72,8 +72,31 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         const self = state.selfId ? peers.get(state.selfId)?.peer : undefined;
         if (self) peers.set(self.id, { peer: { ...self, ...presence, updatedAt: now() }, seenAt: now() });
     };
+    const maxAbnormalRetries = 12;
+    let abnormalStreak = 0;
+    const isOfflineOrHidden = () => (typeof navigator !== "undefined" && navigator.onLine === false) || (typeof document !== "undefined" && document.visibilityState === "hidden");
+    const resumeFromEnvironment = () => {
+        if (stopped || socket || isOfflineOrHidden()) return;
+        abnormalStreak = 0;
+        connect();
+    };
+    if (typeof window !== "undefined") {
+        window.addEventListener("online", resumeFromEnvironment);
+    }
+    if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", resumeFromEnvironment);
+    }
+    const detachEnvironmentListeners = () => {
+        if (typeof window !== "undefined") {
+            window.removeEventListener("online", resumeFromEnvironment);
+        }
+        if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", resumeFromEnvironment);
+        }
+    };
     const reconnect = () => {
         if (stopped) return;
+        if (isOfflineOrHidden()) return;
         if (retry !== undefined) clear(retry);
         const delay = Math.min(30000, 500 * 2 ** Math.min(failures++, 6)) * (0.8 + (options.random ?? Math.random)() * 0.4);
         retry = schedule(connect, delay);
@@ -112,6 +135,7 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
                 for (const peer of event.peers.slice(0, 256)) if (validPeer(peer)) peers.set(peer.id, { peer, seenAt: now() });
                 state = { connected: true, selfId: event.selfId, peers: [] };
                 failures = 0;
+                abnormalStreak = 0;
                 lastPayload = undefined;
                 emit("connection");
                 emit("invalidate");
@@ -138,11 +162,21 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
             emit("connection");
             if (event.code === 1008) {
                 stopped = true;
+                detachEnvironmentListeners();
                 if (watchdog !== undefined) {
                     clear(watchdog);
                     watchdog = undefined;
                 }
                 return;
+            }
+            if (event.code === 1006) {
+                abnormalStreak += 1;
+                if (abnormalStreak > maxAbnormalRetries) {
+                    // 连续握手/401/403 异常断连达到上限后暂停空转，待标签重新可见或网络恢复时再重试。
+                    return;
+                }
+            } else {
+                abnormalStreak = 0;
             }
             reconnect();
         };
@@ -166,8 +200,10 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         subscribe(listener: Listener) {
             listeners.add(listener);
             listener(state, "connection");
-            if (!socket && !stopped) {
+            if (!socket && !stopped && retry === undefined) {
                 connect();
+            }
+            if (!stopped && watchdog === undefined) {
                 watchdog = schedule(inspect, 15000);
             }
             return () => {
@@ -185,6 +221,7 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         },
         close() {
             stopped = true;
+            detachEnvironmentListeners();
             if (retry !== undefined) clear(retry);
             if (sending !== undefined) clear(sending);
             if (watchdog !== undefined) clear(watchdog);

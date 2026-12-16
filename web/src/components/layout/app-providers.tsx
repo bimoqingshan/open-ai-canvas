@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ConfigProvider } from "antd";
 import type { Locale as AntdLocale } from "antd/es/locale";
@@ -156,11 +156,13 @@ export function AppProviders({ children }: { children: ReactNode }) {
         };
     }, [isolateDevRepro]);
 
+    const antThemeConfig = useMemo(() => getAntThemeConfig(dark, skin), [dark, skin]);
+
     return (
         // 两个汉字的按钮（取消、确定）不再被 antd 拉开字距，与其他按钮的文字节奏一致。
         // I18nextProvider 放在最外层，antd 浮层与懒加载模块都能取到同一实例。
         <I18nextProvider i18n={i18n}>
-            <ConfigProvider locale={antdLocale} theme={getAntThemeConfig(dark, skin)} wave={{ disabled: true }} button={{ autoInsertSpace: false }}>
+            <ConfigProvider locale={antdLocale} theme={antThemeConfig} wave={{ disabled: true }} button={{ autoInsertSpace: false }}>
                 <AppFeedbackProvider>
                     <QueryClientProvider client={appQueryClient}>
                         {isolateDevRepro ? (

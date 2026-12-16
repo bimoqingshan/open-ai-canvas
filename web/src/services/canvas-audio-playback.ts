@@ -50,8 +50,26 @@ class CanvasAudioPlaybackController {
         this.listeners.set(nodeId, nodeListeners);
         return () => {
             nodeListeners.delete(listener);
-            if (!nodeListeners.size) this.listeners.delete(nodeId);
+            if (!nodeListeners.size) {
+                this.listeners.delete(nodeId);
+                if (this.activeSource?.nodeId !== nodeId) {
+                    this.snapshots.delete(nodeId);
+                }
+            }
         };
+    }
+
+    resetAll() {
+        this.generation += 1;
+        this.activeSource = null;
+        this.pendingSeekMs = null;
+        this.autoplayToken = null;
+        if (this.audio) {
+            this.audio.pause();
+            this.audio.removeAttribute("src");
+            this.audio.load();
+        }
+        this.snapshots.clear();
     }
 
     async toggle(source: CanvasAudioSource) {

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { Line, LineBasicMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Scene, ShaderMaterial, type Material } from "three";
+import { Line, LineBasicMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Scene, ShaderMaterial, Texture, type Material } from "three";
 
-import { applyClaySceneMaterials } from "../src/lib/canvas/previs/previs-clay-materials";
+import { applyClaySceneMaterials, PREVIS_CLAY_ORIGINAL_MATERIAL_KEY, restoreClayOriginalMaterials } from "../src/lib/canvas/previs/previs-clay-materials";
+import { disposePrevisModelResources } from "../src/lib/canvas/previs/previs-resources";
 
 const geometry = new PlaneGeometry(1, 1);
 
@@ -52,5 +53,54 @@ describe("世界引擎白膜材质切换", () => {
         expect(mesh.material).toBe(materials);
         restore();
         expect(mesh.material).toBe(materials);
+    });
+
+    test("白膜模式下模型卸载前还原原材质，不误销毁共享 clay 材质且正确释放原材质与纹理", () => {
+        const scene = new Scene();
+        const texture = new Texture();
+        const original = new MeshStandardMaterial({ color: "#336699", map: texture });
+        const otherOriginal = new MeshStandardMaterial({ color: "#993366" });
+        const modelMesh = new Mesh(new PlaneGeometry(1, 1), original);
+        const otherMesh = new Mesh(new PlaneGeometry(1, 1), otherOriginal);
+        scene.add(modelMesh, otherMesh);
+
+        let originalDisposed = 0;
+        let textureDisposed = 0;
+        let clayDisposed = 0;
+        const origDispose = original.dispose.bind(original);
+        original.dispose = () => {
+            originalDisposed += 1;
+            origDispose();
+        };
+        const texDispose = texture.dispose.bind(texture);
+        texture.dispose = () => {
+            textureDisposed += 1;
+            texDispose();
+        };
+
+        const restore = applyClaySceneMaterials(scene);
+        const sharedClay = modelMesh.material as MeshStandardMaterial;
+        expect(sharedClay).toBe(otherMesh.material as MeshStandardMaterial);
+        expect(modelMesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY]).toBe(original);
+
+        const clayDispose = sharedClay.dispose.bind(sharedClay);
+        sharedClay.dispose = () => {
+            clayDisposed += 1;
+            clayDispose();
+        };
+
+        restoreClayOriginalMaterials(modelMesh);
+        expect(modelMesh.material).toBe(original);
+        expect(modelMesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY]).toBeUndefined();
+        disposePrevisModelResources({ model: modelMesh });
+
+        expect(originalDisposed).toBe(1);
+        expect(textureDisposed).toBe(1);
+        expect(clayDisposed).toBe(0);
+        expect(otherMesh.material).toBe(sharedClay);
+
+        restore();
+        expect(otherMesh.material).toBe(otherOriginal);
+        expect(clayDisposed).toBe(1);
     });
 });

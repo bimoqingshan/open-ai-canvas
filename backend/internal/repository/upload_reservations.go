@@ -152,6 +152,11 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 			return ErrUploadStorageLimit
 		}
 		if reservationID != "" {
+			if hasTableCached(tx, &model.DirectUploadSession{}) {
+				if err := tx.Delete(&model.DirectUploadSession{}, "id = ? AND user_id = ?", reservationID, resource.UserID).Error; err != nil {
+					return err
+				}
+			}
 			return tx.Delete(&model.UploadReservation{}, "id = ? AND user_id = ?", reservationID, resource.UserID).Error
 		}
 		return nil

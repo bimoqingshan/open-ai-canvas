@@ -13,8 +13,6 @@ import { currentLocale, ensureLocaleLoaded } from "@/i18n";
 import { router } from "@/router";
 import { installSiteTrafficCollector } from "@/services/site-traffic";
 
-document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
-
 async function mountApplication() {
     await ensureLocaleLoaded(currentLocale());
     createRoot(document.getElementById("root")!).render(

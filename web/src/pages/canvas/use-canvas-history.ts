@@ -85,6 +85,16 @@ export function useCanvasHistory({
     const applyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const applyingHistoryRef = useRef(false);
     const historyPausedRef = useRef(false);
+    const latestSnapshotRef = useRef<CanvasHistorySnapshot>({
+        nodes,
+        connections,
+        chatSessions,
+        activeChatId,
+        canvasAppearance,
+        backgroundMode,
+        showImageInfo,
+    });
+    latestSnapshotRef.current = { nodes, connections, chatSessions, activeChatId, canvasAppearance, backgroundMode, showImageInfo };
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
 
     const createHistorySnapshot = useCallback(
@@ -231,16 +241,33 @@ export function useCanvasHistory({
         setHistoryState({ canUndo: true, canRedo: false });
     }, [clearCommitTimer, createHistorySnapshot, retainNodeHistory]);
     const syncRemoteHistory = useCallback(
-        (nextNodes: CanvasNodeData[], nextConnections: CanvasConnection[]) => {
-            clearCommitTimer();
+        (nextNodes: CanvasNodeData[], nextConnections: CanvasConnection[], extra?: Partial<Omit<CanvasHistorySnapshot, "nodes" | "connections">>) => {
+            if (historyCommitTimerRef.current) {
+                clearCommitTimer();
+                const pendingCurrent = latestSnapshotRef.current;
+                const pendingLast = lastHistoryRef.current;
+                if (pendingLast && !snapshotsShareReferences(pendingLast, pendingCurrent)) {
+                    const pendingPatch = createCanvasHistoryPatch(pendingLast, pendingCurrent);
+                    lastHistoryRef.current = pendingCurrent;
+                    if (pendingPatch) {
+                        historyRef.current.past = [...historyRef.current.past.slice(-49), pendingPatch];
+                        historyRef.current.future = [];
+                        retainNodeHistory();
+                        setHistoryState({ canUndo: true, canRedo: false });
+                    }
+                }
+            } else {
+                clearCommitTimer();
+            }
             if (!lastHistoryRef.current) return;
             lastHistoryRef.current = {
                 ...lastHistoryRef.current,
+                ...(extra || {}),
                 nodes: nextNodes,
                 connections: nextConnections,
             };
         },
-        [clearCommitTimer],
+        [clearCommitTimer, retainNodeHistory],
     );
 
     return { getHistoryCleanupContext, historyPausedRef, historyState, redoCanvas, resetHistory, syncRemoteHistory, undoCanvas, commitHistoryNow };
@@ -315,5 +342,21 @@ function applyEntityPatch<T extends { id: string }>(current: T[], patch: EntityP
     // 成员增删时按补丁记录恢复精确顺序；仅内容变化时保留当前顺序，避免无意义数组抖动。
     const order = side === "before" ? patch.beforeOrder : patch.afterOrder;
     if (!order) return current.map((item) => byId.get(item.id)).filter((item): item is T => Boolean(item));
-    return order.map((id) => byId.get(id)).filter((item): item is T => Boolean(item));
+    const ordered: T[] = [];
+    const placed = new Set<string>();
+    for (const id of order) {
+        const item = byId.get(id);
+        if (!item || placed.has(id)) continue;
+        placed.add(id);
+        ordered.push(item);
+    }
+    // 保留补丁记录之后由远端同步或 Agent 插入的实体，按当前顺序追加而不静默丢弃。
+    for (const item of current) {
+        if (placed.has(item.id)) continue;
+        const live = byId.get(item.id);
+        if (!live) continue;
+        placed.add(item.id);
+        ordered.push(live);
+    }
+    return ordered;
 }

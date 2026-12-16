@@ -267,11 +267,16 @@ async function loadConfirmedCanvasBaselines() {
     } catch {
         return;
     }
-    for (const project of projects) {
-        if (!project?.id || !Array.isArray(project.nodes) || !Array.isArray(project.connections) || !project.remoteContentHash) continue;
-        const hash = await canvasContentHash(project);
-        if (scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
-        if (project.remoteContentHash === hash) acknowledgedProjects.set(project.id, project);
+    const verified = await Promise.all(
+        projects.map(async (project) => {
+            if (!project?.id || !Array.isArray(project.nodes) || !Array.isArray(project.connections) || !project.remoteContentHash) return null;
+            const hash = await canvasContentHash(project);
+            return project.remoteContentHash === hash ? project : null;
+        }),
+    );
+    if (scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
+    for (const project of verified) {
+        if (project) acknowledgedProjects.set(project.id, project);
     }
 }
 
@@ -300,8 +305,10 @@ export async function initializeRemoteUserDataSession(userId: string) {
         await loadPendingCanvasMutationJournal();
         incrementalSession = true;
         await loadConfirmedCanvasBaselines();
-        for (const project of useCanvasStore.getState().projects) {
-            if (!acknowledgedProjects.has(project.id) && project.remoteContentHash === (await canvasContentHash(project))) acknowledgedProjects.set(project.id, project);
+        const unacknowledged = useCanvasStore.getState().projects.filter((project) => !acknowledgedProjects.has(project.id) && Boolean(project.remoteContentHash));
+        const hashedProjects = await Promise.all(unacknowledged.map(async (project) => ({ project, hash: await canvasContentHash(project) })));
+        for (const { project, hash } of hashedProjects) {
+            if (project.remoteContentHash === hash) acknowledgedProjects.set(project.id, project);
         }
         for (const pending of pendingCanvasMutations.values()) {
             if (pending.baseline) acknowledgedProjects.set(pending.projectId, pending.baseline);
@@ -630,6 +637,17 @@ export async function loadAssetLibraryPage(options: Parameters<typeof listRemote
     return { ...result, assets: parseAssetRecordList(result.assets) };
 }
 
+let suppressAutoSyncDepth = 0;
+
+function withAutoSyncSuppressed(action: () => void) {
+    suppressAutoSyncDepth += 1;
+    try {
+        action();
+    } finally {
+        suppressAutoSyncDepth -= 1;
+    }
+}
+
 function acceptRemoteAssets(remoteAssets: Asset[], refresh = false) {
     const assets = parseAssetRecordList(remoteAssets);
     if (!assets.length) return;
@@ -654,7 +672,9 @@ function acceptRemoteAssets(remoteAssets: Asset[], refresh = false) {
         verifiedAssets.add(asset.id);
         current.set(asset.id, next);
     }
-    useAssetStore.setState({ assets: [...current.values()] });
+    withAutoSyncSuppressed(() => {
+        useAssetStore.setState({ assets: [...current.values()] });
+    });
 }
 
 function collectAssetIds(value: unknown, ids = new Set<string>()): Set<string> {
@@ -848,11 +868,20 @@ export async function syncRemoteUserData(userId?: string | null) {
 export function installRemoteUserDataAutoSync() {
     if (subscriptionsInstalled) return;
     subscriptionsInstalled = true;
-    if (typeof window !== "undefined")
+    if (typeof window !== "undefined") {
         window.addEventListener("online", () => {
+            syncRetryAttempt = 0;
             if (remoteUserDataPhase === "ready") scheduleRemoteUserDataSync();
             else if (activeRemoteUserId && remoteUserDataPhase === "failed") void syncRemoteUserData(activeRemoteUserId).catch(() => undefined);
         });
+    }
+    if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState !== "visible") return;
+            syncRetryAttempt = 0;
+            if (remoteUserDataPhase === "ready" && (pendingCanvasMutations.size > 0 || syncQueued)) scheduleRemoteUserDataSync();
+        });
+    }
     useCanvasStore.subscribe((state, previous) => {
         if (state.projects === previous.projects) return;
         const before = new Map(previous.projects.map((project) => [project.id, project]));
@@ -870,6 +899,7 @@ export function installRemoteUserDataAutoSync() {
         scheduleRemoteUserDataSync();
     });
     useAssetStore.subscribe((state, previous) => {
+        if (suppressAutoSyncDepth > 0) return;
         if (state.assets !== previous.assets) scheduleRemoteUserDataSync();
     });
 }
@@ -978,10 +1008,17 @@ function isRetryableRemoteSyncError(error: unknown) {
     return true;
 }
 
+const MAX_AUTO_SYNC_RETRIES = 12;
+
+function isSyncEnvironmentPaused() {
+    return (typeof navigator !== "undefined" && navigator.onLine === false) || (typeof document !== "undefined" && document.visibilityState === "hidden");
+}
+
 function scheduleRemoteUserDataRetry(error: unknown) {
     if (!isRetryableRemoteSyncError(error) || !activeRemoteUserId || remoteUserDataPhase !== "ready") return false;
+    if (isSyncEnvironmentPaused() || syncRetryAttempt >= MAX_AUTO_SYNC_RETRIES) return false;
     const delayMs = error instanceof ApiError && error.reason === "canvas_edit_lease_conflict" ? 1200 : remoteUserDataRetryDelay(syncRetryAttempt, error instanceof ApiError ? error.retryAfterMs || 0 : 0);
-    syncRetryAttempt = Math.min(syncRetryAttempt + 1, REMOTE_SYNC_RETRY_DELAYS_MS.length - 1);
+    syncRetryAttempt += 1;
     if (syncTimer) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
         syncTimer = null;
@@ -992,8 +1029,9 @@ function scheduleRemoteUserDataRetry(error: unknown) {
 
 function scheduleRemoteUserDataHydrationRetry(error: unknown) {
     if (!isRetryableRemoteSyncError(error) || !activeRemoteUserId || remoteUserDataPhase !== "failed") return false;
+    if (isSyncEnvironmentPaused() || syncRetryAttempt >= MAX_AUTO_SYNC_RETRIES) return false;
     const delayMs = remoteUserDataRetryDelay(syncRetryAttempt, error instanceof ApiError ? error.retryAfterMs || 0 : 0);
-    syncRetryAttempt = Math.min(syncRetryAttempt + 1, REMOTE_SYNC_RETRY_DELAYS_MS.length - 1);
+    syncRetryAttempt += 1;
     if (syncTimer) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
         syncTimer = null;
@@ -1072,13 +1110,19 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
         const deletedProjectIds: string[] = [];
         const deletedProjectObjects: CanvasProject[] = [];
         let deletionError: unknown;
+        let pendingJournalDirty = false;
         for (const id of projectIds) {
             try {
                 if (activeRemoteUserId) {
                     await deleteRemoteCanvasProject(id);
+                    if (epoch !== sessionEpoch) throw new Error("账号已切换，请刷新原账号画布列表确认删除结果");
                     acknowledgedProjects.delete(id);
                     remoteDeletedProjects.delete(id);
+                    unbasedProjects.delete(id);
+                    verifiedProjects.delete(id);
+                    if (pendingCanvasMutations.delete(id)) pendingJournalDirty = true;
                 }
+                if (epoch !== sessionEpoch) throw new Error("账号已切换，请刷新原账号画布列表确认删除结果");
                 useCanvasStore.getState().deleteProjects([id]);
                 // 批量删除允许部分成功；每个已成功远端删除的实体都立即落实到本地 durable cache。
                 await flushCanvasStorePersistence();
@@ -1089,6 +1133,10 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
                 deletionError = error;
                 break;
             }
+        }
+        if (epoch === sessionEpoch && deletedProjectIds.length > 0 && activeRemoteUserId) {
+            await persistConfirmedCanvasBaselines(deletedProjectIds).catch(() => undefined);
+            if (pendingJournalDirty) await persistPendingCanvasMutationJournal().catch(() => undefined);
         }
         if (deletedProjectObjects.length > 0) useCanvasHistoryStore.getState().recordDeletedProjects(deletedProjectObjects);
 
@@ -1483,11 +1531,29 @@ function canReconcileCanvasRejection(error: unknown) {
     return error instanceof ApiError && [400, 409].includes(error.status || 0) && ["canvas_field_conflict", "canvas_object_missing", "canvas_edit_lease_conflict", "canvas_media_assets_pending", "canvas_mutation_id_reused"].includes(error.reason || "");
 }
 
+const MAX_PERSISTED_RECOVERY_KEYS = 20;
+const syncRecoveryIndexKey = "yingce:canvas-recovery-index";
+
 async function preserveSyncRecovery(identity: string, value: object) {
     const scope = getActiveUserScope();
     const key = `yingce:canvas-recovery:${identity}:${newCanvasMutationId()}`;
     rememberSyncRecovery(scope, key, value);
-    const write = Promise.resolve().then(() => localForageStorageForScope(scope).setItem(key, JSON.stringify({ ...value, savedAt: new Date().toISOString() })));
+    const storage = localForageStorageForScope(scope);
+    const write = Promise.resolve().then(async () => {
+        await storage.setItem(key, JSON.stringify({ ...value, savedAt: new Date().toISOString() }));
+        let index: string[] = [];
+        try {
+            const raw = await storage.getItem(syncRecoveryIndexKey);
+            const parsed: unknown = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(parsed)) index = parsed.filter((item): item is string => typeof item === "string");
+        } catch {
+            index = [];
+        }
+        index.push(key);
+        const evicted = index.length > MAX_PERSISTED_RECOVERY_KEYS ? index.splice(0, index.length - MAX_PERSISTED_RECOVERY_KEYS) : [];
+        await storage.setItem(syncRecoveryIndexKey, JSON.stringify(index));
+        await Promise.all(evicted.map((oldKey) => Promise.resolve(storage.removeItem(oldKey)).catch(() => undefined)));
+    });
     try {
         await waitForCanvasSync(write, 2_000);
     } catch {
@@ -1971,7 +2037,10 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             errors.push(error);
         }
     }
-    if (failedAssets.size) scheduleRemoteUserDataRetry(failedAssets.values().next().value);
+    if (failedAssets.size) {
+        const retryableAssetError = [...failedAssets.values()].find((item) => isRetryableRemoteSyncError(item));
+        if (retryableAssetError !== undefined) scheduleRemoteUserDataRetry(retryableAssetError);
+    }
     if (errors.length) throw errors[0];
     if (dirtyProjects.length) void appQueryClient.invalidateQueries({ queryKey: ["canvas-library"] });
     return reconciled;

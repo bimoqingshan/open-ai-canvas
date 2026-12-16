@@ -293,7 +293,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                     theme={theme}
                     onDraftChange={(value) => {
                         setTitleDraft(value);
-                        onTitleChange?.(data.id, value);
                     }}
                     onEdit={() => setIsEditingTitle(true)}
                     onCommit={commitTitle}
@@ -559,6 +558,7 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.onOpenTextEditor === next.onOpenTextEditor &&
         previous.onOpenPrevis === next.onOpenPrevis &&
         previous.onOpenDrawing === next.onOpenDrawing &&
+        previous.onMediaPlayRequest === next.onMediaPlayRequest &&
         previous.onContextMenu === next.onContextMenu
     );
 }
@@ -992,7 +992,7 @@ function ConnectionSideRail({ side, theme, visible, onPointerDown }: { side: "le
                     transform: `translate(${sideOffset}px, 0) scale(1)`,
                     transition: "transform 80ms ease-out",
                     transformOrigin: "center",
-                    willChange: "transform",
+                    willChange: railHovered || visible ? "transform" : undefined,
                 }}
             >
                 <svg

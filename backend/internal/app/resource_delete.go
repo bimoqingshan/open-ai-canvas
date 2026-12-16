@@ -132,6 +132,15 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 				return BadAuthRequest("素材正在被发现广场画布引用，暂不能删除")
 			}
 		}
+		linghuaRetained, linghuaErr := s.repo.ProtectedLinghuaResourceIDs(ownedIDs)
+		if linghuaErr != nil {
+			return linghuaErr
+		}
+		for _, resourceID := range ownedIDs {
+			if _, exists := linghuaRetained[resourceID]; exists {
+				return BadAuthRequest("素材正在被社区作品或活动海报引用，暂不能删除")
+			}
+		}
 		var snapshot repository.ResourceReferenceSnapshot
 		var snapshotErr error
 		if deleteReferencedResources {

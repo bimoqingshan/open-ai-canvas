@@ -15,7 +15,7 @@ func TestOutboundTransportUsesEnvironmentProxyAndHonorsNoProxy(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://172.24.176.1:10808")
 	t.Setenv("HTTPS_PROXY", "http://172.24.176.1:10808")
 	t.Setenv("NO_PROXY", ".se7endot.top,100.64.0.0/10")
-	transport := newOutboundTransport(resolveOutboundHost)
+	transport := newOutboundTransport(resolveOutboundHost, true)
 
 	proxiedRequest, _ := http.NewRequest(http.MethodGet, "https://api.mikoto.vip/v1/models", nil)
 	proxyURL, err := transport.Proxy(proxiedRequest)
@@ -39,11 +39,14 @@ func TestOutboundTransportUsesEnvironmentProxyAndHonorsNoProxy(t *testing.T) {
 
 func TestConfiguredProxyHostIsTrustedAsDeploymentEgress(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://172.24.176.1:10808")
-	if !configuredProxyHost("172.24.176.1") {
-		t.Fatal("configuredProxyHost() rejected the configured private proxy")
+	if !configuredProxyAddress("172.24.176.1", "10808") {
+		t.Fatal("configuredProxyAddress() rejected the configured private proxy host:port")
 	}
-	if configuredProxyHost("172.24.176.2") {
-		t.Fatal("configuredProxyHost() accepted an unrelated private host")
+	if configuredProxyAddress("172.24.176.1", "6379") {
+		t.Fatal("configuredProxyAddress() accepted an unrelated port on the proxy host")
+	}
+	if configuredProxyAddress("172.24.176.2", "10808") {
+		t.Fatal("configuredProxyAddress() accepted an unrelated private host")
 	}
 }
 

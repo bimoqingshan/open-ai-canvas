@@ -94,6 +94,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	}
 	defer directory.cleanup()
 	cmd := exec.CommandContext(ctx, "node", "--max-old-space-size="+nodeMemoryMB(), filepath.Join(runtimeDir, "agent-runtime.mjs"))
+	configureRuntimeProcessGroup(cmd)
 	cmd.Dir = runtimeDir
 	cmd.WaitDelay = 5 * time.Second
 	// 环境变量白名单。父进程创建并回收本轮目录，不使用服务端数据目录。
@@ -118,7 +119,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 		return fmt.Errorf("start Agent runtime: %w", err)
 	}
 	if err := directory.childStarted(cmd.Process.Pid); err != nil {
-		_ = cmd.Process.Kill()
+		_ = killRuntimeProcessGroup(cmd)
 		_ = cmd.Wait()
 		return fmt.Errorf("record Agent runtime owner: %w", err)
 	}
@@ -143,7 +144,7 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout io.Reader) error {
 	// 正常退出误报为 "file already closed"。
 	lineErr := ReadOutput(stdout)
 	if lineErr != nil {
-		_ = cmd.Process.Kill()
+		_ = killRuntimeProcessGroup(cmd)
 	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {

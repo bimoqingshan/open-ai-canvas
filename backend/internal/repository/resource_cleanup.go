@@ -102,6 +102,34 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 				return ErrResourceCleanupStillReferenced
 			}
 		}
+		txRepo := New(tx)
+		linghuaProtected, err := txRepo.ProtectedLinghuaResourceIDs(resourceIDs)
+		if err != nil {
+			return err
+		}
+		if len(linghuaProtected) > 0 {
+			return ErrResourceCleanupStillReferenced
+		}
+		discoverProtected, err := txRepo.DiscoverProtectedResourceIDs()
+		if err != nil {
+			return err
+		}
+		for _, id := range resourceIDs {
+			if _, ok := discoverProtected[id]; ok {
+				return ErrResourceCleanupStillReferenced
+			}
+		}
+		if hasTableCached(tx, &model.OfficialAssetRecommendation{}) && hasTableCached(tx, &model.OfficialAsset{}) {
+			officialProtected, err := txRepo.OfficialRecommendationResourceIDs()
+			if err != nil {
+				return err
+			}
+			for _, id := range resourceIDs {
+				if _, ok := officialProtected[id]; ok {
+					return ErrResourceCleanupStillReferenced
+				}
+			}
+		}
 		if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.ArkPrivateAssetBinding{}).Error; err != nil {
 			return err
 		}

@@ -218,7 +218,7 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 	if run.Status != "running" && run.Status != "queued" {
 		return nil
 	}
-	state, err := cloudAgentDecodeForExecution(run)
+	state, err := s.cloudAgentDecodeForExecution(run)
 	if err != nil {
 		var appErr *AppError
 		if errors.As(err, &appErr) && appErr != nil {

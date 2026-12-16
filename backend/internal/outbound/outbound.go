@@ -36,8 +36,8 @@ type OutboundHeader struct {
 }
 
 var (
-	outboundTransport       = newOutboundTransport(resolveOutboundHost)
-	customRelayTransport    = newOutboundTransport(resolveCustomRelayHost)
+	outboundTransport       = newOutboundTransport(resolveOutboundHost, true)
+	customRelayTransport    = newOutboundTransport(resolveCustomRelayHost, false)
 	proxyTransportMu        sync.Mutex
 	proxyTransportCache     = make(map[string]*http.Transport)
 	proxyTransportOrder     []string
@@ -45,6 +45,11 @@ var (
 	blockedOutboundPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("2001::/32"),
+		netip.MustParsePrefix("2002::/16"),
 	}
 	blockedCustomRelayPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
@@ -55,8 +60,12 @@ var (
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
 		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001::/32"),
 		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
 	}
 )
 
@@ -347,24 +356,40 @@ func blockedOutboundHeader(name string) bool {
 	return strings.HasPrefix(name, "x-canvas-") || strings.HasPrefix(name, "x-forwarded-")
 }
 
-func newOutboundTransport(resolveHost func(context.Context, string) ([]net.IP, error)) *http.Transport {
+func newOutboundTransport(resolveHost func(context.Context, string) ([]net.IP, error), allowEnvProxy bool) *http.Transport {
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	var proxyFunc func(*http.Request) (*url.URL, error)
+	if allowEnvProxy {
+		proxyFunc = outboundProxyFromEnvironment
+	}
 	return &http.Transport{
-		Proxy: outboundProxyFromEnvironment,
+		Proxy: proxyFunc,
 		DialContext: func(ctx context.Context, network string, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return nil, err
 			}
-			// 代理地址由部署者通过环境变量配置；目标 URL 仍在请求前经过 SSRF 校验。
-			if configuredProxyHost(host) {
+			// 仅精确匹配环境变量代理的 host:port，防止 127.0.0.1 代理豁免本机其他内网端口。
+			if allowEnvProxy && configuredProxyAddress(host, port) {
 				return dialer.DialContext(ctx, network, address)
 			}
 			addresses, err := resolveHost(ctx, host)
 			if err != nil {
 				return nil, err
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].String(), port))
+			// 遍历全部已校验公网 IP，确保 IPv6/IPv4 双栈或多 A 记录可自动回退与故障转移。
+			var lastErr error
+			for _, ip := range addresses {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			return nil, lastErr
 		},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -426,8 +451,12 @@ func newOutboundTransportWithProxy(proxyURL string) *http.Transport {
 	return transport
 }
 
-func configuredProxyHost(host string) bool {
+func configuredProxyAddress(host, port string) bool {
 	host = normalizeOutboundHost(host)
+	port = strings.TrimSpace(port)
+	if host == "" || port == "" {
+		return false
+	}
 	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		raw := strings.TrimSpace(os.Getenv(name))
 		if raw == "" {
@@ -437,7 +466,21 @@ func configuredProxyHost(host string) bool {
 			raw = "http://" + raw
 		}
 		parsed, err := url.Parse(raw)
-		if err == nil && normalizeOutboundHost(parsed.Hostname()) == host {
+		if err != nil || normalizeOutboundHost(parsed.Hostname()) != host {
+			continue
+		}
+		proxyPort := parsed.Port()
+		if proxyPort == "" {
+			switch strings.ToLower(parsed.Scheme) {
+			case "https":
+				proxyPort = "443"
+			case "socks5", "socks5h":
+				proxyPort = "1080"
+			default:
+				proxyPort = "80"
+			}
+		}
+		if proxyPort == port {
 			return true
 		}
 	}

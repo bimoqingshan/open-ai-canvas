@@ -1,5 +1,23 @@
 import { Mesh, MeshStandardMaterial, Object3D, Scene, type Material } from "three";
 
+export const PREVIS_CLAY_ORIGINAL_MATERIAL_KEY = "previsOriginalMaterial" as const;
+
+/**
+ * 还原节点子树上由白膜模式暂存的原材质。
+ * 模型在白膜模式下卸载/重试前必须先还原，否则 dispose 会误销毁共享 clay 材质并漏掉原材质与纹理。
+ */
+export function restoreClayOriginalMaterials(root: Object3D | null | undefined) {
+    if (!root) return;
+    root.traverse((child) => {
+        const mesh = child as Mesh;
+        if (!mesh.isMesh) return;
+        const original = mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY] as Material | Material[] | undefined;
+        if (original === undefined) return;
+        mesh.material = original;
+        delete mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY];
+    });
+}
+
 /**
  * 将场景整体切换为白膜材质，返回恢复函数；恢复时销毁共享的 clay 材质。
  *
@@ -18,11 +36,15 @@ export function applyClaySceneMaterials(scene: Scene) {
         const shaderBacked = Array.isArray(material) ? material.some((item) => "uniforms" in item) : "uniforms" in material;
         if (shaderBacked) return;
         originals.push({ mesh, material });
+        mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY] = material;
         mesh.material = clayMaterial;
     });
     return () => {
         originals.forEach(({ mesh, material }) => {
-            mesh.material = material;
+            if (mesh.material === clayMaterial) mesh.material = material;
+            if (mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY] === material) {
+                delete mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY];
+            }
         });
         clayMaterial.dispose();
     };

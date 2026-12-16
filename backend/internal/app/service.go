@@ -37,6 +37,13 @@ type Service struct {
 	redeemBatchMu            sync.Mutex
 	billingAutoRefund        billingAutoRefundScan
 	storageMu                sync.Mutex
+	detachedCleanupMu        sync.Mutex
+	detachedCleanupAfterAt   time.Time
+	detachedCleanupAfterID   string
+	transcodeMu              sync.Mutex
+	transcodeWg              sync.WaitGroup
+	transcodeCancels         map[string]context.CancelFunc
+	transcodeClosed          bool
 	storageTestMu            sync.Mutex
 	workerRuntimeMu          sync.Mutex
 	agentSchedulerMu         sync.Mutex

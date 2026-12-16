@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import "@/styles/features/ai-markdown.css";
 
 type AiMessageCodeBlockProps = {
     children?: ReactNode;
@@ -7,40 +8,40 @@ type AiMessageCodeBlockProps = {
     isStreaming?: boolean;
 };
 
-type ShikiHighlighter = Awaited<ReturnType<typeof import("shiki").createHighlighter>>;
+type ShikiHighlighter = Awaited<ReturnType<typeof import("shiki/core").createHighlighterCore>>;
 
 let highlighterPromise: Promise<ShikiHighlighter> | null = null;
+const loadedLangPromises = new Map<string, Promise<void>>();
 
-const SHIKI_LANGS = [
-    "javascript",
-    "typescript",
-    "jsx",
-    "tsx",
-    "json",
-    "html",
-    "css",
-    "scss",
-    "bash",
-    "shellscript",
-    "python",
-    "sql",
-    "markdown",
-    "yaml",
-    "diff",
-    "xml",
-    "java",
-    "go",
-    "rust",
-    "c",
-    "cpp",
-    "csharp",
-    "ruby",
-    "php",
-    "kotlin",
-    "swift",
-    "docker",
-    "text",
-] as const;
+const SHIKI_LANG_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
+    javascript: () => import("shiki/langs/javascript.mjs"),
+    typescript: () => import("shiki/langs/typescript.mjs"),
+    jsx: () => import("shiki/langs/jsx.mjs"),
+    tsx: () => import("shiki/langs/tsx.mjs"),
+    json: () => import("shiki/langs/json.mjs"),
+    html: () => import("shiki/langs/html.mjs"),
+    css: () => import("shiki/langs/css.mjs"),
+    scss: () => import("shiki/langs/scss.mjs"),
+    bash: () => import("shiki/langs/bash.mjs"),
+    shellscript: () => import("shiki/langs/shellscript.mjs"),
+    python: () => import("shiki/langs/python.mjs"),
+    sql: () => import("shiki/langs/sql.mjs"),
+    markdown: () => import("shiki/langs/markdown.mjs"),
+    yaml: () => import("shiki/langs/yaml.mjs"),
+    diff: () => import("shiki/langs/diff.mjs"),
+    xml: () => import("shiki/langs/xml.mjs"),
+    java: () => import("shiki/langs/java.mjs"),
+    go: () => import("shiki/langs/go.mjs"),
+    rust: () => import("shiki/langs/rust.mjs"),
+    c: () => import("shiki/langs/c.mjs"),
+    cpp: () => import("shiki/langs/cpp.mjs"),
+    csharp: () => import("shiki/langs/csharp.mjs"),
+    ruby: () => import("shiki/langs/ruby.mjs"),
+    php: () => import("shiki/langs/php.mjs"),
+    kotlin: () => import("shiki/langs/kotlin.mjs"),
+    swift: () => import("shiki/langs/swift.mjs"),
+    docker: () => import("shiki/langs/docker.mjs"),
+};
 
 /** 用户常见语言写法 → shiki 语言名；未知语言回退纯文本（无高亮但外壳不变）。 */
 const LANGUAGE_ALIASES: Record<string, string> = {
@@ -69,14 +70,38 @@ const LANGUAGE_ALIASES: Record<string, string> = {
 
 function loadHighlighter(): Promise<ShikiHighlighter> {
     if (!highlighterPromise) {
-        highlighterPromise = import("shiki").then(({ createHighlighter }) =>
-            createHighlighter({
-                langs: [...SHIKI_LANGS],
-                themes: ["github-light", "github-dark"],
-            }),
-        );
+        highlighterPromise = Promise.all([import("shiki/core"), import("shiki/engine/javascript"), import("shiki/themes/github-light.mjs"), import("shiki/themes/github-dark.mjs")])
+            .then(([{ createHighlighterCore }, { createJavaScriptRegexEngine }, githubLight, githubDark]) =>
+                createHighlighterCore({
+                    langs: [],
+                    themes: [githubLight.default, githubDark.default],
+                    engine: createJavaScriptRegexEngine(),
+                }),
+            )
+            .catch((error) => {
+                // 失败时清空单例缓存，避免一次网络抖动导致整页代码高亮永久失效。
+                highlighterPromise = null;
+                throw error;
+            });
     }
     return highlighterPromise;
+}
+
+async function ensureHighlighterLang(highlighter: ShikiHighlighter, lang: string): Promise<string> {
+    if (lang === "text" || !SHIKI_LANG_LOADERS[lang]) return "text";
+    if (highlighter.getLoadedLanguages().includes(lang)) return lang;
+    let pending = loadedLangPromises.get(lang);
+    if (!pending) {
+        pending = SHIKI_LANG_LOADERS[lang]()
+            .then((mod) => highlighter.loadLanguage(mod.default as Parameters<ShikiHighlighter["loadLanguage"]>[0]))
+            .catch((error) => {
+                loadedLangPromises.delete(lang);
+                throw error;
+            });
+        loadedLangPromises.set(lang, pending);
+    }
+    await pending;
+    return lang;
 }
 
 function collectText(node: ReactNode): string {
@@ -124,9 +149,10 @@ export function AiMessageCodeBlock({ children, className, isStreaming = false, .
             void loadHighlighter()
                 .then(async (highlighter) => {
                     if (cancelled) return;
-                    const aliased = LANGUAGE_ALIASES[language];
-                    const lang = aliased ?? ((SHIKI_LANGS as readonly string[]).includes(language) ? language : "text");
-                    const html = await highlighter.codeToHtml(codeText.trimEnd(), {
+                    const candidate = LANGUAGE_ALIASES[language] ?? (SHIKI_LANG_LOADERS[language] ? language : "text");
+                    const lang = await ensureHighlighterLang(highlighter, candidate);
+                    if (cancelled) return;
+                    const html = highlighter.codeToHtml(codeText.trimEnd(), {
                         lang,
                         themes: { light: "github-light", dark: "github-dark" },
                         defaultColor: false,

@@ -203,14 +203,15 @@ function mergeEntities<T extends { id: string }>(input: {
     const result = [...input.durable];
     const resultPositions = new Map(result.map((item, index) => [item.id, index]));
 
+    const removed = new Set<string>();
     const remove = (id: string) => {
-        const index = resultPositions.get(id);
-        if (index === undefined) return;
-        result.splice(index, 1);
-        resultPositions.clear();
-        result.forEach((item, position) => resultPositions.set(item.id, position));
+        if (resultPositions.has(id)) {
+            removed.add(id);
+            resultPositions.delete(id);
+        }
     };
     const set = (item: T) => {
+        removed.delete(item.id);
         const index = resultPositions.get(item.id);
         if (index === undefined) {
             resultPositions.set(item.id, result.length);
@@ -258,7 +259,7 @@ function mergeEntities<T extends { id: string }>(input: {
         set(input.merge(base, local, durable));
     }
 
-    return result;
+    return removed.size ? result.filter((item) => !removed.has(item.id)) : result;
 }
 
 function mergeMessages(input: {
@@ -375,7 +376,11 @@ function mergeProject(base: CanvasProject | undefined, local: CanvasProject, dur
         local: local.chatSessions,
         durable: durable.chatSessions,
     });
-    merged.revision = local.revision ?? durable.revision;
+    if (local.revision !== undefined && durable.revision !== undefined) {
+        merged.revision = Math.max(local.revision, durable.revision);
+    } else {
+        merged.revision = local.revision ?? durable.revision;
+    }
     merged.viewport = local.viewport;
     merged.remoteContentHash = undefined;
     return merged;

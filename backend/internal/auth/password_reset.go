@@ -166,7 +166,7 @@ func (s *Service) ResetPassword(req PasswordResetRequest) error {
 		}
 		return err
 	}
-	if time.Now().After(record.ExpiresAt) {
+	if time.Now().After(record.ExpiresAt) || record.Attempts >= 5 {
 		return invalidPasswordResetCode()
 	}
 	expectedHash, err := s.emailVerificationCodeHash(passwordResetPurpose, email, code)
@@ -174,6 +174,7 @@ func (s *Service) ResetPassword(req PasswordResetRequest) error {
 		return err
 	}
 	if !hmac.Equal([]byte(expectedHash), []byte(record.CodeHash)) {
+		_ = s.repo.AttemptLegacyEmailVerification(record.ID)
 		return invalidPasswordResetCode()
 	}
 	passwordHash, err := HashPassword(req.Password)

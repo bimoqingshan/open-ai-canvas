@@ -176,8 +176,15 @@ export function CanvasPrevisWorkbench({
     );
     useEffect(() => {
         setScreenshot(null);
+        if (!open) {
+            closingRef.current = false;
+            monitorRef.current?.close();
+            recordAbortRef.current?.abort();
+            windowRecorderRef.current?.stop();
+        }
         return () => {
             captureRequestRef.current?.abort();
+            recordAbortRef.current?.abort();
         };
     }, [effectiveCanvasId, scene?.id, open]);
     const [recording, setRecording] = useState(false);
@@ -531,6 +538,36 @@ export function CanvasPrevisWorkbench({
         writeAndPublish(next);
     };
 
+    const captureAndApplyCloseThumbnail = async () => {
+        const viewport = viewportRef.current;
+        const currentScene = draftRef.current;
+        const currentShot = currentScene?.shots?.find((item) => item.id === currentScene.activeShotId) || currentScene?.shots?.[0] || activeShot;
+        if (!viewport || !currentScene || !currentShot) return;
+        let thumbnail: Blob | undefined;
+        try {
+            thumbnail = await viewport.capture("clay");
+        } catch (error) {
+            console.warn("世界引擎缩略图捕获失败", error);
+            return;
+        }
+        if (!thumbnail) return;
+        const prompt = compilePrevisPrompt(currentScene, currentShot);
+        void Promise.resolve()
+            .then(() =>
+                onApply({
+                    scene: currentScene,
+                    shot: currentShot,
+                    prompt,
+                    beauty: thumbnail,
+                    clayVideo: undefined,
+                    clayVideoMimeType: "",
+                }),
+            )
+            .catch((error) => {
+                console.warn("世界引擎缩略图后台生成失败", error);
+            });
+    };
+
     /**
      * 关闭统一入口：取消未结束的预览、镜像当前 draft，再按 prepareClose 决策是否真的退出。
      * 这里只镜像不提交：取消预览不是新的 canonical 变化。
@@ -540,31 +577,6 @@ export function CanvasPrevisWorkbench({
         closingRef.current = true;
         stagedTransaction.end("cancel");
         mirrorDraft();
-
-        // 异步生成缩略图，不阻塞关闭流程
-        if (viewportRef.current && draftRef.current && activeShot) {
-            const currentScene = draftRef.current;
-            const currentShot = activeShot;
-            setTimeout(() => {
-                void (async () => {
-                    try {
-                        const thumbnail = await viewportRef.current?.capture("clay");
-                        if (thumbnail) {
-                            await onApply({
-                                scene: currentScene,
-                                shot: currentShot,
-                                prompt: compilePrevisPrompt(currentScene, currentShot),
-                                beauty: thumbnail,
-                                clayVideo: undefined,
-                                clayVideoMimeType: "",
-                            });
-                        }
-                    } catch (error) {
-                        console.warn("世界引擎缩略图后台生成失败", error);
-                    }
-                })();
-            }, 100);
-        }
 
         void (async () => {
             let decision;
@@ -577,6 +589,9 @@ export function CanvasPrevisWorkbench({
             }
 
             if (decision.kind === "close") {
+                recordAbortRef.current?.abort();
+                await captureAndApplyCloseThumbnail();
+                closingRef.current = false;
                 onClose();
                 return;
             }
@@ -587,7 +602,10 @@ export function CanvasPrevisWorkbench({
                 okText: "放弃修改并关闭",
                 cancelText: "留在世界引擎",
                 okButtonProps: { danger: true },
-                onOk: onClose,
+                onOk: () => {
+                    recordAbortRef.current?.abort();
+                    onClose();
+                },
             });
             closingRef.current = false;
         })();
@@ -1079,10 +1097,17 @@ export function CanvasPrevisWorkbench({
     };
 
     /** 浏览器录到的 WebM 在浏览器里转成固定帧率、裁到镜头时长的 MP4；转码进度显示在按钮上。 */
-    const recordingToMp4 = (recorded: Blob, shot: PrevisShot) =>
+    const recordingToMp4 = (recorded: Blob, shot: PrevisShot, signal?: AbortSignal) =>
         recorded.type === "video/mp4"
             ? Promise.resolve(recorded)
-            : transcodeVideoToMp4(recorded, { fps: shot.fps, duration: shot.duration, onProgress: ({ phase, progress }) => setOutputStage(phase === "loading" ? "加载转码组件…" : `转码 ${progress}%`) });
+            : transcodeVideoToMp4(recorded, {
+                  fps: shot.fps,
+                  duration: shot.duration,
+                  signal,
+                  onProgress: ({ phase, progress }) => {
+                      if (!signal?.aborted) setOutputStage(phase === "loading" ? "加载转码组件…" : `转码 ${progress}%`);
+                  },
+              });
 
     /**
      * 输出流程：先从同一快照截构图，再实时录制；录制期间场景必须不变（帧是按实时草稿渲染的）。
@@ -1105,22 +1130,28 @@ export function CanvasPrevisWorkbench({
         if (!current || !activeShot || !viewportRef.current || !acquireOutputLock()) return;
         const shot = activeShot;
         const expected = { scene: current, shotId: shot.id };
+        const controller = new AbortController();
+        recordAbortRef.current = controller;
         setRecording(true);
         try {
-            const beauty = await viewportRef.current.capture("beauty");
+            const beauty = await viewportRef.current.capture("beauty", { signal: controller.signal });
+            controller.signal.throwIfAborted();
             setOutputStage(`录制 ${shot.duration} 秒…`);
             // 录制按镜头时间独立求值，不再借用播放头：编辑状态与时间轴位置保持不变。
-            const recordedVideo = await viewportRef.current.recordVideo(shot.duration, shot.fps, "clay");
+            const recordedVideo = await viewportRef.current.recordVideo(shot.duration, shot.fps, "clay", { signal: controller.signal });
+            controller.signal.throwIfAborted();
             if (!isPrevisOutputSnapshotCurrent(draftRef.current, expected)) throw new Error("录制期间场景或镜头已变化，请重试");
-            const clayVideo = await recordingToMp4(recordedVideo, shot);
+            const clayVideo = await recordingToMp4(recordedVideo, shot, controller.signal);
+            controller.signal.throwIfAborted();
             setOutputStage("上传中…");
             const next = publishOutputScene(current, shot.id);
             await onApply({ scene: next, shot, prompt: compilePrevisPrompt(current, shot), beauty, clayVideo, clayVideoMimeType: clayVideo.type });
             setLastClayExport({ shotId: expected.shotId, at: Date.now() });
             message.success("白膜 MP4 视频已回写画布");
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "白膜视频导出失败");
+            if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : "白膜视频导出失败");
         } finally {
+            if (recordAbortRef.current === controller) recordAbortRef.current = null;
             setRecording(false);
             releaseOutputLock();
         }
@@ -1147,21 +1178,28 @@ export function CanvasPrevisWorkbench({
         const shot = activeShot;
         const expected = { scene: current, shotId: shot.id };
         const range = resolveShotDepthRange();
+        const controller = new AbortController();
+        recordAbortRef.current = controller;
         setDepthExporting(true);
         try {
-            const beauty = await viewportRef.current.capture("beauty");
-            const depth = await viewportRef.current.capture("depth", { depthNear: range.near, depthFar: range.far });
+            const beauty = await viewportRef.current.capture("beauty", { signal: controller.signal });
+            controller.signal.throwIfAborted();
+            const depth = await viewportRef.current.capture("depth", { depthNear: range.near, depthFar: range.far, signal: controller.signal });
+            controller.signal.throwIfAborted();
             setOutputStage(`录制 ${shot.duration} 秒…`);
-            const recordedDepth = await viewportRef.current.recordVideo(shot.duration, shot.fps, "depth", { depthNear: range.near, depthFar: range.far });
+            const recordedDepth = await viewportRef.current.recordVideo(shot.duration, shot.fps, "depth", { depthNear: range.near, depthFar: range.far, signal: controller.signal });
+            controller.signal.throwIfAborted();
             if (!isPrevisOutputSnapshotCurrent(draftRef.current, expected)) throw new Error("捕捉期间场景或镜头已变化，请重试");
-            const depthVideo = await recordingToMp4(recordedDepth, shot);
+            const depthVideo = await recordingToMp4(recordedDepth, shot, controller.signal);
+            controller.signal.throwIfAborted();
             setOutputStage("上传中…");
             const next = publishOutputScene(current, shot.id);
             await onApply({ scene: next, shot, prompt: compilePrevisPrompt(current, shot), beauty, depth, depthVideo });
             message.success(`深度图与深度视频已回写画布（${range.near}–${range.far} 米，近白远黑）`);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "深度捕捉失败");
+            if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : "深度捕捉失败");
         } finally {
+            if (recordAbortRef.current === controller) recordAbortRef.current = null;
             setDepthExporting(false);
             releaseOutputLock();
         }
@@ -1213,7 +1251,7 @@ export function CanvasPrevisWorkbench({
         } catch (error) {
             if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : "录制失败");
         } finally {
-            recordAbortRef.current = null;
+            if (recordAbortRef.current === controller) recordAbortRef.current = null;
             setScreenRecording(null);
             releaseOutputLock();
         }
@@ -2083,7 +2121,7 @@ export function CanvasPrevisWorkbench({
                             ref={viewportRef}
                             scene={draft}
                             selectedObjectId={selectedObjectId}
-                            selectedBone={null}
+                            selectedBone={selectedBone}
                             transformMode={transformMode}
                             renderMode={renderMode}
                             playhead={playhead}

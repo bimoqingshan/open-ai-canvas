@@ -67,6 +67,9 @@ func ensureSQLitePragmas(dsn string) string {
 	if !isMemory && !strings.Contains(lower, "_synchronous=") {
 		params = append(params, "_synchronous=NORMAL")
 	}
+	if !isMemory && !strings.Contains(lower, "_txlock=") {
+		params = append(params, "_txlock=immediate")
+	}
 	if len(params) == 0 {
 		return dsn
 	}
@@ -89,7 +92,15 @@ func ConfigurePool(db *gorm.DB) error {
 		sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 		return nil
 	}
-	// SQLite 单写锁模型下将连接池收紧为 1，避免多连接升级写事务时绕过 busy_timeout 直接报 SQLITE_BUSY。
+	// 文件型 WAL SQLite 已通过 _txlock=immediate 保障写事务排队遵守 busy_timeout，放开多连接供并发读；
+	// 内存 SQLite 保持单连接，避免跨连接隔离丢失临时内存库表结构。
+	var journalMode string
+	_ = db.Raw("PRAGMA journal_mode").Scan(&journalMode).Error
+	if strings.EqualFold(strings.TrimSpace(journalMode), "wal") {
+		sqlDB.SetMaxOpenConns(8)
+		sqlDB.SetMaxIdleConns(4)
+		return nil
+	}
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	return nil

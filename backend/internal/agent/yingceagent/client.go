@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -90,7 +91,11 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	if len(serviceToken) < 32 {
 		return fmt.Errorf("YINGCE_AGENT_TOKEN must contain at least 32 characters")
 	}
-	server, err := agentruntime.StartBridge("0.0.0.0:0", bridgeHost, bridge)
+	listenAddr := strings.TrimSpace(os.Getenv("YINGCE_AGENT_BRIDGE_LISTEN_ADDR"))
+	if listenAddr == "" {
+		listenAddr = "0.0.0.0:0"
+	}
+	server, err := agentruntime.StartBridge(listenAddr, bridgeHost, bridge)
 	if err != nil {
 		return err
 	}
@@ -129,6 +134,6 @@ var remoteClient = &http.Client{
 		ForceAttemptHTTP2:     true,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Minute,
 	},
 }

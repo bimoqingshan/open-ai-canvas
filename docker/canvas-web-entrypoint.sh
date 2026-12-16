@@ -12,18 +12,47 @@ case "${1:-}" in
 esac
 retention_days=${CANVAS_WEB_ASSET_RETENTION_DAYS:-7}
 case "$retention_days" in ''|*[!0-9]*|0) echo 'Invalid asset retention days' >&2; exit 1;; esac
+lock_timeout=${CANVAS_WEB_LOCK_TIMEOUT_SECONDS:-60}
+case "$lock_timeout" in ''|*[!0-9]*|0) echo 'Invalid publication lock timeout' >&2; exit 1;; esac
 test -s "$release_dir/index.html"
 
 mkdir -p "$html_dir"
 read -r content_digest _ < "$content_dir/SHA256SUMS"
 canvas-inspiration-store baseline "$html_dir" "$content_digest" "$content_dir/inspiration-content-v1.zip"
 # One writer per volume; do not serve a partial publication after a copy error.
-lock="$html_dir/.canvas-publish-lock"
-mkdir "$lock" || { echo 'Another publication is active; inspect the publication lock' >&2; exit 1; }
+# Use kernel-managed flock so SIGKILL/OOM automatically releases the lock.
+command -v flock >/dev/null 2>&1 || { echo 'flock is required for publication locking' >&2; exit 1; }
+lock="$html_dir/.canvas-publish.lock"
+lock_open=0
 stage=''
-cleanup() { test -z "$stage" || rm -rf "$stage"; rmdir "$lock"; }
+cleanup() {
+    test -z "$stage" || rm -rf "$stage"
+    stage=''
+    if test "$lock_open" -eq 1; then
+        lock_open=0
+        exec 9>&-
+    fi
+}
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+exec 9>"$lock"
+lock_open=1
+wait_seconds=0
+# BusyBox flock (Alpine) supports -n but not -w; poll portably up to lock_timeout seconds.
+while ! flock -n 9; do
+    wait_seconds=$((wait_seconds + 1))
+    if test "$wait_seconds" -ge "$lock_timeout"; then
+        echo 'Another publication is active; timed out waiting for publication lock' >&2
+        exit 1
+    fi
+    sleep 1
+done
+# Prune stale staging directories (and legacy dir lock) left behind by a prior crash.
+for stale_stage in "$html_dir"/.canvas-stage.*; do
+    test -d "$stale_stage" || continue
+    rm -rf "$stale_stage"
+done
+test ! -d "$html_dir/.canvas-publish-lock" || rmdir "$html_dir/.canvas-publish-lock" 2>/dev/null || true
 stage=$(mktemp -d "$html_dir/.canvas-stage.XXXXXX")
 cp -R "$release_dir/." "$stage/"
 test -d "$stage/assets"

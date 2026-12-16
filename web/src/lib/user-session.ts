@@ -2,23 +2,26 @@ import { type AuthSessionPayload } from "@/services/api/auth";
 export { refreshFeatureAvailability } from "@/lib/feature-availability";
 import { projectImageParameters, imageParametersForSpec } from "./image-parameters";
 import { getModelCatalog, type CapabilitySpec, type ModelCatalogResponse, type OptionConstraint, type PublicChannelCatalog, type PublicLogicalModel } from "@/services/api/logical-models";
-import { localForageStorage } from "@/lib/localforage-storage";
 import { appQueryClient } from "@/lib/query-client";
 import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, scopedLocalStorage, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/lib/user-scope";
-import { CANVAS_STORE_KEY, flushCanvasStorePersistence, useCanvasStore, withCanvasStorePersistenceSuppressed } from "@/stores/canvas/use-canvas-store";
-import { CANVAS_HISTORY_STORE_KEY, useCanvasHistoryStore } from "@/stores/canvas/use-canvas-history-store";
-import { ASSET_STORE_KEY, flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
+import { evictCanvasStoreScopeCaches, flushCanvasStorePersistence, useCanvasStore, withCanvasStorePersistenceSuppressed } from "@/stores/canvas/use-canvas-store";
+import { useCanvasHistoryStore } from "@/stores/canvas/use-canvas-history-store";
+import { flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
 import { CONFIG_STORE_KEY, defaultConfig, normalizeConfigSnapshot, useConfigStore, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
-import { CREATION_PREFERENCES_STORE_KEY, useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
+import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { defaultModelCapabilityConfig, STANDARD_IMAGE_SIZE_VALUES, type ModelCapabilityConfig } from "@/lib/model-capabilities";
 import { isTextWire } from "@/lib/model-protocols";
 import { imageSizeConfigWithPresets } from "@/lib/image-size-presets";
 import { useUserStore } from "@/stores/use-user-store";
-import { PLUGIN_STORE_KEY, usePluginStore } from "@/stores/use-plugin-store";
+import { usePluginStore } from "@/stores/use-plugin-store";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 import { initializeRemoteUserDataSession, installRemoteUserDataAutoSync, resetRemoteUserDataSync, withRemoteUserDataSyncExclusive } from "@/services/user-data-sync";
 import { clearResourceAccessCache } from "@/services/api/resources";
 import { clearResourceBlobCache } from "@/services/resource-blob-cache";
+import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
+import { canvasAudioPlayback } from "@/services/canvas-audio-playback";
+import { clearWaveformMemoryCache } from "@/lib/canvas/canvas-audio-waveform";
+import { clearSyncRecoveryCopies } from "@/lib/canvas/sync-recovery";
 import { withGenerationConsumersPaused } from "@/services/generation-consumer-lifecycle";
 import { recordDiagnosticEvent } from "@/services/diagnostics/client-diagnostics";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
@@ -30,6 +33,11 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             assertCurrentUserSession(expectedSession, true);
             if (!isCurrent()) return false;
             resetRemoteUserDataSync();
+            closeAllCanvasRealtimeClients();
+            canvasAudioPlayback.resetAll();
+            clearWaveformMemoryCache();
+            clearSyncRecoveryCopies();
+            evictCanvasStoreScopeCaches();
             clearResourceAccessCache();
             clearResourceBlobCache();
             setActiveUserScope(userId, expectedSession);
@@ -54,8 +62,20 @@ export function suspendUserSession() {
     useUserStore.getState().setHydrated(false);
     appQueryClient.clear();
     resetRemoteUserDataSync();
+    closeAllCanvasRealtimeClients();
+    canvasAudioPlayback.resetAll();
+    clearWaveformMemoryCache();
+    clearSyncRecoveryCopies();
+    evictCanvasStoreScopeCaches();
     clearResourceAccessCache();
     clearResourceBlobCache();
+    withCanvasStorePersistenceSuppressed(() =>
+        withAssetStorePersistenceSuppressed(() =>
+            withUserScopedPersistenceSuppressed(() => {
+                resetUserScopedMemory();
+            }),
+        ),
+    );
 }
 
 export async function applyUserSession(payload: AuthSessionPayload, expectedSession: UserSessionSnapshot = captureUserSession(true)) {
@@ -94,7 +114,7 @@ export async function applyUserSession(payload: AuthSessionPayload, expectedSess
 }
 
 function resetUserScopedMemory() {
-    useCanvasStore.setState({ projects: [], hydrated: false });
+    useCanvasStore.setState({ projects: [], drafts: {}, hydrated: false });
     useCanvasHistoryStore.setState({ deletedProjects: [] });
     useAssetStore.setState({ assets: [], hydrated: false });
     useConfigStore.setState({ config: normalizeConfigSnapshot({ config: defaultConfig }).config });
@@ -107,15 +127,9 @@ function resetUserScopedMemory() {
 async function hydrateUserSessionData(payload: AuthSessionPayload, generation: number) {
     const startedAt = performance.now();
     const userId = payload.user?.id || "";
-    const [canvas, canvasHistory, assets, plugins] = await Promise.allSettled([
-        localForageStorage.getItem(CANVAS_STORE_KEY),
-        localForageStorage.getItem(CANVAS_HISTORY_STORE_KEY),
-        localForageStorage.getItem(ASSET_STORE_KEY),
-        localForageStorage.getItem(PLUGIN_STORE_KEY),
-    ]);
-    if (!isCurrentSession(generation, userId)) return;
     const persistedConfig = safeScopedStorageGet(CONFIG_STORE_KEY);
-    const persistedCreationPreferences = safeScopedStorageGet(CREATION_PREFERENCES_STORE_KEY);
+    // resetUserScopedMemory 已在持久化抑制下清空所有用户级 store；此处直接 rehydrate，
+    // 避免 IndexedDB 为空时覆盖掉 useCanvasStore 从 localStorage journal 崩溃恢复的画布。
     await Promise.allSettled([
         useCanvasStore.persist.rehydrate(),
         useCanvasHistoryStore.persist.rehydrate(),
@@ -125,12 +139,6 @@ async function hydrateUserSessionData(payload: AuthSessionPayload, generation: n
         useCreationPreferencesStore.persist.rehydrate(),
     ]);
     if (!isCurrentSession(generation, userId)) return;
-    // Zustand 在目标 scope 没有快照时会保留旧内存，必须显式恢复该 scope 的空状态。
-    if (!hasPersistedValue(canvas)) useCanvasStore.setState({ projects: [] });
-    if (!hasPersistedValue(canvasHistory)) useCanvasHistoryStore.setState({ deletedProjects: [] });
-    if (!hasPersistedValue(assets)) useAssetStore.setState({ assets: [] });
-    if (!hasPersistedValue(plugins)) usePluginStore.setState({ installations: [], runtimeStatuses: {}, pluginStates: {} });
-    if (!persistedCreationPreferences) useCreationPreferencesStore.setState({ preferences: {} });
 
     if (userId) {
         await initializeRemoteUserDataSession(userId);
@@ -158,10 +166,6 @@ function isCurrentSession(generation: number, userId: string) {
 
 function isCurrentGeneration(generation: number) {
     return generation === sessionGeneration;
-}
-
-function hasPersistedValue(result: PromiseSettledResult<unknown>) {
-    return result.status === "fulfilled" && result.value !== null && result.value !== undefined;
 }
 
 function safeScopedStorageGet(key: string) {

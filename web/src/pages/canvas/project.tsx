@@ -110,7 +110,7 @@ import { useCanvasAudioStem } from "./use-canvas-audio-stem";
 import { CanvasAudioStemDialog } from "@/components/canvas/canvas-audio-stem-dialog";
 import { CanvasAudioStemTask } from "@/components/canvas/canvas-audio-stem-task";
 import { storyboardMinNodeHeight } from "@/lib/canvas/canvas-storyboard-layout";
-import { CanvasPrevisNodePanel } from "@/components/canvas/previs/canvas-previs-node-panel";
+const LazyCanvasPrevisNodePanel = lazy(() => import("@/components/canvas/previs/canvas-previs-node-panel").then((module) => ({ default: module.CanvasPrevisNodePanel })));
 import { useFocusMode } from "@/hooks/use-focus-mode";
 import { canvasReferenceCycleNodeIds, canvasResourceMentionConfigId, canvasResourceMentionReceiverId, connectCanvasResourceMention, getDisallowedCanvasReferenceTypes, isCanvasReferenceTypeAllowed } from "@/lib/canvas/canvas-resource-mention";
 import { writeCanvasNodePrompt } from "@/lib/canvas/canvas-node-prompt";
@@ -178,7 +178,7 @@ import { CanvasNodeGraphContext, type CanvasNodeGraphContextValue } from "@/comp
 import { CanvasRefreshShell } from "./canvas-refresh-shell";
 import { canvasNodeCanResyncTask } from "@/lib/canvas/canvas-task-state";
 import type { CanvasImageEmotionPayload } from "@/components/canvas/canvas-node-emotion-panel";
-import { CanvasEmotionWorkspace } from "@/components/canvas/canvas-emotion-workspace";
+const LazyCanvasEmotionWorkspace = lazy(() => import("@/components/canvas/canvas-emotion-workspace").then((module) => ({ default: module.CanvasEmotionWorkspace })));
 import { removeCanvasDrawing } from "@/lib/canvas/canvas-drawing-storage";
 import { useCanvasConnectionController } from "./use-canvas-connection-controller";
 import { useCanvasOperationHistory } from "./use-canvas-operation-history";
@@ -1077,10 +1077,9 @@ function CanvasViewportPage() {
             if (removedDrawingIds.length) {
                 void Promise.all(removedDrawingIds.map((drawingId) => removeCanvasDrawing(projectId, drawingId))).catch(() => message.warning("绘图节点已删除，但本地绘图缓存清理失败"));
             }
-            cleanupCanvasFiles({ projectId, nodes: nextNodes, chatSessions });
+            cleanupCanvasFiles({ projectId, nodes: nextNodes, chatSessions: chatSessionsRef.current });
         },
         [
-            chatSessions,
             cleanupCanvasFiles,
             message,
             projectId,
@@ -1385,6 +1384,16 @@ function CanvasViewportPage() {
         }, 120);
     }, []);
 
+    useEffect(
+        () => () => {
+            if (toolbarHideTimerRef.current) {
+                clearTimeout(toolbarHideTimerRef.current);
+                toolbarHideTimerRef.current = null;
+            }
+        },
+        [],
+    );
+
     const {
         collapsingBatchIds,
         downloadNodeImage,
@@ -1573,7 +1582,6 @@ function CanvasViewportPage() {
     } = useCanvasRenderModel({
         nodes,
         connections,
-        assets,
         viewport,
         viewportSize: size,
         selectedNodeIds,
@@ -2672,16 +2680,18 @@ function CanvasViewportPage() {
             }
             if (contentNode.metadata?.previsSceneId) {
                 return (
-                    <CanvasPrevisNodePanel
-                        node={contentNode}
-                        scene={currentProject?.previsScenes?.find((scene) => scene.id === contentNode.metadata?.previsSceneId) || null}
-                        readNodeContent={(nodeId) => {
-                            const previewNode = nodeId ? nodesRef.current.find((item) => item.id === nodeId) : undefined;
-                            return previewNode ? { content: previewNode.metadata?.content, storageKey: previewNode.metadata?.storageKey } : undefined;
-                        }}
-                        professional={workspaceMode === "professional"}
-                        onOpen={() => openPrevisWorkbench(contentNode.id)}
-                    />
+                    <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载预演视图…</div>}>
+                        <LazyCanvasPrevisNodePanel
+                            node={contentNode}
+                            scene={currentProject?.previsScenes?.find((scene) => scene.id === contentNode.metadata?.previsSceneId) || null}
+                            readNodeContent={(nodeId) => {
+                                const previewNode = nodeId ? nodesRef.current.find((item) => item.id === nodeId) : undefined;
+                                return previewNode ? { content: previewNode.metadata?.content, storageKey: previewNode.metadata?.storageKey } : undefined;
+                            }}
+                            professional={workspaceMode === "professional"}
+                            onOpen={() => openPrevisWorkbench(contentNode.id)}
+                        />
+                    </Suspense>
                 );
             }
             return (
@@ -2737,7 +2747,6 @@ function CanvasViewportPage() {
             theme,
             updateBatchRow,
             updateScriptRow,
-            viewport.k,
             workspaceMode,
         ],
     );
@@ -3516,17 +3525,19 @@ function CanvasViewportPage() {
                             ) : null}
 
                             {emotionNode?.metadata?.content && !isCanvasNodeMoving ? (
-                                <CanvasEmotionWorkspace
-                                    node={emotionNode}
-                                    viewport={viewport}
-                                    containerRef={containerRef}
-                                    dragOffset={dragPreview?.nodeIds.has(emotionNode.id) ? { x: dragPreview.x, y: dragPreview.y } : null}
-                                    isDragging={isNodeDragging && Boolean(dragPreview?.nodeIds.has(emotionNode.id))}
-                                    onClose={() => setEmotionNodeId(null)}
-                                    onConfirm={(payload: CanvasImageEmotionPayload) => {
-                                        void generateEmotionNode(emotionNode, payload);
-                                    }}
-                                />
+                                <Suspense fallback={null}>
+                                    <LazyCanvasEmotionWorkspace
+                                        node={emotionNode}
+                                        viewport={viewport}
+                                        containerRef={containerRef}
+                                        dragOffset={dragPreview?.nodeIds.has(emotionNode.id) ? { x: dragPreview.x, y: dragPreview.y } : null}
+                                        isDragging={isNodeDragging && Boolean(dragPreview?.nodeIds.has(emotionNode.id))}
+                                        onClose={() => setEmotionNodeId(null)}
+                                        onConfirm={(payload: CanvasImageEmotionPayload) => {
+                                            void generateEmotionNode(emotionNode, payload);
+                                        }}
+                                    />
+                                </Suspense>
                             ) : null}
 
                             {dialogNode &&

@@ -92,77 +92,70 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 			return nil, nil, err
 		}
 	}
-	h.mu.Lock()
-	if len(h.rooms[s.room]) >= 64 {
-		h.mu.Unlock()
-		cancel()
-		if h.redis != nil {
-			s.releaseDeviceNumber()
-		}
-		return nil, nil, errors.New("此画布打开的窗口过多")
-	}
-	needRoomSub := h.redis != nil && h.roomSubs[s.room] == nil
-	h.mu.Unlock()
-
 	var createdSub *roomSubscription
-	if needRoomSub {
-		subCtx, subCancel := context.WithCancel(context.Background())
-		pubsub := h.redis.Subscribe(subCtx, s.room)
-		ready, stop := context.WithTimeout(ctx, 3*time.Second)
-		_, err := pubsub.Receive(ready)
-		stop()
-		if err != nil {
-			subCancel()
-			_ = pubsub.Close()
-			cancel()
-			s.releaseDeviceNumber()
-			return nil, nil, err
-		}
-		createdSub = &roomSubscription{cancel: subCancel, pubsub: pubsub}
-	}
-
-	h.mu.Lock()
-	if len(h.rooms[s.room]) >= 64 {
-		h.mu.Unlock()
-		if createdSub != nil {
-			createdSub.cancel()
-			_ = createdSub.pubsub.Close()
-		}
-		cancel()
-		if h.redis != nil {
-			s.releaseDeviceNumber()
-		}
-		return nil, nil, errors.New("此画布打开的窗口过多")
-	}
+	var peers []CanvasPresence
 	startRoomReceiver := false
-	if createdSub != nil {
-		if h.roomSubs[s.room] == nil {
-			h.roomSubs[s.room] = createdSub
-			startRoomReceiver = true
-		} else {
-			createdSub.cancel()
-			_ = createdSub.pubsub.Close()
+	for {
+		h.mu.Lock()
+		if len(h.rooms[s.room]) >= 64 {
+			h.mu.Unlock()
+			if createdSub != nil {
+				createdSub.cancel()
+				_ = createdSub.pubsub.Close()
+			}
+			cancel()
+			if h.redis != nil {
+				s.releaseDeviceNumber()
+			}
+			return nil, nil, errors.New("此画布打开的窗口过多")
 		}
-	}
-	if h.rooms[s.room] == nil {
-		h.rooms[s.room] = make(map[string]*RealtimeSession)
-	}
-	peers := make([]CanvasPresence, 0, len(h.rooms[s.room])+1)
-	used := make(map[int]bool)
-	for _, existing := range h.rooms[s.room] {
-		peer := existing.Snapshot()
-		peers = append(peers, peer)
-		used[peer.Number] = true
-	}
-	if h.redis == nil {
-		s.peer.Number = 1
-		for used[s.peer.Number] {
-			s.peer.Number++
+		if h.redis != nil && h.roomSubs[s.room] == nil && createdSub == nil {
+			h.mu.Unlock()
+			subCtx, subCancel := context.WithCancel(context.Background())
+			pubsub := h.redis.Subscribe(subCtx, s.room)
+			ready, stop := context.WithTimeout(ctx, 3*time.Second)
+			_, err := pubsub.Receive(ready)
+			stop()
+			if err != nil {
+				subCancel()
+				_ = pubsub.Close()
+				cancel()
+				s.releaseDeviceNumber()
+				return nil, nil, err
+			}
+			createdSub = &roomSubscription{cancel: subCancel, pubsub: pubsub}
+			continue
 		}
+		if createdSub != nil {
+			if h.roomSubs[s.room] == nil {
+				h.roomSubs[s.room] = createdSub
+				startRoomReceiver = true
+			} else {
+				createdSub.cancel()
+				_ = createdSub.pubsub.Close()
+			}
+		}
+		if h.rooms[s.room] == nil {
+			h.rooms[s.room] = make(map[string]*RealtimeSession)
+		}
+		peers = make([]CanvasPresence, 0, len(h.rooms[s.room])+1)
+		used := make(map[int]bool)
+		for _, existing := range h.rooms[s.room] {
+			peer := existing.Snapshot()
+			peers = append(peers, peer)
+			used[peer.Number] = true
+		}
+		if h.redis == nil {
+			s.peer.Number = 1
+			for used[s.peer.Number] {
+				s.peer.Number++
+			}
+		}
+		h.rooms[s.room][s.peer.ID] = s
+		peers = append(peers, s.Snapshot())
+		h.mu.Unlock()
+		break
 	}
-	h.rooms[s.room][s.peer.ID] = s
-	peers = append(peers, s.Snapshot())
-	h.mu.Unlock()
 	if startRoomReceiver {
 		go h.receiveRoom(s.room, createdSub)
 	}
@@ -211,6 +204,10 @@ func (h *RealtimeHub) publish(room string, event RealtimeEvent) {
 // receiveRoom 为整个画布房间复用单条 Redis PubSub 订阅，避免每个 WS 连接独占一条 Redis 连接；
 // 收到远端 hello 时按房间统一广播本实例在线成员，消除 O(N^2) 广播放大。
 func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
+	defer func() {
+		sub.cancel()
+		_ = sub.pubsub.Close()
+	}()
 	ctx := context.Background()
 	for {
 		message, err := sub.pubsub.ReceiveMessage(ctx)
@@ -236,9 +233,13 @@ func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
 				snapshots = append(snapshots, session.Snapshot())
 			}
 			h.mu.Unlock()
-			for i := range snapshots {
-				peer := snapshots[i]
-				h.publishRemoteOnly(room, RealtimeEvent{Type: "peer", Peer: &peer})
+			if len(snapshots) > 0 {
+				go func(list []CanvasPresence) {
+					for i := range list {
+						peer := list[i]
+						h.publishRemoteOnly(room, RealtimeEvent{Type: "peer", Peer: &peer})
+					}
+				}(snapshots)
 			}
 			continue
 		}

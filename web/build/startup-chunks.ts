@@ -4,6 +4,7 @@ import type { Plugin } from "vite";
 export function startupChunks(): Plugin {
     const startupModules = new Set<string>();
     const entryModules = new Set<string>();
+    const welcomeModules = new Set<string>();
     return {
         name: "canvas-startup-chunks",
         apply: "build",
@@ -18,6 +19,7 @@ export function startupChunks(): Plugin {
             for (const id of this.getModuleIds()) {
                 if (/[\\/]src[\\/]main\.tsx$/.test(id)) visit(id, entryModules);
                 if (/[\\/]src[\\/]application\.tsx$/.test(id)) visit(id, startupModules);
+                if (/[\\/]src[\\/]welcome-application\.tsx$/.test(id)) visit(id, welcomeModules);
             }
         },
         outputOptions(options) {
@@ -30,7 +32,8 @@ export function startupChunks(): Plugin {
                         ...(splitting.groups || []),
                         {
                             name: "app-bootstrap",
-                            test: (id) => startupModules.has(id) && !entryModules.has(id),
+                            // 排除与 /welcome 欢迎页共享的轻量模块，防止欢迎页反向拉入整包 app-bootstrap JS/CSS。
+                            test: (id) => startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
                             // Dedicated framework groups remain authoritative.
                             priority: 5,
                             minSize: 0,

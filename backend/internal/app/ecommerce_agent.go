@@ -131,6 +131,11 @@ func (s *Service) AnalyzeEcommerceAgent(ctx context.Context, userID string, req 
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	if cfg.Mode == "live" {
+		if err := s.ensureEcommerceLiveCredits(userID, 1); err != nil {
+			return nil, err
+		}
+	}
 	signatureInput, _ := json.Marshal([]any{req.FileInfoList, req.Query, req.Platform, req.Language, req.Brand, cfg.Mode, cfg.TextModel})
 	signature := fmt.Sprintf("%x", sha256.Sum256(signatureInput))
 	if cfg.Mode == "live" {
@@ -245,6 +250,9 @@ func (s *Service) HelpWriteEcommerceAgent(ctx context.Context, userID, text, pla
 	}
 	if cfg.Mode == "mock" {
 		return map[string]any{"status": "normal", "optimized": text + "；请以真实商品图为准，指定场景、光线和构图，不添加未经确认的参数。", "reason": "补充画面与真实性约束", "alternatives": []map[string]string{{"label": "白底商品", "text": text + "，纯白背景，完整商品"}, {"label": "真实场景", "text": text + "，自然光下的真实使用环境"}}}, nil
+	}
+	if err := s.ensureEcommerceLiveCredits(userID, 1); err != nil {
+		return nil, err
 	}
 	var result map[string]any
 	err = s.ecommerceChatJSON(ctx, cfg, "help-write", ecommerceagent.SystemHelpWrite, fmt.Sprintf("【卖家原话】%s\n【平台】%s\n【语言】%s", text, platform, language), nil, &result)
@@ -432,6 +440,14 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			return nil, err
 		}
 	}
+	// 先校验生图所需积分余额，避免 0 积分账号在预扣之前免费消耗多模态视觉与推荐大模型调用。
+	if quote, quoteErr := s.QuoteEcommerceAgent(userID, req); quoteErr == nil && quote != nil {
+		if total, ok := quote["totalMicrocredits"].(int64); ok && total > 0 {
+			if err = s.ensureEcommerceLiveCredits(userID, total); err != nil {
+				return nil, err
+			}
+		}
+	}
 	analysis, err := s.AnalyzeEcommerceAgent(ctx, userID, req)
 	if err != nil {
 		return nil, err
@@ -492,17 +508,26 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 	}
 	workCtx, cancel := context.WithTimeout(ctx, cfg.GenerateTimeout)
 	s.registerActiveTask(runID, cancel)
-	defer func() { cancel(); s.unregisterActiveTask(runID) }()
+	s.touchEcommerceRunLease(workCtx, userID, runID)
+	defer func() {
+		cancel()
+		s.unregisterActiveTask(runID)
+		s.releaseEcommerceRunLease(runID)
+	}()
 	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
+		pollTicker := time.NewTicker(500 * time.Millisecond)
+		heartbeatTicker := time.NewTicker(30 * time.Second)
+		defer pollTicker.Stop()
+		defer heartbeatTicker.Stop()
 		for {
 			select {
 			case <-workCtx.Done():
 				return
-			case <-ticker.C:
-				run, pollErr := s.repo.EcommerceAgentRun(userID, runID)
-				if pollErr == nil && run.CancelRequested {
+			case <-heartbeatTicker.C:
+				s.touchEcommerceRunLease(workCtx, userID, runID)
+			case <-pollTicker.C:
+				cancelRequested, pollErr := s.repo.EcommerceAgentRunCancelRequested(userID, runID)
+				if pollErr == nil && cancelRequested {
 					cancel()
 					return
 				}
@@ -784,24 +809,93 @@ func (s *Service) isActiveTaskID(id string) bool {
 	return ok
 }
 
+const (
+	ecommerceRunLeaseTTL       = 2 * time.Minute
+	ecommerceRunStaleThreshold = 3 * time.Minute
+)
+
+func ecommerceRunLeaseKey(runID string) string {
+	return "canvas:ecommerce:run:" + runID
+}
+
+func (s *Service) ensureEcommerceLiveCredits(userID string, minRequiredMicrocredits int64) error {
+	enabled, err := s.FeatureEnabled(FeatureCredits)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return nil
+	}
+	account, err := s.repo.CreditAccount(userID)
+	if err != nil {
+		return err
+	}
+	if minRequiredMicrocredits <= 0 {
+		minRequiredMicrocredits = 1
+	}
+	available := account.AvailableMicrocredits + account.ImageAvailableMicrocredits
+	if available < minRequiredMicrocredits {
+		return ecommerceErr("INSUFFICIENT_CREDITS", "积分不足")
+	}
+	return nil
+}
+
+func (s *Service) touchEcommerceRunLease(ctx context.Context, userID, runID string) {
+	_ = s.repo.TouchEcommerceAgentRun(userID, runID)
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		leaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_ = s.coordinator.Redis().Set(leaseCtx, ecommerceRunLeaseKey(runID), s.workerID, ecommerceRunLeaseTTL).Err()
+		cancel()
+	}
+}
+
+func (s *Service) releaseEcommerceRunLease(runID string) {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		leaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.coordinator.Redis().Del(leaseCtx, ecommerceRunLeaseKey(runID)).Err()
+		cancel()
+	}
+}
+
+func (s *Service) hasActiveEcommerceRunLease(ctx context.Context, runID string) bool {
+	if s.isActiveTaskID(runID) {
+		return true
+	}
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		leaseCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		exists, err := s.coordinator.Redis().Exists(leaseCtx, ecommerceRunLeaseKey(runID)).Result()
+		cancel()
+		// Redis 短暂故障时保守视为仍存活，避免多实例下误杀正在扣费生图的兄弟实例任务。
+		if err != nil || exists > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // startEcommerceAgentRecovery 回收因进程重启或崩溃残留的 running 电商 Agent 任务，
 // 防止预扣积分永久冻结（AutoRefundableBillingOrders 仅处理 task_id != ” 的任务）。
 func (s *Service) startEcommerceAgentRecovery(ctx context.Context) {
 	startedAt := time.Now()
-	recoverRuns := func(before time.Time) {
+	recoverRuns := func(workerCtx context.Context, before time.Time) {
 		runs, err := s.repo.StaleRunningEcommerceAgentRuns(before, 50)
 		if err != nil {
 			return
 		}
 		for _, run := range runs {
-			if s.isActiveTaskID(run.ID) {
+			if s.hasActiveEcommerceRunLease(workerCtx, run.ID) {
 				continue
 			}
 			_, _ = s.repo.FinishEcommerceAgentRun(run.UserID, run.ID, "failed", "SERVER_RESTARTED")
 		}
 	}
 	s.runWorkerLoop(func(workerCtx context.Context) {
-		recoverRuns(startedAt)
+		if s.coordinator != nil && s.coordinator.HasRedis() {
+			// 多实例部署启动时只回收失去心跳超过阈值的陈旧任务，避免滚动发布误杀兄弟实例在途任务。
+			recoverRuns(workerCtx, startedAt.Add(-ecommerceRunStaleThreshold))
+		} else {
+			recoverRuns(workerCtx, startedAt)
+		}
 		ticker := time.NewTicker(2 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -809,7 +903,7 @@ func (s *Service) startEcommerceAgentRecovery(ctx context.Context) {
 			case <-workerCtx.Done():
 				return
 			case <-ticker.C:
-				recoverRuns(time.Now().Add(-30 * time.Minute))
+				recoverRuns(workerCtx, time.Now().Add(-ecommerceRunStaleThreshold))
 			}
 		}
 	})

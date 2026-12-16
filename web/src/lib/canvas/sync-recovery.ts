@@ -178,6 +178,7 @@ export function createSyncSingleFlight() {
 
 // Storage failure must not trap the recovery path. Keep displaced work in
 // memory until it can be persisted or explicitly exported, isolated by account.
+const MAX_RECOVERY_COPIES_PER_SCOPE = 20;
 const recoveryCopies = new Map<string, Map<string, unknown>>();
 export function rememberSyncRecovery(scope: string, key: string, value: unknown) {
     let copies = recoveryCopies.get(scope);
@@ -186,9 +187,18 @@ export function rememberSyncRecovery(scope: string, key: string, value: unknown)
         recoveryCopies.set(scope, copies);
     }
     copies.set(key, value);
+    while (copies.size > MAX_RECOVERY_COPIES_PER_SCOPE) {
+        const oldestKey = copies.keys().next().value;
+        if (oldestKey === undefined) break;
+        copies.delete(oldestKey);
+    }
 }
 export function forgetSyncRecovery(scope: string, key: string) {
     recoveryCopies.get(scope)?.delete(key);
+}
+export function clearSyncRecoveryCopies(scope?: string) {
+    if (scope) recoveryCopies.delete(scope);
+    else recoveryCopies.clear();
 }
 export function syncRecoveryCopies(scope: string) {
     return Object.fromEntries(recoveryCopies.get(scope) || []);

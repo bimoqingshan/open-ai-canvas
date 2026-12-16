@@ -14,7 +14,6 @@ import { canvasOverviewMode, resolveCanvasNodeLOD, type CanvasNodeRenderLOD } fr
 import { nodeGenerationPrompt } from "@/lib/canvas/generation-contract";
 import { intersectsCanvasBounds, selectCanvasVisibleNodes } from "@/lib/canvas/canvas-node-visibility";
 import type { Skill } from "@/services/api/skills";
-import type { Asset, ImageAsset } from "@/stores/use-asset-store";
 import type { PrevisScene } from "@/types/previs";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState, type ViewportTransform } from "@/types/canvas";
 
@@ -23,7 +22,6 @@ type DragPreview = { x: number; y: number; nodeIds: Set<string> } | null;
 type UseCanvasRenderModelOptions = {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
-    assets: Asset[];
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
     selectedNodeIds: Set<string>;
@@ -53,7 +51,6 @@ type UseCanvasRenderModelOptions = {
 export function useCanvasRenderModel({
     nodes,
     connections,
-    assets,
     viewport,
     viewportSize,
     selectedNodeIds,
@@ -218,7 +215,6 @@ export function useCanvasRenderModel({
         renderedNodeIdsRef.current = new Set(candidateNodes.map((node) => node.id));
     }, [candidateNodes]);
 
-    const imageAssets = useMemo(() => assets.filter((asset): asset is ImageAsset => asset.kind === "image" && asset.status !== "archived"), [assets]);
     const semanticNodesRef = useRef(nodes);
     const semanticNodes = useMemo(() => {
         const previous = semanticNodesRef.current;
@@ -415,7 +411,6 @@ export function useCanvasRenderModel({
         displayConnections,
         queryGesturePreview,
         frameChildrenById,
-        imageAssets,
         infoNode,
         regionEditNode,
         imageEditNode,

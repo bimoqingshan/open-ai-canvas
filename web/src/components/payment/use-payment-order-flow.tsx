@@ -20,6 +20,10 @@ function notGrantedText(order: PaymentOrder) {
     return order.productKind === "storage" ? translate("account.payment.closedStorage") : translate("account.payment.closedCredits");
 }
 
+const POLL_INTERVAL_MS = 4_000;
+const POLL_EXPIRY_GRACE_MS = 60_000;
+const MAX_CONSECUTIVE_POLL_FAILURES = 5;
+
 /**
  * 在线支付下单、扫码、轮询、关单与重建收银台的共用流程。
  * onGranted 对每个订单只触发一次，调用方在其中刷新余额或容量。
@@ -34,43 +38,107 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     const [clock, setClock] = useState(Date.now());
     const idempotencyKey = useRef("");
     const grantedOrderId = useRef("");
+    const settlingRef = useRef<{ orderId: string; promise: Promise<void> } | null>(null);
+    const creatingRef = useRef(false);
     const queryingRef = useRef(false);
+    const queryTokenRef = useRef(0);
+    const activeOrderIdRef = useRef<string | null>(null);
+    const orderAbortRef = useRef<AbortController | null>(null);
     const mountedRef = useRef(true);
     const onGrantedRef = useRef(onGranted);
     onGrantedRef.current = onGranted;
+
+    const resetOrderSession = (nextOrderId: string | null) => {
+        orderAbortRef.current?.abort();
+        const controller = nextOrderId ? new AbortController() : null;
+        orderAbortRef.current = controller;
+        activeOrderIdRef.current = nextOrderId;
+        queryTokenRef.current += 1;
+        queryingRef.current = false;
+        if (mountedRef.current) setQuerying(false);
+        return controller?.signal;
+    };
 
     useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            orderAbortRef.current?.abort();
+            orderAbortRef.current = null;
+            activeOrderIdRef.current = null;
         };
     }, []);
 
     const settle = async (next: PaymentOrder) => {
         if (next.status !== "credited" || grantedOrderId.current === next.id) return;
-        grantedOrderId.current = next.id;
-        await onGrantedRef.current(next);
+        if (settlingRef.current?.orderId === next.id) return settlingRef.current.promise;
+        const promise = (async () => {
+            try {
+                await onGrantedRef.current(next);
+                grantedOrderId.current = next.id;
+            } finally {
+                if (settlingRef.current?.orderId === next.id) settlingRef.current = null;
+            }
+        })();
+        settlingRef.current = { orderId: next.id, promise };
+        return promise;
+    };
+
+    const settleSafely = async (next: PaymentOrder) => {
+        try {
+            await settle(next);
+        } catch (error) {
+            // 订单已入账，权益刷新失败不覆盖订单成功状态，留待下次查询或手动刷新重试。
+            console.warn("支付到账回调刷新失败", error);
+        }
     };
 
     useEffect(() => {
         if (!open || !order || !["created", "pending", "closing"].includes(order.status)) return;
+        const orderId = order.id;
+        const expiresMs = Date.parse(order.expiresAt);
+        if (activeOrderIdRef.current !== orderId || !orderAbortRef.current || orderAbortRef.current.signal.aborted) {
+            resetOrderSession(orderId);
+        }
+        const signal = orderAbortRef.current?.signal;
         let active = true;
         let timer: number | undefined;
-        const orderId = order.id;
+        let consecutiveFailures = 0;
+
+        const shouldStopPolling = () => {
+            if (!active || !mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return true;
+            if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) return true;
+            if (Number.isFinite(expiresMs) && Date.now() > expiresMs + POLL_EXPIRY_GRACE_MS) return true;
+            return false;
+        };
+
         const scheduleNext = () => {
-            if (!active) return;
+            if (shouldStopPolling()) return;
             timer = window.setTimeout(() => {
-                void refresh(orderId, true).finally(() => {
+                if (shouldStopPolling()) return;
+                void refresh(orderId, true).then((outcome) => {
+                    if (outcome === "ok") consecutiveFailures = 0;
+                    else if (outcome === "error") consecutiveFailures += 1;
                     scheduleNext();
                 });
-            }, 4_000);
+            }, POLL_INTERVAL_MS);
         };
+
+        const onAbort = () => {
+            active = false;
+            if (timer !== undefined) {
+                window.clearTimeout(timer);
+                timer = undefined;
+            }
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
         scheduleNext();
         return () => {
             active = false;
+            signal?.removeEventListener("abort", onAbort);
             if (timer !== undefined) window.clearTimeout(timer);
         };
-    }, [open, order?.id, order?.status]);
+    }, [open, order?.id, order?.status, order?.expiresAt]);
 
     useEffect(() => {
         if (!open) return;
@@ -84,91 +152,141 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     };
 
     const start = async (productId: string, providerId: string, method?: string, membershipVersion?: string) => {
+        if (creatingRef.current) return;
+        creatingRef.current = true;
         setCreating(true);
         try {
             if (!idempotencyKey.current) idempotencyKey.current = createClientUUID();
             const result = await createPaymentOrder({ productId, providerId, method, membershipVersion, idempotencyKey: idempotencyKey.current });
             idempotencyKey.current = "";
+            if (!mountedRef.current) return;
+            const signal = resetOrderSession(result.order.id);
             setOrder(result.order);
-            await settle(result.order);
+            await settleSafely(result.order);
+            if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== result.order.id) return;
             if (result.order.checkout.mode === "redirect" && result.order.checkout.url) {
                 window.location.assign(result.order.checkout.url);
                 return;
             }
             setOpen(true);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t("account.payment.createFailed"));
+            if (mountedRef.current) message.error(error instanceof Error ? error.message : t("account.payment.createFailed"));
         } finally {
-            setCreating(false);
+            creatingRef.current = false;
+            if (mountedRef.current) setCreating(false);
         }
     };
 
     /** 支付跳转返回后展示指定订单的结果。 */
     const showOrder = async (orderId: string) => {
+        const signal = resetOrderSession(orderId);
         try {
             const result = await getPaymentOrder(orderId);
+            if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return;
             setOrder(result.order);
             setOpen(true);
-            await settle(result.order);
+            await settleSafely(result.order);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t("account.payment.loadFailed"));
+            if (mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
+                message.error(error instanceof Error ? error.message : t("account.payment.loadFailed"));
+            }
         }
     };
 
-    async function refresh(orderId = order?.id, silent = false) {
-        if (!orderId || queryingRef.current) return;
+    async function refresh(orderId = order?.id, silent = false): Promise<"ok" | "error" | "skipped"> {
+        if (!orderId || queryingRef.current) return "skipped";
+        if (activeOrderIdRef.current && orderId !== activeOrderIdRef.current) return "skipped";
+        const signal = orderAbortRef.current?.signal;
+        if (signal?.aborted) return "skipped";
         queryingRef.current = true;
+        const token = ++queryTokenRef.current;
         setQuerying(true);
         try {
             const result = await queryPaymentOrder(orderId);
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return "skipped";
             setOrder(result.order);
             if (result.order.status === "credited") {
-                await settle(result.order);
-                if (!silent) message.success(grantedText(result.order));
+                await settleSafely(result.order);
+                if (!silent && mountedRef.current && activeOrderIdRef.current === orderId) message.success(grantedText(result.order));
             } else if (!silent && result.order.status === "closed") message.warning(notGrantedText(result.order));
             else if (!silent) message.info(t("account.payment.notConfirmed"));
+            return "ok";
         } catch (error) {
-            if (!silent && mountedRef.current) message.error(error instanceof Error ? error.message : t("account.payment.queryFailed"));
+            if (!silent && mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
+                message.error(error instanceof Error ? error.message : t("account.payment.queryFailed"));
+            }
+            return "error";
         } finally {
-            queryingRef.current = false;
-            if (mountedRef.current) setQuerying(false);
+            if (queryTokenRef.current === token) {
+                queryingRef.current = false;
+                if (mountedRef.current) setQuerying(false);
+            }
         }
     }
 
     const cancel = async () => {
-        if (!order || queryingRef.current) return;
+        const currentOrder = order;
+        if (!currentOrder || queryingRef.current) return;
+        const orderId = currentOrder.id;
+        const signal = orderAbortRef.current?.signal;
+        if (signal?.aborted || activeOrderIdRef.current !== orderId) return;
         queryingRef.current = true;
+        const token = ++queryTokenRef.current;
         setQuerying(true);
         try {
-            const result = await closePaymentOrder(order.id);
-            if (!mountedRef.current) return;
+            const result = await closePaymentOrder(orderId);
+            if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return;
             setOrder(result.order);
-            if (result.order.status === "credited") await settle(result.order);
+            if (result.order.status === "credited") await settleSafely(result.order);
             else if (result.order.status === "closed") message.success(t("account.payment.orderClosed"));
         } catch (error) {
-            if (mountedRef.current) message.error(error instanceof Error ? error.message : t("account.payment.closeFailed"));
+            if (mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
+                message.error(error instanceof Error ? error.message : t("account.payment.closeFailed"));
+            }
         } finally {
-            queryingRef.current = false;
-            if (mountedRef.current) setQuerying(false);
+            if (queryTokenRef.current === token) {
+                queryingRef.current = false;
+                if (mountedRef.current) setQuerying(false);
+            }
         }
     };
 
     const retry = async () => {
-        if (!order) return;
+        const currentOrder = order;
+        if (!currentOrder || queryingRef.current) return;
+        const orderId = currentOrder.id;
+        const signal = orderAbortRef.current?.signal;
+        if (signal?.aborted || activeOrderIdRef.current !== orderId) return;
+        queryingRef.current = true;
+        const token = ++queryTokenRef.current;
         setQuerying(true);
         try {
-            const result = await refreshPaymentCheckout(order.id);
+            const result = await refreshPaymentCheckout(orderId);
+            if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return;
             setOrder(result.order);
-            if (result.order.checkout.mode === "redirect" && result.order.checkout.url) window.location.assign(result.order.checkout.url);
+            if (result.order.status === "credited") {
+                await settleSafely(result.order);
+                return;
+            }
+            if (result.order.checkout.mode === "redirect" && result.order.checkout.url && mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
+                window.location.assign(result.order.checkout.url);
+            }
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t("account.payment.refreshFailed"));
+            if (mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
+                message.error(error instanceof Error ? error.message : t("account.payment.refreshFailed"));
+            }
         } finally {
-            setQuerying(false);
+            if (queryTokenRef.current === token) {
+                queryingRef.current = false;
+                if (mountedRef.current) setQuerying(false);
+            }
         }
     };
 
-    const close = () => setOpen(false);
+    const close = () => {
+        resetOrderSession(null);
+        setOpen(false);
+    };
 
     const dialog = (
         <AppModal
@@ -187,7 +305,16 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
             centered
             width={430}
             onCancel={close}
-            footer={paymentFooter(order, querying, close, cancel, () => refresh(), retry)}
+            footer={paymentFooter(
+                order,
+                querying,
+                close,
+                cancel,
+                async () => {
+                    await refresh();
+                },
+                retry,
+            )}
         >
             {order ? (
                 <div className="workspace-wallet-payment">
@@ -236,7 +363,9 @@ function PaymentStatus({ order, now }: { order: PaymentOrder; now: number }) {
     if (order.status === "closed") return <div className="workspace-wallet-payment-status">{notGrantedText(order)}</div>;
     if (order.status === "create_failed") return <div className="workspace-wallet-payment-status is-error">{t("account.payment.createCheckoutFailed")}</div>;
     if (order.status === "closing" || order.status === "created") return <div className="workspace-wallet-payment-status">{t(`account.payment.status.${order.status}`)}</div>;
-    const remaining = Math.max(0, Math.floor((new Date(order.expiresAt).getTime() - now) / 1000));
+    const expiresMs = Date.parse(order.expiresAt);
+    if (!Number.isFinite(expiresMs)) return null;
+    const remaining = Math.max(0, Math.floor((expiresMs - now) / 1000));
     const hours = Math.floor(remaining / 3600);
     const minutes = Math.floor((remaining % 3600) / 60);
     const seconds = remaining % 60;

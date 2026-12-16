@@ -19,12 +19,20 @@ describe("本地转换节点注册", () => {
         expect(getNodeAcceptedInputKinds(CanvasNodeType.MediaConversion)).toEqual(["image", "video"]);
         expect(getNodeMaxInputCount(CanvasNodeType.MediaConversion)).toBe(1);
         expect(getNodeResourceKind(node(CanvasNodeType.MediaConversion, "conversion"))).toBeNull();
-        expect(getNodeResourceKind(node(CanvasNodeType.MediaConversion, "conversion", {
-            mediaConversion: { schemaVersion: 1, operation: "grayscale", status: "completed", resultStorageKey: "image:scope:result" },
-        }))).toBe("image");
-        expect(getNodeResourceKind(node(CanvasNodeType.MediaConversion, "conversion", {
-            mediaConversion: { schemaVersion: 1, operation: "pose", status: "skipped", detectedPeople: 0 },
-        }))).toBeNull();
+        expect(
+            getNodeResourceKind(
+                node(CanvasNodeType.MediaConversion, "conversion", {
+                    mediaConversion: { schemaVersion: 1, operation: "grayscale", status: "completed", resultStorageKey: "image:scope:result" },
+                }),
+            ),
+        ).toBe("image");
+        expect(
+            getNodeResourceKind(
+                node(CanvasNodeType.MediaConversion, "conversion", {
+                    mediaConversion: { schemaVersion: 1, operation: "pose", status: "skipped", detectedPeople: 0 },
+                }),
+            ),
+        ).toBeNull();
     });
 
     test("连接规则接受图片和视频，拒绝没有可读媒体的节点及第二个输入", () => {
@@ -60,23 +68,31 @@ describe("本地转换节点注册", () => {
 
     test("完成后的转换结果可作为生成参考图", async () => {
         const { nodeReferenceImage } = await import("../src/lib/canvas/canvas-project-generation");
-        expect(nodeReferenceImage(node(CanvasNodeType.MediaConversion, "conversion", {
-            storageKey: "image:scope:result",
-            mimeType: "image/png",
-            mediaConversion: {
-                schemaVersion: 1,
-                operation: "grayscale",
-                status: "completed",
-                resultStorageKey: "image:scope:result",
-            },
-        }))).toMatchObject({
+        expect(
+            nodeReferenceImage(
+                node(CanvasNodeType.MediaConversion, "conversion", {
+                    storageKey: "image:scope:result",
+                    mimeType: "image/png",
+                    mediaConversion: {
+                        schemaVersion: 1,
+                        operation: "grayscale",
+                        status: "completed",
+                        resultStorageKey: "image:scope:result",
+                    },
+                }),
+            ),
+        ).toMatchObject({
             id: "conversion",
             storageKey: "image:scope:result",
             type: "image/png",
         });
-        expect(nodeReferenceImage(node(CanvasNodeType.MediaConversion, "conversion", {
-            mediaConversion: { schemaVersion: 1, operation: "grayscale", status: "processing" },
-        }))).toBeNull();
+        expect(
+            nodeReferenceImage(
+                node(CanvasNodeType.MediaConversion, "conversion", {
+                    mediaConversion: { schemaVersion: 1, operation: "grayscale", status: "processing" },
+                }),
+            ),
+        ).toBeNull();
     });
 });
 
@@ -88,11 +104,7 @@ describe("图片本地转换算法", () => {
     });
 
     test("Canny 转换输出黑白边缘图并保留 alpha", () => {
-        const pixels = new Uint8ClampedArray([
-            0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255,
-            0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255,
-            0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255,
-        ]);
+        const pixels = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
         const output = transformPixels(pixels, 3, 3, "edge-canny");
         for (let index = 0; index < output.length; index += 4) {
             expect([0, 255]).toContain(output[index]);
@@ -104,5 +116,87 @@ describe("图片本地转换算法", () => {
 
     test("浏览器算法转换把模型操作交给本机 Runtime", async () => {
         await expect(convertImageLocally("", "depth")).rejects.toMatchObject<LocalImageConversionError>({ code: "model_missing" });
+    });
+
+    test("loadImage 拒绝零尺寸图片且 convertImageLocally 上限钳位在 2048", async () => {
+        const originalImage = globalThis.Image;
+        const originalDocument = globalThis.document;
+        const originalImageData = globalThis.ImageData;
+        let createdCanvasWidth = 0;
+        let createdCanvasHeight = 0;
+        let fakeDims = { width: 0, height: 0 };
+        class FakeImage {
+            crossOrigin = "";
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            get naturalWidth() {
+                return fakeDims.width;
+            }
+            get naturalHeight() {
+                return fakeDims.height;
+            }
+            set src(_value: string) {
+                queueMicrotask(() => this.onload?.());
+            }
+        }
+        class FakeImageData {
+            data: Uint8ClampedArray;
+            width: number;
+            height: number;
+            constructor(data: Uint8ClampedArray, width: number, height: number) {
+                this.data = data;
+                this.width = width;
+                this.height = height;
+            }
+        }
+        Object.defineProperty(globalThis, "Image", { configurable: true, writable: true, value: FakeImage });
+        Object.defineProperty(globalThis, "ImageData", { configurable: true, writable: true, value: FakeImageData });
+        Object.defineProperty(globalThis, "document", {
+            configurable: true,
+            writable: true,
+            value: {
+                createElement: () => {
+                    let w = 0;
+                    let h = 0;
+                    return {
+                        get width() {
+                            return w;
+                        },
+                        set width(val: number) {
+                            w = val;
+                            if (val > 0) createdCanvasWidth = val;
+                        },
+                        get height() {
+                            return h;
+                        },
+                        set height(val: number) {
+                            h = val;
+                            if (val > 0) createdCanvasHeight = val;
+                        },
+                        getContext: () => ({
+                            drawImage: () => {},
+                            getImageData: (_x: number, _y: number, width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+                            putImageData: () => {},
+                        }),
+                        toBlob: (callback: (blob: Blob | null) => void) => callback(new Blob(["png"], { type: "image/png" })),
+                    };
+                },
+            },
+        });
+        try {
+            fakeDims = { width: 0, height: 0 };
+            await expect(convertImageLocally("https://example.test/zero.png", "grayscale")).rejects.toMatchObject({ code: "source_unreadable" });
+
+            fakeDims = { width: 4096, height: 2048 };
+            const result = await convertImageLocally("https://example.test/huge.png", "grayscale", { maxDimension: 8192 });
+            expect(result.width).toBe(2048);
+            expect(result.height).toBe(1024);
+            expect(createdCanvasWidth).toBe(2048);
+            expect(createdCanvasHeight).toBe(1024);
+        } finally {
+            Object.defineProperty(globalThis, "Image", { configurable: true, writable: true, value: originalImage });
+            Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: originalDocument });
+            Object.defineProperty(globalThis, "ImageData", { configurable: true, writable: true, value: originalImageData });
+        }
     });
 });

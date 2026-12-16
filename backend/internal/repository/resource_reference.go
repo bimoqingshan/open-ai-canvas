@@ -316,6 +316,13 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		return snapshot, err
 	}
 	snapshot.Direct = append(snapshot.Direct, dramaReferences...)
+	linghuaProtected, err := r.ProtectedLinghuaResourceIDs(resourceIDs)
+	if err != nil {
+		return snapshot, err
+	}
+	for resourceID := range linghuaProtected {
+		snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "社区与活动作品", ID: resourceID, Title: "社区作品或活动海报引用", ResourceID: resourceID})
+	}
 	logReferences, err := r.APICallLogResourceReferences(userID, resourceIDs)
 	if err != nil {
 		return snapshot, err
@@ -431,30 +438,50 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "创作执行项", ID: submission.ID, Title: submission.ItemKey, PrimaryJSON: submission.RequestJSON})
 	}
 
-	var taskLogs []struct {
+	type taskLogRow struct {
 		model.TaskLog
 		TaskStatus model.TaskStatus
 	}
-	taskLogQuery := r.db.Table("task_logs").
-		Select("task_logs.id, task_logs.message, task_logs.payload, COALESCE(tasks.status, '') AS task_status").
-		Joins("LEFT JOIN tasks ON tasks.id = task_logs.task_id AND tasks.user_id = task_logs.user_id").
-		Where("task_logs.user_id = ?", userID)
-	if len(resourceIDs) <= 100 {
-		var conditions []string
-		var args []interface{}
-		for _, rid := range resourceIDs {
-			conditions = append(conditions, "payload LIKE ?")
-			args = append(args, "%"+rid+"%")
+	seenTaskLogIDs := make(map[string]struct{})
+	scanTaskLogs := func(batch []string) error {
+		var rows []taskLogRow
+		q := r.db.Table("task_logs").
+			Select("task_logs.id, task_logs.message, task_logs.payload, COALESCE(tasks.status, '') AS task_status").
+			Joins("LEFT JOIN tasks ON tasks.id = task_logs.task_id AND tasks.user_id = task_logs.user_id").
+			Where("task_logs.user_id = ?", userID)
+		if len(batch) > 0 {
+			conditions := make([]string, 0, len(batch))
+			args := make([]any, 0, len(batch))
+			for _, rid := range batch {
+				conditions = append(conditions, "payload LIKE ?")
+				args = append(args, "%"+rid+"%")
+			}
+			q = q.Where(strings.Join(conditions, " OR "), args...)
 		}
-		if len(conditions) > 0 {
-			taskLogQuery = taskLogQuery.Where(strings.Join(conditions, " OR "), args...)
+		if err := q.Scan(&rows).Error; err != nil {
+			return err
 		}
+		for _, taskLog := range rows {
+			if _, dup := seenTaskLogIDs[taskLog.ID]; dup {
+				continue
+			}
+			seenTaskLogIDs[taskLog.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "任务日志", ID: taskLog.ID, Title: taskLog.Message, PrimaryJSON: taskLog.Payload, TaskStatus: taskLog.TaskStatus})
+		}
+		return nil
 	}
-	if err := taskLogQuery.Scan(&taskLogs).Error; err != nil {
-		return snapshot, err
-	}
-	for _, taskLog := range taskLogs {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "任务日志", ID: taskLog.ID, Title: taskLog.Message, PrimaryJSON: taskLog.Payload, TaskStatus: taskLog.TaskStatus})
+	if len(resourceIDs) == 0 {
+		if err := scanTaskLogs(nil); err != nil {
+			return snapshot, err
+		}
+	} else {
+		const taskLogChunkSize = 100
+		for start := 0; start < len(resourceIDs); start += taskLogChunkSize {
+			end := min(start+taskLogChunkSize, len(resourceIDs))
+			if err := scanTaskLogs(resourceIDs[start:end]); err != nil {
+				return snapshot, err
+			}
+		}
 	}
 
 	var results []struct {

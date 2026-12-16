@@ -7,6 +7,7 @@ package repository
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -278,10 +279,33 @@ func (r *Repository) ResolvedResourcesByIDs(ids []string) (map[string]*model.Res
 	if err := r.db.Where("id IN ?", ids).Find(&resources).Error; err != nil {
 		return nil, err
 	}
+	objectIDs := make([]string, 0, len(resources))
+	seenObjects := make(map[string]struct{}, len(resources))
+	for i := range resources {
+		if oid := resources[i].ObjectID; oid != "" {
+			if _, dup := seenObjects[oid]; !dup {
+				seenObjects[oid] = struct{}{}
+				objectIDs = append(objectIDs, oid)
+			}
+		}
+	}
+	objectsByID := make(map[string]*model.ResourceObject, len(objectIDs))
+	if len(objectIDs) > 0 && hasTableCached(r.db, &model.ResourceObject{}) {
+		var objects []model.ResourceObject
+		if err := r.db.Where("id IN ?", objectIDs).Find(&objects).Error; err != nil {
+			return nil, err
+		}
+		for i := range objects {
+			objectsByID[objects[i].ID] = &objects[i]
+		}
+	}
 	for i := range resources {
 		resource := resources[i]
-		if err := r.ResolveResourceObject(&resource); err != nil {
-			continue
+		if resource.ObjectID != "" {
+			obj := objectsByID[resource.ObjectID]
+			if obj == nil || applyResourceObject(&resource, obj) != nil {
+				continue
+			}
 		}
 		result[resource.ID] = &resource
 	}
@@ -422,6 +446,29 @@ func (r *Repository) ResetStuckPlaybackTranscodes() error {
 		Updates(map[string]any{"playback_status": "", "playback_error": ""}).Error
 }
 
+func (r *Repository) HasActiveResourceForObjectKey(provider, endpoint, bucket, objectKey string) (bool, error) {
+	objectKey = strings.TrimSpace(objectKey)
+	if objectKey == "" {
+		return false, nil
+	}
+	query := r.db.Model(&model.Resource{}).
+		Where("object_key = ? AND status IN ?", objectKey, []model.ResourceStatus{model.ResourceStatusReady, model.ResourceStatusPending})
+	if trimmed := strings.TrimSpace(provider); trimmed != "" {
+		query = query.Where("provider = ?", trimmed)
+	}
+	if trimmed := strings.TrimSpace(bucket); trimmed != "" {
+		query = query.Where("bucket = ?", trimmed)
+	}
+	if trimmed := strings.TrimSpace(endpoint); trimmed != "" {
+		query = query.Where("endpoint = ?", trimmed)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (r *Repository) ResourceCleanupCandidates(incompleteBefore time.Time, readyBefore time.Time, limit int) ([]model.Resource, error) {
 	var resources []model.Resource
 	if limit <= 0 || limit > 500 {
@@ -433,4 +480,70 @@ func (r *Repository) ResourceCleanupCandidates(incompleteBefore time.Time, ready
 		model.ResourceStatusReady, readyBefore,
 	).Order("created_at asc, id asc").Limit(limit).Find(&resources).Error
 	return resources, err
+}
+
+func (r *Repository) ResourceCleanupIncompleteCandidates(incompleteBefore time.Time, limit int) ([]model.Resource, error) {
+	var resources []model.Resource
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	err := r.db.Where(
+		"status IN ? AND updated_at <= ?",
+		[]model.ResourceStatus{model.ResourceStatusPending, model.ResourceStatusFailed}, incompleteBefore,
+	).Order("updated_at asc, id asc").Limit(limit).Find(&resources).Error
+	return resources, err
+}
+
+func (r *Repository) ResourceCleanupReadyCandidatesAfter(readyBefore time.Time, afterCreatedAt time.Time, afterID string, limit int) ([]model.Resource, error) {
+	var resources []model.Resource
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	query := r.db.Where("status = ? AND created_at <= ?", model.ResourceStatusReady, readyBefore)
+	if !afterCreatedAt.IsZero() {
+		query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", afterCreatedAt, afterCreatedAt, afterID)
+	}
+	err := query.Order("created_at asc, id asc").Limit(limit).Find(&resources).Error
+	return resources, err
+}
+
+func (r *Repository) ProtectedLinghuaResourceIDs(resourceIDs []string) (map[string]struct{}, error) {
+	protected := make(map[string]struct{})
+	if len(resourceIDs) == 0 {
+		return protected, nil
+	}
+	if hasTableCached(r.db, &model.CommunityWork{}) {
+		var works []struct {
+			VideoResourceID string
+			CoverResourceID string
+		}
+		if err := r.db.Model(&model.CommunityWork{}).
+			Select("video_resource_id", "cover_resource_id").
+			Where("video_resource_id IN ? OR cover_resource_id IN ?", resourceIDs, resourceIDs).
+			Find(&works).Error; err != nil {
+			return nil, err
+		}
+		for _, w := range works {
+			if w.VideoResourceID != "" {
+				protected[w.VideoResourceID] = struct{}{}
+			}
+			if w.CoverResourceID != "" {
+				protected[w.CoverResourceID] = struct{}{}
+			}
+		}
+	}
+	if hasTableCached(r.db, &model.CreatorChallenge{}) {
+		var posterIDs []string
+		if err := r.db.Model(&model.CreatorChallenge{}).
+			Where("poster_resource_id IN ?", resourceIDs).
+			Pluck("poster_resource_id", &posterIDs).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range posterIDs {
+			if id != "" {
+				protected[id] = struct{}{}
+			}
+		}
+	}
+	return protected, nil
 }

@@ -250,6 +250,9 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 		ExpiresAt: now.Add(time.Duration(config.CloseAfterMinutes) * time.Minute),
 	}
 	order, created, err := s.repo.CreatePaymentOrderWithProductReservation(order)
+	if errors.Is(err, repository.ErrTooManyActivePaymentOrders) {
+		return nil, NewAppError(http.StatusConflict, "未支付订单过多，请先完成或关闭已有订单")
+	}
 	if errors.Is(err, repository.ErrTopupUnavailable) {
 		return nil, NewAppError(http.StatusConflict, "充值商品当前不可购买")
 	}
@@ -518,6 +521,14 @@ func (s *Service) processPaymentNotification(notification *model.PaymentNotifica
 	return s.repo.CompletePaymentNotification(notification.ID)
 }
 
+func isUnsupportedPaymentProviderError(err error) bool {
+	var providerErr *payment.ProviderError
+	if errors.As(err, &providerErr) && providerErr != nil {
+		return strings.HasSuffix(strings.ToLower(strings.TrimSpace(providerErr.Code)), "_unsupported")
+	}
+	return false
+}
+
 func (s *Service) queryPaymentOrder(ctx context.Context, order *model.PaymentOrder) error {
 	provider, config, values, err := s.paymentRuntimeForOrder(order)
 	if err != nil {
@@ -530,6 +541,11 @@ func (s *Service) queryPaymentOrder(ctx context.Context, order *model.PaymentOrd
 		return nil
 	}
 	if err != nil {
+		if isUnsupportedPaymentProviderError(err) {
+			_ = s.repo.RecordPaymentQuery(order.ID, "UNSUPPORTED")
+			return nil
+		}
+		_ = s.repo.RecordPaymentQuery(order.ID, "QUERY_ERROR")
 		return WrapAppError(http.StatusBadGateway, "支付渠道查单失败，请稍后重试", err)
 	}
 	if strings.TrimSpace(result.MerchantOrderNo) != order.MerchantOrderNo {
@@ -546,6 +562,7 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 		return err
 	}
 	queryNotFound := false
+	queryUnsupported := false
 	result, queryErr := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
 	if queryErr == nil {
 		if strings.TrimSpace(result.MerchantOrderNo) != order.MerchantOrderNo {
@@ -560,6 +577,9 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 		}
 	} else if errors.Is(queryErr, payment.ErrOrderNotFound) {
 		queryNotFound = true
+	} else if isUnsupportedPaymentProviderError(queryErr) {
+		queryUnsupported = true
+		_ = s.repo.RecordPaymentQuery(order.ID, "UNSUPPORTED")
 	} else {
 		return WrapAppError(http.StatusBadGateway, "关单前查单失败，请稍后重试", queryErr)
 	}
@@ -578,24 +598,32 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 		return s.repo.MarkPaymentOrderClosed(order.ID, closed.ProviderStatus)
 	}
 
+	// 上游明确不支持查单或关单（如 ZhiFuFM / Epay V2）时，若订单已超过支付有效期，则本地关闭以释放用户活跃单上限和库存；
+	// 后续若收到已签名的迟到支付回调，applyPaymentResult 仍会正常入账。
+	if isUnsupportedPaymentProviderError(err) && !order.ExpiresAt.IsZero() && !time.Now().Before(order.ExpiresAt) {
+		return s.repo.MarkPaymentOrderClosed(order.ID, "EXPIRED_LOCAL")
+	}
+
 	// A payment can complete after the first query and immediately before the
 	// close request. Query once more on every close failure so a successful
 	// payment is credited instead of being left in a closing retry loop.
-	recheck, recheckErr := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
-	if recheckErr == nil {
-		if strings.TrimSpace(recheck.MerchantOrderNo) != order.MerchantOrderNo {
-			return repository.ErrPaymentEvidenceMismatch
+	if !queryUnsupported {
+		recheck, recheckErr := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
+		if recheckErr == nil {
+			if strings.TrimSpace(recheck.MerchantOrderNo) != order.MerchantOrderNo {
+				return repository.ErrPaymentEvidenceMismatch
+			}
+			_ = s.repo.RecordPaymentQuery(order.ID, recheck.ProviderStatus)
+			if _, applyErr := s.applyPaymentResult(order.ProviderID, recheck); applyErr != nil {
+				return applyErr
+			}
+			if recheck.Paid || recheck.Closed {
+				return nil
+			}
 		}
-		_ = s.repo.RecordPaymentQuery(order.ID, recheck.ProviderStatus)
-		if _, applyErr := s.applyPaymentResult(order.ProviderID, recheck); applyErr != nil {
-			return applyErr
+		if queryNotFound && errors.Is(err, payment.ErrOrderNotFound) && errors.Is(recheckErr, payment.ErrOrderNotFound) {
+			return s.repo.MarkPaymentOrderClosed(order.ID, "NOT_FOUND")
 		}
-		if recheck.Paid || recheck.Closed {
-			return nil
-		}
-	}
-	if queryNotFound && errors.Is(err, payment.ErrOrderNotFound) && errors.Is(recheckErr, payment.ErrOrderNotFound) {
-		return s.repo.MarkPaymentOrderClosed(order.ID, "NOT_FOUND")
 	}
 	return WrapAppError(http.StatusBadGateway, "支付渠道关单失败，请稍后重试", err)
 }

@@ -8,8 +8,9 @@ import (
 )
 
 type tableCacheKey struct {
-	sqlDB any
-	typ   reflect.Type
+	sqlDB     any
+	typ       reflect.Type
+	tableName string
 }
 
 var hasTablePositiveCache sync.Map
@@ -23,7 +24,8 @@ func hasTableCached(db *gorm.DB, entity any) bool {
 	var key tableCacheKey
 	cacheable := false
 	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
-		key = tableCacheKey{sqlDB: sqlDB, typ: reflect.TypeOf(entity)}
+		tableName, _ := entity.(string)
+		key = tableCacheKey{sqlDB: sqlDB, typ: reflect.TypeOf(entity), tableName: tableName}
 		cacheable = true
 		if _, ok := hasTablePositiveCache.Load(key); ok {
 			return true

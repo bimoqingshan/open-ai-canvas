@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ExternalLink, Grid2X2, Play, Search, Share2, Trophy } from "lucide-react";
@@ -30,12 +30,34 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
     const debouncedKeyword = useDebouncedValue(keyword, 250);
     const [activeCategory, setActiveCategory] = useState("all");
     const [canvasWork, setCanvasWork] = useState<PublicWork | null>(null);
-    const query = useQuery({
+    const query = useInfiniteQuery({
         queryKey: ["public-community-works", "page", debouncedKeyword, activeCategory],
-        queryFn: ({ signal }) => getCommunityWorks({ keyword: debouncedKeyword, categoryId: activeCategory === "all" ? undefined : activeCategory, pageSize: 48 }, { signal }),
+        initialPageParam: undefined as string | undefined,
+        queryFn: ({ pageParam, signal }) =>
+            getCommunityWorks(
+                {
+                    keyword: debouncedKeyword,
+                    categoryId: activeCategory === "all" ? undefined : activeCategory,
+                    pageSize: 48,
+                    cursor: pageParam,
+                },
+                { signal },
+            ),
+        getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
         staleTime: 30_000,
     });
-    const visibleWorks = query.data?.works || [];
+    const visibleWorks = useMemo(() => {
+        const seen = new Set<string>();
+        const list: PublicWork[] = [];
+        for (const page of query.data?.pages || []) {
+            for (const work of page.works || []) {
+                if (seen.has(work.id)) continue;
+                seen.add(work.id);
+                list.push(work);
+            }
+        }
+        return list;
+    }, [query.data?.pages]);
     const isTvShow = basePath === "/linghua/community";
     return (
         <main className={`community-page${isTvShow ? " community-page--tv-show" : ""}`} onContextMenu={(event) => event.preventDefault()}>
@@ -88,11 +110,20 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
                         加载失败，点击重试
                     </button>
                 ) : visibleWorks.length ? (
-                    <div className="community-works-grid">
-                        {visibleWorks.map((work) => (
-                            <CommunityWorkCard key={work.id} work={work} basePath={basePath} onViewProcess={setCanvasWork} />
-                        ))}
-                    </div>
+                    <>
+                        <div className="community-works-grid">
+                            {visibleWorks.map((work) => (
+                                <CommunityWorkCard key={work.id} work={work} basePath={basePath} onViewProcess={setCanvasWork} />
+                            ))}
+                        </div>
+                        {query.hasNextPage ? (
+                            <div style={{ display: "flex", justifyContent: "center", marginTop: "24px" }}>
+                                <button type="button" className="community-page__header-link" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+                                    {query.isFetchingNextPage ? "正在加载更多…" : "加载更多作品"}
+                                </button>
+                            </div>
+                        ) : null}
+                    </>
                 ) : (
                     <p className="community-page__state">当前分类暂时没有已审核通过的作品</p>
                 )}
@@ -109,13 +140,28 @@ export function CommunityWorkDetailPage() {
     const work = query.data?.work;
     const relatedQuery = useQuery({
         queryKey: ["public-community-work-related", work?.categoryId || "all", id],
-        queryFn: () => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }),
+        queryFn: ({ signal }) => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }, { signal }),
         enabled: Boolean(work),
         staleTime: 30_000,
     });
     const [shared, setShared] = useState(false);
     const [playRequest, setPlayRequest] = useState(0);
     const railRef = useRef<HTMLDivElement>(null);
+    const shareTimerRef = useRef<number | undefined>(undefined);
+    useEffect(() => {
+        setPlayRequest(0);
+        setShared(false);
+        if (shareTimerRef.current !== undefined) {
+            window.clearTimeout(shareTimerRef.current);
+            shareTimerRef.current = undefined;
+        }
+    }, [id]);
+    useEffect(
+        () => () => {
+            if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current);
+        },
+        [],
+    );
     const handleShare = async () => {
         if (!work) return;
         const shareUrl = window.location.href;
@@ -123,7 +169,11 @@ export function CommunityWorkDetailPage() {
             if (navigator.share) await navigator.share({ title: work.title, url: shareUrl });
             else await navigator.clipboard.writeText(shareUrl);
             setShared(true);
-            window.setTimeout(() => setShared(false), 1800);
+            if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current);
+            shareTimerRef.current = window.setTimeout(() => {
+                shareTimerRef.current = undefined;
+                setShared(false);
+            }, 1800);
         } catch {
             // Sharing can be cancelled by the browser without affecting playback.
         }
@@ -131,16 +181,6 @@ export function CommunityWorkDetailPage() {
     const scrollRail = (direction: -1 | 1) => {
         railRef.current?.scrollBy({ left: direction * 300, behavior: "smooth" });
     };
-    useEffect(() => {
-        const documentElementOverflow = document.documentElement.style.overflow;
-        const bodyOverflow = document.body.style.overflow;
-        document.documentElement.style.overflow = "hidden";
-        document.body.style.overflow = "hidden";
-        return () => {
-            document.documentElement.style.overflow = documentElementOverflow;
-            document.body.style.overflow = bodyOverflow;
-        };
-    }, []);
     if (query.isLoading)
         return (
             <main className="community-page">
@@ -159,7 +199,7 @@ export function CommunityWorkDetailPage() {
             </main>
         );
     return (
-        <main className="community-page community-detail-page" onContextMenu={(event) => event.preventDefault()}>
+        <main className="community-page community-detail-page" style={{ overscrollBehavior: "contain" }} onContextMenu={(event) => event.preventDefault()}>
             <div className="community-detail">
                 <header className="community-detail__topbar">
                     <Link to="/" className="community-detail__back">
@@ -177,7 +217,7 @@ export function CommunityWorkDetailPage() {
 
                 <section className="community-detail__showcase" aria-label="作品放映">
                     <div id="community-video" className="community-detail__stage">
-                        <CommunityVideoPlayer src={work.videoUrl} poster={work.coverUrl} sources={work.videoSources} title={work.title} playRequest={playRequest} />
+                        <CommunityVideoPlayer key={work.id} src={work.videoUrl} poster={work.coverUrl} sources={work.videoSources} title={work.title} playRequest={playRequest} />
                     </div>
                     <nav className="community-detail__action-bar" aria-label="作品操作">
                         <button type="button" className="community-detail__watch" onClick={() => setPlayRequest((value) => value + 1)}>
@@ -340,7 +380,12 @@ export function CreatorChallengeDetailPage() {
     const { id = "" } = useParams();
     const challengeQuery = useQuery({ queryKey: ["creator-challenges"], queryFn: getCreatorChallenges, staleTime: 30_000 });
     const challenge = challengeQuery.data?.challenges.find((item) => item.id === id);
-    const workQuery = useQuery({ queryKey: ["public-community-works", "challenge-detail", id], queryFn: () => getCommunityWorks({ challengeId: id, pageSize: 48 }), enabled: Boolean(id && challenge), staleTime: 30_000 });
+    const workQuery = useQuery({
+        queryKey: ["public-community-works", "challenge-detail", id],
+        queryFn: ({ signal }) => getCommunityWorks({ challengeId: id, pageSize: 48 }, { signal }),
+        enabled: Boolean(id && challenge),
+        staleTime: 30_000,
+    });
     if (challengeQuery.isLoading)
         return (
             <main className="community-page">

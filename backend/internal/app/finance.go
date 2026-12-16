@@ -666,6 +666,22 @@ func (s *Service) ReserveProxyBilling(userID string, channelID string, modelKey 
 	return s.ReserveProxyBillingWithBody(userID, channelID, modelKey, capability, scene, idempotencyKey, quantity, nil)
 }
 
+func sanitizeProxyBillingScene(scene string) string {
+	trimmed := strings.TrimSpace(scene)
+	if trimmed == "" {
+		return "system_proxy"
+	}
+	lower := strings.ToLower(trimmed)
+	// 客户端请求头不得伪造内部特权计费场景（如 cloud_agent*），避免绕过图片/视频专用积分池限制。
+	if strings.HasPrefix(lower, "cloud_agent") || strings.HasPrefix(lower, "team_") || lower == "ecommerce_agent" {
+		return "system_proxy"
+	}
+	if len(trimmed) > 64 {
+		return "system_proxy"
+	}
+	return trimmed
+}
+
 func (s *Service) ReserveProxyBillingWithBody(userID string, channelID string, modelKey string, capability string, scene string, idempotencyKey string, quantity int64, requestBody []byte) (*model.BillingOrder, error) {
 	enabled, err := s.FeatureEnabled(FeatureCredits)
 	if err != nil {
@@ -685,7 +701,7 @@ func (s *Service) ReserveProxyBillingWithBody(userID string, channelID string, m
 		}
 		intents = append(intents, intent)
 	}
-	order, err := s.newBillingOrderWithPriceTier(userID, "", "proxy:"+idempotencyKey, channelID, modelKey, capability, firstNonEmpty(strings.TrimSpace(scene), "system_proxy"), quantity, estimateProxyTokens(requestBody), "", intents...)
+	order, err := s.newBillingOrderWithPriceTier(userID, "", "proxy:"+idempotencyKey, channelID, modelKey, capability, sanitizeProxyBillingScene(scene), quantity, estimateProxyTokens(requestBody), "", intents...)
 	if err != nil {
 		return nil, err
 	}

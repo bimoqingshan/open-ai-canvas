@@ -128,7 +128,7 @@ func (s *Service) ExternalCLICreateCanvas(user *model.User, req ExternalCLICreat
 	opReq := CanvasOperationsRequest{
 		MutationID:            "external-cli-create-canvas:" + newID(),
 		Operations:            ops,
-		TrustedServerMutation: true,
+		TrustedServerMutation: false,
 	}
 	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
 	if err != nil {
@@ -188,7 +188,7 @@ func (s *Service) ExternalCLIAddCanvasNode(user *model.User, canvasID string, in
 		MutationID:            "external-cli-add-node:" + newID(),
 		BaseRevision:          &rev,
 		Operations:            ops,
-		TrustedServerMutation: true,
+		TrustedServerMutation: false,
 	}
 	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
 	if err != nil {
@@ -297,7 +297,7 @@ func (s *Service) ExternalCLIUpdateCanvasNode(user *model.User, canvasID string,
 		MutationID:            "external-cli-patch-node:" + newID(),
 		BaseRevision:          &rev,
 		Operations:            ops,
-		TrustedServerMutation: true,
+		TrustedServerMutation: false,
 	}
 	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
 	if err != nil {
@@ -351,7 +351,7 @@ func (s *Service) ExternalCLIDeleteCanvasNode(user *model.User, canvasID string,
 		MutationID:            "external-cli-delete-node:" + newID(),
 		BaseRevision:          &rev,
 		Operations:            ops,
-		TrustedServerMutation: true,
+		TrustedServerMutation: false,
 	}
 	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
 	if err != nil {
@@ -389,7 +389,7 @@ func (s *Service) ExternalCLIAddCanvasConnection(user *model.User, canvasID stri
 		MutationID:            "external-cli-add-conn:" + newID(),
 		BaseRevision:          &rev,
 		Operations:            []CanvasOperation{{Type: "create_connection", Connection: connRaw}},
-		TrustedServerMutation: true,
+		TrustedServerMutation: false,
 	}
 	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
 	if err != nil {
@@ -427,7 +427,7 @@ func (s *Service) ExternalCLIDeleteCanvasConnection(user *model.User, canvasID s
 		MutationID:            "external-cli-del-conn:" + newID(),
 		BaseRevision:          &rev,
 		Operations:            []CanvasOperation{{Type: "remove_connection", ID: connID, Expected: expected}},
-		TrustedServerMutation: true,
+		TrustedServerMutation: false,
 	}
 	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
 	if err != nil {

@@ -221,7 +221,12 @@ func (s *Service) OpenEagleItemFile(rawBaseURL string, itemID string) (*EagleFil
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(originalPath)
+	itemDir := filepath.Join(filepath.Clean(filepath.FromSlash(library.LibraryPath)), "images", itemID+".info")
+	safePath, err := resolveEagleSafePath(itemDir, originalPath)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(safePath)
 	if err != nil {
 		return nil, errors.New("无法读取 Eagle 原始文件，请确认素材库仍处于可用状态")
 	}
@@ -399,6 +404,22 @@ func eagleOriginalPath(thumbnailPath string, itemID string, libraryPath string) 
 	}
 	sort.Strings(candidates)
 	return candidates[0], nil
+}
+
+func resolveEagleSafePath(itemDir string, targetPath string) (string, error) {
+	resolvedDir, err := filepath.EvalSymlinks(itemDir)
+	if err != nil {
+		return "", errors.New("Eagle 素材目录不可用")
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil {
+		return "", errors.New("Eagle 素材路径不可用")
+	}
+	rel, err := filepath.Rel(resolvedDir, resolvedTarget)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		return "", errors.New("Eagle 素材路径越出素材库目录边界")
+	}
+	return resolvedTarget, nil
 }
 
 func flattenEagleFolders(folders []EagleFolder, parentID string) []EagleFolder {

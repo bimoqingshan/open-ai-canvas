@@ -203,7 +203,14 @@ func (s *Service) AbortDirectS3Upload(ctx context.Context, userID, storageSettin
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
 	if uploadID == "" {
-		// 单片直传没有 S3 UploadID，清理可能已上传但未完成确认的孤儿对象。
+		// 单片直传没有 S3 UploadID：删除前先确认该对象未被已提交的 Resource 引用，避免误删正式素材。
+		referenced, refErr := s.repo.HasActiveResourceForObjectKey(provider, endpoint, bucket, objectKey)
+		if refErr != nil {
+			return refErr
+		}
+		if referenced {
+			return nil
+		}
 		return storage.DeleteS3Object(setting, objectKey)
 	}
 	return storage.AbortDirectS3Upload(ctx, setting, objectKey, uploadID)
@@ -269,14 +276,18 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	if reservationID == "" {
 		return nil, BadAuthRequest("上传会话不存在")
 	}
+	clearSession := false
 	defer func() {
-		s.ClearDirectS3UploadSession(reservationID)
+		if clearSession {
+			s.ClearDirectS3UploadSession(reservationID)
+		}
 		if err := s.ReleaseChunkUploadSession(userID, reservationID); err != nil {
 			log.Printf("release direct upload session failed: %v", err)
 		}
 	}()
 
 	if input.Size <= 0 || strings.TrimSpace(input.ObjectKey) == "" {
+		clearSession = true
 		return nil, BadAuthRequest("上传会话参数无效")
 	}
 	setting, err := s.ossSettingForResource(userID, &model.Resource{
@@ -288,6 +299,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		ObjectKey:        input.ObjectKey,
 	})
 	if err != nil {
+		// 保留持久化会话记录，待配置恢复后由过期清理任务回收可能残留的 S3 对象/分片。
 		return nil, err
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
@@ -295,14 +307,18 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	cleanupObject := func() {
 		if delErr := storage.DeleteS3Object(setting, input.ObjectKey); delErr != nil {
 			log.Printf("cleanup invalid direct-s3 object failed: key=%s err=%v", input.ObjectKey, delErr)
+			return
 		}
+		clearSession = true
 	}
 
 	var etag string
 	if input.Multipart {
 		completedETag, compErr := storage.CompleteDirectS3Upload(ctx, setting, input.ObjectKey, input.S3UploadID, input.ExpectedPartCount, input.Parts)
 		if compErr != nil {
-			_ = storage.AbortDirectS3Upload(context.WithoutCancel(ctx), setting, input.ObjectKey, input.S3UploadID)
+			if abortErr := storage.AbortDirectS3Upload(context.WithoutCancel(ctx), setting, input.ObjectKey, input.S3UploadID); abortErr == nil {
+				clearSession = true
+			}
 			return nil, &resourceObjectWriteError{provider: input.Provider, err: compErr}
 		}
 		etag = completedETag
@@ -310,9 +326,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 
 	actualSize, headETag, headErr := storage.HeadS3Object(ctx, setting, input.ObjectKey)
 	if headErr != nil {
-		if input.Multipart {
-			cleanupObject()
-		}
+		cleanupObject()
 		return nil, &resourceObjectWriteError{provider: input.Provider, err: headErr}
 	}
 	if etag == "" {
@@ -414,6 +428,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		cleanupObject()
 		return nil, err
 	}
+	clearSession = true
 	if supersededObjectKey != "" {
 		if delErr := storage.DeleteS3Object(setting, supersededObjectKey); delErr != nil {
 			log.Printf("cleanup superseded failed direct-s3 object failed: key=%s err=%v", supersededObjectKey, delErr)

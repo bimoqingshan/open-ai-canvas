@@ -431,7 +431,7 @@ func (s *Service) storeResourceObject(resource *model.Resource, fileName string,
 		return "", settingErr
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
-	if setting.Provider == s3Provider && resource.Size >= (6<<20) {
+	if resource.Size >= (6 << 20) {
 		return putMediaObjectContext(context.Background(), setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
 	}
 	return putOSSObject(setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
@@ -502,6 +502,7 @@ func (s *Service) retryStoredResource(userID string, resource *model.Resource, k
 		return nil, fmt.Errorf("保存资源重试就绪状态失败：%w", err)
 	}
 	s.recordActivity(userID, "resource", 1)
+	s.maybeStartPlaybackTranscode(resource)
 	return resource, nil
 }
 

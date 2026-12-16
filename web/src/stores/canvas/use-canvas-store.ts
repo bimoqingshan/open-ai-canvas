@@ -282,6 +282,8 @@ function writeCanvasPersistenceJournal(journal: CanvasPersistenceJournal) {
     try {
         if (typeof window === "undefined" || !window.localStorage) return false;
         const serialized = JSON.stringify(journal);
+        // UTF-8 字节数必 >= UTF-16 字符数，超长字符串先 O(1) 截断跳过 TextEncoder 分配。
+        if (serialized.length > CANVAS_JOURNAL_MAX_BYTES) return false;
         // Large media stays in IndexedDB. Oversized recovery records trigger an
         // immediate full save and remain visibly pending until that write succeeds.
         if (new TextEncoder().encode(serialized).byteLength > CANVAS_JOURNAL_MAX_BYTES) return false;
@@ -289,6 +291,42 @@ function writeCanvasPersistenceJournal(journal: CanvasPersistenceJournal) {
         return true;
     } catch {
         return false;
+    }
+}
+
+const canvasJournalTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingCanvasJournals = new Map<string, { scope: string; name: string; baseProjects: CanvasProject[]; projects: CanvasProject[]; token: number; baseRevision: number }>();
+
+function clearCanvasJournalTimer(scope: string) {
+    const timer = canvasJournalTimers.get(scope);
+    if (timer) {
+        clearTimeout(timer);
+        canvasJournalTimers.delete(scope);
+    }
+}
+
+function flushCanvasPersistenceJournal(scope?: string) {
+    const targets = scope ? [scope] : [...pendingCanvasJournals.keys()];
+    for (const targetScope of targets) {
+        clearCanvasJournalTimer(targetScope);
+        const pending = pendingCanvasJournals.get(targetScope);
+        if (!pending) continue;
+        pendingCanvasJournals.delete(targetScope);
+        const queued = queuedCanvasPersists.get(targetScope);
+        if (!queued || queued.token !== pending.token) continue;
+        const journal = createCanvasPersistenceJournal(pending.scope, pending.name, pending.baseProjects, pending.projects, pending.token, pending.baseRevision);
+        const written = writeCanvasPersistenceJournal(journal);
+        queued.journal = written ? journal : undefined;
+    }
+}
+
+if (typeof window !== "undefined") {
+    const flushAllJournals = () => flushCanvasPersistenceJournal();
+    window.addEventListener("pagehide", flushAllJournals);
+    if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "hidden") flushAllJournals();
+        });
     }
 }
 
@@ -480,6 +518,8 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const savedDocument = { ...rebased.document, savedAt, journalTokens: { ...durable.journalTokens, [canvasJournalWriterId]: queued.token } };
         await storage.setItem(queued.name, serializeCanvasStorageDocument(savedDocument));
         committed = savedDocument;
+        clearCanvasJournalTimer(scope);
+        pendingCanvasJournals.delete(scope);
         clearCanvasPersistenceJournal(scope, queued.token);
         recordCanvasNodePersistenceCounts(durable.state.projects, savedDocument.state.projects);
         recordCanvasNodePersistenceCounts(queued.state.projects, savedDocument.state.projects);
@@ -491,7 +531,16 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
             return committed;
         }
 
-        latest.baseProjects = queued.state.projects;
+        // 将写入期间到达的本地新编辑 latest 重新 rebase 到已合入跨标签变更的 savedDocument 上，
+        // 避免把未含其他标签编辑的 queued.state 误标记为最新 storageRevision 导致覆盖。
+        const nextRebased = rebaseCanvasProjects({
+            document: savedDocument,
+            baseProjects: queued.state.projects,
+            localProjects: latest.state.projects,
+            baseRevision: savedDocument.storageRevision,
+        });
+        latest.baseProjects = savedDocument.state.projects;
+        latest.state = { projects: nextRebased.document.state.projects };
         latest.baseRevision = savedDocument.storageRevision;
         recordCanvasStorageDocument(scope, savedDocument);
     }
@@ -827,8 +876,6 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         const baseRevision = queued?.baseRevision ?? observed?.revision ?? 0;
         const queuedState = ordinaryCanvasPersistenceState(scope, nextState, observed?.projects ?? baseProjects);
         const journalBaseProjects = queued?.baseProjects ?? observed?.projects ?? previousState?.projects ?? [];
-        const journal = createCanvasPersistenceJournal(scope, name, journalBaseProjects, queuedState.projects, token, baseRevision);
-        const journalWritten = journal ? writeCanvasPersistenceJournal(journal) : false;
         queuedCanvasPersists.set(scope, {
             name,
             scope,
@@ -836,9 +883,17 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             baseRevision,
             state: queuedState,
             token,
-            journal: journalWritten ? journal || undefined : undefined,
         });
-        markCanvasLocalPersistencePending(nextState.projects, journal && !journalWritten ? "本地快速恢复记录写入失败，正在等待完整画布保存" : undefined);
+        // 合并高频按键/拖拽后的 localStorage 恢复日志写入（150ms 防抖 + pagehide/hidden 立即刷盘），
+        // 避免每次敲字都在主线程同步 JSON.stringify 整张画布并阻塞输入。
+        pendingCanvasJournals.set(scope, { scope, name, baseProjects: journalBaseProjects, projects: queuedState.projects, token, baseRevision });
+        clearCanvasJournalTimer(scope);
+        const journalTimer = setTimeout(() => {
+            if (canvasJournalTimers.get(scope) === journalTimer) canvasJournalTimers.delete(scope);
+            flushCanvasPersistenceJournal(scope);
+        }, 150);
+        canvasJournalTimers.set(scope, journalTimer);
+        markCanvasLocalPersistencePending(nextState.projects);
         clearCanvasSaveTimer(scope);
         const timer = setTimeout(
             () => {
@@ -861,7 +916,26 @@ const canvasStorage: PersistStorage<CanvasStore> = {
     },
 };
 
+export function evictCanvasStoreScopeCaches(scope?: string) {
+    if (scope) {
+        clearCanvasJournalTimer(scope);
+        pendingCanvasJournals.delete(scope);
+        clearCanvasSaveTimer(scope);
+        canvasMemoryStates.delete(scope);
+        observedCanvasPersists.delete(scope);
+        queuedCanvasPersists.delete(scope);
+        return;
+    }
+    for (const key of [...canvasJournalTimers.keys()]) clearCanvasJournalTimer(key);
+    pendingCanvasJournals.clear();
+    for (const key of [...canvasSaveTimers.keys()]) clearCanvasSaveTimer(key);
+    canvasMemoryStates.clear();
+    observedCanvasPersists.clear();
+    queuedCanvasPersists.clear();
+}
+
 export async function flushCanvasStorePersistence() {
+    flushCanvasPersistenceJournal();
     while (canvasStorageTails.size || queuedCanvasPersists.size || canvasSaveTimers.size) {
         for (const scope of [...canvasSaveTimers.keys()]) clearCanvasSaveTimer(scope);
         const writes = [...queuedCanvasPersists.values()].map(({ scope, token }) => writeQueuedCanvasPersist(scope, token));

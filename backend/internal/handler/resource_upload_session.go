@@ -161,10 +161,18 @@ func removeExpiredChunkSessions() {
 }
 
 func takeChunkSession(id string) *chunkedUploadSession {
-	removeExpiredChunkSessions()
 	chunkUploadSessions.Lock()
-	defer chunkUploadSessions.Unlock()
-	return chunkUploadSessions.m[id]
+	sess := chunkUploadSessions.m[id]
+	if sess != nil && time.Since(sess.CreatedAt) > chunkUploadTTL && sess.mu.TryLock() {
+		sess.closed = true
+		delete(chunkUploadSessions.m, id)
+		sess.mu.Unlock()
+		chunkUploadSessions.Unlock()
+		go cleanupDetachedChunkSession(sess, true)
+		return nil
+	}
+	chunkUploadSessions.Unlock()
+	return sess
 }
 
 func dropChunkSession(id string) {
@@ -252,7 +260,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			DurationMs:      req.DurationMs,
 		}
 
-		removeExpiredChunkSessions()
+		ensureChunkSessionReaper()
 		id, createdAt := newUploadSessionID(), time.Now()
 		if err := svc.ReserveUploadSessionWithSpec(ownerKey, id, spec, createdAt.Add(chunkUploadTTL), chunkUploadMaxPerUser); err != nil {
 			failService(c, err)

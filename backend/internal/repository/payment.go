@@ -12,11 +12,12 @@ import (
 )
 
 var (
-	ErrPaymentOrderStateConflict = errors.New("订单状态已变化，请刷新后重试")
-	ErrPaymentEvidenceMismatch   = errors.New("支付凭证与订单不一致")
-	ErrPaymentTradeNoConflict    = errors.New("该支付流水号已被使用")
-	ErrPaymentCreditOverflow     = errors.New("积分余额超出上限，无法入账")
-	ErrTopupUnavailable          = errors.New("充值商品当前不可购买")
+	ErrPaymentOrderStateConflict  = errors.New("订单状态已变化，请刷新后重试")
+	ErrPaymentEvidenceMismatch    = errors.New("支付凭证与订单不一致")
+	ErrPaymentTradeNoConflict     = errors.New("该支付流水号已被使用")
+	ErrPaymentCreditOverflow      = errors.New("积分余额超出上限，无法入账")
+	ErrTopupUnavailable           = errors.New("充值商品当前不可购买")
+	ErrTooManyActivePaymentOrders = errors.New("未支付订单过多，请先完成或关闭已有订单")
 )
 
 // Credit balances are serialized to JavaScript clients as JSON numbers.
@@ -126,6 +127,20 @@ func (r *Repository) CreatePaymentOrderWithProductReservation(order *model.Payme
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
+		}
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "payment-order:"+order.UserID).Error; err != nil {
+				return err
+			}
+		}
+		var activeCount int64
+		if err := tx.Model(&model.PaymentOrder{}).Where("user_id = ? AND status IN ?", order.UserID, []model.PaymentOrderStatus{
+			model.PaymentOrderCreated, model.PaymentOrderPending, model.PaymentOrderClosing, model.PaymentOrderCreateFailed,
+		}).Count(&activeCount).Error; err != nil {
+			return err
+		}
+		if activeCount >= 5 {
+			return ErrTooManyActivePaymentOrders
 		}
 		now := time.Now()
 		if !product.Enabled {
@@ -506,11 +521,12 @@ func (r *Repository) ClaimExpiredPaymentOrders(limit int) ([]model.PaymentOrder,
 	}
 	now := time.Now()
 	claimable := []model.PaymentOrderStatus{model.PaymentOrderCreated, model.PaymentOrderPending, model.PaymentOrderCreateFailed}
+	retryBackoffBefore := now.Add(-2 * time.Minute)
 	var candidates []model.PaymentOrder
 	if err := r.db.Where(
-		"(status IN ? AND expires_at <= ?) OR (status = ? AND updated_at <= ?)",
-		claimable, now, model.PaymentOrderClosing, now.Add(-2*time.Minute),
-	).Order("expires_at asc").Limit(limit).Find(&candidates).Error; err != nil {
+		"(status IN ? AND expires_at <= ? AND (COALESCE(last_error, '') = '' OR updated_at <= ?)) OR (status = ? AND updated_at <= ?)",
+		claimable, now, retryBackoffBefore, model.PaymentOrderClosing, retryBackoffBefore,
+	).Order("CASE WHEN COALESCE(last_error, '') = '' THEN 0 ELSE 1 END asc, updated_at asc, expires_at asc").Limit(limit).Find(&candidates).Error; err != nil {
 		return nil, err
 	}
 	claimed := make([]model.PaymentOrder, 0, len(candidates))
@@ -536,10 +552,10 @@ func (r *Repository) PaymentOrdersNeedingQuery(cutoff time.Time, limit int) ([]m
 		limit = 32
 	}
 	var items []model.PaymentOrder
-	err := r.db.Where("status IN ? AND (last_queried_at IS NULL OR last_queried_at < ?)", []model.PaymentOrderStatus{
+	err := r.db.Where("status IN ? AND COALESCE(provider_status, '') <> ? AND (last_queried_at IS NULL OR last_queried_at < ?)", []model.PaymentOrderStatus{
 		model.PaymentOrderCreated, model.PaymentOrderPending, model.PaymentOrderCreateFailed,
-	}, cutoff).
-		Order("created_at asc").Limit(limit).Find(&items).Error
+	}, "UNSUPPORTED", cutoff).
+		Order("COALESCE(last_queried_at, created_at) asc, created_at asc").Limit(limit).Find(&items).Error
 	return items, err
 }
 

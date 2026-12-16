@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -161,12 +162,28 @@ func run(ctx context.Context) error {
 	if agentTok, updaterTok := strings.TrimSpace(os.Getenv("YINGCE_AGENT_TOKEN")), strings.TrimSpace(os.Getenv("CANVAS_UPDATER_TOKEN")); agentTok != "" && updaterTok != "" && agentTok == updaterTok {
 		slog.Warn("YINGCE_AGENT_TOKEN 与 CANVAS_UPDATER_TOKEN 相同，请在生产环境为 yingce-agent 配置独立密钥")
 	}
-	httpServer := &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	httpServer := &http.Server{
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return runCtx },
+	}
 	svc.StartWorker()
+	var backfillWG sync.WaitGroup
 	// 启动后回填存量视频的播放副本转码（受关闭信号管控与有界并发，无待处理项即退出）。
-	go svc.BackfillPlaybackTranscodesContext(ctx)
+	backfillWG.Add(1)
+	go func() {
+		defer backfillWG.Done()
+		svc.BackfillPlaybackTranscodesContext(runCtx)
+	}()
 	// 启动后为本地存储中尺寸未知的存量视频补探测宽高（有界、幂等；对象存储视频在短剧投送时按需修复）。
-	go svc.BackfillVideoResourceDimensions(ctx)
+	backfillWG.Add(1)
+	go func() {
+		defer backfillWG.Done()
+		svc.BackfillVideoResourceDimensions(runCtx)
+	}()
 	status.markStarted()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
@@ -182,21 +199,30 @@ func run(ctx context.Context) error {
 	}
 
 	status.beginDrain()
+	// 共享同一总停机预算（留出清理余量），并先取消 BaseContext/回填协程，避免长连接 SSE/回填阻塞或与 sqlDB.Close 竞态。
+	runCancel()
+	totalBudget := workerTimeout
+	if totalBudget > 15*time.Second {
+		totalBudget -= 10 * time.Second
+	}
+	shutdownDeadline := time.Now().Add(totalBudget)
 	var shutdownFailures []error
 	if serveFailure != nil {
 		shutdownFailures = append(shutdownFailures, serveFailure)
 	}
-	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	httpBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/2))
+	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), httpBudget)
 	defer httpShutdownCancel()
 	if err := httpServer.Shutdown(httpShutdownCtx); err != nil {
 		_ = httpServer.Close()
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("关闭 HTTP 服务：%w", err))
 	}
-	workerCtx, workerCancel := context.WithTimeout(context.Background(), workerTimeout)
+	workerCtx, workerCancel := context.WithDeadline(context.Background(), shutdownDeadline)
 	defer workerCancel()
 	if err := svc.StopWorker(workerCtx); err != nil {
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待后台任务退出：%w", err))
 	}
+	backfillWG.Wait()
 	if err := errors.Join(shutdownFailures...); err != nil {
 		return err
 	}
@@ -252,7 +278,7 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 	return parsed, nil
 }
 
-const corsAllowedHeaders = "Accept, Content-Type, Authorization, X-Requested-With, X-Canvas-Scene, X-Idempotency-Key, X-Canvas-Expected-User, X-Canvas-Trace-ID, X-Canvas-Upstream-URL, X-Canvas-Upstream-Format, X-Canvas-Upstream-Base-URL"
+const corsAllowedHeaders = "Accept, Content-Type, Authorization, X-Requested-With, X-Canvas-Scene, X-Idempotency-Key, X-Canvas-Expected-User, X-Canvas-Trace-ID, X-Canvas-Upstream-URL, X-Canvas-Upstream-Format, X-Canvas-Upstream-Base-URL, X-Canvas-Upstream-Headers"
 
 const corsAllowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
@@ -377,6 +403,11 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		requestHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
 	}
 	if strings.EqualFold(parsed.Host, strings.TrimSpace(requestHost)) {
+		// 若当前请求通过 HTTPS 或反代声明为 HTTPS，则拒绝降级的明文 http 同域来源。
+		isHTTPS := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+		if isHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
+			return false, false
+		}
 		return true, true
 	}
 	if _, ok := policy.origins[normalizedOrigin]; ok {
@@ -386,6 +417,10 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		return true, false
 	}
 	if len(policy.origins) > 0 {
+		return false, false
+	}
+	// 生产 release 模式未配置 CANVAS_CORS_ORIGINS 时默认收紧为仅同源，不再放行任意 localhost 携带凭证跨域。
+	if gin.Mode() == gin.ReleaseMode {
 		return false, false
 	}
 	host := strings.ToLower(parsed.Hostname())

@@ -109,10 +109,11 @@ async function imageBlob(assetId: string): Promise<Blob> {
 async function composedImageBlob(item: EcommerceExportItem): Promise<Blob> {
     const original = await imageBlob(item.assetId);
     const bitmap = await createImageBitmap(original);
+    let canvas: HTMLCanvasElement | null = null;
     try {
         const target = ecommerceOutputSize(item.image.ratio, bitmap.width, bitmap.height);
         if (target.width === bitmap.width && target.height === bitmap.height) return original;
-        const canvas = document.createElement("canvas");
+        canvas = document.createElement("canvas");
         canvas.width = target.width;
         canvas.height = target.height;
         const context = canvas.getContext("2d");
@@ -126,9 +127,14 @@ async function composedImageBlob(item: EcommerceExportItem): Promise<Blob> {
         context.imageSmoothingEnabled = true;
         context.imageSmoothingQuality = "high";
         context.drawImage(bitmap, (canvas.width - width) / 2, (photoHeight - height) / 2, width, height);
-        return await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => (value ? resolve(value) : reject(new Error("文字图层导出失败"))), "image/png"));
+        const targetCanvas = canvas;
+        return await new Promise<Blob>((resolve, reject) => targetCanvas.toBlob((value) => (value ? resolve(value) : reject(new Error("文字图层导出失败"))), "image/png"));
     } finally {
         bitmap.close();
+        if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
     }
 }
 
@@ -166,12 +172,25 @@ export async function exportEcommerceZip(projectName: string, items: EcommerceEx
 
 export async function exportEcommerceLongImage(projectName: string, items: EcommerceExportItem[]) {
     if (!items.length) throw new Error("请先选择已完成的图片");
-    const bitmaps = await Promise.all(items.map(async (item) => createImageBitmap(await composedImageBlob(item))));
+    const createdBitmaps: ImageBitmap[] = [];
+    let settled = false;
+    let canvas: HTMLCanvasElement | null = null;
     try {
+        const bitmaps = await Promise.all(
+            items.map(async (item) => {
+                const bitmap = await createImageBitmap(await composedImageBlob(item));
+                if (settled) {
+                    bitmap.close();
+                    throw new Error("长图导出已中止");
+                }
+                createdBitmaps.push(bitmap);
+                return bitmap;
+            }),
+        );
         const width = Math.max(...bitmaps.map((image) => image.width));
         const height = bitmaps.reduce((sum, image) => sum + Math.round((image.height * width) / image.width), 0);
         if (width > 16384 || height > 32767 || width * height > 180_000_000) throw new Error("长图超出浏览器可靠尺寸，请使用 ZIP 分段导出");
-        const canvas = document.createElement("canvas");
+        canvas = document.createElement("canvas");
         canvas.width = width;
         canvas.height = height;
         const context = canvas.getContext("2d");
@@ -182,9 +201,15 @@ export async function exportEcommerceLongImage(projectName: string, items: Ecomm
             context.drawImage(bitmap, 0, y, width, scaledHeight);
             y += scaledHeight;
         }
-        const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => (value ? resolve(value) : reject(new Error("长图编码失败"))), "image/png"));
+        const targetCanvas = canvas;
+        const blob = await new Promise<Blob>((resolve, reject) => targetCanvas.toBlob((value) => (value ? resolve(value) : reject(new Error("长图编码失败"))), "image/png"));
         return deliverDownload(blob, `${safeName(projectName)}-详情长图.png`);
     } finally {
-        bitmaps.forEach((bitmap) => bitmap.close());
+        settled = true;
+        for (const bitmap of createdBitmaps) bitmap.close();
+        if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
     }
 }

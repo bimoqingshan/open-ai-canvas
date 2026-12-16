@@ -93,9 +93,13 @@ function videoHarness() {
     let loadFailure = false;
     let writeFailure = false;
     let execFailure = false;
+    let execExitCodes: number[] = [];
     let execGate: ReturnType<typeof deferred> | undefined;
+    let deleteGate: ReturnType<typeof deferred> | undefined;
     let readGate: ReturnType<typeof deferred> | undefined;
     let sourceFailure = false;
+    const execCalls: string[][] = [];
+    const fetchCalls: Array<{ url: string; signal?: AbortSignal }> = [];
     class FakeFFmpeg {
         files = new Map<string, Uint8Array | string>();
         listeners = new Set<(event: { message: string }) => void>();
@@ -112,6 +116,7 @@ function videoHarness() {
         }
         terminate() {
             this.terminated++;
+            this.files.clear();
             events.push("terminate");
         }
         async writeFile(name: string, value: Uint8Array | string) {
@@ -132,6 +137,8 @@ function videoHarness() {
         }
         async deleteFile(name: string) {
             events.push(`delete:${name}`);
+            const gate = deleteGate;
+            if (gate) await gate.promise;
             this.files.delete(name);
             return true;
         }
@@ -142,6 +149,7 @@ function videoHarness() {
             this.listeners.delete(listener);
         }
         async exec(args: string[]) {
+            execCalls.push([...args]);
             events.push(`exec:${args.at(-1)}`);
             const gate = execGate;
             execGate = undefined;
@@ -150,8 +158,12 @@ function videoHarness() {
                 execFailure = false;
                 throw new Error("exec failure");
             }
+            const nextCode = execExitCodes.shift();
+            if (nextCode !== undefined && nextCode !== 0) return nextCode;
             const name = args.at(-1)!;
-            const source = this.files.get(args[args.indexOf("-i") + 1]) as Uint8Array;
+            const inputName = args[args.indexOf("-i") + 1];
+            const rawSource = this.files.get(inputName);
+            const source = typeof rawSource === "string" ? new Uint8Array([7]) : (rawSource as Uint8Array);
             this.files.set(name, name.endsWith(".mp3") ? new Uint8Array([0x49, 0x44, 0x33, source[0]]) : source.slice());
             return 0;
         }
@@ -180,6 +192,7 @@ function videoHarness() {
         TextEncoder,
         TextDecoder,
         DOMException,
+        AbortController,
         console,
         setTimeout: timers.setTimeout,
         clearTimeout: timers.clearTimeout,
@@ -188,8 +201,9 @@ function videoHarness() {
             if (readGate) await readGate.promise;
             return new Blob([new Uint8Array([Number(key)])]);
         },
-        fetch: async (_url: string, options: RequestInit) => {
-            options.signal?.throwIfAborted();
+        fetch: async (url: string, options: RequestInit) => {
+            fetchCalls.push({ url, signal: options?.signal ?? undefined });
+            options?.signal?.throwIfAborted();
             return { ok: true, blob: async () => new Blob([new Uint8Array([9])]) };
         },
     });
@@ -198,6 +212,8 @@ function videoHarness() {
         timers,
         instances,
         events,
+        execCalls,
+        fetchCalls,
         failLoad() {
             loadFailure = true;
         },
@@ -207,11 +223,17 @@ function videoHarness() {
         failExec() {
             execFailure = true;
         },
+        setExecExitCodes(...codes: number[]) {
+            execExitCodes = [...codes];
+        },
         failSource() {
             sourceFailure = true;
         },
         blockExec() {
             return (execGate = deferred());
+        },
+        blockDelete() {
+            return (deleteGate = deferred());
         },
         blockSource() {
             return (readGate = deferred());
@@ -293,20 +315,20 @@ describe("shared FFmpeg task lifetime", () => {
     });
 
     for (const fail of ["failWrite", "failExec", "failSource"] as const) {
-        test(`${fail} cleans files/listeners and releases the worker`, async () => {
+        test(`${fail} terminates unhealthy worker without blocking on deleteFile and cleans listeners`, async () => {
             const h = videoHarness();
             h[fail]();
             await expect(h.api.extractVideoAudio({ storageKey: "1" }, range)).rejects.toThrow();
+            expect(h.instances[0].terminated).toBe(1);
             expect(h.instances[0].files.size).toBe(0);
             expect(h.instances[0].listeners.size).toBe(0);
-            h.timers.advance(30_000);
-            expect(h.instances[0].terminated).toBe(1);
+            expect(h.events.filter((event) => event.startsWith("delete:"))).toHaveLength(0);
         });
     }
 
-    test("cancelling an active encode and a queued job preserves the following job", async () => {
+    test("cancelling an active encode immediately terminates the stuck worker and unblocks the following job", async () => {
         const h = videoHarness();
-        const blocked = h.blockExec();
+        h.blockExec();
         const activeController = new AbortController();
         const queuedController = new AbortController();
         const active = h.api.trimVideoSegment({ storageKey: "1" }, range, undefined, undefined, activeController.signal);
@@ -317,16 +339,71 @@ describe("shared FFmpeg task lifetime", () => {
         const following = h.api.trimVideoSegment({ storageKey: "3" }, range);
         activeController.abort();
         queuedController.abort();
-        h.timers.advance(90_000);
-        expect(h.instances[0].terminated).toBe(0);
-        expect(h.events.filter((event) => event.startsWith("write:"))).toHaveLength(1);
-        blocked.resolve();
+        // Do not resolve the hung exec: abort must terminate worker 0 immediately and run job 3 on worker 1.
         expect(await activeRejected).toMatchObject({ name: "AbortError" });
         expect(await queuedRejected).toMatchObject({ name: "AbortError" });
+        expect(h.instances[0].terminated).toBe(1);
         expect([...new Uint8Array(await (await following).arrayBuffer())]).toEqual([3]);
+        expect(h.instances).toHaveLength(2);
         expect(h.events.filter((event) => event.startsWith("exec:"))).toHaveLength(2);
-        expect(h.instances[0].files.size).toBe(0);
+        expect(h.instances[1].files.size).toBe(0);
         h.timers.advance(30_000);
+        expect(h.instances[1].terminated).toBe(1);
+    });
+
+    test("watchdog timeout terminates a hung segment or transcode worker without deleteFile deadlock", async () => {
+        const h = videoHarness();
+        h.blockExec();
+        h.blockDelete();
+        const hung = h.api.transcodeVideoToMp4(new Blob([new Uint8Array([1])]), { duration: 6 });
+        const hungRejected = hung.catch((error: unknown) => error);
+        const next = h.api.trimVideoSegment({ storageKey: "4" }, range);
+        await settle();
+        // Transcode timeout for 6s is 180s + 15s watchdog slack = 195s.
+        h.timers.advance(195_000);
+        expect(await hungRejected).toMatchObject({ message: expect.stringContaining("视频转码超时") });
+        expect(h.instances[0].terminated).toBe(1);
+        expect(h.events.filter((event) => event.startsWith("delete:"))).toHaveLength(0);
+        await settle();
+        // Clear hung delete gate before completing job 2 so it finishes normally, or let 5s cleanup fallback run.
+        h.timers.advance(5_000);
+        expect([...new Uint8Array(await (await next).arrayBuffer())]).toEqual([4]);
+        expect(h.instances).toHaveLength(2);
+        expect(h.instances[1].terminated).toBe(1);
+    });
+
+    test("mergeVideos passes fetch signal, re-encode flags, and immediately aborts during exec", async () => {
+        const h = videoHarness();
+        h.setExecExitCodes(1, 0);
+        const controller = new AbortController();
+        const merged = await h.api.mergeVideos(
+            [
+                { id: "a", url: "/a.mp4" },
+                { id: "b", url: "/b.mp4" },
+            ],
+            undefined,
+            controller.signal,
+        );
+        expect([...new Uint8Array(await merged.arrayBuffer())]).toEqual([7]);
+        expect(h.fetchCalls).toHaveLength(2);
+        expect(h.fetchCalls.every((call) => Boolean(call.signal))).toBe(true);
+        expect(h.execCalls).toHaveLength(2);
+        expect(h.execCalls[1]).toEqual(expect.arrayContaining(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1"]));
+
+        h.blockExec();
+        const abortMerge = new AbortController();
+        const pending = h.api.mergeVideos(
+            [
+                { id: "a", storageKey: "1" },
+                { id: "b", storageKey: "2" },
+            ],
+            undefined,
+            abortMerge.signal,
+        );
+        const pendingRejected = pending.catch((error: unknown) => error);
+        await settle();
+        abortMerge.abort();
+        expect(await pendingRejected).toMatchObject({ name: "AbortError" });
         expect(h.instances[0].terminated).toBe(1);
     });
 

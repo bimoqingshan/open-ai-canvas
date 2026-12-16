@@ -140,11 +140,15 @@ func normalizedCustomRelayPath(value string) (string, error) {
 }
 
 func enforceRateLimit(c *gin.Context, key string, limit int, window time.Duration) bool {
-	if runtimeService == nil {
+	return enforceServiceRateLimit(c, runtimeService, key, limit, window)
+}
+
+func enforceServiceRateLimit(c *gin.Context, svc *service.Service, key string, limit int, window time.Duration) bool {
+	if svc == nil {
 		fail(c, http.StatusServiceUnavailable, errors.New("请求协调器尚未初始化"))
 		return false
 	}
-	allowed, err := runtimeService.AllowRequest(c.Request.Context(), key, limit, window)
+	allowed, err := svc.AllowRequest(c.Request.Context(), key, limit, window)
 	if err != nil {
 		fail(c, http.StatusServiceUnavailable, errors.New("请求协调服务暂时不可用"))
 		return false
@@ -152,7 +156,7 @@ func enforceRateLimit(c *gin.Context, key string, limit int, window time.Duratio
 	if allowed {
 		return true
 	}
-	wait := runtimeService.RequestRetryAfter(c.Request.Context(), key, window)
+	wait := svc.RequestRetryAfter(c.Request.Context(), key, window)
 	seconds := max(1, int((wait+time.Second-1)/time.Second))
 	c.Header("Retry-After", strconv.Itoa(seconds))
 	failService(c, service.RateLimited(fmt.Sprintf("请求次数已达上限，请在 %d 秒后重试", seconds)))
@@ -296,6 +300,45 @@ func channelAllowsModel(channel *model.ModelChannel, requested string) bool {
 		}
 	}
 	return false
+}
+
+// validateProxyMultipartParams 拒绝包含重复 model / seconds / duration 字段的 multipart 表单，
+// 避免网关取首值鉴权计费而上游取末值执行导致的参数混淆绕过。
+func validateProxyMultipartParams(contentType string, body []byte) error {
+	mediaType, params, _ := mime.ParseMediaType(contentType)
+	if !strings.HasPrefix(mediaType, "multipart/") {
+		return nil
+	}
+	boundary := params["boundary"]
+	if boundary == "" {
+		return nil
+	}
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	modelSeen := 0
+	durationSeen := 0
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return nil
+		}
+		name := part.FormName()
+		_ = part.Close()
+		switch name {
+		case "model":
+			modelSeen++
+			if modelSeen > 1 {
+				return errors.New("请求表单包含重复的 model 参数")
+			}
+		case "seconds", "duration":
+			durationSeen++
+			if durationSeen > 1 {
+				return errors.New("请求表单包含重复的视频时长参数")
+			}
+		}
+	}
 }
 
 func proxyRequestModel(contentType string, body []byte) string {

@@ -218,11 +218,8 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 		}
 	}
 
-	// EventID 必须包含 state，防止先到达的非支付成功回调占满幂等键导致后续 state=1 回调被丢弃。
-	eventID := orderNo + ":" + state
-	if platformOrderNo != "" {
-		eventID = platformOrderNo + ":" + state
-	}
+	// EventID 仅由已签名字段（orderNo + state + amount）构成，防止重放篡改未签名的 platformOrderNo 导致通知表无限膨胀。
+	eventID := orderNo + ":" + state + ":" + amountStr
 
 	return Notification{
 		EventID: eventID,

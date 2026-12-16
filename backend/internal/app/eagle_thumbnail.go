@@ -38,11 +38,11 @@ func (s *Service) OpenEagleItemThumbnail(rawBaseURL string, itemID string) (*Eag
 	}
 	thumbnailPath = filepath.Clean(filepath.FromSlash(thumbnailPath))
 	itemDir := filepath.Join(filepath.Clean(filepath.FromSlash(library.LibraryPath)), "images", itemID+".info")
-	rel, err := filepath.Rel(itemDir, thumbnailPath)
-	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+	safePath, err := resolveEagleSafePath(itemDir, thumbnailPath)
+	if err != nil {
 		return nil, errors.New("Eagle 缩略图路径不在当前素材库内")
 	}
-	file, err := os.Open(thumbnailPath)
+	file, err := os.Open(safePath)
 	if err != nil {
 		return nil, errors.New("无法读取 Eagle 缩略图")
 	}

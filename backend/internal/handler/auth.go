@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,6 +141,11 @@ func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if !enforceRateLimit(c, "login:"+c.ClientIP()+":"+subject, policy.Request.LoginAccountPerTenMinutes, 10*time.Minute) {
 			return
 		}
+		// 补充不绑定 IP 的全局按账号限流，防止分布式换 IP 撞库绕过单 IP 阈值。
+		accountGlobalLimit := max(policy.Request.LoginAccountPerTenMinutes*3, 20)
+		if !enforceRateLimit(c, "login-account:"+subject, accountGlobalLimit, 10*time.Minute) {
+			return
+		}
 		req.LoginContext = loginRequestContext(c)
 		req.Context = c.Request.Context()
 		c.Set("login_audit_handled", true)
@@ -152,6 +158,12 @@ func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"user": result.User})
 	})
 	r.GET("/auth/linuxdo/start", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Referrer-Policy", "no-referrer")
+		if c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+			failService(c, service.Forbidden("请从登录页发起 Linux.do 登录"))
+			return
+		}
 		if !enforceRateLimit(c, "linuxdo-start:"+c.ClientIP(), 20, 10*time.Minute) {
 			return
 		}
@@ -160,6 +172,11 @@ func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if err != nil {
 			failService(c, err)
 			return
+		}
+		if parsedTarget, parseErr := url.Parse(target); parseErr == nil {
+			if state := strings.TrimSpace(parsedTarget.Query().Get("state")); state != "" {
+				setLinuxDOStateCookie(c, state, 600)
+			}
 		}
 		c.Redirect(http.StatusFound, target)
 	})
@@ -232,10 +249,21 @@ func RegisterOAuthCallbackRoutes(r gin.IRoutes, svc *service.Service) {
 
 func linuxDOCallbackHandler(svc *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Referrer-Policy", "no-referrer")
 		if !enforceRateLimit(c, "linuxdo-callback:"+c.ClientIP(), 30, 10*time.Minute) {
 			return
 		}
-		reauthentication, stateErr := svc.LinuxDOReauthenticationState(c.Query("state"))
+		state := strings.TrimSpace(c.Query("state"))
+		if cookie, cookieErr := c.Request.Cookie(linuxdoStateCookie); cookieErr != nil || state == "" || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
+			if err := svc.RecordRejectedLogin("linuxdo", loginRequestContext(c), 400); err != nil {
+				log.Printf("OAuth rejected login audit write failed: error=%v", err)
+			}
+			c.Redirect(http.StatusFound, "/login?oauth_error="+url.QueryEscape("登录状态与当前浏览器不匹配，请重新发起登录"))
+			return
+		}
+		setLinuxDOStateCookie(c, "", -1)
+		reauthentication, stateErr := svc.LinuxDOReauthenticationState(state)
 		if stateErr != nil {
 			if err := svc.RecordRejectedLogin("linuxdo", loginRequestContext(c), 400); err != nil {
 				log.Printf("OAuth rejected login audit write failed: error=%v", err)
@@ -363,6 +391,10 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, policy.Request.SystemRelayRequestMB<<20)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := validateProxyMultipartParams(c.GetHeader("Content-Type"), body); err != nil {
 		fail(c, http.StatusBadRequest, err)
 		return
 	}
@@ -690,6 +722,21 @@ func setSessionCookie(c *gin.Context, value string, maxAge int) {
 	secure := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     service.SessionCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+	})
+}
+
+const linuxdoStateCookie = "yingce-linuxdo-oauth-state"
+
+func setLinuxDOStateCookie(c *gin.Context, value string, maxAge int) {
+	secure := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     linuxdoStateCookie,
 		Value:    value,
 		Path:     "/",
 		MaxAge:   maxAge,

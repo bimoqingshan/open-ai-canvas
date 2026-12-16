@@ -340,34 +340,49 @@ async function run() {
   });
 
   let runtimeError = null;
-  // 事件链串行执行。已有一次快照在排队时，它执行时读到的已是最新文件，
-  // 不必为每条新条目再整份上传一次。
+  let eventChainError = null;
+  // 事件链串行执行，但单条 /event 瞬时失败不能毒化整条 Promise 链或触发未捕获 Rejection 崩进程。
+  // 已有一次快照在排队时，它执行时读到的已是最新文件，不必为每条新条目再整份上传一次。
   let snapshotQueued = false;
+  let lastSnapshotAt = 0;
   const enqueueEvent = (payload) => {
-    const pending = eventChain.current.then(() => bridge(request, "/event", payload));
+    const pending = eventChain.current
+      .catch(() => undefined)
+      .then(() => bridge(request, "/event", payload))
+      .catch((error) => {
+        if (!eventChainError) eventChainError = error;
+      });
     eventChain.current = pending;
     return pending;
   };
-  const enqueueSessionSnapshot = () => {
+  const enqueueSessionSnapshot = (force = false) => {
     if (snapshotQueued) return;
+    const now = Date.now();
+    if (!force && lastSnapshotAt > 0 && now - lastSnapshotAt < 1000) return;
     snapshotQueued = true;
-    eventChain.current = eventChain.current.then(async () => {
-      snapshotQueued = false;
-      const sessionFile = sessionManager.getSessionFile();
-      if (!sessionFile) return;
-      let sessionJSONL;
-      try {
-        sessionJSONL = await readFile(sessionFile, "utf8");
-      } catch (error) {
-        if (error?.code === "ENOENT") return;
-        throw error;
-      }
-      return bridge(request, "/event", {
-        type: "session_snapshot",
-        sessionJSONL,
-        contextUsage: session.getContextUsage(),
+    eventChain.current = eventChain.current
+      .catch(() => undefined)
+      .then(async () => {
+        snapshotQueued = false;
+        const sessionFile = sessionManager.getSessionFile();
+        if (!sessionFile) return;
+        let sessionJSONL;
+        try {
+          sessionJSONL = await readFile(sessionFile, "utf8");
+        } catch (error) {
+          if (error?.code === "ENOENT") return;
+          throw error;
+        }
+        lastSnapshotAt = Date.now();
+        return bridge(request, "/event", {
+          type: "session_snapshot",
+          sessionJSONL,
+          contextUsage: session.getContextUsage(),
+        });
+      })
+      .catch((error) => {
+        if (!eventChainError) eventChainError = error;
       });
-    });
   };
 
   session.subscribe((event) => {
@@ -492,7 +507,7 @@ async function run() {
       if (event.type === "compaction_start") activeCompaction = { id: crypto.randomUUID(), phase: "summarizing" };
       const compaction = activeCompaction;
       if (event.type === "compaction_end" && compaction) compaction.phase = "closing";
-      if (event.type === "compaction_end") enqueueSessionSnapshot();
+      if (event.type === "compaction_end") enqueueSessionSnapshot(true);
       const eventDelivery = enqueueEvent({
         type: event.type,
         compactionId: compaction?.id,
@@ -525,14 +540,24 @@ async function run() {
       if (!pausedForApproval) throw error;
     }
     await eventChain.current;
+    if (eventChainError && !pausedForApproval) throw eventChainError;
     if (runtimeError && !pausedForApproval) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
-    const sessionJSONL = await readFile(sessionFile, "utf8");
-    await bridge(request, "/event", {
-      type: "session_snapshot",
-      sessionJSONL,
-      contextUsage: session.getContextUsage(),
-    });
+    let sessionJSONL = "";
+    if (sessionFile) {
+      try {
+        sessionJSONL = await readFile(sessionFile, "utf8");
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+      }
+    }
+    if (sessionJSONL) {
+      await bridge(request, "/event", {
+        type: "session_snapshot",
+        sessionJSONL,
+        contextUsage: session.getContextUsage(),
+      });
+    }
     emit("settled", {
       contextUsage: session.getContextUsage(),
       sessionFile,

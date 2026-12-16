@@ -253,7 +253,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const cloudHistoryCanvasId = useGlobalAgentStore((state) => (state.canvas?.hasCloudRevision ? state.canvas.canvasId : undefined));
     const domainProjectId = useGlobalAgentStore((state) => state.canvas?.domainProjectId);
     const nodeCount = useGlobalAgentStore((state) => state.canvas?.nodeCount ?? 0);
-    const references = useGlobalAgentStore((state) => state.canvas?.references ?? EMPTY_REFERENCES);
+    const references = useGlobalAgentStore((state) => (state.open ? (state.canvas?.references ?? EMPTY_REFERENCES) : EMPTY_REFERENCES));
     const canvasPrefillRequest = useGlobalAgentStore((state) => state.canvas?.prefillRequest ?? null);
     const pageContext = useGlobalAgentStore((state) => (state.canvas ? undefined : state.page?.context));
     const pageLabel = useGlobalAgentStore((state) => (state.canvas ? "" : state.page?.label || ""));
@@ -520,7 +520,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         () => null,
     );
     const otherAgentRunning = Boolean(canvasAgent && canvasAgent.runId !== run?.id);
-    const observesCloudHistory = open || Boolean(canvasId) || running || busy || outbox.items.length > 0;
+    const observesCloudHistory = open || running || busy || otherAgentRunning || outbox.items.length > 0;
     const cloudLiveState = useRef({ activeConversationId, run, prompt, messages, busy, running, approvalSubmitting, canvasId, pendingHydrated, outboxCount: outbox.items.length });
     cloudLiveState.current = { activeConversationId, run, prompt, messages, busy, running, approvalSubmitting, canvasId, pendingHydrated, outboxCount: outbox.items.length };
     const canvasCloudConversation = useMemo(() => canvasCloudAgentConversation(conversations, canvasId, canvasAgent?.runId), [conversations, canvasId, canvasAgent?.runId]);

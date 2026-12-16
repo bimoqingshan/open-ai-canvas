@@ -41,6 +41,21 @@ func (r *Repository) LatestEcommerceAgentRunByProject(userID, projectID string) 
 	return &run, err
 }
 
+func (r *Repository) EcommerceAgentRunCancelRequested(userID, id string) (bool, error) {
+	var cancelRequested bool
+	err := r.db.Model(&model.EcommerceAgentRun{}).
+		Select("cancel_requested").
+		Where("user_id = ? AND id = ?", userID, id).
+		Scan(&cancelRequested).Error
+	return cancelRequested, err
+}
+
+func (r *Repository) TouchEcommerceAgentRun(userID, id string) error {
+	return r.db.Model(&model.EcommerceAgentRun{}).
+		Where("user_id = ? AND id = ? AND status = ?", userID, id, "running").
+		Update("updated_at", time.Now()).Error
+}
+
 func (r *Repository) RequestEcommerceAgentCancel(userID, id string) error {
 	res := r.db.Model(&model.EcommerceAgentRun{}).Where("user_id = ? AND id = ? AND status = ?", userID, id, "running").Update("cancel_requested", true)
 	return res.Error
@@ -83,10 +98,15 @@ func (r *Repository) SaveEcommerceAgentPage(userID string, page *model.Ecommerce
 		if run.Status != "running" {
 			return ErrTaskStateConflict
 		}
-		return tx.Clauses(clause.OnConflict{
+		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "run_id"}, {Name: "index"}},
 			DoUpdates: clause.AssignmentColumns([]string{"role", "title", "headline", "prompt", "url", "status", "error", "ratio", "need_text", "latency_ms", "updated_at"}),
-		}).Create(page).Error
+		}).Create(page).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.EcommerceAgentRun{}).
+			Where("user_id = ? AND id = ? AND status = ?", userID, page.RunID, "running").
+			Update("updated_at", time.Now()).Error
 	})
 }
 

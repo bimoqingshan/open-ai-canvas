@@ -22,6 +22,12 @@ function isHlsSource(url: string) {
     return /\.m3u8(?:$|[?#])/i.test(url);
 }
 
+function isIgnorablePlayError(error: unknown) {
+    if (!error || typeof error !== "object") return false;
+    const name = (error as { name?: unknown }).name;
+    return name === "AbortError" || name === "NotAllowedError";
+}
+
 function formatTime(value: number) {
     if (!Number.isFinite(value) || value < 0) return "00:00";
     const seconds = Math.floor(value);
@@ -37,6 +43,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     const handledPlayRequestRef = useRef(0);
     const failedSourcesRef = useRef(new Set<string>());
     const [activeSourceUrl, setActiveSourceUrl] = useState("");
+    const [readySourceUrl, setReadySourceUrl] = useState("");
     const [selectedMode, setSelectedMode] = useState<"auto" | string>("auto");
     const [measuredBandwidthMbps, setMeasuredBandwidthMbps] = useState<number | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
@@ -85,6 +92,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
         if (!video || !activeSourceUrl) return;
         let cancelled = false;
         let hls: HlsType | null = null;
+        setReadySourceUrl("");
         const restore = () => {
             const { time, playing: wasPlaying } = restoreRef.current;
             if (time > 0 && Number.isFinite(video.duration)) video.currentTime = Math.min(time, video.duration);
@@ -99,6 +107,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
                     if (!Hls.isSupported()) {
                         video.src = activeSourceUrl;
                         video.load();
+                        setReadySourceUrl(activeSourceUrl);
                         return;
                     }
                     video.removeAttribute("src");
@@ -122,8 +131,13 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
                     hls.on(Hls.Events.ERROR, (_event, data) => {
                         if (data.fatal) fallbackToAvailableSource();
                     });
+                    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                        if (!cancelled) setReadySourceUrl(activeSourceUrl);
+                    });
                     hls.attachMedia(video);
-                    hls.on(Hls.Events.MEDIA_ATTACHED, () => hls?.loadSource(activeSourceUrl));
+                    hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+                        if (!cancelled) hls?.loadSource(activeSourceUrl);
+                    });
                 })
                 .catch(() => {
                     if (!cancelled) fallbackToAvailableSource();
@@ -131,11 +145,15 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
         } else {
             video.src = activeSourceUrl;
             video.load();
+            setReadySourceUrl(activeSourceUrl);
         }
         return () => {
             cancelled = true;
             video.removeEventListener("loadedmetadata", restore);
             hls?.destroy();
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
         };
     }, [activeSourceUrl, fallbackToAvailableSource, retryToken]);
 
@@ -148,6 +166,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
         setPlaybackUnavailable(false);
         setMeasuredBandwidthMbps(null);
         setActiveSourceUrl("");
+        setReadySourceUrl("");
         setSelectedMode("auto");
         videoAspectRatioRef.current = 16 / 9;
         setVideoAspectRatio(16 / 9);
@@ -211,7 +230,18 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
         }
     }, [activeSourceUrl, src]);
 
-    useEffect(() => () => probeControllerRef.current?.abort(), []);
+    useEffect(
+        () => () => {
+            probeControllerRef.current?.abort();
+            const video = videoRef.current;
+            if (video) {
+                video.pause();
+                video.removeAttribute("src");
+                video.load();
+            }
+        },
+        [],
+    );
 
     useEffect(() => {
         const handleFullscreenChange = () => setFullscreen(document.fullscreenElement === containerRef.current);
@@ -220,13 +250,15 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     }, []);
 
     useEffect(() => {
-        if (playRequest <= 0 || playRequest <= handledPlayRequestRef.current || !activeSourceUrl || !videoRef.current) return;
+        if (playRequest <= 0 || playRequest <= handledPlayRequestRef.current || !activeSourceUrl || readySourceUrl !== activeSourceUrl || !videoRef.current) return;
         handledPlayRequestRef.current = playRequest;
         void videoRef.current
             .play()
             .then(() => setPlaybackUnavailable(false))
-            .catch(() => setPlaybackUnavailable(true));
-    }, [activeSourceUrl, playRequest]);
+            .catch((error) => {
+                if (!isIgnorablePlayError(error)) setPlaybackUnavailable(true);
+            });
+    }, [activeSourceUrl, playRequest, readySourceUrl]);
 
     const togglePlay = () => {
         const video = videoRef.current;
@@ -235,7 +267,9 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
             void video
                 .play()
                 .then(() => setPlaybackUnavailable(false))
-                .catch(() => setPlaybackUnavailable(true));
+                .catch((error) => {
+                    if (!isIgnorablePlayError(error)) setPlaybackUnavailable(true);
+                });
         else video.pause();
     };
 
