@@ -80,6 +80,8 @@ export type ArkPrivateAssetSync = {
     status: "active" | string;
 };
 
+export type ResourceUploadPurpose = "resource" | "community_work_video";
+
 export type ResourceUploadMeta = {
     width?: number;
     height?: number;
@@ -87,6 +89,8 @@ export type ResourceUploadMeta = {
     fileName?: string;
     idempotencyKey?: string;
     expectedUserId?: string;
+    purpose?: ResourceUploadPurpose;
+    canvasProjectId?: string;
     signal?: AbortSignal;
 };
 
@@ -265,17 +269,43 @@ export function isResourceUrl(url?: string) {
     return path.startsWith(`${base}/resources/`) && path.endsWith("/file");
 }
 
-// 超过该阈值（与后端单请求 multipart 上限 50MB 一致）的本地媒体走分片上传，避免大视频导入失败。
-const CHUNK_UPLOAD_THRESHOLD = 50 << 20;
+// 超过 2MB 或社区作品视频走会话上传（对象存储支持时优先浏览器直传 S3，不绕经服务端跨洋中转；不支持时自动回落服务端分片）。
+const DIRECT_SESSION_THRESHOLD = 2 << 20;
 const CHUNK_UPLOAD_RETRIES = 2;
+const DIRECT_PART_RETRIES = 3;
+
+type DirectUploadPlanResponse = {
+    multipart: boolean;
+    partSize: number;
+    partCount: number;
+    concurrency: number;
+    putUrl?: string;
+    partUrls?: string[];
+    contentType?: string;
+};
+
+type UploadSessionResponse = {
+    uploadId: string;
+    mode?: "direct-s3" | "server-chunks";
+    chunkSize: number;
+    chunkCount: number;
+    direct?: DirectUploadPlanResponse;
+};
+
+class DirectUploadFallbackError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "DirectUploadFallbackError";
+    }
+}
 
 export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "audio" | "file", meta?: ResourceUploadMeta, onProgress?: (uploadedBytes: number, totalBytes: number) => void): Promise<RemoteResource> {
     const name = meta?.fileName || (file instanceof File ? file.name : `${kind}.${extensionFromMime(file.type, kind)}`);
-    // 分片与 multipart 两条路径的失败都要归一成 ResourceUploadError，
+    // 会话直传 / 分片与 multipart 路径的失败统一归一成 ResourceUploadError，
     // 否则调用方只能靠文案猜测该重试还是该报错。
     try {
-        if (file.size > CHUNK_UPLOAD_THRESHOLD) {
-            const resource = await uploadFileInChunks(file, name, kind, meta, onProgress);
+        if (meta?.purpose === "community_work_video" || file.size > DIRECT_SESSION_THRESHOLD) {
+            const resource = await uploadFileViaSession(file, name, kind, meta, onProgress);
             resourceCache.set(resourceCacheKey(resource.id), resource);
             return resource;
         }
@@ -300,43 +330,211 @@ export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "
     }
 }
 
-// 分片上传：POST 开始会话 → 逐片 PUT 原始二进制（每片 8MB）→ POST 合并落库。
-// 单请求体积小、可断点续传/失败重试；单文件不再受 50MB 限制（仅日/总量配额约束）。
-async function uploadFileInChunks(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
-    // 片级失败通常意味着会话过期/网络抖动：整体重开一次会话重传（整传重试）。
+async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    let directPreferred = true;
     for (let attempt = 0; attempt < CHUNK_UPLOAD_RETRIES; attempt++) {
         try {
-            return await runChunkedUpload(file, name, kind, meta, onProgress);
+            return await runUploadSession(file, name, kind, meta, directPreferred, onProgress);
         } catch (error) {
             if (meta?.signal?.aborted || (meta?.expectedUserId && meta.expectedUserId !== getActiveUserScope())) throw error;
+            if (error instanceof DirectUploadFallbackError && directPreferred) {
+                // 浏览器直传被 CORS 或客户端网络策略拦截时，立刻降级走服务端分片上传。
+                directPreferred = false;
+                attempt -= 1;
+                continue;
+            }
+            if (error instanceof ApiError && error.status !== undefined && !error.retryable) throw error;
             if (attempt === CHUNK_UPLOAD_RETRIES - 1) throw error;
         }
     }
     throw new Error("上传失败");
 }
 
-async function runChunkedUpload(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
-    const session = await http.post<{ uploadId: string; chunkSize: number; chunkCount: number }>(
+async function abortUploadSession(uploadId: string, meta?: ResourceUploadMeta) {
+    try {
+        await http.delete(`/resources/uploads/${encodeURIComponent(uploadId)}`, {
+            headers: meta?.expectedUserId ? { "X-Canvas-Expected-User": meta.expectedUserId } : undefined,
+            timeout: 10_000,
+        });
+    } catch {
+        // 取消清理失败不覆盖原始上传异常。
+    }
+}
+
+async function runUploadSession(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, directPreferred: boolean, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    const session = await http.post<UploadSessionResponse>(
         "/resources/uploads",
-        { fileName: name, kind, size: file.size, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs },
+        {
+            fileName: name,
+            kind,
+            mimeType: file.type || undefined,
+            size: file.size,
+            width: meta?.width,
+            height: meta?.height,
+            durationMs: meta?.durationMs,
+            purpose: meta?.purpose,
+            canvasProjectId: meta?.canvasProjectId,
+            directPreferred,
+        },
         scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)),
     );
-    for (let index = 0; index < session.chunkCount; index++) {
-        const start = index * session.chunkSize;
-        const end = Math.min(file.size, start + session.chunkSize);
-        const blob = file.slice(start, end);
-        // raw 二进制直传，与后端按裸 body 逐片落盘对齐。
-        await http.put<{ index: number }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/chunks/${index}`, blob, {
-            ...scopedUploadConfig(meta),
-            timeout: uploadTimeoutMs(blob.size),
-            headers: { ...scopedUploadConfig(meta).headers, "Content-Type": "application/octet-stream" },
-            onUploadProgress: onProgress ? ({ loaded }) => onProgress(start + Math.min(loaded, blob.size), file.size) : undefined,
-        });
-        onProgress?.(Math.min(end, file.size), file.size);
+
+    if (session.mode === "direct-s3" && session.direct) {
+        return await runDirectS3Session(session.uploadId, session.direct, file, meta, onProgress);
     }
-    // 合并时后端要把整份文件写入存储（对象存储为同步上传），超时按整份大小计算。
-    const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/complete`, undefined, { ...scopedUploadConfig(meta), timeout: uploadTimeoutMs(file.size) });
-    return complete.resource;
+
+    try {
+        for (let index = 0; index < session.chunkCount; index++) {
+            const start = index * session.chunkSize;
+            const end = Math.min(file.size, start + session.chunkSize);
+            const blob = file.slice(start, end);
+            // raw 二进制直传，与后端按裸 body 逐片落盘对齐。
+            await http.put<{ index: number }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/chunks/${index}`, blob, {
+                ...scopedUploadConfig(meta),
+                timeout: uploadTimeoutMs(blob.size),
+                headers: { ...scopedUploadConfig(meta).headers, "Content-Type": "application/octet-stream" },
+                onUploadProgress: onProgress ? ({ loaded }) => onProgress(start + Math.min(loaded, blob.size), file.size) : undefined,
+            });
+            onProgress?.(Math.min(end, file.size), file.size);
+        }
+        // 合并时后端要把整份文件写入存储（对象存储为同步上传），超时按整份大小计算。
+        const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/complete`, undefined, {
+            ...scopedUploadConfig(meta),
+            timeout: uploadTimeoutMs(file.size),
+        });
+        return complete.resource;
+    } catch (error) {
+        void abortUploadSession(session.uploadId, meta);
+        throw error;
+    }
+}
+
+async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResponse, file: Blob, meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    try {
+        if (!direct.multipart && direct.putUrl) {
+            await putBlobDirectWithRetry(direct.putUrl, file, direct.contentType || file.type || "application/octet-stream", true, meta?.signal, (loaded) => onProgress?.(Math.min(Math.max(0, file.size - 1), loaded), file.size));
+            const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(uploadId)}/complete`, {}, { ...scopedUploadConfig(meta), timeout: 60_000 });
+            onProgress?.(file.size, file.size);
+            return complete.resource;
+        }
+
+        const partUrls = direct.partUrls || [];
+        if (!partUrls.length) {
+            throw new DirectUploadFallbackError("对象存储未返回分片直传地址");
+        }
+        const partLoaded = new Array<number>(partUrls.length).fill(0);
+        const completedParts = new Array<{ partNumber: number; etag: string }>(partUrls.length);
+        const reportProgress = () => {
+            if (!onProgress) return;
+            const totalLoaded = partLoaded.reduce((sum, value) => sum + value, 0);
+            onProgress(Math.min(Math.max(0, file.size - 1), totalLoaded), file.size);
+        };
+
+        const uploadSinglePart = async (index: number) => {
+            const start = index * direct.partSize;
+            const end = Math.min(file.size, start + direct.partSize);
+            const chunk = file.slice(start, end);
+            const etag = await putBlobDirectWithRetry(partUrls[index], chunk, undefined, index === 0, meta?.signal, (loaded) => {
+                partLoaded[index] = Math.min(chunk.size, loaded);
+                reportProgress();
+            });
+            if (!etag) {
+                if (index === 0) throw new DirectUploadFallbackError("对象存储直传未暴露 ETag 响应头");
+                throw new Error(`分片 ${index + 1} 缺少 ETag`);
+            }
+            partLoaded[index] = chunk.size;
+            reportProgress();
+            completedParts[index] = { partNumber: index + 1, etag };
+        };
+
+        // 先探测第 0 片（若目标桶未开 CORS，立刻触发降级，不浪费并发请求），随后并发上传剩余分片。
+        await uploadSinglePart(0);
+        if (partUrls.length > 1) {
+            let cursor = 1;
+            const workers = Math.max(1, Math.min(direct.concurrency || 3, partUrls.length - 1));
+            await Promise.all(
+                Array.from({ length: workers }, async () => {
+                    while (cursor < partUrls.length) {
+                        const nextIndex = cursor;
+                        cursor += 1;
+                        if (meta?.signal?.aborted) throw new DOMException("上传已取消", "AbortError");
+                        await uploadSinglePart(nextIndex);
+                    }
+                }),
+            );
+        }
+
+        const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(uploadId)}/complete`, { parts: completedParts }, { ...scopedUploadConfig(meta), timeout: 60_000 });
+        onProgress?.(file.size, file.size);
+        return complete.resource;
+    } catch (error) {
+        void abortUploadSession(uploadId, meta);
+        throw error;
+    }
+}
+
+async function putBlobDirectWithRetry(url: string, blob: Blob, contentType: string | undefined, allowFallbackOnNetworkError: boolean, signal: AbortSignal | undefined, onProgress: (loadedBytes: number) => void) {
+    const maxAttempts = allowFallbackOnNetworkError ? 2 : DIRECT_PART_RETRIES;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            return await putBlobDirectXHR(url, blob, contentType, signal, onProgress);
+        } catch (error) {
+            if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+            if (error instanceof DirectUploadFallbackError && allowFallbackOnNetworkError) throw error;
+            if (attempt === maxAttempts - 1) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+        }
+    }
+    throw new Error("对象存储直传失败");
+}
+
+function putBlobDirectXHR(url: string, blob: Blob, contentType: string | undefined, signal: AbortSignal | undefined, onProgress: (loadedBytes: number) => void): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new DOMException("上传已取消", "AbortError"));
+            return;
+        }
+        const xhr = new XMLHttpRequest();
+        let bytesUploaded = 0;
+        const onAbort = () => xhr.abort();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        const cleanup = () => signal?.removeEventListener("abort", onAbort);
+
+        xhr.open("PUT", url, true);
+        xhr.timeout = uploadTimeoutMs(blob.size);
+        if (contentType) xhr.setRequestHeader("Content-Type", contentType);
+        xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) {
+                bytesUploaded = event.loaded;
+                onProgress(event.loaded);
+            }
+        };
+        xhr.onload = () => {
+            cleanup();
+            if (xhr.status >= 200 && xhr.status < 300) {
+                resolve((xhr.getResponseHeader("ETag") || "").trim());
+                return;
+            }
+            reject(new Error(`对象存储直传失败（HTTP ${xhr.status}）`));
+        };
+        xhr.onerror = () => {
+            cleanup();
+            if (bytesUploaded === 0) {
+                reject(new DirectUploadFallbackError("浏览器直传对象存储被拦截或网络不可达"));
+                return;
+            }
+            reject(new Error("对象存储直传网络中断，请重试"));
+        };
+        xhr.ontimeout = () => {
+            cleanup();
+            reject(new Error("对象存储分片上传超时，请重试"));
+        };
+        xhr.onabort = () => {
+            cleanup();
+            reject(new DOMException("上传已取消", "AbortError"));
+        };
+        xhr.send(blob);
+    });
 }
 
 // 失败分类直接复用 request() 已经算好的 ApiError.retryable（408/425/429/5xx 可重试），

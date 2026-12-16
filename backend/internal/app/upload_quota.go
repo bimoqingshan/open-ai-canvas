@@ -58,7 +58,7 @@ func uploadReservationError(err error) error {
 	if errors.Is(err, repository.ErrUploadStorageLimit) {
 		return StorageCapacityExceeded("账号文件容量不足，请清理素材或购买存储空间")
 	}
-	if errors.Is(err, repository.ErrDailyUploadLimitExceeded) {
+	if errors.Is(err, repository.ErrDailyUploadLimitExceeded) || errors.Is(err, repository.ErrCommunityDailyUploadLimitExceeded) {
 		return QuotaExceeded(err.Error())
 	}
 	if errors.Is(err, repository.ErrUploadReservationExpired) {

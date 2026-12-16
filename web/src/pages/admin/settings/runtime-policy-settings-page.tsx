@@ -23,7 +23,9 @@ type PolicySectionDefinition = {
 };
 
 const resourceFields: PolicyField[] = [
-    { group: "resource", name: "resourceUploadMB", label: "普通资源单文件", extra: "素材上传和远程导入的单文件业务上限。", unit: "MB", max: 999 },
+    { group: "resource", name: "resourceUploadMB", label: "普通资源单文件", extra: "画布素材上传、作品封面和远程导入的单文件上限。", unit: "MB", max: 999 },
+    { group: "resource", name: "communityWorkVideoUploadMB", label: "社区作品视频单文件", extra: "发布社区作品时上传作品视频的独立单文件上限，与普通素材上传分离。", unit: "MB", max: 2_048 },
+    { group: "resource", name: "communityWorkDailyUploadMB", label: "社区作品每日上传量", extra: "单账号按 UTC 自然日通过社区发布通道允许上传的视频总量上限（同时受账号每日总量和文件总容量约束）。", unit: "MB", max: 999_999 },
     { group: "resource", name: "generatedFileMB", label: "单个生成资源", extra: "上游生成响应和落库资源的单文件上限。", unit: "MB", max: 999 },
     { group: "resource", name: "dailyUploadMB", label: "每日上传总量", extra: "按 UTC 自然日累计资源与附件上传。", unit: "MB", max: 999_999 },
     { group: "resource", name: "storedFileGB", label: "账号文件总量", extra: "资源文件与 Agent 会话附件合计。", unit: "GB", max: 999 },
@@ -109,6 +111,7 @@ const agentFields: PolicyField[] = [
 const rateFields: PolicyField[] = [
     { group: "request", name: "taskCreatePerMinute", label: "任务创建", extra: "每账号每分钟允许创建的任务数。", unit: "次/分钟", max: 999_999 },
     { group: "request", name: "resourceUploadPerMinute", label: "资源上传", extra: "每账号每分钟上传资源的次数。", unit: "次/分钟", max: 999_999 },
+    { group: "request", name: "communityWorkUploadPerDay", label: "社区作品每日上传次数", extra: "单账号每 UTC 自然日通过社区发布通道上传作品视频的最大次数，防止反复上传刷流量。", unit: "次/天", max: 999_999 },
     { group: "request", name: "resourceImportPerMinute", label: "资源导入", extra: "每账号每分钟导入远程资源的次数。", unit: "次/分钟", max: 999_999 },
     { group: "request", name: "assetWritePerMinute", label: "素材写入", extra: "每账号每分钟写入素材的次数。", unit: "次/分钟", max: 999_999 },
     { group: "request", name: "canvasWritePerMinute", label: "画布写入", extra: "每账号每分钟写入画布的次数。", unit: "次/分钟", max: 999_999 },
@@ -597,7 +600,8 @@ function parseRuntimePolicySetting(value: RuntimePolicySetting): RuntimePolicySe
 
 function validatePolicyRelationships(value: RuntimePolicyDraft) {
     const accountCapacityMB = readDraftNumber(value, "resource", "storedFileGB") * 1024;
-    const oversized = resourceFields.slice(0, 3).find((field) => readPolicyValue(value, field) > accountCapacityMB);
+    const singleFileNames = new Set(["resourceUploadMB", "communityWorkVideoUploadMB", "generatedFileMB"]);
+    const oversized = resourceFields.find((field) => singleFileNames.has(field.name) && readPolicyValue(value, field) > accountCapacityMB);
     return oversized ? `${oversized.label}不能大于账号文件总量` : "";
 }
 

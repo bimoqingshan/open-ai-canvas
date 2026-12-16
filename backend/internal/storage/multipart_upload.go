@@ -17,8 +17,8 @@ import (
 const (
 	multipartUploadThreshold      int64 = 6 << 20
 	multipartUploadMinPartSize    int64 = 5 << 20
-	multipartUploadPartSize       int64 = 8 << 20
-	multipartUploadMaxConcurrency       = 20
+	multipartUploadPartSize       int64 = 5 << 20
+	multipartUploadMaxConcurrency       = 4
 	multipartAbortTimeout               = 10 * time.Second
 )
 

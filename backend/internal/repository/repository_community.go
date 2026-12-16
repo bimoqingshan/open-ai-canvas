@@ -75,6 +75,14 @@ func (r *Repository) CommunityWorksForUser(userID string) ([]model.CommunityWork
 	return works, err
 }
 
+func (r *Repository) HasActiveCommunityWorkForCanvas(userID, canvasProjectID string) (bool, error) {
+	var count int64
+	err := r.db.Model(&model.CommunityWork{}).
+		Where("user_id = ? AND canvas_project_id = ? AND team_id = '' AND status IN ?", userID, canvasProjectID, []model.CommunityWorkStatus{model.CommunityWorkPending, model.CommunityWorkApproved}).
+		Count(&count).Error
+	return count > 0, err
+}
+
 func (r *Repository) CommunityWorksForUserOrTeams(userID string, teamIDs []string) ([]model.CommunityWork, error) {
 	query := r.db.Where("user_id = ?", userID)
 	if len(teamIDs) > 0 {

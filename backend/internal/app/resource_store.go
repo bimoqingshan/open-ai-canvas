@@ -420,7 +420,7 @@ func (s *Service) storeResourceObject(resource *model.Resource, fileName string,
 		return "", settingErr
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
-	if setting.Provider == s3Provider && resource.Kind == "video" && resource.Size > (50<<20) {
+	if setting.Provider == s3Provider && resource.Size >= (6<<20) {
 		return putMediaObjectContext(context.Background(), setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
 	}
 	return putOSSObject(setting, resource.ObjectKey, resource.MimeType, resource.Size, body)

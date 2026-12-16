@@ -53,6 +53,9 @@ function videoDuration(file: File) {
 export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId, projectTitle, open, onClose, beforeSubmit }: Props) {
     const { message } = App.useApp();
     const userId = useUserStore((state) => state.user?.id);
+    const runtimeLimits = useUserStore((state) => state.runtimeLimits);
+    const communityVideoLimitMB = Math.max(1, runtimeLimits.communityWorkVideoUploadMB || 500);
+    const coverLimitMB = Math.max(1, runtimeLimits.resourceUploadMB || 50);
     const queryClient = useQueryClient();
     const videoInput = useRef<HTMLInputElement>(null);
     const coverInput = useRef<HTMLInputElement>(null);
@@ -114,15 +117,37 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
     );
 
     const upload = async (file: File, kind: "video" | "image") => {
+        if (kind === "video") {
+            if (!boundProjectId) {
+                message.warning("请先选择要绑定的画布项目后再上传作品视频");
+                return;
+            }
+            if (file.size > communityVideoLimitMB * 1024 * 1024) {
+                message.error(`作品视频大小不能超过 ${communityVideoLimitMB}MB`);
+                return;
+            }
+        } else if (file.size >= coverLimitMB * 1024 * 1024) {
+            message.error(`封面图片必须小于 ${coverLimitMB}MB`);
+            return;
+        }
         const setState = kind === "video" ? setVideo : setCover;
         const localPreview = URL.createObjectURL(file);
         setState({ resource: null, name: file.name, preview: localPreview, progress: 0, uploading: true });
         try {
             const durationMs = kind === "video" ? await videoDuration(file) : undefined;
             if (kind === "video" && (durationMs ?? 0) < 30_000) throw new Error("视频时长不能少于 30 秒");
-            const resource = await uploadResourceFile(file, kind, { fileName: file.name, durationMs }, (uploaded, total) => {
-                setState((current) => ({ ...current, progress: total ? Math.round((uploaded / total) * 100) : 0 }));
-            });
+            const resource = await uploadResourceFile(
+                file,
+                kind,
+                {
+                    fileName: file.name,
+                    durationMs,
+                    ...(kind === "video" ? { purpose: "community_work_video" as const, canvasProjectId: boundProjectId } : {}),
+                },
+                (uploaded, total) => {
+                    setState((current) => ({ ...current, progress: total ? Math.round((uploaded / total) * 100) : 0 }));
+                },
+            );
             setState({ resource, name: file.name, preview: localPreview, progress: 100, uploading: false });
         } catch (error) {
             URL.revokeObjectURL(localPreview);
@@ -232,7 +257,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                             <div className="community-publish-uploads">
                                 <div>
                                     <div className="community-publish-label">
-                                        作品视频 <span>时长不少于 30 秒</span>
+                                        作品视频 <span>时长不少于 30 秒 · 上限 {communityVideoLimitMB}MB</span>
                                     </div>
                                     <input ref={videoInput} className="sr-only" type="file" accept="video/*" onChange={chooseVideo} />
                                     <button type="button" className="community-upload-tile community-upload-video" onClick={() => videoInput.current?.click()} aria-label="上传作品视频">

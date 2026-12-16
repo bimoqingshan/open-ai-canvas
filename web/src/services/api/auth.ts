@@ -70,6 +70,8 @@ export type AuthSessionPayload = {
 export type RuntimeLimits = {
     activeTaskLimit: number;
     resourceUploadMB: number;
+    communityWorkVideoUploadMB?: number;
+    communityWorkUploadPerDay?: number;
     storedFileGB: number;
     recycleBinRetentionDays?: number;
 };
@@ -407,6 +409,8 @@ export type AdminArkPrivateAssetSetting = {
 
 export type RuntimeResourcePolicy = {
     resourceUploadMB: number;
+    communityWorkVideoUploadMB: number;
+    communityWorkDailyUploadMB: number;
     generatedFileMB: number;
     dailyUploadMB: number;
     storedFileGB: number;
@@ -452,6 +456,7 @@ export type RuntimeTaskPolicy = {
 export type RuntimeRequestPolicy = {
     taskCreatePerMinute: number;
     resourceUploadPerMinute: number;
+    communityWorkUploadPerDay: number;
     resourceImportPerMinute: number;
     assetWritePerMinute: number;
     canvasWritePerMinute: number;

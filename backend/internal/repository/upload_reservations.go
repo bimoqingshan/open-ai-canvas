@@ -11,6 +11,7 @@ import (
 var ErrUploadStorageLimit = errors.New("账号存储容量不足")
 var ErrUploadSessionLimit = errors.New("同时进行中的上传过多，请稍后重试")
 var ErrUploadReservationExpired = errors.New("上传会话不存在或已过期，请重新导入")
+var ErrCommunityDailyUploadLimitExceeded = errors.New("今日社区作品视频上传总量已达上限，请明日再试")
 
 func lockUploadStorage(tx *gorm.DB, userID string) error {
 	switch tx.Dialector.Name() {
@@ -24,6 +25,10 @@ func lockUploadStorage(tx *gorm.DB, userID string) error {
 }
 
 func (r *Repository) ReserveUploadSession(reservation *model.UploadReservation, dailyLimit, storedLimit int64, sessionLimit int) error {
+	return r.ReserveUploadSessionWithCommunityQuota(reservation, dailyLimit, storedLimit, sessionLimit, 0)
+}
+
+func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.UploadReservation, dailyLimit, storedLimit int64, sessionLimit int, communityVideoDailyLimit int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockUploadStorage(tx, reservation.UserID); err != nil {
 			return err
@@ -63,6 +68,19 @@ func (r *Repository) ReserveUploadSession(reservation *model.UploadReservation, 
 		}
 		if reservation.Size <= 0 || stored >= storedLimit || pending >= storedLimit-stored || reservation.Size >= storedLimit-stored-pending {
 			return ErrUploadStorageLimit
+		}
+		if communityVideoDailyLimit > 0 {
+			dayStart := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+			var uploadedVideoToday int64
+			if err := tx.Model(&model.Resource{}).
+				Select("COALESCE(SUM(size),0)").
+				Where("user_id = ? AND kind = ? AND status IN ? AND created_at >= ?", reservation.UserID, "video", []model.ResourceStatus{model.ResourceStatusReady, model.ResourceStatusPending}, dayStart).
+				Scan(&uploadedVideoToday).Error; err != nil {
+				return err
+			}
+			if uploadedVideoToday+pending+reservation.Size > communityVideoDailyLimit {
+				return ErrCommunityDailyUploadLimitExceeded
+			}
 		}
 		if err := repo.ReserveDailyUpload(reservation.UserID, reservation.Day, reservation.Size, dailyLimit); err != nil {
 			return err

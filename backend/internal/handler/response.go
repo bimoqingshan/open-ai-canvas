@@ -44,6 +44,10 @@ func failService(c *gin.Context, err error) {
 		writeAppError(c, appErr)
 		return
 	}
+	if service.IsResourceObjectWriteError(err) {
+		writeAppError(c, service.StorageWriteFailureError(err))
+		return
+	}
 	failInternal(c, http.StatusInternalServerError, err)
 }
 

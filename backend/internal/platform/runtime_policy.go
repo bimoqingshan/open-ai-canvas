@@ -15,15 +15,16 @@ import (
 const runtimePolicySettingKey = model.RuntimePolicySettingKey
 
 const (
-	maxRuntimeUploadMB        int64 = 999
-	maxRuntimeStorageGB       int64 = 999
-	maxRuntimeDataMB          int64 = 999_999
-	maxRuntimeCount           int64 = 999_999_999
-	maxRuntimeRate                  = 999_999
-	maxRuntimeConcurrency           = 999
-	maxRuntimeTimeoutMinutes        = 9_999
-	defaultWorkerConcurrency        = 8
-	defaultChannelConcurrency       = 8
+	maxRuntimeUploadMB              int64 = 999
+	maxRuntimeCommunityWorkUploadMB int64 = 2048
+	maxRuntimeStorageGB             int64 = 999
+	maxRuntimeDataMB                int64 = 999_999
+	maxRuntimeCount                 int64 = 999_999_999
+	maxRuntimeRate                        = 999_999
+	maxRuntimeConcurrency                 = 999
+	maxRuntimeTimeoutMinutes              = 9_999
+	defaultWorkerConcurrency              = 8
+	defaultChannelConcurrency             = 8
 )
 
 // 画布 Agent 单步的输出上限与执行时限。上限是"每次模型调用"的边界（思考 + 正文 + 工具参数），
@@ -58,17 +59,19 @@ func agentStepTimeoutSecondsDefault() int {
 
 type RuntimeResourcePolicy struct {
 	model.AgentHistoryQuota
-	ResourceUploadMB        int64 `json:"resourceUploadMB"`
-	GeneratedFileMB         int64 `json:"generatedFileMB"`
-	DailyUploadMB           int64 `json:"dailyUploadMB"`
-	StoredFileGB            int64 `json:"storedFileGB"`
-	StructuredDataMB        int64 `json:"structuredDataMB"`
-	TaskDataGB              int64 `json:"taskDataGB"`
-	AssetCount              int64 `json:"assetCount"`
-	CanvasCount             int64 `json:"canvasCount"`
-	TaskCount               int64 `json:"taskCount"`
-	APICallLogCount         int64 `json:"apiCallLogCount"`
-	RecycleBinRetentionDays int   `json:"recycleBinRetentionDays"`
+	ResourceUploadMB           int64 `json:"resourceUploadMB"`
+	CommunityWorkVideoUploadMB int64 `json:"communityWorkVideoUploadMB"`
+	CommunityWorkDailyUploadMB int64 `json:"communityWorkDailyUploadMB"`
+	GeneratedFileMB            int64 `json:"generatedFileMB"`
+	DailyUploadMB              int64 `json:"dailyUploadMB"`
+	StoredFileGB               int64 `json:"storedFileGB"`
+	StructuredDataMB           int64 `json:"structuredDataMB"`
+	TaskDataGB                 int64 `json:"taskDataGB"`
+	AssetCount                 int64 `json:"assetCount"`
+	CanvasCount                int64 `json:"canvasCount"`
+	TaskCount                  int64 `json:"taskCount"`
+	APICallLogCount            int64 `json:"apiCallLogCount"`
+	RecycleBinRetentionDays    int   `json:"recycleBinRetentionDays"`
 }
 
 type RuntimeStoragePolicy struct {
@@ -103,6 +106,7 @@ type RuntimeTaskPolicy struct {
 type RuntimeRequestPolicy struct {
 	TaskCreatePerMinute        int   `json:"taskCreatePerMinute"`
 	ResourceUploadPerMinute    int   `json:"resourceUploadPerMinute"`
+	CommunityWorkUploadPerDay  int   `json:"communityWorkUploadPerDay"`
 	ResourceImportPerMinute    int   `json:"resourceImportPerMinute"`
 	AssetWritePerMinute        int   `json:"assetWritePerMinute"`
 	CanvasWritePerMinute       int   `json:"canvasWritePerMinute"`
@@ -138,10 +142,12 @@ type PublicRuntimePolicySetting struct {
 }
 
 type PublicRuntimeLimits struct {
-	ActiveTaskLimit         int   `json:"activeTaskLimit"`
-	ResourceUploadMB        int64 `json:"resourceUploadMB"`
-	StoredFileGB            int64 `json:"storedFileGB"`
-	RecycleBinRetentionDays int   `json:"recycleBinRetentionDays"`
+	ActiveTaskLimit            int   `json:"activeTaskLimit"`
+	ResourceUploadMB           int64 `json:"resourceUploadMB"`
+	CommunityWorkVideoUploadMB int64 `json:"communityWorkVideoUploadMB"`
+	CommunityWorkUploadPerDay  int   `json:"communityWorkUploadPerDay"`
+	StoredFileGB               int64 `json:"storedFileGB"`
+	RecycleBinRetentionDays    int   `json:"recycleBinRetentionDays"`
 }
 
 // DefaultRuntimePolicy returns the effective baseline policy, including
@@ -151,18 +157,20 @@ type PublicRuntimeLimits struct {
 func DefaultRuntimePolicy() RuntimePolicySetting {
 	return RuntimePolicySetting{
 		Resource: RuntimeResourcePolicy{
-			AgentHistoryQuota:       model.AgentHistoryQuota{AgentHistoryMB: model.DefaultAgentHistoryMB, AgentHistoryGlobalMB: model.DefaultAgentHistoryGlobalMB},
-			ResourceUploadMB:        50,
-			GeneratedFileMB:         64,
-			DailyUploadMB:           2048,
-			StoredFileGB:            20,
-			StructuredDataMB:        256,
-			TaskDataGB:              1,
-			AssetCount:              2_000,
-			CanvasCount:             1_000,
-			TaskCount:               20_000,
-			APICallLogCount:         100_000,
-			RecycleBinRetentionDays: 30,
+			AgentHistoryQuota:          model.AgentHistoryQuota{AgentHistoryMB: model.DefaultAgentHistoryMB, AgentHistoryGlobalMB: model.DefaultAgentHistoryGlobalMB},
+			ResourceUploadMB:           50,
+			CommunityWorkVideoUploadMB: 500,
+			CommunityWorkDailyUploadMB: 1024,
+			GeneratedFileMB:            64,
+			DailyUploadMB:              2048,
+			StoredFileGB:               20,
+			StructuredDataMB:           256,
+			TaskDataGB:                 1,
+			AssetCount:                 2_000,
+			CanvasCount:                1_000,
+			TaskCount:                  20_000,
+			APICallLogCount:            100_000,
+			RecycleBinRetentionDays:    30,
 		},
 		Storage: RuntimeStoragePolicy{
 			TransferTimeoutSeconds:      120,
@@ -189,6 +197,7 @@ func DefaultRuntimePolicy() RuntimePolicySetting {
 		Request: RuntimeRequestPolicy{
 			TaskCreatePerMinute:        30,
 			ResourceUploadPerMinute:    30,
+			CommunityWorkUploadPerDay:  6,
 			ResourceImportPerMinute:    30,
 			AssetWritePerMinute:        120,
 			CanvasWritePerMinute:       120,
@@ -213,9 +222,12 @@ func DefaultRuntimePolicy() RuntimePolicySetting {
 func selfUseRuntimePolicy() RuntimePolicySetting {
 	value := DefaultRuntimePolicy()
 	value.Resource = RuntimeResourcePolicy{
-		AgentHistoryQuota: model.AgentHistoryQuota{AgentHistoryMB: model.MaxAgentHistoryMB, AgentHistoryGlobalMB: model.MaxAgentHistoryGlobalMB},
-		ResourceUploadMB:  maxRuntimeUploadMB, GeneratedFileMB: maxRuntimeUploadMB,
-		DailyUploadMB: maxRuntimeDataMB, StoredFileGB: maxRuntimeStorageGB, StructuredDataMB: maxRuntimeDataMB,
+		AgentHistoryQuota:          model.AgentHistoryQuota{AgentHistoryMB: model.MaxAgentHistoryMB, AgentHistoryGlobalMB: model.MaxAgentHistoryGlobalMB},
+		ResourceUploadMB:           maxRuntimeUploadMB,
+		CommunityWorkVideoUploadMB: maxRuntimeCommunityWorkUploadMB,
+		CommunityWorkDailyUploadMB: maxRuntimeDataMB,
+		GeneratedFileMB:            maxRuntimeUploadMB,
+		DailyUploadMB:              maxRuntimeDataMB, StoredFileGB: maxRuntimeStorageGB, StructuredDataMB: maxRuntimeDataMB,
 		TaskDataGB: maxRuntimeStorageGB, AssetCount: maxRuntimeCount, CanvasCount: maxRuntimeCount,
 		TaskCount: maxRuntimeCount, APICallLogCount: maxRuntimeCount,
 		RecycleBinRetentionDays: 0,
@@ -231,7 +243,7 @@ func selfUseRuntimePolicy() RuntimePolicySetting {
 	}
 	value.Request = RuntimeRequestPolicy{
 		TaskCreatePerMinute:     maxRuntimeRate,
-		ResourceUploadPerMinute: maxRuntimeRate, ResourceImportPerMinute: maxRuntimeRate,
+		ResourceUploadPerMinute: maxRuntimeRate, CommunityWorkUploadPerDay: maxRuntimeRate, ResourceImportPerMinute: maxRuntimeRate,
 		AssetWritePerMinute: maxRuntimeRate, CanvasWritePerMinute: maxRuntimeRate,
 		RegisterPerHour: maxRuntimeRate, EmailCodePerHour: maxRuntimeRate,
 		LoginIPPerTenMinutes: maxRuntimeRate, LoginAccountPerTenMinutes: maxRuntimeRate,
@@ -281,9 +293,12 @@ func (s *Service) PublicRuntimeLimits() (*PublicRuntimeLimits, error) {
 		return nil, err
 	}
 	return &PublicRuntimeLimits{
-		ActiveTaskLimit: policy.Task.ActiveTaskLimit, ResourceUploadMB: policy.Resource.ResourceUploadMB,
-		StoredFileGB:            policy.Resource.StoredFileGB,
-		RecycleBinRetentionDays: policy.Resource.RecycleBinRetentionDays,
+		ActiveTaskLimit:            policy.Task.ActiveTaskLimit,
+		ResourceUploadMB:           policy.Resource.ResourceUploadMB,
+		CommunityWorkVideoUploadMB: policy.Resource.CommunityWorkVideoUploadMB,
+		CommunityWorkUploadPerDay:  policy.Request.CommunityWorkUploadPerDay,
+		StoredFileGB:               policy.Resource.StoredFileGB,
+		RecycleBinRetentionDays:    policy.Resource.RecycleBinRetentionDays,
 	}, nil
 }
 
@@ -403,8 +418,14 @@ func validateRuntimePolicy(value RuntimePolicySetting) error {
 			return kernel.BadAuthRequest(fmt.Sprintf("%s必须是 1-%d MB 的整数", label, maxRuntimeUploadMB))
 		}
 	}
+	if resource.CommunityWorkVideoUploadMB < 1 || resource.CommunityWorkVideoUploadMB > maxRuntimeCommunityWorkUploadMB {
+		return kernel.BadAuthRequest(fmt.Sprintf("社区作品视频单文件必须是 1-%d MB 的整数", maxRuntimeCommunityWorkUploadMB))
+	}
 	if resource.DailyUploadMB < 1 || resource.DailyUploadMB > maxRuntimeDataMB {
 		return kernel.BadAuthRequest(fmt.Sprintf("每日上传量必须是 1-%d MB 的整数", maxRuntimeDataMB))
+	}
+	if resource.CommunityWorkDailyUploadMB < 1 || resource.CommunityWorkDailyUploadMB > maxRuntimeDataMB {
+		return kernel.BadAuthRequest(fmt.Sprintf("社区作品每日上传量必须是 1-%d MB 的整数", maxRuntimeDataMB))
 	}
 	if resource.StoredFileGB < 1 || resource.StoredFileGB > maxRuntimeStorageGB || resource.TaskDataGB < 1 || resource.TaskDataGB > maxRuntimeStorageGB {
 		return kernel.BadAuthRequest(fmt.Sprintf("账号文件与任务数据容量必须是 1-%d GB 的整数", maxRuntimeStorageGB))
@@ -413,7 +434,7 @@ func validateRuntimePolicy(value RuntimePolicySetting) error {
 		return kernel.BadAuthRequest(fmt.Sprintf("结构化数据容量必须是 1-%d MB 的整数", maxRuntimeDataMB))
 	}
 	storedMB := resource.StoredFileGB * 1024
-	if resource.ResourceUploadMB > storedMB || resource.GeneratedFileMB > storedMB {
+	if resource.ResourceUploadMB > storedMB || resource.CommunityWorkVideoUploadMB > storedMB || resource.GeneratedFileMB > storedMB {
 		return kernel.BadAuthRequest("单文件上限不能大于账号文件总容量")
 	}
 	for label, item := range map[string]int64{
@@ -475,7 +496,7 @@ func validateRuntimePolicy(value RuntimePolicySetting) error {
 	request := value.Request
 	for label, item := range map[string]int{
 		"任务创建频控": request.TaskCreatePerMinute,
-		"资源上传频控": request.ResourceUploadPerMinute, "资源导入频控": request.ResourceImportPerMinute,
+		"资源上传频控": request.ResourceUploadPerMinute, "社区作品每日上传次数": request.CommunityWorkUploadPerDay, "资源导入频控": request.ResourceImportPerMinute,
 		"素材写入频控": request.AssetWritePerMinute,
 		"画布写入频控": request.CanvasWritePerMinute, "注册频控": request.RegisterPerHour,
 		"验证码频控": request.EmailCodePerHour, "登录 IP 频控": request.LoginIPPerTenMinutes,

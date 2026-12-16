@@ -44,10 +44,10 @@ func TestMultipartUploadPartCountScalesWithFileSize(t *testing.T) {
 		{size: 8 << 20, want: 2},
 		{size: (8 << 20) + 1, want: 2},
 		{size: 10 << 20, want: 2},
-		{size: 14 << 20, want: 2},
-		{size: 16 << 20, want: 2},
-		{size: (16 << 20) + 1, want: 3},
-		{size: 512 << 20, want: 64},
+		{size: 14 << 20, want: 3},
+		{size: 15 << 20, want: 3},
+		{size: (15 << 20) + 1, want: 4},
+		{size: 512 << 20, want: 103},
 	} {
 		if got := multipartUploadPartCount(test.size); got != test.want {
 			t.Errorf("part count for %d bytes = %d, want %d", test.size, got, test.want)
@@ -55,14 +55,14 @@ func TestMultipartUploadPartCountScalesWithFileSize(t *testing.T) {
 	}
 }
 
-func TestMultipartUploadConcurrencyCapsAtTwenty(t *testing.T) {
+func TestMultipartUploadConcurrencyCapsAtFour(t *testing.T) {
 	for _, test := range []struct {
 		size int64
 		want int
 	}{
 		{size: multipartUploadThreshold, want: 2},
-		{size: 14 << 20, want: 2},
-		{size: 512 << 20, want: 20},
+		{size: 14 << 20, want: 3},
+		{size: 512 << 20, want: 4},
 	} {
 		if got := multipartUploadConcurrencyForSize(test.size); got != test.want {
 			t.Errorf("upload concurrency for %d bytes = %d, want %d", test.size, got, test.want)
@@ -107,7 +107,7 @@ func TestPutMediaObjectContextUsesConcurrentCOSMultipartUpload(t *testing.T) {
 			if err := xml.NewDecoder(r.Body).Decode(&complete); err != nil {
 				t.Errorf("decode COS completion: %v", err)
 			}
-			if len(complete.Parts) != 2 || complete.Parts[0].PartNumber != 1 || complete.Parts[1].PartNumber != 2 {
+			if len(complete.Parts) != 3 || complete.Parts[0].PartNumber != 1 || complete.Parts[1].PartNumber != 2 || complete.Parts[2].PartNumber != 3 {
 				t.Errorf("completion parts = %+v", complete.Parts)
 			}
 			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><ETag>"combined-etag"</ETag></CompleteMultipartUploadResult>`)
@@ -130,7 +130,11 @@ func TestPutMediaObjectContextUsesConcurrentCOSMultipartUpload(t *testing.T) {
 	if maxActive.Load() != int32(multipartUploadPartCount(int64(len(data)))) {
 		t.Fatalf("max concurrent COS parts = %d", maxActive.Load())
 	}
-	wantSizes := map[int]int{1: int(multipartUploadPartSize), 2: len(data) - int(multipartUploadPartSize)}
+	wantSizes := map[int]int{
+		1: int(multipartUploadPartSize),
+		2: int(multipartUploadPartSize),
+		3: len(data) - 2*int(multipartUploadPartSize),
+	}
 	if fmt.Sprint(partSizes) != fmt.Sprint(wantSizes) {
 		t.Fatalf("part sizes = %v, want %v", partSizes, wantSizes)
 	}
@@ -211,7 +215,7 @@ func TestPutMediaObjectContextUsesConcurrentS3MultipartUpload(t *testing.T) {
 			if err := xml.NewDecoder(r.Body).Decode(&complete); err != nil {
 				t.Errorf("decode S3 completion: %v", err)
 			}
-			if len(complete.Parts) != 2 || complete.Parts[0].PartNumber != 1 || complete.Parts[1].PartNumber != 2 {
+			if len(complete.Parts) != 3 || complete.Parts[0].PartNumber != 1 || complete.Parts[1].PartNumber != 2 || complete.Parts[2].PartNumber != 3 {
 				t.Errorf("completion parts = %+v", complete.Parts)
 			}
 			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><ETag>"combined-etag"</ETag></CompleteMultipartUploadResult>`)
@@ -236,7 +240,11 @@ func TestPutMediaObjectContextUsesConcurrentS3MultipartUpload(t *testing.T) {
 	if maxActive.Load() != int32(multipartUploadPartCount(int64(len(data)))) {
 		t.Fatalf("max concurrent S3 parts = %d", maxActive.Load())
 	}
-	wantSizes := map[int]int{1: int(multipartUploadPartSize), 2: len(data) - int(multipartUploadPartSize)}
+	wantSizes := map[int]int{
+		1: int(multipartUploadPartSize),
+		2: int(multipartUploadPartSize),
+		3: len(data) - 2*int(multipartUploadPartSize),
+	}
 	if fmt.Sprint(partSizes) != fmt.Sprint(wantSizes) {
 		t.Fatalf("part sizes = %v, want %v", partSizes, wantSizes)
 	}
