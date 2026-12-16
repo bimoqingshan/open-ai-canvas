@@ -55,14 +55,15 @@ func TestMultipartUploadPartCountScalesWithFileSize(t *testing.T) {
 	}
 }
 
-func TestMultipartUploadConcurrencyCapsAtFour(t *testing.T) {
+func TestMultipartUploadConcurrencyCapsAtEight(t *testing.T) {
 	for _, test := range []struct {
 		size int64
 		want int
 	}{
 		{size: multipartUploadThreshold, want: 2},
 		{size: 14 << 20, want: 3},
-		{size: 512 << 20, want: 4},
+		{size: 30 << 20, want: 6},
+		{size: 512 << 20, want: 8},
 	} {
 		if got := multipartUploadConcurrencyForSize(test.size); got != test.want {
 			t.Errorf("upload concurrency for %d bytes = %d, want %d", test.size, got, test.want)

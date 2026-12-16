@@ -18,7 +18,7 @@ const (
 	multipartUploadThreshold      int64 = 6 << 20
 	multipartUploadMinPartSize    int64 = 5 << 20
 	multipartUploadPartSize       int64 = 5 << 20
-	multipartUploadMaxConcurrency       = 4
+	multipartUploadMaxConcurrency       = 8
 	multipartAbortTimeout               = 10 * time.Second
 )
 
