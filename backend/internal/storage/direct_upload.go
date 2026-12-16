@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -17,8 +19,41 @@ const (
 	DirectUploadMinPartSize     int64 = 5 << 20
 	DirectUploadDefaultPartSize int64 = 8 << 20
 	DirectUploadLargePartSize   int64 = 16 << 20
-	DirectUploadConcurrency           = 3
+	DirectUploadConcurrency           = 4
 )
+
+func isCloudflareR2Endpoint(endpoint string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	return strings.HasSuffix(host, ".r2.cloudflarestorage.com")
+}
+
+func rewriteDirectS3UploadURL(setting Settings, rawURL string) string {
+	proxyBase := strings.TrimRight(strings.TrimSpace(os.Getenv("CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE")), "/")
+	if proxyBase == "" || !isCloudflareR2Endpoint(setting.Endpoint) {
+		return rawURL
+	}
+	baseParsed, err := url.Parse(proxyBase)
+	if err != nil || baseParsed.Scheme != "https" || baseParsed.Hostname() == "" {
+		return rawURL
+	}
+	signedParsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	escapedPath := signedParsed.EscapedPath()
+	if !strings.HasPrefix(escapedPath, "/") {
+		escapedPath = "/" + escapedPath
+	}
+	rewritten := proxyBase + escapedPath
+	if signedParsed.RawQuery != "" {
+		rewritten += "?" + signedParsed.RawQuery
+	}
+	return rewritten
+}
 
 type DirectS3UploadPlan struct {
 	Multipart   bool      `json:"multipart"`
@@ -99,7 +134,7 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 			PartSize:    size,
 			PartCount:   1,
 			Concurrency: 1,
-			PutURL:      putURL,
+			PutURL:      rewriteDirectS3UploadURL(setting, putURL),
 			ContentType: contentType,
 			ExpiresAt:   expiresAt,
 		}, nil
@@ -143,7 +178,7 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 			cancel()
 			return nil, fmt.Errorf("%s 生成分片 %d 预签名地址失败：%w", s3ServiceName(setting), partNum, signErr)
 		}
-		partURLs[i] = signedURL
+		partURLs[i] = rewriteDirectS3UploadURL(setting, signedURL)
 	}
 
 	return &DirectS3UploadPlan{

@@ -128,3 +128,30 @@ func TestDirectS3MultipartUploadLifecycle(t *testing.T) {
 		t.Fatalf("ReadS3ObjectPrefix len=%d err=%v", len(prefix), err)
 	}
 }
+
+func TestRewriteDirectS3UploadURLForR2Proxy(t *testing.T) {
+	t.Setenv("CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE", "https://media.linghua.tv/_s3/")
+
+	r2Setting := Settings{
+		Provider: s3Provider,
+		Endpoint: "https://0cf0a633c7aefbcdac975d1ae30a49b6.r2.cloudflarestorage.com",
+		Bucket:   "linghua",
+	}
+	raw := "https://0cf0a633c7aefbcdac975d1ae30a49b6.r2.cloudflarestorage.com/linghua/users/u1/video/a%20b.mp4?partNumber=1&uploadId=up-1&X-Amz-Signature=deadbeef"
+	got := rewriteDirectS3UploadURL(r2Setting, raw)
+	want := "https://media.linghua.tv/_s3/linghua/users/u1/video/a%20b.mp4?partNumber=1&uploadId=up-1&X-Amz-Signature=deadbeef"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	// Non-R2 S3 endpoints (e.g. Rainyun) must not be rewritten.
+	nonR2 := Settings{
+		Provider: s3Provider,
+		Endpoint: "https://cn-nb2.rains3.com",
+		Bucket:   "linghua",
+	}
+	rainRaw := "https://cn-nb2.rains3.com/linghua/test.mp4?X-Amz-Signature=abc"
+	if got := rewriteDirectS3UploadURL(nonR2, rainRaw); got != rainRaw {
+		t.Fatalf("non-R2 URL should remain unchanged, got %q", got)
+	}
+}
