@@ -502,25 +502,26 @@ export function useCanvasProjectLifecycle({
     );
 
     const saveCanvasProject = useCallback(
-        async (options: { requireRemote?: boolean } = {}): Promise<boolean> => {
+        async (options: { requireRemote?: boolean; forPublish?: boolean } = {}): Promise<boolean> => {
             try {
                 await persistLocalEdits({ flush: false });
                 useCanvasStore.getState().materializeDraft(projectId);
                 await waitForCanvasSync(flushCanvasStorePersistence());
             } catch (error) {
+                if (options.forPublish) throw error;
                 console.warn("画布本地持久化暂未完成", error);
             }
             try {
                 if (options.requireRemote === false) {
-                    await saveRemoteUserDataNow(projectId);
-                    message.success(translate("canvasPage.lifecycle.savedToCloud"));
+                    await saveRemoteUserDataNow(projectId, { retryMissingResources: true });
                 } else {
                     await prepareCanvasForCloudAction(projectId);
-                    message.success(translate("canvasPage.lifecycle.savedToCloud"));
                 }
+                if (!options.forPublish) message.success(translate("canvasPage.lifecycle.savedToCloud"));
                 return true;
             } catch (error) {
-                console.warn("画布等待后台同步", error);
+                if (options.forPublish) throw error;
+                message.error(error instanceof Error ? error.message : "画布保存失败");
                 return false;
             }
         },

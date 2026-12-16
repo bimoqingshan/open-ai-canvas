@@ -9,6 +9,7 @@ export type SyncProjectProgress = {
     phase: "local" | "pending" | "uploading" | "saving" | "done" | "error";
     message?: string;
     errorKind?: "local" | "network" | "conflict" | "resources";
+    missingNodeId?: string;
     localPhase?: LocalCanvasPersistencePhase;
     localSavedAt?: string;
     localError?: string;

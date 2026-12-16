@@ -39,7 +39,7 @@ export const DEFAULT_HOME_CAROUSEL: HomeCarouselConfig = {
     regionRefs: {
         primary: ["minimax-h3", "director-studio", "fantasy-storytelling"],
         banner: ["seedance-2-5", "fantasy-storytelling", "minimax-h3"],
-        support: ["director-studio", "seedance-2-5"],
+        support: ["canvas-basics", "director-studio"],
     },
     slides: [
         {
@@ -86,6 +86,21 @@ export const DEFAULT_HOME_CAROUSEL: HomeCarouselConfig = {
             detailButtonLabel: "了解详情",
             actionLabel: "开始创作",
             actionUrl: "/create",
+        },
+        {
+            id: "canvas-basics",
+            enabled: true,
+            title: "画布入门教程",
+            description: "13 节短视频带你从零上手无限画布，跑通完整创作流程。",
+            videoUrl: "/tutorials/canvas-basics/00-intro.mp4",
+            posterUrl: "/tutorials/canvas-basics/cover.jpg",
+            altText: "画布入门视频教程封面",
+            detailEnabled: false,
+            detailTitle: "",
+            detailContent: EMPTY_HOME_CAROUSEL_DOCUMENT,
+            detailButtonLabel: "了解详情",
+            actionLabel: "开始学习",
+            actionUrl: "/linghua/guide",
         },
         {
             id: "fantasy-storytelling",

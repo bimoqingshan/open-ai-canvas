@@ -62,6 +62,7 @@ export const frFR: Messages = {
             communityHeading: "Communauté",
             inspirations: "Inspirations",
             creationWorkshop: "Atelier de création",
+            guide: "Guide rapide",
             learning: "Espace d’apprentissage",
             communityWorks: "Créations de la communauté",
             challenges: "Défis",

@@ -25,7 +25,7 @@ import { applyAgentCanvasPatch, mergeThreeWayValue, type AgentCanvasPatch } from
 import { collectLocalMediaKeys, ensureRemoteResourceReferences, restoreRemoteTextNodeContents } from "./user-data-sync-media";
 import { submitCanvasMutationBatches, type CanvasMutationBatchState } from "./canvas-mutation-batches";
 import { canvasEditLeases } from "./canvas-edit-leases";
-import { CanvasSyncPendingError, createSyncSingleFlight, waitForCanvasSync, rememberSyncRecovery } from "@/lib/canvas/sync-recovery";
+import { CanvasSyncPendingError, createSyncSingleFlight, waitForCanvasSync, rememberSyncRecovery, readMissingCanvasResources, remainingMissingResources, missingResourceNotice, type MissingCanvasResource } from "@/lib/canvas/sync-recovery";
 
 const syncSingleFlight = createSyncSingleFlight();
 
@@ -47,6 +47,7 @@ let acknowledgedAssets = new Map<string, Asset>();
 let acknowledgedProjects = new Map<string, CanvasProject>();
 type PendingCanvasMutation = CanvasMutationBatchState & {
     projectId: string;
+    missingResources?: MissingCanvasResource[];
     baseline?: CanvasProject;
     prepared: CanvasProject;
     localPrepared?: CanvasProject;
@@ -822,6 +823,7 @@ export function installRemoteUserDataAutoSync() {
         if (!changed.length) return;
         if (remoteUserDataPhase === "ready") {
             for (const project of changed) {
+                if (pendingCanvasMutations.get(project.id)?.missingResources) continue;
                 if (sameCanvasContent(acknowledgedProjects.get(project.id), project)) continue;
                 useSyncProgressStore.getState().setProjectProgress(project.id, { phase: "pending", message: "有修改等待保存" });
             }
@@ -1180,9 +1182,10 @@ export function ensureAssetAvailableForRecommendation(assetId: string) {
     });
 }
 
-export async function saveRemoteUserDataNow(input?: string | readonly string[]) {
+export async function saveRemoteUserDataNow(input?: string | readonly string[], options: { retryMissingResources?: boolean } = {}) {
+    const retry = options.retryMissingResources && typeof input === "string" ? pendingCanvasMutations.get(input) : undefined;
     const key = `${sessionEpoch}:${getActiveUserScope()}:${input === undefined ? "all" : JSON.stringify(typeof input === "string" ? [input] : [...input].sort())}`;
-    await waitForCanvasSync(syncSingleFlight(key, () => performRemoteUserDataSave(input)));
+    await waitForCanvasSync(syncSingleFlight(retry?.missingResources ? `${key}:repair` : key, () => performRemoteUserDataSave(input, retry)));
 }
 
 export async function prepareCanvasForCloudAction(id: string) {
@@ -1196,7 +1199,7 @@ export async function prepareCanvasForCloudAction(id: string) {
     }
 }
 
-async function performRemoteUserDataSave(input?: string | readonly string[]) {
+async function performRemoteUserDataSave(input?: string | readonly string[], retry?: PendingCanvasMutation) {
     const projectId = input;
     const epoch = sessionEpoch;
     if (!activeRemoteUserId) throw new Error("云端同步会话尚未建立，当前内容已保留在本地");
@@ -1207,7 +1210,7 @@ async function performRemoteUserDataSave(input?: string | readonly string[]) {
     const operation = withRemoteUserDataSyncExclusive(async () => {
         requireRemoteUserDataBaseline();
         if (epoch !== sessionEpoch) throw new Error("账号已切换，已停止旧会话保存");
-        await drainRemoteUserDataChanges({ projectId });
+        await drainRemoteUserDataChanges({ projectId, retry });
     });
     syncPromise = operation;
     let syncFailed = false;
@@ -1349,6 +1352,10 @@ async function submitPendingCanvasMutation(entry: PendingCanvasMutation) {
     try {
         return await submitCanvasMutation(entry);
     } catch (error) {
+        if (error instanceof ApiError && error.status === 409 && error.reason === "canvas_history_resources_missing" && pendingCanvasMutations.get(entry.projectId) === entry) {
+            entry.missingResources = readMissingCanvasResources(error.details);
+            await persistPendingCanvasMutationJournal();
+        }
         if (canReconcileCanvasRejection(error)) throw new CanvasMutationRejectedError(error as ApiError, pendingCanvasMutations.get(entry.projectId) ?? entry);
         throw error;
     }
@@ -1406,7 +1413,9 @@ async function applyCanvasOperationsReplayingConcurrentWrites(projectId: string,
     }
 }
 
-async function drainRemoteUserDataChanges(options: { projectId?: string | readonly string[] } = {}) {
+type SyncBatchOptions = { projectId?: string | readonly string[]; retry?: PendingCanvasMutation };
+
+async function drainRemoteUserDataChanges(options: SyncBatchOptions = {}) {
     const uploaded = new Map<string, string>();
     let reconciliationPassAvailable = true;
     // A continuously edited canvas must yield the shared writer to other work.
@@ -1631,7 +1640,13 @@ async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, 
     }
 }
 
-async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: { projectId?: string | readonly string[] } = {}) {
+function reportMissingResources(project: CanvasProject, missing: MissingCanvasResource[], details?: Record<string, unknown>) {
+    const notice = missingResourceNotice(project, missing);
+    useSyncProgressStore.getState().setProjectProgress(project.id, { phase: "error", errorKind: "resources", missingNodeId: notice.nodeId, pendingChanges: 1, message: notice.message });
+    return new ApiError(notice.message, { status: 409, code: 40902, reason: "canvas_history_resources_missing", details });
+}
+
+async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: SyncBatchOptions = {}) {
     const epoch = sessionEpoch;
     const requireCurrentSession = () => {
         if (epoch !== sessionEpoch) throw new Error("账号已切换，已停止旧会话保存");
@@ -1697,6 +1712,15 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: {
     }
     const errors: unknown[] = dirtyProjects.length ? [] : [...failedAssets.values()];
     for (const { source, editVersions } of dirtyProjects) {
+        const journal = pendingCanvasMutations.get(source.id);
+        if (journal?.missingResources && options.retry !== journal) {
+            const remaining = remainingMissingResources(source, journal.missingResources);
+            // A server-only reference cannot be verified from the draft. Only an explicit save may retry it.
+            if (remaining.length || !remainingMissingResources(journal.localPrepared ?? journal.prepared, journal.missingResources).length) {
+                errors.push(reportMissingResources(source, remaining.length ? remaining : journal.missingResources));
+                continue;
+            }
+        }
         const keysToUpload = collectLocalMediaKeys(source);
         const total = keysToUpload.length;
         useSyncProgressStore.getState().setProjectProgress(source.id, {
@@ -1705,6 +1729,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: {
             completed: 0,
             phase: total > 0 ? "uploading" : "saving",
             errorKind: undefined,
+            missingNodeId: undefined,
             pendingChanges: 1,
             message: total > 0 ? "正在同步媒体至云端" : "正在保存画布",
         });
@@ -1724,7 +1749,13 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: {
             }
             let current = useCanvasStore.getState().openProject(source.id);
             if (!current) throw new Error("画布已关闭，停止提交操作");
-            const pendingJournal = pendingCanvasMutations.get(source.id);
+            // A rejected create has no remote baseline. Build it again from the latest draft.
+            if (journal?.missingResources && !pendingMutationCreatesCanvas(journal)) {
+                await reconcileCanvasLocalEdits(source.id, journal);
+                reconciled = true;
+                continue;
+            }
+            const pendingJournal = journal?.missingResources ? undefined : journal;
             if (pendingJournal?.rebaseSource && pendingJournal.localPrepared?.remoteContentHash && current.remoteContentHash !== pendingJournal.localPrepared.remoteContentHash) {
                 // The replacement journal commits before the projected cache.
                 // A reload in that gap still has the pre-merge draft. Reapply
@@ -1865,11 +1896,14 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: {
                     error = recoveryError;
                 }
             }
-            const resourcesMissing = error instanceof ApiError && error.reason === "canvas_history_resources_missing";
+            if (error instanceof ApiError && error.reason === "canvas_history_resources_missing") {
+                errors.push(reportMissingResources(source, pendingCanvasMutations.get(source.id)?.missingResources ?? [], error.details));
+                continue;
+            }
             if (assetSyncEpoch !== sessionEpoch) throw error;
             const waitingForWriter = error instanceof ApiError && error.reason === "canvas_edit_lease_conflict";
             const transient = error instanceof ApiError && (error.retryable || error.reason === "canvas_concurrent_write");
-            const errorKind = waitingForWriter ? undefined : resourcesMissing ? "resources" : transient ? "network" : error instanceof ApiError && error.status === 409 ? "conflict" : "local";
+            const errorKind = waitingForWriter ? undefined : transient ? "network" : error instanceof ApiError && error.status === 409 ? "conflict" : "local";
             useSyncProgressStore.getState().setProjectProgress(source.id, {
                 phase: "pending",
                 errorKind,

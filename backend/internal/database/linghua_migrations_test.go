@@ -40,7 +40,7 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 6 || status.LinghuaExpected != 6 {
+	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 7 || status.LinghuaExpected != 7 {
 		t.Fatalf("unexpected schema status: %#v", status)
 	}
 	for _, table := range []string{
@@ -53,6 +53,7 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 		"linghua_navigation_menu_items",
 		"linghua_learning_square_settings",
 		"linghua_academy_settings",
+		"linghua_external_access_tokens",
 	} {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("missing Linghua table %s", table)

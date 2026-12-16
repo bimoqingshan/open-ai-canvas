@@ -62,6 +62,7 @@ export const koKR: Messages = {
             communityHeading: "커뮤니티",
             inspirations: "영감 광장",
             creationWorkshop: "창작 작업실",
+            guide: "이용 가이드",
             learning: "학습 광장",
             communityWorks: "커뮤니티 작품",
             challenges: "이벤트와 대회",

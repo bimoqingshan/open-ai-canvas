@@ -621,7 +621,9 @@ export async function getResourceBlob(storageKey: string, purpose: ResourceAcces
     // require include + no-store; public signed URLs return ACAO:* with no Vary:Origin
     // so both browsers and edge caches can reuse them safely.
     const credentials = !isPublicSigned && (access.delivery === "platform-local" || access.delivery === "platform-proxy") ? "include" : "omit";
-    const cacheMode: RequestCache = isPublicSigned || credentials === "omit" ? "default" : "no-store";
+    // 播放和整段处理可能共用签名地址，Edge 复用 206 分段缓存时会报 ERR_CACHE_READ_FAILURE。
+    const fullVideo = purpose === "browser-process" && /\.(mp4|m4v|mov|webm|ogv|mpeg|mpg|mkv|avi)$/i.test(resolvedUrl.split(/[?#]/, 1)[0]);
+    const cacheMode: RequestCache = credentials === "include" || fullVideo ? "no-store" : "default";
     const response = await fetch(resolvedUrl, { credentials, mode: "cors", cache: cacheMode, signal: AbortSignal.timeout(60_000) });
     if (!response.ok) throw new Error(`资源读取失败（${response.status}）`);
     return response.blob();

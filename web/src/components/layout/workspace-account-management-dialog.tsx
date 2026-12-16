@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Skeleton, Tag } from "antd";
 import { ArrowDownLeft, ArrowRight, Bell, CheckCheck, ChevronRight, Coins, FileText, History, RefreshCw, TerminalSquare, UserRound, UsersRound, WalletCards, X, type LucideIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { AnnouncementContent } from "@/components/ui/announcement-content";
@@ -22,9 +21,10 @@ import "./workspace-account-management-dialog.css";
 const SettingsPage = lazy(() => import("@/pages/settings"));
 const TasksPage = lazy(() => import("@/pages/tasks"));
 const TeamsPage = lazy(() => import("@/pages/teams"));
+const CliSkillPage = lazy(() => import("@/pages/cli-skill"));
 
 type AccountPortalSection = "billing" | "history" | "teams" | "messages" | "cli";
-type AccountSection = AccountPortalSection | ConfigSectionKey;
+export type AccountSection = AccountPortalSection | ConfigSectionKey;
 type AccountNavItem = { key: AccountSection; label: string; icon: ReactNode; beta?: boolean };
 
 const configNavOrder: ConfigSectionKey[] = ["models", "preferences", "prompts", "channels", "runninghub", "agent-memory", "storage", "ark-assets", "feedbacks", "diagnostics"];
@@ -36,9 +36,8 @@ const accountNavItems: AccountNavItem[] = [
     { key: "messages", label: "站内消息", icon: <Bell aria-hidden="true" /> },
 ];
 
-export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { open: boolean; onClose: () => void; onWallet: () => void }) {
-    const [selectedSection, setSelectedSection] = useState<AccountSection>("profile");
-    const navigate = useNavigate();
+export function WorkspaceAccountManagementDialog({ open, initialSection = "profile", onClose, onWallet }: { open: boolean; initialSection?: AccountSection; onClose: () => void; onWallet: () => void }) {
+    const [selectedSection, setSelectedSection] = useState<AccountSection>(initialSection);
     const { t } = useTranslation();
     const scrollRef = useRef<HTMLDivElement>(null);
     const features = useUserStore((state) => state.features);
@@ -78,17 +77,17 @@ export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { 
                         icon: section.icon,
                     })),
             },
-            { label: "实验功能", items: [{ key: "cli" as const, label: "CLI & Skill", icon: <TerminalSquare aria-hidden="true" />, beta: true }] },
+            { label: "实验功能", items: [{ key: "cli" as const, label: "CLI + MCP", icon: <TerminalSquare aria-hidden="true" />, beta: true }] },
         ].filter((group) => group.items.length > 0);
     }, [enabledConfigSections, t]);
     const accountItems = useMemo(() => accountNavItems.filter((item) => (item.key !== "history" || features.taskCenterEnabled) && (item.key !== "teams" || features.teamsEnabled)), [features.taskCenterEnabled, features.teamsEnabled]);
 
     useEffect(() => {
         if (open) {
-            setSelectedSection("profile");
+            setSelectedSection(initialSection);
             if (scrollRef.current) scrollRef.current.scrollTop = 0;
         }
-    }, [open]);
+    }, [open, initialSection]);
 
     useEffect(() => {
         if (activeSection !== selectedSection) setSelectedSection(activeSection);
@@ -98,10 +97,6 @@ export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { 
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
     }, [activeSection]);
 
-    const closeAndNavigate = (path: string) => {
-        onClose();
-        navigate(path);
-    };
     const closeAndWallet = () => {
         onClose();
         window.setTimeout(onWallet, 220);
@@ -150,21 +145,9 @@ export function WorkspaceAccountManagementDialog({ open, onClose, onWallet }: { 
                                 <TeamsPage embedded onNavigate={onClose} />
                             </Suspense>
                         ) : (
-                            <div className="workspace-account-management-beta-panel">
-                                <span className="workspace-account-management-status-icon">
-                                    <TerminalSquare aria-hidden="true" />
-                                </span>
-                                <div>
-                                    <div className="workspace-account-management-status-heading">
-                                        <h2>CLI &amp; Skill</h2>
-                                        <Tag color="blue">Beta</Tag>
-                                    </div>
-                                    <p>外部 Agent 接入能力正在建设中。</p>
-                                    <Button onClick={() => closeAndNavigate("/cli-skill")} icon={<ArrowRight className="size-4" />}>
-                                        查看 CLI &amp; Skill 页面
-                                    </Button>
-                                </div>
-                            </div>
+                            <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
+                                <CliSkillPage embedded />
+                            </Suspense>
                         )}
                     </div>
                 </div>

@@ -76,7 +76,7 @@ export async function captureVideoFrames(source: Blob | string, timesMs: number[
 async function readVideoBlob(source: Blob | string) {
     if (source instanceof Blob) return source;
     try {
-        const response = await fetch(source, { credentials: "same-origin" });
+        const response = await fetch(source, { credentials: "same-origin", cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
         return await response.blob();
     } catch {

@@ -61,6 +61,7 @@ export const enUS: Messages = {
             communityHeading: "Community",
             inspirations: "Inspiration",
             creationWorkshop: "Creation workshop",
+            guide: "Quick guide",
             learning: "Learning hub",
             communityWorks: "Community works",
             challenges: "Challenges",

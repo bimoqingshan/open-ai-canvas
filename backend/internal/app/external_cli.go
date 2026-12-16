@@ -1,0 +1,996 @@
+package app
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"yingce/backend/internal/model"
+
+	"gorm.io/gorm"
+)
+
+const (
+	ExternalTokenPrefix      = "lhtv_"
+	ExternalMaxActiveTokens  = 20
+	ExternalScopeRead        = "read"
+	ExternalScopeGenerate    = "generate"
+	ExternalScopeAssets      = "assets"
+	ExternalScopeCanvas      = "canvas"
+	ExternalScopeDrama       = "drama"
+	ExternalScopeSkills      = "skills"
+	externalTouchMinInterval = time.Minute
+)
+
+var validExternalScopes = []string{
+	ExternalScopeRead,
+	ExternalScopeGenerate,
+	ExternalScopeAssets,
+	ExternalScopeCanvas,
+	ExternalScopeDrama,
+	ExternalScopeSkills,
+}
+
+type ExternalAccessTokenView struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"tokenPrefix"`
+	Scopes      []string   `json:"scopes"`
+	Status      string     `json:"status"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
+	LastUsedIP  string     `json:"lastUsedIp,omitempty"`
+	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+}
+
+func (v *ExternalAccessTokenView) HasScope(scope string) bool {
+	if v == nil {
+		return true
+	}
+	return slices.Contains(v.Scopes, scope)
+}
+
+type CreateExternalAccessTokenRequest struct {
+	Name          string   `json:"name"`
+	Scopes        []string `json:"scopes"`
+	ExpiresInDays int      `json:"expiresInDays"`
+}
+
+type CreateExternalAccessTokenResult struct {
+	Token      ExternalAccessTokenView `json:"token"`
+	PlainToken string                  `json:"plainToken"`
+}
+
+type ExternalCLIWhoAmIResponse struct {
+	User         ExternalCLIUserSummary   `json:"user"`
+	Wallet       ExternalCLIWalletSummary `json:"wallet"`
+	Token        *ExternalAccessTokenView `json:"token,omitempty"`
+	AuthMode     string                   `json:"authMode"`
+	BrandName    string                   `json:"brandName"`
+	ServerOrigin string                   `json:"serverOrigin"`
+	APIBaseURL   string                   `json:"apiBaseUrl"`
+	Capabilities []string                 `json:"capabilities"`
+	ModelCounts  map[string]int           `json:"modelCounts"`
+}
+
+type ExternalCLIUserSummary struct {
+	ID          string         `json:"id"`
+	Username    string         `json:"username"`
+	DisplayName string         `json:"displayName"`
+	Role        model.UserRole `json:"role"`
+}
+
+type ExternalCLIWalletSummary struct {
+	Enabled               bool   `json:"enabled"`
+	AvailableMicrocredits int64  `json:"availableMicrocredits"`
+	ReservedMicrocredits  int64  `json:"reservedMicrocredits"`
+	AvailableCredits      string `json:"availableCredits"`
+}
+
+type ExternalCLIModelItem struct {
+	ID               string                  `json:"id"`
+	ChannelID        string                  `json:"channelId"`
+	ChannelName      string                  `json:"channelName"`
+	ModelKey         string                  `json:"modelKey"`
+	DisplayName      string                  `json:"displayName"`
+	Capability       string                  `json:"capability"`
+	Description      string                  `json:"description,omitempty"`
+	PriceLabel       string                  `json:"priceLabel,omitempty"`
+	PricingMode      string                  `json:"pricingMode,omitempty"`
+	Available        bool                    `json:"available"`
+	DefaultOptions   map[string]any          `json:"defaultOptions,omitempty"`
+	CapabilityConfig map[string]any          `json:"capabilityConfig,omitempty"`
+	Tags             []model.ChannelModelTag `json:"tags,omitempty"`
+}
+
+type ExternalCLIModelsResponse struct {
+	Total  int                    `json:"total"`
+	Counts map[string]int         `json:"counts"`
+	Models []ExternalCLIModelItem `json:"models"`
+}
+
+type ExternalCLIGenerateRequest struct {
+	Type             string         `json:"type"`
+	Prompt           string         `json:"prompt"`
+	ChannelID        string         `json:"channelId,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	ProjectID        string         `json:"projectId,omitempty"`
+	AspectRatio      string         `json:"aspectRatio,omitempty"`
+	Size             string         `json:"size,omitempty"`
+	Resolution       string         `json:"resolution,omitempty"`
+	Quality          string         `json:"quality,omitempty"`
+	Count            int            `json:"count,omitempty"`
+	Duration         int            `json:"duration,omitempty"`
+	GenerateAudio    *bool          `json:"generateAudio,omitempty"`
+	Voice            string         `json:"voice,omitempty"`
+	AudioFormat      string         `json:"audioFormat,omitempty"`
+	AudioSpeed       string         `json:"audioSpeed,omitempty"`
+	SystemPrompt     string         `json:"systemPrompt,omitempty"`
+	ImageResourceIDs []string       `json:"imageResourceIds,omitempty"`
+	VideoResourceIDs []string       `json:"videoResourceIds,omitempty"`
+	AudioResourceIDs []string       `json:"audioResourceIds,omitempty"`
+	IdempotencyKey   string         `json:"idempotencyKey,omitempty"`
+	Input            map[string]any `json:"input,omitempty"`
+	TraceID          string         `json:"-"`
+	RequestID        string         `json:"-"`
+}
+
+type ExternalCLITaskOutput struct {
+	Kind         string `json:"kind"`
+	ResourceID   string `json:"resourceId,omitempty"`
+	DownloadPath string `json:"downloadPath,omitempty"`
+	URL          string `json:"url,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	Width        int    `json:"width,omitempty"`
+	Height       int    `json:"height,omitempty"`
+	DurationMs   int64  `json:"durationMs,omitempty"`
+	Text         string `json:"text,omitempty"`
+}
+
+type ExternalCLITaskView struct {
+	ID          string                  `json:"id"`
+	Type        string                  `json:"type"`
+	Status      model.TaskStatus        `json:"status"`
+	Stage       string                  `json:"stage"`
+	Progress    int                     `json:"progress"`
+	Prompt      string                  `json:"prompt"`
+	Model       string                  `json:"model"`
+	ProjectID   string                  `json:"projectId,omitempty"`
+	Error       string                  `json:"error,omitempty"`
+	TextOutput  string                  `json:"textOutput,omitempty"`
+	Outputs     []ExternalCLITaskOutput `json:"outputs"`
+	CreatedAt   time.Time               `json:"createdAt"`
+	StartedAt   *time.Time              `json:"startedAt,omitempty"`
+	CompletedAt *time.Time              `json:"completedAt,omitempty"`
+	UpdatedAt   time.Time               `json:"updatedAt"`
+}
+
+type ExternalCLICanvasSummary struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	NodeCount int       `json:"nodeCount"`
+	EdgeCount int       `json:"edgeCount"`
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type ExternalCLICanvasDetail struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Revision  int64           `json:"revision"`
+	NodeCount int             `json:"nodeCount"`
+	EdgeCount int             `json:"edgeCount"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type ExternalCLISkillDetail struct {
+	Skill    *SkillItem             `json:"skill"`
+	Files    []SkillPackageFileItem `json:"files"`
+	SkillMD  string                 `json:"skillMd,omitempty"`
+	FilePath string                 `json:"filePath,omitempty"`
+}
+
+func (s *Service) ListExternalAccessTokens(user *model.User) ([]ExternalAccessTokenView, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	records, err := s.repo.ListExternalAccessTokens(user.ID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	views := make([]ExternalAccessTokenView, 0, len(records))
+	for _, record := range records {
+		views = append(views, externalTokenView(record, now))
+	}
+	return views, nil
+}
+
+func (s *Service) CreateExternalAccessToken(user *model.User, req CreateExternalAccessTokenRequest) (*CreateExternalAccessTokenResult, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, BadAuthRequest("请输入密钥名称")
+	}
+	if utf8.RuneCountInString(name) > 60 {
+		return nil, BadAuthRequest("密钥名称不能超过 60 个字符")
+	}
+	scopes, err := normalizeExternalScopes(req.Scopes)
+	if err != nil {
+		return nil, err
+	}
+	if req.ExpiresInDays < 0 || req.ExpiresInDays > 365 {
+		return nil, BadAuthRequest("有效期必须在 0（永不过期）到 365 天之间")
+	}
+	now := time.Now().UTC()
+	activeCount, err := s.repo.CountActiveExternalAccessTokens(user.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	if activeCount >= ExternalMaxActiveTokens {
+		return nil, BadAuthRequest(fmt.Sprintf("单个账号最多保留 %d 个有效接入密钥，请先吊销或删除闲置密钥", ExternalMaxActiveTokens))
+	}
+	plainToken, err := generateExternalPlainToken()
+	if err != nil {
+		return nil, fmt.Errorf("生成接入密钥失败：%w", err)
+	}
+	scopesBytes, err := json.Marshal(scopes)
+	if err != nil {
+		return nil, err
+	}
+	var expiresAt *time.Time
+	if req.ExpiresInDays > 0 {
+		value := now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
+		expiresAt = &value
+	}
+	record := model.ExternalAccessToken{
+		ID:          newID(),
+		UserID:      user.ID,
+		Name:        name,
+		TokenPrefix: maskExternalToken(plainToken),
+		TokenHash:   hashExternalToken(plainToken),
+		ScopesJSON:  string(scopesBytes),
+		ExpiresAt:   expiresAt,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.repo.CreateExternalAccessToken(&record); err != nil {
+		return nil, err
+	}
+	return &CreateExternalAccessTokenResult{
+		Token:      externalTokenView(record, now),
+		PlainToken: plainToken,
+	}, nil
+}
+
+func (s *Service) RevokeExternalAccessToken(user *model.User, id string) (*ExternalAccessTokenView, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, BadAuthRequest("缺少密钥 ID")
+	}
+	now := time.Now().UTC()
+	record, err := s.repo.ExternalAccessTokenByID(user.ID, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("接入密钥不存在")
+		}
+		return nil, err
+	}
+	if record.RevokedAt == nil {
+		if _, err := s.repo.RevokeExternalAccessToken(user.ID, id, now); err != nil {
+			return nil, err
+		}
+		record.RevokedAt = &now
+		record.UpdatedAt = now
+	}
+	view := externalTokenView(*record, now)
+	return &view, nil
+}
+
+func (s *Service) DeleteExternalAccessToken(user *model.User, id string) error {
+	if user == nil {
+		return Unauthorized("请先登录")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return BadAuthRequest("缺少密钥 ID")
+	}
+	deleted, err := s.repo.DeleteExternalAccessToken(user.ID, id)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return NotFound("接入密钥不存在")
+	}
+	return nil
+}
+
+func (s *Service) AuthenticateExternalAccessToken(rawToken string, clientIP string) (*model.User, *ExternalAccessTokenView, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if !strings.HasPrefix(rawToken, ExternalTokenPrefix) || len(rawToken) < len(ExternalTokenPrefix)+16 {
+		return nil, nil, Unauthorized("无效的接入密钥")
+	}
+	record, err := s.repo.ExternalAccessTokenByHash(hashExternalToken(rawToken))
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, Unauthorized("接入密钥无效或已删除")
+		}
+		return nil, nil, err
+	}
+	now := time.Now().UTC()
+	if record.RevokedAt != nil {
+		return nil, nil, Unauthorized("该接入密钥已被吊销，请重新生成")
+	}
+	if record.ExpiresAt != nil && !record.ExpiresAt.After(now) {
+		return nil, nil, Unauthorized("该接入密钥已过期，请重新生成")
+	}
+	user, err := s.repo.User(record.UserID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, Unauthorized("密钥关联账号不存在")
+		}
+		return nil, nil, err
+	}
+	if user.Status != model.UserStatusActive {
+		return nil, nil, Forbidden("当前账号不可用")
+	}
+	trimmedIP := strings.TrimSpace(clientIP)
+	if len(trimmedIP) > 64 {
+		trimmedIP = trimmedIP[:64]
+	}
+	if record.LastUsedAt == nil || now.Sub(*record.LastUsedAt) >= externalTouchMinInterval || record.LastUsedIP != trimmedIP {
+		_ = s.repo.TouchExternalAccessTokenUsage(record.ID, now, trimmedIP)
+		record.LastUsedAt = &now
+		record.LastUsedIP = trimmedIP
+	}
+	view := externalTokenView(*record, now)
+	return user, &view, nil
+}
+
+func (s *Service) ExternalCLIWhoAmI(user *model.User, token *ExternalAccessTokenView, origin string) (*ExternalCLIWhoAmIResponse, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	brandName := "LingHuaTV"
+	if appearance, err := s.Appearance(); err == nil && appearance != nil && strings.TrimSpace(appearance.BrandName) != "" {
+		brandName = strings.TrimSpace(appearance.BrandName)
+	}
+	wallet := ExternalCLIWalletSummary{AvailableCredits: "0"}
+	if enabled, err := s.FeatureEnabled(FeatureCredits); err == nil && enabled {
+		wallet.Enabled = true
+		if account, accErr := s.repo.CreditAccount(user.ID); accErr == nil && account != nil {
+			wallet.AvailableMicrocredits = account.AvailableMicrocredits
+			wallet.ReservedMicrocredits = account.ReservedMicrocredits
+			wallet.AvailableCredits = formatExternalCredits(account.AvailableMicrocredits)
+		}
+	}
+	modelCounts := map[string]int{"image": 0, "video": 0, "text": 0, "audio": 0}
+	if modelsResp, err := s.ExternalCLIModels(user, ""); err == nil && modelsResp != nil {
+		modelCounts = modelsResp.Counts
+	}
+	authMode := "session"
+	if token != nil {
+		authMode = "token"
+	}
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	apiBase := "/api"
+	if cleanOrigin != "" {
+		apiBase = cleanOrigin + "/api"
+	}
+	return &ExternalCLIWhoAmIResponse{
+		User: ExternalCLIUserSummary{
+			ID:          user.ID,
+			Username:    user.Username,
+			DisplayName: user.DisplayName,
+			Role:        user.Role,
+		},
+		Wallet:       wallet,
+		Token:        token,
+		AuthMode:     authMode,
+		BrandName:    brandName,
+		ServerOrigin: cleanOrigin,
+		APIBaseURL:   apiBase,
+		Capabilities: slices.Clone(validExternalScopes),
+		ModelCounts:  modelCounts,
+	}, nil
+}
+
+func (s *Service) ExternalCLIModels(user *model.User, capabilityFilter string) (*ExternalCLIModelsResponse, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	catalog, err := s.ModelCatalogForUser(user, nil)
+	if err != nil {
+		return nil, err
+	}
+	filter := normalizeExternalCapability(capabilityFilter)
+	counts := map[string]int{"image": 0, "video": 0, "text": 0, "audio": 0}
+	items := make([]ExternalCLIModelItem, 0)
+	for _, ch := range catalog.Channels {
+		channelName := strings.TrimSpace(ch.DisplayName)
+		if channelName == "" {
+			channelName = strings.TrimSpace(ch.Name)
+		}
+		for _, m := range ch.Models {
+			capName := strings.ToLower(strings.TrimSpace(m.Capability))
+			if capName != "" {
+				counts[capName]++
+			}
+			if filter != "" && capName != filter {
+				continue
+			}
+			displayName := strings.TrimSpace(m.DisplayName)
+			if displayName == "" {
+				displayName = m.ModelKey
+			}
+			items = append(items, ExternalCLIModelItem{
+				ID:               m.ID,
+				ChannelID:        ch.ID,
+				ChannelName:      channelName,
+				ModelKey:         m.ModelKey,
+				DisplayName:      displayName,
+				Capability:       capName,
+				Description:      m.Description,
+				PriceLabel:       m.PriceLabel,
+				PricingMode:      m.PricingMode,
+				Available:        m.Available,
+				DefaultOptions:   m.DefaultOptions,
+				CapabilityConfig: m.CapabilityConfig,
+				Tags:             m.Tags,
+			})
+		}
+	}
+	return &ExternalCLIModelsResponse{
+		Total:  len(items),
+		Counts: counts,
+		Models: items,
+	}, nil
+}
+
+func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateRequest) (*ExternalCLITaskView, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	capability := normalizeExternalCapability(req.Type)
+	if capability == "" {
+		return nil, BadAuthRequest("type 必须是 image、video、text 或 audio")
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		return nil, BadAuthRequest("prompt 不能为空")
+	}
+	selected, err := s.resolveExternalCLIModel(user, capability, req.ChannelID, req.Model)
+	if err != nil {
+		return nil, err
+	}
+	taskType := "canvas_" + capability
+	input := map[string]any{}
+	for k, v := range req.Input {
+		input[k] = v
+	}
+	config, _ := input["config"].(map[string]any)
+	if config == nil {
+		config = map[string]any{}
+	}
+	config["channelId"] = selected.ChannelID
+	config["model"] = selected.ModelKey
+	size := strings.TrimSpace(req.Size)
+	if size == "" {
+		size = strings.TrimSpace(req.AspectRatio)
+	}
+	if size != "" {
+		config["size"] = size
+	}
+	if res := strings.TrimSpace(req.Resolution); res != "" {
+		if capability == "video" {
+			config["vquality"] = res
+		} else {
+			config["imageResolution"] = res
+		}
+	}
+	if quality := strings.TrimSpace(req.Quality); quality != "" {
+		if capability == "video" {
+			config["vquality"] = quality
+		} else {
+			config["quality"] = quality
+		}
+	}
+	if req.Count > 0 {
+		config["count"] = strconv.Itoa(req.Count)
+	}
+	if req.Duration > 0 {
+		config["videoSeconds"] = strconv.Itoa(req.Duration)
+	}
+	if req.GenerateAudio != nil {
+		config["videoGenerateAudio"] = strconv.FormatBool(*req.GenerateAudio)
+	}
+	if voice := strings.TrimSpace(req.Voice); voice != "" {
+		config["audioVoice"] = voice
+	}
+	if format := strings.TrimSpace(req.AudioFormat); format != "" {
+		config["audioFormat"] = format
+	}
+	if speed := strings.TrimSpace(req.AudioSpeed); speed != "" {
+		config["audioSpeed"] = speed
+	}
+	if systemPrompt := strings.TrimSpace(req.SystemPrompt); systemPrompt != "" {
+		config["systemPrompt"] = systemPrompt
+	}
+	input["mode"] = capability
+	input["prompt"] = prompt
+	input["config"] = config
+
+	if len(req.ImageResourceIDs) > 0 {
+		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.ImageResourceIDs, "image")
+		if mediaErr != nil {
+			return nil, mediaErr
+		}
+		input["referenceImages"] = mediaList
+	}
+	if len(req.VideoResourceIDs) > 0 {
+		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.VideoResourceIDs, "video")
+		if mediaErr != nil {
+			return nil, mediaErr
+		}
+		input["referenceVideos"] = mediaList
+	}
+	if len(req.AudioResourceIDs) > 0 {
+		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.AudioResourceIDs, "audio")
+		if mediaErr != nil {
+			return nil, mediaErr
+		}
+		input["referenceAudios"] = mediaList
+	}
+
+	task, err := s.CreateTask(user.ID, CreateTaskRequest{
+		ProjectID:      strings.TrimSpace(req.ProjectID),
+		Type:           taskType,
+		Operation:      "external_cli_" + capability,
+		Prompt:         prompt,
+		Provider:       "system",
+		Model:          selected.ModelKey,
+		IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
+		Input:          input,
+		TraceID:        req.TraceID,
+		RequestID:      req.RequestID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	view := buildExternalCLITaskView(*task)
+	return &view, nil
+}
+
+func (s *Service) ExternalCLITasks(user *model.User, limit int, activeOnly bool, projectID string) ([]ExternalCLITaskView, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	summaries, err := s.TasksWithOptions(user.ID, TaskListOptions{
+		Limit:      limit,
+		ProjectID:  strings.TrimSpace(projectID),
+		ActiveOnly: activeOnly,
+	})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]ExternalCLITaskView, 0, len(summaries))
+	for _, summary := range summaries {
+		items = append(items, ExternalCLITaskView{
+			ID:          summary.ID,
+			Type:        summary.Type,
+			Status:      summary.Status,
+			Stage:       summary.Stage,
+			Progress:    summary.Progress,
+			Prompt:      summary.Prompt,
+			Model:       summary.Model,
+			ProjectID:   summary.ProjectID,
+			Error:       summary.Error,
+			Outputs:     []ExternalCLITaskOutput{},
+			CreatedAt:   summary.CreatedAt,
+			StartedAt:   summary.StartedAt,
+			CompletedAt: summary.CompletedAt,
+			UpdatedAt:   summary.UpdatedAt,
+		})
+	}
+	return items, nil
+}
+
+func (s *Service) ExternalCLITask(user *model.User, id string) (*ExternalCLITaskView, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	task, err := s.Task(user.ID, strings.TrimSpace(id))
+	if err != nil {
+		return nil, NotFound("任务不存在")
+	}
+	view := buildExternalCLITaskView(*task)
+	return &view, nil
+}
+
+func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSummary, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	raws, err := s.UserCanvasProjects(user.ID)
+	if err != nil {
+		return nil, err
+	}
+	summaries, _ := s.UserCanvasProjectSummaries(user.ID)
+	metaByID := make(map[string]UserDataSummary, len(summaries))
+	for _, item := range summaries {
+		metaByID[item.ID] = item
+	}
+	result := make([]ExternalCLICanvasSummary, 0, len(raws))
+	for _, raw := range raws {
+		var doc struct {
+			ID          string            `json:"id"`
+			Name        string            `json:"name"`
+			Title       string            `json:"title"`
+			Nodes       []json.RawMessage `json:"nodes"`
+			Connections []json.RawMessage `json:"connections"`
+			Edges       []json.RawMessage `json:"edges"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil || strings.TrimSpace(doc.ID) == "" {
+			continue
+		}
+		name := strings.TrimSpace(doc.Title)
+		if name == "" {
+			name = strings.TrimSpace(doc.Name)
+		}
+		if name == "" {
+			name = "未命名画布"
+		}
+		meta := metaByID[doc.ID]
+		edgeCount := len(doc.Connections)
+		if edgeCount == 0 {
+			edgeCount = len(doc.Edges)
+		}
+		result = append(result, ExternalCLICanvasSummary{
+			ID:        doc.ID,
+			Name:      name,
+			NodeCount: len(doc.Nodes),
+			EdgeCount: edgeCount,
+			Revision:  meta.Revision,
+			UpdatedAt: meta.UpdatedAt,
+		})
+	}
+	return result, nil
+}
+
+func (s *Service) ExternalCLICanvasDetail(user *model.User, id string) (*ExternalCLICanvasDetail, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	id = strings.TrimSpace(id)
+	raw, err := s.UserCanvasProject(user.ID, id)
+	if err != nil {
+		return nil, err
+	}
+	meta, _ := s.UserCanvasProjectMetadata(user.ID, id)
+	var doc struct {
+		ID          string            `json:"id"`
+		Name        string            `json:"name"`
+		Title       string            `json:"title"`
+		Nodes       []json.RawMessage `json:"nodes"`
+		Connections []json.RawMessage `json:"connections"`
+		Edges       []json.RawMessage `json:"edges"`
+	}
+	_ = json.Unmarshal(raw, &doc)
+	name := strings.TrimSpace(doc.Title)
+	if name == "" {
+		name = strings.TrimSpace(doc.Name)
+	}
+	edgeCount := len(doc.Connections)
+	if edgeCount == 0 {
+		edgeCount = len(doc.Edges)
+	}
+	var rev int64
+	if meta != nil {
+		rev = meta.Revision
+	}
+	return &ExternalCLICanvasDetail{
+		ID:        id,
+		Name:      name,
+		Revision:  rev,
+		NodeCount: len(doc.Nodes),
+		EdgeCount: edgeCount,
+		Payload:   raw,
+	}, nil
+}
+
+func (s *Service) ExternalCLISkillDetail(user *model.User, id string) (*ExternalCLISkillDetail, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	id = strings.TrimSpace(id)
+	skill, err := s.SkillDetail(user.ID, id)
+	if err != nil {
+		return nil, err
+	}
+	files, _ := s.SkillPackageFiles(user.ID, id)
+	detail := &ExternalCLISkillDetail{
+		Skill: skill,
+		Files: files,
+	}
+	for _, f := range files {
+		lower := strings.ToLower(strings.TrimSpace(f.Path))
+		if lower == "skill.md" || strings.HasSuffix(lower, "/skill.md") {
+			if content, readErr := s.SkillPackageFile(user.ID, id, f.Path); readErr == nil && content != nil {
+				detail.SkillMD = content.Content
+				detail.FilePath = f.Path
+			}
+			break
+		}
+	}
+	if detail.SkillMD == "" && strings.TrimSpace(skill.Instruction) != "" {
+		detail.SkillMD = skill.Instruction
+	}
+	return detail, nil
+}
+
+func (s *Service) resolveExternalCLIModel(user *model.User, capability string, channelID string, modelHint string) (*ExternalCLIModelItem, error) {
+	catalog, err := s.ExternalCLIModels(user, capability)
+	if err != nil {
+		return nil, err
+	}
+	if len(catalog.Models) == 0 {
+		return nil, BadAuthRequest(fmt.Sprintf("当前账号没有可用的 %s 模型，请先在平台配置或联系管理员", capability))
+	}
+	channelID = strings.TrimSpace(channelID)
+	modelHint = strings.TrimSpace(modelHint)
+	if channelID == "" && modelHint == "" {
+		for index := range catalog.Models {
+			if catalog.Models[index].Available {
+				return &catalog.Models[index], nil
+			}
+		}
+		return &catalog.Models[0], nil
+	}
+	for index := range catalog.Models {
+		item := catalog.Models[index]
+		if channelID != "" && item.ChannelID != channelID {
+			continue
+		}
+		if modelHint == "" ||
+			strings.EqualFold(item.ModelKey, modelHint) ||
+			strings.EqualFold(item.ID, modelHint) ||
+			strings.EqualFold(item.DisplayName, modelHint) {
+			return &catalog.Models[index], nil
+		}
+	}
+	return nil, BadAuthRequest(fmt.Sprintf("未找到匹配的 %s 模型（model=%q, channelId=%q），请先执行 linghua models --type %s 查看可用列表", capability, modelHint, channelID, capability))
+}
+
+func (s *Service) hydrateExternalCLIMedia(userID string, resourceIDs []string, kind string) ([]providerMedia, error) {
+	media := make([]providerMedia, 0, len(resourceIDs))
+	for _, rawID := range resourceIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		res, err := s.Resource(userID, id)
+		if err != nil {
+			return nil, NotFound(fmt.Sprintf("参考资源不存在或无权访问：%s", id))
+		}
+		media = append(media, providerMedia{
+			ID:               res.ID,
+			Name:             res.ObjectKey,
+			Type:             kind,
+			URL:              res.PublicURL,
+			StorageKey:       res.ObjectKey,
+			SourceResourceID: res.ID,
+			MimeType:         res.MimeType,
+			Bytes:            res.Size,
+			Width:            res.Width,
+			Height:           res.Height,
+			DurationMs:       res.DurationMs,
+		})
+	}
+	return media, nil
+}
+
+func buildExternalCLITaskView(task model.Task) ExternalCLITaskView {
+	view := ExternalCLITaskView{
+		ID:          task.ID,
+		Type:        task.Type,
+		Status:      task.Status,
+		Stage:       task.Stage,
+		Progress:    task.Progress,
+		Prompt:      task.Prompt,
+		Model:       task.Model,
+		ProjectID:   task.ProjectID,
+		Error:       task.Error,
+		Outputs:     []ExternalCLITaskOutput{},
+		CreatedAt:   task.CreatedAt,
+		StartedAt:   task.StartedAt,
+		CompletedAt: task.CompletedAt,
+		UpdatedAt:   task.UpdatedAt,
+	}
+	if strings.TrimSpace(task.ResultJSON) == "" {
+		if strings.TrimSpace(task.TextDraft) != "" {
+			view.TextOutput = task.TextDraft
+		}
+		return view
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(task.ResultJSON), &payload); err != nil {
+		return view
+	}
+	if text, ok := payload["text"].(string); ok && text != "" {
+		view.TextOutput = text
+		view.Outputs = append(view.Outputs, ExternalCLITaskOutput{Kind: "text", Text: text})
+	} else if content, ok := payload["content"].(string); ok && content != "" {
+		view.TextOutput = content
+		view.Outputs = append(view.Outputs, ExternalCLITaskOutput{Kind: "text", Text: content})
+	}
+	appendResourceOutput := func(kind string, raw map[string]any) {
+		resID := strings.TrimSpace(stringValue(raw["resourceId"]))
+		if resID == "" {
+			resID = strings.TrimSpace(stringValue(raw["id"]))
+		}
+		urlVal := strings.TrimSpace(stringValue(raw["url"]))
+		if resID == "" && urlVal == "" {
+			return
+		}
+		out := ExternalCLITaskOutput{
+			Kind:     kind,
+			URL:      urlVal,
+			MimeType: strings.TrimSpace(stringValue(raw["mimeType"])),
+		}
+		if resID != "" {
+			out.ResourceID = resID
+			out.DownloadPath = "/api/linghua/cli/resources/" + resID + "/file"
+		}
+		if w, ok := raw["width"].(float64); ok {
+			out.Width = int(w)
+		}
+		if h, ok := raw["height"].(float64); ok {
+			out.Height = int(h)
+		}
+		if d, ok := raw["durationMs"].(float64); ok {
+			out.DurationMs = int64(d)
+		}
+		view.Outputs = append(view.Outputs, out)
+	}
+	if images, ok := payload["images"].([]any); ok {
+		for _, item := range images {
+			if m, ok := item.(map[string]any); ok {
+				appendResourceOutput("image", m)
+			}
+		}
+	}
+	if video, ok := payload["video"].(map[string]any); ok {
+		appendResourceOutput("video", video)
+	}
+	if audio, ok := payload["audio"].(map[string]any); ok {
+		appendResourceOutput("audio", audio)
+	}
+	if len(view.Outputs) == 0 {
+		if resID := strings.TrimSpace(stringValue(payload["resourceId"])); resID != "" {
+			kind := strings.TrimPrefix(task.Type, "canvas_")
+			if kind == "" {
+				kind = "file"
+			}
+			appendResourceOutput(kind, payload)
+		}
+	}
+	return view
+}
+
+func normalizeExternalCapability(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "image", "canvas_image", "img":
+		return "image"
+	case "video", "canvas_video", "vid":
+		return "video"
+	case "text", "canvas_text", "chat":
+		return "text"
+	case "audio", "canvas_audio", "tts", "music":
+		return "audio"
+	default:
+		return ""
+	}
+}
+
+func normalizeExternalScopes(input []string) ([]string, error) {
+	if len(input) == 0 {
+		return slices.Clone(validExternalScopes), nil
+	}
+	seen := make(map[string]bool, len(input))
+	out := make([]string, 0, len(input))
+	for _, raw := range input {
+		scope := strings.ToLower(strings.TrimSpace(raw))
+		if scope == "" {
+			continue
+		}
+		if !slices.Contains(validExternalScopes, scope) {
+			return nil, BadAuthRequest("不支持的权限范围：" + scope)
+		}
+		if !seen[scope] {
+			seen[scope] = true
+			out = append(out, scope)
+		}
+	}
+	if len(out) == 0 {
+		return nil, BadAuthRequest("请至少选择一个权限范围")
+	}
+	return out, nil
+}
+
+func externalTokenView(record model.ExternalAccessToken, now time.Time) ExternalAccessTokenView {
+	var scopes []string
+	if err := json.Unmarshal([]byte(record.ScopesJSON), &scopes); err != nil || len(scopes) == 0 {
+		scopes = []string{}
+	}
+	status := "active"
+	if record.RevokedAt != nil {
+		status = "revoked"
+	} else if record.ExpiresAt != nil && !record.ExpiresAt.After(now) {
+		status = "expired"
+	}
+	return ExternalAccessTokenView{
+		ID:          record.ID,
+		Name:        record.Name,
+		TokenPrefix: record.TokenPrefix,
+		Scopes:      scopes,
+		Status:      status,
+		ExpiresAt:   record.ExpiresAt,
+		LastUsedAt:  record.LastUsedAt,
+		LastUsedIP:  record.LastUsedIP,
+		RevokedAt:   record.RevokedAt,
+		CreatedAt:   record.CreatedAt,
+	}
+}
+
+func generateExternalPlainToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return ExternalTokenPrefix + base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func hashExternalToken(plain string) string {
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:])
+}
+
+func maskExternalToken(plain string) string {
+	if len(plain) <= 14 {
+		return plain
+	}
+	return plain[:10] + "..." + plain[len(plain)-4:]
+}
+
+func formatExternalCredits(microcredits int64) string {
+	sign := ""
+	if microcredits < 0 {
+		sign = "-"
+		microcredits = -microcredits
+	}
+	whole := microcredits / 1_000_000
+	frac := microcredits % 1_000_000
+	if frac == 0 {
+		return fmt.Sprintf("%s%d", sign, whole)
+	}
+	trimmed := strings.TrimRight(fmt.Sprintf("%06d", frac), "0")
+	return fmt.Sprintf("%s%d.%s", sign, whole, trimmed)
+}

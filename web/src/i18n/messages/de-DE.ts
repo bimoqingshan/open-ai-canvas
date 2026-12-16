@@ -62,6 +62,7 @@ export const deDE: Messages = {
             communityHeading: "Community",
             inspirations: "Inspiration",
             creationWorkshop: "Kreativwerkstatt",
+            guide: "Kurzanleitung",
             learning: "Lernbereich",
             communityWorks: "Community-Werke",
             challenges: "Wettbewerbe",

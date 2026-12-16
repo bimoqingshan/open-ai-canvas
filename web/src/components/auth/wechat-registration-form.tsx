@@ -4,6 +4,7 @@ import { Info, TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { authPageURL, clearReferralCode, readReferralCode, safeAuthNext } from "@/lib/auth-entry";
+import { markGuideOnboardingPending } from "@/lib/tutorials/guide-onboarding";
 import { applyUserSession } from "@/lib/user-session";
 import { getAuthSession, invalidateAuthSessionCache, type AuthSettings } from "@/services/api/auth";
 import { cancelWechatRegistration, completeWechatRegistration, getWechatRegistration, type WechatRegistrationInfo } from "@/services/api/wechat";
@@ -93,6 +94,7 @@ export function WechatRegistrationForm({ settings, settingsFailed, onReloadSetti
                 account = { userId: result.user?.id || "", next: safeAuthNext(result.next) };
                 setCreatedAccount(account);
                 clearReferralCode();
+                markGuideOnboardingPending();
             }
             await restoreCreatedAccount(account);
         } catch (cause) {

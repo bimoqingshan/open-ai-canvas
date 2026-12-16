@@ -1,0 +1,326 @@
+.guide-onboarding-layer {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-tooltip);
+    pointer-events: auto;
+}
+
+.guide-onboarding-layer.is-centered {
+    display: grid;
+    place-items: center;
+    padding: 20px;
+}
+
+.guide-onboarding-click-blocker {
+    position: fixed;
+    inset: 0;
+    background: transparent;
+}
+
+.guide-onboarding-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 15, 20, 0.44);
+    backdrop-filter: blur(2px);
+}
+
+.guide-onboarding-spotlight {
+    position: fixed;
+    padding: 0;
+    border: 2px solid var(--foreground);
+    border-radius: var(--r-lg);
+    background: transparent;
+    box-shadow:
+        0 0 0 4px color-mix(in srgb, var(--background) 85%, transparent),
+        0 0 0 9999px rgba(15, 15, 20, 0.44);
+    cursor: pointer;
+    transition:
+        top 180ms var(--motion-ease-out),
+        left 180ms var(--motion-ease-out),
+        width 180ms var(--motion-ease-out),
+        height 180ms var(--motion-ease-out);
+}
+
+.guide-onboarding-card {
+    position: fixed;
+    width: min(360px, calc(100vw - 32px));
+    padding: 16px;
+    border-radius: var(--r-2xl);
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: var(--elevation-overlay);
+    animation: guide-onboarding-in 200ms var(--motion-ease-out);
+}
+
+.guide-onboarding-layer.is-centered .guide-onboarding-card {
+    position: relative;
+}
+
+.guide-onboarding-arrow {
+    position: absolute;
+    left: -7px;
+    width: 12px;
+    height: 12px;
+    transform: translateY(-50%) rotate(45deg);
+    border-left: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+}
+
+.guide-onboarding-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.guide-onboarding-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: var(--r-full);
+    background: var(--card-surface);
+    border: 1px solid var(--border);
+    color: var(--foreground);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.guide-onboarding-badge svg {
+    width: 12px;
+    height: 12px;
+}
+
+.guide-onboarding-close {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        color var(--motion-dur-fast) ease;
+}
+
+.guide-onboarding-close:hover {
+    background: var(--surface-hover);
+    color: var(--foreground);
+}
+
+.guide-onboarding-close svg {
+    width: 15px;
+    height: 15px;
+}
+
+.guide-onboarding-card h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 680;
+    color: var(--foreground);
+    line-height: 1.35;
+}
+
+.guide-onboarding-desc {
+    margin: 6px 0 12px;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    line-height: 1.55;
+}
+
+.guide-onboarding-preview {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    padding: 0;
+    margin-bottom: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    overflow: hidden;
+    background: var(--media-surface);
+    cursor: pointer;
+}
+
+.guide-onboarding-preview img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 320ms var(--motion-ease-out);
+}
+
+.guide-onboarding-preview:hover img {
+    transform: scale(1.03);
+}
+
+.guide-onboarding-preview-meta {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    padding: 3px 9px;
+    border-radius: var(--r-full);
+    background: rgba(17, 17, 20, 0.8);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    backdrop-filter: blur(6px);
+}
+
+.guide-onboarding-preview-play {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: grid;
+    width: 30px;
+    height: 30px;
+    place-items: center;
+    border-radius: 50%;
+    background: rgba(17, 17, 20, 0.86);
+    color: #fff;
+}
+
+.guide-onboarding-preview-play svg {
+    width: 13px;
+    height: 13px;
+    fill: currentColor;
+    margin-left: 1px;
+}
+
+.guide-onboarding-progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+.guide-onboarding-progress-track {
+    flex: 1 1 auto;
+    height: 4px;
+    border-radius: var(--r-full);
+    background: var(--card-surface-raised);
+    overflow: hidden;
+}
+
+.guide-onboarding-progress-track > span {
+    display: block;
+    height: 100%;
+    border-radius: var(--r-full);
+    background: var(--foreground);
+    transition: width 240ms var(--motion-ease-out);
+}
+
+.guide-onboarding-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.guide-onboarding-actions-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.guide-onboarding-mute {
+    height: 32px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition:
+        color var(--motion-dur-fast) ease,
+        background var(--motion-dur-fast) ease;
+}
+
+.guide-onboarding-mute:hover {
+    color: var(--foreground);
+    background: var(--surface-hover);
+}
+
+.guide-onboarding-later,
+.guide-onboarding-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: var(--r-md);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        border-color var(--motion-dur-fast) ease,
+        color var(--motion-dur-fast) ease;
+}
+
+.guide-onboarding-later {
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--muted-foreground);
+}
+
+.guide-onboarding-later:hover {
+    background: var(--surface-hover);
+    color: var(--foreground);
+}
+
+.guide-onboarding-cta {
+    border: 0;
+    background: var(--btn-solid-bg);
+    color: var(--btn-solid-fg);
+}
+
+.guide-onboarding-cta:hover {
+    background: var(--btn-solid-hover-bg);
+}
+
+.guide-onboarding-cta svg {
+    width: 14px;
+    height: 14px;
+}
+
+.guide-onboarding-card :focus-visible,
+.guide-onboarding-spotlight:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+@keyframes guide-onboarding-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .guide-onboarding-card,
+    .guide-onboarding-spotlight,
+    .guide-onboarding-preview img {
+        animation: none !important;
+        transition-duration: 0.01ms !important;
+    }
+}

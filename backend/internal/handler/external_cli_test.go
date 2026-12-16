@@ -1,0 +1,418 @@
+package handler
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"yingce/backend/internal/auth"
+	"yingce/backend/internal/database"
+	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
+	"yingce/backend/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	db, err := database.Open(database.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+
+	const owner, other = "cli-owner", "cli-other"
+	for _, value := range []any{
+		&model.User{ID: owner, Username: owner, DisplayName: "灵画创作者", Role: model.UserRoleUser, Status: model.UserStatusActive},
+		&model.User{ID: other, Username: other, DisplayName: "其他用户", Role: model.UserRoleUser, Status: model.UserStatusActive},
+		&model.AuthSession{ID: owner, UserID: owner, TokenHash: auth.HashToken(owner), ExpiresAt: time.Now().Add(time.Hour)},
+		&model.AuthSession{ID: other, UserID: other, TokenHash: auth.HashToken(other), ExpiresAt: time.Now().Add(time.Hour)},
+		&model.CreditAccount{ID: "credit-" + owner, Kind: "personal", UserID: owner, AvailableMicrocredits: 12_500_000},
+		&model.CanvasProject{ID: "canvas-1", UserID: owner, Title: "短剧分镜板", PayloadJSON: `{"id":"canvas-1","name":"短剧分镜板","nodes":[{"id":"n1"}],"edges":[]}`},
+	} {
+		if err := db.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := service.New(repository.New(db), dir)
+	t.Cleanup(func() { _ = svc.Close() })
+	previousRuntime := runtimeService
+	ConfigureRuntime(svc)
+	t.Cleanup(func() { ConfigureRuntime(previousRuntime) })
+
+	router := gin.New()
+	RegisterExternalCLIRoutes(router.Group("/api"), svc)
+	RegisterExternalMCPRoutes(router.Group("/api"), svc)
+
+	doJSON := func(method, path, sessionActor, bearerToken, body string) (*httptest.ResponseRecorder, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "linghua.example.com"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if sessionActor != "" {
+			req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: sessionActor + "." + sessionActor})
+		}
+		if bearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var envelope map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &envelope)
+		return rec, envelope
+	}
+
+	// 1. Create a read-only token via session cookie.
+	rec, env := doJSON(http.MethodPost, "/api/linghua/cli/tokens", owner, "", `{"name":"ReadOnly Agent","scopes":["read"],"expiresInDays":30}`)
+	if rec.Code != http.StatusOK || env["code"] != float64(0) {
+		t.Fatalf("create token failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	data := env["data"].(map[string]any)
+	readToken := data["plainToken"].(string)
+	tokenObj := data["token"].(map[string]any)
+	readTokenID := tokenObj["id"].(string)
+	if !strings.HasPrefix(readToken, "lhtv_") {
+		t.Fatalf("expected lhtv_ prefix, got %q", readToken)
+	}
+
+	// 2. PAT cannot manage tokens (session-only security boundary).
+	rec, _ = doJSON(http.MethodGet, "/api/linghua/cli/tokens", "", readToken, "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when listing tokens with PAT only, got %d", rec.Code)
+	}
+
+	// 3. PAT works on /whoami and returns user + credits + token info.
+	rec, env = doJSON(http.MethodGet, "/api/linghua/cli/whoami", "", readToken, "")
+	if rec.Code != http.StatusOK || env["code"] != float64(0) {
+		t.Fatalf("whoami failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	whoamiData := env["data"].(map[string]any)
+	if whoamiData["authMode"] != "token" {
+		t.Fatalf("expected authMode=token, got %v", whoamiData["authMode"])
+	}
+	userSummary := whoamiData["user"].(map[string]any)
+	if userSummary["username"] != owner {
+		t.Fatalf("expected username=%s, got %v", owner, userSummary["username"])
+	}
+
+	// 4. Scope enforcement: read-only token cannot access canvas or generate.
+	rec, _ = doJSON(http.MethodGet, "/api/linghua/cli/canvases", "", readToken, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for missing canvas scope, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSON(http.MethodPost, "/api/linghua/cli/generate", "", readToken, `{"type":"image","prompt":"hello"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for missing generate scope, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Full-scope token can read canvases.
+	rec, env = doJSON(http.MethodPost, "/api/linghua/cli/tokens", owner, "", `{"name":"Full Agent","scopes":["read","generate","assets","canvas","skills"],"expiresInDays":0}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create full token failed: %d %s", rec.Code, rec.Body.String())
+	}
+	fullToken := env["data"].(map[string]any)["plainToken"].(string)
+	rec, env = doJSON(http.MethodGet, "/api/linghua/cli/canvases", "", fullToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list canvases with full token failed: %d %s", rec.Code, rec.Body.String())
+	}
+	items := env["data"].(map[string]any)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 canvas, got %d", len(items))
+	}
+
+	// 6. Another user cannot revoke or delete owner's token.
+	rec, _ = doJSON(http.MethodPost, "/api/linghua/cli/tokens/"+readTokenID+"/revoke", other, "", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when other user revokes owner's token, got %d", rec.Code)
+	}
+	rec, _ = doJSON(http.MethodDelete, "/api/linghua/cli/tokens/"+readTokenID, other, "", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when other user deletes owner's token, got %d", rec.Code)
+	}
+
+	// 7. Revoking a token immediately invalidates Bearer auth.
+	rec, _ = doJSON(http.MethodPost, "/api/linghua/cli/tokens/"+readTokenID+"/revoke", owner, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSON(http.MethodGet, "/api/linghua/cli/whoami", "", readToken, "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked token, got %d", rec.Code)
+	}
+
+	// 8. Delete token succeeds.
+	rec, _ = doJSON(http.MethodDelete, "/api/linghua/cli/tokens/"+readTokenID, owner, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete token failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Public downloads inject origin and return valid assets / zip archive.
+	for _, tc := range []struct {
+		path     string
+		contains string
+	}{
+		{"/api/linghua/cli/download/cli.mjs", "https://linghua.example.com"},
+		{"/api/linghua/cli/download/install.sh", "https://linghua.example.com"},
+		{"/api/linghua/cli/download/install.ps1", "https://linghua.example.com"},
+		{"/api/linghua/cli/download/skill.md", "name: linghua-tv"},
+		{"/api/linghua/cli/download/api.md", "/api/linghua/cli/whoami"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Host = "linghua.example.com"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("download %s failed: status=%d", tc.path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), tc.contains) {
+			t.Fatalf("download %s missing expected %q", tc.path, tc.contains)
+		}
+	}
+
+	zipReq := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/download/skill-bundle.zip", nil)
+	zipReq.Host = "linghua.example.com"
+	zipReq.Header.Set("X-Forwarded-Proto", "https")
+	zipRec := httptest.NewRecorder()
+	router.ServeHTTP(zipRec, zipReq)
+	if zipRec.Code != http.StatusOK {
+		t.Fatalf("zip download failed: %d", zipRec.Code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipRec.Body.Bytes()), int64(zipRec.Body.Len()))
+	if err != nil {
+		t.Fatalf("invalid skill zip archive: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, f := range zr.File {
+		seen[f.Name] = true
+	}
+	for _, expected := range []string{"linghua-tv/SKILL.md", "linghua-tv/scripts/linghua.mjs", "linghua-tv/references/api.md"} {
+		if !seen[expected] {
+			t.Fatalf("zip missing %s (got %#v)", expected, seen)
+		}
+	}
+
+	// 10. End-to-end Node.js CLI execution against a live HTTP test server.
+	nodeBin, lookErr := exec.LookPath("node")
+	if lookErr != nil {
+		t.Skip("node not installed; skipping live CLI execution check")
+	}
+	srv := httptest.NewServer(router)
+	t.Cleanup(srv.Close)
+
+	fakeHome := t.TempDir()
+	cliPath := filepath.Join(fakeHome, "linghua.mjs")
+	if err := os.WriteFile(cliPath, renderExternalCLIScript(srv.URL), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runCLI := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(nodeBin, append([]string{cliPath}, args...)...)
+		cmd.Env = append(os.Environ(), "HOME="+fakeHome, "LINGHUA_URL=", "LINGHUA_TOKEN=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("cli %v failed: %v\noutput:\n%s", args, err, string(out))
+		}
+		return string(out)
+	}
+
+	loginOut := runCLI("auth", "login", "--url", srv.URL, "--token", fullToken, "--json")
+	var loginJSON map[string]any
+	if err := json.Unmarshal([]byte(loginOut), &loginJSON); err != nil {
+		t.Fatalf("invalid login json: %v\n%s", err, loginOut)
+	}
+	if loginJSON["saved"] != true {
+		t.Fatalf("expected saved=true, got %#v", loginJSON)
+	}
+
+	whoamiOut := runCLI("whoami", "--json")
+	var whoamiJSON map[string]any
+	if err := json.Unmarshal([]byte(whoamiOut), &whoamiJSON); err != nil {
+		t.Fatalf("invalid whoami json: %v\n%s", err, whoamiOut)
+	}
+	if whoamiJSON["authMode"] != "token" {
+		t.Fatalf("expected authMode=token, got %#v", whoamiJSON)
+	}
+
+	canvasOut := runCLI("canvas", "list", "--json")
+	var canvasJSON map[string]any
+	if err := json.Unmarshal([]byte(canvasOut), &canvasJSON); err != nil {
+		t.Fatalf("invalid canvas list json: %v\n%s", err, canvasOut)
+	}
+	if list, ok := canvasJSON["items"].([]any); !ok || len(list) != 1 {
+		t.Fatalf("expected 1 canvas from CLI, got %#v", canvasJSON)
+	}
+
+	installSkillOut := runCLI("skill", "install-self", "--target", "agents", "--json")
+	if !strings.Contains(installSkillOut, "linghua-tv") {
+		t.Fatalf("unexpected skill install-self output: %s", installSkillOut)
+	}
+	installedSkillPath := filepath.Join(fakeHome, ".agents", "skills", "linghua-tv", "SKILL.md")
+	skillBytes, err := os.ReadFile(installedSkillPath)
+	if err != nil || !strings.Contains(string(skillBytes), "name: linghua-tv") {
+		t.Fatalf("installed SKILL.md invalid: err=%v content=%q", err, string(skillBytes))
+	}
+
+	// 11. Canvas create / add-node / edit-node / connect / delete-node via real Node.js CLI.
+	createdCanvasOut := runCLI("canvas", "create", "MCP自动化画布", "--json")
+	var createdCanvas map[string]any
+	if err := json.Unmarshal([]byte(createdCanvasOut), &createdCanvas); err != nil {
+		t.Fatalf("canvas create json invalid: %v\n%s", err, createdCanvasOut)
+	}
+	newCanvasID := createdCanvas["canvasId"].(string)
+	if newCanvasID == "" {
+		t.Fatalf("missing canvasId: %#v", createdCanvas)
+	}
+
+	node1Out := runCLI("canvas", "add-node", newCanvasID, "--type", "text", "--title", "开场分镜", "--content", "赛博雨夜", "--json")
+	var node1Resp map[string]any
+	if err := json.Unmarshal([]byte(node1Out), &node1Resp); err != nil {
+		t.Fatalf("add-node 1 json invalid: %v\n%s", err, node1Out)
+	}
+	node1ID := node1Resp["node"].(map[string]any)["id"].(string)
+
+	node2Out := runCLI("canvas", "add-node", newCanvasID, "--type", "image", "--title", "画面01", "--prompt", "霓虹雨夜特写", "--from", node1ID, "--json")
+	var node2Resp map[string]any
+	if err := json.Unmarshal([]byte(node2Out), &node2Resp); err != nil {
+		t.Fatalf("add-node 2 json invalid: %v\n%s", err, node2Out)
+	}
+	node2ID := node2Resp["node"].(map[string]any)["id"].(string)
+	if node2Resp["connection"] == nil {
+		t.Fatalf("expected auto connection from --from flag, got %#v", node2Resp)
+	}
+
+	editNodeOut := runCLI("canvas", "edit-node", newCanvasID, node2ID, "--title", "画面01-精修", "--x", "600", "--y", "240", "--json")
+	var editNodeResp map[string]any
+	if err := json.Unmarshal([]byte(editNodeOut), &editNodeResp); err != nil {
+		t.Fatalf("edit-node json invalid: %v\n%s", err, editNodeOut)
+	}
+	if editNodeResp["node"].(map[string]any)["title"] != "画面01-精修" {
+		t.Fatalf("expected updated node title, got %#v", editNodeResp["node"])
+	}
+
+	delNodeOut := runCLI("canvas", "delete-node", newCanvasID, node2ID, "--json")
+	if !strings.Contains(delNodeOut, node2ID) {
+		t.Fatalf("delete-node output unexpected: %s", delNodeOut)
+	}
+
+	// 12. Short drama project creation, listing, and cast operations via real Node.js CLI + full token with drama scope.
+	rec, env = doJSON(http.MethodPost, "/api/linghua/cli/tokens", owner, "", `{"name":"All Scopes Agent","scopes":["read","generate","assets","canvas","drama","skills"],"expiresInDays":0}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create all-scopes token failed: %d %s", rec.Code, rec.Body.String())
+	}
+	allScopesToken := env["data"].(map[string]any)["plainToken"].(string)
+	_ = runCLI("auth", "login", "--url", srv.URL, "--token", allScopesToken, "--json")
+
+	dramaCreateOut := runCLI("drama", "create", "霓虹迷城", "--text", "第1章 雨夜追击。林夜冲进雨幕。", "--format", "novel", "--json")
+	var dramaCreateResp map[string]any
+	if err := json.Unmarshal([]byte(dramaCreateOut), &dramaCreateResp); err != nil {
+		t.Fatalf("drama create json invalid: %v\n%s", err, dramaCreateOut)
+	}
+	dramaProject := dramaCreateResp["project"].(map[string]any)
+	dramaID := dramaProject["id"].(string)
+	if dramaID == "" {
+		t.Fatalf("expected drama project id, got %#v", dramaCreateResp)
+	}
+
+	dramaListOut := runCLI("drama", "list", "--json")
+	if !strings.Contains(dramaListOut, dramaID) {
+		t.Fatalf("drama list missing created drama %s: %s", dramaID, dramaListOut)
+	}
+
+	castAddOut := runCLI("drama", "cast", "add", dramaID, "--kind", "character", "--name", "林夜", "--appearance", "黑衣短发", "--json")
+	if !strings.Contains(castAddOut, "林夜") {
+		t.Fatalf("drama cast add output unexpected: %s", castAddOut)
+	}
+
+	// 13. Streamable HTTP MCP Server (/api/linghua/mcp) end-to-end verification.
+	callMCP := func(bearer string, rpcBody string) (*httptest.ResponseRecorder, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/linghua/mcp", strings.NewReader(rpcBody))
+		req.Host = "linghua.example.com"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var parsed map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &parsed)
+		return rec, parsed
+	}
+
+	// initialize
+	mcpRec, mcpRes := callMCP(allScopesToken, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`)
+	if mcpRec.Code != http.StatusOK || mcpRes["error"] != nil {
+		t.Fatalf("mcp initialize failed: status=%d body=%s", mcpRec.Code, mcpRec.Body.String())
+	}
+	if mcpRec.Header().Get("Mcp-Session-Id") == "" {
+		t.Fatalf("expected Mcp-Session-Id header")
+	}
+
+	// notification returns 202 Accepted
+	notifRec, _ := callMCP(allScopesToken, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if notifRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for notification, got %d", notifRec.Code)
+	}
+
+	// tools/list reflects all scopes (28 tools)
+	listRec, listRes := callMCP(allScopesToken, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	if listRec.Code != http.StatusOK || listRes["error"] != nil {
+		t.Fatalf("mcp tools/list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	mcpTools := listRes["result"].(map[string]any)["tools"].([]any)
+	if len(mcpTools) != 28 {
+		t.Fatalf("expected 28 MCP tools for all-scopes token, got %d", len(mcpTools))
+	}
+
+	// tools/list filters out unauthorized tools for narrower token (fullToken has no drama scope!)
+	narrowRec, narrowRes := callMCP(fullToken, `{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`)
+	if narrowRec.Code != http.StatusOK {
+		t.Fatalf("narrow tools/list failed: %d", narrowRec.Code)
+	}
+	narrowTools := narrowRes["result"].(map[string]any)["tools"].([]any)
+	if len(narrowTools) >= len(mcpTools) {
+		t.Fatalf("expected narrower token without drama scope to see fewer tools: narrow=%d all=%d", len(narrowTools), len(mcpTools))
+	}
+
+	// tools/call: linghua_create_canvas & linghua_list_dramas
+	callRec, callRes := callMCP(allScopesToken, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"linghua_create_canvas","arguments":{"title":"MCP新建画布","nodes":[{"type":"text","title":"脚本","content":"第一幕"}]}}}`)
+	if callRec.Code != http.StatusOK || callRes["error"] != nil {
+		t.Fatalf("mcp create_canvas failed: %d %s", callRec.Code, callRec.Body.String())
+	}
+	callResult := callRes["result"].(map[string]any)
+	if callResult["isError"] != false {
+		t.Fatalf("mcp create_canvas returned isError=true: %s", callRec.Body.String())
+	}
+
+	dramaCallRec, dramaCallRes := callMCP(allScopesToken, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"linghua_list_dramas","arguments":{"page":1,"pageSize":10}}}`)
+	if dramaCallRec.Code != http.StatusOK || dramaCallRes["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("mcp list_dramas failed: %d %s", dramaCallRec.Code, dramaCallRec.Body.String())
+	}
+
+	// resources/read: linghua://whoami
+	resRec, resBody := callMCP(allScopesToken, `{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"linghua://whoami"}}`)
+	if resRec.Code != http.StatusOK || resBody["error"] != nil {
+		t.Fatalf("mcp resources/read failed: %d %s", resRec.Code, resRec.Body.String())
+	}
+}

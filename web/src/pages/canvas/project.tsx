@@ -3136,7 +3136,7 @@ function CanvasViewportPage() {
             canRedo={historyState.canRedo}
             onCreateProject={createAndOpenProject}
             onDeleteProject={deleteCurrentProject}
-            onSave={() => void saveCanvasProject()}
+            onSave={() => void saveCanvasProject({ requireRemote: false })}
             onImportImage={() => handleUploadRequest()}
             onUndo={undoCanvas}
             onRedo={redoCanvas}
@@ -3152,7 +3152,7 @@ function CanvasViewportPage() {
                       }
                     : undefined
             }
-            syncIcon={<CanvasSyncStatus projectId={projectId} />}
+            syncIcon={<CanvasSyncStatus projectId={projectId} onFocusNode={handleAgentFocusNode} />}
             onOpenSearch={() => setNodeSearchOpen(true)}
             projectContext={
                 shortDramaEnabled && currentProject?.projectId
@@ -3265,7 +3265,13 @@ function CanvasViewportPage() {
                             {batchReferencePickerModal}
                             {!workspaceTeamId && <CanvasShareModal projectId={projectId} open={shareModalOpen} onClose={() => setShareModalOpen(false)} beforeCreate={saveCanvasProject} />}
                             {!workspaceTeamId && (
-                                <CanvasCommunityPublishModal projectId={projectId} projectTitle={currentProject?.title || "未命名画布"} open={publishModalOpen} onClose={() => setPublishModalOpen(false)} beforeSubmit={saveCanvasProject} />
+                                <CanvasCommunityPublishModal
+                                    projectId={projectId}
+                                    projectTitle={currentProject?.title || "未命名画布"}
+                                    open={publishModalOpen}
+                                    onClose={() => setPublishModalOpen(false)}
+                                    beforeSubmit={() => saveCanvasProject({ forPublish: true })}
+                                />
                             )}
                             {libTVImportOpen ? (
                                 <Suspense fallback={null}>
@@ -3416,7 +3422,7 @@ function CanvasViewportPage() {
 
                                     {focusMode ? (
                                         <CanvasFocusModeBar
-                                            syncIcon={<CanvasSyncStatus projectId={projectId} />}
+                                            syncIcon={<CanvasSyncStatus projectId={projectId} onFocusNode={handleAgentFocusNode} />}
                                             dockRevealed={focusDockRevealed}
                                             zoomPercent={viewport.k}
                                             onToggleDock={() => setFocusDockRevealed((value) => !value)}

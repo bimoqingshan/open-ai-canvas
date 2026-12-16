@@ -113,18 +113,22 @@ func defaultHomeCarouselConfig() HomeCarouselConfig {
 	newSlide := func(id, title, description, videoURL, posterURL, altText string) HomeCarouselSlide {
 		return HomeCarouselSlide{ID: id, Enabled: true, Title: title, Description: description, VideoURL: videoURL, PosterURL: posterURL, AltText: altText, DetailContent: json.RawMessage(`{"type":"doc","content":[]}`), DetailButtonLabel: "了解详情", ActionLabel: "开始创作", ActionURL: "/create"}
 	}
+	canvasBasics := newSlide("canvas-basics", "画布入门教程", "13 节短视频带你从零上手无限画布，跑通完整创作流程。", "/tutorials/canvas-basics/00-intro.mp4", "/tutorials/canvas-basics/cover.jpg", "画布入门视频教程封面")
+	canvasBasics.ActionLabel = "开始学习"
+	canvasBasics.ActionURL = "/linghua/guide"
 	return HomeCarouselConfig{
 		AutoplayEnabled: true,
 		IntervalMS:      6500,
 		RegionRefs: HomeCarouselRegionRefs{
 			Primary: []string{"minimax-h3", "director-studio", "fantasy-storytelling"},
 			Banner:  []string{"seedance-2-5", "fantasy-storytelling", "minimax-h3"},
-			Support: []string{"director-studio", "seedance-2-5"},
+			Support: []string{"canvas-basics", "director-studio"},
 		},
 		Slides: []HomeCarouselSlide{
 			newSlide("minimax-h3", "MiniMax-H3", "让运动、光线与空间保持同一个叙事方向。", "/home-banner/minimax-h3-wide.mp4", "/short-drama-styles/cyberpunk-neon.jpg", "MiniMax-H3 视频生成推荐"),
 			newSlide("seedance-2-5", "Seedance 2.5", "把动作、镜头与光线组织成连贯的动态画面。", "/home-banner/seedance-2-5-wide.mp4", "/short-drama-styles/urban-live-action.jpg", "Seedance 2.5 视频生成推荐"),
 			newSlide("director-studio", "导演工作台", "从人物、空间与光线出发，梳理镜头表达。", "/home-banner/director-studio-wide.mp4", "/short-drama-styles/suspense-noir.jpg", "导演工作台推荐"),
+			canvasBasics,
 			newSlide("fantasy-storytelling", "奇幻叙事", "从一个画面开始，让故事继续向前。", "/home-banner/studio-feature-wide.mp4", "/short-drama-styles/fantasy-3d.jpg", "奇幻视觉创作推荐"),
 		},
 	}

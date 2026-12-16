@@ -63,6 +63,7 @@ export const zhCN = {
             communityHeading: "灵画社区",
             inspirations: "灵感广场",
             creationWorkshop: "创作工坊",
+            guide: "操作指引",
             learning: "学习广场",
             communityWorks: "社区作品",
             challenges: "活动赛事",

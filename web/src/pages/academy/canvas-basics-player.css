@@ -1,0 +1,840 @@
+.canvas-tutorial-page {
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    color: var(--foreground);
+    background: var(--workspace-content);
+    scrollbar-gutter: stable;
+}
+
+.canvas-tutorial-shell {
+    width: min(100%, 1440px);
+    margin-inline: auto;
+    padding: 18px 24px 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+/* 顶部标题与总进度条 */
+.canvas-tutorial-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.canvas-tutorial-page-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.canvas-tutorial-heading-icon {
+    display: grid;
+    width: 34px;
+    height: 34px;
+    place-items: center;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+}
+
+.canvas-tutorial-heading-icon svg {
+    width: 17px;
+    height: 17px;
+}
+
+.canvas-tutorial-page-heading > div {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.canvas-tutorial-heading-title {
+    font-size: 16px;
+    font-weight: 680;
+    color: var(--foreground);
+    line-height: 1.25;
+}
+
+.canvas-tutorial-heading-sub {
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.canvas-tutorial-topbar-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.canvas-tutorial-series-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--r-full);
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--foreground);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.canvas-tutorial-progress-text {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 主播放舞台：左 16:9 播放器 + 右侧详情与章节播放列表（仿图 2 布局，适配 LingHuaTV 明暗主题） */
+.canvas-tutorial-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1.72fr) minmax(320px, 1fr);
+    gap: 20px;
+    padding: 18px;
+    border-radius: var(--r-2xl);
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: var(--elevation-card);
+    align-items: stretch;
+}
+
+.canvas-tutorial-video-column {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.canvas-tutorial-video-frame {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--r-lg);
+    overflow: hidden;
+    background: #141416;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.canvas-tutorial-video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #141416;
+}
+
+/* 播放器底部轻量控制条 */
+.canvas-tutorial-player-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.canvas-tutorial-nav-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.canvas-tutorial-ghost-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    background: var(--card-surface);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        border-color var(--motion-dur-fast) ease,
+        opacity var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-ghost-btn:hover:not(:disabled) {
+    background: var(--card-surface-hover);
+    border-color: var(--btn-outline-hover-border);
+}
+
+.canvas-tutorial-ghost-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+
+.canvas-tutorial-ghost-btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+.canvas-tutorial-playback-tools {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.canvas-tutorial-rate-group {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: var(--r-md);
+    background: var(--card-surface);
+    border: 1px solid var(--border);
+}
+
+.canvas-tutorial-rate-btn {
+    height: 26px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        color var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-rate-btn:hover {
+    color: var(--foreground);
+}
+
+.canvas-tutorial-rate-btn.is-active {
+    background: var(--card);
+    color: var(--foreground);
+    font-weight: 600;
+    box-shadow: var(--shadow-xs);
+}
+
+.canvas-tutorial-autonext {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    user-select: none;
+}
+
+.canvas-tutorial-autonext input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--btn-solid-bg);
+    cursor: pointer;
+}
+
+/* 右侧信息与播放列表面板 */
+.canvas-tutorial-panel {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 4px 2px 2px 4px;
+    max-height: 540px;
+}
+
+.canvas-tutorial-panel-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.canvas-tutorial-now-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+.canvas-tutorial-live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted-foreground);
+    flex-shrink: 0;
+    transition: background var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-live-dot.is-playing {
+    background: var(--palette-status-success);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--palette-status-success) 20%, transparent);
+}
+
+.canvas-tutorial-panel-head h1 {
+    margin: 0;
+    color: var(--foreground);
+    font-size: 22px;
+    font-weight: 680;
+    line-height: 1.28;
+    letter-spacing: var(--ls-title);
+}
+
+.canvas-tutorial-episode-desc {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.canvas-tutorial-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+    flex-wrap: wrap;
+}
+
+.canvas-tutorial-primary-btn,
+.canvas-tutorial-secondary-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: var(--r-md);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        border-color var(--motion-dur-fast) ease,
+        transform var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-primary-btn {
+    border: 0;
+    background: var(--btn-solid-bg);
+    color: var(--btn-solid-fg);
+}
+
+.canvas-tutorial-primary-btn:hover {
+    background: var(--btn-solid-hover-bg);
+}
+
+.canvas-tutorial-primary-btn:active {
+    background: var(--btn-solid-active-bg);
+}
+
+.canvas-tutorial-secondary-btn {
+    border: 1px solid var(--btn-outline-border);
+    background: var(--card-surface);
+    color: var(--foreground);
+}
+
+.canvas-tutorial-secondary-btn:hover {
+    background: var(--card-surface-hover);
+    border-color: var(--btn-outline-hover-border);
+}
+
+.canvas-tutorial-primary-btn svg,
+.canvas-tutorial-secondary-btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+.canvas-tutorial-playlist-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.canvas-tutorial-playlist-header span:last-child {
+    color: var(--foreground);
+    font-weight: 550;
+}
+
+.canvas-tutorial-playlist {
+    --scrollbar-thumb: color-mix(in srgb, var(--foreground) 28%, transparent);
+    --scrollbar-track: transparent;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+    .canvas-tutorial-playlist {
+        scrollbar-width: auto;
+    }
+
+    .canvas-tutorial-playlist::-webkit-scrollbar {
+        width: 6px;
+    }
+
+    .canvas-tutorial-playlist::-webkit-scrollbar-thumb {
+        border-radius: 999px;
+        background: var(--scrollbar-thumb);
+    }
+
+    .canvas-tutorial-playlist::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+    }
+}
+
+.canvas-tutorial-playlist-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid transparent;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--foreground);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        border-color var(--motion-dur-fast) ease,
+        color var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-playlist-item:hover {
+    background: var(--surface-hover);
+}
+
+.canvas-tutorial-playlist-item.is-active {
+    background: var(--control-selected-bg);
+    border-color: var(--control-selected-border);
+}
+
+.canvas-tutorial-playlist-index {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+}
+
+.canvas-tutorial-playlist-item.is-active .canvas-tutorial-playlist-index {
+    color: var(--foreground);
+}
+
+.canvas-tutorial-play-glyph {
+    width: 13px;
+    height: 13px;
+    fill: currentColor;
+}
+
+.canvas-tutorial-check-glyph {
+    width: 14px;
+    height: 14px;
+    color: var(--palette-status-success);
+}
+
+.canvas-tutorial-playlist-copy {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.canvas-tutorial-playlist-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
+}
+
+.canvas-tutorial-playlist-item.is-active .canvas-tutorial-playlist-title {
+    font-weight: 640;
+}
+
+.canvas-tutorial-playlist-chapter {
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: var(--r-xs);
+    background: var(--card-surface);
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.canvas-tutorial-playlist-item.is-active .canvas-tutorial-playlist-chapter {
+    background: var(--card);
+    color: var(--foreground);
+}
+
+.canvas-tutorial-playlist-duration {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 下半部分：章节卡片列表（呼应图 2 下方的系列课程卡片，融入 LingHuaTV 卡片体系） */
+.canvas-tutorial-chapters {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 6px;
+}
+
+.canvas-tutorial-chapters-head h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+    color: var(--foreground);
+    line-height: 1.3;
+}
+
+.canvas-tutorial-chapters-head p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.canvas-tutorial-chapter-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.canvas-tutorial-chapter-card {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr) auto;
+    gap: 18px;
+    align-items: center;
+    padding: 14px;
+    border-radius: var(--r-2xl);
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: var(--elevation-card);
+    transition:
+        border-color var(--motion-dur-fast) ease,
+        box-shadow var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-chapter-card:hover {
+    border-color: var(--btn-outline-hover-border);
+}
+
+.canvas-tutorial-chapter-card.is-active {
+    border-color: var(--control-selected-border);
+    box-shadow: var(--shadow-sm);
+}
+
+.canvas-tutorial-chapter-thumb {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    overflow: hidden;
+    background: var(--media-surface);
+    cursor: pointer;
+}
+
+.canvas-tutorial-chapter-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 360ms var(--motion-ease-out);
+}
+
+.canvas-tutorial-chapter-card:hover .canvas-tutorial-chapter-thumb img {
+    transform: scale(1.03);
+}
+
+.canvas-tutorial-chapter-badge {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 2px 8px;
+    border-radius: var(--r-full);
+    background: rgba(17, 17, 20, 0.78);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    backdrop-filter: blur(6px);
+}
+
+.canvas-tutorial-chapter-play {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(17, 17, 20, 0.82);
+    color: #fff;
+    opacity: 0.92;
+    transition: transform var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-chapter-thumb:hover .canvas-tutorial-chapter-play {
+    transform: scale(1.08);
+}
+
+.canvas-tutorial-chapter-play svg {
+    width: 13px;
+    height: 13px;
+    fill: currentColor;
+    margin-left: 1px;
+}
+
+.canvas-tutorial-chapter-body {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.canvas-tutorial-chapter-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+.canvas-tutorial-chapter-body h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+    color: var(--foreground);
+    line-height: 1.3;
+}
+
+.canvas-tutorial-chapter-body p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    line-height: 1.55;
+}
+
+.canvas-tutorial-chapter-lessons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.canvas-tutorial-lesson-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: var(--r-full);
+    border: 1px solid var(--border);
+    background: var(--card-surface);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        border-color var(--motion-dur-fast) ease,
+        color var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-lesson-chip:hover {
+    background: var(--card-surface-hover);
+    border-color: var(--btn-outline-hover-border);
+}
+
+.canvas-tutorial-lesson-chip.is-active {
+    background: var(--btn-solid-bg);
+    border-color: var(--btn-solid-bg);
+    color: var(--btn-solid-fg);
+}
+
+.canvas-tutorial-lesson-chip-code {
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.7;
+    font-variant-numeric: tabular-nums;
+}
+
+.canvas-tutorial-lesson-chip.is-watched:not(.is-active) .canvas-tutorial-lesson-chip-code {
+    color: var(--palette-status-success);
+    opacity: 1;
+}
+
+.canvas-tutorial-chapter-aside {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding-right: 4px;
+}
+
+.canvas-tutorial-chapter-progress {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    min-width: 96px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+.canvas-tutorial-chapter-bar {
+    width: 96px;
+    height: 4px;
+    border-radius: var(--r-full);
+    background: var(--card-surface-raised);
+    overflow: hidden;
+}
+
+.canvas-tutorial-chapter-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: var(--r-full);
+    background: var(--foreground);
+    transition: width 240ms var(--motion-ease-out);
+}
+
+.canvas-tutorial-chapter-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 36px;
+    padding: 0 14px 0 16px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--btn-outline-border);
+    background: var(--card-surface);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background var(--motion-dur-fast) ease,
+        border-color var(--motion-dur-fast) ease,
+        color var(--motion-dur-fast) ease;
+}
+
+.canvas-tutorial-chapter-cta:hover {
+    background: var(--card-surface-hover);
+    border-color: var(--btn-outline-hover-border);
+}
+
+.canvas-tutorial-chapter-cta.is-active {
+    border-color: var(--btn-solid-bg);
+    background: var(--btn-solid-bg);
+    color: var(--btn-solid-fg);
+}
+
+.canvas-tutorial-chapter-cta svg {
+    width: 14px;
+    height: 14px;
+}
+
+.canvas-tutorial-page :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+/* 响应式适配 */
+@media (max-width: 1120px) {
+    .canvas-tutorial-stage {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .canvas-tutorial-panel {
+        max-height: 420px;
+        padding: 4px 0 0;
+    }
+
+    .canvas-tutorial-chapter-card {
+        grid-template-columns: 184px minmax(0, 1fr);
+        align-items: start;
+    }
+
+    .canvas-tutorial-chapter-aside {
+        grid-column: 1 / -1;
+        justify-content: space-between;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+    }
+
+    .canvas-tutorial-chapter-progress {
+        align-items: flex-start;
+    }
+}
+
+@media (max-width: 680px) {
+    .canvas-tutorial-shell {
+        padding: 12px 14px 48px;
+    }
+
+    .canvas-tutorial-stage {
+        padding: 12px;
+        gap: 14px;
+    }
+
+    .canvas-tutorial-panel-head h1 {
+        font-size: 19px;
+    }
+
+    .canvas-tutorial-chapter-card {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .canvas-tutorial-chapter-aside {
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-tutorial-page *,
+    .canvas-tutorial-page *::before,
+    .canvas-tutorial-page *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+    }
+}

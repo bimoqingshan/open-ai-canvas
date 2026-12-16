@@ -62,6 +62,7 @@ export const jaJP: Messages = {
             communityHeading: "コミュニティ",
             inspirations: "インスピレーション",
             creationWorkshop: "クリエイティブ工房",
+            guide: "操作ガイド",
             learning: "ラーニングハブ",
             communityWorks: "コミュニティ作品",
             challenges: "イベント・コンテスト",

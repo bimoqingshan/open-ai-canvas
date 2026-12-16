@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -74,6 +74,7 @@ function useRegionCarousel(slides: HomeCarouselSlide[], autoplayEnabled: boolean
 
 export function StudioHeroBanner({ brandName, config }: { brandName: string; config: HomeCarouselConfig }) {
     const { t } = useTranslation();
+    const navigate = useNavigate();
     const slides = useMemo(
         () =>
             config.slides
@@ -81,10 +82,16 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                 .map((item) => {
                     const defaults = DEFAULT_HOME_CAROUSEL.slides.find((slide) => slide.id === item.id);
                     if (!defaults) return item;
-                    const translations: Record<string, { title?: string; description: string; altText: string }> = {
+                    const translations: Record<string, { title?: string; description: string; altText: string; actionLabel?: string }> = {
                         "minimax-h3": { description: t("create.home.slideMinimaxDescription"), altText: t("create.home.slideMinimaxAlt") },
                         "seedance-2-5": { description: t("create.home.slideSeedanceDescription"), altText: t("create.home.slideSeedanceAlt") },
                         "director-studio": { title: t("create.home.slideDirectorTitle"), description: t("create.home.slideDirectorDescription"), altText: t("create.home.slideDirectorAlt") },
+                        "canvas-basics": {
+                            title: t("create.home.slideCanvasBasicsTitle"),
+                            description: t("create.home.slideCanvasBasicsDescription"),
+                            altText: t("create.home.slideCanvasBasicsAlt"),
+                            actionLabel: t("create.home.slideCanvasBasicsAction"),
+                        },
                         "fantasy-storytelling": { title: t("create.home.slideFantasyTitle"), description: t("create.home.slideFantasyDescription"), altText: t("create.home.slideFantasyAlt") },
                     };
                     const translated = translations[item.id];
@@ -95,7 +102,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                         description: item.description === defaults.description ? translated.description : item.description,
                         altText: item.altText === defaults.altText ? translated.altText : item.altText,
                         detailButtonLabel: item.detailButtonLabel === defaults.detailButtonLabel ? t("create.home.heroDetails") : item.detailButtonLabel,
-                        actionLabel: item.actionLabel === defaults.actionLabel ? t("create.composer.startCreating") : item.actionLabel,
+                        actionLabel: item.actionLabel === defaults.actionLabel ? translated.actionLabel || t("create.composer.startCreating") : item.actionLabel,
                     };
                 }),
         [config.slides, t],
@@ -131,6 +138,20 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
     const primarySlide = regionSlides.primary[primaryCarousel.currentIndex];
     const bannerSlide = regionSlides.banner[bannerCarousel.currentIndex];
     const supportSlides = regionSlides.support.slice(0, 2);
+
+    const openSupportCard = (item: HomeCarouselSlide) => {
+        if (item.detailEnabled && homeCarouselDocumentHasContent(item.detailContent)) {
+            setDetailSlide(item);
+            return;
+        }
+        const href = safeHomeCarouselHref(item.actionUrl);
+        if (!href) return;
+        if (/^https:\/\//i.test(href)) {
+            window.open(href, "_blank", "noopener,noreferrer");
+            return;
+        }
+        navigate(href);
+    };
 
     const renderAction = (target: HomeCarouselSlide, className: string, label: string) => {
         const href = safeHomeCarouselHref(target.actionUrl);
@@ -262,7 +283,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                             {bannerSlide ? renderMosaicCard(bannerSlide, bannerCarousel.currentIndex, "banner", bannerSlide.id, bannerCarousel.select) : null}
                             {renderDots(regionSlides.banner, bannerCarousel, t("create.home.heroBannerLabel"))}
                         </div>
-                        <div className="home-hero__mosaic-bottom">{supportSlides.map((item, index) => renderMosaicCard(item, index, "support", undefined, () => undefined))}</div>
+                        <div className="home-hero__mosaic-bottom">{supportSlides.map((item, index) => renderMosaicCard(item, index, "support", undefined, () => openSupportCard(item)))}</div>
                     </div>
                 </div>
             </section>

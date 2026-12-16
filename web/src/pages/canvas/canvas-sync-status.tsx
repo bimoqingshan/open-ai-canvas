@@ -1,12 +1,26 @@
 import { useTranslation } from "react-i18next";
 import { CloudOutlined } from "@ant-design/icons";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, TriangleAlert } from "lucide-react";
 import { useSyncProgressStore } from "@/stores/use-sync-progress-store";
 import "./canvas-sync-status.css";
 
-export function CanvasSyncStatus({ projectId }: { projectId: string }) {
+export function CanvasSyncStatus({ projectId, onFocusNode }: { projectId: string; onFocusNode?: (nodeId: string) => void }) {
     const { t } = useTranslation();
     const progress = useSyncProgressStore((state) => state.syncingProjects[projectId]);
+    if (progress?.errorKind === "resources") {
+        const nodeId = progress.missingNodeId;
+        const label = progress.message || "画布缺少素材，云端保存已暂停";
+        const className = "canvas-sync-status-trigger canvas-sync-status-trigger--pending size-8 shrink-0 rounded-full";
+        return nodeId && onFocusNode ? (
+            <button type="button" className={className} title={label} aria-label={label} onClick={() => onFocusNode(nodeId)}>
+                <TriangleAlert className="size-4" />
+            </button>
+        ) : (
+            <span role="status" className={className} title={label} aria-label={label}>
+                <TriangleAlert className="size-4" />
+            </span>
+        );
+    }
     const saving = progress?.phase === "pending" || progress?.phase === "saving" || progress?.phase === "uploading" || progress?.localPhase === "pending" || progress?.localPhase === "error" || progress?.phase === "error" || Boolean(progress?.errorKind);
     const tone = saving ? "pending" : progress?.phase === "done" ? "done" : "idle";
     const label = saving ? t("canvasPage.syncStatus.syncing") : progress?.phase === "done" ? t("canvasPage.syncStatus.synced") : t("canvasPage.syncStatus.notSynced");

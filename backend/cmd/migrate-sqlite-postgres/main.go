@@ -533,6 +533,8 @@ func migrations() []tableMigration {
 		migrateTable[model.HomeCarouselSetting]("linghua_home_carousel_settings"),
 		migrateTable[model.NavigationMenuItem]("linghua_navigation_menu_items"),
 		migrateTable[model.LearningSquareSetting]("linghua_learning_square_settings"),
+		migrateTable[model.AcademySetting]("linghua_academy_settings"),
+		migrateTable[model.ExternalAccessToken]("linghua_external_access_tokens"),
 		migrateTable[model.PoseLibrarySource]("pose_library_sources"),
 		migrateTable[model.PoseLibraryItem]("pose_library_items"),
 		migrateTable[model.CloudAgentExecution]("cloud_agent_executions"),

@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { VerificationFields } from "@/components/auth/verification-fields";
 import { CaptchaCancelledError, useAuthCaptcha } from "@/components/auth/use-auth-captcha";
 import { clearReferralCode, readReferralCode, type AuthView } from "@/lib/auth-entry";
+import { markGuideOnboardingPending } from "@/lib/tutorials/guide-onboarding";
 import { getAuthSession, invalidateAuthSessionCache, linuxDOLoginURL, login, oidcLoginURL, register, type AuthSettings } from "@/services/api/auth";
 import { ApiError } from "@/services/api/request";
 import { wechatLoginURL } from "@/services/api/wechat";
@@ -160,6 +161,7 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
             throw error;
         }
         clearReferralCode();
+        markGuideOnboardingPending();
         if (!settings?.firstUser) window.sessionStorage.setItem("yingce:model-setup-guide", "1");
         await restoreCreatedAccount(created);
     };

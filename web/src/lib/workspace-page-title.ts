@@ -20,6 +20,8 @@ export function workspacePageTitleKey(pathname: string) {
     const [slug, subSlug] = pathname.split("/").filter(Boolean);
     // 根路由是首页；/create 仍是创作工作台，各自沿用侧栏已有的名称。
     if (!slug) return "shell.palette.home";
+    if (slug === "linghua" && subSlug === "guide") return "nav.sidebar.guide";
+    if (slug === "linghua" && subSlug === "learning") return "nav.sidebar.learning";
     // /toolbox/image 和 /toolbox/video 共用 toolbox 首段，标题按第二段区分。
     return slug === "toolbox" ? TOOLBOX_TITLE_KEYS[subSlug ?? ""] : PAGE_TITLE_KEYS[slug];
 }

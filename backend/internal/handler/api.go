@@ -19,6 +19,8 @@ func RegisterCanvasAPI(api *gin.RouterGroup, svc *service.Service) {
 	RegisterNavigationMenuRoutes(api, svc)
 	RegisterCommunityRoutes(api, svc)
 	RegisterAcademyRoutes(api, svc)
+	RegisterExternalCLIRoutes(api, svc)
+	RegisterExternalMCPRoutes(api, svc)
 	RegisterFeatureAvailabilityRoutes(api, svc)
 	RegisterAgentRoutes(api, svc)
 	RegisterAgentMemoryRoutes(api, svc)

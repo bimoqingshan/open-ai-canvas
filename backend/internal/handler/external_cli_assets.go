@@ -1,0 +1,355 @@
+package handler
+
+import (
+	"archive/zip"
+	"bytes"
+	_ "embed"
+	"fmt"
+	"strings"
+)
+
+//go:embed external_cli_script.mjs
+var externalCLIScriptTemplate string
+
+func renderExternalCLIScript(origin string) []byte {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	rendered := strings.ReplaceAll(externalCLIScriptTemplate, "__LINGHUA_DEFAULT_ORIGIN__", cleanOrigin)
+	return []byte(rendered)
+}
+
+func renderExternalInstallSh(origin string, brandName string) string {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if cleanOrigin == "" {
+		cleanOrigin = "http://localhost:3000"
+	}
+	if strings.TrimSpace(brandName) == "" {
+		brandName = "LingHuaTV"
+	}
+	return fmt.Sprintf(`#!/usr/bin/env bash
+set -euo pipefail
+
+ORIGIN="${LINGHUA_URL:-%s}"
+BIN_DIR="${LINGHUA_BIN_DIR:-$HOME/.local/bin}"
+INSTALL_SKILL="${LINGHUA_INSTALL_SKILL:-1}"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[%s CLI] 未检测到 Node.js，请先安装 Node.js 18 或更高版本。" >&2
+  exit 1
+fi
+
+NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
+if [ "$NODE_MAJOR" -lt 18 ]; then
+  echo "[%s CLI] 当前 Node.js 版本低于 18，请升级后重试。" >&2
+  exit 1
+fi
+
+mkdir -p "$BIN_DIR"
+TMP_FILE="$(mktemp)"
+trap 'rm -f "$TMP_FILE"' EXIT
+
+echo "[%s CLI] 正在从 $ORIGIN 下载 CLI..."
+curl -fsSL "$ORIGIN/api/linghua/cli/download/cli.mjs" -o "$TMP_FILE"
+mv "$TMP_FILE" "$BIN_DIR/linghua"
+chmod +x "$BIN_DIR/linghua"
+
+if [ "$INSTALL_SKILL" = "1" ]; then
+  SKILL_TMP="$(mktemp)"
+  curl -fsSL "$ORIGIN/api/linghua/cli/download/skill.md" -o "$SKILL_TMP"
+  mkdir -p "$HOME/.agents/skills/linghua-tv"
+  cp "$SKILL_TMP" "$HOME/.agents/skills/linghua-tv/SKILL.md"
+  if [ -d "$HOME/.claude" ]; then
+    mkdir -p "$HOME/.claude/skills/linghua-tv"
+    cp "$SKILL_TMP" "$HOME/.claude/skills/linghua-tv/SKILL.md"
+  fi
+  rm -f "$SKILL_TMP"
+  echo "[%s CLI] 已安装 Agent Skill 到 ~/.agents/skills/linghua-tv/SKILL.md"
+fi
+
+echo ""
+echo "✅ 安装完成：$BIN_DIR/linghua"
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    echo "提示：$BIN_DIR 当前不在 PATH 中，可执行："
+    echo "  export PATH=\"$BIN_DIR:\$PATH\""
+    ;;
+esac
+echo ""
+echo "下一步：在网页端「CLI & Skill」页面创建密钥，然后执行："
+echo "  linghua auth login --url %s --token <你的_lhtv_密钥>"
+echo "  linghua whoami"
+`, cleanOrigin, brandName, brandName, brandName, brandName, cleanOrigin)
+}
+
+func renderExternalInstallPs1(origin string, brandName string) string {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if cleanOrigin == "" {
+		cleanOrigin = "http://localhost:3000"
+	}
+	if strings.TrimSpace(brandName) == "" {
+		brandName = "LingHuaTV"
+	}
+	return fmt.Sprintf(`$ErrorActionPreference = "Stop"
+$Origin = if ($env:LINGHUA_URL) { $env:LINGHUA_URL.TrimEnd('/') } else { "%s" }
+$BinDir = if ($env:LINGHUA_BIN_DIR) { $env:LINGHUA_BIN_DIR } else { Join-Path $HOME ".local\bin" }
+
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    Write-Error "[%s CLI] 未检测到 Node.js，请先安装 Node.js 18 或更高版本。"
+    exit 1
+}
+
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+$ScriptPath = Join-Path $BinDir "linghua.mjs"
+$ShimPath = Join-Path $BinDir "linghua.cmd"
+
+Write-Host "[%s CLI] 正在从 $Origin 下载 CLI..."
+Invoke-WebRequest -UseBasicParsing "$Origin/api/linghua/cli/download/cli.mjs" -OutFile $ScriptPath
+"@echo off`+"`r`n"+`node ""%%~dp0linghua.mjs"" %%*" | Set-Content -Path $ShimPath -Encoding ASCII
+
+$SkillDir = Join-Path $HOME ".agents\skills\linghua-tv"
+New-Item -ItemType Directory -Force -Path $SkillDir | Out-Null
+Invoke-WebRequest -UseBasicParsing "$Origin/api/linghua/cli/download/skill.md" -OutFile (Join-Path $SkillDir "SKILL.md")
+
+Write-Host ""
+Write-Host "安装完成: $ShimPath"
+Write-Host "如需全局调用，请将 $BinDir 加入系统环境变量 PATH。"
+Write-Host "下一步: linghua auth login --url $Origin --token <你的_lhtv_密钥>"
+`, cleanOrigin, brandName, brandName)
+}
+
+func renderExternalSkillMarkdown(origin string, brandName string) string {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if cleanOrigin == "" {
+		cleanOrigin = "https://your-linghua-domain"
+	}
+	if strings.TrimSpace(brandName) == "" {
+		brandName = "LingHuaTV"
+	}
+	return fmt.Sprintf(`---
+name: linghua-tv
+description: Operate %s creative workspace via the linghua CLI to list available AI models, generate images, videos, text, and audio, upload/download assets, inspect canvas projects, and pull platform skills. Use whenever the user asks to generate visual/video/audio media with %s, check credits/models, upload reference images, or inspect their %s assets, canvases, or skills.
+---
+
+# %s External Agent Skill
+
+Use the local `+"`linghua`"+` CLI (connected to `+"`%s`"+`) to execute creative generation and workspace operations on behalf of the user.
+
+## Prerequisites & Verification
+
+Before running generation commands, verify authentication and available models:
+
+`+"```bash"+`
+linghua whoami --json
+linghua models --type image --json
+`+"```"+`
+
+If `+"`linghua`"+` is not installed yet, instruct the user to install it:
+
+`+"```bash"+`
+curl -fsSL %s/api/linghua/cli/download/install.sh | bash
+linghua auth login --url %s --token <lhtv_token>
+`+"```"+`
+
+Or pass credentials via environment variables (`+"`LINGHUA_URL`"+` and `+"`LINGHUA_TOKEN`"+`).
+
+## Core Workflows
+
+### 1. Discover Available Models First
+Never guess model keys or channel IDs. Always inspect the user's real catalog first:
+
+`+"```bash"+`
+linghua models --type image --json
+linghua models --type video --json
+linghua models --type text --json
+linghua models --type audio --json
+`+"```"+`
+
+Pick a model where `+"`available: true`"+` and use its `+"`modelKey`"+` (and optionally `+"`channelId`"+`).
+
+### 2. Image Generation (Text-to-Image & Image-to-Image)
+
+`+"```bash"+`
+# Text to image (waits for completion and downloads output)
+linghua image "赛博朋克雨夜霓虹街头，电影感宽银幕" \
+  --model <modelKey> \
+  --ratio 16:9 \
+  --resolution 2K \
+  --out ./output/scene.png \
+  --json
+
+# Image to image with local reference file (auto-uploads reference)
+linghua image "保持主角服装一致，切换为海边日落特写镜头" \
+  --model <modelKey> \
+  --ref ./character.png \
+  --ratio 9:16 \
+  --out ./output/scene-2.png \
+  --json
+`+"```"+`
+
+### 3. Video Generation (Text-to-Video & Image-to-Video)
+
+`+"```bash"+`
+linghua video "镜头缓慢推近，主角回头微笑，电影级光影" \
+  --model <modelKey> \
+  --ref ./output/scene.png \
+  --ratio 16:9 \
+  --duration 5 \
+  --quality 1080p \
+  --out ./output/clip.mp4 \
+  --json
+`+"```"+`
+
+For long-running video tasks, you may submit with `+"`--no-wait`"+` and poll later:
+
+`+"```bash"+`
+linghua video "..." --no-wait --json
+linghua task get <taskId> --wait --out ./output/clip.mp4 --json
+`+"```"+`
+
+### 4. Text & Audio Generation
+
+`+"```bash"+`
+linghua text "为30秒科幻短剧写出5个分镜脚本" --model <modelKey> --json
+linghua audio "欢迎来到灵画创作空间" --model <modelKey> --out ./output/voice.mp3 --json
+`+"```"+`
+
+### 5. Canvas Creation & Node Editing
+
+`+"```bash"+`
+# Create a canvas and add/edit/connect nodes
+linghua canvas create "赛博短剧分镜板" --json
+linghua canvas add-node <canvasId> --type text --title "剧情大纲" --content "雨夜追逐开场" --json
+linghua canvas add-node <canvasId> --type image --title "分镜01" --prompt "霓虹街头特写" --ref ./scene.png --from <textNodeId> --json
+linghua canvas edit-node <canvasId> <nodeId> --title "分镜01-精修" --x 520 --y 160 --json
+linghua canvas connect <canvasId> <fromNodeId> <toNodeId> --json
+linghua canvas delete-node <canvasId> <nodeId> --json
+`+"```"+`
+
+### 6. Short Drama Projects (Episodes, Shots, Cast & Pipeline)
+
+`+"```bash"+`
+# List / create / inspect / control short drama projects
+linghua drama list --json
+linghua drama create "霓虹迷城" --file ./story.txt --format novel --json
+linghua drama get <dramaId> --json
+linghua drama start <dramaId> --json
+linghua drama pause <dramaId> --json
+
+# Episodes, storyboard shots, and cast
+linghua drama episode add <dramaId> --title "第2集" --text "..." --json
+linghua drama episode get <dramaId> <episodeId> --json
+linghua drama episode approve <dramaId> <episodeId> --json
+linghua drama shot edit <dramaId> <shotId> --dialogue "台词" --image-prompt "画面提示词" --json
+linghua drama cast list <dramaId> --json
+linghua drama cast add <dramaId> --kind character --name "林夜" --appearance "黑衣短发" --json
+linghua drama cast set-image <dramaId> <castId> ./character.png --json
+`+"```"+`
+
+### 7. Workspace Assets & Platform Skills
+
+`+"```bash"+`
+# Assets
+linghua asset list --kind image --limit 20 --json
+linghua asset upload ./local-ref.png --json
+linghua asset download <resourceId> --out ./downloaded.png
+
+# Platform Skills
+linghua skill list --scope public --q "分镜" --json
+linghua skill get <skillId> --json
+linghua skill pull <skillId> --dir ~/.agents/skills/<skill-slug> --json
+`+"```"+`
+
+### 8. MCP Server Endpoint (No Local CLI Needed)
+
+Remote Streamable HTTP MCP endpoint: `+"`%s/api/linghua/mcp`"+` (with `+"`Authorization: Bearer <lhtv_token>`"+`).
+
+## Guardrails
+
+- Always pass `+"`--json`"+` when parsing CLI output programmatically.
+- Check `+"`linghua whoami --json`"+` before large batch generations to verify the user has sufficient credits and required token scopes (`+"`read`"+`, `+"`generate`"+`, `+"`assets`"+`, `+"`canvas`"+`, `+"`drama`"+`, `+"`skills`"+`).
+- Never log, echo, or commit plaintext `+"`lhtv_*`"+` tokens into project files or git repositories.
+- If a command returns `+"`401`"+` or `+"`403`"+`, inform the user to check token expiry/scopes on the `+"`%s/cli-skill`"+` page.
+`, brandName, brandName, brandName, brandName, cleanOrigin, cleanOrigin, cleanOrigin, cleanOrigin, cleanOrigin)
+}
+
+func renderExternalAPIReference(origin string, brandName string) string {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if cleanOrigin == "" {
+		cleanOrigin = "https://your-linghua-domain"
+	}
+	if strings.TrimSpace(brandName) == "" {
+		brandName = "LingHuaTV"
+	}
+	return fmt.Sprintf(`# %s External CLI & Agent REST API Reference
+
+Base URL: `+"`%s/api/linghua/cli`"+`
+
+Authentication header:
+`+"```http"+`
+Authorization: Bearer lhtv_<your_token>
+`+"```"+`
+
+Response envelope:
+`+"```json"+`
+{ "code": 0, "data": { ... }, "msg": "ok" }
+`+"```"+`
+
+## Endpoints
+
+| Method | Path | Scope | Description |
+| --- | --- | --- | --- |
+| GET | `+"`/api/linghua/cli/whoami`"+` | `+"`read`"+` | Verify token, user profile, credits balance, and model counts |
+| GET | `+"`/api/linghua/cli/models?type=image|video|text|audio`"+` | `+"`read`"+` | List available models for the authenticated user |
+| POST | `+"`/api/linghua/cli/generate`"+` | `+"`generate`"+` | Create an image, video, text, or audio generation task |
+| GET | `+"`/api/linghua/cli/tasks?limit=20&activeOnly=false`"+` | `+"`read`"+` | List recent generation tasks |
+| GET | `+"`/api/linghua/cli/tasks/:id`"+` | `+"`read`"+` | Poll task status, progress, text output, and downloadable outputs |
+| POST | `+"`/api/linghua/cli/tasks/:id/cancel`"+` | `+"`generate`"+` | Cancel a queued or running task |
+| GET | `+"`/api/linghua/cli/assets?page=1&pageSize=20&kind=&q=`"+` | `+"`read`"+` | List user workspace assets |
+| POST | `+"`/api/linghua/cli/assets/upload`"+` | `+"`assets`"+` | Multipart upload (`+"`file`"+`, optional `+"`kind`"+`) returning `+"`resource.id`"+` |
+| GET | `+"`/api/linghua/cli/resources/:id/file`"+` | `+"`read`"+` | Download resource binary file |
+| GET | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | List user canvas projects |
+| POST | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | Create a canvas project with optional initial nodes/connections |
+| GET / DELETE | `+"`/api/linghua/cli/canvases/:id`"+` | `+"`canvas`"+` | Fetch or delete canvas project |
+| POST | `+"`/api/linghua/cli/canvases/:id/nodes`"+` | `+"`canvas`"+` | Add a node (text/image/video/audio/script/frame) to canvas |
+| PATCH / DELETE | `+"`/api/linghua/cli/canvases/:id/nodes/:nodeId`"+` | `+"`canvas`"+` | Edit or delete a canvas node |
+| POST / DELETE | `+"`/api/linghua/cli/canvases/:id/connections`"+` | `+"`canvas`"+` | Connect or disconnect canvas nodes |
+| GET / POST | `+"`/api/linghua/cli/dramas`"+` | `+"`drama`"+` | List or create short drama projects |
+| GET / DELETE | `+"`/api/linghua/cli/dramas/:id`"+` | `+"`drama`"+` | Get summary or delete a short drama project |
+| POST | `+"`/api/linghua/cli/dramas/:id/{start,pause,retry-failed}`"+` | `+"`drama`"+` | Control short drama production pipeline |
+| POST / GET / PATCH | `+"`/api/linghua/cli/dramas/:id/episodes`"+` | `+"`drama`"+` | Add, inspect, edit, or approve drama episodes |
+| POST / PATCH / DELETE | `+"`/api/linghua/cli/dramas/:id/shots/:shotId`"+` | `+"`drama`"+` | Add, edit, or delete drama storyboard shots |
+| GET / POST / PATCH | `+"`/api/linghua/cli/dramas/:id/cast`"+` | `+"`drama`"+` | Manage drama characters, scenes, props, and reference images |
+| GET | `+"`/api/linghua/cli/skills?scope=public&search=`"+` | `+"`skills`"+` | Search platform and personal skills |
+| GET | `+"`/api/linghua/cli/skills/:id`"+` | `+"`skills`"+` | Get skill metadata, file list, and SKILL.md content |
+| GET | `+"`/api/linghua/cli/skills/:id/bundle`"+` | `+"`skills`"+` | Download complete skill package files |
+| POST | `+"`/api/linghua/mcp`"+` | Per tool | Streamable HTTP MCP Server (JSON-RPC 2.0: initialize, tools/list, tools/call, resources/list, resources/read) |
+`, brandName, cleanOrigin)
+}
+
+func buildExternalSkillBundleZip(origin string, brandName string) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	files := []struct {
+		name    string
+		content []byte
+	}{
+		{name: "linghua-tv/SKILL.md", content: []byte(renderExternalSkillMarkdown(origin, brandName))},
+		{name: "linghua-tv/scripts/linghua.mjs", content: renderExternalCLIScript(origin)},
+		{name: "linghua-tv/references/api.md", content: []byte(renderExternalAPIReference(origin, brandName))},
+	}
+	for _, f := range files {
+		w, err := zw.Create(f.name)
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if _, err := w.Write(f.content); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

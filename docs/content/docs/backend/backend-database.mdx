@@ -97,6 +97,14 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 升级前备份数据库，然后执行新版 `migrate-schema up` 和 `migrate-schema verify`。SQLite 和 PostgreSQL 均新增两张空表，旧版页面上的临时点赞没有可回填的数据。回滚使用与旧版程序匹配的备份，备份后产生的点赞和浏览记录会丢失。
 
+## 外部 Agent 与 CLI 个人接入密钥（Linghua Schema 7）
+
+| 表 | 所有者与关联 | 保留边界 |
+| --- | --- | --- |
+| `linghua_external_access_tokens` | 个人用户维护；仅保存 `user_id` 稳定 ID，不建立指向 `users` 的级联外键 | 仅保存 SHA-256 哈希（`token_hash`）与脱敏前缀（`token_prefix`），不保存明文；按 `scopes_json` 控制接口权限，支持过期时间与吊销标记 |
+
+SQLite → PostgreSQL 复制清单包含 `linghua_external_access_tokens`。该表不修改任何上游表结构。
+
 ## 短剧批产流水线（Schema 128）
 
 灵画将上游迁移 `drama_batch_pipeline` 登记为主账本版本 128，保留已使用的版本 120。该迁移为 `drama_episodes` 增加单集保真标记 `passthrough`，为 `drama_shots` 增加原始镜号 `source_number` 和带索引的撤销截止时间 `delete_after`。原镜号与可重排的 `position` 独立保存。截止时间使用 UTC，调度器在到期后清理镜头，暂停的作品也会清理。

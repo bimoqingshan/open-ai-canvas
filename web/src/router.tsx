@@ -58,6 +58,7 @@ const AdminCreatorChallengesPage = lazyAdminPage(() => import("@/pages/admin/com
 const LinghuaAcademySettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/academy-settings-page"));
 const LinghuaHomeCarouselSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/home-carousel-settings-page"));
 const AcademyPage = preloadableLazy(() => import("@/pages/academy"));
+const GuidePage = preloadableLazy(() => import("@/pages/guide"));
 const DrawingEngineSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/drawing-engine-settings-page"));
 const StorageSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/storage-settings-page"));
 const DatabaseBackupSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/database-backup-settings-page"));
@@ -191,6 +192,7 @@ const routes: RouteObject[] = [
             { path: "/linghua/challenges", element: deferred(<CreatorChallengesPage />) },
             { path: "/linghua/challenges/:id", element: deferred(<CreatorChallengeDetailPage />) },
             { path: "/inspirations", element: <RequireAuth>{deferred(<InspirationHallRoute />)}</RequireAuth> },
+            { path: "/linghua/guide", element: deferred(<GuidePage />) },
             { path: "/linghua/learning", element: deferred(<AcademyPage />) },
             { path: "/linghua/learning/:courseId", element: deferred(<AcademyPage />) },
             { path: "/create", element: deferred(<CreatePage />) },
@@ -278,6 +280,7 @@ const routes: RouteObject[] = [
             { path: "/settings", element: <RequireAuth>{deferred(<SettingsPage />)}</RequireAuth> },
             { path: "/profile", element: <RequireAuth>{deferred(<ProfileCenterPage />)}</RequireAuth> },
             { path: "/cli-skill", element: <RequireAuth>{deferred(<CliSkillPage />)}</RequireAuth> },
+            { path: "/cli-mcp", element: <RequireAuth>{deferred(<CliSkillPage />)}</RequireAuth> },
             { path: "/referral", element: <RequireAuth>{deferred(<ReferralPage />)}</RequireAuth> },
             {
                 path: "/projects",

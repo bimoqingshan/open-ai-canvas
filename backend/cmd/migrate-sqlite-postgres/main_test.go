@@ -12,7 +12,7 @@ import (
 )
 
 func TestMigrationListCoversSchemaModels(t *testing.T) {
-	linghuaModels := []any{&model.CommunityWork{}, &model.CommunityWorkLike{}, &model.CommunityProcessView{}, &model.CommunityCategory{}, &model.CreatorChallenge{}, &model.HomeCarouselSetting{}, &model.NavigationMenuItem{}, &model.LearningSquareSetting{}}
+	linghuaModels := []any{&model.CommunityWork{}, &model.CommunityWorkLike{}, &model.CommunityProcessView{}, &model.CommunityCategory{}, &model.CreatorChallenge{}, &model.HomeCarouselSetting{}, &model.NavigationMenuItem{}, &model.LearningSquareSetting{}, &model.AcademySetting{}, &model.ExternalAccessToken{}}
 	want := make(map[string]bool, len(database.Models())+len(linghuaModels))
 	cache := &sync.Map{}
 	for _, value := range database.Models() {

@@ -614,6 +614,70 @@ describe("定向保存与旧 journal 的真实同步集成", () => {
         expect(useSyncProgressStore.getState().syncingProjects.canvas).toMatchObject({ phase: "pending", errorKind: "network" });
     });
 
+    test("缺失素材暂停重放，刷新和投稿保留编辑，替换后基于最新云端重建请求", async () => {
+        fixture.manualTimers = true;
+        const media = (id: string) => base().nodes.map((node) => ({ ...node, metadata: { ...node.metadata, storageKey: `resource:${id}`, content: `/api/resources/${id}/file` } }));
+        edit({ nodes: media("gone") });
+        fixture.errors.set(
+            "canvas:1",
+            new ApiError("缺少素材", {
+                status: 409,
+                reason: "canvas_history_resources_missing",
+                details: { resourceIds: ["gone"], missingResources: [{ resourceId: "gone", nodeId: "image", path: "nodes[image].metadata.storageKey", source: "current" }] },
+            }),
+        );
+        await expect(sync.saveRemoteUserDataNow("canvas")).rejects.toThrow("Image");
+        expect(useSyncProgressStore.getState().syncingProjects.canvas).toMatchObject({ errorKind: "resources", missingNodeId: "image" });
+        const original = journal()[0].request;
+        edit({ title: "继续编辑" });
+        await reloadSession();
+        await expect(sync.saveRemoteUserDataNow()).rejects.toThrow("Image");
+        await expect(sync.prepareCanvasForCloudAction("canvas")).rejects.toThrow("Image");
+        expect(fixture.writes).toHaveLength(1);
+        expect(journal()[0].request).toEqual(original);
+        expect(live().title).toBe("继续编辑");
+        fixture.remote = { ...fixture.remote, showImageInfo: true, revision: 8 };
+        edit({ nodes: media("replaced") });
+        await sync.prepareCanvasForCloudAction("canvas");
+        expect(fixture.writes).toHaveLength(2);
+        expect(fixture.writes[1].mutationId).not.toBe(original.mutationId);
+        expect(fixture.writes[1].baseRevision).toBe(8);
+        expect(fixture.remote.nodes[0].metadata.storageKey).toBe("resource:replaced");
+        expect(fixture.remote).toMatchObject({ title: "继续编辑", showImageInfo: true });
+        expect(journal()).toEqual([]);
+        expect(useSyncProgressStore.getState().syncingProjects.canvas).toMatchObject({ phase: "done", missingNodeId: undefined });
+    });
+
+    test("暂停的画布保留本地编辑，批量同步仍保存另一张画布", async () => {
+        fixture.manualTimers = true;
+        const other = { ...base(), id: "other", title: "另一张画布" };
+        fixture.remoteById.set(other.id, structuredClone(other));
+        useCanvasStore.setState({ projects: [live(), other] });
+        await reloadSession();
+        useCanvasStore.setState({ projects: [{ ...live(), title: "待修复" }, other] });
+        fixture.errors.set("canvas:1", new ApiError("缺少素材", { status: 409, reason: "canvas_history_resources_missing", details: { resourceIds: ["image"] } }));
+        await expect(sync.saveRemoteUserDataNow("canvas")).rejects.toThrow("缺少素材");
+        useCanvasStore.setState({ projects: [live(), { ...other, title: "另一张画布已更新" }] });
+        await expect(sync.saveRemoteUserDataNow()).rejects.toThrow("缺少素材");
+        expect(fixture.writesById.get("canvas")).toHaveLength(1);
+        expect(fixture.remoteById.get(other.id).title).toBe("另一张画布已更新");
+        expect(live().title).toBe("待修复");
+        expect(journal().map((entry: { projectId: string }) => entry.projectId)).toEqual(["canvas"]);
+    });
+
+    test("缺失历史素材只在手动保存时重新校验", async () => {
+        fixture.manualTimers = true;
+        edit({ title: "有历史快照" });
+        fixture.errors.set("canvas:1", new ApiError("缺少素材", { status: 409, reason: "canvas_history_resources_missing", details: { missingResources: [{ resourceId: "gone", source: "history", nodeId: "image" }] } }));
+        await expect(sync.saveRemoteUserDataNow("canvas")).rejects.toThrow("历史快照");
+        await expect(sync.prepareCanvasForCloudAction("canvas")).rejects.toThrow("历史快照");
+        expect(fixture.writes).toHaveLength(1);
+        await sync.saveRemoteUserDataNow("canvas", { retryMissingResources: true });
+        expect(fixture.writes).toHaveLength(2);
+        expect(fixture.remote.title).toBe("有历史快照");
+        expect(journal()).toEqual([]);
+    });
+
     test.each([{ status: 400 }, { status: 422 }])("未识别的拒绝保留当前编辑和原请求，不伪报成功：%j", async (options) => {
         fixture.manualTimers = true;
         edit({ title: "Rejected local edit" });

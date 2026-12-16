@@ -3,14 +3,18 @@ import { Skeleton } from "antd";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 
+import { CANVAS_BASICS_COURSE_ID, CANVAS_BASICS_ROUTE } from "@/lib/tutorials/canvas-basics";
 import { getAcademyConfig, getAcademyCourse, type AcademyConfig, type AcademyCourse, type AcademyTab } from "@/services/api/academy";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import "./academy.css";
 
 export default function AcademyPage() {
     const { courseId } = useParams();
+    if (courseId === CANVAS_BASICS_COURSE_ID) {
+        return <Navigate to={CANVAS_BASICS_ROUTE} replace />;
+    }
     return courseId ? <AcademyCoursePage courseId={courseId} /> : <AcademyCatalogPage />;
 }
 

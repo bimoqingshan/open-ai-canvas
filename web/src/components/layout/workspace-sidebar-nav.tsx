@@ -2,6 +2,7 @@ import {
     Blocks,
     ChevronRight,
     Clapperboard,
+    Compass,
     GraduationCap,
     Home,
     History as HistoryIcon,
@@ -27,7 +28,7 @@ import {
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { Link, useLocation, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -38,6 +39,7 @@ import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-
 import { useWorkspaceLogout } from "@/hooks/use-workspace-logout";
 import { aceternityMotion } from "@/lib/aceternity-motion";
 import { cn } from "@/lib/utils";
+import { openWorkspaceAccountManagement } from "@/lib/workspace-account-management";
 import { preloadWorkspaceRoute } from "@/lib/workspace-route-modules";
 import { useUserStore, type FeatureAvailability } from "@/stores/use-user-store";
 import { useSkillLibraryAccess } from "@/lib/skill-access";
@@ -46,6 +48,7 @@ import { WorkspaceSidebarCheckin } from "./workspace-sidebar-checkin";
 import { WorkspaceSidebarStorageMeter } from "./workspace-sidebar-storage-meter";
 import { trackSiteTrafficAction } from "@/services/site-traffic";
 import { openSpaceDirectory } from "./team-space-directory";
+import { useCanvasBasicsProgress } from "@/lib/tutorials/guide-onboarding";
 import { teamIdFromPath } from "@/lib/team-query-keys";
 import { useQuery } from "@tanstack/react-query";
 import { getPublicNavigationMenu, type NavigationMenuItem } from "@/services/api/navigation-menu";
@@ -58,7 +61,7 @@ export type WorkspaceNavItem = {
     to?: string;
     shortcut?: string;
     badge?: string | number;
-    action?: "search" | "logout" | "contact";
+    action?: "search" | "logout" | "contact" | "cli-mcp";
     contactCards?: NavigationMenuItem["contactCards"];
     children?: WorkspaceNavItem[];
 };
@@ -73,7 +76,7 @@ function toolItem(slug: NavigationToolSlug, to: string, t: TFunction): Workspace
     return { id: slug, title: tool ? t(tool.labelKey) : slug, icon: tool?.icon, to };
 }
 
-function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boolean): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
+function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boolean, guideBadge?: string): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
     const creationWorkshopChildren = [
         ...(features.imageWorkbenchEnabled ? [{ id: "toolbox-image", title: t("nav.sidebar.toolboxImage"), icon: ImageIcon, to: "/toolbox/image" }] : []),
         ...(features.videoWorkbenchEnabled ? [{ id: "toolbox-video", title: t("nav.sidebar.toolboxVideo"), icon: Video, to: "/toolbox/video" }] : []),
@@ -100,6 +103,7 @@ function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boo
         {
             heading: t("nav.sidebar.communityHeading"),
             items: [
+                { id: "guide", title: t("nav.sidebar.guide"), icon: Compass, to: "/linghua/guide", badge: guideBadge },
                 { id: "learning", title: t("nav.sidebar.learning"), icon: GraduationCap, to: "/linghua/learning" },
                 { id: "community-works", title: t("nav.sidebar.communityWorks"), icon: TvMinimalPlay, to: "/linghua/community" },
                 { id: "challenges", title: t("nav.sidebar.challenges"), icon: Trophy, to: "/linghua/challenges" },
@@ -137,7 +141,7 @@ function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: Navi
         .sort((left, right) => left[1].order - right[1].order || left[0].localeCompare(right[0]))
         .map(([heading, group]) => ({ heading, items: group.entries.sort((left, right) => left.order - right.order).map((entry) => entry.item) }))
         .filter((group) => group.items.length > 0);
-    const customOnlyGroups = customGroups.map((group) => ({ ...group, items: group.items.filter((item) => !["learning", "community-works", "challenges"].includes(item.id)) })).filter((group) => group.items.length > 0);
+    const customOnlyGroups = customGroups.map((group) => ({ ...group, items: group.items.filter((item) => !["guide", "learning", "community-works", "challenges"].includes(item.id)) })).filter((group) => group.items.length > 0);
     const merged = [...groups];
     for (const group of customOnlyGroups) {
         const existing = merged.find((item) => item.heading === group.heading);
@@ -147,7 +151,7 @@ function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: Navi
     return {
         groups: merged,
         footer: [
-            { id: "cli-skill", title: "CLI & Skill", icon: TerminalSquare, to: "/cli-skill", badge: "BETA" },
+            { id: "cli-skill", title: "CLI + MCP", icon: TerminalSquare, action: "cli-mcp" as const, badge: "BETA" },
             ...(contactMenu ? [{ id: contactMenu.id, title: contactMenu.title, icon: navigationIcons[contactMenu.icon as keyof typeof navigationIcons] || MessageCircle, action: "contact" as const, contactCards: contactMenu.contactCards }] : []),
         ],
     };
@@ -215,6 +219,7 @@ function NavItem({
     onOpenSearch,
     onLogout,
     onContact,
+    onOpenCliMcp,
     onExpandSidebar,
     mobile,
     level = 0,
@@ -226,6 +231,7 @@ function NavItem({
     onOpenSearch: () => void;
     onLogout: () => void;
     onContact: () => void;
+    onOpenCliMcp?: () => void;
     onExpandSidebar?: () => void;
     mobile: boolean;
     level?: number;
@@ -283,7 +289,11 @@ function NavItem({
                     <span
                         className={cn(
                             "flex items-center justify-center rounded-full font-medium tabular-nums",
-                            item.id === "cli-skill" ? "bg-foreground/10 px-1.5 py-px text-[9px] leading-3 text-foreground/70" : "min-w-5 bg-primary/10 px-2 py-0.5 text-[var(--fs-tiny)] text-primary",
+                            item.id === "cli-skill"
+                                ? "bg-foreground/10 px-1.5 py-px text-[9px] leading-3 text-foreground/70"
+                                : item.id === "guide"
+                                  ? "bg-foreground/8 px-1.5 py-0.5 text-[10px] leading-3.5 text-foreground/65"
+                                  : "min-w-5 bg-primary/10 px-2 py-0.5 text-[var(--fs-tiny)] text-primary",
                         )}
                     >
                         {item.badge}
@@ -312,6 +322,10 @@ function NavItem({
         }
         if (item.action === "contact") {
             onContact();
+            return;
+        }
+        if (item.action === "cli-mcp") {
+            onOpenCliMcp?.();
             return;
         }
         if (hasChildren) {
@@ -360,6 +374,7 @@ function NavItem({
                     <Link
                         to={linkTo}
                         viewTransition
+                        data-onboarding-target={item.id === "guide" ? "sidebar-guide" : undefined}
                         aria-current={isActive ? "page" : undefined}
                         className={rowClassName}
                         data-nav-id={item.id}
@@ -470,6 +485,7 @@ function configuredNavigationActiveID(groups: WorkspaceNavGroup[], pathname: str
 
 export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearch, onExpand, onCollapse }: { collapsed: boolean; mobile: boolean; onNavigate: () => void; onOpenSearch: () => void; onExpand: () => void; onCollapse: () => void }) {
     const { pathname } = useLocation();
+    const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const [contactOpen, setContactOpen] = useState(false);
     const features = useUserStore((state) => state.features);
@@ -477,8 +493,10 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
     const { handleLogout } = useWorkspaceLogout();
     const { t, i18n } = useTranslation();
     const canUseSkills = useSkillLibraryAccess();
+    const guideProgress = useCanvasBasicsProgress(user?.id);
+    const guideBadge = guideProgress.completed ? undefined : `${guideProgress.watchedCount}/${guideProgress.totalCount}`;
     const publicNavigationQuery = useQuery({ queryKey: ["public-navigation-menu"], queryFn: getPublicNavigationMenu, staleTime: 0 });
-    const baseNavigation = useMemo(() => buildNav(features, t, canUseSkills), [features, t, i18n.language, canUseSkills]);
+    const baseNavigation = useMemo(() => buildNav(features, t, canUseSkills, guideBadge), [features, t, i18n.language, canUseSkills, guideBadge]);
     const configuredNavigation = useMemo(() => (publicNavigationQuery.data ? { ...baseNavigation, ...applyPublicNavigationMenu(baseNavigation.groups, publicNavigationQuery.data.items) } : baseNavigation), [baseNavigation, publicNavigationQuery.data]);
     const teamId = features.teamsEnabled ? teamIdFromPath(pathname) : undefined;
     const base = teamId ? `/teams/${encodeURIComponent(teamId)}` : "";
@@ -501,6 +519,14 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
     const section = pathname.slice(base.length).split("/")[1];
     const configuredActiveId = teamId ? undefined : configuredNavigationActiveID(configuredNavigation.groups, pathname);
     const activeId = teamId && (section === "members" || section === "wallet") ? `team-${section}` : pathname === "/teams" ? "teams" : configuredActiveId || workspaceNavActiveId(pathname.slice(base.length) || "/canvas", searchParams.get("section"));
+    const handleOpenCliMcp = () => {
+        onNavigate();
+        if (!user) {
+            navigate("/cli-skill");
+            return;
+        }
+        openWorkspaceAccountManagement("cli");
+    };
     const footerNavigation = footer.map((item) => (
         <NavItem
             key={item.id}
@@ -510,6 +536,7 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
             onOpenSearch={onOpenSearch}
             onLogout={() => void handleLogout()}
             onContact={() => setContactOpen(true)}
+            onOpenCliMcp={handleOpenCliMcp}
             collapsed={collapsed}
             mobile={mobile}
         />

@@ -1,14 +1,15 @@
 import { Popover } from "antd";
 import { CircleUserRound } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AuthLoginLink } from "@/components/auth/auth-login-link";
 import { WorkspaceAccountCard } from "./workspace-account-card";
-import { WorkspaceAccountManagementDialog } from "./workspace-account-management-dialog";
+import { WorkspaceAccountManagementDialog, type AccountSection } from "./workspace-account-management-dialog";
 import { UserAvatar } from "./user-avatar";
 import { UserGroupAvatarRing } from "./user-group-badge";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { WORKSPACE_ACCOUNT_MANAGEMENT_OPEN_EVENT, type WorkspaceAccountManagementOpenDetail } from "@/lib/workspace-account-management";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -19,7 +20,21 @@ export function WorkspaceAccountMenu() {
     const canHover = useMediaQuery("(hover: hover) and (pointer: fine)");
     const [menuOpen, setMenuOpen] = useState(false);
     const [managementOpen, setManagementOpen] = useState(false);
+    const [managementSection, setManagementSection] = useState<AccountSection>("profile");
     const { t } = useTranslation();
+
+    useEffect(() => {
+        if (!user) return;
+        const onOpen = (event: Event) => {
+            const detail = (event as CustomEvent<WorkspaceAccountManagementOpenDetail>).detail;
+            setMenuOpen(false);
+            setManagementSection((detail?.section as AccountSection) || "profile");
+            setManagementOpen(true);
+        };
+        window.addEventListener(WORKSPACE_ACCOUNT_MANAGEMENT_OPEN_EVENT, onOpen);
+        return () => window.removeEventListener(WORKSPACE_ACCOUNT_MANAGEMENT_OPEN_EVENT, onOpen);
+    }, [user]);
+
     if (!hydrated) {
         return <span className="size-9 animate-pulse rounded-[var(--r-md)] bg-foreground/[.06]" aria-hidden />;
     }
@@ -43,6 +58,7 @@ export function WorkspaceAccountMenu() {
                             }}
                             onAccountManagement={() => {
                                 setMenuOpen(false);
+                                setManagementSection("profile");
                                 setManagementOpen(true);
                             }}
                         />
@@ -55,7 +71,7 @@ export function WorkspaceAccountMenu() {
                     </UserGroupAvatarRing>
                 </button>
             </Popover>
-            <WorkspaceAccountManagementDialog open={managementOpen} onClose={() => setManagementOpen(false)} onWallet={() => openWorkspaceWallet()} />
+            <WorkspaceAccountManagementDialog open={managementOpen} initialSection={managementSection} onClose={() => setManagementOpen(false)} onWallet={() => openWorkspaceWallet()} />
         </>
     ) : (
         <AuthLoginLink className="inline-flex items-center gap-2 px-2 text-xs text-foreground/55" aria-label={t("shell.login")} title={t("shell.login")}>

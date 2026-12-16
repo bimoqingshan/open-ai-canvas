@@ -69,6 +69,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
     const [termsAccepted, setTermsAccepted] = useState(false);
     const [termsOpen, setTermsOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState("");
     const [myWorks, setMyWorks] = useState<CommunityWorkRecord[] | null>(null);
 
     const selectedChallenge = challenges.find((item) => item.id === challengeId);
@@ -82,6 +83,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         setSelectedProjectId(initialProjectId);
         setTitle(projectTitle || initialProject?.title || "未命名画布");
         setDescription("");
+        setSubmitError("");
         setSocialUrl("");
         setChallengeId(undefined);
         setTrackId(undefined);
@@ -159,10 +161,13 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
             message.warning("请填写必填信息并同意发布协议");
             return;
         }
+        setSubmitError("");
         setSubmitting(true);
+        let savingCanvas = true;
         try {
             const saved = await beforeSubmit();
-            if (saved === false) return;
+            if (saved === false) throw new Error("请先完成画布同步后重试");
+            savingCanvas = false;
             const result = await submitCommunityWork({
                 canvasProjectId: boundProjectId,
                 ...(teamId ? { teamId } : {}),
@@ -181,7 +186,8 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
             message.success("作品已提交，审核通过后将在社区展示");
             onClose();
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "提交作品失败");
+            const reason = error instanceof Error ? error.message : "请稍后重试";
+            setSubmitError(savingCanvas ? `画布保存失败，作品尚未提交。${reason}` : `提交作品失败。${reason}`);
         } finally {
             setSubmitting(false);
         }
@@ -332,6 +338,11 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                                         《社区作品发布协议》
                                     </Button>
                                 </div>
+                                {submitError && (
+                                    <div role="alert" className="text-sm text-destructive">
+                                        {submitError}
+                                    </div>
+                                )}
                                 <div className="community-publish-actions">
                                     <Button onClick={onClose}>取消</Button>
                                     <Button type="primary" icon={<Upload className="size-4" />} loading={submitting} disabled={!termsAccepted || !video.resource || !cover.resource} onClick={() => void publish()}>
