@@ -330,13 +330,40 @@ export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "
     }
 }
 
+class DirectUploadHTTPError extends Error {
+    readonly status: number;
+
+    constructor(status: number, message: string) {
+        super(message);
+        this.name = "DirectUploadHTTPError";
+        this.status = status;
+    }
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(new DOMException("上传已取消", "AbortError"));
+    return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new DOMException("上传已取消", "AbortError"));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
 async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    const initialScope = meta?.expectedUserId || getActiveUserScope();
     let directPreferred = true;
     for (let attempt = 0; attempt < CHUNK_UPLOAD_RETRIES; attempt++) {
         try {
             return await runUploadSession(file, name, kind, meta, directPreferred, onProgress);
         } catch (error) {
-            if (meta?.signal?.aborted || (meta?.expectedUserId && meta.expectedUserId !== getActiveUserScope())) throw error;
+            if (error instanceof DOMException && error.name === "AbortError") throw error;
+            if (meta?.signal?.aborted || (initialScope && initialScope !== getActiveUserScope())) throw error;
             if (error instanceof DirectUploadFallbackError && directPreferred) {
                 // 浏览器直传被 CORS 或客户端网络策略拦截时，立刻降级走服务端分片上传。
                 directPreferred = false;
@@ -344,6 +371,7 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
                 continue;
             }
             if (error instanceof ApiError && error.status !== undefined && !error.retryable) throw error;
+            if (error instanceof DirectUploadHTTPError && error.status >= 400 && error.status < 500 && error.status !== 403 && error.status !== 408 && error.status !== 429) throw error;
             if (attempt === CHUNK_UPLOAD_RETRIES - 1) throw error;
         }
     }
@@ -354,7 +382,7 @@ async function abortUploadSession(uploadId: string, meta?: ResourceUploadMeta) {
     try {
         await http.delete(`/resources/uploads/${encodeURIComponent(uploadId)}`, {
             headers: meta?.expectedUserId ? { "X-Canvas-Expected-User": meta.expectedUserId } : undefined,
-            timeout: 10_000,
+            timeout: 5_000,
         });
     } catch {
         // 取消清理失败不覆盖原始上传异常。
@@ -404,15 +432,19 @@ async function runUploadSession(file: Blob, name: string, kind: "image" | "video
         });
         return complete.resource;
     } catch (error) {
-        void abortUploadSession(session.uploadId, meta);
+        await abortUploadSession(session.uploadId, meta);
         throw error;
     }
 }
 
 async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResponse, file: Blob, meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    const sessionAbort = new AbortController();
+    const forwardAbort = () => sessionAbort.abort();
+    if (meta?.signal?.aborted) sessionAbort.abort();
+    else meta?.signal?.addEventListener("abort", forwardAbort, { once: true });
     try {
         if (!direct.multipart && direct.putUrl) {
-            await putBlobDirectWithRetry(direct.putUrl, file, direct.contentType || file.type || "application/octet-stream", true, meta?.signal, (loaded) => onProgress?.(Math.min(Math.max(0, file.size - 1), loaded), file.size));
+            await putBlobDirectWithRetry(direct.putUrl, file, direct.contentType || file.type || "application/octet-stream", true, sessionAbort.signal, (loaded) => onProgress?.(Math.min(Math.max(0, file.size - 1), loaded), file.size));
             const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(uploadId)}/complete`, {}, { ...scopedUploadConfig(meta), timeout: 60_000 });
             onProgress?.(file.size, file.size);
             return complete.resource;
@@ -434,7 +466,7 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
             const start = index * direct.partSize;
             const end = Math.min(file.size, start + direct.partSize);
             const chunk = file.slice(start, end);
-            const etag = await putBlobDirectWithRetry(partUrls[index], chunk, undefined, index === 0, meta?.signal, (loaded) => {
+            const etag = await putBlobDirectWithRetry(partUrls[index], chunk, undefined, index === 0, sessionAbort.signal, (loaded) => {
                 partLoaded[index] = Math.min(chunk.size, loaded);
                 reportProgress();
             });
@@ -454,10 +486,10 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
             const workers = Math.max(1, Math.min(direct.concurrency || 3, partUrls.length - 1));
             await Promise.all(
                 Array.from({ length: workers }, async () => {
-                    while (cursor < partUrls.length) {
+                    while (cursor < partUrls.length && !sessionAbort.signal.aborted) {
                         const nextIndex = cursor;
                         cursor += 1;
-                        if (meta?.signal?.aborted) throw new DOMException("上传已取消", "AbortError");
+                        if (sessionAbort.signal.aborted) throw new DOMException("上传已取消", "AbortError");
                         await uploadSinglePart(nextIndex);
                     }
                 }),
@@ -468,8 +500,11 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
         onProgress?.(file.size, file.size);
         return complete.resource;
     } catch (error) {
-        void abortUploadSession(uploadId, meta);
+        sessionAbort.abort();
+        await abortUploadSession(uploadId, meta);
         throw error;
+    } finally {
+        meta?.signal?.removeEventListener("abort", forwardAbort);
     }
 }
 
@@ -481,8 +516,16 @@ async function putBlobDirectWithRetry(url: string, blob: Blob, contentType: stri
         } catch (error) {
             if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
             if (error instanceof DirectUploadFallbackError && allowFallbackOnNetworkError) throw error;
+            if (error instanceof DirectUploadHTTPError) {
+                if (allowFallbackOnNetworkError && (error.status === 403 || error.status === 405)) {
+                    throw new DirectUploadFallbackError(error.message);
+                }
+                if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+                    throw error;
+                }
+            }
             if (attempt === maxAttempts - 1) throw error;
-            await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+            await abortableDelay(1000 * (attempt + 1), signal);
         }
     }
     throw new Error("对象存储直传失败");
@@ -515,7 +558,7 @@ function putBlobDirectXHR(url: string, blob: Blob, contentType: string | undefin
                 resolve((xhr.getResponseHeader("ETag") || "").trim());
                 return;
             }
-            reject(new Error(`对象存储直传失败（HTTP ${xhr.status}）`));
+            reject(new DirectUploadHTTPError(xhr.status, `对象存储直传失败（HTTP ${xhr.status}）`));
         };
         xhr.onerror = () => {
             cleanup();
@@ -554,6 +597,10 @@ function normalizeUploadError(error: unknown): ResourceUploadError {
         }
         if (status === 413) return new ResourceUploadError("文件过大，无法上传", { status, permanent: true, cause: error });
         return new ResourceUploadError(error.message || "上传失败", { status, permanent, cause: error });
+    }
+    if (error instanceof DirectUploadHTTPError) {
+        const permanent = error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+        return new ResourceUploadError(error.message, { status: error.status, permanent, cause: error });
     }
     return new ResourceUploadError(error instanceof Error ? error.message : "上传失败", { permanent: false, cause: error });
 }

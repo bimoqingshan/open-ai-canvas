@@ -40,7 +40,7 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 7 || status.LinghuaExpected != 7 {
+	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 8 || status.LinghuaExpected != 8 {
 		t.Fatalf("unexpected schema status: %#v", status)
 	}
 	for _, table := range []string{
@@ -54,9 +54,18 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 		"linghua_learning_square_settings",
 		"linghua_academy_settings",
 		"linghua_external_access_tokens",
+		"linghua_direct_upload_sessions",
 	} {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("missing Linghua table %s", table)
+		}
+	}
+	for _, indexName := range []string{
+		"idx_linghua_community_works_public_feed",
+		"idx_linghua_community_works_user_canvas_status",
+	} {
+		if !db.Migrator().HasIndex(&model.CommunityWork{}, indexName) {
+			t.Errorf("missing Linghua composite index %s", indexName)
 		}
 	}
 	if db.Migrator().HasTable("community_works") || db.Migrator().HasTable("navigation_menu_items") {

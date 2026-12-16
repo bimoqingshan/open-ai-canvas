@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { experimentalLayerSignature, imageLayerCompositeSignature } from "@/lib/canvas/canvas-image-layers";
 import { buildExperimentalImageLayerResult, imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { composeCanvasImageLayerGroup } from "@/services/canvas-image-layer-compositor";
@@ -30,6 +30,7 @@ export function useCanvasImageLayerGroups({
     const failed = useRef(new Map<string, string>());
     const scope = useRef(0);
     const consumerController = useRef(new AbortController());
+    const [recheckTick, setRecheckTick] = useState(0);
     useEffect(() => {
         const controller = new AbortController();
         consumerController.current = controller;
@@ -121,11 +122,11 @@ export function useCanvasImageLayerGroups({
                 .finally(() => {
                     if (scope.current === epoch) {
                         jobs.current.delete(root.id);
-                        setNodes((current) => [...current]);
+                        setRecheckTick((tick) => tick + 1);
                     }
                 });
         }
-    }, [enabled, nodes, runningNodeId, activeLayerGroupIds, projectId, setNodes]);
+    }, [enabled, nodes, runningNodeId, activeLayerGroupIds, projectId, setNodes, recheckTick]);
     useEffect(() => {
         if (!enabled) return;
         for (const root of nodes) {
@@ -195,10 +196,10 @@ export function useCanvasImageLayerGroups({
                 .finally(() => {
                     if (scope.current === epoch) {
                         jobs.current.delete(root.id);
-                        // 期间若有新编辑，再触发一次观察，旧异步结果不会覆盖新版本。
-                        setNodes((current) => [...current]);
+                        // 仅刷新本 Hook 观察周期，避免无条件浅拷贝全局 nodes 触发全画布重渲染。
+                        setRecheckTick((tick) => tick + 1);
                     }
                 });
         }
-    }, [enabled, nodes, nodesRef, projectId, setNodes]);
+    }, [enabled, nodes, nodesRef, projectId, setNodes, recheckTick]);
 }

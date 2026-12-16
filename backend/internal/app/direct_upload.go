@@ -115,7 +115,7 @@ func (s *Service) ReserveUploadSessionWithSpec(userID, id string, spec UploadSes
 		if projectID == "" {
 			return BadAuthRequest("请先选择要绑定的画布项目后再上传作品视频")
 		}
-		if _, projectErr := s.repo.CanvasProjectForUser(userID, projectID); projectErr != nil {
+		if _, projectErr := s.repo.CanvasProjectMetadataForUser(userID, projectID); projectErr != nil {
 			return NotFound("画布不存在或无权访问")
 		}
 		hasActive, activeErr := s.repo.HasActiveCommunityWorkForCanvas(userID, projectID)
@@ -187,7 +187,7 @@ func (s *Service) TryInitDirectS3Upload(ctx context.Context, userID string, spec
 }
 
 func (s *Service) AbortDirectS3Upload(ctx context.Context, userID, storageSettingID, provider, endpoint, bucket, objectKey, uploadID string) error {
-	if uploadID == "" || objectKey == "" {
+	if objectKey == "" {
 		return nil
 	}
 	setting, err := s.ossSettingForResource(userID, &model.Resource{
@@ -202,7 +202,67 @@ func (s *Service) AbortDirectS3Upload(ctx context.Context, userID, storageSettin
 		return err
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
+	if uploadID == "" {
+		// 单片直传没有 S3 UploadID，清理可能已上传但未完成确认的孤儿对象。
+		return storage.DeleteS3Object(setting, objectKey)
+	}
 	return storage.AbortDirectS3Upload(ctx, setting, objectKey, uploadID)
+}
+
+func (s *Service) RecordDirectS3UploadSession(sess *model.DirectUploadSession) error {
+	return s.repo.CreateDirectUploadSession(sess)
+}
+
+func (s *Service) ClearDirectS3UploadSession(id string) {
+	if err := s.repo.DeleteDirectUploadSession(id); err != nil {
+		log.Printf("clear direct-s3 upload session failed: id=%s err=%v", id, err)
+	}
+}
+
+func (s *Service) AbortAndClearPersistedDirectS3Upload(ctx context.Context, userID, id string) error {
+	sess, err := s.repo.DirectUploadSessionForUser(userID, id)
+	if err != nil {
+		return nil
+	}
+	uploadID := ""
+	if sess.Multipart {
+		uploadID = sess.S3UploadID
+	}
+	abortErr := s.AbortDirectS3Upload(ctx, sess.UserID, sess.StorageSettingID, sess.Provider, sess.Endpoint, sess.Bucket, sess.ObjectKey, uploadID)
+	if abortErr == nil {
+		s.ClearDirectS3UploadSession(sess.ID)
+	}
+	return abortErr
+}
+
+func (s *Service) cleanupExpiredDirectS3UploadSessions(ctx context.Context) {
+	now := time.Now()
+	sessions, err := s.repo.ExpiredDirectUploadSessions(now, 50)
+	if err != nil {
+		log.Printf("expired direct-s3 upload session query failed: %v", err)
+		return
+	}
+	for _, sess := range sessions {
+		if ctx.Err() != nil {
+			return
+		}
+		uploadID := ""
+		if sess.Multipart {
+			uploadID = sess.S3UploadID
+		}
+		abortCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		abortErr := s.AbortDirectS3Upload(abortCtx, sess.UserID, sess.StorageSettingID, sess.Provider, sess.Endpoint, sess.Bucket, sess.ObjectKey, uploadID)
+		cancel()
+		if abortErr != nil && now.Sub(sess.ExpiresAt) < 24*time.Hour {
+			log.Printf("cleanup expired direct-s3 session failed (will retry): id=%s key=%s err=%v", sess.ID, sess.ObjectKey, abortErr)
+			continue
+		}
+		if abortErr != nil {
+			log.Printf("dropping stale expired direct-s3 session after 24h retries: id=%s key=%s err=%v", sess.ID, sess.ObjectKey, abortErr)
+		}
+		s.ClearDirectS3UploadSession(sess.ID)
+		_ = s.ReleaseChunkUploadSession(sess.UserID, sess.ID)
+	}
 }
 
 func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, reservationID string, input DirectS3CompleteInput) (*model.Resource, error) {
@@ -210,6 +270,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		return nil, BadAuthRequest("上传会话不存在")
 	}
 	defer func() {
+		s.ClearDirectS3UploadSession(reservationID)
 		if err := s.ReleaseChunkUploadSession(userID, reservationID); err != nil {
 			log.Printf("release direct upload session failed: %v", err)
 		}
@@ -249,6 +310,9 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 
 	actualSize, headETag, headErr := storage.HeadS3Object(ctx, setting, input.ObjectKey)
 	if headErr != nil {
+		if input.Multipart {
+			cleanupObject()
+		}
 		return nil, &resourceObjectWriteError{provider: input.Provider, err: headErr}
 	}
 	if etag == "" {
@@ -302,6 +366,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
+	var supersededObjectKey string
 	if existing != nil {
 		if existing.Status == model.ResourceStatusPending {
 			cleanupObject()
@@ -315,12 +380,31 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 			cleanupObject()
 			return existing, nil
 		}
-		// 复用历史失败记录的 ID 与 upload_key，原地切回 ready，避免触发 idx_resources_user_upload_key 冲突。
+		// 原子认领历史失败记录（failed -> pending），防止并发 /complete 同时覆盖并产生孤儿对象。
+		claimed, claimErr := s.repo.ClaimFailedResourceUpload(userID, existing.ID)
+		if claimErr != nil {
+			cleanupObject()
+			return nil, claimErr
+		}
+		if !claimed {
+			cleanupObject()
+			return nil, resourceUploadInProgress()
+		}
+		// 复用历史失败记录的 ID 与 upload_key，但 CreatedAt 使用本次完成时间，确保当日社区视频配额准确计入。
+		if existing.ObjectKey != "" && existing.ObjectKey != input.ObjectKey {
+			supersededObjectKey = existing.ObjectKey
+		}
 		resource.ID = existing.ID
-		resource.CreatedAt = existing.CreatedAt
+		resource.CreatedAt = now
 		resource.Error = ""
 	}
 	if err := s.saveResourceWithinStorageLimit(&resource, reservationID); err != nil {
+		if existing != nil && existing.Status == model.ResourceStatusFailed {
+			existing.Status = model.ResourceStatusFailed
+			existing.Error = err.Error()
+			existing.UpdatedAt = time.Now()
+			_ = s.repo.SaveResource(existing)
+		}
 		if raced, raceErr := s.resourceForUploadKey(userID, uploadKey); raceErr == nil && raced != nil && raced.Status == model.ResourceStatusReady {
 			if idErr := validateResourceUploadIdentity(raced, kind, mimeType, input.Size); idErr == nil {
 				cleanupObject()
@@ -329,6 +413,11 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		}
 		cleanupObject()
 		return nil, err
+	}
+	if supersededObjectKey != "" {
+		if delErr := storage.DeleteS3Object(setting, supersededObjectKey); delErr != nil {
+			log.Printf("cleanup superseded failed direct-s3 object failed: key=%s err=%v", supersededObjectKey, delErr)
+		}
 	}
 	s.recordActivity(userID, "resource", 1)
 	s.maybeStartPlaybackTranscode(&resource)

@@ -34,8 +34,17 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     const [clock, setClock] = useState(Date.now());
     const idempotencyKey = useRef("");
     const grantedOrderId = useRef("");
+    const queryingRef = useRef(false);
+    const mountedRef = useRef(true);
     const onGrantedRef = useRef(onGranted);
     onGrantedRef.current = onGranted;
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     const settle = async (next: PaymentOrder) => {
         if (next.status !== "credited" || grantedOrderId.current === next.id) return;
@@ -45,10 +54,22 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
 
     useEffect(() => {
         if (!open || !order || !["created", "pending", "closing"].includes(order.status)) return;
-        const interval = window.setInterval(() => {
-            void refresh(order.id, true);
-        }, 4_000);
-        return () => window.clearInterval(interval);
+        let active = true;
+        let timer: number | undefined;
+        const orderId = order.id;
+        const scheduleNext = () => {
+            if (!active) return;
+            timer = window.setTimeout(() => {
+                void refresh(orderId, true).finally(() => {
+                    scheduleNext();
+                });
+            }, 4_000);
+        };
+        scheduleNext();
+        return () => {
+            active = false;
+            if (timer !== undefined) window.clearTimeout(timer);
+        };
     }, [open, order?.id, order?.status]);
 
     useEffect(() => {
@@ -95,10 +116,12 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     };
 
     async function refresh(orderId = order?.id, silent = false) {
-        if (!orderId || querying) return;
+        if (!orderId || queryingRef.current) return;
+        queryingRef.current = true;
         setQuerying(true);
         try {
             const result = await queryPaymentOrder(orderId);
+            if (!mountedRef.current) return;
             setOrder(result.order);
             if (result.order.status === "credited") {
                 await settle(result.order);
@@ -106,24 +129,28 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
             } else if (!silent && result.order.status === "closed") message.warning(notGrantedText(result.order));
             else if (!silent) message.info(t("account.payment.notConfirmed"));
         } catch (error) {
-            if (!silent) message.error(error instanceof Error ? error.message : t("account.payment.queryFailed"));
+            if (!silent && mountedRef.current) message.error(error instanceof Error ? error.message : t("account.payment.queryFailed"));
         } finally {
-            setQuerying(false);
+            queryingRef.current = false;
+            if (mountedRef.current) setQuerying(false);
         }
     }
 
     const cancel = async () => {
-        if (!order) return;
+        if (!order || queryingRef.current) return;
+        queryingRef.current = true;
         setQuerying(true);
         try {
             const result = await closePaymentOrder(order.id);
+            if (!mountedRef.current) return;
             setOrder(result.order);
             if (result.order.status === "credited") await settle(result.order);
             else if (result.order.status === "closed") message.success(t("account.payment.orderClosed"));
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t("account.payment.closeFailed"));
+            if (mountedRef.current) message.error(error instanceof Error ? error.message : t("account.payment.closeFailed"));
         } finally {
-            setQuerying(false);
+            queryingRef.current = false;
+            if (mountedRef.current) setQuerying(false);
         }
     };
 

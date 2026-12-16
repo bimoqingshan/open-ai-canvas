@@ -172,7 +172,7 @@ func (r *Repository) ExpediteResourceOffloadJobs(provider, endpoint, bucket stri
 func (r *Repository) LocalObjectReferenced(objectKey string) (bool, error) {
 	var count int64
 	err := r.db.Model(&model.Resource{}).Where("COALESCE(provider, '') IN ? AND object_key = ?", []string{"", "local"}, objectKey).Count(&count).Error
-	if err == nil && count == 0 && r.db.Migrator().HasTable(&model.ResourceObject{}) {
+	if err == nil && count == 0 && hasTableCached(r.db, &model.ResourceObject{}) {
 		err = r.db.Model(&model.ResourceObject{}).Where("COALESCE(provider, '') IN ? AND object_key = ? AND status <> ?", []string{"", "local"}, objectKey, "deleted").Count(&count).Error
 	}
 	return count > 0, err

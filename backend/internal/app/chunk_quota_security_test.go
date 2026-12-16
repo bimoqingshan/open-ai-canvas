@@ -136,7 +136,7 @@ func TestReservedLargeS3VideoUploadUsesMultipart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resource.Provider != s3Provider || resource.Status != model.ResourceStatusReady || resource.ETag != "video-etag" || uploaded.Load() != videoSize || parts.Load() != 7 {
+	if resource.Provider != s3Provider || resource.Status != model.ResourceStatusReady || resource.ETag != "video-etag" || uploaded.Load() != videoSize || parts.Load() != 11 {
 		t.Fatalf("upload result: provider=%s status=%s etag=%s bytes=%d parts=%d", resource.Provider, resource.Status, resource.ETag, uploaded.Load(), parts.Load())
 	}
 }

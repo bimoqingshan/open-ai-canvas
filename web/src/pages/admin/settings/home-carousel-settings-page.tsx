@@ -107,6 +107,7 @@ export default function HomeCarouselSettingsPage() {
         const slide: HomeCarouselSlide = {
             id,
             enabled: true,
+            eyebrow: "",
             title: "新轮播项目",
             description: "",
             videoUrl: "",
@@ -323,6 +324,17 @@ export default function HomeCarouselSettingsPage() {
                             </div>
 
                             <div className="admin-home-carousel-fields">
+                                <label className="admin-home-carousel-field">
+                                    <span>小标签</span>
+                                    <Input
+                                        value={selectedSlide.eyebrow || ""}
+                                        maxLength={24}
+                                        showCount
+                                        disabled={saving}
+                                        placeholder="留空按区域默认显示，如：活动赛事 / 功能上新 / 视频教程"
+                                        onChange={(event) => updateSelected({ eyebrow: event.target.value })}
+                                    />
+                                </label>
                                 <label className="admin-home-carousel-field">
                                     <span>标题</span>
                                     <Input value={selectedSlide.title} maxLength={80} showCount disabled={saving} onChange={(event) => updateSelected({ title: event.target.value })} />

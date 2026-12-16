@@ -10,7 +10,7 @@ import "./community-work-card.css";
 
 type PublicWork = PublicCommunityWork;
 
-export function CommunityWorkCard({ work, basePath = "/community", onOpen, onViewProcess }: { work: PublicWork; basePath?: string; onOpen?: (work: PublicWork) => void; onViewProcess?: (work: PublicWork) => void }) {
+export function CommunityWorkCard({ work, basePath = "/linghua/community", onOpen, onViewProcess }: { work: PublicWork; basePath?: string; onOpen?: (work: PublicWork) => void; onViewProcess?: (work: PublicWork) => void }) {
     const { t } = useTranslation();
     const videoRef = useRef<HTMLVideoElement>(null);
     const [hovered, setHovered] = useState(false);

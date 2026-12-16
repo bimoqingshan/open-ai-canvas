@@ -148,6 +148,15 @@ func (r *Repository) FinishEcommerceAgentRun(userID, runID, status, errorCode st
 	return &finished, err
 }
 
+func (r *Repository) StaleRunningEcommerceAgentRuns(before time.Time, limit int) ([]model.EcommerceAgentRun, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var runs []model.EcommerceAgentRun
+	err := r.db.Where("status = ? AND updated_at < ?", "running", before).Order("updated_at asc").Limit(limit).Find(&runs).Error
+	return runs, err
+}
+
 func settleEcommerceAgentOrder(tx *gorm.DB, run *model.EcommerceAgentRun, successes int64) error {
 	var order model.BillingOrder
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ? AND user_id = ?", run.BillingOrderID, run.UserID).Error; err != nil {

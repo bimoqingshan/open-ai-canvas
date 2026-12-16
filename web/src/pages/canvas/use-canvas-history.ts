@@ -151,12 +151,25 @@ export function useCanvasHistory({
     );
 
     const undoCanvas = useCallback(() => {
+        if (historyCommitTimerRef.current) {
+            clearCommitTimer();
+            const pendingCurrent = createHistorySnapshot();
+            const pendingLast = lastHistoryRef.current;
+            if (pendingLast && !snapshotsShareReferences(pendingLast, pendingCurrent)) {
+                const pendingPatch = createCanvasHistoryPatch(pendingLast, pendingCurrent);
+                lastHistoryRef.current = pendingCurrent;
+                if (pendingPatch) {
+                    historyRef.current.past = [...historyRef.current.past.slice(-49), pendingPatch];
+                    historyRef.current.future = [];
+                }
+            }
+        }
         const patch = historyRef.current.past.pop();
         const current = lastHistoryRef.current;
         if (!patch || !current) return;
         historyRef.current.future.push(patch);
         applyHistorySnapshot(applyCanvasHistoryPatch(current, patch, "before"));
-    }, [applyHistorySnapshot]);
+    }, [applyHistorySnapshot, clearCommitTimer, createHistorySnapshot]);
 
     const redoCanvas = useCallback(() => {
         const patch = historyRef.current.future.pop();
@@ -217,7 +230,20 @@ export function useCanvasHistory({
         retainNodeHistory();
         setHistoryState({ canUndo: true, canRedo: false });
     }, [clearCommitTimer, createHistorySnapshot, retainNodeHistory]);
-    return { getHistoryCleanupContext, historyPausedRef, historyState, redoCanvas, resetHistory, undoCanvas, commitHistoryNow };
+    const syncRemoteHistory = useCallback(
+        (nextNodes: CanvasNodeData[], nextConnections: CanvasConnection[]) => {
+            clearCommitTimer();
+            if (!lastHistoryRef.current) return;
+            lastHistoryRef.current = {
+                ...lastHistoryRef.current,
+                nodes: nextNodes,
+                connections: nextConnections,
+            };
+        },
+        [clearCommitTimer],
+    );
+
+    return { getHistoryCleanupContext, historyPausedRef, historyState, redoCanvas, resetHistory, syncRemoteHistory, undoCanvas, commitHistoryNow };
 }
 
 function snapshotsShareReferences(before: CanvasHistorySnapshot, after: CanvasHistorySnapshot) {

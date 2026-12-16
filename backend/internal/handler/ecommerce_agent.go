@@ -174,8 +174,18 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return nil
 		}
 		stop := make(chan struct{})
-		defer close(stop)
+		closed := false
+		var heartbeatWG sync.WaitGroup
+		heartbeatWG.Add(1)
+		defer func() {
+			mu.Lock()
+			closed = true
+			mu.Unlock()
+			close(stop)
+			heartbeatWG.Wait()
+		}()
 		go func() {
+			defer heartbeatWG.Done()
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -186,6 +196,10 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				case <-ticker.C:
 					mu.Lock()
+					if closed {
+						mu.Unlock()
+						return
+					}
 					ready := started
 					if !ready {
 						_, _ = fmt.Fprint(c.Writer, ": preparing\n\n")

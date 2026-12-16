@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -193,13 +194,21 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 			return
 		}
 		resource.PlaybackStatus = model.PlaybackStatusProcessing
-		go s.runPlaybackTranscode(resource.UserID, resource.ID, src)
+		go s.runPlaybackTranscodeBounded(resource.UserID, resource.ID, src)
 	case videoCodecH264, videoCodecAV1, videoCodecVP9, "":
 		// H.264 浏览器可直接解码；AV1/VP9 现代浏览器可直接解码，均不需转码；
 		// 探针读不出编码（非 mp4 / moov 在尾部 / 加密容器）也无法处理 —— 均标 none，
 		// 避免重复探测与前端无限轮询。
 		markPlaybackNone(s, resource)
 	}
+}
+
+var playbackTranscodeSlots = make(chan struct{}, 2)
+
+func (s *Service) runPlaybackTranscodeBounded(userID, resourceID, src string) {
+	playbackTranscodeSlots <- struct{}{}
+	defer func() { <-playbackTranscodeSlots }()
+	s.runPlaybackTranscode(userID, resourceID, src)
 }
 
 // markPlaybackNone 将资源标记为无需播放副本（幂等）。写失败必须可见：空状态会被前端当成 processing 轮询。
@@ -328,16 +337,35 @@ func (s *Service) OpenResourcePlaybackRange(userID string, resourceID string) (*
 // 有界重判（见 PlaybackNoneVideos）。幂等：maybeStartPlaybackTranscode 先置
 // processing/none 再入库，重复扫描不会重复转码。
 func (s *Service) BackfillPlaybackTranscodes() {
+	s.BackfillPlaybackTranscodesContext(context.Background())
+}
+
+func (s *Service) BackfillPlaybackTranscodesContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// 上次进程可能崩溃在转码中途（状态卡 processing），先重置为待判定。
 	_ = s.repo.ResetStuckPlaybackTranscodes()
-	for {
+	var prevFirstID string
+	for ctx.Err() == nil {
 		resources, err := s.repo.PlaybackPendingVideos(20)
 		if err != nil || len(resources) == 0 {
 			break
 		}
+		// 防止数据库持久化出错时同一批记录无限自旋扫描。
+		if resources[0].ID == prevFirstID {
+			break
+		}
+		prevFirstID = resources[0].ID
 		for i := range resources {
+			if ctx.Err() != nil {
+				return
+			}
 			s.maybeStartPlaybackTranscode(&resources[i])
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	// 旧版本曾把 H.265/MPEG-4 Part 2 误判为浏览器可播并落 none；对存量 none 行
 	// 做一次有界重判（H.264 保持 none，H.265/MPEG-4 Part 2 触发转码），使 codec
@@ -346,6 +374,9 @@ func (s *Service) BackfillPlaybackTranscodes() {
 	legacy, err := s.repo.PlaybackNoneVideos(20)
 	if err == nil {
 		for i := range legacy {
+			if ctx.Err() != nil {
+				return
+			}
 			s.maybeStartPlaybackTranscode(&legacy[i])
 		}
 	}

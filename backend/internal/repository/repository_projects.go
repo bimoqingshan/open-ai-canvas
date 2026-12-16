@@ -193,6 +193,70 @@ func (r *Repository) ProjectAssetCount(projectID string) (int64, error) {
 	return count, err
 }
 
+type ProjectSummaryCounts struct {
+	UnitCounts          map[string]int
+	CompletedUnitCounts map[string]int
+	CanvasCounts        map[string]int
+	AssetCounts         map[string]int64
+}
+
+func (r *Repository) ProjectSummaryCountsBatch(userID string, projectIDs []string) (ProjectSummaryCounts, error) {
+	counts := ProjectSummaryCounts{
+		UnitCounts:          make(map[string]int, len(projectIDs)),
+		CompletedUnitCounts: make(map[string]int, len(projectIDs)),
+		CanvasCounts:        make(map[string]int, len(projectIDs)),
+		AssetCounts:         make(map[string]int64, len(projectIDs)),
+	}
+	if len(projectIDs) == 0 {
+		return counts, nil
+	}
+	var unitRows []struct {
+		ProjectID string
+		Total     int
+		Completed int
+	}
+	if err := r.db.Model(&model.ProjectUnit{}).
+		Select("project_id, COUNT(*) AS total, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed", model.ProjectUnitStatusCompleted).
+		Where("project_id IN ?", projectIDs).
+		Group("project_id").
+		Scan(&unitRows).Error; err != nil {
+		return counts, err
+	}
+	for _, row := range unitRows {
+		counts.UnitCounts[row.ProjectID] = row.Total
+		counts.CompletedUnitCounts[row.ProjectID] = row.Completed
+	}
+	var canvasRows []struct {
+		ProjectID string
+		Total     int
+	}
+	if err := r.db.Model(&model.CanvasProject{}).
+		Select("project_id, COUNT(*) AS total").
+		Where("user_id = ? AND project_id IN ?", userID, projectIDs).
+		Group("project_id").
+		Scan(&canvasRows).Error; err != nil {
+		return counts, err
+	}
+	for _, row := range canvasRows {
+		counts.CanvasCounts[row.ProjectID] = row.Total
+	}
+	var assetRows []struct {
+		ProjectID string
+		Total     int64
+	}
+	if err := r.db.Model(&model.ProjectAssetLink{}).
+		Select("project_id, COUNT(*) AS total").
+		Where("project_id IN ?", projectIDs).
+		Group("project_id").
+		Scan(&assetRows).Error; err != nil {
+		return counts, err
+	}
+	for _, row := range assetRows {
+		counts.AssetCounts[row.ProjectID] = row.Total
+	}
+	return counts, nil
+}
+
 func (r *Repository) CreateProjectUnit(unit *model.ProjectUnit) error {
 	return r.db.Create(unit).Error
 }

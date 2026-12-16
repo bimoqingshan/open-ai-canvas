@@ -76,6 +76,7 @@ export async function createAgentServer(options = {}) {
     maxQueue: positiveInt(options.maxQueue ?? process.env.YINGCE_AGENT_MAX_QUEUE, 64, 1024),
     waitTimeout: options.waitTimeout ?? positiveInt(process.env.YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS, 60, 600) * 1000,
   });
+  const maxRunMs = options.maxRunMs ?? positiveInt(process.env.YINGCE_AGENT_MAX_RUN_SECONDS, 1800, 7200) * 1000;
   const requests = new Set();
   const cleanups = new Set();
   const authorized = request => {
@@ -88,11 +89,25 @@ export async function createAgentServer(options = {}) {
     const directory = await directories.create();
     let child;
     let killTimer;
+    let runTimer;
     let exited;
+    const killProcessGroup = sig => {
+      if (!child || !child.pid) return;
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        try {
+          child.kill(sig);
+        } catch {
+          // Process already exited.
+        }
+      }
+    };
     try {
       if (signal.aborted) throw new AdmissionError(499, "Agent request cancelled");
       child = spawn(process.execPath, [`--max-old-space-size=${memoryMB}`, runtimePath], {
         cwd: dirname(runtimePath),
+        detached: true,
         env: {
           PATH: process.env.PATH || "", NODE_ENV: "production", PI_OFFLINE: "1",
           YINGCE_AGENT_RUN_DIR: directory.path,
@@ -104,18 +119,35 @@ export async function createAgentServer(options = {}) {
         // A disconnected slow client must not leave stdout paused and delay close/cleanup.
         child.stdout.unpipe(response);
         child.stdout.resume();
-        if (child.exitCode !== null || child.signalCode !== null) return;
-        child.kill("SIGTERM");
-        killTimer ||= setTimeout(() => child.kill("SIGKILL"), killGrace);
+        if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+        killProcessGroup("SIGTERM");
+        killTimer ||= setTimeout(() => killProcessGroup("SIGKILL"), killGrace);
         killTimer.unref();
       };
       signal.addEventListener("abort", stop, { once: true });
+      runTimer = setTimeout(() => {
+        childError ||= new Error(`Agent runtime exceeded maximum duration (${Math.round(maxRunMs / 1000)}s)`);
+        stop();
+      }, maxRunMs);
+      runTimer.unref();
       let childError;
       let sawRuntimeError = false;
       let outputTail = "";
-      child.on("error", error => { childError = error; });
+      exited = new Promise(resolve => {
+        let settled = false;
+        const finish = value => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        child.once("close", (code, exitSignal) => finish({ code, exitSignal }));
+        // spawn 失败（如 EAGAIN/ENOENT）时 close 可能永不触发，必须同时监听 error 防止槽位永久泄漏和退出死锁。
+        child.once("error", error => {
+          childError = error;
+          finish({ code: null, exitSignal: null });
+        });
+      });
       child.stdin.on("error", error => { childError ||= error; stop(); });
-      exited = new Promise(resolve => child.once("close", (code, exitSignal) => resolve({ code, exitSignal })));
       try {
         if (child.pid) await directory.childStarted(child.pid);
         if (signal.aborted) stop();
@@ -131,20 +163,27 @@ export async function createAgentServer(options = {}) {
         // pipe pauses the child when the HTTP client is slow; stderr also respects backpressure.
         child.stdout.pipe(response, { end: false });
         child.stderr.pipe(process.stderr, { end: false });
-        child.stdin.end(body);
+        const payload = body;
+        body = null;
+        child.stdin.end(payload);
         const result = await exited;
         if (childError) throw childError;
         if (result.code !== 0 && !signal.aborted && !sawRuntimeError) throw new Error(`Agent runtime exited ${result.exitSignal || `with code ${result.code}`}`);
         if (!response.destroyed) response.end();
       } finally {
         signal.removeEventListener("abort", stop);
+        clearTimeout(runTimer);
       }
     } finally {
-      if (child && child.exitCode === null && child.signalCode === null) {
+      clearTimeout(runTimer);
+      if (child) {
         child.stdout.unpipe(response);
+        child.stderr.unpipe(process.stderr);
+      }
+      if (child && child.pid && child.exitCode === null && child.signalCode === null) {
         child.stdout.resume();
         child.stderr.resume();
-        child.kill("SIGKILL");
+        killProcessGroup("SIGKILL");
         await exited;
       }
       clearTimeout(killTimer);

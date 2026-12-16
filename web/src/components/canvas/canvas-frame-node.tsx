@@ -1,9 +1,11 @@
+import "@/styles/features/canvas-folder.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { agentNodeEntranceDelay } from "@/lib/canvas/agent-canvas-entrance";
 import { ChevronDown, ChevronRight, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { CachedResourceImage } from "@/components/cached-resource-image";
 import { CometCard } from "@/components/ui/aceternity/comet-card";
 import { CanvasFolderPreview } from "@/components/canvas/canvas-folder-preview";
 import { CanvasVideoPreviewImage } from "@/components/canvas/canvas-video-preview-image";
@@ -92,37 +94,63 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
         return { left, top, right, bottom };
     }, [childNodes]);
 
-    const handleResizeMove = useCallback((event: MouseEvent) => {
-        const state = resizeRef.current;
-        if (!state.active) return;
-        const dx = (event.clientX - state.startX) / state.scale;
-        const dy = (event.clientY - state.startY) / state.scale;
-        const fromLeft = state.corner.includes("left");
-        const fromTop = state.corner.includes("top");
-        const startRight = state.startLeft + state.startWidth;
-        const startBottom = state.startTop + state.startHeight;
-        let left = fromLeft ? Math.min(state.startLeft + dx, startRight - 360) : state.startLeft;
-        let top = fromTop ? Math.min(state.startTop + dy, startBottom - 240) : state.startTop;
-        let right = fromLeft ? startRight : Math.max(state.startLeft + 360, startRight + dx);
-        let bottom = fromTop ? startBottom : Math.max(state.startTop + 240, startBottom + dy);
+    const resizeRafRef = useRef<number | null>(null);
+    const pendingFrameResizeRef = useRef<{ nodeId: string; width: number; height: number; position: Position; onResize: (id: string, width: number, height: number, position?: Position) => void } | null>(null);
 
-        if (state.childBounds) {
-            if (fromLeft) left = Math.min(left, state.childBounds.left - FRAME_PADDING);
-            else right = Math.max(right, state.childBounds.right + FRAME_PADDING);
-            if (fromTop) top = Math.min(top, state.childBounds.top - FRAME_HEADER_HEIGHT - FRAME_PADDING);
-            else bottom = Math.max(bottom, state.childBounds.bottom + FRAME_PADDING);
+    const flushFrameResize = useCallback(() => {
+        if (resizeRafRef.current !== null) {
+            cancelAnimationFrame(resizeRafRef.current);
+            resizeRafRef.current = null;
         }
-        state.onResize(state.nodeId, right - left, bottom - top, { x: left, y: top });
+        const pending = pendingFrameResizeRef.current;
+        if (!pending) return;
+        pendingFrameResizeRef.current = null;
+        pending.onResize(pending.nodeId, pending.width, pending.height, pending.position);
     }, []);
+
+    const handleResizeMove = useCallback(
+        (event: MouseEvent) => {
+            const state = resizeRef.current;
+            if (!state.active) return;
+            const dx = (event.clientX - state.startX) / state.scale;
+            const dy = (event.clientY - state.startY) / state.scale;
+            const fromLeft = state.corner.includes("left");
+            const fromTop = state.corner.includes("top");
+            const startRight = state.startLeft + state.startWidth;
+            const startBottom = state.startTop + state.startHeight;
+            let left = fromLeft ? Math.min(state.startLeft + dx, startRight - 360) : state.startLeft;
+            let top = fromTop ? Math.min(state.startTop + dy, startBottom - 240) : state.startTop;
+            let right = fromLeft ? startRight : Math.max(state.startLeft + 360, startRight + dx);
+            let bottom = fromTop ? startBottom : Math.max(state.startTop + 240, startBottom + dy);
+
+            if (state.childBounds) {
+                if (fromLeft) left = Math.min(left, state.childBounds.left - FRAME_PADDING);
+                else right = Math.max(right, state.childBounds.right + FRAME_PADDING);
+                if (fromTop) top = Math.min(top, state.childBounds.top - FRAME_HEADER_HEIGHT - FRAME_PADDING);
+                else bottom = Math.max(bottom, state.childBounds.bottom + FRAME_PADDING);
+            }
+            pendingFrameResizeRef.current = { nodeId: state.nodeId, width: right - left, height: bottom - top, position: { x: left, y: top }, onResize: state.onResize };
+            if (resizeRafRef.current === null) {
+                resizeRafRef.current = requestAnimationFrame(flushFrameResize);
+            }
+        },
+        [flushFrameResize],
+    );
 
     const handleResizeUp = useCallback(() => {
         resizeRef.current.active = false;
+        flushFrameResize();
         window.removeEventListener("mousemove", handleResizeMove);
         window.removeEventListener("mouseup", handleResizeUp);
-    }, [handleResizeMove]);
+    }, [flushFrameResize, handleResizeMove]);
 
     useEffect(
         () => () => {
+            if (resizeRafRef.current !== null) {
+                cancelAnimationFrame(resizeRafRef.current);
+                resizeRafRef.current = null;
+            }
+            pendingFrameResizeRef.current = null;
             window.removeEventListener("mousemove", handleResizeMove);
             window.removeEventListener("mouseup", handleResizeUp);
         },
@@ -334,7 +362,18 @@ function FramePreview({ nodes, frame, theme }: { nodes: CanvasNodeData[]; frame:
                 layout.map(({ node, ...style }) => {
                     return (
                         <div key={node.id} className="absolute overflow-hidden rounded-[var(--r-xs)] border" style={{ ...style, background: theme.node.fill, borderColor: theme.node.stroke }}>
-                            {node.type === CanvasNodeType.Image && node.metadata?.content ? <img src={node.metadata.content} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} /> : null}
+                            {node.type === CanvasNodeType.Image && (node.metadata?.storageKey || node.metadata?.previewContent || node.metadata?.content) ? (
+                                <CachedResourceImage
+                                    storageKey={node.metadata?.storageKey}
+                                    src={node.metadata?.previewContent || node.metadata?.content || ""}
+                                    variant="thumbnail"
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                    loading="lazy"
+                                    decoding="async"
+                                    draggable={false}
+                                />
+                            ) : null}
                             {node.type === CanvasNodeType.Video ? (
                                 <CanvasVideoPreviewImage node={node} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} fallback={<Video className="m-auto size-4 h-full opacity-40" />} />
                             ) : null}

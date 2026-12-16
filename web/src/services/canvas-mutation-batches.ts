@@ -6,7 +6,7 @@ export type CanvasMutationBatchState = {
     request: CanvasOperationsRequest;
     remainingOperations?: CanvasOperation[];
 };
-type MutationResponse = { project: RemoteUserDataSummary & { revision: number }; mutationId: string };
+type MutationResponse = { project: RemoteUserDataSummary & { revision: number; cleanLinearWrite?: boolean }; mutationId: string };
 
 /** Persist each exact request before sending; keep the last request until the caller acknowledges the full snapshot. */
 export async function submitCanvasMutationBatches(

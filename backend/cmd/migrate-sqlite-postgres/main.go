@@ -535,6 +535,7 @@ func migrations() []tableMigration {
 		migrateTable[model.LearningSquareSetting]("linghua_learning_square_settings"),
 		migrateTable[model.AcademySetting]("linghua_academy_settings"),
 		migrateTable[model.ExternalAccessToken]("linghua_external_access_tokens"),
+		migrateTable[model.DirectUploadSession]("linghua_direct_upload_sessions"),
 		migrateTable[model.PoseLibrarySource]("pose_library_sources"),
 		migrateTable[model.PoseLibraryItem]("pose_library_items"),
 		migrateTable[model.CloudAgentExecution]("cloud_agent_executions"),

@@ -62,6 +62,18 @@ export function buildCanvasSpatialIndex<T>(entries: CanvasSpatialIndexEntry<T>[]
             const maxColumn = Math.floor((normalizedBounds.right - Number.EPSILON) / normalizedCellSize);
             const minRow = Math.floor(normalizedBounds.top / normalizedCellSize);
             const maxRow = Math.floor((normalizedBounds.bottom - Number.EPSILON) / normalizedCellSize);
+            const cellCount = (maxColumn - minColumn + 1) * (maxRow - minRow + 1);
+            // 极低缩放比例下视口会覆盖数千个空网格；当网格数大于实际元素数时直接线性扫描更快且零 Map/字符串分配。
+            if (cellCount > validEntries.length) {
+                const matched: T[] = [];
+                for (let index = 0; index < validEntries.length; index += 1) {
+                    const entry = validEntries[index];
+                    if (!intersects(entry.bounds, normalizedBounds)) continue;
+                    matched.push(entry.value);
+                    if (resultLimit && matched.length >= resultLimit) break;
+                }
+                return matched;
+            }
             if (resultLimit) {
                 const candidateIndexes = new Set<number>();
                 const resultIndexes: number[] = [];

@@ -146,6 +146,149 @@ func (r *Repository) ResourceStorageReferenceCount(resource *model.Resource, exc
 	return count, err
 }
 
+// ResourceStorageReferenceCounts 批量统计一组资源在 excludedResourceIDs 之外是否仍被其他资源记录共享同一物理对象。
+// 避免清理 worker 持有全局 storageMu 时对每条资源执行一次独立的 COUNT 查询。
+func (r *Repository) ResourceStorageReferenceCounts(resources []model.Resource, excludedResourceIDs []string) (map[string]int64, error) {
+	counts := make(map[string]int64, len(resources))
+	if len(resources) == 0 {
+		return counts, nil
+	}
+	excluded := make(map[string]struct{}, len(excludedResourceIDs))
+	for _, id := range excludedResourceIDs {
+		excluded[id] = struct{}{}
+	}
+	normalizeProvider := func(provider string) string {
+		trimmed := strings.TrimSpace(provider)
+		if trimmed == "" || strings.EqualFold(trimmed, "local") {
+			return "local"
+		}
+		return trimmed
+	}
+	type storageTuple struct {
+		provider  string
+		endpoint  string
+		bucket    string
+		objectKey string
+	}
+	objectIDSet := make(map[string]struct{})
+	objectKeySet := make(map[string]struct{})
+	for index := range resources {
+		res := &resources[index]
+		if res.ObjectID != "" {
+			objectIDSet[res.ObjectID] = struct{}{}
+		}
+		if res.ObjectKey != "" {
+			objectKeySet[res.ObjectKey] = struct{}{}
+		}
+	}
+	type matchedRow struct {
+		ID        string
+		ObjectID  string
+		Provider  string
+		Endpoint  string
+		Bucket    string
+		ObjectKey string
+	}
+	seenRows := make(map[string]matchedRow)
+	queryChunk := func(column string, values []string) error {
+		const chunkSize = 200
+		for start := 0; start < len(values); start += chunkSize {
+			end := start + chunkSize
+			if end > len(values) {
+				end = len(values)
+			}
+			var rows []matchedRow
+			if err := r.db.Model(&model.Resource{}).
+				Select("id, object_id, provider, endpoint, bucket, object_key").
+				Where(column+" IN ?", values[start:end]).
+				Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if _, skip := excluded[row.ID]; skip {
+					continue
+				}
+				seenRows[row.ID] = row
+			}
+		}
+		return nil
+	}
+	if len(objectIDSet) > 0 {
+		objectIDs := make([]string, 0, len(objectIDSet))
+		for id := range objectIDSet {
+			objectIDs = append(objectIDs, id)
+		}
+		if err := queryChunk("object_id", objectIDs); err != nil {
+			return nil, err
+		}
+	}
+	if len(objectKeySet) > 0 {
+		objectKeys := make([]string, 0, len(objectKeySet))
+		for key := range objectKeySet {
+			objectKeys = append(objectKeys, key)
+		}
+		if err := queryChunk("object_key", objectKeys); err != nil {
+			return nil, err
+		}
+	}
+	byObjectID := make(map[string]map[string]struct{})
+	byTuple := make(map[storageTuple]map[string]struct{})
+	for _, row := range seenRows {
+		if row.ObjectID != "" {
+			set := byObjectID[row.ObjectID]
+			if set == nil {
+				set = make(map[string]struct{})
+				byObjectID[row.ObjectID] = set
+			}
+			set[row.ID] = struct{}{}
+		}
+		tuple := storageTuple{
+			provider:  normalizeProvider(row.Provider),
+			endpoint:  row.Endpoint,
+			bucket:    row.Bucket,
+			objectKey: row.ObjectKey,
+		}
+		set := byTuple[tuple]
+		if set == nil {
+			set = make(map[string]struct{})
+			byTuple[tuple] = set
+		}
+		set[row.ID] = struct{}{}
+	}
+	for index := range resources {
+		res := &resources[index]
+		tuple := storageTuple{
+			provider:  normalizeProvider(res.Provider),
+			endpoint:  res.Endpoint,
+			bucket:    res.Bucket,
+			objectKey: res.ObjectKey,
+		}
+		tupleMatches := byTuple[tuple]
+		if res.ObjectID == "" {
+			counts[res.ID] = int64(len(tupleMatches))
+			continue
+		}
+		objectMatches := byObjectID[res.ObjectID]
+		if len(objectMatches) == 0 {
+			counts[res.ID] = int64(len(tupleMatches))
+			continue
+		}
+		if len(tupleMatches) == 0 {
+			counts[res.ID] = int64(len(objectMatches))
+			continue
+		}
+		union := make(map[string]struct{}, len(tupleMatches)+len(objectMatches))
+		for id := range tupleMatches {
+			union[id] = struct{}{}
+		}
+		for id := range objectMatches {
+			union[id] = struct{}{}
+		}
+		counts[res.ID] = int64(len(union))
+	}
+	return counts, nil
+}
+
 func (r *Repository) ResourceReferenceSnapshot(userID string, excludingAssetID string, resourceIDs []string) (ResourceReferenceSnapshot, error) {
 	return r.ResourceReferenceSnapshotExcludingAssets(userID, []string{excludingAssetID}, resourceIDs)
 }

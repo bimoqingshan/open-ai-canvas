@@ -114,24 +114,36 @@ export function GenerationSuccessNotifier() {
             flushTimer ??= setTimeout(flush, FLUSH_DELAY_MS);
         });
 
-        // 后台期间的完成先只出声和计数；回到页面时补一条通知，用户才看得到动效与入口。
+        const inFlight = new Set<string>();
+        const pollStaleTasks = () => {
+            if (document.visibilityState === "hidden") return;
+            if (!useNotificationPreferencesStore.getState().generationNotice) return;
+            for (const id of staleActiveGenerationTaskIds(WATCH_STALE_MS, WATCH_MAX_AGE_MS, WATCH_LIMIT)) {
+                if (inFlight.has(id)) continue;
+                inFlight.add(id);
+                // 查询结果经 task-center 汇入完成跟踪；任务已删除时停止跟踪，其余失败下一轮再试。
+                void queryGenerationTask(id)
+                    .catch((error) => {
+                        if (error instanceof ApiError && (error.status === 404 || error.reason === "not_found")) forgetGenerationTask(id);
+                    })
+                    .finally(() => {
+                        inFlight.delete(id);
+                    });
+            }
+        };
+
+        // 后台期间的完成先只出声和计数；回到页面时补一条通知并立即补查一次。
         const showAwayTasks = () => {
-            if (document.visibilityState !== "visible" || !awayTasks.length) return;
+            if (document.visibilityState !== "visible") return;
+            pollStaleTasks();
+            if (!awayTasks.length) return;
             const tasks = awayTasks;
             awayTasks = [];
             if (useNotificationPreferencesStore.getState().generationNotice) show(tasks, true);
         };
         document.addEventListener("visibilitychange", showAwayTasks);
 
-        const watch = window.setInterval(() => {
-            if (!useNotificationPreferencesStore.getState().generationNotice) return;
-            for (const id of staleActiveGenerationTaskIds(WATCH_STALE_MS, WATCH_MAX_AGE_MS, WATCH_LIMIT)) {
-                // 查询结果经 task-center 汇入完成跟踪；任务已删除时停止跟踪，其余失败下一轮再试。
-                void queryGenerationTask(id).catch((error) => {
-                    if (error instanceof ApiError && (error.status === 404 || error.reason === "not_found")) forgetGenerationTask(id);
-                });
-            }
-        }, WATCH_INTERVAL_MS);
+        const watch = window.setInterval(pollStaleTasks, WATCH_INTERVAL_MS);
 
         return () => {
             unsubscribe();

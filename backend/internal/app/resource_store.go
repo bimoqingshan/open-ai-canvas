@@ -87,6 +87,10 @@ func (s *Service) UploadResourceFile(userID string, fileName string, size int64,
 }
 
 func (s *Service) UploadReservedResourceFile(userID, reservationID, fileName string, size int64, kind string, width, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
+	return s.UploadReservedResourceFileWithPurpose(userID, reservationID, "", fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+}
+
+func (s *Service) UploadReservedResourceFileWithPurpose(userID, reservationID, purpose, fileName string, size int64, kind string, width, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
 	if reservationID == "" {
 		return nil, BadAuthRequest("上传会话不存在")
 	}
@@ -95,10 +99,14 @@ func (s *Service) UploadReservedResourceFile(userID, reservationID, fileName str
 			log.Printf("release upload session failed: %v", err)
 		}
 	}()
-	return s.uploadResourceFile(userID, reservationID, fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+	return s.uploadResourceFileWithPurpose(userID, reservationID, purpose, fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
 }
 
 func (s *Service) uploadResourceFile(userID, reservationID, fileName string, size int64, kind string, width int, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
+	return s.uploadResourceFileWithPurpose(userID, reservationID, "", fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+}
+
+func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, fileName string, size int64, kind string, width int, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
 	if file == nil || size <= 0 {
 		return nil, BadAuthRequest("请选择要上传的文件")
 	}
@@ -115,6 +123,9 @@ func (s *Service) uploadResourceFile(userID, reservationID, fileName string, siz
 		return nil, err
 	}
 	kind = uploadedResourceKind(mimeType)
+	if strings.TrimSpace(purpose) == UploadPurposeCommunityWorkVideo && kind != "video" {
+		return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
+	}
 	if existing != nil {
 		if reservationID != "" {
 			if err := s.ReleaseChunkUploadSession(userID, reservationID); err != nil {

@@ -156,6 +156,22 @@ func (r *Repository) SystemSettingsWithPrefix(prefix string, limit int) ([]model
 	return settings, err
 }
 
+func (r *Repository) SystemSettingsByKeys(keys []string) (map[string]*model.SystemSetting, error) {
+	result := make(map[string]*model.SystemSetting, len(keys))
+	if len(keys) == 0 {
+		return result, nil
+	}
+	var settings []model.SystemSetting
+	if err := r.db.Where("key IN ?", keys).Find(&settings).Error; err != nil {
+		return nil, err
+	}
+	for i := range settings {
+		s := settings[i]
+		result[s.Key] = &s
+	}
+	return result, nil
+}
+
 func (r *Repository) SaveSystemSettings(settings ...*model.SystemSetting) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for _, setting := range settings {

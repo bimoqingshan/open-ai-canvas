@@ -128,6 +128,36 @@ func (s *Service) decorateChannelMediaTransport(public *PublicModelChannel) erro
 	return nil
 }
 
+func (s *Service) decorateChannelsMediaTransport(items []PublicModelChannel) error {
+	if len(items) == 0 {
+		return nil
+	}
+	keys := make([]string, len(items))
+	for i := range items {
+		keys[i] = "channel_media_transport:" + items[i].ID
+	}
+	settings, err := s.repo.SystemSettingsByKeys(keys)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		record := settings["channel_media_transport:"+items[i].ID]
+		if record == nil {
+			continue
+		}
+		var value ReferenceMediaTransport
+		if err := json.Unmarshal([]byte(record.ValueJSON), &value); err != nil {
+			return errors.New("渠道参考素材发送方式配置无效")
+		}
+		normalized, err := normalizeReferenceMediaTransport(&value)
+		if err != nil {
+			return err
+		}
+		items[i].MediaTransport = normalized
+	}
+	return nil
+}
+
 func hasExplicitMediaTransport(input canvasGenerationInput) bool {
 	return (len(input.ReferenceImages) > 0 && input.Config.mediaTransport.Image != "") ||
 		(len(input.ReferenceVideos) > 0 && input.Config.mediaTransport.Video != "") ||

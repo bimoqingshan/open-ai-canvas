@@ -1,8 +1,10 @@
 package paymentplugins
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -131,7 +133,11 @@ func (p *ZhiFuFMProvider) CreateOrder(ctx context.Context, config Config, reques
 
 	var res zhifuFMStartOrderResponse
 	if err := json.Unmarshal(body, &res); err != nil {
-		return Checkout{}, &ProviderError{Code: "zhifufm_response_parse_error", Message: fmt.Sprintf("解析支付FM响应失败 (HTTP %d): %s", resp.StatusCode, string(body)), Temporary: true, Cause: err}
+		snippet := string(body)
+		if len(snippet) > 256 {
+			snippet = snippet[:256] + "..."
+		}
+		return Checkout{}, &ProviderError{Code: "zhifufm_response_parse_error", Message: fmt.Sprintf("解析支付FM响应失败 (HTTP %d): %s", resp.StatusCode, snippet), Temporary: true, Cause: err}
 	}
 
 	if !res.Success || res.Code != 200 || res.Data.PayURL == "" {
@@ -165,10 +171,10 @@ func (p *ZhiFuFMProvider) QueryOrder(ctx context.Context, config Config, request
 func (p *ZhiFuFMProvider) CloseOrder(ctx context.Context, config Config, request CloseRequest) (Result, error) {
 	return Result{
 		MerchantOrderNo: request.MerchantOrderNo,
-		Closed:          true,
-		ProviderStatus:  "CLOSED",
+		Closed:          false,
+		ProviderStatus:  "UNSUPPORTED",
 		Currency:        "CNY",
-	}, nil
+	}, &ProviderError{Code: "zhifufm_close_unsupported", Message: "支付FM未提供远端关单接口，订单将在过期后自动关闭"}
 }
 
 func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, headers http.Header, rawBody []byte) (Notification, error) {
@@ -194,22 +200,14 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 
 	// 验签: sign = md5(state + merchantNum + orderNo + amount + secretKey)
 	expectedSign := md5Hex(state + merchantNum + orderNo + amountStr + strings.TrimSpace(config["secretKey"]))
-	if !strings.EqualFold(sign, expectedSign) {
-		return Notification{}, fmt.Errorf("支付FM异步通知签名不匹配: got %s, want %s", sign, expectedSign)
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(sign)), []byte(strings.ToLower(expectedSign))) != 1 {
+		return Notification{}, errors.New("支付FM异步通知签名不匹配")
 	}
 
-	actualAmountStr := strings.TrimSpace(params.Get("actualPayAmount"))
-	targetAmountStr := amountStr
-	if actualAmountStr != "" {
-		targetAmountStr = actualAmountStr
-	}
-
-	amountFen, err := parseYuanToFen(targetAmountStr)
+	// 仅信任已参与签名的 amount 字段，避免未签名的 actualPayAmount 被篡改。
+	amountFen, err := parseYuanToFen(amountStr)
 	if err != nil {
-		amountFen, err = parseYuanToFen(amountStr)
-		if err != nil {
-			return Notification{}, fmt.Errorf("支付FM异步通知金额格式错误: %s", amountStr)
-		}
+		return Notification{}, fmt.Errorf("支付FM异步通知金额格式错误: %s", amountStr)
 	}
 
 	paid := state == "1"
@@ -220,9 +218,10 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 		}
 	}
 
-	eventID := platformOrderNo
-	if eventID == "" {
-		eventID = orderNo + ":" + state
+	// EventID 必须包含 state，防止先到达的非支付成功回调占满幂等键导致后续 state=1 回调被丢弃。
+	eventID := orderNo + ":" + state
+	if platformOrderNo != "" {
+		eventID = platformOrderNo + ":" + state
 	}
 
 	return Notification{
@@ -266,26 +265,28 @@ func md5Hex(s string) string {
 }
 
 func parseNotificationValues(rawBody []byte) (url.Values, error) {
-	bodyStr := string(rawBody)
-	if strings.Contains(bodyStr, "=") {
-		return url.ParseQuery(bodyStr)
-	}
-	var jsonMap map[string]any
-	if err := json.Unmarshal(rawBody, &jsonMap); err == nil {
-		vals := url.Values{}
-		for k, v := range jsonMap {
-			switch val := v.(type) {
-			case string:
-				vals.Set(k, val)
-			case float64:
-				vals.Set(k, strconv.FormatFloat(val, 'f', -1, 64))
-			case int64:
-				vals.Set(k, strconv.FormatInt(val, 10))
-			default:
-				vals.Set(k, fmt.Sprint(v))
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var jsonMap map[string]any
+		if err := json.Unmarshal(trimmed, &jsonMap); err == nil {
+			vals := url.Values{}
+			for k, v := range jsonMap {
+				switch val := v.(type) {
+				case string:
+					vals.Set(k, val)
+				case float64:
+					vals.Set(k, strconv.FormatFloat(val, 'f', -1, 64))
+				case int64:
+					vals.Set(k, strconv.FormatInt(val, 10))
+				default:
+					vals.Set(k, fmt.Sprint(v))
+				}
 			}
+			return vals, nil
 		}
-		return vals, nil
+	}
+	if strings.Contains(string(trimmed), "=") {
+		return url.ParseQuery(string(trimmed))
 	}
 	return nil, errors.New("无法解析支付通知内容")
 }

@@ -24,9 +24,11 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 		s.cleanupStaleAnnouncementImageDrafts()
 		s.cleanupExpiredArchivedAssets()
 		s.cleanupDetachedResources()
+		s.cleanupExpiredDirectS3UploadSessions(ctx)
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		lastPeriodicCleanup := time.Now()
+		lastDirectUploadCleanup := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
@@ -35,6 +37,10 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 				s.backfillTaskResourceReferences(ctx)
 				s.drainResourceDeletionJobs(32)
 				s.cleanupExpiredTeamAssetPublications()
+				if time.Since(lastDirectUploadCleanup) >= 5*time.Minute {
+					s.cleanupExpiredDirectS3UploadSessions(ctx)
+					lastDirectUploadCleanup = time.Now()
+				}
 				if time.Since(lastPeriodicCleanup) >= time.Hour {
 					s.cleanupCanvasTransferSessions()
 					s.cleanupStaleAnnouncementImageDrafts()
@@ -81,9 +87,7 @@ func (s *Service) cleanupDetachedResources() {
 	}
 }
 
-func (s *Service) cleanupDetachedUserResources(userID string, candidates []model.Resource) error {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+func (s *Service) findDetachedCandidates(userID string, candidates []model.Resource) ([]model.Resource, error) {
 	resourceIDs := make([]string, 0, len(candidates))
 	candidateSet := make(map[string]struct{}, len(candidates))
 	for _, resource := range candidates {
@@ -92,12 +96,12 @@ func (s *Service) cleanupDetachedUserResources(userID string, candidates []model
 	}
 	snapshot, err := s.repo.ResourceReferenceSnapshot(userID, "", resourceIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	referenced := map[string]struct{}{}
 	retained, err := s.repo.OfficialRecommendationResourceIDs()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for resourceID := range retained {
 		referenced[resourceID] = struct{}{}
@@ -125,12 +129,29 @@ func (s *Service) cleanupDetachedUserResources(userID string, candidates []model
 			detached = append(detached, resource)
 		}
 	}
-	if len(detached) == 0 {
-		return nil
+	return detached, nil
+}
+
+func (s *Service) cleanupDetachedUserResources(userID string, candidates []model.Resource) error {
+	// 先在无锁状态下做一次全量引用预筛：绝大多数批次没有待删除孤儿资源，可直接返回，避免占用全局 storageMu。
+	preliminary, err := s.findDetachedCandidates(userID, candidates)
+	if err != nil || len(preliminary) == 0 {
+		return err
+	}
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
+	// 仅对预筛命中的少量候选在锁内复核，保证不会误删锁等待期间刚建立引用的资源。
+	detached, err := s.findDetachedCandidates(userID, preliminary)
+	if err != nil || len(detached) == 0 {
+		return err
 	}
 	detachedIDs := make([]string, 0, len(detached))
 	for _, resource := range detached {
 		detachedIDs = append(detachedIDs, resource.ID)
+	}
+	sharedCounts, countErr := s.repo.ResourceStorageReferenceCounts(detached, detachedIDs)
+	if countErr != nil {
+		return countErr
 	}
 	physicalObjects := map[string]*model.Resource{}
 	for index := range detached {
@@ -138,11 +159,7 @@ func (s *Service) cleanupDetachedUserResources(userID string, candidates []model
 		if strings.TrimSpace(resource.ObjectKey) == "" {
 			continue
 		}
-		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(resource, detachedIDs)
-		if countErr != nil {
-			return countErr
-		}
-		if sharedCount == 0 {
+		if sharedCounts[resource.ID] == 0 {
 			physicalObjects[resourceStorageIdentity(resource)] = resource
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -406,8 +407,12 @@ func xunhupayHash(params map[string]string, secret string) string {
 }
 
 func xunhupayHashEqual(params map[string]string, secret, actual string) bool {
-	expected := xunhupayHash(params, secret)
-	return actual != "" && strings.EqualFold(expected, strings.TrimSpace(actual))
+	trimmed := strings.ToLower(strings.TrimSpace(actual))
+	if trimmed == "" {
+		return false
+	}
+	expected := strings.ToLower(xunhupayHash(params, secret))
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(trimmed)) == 1
 }
 
 func parseXunHuPayNotification(rawBody []byte) (map[string]string, error) {

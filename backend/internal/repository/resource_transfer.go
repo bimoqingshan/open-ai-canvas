@@ -155,7 +155,7 @@ func prepareTransferObjects(tx *gorm.DB, rows []model.Resource, internal bool) e
 			}
 		}
 	}
-	if len(localKeys) > 0 && tx.Migrator().HasTable(&model.ResourceOffloadJob{}) {
+	if len(localKeys) > 0 && hasTableCached(tx, &model.ResourceOffloadJob{}) {
 		var pending []string
 		if err := tx.Model(&model.ResourceOffloadJob{}).Where("local_object_key IN ? AND status IN ?", localKeys, []model.ResourceOffloadStatus{model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, model.ResourceOffloadStatusFailed}).Distinct().Pluck("local_object_key", &pending).Error; err != nil {
 			return err

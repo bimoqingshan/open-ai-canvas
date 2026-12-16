@@ -1,3 +1,4 @@
+import "@/styles/features/workflow-editor.css";
 import { App, AutoComplete, Button, Form, Input, Popconfirm } from "antd";
 import { Switch } from "@/components/ui/base/switch";
 import { Select } from "@/components/ui/base/select";

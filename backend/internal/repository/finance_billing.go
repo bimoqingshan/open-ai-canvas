@@ -562,7 +562,11 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 			}
 			return nil
 		}
-		settlement, err := settleOrderPools(tx, order, order.AmountMicrocredits, order.AmountMicrocredits, false, "reserved credit balance is inconsistent", "reserved credit balance is inconsistent")
+		reserved := order.ReservedAmountMicrocredits
+		if reserved <= 0 {
+			reserved = order.AmountMicrocredits
+		}
+		settlement, err := settleOrderPools(tx, order, reserved, order.AmountMicrocredits, false, "reserved credit balance is inconsistent", "reserved credit balance is inconsistent")
 		if err != nil {
 			return err
 		}
@@ -801,6 +805,9 @@ func (r *Repository) RefundBillingOrder(id string, errorText string) error {
 func (r *Repository) AutoRefundBillingOrder(id string, note string) (bool, error) {
 	refunded := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockTeamForBilling(tx, id); err != nil {
+			return err
+		}
 		var candidate model.BillingOrder
 		if err := tx.Select("id", "task_id").First(&candidate, "id = ?", id).Error; err != nil {
 			return err

@@ -39,6 +39,32 @@ func (r *Repository) ChannelModels(channelID string, includeDisabled bool) ([]mo
 	return items, r.attachChannelModelPriceTiers(pointers)
 }
 
+func (r *Repository) ChannelModelsByChannelIDs(channelIDs []string, includeDisabled bool) (map[string][]model.ChannelModel, error) {
+	result := make(map[string][]model.ChannelModel, len(channelIDs))
+	if len(channelIDs) == 0 {
+		return result, nil
+	}
+	var items []model.ChannelModel
+	query := r.db.Where("channel_id IN ?", channelIDs).Order("channel_id asc, sort_order asc, created_at asc, id asc")
+	if !includeDisabled {
+		query = query.Where("enabled = ?", true)
+	}
+	if err := query.Find(&items).Error; err != nil {
+		return nil, err
+	}
+	pointers := make([]*model.ChannelModel, len(items))
+	for index := range items {
+		pointers[index] = &items[index]
+	}
+	if err := r.attachChannelModelPriceTiers(pointers); err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		result[item.ChannelID] = append(result[item.ChannelID], item)
+	}
+	return result, nil
+}
+
 func (r *Repository) ChannelModelReferences(channelIDs []string) ([]model.ChannelModel, error) {
 	if len(channelIDs) == 0 {
 		return []model.ChannelModel{}, nil
@@ -230,7 +256,7 @@ func (r *Repository) attachChannelModelPriceTiers(items []*model.ChannelModel) e
 		ids = append(ids, item.ID)
 	}
 	var tiers []model.ChannelModelPriceTier
-	if r.db.Migrator().HasTable(&model.ChannelModelPriceTier{}) {
+	if hasTableCached(r.db, &model.ChannelModelPriceTier{}) {
 		if err := r.db.Where("channel_model_id IN ?", ids).Order("selector_key asc, created_at asc").Find(&tiers).Error; err != nil {
 			return err
 		}

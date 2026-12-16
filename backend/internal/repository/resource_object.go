@@ -69,7 +69,7 @@ func (r *Repository) EnsureResourceObject(resource *model.Resource) (*model.Reso
 		}
 		provider := strings.ToLower(strings.TrimSpace(source.Provider))
 		if provider == "" || provider == "local" {
-			if tx.Migrator().HasTable(&model.ResourceOffloadJob{}) {
+			if hasTableCached(tx, &model.ResourceOffloadJob{}) {
 				var pending int64
 				if err := tx.Model(&model.ResourceOffloadJob{}).Where("local_object_key = ? AND status IN ?", source.ObjectKey, []model.ResourceOffloadStatus{model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, model.ResourceOffloadStatusFailed}).Count(&pending).Error; err != nil {
 					return err
@@ -204,7 +204,7 @@ func (r *Repository) WithResourceObjectDeletion(resource *model.Resource, remove
 	if resource == nil {
 		return ErrResourceObjectUnavailable
 	}
-	if resource.ObjectID == "" && !r.db.Migrator().HasTable(&model.ResourceObject{}) {
+	if resource.ObjectID == "" && !hasTableCached(r.db, &model.ResourceObject{}) {
 		count, err := r.ResourceStorageReferenceCount(resource, []string{resource.ID})
 		if err != nil {
 			return err

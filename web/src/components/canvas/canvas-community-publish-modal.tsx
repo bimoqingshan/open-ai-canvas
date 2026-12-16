@@ -74,15 +74,34 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
     const [submitting, setSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState("");
     const [myWorks, setMyWorks] = useState<CommunityWorkRecord[] | null>(null);
+    const projectOptionsRef = useRef(projectOptions);
+    projectOptionsRef.current = projectOptions;
+    const uploadControllersRef = useRef<{ video: AbortController | null; image: AbortController | null }>({ video: null, image: null });
+    const uploadSeqRef = useRef({ video: 0, image: 0 });
+    const prevOpenRef = useRef(false);
+
+    const abortAllUploads = () => {
+        uploadControllersRef.current.video?.abort();
+        uploadControllersRef.current.video = null;
+        uploadControllersRef.current.image?.abort();
+        uploadControllersRef.current.image = null;
+    };
 
     const selectedChallenge = challenges.find((item) => item.id === challengeId);
     const boundProjectId = projectId || selectedProjectId;
     const existingSubmission = myWorks === null ? undefined : myWorks.find((work) => work.canvasProjectId === boundProjectId && (work.teamId || "") === (teamId || "")) || null;
 
     useEffect(() => {
-        if (!open) return;
-        const initialProjectId = projectId || projectOptions?.[0]?.id;
-        const initialProject = projectOptions?.find((item) => item.id === initialProjectId);
+        if (!open) {
+            prevOpenRef.current = false;
+            abortAllUploads();
+            return;
+        }
+        if (prevOpenRef.current) return;
+        prevOpenRef.current = true;
+        const options = projectOptionsRef.current;
+        const initialProjectId = projectId || options?.[0]?.id;
+        const initialProject = options?.find((item) => item.id === initialProjectId);
         setSelectedProjectId(initialProjectId);
         setTitle(projectTitle || initialProject?.title || "未命名画布");
         setDescription("");
@@ -95,25 +114,43 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         setVideo(emptyUpload);
         setCover(emptyUpload);
         setMyWorks(null);
+        let cancelled = false;
         getCommunityWorkOptions()
-            .then((result) => setChallenges(result.challenges))
+            .then((result) => {
+                if (!cancelled) setChallenges(result.challenges);
+            })
             .catch((error) => {
-                message.error(error instanceof Error ? error.message : "读取创作者挑战赛失败");
+                if (!cancelled) message.error(error instanceof Error ? error.message : "读取创作者挑战赛失败");
             });
         getMyCommunityWorks()
-            .then((result) => setMyWorks(result.works))
+            .then((result) => {
+                if (!cancelled) setMyWorks(result.works);
+            })
             .catch((error) => {
-                setMyWorks([]);
-                message.error(error instanceof Error ? error.message : "读取投稿状态失败");
+                if (!cancelled) {
+                    setMyWorks([]);
+                    message.error(error instanceof Error ? error.message : "读取投稿状态失败");
+                }
             });
-    }, [message, open, projectId, projectOptions, projectTitle]);
+        return () => {
+            cancelled = true;
+        };
+    }, [message, open, projectId, projectTitle]);
+
+    useEffect(() => () => abortAllUploads(), []);
 
     useEffect(
         () => () => {
             if (video.preview) URL.revokeObjectURL(video.preview);
+        },
+        [video.preview],
+    );
+
+    useEffect(
+        () => () => {
             if (cover.preview) URL.revokeObjectURL(cover.preview);
         },
-        [cover.preview, video.preview],
+        [cover.preview],
     );
 
     const upload = async (file: File, kind: "video" | "image") => {
@@ -130,11 +167,16 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
             message.error(`封面图片必须小于 ${coverLimitMB}MB`);
             return;
         }
+        uploadControllersRef.current[kind]?.abort();
+        const controller = new AbortController();
+        uploadControllersRef.current[kind] = controller;
+        const seq = ++uploadSeqRef.current[kind];
         const setState = kind === "video" ? setVideo : setCover;
         const localPreview = URL.createObjectURL(file);
         setState({ resource: null, name: file.name, preview: localPreview, progress: 0, uploading: true });
         try {
             const durationMs = kind === "video" ? await videoDuration(file) : undefined;
+            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq) return;
             if (kind === "video" && (durationMs ?? 0) < 30_000) throw new Error("视频时长不能少于 30 秒");
             const resource = await uploadResourceFile(
                 file,
@@ -142,17 +184,28 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                 {
                     fileName: file.name,
                     durationMs,
+                    signal: controller.signal,
                     ...(kind === "video" ? { purpose: "community_work_video" as const, canvasProjectId: boundProjectId } : {}),
                 },
                 (uploaded, total) => {
+                    if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq) return;
                     setState((current) => ({ ...current, progress: total ? Math.round((uploaded / total) * 100) : 0 }));
                 },
             );
+            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq) return;
             setState({ resource, name: file.name, preview: localPreview, progress: 100, uploading: false });
         } catch (error) {
+            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq || (error instanceof DOMException && error.name === "AbortError")) {
+                URL.revokeObjectURL(localPreview);
+                return;
+            }
             URL.revokeObjectURL(localPreview);
             setState(emptyUpload);
             message.error(error instanceof Error ? error.message : "文件上传失败");
+        } finally {
+            if (uploadControllersRef.current[kind] === controller) {
+                uploadControllersRef.current[kind] = null;
+            }
         }
     };
 

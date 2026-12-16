@@ -53,6 +53,7 @@ func (w *taskWorkerCoordinator) start(ctx context.Context) {
 	s.startSiteTrafficCleanup(ctx)
 	s.startProviderCancellationReconciliation(ctx)
 	s.startBillingReviewAudit(ctx)
+	s.startEcommerceAgentRecovery(ctx)
 	s.runWorkerLoop(func(ctx context.Context) {
 		slots := make(chan struct{}, maxChannelConcurrencyLimit)
 		dispatch := func() {
@@ -200,11 +201,11 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	// Re-read the feature policy before preparing or dispatching a model route.
 	decryptedInput, err := s.decryptTaskInputJSON(task.InputJSON)
 	if err != nil {
-		return err
+		return terminal.markPreparationFailure(task, "任务输入解密失败", err, task.Attempts > 1, "任务输入数据损坏或解密失败")
 	}
 	var admissionInput map[string]any
 	if err := json.Unmarshal([]byte(decryptedInput), &admissionInput); err != nil {
-		return err
+		return terminal.markPreparationFailure(task, "任务输入解析失败", err, task.Attempts > 1, "任务输入 JSON 格式损坏")
 	}
 	if task.ProviderRequestID == "" && task.PollStage != "accepted" && task.PollStage != "poll" {
 		if teamID, ok := model.TeamIDFromContentKey(task.UserID); ok {

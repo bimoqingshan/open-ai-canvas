@@ -6,14 +6,33 @@ import (
 	"strings"
 )
 
+const (
+	maxSSELineBytes  = 4 << 20
+	maxSSEEventBytes = 8 << 20
+)
+
 // Decoder belongs to one response. Discard it on EOF: only a blank line
 // dispatches an event, even when the final data line contains valid JSON.
 type Decoder struct {
-	line    bytes.Buffer
-	afterCR bool
-	started bool
-	event   string
-	data    []string
+	line         bytes.Buffer
+	lineOverflow bool
+	dataBytes    int
+	afterCR      bool
+	started      bool
+	event        string
+	data         []string
+}
+
+func (d *Decoder) writeLineBytes(chunk []byte) {
+	if d.lineOverflow {
+		return
+	}
+	if d.line.Len()+len(chunk) > maxSSELineBytes {
+		d.lineOverflow = true
+		d.line.Reset()
+		return
+	}
+	d.line.Write(chunk)
 }
 
 func (d *Decoder) Feed(chunk []byte, emit func(event, data string)) {
@@ -27,12 +46,17 @@ func (d *Decoder) Feed(chunk []byte, emit func(event, data string)) {
 		}
 		end := bytes.IndexAny(chunk, "\r\n")
 		if end < 0 {
-			d.line.Write(chunk)
+			d.writeLineBytes(chunk)
 			return
 		}
-		d.line.Write(chunk[:end])
+		d.writeLineBytes(chunk[:end])
 		d.afterCR = chunk[end] == '\r'
 		chunk = chunk[end+1:]
+		if d.lineOverflow {
+			d.lineOverflow = false
+			d.line.Reset()
+			continue
+		}
 		line := d.line.String()
 		d.line.Reset()
 		if !d.started {
@@ -43,13 +67,17 @@ func (d *Decoder) Feed(chunk []byte, emit func(event, data string)) {
 			if len(d.data) > 0 {
 				emit(d.event, strings.Join(d.data, "\n"))
 			}
-			d.event, d.data = "", nil
+			d.event, d.data, d.dataBytes = "", nil, 0
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")
 		switch field {
 		case "data":
-			d.data = append(d.data, strings.TrimPrefix(value, " "))
+			v := strings.TrimPrefix(value, " ")
+			if d.dataBytes+len(v) <= maxSSEEventBytes {
+				d.data = append(d.data, v)
+				d.dataBytes += len(v)
+			}
 		case "event":
 			d.event = strings.TrimPrefix(value, " ")
 		}

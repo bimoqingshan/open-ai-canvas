@@ -155,24 +155,34 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
                 return;
             }
             stopPolling();
+            let pollInFlight = false;
+            let pollFinished = false;
             pollTimerRef.current = window.setInterval(() => {
+                if (pollInFlight || pollFinished) return;
+                pollInFlight = true;
                 void getDiscoverCloneStatus(clone.cloneId)
                     .then(async ({ clone: latest }) => {
-                        if (!activeRef.current) return;
+                        if (!activeRef.current || pollFinished) return;
                         setCloneJob(latest);
                         if (latest.status === "succeeded") {
+                            pollFinished = true;
                             await finishCloneSuccess(latest);
                         } else if (latest.status === "failed") {
+                            pollFinished = true;
                             stopPolling();
                             setCloning(false);
                             message.error(latest.error || "复刻画布失败");
                         }
                     })
                     .catch((error) => {
+                        pollFinished = true;
                         stopPolling();
                         if (!activeRef.current) return;
                         setCloning(false);
                         message.error(error instanceof Error ? error.message : "查询复刻进度失败");
+                    })
+                    .finally(() => {
+                        pollInFlight = false;
                     });
             }, 800);
         } catch (error) {

@@ -163,6 +163,13 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 	// layer. Authenticity is established by the pinned provider config and raw
 	// request signature before any durable event is accepted.
 	notifyHandler := func(c *gin.Context) {
+		if runtimeService != nil {
+			rateKey := "payment-notify:" + c.ClientIP() + ":" + c.Param("providerId") + ":" + c.Param("configId")
+			if allowed, rlErr := allowRateLimit(c, rateKey, 120, time.Minute); rlErr != nil || !allowed {
+				writePaymentNotificationFailure(c, svc, c.Param("providerId"), http.StatusTooManyRequests)
+				return
+			}
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, paymentNotificationMaxBytes)
 		rawBody, err := io.ReadAll(c.Request.Body)
 		if err != nil {

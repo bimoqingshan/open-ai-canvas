@@ -70,6 +70,58 @@ export function remainingMissingResources(project: CanvasProject, missing: Missi
     return remaining;
 }
 
+function stringReferencesMissingResource(value: unknown, ids: Set<string>): boolean {
+    if (typeof value !== "string") return false;
+    const text = value.trim();
+    if (!text) return false;
+    if (ids.has(text)) return true;
+    const fromStorageKey = text.startsWith("resource:") ? text.slice(9).trim() : text.match(/\/api\/(?:teams\/[\w-]+\/workspace\/)?resources\/([^/?#]+)/)?.[1];
+    return Boolean(fromStorageKey && ids.has(fromStorageKey));
+}
+
+function objectReferencesMissingResource(value: unknown, ids: Set<string>): boolean {
+    if (Array.isArray(value)) return value.some((child) => objectReferencesMissingResource(child, ids));
+    if (value && typeof value === "object") {
+        for (const [field, child] of Object.entries(value)) {
+            if (typeof child === "string" && (idFields.has(field) || locatorFields.has(field)) && stringReferencesMissingResource(child, ids)) {
+                return true;
+            }
+            if (child && typeof child === "object" && objectReferencesMissingResource(child, ids)) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * 用户按恢复提示原位替换掉缺失素材节点后，旧缺失素材会被记入 node.metadata.mediaVersions。
+ * 若节点当前活跃媒体已不再引用缺失资源，则自动清理 mediaVersions 中残留的缺失条目，避免云同步永久阻塞。
+ */
+export function pruneMissingMediaVersions(project: CanvasProject, missing: MissingCanvasResource[]): CanvasProject {
+    const ids = new Set(missing.filter((ref) => !ref.history).map((ref) => ref.resourceId));
+    if (!ids.size) return project;
+    let changed = false;
+    const nextNodes = project.nodes.map((node) => {
+        const versions = node.metadata?.mediaVersions;
+        if (!Array.isArray(versions) || !versions.length) return node;
+        const { mediaVersions: _ignored, ...activeMetadata } = node.metadata || {};
+        // 仅当节点当前活跃媒体已修复（不再引用缺失资源）时，才清理历史版本里残留的失效引用。
+        if (objectReferencesMissingResource(activeMetadata, ids)) return node;
+        const filtered = versions.filter((entry) => !objectReferencesMissingResource(entry, ids));
+        if (filtered.length === versions.length) return node;
+        changed = true;
+        const currentStillPresent = filtered.some((entry) => entry.id === node.metadata?.currentMediaVersionId);
+        return {
+            ...node,
+            metadata: {
+                ...node.metadata,
+                mediaVersions: filtered.length ? filtered : undefined,
+                currentMediaVersionId: currentStillPresent ? node.metadata?.currentMediaVersionId : filtered[filtered.length - 1]?.id,
+            },
+        };
+    });
+    return changed ? { ...project, nodes: nextNodes } : project;
+}
+
 export function missingResourceNotice(project: CanvasProject, refs: MissingCanvasResource[]) {
     const affected = new Set(refs.filter((ref) => !ref.history).map((ref) => ref.nodeId));
     const nodes = project.nodes.filter((node) => affected.has(node.id));

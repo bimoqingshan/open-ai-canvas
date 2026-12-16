@@ -416,3 +416,171 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		t.Fatalf("mcp resources/read failed: %d %s", resRec.Code, resRec.Body.String())
 	}
 }
+
+func TestExternalCLIAndMCPModelPricing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	db, err := database.Open(database.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+
+	const owner = "pricing-owner"
+	imgCap := service.DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceGeminiImage), "gemini-nano-banana-2.1")
+	imgCap.Image.Resolution.Supported = true
+	imgCap.Image.Resolution.Values = []string{"1k", "2k"}
+	imgCap.Image.Resolution.Default = "1k"
+	imgCapJSON, err := json.Marshal(imgCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []any{
+		&model.User{ID: owner, Username: owner, DisplayName: "创作者", Role: model.UserRoleUser, Status: model.UserStatusActive},
+		&model.AuthSession{ID: owner, UserID: owner, TokenHash: auth.HashToken(owner), ExpiresAt: time.Now().Add(time.Hour)},
+		&model.ModelChannel{ID: "ch-1", Scope: "system", Name: "系统渠道", Enabled: true},
+		&model.ChannelModel{
+			ID:                    "cm-img-1",
+			ChannelID:             "ch-1",
+			ModelKey:              "seedream-4",
+			DisplayName:           "Seedream 4",
+			Capability:            "image",
+			Protocol:              model.ChannelInterfaceGeminiImage,
+			CapabilityConfigJSON:  string(imgCapJSON),
+			PriceCurrency:         model.PriceCurrencyCredits,
+			BillingMode:           "fixed_request",
+			UnitPriceMicrocredits: 200_000,
+			PriceConfigured:       true,
+			Enabled:               true,
+		},
+		&model.ChannelModelPriceTier{
+			ID:                    "tier-1k",
+			ChannelModelID:        "cm-img-1",
+			SelectorKey:           `{"imageResolution":"1k"}`,
+			SelectorJSON:          `{"imageResolution":"1k"}`,
+			Resolution:            "1K",
+			BillingMode:           "fixed_request",
+			UnitPriceMicrocredits: 200_000,
+			PriceConfigured:       true,
+			Enabled:               true,
+		},
+		&model.ChannelModelPriceTier{
+			ID:                    "tier-2k",
+			ChannelModelID:        "cm-img-1",
+			SelectorKey:           `{"imageResolution":"2k"}`,
+			SelectorJSON:          `{"imageResolution":"2k"}`,
+			Resolution:            "2K",
+			BillingMode:           "fixed_request",
+			UnitPriceMicrocredits: 500_000,
+			PriceConfigured:       true,
+			Enabled:               true,
+		},
+	} {
+		if err := db.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := service.New(repository.New(db), dir)
+	t.Cleanup(func() { _ = svc.Close() })
+	previousRuntime := runtimeService
+	ConfigureRuntime(svc)
+	t.Cleanup(func() { ConfigureRuntime(previousRuntime) })
+
+	router := gin.New()
+	RegisterExternalCLIRoutes(router.Group("/api"), svc)
+	RegisterExternalMCPRoutes(router.Group("/api"), svc)
+
+	// Create a read token.
+	tokenReq := httptest.NewRequest(http.MethodPost, "/api/linghua/cli/tokens", strings.NewReader(`{"name":"Pricing Agent","scopes":["read"],"expiresInDays":7}`))
+	tokenReq.Header.Set("Content-Type", "application/json")
+	tokenReq.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: owner + "." + owner})
+	tokenRec := httptest.NewRecorder()
+	router.ServeHTTP(tokenRec, tokenReq)
+	if tokenRec.Code != http.StatusOK {
+		t.Fatalf("create token failed: %d %s", tokenRec.Code, tokenRec.Body.String())
+	}
+	var tokenEnv map[string]any
+	_ = json.Unmarshal(tokenRec.Body.Bytes(), &tokenEnv)
+	plainToken := tokenEnv["data"].(map[string]any)["plainToken"].(string)
+
+	assertPricingPayload := func(source string, payload map[string]any) {
+		t.Helper()
+		if payload["pricingUnit"] != "credits" {
+			t.Fatalf("%s: expected pricingUnit=credits, got %#v", source, payload["pricingUnit"])
+		}
+		if payload["pricingScale"] != float64(1_000_000) {
+			t.Fatalf("%s: expected pricingScale=1000000, got %#v", source, payload["pricingScale"])
+		}
+		models, ok := payload["models"].([]any)
+		if !ok || len(models) != 1 {
+			t.Fatalf("%s: expected 1 model, got %#v", source, payload["models"])
+		}
+		m := models[0].(map[string]any)
+		if m["priceLabel"] != "0.2-0.5 积分/次" {
+			t.Fatalf("%s: expected priceLabel=0.2-0.5 积分/次, got %#v", source, m["priceLabel"])
+		}
+		tiers, ok := m["priceTiers"].([]any)
+		if !ok || len(tiers) != 2 {
+			t.Fatalf("%s: expected 2 priceTiers, got %#v", source, m["priceTiers"])
+		}
+		firstTier := tiers[0].(map[string]any)
+		if firstTier["priceCredits"] != "0.2" && firstTier["priceCredits"] != "0.5" {
+			t.Fatalf("%s: unexpected tier priceCredits: %#v", source, firstTier)
+		}
+	}
+
+	// 1. CLI REST endpoint: GET /api/linghua/cli/models
+	cliReq := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/models?type=image", nil)
+	cliReq.Header.Set("Authorization", "Bearer "+plainToken)
+	cliRec := httptest.NewRecorder()
+	router.ServeHTTP(cliRec, cliReq)
+	if cliRec.Code != http.StatusOK {
+		t.Fatalf("cli models failed: %d %s", cliRec.Code, cliRec.Body.String())
+	}
+	var cliEnv map[string]any
+	_ = json.Unmarshal(cliRec.Body.Bytes(), &cliEnv)
+	assertPricingPayload("CLI /models", cliEnv["data"].(map[string]any))
+
+	// 2. MCP tools/call: linghua_list_models
+	mcpCallReq := httptest.NewRequest(http.MethodPost, "/api/linghua/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"linghua_list_models","arguments":{"type":"image"}}}`))
+	mcpCallReq.Header.Set("Content-Type", "application/json")
+	mcpCallReq.Header.Set("Authorization", "Bearer "+plainToken)
+	mcpCallRec := httptest.NewRecorder()
+	router.ServeHTTP(mcpCallRec, mcpCallReq)
+	if mcpCallRec.Code != http.StatusOK {
+		t.Fatalf("mcp linghua_list_models failed: %d %s", mcpCallRec.Code, mcpCallRec.Body.String())
+	}
+	var mcpCallResp map[string]any
+	_ = json.Unmarshal(mcpCallRec.Body.Bytes(), &mcpCallResp)
+	resultObj := mcpCallResp["result"].(map[string]any)
+	if resultObj["isError"] != false {
+		t.Fatalf("mcp linghua_list_models returned error: %s", mcpCallRec.Body.String())
+	}
+	assertPricingPayload("MCP linghua_list_models", resultObj["structuredContent"].(map[string]any))
+
+	// 3. MCP resources/read: linghua://models
+	mcpResReq := httptest.NewRequest(http.MethodPost, "/api/linghua/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"linghua://models"}}`))
+	mcpResReq.Header.Set("Content-Type", "application/json")
+	mcpResReq.Header.Set("Authorization", "Bearer "+plainToken)
+	mcpResRec := httptest.NewRecorder()
+	router.ServeHTTP(mcpResRec, mcpResReq)
+	if mcpResRec.Code != http.StatusOK {
+		t.Fatalf("mcp resources/read linghua://models failed: %d %s", mcpResRec.Code, mcpResRec.Body.String())
+	}
+	var mcpResResp map[string]any
+	_ = json.Unmarshal(mcpResRec.Body.Bytes(), &mcpResResp)
+	contents := mcpResResp["result"].(map[string]any)["contents"].([]any)
+	var resourcePayload map[string]any
+	if err := json.Unmarshal([]byte(contents[0].(map[string]any)["text"].(string)), &resourcePayload); err != nil {
+		t.Fatalf("parse linghua://models resource json failed: %v", err)
+	}
+	assertPricingPayload("MCP linghua://models", resourcePayload)
+}

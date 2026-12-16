@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"yingce/backend/internal/logging"
 
@@ -32,8 +33,9 @@ func Open(config Config) (*gorm.DB, error) {
 			if err := os.MkdirAll(config.DataDir, 0o755); err != nil {
 				return nil, err
 			}
-			dsn = config.DataDir + "/open_ai_canvas.db?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=on&_synchronous=NORMAL"
+			dsn = config.DataDir + "/open_ai_canvas.db"
 		}
+		dsn = ensureSQLitePragmas(dsn)
 		return gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logging.GormLogger()})
 	case "postgres", "postgresql":
 		dsn := strings.TrimSpace(config.DSN)
@@ -49,6 +51,32 @@ func Open(config Config) (*gorm.DB, error) {
 	}
 }
 
+func ensureSQLitePragmas(dsn string) string {
+	lower := strings.ToLower(dsn)
+	isMemory := lower == ":memory:" || strings.Contains(lower, "mode=memory")
+	var params []string
+	if !strings.Contains(lower, "_busy_timeout=") {
+		params = append(params, "_busy_timeout=5000")
+	}
+	if !isMemory && !strings.Contains(lower, "_journal_mode=") {
+		params = append(params, "_journal_mode=WAL")
+	}
+	if !strings.Contains(lower, "_foreign_keys=") {
+		params = append(params, "_foreign_keys=on")
+	}
+	if !isMemory && !strings.Contains(lower, "_synchronous=") {
+		params = append(params, "_synchronous=NORMAL")
+	}
+	if len(params) == 0 {
+		return dsn
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + strings.Join(params, "&")
+}
+
 func ConfigurePool(db *gorm.DB) error {
 	sqlDB, err := db.DB()
 	if err != nil {
@@ -57,9 +85,12 @@ func ConfigurePool(db *gorm.DB) error {
 	if db.Dialector.Name() == "postgres" {
 		sqlDB.SetMaxOpenConns(30)
 		sqlDB.SetMaxIdleConns(10)
+		sqlDB.SetConnMaxLifetime(30 * time.Minute)
+		sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 		return nil
 	}
-	sqlDB.SetMaxOpenConns(8)
-	sqlDB.SetMaxIdleConns(4)
+	// SQLite 单写锁模型下将连接池收紧为 1，避免多连接升级写事务时绕过 busy_timeout 直接报 SQLITE_BUSY。
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
 	return nil
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Maximize, Pause, Play, Settings2, Volume2, VolumeX } from "lucide-react";
-import Hls from "hls.js";
+import type HlsType from "hls.js";
 
 import { communityVideoBandwidthMbps, communityVideoQualityOptions, measureCommunityVideoBandwidth, pickCommunityVideoSource, type CommunityVideoSource } from "./community-video-quality";
 import "./community-video-player.css";
@@ -47,6 +47,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     const [duration, setDuration] = useState(0);
     const [fullscreen, setFullscreen] = useState(false);
     const [playbackUnavailable, setPlaybackUnavailable] = useState(false);
+    const [retryToken, setRetryToken] = useState(0);
     const [videoAspectRatio, setVideoAspectRatio] = useState(16 / 9);
     const [playerSize, setPlayerSize] = useState<{ width: number; height: number } | null>(null);
     const videoAspectRatioRef = useRef(16 / 9);
@@ -82,7 +83,8 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     useEffect(() => {
         const video = videoRef.current;
         if (!video || !activeSourceUrl) return;
-        let hls: Hls | null = null;
+        let cancelled = false;
+        let hls: HlsType | null = null;
         const restore = () => {
             const { time, playing: wasPlaying } = restoreRef.current;
             if (time > 0 && Number.isFinite(video.duration)) video.currentTime = Math.min(time, video.duration);
@@ -90,37 +92,52 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
             video.removeEventListener("loadedmetadata", restore);
         };
         video.addEventListener("loadedmetadata", restore);
-        if (isHlsSource(activeSourceUrl) && Hls.isSupported()) {
-            video.removeAttribute("src");
-            hls = new Hls({ enableWorker: true, lowLatencyMode: false, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 0 });
-            const fragmentStartedAt = new Map<string, number>();
-            hls.on(Hls.Events.FRAG_LOADING, (_event, data) => {
-                fragmentStartedAt.set(data.frag.url, performance.now());
-            });
-            hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
-                if (probeStartedRef.current) return;
-                const startedAt = fragmentStartedAt.get(data.frag.url);
-                fragmentStartedAt.delete(data.frag.url);
-                if (startedAt === undefined) return;
-                const bandwidth = communityVideoBandwidthMbps(data.payload.byteLength, performance.now() - startedAt);
-                if (bandwidth === null) return;
-                probeStartedRef.current = true;
-                setMeasuredBandwidthMbps(bandwidth);
-            });
-            hls.on(Hls.Events.ERROR, (_event, data) => {
-                if (data.fatal) fallbackToAvailableSource();
-            });
-            hls.attachMedia(video);
-            hls.on(Hls.Events.MEDIA_ATTACHED, () => hls?.loadSource(activeSourceUrl));
+        if (isHlsSource(activeSourceUrl)) {
+            void import("hls.js")
+                .then(({ default: Hls }) => {
+                    if (cancelled) return;
+                    if (!Hls.isSupported()) {
+                        video.src = activeSourceUrl;
+                        video.load();
+                        return;
+                    }
+                    video.removeAttribute("src");
+                    hls = new Hls({ enableWorker: true, lowLatencyMode: false, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 0 });
+                    const fragmentStartedAt = new Map<string, number>();
+                    hls.on(Hls.Events.FRAG_LOADING, (_event, data) => {
+                        if (probeStartedRef.current) return;
+                        fragmentStartedAt.set(data.frag.url, performance.now());
+                    });
+                    hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+                        if (probeStartedRef.current) return;
+                        const startedAt = fragmentStartedAt.get(data.frag.url);
+                        fragmentStartedAt.delete(data.frag.url);
+                        if (startedAt === undefined) return;
+                        const bandwidth = communityVideoBandwidthMbps(data.payload.byteLength, performance.now() - startedAt);
+                        if (bandwidth === null) return;
+                        probeStartedRef.current = true;
+                        fragmentStartedAt.clear();
+                        setMeasuredBandwidthMbps(bandwidth);
+                    });
+                    hls.on(Hls.Events.ERROR, (_event, data) => {
+                        if (data.fatal) fallbackToAvailableSource();
+                    });
+                    hls.attachMedia(video);
+                    hls.on(Hls.Events.MEDIA_ATTACHED, () => hls?.loadSource(activeSourceUrl));
+                })
+                .catch(() => {
+                    if (!cancelled) fallbackToAvailableSource();
+                });
         } else {
             video.src = activeSourceUrl;
             video.load();
         }
         return () => {
+            cancelled = true;
             video.removeEventListener("loadedmetadata", restore);
             hls?.destroy();
         };
-    }, [activeSourceUrl, fallbackToAvailableSource]);
+    }, [activeSourceUrl, fallbackToAvailableSource, retryToken]);
 
     useEffect(() => {
         probeControllerRef.current?.abort();
@@ -180,7 +197,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
 
     const probeBandwidth = useCallback(async () => {
         if (probeStartedRef.current || !src) return;
-        if (isHlsSource(activeSourceUrl) && Hls.isSupported()) return;
+        if (isHlsSource(activeSourceUrl)) return;
         probeStartedRef.current = true;
         const controller = new AbortController();
         probeControllerRef.current = controller;
@@ -296,12 +313,12 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
                     <button
                         type="button"
                         onClick={() => {
-                            const video = videoRef.current;
-                            if (!video) return;
                             failedSourcesRef.current.clear();
+                            restoreRef.current = { time: videoRef.current?.currentTime || 0, playing: true };
                             setPlaybackUnavailable(false);
-                            video.load();
-                            void video.play().catch(() => setPlaybackUnavailable(true));
+                            setSelectedMode("auto");
+                            setActiveSourceUrl(autoSource.url);
+                            setRetryToken((current) => current + 1);
                         }}
                     >
                         重试

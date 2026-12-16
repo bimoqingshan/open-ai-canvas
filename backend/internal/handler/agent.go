@@ -9,12 +9,38 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
+
+const maxAgentSSEPerUser = 16
+
+var agentSSEConns = struct {
+	mu     sync.Mutex
+	counts map[string]int
+}{counts: make(map[string]int)}
+
+func acquireAgentSSESlot(userID string) (func(), bool) {
+	agentSSEConns.mu.Lock()
+	defer agentSSEConns.mu.Unlock()
+	if agentSSEConns.counts[userID] >= maxAgentSSEPerUser {
+		return nil, false
+	}
+	agentSSEConns.counts[userID]++
+	return func() {
+		agentSSEConns.mu.Lock()
+		defer agentSSEConns.mu.Unlock()
+		if agentSSEConns.counts[userID] <= 1 {
+			delete(agentSSEConns.counts, userID)
+		} else {
+			agentSSEConns.counts[userID]--
+		}
+	}, true
+}
 
 // Agent orchestration is durable; the browser stream never drives execution.
 func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
@@ -439,6 +465,12 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		releaseSlot, acquired := acquireAgentSSESlot(user.ID)
+		if !acquired {
+			failService(c, service.RateLimited("当前账号打开的 Agent 事件流连接过多，请关闭部分页面后重试"))
+			return
+		}
+		defer releaseSlot()
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
 		c.Header("X-Accel-Buffering", "no")
@@ -446,6 +478,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		defer ticker.Stop()
 		revision := run.Revision
 		lastWrite := time.Now()
+		lastAuthCheck := time.Now()
 		for {
 			if err != nil {
 				c.SSEvent("error", gin.H{"message": "Agent 状态读取失败"})
@@ -458,7 +491,9 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				}
 				for _, event := range run.Events {
 					if int64(event.Seq) > after {
-						writeAgentSSE(c, "agent_event", int64(event.Seq), event)
+						if writeErr := writeAgentSSE(c, "agent_event", int64(event.Seq), event); writeErr != nil {
+							return
+						}
 						after = int64(event.Seq)
 					}
 				}
@@ -478,15 +513,25 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				snapshot := *run
 				snapshot.Events = nil // Events were sent once above, never in every snapshot too.
 				terminal := run.Status == "completed" || run.Status == "failed" || run.Status == "cancelled" || run.Status == "rejected"
-				writeAgentSSE(c, "run_snapshot", 0, &snapshot)
+				if writeErr := writeAgentSSE(c, "run_snapshot", 0, &snapshot); writeErr != nil {
+					return
+				}
 				lastWrite = time.Now()
 				revision = run.Revision
 				if terminal && !run.CleanupPending {
 					return
 				}
 			}
+			if time.Since(lastAuthCheck) >= 60*time.Second {
+				if _, authErr := currentUser(c, svc); authErr != nil {
+					return
+				}
+				lastAuthCheck = time.Now()
+			}
 			if time.Since(lastWrite) >= 15*time.Second {
-				_, _ = fmt.Fprint(c.Writer, ": heartbeat\n\n")
+				if _, writeErr := fmt.Fprint(c.Writer, ": heartbeat\n\n"); writeErr != nil {
+					return
+				}
 				c.Writer.Flush()
 				lastWrite = time.Now()
 			}
@@ -500,16 +545,21 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 }
 
-func writeAgentSSE(c *gin.Context, event string, id int64, value any) {
+func writeAgentSSE(c *gin.Context, event string, id int64, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
-		return
+		return nil
 	}
 	if id > 0 {
-		_, _ = fmt.Fprintf(c.Writer, "id: %d\n", id)
+		if _, err := fmt.Fprintf(c.Writer, "id: %d\n", id); err != nil {
+			return err
+		}
 	}
-	_, _ = fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, data)
+	if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, data); err != nil {
+		return err
+	}
 	c.Writer.Flush()
+	return nil
 }
 
 // agentRunEventQueryLimit 是 eventLimit 允许的最大值，与 app 侧的增量上限一致：

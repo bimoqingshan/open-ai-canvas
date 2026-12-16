@@ -631,7 +631,25 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
                 : mediaNode.type === CanvasNodeType.Script && mediaNode.height < NODE_DEFAULT_SIZE[CanvasNodeType.Script].height
                   ? { ...mediaNode, height: NODE_DEFAULT_SIZE[CanvasNodeType.Script].height }
                   : mediaNode;
-        const restoredNode = resizedNode.metadata?.status === "loading" ? { ...resizedNode, metadata: { ...resizedNode.metadata, errorDetails: "正在从任务中心恢复生成状态..." } } : resizedNode;
+        let restoredNode = resizedNode.metadata?.status === "loading" ? { ...resizedNode, metadata: { ...resizedNode.metadata, errorDetails: "正在从任务中心恢复生成状态..." } } : resizedNode;
+        if (restoredNode.metadata?.mediaConversion?.status === "processing") {
+            restoredNode = {
+                ...restoredNode,
+                metadata: {
+                    ...restoredNode.metadata,
+                    mediaConversion: { ...restoredNode.metadata.mediaConversion, status: "idle", errorCode: undefined, errorMessage: undefined },
+                },
+            };
+        }
+        if (restoredNode.metadata?.imageLayerMaterials?.status === "loading") {
+            restoredNode = {
+                ...restoredNode,
+                metadata: {
+                    ...restoredNode.metadata,
+                    imageLayerMaterials: { ...restoredNode.metadata.imageLayerMaterials, status: undefined, error: undefined },
+                },
+            };
+        }
         if (restoredNode !== node) changed = true;
         return restoredNode;
     });

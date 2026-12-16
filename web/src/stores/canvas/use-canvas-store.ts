@@ -123,8 +123,104 @@ type CanvasPersistenceJournal = {
 };
 
 const CANVAS_PERSISTENCE_JOURNAL_KEY = "yingce:canvas_store_journal";
+const CANVAS_VIEWPORTS_KEY = "yingce:canvas_viewports";
 const CANVAS_JOURNAL_MAX_BYTES = 450_000;
 const canvasJournalWriterId = `tab-${nanoid(10)}`;
+
+function canvasViewportsKey(scope: string) {
+    return `${CANVAS_VIEWPORTS_KEY}:user:${encodeURIComponent(scope)}`;
+}
+
+function isValidViewportTransform(value: unknown): value is ViewportTransform {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const record = value as Record<string, unknown>;
+    return typeof record.x === "number" && Number.isFinite(record.x) && typeof record.y === "number" && Number.isFinite(record.y) && typeof record.k === "number" && Number.isFinite(record.k) && record.k > 0;
+}
+
+function readCanvasViewportMap(scope: string): Record<string, ViewportTransform> {
+    try {
+        if (typeof window === "undefined" || !window.localStorage) return {};
+        const raw = window.localStorage.getItem(canvasViewportsKey(scope));
+        if (!raw) return {};
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+        const result: Record<string, ViewportTransform> = {};
+        for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+            if (isValidViewportTransform(value)) result[id] = value;
+        }
+        return result;
+    } catch {
+        return {};
+    }
+}
+
+function writeCanvasViewportMap(scope: string, updates: Record<string, ViewportTransform | null>) {
+    try {
+        if (typeof window === "undefined" || !window.localStorage) return false;
+        const current = readCanvasViewportMap(scope);
+        let changed = false;
+        for (const [id, viewport] of Object.entries(updates)) {
+            if (viewport === null) {
+                if (Object.hasOwn(current, id)) {
+                    delete current[id];
+                    changed = true;
+                }
+            } else if (!samePersistenceValue(current[id], viewport)) {
+                current[id] = viewport;
+                changed = true;
+            }
+        }
+        if (!changed) return true;
+        if (!Object.keys(current).length) window.localStorage.removeItem(canvasViewportsKey(scope));
+        else window.localStorage.setItem(canvasViewportsKey(scope), JSON.stringify(current));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function clearCanvasViewportMap(scope: string) {
+    try {
+        if (typeof window === "undefined" || !window.localStorage) return;
+        window.localStorage.removeItem(canvasViewportsKey(scope));
+    } catch {
+        // Ignore storage errors when cleaning up viewports.
+    }
+}
+
+function extractViewportOnlyUpdates(previous: CanvasProject[] | undefined, next: CanvasProject[]): Record<string, ViewportTransform> | null {
+    if (!previous || previous.length !== next.length) return null;
+    const updates: Record<string, ViewportTransform> = {};
+    let changedCount = 0;
+    for (let index = 0; index < next.length; index += 1) {
+        const before = previous[index];
+        const after = next[index];
+        if (before === after) continue;
+        if (!before || !after || before.id !== after.id) return null;
+        const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+        for (const key of keys) {
+            if (key === "viewport") continue;
+            if ((before as Record<string, unknown>)[key] !== (after as Record<string, unknown>)[key]) return null;
+        }
+        if (!isValidViewportTransform(after.viewport)) return null;
+        updates[after.id] = after.viewport;
+        changedCount += 1;
+    }
+    return changedCount > 0 ? updates : null;
+}
+
+function mergeStoredCanvasViewports(scope: string, projects: CanvasProject[]): CanvasProject[] {
+    const viewports = readCanvasViewportMap(scope);
+    if (!Object.keys(viewports).length) return projects;
+    let changed = false;
+    const merged = projects.map((project) => {
+        const stored = viewports[project.id];
+        if (!stored || samePersistenceValue(project.viewport, stored)) return project;
+        changed = true;
+        return { ...project, viewport: stored };
+    });
+    return changed ? merged : projects;
+}
 
 function canvasPersistenceJournalKey(scope: string, writerId = canvasJournalWriterId) {
     return `${CANVAS_PERSISTENCE_JOURNAL_KEY}:user:${encodeURIComponent(scope)}:${writerId}`;
@@ -696,18 +792,32 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             observedCanvasPersists.set(scope, { projects: [], revision: document.storageRevision });
             return null;
         }
-        const state = document.state as PersistedCanvasState;
+        const hydratedProjects = mergeStoredCanvasViewports(scope, document.state.projects);
+        const hydratedDocument = hydratedProjects === document.state.projects ? document : { ...document, state: { ...document.state, projects: hydratedProjects } };
+        const state = hydratedDocument.state as PersistedCanvasState;
         canvasMemoryStates.set(scope, state);
-        recordCanvasStorageDocument(scope, document);
-        return document as unknown as StorageValue<CanvasStore>;
+        recordCanvasStorageDocument(scope, hydratedDocument);
+        return hydratedDocument as unknown as StorageValue<CanvasStore>;
     },
     setItem: (name, value) => {
         const scope = getActiveUserScope();
         const nextState = value.state as PersistedCanvasState;
         const previousState = canvasMemoryStates.get(scope);
         if (previousState?.projects === nextState.projects) return;
+        const viewportOnlyUpdates = extractViewportOnlyUpdates(previousState?.projects, nextState.projects);
         canvasMemoryStates.set(scope, nextState);
         if (suppressCanvasStorePersistence) return;
+        if (viewportOnlyUpdates && writeCanvasViewportMap(scope, viewportOnlyUpdates)) {
+            const observed = observedCanvasPersists.get(scope);
+            if (observed) {
+                observed.projects = observed.projects.map((project) => (viewportOnlyUpdates[project.id] ? { ...project, viewport: viewportOnlyUpdates[project.id] } : project));
+            }
+            const queued = queuedCanvasPersists.get(scope);
+            if (queued) {
+                queued.state = { projects: queued.state.projects.map((project) => (viewportOnlyUpdates[project.id] ? { ...project, viewport: viewportOnlyUpdates[project.id] } : project)) };
+            }
+            return;
+        }
 
         const queued = queuedCanvasPersists.get(scope);
         const observed = observedCanvasPersists.get(scope);
@@ -738,13 +848,15 @@ const canvasStorage: PersistStorage<CanvasStore> = {
                     console.warn("画布本地持久化失败，已保留待写队列", { scope, error });
                 });
             },
-            journalWritten ? 400 : 0,
+            // 即使大画布超出 localStorage journal 上限，也保留 400ms 合并防抖，避免每次微编辑都 0ms 触发全库 IndexedDB 重写。
+            400,
         );
         canvasSaveTimers.set(scope, timer);
     },
     removeItem: (name) => {
         const scope = getActiveUserScope();
         for (const journal of readCanvasPersistenceJournals(scope)) clearCanvasPersistenceJournal(scope, journal.token, journal.writerId);
+        clearCanvasViewportMap(scope);
         return localForageStorageForScope(scope).removeItem(name);
     },
 };
@@ -828,7 +940,12 @@ export const useCanvasStore = create<CanvasStore>()(
             deleteProjects: (ids) =>
                 set((state) => {
                     const drafts = { ...state.drafts };
-                    for (const id of ids) delete drafts[id];
+                    const viewportCleanup: Record<string, null> = {};
+                    for (const id of ids) {
+                        delete drafts[id];
+                        viewportCleanup[id] = null;
+                    }
+                    if (ids.length) writeCanvasViewportMap(getActiveUserScope(), viewportCleanup);
                     const projects = state.projects.filter((project) => !ids.includes(project.id));
                     return { drafts, projects: projects.length === state.projects.length ? state.projects : projects };
                 }),

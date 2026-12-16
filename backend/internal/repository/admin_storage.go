@@ -194,7 +194,7 @@ func (r *Repository) resourcePhysicalStats(dimensionExpression string) (map[stri
 
 // 物理统计包含仅由导出包保留、或等待回收的托管对象，再按真实位置去重。
 func (r *Repository) resourcePhysicalRows() *gorm.DB {
-	if !r.db.Migrator().HasTable(&model.ResourceObject{}) {
+	if !hasTableCached(r.db, &model.ResourceObject{}) {
 		return r.db.Model(&model.Resource{})
 	}
 	columns := "provider, endpoint, bucket, object_key, kind, size, status"

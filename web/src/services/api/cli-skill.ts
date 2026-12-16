@@ -68,6 +68,37 @@ export type ExternalMCPVerifyResult = {
     tools: Array<{ name: string; description: string }>;
 };
 
+export type ExternalCLIModelPriceTier = {
+    id: string;
+    selector?: Record<string, string>;
+    resolution: string;
+    videoSeconds: number;
+    billingMode: string;
+    priceCurrency: string;
+    unitPriceMicrocredits: number;
+    priceCredits?: string;
+    inputTokenPriceMicrocredits: number;
+    inputPriceCredits?: string;
+    outputTokenPriceMicrocredits: number;
+    outputPriceCredits?: string;
+    cachedTokenPriceMicrocredits: number;
+    cachedPriceCredits?: string;
+    cacheWriteTokenPriceMicrocredits: number;
+    cacheWritePriceCredits?: string;
+    referenceVideoUnitPriceMicrocredits: number;
+    referenceVideoPriceCredits?: string;
+    referenceVideoOutputTokenPriceMicrocredits: number;
+    referenceVideoOutputPriceCredits?: string;
+    imagePricing?: {
+        inputPriceMicrocredits: number;
+        freeInputImages: number;
+        outputTiers: Array<{
+            maxPixels: number;
+            unitPriceMicrocredits: number;
+        }>;
+    };
+};
+
 export type ExternalCLIModelItem = {
     id: string;
     channelId: string;
@@ -78,12 +109,19 @@ export type ExternalCLIModelItem = {
     description?: string;
     priceLabel?: string;
     pricingMode?: string;
+    displayPrice?: number;
+    displayPriceCredits?: string;
+    referenceVideoBilling?: boolean;
+    priceTiers: ExternalCLIModelPriceTier[];
     available: boolean;
 };
 
 export type ExternalCLIModelsResponse = {
     total: number;
     counts: Record<string, number>;
+    pricingUnit: string;
+    pricingScale: number;
+    pricingGuidance: string;
     models: ExternalCLIModelItem[];
 };
 

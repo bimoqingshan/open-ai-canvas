@@ -60,7 +60,7 @@ export async function trimVideoSegment(source: VideoSegmentSource, range: VideoS
                 const startSec = String(range.startMs / 1000);
                 const durationSec = String((range.endMs - range.startMs) / 1000);
                 onProgress?.({ phase: "encoding", progress: 55 });
-                const exitCode = await ffmpeg.exec(["-y", ...buildSegmentTrimArgs(startSec, durationSec)]);
+                const exitCode = await ffmpeg.exec(["-y", ...buildSegmentTrimArgs(startSec, durationSec)], 180_000);
                 signal?.throwIfAborted();
                 if (exitCode !== 0) throw new Error("媒体处理失败，请确认视频编码格式兼容");
                 const output = await ffmpeg.readFile(OUTPUT_NAME);
@@ -103,10 +103,10 @@ export async function extractVideoAudio(source: VideoSegmentSource, range: Video
                 const durationSec = String((range.endMs - range.startMs) / 1000);
                 onProgress?.({ phase: "encoding", progress: 55 });
                 const args = (audioCodec: string) => buildExtractAudioArgs(audioCodec, startSec, durationSec);
-                let exitCode = await ffmpeg.exec(["-y", ...args("libmp3lame")]);
+                let exitCode = await ffmpeg.exec(["-y", ...args("libmp3lame")], 180_000);
                 signal?.throwIfAborted();
                 if (exitCode !== 0 && hasNoAudioStream(logs)) throw new Error("音频提取失败：这段视频没有音轨");
-                if (exitCode !== 0) exitCode = await ffmpeg.exec(["-y", ...args("mp3")]);
+                if (exitCode !== 0) exitCode = await ffmpeg.exec(["-y", ...args("mp3")], 180_000);
                 signal?.throwIfAborted();
                 if (exitCode !== 0) throw new Error("音频提取失败：当前 FFmpeg 内核不支持 MP3 编码");
                 const output = await ffmpeg.readFile(SEGMENT_AUDIO_OUTPUT_NAME);

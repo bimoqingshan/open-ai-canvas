@@ -1,3 +1,4 @@
+import "@/styles/features/workflow-editor.css";
 import { Button } from "antd";
 import { IconButton } from "@/components/ui/base/buttons";
 import { EmptyState } from "@/components/ui/product/empty-state";

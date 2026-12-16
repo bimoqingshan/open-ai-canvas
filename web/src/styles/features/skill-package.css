@@ -1,0 +1,445 @@
+.skill-install-modal .ant-modal-container {
+    border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+    background: var(--popover);
+}
+.skill-install-modal .ant-modal-header {
+    margin-bottom: 8px;
+    background: transparent;
+}
+.skill-install-modal .ant-modal-title {
+    font-size: var(--fs-heading-lg);
+    font-weight: 600;
+}
+.skill-install-modal .ant-upload-wrapper .ant-upload-drag {
+    border-color: color-mix(in srgb, var(--foreground) 14%, transparent);
+    border-radius: var(--r-lg);
+    background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+}
+.skill-install-modal .ant-upload-wrapper .ant-upload-drag:hover {
+    border-color: color-mix(in srgb, var(--foreground) 28%, transparent);
+}
+.skill-install-modal .skill-install-form {
+    margin-top: 16px;
+}
+
+.skill-package-modal .ant-modal-container {
+    border: 1px solid color-mix(in srgb, var(--foreground) 11%, transparent);
+    border-radius: var(--r-xl);
+    background: var(--popover);
+    box-shadow: var(--elevation-panel);
+}
+.skill-package-modal .ant-modal-close {
+    top: 17px;
+    inset-inline-end: 18px;
+    z-index: 3;
+    border-radius: var(--r-full);
+    color: color-mix(in srgb, var(--foreground) 45%, transparent);
+}
+.skill-package-modal .ant-modal-close:hover {
+    background: color-mix(in srgb, var(--foreground) 7%, transparent);
+    color: var(--foreground);
+}
+.skill-package-shell {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+    flex-direction: column;
+}
+.skill-package-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 24px;
+    min-height: 112px;
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+    padding: 16px 68px 16px 24px;
+}
+.skill-package-actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+.skill-package-workspace {
+    display: grid;
+    min-height: 0;
+    flex: 1 1 auto;
+    grid-template-columns: minmax(220px, 26%) minmax(0, 1fr);
+}
+.skill-package-sidebar {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    gap: 8px;
+    border-right: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+    background: color-mix(in srgb, var(--foreground) 2%, transparent);
+    padding: 16px 12px 8px;
+}
+.skill-package-sidebar-summary,
+.skill-package-sidebar-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: color-mix(in srgb, var(--foreground) 44%, transparent);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+}
+.skill-package-sidebar-summary span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: color-mix(in srgb, var(--foreground) 62%, transparent);
+}
+.skill-package-sidebar-footer {
+    flex: 0 0 auto;
+    border-top: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+    padding: 8px 2px 0;
+}
+.skill-package-tree {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 4px 0 8px;
+}
+.skill-package-tree .ant-tree {
+    background: transparent;
+    color: color-mix(in srgb, var(--foreground) 70%, transparent);
+    font-size: var(--fs-label);
+}
+.skill-package-tree .ant-tree-treenode {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    min-height: 30px;
+    align-items: center;
+    padding-block: 0;
+}
+.skill-package-tree .ant-tree-indent-unit {
+    width: 14px;
+}
+.skill-package-tree .ant-tree-switcher {
+    display: grid;
+    width: 20px;
+    height: 30px;
+    flex: 0 0 20px;
+    place-items: center;
+    color: color-mix(in srgb, var(--foreground) 38%, transparent);
+}
+.skill-package-tree .ant-tree-switcher:hover {
+    color: color-mix(in srgb, var(--foreground) 72%, transparent);
+}
+.skill-package-tree-chevron {
+    transition: transform var(--motion-state) ease-out;
+}
+.skill-package-tree-chevron.is-expanded {
+    transform: rotate(90deg);
+}
+.skill-package-tree .ant-tree-node-content-wrapper {
+    display: flex;
+    height: 30px;
+    min-width: 0;
+    flex: 1 1 auto;
+    align-items: center;
+    border-radius: var(--r-sm);
+    padding: 0 8px 0 2px;
+    line-height: 30px;
+}
+.skill-package-tree .ant-tree-node-content-wrapper:hover {
+    background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.skill-package-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
+    background: color-mix(in srgb, var(--foreground) 9%, transparent) !important;
+    color: var(--foreground);
+}
+.skill-package-tree .ant-tree-node-content-wrapper:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -1px;
+}
+.skill-package-tree .ant-tree-iconEle {
+    display: grid !important;
+    width: 20px !important;
+    height: 30px !important;
+    flex: 0 0 20px;
+    place-items: center;
+    color: color-mix(in srgb, var(--foreground) 55%, transparent);
+}
+.skill-package-tree .ant-tree-title {
+    display: block;
+    min-width: 0;
+    flex: 1 1 auto;
+    line-height: normal;
+}
+.skill-package-folder-title {
+    display: block;
+    overflow: hidden;
+    color: color-mix(in srgb, var(--foreground) 76%, transparent);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.skill-package-tree-title {
+    display: flex;
+    min-width: 0;
+    height: 30px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.skill-package-tree-title > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.skill-package-tree-title > span:last-child {
+    flex: 0 0 auto;
+    color: color-mix(in srgb, var(--foreground) 30%, transparent);
+    font-size: var(--fs-micro);
+    font-variant-numeric: tabular-nums;
+}
+.skill-package-preview {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    background: var(--background);
+}
+.skill-package-preview-toolbar {
+    display: flex;
+    min-height: 48px;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+    padding: 8px 16px 8px 16px;
+}
+.skill-package-raw-link {
+    display: inline-flex;
+    width: 30px;
+    height: 30px;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-sm);
+    color: color-mix(in srgb, var(--foreground) 48%, transparent);
+}
+.skill-package-raw-link:hover {
+    background: color-mix(in srgb, var(--foreground) 7%, transparent);
+    color: var(--foreground);
+}
+.skill-package-raw-link:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+.skill-package-preview-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: clamp(16px, 2.4vw, 36px);
+}
+.skill-package-empty {
+    display: flex;
+    min-height: 220px;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    color: color-mix(in srgb, var(--foreground) 42%, transparent);
+    font-size: var(--fs-caption);
+    text-align: center;
+}
+.skill-package-source {
+    min-height: 100%;
+    margin: 0;
+    color: color-mix(in srgb, var(--foreground) 78%, transparent);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 12px;
+    line-height: 1.75;
+    tab-size: 4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.skill-package-media-stage {
+    display: grid;
+    min-height: 100%;
+    place-items: center;
+}
+.skill-package-media-stage :where(img, video) {
+    max-width: 100%;
+    max-height: calc(82vh - 220px);
+    border-radius: var(--r-md);
+    object-fit: contain;
+}
+.skill-package-media-stage audio {
+    width: min(560px, 100%);
+}
+.skill-package-markdown {
+    max-width: 920px;
+    margin: 0 auto;
+    color: color-mix(in srgb, var(--foreground) 76%, transparent);
+    font-size: 14px;
+    line-height: 1.75;
+}
+.skill-package-markdown :where(h1, h2, h3, h4) {
+    color: var(--foreground);
+    font-weight: 600;
+    line-height: 1.35;
+    text-wrap: balance;
+}
+.skill-package-markdown h1 {
+    margin: 0 0 24px;
+    font-size: 32px;
+}
+.skill-package-markdown h2 {
+    margin: 32px 0 12px;
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+    padding-bottom: 8px;
+    font-size: 22px;
+}
+.skill-package-markdown h3 {
+    margin: 24px 0 8px;
+    font-size: 16px;
+}
+.skill-package-markdown h4 {
+    margin: 20px 0 8px;
+    font-size: 14px;
+}
+.skill-package-markdown p {
+    margin: 8px 0;
+    text-wrap: pretty;
+}
+.skill-package-markdown :where(ul, ol) {
+    margin: 8px 0;
+    padding-left: 24px;
+}
+.skill-package-markdown li {
+    margin: 4px 0;
+}
+.skill-package-markdown a {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--foreground) 30%, transparent);
+    text-underline-offset: 3px;
+}
+.skill-package-markdown a:hover {
+    text-decoration-color: currentColor;
+}
+.skill-package-markdown blockquote {
+    margin: 16px 0;
+    border-radius: var(--r-md);
+    padding: 8px 12px;
+    background: color-mix(in srgb, var(--foreground) 5%, transparent);
+    color: color-mix(in srgb, var(--foreground) 55%, transparent);
+}
+.skill-package-markdown :not(pre) > code {
+    border-radius: var(--r-xs);
+    background: color-mix(in srgb, var(--foreground) 7%, transparent);
+    padding: 2px 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 0.9em;
+}
+.skill-package-markdown pre {
+    overflow: auto;
+    border: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+    border-radius: var(--r-md);
+    background: color-mix(in srgb, var(--foreground) 3%, transparent);
+    padding: 16px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 12px;
+    line-height: 1.65;
+}
+.skill-package-markdown img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 16px auto;
+    border-radius: var(--r-md);
+}
+.skill-package-inline-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+    border-radius: var(--r-md);
+    background: color-mix(in srgb, var(--foreground) 3%, transparent);
+    padding: 8px 8px;
+    color: var(--foreground);
+    font-size: var(--fs-caption);
+}
+.skill-package-inline-file:hover {
+    background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+.skill-package-inline-file:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+.skill-package-inline-missing {
+    color: color-mix(in srgb, var(--foreground) 42%, transparent);
+    font-size: var(--fs-caption);
+}
+.skill-package-table-wrap {
+    overflow-x: auto;
+    margin: 16px 0;
+}
+.skill-package-table-wrap table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-caption);
+}
+.skill-package-table-wrap :where(th, td) {
+    border: 1px solid color-mix(in srgb, var(--foreground) 11%, transparent);
+    padding: 8px 8px;
+    text-align: left;
+}
+.skill-package-table-wrap th {
+    background: color-mix(in srgb, var(--foreground) 4%, transparent);
+    color: var(--foreground);
+    font-weight: 600;
+}
+
+@media (max-width: 860px) {
+    .skill-package-modal {
+        width: 96vw !important;
+        max-width: 96vw;
+    }
+    .skill-package-modal .ant-modal-container {
+        height: 90vh !important;
+    }
+    .skill-package-header {
+        min-height: 0;
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px 56px 16px 16px;
+    }
+    .skill-package-actions {
+        justify-content: flex-start;
+    }
+    .skill-package-workspace {
+        grid-template-columns: minmax(180px, 34%) minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 640px) {
+    .skill-package-workspace {
+        display: flex;
+        flex-direction: column;
+    }
+    .skill-package-sidebar {
+        min-height: 190px;
+        max-height: 34%;
+        border-right: 0;
+        border-bottom: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+    }
+    .skill-package-sidebar-footer {
+        display: none;
+    }
+    .skill-package-preview-body {
+        padding: 16px;
+    }
+    .skill-package-actions .ant-btn > span:not(.ant-btn-icon) {
+        display: none;
+    }
+}

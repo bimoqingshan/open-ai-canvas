@@ -17,9 +17,12 @@ import (
 )
 
 type localRateEntry struct {
-	started time.Time
-	count   int
+	started   time.Time
+	expiresAt time.Time
+	count     int
 }
+
+const maxLocalRateEntries = 4096
 
 const (
 	MinChannelConcurrencyLimit     = 1
@@ -133,9 +136,27 @@ func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window t
 	c.localMu.Lock()
 	defer c.localMu.Unlock()
 	now := time.Now()
+	if len(c.localRate) >= maxLocalRateEntries {
+		for k, v := range c.localRate {
+			if !v.expiresAt.IsZero() && !now.Before(v.expiresAt) {
+				delete(c.localRate, k)
+			}
+		}
+		if len(c.localRate) >= maxLocalRateEntries {
+			// 极端洪峰下按批裁剪，防止本地限流 Map 无界增长导致 OOM。
+			trimmed := 0
+			for k := range c.localRate {
+				delete(c.localRate, k)
+				trimmed++
+				if trimmed >= maxLocalRateEntries/4 {
+					break
+				}
+			}
+		}
+	}
 	entry := c.localRate[key]
 	if entry.started.IsZero() || now.Sub(entry.started) >= window {
-		c.localRate[key] = localRateEntry{started: now, count: 1}
+		c.localRate[key] = localRateEntry{started: now, expiresAt: now.Add(window), count: 1}
 		return true, nil
 	}
 	if entry.count >= limit {

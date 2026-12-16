@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUp, Search } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useReducedMotion } from "motion/react";
@@ -6,10 +6,11 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import { CommunityCategoryTabs } from "@/components/community/community-category-tabs";
-import { CommunityCanvasPreviewModal } from "@/components/community/community-canvas-preview-modal";
-import { CommunityWorkDetailModal } from "@/components/community/community-work-detail-modal";
 import { CommunityPublishButton } from "@/components/community/community-publish-button";
 import { CommunityWorkCard } from "@/components/community/community-work-card";
+
+const CommunityCanvasPreviewModal = lazy(() => import("@/components/community/community-canvas-preview-modal").then((module) => ({ default: module.CommunityCanvasPreviewModal })));
+const CommunityWorkDetailModal = lazy(() => import("@/components/community/community-work-detail-modal").then((module) => ({ default: module.CommunityWorkDetailModal })));
 import { StudioFeaturedSkills } from "@/components/home/studio-project-grid";
 import { StudioHeroBanner } from "@/components/home/studio-hero-banner";
 import { HomeCreationComposer } from "@/components/home/home-creation-composer";
@@ -284,8 +285,16 @@ export default function StudioHomePage() {
                     <ArrowUp aria-hidden="true" />
                 </button>
             ) : null}
-            <CommunityCanvasPreviewModal work={canvasWork} onClose={() => setCanvasWork(null)} />
-            <CommunityWorkDetailModal work={detailWork} onClose={() => setDetailWork(null)} onSelectWork={setDetailWork} />
+            {canvasWork ? (
+                <Suspense fallback={null}>
+                    <CommunityCanvasPreviewModal work={canvasWork} onClose={() => setCanvasWork(null)} />
+                </Suspense>
+            ) : null}
+            {detailWork ? (
+                <Suspense fallback={null}>
+                    <CommunityWorkDetailModal work={detailWork} onClose={() => setDetailWork(null)} onSelectWork={setDetailWork} />
+                </Suspense>
+            ) : null}
         </main>
     );
 }

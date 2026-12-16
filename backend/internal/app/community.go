@@ -332,16 +332,17 @@ func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cur
 	if err != nil {
 		return nil, err
 	}
+	canvasURLs, err := s.publicCommunityCanvasURLs(items)
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range items {
 		publishedAt := item.CreatedAt
 		if item.ReviewedAt != nil {
 			publishedAt = *item.ReviewedAt
 		}
 		view := s.publicCommunityWorkView(item, publishedAt, creatorAvatars[item.UserID])
-		view.CanvasURL, err = s.publicCommunityCanvasURL(item)
-		if err != nil {
-			return nil, err
-		}
+		view.CanvasURL = canvasURLs[item.ID]
 		page.Works = append(page.Works, view)
 	}
 	return page, nil
@@ -493,8 +494,57 @@ func (s *Service) approvedCommunityWork(id string) (*model.CommunityWork, error)
 	return work, err
 }
 
+func (s *Service) publicCommunityCanvasURLs(items []model.CommunityWork) (map[string]string, error) {
+	urls := make(map[string]string, len(items))
+	seenProjects := make(map[string]struct{}, len(items))
+	projectIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if !item.PublicCanvas || item.CanvasProjectID == "" {
+			continue
+		}
+		if _, ok := seenProjects[item.CanvasProjectID]; ok {
+			continue
+		}
+		seenProjects[item.CanvasProjectID] = struct{}{}
+		projectIDs = append(projectIDs, item.CanvasProjectID)
+	}
+	if len(projectIDs) == 0 {
+		return urls, nil
+	}
+	shares, err := s.repo.EnabledCanvasSharesForProjects(projectIDs)
+	if err != nil {
+		return nil, err
+	}
+	type shareKey struct {
+		userID    string
+		projectID string
+	}
+	shareMap := make(map[shareKey]*model.CanvasShare, len(shares))
+	for i := range shares {
+		share := &shares[i]
+		shareMap[shareKey{userID: share.UserID, projectID: share.ProjectID}] = share
+	}
+	for _, item := range items {
+		if !item.PublicCanvas || item.CanvasProjectID == "" {
+			continue
+		}
+		share := shareMap[shareKey{userID: item.UserID, projectID: item.CanvasProjectID}]
+		if share == nil {
+			continue
+		}
+		status, err := s.canvasDomain().CanvasShareStatusFromRecord(share)
+		if err != nil {
+			return nil, err
+		}
+		if status.Enabled && status.Token != "" {
+			urls[item.ID] = "/share/canvas/" + url.PathEscape(status.Token)
+		}
+	}
+	return urls, nil
+}
+
 func (s *Service) publicCommunityCanvasURL(work model.CommunityWork) (string, error) {
-	if !work.PublicCanvas {
+	if !work.PublicCanvas || work.CanvasProjectID == "" {
 		return "", nil
 	}
 	share, err := s.repo.CanvasShareForProject(work.UserID, work.CanvasProjectID)
@@ -507,7 +557,7 @@ func (s *Service) publicCommunityCanvasURL(work model.CommunityWork) (string, er
 	if !share.Enabled || share.TokenCipher == "" {
 		return "", nil
 	}
-	status, err := s.CanvasShareStatus(work.UserID, work.CanvasProjectID)
+	status, err := s.canvasDomain().CanvasShareStatusFromRecord(share)
 	if err != nil {
 		return "", err
 	}

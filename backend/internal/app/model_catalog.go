@@ -113,8 +113,10 @@ type PublicChannelModelPriceTier struct {
 	// TokenPriceRules 是启用中的分时与上下文规则（东八区），单价与基础价同样已换算为当前分组实扣微积分。
 	TokenPriceRules []model.TokenPriceRule `json:"tokenPriceRules,omitempty"`
 	// 带参考视频的价格只在模型开启参考视频计费时发布，否则为 0。
-	ReferenceVideoUnitPriceMicrocredits        int64 `json:"referenceVideoUnitPriceMicrocredits"`
-	ReferenceVideoOutputTokenPriceMicrocredits int64 `json:"referenceVideoOutputTokenPriceMicrocredits"`
+	ReferenceVideoUnitPriceMicrocredits        int64  `json:"referenceVideoUnitPriceMicrocredits"`
+	ReferenceVideoUnitPriceCredits             string `json:"referenceVideoPriceCredits,omitempty"`
+	ReferenceVideoOutputTokenPriceMicrocredits int64  `json:"referenceVideoOutputTokenPriceMicrocredits"`
+	ReferenceVideoOutputTokenPriceCredits      string `json:"referenceVideoOutputPriceCredits,omitempty"`
 }
 
 // ModelCatalog 的创作端目录始终来自系统渠道模型，不反查逻辑模型或路由。

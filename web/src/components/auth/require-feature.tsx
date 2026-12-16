@@ -4,7 +4,7 @@ import { useNavigate } from "react-router";
 
 import { WorkspacePage } from "@/components/layout/workspace-page";
 import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceState } from "@/components/layout/workspace-state";
-import { refreshFeatureAvailability } from "@/lib/user-session";
+import { refreshFeatureAvailability } from "@/lib/feature-availability";
 import { useUserStore } from "@/stores/use-user-store";
 
 type FeatureKey = "shortDramaEnabled" | "taskCenterEnabled" | "creditsEnabled" | "teamsEnabled" | "frontendModelsEnabled" | "pluginCenterEnabled" | "imageWorkbenchEnabled" | "videoWorkbenchEnabled" | "assetsEnabled";

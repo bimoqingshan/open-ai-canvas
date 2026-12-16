@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,9 +39,12 @@ const (
 	pluginRPCTimeout   = 30 * time.Second
 )
 
+var paymentPluginExecSlots = make(chan struct{}, 16)
+
 type RPCProvider struct {
 	descriptor Descriptor
 	entry      string
+	commandMu  sync.Mutex
 	command    string
 	dir        string
 }
@@ -105,6 +109,12 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, pluginRPCTimeout)
 	defer cancel()
+	select {
+	case paymentPluginExecSlots <- struct{}{}:
+		defer func() { <-paymentPluginExecSlots }()
+	case <-ctx.Done():
+		return &ProviderError{Code: "plugin_busy", Message: "支付插件并发繁忙，请稍后重试", Temporary: true, Cause: ctx.Err()}
+	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -175,6 +185,8 @@ func (p *RPCProvider) executable() (string, error) {
 	if p == nil {
 		return "", errors.New("payment plugin runtime is unavailable")
 	}
+	p.commandMu.Lock()
+	defer p.commandMu.Unlock()
 	if strings.TrimSpace(p.command) != "" {
 		return p.command, nil
 	}

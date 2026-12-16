@@ -128,6 +128,9 @@ func run(ctx context.Context) error {
 		slog.Info("storage migration completed", "tasks", summary.Tasks, "assets", summary.Assets, "projects", summary.Projects, "backup", summary.Backup)
 	}
 	r := gin.New()
+	if err := configureTrustedProxies(r); err != nil {
+		return err
+	}
 	// 访问日志：成功的查询类请求只在 debug 级别输出，避免轮询和列表查询把日志打爆。
 	r.Use(logging.AccessLog(redactCanvasSharePath), logging.Recovery())
 	r.Use(handler.RequestCorrelationMiddleware())
@@ -155,10 +158,13 @@ func run(ctx context.Context) error {
 		_ = listener.Close()
 		return err
 	}
-	httpServer := &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second}
+	if agentTok, updaterTok := strings.TrimSpace(os.Getenv("YINGCE_AGENT_TOKEN")), strings.TrimSpace(os.Getenv("CANVAS_UPDATER_TOKEN")); agentTok != "" && updaterTok != "" && agentTok == updaterTok {
+		slog.Warn("YINGCE_AGENT_TOKEN 与 CANVAS_UPDATER_TOKEN 相同，请在生产环境为 yingce-agent 配置独立密钥")
+	}
+	httpServer := &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	svc.StartWorker()
-	// 启动后回填存量视频的播放副本转码（幂等，无待处理项即退出）。
-	go svc.BackfillPlaybackTranscodes()
+	// 启动后回填存量视频的播放副本转码（受关闭信号管控与有界并发，无待处理项即退出）。
+	go svc.BackfillPlaybackTranscodesContext(ctx)
 	// 启动后为本地存储中尺寸未知的存量视频补探测宽高（有界、幂等；对象存储视频在短剧投送时按需修复）。
 	go svc.BackfillVideoResourceDimensions(ctx)
 	status.markStarted()
@@ -267,14 +273,20 @@ func cors() (gin.HandlerFunc, error) {
 			c.Header("Access-Control-Allow-Origin", "*")
 		} else {
 			origin := strings.TrimSpace(c.GetHeader("Origin"))
-			if origin != "" && !allowedOriginWithPolicy(c, origin, policy) {
+			matched, allowCredentials := matchCORSOrigin(c, origin, policy)
+			if origin != "" && !matched {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": http.StatusForbidden, "data": nil, "msg": "不允许的跨域来源"})
 				return
 			}
 			if origin != "" {
-				c.Header("Access-Control-Allow-Origin", origin)
-				c.Header("Access-Control-Allow-Credentials", "true")
-				c.Header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+				if allowCredentials {
+					c.Header("Access-Control-Allow-Origin", origin)
+					c.Header("Access-Control-Allow-Credentials", "true")
+					c.Header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+				} else {
+					// 通配符 CORS 不反射带凭证的 Origin，避免第三方页面携带用户 Cookie 发起跨域请求或 WebSocket 连接。
+					c.Header("Access-Control-Allow-Origin", "*")
+				}
 			}
 		}
 		c.Header("Access-Control-Allow-Headers", corsAllowedHeaders)
@@ -345,30 +357,63 @@ func normalizeCORSOrigin(raw string) (string, error) {
 }
 
 func allowedOriginWithPolicy(c *gin.Context, origin string, policy corsPolicy) bool {
+	matched, _ := matchCORSOrigin(c, origin, policy)
+	return matched
+}
+
+// matchCORSOrigin 返回 (是否允许该来源, 是否允许携带凭证)。
+// 仅同源、显式白名单来源或本地开发回退允许携带凭证；通配符 `*` 仅允许无凭证跨域。
+func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bool) {
 	normalizedOrigin, err := normalizeCORSOrigin(origin)
 	if err != nil {
-		return false
+		return false, false
 	}
 	parsed, err := url.Parse(normalizedOrigin)
 	if err != nil {
-		return false
+		return false, false
 	}
 	requestHost := c.Request.Host
 	if forwardedHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); forwardedHost != "" {
 		requestHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
 	}
 	if strings.EqualFold(parsed.Host, strings.TrimSpace(requestHost)) {
-		return true
-	}
-	if policy.allowAny {
-		return true
+		return true, true
 	}
 	if _, ok := policy.origins[normalizedOrigin]; ok {
-		return true
+		return true, true
+	}
+	if policy.allowAny {
+		return true, false
 	}
 	if len(policy.origins) > 0 {
-		return false
+		return false, false
 	}
 	host := strings.ToLower(parsed.Hostname())
-	return (host == "localhost" || host == "127.0.0.1" || host == "::1") && (parsed.Scheme == "http" || parsed.Scheme == "https")
+	if (host == "localhost" || host == "127.0.0.1" || host == "::1") && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+		return true, true
+	}
+	return false, false
+}
+
+func configureTrustedProxies(r *gin.Engine) error {
+	raw := strings.TrimSpace(os.Getenv("CANVAS_TRUSTED_PROXIES"))
+	if raw == "" {
+		return r.SetTrustedProxies([]string{
+			"127.0.0.1/32",
+			"::1/128",
+			"10.0.0.0/8",
+			"172.16.0.0/12",
+			"192.168.0.0/16",
+		})
+	}
+	if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
+		return r.SetTrustedProxies(nil)
+	}
+	var proxies []string
+	for _, part := range strings.Split(raw, ",") {
+		if value := strings.TrimSpace(part); value != "" {
+			proxies = append(proxies, value)
+		}
+	}
+	return r.SetTrustedProxies(proxies)
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"yingce/backend/internal/imagebilling"
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
@@ -98,25 +99,32 @@ type ExternalCLIWalletSummary struct {
 }
 
 type ExternalCLIModelItem struct {
-	ID               string                  `json:"id"`
-	ChannelID        string                  `json:"channelId"`
-	ChannelName      string                  `json:"channelName"`
-	ModelKey         string                  `json:"modelKey"`
-	DisplayName      string                  `json:"displayName"`
-	Capability       string                  `json:"capability"`
-	Description      string                  `json:"description,omitempty"`
-	PriceLabel       string                  `json:"priceLabel,omitempty"`
-	PricingMode      string                  `json:"pricingMode,omitempty"`
-	Available        bool                    `json:"available"`
-	DefaultOptions   map[string]any          `json:"defaultOptions,omitempty"`
-	CapabilityConfig map[string]any          `json:"capabilityConfig,omitempty"`
-	Tags             []model.ChannelModelTag `json:"tags,omitempty"`
+	ID                    string                        `json:"id"`
+	ChannelID             string                        `json:"channelId"`
+	ChannelName           string                        `json:"channelName"`
+	ModelKey              string                        `json:"modelKey"`
+	DisplayName           string                        `json:"displayName"`
+	Capability            string                        `json:"capability"`
+	Description           string                        `json:"description,omitempty"`
+	PriceLabel            string                        `json:"priceLabel,omitempty"`
+	PricingMode           string                        `json:"pricingMode,omitempty"`
+	DisplayPrice          *int64                        `json:"displayPrice,omitempty"`
+	DisplayPriceCredits   string                        `json:"displayPriceCredits,omitempty"`
+	ReferenceVideoBilling bool                          `json:"referenceVideoBilling,omitempty"`
+	PriceTiers            []PublicChannelModelPriceTier `json:"priceTiers"`
+	Available             bool                          `json:"available"`
+	DefaultOptions        map[string]any                `json:"defaultOptions,omitempty"`
+	CapabilityConfig      map[string]any                `json:"capabilityConfig,omitempty"`
+	Tags                  []model.ChannelModelTag       `json:"tags,omitempty"`
 }
 
 type ExternalCLIModelsResponse struct {
-	Total  int                    `json:"total"`
-	Counts map[string]int         `json:"counts"`
-	Models []ExternalCLIModelItem `json:"models"`
+	Total           int                    `json:"total"`
+	Counts          map[string]int         `json:"counts"`
+	PricingUnit     string                 `json:"pricingUnit"`
+	PricingScale    int64                  `json:"pricingScale"`
+	PricingGuidance string                 `json:"pricingGuidance"`
+	Models          []ExternalCLIModelItem `json:"models"`
 }
 
 type ExternalCLIGenerateRequest struct {
@@ -438,27 +446,43 @@ func (s *Service) ExternalCLIModels(user *model.User, capabilityFilter string) (
 			if displayName == "" {
 				displayName = m.ModelKey
 			}
+			priceTiers := externalCLIPriceTiersWithCredits(m.PriceTiers)
+			var displayPrice *int64
+			displayPriceCredits := ""
+			if m.DisplayPrice != nil {
+				value := *m.DisplayPrice
+				displayPrice = &value
+				displayPriceCredits = formatCreditAmount(value)
+			}
+			priceLabel := formatExternalCLIModelPriceLabel(capName, priceTiers, m.ReferenceVideoBilling, m.PriceLabel)
 			items = append(items, ExternalCLIModelItem{
-				ID:               m.ID,
-				ChannelID:        ch.ID,
-				ChannelName:      channelName,
-				ModelKey:         m.ModelKey,
-				DisplayName:      displayName,
-				Capability:       capName,
-				Description:      m.Description,
-				PriceLabel:       m.PriceLabel,
-				PricingMode:      m.PricingMode,
-				Available:        m.Available,
-				DefaultOptions:   m.DefaultOptions,
-				CapabilityConfig: m.CapabilityConfig,
-				Tags:             m.Tags,
+				ID:                    m.ID,
+				ChannelID:             ch.ID,
+				ChannelName:           channelName,
+				ModelKey:              m.ModelKey,
+				DisplayName:           displayName,
+				Capability:            capName,
+				Description:           m.Description,
+				PriceLabel:            priceLabel,
+				PricingMode:           m.PricingMode,
+				DisplayPrice:          displayPrice,
+				DisplayPriceCredits:   displayPriceCredits,
+				ReferenceVideoBilling: m.ReferenceVideoBilling,
+				PriceTiers:            priceTiers,
+				Available:             m.Available,
+				DefaultOptions:        m.DefaultOptions,
+				CapabilityConfig:      m.CapabilityConfig,
+				Tags:                  m.Tags,
 			})
 		}
 	}
 	return &ExternalCLIModelsResponse{
-		Total:  len(items),
-		Counts: counts,
-		Models: items,
+		Total:           len(items),
+		Counts:          counts,
+		PricingUnit:     "credits",
+		PricingScale:    CreditScale,
+		PricingGuidance: "所有 *Microcredits 字段单位为微积分，1 积分 = 1,000,000 微积分；价格已按当前账号所属用户组换算为实扣积分。请优先使用 priceLabel 与 priceTiers 中已换算好的 *Credits 字段（priceCredits / inputPriceCredits / outputPriceCredits 等）。",
+		Models:          items,
 	}, nil
 }
 
@@ -993,4 +1017,165 @@ func formatExternalCredits(microcredits int64) string {
 	}
 	trimmed := strings.TrimRight(fmt.Sprintf("%06d", frac), "0")
 	return fmt.Sprintf("%s%d.%s", sign, whole, trimmed)
+}
+
+func externalCLIPriceTiersWithCredits(tiers []PublicChannelModelPriceTier) []PublicChannelModelPriceTier {
+	if len(tiers) == 0 {
+		return []PublicChannelModelPriceTier{}
+	}
+	result := make([]PublicChannelModelPriceTier, len(tiers))
+	copy(result, tiers)
+	for i := range result {
+		t := &result[i]
+		switch t.BillingMode {
+		case "fixed_request", "per_second":
+			t.UnitPriceCredits = formatCreditAmount(t.UnitPriceMicrocredits)
+			if t.ReferenceVideoUnitPriceMicrocredits > 0 {
+				t.ReferenceVideoUnitPriceCredits = formatCreditAmount(t.ReferenceVideoUnitPriceMicrocredits)
+			}
+		case "token":
+			t.InputTokenPriceCredits = formatCreditAmount(t.InputTokenPriceMicrocredits)
+			t.OutputTokenPriceCredits = formatCreditAmount(t.OutputTokenPriceMicrocredits)
+			if t.CachedTokenPriceMicrocredits > 0 {
+				t.CachedTokenPriceCredits = formatCreditAmount(t.CachedTokenPriceMicrocredits)
+			}
+			if t.CacheWriteTokenPriceMicrocredits > 0 {
+				t.CacheWriteTokenPriceCredits = formatCreditAmount(t.CacheWriteTokenPriceMicrocredits)
+			}
+			if t.ReferenceVideoOutputTokenPriceMicrocredits > 0 {
+				t.ReferenceVideoOutputTokenPriceCredits = formatCreditAmount(t.ReferenceVideoOutputTokenPriceMicrocredits)
+			}
+		default:
+			if t.UnitPriceMicrocredits > 0 {
+				t.UnitPriceCredits = formatCreditAmount(t.UnitPriceMicrocredits)
+			}
+		}
+	}
+	return result
+}
+
+func formatExternalCreditRange(values []int64) string {
+	if len(values) == 0 {
+		return ""
+	}
+	minVal, maxVal := values[0], values[0]
+	for _, v := range values[1:] {
+		if v < minVal {
+			minVal = v
+		}
+		if v > maxVal {
+			maxVal = v
+		}
+	}
+	if minVal == maxVal {
+		return formatCreditAmount(minVal)
+	}
+	return fmt.Sprintf("%s-%s", formatCreditAmount(minVal), formatCreditAmount(maxVal))
+}
+
+func formatExternalCLIModelPriceLabel(capability string, tiers []PublicChannelModelPriceTier, referenceVideoBilling bool, fallback string) string {
+	if len(tiers) == 0 {
+		return firstNonEmpty(strings.TrimSpace(fallback), "未配置")
+	}
+	var (
+		fixedPrices        []int64
+		perSecondPrices    []int64
+		refPerSecondPrices []int64
+		tokenInputPrices   []int64
+		tokenOutputPrices  []int64
+		refTokenPrices     []int64
+		hasTokenTiers      bool
+		hasTokenRules      bool
+		hasImageUsage      bool
+		imageOutputPrices  []int64
+		imageInputPrices   []int64
+		imageUsageTiers    int
+		imageFreeInputs    int64
+	)
+	for _, tier := range tiers {
+		switch tier.BillingMode {
+		case "fixed_request":
+			fixedPrices = append(fixedPrices, tier.UnitPriceMicrocredits)
+		case "per_second":
+			perSecondPrices = append(perSecondPrices, tier.UnitPriceMicrocredits)
+			if referenceVideoBilling && tier.ReferenceVideoUnitPriceMicrocredits > 0 {
+				refPerSecondPrices = append(refPerSecondPrices, tier.ReferenceVideoUnitPriceMicrocredits)
+			}
+		case "token":
+			hasTokenTiers = true
+			tokenInputPrices = append(tokenInputPrices, tier.InputTokenPriceMicrocredits)
+			tokenOutputPrices = append(tokenOutputPrices, tier.OutputTokenPriceMicrocredits)
+			if len(tier.TokenPriceRules) > 0 {
+				hasTokenRules = true
+				for _, rule := range tier.TokenPriceRules {
+					tokenInputPrices = append(tokenInputPrices, rule.InputTokenPriceMicrocredits)
+					tokenOutputPrices = append(tokenOutputPrices, rule.OutputTokenPriceMicrocredits)
+				}
+			}
+			if referenceVideoBilling && tier.ReferenceVideoOutputTokenPriceMicrocredits > 0 {
+				refTokenPrices = append(refTokenPrices, tier.ReferenceVideoOutputTokenPriceMicrocredits)
+			}
+		case imagebilling.Mode:
+			hasImageUsage = true
+			imageUsageTiers++
+			if tier.ImagePricing != nil {
+				imageFreeInputs = tier.ImagePricing.FreeInputImages
+				if tier.ImagePricing.InputPriceMicrocredits > 0 {
+					imageInputPrices = append(imageInputPrices, tier.ImagePricing.InputPriceMicrocredits)
+				}
+				for _, outTier := range tier.ImagePricing.OutputTiers {
+					imageOutputPrices = append(imageOutputPrices, outTier.UnitPriceMicrocredits)
+				}
+			}
+		}
+	}
+
+	parts := make([]string, 0, 4)
+	if len(fixedPrices) > 0 {
+		parts = append(parts, formatExternalCreditRange(fixedPrices)+" 积分/次")
+	}
+	if len(perSecondPrices) > 0 {
+		seg := formatExternalCreditRange(perSecondPrices) + " 积分/秒"
+		if len(refPerSecondPrices) > 0 {
+			seg += fmt.Sprintf("（带参考视频 %s 积分/秒）", formatExternalCreditRange(refPerSecondPrices))
+		}
+		parts = append(parts, seg)
+	}
+	if hasTokenTiers {
+		var seg string
+		if capability == "video" {
+			seg = fmt.Sprintf("输出 %s 积分/百万视频 Token", formatExternalCreditRange(tokenOutputPrices))
+			if len(refTokenPrices) > 0 {
+				seg += fmt.Sprintf("（带参考视频 %s 积分/百万视频 Token）", formatExternalCreditRange(refTokenPrices))
+			}
+		} else {
+			seg = fmt.Sprintf("输入 %s / 输出 %s 积分/百万 Token", formatExternalCreditRange(tokenInputPrices), formatExternalCreditRange(tokenOutputPrices))
+			if hasTokenRules {
+				seg += "（含分时/上下文规则）"
+			}
+		}
+		parts = append(parts, seg)
+	}
+	if hasImageUsage {
+		details := make([]string, 0, 2)
+		if len(imageInputPrices) > 0 {
+			inputSeg := fmt.Sprintf("输入 %s 积分/张", formatExternalCreditRange(imageInputPrices))
+			if imageUsageTiers == 1 && imageFreeInputs > 0 {
+				inputSeg += fmt.Sprintf("，前 %d 张免费", imageFreeInputs)
+			}
+			details = append(details, inputSeg)
+		}
+		if len(imageOutputPrices) > 0 {
+			details = append(details, fmt.Sprintf("输出 %s 积分/张", formatExternalCreditRange(imageOutputPrices)))
+		}
+		if len(details) > 0 {
+			parts = append(parts, fmt.Sprintf("按图片用量计费（%s）", strings.Join(details, "，")))
+		} else {
+			parts = append(parts, "按图片用量计费")
+		}
+	}
+	if len(parts) == 0 {
+		return firstNonEmpty(strings.TrimSpace(fallback), "未配置")
+	}
+	return strings.Join(parts, " · ")
 }

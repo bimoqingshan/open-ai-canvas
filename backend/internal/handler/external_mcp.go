@@ -73,6 +73,9 @@ func RegisterExternalMCPRoutes(r *gin.RouterGroup, svc *service.Service) {
 			})
 			return
 		}
+		if !enforceRateLimit(c, "external-mcp:"+user.ID, 120, time.Minute) {
+			return
+		}
 
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
 		rawBody, readErr := io.ReadAll(c.Request.Body)
@@ -108,6 +111,15 @@ func RegisterExternalMCPRoutes(r *gin.RouterGroup, svc *service.Service) {
 					JSONRPC: "2.0",
 					ID:      json.RawMessage("null"),
 					Error:   &mcpRPCError{Code: -32700, Message: "JSON-RPC 批量请求解析失败"},
+				})
+				return
+			}
+			const maxMCPBatchSize = 20
+			if len(batch) > maxMCPBatchSize {
+				c.JSON(http.StatusBadRequest, mcpRPCResponse{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage("null"),
+					Error:   &mcpRPCError{Code: -32600, Message: fmt.Sprintf("JSON-RPC 批量请求单次最多包含 %d 条", maxMCPBatchSize)},
 				})
 				return
 			}
@@ -238,7 +250,7 @@ func handleMCPRequest(c *gin.Context, svc *service.Service, user *model.User, to
 		if token == nil || token.HasScope(service.ExternalScopeRead) {
 			resources = append(resources,
 				map[string]any{"uri": "linghua://whoami", "name": "Current Account & Credits", "mimeType": "application/json"},
-				map[string]any{"uri": "linghua://models", "name": "Available AI Models", "mimeType": "application/json"},
+				map[string]any{"uri": "linghua://models", "name": "Available AI Models & Pricing", "mimeType": "application/json"},
 			)
 		}
 		if token == nil || token.HasScope(service.ExternalScopeCanvas) {
@@ -349,6 +361,17 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		if err := requireScope(service.ExternalScopeGenerate); err != nil {
 			return nil, err
 		}
+		policy, policyErr := svc.RuntimePolicy()
+		if policyErr != nil {
+			return nil, policyErr
+		}
+		allowed, rlErr := allowRateLimit(c, "tasks:"+user.ID, policy.Request.TaskCreatePerMinute, time.Minute)
+		if rlErr != nil {
+			return nil, rlErr
+		}
+		if !allowed {
+			return nil, service.RateLimited("任务提交过于频繁，请稍后再试")
+		}
 		var req service.ExternalCLIGenerateRequest
 		if err := decode(&req); err != nil {
 			return nil, err
@@ -423,6 +446,17 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 	case "linghua_import_asset_url":
 		if err := requireScope(service.ExternalScopeAssets); err != nil {
 			return nil, err
+		}
+		policy, policyErr := svc.RuntimePolicy()
+		if policyErr != nil {
+			return nil, policyErr
+		}
+		allowed, rlErr := allowRateLimit(c, "resources-import:"+user.ID, policy.Request.ResourceImportPerMinute, time.Minute)
+		if rlErr != nil {
+			return nil, rlErr
+		}
+		if !allowed {
+			return nil, service.RateLimited("素材导入过于频繁，请稍后再试")
 		}
 		var args struct {
 			URL  string `json:"url"`
@@ -776,7 +810,7 @@ func externalMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "linghua_list_models",
-			Description: "List available AI models for image, video, text, or audio generation.",
+			Description: "List available AI models for image, video, text, or audio generation, including credit pricing labels and per-spec price tiers.",
 			InputSchema: mcpObjSchema(map[string]any{
 				"type": map[string]any{"type": "string", "enum": []string{"image", "video", "text", "audio"}, "description": "Optional capability filter."},
 			}),

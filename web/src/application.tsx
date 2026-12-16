@@ -9,18 +9,24 @@ import "@/themes/load";
 import { RouterProvider } from "react-router";
 
 import { AppProviders } from "@/components/layout/app-providers";
+import { currentLocale, ensureLocaleLoaded } from "@/i18n";
 import { router } from "@/router";
 import { installSiteTrafficCollector } from "@/services/site-traffic";
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
-createRoot(document.getElementById("root")!).render(
-    <React.StrictMode>
-        <AppProviders>
-            <RouterProvider router={router} />
-        </AppProviders>
-    </React.StrictMode>,
-);
+async function mountApplication() {
+    await ensureLocaleLoaded(currentLocale());
+    createRoot(document.getElementById("root")!).render(
+        <React.StrictMode>
+            <AppProviders>
+                <RouterProvider router={router} />
+            </AppProviders>
+        </React.StrictMode>,
+    );
+}
+
+void mountApplication();
 
 // 在 React 生命周期外安装，游客与 StrictMode 都共用一次路由订阅。
 const disposeTraffic = installSiteTrafficCollector(router);

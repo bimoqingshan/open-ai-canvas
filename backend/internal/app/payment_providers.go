@@ -17,6 +17,7 @@ import (
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/outbound"
 	"yingce/backend/internal/payment"
 	"yingce/backend/internal/protocol"
 )
@@ -282,6 +283,11 @@ func (s *Service) UpdatePaymentProviderConfig(actor *model.User, providerID stri
 	if base := values["publicBaseUrl"]; base != "" {
 		if err := validatePaymentPublicBaseURL(base); err != nil {
 			return nil, BadAuthRequest(err.Error())
+		}
+	}
+	if gateway := strings.TrimSpace(values["gateway"]); gateway != "" {
+		if _, err := outbound.ValidateOutboundURL(gateway); err != nil {
+			return nil, BadAuthRequest("支付网关地址无效或不允许访问内网地址：" + err.Error())
 		}
 	}
 	if _, err := s.paymentProviderOptions(descriptor.ID, values); err != nil {

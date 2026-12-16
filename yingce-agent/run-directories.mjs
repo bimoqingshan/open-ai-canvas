@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ export class RunDirectories {
     this.root = root;
     this.orphanTTL = orphanTTL;
     this.onError = onError;
+    this.instanceId = randomUUID();
     this.active = new Set();
     this.sweeping = null;
   }
@@ -43,7 +45,7 @@ export class RunDirectories {
   async create() {
     const path = await mkdtemp(join(this.root, "run-"));
     this.active.add(path);
-    const marker = { version: 1, parentPID: process.pid, childPID: 0, createdAt: Date.now() };
+    const marker = { version: 1, instanceId: this.instanceId, parentPID: process.pid, childPID: 0, createdAt: Date.now() };
     try {
       await writeFile(join(path, markerName), JSON.stringify(marker), { mode: 0o600, flag: "wx" });
     } catch (error) {
@@ -84,8 +86,11 @@ export class RunDirectories {
         const markerInfo = await handle.stat();
         if (!markerInfo.isFile() || markerInfo.size > 1024 || (markerInfo.mode & 0o077)) continue;
         const marker = JSON.parse(await handle.readFile("utf8"));
-        if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt) || now - marker.createdAt < this.orphanTTL) continue;
-        if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
+        if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt)) continue;
+        // 重启后若存在上一实例留下的标记且已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
+        const fromPreviousInstance = typeof marker.instanceId === "string" && marker.instanceId !== this.instanceId;
+        if (!fromPreviousInstance && now - marker.createdAt < this.orphanTTL) continue;
+        if (!fromPreviousInstance && marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
         if (marker.childPID && processAlive(marker.childPID)) continue;
         if (!this.active.has(path)) await rm(path, { recursive: true, force: true });
       } catch (error) {

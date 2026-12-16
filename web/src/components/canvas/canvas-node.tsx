@@ -571,9 +571,20 @@ function ResourceLabelBadge({ reference }: { reference: CanvasResourceReference 
     );
 }
 
+const assetByIdIndexCache = new WeakMap<readonly { id: string }[], Map<string, unknown>>();
+
+function findAssetById<T extends { id: string }>(assets: readonly T[], assetId: string): T | undefined {
+    let index = assetByIdIndexCache.get(assets) as Map<string, T> | undefined;
+    if (!index) {
+        index = new Map(assets.map((item) => [item.id, item]));
+        assetByIdIndexCache.set(assets, index);
+    }
+    return index.get(assetId);
+}
+
 /** 图片节点绑定的素材库图片已通过方舟认证时显示【方舟真人认证】等标识；节点换过图片后认证不再对应，标识随之消失。 */
 function ArkCertificationBadge({ assetId, storageKey }: { assetId: string; storageKey?: string }) {
-    const asset = useAssetStore((state) => state.assets.find((item) => item.id === assetId));
+    const asset = useAssetStore((state) => findAssetById(state.assets, assetId));
     const certification = asset?.arkCertification;
     if (!asset || asset.kind !== "image" || !certification || !asset.arkAssetId || !arkAssetMatchesImage(asset, storageKey)) return null;
     const expired = arkCertificationExpired(certification);

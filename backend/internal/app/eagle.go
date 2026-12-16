@@ -18,6 +18,12 @@ import (
 
 const eagleDefaultBaseURL = "http://127.0.0.1:41595"
 
+var eagleHTTPClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{Timeout: 2 * time.Minute, Transport: transport}
+}()
+
 type EagleFolder struct {
 	ID       string        `json:"id"`
 	Name     string        `json:"name"`
@@ -339,10 +345,8 @@ func eagleJSONRequest(method string, baseURL *url.URL, endpoint string, payload 
 		request.Header.Set("Content-Type", "application/json")
 	}
 	// Eagle 只允许连接回环地址；本机 API 必须绕过 Clash，否则代理可能把本机请求改写成 404。
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	client := &http.Client{Timeout: 2 * time.Minute, Transport: transport}
-	response, err := client.Do(request)
+	// 复用包级 Transport 单例，避免每次请求新建连接池导致空闲协程/FD 泄漏。
+	response, err := eagleHTTPClient.Do(request)
 	if err != nil {
 		return errors.New("无法连接 Eagle，请确认 Eagle 已启动并打开素材库")
 	}

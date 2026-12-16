@@ -120,27 +120,26 @@ func (s *Service) ListProjectsPage(userID string, page int, pageSize int) (Proje
 }
 
 func (s *Service) summarizeProjects(userID string, projects []model.Project) ([]ProjectSummary, error) {
+	if len(projects) == 0 {
+		return []ProjectSummary{}, nil
+	}
+	projectIDs := make([]string, 0, len(projects))
+	for _, project := range projects {
+		projectIDs = append(projectIDs, project.ID)
+	}
+	counts, err := s.repo.ProjectSummaryCountsBatch(userID, projectIDs)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]ProjectSummary, 0, len(projects))
 	for _, project := range projects {
-		units, unitsErr := s.repo.ProjectUnitSummaries(project.ID)
-		if unitsErr != nil {
-			return nil, unitsErr
-		}
-		canvases, canvasesErr := s.repo.ProjectCanvasSummaries(userID, project.ID)
-		if canvasesErr != nil {
-			return nil, canvasesErr
-		}
-		assetCount, assetCountErr := s.repo.ProjectAssetCount(project.ID)
-		if assetCountErr != nil {
-			return nil, assetCountErr
-		}
-		completed := 0
-		for _, unit := range units {
-			if unit.Status == model.ProjectUnitStatusCompleted {
-				completed++
-			}
-		}
-		result = append(result, ProjectSummary{Project: project, CanvasCount: len(canvases), AssetCount: assetCount, UnitCount: len(units), CompletedUnitCount: completed})
+		result = append(result, ProjectSummary{
+			Project:            project,
+			CanvasCount:        counts.CanvasCounts[project.ID],
+			AssetCount:         counts.AssetCounts[project.ID],
+			UnitCount:          counts.UnitCounts[project.ID],
+			CompletedUnitCount: counts.CompletedUnitCounts[project.ID],
+		})
 	}
 	return result, nil
 }

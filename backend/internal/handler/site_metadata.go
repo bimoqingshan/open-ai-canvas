@@ -57,11 +57,24 @@ func requestOrigin(c *gin.Context) string {
 		}
 	}
 	host := strings.TrimSpace(c.Request.Host)
-	host = strings.ReplaceAll(strings.ReplaceAll(host, "\r", ""), "\n", "")
-	if host == "" {
+	if !isSafeOriginHost(host) {
 		return ""
 	}
 	return (&url.URL{Scheme: scheme, Host: host}).String()
+}
+
+func isSafeOriginHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	if strings.ContainsAny(host, " \t\r\n/\\?#@'\"`$();|&<>") {
+		return false
+	}
+	parsed, err := url.Parse("https://" + host)
+	if err != nil || parsed.Host != host || parsed.Hostname() == "" || parsed.User != nil {
+		return false
+	}
+	return true
 }
 
 func buildRobots(origin string) string {

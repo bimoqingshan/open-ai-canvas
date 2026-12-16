@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { i18n } from "@/i18n";
+import { ensureLocaleLoaded, i18n } from "@/i18n";
 import { AREA_CATALOGS } from "@/i18n/areas";
 import { detectBrowserLocale, matchAppLocale, SUPPORTED_LOCALES } from "@/i18n/locales";
 import { deDE } from "@/i18n/messages/de-DE";
@@ -66,8 +66,9 @@ describe("i18n catalogs", () => {
         expect(detectBrowserLocale(undefined)).toBe("zh-CN");
     });
 
-    test("switching locale updates i18next and rejects unsupported values", () => {
+    test("switching locale updates i18next and rejects unsupported values", async () => {
         useLocaleStore.getState().setLocale("ko-KR");
+        await ensureLocaleLoaded("ko-KR");
         expect(i18n.language).toBe("ko-KR");
         expect(i18n.t("nav.tools.canvas")).toBe("캔버스");
         useLocaleStore.getState().setLocale("xx-XX" as never);
@@ -76,18 +77,20 @@ describe("i18n catalogs", () => {
 });
 
 describe("localized API errors", () => {
-    test("Chinese keeps the backend message; other locales translate well-defined reasons only", () => {
+    test("Chinese keeps the backend message; other locales translate well-defined reasons only", async () => {
         expect(localizedApiErrorMessage("rate_limited", "操作太频繁")).toBe("操作太频繁");
         useLocaleStore.getState().setLocale("en-US");
+        await ensureLocaleLoaded("en-US");
         expect(localizedApiErrorMessage("rate_limited", "操作太频繁")).toBe("Too many requests. Try again later.");
         expect(localizedApiErrorMessage("invalid_argument", "名称不能为空")).toBe("名称不能为空");
         expect(localizedApiErrorMessage(undefined, "原文")).toBe("原文");
     });
 
-    test("relative time follows the interface language", () => {
+    test("relative time follows the interface language", async () => {
         const now = Date.parse("2026-11-04T12:00:00Z");
         expect(formatRelativeTime(now - 5 * 60_000, now)).toBe("5 分钟前");
         useLocaleStore.getState().setLocale("en-US");
+        await ensureLocaleLoaded("en-US");
         expect(formatRelativeTime(now - 5 * 60_000, now)).toBe("5 min ago");
         expect(formatRelativeTime(undefined, now)).toBe("Unknown time");
     });

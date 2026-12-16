@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, Layers3, Pencil, RefreshCw, X } from "lucide-react";
+import { CachedResourceImage } from "@/components/cached-resource-image";
 import { useCanvasNodeActions } from "./canvas-node-action-context";
 import type { CanvasNodeData } from "@/types/canvas";
 
@@ -69,7 +70,8 @@ export function CanvasImageLayerControls({ node }: { node: CanvasNodeData }) {
                     const index = group.layers.length - 1 - reverseIndex;
                     const child = getNode?.(layer.nodeId);
                     const title = child?.title?.trim() || t("canvasB.imageLayers.layerName", { index: index + 1 });
-                    const preview = child?.metadata?.content;
+                    const preview = child?.metadata?.previewContent || child?.metadata?.content;
+                    const storageKey = child?.metadata?.storageKey;
                     return (
                         <div
                             key={layer.nodeId}
@@ -94,7 +96,21 @@ export function CanvasImageLayerControls({ node }: { node: CanvasNodeData }) {
                                     backgroundSize: "8px 8px",
                                 }}
                             >
-                                {preview ? <img src={preview} alt="" className="size-full object-contain" draggable={false} /> : <Layers3 className="size-4 opacity-50" />}
+                                {storageKey || preview ? (
+                                    <CachedResourceImage
+                                        storageKey={storageKey}
+                                        src={preview || ""}
+                                        variant="thumbnail"
+                                        alt=""
+                                        className="size-full object-contain"
+                                        loading="lazy"
+                                        decoding="async"
+                                        draggable={false}
+                                        fallback={<Layers3 className="size-4 opacity-50" />}
+                                    />
+                                ) : (
+                                    <Layers3 className="size-4 opacity-50" />
+                                )}
                             </div>
                             <div className="min-w-0 flex-1">
                                 {renamingLayerId === layer.nodeId ? (

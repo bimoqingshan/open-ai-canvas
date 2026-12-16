@@ -189,8 +189,8 @@ func officialAssetDetail(asset model.OfficialAsset, resource *model.Resource, im
 // officialAssetResources 批量取一批官方素材引用的 Resource，
 // 找不到的行不报错（展示时宽高留 0），只返回找得到的。
 func (s *Service) officialAssetResources(assets []model.OfficialAsset) map[string]*model.Resource {
-	result := make(map[string]*model.Resource, len(assets))
 	seen := make(map[string]struct{}, len(assets))
+	ids := make([]string, 0, len(assets))
 	for _, asset := range assets {
 		if asset.ResourceID == "" {
 			continue
@@ -199,9 +199,11 @@ func (s *Service) officialAssetResources(assets []model.OfficialAsset) map[strin
 			continue
 		}
 		seen[asset.ResourceID] = struct{}{}
-		if resource, err := s.repo.Resource(asset.ResourceID); err == nil {
-			result[asset.ResourceID] = resource
-		}
+		ids = append(ids, asset.ResourceID)
+	}
+	result, err := s.repo.ResolvedResourcesByIDs(ids)
+	if err != nil {
+		return map[string]*model.Resource{}
 	}
 	return result
 }

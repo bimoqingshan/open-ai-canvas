@@ -14,6 +14,7 @@ import { CommunityWorkCard } from "@/components/community/community-work-card";
 import { CommunityWorkLikeButton } from "@/components/community/community-work-like-button";
 import { getCommunityWork, getCommunityWorks, getCreatorChallenges, getMyCommunityWorks, myCommunityWorksKey, type CreatorChallenge } from "@/services/api/community";
 import { CommunityVideoPlayer } from "@/components/community-video-player";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useUserStore } from "@/stores/use-user-store";
 import { communityCanvasProcessUrl } from "./community-canvas-url";
 import "./community-pages.css";
@@ -26,9 +27,14 @@ export function TvShowPage() {
 
 function CommunityWorksListing({ title, eyebrow, description, basePath }: { title: string; eyebrow: string; description: string; basePath: string }) {
     const [keyword, setKeyword] = useState("");
+    const debouncedKeyword = useDebouncedValue(keyword, 250);
     const [activeCategory, setActiveCategory] = useState("all");
     const [canvasWork, setCanvasWork] = useState<PublicWork | null>(null);
-    const query = useQuery({ queryKey: ["public-community-works", "page", keyword, activeCategory], queryFn: () => getCommunityWorks({ keyword, categoryId: activeCategory === "all" ? undefined : activeCategory, pageSize: 48 }), staleTime: 30_000 });
+    const query = useQuery({
+        queryKey: ["public-community-works", "page", debouncedKeyword, activeCategory],
+        queryFn: ({ signal }) => getCommunityWorks({ keyword: debouncedKeyword, categoryId: activeCategory === "all" ? undefined : activeCategory, pageSize: 48 }, { signal }),
+        staleTime: 30_000,
+    });
     const visibleWorks = query.data?.works || [];
     const isTvShow = basePath === "/linghua/community";
     return (
@@ -405,7 +411,7 @@ export function CreatorChallengeDetailPage() {
                     ) : workQuery.data?.works.length ? (
                         <div className="community-challenge-detail__works">
                             {workQuery.data.works.map((work) => (
-                                <CommunityWorkCard key={work.id} work={work} />
+                                <CommunityWorkCard key={work.id} work={work} basePath="/linghua/community" />
                             ))}
                         </div>
                     ) : (

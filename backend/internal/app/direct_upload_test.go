@@ -269,8 +269,8 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected direct retry over failed upload_key to succeed, got: %v", err)
 	}
-	if res.ID != failedRow.ID || res.Status != model.ResourceStatusReady || res.Error != "" || res.ObjectKey != "new/retry.png" {
-		t.Fatalf("unexpected recovered resource: %+v", res)
+	if res.ID != failedRow.ID || res.Status != model.ResourceStatusReady || res.Error != "" || res.ObjectKey != "new/retry.png" || deletedKeys != 1 {
+		t.Fatalf("unexpected recovered resource: %+v deletedKeys=%d", res, deletedKeys)
 	}
 
 	// 再次用相同幂等键提交应直接复用已就绪记录并清理重复对象。
@@ -291,7 +291,7 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 		ObjectKey:        "new/dup.png",
 		Multipart:        false,
 	})
-	if err != nil || res2.ID != failedRow.ID || deletedKeys != 1 {
+	if err != nil || res2.ID != failedRow.ID || deletedKeys != 2 {
 		t.Fatalf("duplicate ready retry res2=%+v deletedKeys=%d err=%v", res2, deletedKeys, err)
 	}
 }

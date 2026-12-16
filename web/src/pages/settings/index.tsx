@@ -1,5 +1,5 @@
 import { App, Button } from "antd";
-import { ArrowLeft, Boxes, Bug, Cloud, Inbox, MessageSquareText, RadioTower, ShieldCheck, SlidersHorizontal, UserRound, Workflow, BookMarked } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
@@ -27,35 +27,8 @@ import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/
 import type { UserOSSSetting } from "@/services/api/resources";
 import "./settings-page.css";
 
-export type ConfigSectionKey = "profile" | "channels" | "models" | "runninghub" | "preferences" | "prompts" | "agent-memory" | "storage" | "ark-assets" | "diagnostics" | "feedbacks";
-export type ConfigSectionGroup = "general" | "creation" | "integrations" | "support";
-export type ConfigSection = { key: ConfigSectionKey; group: ConfigSectionGroup; icon: ReactNode };
-
-export const configSectionGroups: ConfigSectionGroup[] = ["general", "creation", "integrations", "support"];
-
-/**
- * 分类按用途分组：账户与通用 → 创作 → 渠道与存储 → 帮助与反馈。
- * 分组名在 settings.groups.<group>，分类名称与说明在 settings.sections.<key>。
- */
-export const configSections: ConfigSection[] = [
-    { key: "profile", group: "general", icon: <UserRound className="size-4" /> },
-    { key: "preferences", group: "general", icon: <SlidersHorizontal className="size-4" /> },
-    { key: "models", group: "creation", icon: <Boxes className="size-4" /> },
-    { key: "prompts", group: "creation", icon: <MessageSquareText className="size-4" /> },
-    { key: "agent-memory", group: "creation", icon: <BookMarked className="size-4" /> },
-    { key: "channels", group: "integrations", icon: <RadioTower className="size-4" /> },
-    { key: "runninghub", group: "integrations", icon: <Workflow className="size-4" /> },
-    { key: "storage", group: "integrations", icon: <Cloud className="size-4" /> },
-    { key: "ark-assets", group: "integrations", icon: <ShieldCheck className="size-4" /> },
-    { key: "feedbacks", group: "support", icon: <Inbox className="size-4" /> },
-    { key: "diagnostics", group: "support", icon: <Bug className="size-4" /> },
-];
-
-export function isConfigSection(value: string | null): value is ConfigSectionKey {
-    return configSections.some((section) => section.key === value);
-}
-
-export { configSections as settingsConfigSections };
+import { configSectionGroups, configSections, isConfigSection, settingsConfigSections, type ConfigSection, type ConfigSectionGroup, type ConfigSectionKey } from "./config-sections";
+export { configSectionGroups, configSections, isConfigSection, settingsConfigSections, type ConfigSection, type ConfigSectionGroup, type ConfigSectionKey };
 
 export default function SettingsPage({ embeddedSection }: { embeddedSection?: ConfigSectionKey } = {}) {
     const { message } = App.useApp();

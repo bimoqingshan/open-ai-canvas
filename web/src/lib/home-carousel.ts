@@ -3,6 +3,7 @@ import type { JSONContent } from "@tiptap/core";
 export type HomeCarouselSlide = {
     id: string;
     enabled: boolean;
+    eyebrow?: string;
     title: string;
     description: string;
     videoUrl: string;
@@ -145,6 +146,7 @@ export function normalizeHomeCarousel(value?: Partial<HomeCarouselConfig> | null
         slides: slides.map((slide, index) => ({
             ...DEFAULT_HOME_CAROUSEL.slides[index % DEFAULT_HOME_CAROUSEL.slides.length],
             ...slide,
+            eyebrow: typeof slide?.eyebrow === "string" ? slide.eyebrow : "",
             detailContent: isDocument(slide?.detailContent) ? structuredClone(slide.detailContent) : structuredClone(EMPTY_HOME_CAROUSEL_DOCUMENT),
         })),
     };

@@ -45,12 +45,18 @@ type realtimeEnvelope struct {
 	Source string `json:"source"`
 }
 
+type roomSubscription struct {
+	cancel context.CancelFunc
+	pubsub *redis.PubSub
+}
+
 // Presence is ephemeral; cursor and drag messages never enter the database.
 type RealtimeHub struct {
-	mu    sync.Mutex
-	rooms map[string]map[string]*RealtimeSession
-	redis *redis.Client
-	id    string
+	mu       sync.Mutex
+	rooms    map[string]map[string]*RealtimeSession
+	roomSubs map[string]*roomSubscription
+	redis    *redis.Client
+	id       string
 }
 
 type RealtimeSession struct {
@@ -61,12 +67,16 @@ type RealtimeSession struct {
 	Events chan RealtimeEvent
 	ctx    context.Context
 	cancel context.CancelFunc
-	pubsub *redis.PubSub
 	once   sync.Once
 }
 
 func NewRealtimeHub(client *redis.Client) *RealtimeHub {
-	return &RealtimeHub{rooms: make(map[string]map[string]*RealtimeSession), redis: client, id: kernel.NewID()}
+	return &RealtimeHub{
+		rooms:    make(map[string]map[string]*RealtimeSession),
+		roomSubs: make(map[string]*roomSubscription),
+		redis:    client,
+		id:       kernel.NewID(),
+	}
 }
 
 func realtimeRoom(userID, canvasID string) string {
@@ -77,18 +87,8 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 	ctx, cancel := context.WithCancel(ctx)
 	s := &RealtimeSession{hub: h, room: realtimeRoom(userID, canvasID), peer: CanvasPresence{ID: kernel.NewID(), UpdatedAt: time.Now().UnixMilli()}, Events: make(chan RealtimeEvent, 128), ctx: ctx, cancel: cancel}
 	if h.redis != nil {
-		s.pubsub = h.redis.Subscribe(ctx, s.room)
-		ready, stop := context.WithTimeout(ctx, 3*time.Second)
-		_, err := s.pubsub.Receive(ready)
-		stop()
-		if err != nil {
-			cancel()
-			_ = s.pubsub.Close()
-			return nil, nil, err
-		}
 		if err := s.claimDeviceNumber(); err != nil {
 			cancel()
-			_ = s.pubsub.Close()
 			return nil, nil, err
 		}
 	}
@@ -96,11 +96,53 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 	if len(h.rooms[s.room]) >= 64 {
 		h.mu.Unlock()
 		cancel()
-		if s.pubsub != nil {
-			_ = s.pubsub.Close()
+		if h.redis != nil {
 			s.releaseDeviceNumber()
 		}
 		return nil, nil, errors.New("此画布打开的窗口过多")
+	}
+	needRoomSub := h.redis != nil && h.roomSubs[s.room] == nil
+	h.mu.Unlock()
+
+	var createdSub *roomSubscription
+	if needRoomSub {
+		subCtx, subCancel := context.WithCancel(context.Background())
+		pubsub := h.redis.Subscribe(subCtx, s.room)
+		ready, stop := context.WithTimeout(ctx, 3*time.Second)
+		_, err := pubsub.Receive(ready)
+		stop()
+		if err != nil {
+			subCancel()
+			_ = pubsub.Close()
+			cancel()
+			s.releaseDeviceNumber()
+			return nil, nil, err
+		}
+		createdSub = &roomSubscription{cancel: subCancel, pubsub: pubsub}
+	}
+
+	h.mu.Lock()
+	if len(h.rooms[s.room]) >= 64 {
+		h.mu.Unlock()
+		if createdSub != nil {
+			createdSub.cancel()
+			_ = createdSub.pubsub.Close()
+		}
+		cancel()
+		if h.redis != nil {
+			s.releaseDeviceNumber()
+		}
+		return nil, nil, errors.New("此画布打开的窗口过多")
+	}
+	startRoomReceiver := false
+	if createdSub != nil {
+		if h.roomSubs[s.room] == nil {
+			h.roomSubs[s.room] = createdSub
+			startRoomReceiver = true
+		} else {
+			createdSub.cancel()
+			_ = createdSub.pubsub.Close()
+		}
 	}
 	if h.rooms[s.room] == nil {
 		h.rooms[s.room] = make(map[string]*RealtimeSession)
@@ -121,8 +163,8 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 	h.rooms[s.room][s.peer.ID] = s
 	peers = append(peers, s.Snapshot())
 	h.mu.Unlock()
-	if s.pubsub != nil {
-		go s.receive()
+	if startRoomReceiver {
+		go h.receiveRoom(s.room, createdSub)
 	}
 	peer := s.Snapshot()
 	h.publish(s.room, RealtimeEvent{Type: "peer", Peer: &peer})
@@ -166,30 +208,56 @@ func (h *RealtimeHub) publish(room string, event RealtimeEvent) {
 	}
 }
 
-func (s *RealtimeSession) receive() {
+// receiveRoom 为整个画布房间复用单条 Redis PubSub 订阅，避免每个 WS 连接独占一条 Redis 连接；
+// 收到远端 hello 时按房间统一广播本实例在线成员，消除 O(N^2) 广播放大。
+func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
+	ctx := context.Background()
 	for {
-		message, err := s.pubsub.ReceiveMessage(s.ctx)
+		message, err := sub.pubsub.ReceiveMessage(ctx)
 		if err != nil {
-			s.cancel()
+			h.mu.Lock()
+			if h.roomSubs[room] == sub {
+				delete(h.roomSubs, room)
+				for _, session := range h.rooms[room] {
+					session.cancel()
+				}
+			}
+			h.mu.Unlock()
 			return
 		}
 		var event realtimeEnvelope
-		if json.Unmarshal([]byte(message.Payload), &event) != nil || event.Source == s.hub.id {
+		if json.Unmarshal([]byte(message.Payload), &event) != nil || event.Source == h.id {
 			continue
 		}
 		if event.Type == "hello" {
-			peer := s.Snapshot()
-			s.hub.publish(s.room, RealtimeEvent{Type: "peer", Peer: &peer})
+			h.mu.Lock()
+			snapshots := make([]CanvasPresence, 0, len(h.rooms[room]))
+			for _, session := range h.rooms[room] {
+				snapshots = append(snapshots, session.Snapshot())
+			}
+			h.mu.Unlock()
+			for i := range snapshots {
+				peer := snapshots[i]
+				h.publishRemoteOnly(room, RealtimeEvent{Type: "peer", Peer: &peer})
+			}
 			continue
 		}
-		select {
-		case s.Events <- event.RealtimeEvent:
-		case <-s.ctx.Done():
-			return
-		default:
-			s.cancel()
-			return
-		}
+		h.deliver(room, event.RealtimeEvent)
+	}
+}
+
+func (h *RealtimeHub) publishRemoteOnly(room string, event RealtimeEvent) {
+	if h.redis == nil {
+		return
+	}
+	data, err := json.Marshal(realtimeEnvelope{RealtimeEvent: event, Source: h.id})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := h.redis.Publish(ctx, room, data).Err(); err != nil {
+		slog.Warn("画布实时通知发送失败，客户端将通过状态校验恢复", "error", err)
 	}
 }
 
@@ -228,26 +296,31 @@ func (s *RealtimeSession) Heartbeat() {
 		s.cancel()
 		return
 	}
+	// 仅续租在线编号与刷新本地时间戳，不再每 15s 向全房间广播未变更的 peer，消除 O(N^2) 心跳风暴。
 	s.mu.Lock()
 	s.peer.UpdatedAt = time.Now().UnixMilli()
-	peer := s.peer
 	s.mu.Unlock()
-	s.hub.publish(s.room, RealtimeEvent{Type: "peer", Peer: &peer})
 }
 
 func (s *RealtimeSession) Close() {
 	s.once.Do(func() {
 		s.cancel()
-		if s.pubsub != nil {
-			_ = s.pubsub.Close()
+		if s.hub.redis != nil {
 			s.releaseDeviceNumber()
 		}
+		var subToClose *roomSubscription
 		s.hub.mu.Lock()
 		delete(s.hub.rooms[s.room], s.peer.ID)
 		if len(s.hub.rooms[s.room]) == 0 {
 			delete(s.hub.rooms, s.room)
+			subToClose = s.hub.roomSubs[s.room]
+			delete(s.hub.roomSubs, s.room)
 		}
 		s.hub.mu.Unlock()
+		if subToClose != nil {
+			subToClose.cancel()
+			_ = subToClose.pubsub.Close()
+		}
 		s.hub.publish(s.room, RealtimeEvent{Type: "leave", PeerID: s.peer.ID})
 	})
 }

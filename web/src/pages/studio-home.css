@@ -217,6 +217,21 @@
     transform-origin: left;
 }
 
+.home-hero__dot-track > span.home-hero__dot-fill {
+    animation-name: home-hero-dot-fill;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+}
+
+@keyframes home-hero-dot-fill {
+    from {
+        transform: scaleX(0);
+    }
+    to {
+        transform: scaleX(1);
+    }
+}
+
 .home-hero__dots button:focus-visible {
     outline: 2px solid rgba(255, 255, 255, 0.9);
     outline-offset: -2px;
@@ -1468,7 +1483,7 @@
 
 .home-hero__mosaic-shade {
     z-index: -1;
-    background: linear-gradient(180deg, rgba(8, 9, 11, 0.06) 24%, rgba(8, 9, 11, 0.88) 100%), linear-gradient(90deg, rgba(8, 9, 11, 0.54), transparent 68%);
+    background: linear-gradient(180deg, rgba(8, 9, 11, 0.02) 16%, rgba(8, 9, 11, 0.72) 100%), linear-gradient(90deg, rgba(8, 9, 11, 0.78) 0%, rgba(8, 9, 11, 0.36) 48%, rgba(8, 9, 11, 0.02) 82%);
 }
 
 .home-hero--mosaic .home-hero__content {
@@ -1480,6 +1495,20 @@
     overflow: hidden;
     justify-content: end;
     padding: clamp(18px, 3vw, 30px);
+    text-shadow: 0 1px 12px rgba(0, 0, 0, 0.45);
+}
+
+.home-hero--mosaic .home-hero__eyebrow {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(10, 12, 16, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    text-shadow: none;
 }
 
 .home-hero--mosaic .home-hero__content h1 {
@@ -1724,11 +1753,19 @@
 
 .home-hero--mosaic .home-hero__mosaic {
     display: grid;
-    height: 360px;
+    height: clamp(360px, 26vw, 480px);
     min-height: 0;
-    grid-template-columns: minmax(0, 0.98fr) minmax(0, 1.02fr);
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
     grid-template-rows: minmax(0, 1fr);
     gap: 12px;
+}
+
+.home-hero__mosaic-card--banner .home-hero__mosaic-media img {
+    object-position: 62% 45%;
+}
+
+.home-hero__mosaic-card--support .home-hero__mosaic-media img {
+    object-position: 66% 50%;
 }
 
 .home-hero__mosaic-card {

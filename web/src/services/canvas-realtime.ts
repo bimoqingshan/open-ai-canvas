@@ -9,23 +9,30 @@ export function subscribeCanvasRealtime(canvasId: string, listener: (state: Canv
     const key = keyFor(canvasId);
     const scope = getActiveUserScope();
     let entry = clients.get(key);
+    if (entry?.client.isStopped()) {
+        clients.delete(key);
+        entry = undefined;
+    }
     if (!entry) {
         entry = { client: createCanvasRealtimeClient({ url: canvasRealtimeURL(apiBaseURL, canvasId, window.location.href) }), consumers: 0 };
         clients.set(key, entry);
     }
     entry.consumers++;
     const unsubscribe = entry.client.subscribe((state, event) => {
+        if (entry!.client.isStopped() && clients.get(key) === entry) {
+            clients.delete(key);
+        }
         if (scope === getActiveUserScope()) listener(state, event);
         else {
-            entry.client.close();
-            clients.delete(key);
+            entry!.client.close();
+            if (clients.get(key) === entry) clients.delete(key);
         }
     });
     return () => {
         unsubscribe();
-        if (--entry.consumers === 0) {
-            entry.client.close();
-            clients.delete(key);
+        if (--entry!.consumers === 0) {
+            entry!.client.close();
+            if (clients.get(key) === entry) clients.delete(key);
         }
     };
 }

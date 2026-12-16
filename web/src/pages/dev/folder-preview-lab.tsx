@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-folder.css";
 import { useMemo, useState } from "react";
 import { ChevronLeft, FolderOpen, ImagePlus, Moon, MousePointer2, Sun } from "lucide-react";
 

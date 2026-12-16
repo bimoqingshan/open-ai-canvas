@@ -7,7 +7,10 @@ export type LocalImageConversionResult = {
 };
 
 export class LocalImageConversionError extends Error {
-    constructor(readonly code: "model_missing" | "source_unreadable" | "browser_unsupported" | "aborted", message: string) {
+    constructor(
+        readonly code: "model_missing" | "source_unreadable" | "browser_unsupported" | "aborted",
+        message: string,
+    ) {
         super(message);
         this.name = "LocalImageConversionError";
     }
@@ -28,16 +31,21 @@ export async function convertImageLocally(sourceUrl: string, operation: MediaCon
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) throw new LocalImageConversionError("browser_unsupported", "当前浏览器无法创建图片处理画布");
-    context.drawImage(image, 0, 0, width, height);
-    const input = context.getImageData(0, 0, width, height);
-    const output = transformPixels(input.data, width, height, operation, options.signal);
-    const outputImage = new ImageData(output, width, height);
-    context.putImageData(outputImage, 0, 0);
-    const blob = await canvasToBlob(canvas, options.signal);
-    throwIfAborted(options.signal);
-    return { blob, width, height };
+    try {
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        if (!context) throw new LocalImageConversionError("browser_unsupported", "当前浏览器无法创建图片处理画布");
+        context.drawImage(image, 0, 0, width, height);
+        const input = context.getImageData(0, 0, width, height);
+        const output = transformPixels(input.data, width, height, operation, options.signal);
+        const outputImage = new ImageData(output, width, height);
+        context.putImageData(outputImage, 0, 0);
+        const blob = await canvasToBlob(canvas, options.signal);
+        throwIfAborted(options.signal);
+        return { blob, width, height };
+    } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+    }
 }
 
 /** Pure pixel transform used by the browser executor and unit tests. */

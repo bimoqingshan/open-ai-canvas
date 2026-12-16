@@ -6,6 +6,7 @@ package repository
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -84,6 +85,21 @@ func (r *Repository) ReplaceAssets(userID string, assets []model.Asset) error {
 func (r *Repository) CanvasProjects(userID string) ([]model.CanvasProject, error) {
 	var projects []model.CanvasProject
 	err := r.db.Order("updated_at desc").Find(&projects, "user_id = ?", userID).Error
+	return projects, err
+}
+
+// CanvasProjectsContainingText 仅读取 payload_json 文本中包含 needle 的画布，
+// 避免单素材校验时把同一用户全部画布的多 MB JSON 一次性加载进内存。
+func (r *Repository) CanvasProjectsContainingText(userID string, needle string) ([]model.CanvasProject, error) {
+	needle = strings.TrimSpace(needle)
+	if needle == "" {
+		return r.CanvasProjects(userID)
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(needle)
+	var projects []model.CanvasProject
+	err := r.db.Where("user_id = ? AND payload_json LIKE ? ESCAPE '\\'", userID, "%"+escaped+"%").
+		Order("updated_at desc").
+		Find(&projects).Error
 	return projects, err
 }
 

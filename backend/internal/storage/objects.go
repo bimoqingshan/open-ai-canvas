@@ -419,6 +419,9 @@ func getCOSObjectRange(ctx context.Context, setting Settings, objectKey string, 
 	options := &cos.ObjectGetOptions{Range: rangeHeader}
 	resp, err := client.Object.Get(ctx, objectKey, options)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		if resp != nil && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 			return &ObjectStream{Body: io.NopCloser(bytes.NewReader(nil)), StatusCode: resp.StatusCode, ContentRange: resp.Header.Get("Content-Range"), AcceptRanges: kernel.FirstNonEmpty(resp.Header.Get("Accept-Ranges"), "bytes")}, nil
 		}

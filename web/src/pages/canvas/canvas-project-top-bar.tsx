@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-shortcuts.css";
 import { workspacePath } from "@/lib/workspace-routes";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router";

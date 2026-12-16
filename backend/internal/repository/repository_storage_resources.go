@@ -65,7 +65,7 @@ func (r *Repository) StorageLocationHistoryCount(scope string, ownerID string) (
 func (r *Repository) StorageLocationResourceCount(id string) (int64, error) {
 	var count int64
 	err := r.db.Model(&model.Resource{}).Where("storage_setting_id = ?", id).Count(&count).Error
-	if err == nil && r.db.Migrator().HasTable(&model.ResourceObject{}) {
+	if err == nil && hasTableCached(r.db, &model.ResourceObject{}) {
 		var objects int64
 		err = r.db.Model(&model.ResourceObject{}).Where("storage_setting_id = ? AND status <> ?", id, "deleted").Where("id NOT IN (?)", r.db.Model(&model.Resource{}).Select("object_id").Where("storage_setting_id = ? AND object_id <> ''", id)).Count(&objects).Error
 		count += objects
@@ -131,7 +131,7 @@ func (r *Repository) ReleaseDailyUpload(userID string, day string, size int64) e
 
 func (r *Repository) UserStoredFileBytes(userID string) (int64, error) {
 	var total int64
-	if r.db.Migrator().HasTable(&model.ResourceObjectPin{}) {
+	if hasTableCached(r.db, &model.ResourceObjectPin{}) {
 		// 有效导出包独占保留的对象继续计入归属方；同一账号的资源和多个保留引用只算一次。
 		err := r.db.Raw(`SELECT COALESCE(SUM(files.size), 0) FROM (
 			SELECT identity, MAX(size) AS size FROM (
@@ -269,6 +269,25 @@ func (r *Repository) Resource(id string) (*model.Resource, error) {
 	return &resource, r.ResolveResourceObject(&resource)
 }
 
+func (r *Repository) ResolvedResourcesByIDs(ids []string) (map[string]*model.Resource, error) {
+	result := make(map[string]*model.Resource, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var resources []model.Resource
+	if err := r.db.Where("id IN ?", ids).Find(&resources).Error; err != nil {
+		return nil, err
+	}
+	for i := range resources {
+		resource := resources[i]
+		if err := r.ResolveResourceObject(&resource); err != nil {
+			continue
+		}
+		result[resource.ID] = &resource
+	}
+	return result, nil
+}
+
 func (r *Repository) ResourceForUser(userID string, id string) (*model.Resource, error) {
 	var resource model.Resource
 	if err := r.db.First(&resource, "id = ? AND user_id = ?", id, userID).Error; err != nil {
@@ -305,7 +324,7 @@ func (r *Repository) localVideosWithPlaybackStatus(status string, limit int) ([]
 		limit = 20
 	}
 	query := r.db.Model(&model.Resource{}).Where("kind = ? AND status = ? AND provider = ?", "video", model.ResourceStatusReady, "local")
-	if r.db.Migrator().HasTable(&model.ResourceObject{}) {
+	if hasTableCached(r.db, &model.ResourceObject{}) {
 		// 接收方行可能保留领取时的 processing／空状态；筛选和返回值都以对象为准，
 		// 否则启动回填会不断选中同一条已经完成、又无法抢占转码的资源。
 		query = query.Where(`(COALESCE(object_id, '') = '' AND COALESCE(playback_status, '') = ?) OR EXISTS (
@@ -393,7 +412,7 @@ func (r *Repository) ClaimPlaybackTranscode(id string) (bool, error) {
 // ResetStuckPlaybackTranscodes 服务重启时把卡在 processing 的转码记录重置回待判定
 // （进程崩溃后转码 goroutine 随进程消亡，状态永远停在 processing）。
 func (r *Repository) ResetStuckPlaybackTranscodes() error {
-	if r.db.Migrator().HasTable(&model.ResourceObject{}) {
+	if hasTableCached(r.db, &model.ResourceObject{}) {
 		if err := r.db.Model(&model.ResourceObject{}).Where("status = ? AND playback_status = ?", "ready", model.PlaybackStatusProcessing).Update("playback_status", "").Error; err != nil {
 			return err
 		}

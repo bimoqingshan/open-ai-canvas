@@ -169,7 +169,7 @@ func (s *Service) ValidateAssetCanvasReferences(userID string, asset model.Asset
 	if err != nil {
 		return err
 	}
-	canvases, err := s.repo.CanvasProjects(userID)
+	canvases, err := s.repo.CanvasProjectsContainingText(userID, asset.ID)
 	if err != nil {
 		return err
 	}

@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-folder.css";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { migrateCanvasNodeModel } from "@/lib/canvas/migrate-canvas-node-model";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";

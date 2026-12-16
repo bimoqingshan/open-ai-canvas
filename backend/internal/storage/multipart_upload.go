@@ -22,6 +22,9 @@ const (
 	multipartAbortTimeout               = 10 * time.Second
 )
 
+// 限制同时进行的服务端大文件分片上传任务数，防止 8×5MiB 并发缓冲在突发请求下引起堆内存飙升。
+var serverMultipartUploadSlots = make(chan struct{}, 4)
+
 func multipartUploadPartSizeForObject(size int64) int64 {
 	// Keep 6–8 MiB objects on the S3 multipart path, which uses a single PUT when size <= PartSize.
 	if size <= multipartUploadPartSize {
@@ -122,6 +125,12 @@ func putCOSMultipartObject(ctx context.Context, setting Settings, objectKey stri
 }
 
 func putS3MultipartObject(ctx context.Context, setting Settings, objectKey string, mimeType string, size int64, body io.ReaderAt) (string, error) {
+	select {
+	case serverMultipartUploadSlots <- struct{}{}:
+		defer func() { <-serverMultipartUploadSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	client, err := NewS3Client(setting, transferTimeout(setting))
 	if err != nil {
 		return "", err

@@ -12,13 +12,15 @@ const DEFAULT_INTERVAL_MS = 6500;
 
 type RegionCarousel = {
     currentIndex: number;
-    progress: number;
+    timerToken: number;
+    intervalMs: number;
+    isPaused: boolean;
+    active: boolean;
     select: (index: number) => void;
 };
 
 function useRegionCarousel(slides: HomeCarouselSlide[], autoplayEnabled: boolean, intervalMs: number, paused: boolean): RegionCarousel {
     const [currentIndex, setCurrentIndex] = useState(0);
-    const [progress, setProgress] = useState(0);
     const [timerToken, setTimerToken] = useState(0);
     const elapsedRef = useRef(0);
     const runStartedAtRef = useRef<number | null>(null);
@@ -29,29 +31,23 @@ function useRegionCarousel(slides: HomeCarouselSlide[], autoplayEnabled: boolean
         if (currentIndex < slides.length) return;
         setCurrentIndex(0);
         elapsedRef.current = 0;
-        setProgress(0);
     }, [currentIndex, slides.length]);
 
-    const isPaused = paused || !autoplayEnabled || slides.length < 2;
+    const active = autoplayEnabled && slides.length >= 2;
+    const isPaused = paused || !active;
     useEffect(() => {
         if (isPaused) return;
         const version = runRevisionRef.current;
         const startedAt = performance.now();
         runStartedAtRef.current = startedAt;
-        const timer = window.setInterval(() => {
-            const elapsed = elapsedRef.current + performance.now() - startedAt;
-            if (elapsed >= safeIntervalMs) {
-                window.clearInterval(timer);
-                elapsedRef.current = 0;
-                runStartedAtRef.current = null;
-                setProgress(0);
-                setCurrentIndex((current) => (current + 1) % slides.length);
-                return;
-            }
-            setProgress(Math.max(0, elapsed / safeIntervalMs));
-        }, 60);
+        const remainingMs = Math.max(0, safeIntervalMs - elapsedRef.current);
+        const timer = window.setTimeout(() => {
+            elapsedRef.current = 0;
+            runStartedAtRef.current = null;
+            setCurrentIndex((current) => (current + 1) % slides.length);
+        }, remainingMs);
         return () => {
-            window.clearInterval(timer);
+            window.clearTimeout(timer);
             if (runRevisionRef.current === version && runStartedAtRef.current === startedAt) {
                 elapsedRef.current = Math.min(safeIntervalMs, elapsedRef.current + performance.now() - startedAt);
                 runStartedAtRef.current = null;
@@ -64,12 +60,11 @@ function useRegionCarousel(slides: HomeCarouselSlide[], autoplayEnabled: boolean
         runRevisionRef.current += 1;
         runStartedAtRef.current = null;
         elapsedRef.current = 0;
-        setProgress(0);
         setCurrentIndex((index + slides.length) % slides.length);
         setTimerToken((current) => current + 1);
     };
 
-    return { currentIndex, progress, select };
+    return { currentIndex, timerToken, intervalMs: safeIntervalMs, isPaused, active, select };
 }
 
 export function StudioHeroBanner({ brandName, config }: { brandName: string; config: HomeCarouselConfig }) {
@@ -139,7 +134,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
     const bannerSlide = regionSlides.banner[bannerCarousel.currentIndex];
     const supportSlides = regionSlides.support.slice(0, 2);
 
-    const openSupportCard = (item: HomeCarouselSlide) => {
+    const openSlideCard = (item: HomeCarouselSlide) => {
         if (item.detailEnabled && homeCarouselDocumentHasContent(item.detailContent)) {
             setDetailSlide(item);
             return;
@@ -191,7 +186,18 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                         }}
                     >
                         <span className="home-hero__dot-track" aria-hidden="true">
-                            <span style={{ transform: `scaleX(${index === carousel.currentIndex ? carousel.progress : 0})` }} />
+                            {index === carousel.currentIndex && carousel.active ? (
+                                <span
+                                    key={`${carousel.currentIndex}-${carousel.timerToken}`}
+                                    className="home-hero__dot-fill"
+                                    style={{
+                                        animationDuration: `${carousel.intervalMs}ms`,
+                                        animationPlayState: carousel.isPaused ? "paused" : "running",
+                                    }}
+                                />
+                            ) : (
+                                <span />
+                            )}
                         </span>
                     </button>
                 ))}
@@ -233,7 +239,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                 {isMain ? renderDots(regionSlides.primary, primaryCarousel, t("create.home.heroMainLabel"), "home-hero__dots--primary") : null}
                 <div className="home-hero__mosaic-shade" aria-hidden="true" />
                 <div className="home-hero__content" key={`${item.id}-content`}>
-                    <span className="home-hero__eyebrow">{isMain ? t("create.home.heroCanvas") : variant === "banner" ? t("create.home.heroEvent") : t("create.home.heroTutorial")}</span>
+                    <span className="home-hero__eyebrow">{item.eyebrow?.trim() || (isMain ? t("create.home.heroCanvas") : variant === "banner" ? t("create.home.heroEvent") : t("create.home.heroTutorial"))}</span>
                     <h1>{item.title}</h1>
                     <p>{item.description}</p>
                     {itemHasDetail || item.actionLabel ? (
@@ -277,13 +283,13 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                 }}
             >
                 <div className="home-hero__mosaic" role="list" aria-label={t("create.home.heroSectionLabel")}>
-                    {primarySlide ? renderMosaicCard(primarySlide, primaryCarousel.currentIndex, "main", primarySlide.id, primaryCarousel.select) : null}
+                    {primarySlide ? renderMosaicCard(primarySlide, primaryCarousel.currentIndex, "main", primarySlide.id, () => openSlideCard(primarySlide)) : null}
                     <div className="home-hero__mosaic-side">
                         <div className="home-hero__mosaic-banner-wrap">
-                            {bannerSlide ? renderMosaicCard(bannerSlide, bannerCarousel.currentIndex, "banner", bannerSlide.id, bannerCarousel.select) : null}
+                            {bannerSlide ? renderMosaicCard(bannerSlide, bannerCarousel.currentIndex, "banner", bannerSlide.id, () => openSlideCard(bannerSlide)) : null}
                             {renderDots(regionSlides.banner, bannerCarousel, t("create.home.heroBannerLabel"))}
                         </div>
-                        <div className="home-hero__mosaic-bottom">{supportSlides.map((item, index) => renderMosaicCard(item, index, "support", undefined, () => openSupportCard(item)))}</div>
+                        <div className="home-hero__mosaic-bottom">{supportSlides.map((item, index) => renderMosaicCard(item, index, "support", undefined, () => openSlideCard(item)))}</div>
                     </div>
                 </div>
             </section>

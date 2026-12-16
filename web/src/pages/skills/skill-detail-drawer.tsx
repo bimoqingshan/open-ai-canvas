@@ -1,3 +1,4 @@
+import "@/styles/features/skill-package.css";
 import { Button, Input, Skeleton, Tree } from "antd";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { GitHubSkillSource } from "@/components/skills/github-skill-source";

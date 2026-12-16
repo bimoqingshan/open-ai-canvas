@@ -159,6 +159,17 @@ func enforceRateLimit(c *gin.Context, key string, limit int, window time.Duratio
 	return false
 }
 
+func allowRateLimit(c *gin.Context, key string, limit int, window time.Duration) (bool, error) {
+	if runtimeService == nil {
+		return false, service.NewAppError(http.StatusServiceUnavailable, "请求协调器尚未初始化")
+	}
+	allowed, err := runtimeService.AllowRequest(c.Request.Context(), key, limit, window)
+	if err != nil {
+		return false, service.NewAppError(http.StatusServiceUnavailable, "请求协调服务暂时不可用")
+	}
+	return allowed, nil
+}
+
 func loadRuntimePolicy(c *gin.Context, svc *service.Service) (service.RuntimePolicySetting, bool) {
 	policy, err := svc.RuntimePolicy()
 	if err != nil {

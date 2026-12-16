@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type HomeCarouselRegionRefs struct {
 type HomeCarouselSlide struct {
 	ID                string          `json:"id"`
 	Enabled           bool            `json:"enabled"`
+	Eyebrow           string          `json:"eyebrow,omitempty"`
 	Title             string          `json:"title"`
 	Description       string          `json:"description"`
 	VideoURL          string          `json:"videoUrl"`
@@ -69,9 +71,17 @@ func (s *Service) UpdateAdminHomeCarousel(actor *model.User, config HomeCarousel
 		return HomeCarouselConfig{}, BadAuthRequest("首页轮播配置无效")
 	}
 	ids := make(map[string]bool, len(config.Slides))
-	for _, slide := range config.Slides {
-		if slide.ID == "" || len(slide.ID) > 80 || ids[slide.ID] || strings.TrimSpace(slide.Title) == "" || (slide.VideoURL == "" && slide.PosterURL == "") {
+	for i := range config.Slides {
+		config.Slides[i].Eyebrow = strings.TrimSpace(config.Slides[i].Eyebrow)
+		config.Slides[i].ActionURL = strings.TrimSpace(config.Slides[i].ActionURL)
+		config.Slides[i].VideoURL = strings.TrimSpace(config.Slides[i].VideoURL)
+		config.Slides[i].PosterURL = strings.TrimSpace(config.Slides[i].PosterURL)
+		slide := config.Slides[i]
+		if slide.ID == "" || len(slide.ID) > 80 || ids[slide.ID] || strings.TrimSpace(slide.Title) == "" || len([]rune(slide.Eyebrow)) > 24 || (slide.VideoURL == "" && slide.PosterURL == "") {
 			return HomeCarouselConfig{}, BadAuthRequest("首页轮播项目无效")
+		}
+		if !isSafeCarouselURL(slide.ActionURL) || !isSafeCarouselURL(slide.VideoURL) || !isSafeCarouselURL(slide.PosterURL) {
+			return HomeCarouselConfig{}, BadAuthRequest("首页轮播链接必须为相对路径或 http/https 地址")
 		}
 		ids[slide.ID] = true
 	}
@@ -182,6 +192,21 @@ func (s *Service) UpdateAdminLearningSquareConfig(actor *model.User, config Lear
 		return LearningSquareConfig{}, err
 	}
 	return config, nil
+}
+
+func isSafeCarouselURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+		return true
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	return (scheme == "http" || scheme == "https") && parsed.Host != ""
 }
 
 func (s *Service) learningSquareConfig() (LearningSquareConfig, error) {

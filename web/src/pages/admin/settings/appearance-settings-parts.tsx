@@ -1,7 +1,7 @@
 // 站点外观设置的素材选择、Logo 主题预览、骨架屏与草稿校验。
 
 import { type AdminAppearance, type AppearanceAssetSlot } from "@/services/api/appearance";
-import { type ReactNode, type RefObject, useEffect, useMemo } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useState } from "react";
 import { Image as ImageIcon, MonitorPlay, Upload } from "lucide-react";
 import { Button, Skeleton } from "antd";
 import { DEFAULT_PUBLIC_APPEARANCE } from "@/stores/use-appearance-store";
@@ -98,13 +98,18 @@ export function LogoThemePreview({ label, icon, src, dark, frameEnabled }: { lab
 }
 
 export function useObjectURL(file: File | null) {
-    const url = useMemo(() => (file ? URL.createObjectURL(file) : ""), [file]);
-    useEffect(
-        () => () => {
-            if (url) URL.revokeObjectURL(url);
-        },
-        [url],
-    );
+    const [url, setUrl] = useState("");
+    useEffect(() => {
+        if (!file) {
+            setUrl("");
+            return;
+        }
+        const nextUrl = URL.createObjectURL(file);
+        setUrl(nextUrl);
+        return () => {
+            URL.revokeObjectURL(nextUrl);
+        };
+    }, [file]);
     return url;
 }
 

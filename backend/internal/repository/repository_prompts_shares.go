@@ -15,6 +15,17 @@ func (r *Repository) CanvasShareForProject(userID string, projectID string) (*mo
 	return &share, nil
 }
 
+func (r *Repository) EnabledCanvasSharesForProjects(projectIDs []string) ([]model.CanvasShare, error) {
+	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	var shares []model.CanvasShare
+	if err := r.db.Where("project_id IN ? AND enabled = ? AND token_cipher <> ''", projectIDs, true).Find(&shares).Error; err != nil {
+		return nil, err
+	}
+	return shares, nil
+}
+
 func (r *Repository) CanvasShareByTokenHash(tokenHash string) (*model.CanvasShare, error) {
 	var share model.CanvasShare
 	if err := r.db.First(&share, "token_hash = ? AND enabled = ?", tokenHash, true).Error; err != nil {

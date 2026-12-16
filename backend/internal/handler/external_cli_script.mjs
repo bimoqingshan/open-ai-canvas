@@ -314,6 +314,80 @@ async function handleAuth(sub, flags) {
     });
 }
 
+function formatMicrocredits(microcredits) {
+    const num = Number(microcredits || 0);
+    if (!Number.isFinite(num) || num === 0) return "0";
+    const sign = num < 0 ? "-" : "";
+    const abs = Math.abs(Math.trunc(num));
+    const whole = Math.floor(abs / 1_000_000);
+    const frac = abs % 1_000_000;
+    if (frac === 0) return `${sign}${whole}`;
+    return `${sign}${whole}.${String(frac).padStart(6, "0").replace(/0+$/, "")}`;
+}
+
+function formatPriceTierSpec(tier) {
+    const parts = [];
+    const selector = tier.selector && typeof tier.selector === "object" ? tier.selector : {};
+    const keys = Object.keys(selector).filter((k) => selector[k] && selector[k] !== "*").sort();
+    for (const k of keys) {
+        parts.push(`${k}=${selector[k]}`);
+    }
+    if (parts.length === 0) {
+        if (tier.resolution && tier.resolution !== "*") parts.push(tier.resolution);
+        if (tier.videoSeconds > 0) parts.push(`${tier.videoSeconds}s`);
+    }
+    return parts.join(", ");
+}
+
+function formatPriceTierCost(tier, capability, referenceVideoBilling) {
+    if (tier.billingMode === "fixed_request") {
+        return `${tier.priceCredits ?? formatMicrocredits(tier.unitPriceMicrocredits)} 积分/次`;
+    }
+    if (tier.billingMode === "per_second") {
+        let text = `${tier.priceCredits ?? formatMicrocredits(tier.unitPriceMicrocredits)} 积分/秒`;
+        if (referenceVideoBilling && tier.referenceVideoUnitPriceMicrocredits > 0) {
+            text += `（带参考视频 ${tier.referenceVideoPriceCredits ?? formatMicrocredits(tier.referenceVideoUnitPriceMicrocredits)} 积分/秒）`;
+        }
+        return text;
+    }
+    if (tier.billingMode === "token") {
+        if (capability === "video") {
+            let text = `输出 ${tier.outputPriceCredits ?? formatMicrocredits(tier.outputTokenPriceMicrocredits)} 积分/百万视频 Token`;
+            if (referenceVideoBilling && tier.referenceVideoOutputTokenPriceMicrocredits > 0) {
+                text += `（带参考视频 ${tier.referenceVideoOutputPriceCredits ?? formatMicrocredits(tier.referenceVideoOutputTokenPriceMicrocredits)} 积分/百万视频 Token）`;
+            }
+            return text;
+        }
+        const input = tier.inputPriceCredits ?? formatMicrocredits(tier.inputTokenPriceMicrocredits);
+        const output = tier.outputPriceCredits ?? formatMicrocredits(tier.outputTokenPriceMicrocredits);
+        let text = `输入 ${input} / 输出 ${output} 积分/百万 Token`;
+        if (tier.cachedTokenPriceMicrocredits > 0) {
+            text += `（缓存读 ${tier.cachedPriceCredits ?? formatMicrocredits(tier.cachedTokenPriceMicrocredits)}）`;
+        }
+        if (Array.isArray(tier.tokenPriceRules) && tier.tokenPriceRules.length > 0) {
+            text += `，含 ${tier.tokenPriceRules.length} 条分时/上下文规则`;
+        }
+        return text;
+    }
+    if (tier.billingMode === "image_usage" && tier.imagePricing) {
+        const ip = tier.imagePricing;
+        const outParts = (ip.outputTiers || []).map((ot) => {
+            const limit = ot.maxPixels > 0 ? `≤${ot.maxPixels}px` : "不限像素";
+            return `${limit}: ${formatMicrocredits(ot.unitPriceMicrocredits)} 积分/张`;
+        });
+        const segs = [];
+        if (ip.inputPriceMicrocredits > 0) {
+            const free = ip.freeInputImages > 0 ? `（前 ${ip.freeInputImages} 张免费）` : "";
+            segs.push(`输入 ${formatMicrocredits(ip.inputPriceMicrocredits)} 积分/张${free}`);
+        }
+        if (outParts.length > 0) {
+            segs.push(`输出 ${outParts.join(" / ")}`);
+        }
+        return segs.join("；") || "按图片用量计费";
+    }
+    return tier.billingMode || "按规格计费";
+}
+
 async function handleModels(flags) {
     const auth = resolveAuth(flags);
     const asJson = Boolean(flags.json);
@@ -328,6 +402,20 @@ async function handleModels(flags) {
             const status = item.available ? "可用" : "不可用";
             const price = item.priceLabel ? ` | ${item.priceLabel}` : "";
             process.stdout.write(`[${item.capability}] ${item.displayName} (model=${item.modelKey}, channelId=${item.channelId}) [${status}]${price}\n`);
+            const tiers = Array.isArray(item.priceTiers) ? item.priceTiers : [];
+            const showTiers =
+                tiers.length > 1 ||
+                (tiers.length === 1 &&
+                    (Boolean(formatPriceTierSpec(tiers[0])) ||
+                        tiers[0].billingMode === "image_usage" ||
+                        (Array.isArray(tiers[0].tokenPriceRules) && tiers[0].tokenPriceRules.length > 0)));
+            if (showTiers) {
+                for (const tier of tiers) {
+                    const spec = formatPriceTierSpec(tier);
+                    const cost = formatPriceTierCost(tier, item.capability, Boolean(item.referenceVideoBilling));
+                    process.stdout.write(`    - ${spec ? `[${spec}] ` : ""}${cost}\n`);
+                }
+            }
         }
     });
 }

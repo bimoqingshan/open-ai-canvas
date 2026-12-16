@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/ecommerceagent"
+	"yingce/backend/internal/outbound"
 	"yingce/backend/internal/protocol"
 )
 
@@ -205,7 +206,7 @@ func ecommerceRequest(ctx context.Context, endpoint, key string, timeout time.Du
 		}
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("Authorization", "Bearer "+key)
-		resp, err := (&http.Client{Timeout: timeout}).Do(req)
+		resp, err := outbound.OutboundHTTPClient(timeout).Do(req)
 		if err == nil {
 			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 			resp.Body.Close()

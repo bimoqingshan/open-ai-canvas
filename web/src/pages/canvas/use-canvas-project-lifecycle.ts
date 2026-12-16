@@ -58,6 +58,7 @@ type UseCanvasProjectLifecycleOptions = {
     setViewport: Dispatch<SetStateAction<ViewportTransform>>;
     setProjectLoaded: Dispatch<SetStateAction<boolean>>;
     resetHistory: (snapshot: CanvasHistorySnapshot) => void;
+    syncRemoteHistory?: (nodes: CanvasNodeData[], connections: CanvasConnection[]) => void;
     cleanupAssetImages: (options?: unknown) => void;
     cleanupCanvasFiles: (extra?: unknown) => void;
 };
@@ -89,6 +90,7 @@ export function useCanvasProjectLifecycle({
     setViewport,
     setProjectLoaded,
     resetHistory,
+    syncRemoteHistory,
     cleanupAssetImages,
     cleanupCanvasFiles,
 }: UseCanvasProjectLifecycleOptions) {
@@ -297,6 +299,7 @@ export function useCanvasProjectLifecycle({
                     connectionsRef.current = snapshot.connections;
                     chatSessionsRef.current = snapshot.chatSessions;
                     activeChatIdRef.current = snapshot.activeChatId;
+                    resetHistory(snapshot);
                     setNodes(snapshot.nodes);
                     setConnections(snapshot.connections);
                     setChatSessions(snapshot.chatSessions);
@@ -326,6 +329,7 @@ export function useCanvasProjectLifecycle({
                 );
                 nodesRef.current = merged.nodes;
                 connectionsRef.current = merged.connections;
+                syncRemoteHistory?.(merged.nodes, merged.connections);
                 setNodes(merged.nodes);
                 setConnections(merged.connections);
                 const focus = agentCanvasFocusTargets(previous, project);
@@ -353,6 +357,8 @@ export function useCanvasProjectLifecycle({
             setCanvasAppearance,
             setBackgroundMode,
             setShowImageInfo,
+            resetHistory,
+            syncRemoteHistory,
         ],
     );
 

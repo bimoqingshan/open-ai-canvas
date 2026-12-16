@@ -38,6 +38,12 @@ function resetFFmpeg(ffmpeg: FFmpeg) {
     ffmpeg.terminate();
 }
 
+const FFMPEG_DEFAULT_EXEC_TIMEOUT_MS = 180_000;
+
+export function resetFFmpegInstance(ffmpeg: FFmpeg) {
+    resetFFmpeg(ffmpeg);
+}
+
 /** 整个任务（包括输入读取和清理）独占虚拟文件系统，避免并发任务互相覆盖文件。 */
 export function runFFmpegTask<T>(work: (ffmpeg: FFmpeg) => Promise<T>, onProgress?: (progress: MergeVideoProgress) => void, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("媒体处理已取消", "AbortError"));
@@ -157,6 +163,7 @@ export async function mergeVideos(inputs: MergeVideoInput[], onProgress?: (progr
     return runFFmpegTask(async (ffmpeg) => {
         const serial = (ffmpegJobSerial += 1);
         const files: string[] = [];
+        let healthy = true;
         try {
             for (let index = 0; index < inputs.length; index += 1) {
                 const input = inputs[index];
@@ -181,16 +188,23 @@ export async function mergeVideos(inputs: MergeVideoInput[], onProgress?: (progr
             files.push(concatName, outputName);
             await ffmpeg.writeFile(concatName, concatList);
             onProgress?.({ phase: "encoding", progress: 55 });
-            let exitCode = await ffmpeg.exec(["-f", "concat", "-safe", "0", "-i", concatName, "-c", "copy", outputName]);
+            let exitCode = await ffmpeg.exec(["-f", "concat", "-safe", "0", "-i", concatName, "-c", "copy", outputName], FFMPEG_DEFAULT_EXEC_TIMEOUT_MS);
             if (exitCode !== 0) {
-                exitCode = await ffmpeg.exec(["-f", "concat", "-safe", "0", "-i", concatName, "-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", outputName]);
+                exitCode = await ffmpeg.exec(["-f", "concat", "-safe", "0", "-i", concatName, "-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", outputName], FFMPEG_DEFAULT_EXEC_TIMEOUT_MS);
             }
-            if (exitCode !== 0) throw new Error("视频编码失败，请确认视频编码格式兼容");
+            if (exitCode !== 0) {
+                healthy = false;
+                throw new Error("视频编码失败，请确认视频编码格式兼容");
+            }
             const output = await ffmpeg.readFile(outputName);
             onProgress?.({ phase: "encoding", progress: 100 });
             return new Blob([output as BlobPart], { type: "video/mp4" });
+        } catch (error) {
+            healthy = false;
+            throw error;
         } finally {
             await Promise.all(files.map((file) => ffmpeg.deleteFile(file).catch(() => undefined)));
+            if (!healthy) resetFFmpeg(ffmpeg);
         }
     }, onProgress);
 }

@@ -73,6 +73,37 @@ export function ModelLogo({ icon: rawIcon, size = 18, className }: { icon?: stri
     return <Icon size={size} className={cn("shrink-0", className)} aria-hidden />;
 }
 
+function LazyPickerLogo({ icon, size = 22 }: { icon: string; size?: number }) {
+    const holderRef = useRef<HTMLSpanElement>(null);
+    const [visible, setVisible] = useState(() => Boolean(iconRegistry.get(icon)) || typeof IntersectionObserver === "undefined");
+
+    useEffect(() => {
+        if (visible) return;
+        const node = holderRef.current;
+        if (!node || typeof IntersectionObserver === "undefined") {
+            setVisible(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                    setVisible(true);
+                    observer.disconnect();
+                }
+            },
+            { rootMargin: "120px" },
+        );
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [visible]);
+
+    return (
+        <span ref={holderRef} className="inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+            {visible ? <ModelLogo icon={icon} size={size} /> : <Cpu size={Math.max(12, size - 4)} className="text-muted-foreground/50" aria-hidden />}
+        </span>
+    );
+}
+
 export function ModelIconPicker({ value, onChange }: { value?: string; onChange?: (value: string) => void }) {
     const [open, setOpen] = useState(false);
     const [keyword, setKeyword] = useState("");
@@ -214,7 +245,7 @@ export function ModelIconPicker({ value, onChange }: { value?: string; onChange?
                                                             close();
                                                         }}
                                                     >
-                                                        <ModelLogo icon={item.id} size={22} />
+                                                        <LazyPickerLogo icon={item.id} size={22} />
                                                         <span className="line-clamp-2 min-h-4 max-w-full text-xs leading-4 [overflow-wrap:anywhere]">{item.label}</span>
                                                         {selected ? <Check size={12} className="absolute top-1 right-1" aria-hidden /> : null}
                                                     </button>

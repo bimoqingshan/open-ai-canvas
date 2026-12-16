@@ -16,7 +16,8 @@ services:
 
   redis:
     image: redis:7.4-alpine
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "${CANVAS_REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "allkeys-lru"]
+    mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-768m}
     volumes:
       - ${CANVAS_REDIS_DATA_PATH:-redis-data}:/data
     healthcheck:
@@ -39,6 +40,7 @@ services:
         condition: service_healthy
 
   yingce-agent:
+    init: true
     # 让旧更新器也能完成本次升级；新版更新器在后续更新中会固定为镜像 digest。
     image: ${CANVAS_YINGCE_AGENT_IMAGE:-ghcr.io/ddcat-ai/open-ai-canvas-yingce-agent:${CANVAS_IMAGE_TAG:?请先配置 CANVAS_IMAGE_TAG}}
     environment:
@@ -134,6 +136,9 @@ services:
     image: ${CANVAS_WEB_IMAGE:?请先配置 CANVAS_WEB_IMAGE（必须包含镜像 digest）}
     ports:
       - "${CANVAS_HTTP_PORT:-3000}:3000"
+    mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}
+    security_opt:
+      - no-new-privileges:true
     volumes:
       # Keep hashed chunks from the current and previous web releases for old tabs.
       - ${CANVAS_WEB_DATA_PATH:-web-data}:/usr/share/nginx/html

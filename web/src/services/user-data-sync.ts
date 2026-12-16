@@ -25,7 +25,17 @@ import { applyAgentCanvasPatch, mergeThreeWayValue, type AgentCanvasPatch } from
 import { collectLocalMediaKeys, ensureRemoteResourceReferences, restoreRemoteTextNodeContents } from "./user-data-sync-media";
 import { submitCanvasMutationBatches, type CanvasMutationBatchState } from "./canvas-mutation-batches";
 import { canvasEditLeases } from "./canvas-edit-leases";
-import { CanvasSyncPendingError, createSyncSingleFlight, waitForCanvasSync, rememberSyncRecovery, readMissingCanvasResources, remainingMissingResources, missingResourceNotice, type MissingCanvasResource } from "@/lib/canvas/sync-recovery";
+import {
+    CanvasSyncPendingError,
+    createSyncSingleFlight,
+    waitForCanvasSync,
+    rememberSyncRecovery,
+    readMissingCanvasResources,
+    remainingMissingResources,
+    missingResourceNotice,
+    pruneMissingMediaVersions,
+    type MissingCanvasResource,
+} from "@/lib/canvas/sync-recovery";
 
 const syncSingleFlight = createSyncSingleFlight();
 
@@ -59,6 +69,10 @@ type PendingCanvasMutation = CanvasMutationBatchState & {
 const pendingCanvasMutations = new Map<string, PendingCanvasMutation>();
 const pendingCanvasMutationKey = "yingce:canvas-mutation-journal";
 const confirmedCanvasBaselineKey = "yingce:canvas-confirmed-baselines";
+const confirmedCanvasBaselineItemPrefix = "yingce:canvas-confirmed-baselines:item:";
+function confirmedCanvasBaselineItemKey(id: string) {
+    return `${confirmedCanvasBaselineItemPrefix}${id}`;
+}
 const unbasedProjects = new Set<string>();
 let syncFirstQueuedAt = 0;
 let pendingJournalScope = "";
@@ -226,13 +240,30 @@ function newCanvasMutationId() {
 async function loadConfirmedCanvasBaselines() {
     const scope = getActiveUserScope();
     const epoch = sessionEpoch;
-    const raw = await localForageStorageForScope(scope).getItem(confirmedCanvasBaselineKey);
+    const storage = localForageStorageForScope(scope);
+    const raw = await storage.getItem(confirmedCanvasBaselineKey);
     if (!raw || scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
-    let projects: CanvasProject[];
+    let projects: CanvasProject[] = [];
     try {
         const parsed: unknown = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return;
-        projects = parsed;
+        if (Array.isArray(parsed)) {
+            projects = parsed as CanvasProject[];
+        } else if (parsed && typeof parsed === "object" && (parsed as { v?: unknown }).v === 2 && Array.isArray((parsed as { ids?: unknown }).ids)) {
+            const ids = (parsed as { ids: unknown[] }).ids.filter((id): id is string => typeof id === "string" && id.length > 0);
+            const entries = await Promise.all(ids.map((id) => storage.getItem(confirmedCanvasBaselineItemKey(id))));
+            if (scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
+            for (const rawItem of entries) {
+                if (!rawItem) continue;
+                try {
+                    const project = JSON.parse(rawItem) as CanvasProject;
+                    if (project?.id) projects.push(project);
+                } catch {
+                    // Ignore corrupted per-project baseline entry.
+                }
+            }
+        } else {
+            return;
+        }
     } catch {
         return;
     }
@@ -244,8 +275,16 @@ async function loadConfirmedCanvasBaselines() {
     }
 }
 
-async function persistConfirmedCanvasBaselines() {
-    await localForageStorageForScope(getActiveUserScope()).setItem(confirmedCanvasBaselineKey, JSON.stringify([...acknowledgedProjects.values()]));
+async function persistConfirmedCanvasBaselines(changedIds?: readonly string[]) {
+    const storage = localForageStorageForScope(getActiveUserScope());
+    const idsToPersist = changedIds ? [...new Set(changedIds)] : [...acknowledgedProjects.keys()];
+    await Promise.all(
+        idsToPersist.map((id) => {
+            const project = acknowledgedProjects.get(id);
+            return project ? storage.setItem(confirmedCanvasBaselineItemKey(id), JSON.stringify(project)) : storage.removeItem(confirmedCanvasBaselineItemKey(id));
+        }),
+    );
+    await storage.setItem(confirmedCanvasBaselineKey, JSON.stringify({ v: 2, ids: [...acknowledgedProjects.keys()] }));
 }
 
 function rebaseCanvas(baseline: CanvasProject | undefined, remote: CanvasProject, local: CanvasProject) {
@@ -396,7 +435,7 @@ export async function loadCanvasProjectForEditing(id: string, options: { onLoad?
             acknowledgedProjects.set(id, { ...remote, remoteContentHash: hash });
             verifiedProjects.add(id);
             await flushCanvasStorePersistence();
-            await persistConfirmedCanvasBaselines();
+            await persistConfirmedCanvasBaselines([id]);
             useSyncProgressStore.getState().setProjectProgress(id, { phase: "pending", cloudRevision: remote.revision, pendingChanges: 1, message: "保留本地未确认操作，等待自动重放" });
             scheduleRemoteUserDataSync();
             return merged;
@@ -410,7 +449,7 @@ export async function loadCanvasProjectForEditing(id: string, options: { onLoad?
         verifiedProjects.add(id);
         useCanvasStore.setState((state) => ({ projects: local ? state.projects.map((item) => (item.id === id ? project : item)) : [...state.projects, project] }));
         await flushCanvasStorePersistence();
-        await persistConfirmedCanvasBaselines();
+        await persistConfirmedCanvasBaselines([id]);
         const pending = pendingCanvasMutations.has(id) || !sameCanvasContent(remote, project);
         useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", cloudRevision: project.revision, pendingChanges: pending ? 1 : 0, message: pending ? "云端更新已合并，保留本地未确认操作" : "已确认云端画布基线" });
         if (pending) scheduleRemoteUserDataSync();
@@ -500,7 +539,7 @@ export async function refreshCanvasAfterAgent(id: string, source: "sync" | "agen
         verifiedProjects.add(id);
         useCanvasStore.setState((state) => ({ projects: [...state.projects.filter((candidate) => candidate.id !== id), projected] }));
         await flushCanvasStorePersistence();
-        await persistConfirmedCanvasBaselines();
+        await persistConfirmedCanvasBaselines([id]);
         const pending = !sameCanvasContent(project, projected);
         useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", message: pending ? "Agent 结果已合并，本地修改等待保存" : "已同步 Agent 画布结果" });
         if (pending) scheduleRemoteUserDataSync();
@@ -547,7 +586,7 @@ export async function applyAgentCanvasPatches(id: string, patches: AgentCanvasPa
         verifiedProjects.add(id);
         if (projected === current) return current;
         useCanvasStore.setState((state) => ({ projects: state.projects.map((project) => (project.id === id ? projected : project)) }));
-        await persistConfirmedCanvasBaselines();
+        await persistConfirmedCanvasBaselines([id]);
         // Zustand persistence already coalesces store writes behind a short timer.
         // Agent output can arrive in bursts; waiting here would serialize every
         // patch batch behind a full-canvas IndexedDB write and compete with paint.
@@ -1508,7 +1547,7 @@ async function reconcileCanvasLocalEdits(id: string, rejected?: PendingCanvasMut
     await flushCanvasStorePersistence();
     ensureSession();
     acknowledgedProjects.set(id, acknowledged);
-    await persistConfirmedCanvasBaselines();
+    await persistConfirmedCanvasBaselines([id]);
     ensureSession();
     verifiedProjects.add(id);
     unbasedProjects.delete(id);
@@ -1641,7 +1680,8 @@ async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, 
 }
 
 function reportMissingResources(project: CanvasProject, missing: MissingCanvasResource[], details?: Record<string, unknown>) {
-    const notice = missingResourceNotice(project, missing);
+    const resolved = remainingMissingResources(project, missing);
+    const notice = missingResourceNotice(project, resolved.length ? resolved : missing);
     useSyncProgressStore.getState().setProjectProgress(project.id, { phase: "error", errorKind: "resources", missingNodeId: notice.nodeId, pendingChanges: 1, message: notice.message });
     return new ApiError(notice.message, { status: 409, code: 40902, reason: "canvas_history_resources_missing", details });
 }
@@ -1711,9 +1751,18 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
         }
     }
     const errors: unknown[] = dirtyProjects.length ? [] : [...failedAssets.values()];
-    for (const { source, editVersions } of dirtyProjects) {
+    for (const item of dirtyProjects) {
+        let { source } = item;
+        const { editVersions } = item;
         const journal = pendingCanvasMutations.get(source.id);
         if (journal?.missingResources && options.retry !== journal) {
+            const pruned = pruneMissingMediaVersions(source, journal.missingResources);
+            if (pruned !== source) {
+                source = pruned;
+                useCanvasStore.setState((state) => ({
+                    projects: state.projects.map((project) => (project.id === source.id ? pruned : project)),
+                }));
+            }
             const remaining = remainingMissingResources(source, journal.missingResources);
             // A server-only reference cannot be verified from the draft. Only an explicit save may retry it.
             if (remaining.length || !remainingMissingResources(journal.localPrepared ?? journal.prepared, journal.missingResources).length) {
@@ -1779,6 +1828,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             let preparedForMutation = localSnapshot;
             let savedRevision: number | undefined;
             let remoteSnapshot: CanvasProject | undefined;
+            let expectedRemote: CanvasProject | undefined;
             if (pendingJournal) {
                 acknowledgedEditVersions = pendingJournal.editSession === canvasEditLeases.session() ? pendingJournal.editVersions || {} : {};
                 preparedForMutation = pendingJournal.localPrepared ?? (sameCanvasContent(prepared, pendingJournal.prepared) ? current : pendingJournal.prepared);
@@ -1833,10 +1883,18 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
                     const response = await submitPendingCanvasMutation(entry);
                     if (assetSyncEpoch !== sessionEpoch) throw new Error("账号已切换，已停止旧会话保存");
                     savedRevision = Number(response.project.revision);
+                    if (base && typeof base.revision === "number" && Number.isSafeInteger(base.revision) && response.project.cleanLinearWrite && savedRevision === base.revision + 1) {
+                        expectedRemote = {
+                            ...prepared,
+                            revision: savedRevision,
+                            createdAt: response.project.createdAt ?? prepared.createdAt,
+                            updatedAt: response.project.updatedAt ?? prepared.updatedAt,
+                        };
+                    }
                 }
             }
             if (!remoteSnapshot && !Number.isSafeInteger(savedRevision)) throw new Error("服务端未返回有效画布版本");
-            const remote = remoteSnapshot ?? (await restoreRemoteTextNodeContents((await getRemoteCanvasProject(source.id)).project));
+            const remote = remoteSnapshot ?? (await restoreRemoteTextNodeContents((await getRemoteCanvasProject(source.id, expectedRemote)).project));
             const remoteHash = await canvasContentHash(remote);
             requireCurrentSession();
             const latest = useCanvasStore.getState().openProject(source.id);
@@ -1856,7 +1914,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             requireCurrentSession();
             acknowledgedProjects.set(source.id, acknowledged);
             verifiedProjects.add(source.id);
-            await persistConfirmedCanvasBaselines();
+            await persistConfirmedCanvasBaselines([source.id]);
             requireCurrentSession();
             pendingCanvasMutations.delete(source.id);
             await persistPendingCanvasMutationJournal();

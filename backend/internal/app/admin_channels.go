@@ -19,13 +19,17 @@ func (s *Service) PublicSystemChannels() ([]PublicModelChannel, error) {
 	if err != nil {
 		return nil, err
 	}
+	channelIDs := make([]string, len(channels))
+	for i, ch := range channels {
+		channelIDs[i] = ch.ID
+	}
+	modelsByChannel, err := s.repo.ChannelModelsByChannelIDs(channelIDs, false)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]PublicModelChannel, 0, len(channels))
 	for _, channel := range channels {
-		items, itemErr := s.repo.ChannelModels(channel.ID, false)
-		if itemErr != nil {
-			return nil, itemErr
-		}
-		result = append(result, publicChannel(channel, false, items))
+		result = append(result, publicChannel(channel, false, modelsByChannel[channel.ID]))
 	}
 	return result, nil
 }
@@ -61,17 +65,20 @@ func (s *Service) AdminSystemChannelPage(actor *model.User, query AdminListQuery
 	if err != nil {
 		return nil, err
 	}
+	channelIDs := make([]string, len(channels))
+	for i, ch := range channels {
+		channelIDs[i] = ch.ID
+	}
+	modelsByChannel, err := s.repo.ChannelModelsByChannelIDs(channelIDs, true)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]PublicModelChannel, 0, len(channels))
 	for _, channel := range channels {
-		items, itemErr := s.repo.ChannelModels(channel.ID, true)
-		if itemErr != nil {
-			return nil, itemErr
-		}
-		public := publicChannel(channel, true, items)
-		if err := s.decorateChannelMediaTransport(&public); err != nil {
-			return nil, err
-		}
-		result = append(result, public)
+		result = append(result, publicChannel(channel, true, modelsByChannel[channel.ID]))
+	}
+	if err := s.decorateChannelsMediaTransport(result); err != nil {
+		return nil, err
 	}
 	return &AdminChannelPage{Channels: result, Total: total, Page: page, Limit: limit}, nil
 }

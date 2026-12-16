@@ -62,6 +62,18 @@ var linghuaSchemaMigrations = []migration{
 	{version: 7, name: "linghua_external_access_tokens", checksum: "sha256:linghua-external-access-tokens-v7-20261216", apply: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.ExternalAccessToken{})
 	}},
+	{version: 8, name: "linghua_direct_upload_sessions_and_community_indexes", checksum: "sha256:linghua-direct-upload-sessions-community-indexes-v8-20261217", apply: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.DirectUploadSession{}); err != nil {
+			return err
+		}
+		if err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_linghua_community_works_public_feed ON linghua_community_works (status, category_id, position, reviewed_at, created_at)").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_linghua_community_works_user_canvas_status ON linghua_community_works (user_id, canvas_project_id, status)").Error; err != nil {
+			return err
+		}
+		return nil
+	}},
 }
 
 func MigrateLinghuaSchema(db *gorm.DB) error {

@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-folder.css";
 import React, { useEffect, useMemo, useState } from "react";
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
 import { useTranslation } from "react-i18next";

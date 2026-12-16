@@ -194,6 +194,15 @@ func (r *Repository) RetryTaskWithBilling(userID string, prepared *model.Task, o
 	var task model.Task
 	taskID := prepared.ID
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockSQLiteBillingWrite(tx); err != nil {
+			return err
+		}
+		// 统一锁顺序（Team -> Task -> BillingOrder -> CreditAccount），避免与团队转账及自动退款产生死锁。
+		if order != nil && order.TeamID != "" {
+			if _, err := New(tx).LockTeam(order.TeamID); err != nil {
+				return err
+			}
+		}
 		// 与自动退款保持任务先于账户的锁顺序；重试资格也必须在预扣前确认。
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ? AND user_id = ?", taskID, userID).Error; err != nil {
 			return err

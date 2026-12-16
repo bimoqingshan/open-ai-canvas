@@ -453,7 +453,7 @@ function CanvasViewportPage() {
             ),
         [canvasStorageScope, projectId],
     );
-    const { getHistoryCleanupContext, historyPausedRef, historyState, redoCanvas, resetHistory, undoCanvas, commitHistoryNow } = useCanvasHistory({
+    const { getHistoryCleanupContext, historyPausedRef, historyState, redoCanvas, resetHistory, syncRemoteHistory, undoCanvas, commitHistoryNow } = useCanvasHistory({
         onApplyNodeHistory: applyTransferHistory,
         onRetainNodeHistory: applyTransferHistory.retain,
         projectLoaded,
@@ -510,6 +510,7 @@ function CanvasViewportPage() {
         setViewport,
         setProjectLoaded,
         resetHistory,
+        syncRemoteHistory,
         cleanupAssetImages,
         cleanupCanvasFiles,
     });
@@ -630,10 +631,8 @@ function CanvasViewportPage() {
         setNodes((current) => refreshCanvasCharacterReferenceNodes(current, assets));
     }, [characterCardsQuery.data, projectLoaded, setNodes]);
     const canvasContext = useMemo(() => summarizeCanvasContext(nodes, selectedNodeIds, linkedProjectQuery.data?.units), [linkedProjectQuery.data?.units, nodes, selectedNodeIds]);
-    // 扩展节点（对比/图表/调色）要读自己的上游才能渲染，经 Context 下发；
-    // 取上游复用 canvas-resource-references 的实现，别在这里另写一份。必须 memo——
-    // 每帧新对象会让所有节点跟着重渲染，错题本里多条崩溃都出在画布高频更新。
-    const nodeGraphContext = useMemo<CanvasNodeGraphContextValue>(() => ({ getUpstreamNodes: (nodeId: string) => getContextResourceNodes(nodeId, nodes, connections) }), [connections, nodes]);
+    // 通过 ref 读取最新节点与连线，保持 Context 引用稳定，避免每次节点移动/编辑击穿所有节点的 React.memo。
+    const nodeGraphContext = useMemo<CanvasNodeGraphContextValue>(() => ({ getUpstreamNodes: (nodeId: string) => getContextResourceNodes(nodeId, nodesRef.current, connectionsRef.current) }), [connectionsRef, nodesRef]);
 
     const { applyGenerationTaskResult, bindGenerationTask, finishGenerationRequest, openNodeTaskDetails, resyncGenerationTaskNode, runningNodeId, setRunningNodeId, setTaskDetail, startGenerationRequest, taskDetail, taskDetailLoading, taskDetailLogs } =
         useCanvasGeneration({

@@ -4,7 +4,7 @@ import { persist } from "zustand/middleware";
 
 import { AGENT_AVATAR_STATES, DEFAULT_CANVAS_APPEARANCE, type AgentAvatarState, type CanvasAppearance } from "@/lib/canvas/agent-appearance";
 import { DEFAULT_CLASSIC_SKIN } from "@/lib/skin-themes";
-import { themePackFor } from "@/themes/registry";
+import { themeSkinFor } from "@/themes/registry";
 import { useAppearanceStore } from "./use-appearance-store";
 import { useUserStore } from "./use-user-store";
 
@@ -23,7 +23,7 @@ type AppearancePreferencesStore = {
 };
 
 export function personalSkin(skinId: string) {
-    return skinId === DEFAULT_CLASSIC_SKIN.id ? DEFAULT_CLASSIC_SKIN : themePackFor(skinId)?.skin;
+    return skinId === DEFAULT_CLASSIC_SKIN.id ? DEFAULT_CLASSIC_SKIN : themeSkinFor(skinId);
 }
 
 function normalizeCustomAvatar(value: unknown): PersonalAssistantAvatar | undefined {

@@ -37,6 +37,7 @@ func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 		var request struct {
 			LearningSquare service.LearningSquareConfig `json:"learningSquare"`
 		}
@@ -79,6 +80,7 @@ func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 		var request struct {
 			HomeCarousel service.HomeCarouselConfig `json:"homeCarousel"`
 		}

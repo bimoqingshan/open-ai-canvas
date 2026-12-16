@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	awss3 "github.com/aws/aws-sdk-go/service/s3"
+	"yingce/backend/internal/outbound"
 )
 
 const (
@@ -37,7 +38,10 @@ func rewriteDirectS3UploadURL(setting Settings, rawURL string) string {
 		return rawURL
 	}
 	baseParsed, err := url.Parse(proxyBase)
-	if err != nil || baseParsed.Scheme != "https" || baseParsed.Hostname() == "" {
+	if err != nil || baseParsed.Scheme != "https" || baseParsed.Hostname() == "" || baseParsed.User != nil || baseParsed.RawQuery != "" || baseParsed.Fragment != "" {
+		return rawURL
+	}
+	if err := outbound.ValidateOutboundHost(baseParsed.Hostname()); err != nil {
 		return rawURL
 	}
 	signedParsed, err := url.Parse(rawURL)
@@ -121,9 +125,10 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 
 	if size <= DirectUploadMinPartSize {
 		req, _ := client.PutObjectRequest(&awss3.PutObjectInput{
-			Bucket:      aws.String(setting.Bucket),
-			Key:         aws.String(key),
-			ContentType: aws.String(contentType),
+			Bucket:        aws.String(setting.Bucket),
+			Key:           aws.String(key),
+			ContentType:   aws.String(contentType),
+			ContentLength: aws.Int64(size),
 		})
 		putURL, signErr := req.Presign(ttl)
 		if signErr != nil {
@@ -161,11 +166,13 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 	partURLs := make([]string, partCount)
 	for i := 0; i < partCount; i++ {
 		partNum := int64(i + 1)
+		partLen := min(partSize, size-int64(i)*partSize)
 		req, _ := client.UploadPartRequest(&awss3.UploadPartInput{
-			Bucket:     aws.String(setting.Bucket),
-			Key:        aws.String(key),
-			UploadId:   aws.String(uploadID),
-			PartNumber: aws.Int64(partNum),
+			Bucket:        aws.String(setting.Bucket),
+			Key:           aws.String(key),
+			UploadId:      aws.String(uploadID),
+			PartNumber:    aws.Int64(partNum),
+			ContentLength: aws.Int64(partLen),
 		})
 		signedURL, signErr := req.Presign(ttl)
 		if signErr != nil {

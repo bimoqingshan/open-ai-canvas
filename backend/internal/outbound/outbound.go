@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"yingce/backend/internal/kernel"
@@ -35,8 +36,16 @@ type OutboundHeader struct {
 }
 
 var (
-	outboundTransport          = newOutboundTransport(resolveOutboundHost)
-	customRelayTransport       = newOutboundTransport(resolveCustomRelayHost)
+	outboundTransport       = newOutboundTransport(resolveOutboundHost)
+	customRelayTransport    = newOutboundTransport(resolveCustomRelayHost)
+	proxyTransportMu        sync.Mutex
+	proxyTransportCache     = make(map[string]*http.Transport)
+	proxyTransportOrder     []string
+	maxProxyTransports      = 64
+	blockedOutboundPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+	}
 	blockedCustomRelayPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("100.64.0.0/10"),
@@ -175,7 +184,7 @@ func OutboundHTTPClientWithProxy(timeout time.Duration, proxyURL string) *http.C
 	if proxyURL == "" {
 		return OutboundHTTPClient(timeout)
 	}
-	transport := newOutboundTransportWithProxy(proxyURL)
+	transport := cachedOutboundTransportWithProxy(proxyURL)
 	if transport == nil {
 		return &http.Client{Transport: rejectingTransport{err: errors.New("渠道代理地址无效")}, Timeout: timeout}
 	}
@@ -498,8 +507,60 @@ func resolveOutboundHostWithPolicy(ctx context.Context, host string, allowPrivat
 	return addresses, nil
 }
 
+func cachedOutboundTransportWithProxy(proxyURL string) *http.Transport {
+	parsed, err := ValidateProxyURL(proxyURL)
+	if err != nil || parsed == nil {
+		return nil
+	}
+	key := parsed.String()
+	proxyTransportMu.Lock()
+	if existing, ok := proxyTransportCache[key]; ok {
+		proxyTransportMu.Unlock()
+		return existing
+	}
+	proxyTransportMu.Unlock()
+
+	created := newOutboundTransportWithProxy(key)
+	if created == nil {
+		return nil
+	}
+	var evicted *http.Transport
+	proxyTransportMu.Lock()
+	if existing, ok := proxyTransportCache[key]; ok {
+		proxyTransportMu.Unlock()
+		created.CloseIdleConnections()
+		return existing
+	}
+	if len(proxyTransportCache) >= maxProxyTransports && len(proxyTransportOrder) > 0 {
+		oldest := proxyTransportOrder[0]
+		proxyTransportOrder = proxyTransportOrder[1:]
+		evicted = proxyTransportCache[oldest]
+		delete(proxyTransportCache, oldest)
+	}
+	proxyTransportCache[key] = created
+	proxyTransportOrder = append(proxyTransportOrder, key)
+	proxyTransportMu.Unlock()
+	if evicted != nil {
+		evicted.CloseIdleConnections()
+	}
+	return created
+}
+
 func blockedOutboundIP(ip net.IP) bool {
-	return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalMulticast() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalMulticast() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	address, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	address = address.Unmap()
+	for _, prefix := range blockedOutboundPrefixes {
+		if prefix.Contains(address) {
+			return true
+		}
+	}
+	return false
 }
 
 func blockedCustomRelayIP(ip net.IP) bool {

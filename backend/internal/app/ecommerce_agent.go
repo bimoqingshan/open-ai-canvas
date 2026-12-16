@@ -776,3 +776,41 @@ func (s *Service) EcommerceAgentCanvas(userID, projectID string) (*EcommerceAgen
 	}
 	return view, nil
 }
+
+func (s *Service) isActiveTaskID(id string) bool {
+	s.cancelMu.Lock()
+	defer s.cancelMu.Unlock()
+	_, ok := s.activeCancels[id]
+	return ok
+}
+
+// startEcommerceAgentRecovery 回收因进程重启或崩溃残留的 running 电商 Agent 任务，
+// 防止预扣积分永久冻结（AutoRefundableBillingOrders 仅处理 task_id != ” 的任务）。
+func (s *Service) startEcommerceAgentRecovery(ctx context.Context) {
+	startedAt := time.Now()
+	recoverRuns := func(before time.Time) {
+		runs, err := s.repo.StaleRunningEcommerceAgentRuns(before, 50)
+		if err != nil {
+			return
+		}
+		for _, run := range runs {
+			if s.isActiveTaskID(run.ID) {
+				continue
+			}
+			_, _ = s.repo.FinishEcommerceAgentRun(run.UserID, run.ID, "failed", "SERVER_RESTARTED")
+		}
+	}
+	s.runWorkerLoop(func(workerCtx context.Context) {
+		recoverRuns(startedAt)
+		ticker := time.NewTicker(2 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+				recoverRuns(time.Now().Add(-30 * time.Minute))
+			}
+		}
+	})
+}

@@ -11,7 +11,7 @@ import { formatCredits } from "@/constant/credits";
 import { announcementImageUrl, getAnnouncementFeed, markAnnouncementsRead, type AnnouncementFeed, type SystemAnnouncement } from "@/services/api/announcements";
 import { getWallet, type WalletHistoryEntry } from "@/services/api/wallet";
 import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/api/ark-portraits";
-import { settingsConfigSections, type ConfigSection, type ConfigSectionKey } from "@/pages/settings";
+import { settingsConfigSections, type ConfigSection, type ConfigSectionKey } from "@/pages/settings/config-sections";
 import { RUNNINGHUB_PLUGIN_ID } from "@/lib/plugins/builtin/workflows";
 import { userOSSSettingQuery } from "@/lib/user-oss-query";
 import { usePluginStore } from "@/stores/use-plugin-store";

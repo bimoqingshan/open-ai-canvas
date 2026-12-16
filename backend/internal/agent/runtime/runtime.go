@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -235,7 +236,9 @@ func ReadOutput(stdout io.Reader) error {
 }
 
 func BridgeCall(w http.ResponseWriter, r *http.Request, expectedToken string, handler func(context.Context, map[string]json.RawMessage) (any, error)) {
-	if r.Header.Get("Authorization") != "Bearer "+expectedToken {
+	actual := r.Header.Get("Authorization")
+	expected := "Bearer " + expectedToken
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
 		http.Error(w, `{"error":"unauthorized bridge"}`, http.StatusUnauthorized)
 		return
 	}

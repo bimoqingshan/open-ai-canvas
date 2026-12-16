@@ -103,7 +103,7 @@ func (r *Repository) DisableCanvasTransferExport(userID, id string) error {
 		if err := tx.Model(record).Updates(map[string]any{"snapshot_json": string(compact), "resources_json": "{}"}).Error; err != nil {
 			return err
 		}
-		if tx.Migrator().HasTable(&model.ResourceObjectPin{}) {
+		if hasTableCached(tx, &model.ResourceObjectPin{}) {
 			return tx.Where("owner_id = ? AND id LIKE ?", userID, id+":%").Delete(&model.ResourceObjectPin{}).Error
 		}
 		return nil
@@ -183,13 +183,13 @@ func (r *Repository) CanvasTransferMetadataBytes(userID string) (int64, error) {
 func (r *Repository) CleanupCanvasTransfers(before time.Time) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for _, entity := range []any{&model.CanvasTransferExport{}, &model.CanvasTransferImport{}} {
-			if tx.Migrator().HasTable(entity) {
+			if hasTableCached(tx, entity) {
 				if err := tx.Where("expires_at <= ?", before).Delete(entity).Error; err != nil {
 					return err
 				}
 			}
 		}
-		if tx.Migrator().HasTable(&model.ResourceObjectPin{}) {
+		if hasTableCached(tx, &model.ResourceObjectPin{}) {
 			return tx.Where("expires_at <= ?", time.Now()).Delete(&model.ResourceObjectPin{}).Error
 		}
 		return nil

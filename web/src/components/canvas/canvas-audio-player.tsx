@@ -37,8 +37,32 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         return null;
     });
 
+    const containerRef = useRef<HTMLDivElement>(null);
+    const dragAbortRef = useRef<AbortController | null>(null);
+    const [nearViewport, setNearViewport] = useState(() => typeof IntersectionObserver === "undefined");
+
     useEffect(() => {
-        if (!source.content && !source.storageKey) return;
+        if (nearViewport) return;
+        const element = containerRef.current;
+        if (!element || typeof IntersectionObserver === "undefined") {
+            setNearViewport(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                    setNearViewport(true);
+                    observer.disconnect();
+                }
+            },
+            { rootMargin: "400px" },
+        );
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [nearViewport]);
+
+    useEffect(() => {
+        if (!nearViewport || (!source.content && !source.storageKey)) return;
         if (node.metadata?.waveformVersion === 2 && node.metadata?.waveform && node.metadata.waveform.length === AUDIO_WAVEFORM_BARS) {
             setRealWaveform(node.metadata.waveform);
             return;
@@ -56,7 +80,7 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         return () => {
             cancelled = true;
         };
-    }, [node.id, node.metadata?.waveform, node.metadata?.waveformVersion, source, updateMetadata]);
+    }, [nearViewport, node.id, node.metadata?.waveform, node.metadata?.waveformVersion, source, updateMetadata]);
 
     const waveform = realWaveform || fallbackWaveform;
     const syncedDurationRef = useRef(0);
@@ -73,7 +97,14 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         updateMetadata?.(node.id, { durationMs: snapshot.durationMs });
     }, [node.id, node.metadata?.durationMs, snapshot.durationMs, updateMetadata]);
 
-    useEffect(() => () => stopCanvasAudio(node.id), [node.id]);
+    useEffect(
+        () => () => {
+            dragAbortRef.current?.abort();
+            dragAbortRef.current = null;
+            stopCanvasAudio(node.id);
+        },
+        [node.id],
+    );
 
     const stopCanvasEvent = (event: React.SyntheticEvent) => event.stopPropagation();
     const togglePlayback = () => {
@@ -84,17 +115,20 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
     const isLoading = snapshot.phase === "loading";
     const isError = snapshot.phase === "error";
 
-    // 播放状态下使用 60fps 硬件帧率驱动红色游标平滑位移，彻底消除原生 timeupdate 的 250ms 阶梯卡顿
+    // 非播放态同步静态位置与时长文案
     useEffect(() => {
-        if (!isPlaying || !durationMs) {
-            if (playheadRef.current) {
-                playheadRef.current.style.left = `calc(12px + (100% - 24px) * ${Math.min(1, Math.max(0, progress))})`;
-            }
-            if (timeDisplayRef.current) {
-                timeDisplayRef.current.textContent = `${formatAudioTime(snapshot.currentTimeMs)} / ${durationMs ? formatAudioTime(durationMs) : "00:00"}`;
-            }
-            return;
+        if (isPlaying && durationMs) return;
+        if (playheadRef.current) {
+            playheadRef.current.style.left = `calc(12px + (100% - 24px) * ${Math.min(1, Math.max(0, progress))})`;
         }
+        if (timeDisplayRef.current) {
+            timeDisplayRef.current.textContent = `${formatAudioTime(snapshot.currentTimeMs)} / ${durationMs ? formatAudioTime(durationMs) : "00:00"}`;
+        }
+    }, [durationMs, isPlaying, progress, snapshot.currentTimeMs]);
+
+    // 播放状态下使用独立 60fps rAF 驱动红色游标平滑位移，不再因 250ms timeupdate 反复销毁重建 rAF
+    useEffect(() => {
+        if (!isPlaying || !durationMs) return;
 
         let animationFrameId: number;
         const tick = () => {
@@ -128,7 +162,7 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         return () => {
             cancelAnimationFrame(animationFrameId);
         };
-    }, [isPlaying, durationMs, node.id, progress, snapshot.currentTimeMs]);
+    }, [isPlaying, durationMs, node.id]);
 
     const handleWaveformPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
         stopCanvasEvent(event);
@@ -151,25 +185,24 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         };
         computeAndSeek(event.clientX);
 
+        dragAbortRef.current?.abort();
+        const controller = new AbortController();
+        dragAbortRef.current = controller;
         const onPointerMove = (e: PointerEvent) => {
             computeAndSeek(e.clientX);
         };
-        const onPointerUp = () => {
-            window.removeEventListener("pointermove", onPointerMove);
-            window.removeEventListener("pointerup", onPointerUp);
+        const cleanup = () => {
+            controller.abort();
+            if (dragAbortRef.current === controller) dragAbortRef.current = null;
         };
-        window.addEventListener("pointermove", onPointerMove);
-        window.addEventListener("pointerup", onPointerUp);
+        window.addEventListener("pointermove", onPointerMove, { signal: controller.signal });
+        window.addEventListener("pointerup", cleanup, { once: true, signal: controller.signal });
+        window.addEventListener("pointercancel", cleanup, { once: true, signal: controller.signal });
     };
     const label = node.title || t("canvasA.audioPlayer.defaultTitle");
 
     return (
-        <div
-            role="group"
-            aria-label={t("canvasA.audioPlayer.controls", { label })}
-            className="flex h-full w-full min-w-0 flex-col justify-between p-3 select-none"
-            style={{ color: theme.node.text }}
-        >
+        <div ref={containerRef} role="group" aria-label={t("canvasA.audioPlayer.controls", { label })} className="flex h-full w-full min-w-0 flex-col justify-between p-3 select-none" style={{ color: theme.node.text }}>
             {/* 上部波形可视与进度拖拽槽 */}
             <div
                 role="slider"
@@ -196,7 +229,7 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
                             <div key={`${node.id}-${index}`} className="flex h-full flex-1 items-center justify-center max-w-[2.5px]">
                                 {hasSound ? (
                                     <span
-                                        className="w-full rounded-full transition-all duration-75"
+                                        className="w-full rounded-full"
                                         style={{
                                             height: `${Math.max(6, Math.round(height * 86))}%`,
                                             backgroundColor: isPassed ? "#ef4444" : "rgba(255, 255, 255, 0.35)",
@@ -249,13 +282,7 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
                             togglePlayback();
                         }}
                     >
-                        {isLoading ? (
-                            <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
-                        ) : isPlaying ? (
-                            <Pause className="size-3.5 fill-current" aria-hidden="true" />
-                        ) : (
-                            <Play className="ml-0.5 size-3.5 fill-current" aria-hidden="true" />
-                        )}
+                        {isLoading ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> : isPlaying ? <Pause className="size-3.5 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-3.5 fill-current" aria-hidden="true" />}
                     </button>
                 </div>
             </div>

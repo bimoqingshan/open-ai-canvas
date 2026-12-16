@@ -153,10 +153,29 @@ export function VideoNodeContent({ node, theme, viewportScale, mediaActive = fal
         };
         video.addEventListener("loadedmetadata", handleLoadedMetadata);
         handleLoadedMetadata();
-        if (!subtitleEntries.length) return () => video.removeEventListener("loadedmetadata", handleLoadedMetadata);
+        // 选中播放中的视频被平移出视口时自动暂停，释放解码器与 GPU 带宽。
+        let offscreenObserver: IntersectionObserver | null = null;
+        if (box && typeof IntersectionObserver !== "undefined") {
+            offscreenObserver = new IntersectionObserver(
+                (entries) => {
+                    if (entries.some((entry) => !entry.isIntersecting) && !video.paused && !video.ended) {
+                        video.pause();
+                    }
+                },
+                { rootMargin: "200px" },
+            );
+            offscreenObserver.observe(box);
+        }
+        if (!subtitleEntries.length) {
+            return () => {
+                offscreenObserver?.disconnect();
+                video.removeEventListener("loadedmetadata", handleLoadedMetadata);
+            };
+        }
         const handleTimeUpdate = () => setCurrentTimeMs(Math.round(video.currentTime * 1000));
         video.addEventListener("timeupdate", handleTimeUpdate);
         return () => {
+            offscreenObserver?.disconnect();
             video.removeEventListener("timeupdate", handleTimeUpdate);
             video.removeEventListener("loadedmetadata", handleLoadedMetadata);
         };
@@ -908,26 +927,46 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
     return { url: current.url, loading: current.loading, failed: Boolean(current.failed), originalWidth: current.originalWidth, originalHeight: current.originalHeight, isThumbnail: current.isThumbnail };
 }
 
+const sharedNearViewportCallbacks = new WeakMap<Element, () => void>();
+let sharedNearViewportObserver: IntersectionObserver | null = null;
+
+function getSharedNearViewportObserver(): IntersectionObserver | null {
+    if (typeof IntersectionObserver === "undefined") return null;
+    if (!sharedNearViewportObserver) {
+        sharedNearViewportObserver = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (!entry.isIntersecting) continue;
+                    const callback = sharedNearViewportCallbacks.get(entry.target);
+                    if (callback) {
+                        sharedNearViewportCallbacks.delete(entry.target);
+                        sharedNearViewportObserver?.unobserve(entry.target);
+                        callback();
+                    }
+                }
+            },
+            { rootMargin: "600px" },
+        );
+    }
+    return sharedNearViewportObserver;
+}
+
 export function useNearViewport(ref: RefObject<Element | null>, enabled = true) {
     const [nearViewport, setNearViewport] = useState(false);
     useEffect(() => {
         if (!enabled || nearViewport) return;
         const element = ref.current;
-        if (!element || typeof IntersectionObserver === "undefined") {
+        const observer = getSharedNearViewportObserver();
+        if (!element || !observer) {
             setNearViewport(true);
             return;
         }
-        const observer = new IntersectionObserver(
-            (entries) => {
-                if (entries.some((entry) => entry.isIntersecting)) {
-                    setNearViewport(true);
-                    observer.disconnect();
-                }
-            },
-            { rootMargin: "600px" },
-        );
+        sharedNearViewportCallbacks.set(element, () => setNearViewport(true));
         observer.observe(element);
-        return () => observer.disconnect();
+        return () => {
+            sharedNearViewportCallbacks.delete(element);
+            observer.unobserve(element);
+        };
     }, [enabled, nearViewport, ref]);
     return nearViewport;
 }

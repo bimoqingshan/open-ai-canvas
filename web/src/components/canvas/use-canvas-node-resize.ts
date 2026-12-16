@@ -34,7 +34,24 @@ export function useCanvasNodeResize(node: CanvasNodeData, scale: number, minimum
             ratio: shouldKeepAspectRatio(node) ? (node.metadata?.naturalWidth || node.width) / (node.metadata?.naturalHeight || node.height || 1) : undefined,
         };
         const listeners = new AbortController();
+        let pendingSize: { width: number; height: number; position?: Position } | null = null;
+        let rafId: number | null = null;
+        const flushPending = () => {
+            if (rafId !== null) {
+                cancelAnimationFrame(rafId);
+                rafId = null;
+            }
+            if (!pendingSize) return;
+            const next = pendingSize;
+            pendingSize = null;
+            latest.current(node.id, next.width, next.height, next.position);
+        };
         const stop = () => {
+            if (rafId !== null) {
+                cancelAnimationFrame(rafId);
+                rafId = null;
+            }
+            pendingSize = null;
             listeners.abort();
             if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer);
             dispose.current = null;
@@ -42,8 +59,10 @@ export function useCanvasNodeResize(node: CanvasNodeData, scale: number, minimum
         const move = (next: globalThis.PointerEvent) => {
             if (next.pointerId !== pointer || (previous.x === next.clientX && previous.y === next.clientY)) return;
             previous = { x: next.clientX, y: next.clientY };
-            const size = solveNodeResize(snapshot, { x: (next.clientX - origin.x) / scale, y: (next.clientY - origin.y) / scale });
-            latest.current(node.id, size.width, size.height, size.position);
+            pendingSize = solveNodeResize(snapshot, { x: (next.clientX - origin.x) / scale, y: (next.clientY - origin.y) / scale });
+            if (rafId === null) {
+                rafId = requestAnimationFrame(flushPending);
+            }
         };
         target.setPointerCapture(pointer);
         target.addEventListener("pointermove", move, { signal: listeners.signal });
@@ -53,6 +72,7 @@ export function useCanvasNodeResize(node: CanvasNodeData, scale: number, minimum
                 if (next.pointerId !== pointer) return;
                 try {
                     move(next);
+                    flushPending();
                 } finally {
                     stop();
                 }

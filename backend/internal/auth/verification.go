@@ -203,8 +203,8 @@ func (s *Service) StartVerification(ctx context.Context, actor *model.User, req 
 	}
 	if phone != "" {
 		if err := s.sms.SendCode(ctx, req.Purpose, phone, smsCode); err != nil {
-			if req.Purpose == passwordResetPurpose {
-				// Keep the public response identical to an ineligible account. The ticket stays unusable.
+			if req.Purpose == passwordResetPurpose || req.Purpose == "login" {
+				// Keep the public response identical to an ineligible account to avoid phone enumeration.
 				return ticket, nil
 			}
 			return nil, err

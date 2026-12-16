@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -11,20 +12,38 @@ import (
 //go:embed external_cli_script.mjs
 var externalCLIScriptTemplate string
 
+func sanitizeExternalOrigin(origin string, fallback string) string {
+	clean := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if clean == "" || strings.ContainsAny(clean, " \t\r\n'\"`$\\;|&<>") {
+		return fallback
+	}
+	if !strings.HasPrefix(clean, "http://") && !strings.HasPrefix(clean, "https://") {
+		return fallback
+	}
+	return clean
+}
+
+func sanitizeExternalBrand(brandName string) string {
+	clean := strings.TrimSpace(brandName)
+	clean = strings.NewReplacer("\r", "", "\n", "", "\"", "", "'", "", "`", "", "$", "", "\\", "").Replace(clean)
+	if clean == "" {
+		return "LingHuaTV"
+	}
+	return clean
+}
+
 func renderExternalCLIScript(origin string) []byte {
-	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
-	rendered := strings.ReplaceAll(externalCLIScriptTemplate, "__LINGHUA_DEFAULT_ORIGIN__", cleanOrigin)
+	cleanOrigin := sanitizeExternalOrigin(origin, "")
+	encoded, _ := json.Marshal(cleanOrigin)
+	// external_cli_script.mjs 中占位符位于双引号内，去掉首尾引号后即合法 JS 字符串转义内容。
+	escaped := strings.TrimSuffix(strings.TrimPrefix(string(encoded), `"`), `"`)
+	rendered := strings.ReplaceAll(externalCLIScriptTemplate, "__LINGHUA_DEFAULT_ORIGIN__", escaped)
 	return []byte(rendered)
 }
 
 func renderExternalInstallSh(origin string, brandName string) string {
-	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
-	if cleanOrigin == "" {
-		cleanOrigin = "http://localhost:3000"
-	}
-	if strings.TrimSpace(brandName) == "" {
-		brandName = "LingHuaTV"
-	}
+	cleanOrigin := sanitizeExternalOrigin(origin, "http://localhost:3000")
+	brandName = sanitizeExternalBrand(brandName)
 	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 
@@ -82,13 +101,8 @@ echo "  linghua whoami"
 }
 
 func renderExternalInstallPs1(origin string, brandName string) string {
-	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
-	if cleanOrigin == "" {
-		cleanOrigin = "http://localhost:3000"
-	}
-	if strings.TrimSpace(brandName) == "" {
-		brandName = "LingHuaTV"
-	}
+	cleanOrigin := sanitizeExternalOrigin(origin, "http://localhost:3000")
+	brandName = sanitizeExternalBrand(brandName)
 	return fmt.Sprintf(`$ErrorActionPreference = "Stop"
 $Origin = if ($env:LINGHUA_URL) { $env:LINGHUA_URL.TrimEnd('/') } else { "%s" }
 $BinDir = if ($env:LINGHUA_BIN_DIR) { $env:LINGHUA_BIN_DIR } else { Join-Path $HOME ".local\bin" }
@@ -164,7 +178,7 @@ linghua models --type text --json
 linghua models --type audio --json
 `+"```"+`
 
-Pick a model where `+"`available: true`"+` and use its `+"`modelKey`"+` (and optionally `+"`channelId`"+`).
+Pick a model where `+"`available: true`"+` and use its `+"`modelKey`"+` (and optionally `+"`channelId`"+`). Each model includes `+"`priceLabel`"+` and `+"`priceTiers`"+` (with `+"`priceCredits`"+` / `+"`inputPriceCredits`"+` / `+"`outputPriceCredits`"+` already converted to the current user's credit pricing).
 
 ### 2. Image Generation (Text-to-Image & Image-to-Image)
 
@@ -299,7 +313,7 @@ Response envelope:
 | Method | Path | Scope | Description |
 | --- | --- | --- | --- |
 | GET | `+"`/api/linghua/cli/whoami`"+` | `+"`read`"+` | Verify token, user profile, credits balance, and model counts |
-| GET | `+"`/api/linghua/cli/models?type=image|video|text|audio`"+` | `+"`read`"+` | List available models for the authenticated user |
+| GET | `+"`/api/linghua/cli/models?type=image|video|text|audio`"+` | `+"`read`"+` | List available models with credit pricing labels and per-spec price tiers |
 | POST | `+"`/api/linghua/cli/generate`"+` | `+"`generate`"+` | Create an image, video, text, or audio generation task |
 | GET | `+"`/api/linghua/cli/tasks?limit=20&activeOnly=false`"+` | `+"`read`"+` | List recent generation tasks |
 | GET | `+"`/api/linghua/cli/tasks/:id`"+` | `+"`read`"+` | Poll task status, progress, text output, and downloadable outputs |
