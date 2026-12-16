@@ -481,6 +481,7 @@ function AddNodeContextMenu({
     return (
         <SpotlightSurface
             spotlightColor={theme.toolbar.itemHover}
+            data-canvas-context-menu={direct ? "" : undefined}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}

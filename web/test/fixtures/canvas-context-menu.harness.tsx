@@ -131,7 +131,8 @@ test("长按空白打开新增浮层，松手保留，移动和第二指取消�
         await f.touch("pointerup");
         expect(f.menu()).not.toBeNull();
         expect(f.menu()!.parentElement).toBe(document.body);
-        expect(document.querySelectorAll(".canvas-context-panel")).toHaveLength(2);
+        expect(f.menu()!.classList.contains("canvas-create-context-panel")).toBe(true);
+        expect(document.querySelectorAll(".canvas-context-panel")).toHaveLength(1);
         await act(async () => document.body.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true }) as unknown as Event));
         await f.touch("pointerdown");
         await f.touch("pointermove", 125, 125);
