@@ -275,16 +275,10 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	}
 
 	uploadKey := normalizedResourceUploadKey([]string{input.IdempotencyKey})
-	if existing, lookupErr := s.resourceForUploadKey(userID, uploadKey); lookupErr != nil {
+	existing, lookupErr := s.resourceForUploadKey(userID, uploadKey)
+	if lookupErr != nil {
 		cleanupObject()
 		return nil, lookupErr
-	} else if existing != nil && existing.Status == model.ResourceStatusReady {
-		if idErr := validateResourceUploadIdentity(existing, kind, mimeType, input.Size); idErr != nil {
-			cleanupObject()
-			return nil, idErr
-		}
-		cleanupObject()
-		return existing, nil
 	}
 
 	now := time.Now()
@@ -308,7 +302,31 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
+	if existing != nil {
+		if existing.Status == model.ResourceStatusPending {
+			cleanupObject()
+			return nil, resourceUploadInProgress()
+		}
+		if idErr := validateResourceUploadIdentity(existing, kind, mimeType, input.Size); idErr != nil {
+			cleanupObject()
+			return nil, idErr
+		}
+		if existing.Status == model.ResourceStatusReady {
+			cleanupObject()
+			return existing, nil
+		}
+		// 复用历史失败记录的 ID 与 upload_key，原地切回 ready，避免触发 idx_resources_user_upload_key 冲突。
+		resource.ID = existing.ID
+		resource.CreatedAt = existing.CreatedAt
+		resource.Error = ""
+	}
 	if err := s.saveResourceWithinStorageLimit(&resource, reservationID); err != nil {
+		if raced, raceErr := s.resourceForUploadKey(userID, uploadKey); raceErr == nil && raced != nil && raced.Status == model.ResourceStatusReady {
+			if idErr := validateResourceUploadIdentity(raced, kind, mimeType, input.Size); idErr == nil {
+				cleanupObject()
+				return raced, nil
+			}
+		}
 		cleanupObject()
 		return nil, err
 	}

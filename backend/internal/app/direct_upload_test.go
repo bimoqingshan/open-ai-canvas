@@ -1,6 +1,11 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -9,6 +14,7 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+	"yingce/backend/internal/storage"
 )
 
 func TestReserveUploadSessionSeparatesCommunityWorkVideoLimitAndAntiAbuse(t *testing.T) {
@@ -147,5 +153,145 @@ func TestReserveUploadSessionSeparatesCommunityWorkVideoLimitAndAntiAbuse(t *tes
 		DurationMs:      45_000,
 	}, expires, 32); err == nil {
 		t.Fatal("expected community video upload for canvas with pending work to fail")
+	}
+}
+
+func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.StorageLocation{},
+		&model.UserOSSSetting{},
+		&model.Resource{},
+		&model.UploadReservation{},
+		&model.UserDailyUploadUsage{},
+		&model.UserStorageGrant{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+
+	// 1x1 PNG bytes so mimetype detects image/png cleanly.
+	pngPayload := []byte{
+		0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+	}
+	deletedKeys := 0
+	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.Header().Set("Content-Length", strconv.Itoa(len(pngPayload)))
+			w.Header().Set("ETag", `"direct-etag-1"`)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			w.Header().Set("Content-Length", strconv.Itoa(len(pngPayload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(pngPayload)
+		case http.MethodDelete:
+			deletedKeys++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	defer s3Server.Close()
+
+	ossCfg := storage.Settings{
+		Enabled:         true,
+		Provider:        "s3",
+		Region:          "cn-nb2",
+		Endpoint:        s3Server.URL,
+		Bucket:          "linghua",
+		AccessKeyID:     "ak",
+		AccessKeySecret: "sk",
+		PathStyle:       true,
+	}
+	encodedOSS, err := json.Marshal(ossCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.StorageLocation{
+		ID:        "loc-1",
+		Scope:     "platform",
+		Provider:  "s3",
+		ValueJSON: string(encodedOSS),
+		Active:    true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	userID := "retry-user-1"
+	idemKey := "local-file-retry-key"
+	uploadKey := normalizedResourceUploadKey([]string{idemKey})
+	// 先制造一条历史失败记录（占用 (user_id, upload_key) 唯一约束）。
+	failedRow := &model.Resource{
+		ID:               "res-failed-old",
+		UserID:           userID,
+		Kind:             "image",
+		Status:           model.ResourceStatusFailed,
+		Provider:         "s3",
+		Endpoint:         s3Server.URL,
+		Bucket:           "linghua",
+		StorageSettingID: "loc-1",
+		ObjectKey:        "old/failed.png",
+		MimeType:         "image/png",
+		Size:             int64(len(pngPayload)),
+		UploadKey:        uploadKey,
+		Error:            "SignatureDoesNotMatch",
+	}
+	if err := db.Create(failedRow).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.ReserveChunkUploadSession(userID, "sess-direct-retry", int64(len(pngPayload)), time.Now().Add(time.Hour), 32); err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-retry", DirectS3CompleteInput{
+		FileName:         "retry.png",
+		Kind:             "image",
+		MimeType:         "image/png",
+		Size:             int64(len(pngPayload)),
+		IdempotencyKey:   idemKey,
+		Purpose:          UploadPurposeResource,
+		StorageSettingID: "loc-1",
+		Provider:         "s3",
+		Endpoint:         s3Server.URL,
+		Bucket:           "linghua",
+		ObjectKey:        "new/retry.png",
+		Multipart:        false,
+	})
+	if err != nil {
+		t.Fatalf("expected direct retry over failed upload_key to succeed, got: %v", err)
+	}
+	if res.ID != failedRow.ID || res.Status != model.ResourceStatusReady || res.Error != "" || res.ObjectKey != "new/retry.png" {
+		t.Fatalf("unexpected recovered resource: %+v", res)
+	}
+
+	// 再次用相同幂等键提交应直接复用已就绪记录并清理重复对象。
+	if err := svc.ReserveChunkUploadSession(userID, "sess-direct-dup", int64(len(pngPayload)), time.Now().Add(time.Hour), 32); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-dup", DirectS3CompleteInput{
+		FileName:         "retry.png",
+		Kind:             "image",
+		MimeType:         "image/png",
+		Size:             int64(len(pngPayload)),
+		IdempotencyKey:   idemKey,
+		Purpose:          UploadPurposeResource,
+		StorageSettingID: "loc-1",
+		Provider:         "s3",
+		Endpoint:         s3Server.URL,
+		Bucket:           "linghua",
+		ObjectKey:        "new/dup.png",
+		Multipart:        false,
+	})
+	if err != nil || res2.ID != failedRow.ID || deletedKeys != 1 {
+		t.Fatalf("duplicate ready retry res2=%+v deletedKeys=%d err=%v", res2, deletedKeys, err)
 	}
 }
