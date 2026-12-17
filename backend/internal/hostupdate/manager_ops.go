@@ -4,8 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -100,7 +102,70 @@ func (m *Manager) currentVersion() (string, error) {
 	return version, nil
 }
 
-func (m *Manager) prepareTargetCompose(targetVersion string, sources Sources) (string, error) {
+func parseReleasePublicKey(raw string) (ed25519.PublicKey, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if decoded, err := hex.DecodeString(trimmed); err == nil && len(decoded) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(decoded), nil
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(decoded) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(decoded), nil
+	}
+	return nil, errors.New("CANVAS_UPDATER_RELEASE_PUBLIC_KEY 格式无效（需 32 字节 Ed25519 hex 或 base64 公钥）")
+}
+
+func parseReleaseSignature(raw []byte) ([]byte, error) {
+	if len(raw) == ed25519.SignatureSize {
+		return raw, nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if decoded, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(decoded) == ed25519.SignatureSize {
+		return decoded, nil
+	}
+	if decoded, err := hex.DecodeString(trimmed); err == nil && len(decoded) == ed25519.SignatureSize {
+		return decoded, nil
+	}
+	return nil, errors.New("发布校验清单签名格式无效")
+}
+
+// loadVerifiedReleaseChecksums 下载并验签目标版本的 SHA256SUMS 清单：
+// 1. 若配置了 Ed25519 公钥，强制下载 SHA256SUMS.sig 并完成离线验签；
+// 2. 未配置公钥时，禁止通过不可信第三方代理（gh_proxy）无验签执行宿主机 root 更新（除非显式开启 AllowUnsignedMirror）。
+func (m *Manager) loadVerifiedReleaseChecksums(targetVersion string, sources Sources) ([]byte, error) {
+	pubKey, err := parseReleasePublicKey(m.config.ReleasePublicKey)
+	if err != nil {
+		return nil, err
+	}
+	if pubKey == nil && sources.GitHubSource == "gh_proxy" && m.config.RequireSignedMirror {
+		return nil, errors.New("未配置发布验签公钥（CANVAS_UPDATER_RELEASE_PUBLIC_KEY），已拒绝通过第三方镜像 gh-proxy.com 执行无签名宿主机更新")
+	}
+	baseURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/", m.config.Repository, targetVersion)
+	checksums, err := m.downloadReleaseAsset(baseURL+"SHA256SUMS", 1<<20, sources)
+	if err != nil {
+		if pubKey == nil && !m.config.SelfUpdate {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("下载目标版本校验清单：%w", err)
+	}
+	if pubKey != nil {
+		rawSig, sigErr := m.downloadReleaseAsset(baseURL+"SHA256SUMS.sig", 4<<10, sources)
+		if sigErr != nil {
+			return nil, fmt.Errorf("下载发布校验清单签名失败：%w", sigErr)
+		}
+		sig, parseErr := parseReleaseSignature(rawSig)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if !ed25519.Verify(pubKey, checksums, sig) {
+			return nil, errors.New("发布校验清单 Ed25519 签名验证失败，已中止更新")
+		}
+	}
+	return checksums, nil
+}
+
+func (m *Manager) prepareTargetCompose(targetVersion string, sources Sources, checksums []byte) (string, error) {
 	url := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", m.config.Repository, targetVersion, m.config.ComposeFile)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -118,6 +183,21 @@ func (m *Manager) prepareTargetCompose(targetVersion string, sources Sources) (s
 	}
 	if len(data) > 2<<20 {
 		return "", errors.New("目标 Compose 文件超过允许大小")
+	}
+	if len(checksums) > 0 {
+		expected, checkErr := releaseChecksum(checksums, filepath.Base(m.config.ComposeFile))
+		if checkErr != nil && filepath.Base(m.config.ComposeFile) != m.config.ComposeFile {
+			expected, checkErr = releaseChecksum(checksums, m.config.ComposeFile)
+		}
+		if checkErr == nil {
+			hash := sha256.Sum256(data)
+			actual := hex.EncodeToString(hash[:])
+			if actual != expected {
+				return "", fmt.Errorf("目标 Compose SHA256 校验失败：期望 %s，实际 %s", expected, actual)
+			}
+		} else if strings.TrimSpace(m.config.ReleasePublicKey) != "" || (sources.GitHubSource == "gh_proxy" && m.config.RequireSignedMirror) {
+			return "", fmt.Errorf("发布校验清单缺少 %s 的摘要记录，已拒绝执行未校验 Compose", m.config.ComposeFile)
+		}
 	}
 	path := filepath.Join(m.config.StateDir, "compose-"+strings.TrimPrefix(targetVersion, "v")+".next.yml")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -177,7 +257,7 @@ func checkWritableDirectory(directory string) error {
 	return nil
 }
 
-func (m *Manager) prepareUpdaterBinary(targetVersion string, sources Sources) (string, error) {
+func (m *Manager) prepareUpdaterBinary(targetVersion string, sources Sources, checksums []byte) (string, error) {
 	if !m.config.SelfUpdate {
 		return "", nil
 	}
@@ -189,9 +269,12 @@ func (m *Manager) prepareUpdaterBinary(targetVersion string, sources Sources) (s
 	}
 	baseURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/", m.config.Repository, targetVersion)
 	asset := "open-ai-canvas-host-updater-linux-" + runtime.GOARCH
-	checksums, err := m.downloadReleaseAsset(baseURL+"SHA256SUMS", 1<<20, sources)
-	if err != nil {
-		return "", fmt.Errorf("下载 Host Updater 校验清单：%w", err)
+	if len(checksums) == 0 {
+		var err error
+		checksums, err = m.loadVerifiedReleaseChecksums(targetVersion, sources)
+		if err != nil {
+			return "", err
+		}
 	}
 	expected, err := releaseChecksum(checksums, asset)
 	if err != nil {
@@ -360,9 +443,22 @@ func (m *Manager) writeComposeEnvOverride(images deploymentImages) (string, erro
 }
 
 func (m *Manager) verifyImages(images deploymentImages) (deploymentImages, error) {
-	refs := []string{images.backend, images.web, images.agent}
-	digests := make([]string, 0, len(refs))
-	for _, image := range refs {
+	return m.verifyImagesWithChecksums(images, nil)
+}
+
+func (m *Manager) verifyImagesWithChecksums(images deploymentImages, checksums []byte) (deploymentImages, error) {
+	type imageEntry struct {
+		name string
+		ref  string
+	}
+	entries := []imageEntry{
+		{name: "backend", ref: images.backend},
+		{name: "web", ref: images.web},
+		{name: "yingce-agent", ref: images.agent},
+	}
+	digests := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		image := entry.ref
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		var output bytes.Buffer
 		var stderr bytes.Buffer
@@ -377,18 +473,27 @@ func (m *Manager) verifyImages(images deploymentImages) (deploymentImages, error
 		}
 		repository := strings.Split(image, ":")[0]
 		var digest string
+		var actualHex string
 		for _, candidate := range repositoryDigests {
 			if strings.HasPrefix(candidate, repository+"@sha256:") {
-				decoded, err := hex.DecodeString(strings.TrimPrefix(candidate, repository+"@sha256:"))
+				hexPart := strings.TrimPrefix(candidate, repository+"@sha256:")
+				decoded, err := hex.DecodeString(hexPart)
 				if err != nil || len(decoded) != sha256.Size {
 					continue
 				}
 				digest = candidate
+				actualHex = strings.ToLower(hexPart)
 				break
 			}
 		}
 		if digest == "" {
 			return deploymentImages{}, fmt.Errorf("目标镜像 %s 未包含仓库摘要", image)
+		}
+		if len(checksums) > 0 {
+			expectedHex, checkErr := releaseChecksum(checksums, entry.name+".image.digest")
+			if checkErr == nil && actualHex != expectedHex {
+				return deploymentImages{}, fmt.Errorf("目标镜像 %s 摘要校验失败：期望 sha256:%s，实际 sha256:%s", entry.name, expectedHex, actualHex)
+			}
 		}
 		digests = append(digests, digest)
 	}
@@ -416,7 +521,9 @@ func ensureAgentToken(path string) error {
 	if err != nil {
 		return err
 	}
-	if len(strings.TrimSpace(values["YINGCE_AGENT_TOKEN"])) >= 32 {
+	agentToken := strings.TrimSpace(values["YINGCE_AGENT_TOKEN"])
+	updaterToken := strings.TrimSpace(values["CANVAS_UPDATER_TOKEN"])
+	if len(agentToken) >= 32 && (updaterToken == "" || agentToken != updaterToken) {
 		return nil
 	}
 	token := make([]byte, 32)
@@ -580,9 +687,15 @@ func (m *Manager) restoreDatabase(backup Backup) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.config.StepTimeout)
 	defer cancel()
 	args := []string{"compose", "--project-name", composeProjectName(m.config.InstallDir), "--env-file", m.envPath(), "-f", m.composePath(), "exec", "-T", "postgres", "pg_restore", "-U", postgresUser, "-d", postgresDB, "--no-owner", "--no-privileges"}
+	environment := []string{"CANVAS_IMAGE_TAG=" + strings.TrimPrefix(backup.Version, "v")}
+	for _, key := range []string{"CANVAS_BACKEND_IMAGE", "CANVAS_WEB_IMAGE", "CANVAS_YINGCE_AGENT_IMAGE"} {
+		if value := values[key]; value != "" {
+			environment = append(environment, key+"="+value)
+		}
+	}
 	var stderr bytes.Buffer
 	command := execCommandWithInput{runner: m.runner, input: reader}
-	if err := command.Run(ctx, "docker", args, []string{"CANVAS_IMAGE_TAG=" + strings.TrimPrefix(backup.Version, "v")}, io.Discard, &stderr); err != nil {
+	if err := command.Run(ctx, "docker", args, environment, io.Discard, &stderr); err != nil {
 		if detail := strings.TrimSpace(stderr.String()); detail != "" {
 			return fmt.Errorf("恢复 PostgreSQL：%s：%w", detail, err)
 		}
@@ -780,8 +893,13 @@ func (m *Manager) checkHealthOnce(healthURL, targetVersion string) error {
 	if payload.Code != 0 {
 		return errors.New("健康接口业务状态异常")
 	}
-	if IsReleaseVersion(targetVersion) && payload.Data.Build.Version != "" && CompareVersions(payload.Data.Build.Version, targetVersion) != 0 {
-		return fmt.Errorf("运行版本仍为 %s，期望 %s", payload.Data.Build.Version, targetVersion)
+	if IsReleaseVersion(targetVersion) {
+		if strings.TrimSpace(payload.Data.Build.Version) == "" {
+			return fmt.Errorf("健康接口未返回运行版本号，期望 %s", targetVersion)
+		}
+		if CompareVersions(payload.Data.Build.Version, targetVersion) != 0 {
+			return fmt.Errorf("运行版本仍为 %s，期望 %s", payload.Data.Build.Version, targetVersion)
+		}
 	}
 	return nil
 }

@@ -187,7 +187,7 @@ async function getOrDownloadResourceBlob(storageKey: string, target: ResourceCac
         const downloaded = await getResourceBlob(storageKey);
         if (!downloaded || !isCurrent(target, generation)) return null;
         rememberBlob(target.key, downloaded);
-        await enqueuePersist(target, downloaded, generation);
+        void enqueuePersist(target, downloaded, generation);
         return isCurrent(target, generation) ? downloaded : null;
     }).finally(() => {
         if (blobInFlight.get(target.key) === task) blobInFlight.delete(target.key);
@@ -214,19 +214,28 @@ function enqueuePersist(target: ResourceCacheMeta, blob: Blob, generation: numbe
 
 async function persistBlob(target: ResourceCacheMeta, blob: Blob) {
     if (blob.size > (await cacheBudget())) return;
+    const previous = await metaStore.getItem<ResourceCacheMeta>(target.key);
     await evictFor(blob.size, target.key);
     const write = async () => {
         await blobStore.setItem(target.key, blob);
         await metaStore.setItem(target.key, { ...target, size: blob.size, mimeType: blob.type || target.mimeType, lastAccessedAt: Date.now() });
     };
+    const recordStats = () => {
+        if (!cacheStats) return;
+        const previousSize = Math.max(0, previous?.size || 0);
+        cacheStats = {
+            count: previous ? cacheStats.count : cacheStats.count + 1,
+            bytes: Math.max(0, cacheStats.bytes - previousSize + blob.size),
+        };
+    };
     try {
         await write();
-        cacheStats = null;
+        recordStats();
     } catch (firstError) {
         await evictFor(blob.size, target.key, true);
         try {
             await write();
-            cacheStats = null;
+            recordStats();
         } catch (retryError) {
             const cleanupResults = await Promise.allSettled([blobStore.removeItem(target.key), metaStore.removeItem(target.key)]);
             const cleanupError = cleanupResults.find((result): result is PromiseRejectedResult => result.status === "rejected")?.reason;
@@ -276,7 +285,11 @@ let cachedBudget: { value: number; at: number } | null = null;
 
 async function evictFor(incomingBytes: number, protectedKey: string, aggressive = false) {
     const budget = aggressive ? Math.max(MIN_CACHE_BYTES, (await cacheBudget()) / 2) : await cacheBudget();
-    if (!aggressive && cacheStats && cacheStats.count < MAX_CACHE_ENTRIES && cacheStats.bytes + incomingBytes <= budget) return;
+    if (!aggressive && cacheStats && cacheStats.count < MAX_CACHE_ENTRIES && cacheStats.bytes + incomingBytes <= budget) {
+        // 用 O(1) 的 metaStore.length() 校验跨标签页或外部直接写入是否造成条数漂移；一致时免全表遍历。
+        const currentLength = typeof metaStore.length === "function" ? await metaStore.length().catch(() => -1) : -1;
+        if (currentLength === cacheStats.count) return;
+    }
     const metas: ResourceCacheMeta[] = [];
     await metaStore.iterate<ResourceCacheMeta, void>((value) => {
         if (value?.key) metas.push(value);

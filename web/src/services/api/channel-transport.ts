@@ -93,6 +93,9 @@ export function createChannelTransport(config: ChannelTransportConfig, scene?: C
             return response.data;
         } catch (error) {
             assertCurrentUserSession(snapshot);
+            if (axios.isCancel(error) || (axios.isAxiosError(error) && error.code === "ERR_CANCELED")) {
+                throw new DOMException("请求已取消", "AbortError");
+            }
             throw error;
         } finally {
             cleanup();
@@ -119,6 +122,9 @@ export function createChannelTransport(config: ChannelTransportConfig, scene?: C
                 return response.data;
             } catch (error) {
                 assertCurrentUserSession(snapshot);
+                if (axios.isCancel(error) || (axios.isAxiosError(error) && error.code === "ERR_CANCELED")) {
+                    throw new DOMException("请求已取消", "AbortError");
+                }
                 throw error;
             } finally {
                 cleanup();

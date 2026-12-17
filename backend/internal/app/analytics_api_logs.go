@@ -6,6 +6,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"maps"
 	"slices"
@@ -19,6 +20,10 @@ import (
 )
 
 func (s *Service) AdminAPICallLogs(actor *model.User, query APICallLogQuery) (*APICallLogPage, error) {
+	return s.AdminAPICallLogsContext(context.Background(), actor, query)
+}
+
+func (s *Service) AdminAPICallLogsContext(ctx context.Context, actor *model.User, query APICallLogQuery) (*APICallLogPage, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -26,7 +31,7 @@ func (s *Service) AdminAPICallLogs(actor *model.User, query APICallLogQuery) (*A
 		return nil, BadAuthRequest("请求明细类型无效")
 	}
 	filter := normalizeAnalyticsFilter(query.AnalyticsQuery)
-	logs, total, err := s.repo.QueryAPICallLogs(repository.APICallLogFilter{AnalyticsFilter: filter, RecordType: query.RecordType, Keyword: query.Keyword, Status: query.Status, Page: query.Page, Limit: query.Limit})
+	logs, total, err := s.repo.WithContext(ctx).QueryAPICallLogs(repository.APICallLogFilter{AnalyticsFilter: filter, RecordType: query.RecordType, Keyword: query.Keyword, Status: query.Status, Page: query.Page, Limit: query.Limit})
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +118,17 @@ func (s *Service) decorateAPICallLogSummaries(logs []model.ApiCallLog) error {
 	for _, channel := range channels {
 		channelNames[channel.ID] = channel.Name
 	}
-	users, err := s.repo.Users()
+	userIDs := make([]string, 0, len(logs))
+	seenUserIDs := make(map[string]struct{}, len(logs))
+	for _, log := range logs {
+		if log.UserID != "" {
+			if _, exists := seenUserIDs[log.UserID]; !exists {
+				seenUserIDs[log.UserID] = struct{}{}
+				userIDs = append(userIDs, log.UserID)
+			}
+		}
+	}
+	users, err := s.repo.AnalyticsUsersByIDs(userIDs)
 	if err != nil {
 		return err
 	}
@@ -289,7 +304,7 @@ func (s *Service) AdminAPICallLogsCSV(actor *model.User, query APICallLogQuery) 
 		if log.CostAvailable {
 			upstreamCost = strconv.FormatInt(log.EstimatedCostMicros, 10)
 		}
-		_ = writer.Write([]string{startedAt.UTC().Format(time.RFC3339), log.UserDisplayName, log.UserAccount, log.ChannelName, log.Model, log.Capability, string(log.Status), strconv.Itoa(log.PollCount), strconv.FormatInt(log.DurationMs, 10), strconv.FormatInt(log.InputTokens, 10), strconv.FormatInt(log.OutputTokens, 10), strconv.FormatInt(log.CachedTokens, 10), reservedAmount, settledAmount, billingStatus, creditCost, upstreamCost, log.Currency, log.ErrorCode, log.Error, log.ProtocolPluginID, log.ProtocolPluginName, log.ProtocolPluginVersion, log.ProtocolProviderID})
+		_ = writer.Write([]string{startedAt.UTC().Format(time.RFC3339), csvSafeCell(log.UserDisplayName), csvSafeCell(log.UserAccount), csvSafeCell(log.ChannelName), csvSafeCell(log.Model), csvSafeCell(log.Capability), string(log.Status), strconv.Itoa(log.PollCount), strconv.FormatInt(log.DurationMs, 10), strconv.FormatInt(log.InputTokens, 10), strconv.FormatInt(log.OutputTokens, 10), strconv.FormatInt(log.CachedTokens, 10), reservedAmount, settledAmount, csvSafeCell(billingStatus), creditCost, upstreamCost, csvSafeCell(log.Currency), csvSafeCell(log.ErrorCode), csvSafeCell(log.Error), csvSafeCell(log.ProtocolPluginID), csvSafeCell(log.ProtocolPluginName), csvSafeCell(log.ProtocolPluginVersion), csvSafeCell(log.ProtocolProviderID)})
 	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {
@@ -298,7 +313,25 @@ func (s *Service) AdminAPICallLogsCSV(actor *model.User, query APICallLogQuery) 
 	return buffer.Bytes(), nil
 }
 
+func csvSafeCell(value string) string {
+	if value == "" {
+		return ""
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	default:
+		return value
+	}
+}
+
+const maxAnalyticsCSVExportRows = 100_000
+
 func (s *Service) AdminAnalyticsCSV(actor *model.User, query AnalyticsQuery) ([]byte, error) {
+	return s.AdminAnalyticsCSVContext(context.Background(), actor, query)
+}
+
+func (s *Service) AdminAnalyticsCSVContext(ctx context.Context, actor *model.User, query AnalyticsQuery) ([]byte, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -314,8 +347,16 @@ func (s *Service) AdminAnalyticsCSV(actor *model.User, query AnalyticsQuery) ([]
 	}
 	billableByOrder := map[financeLogKey]firstLog{}
 	orderIDSet := map[string]struct{}{}
-	if err := s.repo.ScanAnalyticsAPICallLogs(filter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
+	exportedLogs := make([]model.ApiCallLog, 0, analyticsScanBatchSize)
+	if err := s.repo.WithContext(ctx).ScanAnalyticsAPICallLogs(filter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(exportedLogs)+len(batch) > maxAnalyticsCSVExportRows {
+			return BadAuthRequest("单次导出明细超过 100000 条上限，请缩小时间范围或筛选条件")
+		}
 		for _, entry := range batch {
+			exportedLogs = append(exportedLogs, entry)
 			if !entry.Billable || entry.BillingOrderID == "" || !isAnalyticsBillableKind(entry.RequestKind) {
 				continue
 			}
@@ -337,8 +378,11 @@ func (s *Service) AdminAnalyticsCSV(actor *model.User, query AnalyticsQuery) ([]
 			orderIDs = append(orderIDs, id)
 		}
 		for start := 0; start < len(orderIDs); start += analyticsBillingChunkLen {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			end := min(start+analyticsBillingChunkLen, len(orderIDs))
-			orders, err := s.repo.BillingOrdersByIDs(orderIDs[start:end])
+			orders, err := s.repo.WithContext(ctx).BillingOrdersByIDs(orderIDs[start:end])
 			if err != nil {
 				return nil, err
 			}
@@ -362,27 +406,22 @@ func (s *Service) AdminAnalyticsCSV(actor *model.User, query AnalyticsQuery) ([]
 	buffer.WriteString("\xEF\xBB\xBF")
 	writer := csv.NewWriter(&buffer)
 	_ = writer.Write([]string{"时间", "用户ID", "渠道ID", "任务ID", "能力", "请求阶段", "模型", "状态", "状态码", "耗时毫秒", "输入Token", "输出Token", "缓存Token", "媒体数量", "视频秒数", "收入(微积分)", "成本(微积分)", "利润(微积分)", "错误类型"})
-	if err := s.repo.ScanAnalyticsAPICallLogs(filter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
-		for _, log := range batch {
-			revenue, cost, profit := "", "", ""
-			if record, exists := records[log.ID]; exists {
-				revenue = strconv.FormatInt(record.Revenue, 10)
-				if record.Cost != nil {
-					cost = strconv.FormatInt(*record.Cost, 10)
-					profit = strconv.FormatInt(record.Revenue-*record.Cost, 10)
-				}
+	for _, log := range exportedLogs {
+		revenue, cost, profit := "", "", ""
+		if record, exists := records[log.ID]; exists {
+			revenue = strconv.FormatInt(record.Revenue, 10)
+			if record.Cost != nil {
+				cost = strconv.FormatInt(*record.Cost, 10)
+				profit = strconv.FormatInt(record.Revenue-*record.Cost, 10)
 			}
-			inputTokens, outputTokens, cachedTokens := "", "", ""
-			if log.UsageAvailable {
-				inputTokens = strconv.FormatInt(log.InputTokens, 10)
-				outputTokens = strconv.FormatInt(log.OutputTokens, 10)
-				cachedTokens = strconv.FormatInt(log.CachedTokens, 10)
-			}
-			_ = writer.Write([]string{log.CreatedAt.Format(time.RFC3339), log.UserID, log.ChannelID, log.TaskID, log.Capability, log.RequestKind, log.Model, string(log.Status), strconv.Itoa(log.StatusCode), strconv.FormatInt(log.DurationMs, 10), inputTokens, outputTokens, cachedTokens, strconv.Itoa(log.MediaCount), strconv.Itoa(log.VideoSeconds), revenue, cost, profit, classifyAPICallError(log)})
 		}
-		return nil
-	}); err != nil {
-		return nil, err
+		inputTokens, outputTokens, cachedTokens := "", "", ""
+		if log.UsageAvailable {
+			inputTokens = strconv.FormatInt(log.InputTokens, 10)
+			outputTokens = strconv.FormatInt(log.OutputTokens, 10)
+			cachedTokens = strconv.FormatInt(log.CachedTokens, 10)
+		}
+		_ = writer.Write([]string{log.CreatedAt.Format(time.RFC3339), csvSafeCell(log.UserID), csvSafeCell(log.ChannelID), csvSafeCell(log.TaskID), csvSafeCell(log.Capability), csvSafeCell(log.RequestKind), csvSafeCell(log.Model), string(log.Status), strconv.Itoa(log.StatusCode), strconv.FormatInt(log.DurationMs, 10), inputTokens, outputTokens, cachedTokens, strconv.Itoa(log.MediaCount), strconv.Itoa(log.VideoSeconds), revenue, cost, profit, csvSafeCell(classifyAPICallError(log))})
 	}
 	writer.Flush()
 	return buffer.Bytes(), writer.Error()

@@ -2,20 +2,22 @@ import { createClientUUID } from "@/lib/client-id";
 import { Tooltip } from "antd";
 import { motion, useReducedMotion } from "motion/react";
 import { Check, Eye, Pencil, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { CanvasViewport } from "@/components/canvas/canvas-viewport";
+import { applyCanvasLiveViewport } from "@/lib/canvas/canvas-live-viewport";
 import { HandIcon, ImagePlusIcon, LayersIcon, PointerIcon, RedoIcon, TextToolIcon, UndoIcon } from "@/components/ui/ecommerce-icons";
 import { resolveCanvasSelectionStrategy } from "@/lib/canvas/canvas-selection";
+import { scopedStorageKey } from "@/lib/user-scope";
 import { resourceStorageKey, resolveResourceVariantUrl, uploadResourceFile } from "@/services/api/resources";
 import type { ViewportTransform } from "@/types/canvas";
 import { arrangeCommerceBoxes } from "./canvas-arrange";
 import { CommerceArrangeMenu, type CommerceArrangeAction } from "./canvas-arrange-bar";
 import { commerceCanvasLayout } from "./canvas-layout";
-import { COMMERCE_SNAP_THRESHOLD, measureCommerceSnapScene, paintCommerceSnapGuides, snapCommerceMove, type SnapScene } from "./canvas-snap";
+import { COMMERCE_SNAP_THRESHOLD, measureCommerceSnapScene, paintCommerceSnapGuides, snapCommerceMove, type SnapGuide, type SnapScene } from "./canvas-snap";
 import { useResultNodeDrag } from "./use-result-node-drag";
 
 type CanvasLayer = { id: string; type: "text" | "image" | "result"; x: number; y: number; text?: string; resourceId?: string };
-type CanvasHistory = { past: CanvasLayer[][]; present: CanvasLayer[]; future: CanvasLayer[][] };
+type CanvasHistory = { storageKey: string; past: CanvasLayer[][]; present: CanvasLayer[]; future: CanvasLayer[][] };
 type CanvasTool = "select" | "hand" | "text";
 type GroupBounds = { x: number; y: number; width: number; height: number; frameWidth: number; frameHeight: number; inset: number };
 
@@ -42,7 +44,7 @@ function overlayPanelInset(section: HTMLElement | null) {
 
 function readLayers(storageKey: string): CanvasLayer[] {
     try {
-        const value = JSON.parse(localStorage.getItem(`ecommerce-canvas:${storageKey}`) || "[]");
+        const value = JSON.parse(localStorage.getItem(scopedStorageKey(`ecommerce-canvas:${storageKey}`)) || "[]");
         return Array.isArray(value) ? value.filter((item): item is CanvasLayer => item && typeof item.id === "string" && ["text", "image", "result"].includes(item.type) && Number.isFinite(item.x) && Number.isFinite(item.y)) : [];
     } catch {
         return [];
@@ -88,7 +90,23 @@ export function EcommerceResultCanvas({
     const uploadInput = useRef<HTMLInputElement>(null);
     const toolbarRef = useRef<HTMLDivElement>(null);
     const layerToggleRef = useRef<HTMLDivElement>(null);
-    const drag = useRef<{ id: string; pointerId: number; startX: number; startY: number; layerX: number; layerY: number; before: CanvasLayer[]; snap: SnapScene | null } | null>(null);
+    const drag = useRef<{
+        id: string;
+        pointerId: number;
+        target: HTMLElement;
+        startX: number;
+        startY: number;
+        layerX: number;
+        layerY: number;
+        x: number;
+        y: number;
+        frame: number | null;
+        before: CanvasLayer[];
+        snap: SnapScene | null;
+        guides: SnapGuide[];
+    } | null>(null);
+    const lastStorageKeyRef = useRef(storageKey);
+    const saveLayersTimerRef = useRef<number | null>(null);
     const guideLayer = useRef<HTMLDivElement>(null);
     const layout = commerceCanvasLayout(count, ratio);
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 450, y: 160, k: 0.8 });
@@ -97,33 +115,44 @@ export function EcommerceResultCanvas({
         setViewport(next);
     }, []);
     const [tool, setTool] = useState<CanvasTool>("select");
-    const [history, setHistory] = useState<CanvasHistory>(() => ({ past: [], present: readLayers(storageKey), future: [] }));
+    const [history, setHistory] = useState<CanvasHistory>(() => ({ storageKey, past: [], present: readLayers(storageKey), future: [] }));
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editingText, setEditingText] = useState("");
     const [uploading, setUploading] = useState(false);
     const [uploadError, setUploadError] = useState("");
     const [layersOpen, setLayersOpen] = useState(false);
-    const [selectionBox, setSelectionBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+    const selectionBoxRef = useRef<HTMLDivElement>(null);
+    const mountedRef = useRef(true);
     const [groupBounds, setGroupBounds] = useState<GroupBounds | null>(null);
     const [arranging, setArranging] = useState(false);
     const arrangeTimer = useRef<number | null>(null);
     const marqueeFrame = useRef<number | null>(null);
     const selectionCleanup = useRef<(() => void) | null>(null);
-    useEffect(
-        () => () => {
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
             selectionCleanup.current?.();
             if (arrangeTimer.current !== null) window.clearTimeout(arrangeTimer.current);
             if (marqueeFrame.current !== null) cancelAnimationFrame(marqueeFrame.current);
-        },
+            if (drag.current?.frame !== null && drag.current?.frame !== undefined) cancelAnimationFrame(drag.current.frame);
+        };
+    }, []);
+    const commit = useCallback(
+        (nextOrUpdater: CanvasLayer[] | ((present: CanvasLayer[]) => CanvasLayer[])) =>
+            setHistory((current) => {
+                const next = typeof nextOrUpdater === "function" ? nextOrUpdater(current.present) : nextOrUpdater;
+                return { storageKey: current.storageKey, past: [...current.past.slice(-39), current.present], present: next, future: [] };
+            }),
         [],
     );
-    const commit = useCallback((next: CanvasLayer[]) => setHistory((current) => ({ past: [...current.past.slice(-39), current.present], present: next, future: [] })), []);
+    const resultPositions = useMemo(() => history.present.filter((item) => item.type === "result"), [history.present]);
     const resultDrag = useResultNodeDrag({
         content,
         root,
         enabled: tool === "select",
-        positions: history.present.filter((item) => item.type === "result"),
+        positions: resultPositions,
         selected: selectedResults,
         onSelect: (ids) => {
             setSelectedId(null);
@@ -131,7 +160,7 @@ export function EcommerceResultCanvas({
         },
         onCommit: (positions) => {
             const moved = new Set(positions.map((item) => item.id));
-            commit([...history.present.filter((item) => item.type !== "result" || !moved.has(item.id)), ...positions.map((item) => ({ ...item, type: "result" as const }))]);
+            commit((present) => [...present.filter((item) => item.type !== "result" || !moved.has(item.id)), ...positions.map((item) => ({ ...item, type: "result" as const }))]);
         },
     });
     useLayoutEffect(() => {
@@ -158,15 +187,51 @@ export function EcommerceResultCanvas({
         if (outline) outline.style.translate = "";
         setGroupBounds({ x: left - frame.left, y: top - frame.top, width: right - left, height: bottom - top, frameWidth: frame.width, frameHeight: frame.height, inset });
     }, [selectedResults, viewport, history.present, arranging]);
-    const undo = useCallback(() => setHistory((current) => (current.past.length ? { past: current.past.slice(0, -1), present: current.past.at(-1)!, future: [current.present, ...current.future] } : current)), []);
-    const redo = useCallback(() => setHistory((current) => (current.future.length ? { past: [...current.past, current.present], present: current.future[0], future: current.future.slice(1) } : current)), []);
-    useEffect(() => {
+    const undo = useCallback(() => setHistory((current) => (current.past.length ? { storageKey: current.storageKey, past: current.past.slice(0, -1), present: current.past.at(-1)!, future: [current.present, ...current.future] } : current)), []);
+    const redo = useCallback(() => setHistory((current) => (current.future.length ? { storageKey: current.storageKey, past: [...current.past, current.present], present: current.future[0], future: current.future.slice(1) } : current)), []);
+    const persistLayersNow = useCallback((key: string, layers: CanvasLayer[]) => {
         try {
-            localStorage.setItem(`ecommerce-canvas:${storageKey}`, JSON.stringify(history.present));
+            localStorage.setItem(scopedStorageKey(`ecommerce-canvas:${key}`), JSON.stringify(layers));
         } catch {
             /* Storage is optional; editing remains available. */
         }
-    }, [history.present, storageKey]);
+    }, []);
+    const historyRef = useRef(history);
+    historyRef.current = history;
+    useEffect(() => {
+        if (lastStorageKeyRef.current === storageKey) return;
+        const prevKey = lastStorageKeyRef.current;
+        if (saveLayersTimerRef.current !== null) {
+            window.clearTimeout(saveLayersTimerRef.current);
+            saveLayersTimerRef.current = null;
+            if (historyRef.current.storageKey === prevKey) {
+                persistLayersNow(prevKey, historyRef.current.present);
+            }
+        }
+        lastStorageKeyRef.current = storageKey;
+        if (drag.current?.frame !== null && drag.current?.frame !== undefined) cancelAnimationFrame(drag.current.frame);
+        drag.current = null;
+        setHistory({ storageKey, past: [], present: readLayers(storageKey), future: [] });
+        setSelectedId(null);
+        setEditingId(null);
+    }, [persistLayersNow, storageKey]);
+    useEffect(() => {
+        if (lastStorageKeyRef.current !== storageKey || history.storageKey !== storageKey) return;
+        if (saveLayersTimerRef.current !== null) window.clearTimeout(saveLayersTimerRef.current);
+        const key = storageKey;
+        const layers = history.present;
+        saveLayersTimerRef.current = window.setTimeout(() => {
+            saveLayersTimerRef.current = null;
+            persistLayersNow(key, layers);
+        }, 250);
+        return () => {
+            if (saveLayersTimerRef.current !== null) {
+                window.clearTimeout(saveLayersTimerRef.current);
+                saveLayersTimerRef.current = null;
+                persistLayersNow(key, layers);
+            }
+        };
+    }, [history.present, history.storageKey, persistLayersNow, storageKey]);
     // 快捷键处理依赖较多实时状态，用 ref 保存最新处理函数，只订阅一次窗口事件。
     const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
     useEffect(() => {
@@ -202,11 +267,14 @@ export function EcommerceResultCanvas({
     );
     useLayoutEffect(() => {
         fit();
-        const observer = new ResizeObserver(fit);
+        const fitIfUnnavigated = () => {
+            if (!manuallyNavigated.current) fit();
+        };
+        const observer = new ResizeObserver(fitIfUnnavigated);
         if (container.current) observer.observe(container.current);
         const sidebar = container.current?.parentElement?.parentElement?.querySelector<HTMLElement>(".flylep-workspace");
         if (sidebar) observer.observe(sidebar);
-        const classObserver = new MutationObserver(fit);
+        const classObserver = new MutationObserver(fitIfUnnavigated);
         if (sidebar) classObserver.observe(sidebar, { attributes: true, attributeFilter: ["class"] });
         return () => {
             observer.disconnect();
@@ -290,7 +358,14 @@ export function EcommerceResultCanvas({
         };
         const paint = () => {
             marqueeFrame.current = null;
-            setSelectionBox({ x: Math.min(startX, latest.x) - frame.left, y: Math.min(startY, latest.y) - frame.top, width: Math.abs(latest.x - startX), height: Math.abs(latest.y - startY) });
+            const box = selectionBoxRef.current;
+            if (box) {
+                box.style.display = "";
+                box.style.left = `${Math.min(startX, latest.x) - frame.left}px`;
+                box.style.top = `${Math.min(startY, latest.y) - frame.top}px`;
+                box.style.width = `${Math.abs(latest.x - startX)}px`;
+                box.style.height = `${Math.abs(latest.y - startY)}px`;
+            }
             const next = combine(hits());
             for (const { node, id } of candidates) node.toggleAttribute("data-marquee-hit", next.has(id));
         };
@@ -302,7 +377,7 @@ export function EcommerceResultCanvas({
                 marqueeFrame.current = null;
             }
             for (const { node } of candidates) node.removeAttribute("data-marquee-hit");
-            setSelectionBox(null);
+            if (selectionBoxRef.current) selectionBoxRef.current.style.display = "none";
             if (!apply) return;
             if (Math.abs(latest.x - startX) < 5 && Math.abs(latest.y - startY) < 5) {
                 if (strategy === "replace") onSelectResults?.([]);
@@ -352,22 +427,27 @@ export function EcommerceResultCanvas({
     };
     const uploadImage = async (files: FileList | null) => {
         if (!files?.length || uploading) return;
+        const originKey = storageKey;
         setUploading(true);
         setUploadError("");
         try {
             const resources = await Promise.all(Array.from(files).map((file) => uploadResourceFile(file, "image", { fileName: file.name })));
+            if (!mountedRef.current || lastStorageKeyRef.current !== originKey) return;
             const rect = container.current?.getBoundingClientRect();
-            const point = worldPoint((rect?.left || 0) + (rect?.width || 1000) / 2, (rect?.top || 0) + (rect?.height || 700) / 2);
-            commit([...history.present, ...resources.map((resource, index) => ({ id: createClientUUID(), type: "image" as const, x: point.x + index * 28, y: point.y + index * 28, resourceId: resource.id }))]);
+            const currentViewport = viewportRef.current;
+            const centerX = Math.round(((rect?.width || 1000) / 2 - currentViewport.x) / currentViewport.k);
+            const centerY = Math.round(((rect?.height || 700) / 2 - currentViewport.y) / currentViewport.k);
+            commit((present) => [...present, ...resources.map((resource, index) => ({ id: createClientUUID(), type: "image" as const, x: centerX + index * 28, y: centerY + index * 28, resourceId: resource.id }))]);
             setTool("select");
         } catch (cause) {
+            if (!mountedRef.current || lastStorageKeyRef.current !== originKey) return;
             setUploadError(cause instanceof Error ? cause.message : "图片上传失败，请重试");
         } finally {
-            setUploading(false);
+            if (mountedRef.current) setUploading(false);
         }
     };
     const startDrag = (event: PointerEvent<HTMLDivElement>, layer: CanvasLayer) => {
-        if (tool !== "select" || editingId) return;
+        if (event.button !== 0 || tool !== "select" || editingId) return;
         event.preventDefault();
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -375,33 +455,72 @@ export function EcommerceResultCanvas({
         drag.current = {
             id: layer.id,
             pointerId: event.pointerId,
+            target: event.currentTarget,
             startX: event.clientX,
             startY: event.clientY,
             layerX: layer.x,
             layerY: layer.y,
+            x: layer.x,
+            y: layer.y,
+            frame: null,
             before: history.present,
-            snap: content.current ? measureCommerceSnapScene(content.current, [event.currentTarget], viewport.k) : null,
+            snap: content.current ? measureCommerceSnapScene(content.current, [event.currentTarget], viewportRef.current.k) : null,
+            guides: [],
         };
         setSelectedId(layer.id);
     };
     const moveDrag = (event: PointerEvent<HTMLDivElement>) => {
         const current = drag.current;
         if (!current || current.pointerId !== event.pointerId) return;
-        const dx = (event.clientX - current.startX) / viewport.k;
-        const dy = (event.clientY - current.startY) / viewport.k;
+        const k = viewportRef.current.k;
+        const dx = (event.clientX - current.startX) / k;
+        const dy = (event.clientY - current.startY) / k;
         // 按住 Ctrl/⌘ 拖动时暂时关闭吸附。
-        const snapped = current.snap?.moving && !event.ctrlKey && !event.metaKey ? snapCommerceMove(current.snap.moving, dx, dy, current.snap.targets, COMMERCE_SNAP_THRESHOLD / viewport.k) : { dx, dy, guides: [] };
-        paintCommerceSnapGuides(guideLayer.current, snapped.guides, viewport.k);
-        const x = Math.round(current.layerX + snapped.dx);
-        const y = Math.round(current.layerY + snapped.dy);
-        setHistory((state) => ({ ...state, present: state.present.map((item) => (item.id === current.id ? { ...item, x, y } : item)) }));
+        const snapped = current.snap?.moving && !event.ctrlKey && !event.metaKey ? snapCommerceMove(current.snap.moving, dx, dy, current.snap.targets, COMMERCE_SNAP_THRESHOLD / k) : { dx, dy, guides: [] };
+        current.x = Math.round(current.layerX + snapped.dx);
+        current.y = Math.round(current.layerY + snapped.dy);
+        current.guides = snapped.guides;
+        if (current.frame === null) {
+            current.frame = requestAnimationFrame(() => {
+                const active = drag.current;
+                if (!active) return;
+                active.frame = null;
+                active.target.style.left = `${active.x}px`;
+                active.target.style.top = `${active.y}px`;
+                paintCommerceSnapGuides(guideLayer.current, active.guides, viewportRef.current.k);
+            });
+        }
     };
     const endDrag = (event: PointerEvent<HTMLDivElement>) => {
         const current = drag.current;
         if (!current || current.pointerId !== event.pointerId) return;
         drag.current = null;
-        paintCommerceSnapGuides(guideLayer.current, [], viewport.k);
-        setHistory((state) => (state.present.some((item) => item.id === current.id && (item.x !== current.layerX || item.y !== current.layerY)) ? { past: [...state.past.slice(-39), current.before], present: state.present, future: [] } : state));
+        if (current.frame !== null) cancelAnimationFrame(current.frame);
+        paintCommerceSnapGuides(guideLayer.current, [], viewportRef.current.k);
+        if (current.target.hasPointerCapture(event.pointerId)) {
+            try {
+                current.target.releasePointerCapture(event.pointerId);
+            } catch {
+                // ignore if already released
+            }
+        }
+        const cancelled = event.type === "pointercancel" || event.type === "lostpointercapture";
+        if (cancelled) {
+            current.target.style.left = `${current.layerX}px`;
+            current.target.style.top = `${current.layerY}px`;
+            return;
+        }
+        if (current.x === current.layerX && current.y === current.layerY) {
+            current.target.style.left = `${current.layerX}px`;
+            current.target.style.top = `${current.layerY}px`;
+            return;
+        }
+        current.target.style.left = `${current.x}px`;
+        current.target.style.top = `${current.y}px`;
+        setHistory((state) => {
+            const nextPresent = state.present.map((item) => (item.id === current.id ? { ...item, x: current.x, y: current.y } : item));
+            return { storageKey: state.storageKey, past: [...state.past.slice(-39), current.before], present: nextPresent, future: [] };
+        });
     };
     const finishEdit = () => {
         if (!editingId) return;
@@ -450,13 +569,28 @@ export function EcommerceResultCanvas({
                     wy1 = (cy - target.y) / target.k;
                 const wx = wx0 + (wx1 - wx0) * e,
                     wy = wy0 + (wy1 - wy0) * e;
-                setViewport(t >= 1 ? target : { k, x: cx - wx * k, y: cy - wy * k });
-                flight.current = t < 1 ? requestAnimationFrame(step) : null;
+                const nextViewport = t >= 1 ? target : { k, x: cx - wx * k, y: cy - wy * k };
+                viewportRef.current = nextViewport;
+                if (t >= 1) {
+                    applyCanvasLiveViewport(container.current, target);
+                    setViewport(target);
+                    flight.current = null;
+                    return;
+                }
+                applyCanvasLiveViewport(container.current, nextViewport);
+                flight.current = requestAnimationFrame(step);
             };
             flight.current = requestAnimationFrame(step);
         },
         [reducedMotion],
     );
+    const handleViewportPreviewChange = useCallback((next: ViewportTransform) => {
+        if (flight.current !== null) {
+            cancelAnimationFrame(flight.current);
+            flight.current = null;
+        }
+        viewportRef.current = next;
+    }, []);
     const userNavigate = useCallback(
         (next: ViewportTransform) => {
             if (flight.current !== null) {
@@ -661,7 +795,7 @@ export function EcommerceResultCanvas({
     );
     return (
         <section ref={root} tabIndex={-1} className="commerce-result-canvas" data-layers-open={layersOpen} data-canvas-tool={tool} data-arranging={arranging || undefined} aria-label="商品图片画布">
-            <CanvasViewport containerRef={container} viewport={viewport} onViewportChange={userNavigate} boxSelectEnabled={tool !== "hand"} panOverNodes={tool === "hand"} onCanvasMouseDown={addText}>
+            <CanvasViewport containerRef={container} viewport={viewport} onViewportChange={userNavigate} onViewportPreviewChange={handleViewportPreviewChange} boxSelectEnabled={tool !== "hand"} panOverNodes={tool === "hand"} onCanvasMouseDown={addText}>
                 <div
                     ref={content}
                     className="commerce-canvas-results"
@@ -688,6 +822,7 @@ export function EcommerceResultCanvas({
                                 onPointerDown={(event) => startDrag(event, layer)}
                                 onPointerMove={moveDrag}
                                 onPointerUp={endDrag}
+                                onPointerCancel={endDrag}
                                 onLostPointerCapture={endDrag}
                                 onDoubleClick={(event) => {
                                     event.stopPropagation();
@@ -750,7 +885,7 @@ export function EcommerceResultCanvas({
                     <div ref={guideLayer} className="commerce-snap-guides" aria-hidden="true" />
                 </div>
             </CanvasViewport>
-            {selectionBox ? <div className="commerce-canvas-selection-box" aria-hidden="true" style={{ left: selectionBox.x, top: selectionBox.y, width: selectionBox.width, height: selectionBox.height }} /> : null}
+            <div ref={selectionBoxRef} className="commerce-canvas-selection-box" aria-hidden="true" style={{ display: "none" }} />
             {groupBounds ? (
                 <div className="commerce-canvas-group-outline" aria-hidden="true" style={{ left: groupBounds.x, top: groupBounds.y, width: groupBounds.width, height: groupBounds.height }}>
                     <span className="top-left" />

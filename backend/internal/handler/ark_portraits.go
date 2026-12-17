@@ -243,7 +243,7 @@ func registerAdminArkPortraitRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		page, pageSize, err := parsePaginationQuery(c, 20)
 		if err != nil {
-			failService(c, err)
+			fail(c, http.StatusBadRequest, err)
 			return
 		}
 		result, err := svc.AdminArkGroups(user, service.AdminArkGroupQuery{
@@ -378,7 +378,7 @@ func registerAdminArkPortraitRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		page, pageSize, err := parsePaginationQuery(c, 20)
 		if err != nil {
-			failService(c, err)
+			fail(c, http.StatusBadRequest, err)
 			return
 		}
 		result, err := svc.AdminArkReviewQueue(user, c.Query("status"), page, pageSize)

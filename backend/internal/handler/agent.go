@@ -535,8 +535,13 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				c.Writer.Flush()
 				lastWrite = time.Now()
 			}
+			if svc.IsDraining() {
+				return
+			}
 			select {
 			case <-c.Request.Context().Done():
+				return
+			case <-svc.DrainSignal():
 				return
 			case <-ticker.C:
 				run, err = svc.CloudAgentRunIfChanged(user.ID, c.Param("id"), revision, options)

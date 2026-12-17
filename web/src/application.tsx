@@ -2,7 +2,6 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import "antd/dist/reset.css";
 import "./styles/globals.css";
-import "./styles/shared/model-picker.css";
 import "./styles/shared/overlays.css";
 import "./styles/shared/scrollbars.css";
 import "@/themes/load";
@@ -14,7 +13,12 @@ import { router } from "@/router";
 import { installSiteTrafficCollector } from "@/services/site-traffic";
 
 async function mountApplication() {
-    await ensureLocaleLoaded(currentLocale());
+    try {
+        await ensureLocaleLoaded(currentLocale());
+    } catch (error) {
+        // 弱网或发版哈希切换时动态语种分片可能拉取失败；回退到已内联的默认语言继续挂载，避免永久白屏。
+        console.warn("Locale bundle preload failed; falling back to bundled default locale", error);
+    }
     createRoot(document.getElementById("root")!).render(
         <React.StrictMode>
             <AppProviders>

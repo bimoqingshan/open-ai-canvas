@@ -1,5 +1,6 @@
 import { audioMimeType, normalizeAudioFormatForConfig, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceForConfig, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { createChannelTransport } from "@/services/api/channel-transport";
+import { throwNormalizedChannelError } from "@/services/api/image-response";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
@@ -42,7 +43,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
         await assertAudioBlob(blob);
         return blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: audioMimeType(format) });
     } catch (error) {
-        throw new Error(readAxiosError(error, "音频生成失败"));
+        throwNormalizedChannelError(error, "音频生成失败");
     }
 }
 
@@ -69,7 +70,7 @@ async function requestMiniMaxSpeech(config: AiConfig, model: string, text: strin
         for (let index = 0; index < bytes.length; index += 1) bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
         return new Blob([bytes], { type: audioMimeType(format) });
     } catch (error) {
-        throw new Error(readAxiosError(error, "MiniMax 语音合成失败"));
+        throwNormalizedChannelError(error, "MiniMax 语音合成失败");
     }
 }
 
@@ -105,7 +106,7 @@ async function requestEvoLinkAudio(config: AiConfig, model: string, prompt: stri
         }
         throw new Error(`EvoLink 音频生成超时（任务 ${taskId}）`);
     } catch (error) {
-        throw new Error(readAxiosError(error, "EvoLink 音频生成失败"));
+        throwNormalizedChannelError(error, "EvoLink 音频生成失败");
     }
 }
 
@@ -240,9 +241,4 @@ async function assertAudioBlob(blob: Blob) {
     }
     if (typeof payload.code === "number" && payload.code !== 0) throw new Error(payload.msg || "音频生成失败");
     if (payload.error?.message) throw new Error(payload.error.message);
-}
-
-function readAxiosError(error: unknown, fallback: string) {
-    if (error instanceof DOMException && error.name === "AbortError") return "请求已取消";
-    return error instanceof Error ? error.message : fallback;
 }

@@ -15,19 +15,23 @@ const (
 // is an observability and recovery enhancement: persistence failure must not turn
 // an otherwise successful model response into a failed generation task.
 type taskTextStreamPublisher struct {
-	service  *Service
-	userID   string
-	taskID   string
-	mu       sync.Mutex
-	buffer   strings.Builder
-	timer    *time.Timer
-	disabled bool
-	closed   bool
-	sink     func(string) error
+	service   *Service
+	userID    string
+	taskID    string
+	mu        sync.Mutex
+	flushCond *sync.Cond
+	buffer    strings.Builder
+	timer     *time.Timer
+	flushing  bool
+	disabled  bool
+	closed    bool
+	sink      func(string) error
 }
 
 func newTaskTextStreamPublisher(service *Service, userID string, taskID string) *taskTextStreamPublisher {
-	return &taskTextStreamPublisher{service: service, userID: userID, taskID: taskID}
+	p := &taskTextStreamPublisher{service: service, userID: userID, taskID: taskID}
+	p.flushCond = sync.NewCond(&p.mu)
+	return p
 }
 
 func (p *taskTextStreamPublisher) Publish(delta string) {
@@ -35,18 +39,20 @@ func (p *taskTextStreamPublisher) Publish(delta string) {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.disabled || p.closed {
+		p.mu.Unlock()
 		return
 	}
 	p.buffer.WriteString(delta)
 	if p.buffer.Len() >= taskTextStreamFlushBytes {
-		p.flushLocked()
+		p.mu.Unlock()
+		p.drain(false)
 		return
 	}
 	if p.timer == nil {
 		p.timer = time.AfterFunc(taskTextStreamFlushInterval, p.flush)
 	}
+	p.mu.Unlock()
 }
 
 func (p *taskTextStreamPublisher) Close() {
@@ -54,38 +60,72 @@ func (p *taskTextStreamPublisher) Close() {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.closed = true
-	p.flushLocked()
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	p.mu.Unlock()
+	p.drain(true)
 }
 
 func (p *taskTextStreamPublisher) flush() {
 	if p == nil {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.flushLocked()
+	p.drain(false)
 }
 
-func (p *taskTextStreamPublisher) flushLocked() {
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
-	}
-	if p.disabled || p.buffer.Len() == 0 {
+func (p *taskTextStreamPublisher) drain(wait bool) {
+	if p == nil {
 		return
 	}
-	content := p.buffer.String()
-	p.buffer.Reset()
-	var err error
-	if p.sink != nil {
-		err = p.sink(content)
-	} else {
-		_, err = p.service.AppendTaskTextDelta(p.userID, p.taskID, content)
-	}
-	if err != nil {
-		p.disabled = true
-		_ = p.service.log(p.userID, p.taskID, "warn", "文本流持久化已降级", err.Error())
+	for {
+		p.mu.Lock()
+		for p.flushing {
+			if !wait {
+				p.mu.Unlock()
+				return
+			}
+			p.flushCond.Wait()
+		}
+		if p.timer != nil {
+			p.timer.Stop()
+			p.timer = nil
+		}
+		if p.disabled || p.buffer.Len() == 0 {
+			p.mu.Unlock()
+			return
+		}
+		content := p.buffer.String()
+		p.buffer.Reset()
+		p.flushing = true
+		p.mu.Unlock()
+
+		var err error
+		if p.sink != nil {
+			err = p.sink(content)
+		} else {
+			_, err = p.service.AppendTaskTextDelta(p.userID, p.taskID, content)
+		}
+
+		p.mu.Lock()
+		p.flushing = false
+		if err != nil {
+			p.disabled = true
+			p.flushCond.Broadcast()
+			p.mu.Unlock()
+			_ = p.service.log(p.userID, p.taskID, "warn", "文本流持久化已降级", err.Error())
+			return
+		}
+		more := p.buffer.Len() > 0 && (p.closed || wait || p.buffer.Len() >= taskTextStreamFlushBytes)
+		if !more && p.buffer.Len() > 0 && p.timer == nil {
+			p.timer = time.AfterFunc(taskTextStreamFlushInterval, p.flush)
+		}
+		p.flushCond.Broadcast()
+		p.mu.Unlock()
+		if !more {
+			return
+		}
 	}
 }

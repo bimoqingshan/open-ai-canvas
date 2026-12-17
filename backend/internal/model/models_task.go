@@ -21,14 +21,14 @@ type Task struct {
 	CancellationRequestedAt      *time.Time               `json:"cancellationRequestedAt,omitempty"`
 	CreationSubmissionID         *string                  `json:"creationSubmissionId,omitempty" gorm:"size:36;uniqueIndex"`
 	SubmissionHash               string                   `json:"-" gorm:"size:64"`
-	WorkbenchKind                string                   `json:"workbenchKind,omitempty" gorm:"size:16;index"`
+	WorkbenchKind                string                   `json:"workbenchKind,omitempty" gorm:"size:16"`
 	ID                           string                   `json:"id" gorm:"primaryKey;size:36"`
-	UserID                       string                   `json:"userId" gorm:"index;size:36;index:idx_tasks_user_created,priority:1;index:idx_tasks_user_project_created,priority:1"`
+	UserID                       string                   `json:"userId" gorm:"size:36;index:idx_tasks_user_created,priority:1;index:idx_tasks_user_project_created,priority:1"`
 	TraceID                      string                   `json:"-" gorm:"index;size:96"`
 	RequestID                    string                   `json:"-" gorm:"index;size:96"`
 	ProjectID                    string                   `json:"projectId" gorm:"index;size:80;index:idx_tasks_user_project_created,priority:2"`
 	Type                         string                   `json:"type" gorm:"index;size:64"`
-	Status                       TaskStatus               `json:"status" gorm:"index;size:24;index:idx_tasks_status_created,priority:1;index:idx_tasks_claim,priority:1;index:idx_tasks_provider_cancel,priority:1"`
+	Status                       TaskStatus               `json:"status" gorm:"size:24;index:idx_tasks_status_created,priority:1;index:idx_tasks_provider_cancel,priority:1"`
 	Stage                        string                   `json:"stage" gorm:"size:80"`
 	Progress                     int                      `json:"progress"`
 	Prompt                       string                   `json:"prompt"`
@@ -44,7 +44,7 @@ type Task struct {
 	RouteRun                  int                  `json:"-" gorm:"index"`
 	BillingOrderID            string               `json:"billingOrderId,omitempty" gorm:"index;size:36"`
 	ProviderRequestID         string               `json:"providerRequestId,omitempty" gorm:"index;size:160"`
-	ProviderCancelStatus      ProviderCancelStatus `json:"providerCancelStatus,omitempty" gorm:"index;size:24;index:idx_tasks_provider_cancel,priority:2"`
+	ProviderCancelStatus      ProviderCancelStatus `json:"providerCancelStatus,omitempty" gorm:"size:24;index:idx_tasks_provider_cancel,priority:2"`
 	ProviderCancelError       string               `json:"providerCancelError,omitempty" gorm:"type:text"`
 	ProviderCancelAttempts    int                  `json:"providerCancelAttempts,omitempty"`
 	ProviderCancelRequestedAt *time.Time           `json:"providerCancelRequestedAt,omitempty"`
@@ -53,7 +53,7 @@ type Task struct {
 	PollStage                 string               `json:"pollStage,omitempty" gorm:"size:32"`
 	NextPollAt                *time.Time           `json:"nextPollAt,omitempty" gorm:"index"`
 	LeaseOwner                string               `json:"-" gorm:"index;size:120"`
-	LeaseExpiresAt            *time.Time           `json:"-" gorm:"index;index:idx_tasks_claim,priority:2"`
+	LeaseExpiresAt            *time.Time           `json:"-"`
 	InputJSON                 string               `json:"inputJson" gorm:"type:text"`
 	ResultJSON                string               `json:"resultJson" gorm:"type:text"`
 	// MediaRecoveryJSON is an encrypted server-only checkpoint, never a public result.
@@ -65,7 +65,7 @@ type Task struct {
 	Attempts          int        `json:"attempts"`
 	StartedAt         *time.Time `json:"startedAt"`
 	CompletedAt       *time.Time `json:"completedAt"`
-	CreatedAt         time.Time  `json:"createdAt" gorm:"index:idx_tasks_user_created,priority:2;index:idx_tasks_status_created,priority:2;index:idx_tasks_claim,priority:3;index:idx_tasks_user_project_created,priority:3"`
+	CreatedAt         time.Time  `json:"createdAt" gorm:"index:idx_tasks_user_created,priority:2;index:idx_tasks_status_created,priority:2;index:idx_tasks_user_project_created,priority:3"`
 	CreatedAtEpoch    int64      `json:"-" gorm:"index:idx_tasks_created_epoch"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
 

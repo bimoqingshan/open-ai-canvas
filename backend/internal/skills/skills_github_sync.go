@@ -55,7 +55,7 @@ func (s *Service) syncGitHubSkillPackage(ctx context.Context, skill *model.Skill
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := newGitHubSkillHTTPClient(2 * time.Minute)
 	commit, err := heads.resolve(ctx, client, spec)
 	if err != nil {
 		return err

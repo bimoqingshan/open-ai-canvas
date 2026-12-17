@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/outbound"
 )
 
 // The allowlist is pinned so a repository owner cannot change what a sync reads.
@@ -83,7 +84,7 @@ var commerceSourceSpecs = []commerceSourceSpec{
 	}},
 }
 
-var commerceHTTPClient = &http.Client{Timeout: 12 * time.Second}
+var commerceHTTPClient = outbound.OutboundHTTPClient(12 * time.Second)
 var commerceSyncLock sync.Mutex
 
 func commerceSourceImportVersion(spec commerceSourceSpec) string {

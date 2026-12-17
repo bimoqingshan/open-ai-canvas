@@ -58,6 +58,23 @@ export function releaseUploadPreview(nodeId: string) {
     URL.revokeObjectURL(preview.url);
 }
 
+export function clearAllUploadPreviews() {
+    if (!previews.size) return;
+    for (const preview of previews.values()) {
+        URL.revokeObjectURL(preview.url);
+    }
+    previews.clear();
+    notify();
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", (event) => {
+        if (!event.persisted) {
+            clearAllUploadPreviews();
+        }
+    });
+}
+
 async function createImageThumb(file: Blob) {
     if (typeof createImageBitmap !== "function") return "";
     let bitmap: ImageBitmap | undefined;

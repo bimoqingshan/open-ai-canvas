@@ -33,19 +33,29 @@ type Service struct {
 	Coordinator        *Coordinator
 	concurrencyCache   *BoundedReadCache[string, RuntimeTaskPolicy]
 	runtimePolicyCache *BoundedReadCache[string, RuntimePolicySetting]
+	featureCache       *BoundedReadCache[string, cachedFeatureAvailability]
 }
 
 func New(repo *repository.Repository, coordinator *Coordinator, host Host) *Service {
 	if host == nil {
 		host = nopHost{}
 	}
-	return &Service{
+	svc := &Service{
 		repo:               repo,
 		host:               host,
 		Coordinator:        coordinator,
-		concurrencyCache:   NewBoundedReadCache[string, RuntimeTaskPolicy](1, 1024, 1, 2*time.Second),
-		runtimePolicyCache: NewBoundedReadCache[string, RuntimePolicySetting](1, 8192, 1, 2*time.Second),
+		concurrencyCache:   NewBoundedReadCache[string, RuntimeTaskPolicy](1, 1024, 4, 2*time.Second),
+		runtimePolicyCache: NewBoundedReadCache[string, RuntimePolicySetting](1, 8192, 4, 2*time.Second),
+		featureCache:       NewBoundedReadCache[string, cachedFeatureAvailability](1, 4096, 4, 2*time.Second),
 	}
+	if repo != nil {
+		repo.OnSystemSettingMutation(func() {
+			svc.featureCache.Clear()
+			svc.runtimePolicyCache.Clear()
+			svc.concurrencyCache.Clear()
+		})
+	}
+	return svc
 }
 
 func (s *Service) requireAdmin(user *model.User) error {

@@ -224,21 +224,36 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 		if run.Status == "waiting_approval" && state.Approval != nil {
 			return nil, false, errCloudAgentAwaitingApproval
 		}
+		// 等浏览器页面回执期间同理：收到回执前不接受新的模型步骤。
+		if run.Status == "waiting_user" || state.PendingPageObservation != nil {
+			return nil, false, errCloudAgentAwaitingApproval
+		}
 		// 批次在后台执行时同理：结束后由执行器写入回执并用恢复提示词续跑。
 		if cloudAgentMediaBatchActive(&state) {
 			return nil, false, errCloudAgentAwaitingApproval
 		}
-		if cloudAgentStepBudgetExhausted(&state) {
-			// 最终回答之后的插话续步会在这里撞上限；若确实停在最终回答边界，
-			// 按完成收尾而不是把整轮判失败（见 settleCloudAgentPiFinalAnswer）。
-			s.settleCloudAgentPiFinalAnswer(userID, runID)
-			return nil, false, fmt.Errorf("step budget exhausted")
-		}
-		if state.StepLimits, err = s.cloudAgentStepLimits(); err != nil {
+		// 重启恢复：上一个运行时进程已为这一步建好模型任务（可能已经出结果），
+		// 只是没来得及把结果交回就退出了。运行时对 /model 串行调用，此时仍挂着的
+		// 步骤任务只可能是这种遗留任务：接手等待它的结果，不再建新任务和订单。
+		adopt, err := s.adoptCloudAgentPiModelStep(userID, state.ActiveTaskID, compactionSummary)
+		if err != nil {
 			return nil, false, err
 		}
-		// 一个运行同一时刻只能有一个活动任务。媒体任务还没回写时不能再入队模型步骤，
-		// 否则检查点校验会拒绝（"多个活动任务"）并让整轮失败。先等媒体结果落库。
+		if adopt {
+			break
+		}
+		if state.ActiveTaskID != "" {
+			orphanID := state.ActiveTaskID
+			if orphan, lookupErr := s.repo.TaskForUser(userID, orphanID); lookupErr == nil && (orphan.Status == model.TaskStatusQueued || orphan.Status == model.TaskStatusRunning) {
+				if _, cancelErr := s.taskLifecycle().cancelTaskWithIntent(ctx, userID, orphanID, model.TaskCancellationIntent{Source: model.TaskCancellationParentFailed}); cancelErr != nil {
+					latest, readErr := s.repo.TaskForUser(userID, orphanID)
+					if readErr != nil || !cloudAgentTaskTerminal(latest.Status) {
+						return nil, false, cancelErr
+					}
+				}
+			}
+			state.ActiveTaskID = ""
+		}
 		if state.MediaTaskID != "" {
 			if _, waitErr := s.waitCloudAgentTask(ctx, state.MediaTaskID); waitErr != nil && ctx.Err() != nil {
 				return nil, false, ctx.Err()
@@ -248,15 +263,14 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 			}
 			continue
 		}
-		// 重启恢复：上一个运行时进程已为这一步建好模型任务（可能已经出结果），
-		// 只是没来得及把结果交回就退出了。运行时对 /model 串行调用，此时仍挂着的
-		// 步骤任务只可能是这种遗留任务：接手等待它的结果，不再建新任务和订单。
-		adopt, err := s.adoptCloudAgentPiModelStep(userID, state.ActiveTaskID)
-		if err != nil {
-			return nil, false, err
+		if !compactionSummary && cloudAgentStepBudgetExhausted(&state) {
+			// 最终回答之后的插话续步会在这里撞上限；若确实停在最终回答边界，
+			// 按完成收尾而不是把整轮判失败（见 settleCloudAgentPiFinalAnswer）。
+			s.settleCloudAgentPiFinalAnswer(userID, runID)
+			return nil, false, fmt.Errorf("step budget exhausted")
 		}
-		if adopt {
-			break
+		if state.StepLimits, err = s.cloudAgentStepLimits(); err != nil {
+			return nil, false, err
 		}
 
 		canonical, historyErr := cloudAgentPiCanonicalForModelRequest(messages, state.Canonical)
@@ -313,6 +327,11 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 				"thinkingLevel":   cloudAgentPiStepThinkingLevel(thinkingLevel, state.Policy.ReasoningMode, state.ForceThinkingOff),
 				"maxOutputTokens": cloudAgentStepOutputBudget(state.StepLimits, state.BoostStepOutputBudget),
 			},
+		}
+		if compactionSummary {
+			input["stepPurpose"] = "compaction"
+		} else {
+			input["stepPurpose"] = "conversation"
 		}
 		if len(references) > 0 {
 			input["referenceImages"] = references
@@ -485,8 +504,8 @@ func cloudAgentPiContextOverflow(call model.ApiCallLog) bool {
 }
 
 // adoptCloudAgentPiModelStep 判断挂着的活动任务能否作为本步结果直接接手。
-// 已结束的步骤也交回原结果，由同一个重试判定处理。
-func (s *Service) adoptCloudAgentPiModelStep(userID, taskID string) (bool, error) {
+// 压缩摘要任务与常规对话步骤共享 Operation，必须核对 stepPurpose 防止重启后把压缩摘要误当成助手正文。
+func (s *Service) adoptCloudAgentPiModelStep(userID, taskID string, compactionSummary bool) (bool, error) {
 	if taskID == "" {
 		return false, nil
 	}
@@ -497,7 +516,20 @@ func (s *Service) adoptCloudAgentPiModelStep(userID, taskID string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	return task.Operation == cloudAgentStepOperation, nil
+	if task.Operation != cloudAgentStepOperation {
+		return false, nil
+	}
+	var input struct {
+		StepPurpose string `json:"stepPurpose"`
+	}
+	_ = json.Unmarshal([]byte(task.InputJSON), &input)
+	if input.StepPurpose == "compaction" {
+		return compactionSummary, nil
+	}
+	if input.StepPurpose == "conversation" {
+		return !compactionSummary, nil
+	}
+	return !compactionSummary, nil
 }
 
 func cloudAgentPiCanonicalForModelRequest(messages []map[string]any, existing canonicalAgentRequest) (canonicalAgentRequest, error) {

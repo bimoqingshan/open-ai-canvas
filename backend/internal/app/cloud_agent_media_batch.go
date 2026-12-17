@@ -484,7 +484,7 @@ func (s *Service) requestCloudAgentMediaBatchApproval(run *model.CloudAgentExecu
 	}
 	remaining := int64(math.Floor(budget.MaxCredits * float64(CreditScale)))
 	for _, order := range orders {
-		remaining -= order.AmountMicrocredits
+		remaining -= cloudAgentOrderBudgetMicrocredits(order)
 	}
 	if total > remaining {
 		return s.cloudAgentMediaError(run, state, "admission", false, false, cloudAgentFieldError("items", "item_count", fmt.Sprintf("本批预计 %s，超过本轮剩余积分预算 %s；请拆批，或请用户调高本轮积分预算", cloudAgentCreditsLabel(total), cloudAgentCreditsLabel(remaining))))
@@ -872,9 +872,10 @@ func (s *Service) submitCloudAgentMediaBatchItem(run *model.CloudAgentExecution,
 	}
 	var batchSpent int64
 	for _, order := range orders {
-		remaining -= order.AmountMicrocredits
+		spent := cloudAgentOrderBudgetMicrocredits(order)
+		remaining -= spent
 		if batchTasks[order.TaskID] {
-			batchSpent += order.AmountMicrocredits
+			batchSpent += spent
 		}
 	}
 	maxCharge := item.Amount
@@ -1120,7 +1121,7 @@ func (s *Service) closeCloudAgentMediaBatchAfterStop(ctx context.Context, run *m
 			changed = append(changed, index)
 		}
 	}
-	if len(changed) > 0 || batch.active() {
+	if len(changed) > 0 || (batch.active() && batch.inFlight() == 0) {
 		err := s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
 			for _, index := range changed {
 				state.MediaBatch.Items[index].Status = cloudAgentMediaBatchItemCancelled

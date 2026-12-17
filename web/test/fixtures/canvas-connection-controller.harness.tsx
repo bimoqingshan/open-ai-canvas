@@ -94,7 +94,8 @@ async function mount() {
                     theme={canvasThemes.dark}
                     connectingParams={controller.connectingParams}
                     batchConnectionPreview={controller.batchConnectionPreview}
-                    mouseWorld={controller.mouseWorld}
+                    getMouseWorld={controller.getMouseWorld}
+                    subscribeMouseWorld={controller.subscribeMouseWorld}
                     nodeById={new Map(items.map((node) => [node.id, node]))}
                     scriptScrollTopById={{}}
                 />

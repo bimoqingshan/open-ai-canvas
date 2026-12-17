@@ -125,12 +125,19 @@ func (s *Service) UpsertAssetAs(userID string, raw json.RawMessage, actorID stri
 		if existing != nil {
 			existingBytes = int64(len([]byte(existing.PayloadJSON)))
 		}
-		if err := s.host.StructuredQuota(userID, "asset", errors.Is(existingErr, gorm.ErrRecordNotFound), int64(len(raw))-existingBytes); err != nil {
+		creating := errors.Is(existingErr, gorm.ErrRecordNotFound)
+		deltaBytes := int64(len(raw)) - existingBytes
+		if err := s.host.StructuredQuota(userID, "asset", creating, deltaBytes); err != nil {
 			return err
 		}
 		if err := s.repo.UpsertAsset(&asset); err != nil {
 			return err
 		}
+		countDelta := int64(0)
+		if creating {
+			countDelta = 1
+		}
+		s.host.RecordStructuredStorageMutation(userID, "asset", countDelta, deltaBytes)
 		if existingErr != nil {
 			s.host.RecordActivity(userID, "asset", 1)
 		}
@@ -193,6 +200,7 @@ func (s *Service) ReplaceUserAssets(userID string, req AssetsSyncRequest) ([]jso
 		if err := s.repo.ReplaceAssets(userID, assets); err != nil {
 			return err
 		}
+		s.host.InvalidateStorageUsage(userID)
 		if len(assets) > 0 {
 			s.host.RecordActivity(userID, "asset", len(assets))
 		}
@@ -291,8 +299,10 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 	}
 	digest := CanvasOperationsDigest(req)
 	var result UserDataSummary
+	var committedCountDelta, committedBytesDelta int64
+	var committedMutation bool
 	err = s.host.WithStorageLock(userID, func() error {
-		return s.repo.Transaction(func(tx *repository.Repository) error {
+		txErr := s.repo.Transaction(func(tx *repository.Repository) error {
 			tx = tx.WithCanvasEditProofs(req.EditProofs)
 			if err := tx.LockCanvasMutation(userID, canvasID); err != nil {
 				return err
@@ -414,7 +424,9 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 			if existing != nil {
 				existingPayload = existing.PayloadJSON
 			}
-			if err := quota(tx, existing == nil, int64(len(project.PayloadJSON)-len(existingPayload))); err != nil {
+			creating := existing == nil
+			deltaBytes := int64(len(project.PayloadJSON) - len(existingPayload))
+			if err := quota(tx, creating, deltaBytes); err != nil {
 				return err
 			}
 			if err := tx.UpsertCanvasProject(&project); err != nil {
@@ -434,8 +446,20 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 				return err
 			}
 			candidate.ResultJSON, candidate.Revision = string(encoded), project.Revision
-			return tx.FinalizeCanvasMutationReceipt(candidate)
+			if err := tx.FinalizeCanvasMutationReceipt(candidate); err != nil {
+				return err
+			}
+			committedMutation = true
+			if creating {
+				committedCountDelta = 1
+			}
+			committedBytesDelta = deltaBytes
+			return nil
 		})
+		if txErr == nil && committedMutation {
+			s.host.RecordStructuredStorageMutation(userID, "canvas", committedCountDelta, committedBytesDelta)
+		}
+		return txErr
 	})
 	if errors.Is(err, ErrCanvasObjectMissing) {
 		return UserDataSummary{}, canvasMutationError("canvas_object_missing", err.Error())
@@ -520,7 +544,9 @@ func (s *Service) upsertUserCanvasProjectWithHistory(userID string, raw json.Raw
 			return err
 		}
 		project.PayloadJSON = string(cleaned)
-		if err := s.host.StructuredQuota(userID, "canvas", errors.Is(existingErr, gorm.ErrRecordNotFound), int64(len(cleaned))-existingBytes); err != nil {
+		creating := errors.Is(existingErr, gorm.ErrRecordNotFound)
+		deltaBytes := int64(len(cleaned)) - existingBytes
+		if err := s.host.StructuredQuota(userID, "canvas", creating, deltaBytes); err != nil {
 			return err
 		}
 		if err := SaveDocumentWithHistory(s.repo, existing, &project, reason); err != nil {
@@ -536,6 +562,11 @@ func (s *Service) upsertUserCanvasProjectWithHistory(userID string, raw json.Raw
 			}
 			return err
 		}
+		countDelta := int64(0)
+		if creating {
+			countDelta = 1
+		}
+		s.host.RecordStructuredStorageMutation(userID, "canvas", countDelta, deltaBytes)
 		audit.NodesAfter = canvasNodeCount(project.PayloadJSON)
 		if existing != nil {
 			audit.NodesBefore = canvasNodeCount(existing.PayloadJSON)
@@ -553,6 +584,10 @@ func (s *Service) upsertUserCanvasProjectWithHistory(userID string, raw json.Raw
 
 func (s *Service) DeleteUserCanvasProject(userID string, id string) error {
 	err := s.repo.DeleteCanvasProject(userID, id)
+	if err == nil {
+		s.host.InvalidateStorageUsage(userID)
+		return nil
+	}
 	var busy *repository.CanvasAgentBusyError
 	if errors.As(err, &busy) {
 		return &kernel.AppError{Status: 409, Code: 409, Reason: "canvas_agent_busy", Message: "画布 Agent 仍在执行或收尾，请先停止并等待任务完成后再删除",

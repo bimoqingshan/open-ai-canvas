@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 )
@@ -50,9 +51,9 @@ func testCuratedGitHubUpdate(t *testing.T, key, notice string) {
 	repo := strings.TrimPrefix(seed.SourceURL, "https://github.com/")
 	commit := seed.SourceCommit
 	treeCalls, fileCalls := 0, 0
-	originalTransport := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = originalTransport })
-	http.DefaultTransport = githubRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+	originalClientFactory := newGitHubSkillHTTPClient
+	t.Cleanup(func() { newGitHubSkillHTTPClient = originalClientFactory })
+	mockTransport := githubRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		switch {
 		case request.URL.Host == "api.github.com" && request.URL.Path == "/repos/"+repo+"/commits/"+seed.SourceRef:
 			body, _ := json.Marshal(map[string]string{"sha": commit})
@@ -87,6 +88,9 @@ func testCuratedGitHubUpdate(t *testing.T, key, notice string) {
 		t.Errorf("unexpected upstream request %s", request.URL)
 		return githubTestResponse(404, ""), nil
 	})
+	newGitHubSkillHTTPClient = func(timeout time.Duration) *http.Client {
+		return &http.Client{Timeout: timeout, Transport: mockTransport}
+	}
 	member := createSkillTestUser(t, db, "member", model.UserRoleUser, model.UserStatusActive)
 	_, err = svc.SyncGitHubSkill(member.ID, key)
 	requireAppError(t, err, http.StatusForbidden, "")
@@ -189,9 +193,9 @@ func TestGitHubSyncBatchChecksEachBranchOnceIncludingErrors(t *testing.T) {
 		t.Fatal("expected multiple skill subdirectories tracking the same GitHub branch")
 	}
 	limited := false
-	originalTransport := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = originalTransport })
-	http.DefaultTransport = githubRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+	originalClientFactory := newGitHubSkillHTTPClient
+	t.Cleanup(func() { newGitHubSkillHTTPClient = originalClientFactory })
+	mockTransport := githubRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		commit, ok := branches[request.URL.Path]
 		if !ok || request.URL.Host != "api.github.com" {
 			t.Errorf("unexpected request %s", request.URL)
@@ -204,6 +208,9 @@ func TestGitHubSyncBatchChecksEachBranchOnceIncludingErrors(t *testing.T) {
 		body, _ := json.Marshal(map[string]string{"sha": commit})
 		return githubTestResponse(http.StatusOK, string(body)), nil
 	})
+	newGitHubSkillHTTPClient = func(timeout time.Duration) *http.Client {
+		return &http.Client{Timeout: timeout, Transport: mockTransport}
+	}
 	for batch := 1; batch <= 2; batch++ {
 		limited = batch == 2
 		if err := svc.syncGitHubSkillsBatch(context.Background()); err != nil {

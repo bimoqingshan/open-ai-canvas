@@ -159,6 +159,20 @@ func (r *Repository) CloudAgent(userID, id string) (*model.CloudAgentExecution, 
 	return &run, err
 }
 
+// CloudAgentForView 在只读展示/SSE 路径上读取运行状态；当状态里没有待回传页面观测时，
+// 跳过加载整张 Transcript 消息表以降低高频 SSE 与轮询的数据库与解码开销。
+func (r *Repository) CloudAgentForView(userID, id string) (*model.CloudAgentExecution, error) {
+	var run model.CloudAgentExecution
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.First(&run, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
+		}
+		includeTranscript := run.HistoryCompacted || strings.Contains(run.StateJSON, `"pendingPageObservation"`)
+		return New(tx).hydrateCloudAgentWithOptions(&run, includeTranscript)
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	return &run, err
+}
+
 // CloudAgentJournalWindow 是载入执行状态时读取的事件窗口条数。
 //
 // 事件全量在 cloud_agent_event_records（append-only，主键 run_id + sequence），
@@ -168,6 +182,10 @@ func (r *Repository) CloudAgent(userID, id string) (*model.CloudAgentExecution, 
 const CloudAgentJournalWindow = 40
 
 func (r *Repository) hydrateCloudAgent(run *model.CloudAgentExecution) error {
+	return r.hydrateCloudAgentWithOptions(run, true)
+}
+
+func (r *Repository) hydrateCloudAgentWithOptions(run *model.CloudAgentExecution, includeTranscript bool) error {
 	if run.HistoryCompacted {
 		payload, err := r.cloudAgentHistoryArchive(run.UserID, run.ID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -200,10 +218,72 @@ func (r *Repository) hydrateCloudAgent(run *model.CloudAgentExecution) error {
 	for index := len(window) - 1; index >= 0; index-- {
 		run.Journal = append(run.Journal, window[index])
 	}
-	if err := r.db.Where("run_id = ? AND user_id = ?", run.ID, run.UserID).Order("kind, sequence").Find(&run.Transcript).Error; err != nil {
-		return err
+	if includeTranscript {
+		if err := r.db.Where("run_id = ? AND user_id = ?", run.ID, run.UserID).Order("kind, sequence").Find(&run.Transcript).Error; err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// AppendCloudAgentStreamEvent 在不载入 Transcript 与历史 Journal 的前提下，
+// 以乐观锁推进 revision/event_count 并追加单条流式事件。若运行不存在或未处于活动态返回 handled=true；
+// 若仍是旧版检查点或已归档则返回 handled=false，由调用方回退通用变更路径。
+func (r *Repository) AppendCloudAgentStreamEvent(userID, taskID string, buildEventJSON func(runID string, seq int) (string, error)) (bool, error) {
+	handled := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		repo := New(tx)
+		if err := repo.beginAgentStorageWrite(userID); err != nil {
+			return err
+		}
+		var run model.CloudAgentExecution
+		if err := tx.Select("id", "user_id", "status", "revision", "checkpoint_version", "history_compacted", "event_count", "active_task_id").
+			Where("user_id = ? AND active_task_id = ? AND active_task_id <> '' AND status IN ('running', 'queued')", userID, taskID).
+			First(&run).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				handled = true
+				return nil
+			}
+			return err
+		}
+		if run.HistoryCompacted || run.CheckpointVersion < 2 {
+			return nil
+		}
+		seq := run.EventCount + 1
+		eventJSON, buildErr := buildEventJSON(run.ID, seq)
+		if buildErr != nil {
+			return buildErr
+		}
+		if err := repo.changeAgentStoredBytes(userID, int64(len(eventJSON))); err != nil {
+			return err
+		}
+		now := time.Now()
+		res := tx.Model(&model.CloudAgentExecution{}).
+			Where("id = ? AND user_id = ? AND revision = ? AND active_task_id = ? AND status IN ?", run.ID, userID, run.Revision, taskID, []string{"running", "queued"}).
+			Updates(map[string]any{
+				"revision":    gorm.Expr("revision + 1"),
+				"event_count": gorm.Expr("event_count + 1"),
+				"updated_at":  now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrCreationConflict
+		}
+		if err := tx.Create(&model.CloudAgentEventRecord{
+			RunID:     run.ID,
+			UserID:    userID,
+			Sequence:  seq,
+			EventJSON: eventJSON,
+			CreatedAt: now,
+		}).Error; err != nil {
+			return err
+		}
+		handled = true
+		return nil
+	})
+	return handled, err
 }
 
 // CloudAgentEventRecords 取 seq > afterSeq 的事件（升序），keyset 分页走
@@ -291,7 +371,7 @@ func (r *Repository) CloudAgentEventRecordCount(userID, runID string) (int64, er
 func (r *Repository) CloudAgentForActiveTask(userID, taskID string) (*model.CloudAgentExecution, error) {
 	var run model.CloudAgentExecution
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ? AND active_task_id = ? AND status IN ?", userID, taskID, []string{"running", "queued"}).First(&run).Error; err != nil {
+		if err := tx.Where("user_id = ? AND active_task_id = ? AND active_task_id <> '' AND status IN ('running', 'queued')", userID, taskID).First(&run).Error; err != nil {
 			return err
 		}
 		return New(tx).hydrateCloudAgent(&run)
@@ -334,7 +414,7 @@ func (r *Repository) ActiveCloudAgentHeadersAfter(after string, limit int) ([]mo
 		limit = 50
 	}
 	err := r.db.Select("id", "user_id", "status", "revision", "media_task_id", "cleanup_pending", "updated_at").
-		Where("(status IN ? OR cleanup_pending = ?) AND id > ?", []string{"running", "queued", "waiting_user"}, true, after).
+		Where("(status IN ('running', 'queued', 'waiting_user') OR cleanup_pending = true) AND id > ?", after).
 		Order("id").Limit(limit).Find(&runs).Error
 	return runs, err
 }
@@ -346,7 +426,7 @@ func (r *Repository) ActiveCloudAgentsAfter(after string, limit int) ([]model.Cl
 		limit = 50
 	}
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("(status IN ? OR cleanup_pending = ?) AND id > ?", []string{"running", "queued", "waiting_user"}, true, after).Order("id").Limit(limit).Find(&runs).Error; err != nil {
+		if err := tx.Where("(status IN ('running', 'queued', 'waiting_user') OR cleanup_pending = true) AND id > ?", after).Order("id").Limit(limit).Find(&runs).Error; err != nil {
 			return err
 		}
 		scoped := New(tx)

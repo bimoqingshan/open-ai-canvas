@@ -48,9 +48,21 @@ function eventBridgeSignal(runSignal, timeoutMs = eventBridgeTimeoutMs) {
 }
 
 
+const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
+
 async function readRequest() {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += chunk;
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_REQUEST_BYTES) {
+      process.stdin.destroy();
+      throw new Error(`Agent runtime input exceeds ${MAX_REQUEST_BYTES} bytes`);
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks, totalBytes).toString("utf8");
   if (!raw.trim()) throw new Error("Agent runtime input is empty");
   return JSON.parse(raw);
 }
@@ -107,7 +119,11 @@ async function bridge(request, path, body, signal) {
     signal,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Agent bridge returned HTTP ${response.status}`);
+  if (!response.ok) {
+    const err = new Error(data.error || `Agent bridge returned HTTP ${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
   return data;
 }
 
@@ -179,8 +195,8 @@ async function run() {
         // 审批暂停时 session.abort() 是异步生效的，SDK 可能在它生效前就开下一轮。
         // 这一轮不能发给服务端：运行正在等审批，再跑一步会多计一次费，
         // 新的工具调用还会和待审批的调用对不上，让整轮以检查点校验失败收场。
-        if (pausedForApproval) {
-          stream.push({ type: "error", reason: "aborted", error: { ...partial, stopReason: "aborted", errorMessage: "paused for approval" } });
+        if (pausedForApproval || terminatedByTool) {
+          stream.push({ type: "error", reason: "aborted", error: { ...partial, stopReason: "aborted", errorMessage: pausedForApproval ? "paused for approval" : "terminated by tool" } });
           stream.end();
           return;
         }
@@ -252,8 +268,9 @@ async function run() {
   if (!model) throw new Error("Agent model registration failed");
 
   let session;
-  // 工具进入审批时主动中止本轮；这是暂停，不是失败。
+  // 工具进入审批或 ask_user 等终结性工具请求停止时主动中止本轮；这是受控停止，不是失败。
   let pausedForApproval = false;
+  let terminatedByTool = false;
   const executedToolCalls = new Set();
   const tools = (request.tools ?? []).map((tool) => ({
     name: tool.name,
@@ -284,6 +301,10 @@ async function run() {
       // 工具结果必须是非空文本：交回 "null" 会让模型返回空回复。
       let text = typeof result.content === "string" ? result.content : JSON.stringify(result.content ?? result ?? {});
       if (!text || text === "null") text = JSON.stringify({ error: "工具没有返回结果" });
+      if (result.terminate) {
+        terminatedByTool = true;
+        session.abort();
+      }
       return {
         content: [{ type: "text", text }],
         details: result.details,
@@ -375,17 +396,75 @@ async function run() {
 
   let runtimeError = null;
   let eventChainError = null;
+  let snapshotError = null;
   // 事件链串行执行，但单条 /event 瞬时失败不能毒化整条 Promise 链或触发未捕获 Rejection 崩进程。
   // 已有一次快照在排队时，它执行时读到的已是最新文件，不必为每条新条目再整份上传一次。
   let snapshotQueued = false;
   let lastSnapshotAt = 0;
-  const postEvent = (payload) => bridge(request, "/event", payload, eventBridgeSignal(runAbortController.signal));
+  const sleep = (ms, signal) => new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  const NON_FATAL_TELEMETRY_EVENTS = new Set([
+    "message_start",
+    "message_delta",
+    "compaction_start",
+    "compaction_end",
+    "thinking_start",
+    "thinking_delta",
+    "thinking_end",
+    "planning_start",
+    "planning_update",
+    "planning_end",
+    "form_start",
+    "form_update",
+    "form_submit",
+    "tool_call_start",
+    "tool_call_end",
+    "approval_requested",
+  ]);
+  const RETRYABLE_EVENT_TYPES = new Set(["message_end", "session_snapshot", "tool_validation_failed", "approval_requested", "compaction_start", "compaction_end"]);
+  const isRetryableBridgeError = (error, payload) => {
+    if (!RETRYABLE_EVENT_TYPES.has(payload?.type)) return false;
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") return false;
+    if (typeof error?.status === "number") {
+      return error.status === 409 || error.status === 429 || error.status >= 500;
+    }
+    return true;
+  };
+  const postEvent = async (payload) => {
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) await sleep(attempt * 200, runAbortController.signal);
+      if (runAbortController.signal.aborted) break;
+      try {
+        return await bridge(request, "/event", payload, eventBridgeSignal(runAbortController.signal));
+      } catch (error) {
+        lastError = error;
+        if (runAbortController.signal.aborted || !isRetryableBridgeError(error, payload)) break;
+      }
+    }
+    throw lastError;
+  };
   const enqueueEvent = (payload) => {
     const pending = eventChain.current
       .catch(() => undefined)
       .then(() => postEvent(payload))
       .catch((error) => {
-        if (!eventChainError) eventChainError = error;
+        if (!NON_FATAL_TELEMETRY_EVENTS.has(payload?.type) && !eventChainError) {
+          eventChainError = error;
+        }
       });
     eventChain.current = pending;
     return pending;
@@ -416,7 +495,7 @@ async function run() {
         });
       })
       .catch((error) => {
-        if (!eventChainError) eventChainError = error;
+        if (!snapshotError) snapshotError = error;
       });
   };
 
@@ -451,7 +530,7 @@ async function run() {
         }
       }
       if (message?.role !== "assistant") return;
-      if (pausedForApproval || message.stopReason === "aborted") return;
+      if (pausedForApproval || terminatedByTool || message.stopReason === "aborted") return;
       if (message.stopReason === "error" || message.errorMessage) {
         runtimeError = new Error(message.errorMessage || "Agent assistant message failed");
         return;
@@ -572,11 +651,11 @@ async function run() {
     try {
       await session.prompt(request.prompt);
     } catch (error) {
-      if (!pausedForApproval) throw error;
+      if (!pausedForApproval && !terminatedByTool) throw error;
     }
     await eventChain.current;
-    if (eventChainError && !pausedForApproval) throw eventChainError;
-    if (runtimeError && !pausedForApproval) throw runtimeError;
+    if (eventChainError && !pausedForApproval && !terminatedByTool) throw eventChainError;
+    if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
     let sessionJSONL = "";
     if (sessionFile) {
@@ -592,7 +671,10 @@ async function run() {
         sessionJSONL,
         contextUsage: session.getContextUsage(),
       });
+      // 最终会话快照成功落库说明中途快照的瞬时失败已被最新快照覆盖，仅清理 snapshotError，不掩盖非快照错误。
+      snapshotError = null;
     }
+    if (snapshotError && !pausedForApproval && !terminatedByTool) throw snapshotError;
     emit("settled", {
       contextUsage: session.getContextUsage(),
       sessionFile,

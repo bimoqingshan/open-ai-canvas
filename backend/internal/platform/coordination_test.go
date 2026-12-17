@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -95,5 +96,41 @@ func TestChannelSlotRetryDelayStaysWithinBackoffWindow(t *testing.T) {
 				t.Fatalf("delay %s outside [%s, %s]", got, base/2, base)
 			}
 		}
+	}
+}
+
+func TestLocalRateLimitEvictionRespectsEntryOwnLimit(t *testing.T) {
+	coordinator := NewCoordinatorWithRedis(nil, "test")
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		allowed, err := coordinator.Allow(ctx, "login:locked", 5, time.Minute)
+		if err != nil || !allowed {
+			t.Fatalf("login attempt %d = (%v, %v), want allowed", i, allowed, err)
+		}
+	}
+	if allowed, err := coordinator.Allow(ctx, "login:locked", 5, time.Minute); err != nil || allowed {
+		t.Fatalf("6th login attempt = (%v, %v), want blocked", allowed, err)
+	}
+	for i := 0; i < maxLocalRateEntries; i++ {
+		key := fmt.Sprintf("flood:%d", i)
+		if _, err := coordinator.Allow(ctx, key, 600, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Triggering a high-limit endpoint must not evict the already rate-limited low-limit entry.
+	if allowed, err := coordinator.Allow(ctx, "login:locked", 5, time.Minute); err != nil || allowed {
+		t.Fatalf("locked entry was evicted and allowed again: (%v, %v)", allowed, err)
+	}
+}
+
+func TestLocalHasActiveSlotPrunesExpiredEmptyScopeMap(t *testing.T) {
+	coordinator := NewCoordinatorWithRedis(nil, "test")
+	coordinator.localSlots["channel:expired"] = map[string]time.Time{"tok": time.Now().Add(-time.Second)}
+	active, err := coordinator.HasActiveSlot(context.Background(), "channel:expired")
+	if err != nil || active {
+		t.Fatalf("HasActiveSlot = (%v, %v), want (false, nil)", active, err)
+	}
+	if _, exists := coordinator.localSlots["channel:expired"]; exists {
+		t.Fatal("expected empty expired scope map to be removed")
 	}
 }

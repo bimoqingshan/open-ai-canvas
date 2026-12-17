@@ -12,6 +12,17 @@ const preparedImages = new Map<string, { image: HTMLImageElement; pixels: number
 let preparedPixels = 0;
 let preparationScope = "";
 
+/** 账号切换或会话挂起时中止所有在途图片解码并清空解码缓存，避免跨账号保留私有媒体句柄。 */
+export function clearCanvasImageLoaderCaches() {
+    preparationScope = "";
+    preparedImages.clear();
+    preparedPixels = 0;
+    for (const pending of preparations.values()) {
+        pending.controller.abort();
+    }
+    preparations.clear();
+}
+
 /** Share work across nodes and LOD remounts without letting one consumer cancel the others. */
 export function prepareCanvasImage(src: string, signal: AbortSignal, timeoutMs = IMAGE_PREPARATION_TIMEOUT_MS): Promise<HTMLImageElement> {
     if (signal.aborted) return Promise.reject(abortError());

@@ -233,6 +233,12 @@ func authorizeSystemProxy(channel *model.ModelChannel, protocol model.ChannelInt
 		if method != http.MethodPost || len(matches) != 3 {
 			return errors.New("系统渠道不允许访问该上游接口")
 		}
+		if strings.TrimSpace(contentType) != "" {
+			mediaType, _, ctErr := mime.ParseMediaType(contentType)
+			if ctErr != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
+				return errors.New("Gemini 生成请求必须使用 application/json")
+			}
+		}
 		modelName, err := url.PathUnescape(matches[1])
 		if err != nil || !channelAllowsModel(channel, modelName) {
 			return errors.New("当前系统渠道未授权该模型")
@@ -244,6 +250,16 @@ func authorizeSystemProxy(channel *model.ModelChannel, protocol model.ChannelInt
 	}
 	if protocol != "" && !interfaceAllowsProxyPath(protocol, requestPath, declaredPaths) {
 		return errors.New("当前接口类型不允许访问该上游接口")
+	}
+	if strings.TrimSpace(contentType) != "" {
+		mediaType, _, ctErr := mime.ParseMediaType(contentType)
+		if ctErr != nil {
+			return errors.New("系统渠道请求 Content-Type 无效")
+		}
+		allowsMultipart := requestPath == "/images/edits" || requestPath == "/videos" || requestPath == "/audio/transcriptions" || requestPath == "/audio/translations"
+		if mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") && !(allowsMultipart && mediaType == "multipart/form-data") {
+			return errors.New("系统渠道请求必须使用受支持的 Content-Type")
+		}
 	}
 	modelName := proxyRequestModel(contentType, body)
 	if modelName == "" || !channelAllowsModel(channel, modelName) {
@@ -391,7 +407,9 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 		return nil
 	}
 	mediaType, _, _ := mime.ParseMediaType(contentType)
-	if mediaType != "" && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+	// 仅 multipart 表单允许跳过 JSON 对象校验；其他任意 Content-Type（如 text/plain）携带 JSON 体
+	// 均必须经过重复键与别名冲突检查，防止绕过计费参数校验。
+	if mediaType == "multipart/form-data" {
 		return nil
 	}
 	root, err := parseStrictJSONObject(trimmed)
@@ -401,7 +419,7 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 	if err := checkConflictingScalarAliases(root, []string{"seconds", "duration"}, "视频时长"); err != nil {
 		return err
 	}
-	if err := checkConflictingScalarAliases(root, []string{"n", "count", "candidateCount"}, "生成数量"); err != nil {
+	if err := checkConflictingScalarAliases(root, []string{"n", "count", "candidateCount", "candidate_count"}, "生成数量"); err != nil {
 		return err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"resolution", "imageResolution", "image_resolution"}, "分辨率"); err != nil {
@@ -413,24 +431,56 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 	if err := checkConflictingScalarAliases(root, []string{"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"}, "最大输出 Token"); err != nil {
 		return err
 	}
-	if genCfg, ok := root["generationConfig"].(map[string]any); ok {
-		if topCount, ok := firstNonNilAlias(root, "n", "count", "candidateCount"); ok {
-			if nestedCount, exists := genCfg["candidateCount"]; exists && nestedCount != nil && normalizedScalar(topCount) != normalizedScalar(nestedCount) {
+	if root["generationConfig"] != nil && root["generation_config"] != nil {
+		return errors.New("请求包含相互冲突的生成配置参数")
+	}
+	var genCfg map[string]any
+	if cfg, ok := root["generationConfig"].(map[string]any); ok {
+		genCfg = cfg
+	} else if cfg, ok := root["generation_config"].(map[string]any); ok {
+		genCfg = cfg
+	}
+	if genCfg != nil {
+		if err := checkConflictingScalarAliases(genCfg, []string{"candidateCount", "candidate_count"}, "生成数量"); err != nil {
+			return err
+		}
+		if topCount, ok := firstNonNilAlias(root, "n", "count", "candidateCount", "candidate_count"); ok {
+			if nestedCount, ok := firstNonNilAlias(genCfg, "candidateCount", "candidate_count"); ok && normalizedScalar(topCount) != normalizedScalar(nestedCount) {
 				return errors.New("请求包含相互冲突的生成数量参数")
 			}
 		}
+		if err := checkConflictingScalarAliases(genCfg, []string{"maxOutputTokens", "max_output_tokens"}, "最大输出 Token"); err != nil {
+			return err
+		}
 		if topTokens, ok := firstNonNilAlias(root, "max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"); ok {
-			if nestedTokens, exists := genCfg["maxOutputTokens"]; exists && nestedTokens != nil && normalizedScalar(topTokens) != normalizedScalar(nestedTokens) {
+			if nestedTokens, ok := firstNonNilAlias(genCfg, "maxOutputTokens", "max_output_tokens"); ok && normalizedScalar(topTokens) != normalizedScalar(nestedTokens) {
 				return errors.New("请求包含相互冲突的最大输出 Token 参数")
 			}
 		}
-		if imgCfg, ok := genCfg["imageConfig"].(map[string]any); ok {
+		if genCfg["imageConfig"] != nil && genCfg["image_config"] != nil {
+			return errors.New("请求包含相互冲突的图片配置参数")
+		}
+		var imgCfg map[string]any
+		if cfg, ok := genCfg["imageConfig"].(map[string]any); ok {
+			imgCfg = cfg
+		} else if cfg, ok := genCfg["image_config"].(map[string]any); ok {
+			imgCfg = cfg
+		}
+		if imgCfg != nil {
 			if err := checkConflictingScalarAliases(imgCfg, []string{"imageSize", "image_size"}, "分辨率"); err != nil {
+				return err
+			}
+			if err := checkConflictingScalarAliases(imgCfg, []string{"aspectRatio", "aspect_ratio"}, "画幅比例"); err != nil {
 				return err
 			}
 			if topRes, ok := firstNonNilAlias(root, "resolution", "imageResolution", "image_resolution"); ok {
 				if nestedRes, ok := firstNonNilAlias(imgCfg, "imageSize", "image_size"); ok && normalizedScalar(topRes) != normalizedScalar(nestedRes) {
 					return errors.New("请求包含相互冲突的分辨率参数")
+				}
+			}
+			if topRatio, ok := firstNonNilAlias(root, "aspect_ratio", "aspectRatio"); ok {
+				if nestedRatio, ok := firstNonNilAlias(imgCfg, "aspectRatio", "aspect_ratio"); ok && normalizedScalar(topRatio) != normalizedScalar(nestedRatio) {
+					return errors.New("请求包含相互冲突的画幅比例参数")
 				}
 			}
 		}
@@ -600,17 +650,18 @@ func proxyRequestVideoSeconds(contentType string, body []byte) int64 {
 			return 0
 		}
 		reader := multipart.NewReader(bytes.NewReader(body), boundary)
+		var maxSeconds int64
 		for {
 			part, err := reader.NextPart()
 			if err != nil {
-				return 0
+				return maxSeconds
 			}
 			name := part.FormName()
 			if name == "seconds" || name == "duration" {
 				value, _ := io.ReadAll(io.LimitReader(part, 32))
 				_ = part.Close()
-				if seconds := parsePositiveVideoSeconds(string(value)); seconds > 0 {
-					return seconds
+				if seconds := parsePositiveVideoSeconds(string(value)); seconds > maxSeconds {
+					maxSeconds = seconds
 				}
 				continue
 			}

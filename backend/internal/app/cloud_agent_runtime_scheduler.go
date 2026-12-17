@@ -21,11 +21,11 @@ import (
 )
 
 func (s *Service) cloudAgentExecutionOutput(task *model.Task, initial cloudAgentState, options ...CloudAgentRunViewOptions) (*CloudAgentRun, error) {
-	run, err := s.repo.CloudAgent(task.UserID, task.ID)
+	run, err := s.repo.CloudAgentForView(task.UserID, task.ID)
 	if err != nil {
 		return nil, err
 	}
-	state, stateErr := cloudAgentDecode(run)
+	state, stateErr := cloudAgentDecodeForView(run)
 	if stateErr != nil {
 		// A terminal failed run must remain readable even if its durable runtime
 		// blob was damaged. Do not invent permissions or approval state; expose

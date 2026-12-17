@@ -142,6 +142,13 @@ func (s *Service) autoRefundReviewBilling(ctx context.Context) int {
 		return 0
 	}
 	defer scan.mu.Unlock()
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		release, acquired, coordErr := s.coordinator.Acquire(ctx, "maintenance:billing-auto-refund", 1, time.Minute)
+		if coordErr != nil || !acquired {
+			return 0
+		}
+		defer release()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	setting, err := s.billingAutoRefundSetting(ctx)

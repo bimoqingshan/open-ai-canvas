@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 135
+const CurrentSchemaVersion int64 = 137
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -62,10 +62,11 @@ type yingceSchemaMigration schemaMigration
 func (yingceSchemaMigration) TableName() string { return "yingce_schema_migrations" }
 
 type migration struct {
-	version  int64
-	name     string
-	checksum string
-	apply    func(*gorm.DB) error
+	version    int64
+	name       string
+	checksum   string
+	apply      func(*gorm.DB) error
+	applyPreTx func(*gorm.DB) error
 }
 
 var schemaMigrations = []migration{
@@ -593,6 +594,97 @@ var upstreamSchemaMigrations = []migration{
 		return tx.AutoMigrate(&model.DatabaseBackup{})
 	}},
 	{version: 135, name: "performance_indexes_and_worker_leases", checksum: "sha256:performance-indexes-worker-leases-v135-20261217", apply: migratePerformanceIndexesAndWorkerLeases},
+	{version: 136, name: "index_hygiene_and_hot_queries", checksum: "sha256:index-hygiene-hot-queries-v136-20261217", apply: migrateIndexHygieneInTx, applyPreTx: migrateIndexHygieneConcurrent},
+	{version: 137, name: "hot_polling_and_streaming_indexes", checksum: "sha256:hot-polling-and-streaming-indexes-v137-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateHotPollingIndexesConcurrent},
+}
+
+func migrateIndexHygieneInTx(tx *gorm.DB) error {
+	// 清理被复合索引前缀完全覆盖的冗余单列索引与破坏 PostgreSQL HOT 更新的非部分 lease_expires_at 索引。
+	dropIndexes := []string{
+		"DROP INDEX IF EXISTS idx_tasks_user_id",
+		"DROP INDEX IF EXISTS idx_tasks_status",
+		"DROP INDEX IF EXISTS idx_tasks_lease_expires_at",
+		"DROP INDEX IF EXISTS idx_tasks_provider_cancel_status",
+		"DROP INDEX IF EXISTS idx_tasks_workbench_kind",
+		"DROP INDEX IF EXISTS idx_tasks_claim",
+		"DROP INDEX IF EXISTS idx_api_call_logs_user_id",
+		"DROP INDEX IF EXISTS idx_api_call_logs_channel_id",
+		"DROP INDEX IF EXISTS idx_api_call_logs_request_kind",
+		"DROP INDEX IF EXISTS idx_api_call_logs_status",
+		"DROP INDEX IF EXISTS idx_api_call_logs_billable",
+		"DROP INDEX IF EXISTS idx_api_call_logs_created_at",
+	}
+	if tx.Dialector.Name() == "postgres" {
+		dropIndexes = append(dropIndexes,
+			"DROP INDEX IF EXISTS idx_tasks_created_epoch",
+			"DROP INDEX IF EXISTS idx_api_logs_created_epoch",
+		)
+	}
+	for _, stmt := range dropIndexes {
+		if err := tx.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateHotPollingIndexesConcurrent(db *gorm.DB) error {
+	return ensureConcurrentIndexes(db, []concurrentIndexSpec{
+		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_task", "ON cloud_agent_executions (user_id, active_task_id) WHERE status IN ('running', 'queued') AND active_task_id <> ''"},
+		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_scan", "ON cloud_agent_executions (id) WHERE status IN ('running', 'queued', 'waiting_user') OR cleanup_pending = true"},
+		{&model.Task{}, "idx_tasks_pending_media_recovery", "ON tasks (id) WHERE status IN ('queued', 'running', 'failed') AND media_recovery_json IS NOT NULL AND media_recovery_json <> ''"},
+	})
+}
+
+type concurrentIndexSpec struct {
+	entity any
+	name   string
+	body   string
+}
+
+func ensureConcurrentIndexes(db *gorm.DB, specs []concurrentIndexSpec) error {
+	isPostgres := db.Dialector.Name() == "postgres"
+	prefix := "CREATE INDEX IF NOT EXISTS "
+	if isPostgres {
+		prefix = "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+	}
+	for _, spec := range specs {
+		if !db.Migrator().HasTable(spec.entity) {
+			continue
+		}
+		if isPostgres {
+			var validRows []bool
+			if err := db.Raw(`
+				SELECT i.indisvalid
+				FROM pg_index i
+				JOIN pg_class c ON c.oid = i.indexrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = current_schema() AND c.relname = ?
+			`, spec.name).Scan(&validRows).Error; err != nil {
+				return err
+			}
+			if len(validRows) > 0 && !validRows[0] {
+				if err := db.Exec("DROP INDEX CONCURRENTLY IF EXISTS " + spec.name).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if err := db.Exec(prefix + spec.name + " " + spec.body).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateIndexHygieneConcurrent 在提交 v136 并删除旧索引之前于事务外构建新索引：
+// PostgreSQL 使用 CONCURRENTLY 避免阻塞热点表写入，并自动清理中断残留的 INVALID 索引。
+func migrateIndexHygieneConcurrent(db *gorm.DB) error {
+	return ensureConcurrentIndexes(db, []concurrentIndexSpec{
+		{&model.Task{}, "idx_tasks_claim_active", "ON tasks (status, lease_expires_at, created_at) WHERE status IN ('queued', 'running')"},
+		{&model.ApiCallLog{}, "idx_api_call_logs_task_create_provider", "ON api_call_logs (task_id, created_at DESC) WHERE request_kind = 'create' AND task_id <> ''"},
+		{&model.ApiCallLog{}, "idx_api_call_logs_user_channel_provider", "ON api_call_logs (user_id, channel_id, provider_request_id) WHERE request_kind = 'create' AND provider_request_id <> ''"},
+		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_user_canvas_created", "ON cloud_agent_executions (user_id, canvas_id, created_at DESC)"},
+	})
 }
 
 func migratePerformanceIndexesAndWorkerLeases(tx *gorm.DB) error {
@@ -1402,8 +1494,24 @@ func migrationsForDatabase(db *gorm.DB) ([]migration, error) {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fmt.Errorf("读取数据库迁移 6：%w", err)
 	}
+	var legacyProtocol schemaMigration
+	legacyErr := db.First(&legacyProtocol, "version = ?", 109).Error
+	if legacyErr != nil && !errors.Is(legacyErr, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("读取数据库迁移 109：%w", legacyErr)
+	}
+	byVersion := make(map[int64]schemaMigration, 2)
+	if err == nil {
+		byVersion[6] = applied
+	}
+	if legacyErr == nil {
+		byVersion[109] = legacyProtocol
+	}
+	return migrationsForAppliedRecords(db, byVersion)
+}
+
+func migrationsForAppliedRecords(db *gorm.DB, byVersion map[int64]schemaMigration) ([]migration, error) {
 	plan := append([]migration(nil), schemaMigrations...)
-	if err == nil && applied.Name == "asset_library_folders" {
+	if applied, ok := byVersion[6]; ok && applied.Name == "asset_library_folders" {
 		legacy := migration{version: 6, name: "asset_library_folders", checksum: assetLibraryFoldersChecksum, apply: migrateSchemaV7}
 		if err := validateMigrationRecord(applied, legacy); err != nil {
 			return nil, err
@@ -1421,9 +1529,7 @@ func migrationsForDatabase(db *gorm.DB) ([]migration, error) {
 	// the current model-protocol migration occupied that slot. Preserve that
 	// historical ledger entry while validating the schema produced by the
 	// current protocol migration.
-	var legacyProtocol schemaMigration
-	err = db.First(&legacyProtocol, "version = ?", 109).Error
-	if err == nil {
+	if legacyProtocol, ok := byVersion[109]; ok {
 		if legacyProtocol.Name == "credit_account_identity" && legacyProtocol.Checksum == "sha256:credit-account-identity-v109-20261121" {
 			for _, column := range []struct {
 				entity any
@@ -1446,8 +1552,6 @@ func migrationsForDatabase(db *gorm.DB) ([]migration, error) {
 				}
 			}
 		}
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("读取数据库迁移 109：%w", err)
 	}
 	return plan, nil
 }
@@ -1710,75 +1814,118 @@ func MigrateSchema(db *gorm.DB) error {
 	if err := MigrateLinghuaSchema(db); err != nil {
 		return err
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", postgresSchemaMigrationLockID).Error; err != nil {
+	err := db.Connection(func(conn *gorm.DB) error {
+		if conn.Dialector.Name() == "postgres" {
+			if err := conn.Exec("SELECT pg_advisory_lock(?)", postgresSchemaMigrationLockID).Error; err != nil {
 				return fmt.Errorf("获取数据库迁移锁：%w", err)
 			}
+			defer func() {
+				_ = conn.Exec("SELECT pg_advisory_unlock(?)", postgresSchemaMigrationLockID).Error
+			}()
 		}
-		if err := tx.AutoMigrate(&schemaMigration{}); err != nil {
-			return fmt.Errorf("初始化数据库迁移记录：%w", err)
-		}
-		if err := tx.AutoMigrate(&yingceSchemaMigration{}); err != nil {
-			return fmt.Errorf("初始化出彩迁移记录：%w", err)
-		}
-		if err := relocateLegacyOfficialMigrations(tx); err != nil {
-			return err
-		}
-		if err := normalizeLegacyWorkbenchMigration(tx); err != nil {
-			return err
-		}
-		if err := normalizeLegacyModelProtocolMigration(tx); err != nil {
-			return err
-		}
-		if err := normalizeLinghuaSchemaMigrationLineage(tx); err != nil {
-			return err
-		}
-		plan, err := migrationsForDatabase(tx)
-		if err != nil {
-			return err
-		}
-		for _, item := range plan {
-			var applied schemaMigration
-			err := tx.First(&applied, "version = ?", item.version).Error
-			if err == nil {
-				if err := validateMigrationRecord(applied, item); err != nil {
-					return err
-				}
-				continue
+		var preTxPending []migration
+		if err := conn.Transaction(func(tx *gorm.DB) error {
+			if err := tx.AutoMigrate(&schemaMigration{}); err != nil {
+				return fmt.Errorf("初始化数据库迁移记录：%w", err)
 			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("读取数据库迁移 %d：%w", item.version, err)
+			if err := tx.AutoMigrate(&yingceSchemaMigration{}); err != nil {
+				return fmt.Errorf("初始化出彩迁移记录：%w", err)
 			}
-			if err := item.apply(tx); err != nil {
-				return fmt.Errorf("执行数据库迁移 %d（%s）：%w", item.version, item.name, err)
-			}
-			record := schemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}
-			if err := tx.Create(&record).Error; err != nil {
-				return fmt.Errorf("记录数据库迁移 %d：%w", item.version, err)
-			}
-		}
-		for _, item := range yingceSchemaMigrations {
-			var record yingceSchemaMigration
-			err := tx.First(&record, "version = ?", item.version).Error
-			if err == nil {
-				if err := validateMigrationRecord(schemaMigration(record), item); err != nil {
-					return err
-				}
-				continue
-			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := relocateLegacyOfficialMigrations(tx); err != nil {
 				return err
 			}
-			if err := item.apply(tx); err != nil {
-				return fmt.Errorf("执行出彩迁移 %d（%s）：%w", item.version, item.name, err)
+			if err := normalizeLegacyWorkbenchMigration(tx); err != nil {
+				return err
 			}
-			if err := tx.Create(&yingceSchemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}).Error; err != nil {
+			if err := normalizeLegacyModelProtocolMigration(tx); err != nil {
+				return err
+			}
+			if err := normalizeLinghuaSchemaMigrationLineage(tx); err != nil {
+				return err
+			}
+			plan, err := migrationsForDatabase(tx)
+			if err != nil {
+				return err
+			}
+			for _, item := range plan {
+				var applied schemaMigration
+				err := tx.First(&applied, "version = ?", item.version).Error
+				if err == nil {
+					if err := validateMigrationRecord(applied, item); err != nil {
+						return err
+					}
+					continue
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("读取数据库迁移 %d：%w", item.version, err)
+				}
+				// 需先于事务外 CONCURRENTLY 建索引的迁移延后至主事务提交之后再逐条执行，
+				// 确保前置建表已落盘、且绝不在 CONCURRENTLY 建索引完成前记录迁移版本号或删旧索引。
+				if item.applyPreTx != nil || len(preTxPending) > 0 {
+					preTxPending = append(preTxPending, item)
+					continue
+				}
+				if err := item.apply(tx); err != nil {
+					return fmt.Errorf("执行数据库迁移 %d（%s）：%w", item.version, item.name, err)
+				}
+				record := schemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}
+				if err := tx.Create(&record).Error; err != nil {
+					return fmt.Errorf("记录数据库迁移 %d：%w", item.version, err)
+				}
+			}
+			for _, item := range yingceSchemaMigrations {
+				var record yingceSchemaMigration
+				err := tx.First(&record, "version = ?", item.version).Error
+				if err == nil {
+					if err := validateMigrationRecord(schemaMigration(record), item); err != nil {
+						return err
+					}
+					continue
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				if err := item.apply(tx); err != nil {
+					return fmt.Errorf("执行出彩迁移 %d（%s）：%w", item.version, item.name, err)
+				}
+				if err := tx.Create(&yingceSchemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, item := range preTxPending {
+			if item.applyPreTx != nil {
+				if err := item.applyPreTx(conn); err != nil {
+					return fmt.Errorf("执行非事务索引迁移 %d（%s）：%w", item.version, item.name, err)
+				}
+			}
+			if err := conn.Transaction(func(tx *gorm.DB) error {
+				var applied schemaMigration
+				err := tx.First(&applied, "version = ?", item.version).Error
+				if err == nil {
+					return validateMigrationRecord(applied, item)
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("读取数据库迁移 %d：%w", item.version, err)
+				}
+				if err := item.apply(tx); err != nil {
+					return fmt.Errorf("执行数据库迁移 %d（%s）：%w", item.version, item.name, err)
+				}
+				record := schemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}
+				if err := tx.Create(&record).Error; err != nil {
+					return fmt.Errorf("记录数据库迁移 %d：%w", item.version, err)
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	return RequireSchemaVersion(db)
@@ -1911,56 +2058,73 @@ func ReadSchemaStatus(db *gorm.DB) (SchemaStatus, error) {
 	if !db.Migrator().HasTable(&schemaMigration{}) {
 		return status, nil
 	}
-	if err := db.Model(&schemaMigration{}).Select("COALESCE(MAX(version), 0)").Scan(&status.Current).Error; err != nil {
+	var coreRows []schemaMigration
+	if err := db.Find(&coreRows).Error; err != nil {
 		return status, fmt.Errorf("读取数据库结构版本：%w", err)
 	}
-	hasYingceMigrations := db.Migrator().HasTable(&yingceSchemaMigration{})
-	if hasYingceMigrations {
-		if err := db.Model(&yingceSchemaMigration{}).Select("COALESCE(MAX(version), 0)").Scan(&status.YingceCurrent).Error; err != nil {
-			return status, fmt.Errorf("读取出彩数据库结构版本：%w", err)
+	coreByVersion := make(map[int64]schemaMigration, len(coreRows))
+	for _, row := range coreRows {
+		coreByVersion[row.Version] = row
+		if row.Version > status.Current {
+			status.Current = row.Version
 		}
 	}
-	if db.Migrator().HasTable(&linghuaSchemaMigration{}) {
-		if err := db.Model(&linghuaSchemaMigration{}).Select("COALESCE(MAX(version), 0)").Scan(&status.LinghuaCurrent).Error; err != nil {
+	hasYingceMigrations := db.Migrator().HasTable(&yingceSchemaMigration{})
+	var yingceRows []yingceSchemaMigration
+	if hasYingceMigrations {
+		if err := db.Find(&yingceRows).Error; err != nil {
+			return status, fmt.Errorf("读取出彩数据库结构版本：%w", err)
+		}
+		for _, row := range yingceRows {
+			if row.Version > status.YingceCurrent {
+				status.YingceCurrent = row.Version
+			}
+		}
+	}
+	hasLinghuaMigrations := db.Migrator().HasTable(&linghuaSchemaMigration{})
+	var linghuaRows []linghuaSchemaMigration
+	if hasLinghuaMigrations {
+		if err := db.Find(&linghuaRows).Error; err != nil {
 			return status, fmt.Errorf("读取 Linghua 数据库结构版本：%w", err)
+		}
+		for _, row := range linghuaRows {
+			if row.Version > status.LinghuaCurrent {
+				status.LinghuaCurrent = row.Version
+			}
 		}
 	}
 	if status.Current != status.Expected {
 		return status, nil
 	}
-	if err := validateMigrationRecords(db); err != nil {
+	if err := validateMigrationRecordsFromRows(db, coreByVersion); err != nil {
 		return status, err
 	}
 	if !hasYingceMigrations {
 		return status, nil
 	}
-	var count int64
-	if err := db.Model(&yingceSchemaMigration{}).Count(&count).Error; err != nil {
-		return status, err
-	}
-	if count != int64(len(yingceSchemaMigrations)) {
+	if int64(len(yingceRows)) != int64(len(yingceSchemaMigrations)) {
 		return status, nil
 	}
+	yingceByVersion := make(map[int64]yingceSchemaMigration, len(yingceRows))
+	for _, row := range yingceRows {
+		yingceByVersion[row.Version] = row
+	}
 	for _, item := range yingceSchemaMigrations {
-		var row yingceSchemaMigration
-		if err := db.First(&row, "version = ?", item.version).Error; err != nil {
-			return status, err
+		row, ok := yingceByVersion[item.version]
+		if !ok {
+			return status, gorm.ErrRecordNotFound
 		}
 		if err := validateMigrationRecord(schemaMigration(row), item); err != nil {
 			return status, err
 		}
 	}
-	if !db.Migrator().HasTable(&linghuaSchemaMigration{}) {
+	if !hasLinghuaMigrations {
 		return status, nil
 	}
-	if err := validateLinghuaMigrationRecords(db); err != nil {
+	if err := validateLinghuaMigrationRecordsFromRows(linghuaRows); err != nil {
 		return status, err
 	}
-	var linghuaCount int64
-	if err := db.Model(&linghuaSchemaMigration{}).Count(&linghuaCount).Error; err != nil {
-		return status, err
-	}
-	if linghuaCount != status.LinghuaExpected {
+	if int64(len(linghuaRows)) != status.LinghuaExpected {
 		return status, nil
 	}
 	if status.LinghuaCurrent != status.LinghuaExpected {
@@ -1971,17 +2135,26 @@ func ReadSchemaStatus(db *gorm.DB) (SchemaStatus, error) {
 }
 
 func validateMigrationRecords(db *gorm.DB) error {
-	plan, err := migrationsForDatabase(db)
+	var rows []schemaMigration
+	if err := db.Find(&rows).Error; err != nil {
+		return fmt.Errorf("读取数据库迁移记录：%w", err)
+	}
+	byVersion := make(map[int64]schemaMigration, len(rows))
+	for _, row := range rows {
+		byVersion[row.Version] = row
+	}
+	return validateMigrationRecordsFromRows(db, byVersion)
+}
+
+func validateMigrationRecordsFromRows(db *gorm.DB, byVersion map[int64]schemaMigration) error {
+	plan, err := migrationsForAppliedRecords(db, byVersion)
 	if err != nil {
 		return err
 	}
 	for _, item := range plan {
-		var applied schemaMigration
-		if err := db.First(&applied, "version = ?", item.version).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("数据库缺少迁移记录 %d（%s）", item.version, item.name)
-			}
-			return fmt.Errorf("读取数据库迁移 %d：%w", item.version, err)
+		applied, ok := byVersion[item.version]
+		if !ok {
+			return fmt.Errorf("数据库缺少迁移记录 %d（%s）", item.version, item.name)
 		}
 		if err := validateMigrationRecord(applied, item); err != nil {
 			return err

@@ -14,6 +14,7 @@
     --welcome-z-copy: 3;
     background: var(--welcome-black);
     color: var(--welcome-paper);
+    color-scheme: dark;
     font-family: "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
     font-size: 14px;
     line-height: 1.6;
@@ -49,7 +50,8 @@ body:has(.welcome-page) {
     color: inherit;
 }
 .welcome-page a:focus-visible,
-.welcome-page button:focus-visible {
+.welcome-page button:focus-visible,
+.welcome-page select:focus-visible {
     outline: 2px solid var(--welcome-accent);
     outline-offset: 6px;
 }
@@ -119,22 +121,30 @@ body:has(.welcome-page) {
 .welcome-nav a:hover {
     opacity: 0.65;
 }
-.welcome-header-cta.ant-btn {
+.welcome-header-cta {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 24px;
     height: 40px;
     padding: 0 20px;
+    background: var(--welcome-paper);
+    border: 0;
     border-radius: var(--welcome-radius);
     color: var(--welcome-black) !important;
     font-size: 12px;
+    transition:
+        opacity 180ms,
+        box-shadow 180ms;
+}
+.welcome-header-cta:hover {
+    opacity: 0.88;
 }
 /* 与统一主按钮同一种质感：浅色实底用底部 1px 内阴影交代按键厚度，不加发光。 */
-.welcome-page .welcome-header-cta.ant-btn:not(:disabled) {
+.welcome-page .welcome-header-cta:not(:disabled) {
     box-shadow: var(--button-primary-shadow);
 }
-.welcome-page .welcome-header-cta.ant-btn:not(:disabled):active {
+.welcome-page .welcome-header-cta:not(:disabled):active {
     box-shadow: var(--button-primary-active-shadow);
 }
 .welcome-look-picker {
@@ -144,33 +154,36 @@ body:has(.welcome-page) {
     z-index: calc(var(--welcome-z-navigation) - 1);
     width: 164px;
 }
-.welcome-look-picker .ant-select {
+.welcome-look-select-wrap {
+    position: relative;
     display: flex;
-    width: 100%;
     align-items: center;
-    border-color: var(--welcome-border) !important;
-    background: color-mix(in srgb, var(--welcome-black) 82%, transparent) !important;
+    width: 100%;
+}
+.welcome-look-select {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 100%;
+    height: 32px;
+    padding: 0 28px 0 10px;
+    border: 1px solid var(--welcome-border);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--welcome-black) 82%, transparent);
     color: var(--welcome-paper);
+    font: inherit;
     font-size: 12px;
     white-space: nowrap;
+    cursor: pointer;
     backdrop-filter: blur(14px);
 }
-.welcome-look-picker .ant-select-content {
-    min-width: 0;
-}
-.welcome-look-picker .ant-select-suffix {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    margin-left: 8px;
+.welcome-look-select option {
+    background: #141414;
     color: var(--welcome-paper);
 }
-.welcome-look-picker .ant-select-selector {
-    border-color: var(--welcome-border) !important;
-    background: transparent !important;
-}
-.welcome-look-picker .ant-select-selection-item,
-.welcome-look-picker .ant-select-arrow {
+.welcome-look-select-arrow {
+    position: absolute;
+    right: 9px;
+    pointer-events: none;
     color: var(--welcome-paper);
 }
 .welcome-look-picker > a {
@@ -313,6 +326,7 @@ body:has(.welcome-page) {
 .chapter-5 .welcome-chapter h2 {
     font-size: 58px;
 }
+.welcome-film-link,
 .welcome-film-link.ant-btn {
     position: absolute;
     right: 0;
@@ -321,11 +335,14 @@ body:has(.welcome-page) {
     align-items: center;
     gap: 16px;
     height: auto;
+    border: 0;
+    background: transparent;
     padding: 8px 0 8px 16px;
     color: var(--welcome-paper);
     font-size: 12px;
     pointer-events: auto;
 }
+.welcome-film-link:hover,
 .welcome-film-link.ant-btn:hover {
     color: var(--welcome-paper) !important;
     background: transparent !important;
@@ -454,16 +471,52 @@ body:has(.welcome-page) {
 .welcome-workbench-bar .ant-tabs-ink-bar {
     background: var(--welcome-paper);
 }
-.welcome-workbench-bar > .ant-btn {
+.welcome-workbench-tabs {
     display: flex;
+    align-items: center;
+    gap: 32px;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+}
+.welcome-workbench-tabs::-webkit-scrollbar {
+    display: none;
+}
+.welcome-workbench-tab {
+    position: relative;
+    flex-shrink: 0;
+    border: 0;
+    background: transparent;
+    margin: 0;
+    padding: 12px 0;
+    color: var(--welcome-muted);
+    font-size: 14px;
+    transition: color 180ms;
+}
+.welcome-workbench-tab:hover,
+.welcome-workbench-tab.is-active {
+    color: var(--welcome-paper);
+}
+.welcome-workbench-tab.is-active::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: var(--welcome-paper);
+}
+.welcome-workbench-link {
+    display: flex;
+    flex-shrink: 0;
     gap: 8px;
     align-items: center;
+    justify-content: center;
     height: auto;
     padding: 0;
     color: var(--welcome-muted);
     font-size: 12px;
 }
-.welcome-workbench-bar > .ant-btn:hover {
+.welcome-workbench-link:hover {
     color: var(--welcome-paper) !important;
 }
 .welcome-workbench-preview {
@@ -864,14 +917,15 @@ body:has(.welcome-page) {
     .welcome-section-heading h2 {
         font-size: 32px;
     }
-    .welcome-workbench-bar .ant-tabs-nav-list {
+    .welcome-workbench-tabs {
         gap: 20px;
     }
-    .welcome-workbench-bar .ant-tabs-tab {
+    .welcome-workbench-tab {
         font-size: 12px;
     }
-    .welcome-workbench-bar > .ant-btn {
+    .welcome-workbench-link {
         width: 32px;
+        height: 32px;
         padding: 0;
         font-size: 0;
         gap: 0;

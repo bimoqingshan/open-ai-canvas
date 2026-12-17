@@ -236,13 +236,15 @@ func (s *Service) ObserveCloudAgentPage(userID, runID string, request CloudAgent
 		}
 		err = s.repo.MutateCloudAgent(userID, runID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
 			current.Status = "running"
+			observationPrompt := pageObservationContent(request)
 			state.Canonical.Messages = append(state.Canonical.Messages, map[string]any{
 				"role":                     "user",
-				"content":                  pageObservationContent(request),
+				"content":                  observationPrompt,
 				cloudAgentContextSourceKey: "browser_page_observation",
 				"pageObservationCallId":    request.CallID,
 			})
 			state.PendingPageObservation = nil
+			state.PiResumePrompt = observationPrompt
 			state.event(runID, "page_observation", map[string]any{
 				"toolName": callToolNameForPageObservation(&state, request.CallID),
 				"callId":   request.CallID,

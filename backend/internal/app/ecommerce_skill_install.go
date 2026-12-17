@@ -158,7 +158,12 @@ func readEcommerceSkillPackage(filename, subdir string) ([]byte, string, error) 
 		return nil, "", BadAuthRequest("技能包文件数量超过 50000")
 	}
 	var total uint64
-	manifests := []*zip.File{}
+	type normalizedZipEntry struct {
+		file  *zip.File
+		clean string
+	}
+	manifests := []normalizedZipEntry{}
+	entries := []normalizedZipEntry{}
 	seen := map[string]bool{}
 	for _, entry := range reader.File {
 		name := strings.ReplaceAll(entry.Name, "\\", "/")
@@ -177,21 +182,24 @@ func readEcommerceSkillPackage(filename, subdir string) ([]byte, string, error) 
 			return nil, "", BadAuthRequest("文件太大，技能包解压后不能超过 1GB")
 		}
 		total += entry.UncompressedSize64
+		item := normalizedZipEntry{file: entry, clean: clean}
+		entries = append(entries, item)
 		if path.Base(clean) == "SKILL.md" && (subdir == "" || strings.HasSuffix(path.Dir(clean), "/"+subdir) || path.Dir(clean) == subdir) {
-			manifests = append(manifests, entry)
+			manifests = append(manifests, item)
 		}
 	}
 	if len(manifests) != 1 {
 		return nil, "", BadAuthRequest("请选择仅含一个 SKILL.md 的技能目录；合集请指定子目录")
 	}
-	root := path.Dir(manifests[0].Name)
+	root := path.Dir(manifests[0].clean)
 	texts := map[string]*zip.File{}
-	for _, entry := range reader.File {
-		rel := strings.TrimPrefix(entry.Name, root+"/")
+	for _, item := range entries {
+		entry := item.file
+		rel := strings.TrimPrefix(item.clean, root+"/")
 		if root == "." {
-			rel = entry.Name
+			rel = item.clean
 		}
-		if rel == entry.Name && root != "." {
+		if rel == item.clean && root != "." {
 			continue
 		}
 		ext := strings.ToLower(path.Ext(rel))
@@ -364,9 +372,10 @@ func (s *Service) fetchEcommerceGitHub(ctx context.Context, userID, url, ref, su
 	if err != nil {
 		return empty, err
 	}
-	client := &http.Client{Timeout: 15 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	client := outbound.OutboundHTTPClient(15 * time.Minute)
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("不允许技能下载重定向")
-	}}
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return empty, err

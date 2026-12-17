@@ -520,6 +520,9 @@ func (s *Service) CurrentUser(cookieValue string) (*model.User, error) {
 		return nil, kernel.Unauthorized("登录状态已失效")
 	}
 	user, err := s.repo.User(session.UserID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, kernel.Unauthorized("登录状态已失效")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -640,11 +643,15 @@ func ValidatePassword(value string) error {
 	if len([]rune(value)) < 8 {
 		return kernel.BadAuthRequest("密码至少 8 位")
 	}
+	if len([]byte(value)) > 72 {
+		return kernel.BadAuthRequest("密码长度不能超过 72 字节")
+	}
 	return nil
 }
 
 func ValidateEmail(value string) error {
-	if _, err := mail.ParseAddress(value); err != nil {
+	addr, err := mail.ParseAddress(value)
+	if err != nil || addr == nil || addr.Address != value {
 		return kernel.BadAuthRequest("邮箱格式不正确")
 	}
 	return nil

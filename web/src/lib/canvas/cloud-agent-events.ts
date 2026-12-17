@@ -133,7 +133,7 @@ export function applyAgentEvent(
     }
     if (event.type === "reasoning_delta" || event.type === "reasoning_message") {
         const id = String(payload.messageId || `${event.runId}:reasoning`);
-        setMessages((current) => upsertTextMessage(current, id, text, event.type === "reasoning_delta").map((item) => (item.id === id ? { ...item, reasoning: true } : item)));
+        setMessages((current) => upsertTextMessage(current, id, text, event.type === "reasoning_delta", true));
         return;
     }
     if (event.type === "media_batch_progress") {
@@ -548,12 +548,18 @@ export function appendUniqueMessage(current: CloudAgentChatMessage[], message: C
     return current.some((item) => item.id === message.id) ? current : [...current, message];
 }
 
-export function upsertTextMessage(current: CloudAgentChatMessage[], id: string, text: string, append: boolean): CloudAgentChatMessage[] {
+export function upsertTextMessage(current: CloudAgentChatMessage[], id: string, text: string, append: boolean, reasoning?: boolean): CloudAgentChatMessage[] {
     const index = current.findIndex((item) => item.id === id);
-    if (index < 0) return [...current, { id, role: "assistant" as const, text, streaming: append }];
-    if (!append && current[index].text === text && !current[index].streaming) return current;
+    if (index < 0) return [...current, { id, role: "assistant" as const, text, streaming: append, ...(reasoning ? { reasoning: true } : {}) }];
+    const existing = current[index];
+    if (!append && existing.text === text && !existing.streaming && (!reasoning || existing.reasoning)) return current;
     const next = [...current];
-    next[index] = { ...next[index], text: append ? `${next[index].text}${text}` : text, streaming: append };
+    next[index] = {
+        ...existing,
+        text: append ? `${existing.text}${text}` : text,
+        streaming: append,
+        ...(reasoning ? { reasoning: true } : {}),
+    };
     return next;
 }
 

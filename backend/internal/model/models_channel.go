@@ -131,12 +131,12 @@ type APICallProtocol struct {
 type ApiCallLog struct {
 	APICallProtocol
 	ID                     string        `json:"id" gorm:"primaryKey;size:36"`
-	UserID                 string        `json:"userId" gorm:"index;size:36;index:idx_api_logs_user_created,priority:1"`
+	UserID                 string        `json:"userId" gorm:"size:36;index:idx_api_logs_user_created,priority:1"`
 	TraceID                string        `json:"traceId,omitempty" gorm:"index;size:96"`
 	RequestID              string        `json:"requestId,omitempty" gorm:"index;size:96"`
 	UserDisplayName        string        `json:"userDisplayName,omitempty" gorm:"-"`
 	UserAccount            string        `json:"userAccount,omitempty" gorm:"-"`
-	ChannelID              string        `json:"channelId" gorm:"index;size:36;index:idx_api_logs_channel_created,priority:1"`
+	ChannelID              string        `json:"channelId" gorm:"size:36;index:idx_api_logs_channel_created,priority:1"`
 	ChannelName            string        `json:"channelName" gorm:"-"`
 	TaskID                 string        `json:"taskId,omitempty" gorm:"index;size:36"`
 	TaskStatus             TaskStatus    `json:"taskStatus,omitempty" gorm:"-"`
@@ -151,13 +151,13 @@ type ApiCallLog struct {
 	Source                 string        `json:"source" gorm:"index;size:64"`
 	Capability             string        `json:"capability" gorm:"index;size:32"`
 	Operation              string        `json:"operation" gorm:"size:64"`
-	RequestKind            string        `json:"requestKind" gorm:"index;size:24;index:idx_api_logs_kind_status_created,priority:1"`
-	Billable               bool          `json:"billable" gorm:"index"`
+	RequestKind            string        `json:"requestKind" gorm:"size:24;index:idx_api_logs_kind_status_created,priority:1"`
+	Billable               bool          `json:"billable"`
 	APIFormat              string        `json:"apiFormat" gorm:"size:24"`
 	Method                 string        `json:"method" gorm:"size:16"`
 	Path                   string        `json:"path"`
 	Model                  string        `json:"model" gorm:"size:120;index:idx_api_logs_model_created,priority:1"`
-	Status                 ApiCallStatus `json:"status" gorm:"index;size:24;index:idx_api_logs_status_created,priority:1;index:idx_api_logs_kind_status_created,priority:2"`
+	Status                 ApiCallStatus `json:"status" gorm:"size:24;index:idx_api_logs_status_created,priority:1;index:idx_api_logs_kind_status_created,priority:2"`
 	StatusCode             int           `json:"statusCode"`
 	DurationMs             int64         `json:"durationMs"`
 	PollCount              int           `json:"pollCount"`
@@ -188,7 +188,7 @@ type ApiCallLog struct {
 	GenerationContentJSON string                    `json:"-" gorm:"type:text"`
 	GenerationContent     *APICallGenerationContent `json:"generationContent,omitempty" gorm:"-"`
 	StartedAt             time.Time                 `json:"startedAt"`
-	CreatedAt             time.Time                 `json:"createdAt" gorm:"index;index:idx_api_logs_user_created,priority:2;index:idx_api_logs_channel_created,priority:2;index:idx_api_logs_model_created,priority:2;index:idx_api_logs_status_created,priority:2;index:idx_api_logs_kind_status_created,priority:3"`
+	CreatedAt             time.Time                 `json:"createdAt" gorm:"index:idx_api_logs_user_created,priority:2;index:idx_api_logs_channel_created,priority:2;index:idx_api_logs_model_created,priority:2;index:idx_api_logs_status_created,priority:2;index:idx_api_logs_kind_status_created,priority:3"`
 	CreatedAtEpoch        int64                     `json:"-" gorm:"index:idx_api_logs_created_epoch"`
 }
 

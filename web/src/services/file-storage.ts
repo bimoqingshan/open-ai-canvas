@@ -188,17 +188,27 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
     );
 }
 
+async function listMediaStoreKeys(): Promise<string[]> {
+    if (typeof store.keys === "function") return await store.keys();
+    const keys: string[] = [];
+    await store.iterate<Blob, void>((_value, key) => {
+        keys.push(key);
+    });
+    return keys;
+}
+
 export async function cleanupUnusedMedia(usedData: unknown, scope = getActiveUserScope()) {
     const usedKeys = collectMediaStorageKeys(usedData);
     const currentScope = scope;
     const unused: string[] = [];
-    await store.iterate((_value, key) => {
+    // 优先仅读取键列表，避免全量反序列化本地视频/音频 Blob。
+    for (const key of await listMediaStoreKeys()) {
         const firstColon = key.indexOf(":");
         const lastColon = key.lastIndexOf(":");
-        if (firstColon <= 0 || lastColon <= firstColon) return;
+        if (firstColon <= 0 || lastColon <= firstColon) continue;
         // 键格式为 `${prefix}:${scope}:${id}`，id 不含冒号；精确提取 scope 段以兼容团队空间 `${uid}:team:${teamId}`。
         if (key.slice(firstColon + 1, lastColon) === currentScope && !usedKeys.has(key)) unused.push(key);
-    });
+    }
     await deleteStoredMedia(unused);
 }
 

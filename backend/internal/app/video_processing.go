@@ -270,7 +270,7 @@ func (s *Service) settleVideoProcessingBilling(task model.Task, providerRequestI
 	}
 	billing := s.taskBilling()
 	order, err := billing.BillingOrder(task.BillingOrderID)
-	if err != nil || order == nil || order.Capability != "video" || order.BillingMode != "per_second" {
+	if err != nil || order == nil || order.Capability != "video" || (order.BillingMode != "per_second" && order.CostBillingMode != "per_second") {
 		return false, err
 	}
 	durationMs, handled, err := s.VideoProcessingOutputDurationMs(task)
@@ -278,6 +278,9 @@ func (s *Service) settleVideoProcessingBilling(task model.Task, providerRequestI
 		return false, nil
 	}
 	if err != nil {
+		if order.BillingMode != "per_second" {
+			return false, nil
+		}
 		return true, err
 	}
 	return true, billing.SettleBillingWithAudioDuration(task.BillingOrderID, providerRequestID, durationMs)

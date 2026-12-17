@@ -540,20 +540,32 @@ func evaluateManifestComparison(operator string, operand any, env map[string]any
 }
 
 func interpolateManifestString(value string, env map[string]any) string {
-	result := value
-	for {
-		start := strings.Index(result, "{{")
-		if start < 0 {
-			return result
+	var builder strings.Builder
+	cursor := 0
+	for cursor < len(value) {
+		startRel := strings.Index(value[cursor:], "{{")
+		if startRel < 0 {
+			break
 		}
-		endOffset := strings.Index(result[start+2:], "}}")
-		if endOffset < 0 {
-			return result
+		start := cursor + startRel
+		endRel := strings.Index(value[start+2:], "}}")
+		if endRel < 0 {
+			break
 		}
-		end := start + 2 + endOffset
-		path := strings.TrimSpace(result[start+2 : end])
-		result = result[:start] + manifestString(manifestPathValue(env, path)) + result[end+2:]
+		end := start + 2 + endRel
+		if builder.Cap() == 0 {
+			builder.Grow(len(value))
+		}
+		builder.WriteString(value[cursor:start])
+		path := strings.TrimSpace(value[start+2 : end])
+		builder.WriteString(manifestString(manifestPathValue(env, path)))
+		cursor = end + 2
 	}
+	if cursor == 0 {
+		return value
+	}
+	builder.WriteString(value[cursor:])
+	return builder.String()
 }
 
 func manifestPathValue(root any, path string) any {

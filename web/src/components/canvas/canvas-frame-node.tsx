@@ -27,6 +27,8 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
     isDropTarget,
     onMouseDown,
     onResize,
+    onResizeStart,
+    onResizeEnd,
     onToggleCollapsed,
     onFolderStyleChange,
     onFolderThemeChange = () => undefined,
@@ -45,6 +47,8 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
     isDropTarget: boolean;
     onMouseDown: (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => void;
     onResize: (nodeId: string, width: number, height: number, position?: Position) => void;
+    onResizeStart?: () => void;
+    onResizeEnd?: () => void;
     onToggleCollapsed: (nodeId: string) => void;
     onFolderStyleChange: (nodeId: string, style: CanvasFolderStyle) => void;
     onFolderThemeChange?: (nodeId: string, theme: CanvasFolderTheme) => void;
@@ -137,11 +141,17 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
         [flushFrameResize],
     );
 
+    const resizeEndRef = useRef(onResizeEnd);
+    resizeEndRef.current = onResizeEnd;
+
     const handleResizeUp = useCallback(() => {
+        if (!resizeRef.current.active) return;
         resizeRef.current.active = false;
         flushFrameResize();
         window.removeEventListener("mousemove", handleResizeMove);
         window.removeEventListener("mouseup", handleResizeUp);
+        window.removeEventListener("blur", handleResizeUp);
+        resizeEndRef.current?.();
     }, [flushFrameResize, handleResizeMove]);
 
     useEffect(
@@ -153,13 +163,20 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
             pendingFrameResizeRef.current = null;
             window.removeEventListener("mousemove", handleResizeMove);
             window.removeEventListener("mouseup", handleResizeUp);
+            window.removeEventListener("blur", handleResizeUp);
+            if (resizeRef.current.active) {
+                resizeRef.current.active = false;
+                resizeEndRef.current?.();
+            }
         },
         [handleResizeMove, handleResizeUp],
     );
 
     const startResize = (event: ReactMouseEvent, corner: ResizeCorner) => {
+        if (event.button !== 0) return;
         event.preventDefault();
         event.stopPropagation();
+        onResizeStart?.();
         resizeRef.current = {
             active: true,
             corner,
@@ -176,6 +193,7 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
         };
         window.addEventListener("mousemove", handleResizeMove);
         window.addEventListener("mouseup", handleResizeUp);
+        window.addEventListener("blur", handleResizeUp);
     };
 
     const active = isSelected || isDropTarget;
@@ -375,7 +393,7 @@ function FramePreview({ nodes, frame, theme }: { nodes: CanvasNodeData[]; frame:
                                 />
                             ) : null}
                             {node.type === CanvasNodeType.Video ? (
-                                <CanvasVideoPreviewImage node={node} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} fallback={<Video className="m-auto size-4 h-full opacity-40" />} />
+                                <CanvasVideoPreviewImage node={node} viewportScale={0.1} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} fallback={<Video className="m-auto size-4 h-full opacity-40" />} />
                             ) : null}
                             {node.type === CanvasNodeType.Text ? (
                                 <div className="line-clamp-3 p-1 text-[var(--fs-nano)] leading-[9px]" style={{ color: theme.node.text }}>

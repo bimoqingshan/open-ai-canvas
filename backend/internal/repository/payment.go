@@ -113,16 +113,7 @@ func (r *Repository) CreatePaymentOrderWithProductReservation(order *model.Payme
 	var existing model.PaymentOrder
 	created := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		var product model.TopupProduct
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, "id = ?", order.ProductID).Error; err != nil {
-			return err
-		}
-		strategy := product.SaleStrategy
-		if strategy == "" {
-			strategy = model.TopupSaleStrategyUnlimited
-		}
-		// 同一幂等键的重试直接返回原订单：不能被下面的限购/库存检查拦下，
-		// 尤其是周期限购已把这笔待付款订单计入名额。
+		// 先检查幂等键再按用户加建议锁，非库存商品不再对 topup_products 加 FOR UPDATE 造成跨用户行锁串行。
 		if err := tx.First(&existing, "user_id = ? AND idempotency_key = ?", order.UserID, order.IdempotencyKey).Error; err == nil {
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -130,6 +121,24 @@ func (r *Repository) CreatePaymentOrderWithProductReservation(order *model.Payme
 		}
 		if tx.Dialector.Name() == "postgres" {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "payment-order:"+order.UserID).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.First(&existing, "user_id = ? AND idempotency_key = ?", order.UserID, order.IdempotencyKey).Error; err == nil {
+			return nil
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		var product model.TopupProduct
+		if err := tx.First(&product, "id = ?", order.ProductID).Error; err != nil {
+			return err
+		}
+		strategy := product.SaleStrategy
+		if strategy == "" {
+			strategy = model.TopupSaleStrategyUnlimited
+		}
+		if strategy == model.TopupSaleStrategyInventory {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, "id = ?", order.ProductID).Error; err != nil {
 				return err
 			}
 		}

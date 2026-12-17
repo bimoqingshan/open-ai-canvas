@@ -6,11 +6,10 @@ import type { Locale as AntdLocale } from "antd/es/locale";
 import zhCN from "antd/locale/zh_CN";
 import dayjs from "dayjs";
 import "dayjs/locale/zh-cn";
-import { I18nextProvider, useTranslation } from "react-i18next";
+import { I18nextProvider } from "react-i18next";
 
 import { AuthSessionHydrator } from "@/components/auth/auth-session-hydrator";
 import { AppFeedbackProvider } from "@/components/layout/app-feedback";
-import { FullScreenLoader } from "@/components/ui/aceternity/full-screen-loader";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { applySkinTheme } from "@/lib/skin-themes";
 import { appQueryClient } from "@/lib/query-client";
@@ -67,16 +66,19 @@ async function loadAntdAndDayjsLocale(locale: AppLocale): Promise<AntdLocale> {
     }
 }
 
-const ClientRootInit = preloadableLazy<{ children: ReactNode }>(() => import("@/components/layout/client-root-init").then((module) => ({ default: module.ClientRootInit })));
+const ClientRootInit = preloadableLazy<Record<string, never>>(() => import("@/components/layout/client-root-init").then((module) => ({ default: module.ClientRootInit })));
 
 function ClientRootBoundary({ children }: { children: ReactNode }) {
     const authenticated = useUserStore((state) => Boolean(state.user));
-    const { t } = useTranslation();
-    if (!authenticated) return children;
     return (
-        <Suspense fallback={<FullScreenLoader label={t("shell.preparing")} detail={t("shell.preparingDetail")} />}>
-            <ClientRootInit>{children}</ClientRootInit>
-        </Suspense>
+        <>
+            {authenticated ? (
+                <Suspense fallback={null}>
+                    <ClientRootInit />
+                </Suspense>
+            ) : null}
+            {children}
+        </>
     );
 }
 

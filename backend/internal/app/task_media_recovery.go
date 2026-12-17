@@ -278,7 +278,7 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 			}
 			started := time.Now()
 			var fallbackCause error
-			resource, fallbackCause, err = s.storeTaskMediaFile(task, index, path, item.MIMEType, checkpoint.Mode, resource)
+			resource, fallbackCause, err = s.storeTaskMediaFile(ctx, task, index, path, item.MIMEType, checkpoint.Mode, resource)
 			if fallbackCause != nil {
 				// 直传失败已由本地兜底接住：分别记录失败的上传和成功的兜底保存。
 				s.logMediaStage(*task, stage, started, fallbackCause)

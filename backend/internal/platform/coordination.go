@@ -20,9 +20,13 @@ type localRateEntry struct {
 	started   time.Time
 	expiresAt time.Time
 	count     int
+	limit     int
 }
 
-const maxLocalRateEntries = 4096
+const (
+	maxLocalRateEntries   = 4096
+	maxLocalAuxMapEntries = 4096
+)
 
 const (
 	MinChannelConcurrencyLimit     = 1
@@ -62,12 +66,20 @@ func ChannelSlotFailureDetails(err error) (string, string) {
 	return "channel_concurrency_unavailable", slotErr.Error()
 }
 
+type localCircuitEntry struct {
+	failures  int
+	windowEnd time.Time
+	openUntil time.Time
+}
+
 type Coordinator struct {
-	redis      *redis.Client
-	instanceID string
-	localMu    sync.Mutex
-	localRate  map[string]localRateEntry
-	localSlots map[string]map[string]time.Time
+	redis         *redis.Client
+	instanceID    string
+	localMu       sync.Mutex
+	localRate     map[string]localRateEntry
+	localSlots    map[string]map[string]time.Time
+	localCircuits map[string]localCircuitEntry
+	localBlocked  map[string]time.Time
 }
 
 var fixedWindowScript = redis.NewScript(`
@@ -153,7 +165,7 @@ func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window t
 				var victimKey string
 				var earliest time.Time
 				for k, v := range c.localRate {
-					if v.count >= limit {
+					if v.limit > 0 && v.count >= v.limit {
 						continue
 					}
 					if victimKey == "" || v.expiresAt.Before(earliest) {
@@ -171,10 +183,12 @@ func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window t
 	}
 	entry := c.localRate[key]
 	if entry.started.IsZero() || now.Sub(entry.started) >= window {
-		c.localRate[key] = localRateEntry{started: now, expiresAt: now.Add(window), count: 1}
+		c.localRate[key] = localRateEntry{started: now, expiresAt: now.Add(window), count: 1, limit: limit}
 		return true, nil
 	}
+	entry.limit = limit
 	if entry.count >= limit {
+		c.localRate[key] = entry
 		return false, nil
 	}
 	entry.count++
@@ -202,6 +216,9 @@ func (c *Coordinator) HasActiveSlot(ctx context.Context, scope string) (bool, er
 			if !expiresAt.After(now) {
 				delete(slots, token)
 			}
+		}
+		if len(slots) == 0 {
+			delete(c.localSlots, scope)
 		}
 		return len(slots) > 0, nil
 	}
@@ -257,8 +274,19 @@ func (c *Coordinator) AcquireLease(ctx context.Context, scope string, limit int,
 	ctx, cancel := context.WithTimeout(ctx, CoordinationTimeout)
 	defer cancel()
 	ok, err := acquireSlotScript.Run(ctx, c.redis, []string{key}, ttl.Milliseconds(), limit, lease.token, (ttl + time.Minute).Milliseconds()).Int()
-	if err != nil || ok != 1 {
+	if err != nil {
+		// 客户端在超时/取消边界退出时，Redis Lua 脚本可能已经完成 ZADD；补一次异步有界 ZREM 防止槽位残留至 TTL 过期。
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			go func(client *redis.Client, slotKey, token string) {
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), CoordinationTimeout)
+				defer cleanCancel()
+				_ = client.ZRem(cleanCtx, slotKey, token).Err()
+			}(c.redis, key, lease.token)
+		}
 		return nil, false, err
+	}
+	if ok != 1 {
+		return nil, false, nil
 	}
 	return lease, true, nil
 }
@@ -369,16 +397,71 @@ func channelSlotRetryDelay(delay time.Duration) time.Duration {
 	return delay/2 + time.Duration(rand.Int64N(int64(delay/2)+1))
 }
 
+var recordChannelFailureScript = redis.NewScript(`
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+if count >= tonumber(ARGV[2]) then
+  redis.call('SET', KEYS[2], '1', 'PX', ARGV[3])
+end
+return count
+`)
+
 func (c *Coordinator) CircuitOpen(ctx context.Context, channelID string) (bool, error) {
-	if c.redis == nil || strings.TrimSpace(channelID) == "" {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
 		return false, nil
+	}
+	if c.redis == nil {
+		c.localMu.Lock()
+		defer c.localMu.Unlock()
+		entry, ok := c.localCircuits[channelID]
+		return ok && time.Now().Before(entry.openUntil), nil
 	}
 	count, err := c.redis.Exists(ctx, "canvas:circuit:open:"+channelID).Result()
 	return count > 0, err
 }
 
 func (c *Coordinator) RecordChannelResult(ctx context.Context, channelID string, failed bool, failureLimit int, openDuration time.Duration) {
-	if c.redis == nil || strings.TrimSpace(channelID) == "" {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return
+	}
+	if c.redis == nil {
+		c.localMu.Lock()
+		defer c.localMu.Unlock()
+		if c.localCircuits == nil {
+			c.localCircuits = map[string]localCircuitEntry{}
+		}
+		if !failed {
+			delete(c.localCircuits, channelID)
+			return
+		}
+		now := time.Now()
+		if len(c.localCircuits) >= maxLocalAuxMapEntries {
+			for k, v := range c.localCircuits {
+				if !now.Before(v.windowEnd) && !now.Before(v.openUntil) {
+					delete(c.localCircuits, k)
+				}
+			}
+			if _, exists := c.localCircuits[channelID]; !exists && len(c.localCircuits) >= maxLocalAuxMapEntries {
+				for k := range c.localCircuits {
+					delete(c.localCircuits, k)
+					break
+				}
+			}
+		}
+		entry := c.localCircuits[channelID]
+		if entry.windowEnd.IsZero() || !now.Before(entry.windowEnd) {
+			entry.failures = 0
+			entry.windowEnd = now.Add(time.Minute)
+		}
+		entry.failures++
+		if entry.failures >= failureLimit {
+			entry.openUntil = now.Add(openDuration)
+		}
+		c.localCircuits[channelID] = entry
 		return
 	}
 	failureKey := "canvas:circuit:failures:" + channelID
@@ -387,14 +470,7 @@ func (c *Coordinator) RecordChannelResult(ctx context.Context, channelID string,
 		_ = c.redis.Del(ctx, failureKey, openKey).Err()
 		return
 	}
-	count, err := c.redis.Incr(ctx, failureKey).Result()
-	if err != nil {
-		return
-	}
-	_ = c.redis.Expire(ctx, failureKey, time.Minute).Err()
-	if count >= int64(failureLimit) {
-		_ = c.redis.Set(ctx, openKey, "1", openDuration).Err()
-	}
+	_ = recordChannelFailureScript.Run(ctx, c.redis, []string{failureKey, openKey}, time.Minute.Milliseconds(), failureLimit, openDuration.Milliseconds()).Err()
 }
 
 const RouteCatalogVersionKey = "canvas:logical-model-route-catalog:version"
@@ -420,8 +496,18 @@ func (c *Coordinator) BumpRouteCatalogVersion(ctx context.Context) error {
 func routeHealthKey(key string) string { return "canvas:logical-route-health:" + key }
 
 func (c *Coordinator) RouteBlockedUntil(ctx context.Context, key string) (time.Time, error) {
-	if c == nil || c.redis == nil {
+	if c == nil {
 		return time.Time{}, nil
+	}
+	if c.redis == nil {
+		c.localMu.Lock()
+		defer c.localMu.Unlock()
+		until := c.localBlocked[key]
+		if !until.After(time.Now()) {
+			delete(c.localBlocked, key)
+			return time.Time{}, nil
+		}
+		return until, nil
 	}
 	value, err := c.redis.Get(ctx, routeHealthKey(key)).Int64()
 	if err == redis.Nil {
@@ -434,7 +520,41 @@ func (c *Coordinator) RouteBlockedUntil(ctx context.Context, key string) (time.T
 }
 
 func (c *Coordinator) BlockRoute(ctx context.Context, key string, until time.Time) error {
-	if c == nil || c.redis == nil {
+	if c == nil {
+		return nil
+	}
+	if c.redis == nil {
+		c.localMu.Lock()
+		defer c.localMu.Unlock()
+		if c.localBlocked == nil {
+			c.localBlocked = map[string]time.Time{}
+		}
+		now := time.Now()
+		if !until.After(now) {
+			delete(c.localBlocked, key)
+			return nil
+		}
+		if len(c.localBlocked) >= maxLocalAuxMapEntries {
+			for k, exp := range c.localBlocked {
+				if !exp.After(now) {
+					delete(c.localBlocked, k)
+				}
+			}
+			if _, exists := c.localBlocked[key]; !exists && len(c.localBlocked) >= maxLocalAuxMapEntries {
+				var earliestKey string
+				var earliestExp time.Time
+				for k, exp := range c.localBlocked {
+					if earliestKey == "" || exp.Before(earliestExp) {
+						earliestKey = k
+						earliestExp = exp
+					}
+				}
+				if earliestKey != "" {
+					delete(c.localBlocked, earliestKey)
+				}
+			}
+		}
+		c.localBlocked[key] = until
 		return nil
 	}
 	ttl := time.Until(until)

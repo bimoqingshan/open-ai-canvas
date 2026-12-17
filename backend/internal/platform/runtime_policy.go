@@ -265,7 +265,7 @@ func (s *Service) RuntimePolicy() (RuntimePolicySetting, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return s.runtimePolicyCache.Get(ctx, runtimePolicySettingKey, func(ctx context.Context) (RuntimePolicySetting, int, error) {
+	value, err := s.runtimePolicyCache.Get(ctx, runtimePolicySettingKey, func(ctx context.Context) (RuntimePolicySetting, int, error) {
 		reader := &Service{
 			repo:        s.repo.WithContext(ctx),
 			host:        s.host,
@@ -274,17 +274,27 @@ func (s *Service) RuntimePolicy() (RuntimePolicySetting, error) {
 		_, value, err := reader.readRuntimePolicy()
 		return value, 2048, err
 	})
+	if errors.Is(err, ErrReadCacheBusy) {
+		_, fallback, readErr := s.readRuntimePolicy()
+		return fallback, readErr
+	}
+	return value, err
 }
 
 func (s *Service) RuntimeConcurrencySetting() (RuntimeTaskPolicy, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return s.concurrencyCache.Get(ctx, runtimePolicySettingKey, func(ctx context.Context) (RuntimeTaskPolicy, int, error) {
+	value, err := s.concurrencyCache.Get(ctx, runtimePolicySettingKey, func(ctx context.Context) (RuntimeTaskPolicy, int, error) {
 		reader := &Service{repo: s.repo.WithContext(ctx), host: s.host, Coordinator: s.Coordinator, concurrencyCache: s.concurrencyCache, runtimePolicyCache: s.runtimePolicyCache}
 		policy, err := reader.RuntimePolicy()
 		return policy.Task, 256, err
 	})
+	if errors.Is(err, ErrReadCacheBusy) {
+		policy, readErr := s.RuntimePolicy()
+		return policy.Task, readErr
+	}
+	return value, err
 }
 
 func (s *Service) PublicRuntimeLimits() (*PublicRuntimeLimits, error) {

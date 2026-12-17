@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"yingce/backend/internal/outbound"
 )
 
 const (
@@ -34,7 +36,12 @@ type Client struct {
 
 func NewClient(config Config, client HTTPDoer) *Client {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		httpClient := outbound.OutboundHTTPClient(20 * time.Second)
+		// 禁用 307/308 重定向，防止同源/异常重定向把含 app_secret 的 POST 请求体自动重发。
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = httpClient
 	}
 	if strings.TrimSpace(config.BaseURL) == "" {
 		config.BaseURL = defaultBaseURL
@@ -76,6 +83,7 @@ func (c *Client) SendTextTo(ctx context.Context, receiveIDType, receiveID, text 
 	if receiveID == "" {
 		return errors.New("飞书消息接收方不能为空")
 	}
+	receiveIDType = strings.TrimSpace(receiveIDType)
 	if !validReceiveIDType(receiveIDType) {
 		return errors.New("飞书消息接收方类型无效")
 	}

@@ -264,3 +264,52 @@ func TestLatestProviderRequestIDsForTasksReturnsNewestPerTask(t *testing.T) {
 		t.Fatalf("single recovery ID = %q, err=%v", id, err)
 	}
 }
+
+func TestMergeAsyncMediaAPICallRootPreservesTerminalFailure(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:merge-async-terminal-failure?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.ApiCallLog{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := db.Create(&model.ApiCallLog{
+		ID:                "root-1",
+		TaskID:            "task-term",
+		UserID:            "user-1",
+		ChannelID:         "chan-1",
+		Capability:        "video",
+		RequestKind:       "create",
+		Method:            "POST",
+		ProviderRequestID: "prov-1",
+		Status:            model.ApiCallStatusSucceeded,
+		CreatedAt:         now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := New(db)
+	probe := model.ApiCallLog{TaskID: "task-term", Capability: "video", ProviderRequestID: "prov-1"}
+	if err := repo.MarkAPICallRootTerminalFailure(probe, "task_failed", "upstream failed", "failed"); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := repo.MergeAsyncMediaAPICallRoot(model.ApiCallLog{
+		TaskID:            "task-term",
+		Capability:        "video",
+		RequestKind:       "poll",
+		Status:            model.ApiCallStatusSucceeded,
+		StatusCode:        200,
+		ProviderRequestID: "prov-1",
+		CreatedAt:         now.Add(time.Second),
+	})
+	if err != nil || !merged {
+		t.Fatalf("MergeAsyncMediaAPICallRoot = (%v, %v), want (true, nil)", merged, err)
+	}
+	var updated model.ApiCallLog
+	if err := db.First(&updated, "id = ?", "root-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != model.ApiCallStatusFailed || updated.ErrorCode != "task_failed" || updated.Error != "upstream failed" {
+		t.Fatalf("terminal failure overwritten: %#v", updated)
+	}
+}

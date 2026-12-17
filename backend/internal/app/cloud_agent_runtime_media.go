@@ -41,6 +41,22 @@ func cloudAgentMediaCall(call cloudAgentCall) cloudAgentCall {
 	return call
 }
 
+// cloudAgentOrderBudgetMicrocredits 计算单条计费订单实际占用本轮 Agent 预算的微积分：
+// 已退款订单不占用预算；已结算订单按实际实扣扣减；未终态订单按预扣上限计入。
+func cloudAgentOrderBudgetMicrocredits(order model.BillingOrder) int64 {
+	switch order.Status {
+	case model.BillingStatusRefunded:
+		return 0
+	case model.BillingStatusSettled:
+		return order.ActualAmountMicrocredits
+	default:
+		if order.ReservedAmountMicrocredits > order.AmountMicrocredits {
+			return order.ReservedAmountMicrocredits
+		}
+		return order.AmountMicrocredits
+	}
+}
+
 func (s *Service) enqueueCloudAgentTask(run *model.CloudAgentExecution, state *cloudAgentRuntime, req CreateTaskRequest, media *cloudAgentMediaPlan) error {
 	orders, err := s.repo.BillingOrdersByTaskIDs(run.UserID, state.TaskIDs)
 	if err != nil {
@@ -48,7 +64,7 @@ func (s *Service) enqueueCloudAgentTask(run *model.CloudAgentExecution, state *c
 	}
 	remaining := int64(math.Floor(state.Request.Budget.MaxCredits * float64(CreditScale)))
 	for _, order := range orders {
-		remaining -= order.AmountMicrocredits
+		remaining -= cloudAgentOrderBudgetMicrocredits(order)
 	}
 	if remaining < 0 {
 		return s.failCloudAgent(run, state, "Agent 累计预算已耗尽")
@@ -192,7 +208,6 @@ func (s *Service) enqueueCloudAgentTask(run *model.CloudAgentExecution, state *c
 			state.event(run.ID, "generation_task_created", map[string]any{"toolName": toolName, "taskId": task.ID, "nodeId": media.Args.NodeID, "title": media.Args.Title, "mode": media.Args.Mode, "canvasId": state.Request.CanvasID, "referenceNodeIds": media.Args.ReferenceNodeIDs, "text": "媒体节点与引用连线已创建，生成任务已提交"})
 		} else {
 			state.ActiveTaskID = task.ID
-			// 压缩调用不是本轮的一步：压完还要用压缩后的上下文继续步进，步数不该被它占掉。
 			if state.ContextCompaction != nil && req.Operation == cloudAgentContextCompactionOperation {
 				state.ContextCompaction.Status = "running"
 			} else {
@@ -381,6 +396,14 @@ func (s *Service) advanceCloudAgentMedia(run *model.CloudAgentExecution, state *
 			}
 			cloudAgentToolResult(run.ID, state, call, result, toolErr)
 			state.MediaTaskID = ""
+			if !cloudAgentRunTerminal(current.Status) {
+				// 在清空 MediaTaskID 的同一事务内原子落盘 PiResumePrompt，消除恢复巡检在租约空窗期误重放原 Prompt 的竞态。
+				if task.Status != model.TaskStatusSucceeded {
+					state.PiResumePrompt = "用户已批准该操作，但媒体任务未成功完成。请根据工具结果告知用户，不要重复提交该操作。"
+				} else {
+					state.PiResumePrompt = cloudAgentApprovalResumePrompt(state)
+				}
+			}
 			return cloudAgentSave(current, state)
 		})
 	}
@@ -473,12 +496,19 @@ func (s *Service) DecideCloudAgentApproval(userID, id, approvalID, decision, rea
 				return creationConflict("审批不存在或已过期")
 			}
 		}
+		var preparedApprovalUpdate *cloudAgentMediaApprovalUpdate
+		if settings != nil {
+			preparedApprovalUpdate, err = s.prepareCloudAgentMediaApprovalUpdate(run, &state, *settings)
+			if err != nil {
+				return err
+			}
+		}
 		err = func() error {
 			unlock := s.lockUserStorage(userID)
 			defer unlock()
 			return s.repo.MutateCloudAgent(userID, id, run.Revision, func(current *model.CloudAgentExecution, repo *repository.Repository) error {
-				if settings != nil {
-					if err := s.updateCloudAgentMediaApproval(repo, run, &state, *settings); err != nil {
+				if preparedApprovalUpdate != nil {
+					if err := s.applyCloudAgentMediaApprovalUpdate(repo, run, &state, preparedApprovalUpdate); err != nil {
 						return err
 					}
 				}
@@ -595,17 +625,31 @@ func (s *Service) finishApprovedCloudAgentMedia(ctx context.Context, userID, id,
 	if err != nil {
 		return err
 	}
+	if cloudAgentRunTerminal(latest.Status) {
+		return nil
+	}
 	state, err := cloudAgentDecode(latest)
 	if err != nil {
 		return err
 	}
 	if mediaTask.Status != model.TaskStatusSucceeded {
-		state.PiResumePrompt = "用户已批准该操作，但媒体任务未成功完成。请根据工具结果告知用户，不要重复提交该操作。"
+		desiredPrompt := "用户已批准该操作，但媒体任务未成功完成。请根据工具结果告知用户，不要重复提交该操作。"
+		if state.PiResumePrompt != desiredPrompt {
+			state.PiResumePrompt = desiredPrompt
+			if err := s.saveCloudAgentPiResumePrompt(userID, id, state.PiResumePrompt); err != nil {
+				return err
+			}
+		}
+	} else if state.PiResumePrompt == "" {
+		state.PiResumePrompt = cloudAgentApprovalResumePrompt(&state)
+		if err := s.saveCloudAgentPiResumePrompt(userID, id, state.PiResumePrompt); err != nil {
+			return err
+		}
 	}
-	// Release media-wait lease before resuming Pi so the next Pi session can immediately take ownership.
 	released = true
 	releaseLease()
-	return s.resumeCloudAgentAfterApproval(userID, id, &state)
+	s.resumeCloudAgentPi(userID, id)
+	return nil
 }
 
 // cloudAgentApprovalResumePrompt 构造审批恢复后的续跑提示。

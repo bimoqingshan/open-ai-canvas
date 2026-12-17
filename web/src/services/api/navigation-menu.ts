@@ -22,7 +22,7 @@ export type NavigationContactCard = {
 export type NavigationMenuItemInput = Omit<NavigationMenuItem, "builtIn">;
 
 export function getPublicNavigationMenu() {
-    return http.get<{ items: NavigationMenuItem[] }>("/public/linghua/navigation-menu");
+    return http.get<{ items: NavigationMenuItem[] }>("/public/linghua/navigation-menu", { session: "public" });
 }
 
 export function getAdminNavigationMenu() {

@@ -453,6 +453,25 @@ func (r *Repository) ProjectAssetLink(projectID string, assetID string) (*model.
 	return &link, nil
 }
 
+func (r *Repository) ProjectAssetLinksByAssetIDs(projectID string, assetIDs []string) (map[string]model.ProjectAssetLink, error) {
+	result := make(map[string]model.ProjectAssetLink, len(assetIDs))
+	if len(assetIDs) == 0 {
+		return result, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(assetIDs); start += chunkSize {
+		end := min(start+chunkSize, len(assetIDs))
+		var links []model.ProjectAssetLink
+		if err := r.db.Where("project_id = ? AND asset_id IN ?", projectID, assetIDs[start:end]).Find(&links).Error; err != nil {
+			return nil, err
+		}
+		for _, link := range links {
+			result[link.AssetID] = link
+		}
+	}
+	return result, nil
+}
+
 func (r *Repository) NextProjectAssetPosition(projectID string, folderID string) (int, error) {
 	var result struct{ Maximum int }
 	err := r.db.Model(&model.ProjectAssetLink{}).
@@ -653,6 +672,67 @@ func (r *Repository) ProjectAssetUsageRoles(projectID string, assetID string) ([
 	}
 	sort.Strings(roles)
 	return roles, nil
+}
+
+func (r *Repository) ProjectAssetUsageRolesByAssetIDs(projectID string, assetIDs []string) (map[string][]string, error) {
+	result := make(map[string][]string, len(assetIDs))
+	if len(assetIDs) == 0 {
+		return result, nil
+	}
+	roleSets := make(map[string]map[string]struct{}, len(assetIDs))
+	addRole := func(assetID, role string) {
+		if assetID == "" || role == "" {
+			return
+		}
+		set := roleSets[assetID]
+		if set == nil {
+			set = make(map[string]struct{})
+			roleSets[assetID] = set
+		}
+		set[role] = struct{}{}
+	}
+	type assetRoleRow struct {
+		AssetID string
+		Role    string
+	}
+	const chunkSize = 500
+	for start := 0; start < len(assetIDs); start += chunkSize {
+		end := min(start+chunkSize, len(assetIDs))
+		batch := assetIDs[start:end]
+		var shotRows []assetRoleRow
+		if err := r.db.Table("shot_asset_references").
+			Distinct("asset_versions.asset_id AS asset_id, shot_asset_references.role AS role").
+			Joins("JOIN shots ON shots.id = shot_asset_references.shot_id").
+			Joins("JOIN asset_versions ON asset_versions.id = shot_asset_references.asset_version_id").
+			Where("shots.project_id = ? AND asset_versions.asset_id IN ?", projectID, batch).
+			Scan(&shotRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range shotRows {
+			addRole(row.AssetID, row.Role)
+		}
+		var repRows []assetRoleRow
+		if err := r.db.Table("asset_representations").
+			Distinct("asset_versions.asset_id AS asset_id, asset_representations.role AS role").
+			Joins("JOIN asset_versions ON asset_versions.id = asset_representations.asset_version_id").
+			Joins("JOIN project_asset_links ON project_asset_links.asset_id = asset_versions.asset_id").
+			Where("project_asset_links.project_id = ? AND asset_versions.asset_id IN ?", projectID, batch).
+			Scan(&repRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range repRows {
+			addRole(row.AssetID, row.Role)
+		}
+	}
+	for assetID, set := range roleSets {
+		roles := make([]string, 0, len(set))
+		for role := range set {
+			roles = append(roles, role)
+		}
+		sort.Strings(roles)
+		result[assetID] = roles
+	}
+	return result, nil
 }
 
 func (r *Repository) AssetVersionForProject(projectID string, versionID string) (*model.AssetVersion, error) {

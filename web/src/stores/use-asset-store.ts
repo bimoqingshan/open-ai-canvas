@@ -363,7 +363,17 @@ const assetStorage: PersistStorage<AssetStore> = {
         const document = recovery.document;
         // 持久化恢复只恢复结构化记录，不能为每个 resource: key 逐条读取资源元数据或 Blob。
         // 远程资源直接使用受鉴权的 file URL；本地 legacy key 仍恢复为 Blob URL，避免兼容性回归。
-        const assets = await Promise.all(document.state.assets.map((asset) => normalizePersistedAsset(asset)));
+        const assets = await Promise.all(
+            document.state.assets.map(async (asset) => {
+                try {
+                    return await normalizePersistedAsset(asset);
+                } catch (error) {
+                    if (error instanceof DOMException && error.name === "AbortError") throw error;
+                    console.warn("单条素材持久化恢复失败，已保留原始记录", { id: asset.id, error });
+                    return asset;
+                }
+            }),
+        );
         const hydratedDocument = { ...document, state: { assets } };
         assetMemoryStates.set(scope, { assets });
         recordAssetStorageDocument(scope, hydratedDocument);
@@ -545,8 +555,24 @@ export const useAssetStore = create<AssetStore>()(
                                 await commitPendingAssetStorePersistenceLocked(scope);
                                 const durableAssets = (await readPersistedAssetDocumentForScope(scope)).state.assets;
                                 const references = { projects: canvasProjects, assets: durableAssets };
-                                const imageKeys = new Set([...frozenExtraImageKeys, ...collectImageStorageKeys(references)]);
-                                const mediaKeys = new Set([...frozenExtraMediaKeys, ...collectMediaStorageKeys(references)]);
+                                const imageKeys = new Set(frozenExtraImageKeys);
+                                const mediaKeys = new Set(frozenExtraMediaKeys);
+                                // 单次递归同时收集图片和媒体 storageKey，避免对全部画布和素材对象树重复遍历两遍。
+                                const collectBoth = (value: unknown) => {
+                                    if (!value || typeof value !== "object") return;
+                                    if (Array.isArray(value)) {
+                                        for (let i = 0; i < value.length; i += 1) collectBoth(value[i]);
+                                        return;
+                                    }
+                                    const record = value as Record<string, unknown>;
+                                    const key = record.storageKey;
+                                    if (typeof key === "string") {
+                                        if (key.startsWith("image:") || key.startsWith("generation-image:")) imageKeys.add(key);
+                                        if (key.includes(":")) mediaKeys.add(key);
+                                    }
+                                    for (const child of Object.values(record)) collectBoth(child);
+                                };
+                                collectBoth(references);
                                 await cleanupUnusedImages(
                                     [...imageKeys].map((storageKey) => ({ storageKey })),
                                     scope,

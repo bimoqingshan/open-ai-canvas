@@ -98,15 +98,7 @@ func (s *Service) ProjectAssets(userID string, projectID string) ([]ProjectAsset
 	if err != nil {
 		return nil, err
 	}
-	result := make([]ProjectAssetSummary, 0, len(assets))
-	for _, asset := range assets {
-		summary, summaryErr := s.projectAssetSummary(userID, projectID, &asset)
-		if summaryErr != nil {
-			return nil, summaryErr
-		}
-		result = append(result, summary)
-	}
-	return result, nil
+	return s.projectAssetSummaries(userID, projectID, assets)
 }
 
 func (s *Service) LinkProjectAsset(userID string, projectID string, req LinkProjectAssetRequest) (ProjectAssetSummary, error) {
@@ -571,6 +563,184 @@ func assignableAssetCategory(next model.AssetCategory, current model.AssetCatego
 		return BadAuthRequest("方舟认证分类由认证结果自动设置，不能手动选择")
 	}
 	return nil
+}
+
+func (s *Service) projectAssetSummaries(userID string, projectID string, assets []model.Asset) ([]ProjectAssetSummary, error) {
+	if len(assets) == 0 {
+		return []ProjectAssetSummary{}, nil
+	}
+	assetIDs := make([]string, 0, len(assets))
+	characterVersionIDs := make([]string, 0)
+	for i := range assets {
+		assetIDs = append(assetIDs, assets[i].ID)
+		if assets[i].Category == model.AssetCategoryCharacter && assets[i].PrimaryVersionID != "" {
+			characterVersionIDs = append(characterVersionIDs, assets[i].PrimaryVersionID)
+		}
+	}
+	versions, err := s.repo.AssetVersionsForAssets(assetIDs)
+	if err != nil {
+		return nil, err
+	}
+	versionsByAsset := make(map[string][]model.AssetVersion, len(assets))
+	versionByID := make(map[string]model.AssetVersion, len(versions))
+	for _, version := range versions {
+		versionsByAsset[version.AssetID] = append(versionsByAsset[version.AssetID], version)
+		versionByID[version.ID] = version
+	}
+	usagesByAsset, err := s.repo.ProjectAssetUsageRolesByAssetIDs(projectID, assetIDs)
+	if err != nil {
+		return nil, err
+	}
+	linksByAsset, err := s.repo.ProjectAssetLinksByAssetIDs(projectID, assetIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	var repsByVersion map[string][]model.AssetRepresentation
+	var bindingsByVersion map[string]model.CharacterVoiceBinding
+	var profilesByID map[string]model.VoiceProfile
+	if len(characterVersionIDs) > 0 {
+		reps, err := s.repo.AssetRepresentationsByVersionIDs(characterVersionIDs)
+		if err != nil {
+			return nil, err
+		}
+		repsByVersion = make(map[string][]model.AssetRepresentation, len(characterVersionIDs))
+		for _, rep := range reps {
+			repsByVersion[rep.AssetVersionID] = append(repsByVersion[rep.AssetVersionID], rep)
+		}
+		bindingsByVersion, err = s.repo.CharacterVoiceBindingsByVersionIDs(characterVersionIDs)
+		if err != nil {
+			return nil, err
+		}
+		profileIDs := make([]string, 0, len(bindingsByVersion))
+		for _, binding := range bindingsByVersion {
+			if binding.VoiceProfileID != "" {
+				profileIDs = append(profileIDs, binding.VoiceProfileID)
+			}
+		}
+		if len(profileIDs) > 0 {
+			profilesByID, err = s.repo.VoiceProfilesByIDs(userID, profileIDs)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	summaries := make([]ProjectAssetSummary, 0, len(assets))
+	for i := range assets {
+		asset := &assets[i]
+		assetVersions := versionsByAsset[asset.ID]
+		usages := usagesByAsset[asset.ID]
+		if usages == nil {
+			usages = []string{}
+		}
+		link, hasLink := linksByAsset[asset.ID]
+		if !hasLink {
+			return nil, gorm.ErrRecordNotFound
+		}
+		storageKey, previewText, source, durationMs := projectAssetPreview(asset.PayloadJSON)
+		summary := ProjectAssetSummary{
+			ID:               asset.ID,
+			Title:            asset.Title,
+			MediaType:        asset.Kind,
+			Category:         asset.Category,
+			Status:           asset.Status,
+			PrimaryVersionID: asset.PrimaryVersionID,
+			VersionCount:     len(assetVersions),
+			Usages:           usages,
+			FolderID:         link.FolderID,
+			Position:         link.Position,
+			StorageKey:       storageKey,
+			PreviewText:      previewText,
+			DurationMs:       durationMs,
+			UpdatedAt:        asset.UpdatedAt,
+			Source:           source,
+		}
+		if asset.Category == model.AssetCategoryCharacter && asset.PrimaryVersionID != "" {
+			version, ok := versionByID[asset.PrimaryVersionID]
+			if !ok {
+				fetched, versionErr := s.repo.AssetVersion(asset.PrimaryVersionID)
+				if versionErr != nil {
+					return nil, versionErr
+				}
+				version = *fetched
+			}
+			card, cardErr := characterCardFromLoaded(&version, repsByVersion[version.ID], bindingsByVersion, profilesByID)
+			if cardErr != nil {
+				return nil, cardErr
+			}
+			summary.Character = &card
+		}
+		if projectVisualCategory(asset.Category) && asset.PrimaryVersionID != "" {
+			for _, version := range assetVersions {
+				if version.ID != asset.PrimaryVersionID {
+					continue
+				}
+				var definition map[string]any
+				if err := json.Unmarshal([]byte(version.DefinitionJSON), &definition); err != nil {
+					return nil, err
+				}
+				if asset.Kind == "entity" || definition["prompt"] != nil {
+					status := "missing"
+					if asset.Kind == "image" && storageKey != "" {
+						status = "ready"
+					}
+					summary.Visual = &ProjectAssetVisualSummary{Definition: definition, Status: status}
+				}
+				break
+			}
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries, nil
+}
+
+func characterCardFromLoaded(
+	version *model.AssetVersion,
+	stored []model.AssetRepresentation,
+	bindingsByVersion map[string]model.CharacterVoiceBinding,
+	profilesByID map[string]model.VoiceProfile,
+) (CharacterCardSummary, error) {
+	definition := map[string]any{}
+	if err := json.Unmarshal([]byte(version.DefinitionJSON), &definition); err != nil {
+		return CharacterCardSummary{}, err
+	}
+	representations := make([]CharacterRepresentationSummary, 0, len(stored))
+	roles := make(map[string]bool, len(stored))
+	for _, representation := range stored {
+		representations = append(representations, CharacterRepresentationSummary{
+			ID:         representation.ID,
+			ResourceID: representation.ResourceID,
+			MediaType:  representation.MediaType,
+			Role:       representation.Role,
+		})
+		roles[representation.Role] = true
+	}
+	visualStatus := "missing"
+	if roles["turnaround_sheet"] || (roles["front"] && roles["side"] && roles["back"]) {
+		visualStatus = "ready"
+	} else if len(representations) > 0 {
+		visualStatus = "partial"
+	}
+	var voice *CharacterVoiceSummary
+	voiceStatus := "missing"
+	if binding, ok := bindingsByVersion[version.ID]; ok {
+		if profile, hasProfile := profilesByID[binding.VoiceProfileID]; hasProfile && profile.Status == "active" {
+			voice = &CharacterVoiceSummary{Profile: voiceProfileSummary(profile), Instructions: binding.Instructions}
+			voiceStatus = "ready"
+		} else {
+			voiceStatus = "unavailable"
+		}
+	}
+	return CharacterCardSummary{
+		VersionID:       version.ID,
+		Version:         version.Version,
+		Definition:      definition,
+		Representations: representations,
+		Voice:           voice,
+		VisualStatus:    visualStatus,
+		VoiceStatus:     voiceStatus,
+	}, nil
 }
 
 func (s *Service) projectAssetSummary(userID string, projectID string, asset *model.Asset) (ProjectAssetSummary, error) {

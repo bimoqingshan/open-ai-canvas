@@ -675,9 +675,9 @@ func visibleAPICallLogQuery(query *gorm.DB) *gorm.DB {
 func (r *Repository) asyncMediaAPICallRootQuery(tx *gorm.DB, log model.ApiCallLog) *gorm.DB {
 	query := tx.Where("capability = ? AND request_kind = ? AND method <> ?", log.Capability, "create", "INTERNAL")
 	if log.TaskID != "" {
-		query = query.Where("task_id = ?", log.TaskID)
+		query = query.Where("task_id = ? AND task_id <> ''", log.TaskID)
 	} else {
-		query = query.Where("user_id = ? AND channel_id = ? AND provider_request_id = ?", log.UserID, log.ChannelID, log.ProviderRequestID)
+		query = query.Where("user_id = ? AND channel_id = ? AND provider_request_id = ? AND provider_request_id <> ''", log.UserID, log.ChannelID, log.ProviderRequestID)
 	}
 	return query.Order("created_at desc")
 }
@@ -723,7 +723,7 @@ func (r *Repository) MergeAsyncMediaAPICallRoot(log model.ApiCallLog) (bool, err
 			root.Status = log.Status
 			root.ErrorCode = log.ErrorCode
 			root.Error = log.Error
-		} else {
+		} else if !(root.Status == model.ApiCallStatusFailed && (root.ErrorCode == "task_failed" || root.ErrorCode == "task_cancelled")) {
 			root.Status = model.ApiCallStatusSucceeded
 			root.ErrorCode = ""
 			root.Error = ""

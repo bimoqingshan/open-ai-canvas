@@ -328,6 +328,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req struct {
 			Count       int    `json:"count"`
 			ImageCount  int    `json:"imageCount"`

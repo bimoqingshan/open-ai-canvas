@@ -48,6 +48,7 @@ func resourceAccessOptions(c *gin.Context) service.ResourceAccessOptions {
 		Purpose:      purpose,
 		Variant:      variant,
 		DescribeOnly: c.Query("access") == "1",
+		HeadOnly:     c.Request.Method == http.MethodHead && strings.TrimSpace(c.GetHeader("Range")) == "",
 	}
 }
 

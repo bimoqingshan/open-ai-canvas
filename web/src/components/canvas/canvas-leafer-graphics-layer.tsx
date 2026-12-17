@@ -25,7 +25,9 @@ type CanvasLeaferGraphicsLayerProps = {
     batchScrollById?: Record<string, BatchScroll>;
     connectingParams: ConnectionHandle | null;
     batchConnectionPreview: CanvasBatchConnectionPreview | null;
-    mouseWorld: Position;
+    mouseWorld?: Position;
+    getMouseWorld?: () => Position;
+    subscribeMouseWorld?: (listener: () => void) => () => void;
     nodeById: Map<string, CanvasNodeData>;
     selectionBox: SelectionBox | null;
     selectedNodeBounds: NodeBounds;

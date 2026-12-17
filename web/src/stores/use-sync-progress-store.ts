@@ -21,6 +21,7 @@ export type SyncProjectProgress = {
 type SyncProgressStore = {
     syncingProjects: Record<string, SyncProjectProgress>;
     setProjectProgress: (projectId: string, patch: Partial<SyncProjectProgress> | null) => void;
+    setProjectsProgress: (entries: Array<{ projectId: string; patch: Partial<SyncProjectProgress> | null }>) => void;
     incrementProjectCompleted: (projectId: string) => void;
     clearAll: () => void;
     isAnySyncing: () => boolean;
@@ -47,6 +48,25 @@ export const useSyncProgressStore = create<SyncProgressStore>((set, get) => ({
                     [projectId]: { ...current, ...patch },
                 },
             };
+        }),
+    setProjectsProgress: (entries) =>
+        set((state) => {
+            if (!entries.length) return state;
+            const next = { ...state.syncingProjects };
+            for (const { projectId, patch } of entries) {
+                if (!patch) {
+                    delete next[projectId];
+                    continue;
+                }
+                const current = next[projectId] || {
+                    projectId,
+                    total: 0,
+                    completed: 0,
+                    phase: "uploading" as const,
+                };
+                next[projectId] = { ...current, ...patch };
+            }
+            return { syncingProjects: next };
         }),
     incrementProjectCompleted: (projectId) =>
         set((state) => {

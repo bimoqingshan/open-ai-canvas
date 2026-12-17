@@ -19,12 +19,13 @@ test("settings page drops the page header copy and audio preference blocks", () 
 
 test("wallet tabs and preference blocks keep a visible gap from neighboring surfaces", () => {
     const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+    const walletCss = readFileSync(resolve(import.meta.dir, "../src/styles/features/workspace-wallet-modal.css"), "utf8");
     // 钱包页面在受限宽度内居中，标签栏与内容区各自管理垂直间距。
-    const rule = (selector: string) => css.split(`${selector} {`)[1]?.split("}")[0] ?? "";
-    expect(rule(".workspace-wallet-header")).toContain("width: min(calc(100% - 48px), 760px);");
-    expect(rule(".workspace-wallet-header")).toContain("padding: 20px 0 12px;");
-    expect(rule(".workspace-wallet-tabs")).toContain("margin: 0 auto;");
-    expect(rule(".workspace-wallet-content")).toContain("margin: 12px auto 20px;");
-    expect(rule(".settings-preference-heading")).toContain("margin-bottom: var(--space-5);");
+    const rule = (source: string, selector: string) => source.split(`${selector} {`)[1]?.split("}")[0] ?? "";
+    expect(rule(walletCss, ".workspace-wallet-header")).toContain("width: min(calc(100% - 48px), 760px);");
+    expect(rule(walletCss, ".workspace-wallet-header")).toContain("padding: 20px 0 12px;");
+    expect(rule(walletCss, ".workspace-wallet-tabs")).toContain("margin: 0 auto;");
+    expect(rule(walletCss, ".workspace-wallet-content")).toContain("margin: 12px auto 20px;");
+    expect(rule(css, ".settings-preference-heading")).toContain("margin-bottom: var(--space-5);");
     expect(css).toContain(".app-user-workspace.settings-page .settings-preference-block {\n    padding: 20px 20px 12px;");
 });

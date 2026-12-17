@@ -31,8 +31,11 @@ type taskAdmission struct {
 // 以保证“可展示的模型”与“实际执行及扣费的模型”来自同一份有效配置。
 func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task, error) {
 	req.Operation = strings.TrimSpace(req.Operation)
-	if req.admission == nil && (strings.HasPrefix(strings.ToLower(req.Operation), "cloud_agent") || req.Input["cloudAgent"] != nil) {
+	if req.admission == nil && (strings.HasPrefix(strings.ToLower(req.Operation), "cloud_agent") || taskInputHasNonNilFold(req.Input, "cloudAgent")) {
 		return nil, BadAuthRequest("Agent 任务必须通过 Agent 接口创建")
+	}
+	if req.admission == nil && req.creationPrepare == nil && taskInputHasNonNilFold(req.Input, "agentRequests") {
+		return nil, BadAuthRequest("普通生成任务不允许携带独立模型协议请求")
 	}
 	if s.IsDraining() {
 		return nil, &AppError{Status: 503, Code: 503, Message: "服务正在维护，暂不接受新的生成任务", Retryable: true}
@@ -255,7 +258,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 		}
 		return taskForOutput(task), nil
 	}
-	billingOrder, err := s.taskBillingOrder(userID, &task, normalizedInput)
+	billingOrder, err := s.taskBillingOrderForOwner(userID, ownerKey, &task, normalizedInput)
 	if err != nil {
 		return nil, err
 	}
@@ -926,6 +929,15 @@ func taskInputUsesWorkflowProvider(input map[string]any) bool {
 		return false
 	}
 	return isWorkflowProviderInterface(strings.TrimSpace(fmt.Sprint(config["interfaceType"])))
+}
+
+func taskInputHasNonNilFold(input map[string]any, target string) bool {
+	for key, value := range input {
+		if strings.EqualFold(key, target) && value != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func compactPersistedValue(value interface{}) interface{} {

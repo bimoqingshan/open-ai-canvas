@@ -259,7 +259,7 @@ export function useCanvasHistory({
 
     const commitHistoryNow = useCallback(() => {
         clearCommitTimer();
-        const current = createHistorySnapshot();
+        const current = latestSnapshotRef.current;
         const last = lastHistoryRef.current;
         if (!last) {
             lastHistoryRef.current = current;
@@ -272,7 +272,17 @@ export function useCanvasHistory({
         historyRef.current.future = [];
         retainNodeHistory();
         setHistoryState({ canUndo: true, canRedo: false });
-    }, [clearCommitTimer, createHistorySnapshot, retainNodeHistory]);
+    }, [clearCommitTimer, retainNodeHistory]);
+
+    const pauseHistory = useCallback(() => {
+        historyPausedRef.current = true;
+        clearCommitTimer();
+    }, [clearCommitTimer]);
+
+    const resumeHistory = useCallback(() => {
+        historyPausedRef.current = false;
+        commitHistoryNow();
+    }, [commitHistoryNow]);
     const syncRemoteHistory = useCallback(
         (nextNodes: CanvasNodeData[], nextConnections: CanvasConnection[], extra?: Partial<Omit<CanvasHistorySnapshot, "nodes" | "connections">>) => {
             if (historyCommitTimerRef.current) {
@@ -303,7 +313,7 @@ export function useCanvasHistory({
         [clearCommitTimer, retainNodeHistory],
     );
 
-    return { getHistoryCleanupContext, historyPausedRef, historyState, redoCanvas, resetHistory, syncRemoteHistory, undoCanvas, commitHistoryNow };
+    return { getHistoryCleanupContext, historyPausedRef, historyState, pauseHistory, redoCanvas, resetHistory, resumeHistory, syncRemoteHistory, undoCanvas, commitHistoryNow };
 }
 
 function snapshotsShareReferences(before: CanvasHistorySnapshot, after: CanvasHistorySnapshot) {
@@ -331,6 +341,7 @@ function createCanvasHistoryPatch(before: CanvasHistorySnapshot, after: CanvasHi
 }
 
 function createEntityPatch<T extends { id: string }>(before: T[], after: T[]): EntityPatch<T> | undefined {
+    if (before === after) return undefined;
     const beforeById = new Map(before.map((item) => [item.id, item]));
     const afterById = new Map(after.map((item) => [item.id, item]));
     const ids = new Set([...beforeById.keys(), ...afterById.keys()]);

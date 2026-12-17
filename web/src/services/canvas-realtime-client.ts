@@ -159,7 +159,6 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
             peers.clear();
             if (sending !== undefined) clear(sending);
             sending = undefined;
-            emit("connection");
             if (event.code === 1008) {
                 stopped = true;
                 detachEnvironmentListeners();
@@ -167,8 +166,10 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
                     clear(watchdog);
                     watchdog = undefined;
                 }
+                emit("connection");
                 return;
             }
+            emit("connection");
             if (event.code === 1006) {
                 abnormalStreak += 1;
                 if (abnormalStreak > maxAbnormalRetries) {

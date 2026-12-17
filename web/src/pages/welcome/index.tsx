@@ -1,20 +1,16 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, ConfigProvider, Tabs } from "antd";
-import { ArrowDown, ArrowRight, Code2, Menu, Pause, Play, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ChevronDown, Menu, Pause, Play, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { BrandLogo } from "@/components/brand/brand-logo";
-import { IconButton } from "@/components/ui/base/buttons";
-import { getAntThemeConfig } from "@/lib/app-theme";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 
-import { WelcomeContributorsCard } from "./contributors-card";
 import { chapters, getWelcomeLook, showcases, welcomeLooks, type WelcomeLook } from "./story";
-// 欢迎页是独立入口、不加载 globals.css；按钮 token 单独引入，antd 主题里的 var(--button-*) 才能解析。
+// 欢迎页是独立入口、不加载 globals.css 或 antd；按钮 token 单独引入以复用主按钮按键质感。
 import "@/styles/button-tokens.css";
 import "./welcome.css";
-import { Select } from "@/components/ui/base/select";
 
+const WelcomeContributorsCard = lazy(() => import("./contributors-card").then((module) => ({ default: module.WelcomeContributorsCard })));
 const StoryReel = lazy(() => import("./story-reel"));
 const github = "https://github.com/ddcat-ai/open-ai-canvas";
 
@@ -41,11 +37,7 @@ export default function WelcomePage() {
         restorePickerFocus.current = true;
         setLook(next);
     };
-    return (
-        <ConfigProvider theme={getAntThemeConfig(true, appearance.activeSkin)} button={{ autoInsertSpace: false }}>
-            <WelcomeExperience key={look.id} look={look} brandName={appearance.brandName} onLookChange={changeLook} />
-        </ConfigProvider>
-    );
+    return <WelcomeExperience key={look.id} look={look} brandName={appearance.brandName} onLookChange={changeLook} />;
 }
 
 function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLook; brandName: string; onLookChange: (id: string) => void }) {
@@ -66,7 +58,9 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
         const media = window.matchMedia("(prefers-reduced-motion: reduce)");
         const onMotion = () => setReduced(media.matches);
         media.addEventListener("change", onMotion);
-        const onScroll = () => {
+        let frameId = 0;
+        const measureScroll = () => {
+            frameId = 0;
             if (!storyRef.current) return;
             const rect = storyRef.current.getBoundingClientRect();
             const progress = Math.max(0, Math.min(1, -rect.top / (rect.height - window.innerHeight)));
@@ -74,10 +68,14 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
             storyRef.current.style.setProperty("--story-progress", String(progress));
             setChapter(Math.min(5, Math.floor(progress * 6)));
         };
+        const onScroll = () => {
+            if (!frameId) frameId = window.requestAnimationFrame(measureScroll);
+        };
         window.addEventListener("scroll", onScroll, { passive: true });
         window.addEventListener("resize", onScroll);
-        onScroll();
+        measureScroll();
         return () => {
+            if (frameId) window.cancelAnimationFrame(frameId);
             media.removeEventListener("change", onMotion);
             window.removeEventListener("scroll", onScroll);
             window.removeEventListener("resize", onScroll);
@@ -124,11 +122,24 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
                         <ArrowRight size={13} />
                     </a>
                 </nav>
-                <Button className="welcome-header-cta" type="primary" href="/create" aria-label={t("account.welcome.start")} icon={<ArrowRight size={16} />} iconPlacement="end" />
-                <IconButton className="welcome-icon mobile-menu" variant="ghost" size="lg" icon={menu ? X : Menu} aria-label={menu ? t("account.welcome.closeMenu") : t("account.welcome.openMenu")} aria-expanded={menu} onClick={() => setMenu(!menu)} />
+                <a className="welcome-header-cta" href="/create" aria-label={t("account.welcome.start")}>
+                    <ArrowRight size={16} />
+                </a>
+                <button type="button" className="welcome-icon mobile-menu" aria-label={menu ? t("account.welcome.closeMenu") : t("account.welcome.openMenu")} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+                    {menu ? <X size={18} /> : <Menu size={18} />}
+                </button>
             </header>
             <aside className="welcome-look-picker" aria-label={t("account.welcome.lookPicker")}>
-                <Select id="welcome-look-select" aria-label={t("account.welcome.look")} value={look.id} options={welcomeLooks.map((item) => ({ label: t(item.label), value: item.id }))} onChange={onLookChange} popupMatchSelectWidth={false} />
+                <div className="welcome-look-select-wrap">
+                    <select id="welcome-look-select" className="welcome-look-select" aria-label={t("account.welcome.look")} value={look.id} onChange={(event) => onLookChange(event.target.value)}>
+                        {welcomeLooks.map((item) => (
+                            <option key={item.id} value={item.id}>
+                                {t(item.label)}
+                            </option>
+                        ))}
+                    </select>
+                    <ChevronDown size={14} className="welcome-look-select-arrow" aria-hidden="true" />
+                </div>
                 {look.credit && (
                     <a href={`/welcome/credits.html#${look.id}`} target="_blank" rel="noreferrer" title={t(look.credit)}>
                         {t("account.welcome.demoCredit")}
@@ -171,33 +182,26 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
                                     <>
                                         <p className="welcome-subtitle">{t(item.subtitle)}</p>
                                         {look.video && (
-                                            <Button
-                                                type="text"
-                                                className="welcome-film-link"
-                                                onClick={() => setPlaying(true)}
-                                                tabIndex={chapter === 0 ? 0 : -1}
-                                                icon={
-                                                    <span className="welcome-play-mark">
-                                                        <Play size={17} fill="currentColor" />
-                                                    </span>
-                                                }
-                                            >
-                                                {t("account.welcome.watchClip")}
-                                            </Button>
+                                            <button type="button" className="welcome-film-link" onClick={() => setPlaying(true)} tabIndex={chapter === 0 ? 0 : -1}>
+                                                <span className="welcome-play-mark">
+                                                    <Play size={17} fill="currentColor" />
+                                                </span>
+                                                <span>{t("account.welcome.watchClip")}</span>
+                                            </button>
                                         )}
                                     </>
                                 )}
                             </section>
                         ))}
                         <div className="welcome-stage-bottom">
-                            <IconButton
+                            <button
+                                type="button"
                                 className="welcome-next"
-                                variant="ghost"
-                                size="lg"
-                                icon={ArrowDown}
                                 aria-label={chapter === 5 ? t("account.welcome.enterStudio") : t("account.welcome.nextChapter")}
                                 onClick={() => (chapter < 5 ? jumpTo(chapter + 1) : document.getElementById("workbench")?.scrollIntoView({ behavior: reduced ? "instant" : "smooth" }))}
-                            />
+                            >
+                                <ArrowDown size={18} />
+                            </button>
                             <nav className="welcome-chapter-nav" aria-label={t("account.welcome.chapterNav")}>
                                 {chapters.map((item, index) => (
                                     <button key={item.id} className={chapter === index ? "is-current" : ""} aria-label={t(item.label)} title={t(item.label)} aria-current={chapter === index ? "step" : undefined} onClick={() => jumpTo(index)}>
@@ -205,16 +209,17 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
                                     </button>
                                 ))}
                             </nav>
-                            <IconButton
+                            <button
+                                type="button"
                                 className="welcome-icon"
-                                variant="ghost"
-                                icon={paused || staticScene ? Play : Pause}
                                 title={paused || staticScene ? t("account.welcome.play") : t("account.welcome.pause")}
                                 aria-label={paused || staticScene ? t("account.welcome.play") : t("account.welcome.pause")}
                                 aria-pressed={paused || staticScene}
                                 disabled={staticScene}
                                 onClick={() => setPaused(!paused)}
-                            />
+                            >
+                                {paused || staticScene ? <Play size={16} /> : <Pause size={16} />}
+                            </button>
                         </div>
                     </div>
                 </section>
@@ -224,12 +229,45 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
                         <h2>{t("account.welcome.workbenchTitle")}</h2>
                     </div>
                     <div className="welcome-workbench-bar">
-                        <Tabs activeKey={String(showcase)} aria-label={t("account.welcome.workbenchPreview")} items={showcases.map((item, index) => ({ key: String(index), label: t(item.name) }))} onChange={(key) => setShowcase(Number(key))} />
-                        <Button type="link" href={active.href} icon={<ArrowRight size={16} />} iconPlacement="end">
-                            {t("account.welcome.enterShowcase", { name: t(active.name) })}
-                        </Button>
+                        <div
+                            className="welcome-workbench-tabs"
+                            role="tablist"
+                            aria-label={t("account.welcome.workbenchPreview")}
+                            onKeyDown={(event) => {
+                                let nextIndex = showcase;
+                                if (event.key === "ArrowRight") nextIndex = (showcase + 1) % showcases.length;
+                                else if (event.key === "ArrowLeft") nextIndex = (showcase - 1 + showcases.length) % showcases.length;
+                                else if (event.key === "Home") nextIndex = 0;
+                                else if (event.key === "End") nextIndex = showcases.length - 1;
+                                else return;
+                                event.preventDefault();
+                                setShowcase(nextIndex);
+                                const tabs = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                                tabs[nextIndex]?.focus();
+                            }}
+                        >
+                            {showcases.map((item, index) => (
+                                <button
+                                    key={item.href}
+                                    id={`workbench-tab-${index}`}
+                                    type="button"
+                                    role="tab"
+                                    tabIndex={showcase === index ? 0 : -1}
+                                    aria-selected={showcase === index}
+                                    aria-controls="workbench-preview"
+                                    className={showcase === index ? "welcome-workbench-tab is-active" : "welcome-workbench-tab"}
+                                    onClick={() => setShowcase(index)}
+                                >
+                                    {t(item.name)}
+                                </button>
+                            ))}
+                        </div>
+                        <a className="welcome-workbench-link" href={active.href}>
+                            <span>{t("account.welcome.enterShowcase", { name: t(active.name) })}</span>
+                            <ArrowRight size={16} />
+                        </a>
                     </div>
-                    <div id="workbench-preview" role="tabpanel" className="welcome-workbench-preview">
+                    <div id="workbench-preview" role="tabpanel" aria-labelledby={`workbench-tab-${showcase}`} className="welcome-workbench-preview">
                         <img src={active.image} alt={t("account.welcome.showcaseAlt", { brand: brandName, name: t(active.name) })} loading="lazy" />
                     </div>
                     <div className="welcome-workbench-caption">
@@ -243,7 +281,9 @@ function WelcomeExperience({ look, brandName, onLookChange }: { look: WelcomeLoo
                         <br />
                         {t("account.welcome.endingLine2")}
                     </h2>
-                    <WelcomeContributorsCard />
+                    <Suspense fallback={null}>
+                        <WelcomeContributorsCard />
+                    </Suspense>
                 </section>
             </main>
             <footer className="welcome-footer">
@@ -286,7 +326,9 @@ function FilmDialog({ look, onClose, videoRef }: { look: WelcomeLook; onClose: (
             }}
         >
             <div>
-                <IconButton autoFocus className="welcome-icon" variant="ghost" size="lg" icon={X} aria-label={t("account.welcome.closeFilm")} onClick={onClose} />
+                <button type="button" autoFocus className="welcome-icon" aria-label={t("account.welcome.closeFilm")} onClick={onClose}>
+                    <X size={18} />
+                </button>
                 <video ref={videoRef} src={look.video} poster={look.frames[0]} controls autoPlay muted playsInline />
                 <p>{t(look.credit ?? look.title)}</p>
             </div>

@@ -1,7 +1,7 @@
 import { workspaceTeamId } from "./workspace-routes";
 
 const ACTIVE_USER_SCOPE_KEY = "yingce:active-user-scope";
-const GUEST_SCOPE = "guest";
+export const GUEST_SCOPE = "guest";
 let userScopedPersistenceSuppressionDepth = 0;
 let activeUserScope = GUEST_SCOPE;
 let observedStorageScope = GUEST_SCOPE;

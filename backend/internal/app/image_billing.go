@@ -226,6 +226,7 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 		inputs := 0
 		masks := 0
 		options := map[string]any{}
+		var maxCount int64
 		for {
 			part, partErr := reader.NextPart()
 			if errors.Is(partErr, io.EOF) {
@@ -247,7 +248,12 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 			case name == "n" || name == "count":
 				raw, _ := io.ReadAll(io.LimitReader(part, 64))
 				if val := strings.TrimSpace(string(raw)); val != "" {
-					options["count"] = val
+					if n, parseErr := strconv.ParseInt(val, 10, 64); parseErr == nil && n > maxCount {
+						maxCount = n
+						options["count"] = val
+					} else if _, has := options["count"]; !has {
+						options["count"] = val
+					}
 				}
 			case name == "size":
 				raw, _ := io.ReadAll(io.LimitReader(part, 64))
@@ -329,7 +335,7 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 	}
 	options := map[string]any{}
 	var maxCount int64
-	for _, key := range []string{"n", "count", "candidateCount"} {
+	for _, key := range []string{"n", "count", "candidateCount", "candidate_count"} {
 		if value, ok := payload[key]; ok && value != nil {
 			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n > maxCount {
 				maxCount = n
@@ -361,16 +367,26 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 			break
 		}
 	}
-	if genCfg, ok := payload["generationConfig"].(map[string]any); ok {
-		if value, ok := genCfg["candidateCount"]; ok && value != nil {
-			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n > maxCount {
-				maxCount = n
-				options["count"] = maxCount
-			} else if _, hasCount := options["count"]; !hasCount {
-				options["count"] = value
+	for _, cfgKey := range []string{"generationConfig", "generation_config"} {
+		genCfg, ok := payload[cfgKey].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, countKey := range []string{"candidateCount", "candidate_count"} {
+			if value, ok := genCfg[countKey]; ok && value != nil {
+				if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n > maxCount {
+					maxCount = n
+					options["count"] = maxCount
+				} else if _, hasCount := options["count"]; !hasCount {
+					options["count"] = value
+				}
 			}
 		}
-		if imgCfg, ok := genCfg["imageConfig"].(map[string]any); ok {
+		for _, imgCfgKey := range []string{"imageConfig", "image_config"} {
+			imgCfg, ok := genCfg[imgCfgKey].(map[string]any)
+			if !ok {
+				continue
+			}
 			for _, key := range []string{"imageSize", "image_size"} {
 				if value := strings.TrimSpace(stringValue(imgCfg[key])); value != "" {
 					if _, hasRes := options["resolution"]; !hasRes {
@@ -432,6 +448,7 @@ func videoProxyIntentWithContentType(contentType string, body []byte, fallbackSe
 	if isMultipart {
 		reader := multipart.NewReader(bytes.NewReader(body), boundary)
 		partCount := 0
+		maxVideoSeconds := fallbackSeconds
 		for {
 			part, partErr := reader.NextPart()
 			if errors.Is(partErr, io.EOF) {
@@ -459,13 +476,16 @@ func videoProxyIntentWithContentType(contentType string, body []byte, fallbackSe
 				}
 			case "seconds", "duration":
 				raw, _ := io.ReadAll(io.LimitReader(part, 32))
-				if sec := parsePositiveProxySeconds(string(raw)); sec > 0 {
+				if sec := parsePositiveProxySeconds(string(raw)); sec > maxVideoSeconds {
+					maxVideoSeconds = sec
 					options["videoSeconds"] = sec
 				}
 			case "generate_audio", "generateAudio", "with_audio", "withAudio", "audio":
 				raw, _ := io.ReadAll(io.LimitReader(part, 32))
 				if lower := strings.ToLower(strings.TrimSpace(string(raw))); lower == "true" || lower == "false" {
-					options["videoGenerateAudio"] = lower
+					if lower == "true" || options["videoGenerateAudio"] == nil {
+						options["videoGenerateAudio"] = lower
+					}
 				}
 			}
 			_ = part.Close()
@@ -575,37 +595,127 @@ func (s *Service) RecordProxyImageBillingUsage(log model.ApiCallLog, responseBod
 	if order.BillingMode != imagebilling.Mode && order.CostBillingMode != imagebilling.Mode {
 		return nil
 	}
-	var payload struct {
+	type proxyImagePayload struct {
 		Data []struct {
 			URL    string `json:"url"`
 			Base64 string `json:"b64_json"`
 			Size   string `json:"size"`
 			Format string `json:"output_format"`
 		} `json:"data"`
-		Usage map[string]any `json:"usage"`
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Thought    bool `json:"thought"`
+					InlineData *struct {
+						MimeType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+					InlineDataSnake *struct {
+						MimeType string `json:"mime_type"`
+						Data     string `json:"data"`
+					} `json:"inline_data"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+		Usage              map[string]any `json:"usage"`
+		UsageMetadata      map[string]any `json:"usageMetadata"`
+		UsageMetadataSnake map[string]any `json:"usage_metadata"`
 	}
-	if err := json.Unmarshal(responseBody, &payload); err != nil {
-		return err
+	var payloads []proxyImagePayload
+	trimmedBody := bytes.TrimSpace(responseBody)
+	if len(trimmedBody) == 0 {
+		return errors.New("empty proxy image response")
 	}
-	result := &protocol.Result{Usage: payload.Usage}
-	for _, item := range payload.Data {
-		if item.URL == "" && item.Base64 == "" {
-			continue
+	switch {
+	case trimmedBody[0] == '[':
+		if err := json.Unmarshal(trimmedBody, &payloads); err != nil {
+			return err
 		}
-		metadata := map[string]any{}
-		if item.Size != "" {
-			metadata["size"] = item.Size
-		}
-		inline := item.Base64
-		if inline != "" && !strings.HasPrefix(inline, "data:") {
-			format := "png"
-			if item.Format == "jpeg" {
-				format = "jpeg"
+	case bytes.Contains(trimmedBody, []byte("data:")) && trimmedBody[0] != '{':
+		// 兼容 Gemini :streamGenerateContent SSE 响应流，逐帧提取最终图片与最新 usageMetadata。
+		for _, rawLine := range bytes.Split(trimmedBody, []byte("\n")) {
+			line := bytes.TrimSpace(rawLine)
+			if !bytes.HasPrefix(line, []byte("data:")) {
+				continue
 			}
-			inline = "data:image/" + format + ";base64," + inline
+			chunk := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+			if len(chunk) == 0 || bytes.Equal(chunk, []byte("[DONE]")) {
+				continue
+			}
+			var frame proxyImagePayload
+			if err := json.Unmarshal(chunk, &frame); err != nil {
+				return err
+			}
+			payloads = append(payloads, frame)
 		}
-		result.Images = append(result.Images, protocol.MediaReference{URL: item.URL, DataURL: inline, Metadata: metadata})
+		if len(payloads) == 0 {
+			return errors.New("empty proxy image SSE response")
+		}
+	default:
+		var single proxyImagePayload
+		if err := json.Unmarshal(trimmedBody, &single); err != nil {
+			return err
+		}
+		payloads = []proxyImagePayload{single}
 	}
+	var usage map[string]any
+	result := &protocol.Result{}
+	for _, payload := range payloads {
+		if len(payload.Usage) > 0 {
+			usage = payload.Usage
+		} else if len(payload.UsageMetadata) > 0 {
+			usage = payload.UsageMetadata
+		} else if len(payload.UsageMetadataSnake) > 0 {
+			usage = payload.UsageMetadataSnake
+		}
+		for _, item := range payload.Data {
+			if item.URL == "" && item.Base64 == "" {
+				continue
+			}
+			metadata := map[string]any{}
+			if item.Size != "" {
+				metadata["size"] = item.Size
+			}
+			inline := item.Base64
+			if inline != "" && !strings.HasPrefix(inline, "data:") {
+				format := "png"
+				if item.Format == "jpeg" {
+					format = "jpeg"
+				}
+				inline = "data:image/" + format + ";base64," + inline
+			}
+			result.Images = append(result.Images, protocol.MediaReference{URL: item.URL, DataURL: inline, Metadata: metadata})
+		}
+		for _, cand := range payload.Candidates {
+			for _, part := range cand.Content.Parts {
+				// 跳过 Gemini 思考过程中的中间 thought 图片，只对最终输出图片计费。
+				if part.Thought {
+					continue
+				}
+				var mimeType, rawData string
+				if part.InlineData != nil && part.InlineData.Data != "" {
+					mimeType, rawData = part.InlineData.MimeType, part.InlineData.Data
+				} else if part.InlineDataSnake != nil && part.InlineDataSnake.Data != "" {
+					mimeType, rawData = part.InlineDataSnake.MimeType, part.InlineDataSnake.Data
+				}
+				if rawData == "" {
+					continue
+				}
+				mimeType = strings.TrimSpace(mimeType)
+				if mimeType == "" {
+					mimeType = "image/png"
+				} else if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+					continue
+				}
+				inline := rawData
+				if !strings.HasPrefix(inline, "data:") {
+					inline = "data:" + mimeType + ";base64," + inline
+				}
+				result.Images = append(result.Images, protocol.MediaReference{DataURL: inline, Metadata: map[string]any{}})
+			}
+		}
+	}
+	result.Usage = usage
 	ctx := context.WithValue(context.Background(), providerAnalyticsKey{}, providerAnalyticsContext{Service: s, BillingOrderID: order.ID})
 	return recordProtocolImageUsage(ctx, canvasGenerationInput{Mode: "image"}, protocol.GenerationRequest{Images: make([]protocol.MediaReference, order.ImageInputImages)}, result)
 }

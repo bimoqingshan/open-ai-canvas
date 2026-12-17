@@ -15,9 +15,11 @@ if (import.meta.hot)
     });
 
 async function renderWelcome() {
-    await ensureLocaleLoaded(currentLocale());
+    const localeReady = ensureLocaleLoaded(currentLocale()).catch((error) => {
+        console.warn("Welcome locale bundle preload failed; falling back to bundled default locale", error);
+    });
     try {
-        const { welcomeEnabled } = await getWelcomeAvailability();
+        const [{ welcomeEnabled }] = await Promise.all([getWelcomeAvailability(), localeReady]);
         if (disposed) return;
         if (welcomeEnabled !== true) {
             window.location.replace("/");

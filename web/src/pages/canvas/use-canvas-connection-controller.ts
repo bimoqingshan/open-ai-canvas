@@ -1,5 +1,6 @@
 import { translate } from "@/i18n";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from "react";
+import type { CanvasSpatialIndex } from "@/lib/canvas/canvas-spatial-index";
 import { App } from "antd";
 import { nanoid } from "nanoid";
 import { latchCanvasConnectionApproach, type CanvasConnectionApproach } from "@/lib/canvas/canvas-connection-tilt";
@@ -29,6 +30,9 @@ type UseCanvasConnectionControllerOptions = {
     config: AiConfig;
     defaultDrawingEngine: CanvasDrawingEngine;
     nodesRef: { current: CanvasNodeData[] };
+    nodeByIdRef?: { current: Map<string, CanvasNodeData> };
+    renderHiddenNodeIdsRef?: { current: Set<string> };
+    nodeSpatialIndexRef?: { current: CanvasSpatialIndex<string> };
     connectionsRef: { current: CanvasConnection[] };
     viewportRef: { current: ViewportTransform };
     scriptScrollTopById: Record<string, number>;
@@ -76,6 +80,9 @@ export function useCanvasConnectionController({
     config,
     defaultDrawingEngine,
     nodesRef,
+    nodeByIdRef,
+    renderHiddenNodeIdsRef,
+    nodeSpatialIndexRef,
     connectionsRef,
     viewportRef,
     scriptScrollTopById,
@@ -100,7 +107,19 @@ export function useCanvasConnectionController({
     const [connectionReplaceHover, setConnectionReplaceHover] = useState<ConnectionReplaceHover | null>(null);
     const [pendingConnectionCreate, setPendingConnectionCreate] = useState<PendingConnectionCreate | null>(null);
     const [batchConnectionPreview, setBatchConnectionPreview] = useState<CanvasBatchConnectionPreview | null>(null);
-    const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
+    const mouseWorldRef = useRef<Position>({ x: 0, y: 0 });
+    const mouseWorldListenersRef = useRef(new Set<() => void>());
+    const publishMouseWorld = useCallback((next: Position) => {
+        mouseWorldRef.current = next;
+        for (const listener of mouseWorldListenersRef.current) listener();
+    }, []);
+    const subscribeMouseWorld = useCallback((listener: () => void) => {
+        mouseWorldListenersRef.current.add(listener);
+        return () => {
+            mouseWorldListenersRef.current.delete(listener);
+        };
+    }, []);
+    const getMouseWorld = useCallback(() => mouseWorldRef.current, []);
     const connectingParamsRef = useRef(connectingParams);
     const connectingPointerIdRef = useRef<number | null>(null);
     const connectingPointerStartRef = useRef<Position | null>(null);
@@ -147,11 +166,26 @@ export function useCanvasConnectionController({
         pendingConnectionCreateRef.current = pendingConnectionCreate;
     }, [connectingParams, pendingConnectionCreate]);
 
-    const updateBatchConnectionPreview = useCallback((next: CanvasBatchConnectionPreview | null) => {
-        batchConnectionPreviewRef.current = next;
-        setBatchConnectionPreview(next);
-        setConnectionApproach((previous) => latchCanvasConnectionApproach(previous, next && next.status !== "invalid" ? next.targetNodeId : null, next?.mouseWorld || { x: 0, y: 0 }));
-    }, []);
+    const updateBatchConnectionPreview = useCallback(
+        (next: CanvasBatchConnectionPreview | null) => {
+            const previous = batchConnectionPreviewRef.current;
+            batchConnectionPreviewRef.current = next;
+            if (next) publishMouseWorld(next.mouseWorld);
+            const sameMeta =
+                previous === next ||
+                (Boolean(previous) &&
+                    Boolean(next) &&
+                    previous!.targetNodeId === next!.targetNodeId &&
+                    previous!.targetHandleId === next!.targetHandleId &&
+                    previous!.targetAnchorRatio === next!.targetAnchorRatio &&
+                    previous!.status === next!.status &&
+                    previous!.sourceNodeIds.length === next!.sourceNodeIds.length &&
+                    previous!.sourceNodeIds.every((id, index) => id === next!.sourceNodeIds[index]));
+            if (!sameMeta) setBatchConnectionPreview(next);
+            setConnectionApproach((prev) => latchCanvasConnectionApproach(prev, next && next.status !== "invalid" ? next.targetNodeId : null, next?.mouseWorld || { x: 0, y: 0 }));
+        },
+        [publishMouseWorld],
+    );
 
     const clearBatchConnection = useCallback(() => {
         batchConnectionPointerIdRef.current = null;
@@ -509,8 +543,9 @@ export function useCanvasConnectionController({
     );
 
     const getConnectionDropTarget = useCallback(
-        (clientX: number, clientY: number, current: ConnectionHandle): ConnectionDropTarget => {
-            const cell = batchCellAtPoint(clientX, clientY);
+        (clientX: number, clientY: number, current: ConnectionHandle, hitElement?: Element | null): ConnectionDropTarget => {
+            const hit = hitElement === undefined ? document.elementFromPoint(clientX, clientY) : hitElement;
+            const cell = batchCellAtPoint(clientX, clientY, hit);
             if (cell && current.handleType === "source") {
                 const handleId = batchCellHandle(cell.rowId, cell.columnId);
                 const error = batchCellConnectionError(nodesRef.current, current.nodeId, cell.tableId, handleId);
@@ -518,10 +553,13 @@ export function useCanvasConnectionController({
             }
             return resolveCanvasConnectionTarget({
                 nodes: nodesRef.current,
+                nodeById: nodeByIdRef?.current,
+                hiddenNodeIds: renderHiddenNodeIdsRef?.current,
+                spatialIndex: nodeSpatialIndexRef?.current,
                 current,
                 point: screenToCanvas(clientX, clientY),
                 radius: CONNECTION_SNAP_RADIUS / Math.max(viewportRef.current.k, 0.05),
-                bodyNodeId: nodeAtPoint(clientX, clientY),
+                bodyNodeId: nodeAtPoint(clientX, clientY, hit),
                 scriptScrollTopById,
                 batchScrollById,
                 canConnect: (node) => {
@@ -530,32 +568,36 @@ export function useCanvasConnectionController({
                 },
             });
         },
-        [batchScrollById, config, connectionsRef, nodesRef, screenToCanvas, scriptScrollTopById, viewportRef],
+        [batchScrollById, config, connectionsRef, nodeByIdRef, nodeSpatialIndexRef, nodesRef, renderHiddenNodeIdsRef, screenToCanvas, scriptScrollTopById, viewportRef],
     );
 
     const getBatchConnectionDropTarget = useCallback(
-        (clientX: number, clientY: number, sourceNodeIds: string[]): BatchConnectionDropTarget => {
-            const cell = batchCellAtPoint(clientX, clientY);
+        (clientX: number, clientY: number, sourceNodeIds: string[], hitElement?: Element | null): BatchConnectionDropTarget => {
+            const hit = hitElement === undefined ? document.elementFromPoint(clientX, clientY) : hitElement;
+            const cell = batchCellAtPoint(clientX, clientY, hit);
             if (cell) {
                 const handleId = batchCellHandle(cell.rowId, cell.columnId);
                 // 连不上时带上表格节点，提交时据此说明原因；悬停只读 nodeId，高亮不变。
                 return batchCellSourcesError(nodesRef.current, sourceNodeIds, cell.tableId, handleId) ? { nodeId: null, handleId, isNearNode: true, rejectedNodeId: cell.tableId } : { nodeId: cell.tableId, handleId, isNearNode: true };
             }
-            const source = sourceNodeIds.map((id) => nodesRef.current.find((node) => node.id === id)).find((node): node is CanvasNodeData => Boolean(node && !batchSourceRestriction(node)));
+            const source = sourceNodeIds.map((id) => nodeByIdRef?.current.get(id) ?? nodesRef.current.find((node) => node.id === id)).find((node): node is CanvasNodeData => Boolean(node && !batchSourceRestriction(node)));
             if (!source) return { nodeId: null, isNearNode: false };
 
             return resolveCanvasConnectionTarget({
                 nodes: nodesRef.current,
+                nodeById: nodeByIdRef?.current,
+                hiddenNodeIds: renderHiddenNodeIdsRef?.current,
+                spatialIndex: nodeSpatialIndexRef?.current,
                 current: { nodeId: source.id, handleType: "source" },
                 point: screenToCanvas(clientX, clientY),
                 radius: CONNECTION_SNAP_RADIUS / Math.max(viewportRef.current.k, 0.05),
-                bodyNodeId: nodeAtPoint(clientX, clientY),
+                bodyNodeId: nodeAtPoint(clientX, clientY, hit),
                 scriptScrollTopById,
                 batchScrollById,
                 canConnect: (node) => hasBatchConnectionCandidate(sourceNodeIds, node.id, nodesRef.current),
             });
         },
-        [batchScrollById, nodesRef, screenToCanvas, scriptScrollTopById, viewportRef],
+        [batchScrollById, nodeByIdRef, nodeSpatialIndexRef, nodesRef, renderHiddenNodeIdsRef, screenToCanvas, scriptScrollTopById, viewportRef],
     );
 
     const startBatchConnection = useCallback(
@@ -641,11 +683,11 @@ export function useCanvasConnectionController({
             const pending: PendingConnectionCreate = request;
             pendingConnectionCreateRef.current = pending;
             setPendingConnectionCreate(pending);
-            setMouseWorld(position);
+            publishMouseWorld(position);
             clearBatchConnection();
             return true;
         },
-        [clearBatchConnection, message, nodesRef, screenToCanvas],
+        [clearBatchConnection, message, nodesRef, publishMouseWorld, screenToCanvas],
     );
 
     const handleBatchConnectionTargetClick = useCallback(
@@ -731,13 +773,13 @@ export function useCanvasConnectionController({
                 setConnecting(null);
             } else {
                 const position = screenToCanvas(clientX, clientY);
-                setMouseWorld(position);
+                publishMouseWorld(position);
                 const pending = { connection: currentConnection, position };
                 pendingConnectionCreateRef.current = pending;
                 setPendingConnectionCreate(pending);
             }
         },
-        [connectNodes, getConnectionDropTarget, onReplaceReference, screenToCanvas, setConnecting, updateConnectionReplaceHover],
+        [connectNodes, getConnectionDropTarget, onReplaceReference, publishMouseWorld, screenToCanvas, setConnecting, updateConnectionReplaceHover],
     );
 
     const handleConnectStart = useCallback(
@@ -766,12 +808,12 @@ export function useCanvasConnectionController({
             if (batchConnectionPreviewRef.current) clearBatchConnection();
             connectingPointerIdRef.current = event.pointerId;
             connectingPointerStartRef.current = { x: event.clientX, y: event.clientY };
-            setMouseWorld(screenToCanvas(event.clientX, event.clientY));
+            publishMouseWorld(screenToCanvas(event.clientX, event.clientY));
             setConnecting({ nodeId, handleType, handleId, anchorRatio });
             setConnectionTargetNodeId(null);
             setSelectedConnectionId(null);
         },
-        [clearBatchConnection, closeConnectionCreateMenu, commitBatchConnection, connectNodes, screenToCanvas, setConnecting, setSelectedConnectionId],
+        [clearBatchConnection, closeConnectionCreateMenu, commitBatchConnection, connectNodes, publishMouseWorld, screenToCanvas, setConnecting, setSelectedConnectionId],
     );
 
     const handleConnectDrop = useCallback(
@@ -832,9 +874,10 @@ export function useCanvasConnectionController({
             latestPointerMoveRef.current = null;
             if (!event) return;
             const callbacks = callbacksRef.current;
+            const hitElement = typeof document !== "undefined" ? document.elementFromPoint(event.clientX, event.clientY) : null;
             const batch = batchConnectionPreviewRef.current;
             if (batch && (batchConnectionPointerIdRef.current === null || batchConnectionPointerIdRef.current === event.pointerId)) {
-                const target = callbacks.getBatchConnectionDropTarget(event.clientX, event.clientY, batch.sourceNodeIds);
+                const target = callbacks.getBatchConnectionDropTarget(event.clientX, event.clientY, batch.sourceNodeIds, hitElement);
                 const mouseWorld = callbacks.screenToCanvas(event.clientX, event.clientY);
                 callbacks.previewBatchConnection(batch.sourceNodeIds, target.nodeId, target.handleId, target.anchorRatio, mouseWorld);
                 return;
@@ -842,7 +885,7 @@ export function useCanvasConnectionController({
             const current = connectingParamsRef.current;
             if (!current || connectingPointerIdRef.current !== event.pointerId || pendingConnectionCreateRef.current) return;
             if (current.handleType === "source" && typeof document !== "undefined") {
-                const el = document.elementFromPoint(event.clientX, event.clientY);
+                const el = hitElement;
                 let chip = el?.closest<HTMLElement>("[data-batch-reference-cell],[data-reference-chip]");
                 if (chip?.hasAttribute("data-batch-reference-cell")) {
                     const tableId = chip.dataset.targetNodeId || "";
@@ -870,11 +913,11 @@ export function useCanvasConnectionController({
             } else {
                 callbacks.updateConnectionReplaceHover(null);
             }
-            const dropTarget = callbacks.getConnectionDropTarget(event.clientX, event.clientY, current);
+            const dropTarget = callbacks.getConnectionDropTarget(event.clientX, event.clientY, current, hitElement);
             const point = callbacks.screenToCanvas(event.clientX, event.clientY);
             setConnectionApproach((previous) => latchCanvasConnectionApproach(previous, dropTarget.nodeId, point));
             setConnectionTargetNodeId(dropTarget.nodeId);
-            setMouseWorld(point);
+            publishMouseWorld(point);
         };
         const handlePointerMove = (event: PointerEvent) => {
             const hasActiveBatch = Boolean(batchConnectionPreviewRef.current) && (batchConnectionPointerIdRef.current === null || batchConnectionPointerIdRef.current === event.pointerId);
@@ -1028,20 +1071,23 @@ export function useCanvasConnectionController({
         batchConnectionPreview,
         beginBatchConnectionMode,
         startBatchConnection,
-        mouseWorld,
+        getMouseWorld,
+        subscribeMouseWorld,
         pendingConnectionCreate,
         setConnecting,
     };
 }
 
-function batchCellAtPoint(clientX: number, clientY: number) {
-    const element = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-batch-reference-cell]");
+function batchCellAtPoint(clientX: number, clientY: number, hitElement?: Element | null) {
+    const hit = hitElement === undefined ? document.elementFromPoint(clientX, clientY) : hitElement;
+    const element = hit?.closest<HTMLElement>("[data-batch-reference-cell]");
     const tableId = element?.dataset.targetNodeId;
     const rowId = element?.dataset.rowId;
     const columnId = element?.dataset.columnId;
     return tableId && rowId && columnId ? { tableId, rowId, columnId } : undefined;
 }
 
-function nodeAtPoint(clientX: number, clientY: number) {
-    return document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(".node-element[data-node-id]")?.dataset.nodeId || null;
+function nodeAtPoint(clientX: number, clientY: number, hitElement?: Element | null) {
+    const hit = hitElement === undefined ? document.elementFromPoint(clientX, clientY) : hitElement;
+    return hit?.closest<HTMLElement>(".node-element[data-node-id]")?.dataset.nodeId || null;
 }

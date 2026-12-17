@@ -41,11 +41,11 @@ export type AcademyCourseDetail = {
 };
 
 export async function getAcademyConfig(signal?: AbortSignal) {
-    return http.get<AcademyConfig>("/public/linghua/academy", { signal });
+    return http.get<AcademyConfig>("/public/linghua/academy", { signal, session: "public" });
 }
 
 export async function getAcademyCourse(courseId: string, signal?: AbortSignal) {
-    return http.get<AcademyCourseDetail>(`/public/linghua/academy/${encodeURIComponent(courseId)}`, { signal });
+    return http.get<AcademyCourseDetail>(`/public/linghua/academy/${encodeURIComponent(courseId)}`, { signal, session: "public" });
 }
 
 export async function getAdminAcademyConfig(signal?: AbortSignal) {

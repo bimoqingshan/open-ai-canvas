@@ -62,6 +62,11 @@ type BridgeServer struct {
 	Close func()
 }
 
+// MaxAgentRunDuration 返回单次 Agent 运行允许的最大总时长（与嵌入/远程运行时保持一致）。
+func MaxAgentRunDuration() time.Duration {
+	return maxAgentRunDuration()
+}
+
 func maxAgentRunDuration() time.Duration {
 	const defaultSeconds = 4200
 	raw := strings.TrimSpace(os.Getenv("YINGCE_AGENT_MAX_RUN_SECONDS"))
@@ -315,11 +320,25 @@ func BridgeCall(w http.ResponseWriter, r *http.Request, expectedToken string, ha
 	result, err := handler(r.Context(), payload)
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.WriteHeader(bridgeErrorStatus(err))
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+func bridgeErrorStatus(err error) int {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	if errors.Is(err, context.Canceled) {
+		return http.StatusServiceUnavailable
+	}
+	var statusErr interface{ BridgeHTTPStatus() int }
+	if errors.As(err, &statusErr) && statusErr.BridgeHTTPStatus() > 0 {
+		return statusErr.BridgeHTTPStatus()
+	}
+	return http.StatusUnprocessableEntity
 }
 
 func RuntimeDir() (string, error) {

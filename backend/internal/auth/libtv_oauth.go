@@ -191,11 +191,15 @@ func (s *Service) CompleteLibTVOAuthCallback(code, state, errorCode, errorDescri
 	}
 	if _, err := s.finishLibTVOAuth(code, state, nil); err != nil {
 		status := http.StatusBadRequest
+		message := "LibTV 授权失败，请重试"
 		var appErr *kernel.AppError
 		if errors.As(err, &appErr) && appErr.Status >= 400 && appErr.Status < 600 {
 			status = appErr.Status
+			if strings.TrimSpace(appErr.Message) != "" {
+				message = appErr.Message
+			}
 		}
-		return libTVOAuthHTML(false, err.Error()), status, nil
+		return libTVOAuthHTML(false, message), status, nil
 	}
 	return libTVOAuthHTML(true, "已连接 LibTV 账号，可以关闭此页面，返回影策继续。"), http.StatusOK, nil
 }

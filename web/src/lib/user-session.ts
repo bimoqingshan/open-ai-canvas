@@ -1,4 +1,4 @@
-import { type AuthSessionPayload } from "@/services/api/auth";
+import { invalidateAuthSessionCache, type AuthSessionPayload } from "@/services/api/auth";
 export { refreshFeatureAvailability } from "@/lib/feature-availability";
 import { projectImageParameters, imageParametersForSpec } from "./image-parameters";
 import { getModelCatalog, type CapabilitySpec, type ModelCatalogResponse, type OptionConstraint, type PublicChannelCatalog, type PublicLogicalModel } from "@/services/api/logical-models";
@@ -11,7 +11,7 @@ import { usePrevisWorkbenchStore } from "@/stores/canvas/use-previs-workbench-st
 import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
 import { clearEcommerceSessionCachesSync, flushAndClearEcommerceSessionCaches } from "@/services/ecommerce-session";
 import { evictAssetStoreScopeCaches, flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
-import { CONFIG_STORE_KEY, defaultConfig, normalizeConfigSnapshot, useConfigStore, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { clearPendingPersistedModelSelection, CONFIG_STORE_KEY, defaultConfig, normalizeConfigSnapshot, useConfigStore, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { useInspirationStore } from "@/stores/use-inspiration-store";
 import { defaultModelCapabilityConfig, STANDARD_IMAGE_SIZE_VALUES, type ModelCapabilityConfig } from "@/lib/model-capabilities";
@@ -20,9 +20,13 @@ import { imageSizeConfigWithPresets } from "@/lib/image-size-presets";
 import { useUserStore } from "@/stores/use-user-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
-import { initializeRemoteUserDataSession, installRemoteUserDataAutoSync, resetRemoteUserDataSync, withRemoteUserDataSyncExclusive } from "@/services/user-data-sync";
+import { initializeRemoteUserDataSession, installRemoteUserDataAutoSync, resetRemoteUserDataSync, resetRemoteUserDataSyncState, withRemoteUserDataSyncExclusive } from "@/services/user-data-sync";
+import { clearCreationConversationSnapshot } from "@/services/creation-conversation-snapshot";
 import { clearResourceAccessCache } from "@/services/api/resources";
 import { clearResourceBlobCache } from "@/services/resource-blob-cache";
+import { clearAllUploadPreviews } from "@/services/canvas-upload-preview";
+import { clearCanvasImageLoaderCaches } from "@/services/canvas-image-loader";
+import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-probe";
 import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
 import { canvasAudioPlayback } from "@/services/canvas-audio-playback";
 import { clearWaveformMemoryCache } from "@/lib/canvas/canvas-audio-waveform";
@@ -61,7 +65,8 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             }
             assertCurrentUserSession(expectedSession, true);
             if (!isCurrent()) return false;
-            resetRemoteUserDataSync();
+            resetRemoteUserDataSyncState();
+            clearCreationConversationSnapshot();
             closeAllCanvasRealtimeClients();
             canvasAudioPlayback.resetAll();
             clearWaveformMemoryCache();
@@ -71,6 +76,9 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             evictAssetStoreScopeCaches();
             clearResourceAccessCache();
             clearResourceBlobCache();
+            clearAllUploadPreviews();
+            clearCanvasImageLoaderCaches();
+            clearAudioSampleRateProbeCache();
             setActiveUserScope(userId, expectedSession);
             return true;
         });
@@ -78,6 +86,7 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
 }
 
 let sessionGeneration = 0;
+let activeApplyTail: Promise<void> | undefined;
 let catalogRequest: { generation: number; promise: Promise<void> } | undefined;
 let catalogInitialConfig: typeof defaultConfig | undefined;
 
@@ -89,10 +98,12 @@ function resetModelCatalog() {
 
 export function suspendUserSession() {
     sessionGeneration += 1;
+    invalidateAuthSessionCache();
     resetModelCatalog();
     useUserStore.getState().setHydrated(false);
     appQueryClient.clear();
     resetRemoteUserDataSync();
+    clearCreationConversationSnapshot();
     closeAllCanvasRealtimeClients();
     canvasAudioPlayback.resetAll();
     clearWaveformMemoryCache();
@@ -102,6 +113,9 @@ export function suspendUserSession() {
     evictAssetStoreScopeCaches();
     clearResourceAccessCache();
     clearResourceBlobCache();
+    clearAllUploadPreviews();
+    clearCanvasImageLoaderCaches();
+    clearAudioSampleRateProbeCache();
     clearEcommerceSessionCachesSync();
     withCanvasStorePersistenceSuppressed(() =>
         withAssetStorePersistenceSuppressed(() =>
@@ -117,51 +131,66 @@ export async function applyUserSession(payload: AuthSessionPayload, expectedSess
     resetModelCatalog();
     const previousUserId = useUserStore.getState().user?.id || "";
     const nextUserId = payload.user?.id || "";
+    if (previousUserId !== nextUserId || !nextUserId) {
+        invalidateAuthSessionCache();
+    }
     useUserStore.getState().setHydrated(false);
     let userApplied = false;
-    try {
-        // Query key 不携带用户 ID；身份变化时必须取消并清空旧账号请求，避免跨账号复用内存数据。
-        if (previousUserId !== nextUserId) appQueryClient.clear();
-        if (!(await switchUserStorageScope(payload.user?.id, expectedSession, () => isCurrentGeneration(generation)))) return;
-        // 切换存储 scope 时 user store 仍保留旧身份；此处只能先检查 generation。
-        if (!isCurrentGeneration(generation)) return;
-        withCanvasStorePersistenceSuppressed(() =>
-            withAssetStorePersistenceSuppressed(() =>
-                withUserScopedPersistenceSuppressed(() => {
-                    resetUserScopedMemory();
-                }),
-            ),
-        );
-        useUserStore.getState().setUser(payload.user);
-        userApplied = true;
-        // 在用户身份生效后再次取消并清空 Query 缓存，防止异步 flush 窗口内仍有已挂载组件写回旧账号查询数据。
-        if (previousUserId !== nextUserId) {
-            void appQueryClient.cancelQueries();
-            appQueryClient.clear();
-        }
-        useUserStore.getState().setRuntimeLimits(payload.runtimeLimits);
-        useUserStore.getState().setDrawingEngine(payload.drawingEngine);
-        useUserStore.getState().setFeatures(payload.features);
-        useUserStore.getState().setReferralAvailable(payload.referralAvailable);
-        useUserStore.getState().setUserGroup(payload.userGroup);
-        installRemoteUserDataAutoSync();
+    const run = (async () => {
         try {
-            // 缓存恢复和同步基线必须先于工作区开放，防止生成/编辑抢跑，或被初始化误记为已同步。
-            await hydrateUserSessionData(payload, generation);
-        } catch (error) {
-            if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+            // Query key 不携带用户 ID；身份变化时必须取消并清空旧账号请求，避免跨账号复用内存数据。
+            if (previousUserId !== nextUserId) appQueryClient.clear();
+            if (!(await switchUserStorageScope(payload.user?.id, expectedSession, () => isCurrentGeneration(generation)))) {
+                if (!isCurrentGeneration(generation) && !nextUserId && activeApplyTail) await activeApplyTail.catch(() => undefined);
+                return;
+            }
+            // 切换存储 scope 时 user store 仍保留旧身份；此处只能先检查 generation。
+            if (!isCurrentGeneration(generation)) {
+                if (!nextUserId && activeApplyTail) await activeApplyTail.catch(() => undefined);
+                return;
+            }
+            withCanvasStorePersistenceSuppressed(() =>
+                withAssetStorePersistenceSuppressed(() =>
+                    withUserScopedPersistenceSuppressed(() => {
+                        resetUserScopedMemory();
+                    }),
+                ),
+            );
+            useUserStore.getState().setUser(payload.user);
+            userApplied = true;
+            // 在用户身份生效后再次取消并清空 Query 缓存，防止异步 flush 窗口内仍有已挂载组件写回旧账号查询数据。
+            if (previousUserId !== nextUserId) {
+                void appQueryClient.cancelQueries();
+                appQueryClient.clear();
+            }
+            useUserStore.getState().setRuntimeLimits(payload.runtimeLimits);
+            useUserStore.getState().setDrawingEngine(payload.drawingEngine);
+            useUserStore.getState().setFeatures(payload.features);
+            useUserStore.getState().setReferralAvailable(payload.referralAvailable);
+            useUserStore.getState().setUserGroup(payload.userGroup);
+            installRemoteUserDataAutoSync();
+            try {
+                // 缓存恢复和同步基线必须先于工作区开放，防止生成/编辑抢跑，或被初始化误记为已同步。
+                await hydrateUserSessionData(payload, generation);
+            } catch (error) {
+                if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+            }
+        } finally {
+            if (userApplied ? isCurrentSession(generation, nextUserId) : isCurrentGeneration(generation) && !isUserSessionInvalidated()) {
+                useUserStore.getState().setHydrated(true);
+            }
         }
-    } finally {
-        if (userApplied ? isCurrentSession(generation, nextUserId) : isCurrentGeneration(generation) && !isUserSessionInvalidated()) {
-            useUserStore.getState().setHydrated(true);
-        }
-    }
+    })();
+    activeApplyTail = run;
+    await run;
+    if (activeApplyTail === run) activeApplyTail = undefined;
 }
 
 function resetUserScopedMemory() {
     useCanvasStore.setState({ projects: [], drafts: {}, hydrated: false });
     useCanvasHistoryStore.setState({ deletedProjects: [] });
     useAssetStore.setState({ assets: [], hydrated: false });
+    clearPendingPersistedModelSelection();
     useConfigStore.setState({ config: normalizeConfigSnapshot({ config: defaultConfig }).config });
     usePluginStore.setState({ hydrated: false, installations: [], runtimeStatuses: {}, pluginStates: {} });
     useCreationPreferencesStore.setState({ hydrated: false, preferences: {} });

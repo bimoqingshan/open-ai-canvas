@@ -122,65 +122,88 @@ export function VideoNodeContent({ node, theme, viewportScale, mediaActive = fal
 
     useEffect(() => {
         const box = playerBoxRef.current;
-        const video = box?.querySelector("video");
-        if (!video) return;
-        const handleLoadedMetadata = () => {
-            const width = video.videoWidth;
-            const height = video.videoHeight;
-            const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 1000) : 0;
-            if (width > 0 && height > 0) {
-                setVideoSize({ width, height });
-            }
-            if (width <= 0 && height <= 0 && durationMs <= 0) return;
-            updateMediaNode?.(node.id, (current) => {
-                const metadata = current.metadata;
-                if (metadata?.storageKey !== node.metadata?.storageKey || metadata?.content !== node.metadata?.content) return current;
-                const nextMetadata = { ...metadata };
-                let changed = false;
-                if (width > 0 && height > 0 && (metadata?.naturalWidth !== width || metadata?.naturalHeight !== height)) {
-                    nextMetadata.naturalWidth = width;
-                    nextMetadata.naturalHeight = height;
-                    changed = true;
+        if (!box) return;
+        const attachVideo = (video: HTMLVideoElement) => {
+            const handleLoadedMetadata = () => {
+                const width = video.videoWidth;
+                const height = video.videoHeight;
+                const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 1000) : 0;
+                if (width > 0 && height > 0) {
+                    setVideoSize({ width, height });
                 }
-                if (durationMs > 0 && (!metadata?.durationMs || metadata.durationMs <= 0)) {
-                    nextMetadata.durationMs = durationMs;
-                    changed = true;
-                }
-                // 占位框可能是默认 16:9；拿到真实画面后按比例校正（手动尺寸、锁定节点不动）。
-                const fitted = width > 0 && height > 0 ? fitVideoNodeToSource(current, width, height) : current;
-                if (!changed && fitted === current) return current;
-                return { ...fitted, metadata: changed ? nextMetadata : metadata };
-            });
-        };
-        video.addEventListener("loadedmetadata", handleLoadedMetadata);
-        handleLoadedMetadata();
-        // 选中播放中的视频被平移出视口时自动暂停，释放解码器与 GPU 带宽。
-        let offscreenObserver: IntersectionObserver | null = null;
-        if (box && typeof IntersectionObserver !== "undefined") {
-            offscreenObserver = new IntersectionObserver(
-                (entries) => {
-                    if (entries.some((entry) => !entry.isIntersecting) && !video.paused && !video.ended) {
-                        video.pause();
+                if (width <= 0 && height <= 0 && durationMs <= 0) return;
+                updateMediaNode?.(node.id, (current) => {
+                    const metadata = current.metadata;
+                    if (metadata?.storageKey !== node.metadata?.storageKey || metadata?.content !== node.metadata?.content) return current;
+                    const nextMetadata = { ...metadata };
+                    let changed = false;
+                    if (width > 0 && height > 0 && (metadata?.naturalWidth !== width || metadata?.naturalHeight !== height)) {
+                        nextMetadata.naturalWidth = width;
+                        nextMetadata.naturalHeight = height;
+                        changed = true;
                     }
-                },
-                { rootMargin: "200px" },
-            );
-            offscreenObserver.observe(box);
-        }
-        if (!subtitleEntries.length) {
+                    if (durationMs > 0 && (!metadata?.durationMs || metadata.durationMs <= 0)) {
+                        nextMetadata.durationMs = durationMs;
+                        changed = true;
+                    }
+                    // 占位框可能是默认 16:9；拿到真实画面后按比例校正（手动尺寸、锁定节点不动）。
+                    const fitted = width > 0 && height > 0 ? fitVideoNodeToSource(current, width, height) : current;
+                    if (!changed && fitted === current) return current;
+                    return { ...fitted, metadata: changed ? nextMetadata : metadata };
+                });
+            };
+            video.addEventListener("loadedmetadata", handleLoadedMetadata);
+            handleLoadedMetadata();
+            // 选中播放中的视频被平移出视口时自动暂停，释放解码器与 GPU 带宽。
+            let offscreenObserver: IntersectionObserver | null = null;
+            if (typeof IntersectionObserver !== "undefined") {
+                offscreenObserver = new IntersectionObserver(
+                    (entries) => {
+                        if (entries.some((entry) => !entry.isIntersecting) && !video.paused && !video.ended) {
+                            video.pause();
+                        }
+                    },
+                    { rootMargin: "200px" },
+                );
+                offscreenObserver.observe(box);
+            }
+            if (!subtitleEntries.length) {
+                return () => {
+                    offscreenObserver?.disconnect();
+                    video.removeEventListener("loadedmetadata", handleLoadedMetadata);
+                };
+            }
+            const handleTimeUpdate = () => setCurrentTimeMs(Math.round(video.currentTime * 1000));
+            video.addEventListener("timeupdate", handleTimeUpdate);
             return () => {
                 offscreenObserver?.disconnect();
+                video.removeEventListener("timeupdate", handleTimeUpdate);
                 video.removeEventListener("loadedmetadata", handleLoadedMetadata);
             };
-        }
-        const handleTimeUpdate = () => setCurrentTimeMs(Math.round(video.currentTime * 1000));
-        video.addEventListener("timeupdate", handleTimeUpdate);
-        return () => {
-            offscreenObserver?.disconnect();
-            video.removeEventListener("timeupdate", handleTimeUpdate);
-            video.removeEventListener("loadedmetadata", handleLoadedMetadata);
         };
-    }, [node.id, node.metadata?.content, node.metadata?.storageKey, node.metadata?.naturalHeight, node.metadata?.naturalWidth, subtitleEntries.length, updateMediaNode, url]);
+        const initialVideo = box.querySelector("video");
+        if (initialVideo) {
+            return attachVideo(initialVideo);
+        }
+        // VideoPlayer 通过 React.lazy 按需加载；首次激活时 <Suspense> 先渲染占位节点，
+        // 挂载完成后再通过 MutationObserver 补挂 loadedmetadata / offscreen / 字幕监听。
+        let detachVideo: (() => void) | null = null;
+        let observer: MutationObserver | null = null;
+        if (typeof MutationObserver !== "undefined") {
+            observer = new MutationObserver(() => {
+                const mountedVideo = box.querySelector("video");
+                if (!mountedVideo) return;
+                observer?.disconnect();
+                observer = null;
+                detachVideo = attachVideo(mountedVideo);
+            });
+            observer.observe(box, { childList: true, subtree: true });
+        }
+        return () => {
+            observer?.disconnect();
+            detachVideo?.();
+        };
+    }, [node.id, node.metadata?.content, node.metadata?.storageKey, node.metadata?.naturalHeight, node.metadata?.naturalWidth, subtitleEntries.length, updateMediaNode, url, videoReady]);
 
     if (!node.metadata?.content && !node.metadata?.storageKey) return <EmptyMediaContent icon={<Video className="size-7 opacity-35" />} label="空视频节点" color={theme.node.placeholder} />;
     if (!mediaActive) return <InactiveVideoPreview node={node} theme={theme} viewportScale={viewportScale} onPlay={() => onMediaPlayRequest?.(node.id)} />;
@@ -355,7 +378,7 @@ export function InactiveVideoPreview({ node, theme, viewportScale, onPlay }: Pic
                         fallback={<Video className="size-7 text-white/40" />}
                     />
                 ) : (
-                    <img src={localPreviewUrl} alt={`${node.title || "视频"} 静态预览`} loading="lazy" decoding="sync" draggable={false} className="pointer-events-none size-full select-none object-contain" />
+                    <img src={localPreviewUrl} alt={`${node.title || "视频"} 静态预览`} loading="lazy" decoding="async" draggable={false} className="pointer-events-none size-full select-none object-contain" />
                 )}
                 <VideoPreviewPlayButton title={node.title || "视频"} onPlay={onPlay} />
             </div>

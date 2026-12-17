@@ -641,6 +641,7 @@ func (s *Service) ensureGeneratedProjectAsset(task model.Task, projectID string,
 	if _, err := s.repo.LinkProjectAsset(asset, version, link); err != nil {
 		return "", err
 	}
+	s.storageUsageCache.invalidate(task.UserID)
 	return versionID, nil
 }
 

@@ -656,29 +656,25 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 	if user == nil {
 		return nil, Unauthorized("请先登录")
 	}
-	projects, err := s.repo.CanvasProjects(user.ID)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]ExternalCLICanvasSummary, 0, len(projects))
-	for _, project := range projects {
+	result := make([]ExternalCLICanvasSummary, 0)
+	err := s.repo.ForEachCanvasProject(user.ID, 16, func(project model.CanvasProject) error {
 		var doc struct {
-			ID          string            `json:"id"`
-			Name        string            `json:"name"`
-			Title       string            `json:"title"`
-			Nodes       []json.RawMessage `json:"nodes"`
-			Connections []json.RawMessage `json:"connections"`
-			Edges       []json.RawMessage `json:"edges"`
+			ID          string     `json:"id"`
+			Name        string     `json:"name"`
+			Title       string     `json:"title"`
+			Nodes       []struct{} `json:"nodes"`
+			Connections []struct{} `json:"connections"`
+			Edges       []struct{} `json:"edges"`
 		}
 		if err := json.Unmarshal([]byte(project.PayloadJSON), &doc); err != nil {
-			continue
+			return nil
 		}
 		id := strings.TrimSpace(doc.ID)
 		if id == "" {
 			id = strings.TrimSpace(project.ID)
 		}
 		if id == "" {
-			continue
+			return nil
 		}
 		name := strings.TrimSpace(doc.Title)
 		if name == "" {
@@ -699,6 +695,10 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 			Revision:  project.Revision,
 			UpdatedAt: project.UpdatedAt,
 		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -809,6 +809,7 @@ func (s *Service) resolveExternalCLIModel(user *model.User, capability string, c
 
 var disallowedExternalCLIInputKeys = map[string]struct{}{
 	"metadata":        {},
+	"agentrequests":   {},
 	"referenceimages": {},
 	"referencevideos": {},
 	"referenceaudios": {},

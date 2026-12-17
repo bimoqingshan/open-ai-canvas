@@ -112,14 +112,19 @@ export function CanvasViewport({
         };
     }, [cancelLongPress]);
 
-    useLayoutEffect(() => {
-        if (interactive) return;
+    const syncViewport = useCallback(() => {
+        if (interactive) onViewportChange(viewportRef.current);
+    }, [interactive, onViewportChange]);
+
+    const cancelActiveGestures = useCallback(() => {
         cancelLongPress();
         const container = containerRef.current;
         for (const id of [panState.current.pointerId, ...touchPointsRef.current.keys()]) {
             if (container?.hasPointerCapture(id)) container.releasePointerCapture(id);
         }
+        const needsSync = interactingRef.current || Boolean(syncTimerRef.current) || Boolean(nextViewportRef.current);
         panState.current.isPanning = false;
+        panState.current.pointerId = -1;
         panState.current.button = -1;
         suppressNextContextMenuRef.current = false;
         pinchStateRef.current.active = false;
@@ -133,7 +138,13 @@ export function CanvasViewport({
         setCanvasGestureActive(container, "canvasViewportInteracting", false);
         setIsPanning(false);
         setIsSpacePressed(false);
-    }, [interactive, containerRef, cancelLongPress]);
+        if (needsSync) syncViewport();
+    }, [cancelLongPress, containerRef, syncViewport]);
+
+    useLayoutEffect(() => {
+        if (interactive) return;
+        cancelActiveGestures();
+    }, [interactive, cancelActiveGestures]);
 
     useLayoutEffect(() => {
         if (interactingRef.current) return;
@@ -160,10 +171,6 @@ export function CanvasViewport({
             setCanvasGestureActive(container, "canvasNodeDragging", false);
         };
     }, [containerRef]);
-
-    const syncViewport = useCallback(() => {
-        if (interactive) onViewportChange(viewportRef.current);
-    }, [interactive, onViewportChange]);
 
     const scheduleViewportChange = useCallback(
         (next: ViewportTransform, commitAfterIdle = false) => {
@@ -213,7 +220,7 @@ export function CanvasViewport({
         const handleBlur = () => {
             wheelIntentRef.current.reset();
             spacePressedRef.current = false;
-            setIsSpacePressed(false);
+            cancelActiveGestures();
         };
 
         window.addEventListener("keydown", handleKeyDown, true);
@@ -224,7 +231,7 @@ export function CanvasViewport({
             window.removeEventListener("keyup", handleKeyUp, true);
             window.removeEventListener("blur", handleBlur);
         };
-    }, [interactive]);
+    }, [cancelActiveGestures, interactive]);
 
     const handleWheel = useCallback(
         (event: WheelEvent) => {
@@ -495,13 +502,20 @@ export function CanvasViewport({
         const updateRect = () => {
             containerRectRef.current = container.getBoundingClientRect();
         };
+        let lastTarget: Element | null = null;
+        let lastIntentTarget: ReturnType<typeof canvasWheelIntentTarget> = null;
         const handleWheelPointerMove = (event: PointerEvent) => {
             const target = event.target instanceof Element ? event.target : null;
+            if (target === lastTarget) {
+                wheelIntentRef.current.move(lastIntentTarget, event, performance.now());
+                return;
+            }
+            lastTarget = target;
             const belongs = canvasWheelBelongsToViewport(target, container);
             const promptEditorModal = target?.closest(".canvas-prompt-editor-modal");
             const popup = target?.closest(".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,[role='dialog'],[role='menu'],[role='listbox'],[data-canvas-resource-mention-menu]");
-            const intentTarget = belongs && (!popup || promptEditorModal) ? canvasWheelIntentTarget(target) : null;
-            wheelIntentRef.current.move(intentTarget, event, performance.now());
+            lastIntentTarget = belongs && (!popup || promptEditorModal) ? canvasWheelIntentTarget(target) : null;
+            wheelIntentRef.current.move(lastIntentTarget, event, performance.now());
         };
         updateRect();
         const observer = new ResizeObserver(updateRect);

@@ -4,7 +4,7 @@ import type { HomeCarouselConfig } from "@/lib/home-carousel";
 export type LearningSquareConfig = { enabled: boolean; title: string; description: string; visibleSources: string[] };
 
 export function getPublicHomeCarousel() {
-    return http.get<{ homeCarousel: HomeCarouselConfig }>("/public/linghua/home-carousel");
+    return http.get<{ homeCarousel: HomeCarouselConfig }>("/public/linghua/home-carousel", { session: "public" });
 }
 
 export function getAdminHomeCarousel() {
@@ -16,7 +16,7 @@ export function updateAdminHomeCarousel(homeCarousel: HomeCarouselConfig) {
 }
 
 export function getPublicLearningSquareConfig() {
-    return http.get<{ learningSquare: LearningSquareConfig }>("/public/learning-square");
+    return http.get<{ learningSquare: LearningSquareConfig }>("/public/learning-square", { session: "public" });
 }
 
 export function getAdminLearningSquareConfig() {

@@ -362,6 +362,13 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                                             placeholder="选择要绑定的画布项目"
                                             options={projectOptions.map((project) => ({ value: project.id, label: project.title || "未命名画布" }))}
                                             onChange={(value) => {
+                                                if (value !== selectedProjectId) {
+                                                    uploadControllersRef.current.video?.abort();
+                                                    uploadControllersRef.current.video = null;
+                                                    uploadSeqRef.current.video += 1;
+                                                    setVideo(emptyUpload);
+                                                    if (videoInput.current) videoInput.current.value = "";
+                                                }
                                                 setSelectedProjectId(value);
                                                 const selectedProject = projectOptions.find((project) => project.id === value);
                                                 if (selectedProject) setTitle(selectedProject.title || "未命名画布");

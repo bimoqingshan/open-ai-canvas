@@ -163,6 +163,7 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 		}
 	}
 	var createdSub *roomSubscription
+	var discardSub *roomSubscription
 	var peers []CanvasPresence
 	startRoomReceiver := false
 	for {
@@ -213,8 +214,9 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 				h.roomSubs[s.room] = createdSub
 				startRoomReceiver = true
 			} else {
-				createdSub.cancel()
-				_ = createdSub.pubsub.Close()
+				// 延迟到释放全局锁后再关闭冗余 Redis PubSub，避免网络 IO 阻塞全站房间操作。
+				discardSub = createdSub
+				createdSub = nil
 			}
 		}
 		if h.rooms[s.room] == nil {
@@ -246,6 +248,10 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 		}
 		h.mu.Unlock()
 		break
+	}
+	if discardSub != nil {
+		discardSub.cancel()
+		_ = discardSub.pubsub.Close()
 	}
 	if startRoomReceiver {
 		go h.receiveRoom(s.room, createdSub)

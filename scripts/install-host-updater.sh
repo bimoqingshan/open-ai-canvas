@@ -55,7 +55,7 @@ install_binary() {
     checksum_file="$(mktemp)"
     curl -fsSL "https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/${asset}" -o "$temporary"
     curl -fsSL "https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/SHA256SUMS" -o "$checksum_file"
-    expected="$(awk -v asset="$asset" '$2 == asset { print $1 }' "$checksum_file")"
+    expected="$(TARGET_ASSET="$asset" awk 'BEGIN { asset=ENVIRON["TARGET_ASSET"] } { name=$2; sub(/^\*/, "", name); if (name == asset) { print $1; exit } }' "$checksum_file")"
     [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "Release 校验清单缺少 ${asset}"
     printf '%s  %s\n' "$expected" "$temporary" | sha256sum -c - >/dev/null || fail "Host Updater SHA-256 校验失败"
     install -m 0755 "$temporary" "$UPDATER_BIN"
@@ -68,13 +68,15 @@ ensure_token() {
     if [[ -z "$token" ]]; then
         token="$(openssl rand -hex 32)"
         temporary="$(mktemp "${INSTALL_DIR}/.env.XXXXXX")"
-        awk -v token="$token" '
-            BEGIN { updated=0 }
-            /^CANVAS_UPDATER_TOKEN=/ { print "CANVAS_UPDATER_TOKEN=" token; updated=1; next }
+        SET_ENV_TOKEN="$token" awk '
+            BEGIN { token=ENVIRON["SET_ENV_TOKEN"]; updated=0 }
+            index($0, "CANVAS_UPDATER_TOKEN=") == 1 { print "CANVAS_UPDATER_TOKEN=" token; updated=1; next }
             { print }
             END { if (!updated) print "CANVAS_UPDATER_TOKEN=" token }
         ' "${INSTALL_DIR}/.env" > "$temporary"
-        chmod --reference="${INSTALL_DIR}/.env" "$temporary"
+        if ! chmod --reference="${INSTALL_DIR}/.env" "$temporary" 2>/dev/null; then
+            chmod 600 "$temporary"
+        fi
         mv "$temporary" "${INSTALL_DIR}/.env"
     fi
     [[ ${#token} -ge 32 ]] || fail "CANVAS_UPDATER_TOKEN 长度不足"

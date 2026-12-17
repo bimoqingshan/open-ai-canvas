@@ -63,6 +63,7 @@ type Service struct {
 	pendingStorage           map[string]int64
 	storageStatusMu          sync.Mutex
 	storageStatusCache       map[string]storageStatusEntry
+	storageUsageCache        userStorageUsageCache
 	coordinator              *platform.Coordinator
 	platform                 *platform.Service
 	taskBillingCoordinator   *taskBillingCoordinator
@@ -132,7 +133,8 @@ type Service struct {
 	modelAvailabilityRefreshMu sync.Mutex
 	modelAvailabilityCache     map[publicModelAvailabilityKey]*PublicModelAvailability
 	modelAvailabilityAt        time.Time
-	adminModelHealthMu         sync.Mutex
+	adminModelHealthMu         sync.RWMutex
+	adminModelHealthRefreshMu  sync.Mutex
 	adminModelHealthCache      *AdminChannelModelHealthReport
 	// dramaTaskHook 只在测试中替换短剧调度的任务提交，生产路径始终走 CreateTask 准入。
 	dramaTailFrameHook func(userID, resourceID string, contentDurationMs int64) (string, error)
@@ -140,6 +142,9 @@ type Service struct {
 	// dramaTails 跟踪调度循环之外的尾帧抽取；dramaBackgroundRunner 为空时用后台 worker，测试替换为同步执行。
 	dramaTails            dramaTailWorker
 	dramaBackgroundRunner func(fn func()) bool
+	mediaStagingRefMu     sync.Mutex
+	mediaStagingRefNames  map[string]bool
+	mediaStagingRefAt     time.Time
 }
 
 const taskWorkerConcurrency = 3
@@ -267,6 +272,8 @@ func (s *Service) syncAgentSessionLimit() {
 }
 
 func (s *Service) BeginDrain() { s.backgroundWorkers().BeginDrain() }
+
+func (s *Service) DrainSignal() <-chan struct{} { return s.backgroundWorkers().DrainSignal() }
 
 func (s *Service) StopWorker(ctx context.Context) error { return s.backgroundWorkers().Stop(ctx) }
 

@@ -1,4 +1,4 @@
-import { localForageStorageForScope } from "@/lib/localforage-storage";
+import * as localforageStorage from "@/lib/localforage-storage";
 import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { workspaceApiPath } from "@/lib/workspace-routes";
 import { http, apiBaseURL, ApiError } from "@/services/api/request";
@@ -176,6 +176,11 @@ const pendingResourceAccess = new Map<string, PendingResourceAccess>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
 
 const persistedAccessIndexByScope = new Map<string, string[]>();
+const sweptAccessScopes = new Set<string>();
+
+function getPersistedAccessStorage(scope: string) {
+    return typeof localforageStorage.resourceAccessStorageForScope === "function" ? localforageStorage.resourceAccessStorageForScope(scope) : localforageStorage.localForageStorageForScope(scope);
+}
 
 function persistedDisplayAccessKey(resourceId: string, variant: ResourceAccessVariant) {
     const version = variant === "thumbnail" ? 3 : 1;
@@ -196,8 +201,67 @@ function resourceAccessCacheExpiry(value: ResourceAccess, now = Date.now()) {
     return now + 5 * 60_000;
 }
 
+function scheduleSweepExpiredPersistedAccess(scope: string) {
+    if (sweptAccessScopes.has(scope)) return;
+    const storage = getPersistedAccessStorage(scope);
+    if (!("keys" in storage) || typeof storage.keys !== "function") return;
+    sweptAccessScopes.add(scope);
+    void storage
+        .keys()
+        .then(async (logicalKeys: string[]) => {
+            const now = Date.now();
+            const liveKeys: string[] = [];
+            const accessKeys = logicalKeys.filter((logicalKey) => logicalKey.startsWith("resource-access-"));
+            const expiredKeys: string[] = [];
+            for (let offset = 0; offset < accessKeys.length; offset += 8) {
+                const batch = accessKeys.slice(offset, offset + 8);
+                await Promise.all(
+                    batch.map(async (logicalKey) => {
+                        try {
+                            const raw = await storage.getItem(logicalKey);
+                            if (!raw) {
+                                expiredKeys.push(logicalKey);
+                                return;
+                            }
+                            const parsed = JSON.parse(raw) as Partial<CachedResourceAccess>;
+                            const actualExpiresAt = parsed.value?.expiresAt ? new Date(parsed.value.expiresAt).getTime() : Number.NaN;
+                            if (!parsed.value?.url || typeof parsed.expiresAt !== "number" || parsed.expiresAt <= now || (Number.isFinite(actualExpiresAt) && actualExpiresAt <= now + 1_000)) {
+                                expiredKeys.push(logicalKey);
+                            } else {
+                                liveKeys.push(logicalKey);
+                            }
+                        } catch {
+                            expiredKeys.push(logicalKey);
+                        }
+                    }),
+                );
+            }
+            for (let offset = 0; offset < expiredKeys.length; offset += 8) {
+                await Promise.all(expiredKeys.slice(offset, offset + 8).map((key) => Promise.resolve(storage.removeItem(key)).catch(() => undefined)));
+            }
+            // 合并清扫期间并发写入的新 key，避免覆盖 persistedAccessIndexByScope 削弱容量淘汰。
+            const concurrentKeys = persistedAccessIndexByScope.get(scope) || [];
+            const mergedKeys = [...liveKeys];
+            const seen = new Set(mergedKeys);
+            for (const key of concurrentKeys) {
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    mergedKeys.push(key);
+                }
+            }
+            while (mergedKeys.length > MAX_PERSISTED_ACCESS_ENTRIES_PER_SCOPE) {
+                const evicted = mergedKeys.shift();
+                if (evicted) await Promise.resolve(storage.removeItem(evicted)).catch(() => undefined);
+            }
+            persistedAccessIndexByScope.set(scope, mergedKeys);
+        })
+        .catch(() => {
+            sweptAccessScopes.delete(scope);
+        });
+}
+
 async function readPersistedDisplayAccess(scope: string, resourceId: string, variant: ResourceAccessVariant): Promise<CachedResourceAccess | undefined> {
-    const storage = localForageStorageForScope(scope);
+    const storage = getPersistedAccessStorage(scope);
     const storageKey = persistedDisplayAccessKey(resourceId, variant);
     try {
         const raw = await storage.getItem(storageKey);
@@ -218,7 +282,8 @@ async function readPersistedDisplayAccess(scope: string, resourceId: string, var
 
 async function persistDisplayAccess(scope: string, resourceId: string, variant: ResourceAccessVariant, entry: CachedResourceAccess) {
     if (!shouldPersistDisplayAccess(entry.value) || entry.expiresAt <= Date.now()) return;
-    const storage = localForageStorageForScope(scope);
+    scheduleSweepExpiredPersistedAccess(scope);
+    const storage = getPersistedAccessStorage(scope);
     const storageKey = persistedDisplayAccessKey(resourceId, variant);
     try {
         await storage.setItem(storageKey, JSON.stringify(entry));
@@ -260,6 +325,8 @@ export function clearResourceAccessCache() {
     resourceCache.clear();
     resourceRequests.clear();
     missingResourceIds.clear();
+    persistedAccessIndexByScope.clear();
+    sweptAccessScopes.clear();
 }
 
 export function resourceStorageKey(id: string) {
@@ -329,9 +396,12 @@ type UploadSessionResponse = {
 };
 
 class DirectUploadFallbackError extends Error {
-    constructor(message: string) {
+    uploadId?: string;
+
+    constructor(message: string, uploadId?: string) {
         super(message);
         this.name = "DirectUploadFallbackError";
+        this.uploadId = uploadId;
     }
 }
 
@@ -409,23 +479,41 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
     const expectedUserId = meta?.expectedUserId;
     if (!matchesExpectedUser(expectedUserId, initialSession)) throw new DOMException("账号已切换", "AbortError");
     let directPreferred = true;
+    let fallbackFromUploadId: string | undefined;
     for (let attempt = 0; attempt < CHUNK_UPLOAD_RETRIES; attempt++) {
         try {
-            return await runUploadSession(file, name, kind, meta, directPreferred, onProgress);
+            const result = await runUploadSession(file, name, kind, meta, directPreferred, onProgress, fallbackFromUploadId, () => {
+                fallbackFromUploadId = undefined;
+            });
+            fallbackFromUploadId = undefined;
+            return result;
         } catch (error) {
-            if (error instanceof DOMException && error.name === "AbortError") throw error;
-            if (meta?.signal?.aborted) throw error;
+            if (error instanceof DOMException && error.name === "AbortError") {
+                if (fallbackFromUploadId) await abortUploadSession(fallbackFromUploadId, meta);
+                throw error;
+            }
+            if (meta?.signal?.aborted) {
+                if (fallbackFromUploadId) await abortUploadSession(fallbackFromUploadId, meta);
+                throw error;
+            }
             try {
                 assertCurrentUserSession(initialSession);
                 if (!matchesExpectedUser(expectedUserId, captureUserSession())) throw error;
             } catch {
+                if (fallbackFromUploadId) await abortUploadSession(fallbackFromUploadId, meta);
                 throw error;
             }
             if (error instanceof DirectUploadFallbackError && directPreferred) {
-                // 浏览器直传被 CORS 或客户端网络策略拦截时，立刻降级走服务端分片上传。
+                // 浏览器直传被 CORS、403/405 签名策略或客户端网络策略拦截时，立刻降级走服务端分片上传，
+                // 并带上原直传会话 ID 交由服务端原子中止并免除社区作品视频日额度重复扣减。
                 directPreferred = false;
+                fallbackFromUploadId = error.uploadId;
                 attempt -= 1;
                 continue;
+            }
+            if (fallbackFromUploadId) {
+                await abortUploadSession(fallbackFromUploadId, meta);
+                fallbackFromUploadId = undefined;
             }
             if (error instanceof ApiError && error.status !== undefined && !error.retryable) throw error;
             if (error instanceof DirectUploadHTTPError && error.status >= 400 && error.status < 500 && error.status !== 403 && error.status !== 408 && error.status !== 429) throw error;
@@ -446,7 +534,16 @@ async function abortUploadSession(uploadId: string, meta?: ResourceUploadMeta) {
     }
 }
 
-async function runUploadSession(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, directPreferred: boolean, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+async function runUploadSession(
+    file: Blob,
+    name: string,
+    kind: "image" | "video" | "audio" | "file",
+    meta: ResourceUploadMeta | undefined,
+    directPreferred: boolean,
+    onProgress?: (uploadedBytes: number, totalBytes: number) => void,
+    fallbackFromUploadId?: string,
+    onSessionCreated?: () => void,
+) {
     const userSession = captureUserSession();
     const retrySignal = meta?.signal ? AbortSignal.any([userSession.signal, meta.signal]) : userSession.signal;
     const session = await http.post<UploadSessionResponse>(
@@ -462,9 +559,11 @@ async function runUploadSession(file: Blob, name: string, kind: "image" | "video
             purpose: meta?.purpose,
             canvasProjectId: meta?.canvasProjectId,
             directPreferred,
+            ...(fallbackFromUploadId ? { fallbackFromUploadId } : {}),
         },
         scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)),
     );
+    onSessionCreated?.();
 
     if (session.mode === "direct-s3" && session.direct) {
         return await runDirectS3Session(session.uploadId, session.direct, file, meta, onProgress);
@@ -582,6 +681,10 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
         return complete.resource;
     } catch (error) {
         sessionAbort.abort();
+        if (error instanceof DirectUploadFallbackError) {
+            error.uploadId = uploadId;
+            throw error;
+        }
         await abortUploadSession(uploadId, meta);
         throw error;
     } finally {
@@ -599,7 +702,9 @@ async function putBlobDirectWithRetry(url: string, blob: Blob, contentType: stri
             if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
             if (error instanceof DirectUploadFallbackError && allowFallbackOnNetworkError) throw error;
             if (error instanceof DirectUploadHTTPError) {
-                if (allowFallbackOnNetworkError && (error.status === 403 || error.status === 405)) {
+                if (error.status === 403 || error.status === 405) {
+                    // 任意分片遇到 403（预签名过期/桶策略拦截）或 405 均降级回服务端分片上传，
+                    // 避免长视频后半段预签名过期直接误判为永久失败。
                     throw new DirectUploadFallbackError(error.message);
                 }
                 if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
@@ -685,7 +790,7 @@ function normalizeUploadError(error: unknown): ResourceUploadError {
         return new ResourceUploadError(error.message || "上传失败", { status, permanent, cause: error });
     }
     if (error instanceof DirectUploadHTTPError) {
-        const permanent = error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+        const permanent = error.status >= 400 && error.status < 500 && error.status !== 403 && error.status !== 408 && error.status !== 429;
         return new ResourceUploadError(error.message, { status: error.status, permanent, cause: error });
     }
     return new ResourceUploadError(error instanceof Error ? error.message : "上传失败", { permanent: false, cause: error });
@@ -875,7 +980,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
             try {
                 if (purpose === "display") {
                     try {
-                        await localForageStorageForScope(scope).removeItem(persistedDisplayAccessKey(id, variant));
+                        await getPersistedAccessStorage(scope).removeItem(persistedDisplayAccessKey(id, variant));
                     } catch {
                         // Persisted address caching is optional; the network request below remains authoritative.
                     }

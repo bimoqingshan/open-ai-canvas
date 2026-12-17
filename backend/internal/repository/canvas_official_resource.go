@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 
 	"yingce/backend/internal/assets"
@@ -10,6 +11,45 @@ import (
 
 	"gorm.io/gorm"
 )
+
+type officialCharacterSnapshotResources struct {
+	Images []struct {
+		ResourceID string `json:"resourceId"`
+	} `json:"images"`
+	Representations []struct {
+		ResourceID string `json:"resourceId"`
+	} `json:"representations"`
+	Voice *struct {
+		Profile struct {
+			SampleResourceID string `json:"sampleResourceId"`
+		} `json:"profile"`
+	} `json:"voice"`
+}
+
+func officialCharacterSnapshotMatchedIDs(raw string, want map[string]struct{}) []string {
+	if strings.TrimSpace(raw) == "" || len(want) == 0 {
+		return nil
+	}
+	var snapshot officialCharacterSnapshotResources
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+		slog.Warn("skip malformed official character_snapshot_json", "error", err)
+		return nil
+	}
+	var matched []string
+	for _, image := range append(snapshot.Images, snapshot.Representations...) {
+		id := strings.TrimSpace(image.ResourceID)
+		if _, ok := want[id]; ok {
+			matched = append(matched, id)
+		}
+	}
+	if snapshot.Voice != nil {
+		id := strings.TrimSpace(snapshot.Voice.Profile.SampleResourceID)
+		if _, ok := want[id]; ok {
+			matched = append(matched, id)
+		}
+	}
+	return matched
+}
 
 // PublishedOfficialResource checks the server's records, never a client-supplied
 // officialAssetId, before treating another user's resource as public.
@@ -31,33 +71,14 @@ func (r *Repository) PublishedOfficialResource(id string) (bool, error) {
 	if count > 0 {
 		return true, nil
 	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(id)
 	var candidates []model.OfficialAsset
-	if err := r.db.Select("character_snapshot_json").Where("status = ? AND deleted_at IS NULL AND character_snapshot_json LIKE ?", model.OfficialAssetStatusPublished, "%"+id+"%").Find(&candidates).Error; err != nil {
+	if err := r.db.Select("character_snapshot_json").Where("status = ? AND deleted_at IS NULL AND character_snapshot_json LIKE ? ESCAPE '\\'", model.OfficialAssetStatusPublished, "%"+escaped+"%").Find(&candidates).Error; err != nil {
 		return false, err
 	}
+	want := map[string]struct{}{strings.TrimSpace(id): {}}
 	for _, candidate := range candidates {
-		var snapshot struct {
-			Images []struct {
-				ResourceID string `json:"resourceId"`
-			} `json:"images"`
-			Representations []struct {
-				ResourceID string `json:"resourceId"`
-			} `json:"representations"`
-			Voice *struct {
-				Profile struct {
-					SampleResourceID string `json:"sampleResourceId"`
-				} `json:"profile"`
-			} `json:"voice"`
-		}
-		if err := json.Unmarshal([]byte(candidate.CharacterSnapshotJSON), &snapshot); err != nil {
-			return false, err
-		}
-		for _, image := range append(snapshot.Images, snapshot.Representations...) {
-			if strings.TrimSpace(image.ResourceID) == id {
-				return true, nil
-			}
-		}
-		if snapshot.Voice != nil && strings.TrimSpace(snapshot.Voice.Profile.SampleResourceID) == id {
+		if len(officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, want)) > 0 {
 			return true, nil
 		}
 	}
@@ -99,48 +120,35 @@ func (r *Repository) PublishedOfficialResourceIDs(ids []string) (map[string]bool
 	if len(remaining) == 0 {
 		return result, nil
 	}
-	var candidates []model.OfficialAsset
-	if err := r.db.Select("character_snapshot_json").
-		Where("status = ? AND deleted_at IS NULL AND character_snapshot_json <> ''", model.OfficialAssetStatusPublished).
-		Find(&candidates).Error; err != nil {
+	if err := r.matchOfficialCharacterSnapshots(model.OfficialAssetStatusPublished, false, remaining, result); err != nil {
 		return nil, err
 	}
+	return result, nil
+}
+
+func (r *Repository) matchOfficialCharacterSnapshots(status model.OfficialAssetStatus, requirePublishedAt bool, remaining map[string]struct{}, result map[string]bool) error {
+	if len(remaining) == 0 {
+		return nil
+	}
+	query := r.db.Select("character_snapshot_json").
+		Where("status = ? AND deleted_at IS NULL AND character_snapshot_json <> ''", status)
+	if requirePublishedAt {
+		query = query.Where("published_at IS NOT NULL")
+	}
+	var candidates []model.OfficialAsset
+	if err := query.Find(&candidates).Error; err != nil {
+		return err
+	}
 	for _, candidate := range candidates {
-		var snapshot struct {
-			Images []struct {
-				ResourceID string `json:"resourceId"`
-			} `json:"images"`
-			Representations []struct {
-				ResourceID string `json:"resourceId"`
-			} `json:"representations"`
-			Voice *struct {
-				Profile struct {
-					SampleResourceID string `json:"sampleResourceId"`
-				} `json:"profile"`
-			} `json:"voice"`
-		}
-		if err := json.Unmarshal([]byte(candidate.CharacterSnapshotJSON), &snapshot); err != nil {
-			return nil, err
-		}
-		for _, image := range append(snapshot.Images, snapshot.Representations...) {
-			id := strings.TrimSpace(image.ResourceID)
-			if _, want := remaining[id]; want {
-				result[id] = true
-				delete(remaining, id)
-			}
-		}
-		if snapshot.Voice != nil {
-			id := strings.TrimSpace(snapshot.Voice.Profile.SampleResourceID)
-			if _, want := remaining[id]; want {
-				result[id] = true
-				delete(remaining, id)
-			}
+		for _, id := range officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, remaining) {
+			result[id] = true
+			delete(remaining, id)
 		}
 		if len(remaining) == 0 {
 			break
 		}
 	}
-	return result, nil
+	return nil
 }
 
 // RetainedCanvasOfficialResourceIDs batch-checks which resource IDs were already
@@ -185,8 +193,20 @@ func (r *Repository) RetainedCanvasOfficialResourceIDs(userID, canvasID string, 
 		Pluck("resource_id", &retainedIDs).Error; err != nil {
 		return nil, err
 	}
+	remaining := make(map[string]struct{}, len(readyIDs))
+	for _, id := range readyIDs {
+		remaining[id] = struct{}{}
+	}
 	for _, id := range retainedIDs {
 		result[id] = true
+		delete(remaining, id)
+	}
+	if len(remaining) == 0 {
+		return result, nil
+	}
+	// 同步扫描已下架官方角色的 character_snapshot_json（副图/形态/音色样本），避免下架角色后存量画布保存报 409。
+	if err := r.matchOfficialCharacterSnapshots(model.OfficialAssetStatusUnpublished, true, remaining, result); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -222,13 +242,26 @@ func (r *Repository) isRetainedUnpublishedOfficialResource(resourceID string) (b
 		return false, nil
 	}
 	official, err := r.OfficialAssetByResourceID(resourceID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
+	if err == nil && official.Status == model.OfficialAssetStatusUnpublished && official.PublishedAt != nil {
+		return true, nil
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
-	return official.Status == model.OfficialAssetStatusUnpublished && official.PublishedAt != nil, nil
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(resourceID)
+	var candidates []model.OfficialAsset
+	if err := r.db.Select("character_snapshot_json").
+		Where("status = ? AND published_at IS NOT NULL AND deleted_at IS NULL AND character_snapshot_json LIKE ? ESCAPE '\\'", model.OfficialAssetStatusUnpublished, "%"+escaped+"%").
+		Find(&candidates).Error; err != nil {
+		return false, err
+	}
+	want := map[string]struct{}{strings.TrimSpace(resourceID): {}}
+	for _, candidate := range candidates {
+		if len(officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, want)) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // RetainedOfficialResourceByUser is used only for reading an existing canvas

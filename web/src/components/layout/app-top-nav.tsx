@@ -10,7 +10,7 @@ import { readWorkspaceSidebarCollapsed, writeWorkspaceSidebarCollapsed } from "@
 import { WorkspaceTopBar } from "@/components/layout/workspace-top-bar";
 import { WorkspaceTopBarExtensionProvider } from "@/components/layout/workspace-top-bar-extension";
 import { WorkspaceStorageLimitNotice } from "@/components/layout/workspace-storage-limit-notice";
-import { WorkspaceWalletHost } from "@/components/layout/workspace-wallet-modal";
+import { WorkspaceWalletHost } from "@/components/layout/workspace-wallet-host";
 import { GenerationSuccessNotifier } from "@/components/layout/generation-success-notifier";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useWorkspaceDocumentTitle } from "@/hooks/use-workspace-document-title";

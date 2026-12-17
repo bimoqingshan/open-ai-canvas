@@ -1,0 +1,231 @@
+/* 画布项目卡片预览样式，供工作台首页、画布库与文件夹卡片按需加载。 */
+
+@layer utilities {
+    .canvas-project-preview-button {
+        position: relative;
+        aspect-ratio: 16 / 9;
+    }
+
+    .canvas-project-media img {
+        filter: saturate(0.88) contrast(1.02);
+        transition:
+            transform 250ms var(--motion-ease-out),
+            filter 250ms ease-out;
+    }
+
+    .canvas-project-preview-canvas {
+        transition: transform 250ms var(--motion-ease-out);
+    }
+
+    .canvas-project-preview-button::after {
+        display: none;
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(180deg, transparent 54%, rgba(5, 6, 8, 0.6));
+        content: "";
+        pointer-events: none;
+    }
+
+    .canvas-project-preview-button:has(.canvas-project-media)::after {
+        display: block;
+    }
+
+    .canvas-project-video {
+        display: grid;
+        place-items: center;
+        background: color-mix(in srgb, var(--workspace-surface-strong) 74%, var(--workspace-accent) 26%);
+        color: color-mix(in srgb, var(--workspace-accent) 72%, var(--foreground));
+    }
+
+    .canvas-project-empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        background: color-mix(in srgb, var(--workspace-surface-strong) 76%, var(--background));
+        color: color-mix(in srgb, var(--foreground) 58%, transparent);
+    }
+
+    .canvas-project-empty-icon {
+        width: 32px;
+        height: 32px;
+        margin-bottom: 4px;
+        color: color-mix(in srgb, var(--foreground) 38%, transparent);
+        stroke-width: 1.4;
+    }
+
+    .canvas-project-empty span {
+        font-size: var(--fs-label);
+    }
+
+    .canvas-project-empty small {
+        color: color-mix(in srgb, var(--foreground) 34%, transparent);
+        font-size: var(--fs-micro);
+    }
+
+    .canvas-project-cover-meta {
+        position: absolute;
+        z-index: 1;
+        right: 14px;
+        bottom: 13px;
+        left: 14px;
+        display: flex;
+        align-items: end;
+        justify-content: flex-end;
+        color: rgba(255, 255, 255, 0.82);
+        pointer-events: none;
+    }
+
+    .canvas-project-node-count {
+        border-radius: var(--r-full);
+        background: rgba(5, 6, 8, 0.52);
+        padding: 4px 8px;
+        font-size: var(--fs-micro);
+        backdrop-filter: blur(8px);
+    }
+
+    .canvas-project-select {
+        position: absolute;
+        z-index: 2;
+        top: 12px;
+        left: 12px;
+        display: grid;
+        width: 24px;
+        height: 24px;
+        place-items: center;
+        border: 1px solid rgba(255, 255, 255, 0.42);
+        border-radius: 4px;
+        background: rgba(5, 6, 8, 0.42);
+        opacity: 0;
+        transition:
+            opacity var(--motion-instant) ease-out,
+            background-color var(--motion-instant) ease-out;
+    }
+
+    .canvas-project-checkbox {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        accent-color: var(--workspace-accent);
+    }
+
+    .canvas-project-card-footer {
+        margin-top: 12px;
+    }
+
+    .canvas-project-heading-row {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .canvas-project-title-button {
+        min-width: 0;
+        flex: 1;
+        cursor: pointer;
+        border: 0;
+        background: transparent;
+        padding: 0;
+        text-align: left;
+    }
+
+    .canvas-project-title-button h2 {
+        overflow: hidden;
+        color: var(--foreground);
+        font-size: var(--fs-heading);
+        font-weight: 600;
+        line-height: 1.3;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .canvas-project-title-input {
+        min-width: 0;
+        flex: 1;
+    }
+
+    .canvas-project-actions {
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 2px;
+        opacity: 0;
+        transform: translateY(4px);
+        transition:
+            opacity 220ms ease-out,
+            transform 250ms var(--motion-ease-out);
+    }
+
+    .canvas-project-actions button {
+        display: grid;
+        width: 28px;
+        height: 28px;
+        place-items: center;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: color-mix(in srgb, var(--foreground) 42%, transparent);
+    }
+
+    .canvas-project-actions button:hover {
+        background: color-mix(in srgb, var(--foreground) 8%, transparent);
+        color: var(--foreground);
+    }
+
+    .canvas-project-stats {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+        color: color-mix(in srgb, var(--foreground) 42%, transparent);
+        font-size: var(--fs-caption);
+    }
+
+    .canvas-project-stats span:nth-child(2) {
+        color: color-mix(in srgb, var(--foreground) 24%, transparent);
+    }
+
+    .canvas-project-stats time {
+        color: color-mix(in srgb, var(--foreground) 34%, transparent);
+    }
+
+    .canvas-project-preview-canvas {
+        background: color-mix(in srgb, var(--workspace-surface-strong) 78%, var(--background));
+    }
+
+    .canvas-project-preview-node {
+        border: 0;
+        border-radius: var(--r-md);
+        background: color-mix(in srgb, var(--workspace-surface-strong) 88%, var(--foreground) 12%);
+        padding: 8px 8px;
+        color: color-mix(in srgb, var(--foreground) 78%, transparent);
+        box-shadow: 0 8px 18px color-mix(in srgb, var(--foreground) 10%, transparent);
+        backdrop-filter: blur(8px);
+    }
+
+    .canvas-project-preview-node-icon {
+        display: grid;
+        width: 15px;
+        height: 15px;
+        flex: 0 0 auto;
+        place-items: center;
+        color: color-mix(in srgb, var(--workspace-accent) 72%, var(--foreground));
+    }
+
+    .canvas-project-preview-node-icon svg {
+        width: 13px;
+        height: 13px;
+    }
+
+    .canvas-project-preview-node-label {
+        min-width: 0;
+        overflow: hidden;
+        font-size: var(--fs-micro);
+        font-weight: 500;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}

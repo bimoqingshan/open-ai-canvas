@@ -83,6 +83,7 @@ func RegisterCanvasRealtimeRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}()
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		lastAuthCheck := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
@@ -97,14 +98,17 @@ func RegisterCanvasRealtimeRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				}
 			case <-ticker.C:
-				// Revoked login sessions and deleted canvases cannot retain a subscription.
-				if _, err := currentContentKey(c, svc); err != nil {
-					_ = conn.Close(websocket.StatusPolicyViolation, "session expired")
-					return
-				}
-				if _, err := svc.UserCanvasProjectMetadata(ownerKey, c.Param("id")); err != nil {
-					_ = conn.Close(websocket.StatusPolicyViolation, "canvas unavailable")
-					return
+				// 每 60s 复检一次会话与画布归属（与 Agent SSE 节拍一致），避免 15s 保活心跳把空载 DB 查询放大 4 倍。
+				if time.Since(lastAuthCheck) >= 60*time.Second {
+					if _, err := currentContentKey(c, svc); err != nil {
+						_ = conn.Close(websocket.StatusPolicyViolation, "session expired")
+						return
+					}
+					if _, err := svc.UserCanvasProjectMetadata(ownerKey, c.Param("id")); err != nil {
+						_ = conn.Close(websocket.StatusPolicyViolation, "canvas unavailable")
+						return
+					}
+					lastAuthCheck = time.Now()
 				}
 				ping, stop := context.WithTimeout(ctx, 5*time.Second)
 				err := conn.Ping(ping)

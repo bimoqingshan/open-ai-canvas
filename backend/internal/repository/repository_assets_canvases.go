@@ -109,6 +109,45 @@ func (r *Repository) CanvasProjectSummaries(userID string) ([]model.CanvasProjec
 	return projects, err
 }
 
+// ForEachCanvasProject 按更新时间倒序分批读取用户画布，避免列表统计把该用户全部多 MB payload_json 一次读入内存。
+func (r *Repository) ForEachCanvasProject(userID string, batchSize int, fn func(model.CanvasProject) error) error {
+	if batchSize <= 0 {
+		batchSize = 16
+	}
+	summaries, err := r.CanvasProjectSummaries(userID)
+	if err != nil || len(summaries) == 0 {
+		return err
+	}
+	for start := 0; start < len(summaries); start += batchSize {
+		end := start + batchSize
+		if end > len(summaries) {
+			end = len(summaries)
+		}
+		ids := make([]string, 0, end-start)
+		for _, item := range summaries[start:end] {
+			ids = append(ids, item.ID)
+		}
+		var batch []model.CanvasProject
+		if err := r.db.Where("user_id = ? AND id IN ?", userID, ids).Find(&batch).Error; err != nil {
+			return err
+		}
+		byID := make(map[string]model.CanvasProject, len(batch))
+		for _, p := range batch {
+			byID[p.ID] = p
+		}
+		for _, id := range ids {
+			project, ok := byID[id]
+			if !ok {
+				continue
+			}
+			if err := fn(project); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (r *Repository) CanvasProjectForUser(userID string, id string) (*model.CanvasProject, error) {
 	var project model.CanvasProject
 	if err := r.db.First(&project, "id = ? AND user_id = ?", id, userID).Error; err != nil {

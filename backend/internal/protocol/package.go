@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	PluginPackageFormat    = "yingce.plugin/package-v1"
-	PluginPackageMaxBytes  = 48 << 20
-	PluginManifestMaxBytes = 512 << 10
-	pluginPackageMaxFiles  = 256
-	pluginPackageMaxEntry  = 16 << 20
+	PluginPackageFormat       = "yingce.plugin/package-v1"
+	PluginPackageMaxBytes     = 48 << 20
+	PluginManifestMaxBytes    = 512 << 10
+	pluginPackageMaxFiles     = 256
+	pluginPackageMaxEntry     = 16 << 20
+	pluginPackageMaxTotalSize = 128 << 20
 )
 
 // PluginPackage is the transport envelope for every uploaded plugin. The
@@ -83,6 +84,7 @@ func readPluginPackage(data []byte, keep func(name string) bool) (PluginPackage,
 	}
 	files := make(map[string][]byte, len(reader.File))
 	var manifestRaw []byte
+	var totalUncompressed int64
 	for _, file := range reader.File {
 		name, err := validatePluginPackagePath(file.Name)
 		if err != nil {
@@ -118,6 +120,10 @@ func readPluginPackage(data []byte, keep func(name string) bool) (PluginPackage,
 		}
 		if len(content) > pluginPackageMaxEntry {
 			return PluginPackage{}, fmt.Errorf("plugin package file %q exceeds %d bytes", name, pluginPackageMaxEntry)
+		}
+		totalUncompressed += int64(len(content))
+		if totalUncompressed > pluginPackageMaxTotalSize {
+			return PluginPackage{}, fmt.Errorf("plugin package total uncompressed size exceeds %d bytes", pluginPackageMaxTotalSize)
 		}
 		files[name] = content
 		if name == "manifest.json" {

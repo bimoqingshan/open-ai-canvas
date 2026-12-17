@@ -63,6 +63,7 @@ export const assertCurrentUserSession = (snapshot) => {
     if (snapshot?.scope && snapshot.scope !== fixture.scope) throw new DOMException("账号已切换", "AbortError");
 };
 export const localForageStorageForScope = () => ({ getItem: async key => fixture.data.get(key) ?? null, setItem: async (key, value) => { await fixture.saveHook?.(key, value); if (fixture.setError) throw fixture.setError; fixture.data.set(key, value); }, removeItem: async key => { fixture.data.delete(key); } });
+export const resourceAccessStorageForScope = localForageStorageForScope;
 export async function flushCanvasStorePersistence() { fixture.flushes++; const hook = fixture.beforeFlush; fixture.beforeFlush = undefined; hook?.(); if (fixture.flushError) throw fixture.flushError; }
 export const flushAssetStorePersistence = async () => {};
 export const getGenerationAssetDefaults = () => undefined;
@@ -134,7 +135,16 @@ export async function getRemoteCanvasProject(id) { fixture.reads++; fixture.read
 export async function getRemoteAsset(id) { fixture.assetReads.push(id); if (fixture.assetReadErrors.has(id)) throw fixture.assetReadErrors.get(id); return { asset: structuredClone(fixture.remoteAssetsById.get(id)) }; }
 export async function upsertRemoteAsset(asset) { fixture.assetWrites.push(structuredClone(asset)); if (fixture.beforeAssetWrite) await fixture.beforeAssetWrite(asset); if (fixture.assetWriteErrors.has(asset.id)) throw fixture.assetWriteErrors.get(asset.id); fixture.remoteAssetsById.set(asset.id, structuredClone(asset)); }
 export const assetForRemoteSync = asset => asset;
-export const getRemoteAssetsByIds = async ids => ({ assets: ids.map(id => fixture.remoteAssetsById.get(id)).filter(Boolean) });
+export const getRemoteAssetsByIds = async ids => {
+    const assets = [];
+    for (const id of ids) {
+        fixture.assetReads.push(id);
+        if (fixture.assetReadErrors.has(id)) throw fixture.assetReadErrors.get(id);
+        const asset = fixture.remoteAssetsById.get(id);
+        if (asset) assets.push(structuredClone(asset));
+    }
+    return { assets };
+};
 export const parseAssetRecordList = records => records;
 export const deleteRemoteAssets = unexpected, deleteRemoteCanvasProject = unexpected, getRemoteUserDataSnapshot = unexpected, listRemoteAssetsPage = unexpected;
 export const getImageBlob = unexpected, getMediaBlob = unexpected, rebaseAssetSnapshot = unexpected, canvasNodeToAsset = unexpected;

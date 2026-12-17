@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { activeConnectionPath, CanvasConnectionBeam } from "./canvas-connections";
 import { CANVAS_CONNECTION_STROKE_WIDTH, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasBatchConnectionPreview } from "@/lib/canvas/canvas-batch-connection";
@@ -12,7 +12,9 @@ type CanvasConnectionDraftsProps = {
     theme: CanvasTheme;
     connectingParams: ConnectionHandle | null;
     batchConnectionPreview: CanvasBatchConnectionPreview | null;
-    mouseWorld: Position;
+    mouseWorld?: Position;
+    getMouseWorld?: () => Position;
+    subscribeMouseWorld?: (listener: () => void) => () => void;
     nodeById: Map<string, CanvasNodeData>;
     scriptScrollTopById: Record<string, number>;
     batchScrollById?: Record<string, BatchScroll>;
@@ -23,6 +25,16 @@ export function CanvasConnectionDrafts(props: CanvasConnectionDraftsProps) {
     const batch = props.batchConnectionPreview;
     const handles: ConnectionHandle[] = batch ? batch.sourceNodeIds.map((nodeId) => ({ nodeId, handleType: "source" })) : props.connectingParams ? [props.connectingParams] : [];
     const active = handles.length > 0;
+    const { subscribeMouseWorld, getMouseWorld } = props;
+    const [liveMouseWorld, setLiveMouseWorld] = useState<Position>(() => getMouseWorld?.() || props.mouseWorld || { x: 0, y: 0 });
+    useEffect(() => {
+        if (!active || !subscribeMouseWorld || !getMouseWorld) return;
+        setLiveMouseWorld(getMouseWorld());
+        return subscribeMouseWorld(() => {
+            setLiveMouseWorld(getMouseWorld());
+        });
+    }, [active, getMouseWorld, subscribeMouseWorld]);
+    const currentMouseWorld = subscribeMouseWorld && getMouseWorld ? liveMouseWorld : batch?.mouseWorld || props.mouseWorld || { x: 0, y: 0 };
     useLayoutEffect(() => {
         const world = worldRef.current;
         const container = props.containerRef.current || world?.parentElement?.parentElement;
@@ -43,7 +55,7 @@ export function CanvasConnectionDrafts(props: CanvasConnectionDraftsProps) {
                 <div className="canvas-world-raster-layer absolute origin-top-left">
                     <svg width={1} height={1} className="absolute overflow-visible">
                         {handles.map((handle) => {
-                            const pathD = activeConnectionPath(props.nodeById.get(handle.nodeId), handle, batch?.mouseWorld || props.mouseWorld, props.scriptScrollTopById[handle.nodeId] || 0, props.batchScrollById?.[handle.nodeId]);
+                            const pathD = activeConnectionPath(props.nodeById.get(handle.nodeId), handle, currentMouseWorld, props.scriptScrollTopById[handle.nodeId] || 0, props.batchScrollById?.[handle.nodeId]);
                             return pathD ? (
                                 <g key={handle.nodeId}>
                                     <path d={pathD} fill="none" stroke={stroke} strokeWidth={CANVAS_CONNECTION_STROKE_WIDTH} strokeOpacity={0.72} strokeLinecap="round" vectorEffect="non-scaling-stroke" />

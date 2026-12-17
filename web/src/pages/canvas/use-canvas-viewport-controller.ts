@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MouseEvent, type SetStateAction } from "react";
 
-import { isNodeHiddenByCollapsedFrame } from "@/lib/canvas/canvas-frame";
-import { isHiddenBatchChild } from "@/lib/canvas/canvas-project-domain";
+import { isFrameNode } from "@/lib/canvas/canvas-frame";
 import { applyCanvasLiveViewport, setCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { getCanvasNodesBounds, viewportAtScale, viewportForBounds, type CanvasViewportSize } from "@/lib/canvas/canvas-viewport";
 import { CanvasNodeType, type CanvasNodeData, type ContextMenuState, type Position, type ViewportTransform } from "@/types/canvas";
@@ -25,8 +24,9 @@ function agentFocusEditingInside(container: HTMLElement) {
 
 type UseCanvasViewportControllerOptions = {
     agentFocus: AgentCanvasFocus | null;
-    /** false 时 Agent 改动只轻闪节点，不移动镜头（HUD 上的"镜头跟随 Agent"开关）。 */
+    /** false 时 Agent 改动只轻闪节点，不移动镜头（HUD 上的“镜头跟随 Agent”开关）。 */
     agentFollowCamera?: boolean;
+    projectLoaded?: boolean;
     containerRef: { current: HTMLDivElement | null };
     size: CanvasViewportSize;
     viewportRef: { current: ViewportTransform };
@@ -37,12 +37,12 @@ type UseCanvasViewportControllerOptions = {
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
     setDialogNodeId: Dispatch<SetStateAction<string | null>>;
-    setToolbarNodeId: Dispatch<SetStateAction<string | null>>;
 };
 
 export function useCanvasViewportController({
     agentFocus,
     agentFollowCamera = true,
+    projectLoaded = true,
     containerRef,
     size,
     viewportRef,
@@ -53,7 +53,6 @@ export function useCanvasViewportController({
     setSelectedConnectionId,
     setContextMenu,
     setDialogNodeId,
-    setToolbarNodeId,
 }: UseCanvasViewportControllerOptions) {
     const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -103,14 +102,19 @@ export function useCanvasViewportController({
         (nodes: CanvasNodeData[]) => {
             const container = containerRef.current;
             if (!container) return;
+            const targets: HTMLElement[] = [];
             for (const node of nodes.slice(0, AGENT_FOCUS_PULSE_LIMIT)) {
                 const element = container.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(node.id)}"]`);
                 if (!element) continue;
                 const previous = pulseTimersRef.current.get(element);
                 if (previous) clearTimeout(previous);
-                // 先移除再强制回流，连续操作同一节点时动画能重新播放。
                 delete element.dataset.agentFocusPulse;
-                void element.offsetWidth;
+                targets.push(element);
+            }
+            if (!targets.length) return;
+            // 批量移除、统一触发一次重排，再批量加上动画属性，避免逐节点强制同步布局。
+            void container.offsetWidth;
+            for (const element of targets) {
                 element.dataset.agentFocusPulse = "true";
                 pulseTimersRef.current.set(
                     element,
@@ -132,7 +136,14 @@ export function useCanvasViewportController({
         const container = containerRef.current;
         if (!pending || !container || size.width <= 0 || size.height <= 0) return;
         const nodes = nodesRef.current;
-        const targets = nodes.filter((node) => pending.nodeIds.has(node.id) && !isHiddenBatchChild(node, nodes) && !isNodeHiddenByCollapsedFrame(node, nodes));
+        const nodeById = new Map(nodes.map((item) => [item.id, item]));
+        const targets = nodes.filter((node) => {
+            if (!pending.nodeIds.has(node.id)) return false;
+            const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
+            if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) return false;
+            const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+            return !(parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed);
+        });
         if (!targets.length) return;
         const userBusy = container.dataset.canvasNodeDragging === "true" || performance.now() - lastUserViewportInputRef.current < AGENT_FOCUS_USER_IDLE_MS || agentFocusEditingInside(container);
         if (userBusy || !agentFollowCameraRef.current) {
@@ -155,7 +166,6 @@ export function useCanvasViewportController({
             setSelectedConnectionId(null);
             setContextMenu(null);
             setDialogNodeId(null);
-            setToolbarNodeId(null);
         }
         const anchor = { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
         transitionViewportTo(target, {
@@ -191,21 +201,57 @@ export function useCanvasViewportController({
         };
     }, []);
 
+    const containerRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+
+    const readContainerRect = useCallback(() => {
+        if (containerRectRef.current) return containerRectRef.current;
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect) return null;
+        const snapshot = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        containerRectRef.current = snapshot;
+        return snapshot;
+    }, [containerRef]);
+
+    useEffect(() => {
+        const element = containerRef.current;
+        const invalidate = () => {
+            containerRectRef.current = null;
+        };
+        const onScroll = (event: Event) => {
+            // applyCanvasLiveViewport 每 32ms 在容器自身派发合成 scroll（不冒泡）；捕获阶段不能因此清空缓存矩形。
+            if (event.target === containerRef.current) return;
+            invalidate();
+        };
+        invalidate();
+        let observer: ResizeObserver | undefined;
+        if (element && typeof ResizeObserver !== "undefined") {
+            observer = new ResizeObserver(invalidate);
+            observer.observe(element);
+        }
+        window.addEventListener("resize", invalidate, { passive: true });
+        window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+        return () => {
+            observer?.disconnect();
+            window.removeEventListener("resize", invalidate);
+            window.removeEventListener("scroll", onScroll, true);
+        };
+    }, [containerRef, projectLoaded, size.width, size.height]);
+
     const screenToCanvas = useCallback(
         (clientX: number, clientY: number): Position => {
-            const rect = containerRef.current?.getBoundingClientRect();
+            const rect = readContainerRect();
             const viewport = viewportRef.current;
             const localX = clientX - (rect?.left || 0);
             const localY = clientY - (rect?.top || 0);
             return { x: (localX - viewport.x) / viewport.k, y: (localY - viewport.y) / viewport.k };
         },
-        [containerRef, viewportRef],
+        [readContainerRect, viewportRef],
     );
 
     const getCanvasCenter = useCallback(() => {
-        const rect = containerRef.current?.getBoundingClientRect();
+        const rect = readContainerRect();
         return screenToCanvas((rect?.left || 0) + (rect?.width || size.width) / 2, (rect?.top || 0) + (rect?.height || size.height) / 2);
-    }, [containerRef, screenToCanvas, size.height, size.width]);
+    }, [readContainerRect, screenToCanvas, size.height, size.width]);
 
     const focusNodesInView = useCallback(
         (targetNodes: CanvasNodeData[], maxScale = 1) => {
@@ -220,13 +266,28 @@ export function useCanvasViewportController({
 
     const fitCanvasContent = useCallback(() => {
         const nodes = nodesRef.current;
-        return focusNodesInView(nodes.filter((node) => !isHiddenBatchChild(node, nodes) && !isNodeHiddenByCollapsedFrame(node, nodes)));
+        const nodeById = new Map(nodes.map((item) => [item.id, item]));
+        return focusNodesInView(
+            nodes.filter((node) => {
+                const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
+                if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) return false;
+                const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+                return !(parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed);
+            }),
+        );
     }, [focusNodesInView, nodesRef]);
 
     const fitCanvasSelection = useCallback(() => {
         const nodes = nodesRef.current;
+        const nodeById = new Map(nodes.map((item) => [item.id, item]));
         return focusNodesInView(
-            nodes.filter((node) => selectedNodeIdsRef.current.has(node.id) && !isHiddenBatchChild(node, nodes) && !isNodeHiddenByCollapsedFrame(node, nodes)),
+            nodes.filter((node) => {
+                if (!selectedNodeIdsRef.current.has(node.id)) return false;
+                const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
+                if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) return false;
+                const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+                return !(parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed);
+            }),
             1.25,
         );
     }, [focusNodesInView, nodesRef, selectedNodeIdsRef]);
@@ -238,10 +299,9 @@ export function useCanvasViewportController({
             setSelectedNodeIds(new Set());
             setSelectedConnectionId(null);
             setDialogNodeId(null);
-            setToolbarNodeId(null);
             setContextMenu({ type: "canvas", x: event.clientX, y: event.clientY, position: screenToCanvas(event.clientX, event.clientY), createOpen: true });
         },
-        [screenToCanvas, setContextMenu, setDialogNodeId, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId],
+        [screenToCanvas, setContextMenu, setDialogNodeId, setSelectedConnectionId, setSelectedNodeIds],
     );
 
     const selectFocusedNode = useCallback(
@@ -263,9 +323,8 @@ export function useCanvasViewportController({
             transitionViewportTo({ x: size.width / 2 - (node.position.x + node.width / 2) * scale, y: size.height / 2 - (node.position.y + node.height / 2) * scale, k: scale });
             selectFocusedNode(node.id);
             setDialogNodeId(null);
-            setToolbarNodeId(node.id);
         },
-        [nodesRef, selectFocusedNode, setDialogNodeId, setToolbarNodeId, size.height, size.width, transitionViewportTo, viewportRef],
+        [nodesRef, selectFocusedNode, setDialogNodeId, size.height, size.width, transitionViewportTo, viewportRef],
     );
 
     const focusCanvasNode = useCallback(

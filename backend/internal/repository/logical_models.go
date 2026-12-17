@@ -281,6 +281,12 @@ func (r *Repository) RouteAttempts(taskID string, routeRun int) ([]model.RouteAt
 // 保证明确未创建上游任务后的故障切线不会沿用上一条线路的价格快照。
 func (r *Repository) SwitchTaskLogicalRoute(taskID string, expectedRouteID string, routeID string, inputJSON string, billingOrderID string, channelID string, channelModelID string, replacement *model.BillingOrder, cost model.BillingCostSnapshot, binding string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 统一遵循全局账务锁序：Team -> Task -> BillingOrder -> CreditAccount，避免与团队划转死锁。
+		if billingOrderID != "" {
+			if err := lockTeamForBilling(tx, billingOrderID); err != nil {
+				return err
+			}
+		}
 		updated := tx.Model(&model.Task{}).
 			Where("id = ? AND status = ? AND route_id = ?", taskID, model.TaskStatusRunning, expectedRouteID).
 			Updates(map[string]any{"route_id": routeID, "channel_model_id": channelModelID, "input_json": inputJSON, "protocol_binding_json": binding, "updated_at": time.Now()})
@@ -319,7 +325,7 @@ func (r *Repository) SwitchTaskLogicalRoute(taskID string, expectedRouteID strin
 		updates["cost_quantity"] = cost.CostQuantity
 		updates["cost_video_formula_tokens"] = cost.CostVideoFormulaTokens
 		if replacement != nil {
-			if replacement.UserID != order.UserID || replacement.TaskID != taskID || replacement.AmountMicrocredits <= 0 {
+			if replacement.UserID != order.UserID || replacement.TaskID != taskID || replacement.AmountMicrocredits < 0 {
 				return ErrBillingStateConflict
 			}
 			// The new supplier price cannot expand the user's original authorization.
@@ -344,6 +350,7 @@ func (r *Repository) SwitchTaskLogicalRoute(taskID string, expectedRouteID strin
 				if err := tx.Create(&model.CreditLedgerEntry{
 					ID: newRepositoryID(), UserID: order.UserID, Type: entryType,
 					AccountID: order.BillingAccountID, TeamID: order.TeamID, MembershipID: order.MembershipID,
+					AmountMicrocredits:         -delta,
 					AvailableDeltaMicrocredits: -resDelta.General, ReservedDeltaMicrocredits: resDelta.General,
 					AvailableAfterMicrocredits: account.AvailableMicrocredits, ReservedAfterMicrocredits: account.ReservedMicrocredits,
 					BillingOrderID: order.ID, Model: order.Model, ChannelID: channelID, Scene: order.Scene,

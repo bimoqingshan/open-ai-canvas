@@ -91,6 +91,9 @@ func (w *taskLifecycleCoordinator) retryTask(userID string, id string) (*model.T
 	if err := s.ensureTaskProjectActive(userID, task.ProjectID); err != nil {
 		return nil, err
 	}
+	if err := s.requireStoredFileCapacityForTask(userID, task.Type, policy); err != nil {
+		return nil, err
+	}
 	task, err = s.repo.RetryTaskWithBilling(userID, task, billingOrder, policy.Task.ActiveTaskLimit, authorizeRetryBillingRelease)
 	if errors.Is(err, repository.ErrTaskBillingReview) {
 		return nil, BadAuthRequest("上一次调用费用仍在核对中，处理完成前不能重复提交")
@@ -112,6 +115,7 @@ func (w *taskLifecycleCoordinator) retryTask(userID string, id string) (*model.T
 		return nil, err
 	}
 	_ = s.log(userID, task.ID, "info", "任务已重新入队", "")
+	s.wakeTaskDispatcher()
 	return taskForOutput(*task), nil
 }
 
@@ -194,7 +198,11 @@ func (w *taskLifecycleCoordinator) cancelTaskWithCommit(userID, id string, inten
 	intent.Diagnostic = *task.Diagnostic
 	var cancelled bool
 	if onQueuedCancel == nil {
-		cancelled, err = s.repo.CancelTaskIfStatus(userID, id, task.Status, now, intent)
+		if intent.Source == model.TaskCancellationUserRequest {
+			cancelled, err = s.repo.CancelUncommittedTaskIfStatus(userID, id, task.Status, now, intent)
+		} else {
+			cancelled, err = s.repo.CancelTaskIfStatus(userID, id, task.Status, now, intent)
+		}
 	} else {
 		err = s.repo.Transaction(func(repo *repository.Repository) error {
 			applied, err := repo.CancelQueuedTaskIfCurrent(task, now, intent)
@@ -219,14 +227,24 @@ func (w *taskLifecycleCoordinator) cancelTaskWithCommit(userID, id string, inten
 		if latest.Status == model.TaskStatusCancelled {
 			return taskForOutput(*latest), nil
 		}
+		s.hydrateTaskProviderRequestID(latest)
+		if intent.Source == model.TaskCancellationUserRequest && taskUpstreamSubmitted(latest) {
+			return nil, BadAuthRequest("第三方请求已提交，任务不可取消")
+		}
 		return nil, errors.New("任务状态已变化，请刷新后重试")
 	}
 
-	task.Status = model.TaskStatusCancelled
-	task.Stage = "任务已取消"
-	task.Error = "任务已取消"
-	task.CompletedAt = &now
-	task.CancellationSource, task.CancellationActorID, task.CancellationRequestedAt = intent.Source, intent.ActorID, &intent.RequestedAt
+	// 取消落库后重读一次任务并补齐上游请求 ID，避免因并发写入滞后漏掉上游取消动作。
+	if refreshed, refreshErr := s.repo.TaskForUser(userID, id); refreshErr == nil && refreshed != nil {
+		task = refreshed
+		s.hydrateTaskProviderRequestID(task)
+	} else {
+		task.Status = model.TaskStatusCancelled
+		task.Stage = "任务已取消"
+		task.Error = "任务已取消"
+		task.CompletedAt = &now
+		task.CancellationSource, task.CancellationActorID, task.CancellationRequestedAt = intent.Source, intent.ActorID, &intent.RequestedAt
+	}
 	s.cancelActiveTask(task.ID)
 
 	// 这些收尾操作必须幂等；任何单项失败都记录日志，但不能让已经落库的

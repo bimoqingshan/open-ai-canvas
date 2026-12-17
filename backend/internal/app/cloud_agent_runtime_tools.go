@@ -566,9 +566,13 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 				call.Function.Arguments = string(raw)
 				state.Calls[state.CallIndex] = call
 				preview = cloudAgentMediaApprovalPreview(plan, modelName)
-				preparedMedia, err = prepareCloudAgentMediaApproval(repo, run.UserID, doc, plan, mediaRequest, preparedTask, mediaPreparation.Order)
-				if err != nil {
-					return err
+				if plan.Prepared != nil {
+					preparedMedia = plan.Prepared
+				} else {
+					preparedMedia, err = prepareCloudAgentMediaApproval(repo, run.UserID, doc, plan, mediaRequest, preparedTask, mediaPreparation.Order)
+					if err != nil {
+						return err
+					}
 				}
 			} else {
 				if binding.Handler.Preview == nil && binding.Handler.PagePreview == nil {
@@ -665,6 +669,7 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 	unlock := s.lockUserStorage(run.UserID)
 	defer unlock()
 	channelChanged := false
+	hadApproval := state.Approval != nil && state.Approval.Decision == "approve"
 	checkpointErr := s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, repo *repository.Repository) error {
 		var result any
 		var toolErr error
@@ -752,12 +757,16 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 				Tool:        call.Function.Name,
 				RequestedAt: time.Now(),
 			}
+			state.PiResumePrompt = ""
 			current.Status = "waiting_user"
 			state.event(run.ID, "page_observation_requested", map[string]any{
 				"toolName": call.Function.Name,
 				"callId":   call.ID,
 				"text":     "等待浏览器回传页面结果",
 			})
+		} else if hadApproval && !cloudAgentRunTerminal(current.Status) && current.Status != "waiting_user" && state.PendingPageObservation == nil && state.MediaTaskID == "" {
+			// 在清理 Approval 的同一事务内原子写入 PiResumePrompt，彻底消除恢复巡检重放原 Prompt 的竞态窗口。
+			state.PiResumePrompt = cloudAgentApprovalResumePrompt(state)
 		}
 		if state.ReadLoopNudge {
 			state.event(run.ID, "read_loop_guard", map[string]any{

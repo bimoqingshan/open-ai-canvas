@@ -93,7 +93,7 @@ func registerTaskSubmissionRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		task, err := svc.CreateTask(user.ID, req)
 		if err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failService(c, err)
 			return
 		}
 		ok(c, task)
@@ -229,7 +229,7 @@ func registerPersonalTaskLifecycleRoutes(r *gin.RouterGroup, svc *service.Servic
 		}
 		task, err := svc.RetryTask(user.ID, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failService(c, err)
 			return
 		}
 		ok(c, task)
@@ -272,7 +272,7 @@ func registerPersonalTaskLifecycleRoutes(r *gin.RouterGroup, svc *service.Servic
 		}
 		task, err := svc.CancelTask(c.Request.Context(), user.ID, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failService(c, err)
 			return
 		}
 		ok(c, task)
@@ -296,7 +296,7 @@ func registerPersonalTaskLifecycleRoutes(r *gin.RouterGroup, svc *service.Servic
 		}
 		task, err := svc.CompleteTextReplayTask(user.ID, c.Param("id"), req.Text)
 		if err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failService(c, err)
 			return
 		}
 		ok(c, task)
@@ -361,8 +361,12 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 	heartbeatTicker := time.NewTicker(taskTextSSEHeartbeatInterval)
 	defer pollTicker.Stop()
 	defer heartbeatTicker.Stop()
+	var drainCh <-chan struct{}
+	if svc != nil {
+		drainCh = svc.DrainSignal()
+	}
 	for {
-		if c.Request.Context().Err() != nil {
+		if c.Request.Context().Err() != nil || (svc != nil && svc.IsDraining()) {
 			return
 		}
 		for _, delta := range replay.Deltas {
@@ -377,6 +381,8 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 		}
 		select {
 		case <-c.Request.Context().Done():
+			return
+		case <-drainCh:
 			return
 		case <-heartbeatTicker.C:
 			if svc != nil {

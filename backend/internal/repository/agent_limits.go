@@ -68,29 +68,15 @@ func lockAgentRunAdmissions(tx *gorm.DB, userID string) error {
 	}
 }
 
-func lockAgentStoragePool(tx *gorm.DB) error {
-	switch tx.Dialector.Name() {
-	case "postgres":
-		return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "agent-storage:global").Error
-	case "sqlite":
-		return tx.Exec("UPDATE agent_storage_usages SET stored_bytes = stored_bytes WHERE 1 = 0").Error
-	default:
-		return gorm.ErrInvalidData
-	}
-}
-
 // beginAgentStorageWrite must run inside the write transaction, before changing
-// payloads. PostgreSQL locks across backend instances; SQLite obtains its write
-// lock before taking a read snapshot. Nested writes reuse the transaction lock.
+// payloads. PostgreSQL locks per user across backend instances; SQLite obtains its write
+// lock before taking a read snapshot. Global pruning takes a global lock only on overflow.
 func (r *Repository) beginAgentStorageWrite(userID string) error {
 	if userID == "" {
 		return gorm.ErrInvalidData
 	}
 	switch r.Dialect() {
 	case "postgres":
-		if err := lockAgentStoragePool(r.db); err != nil {
-			return err
-		}
 		if err := r.db.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "agent-storage:"+userID).Error; err != nil {
 			return err
 		}
@@ -126,9 +112,17 @@ func (r *Repository) changeAgentStoredBytes(userID string, delta int64) error {
 	}
 	q := r.db.Model(&model.AgentStorageUsage{}).Where("user_id = ?", userID)
 	var limit int64
+	var globalLimit int64
 	if delta > 0 {
-		var err error
-		limit, err = r.agentHistoryLimitBytes()
+		quota, err := r.storedAgentHistoryQuota()
+		if err != nil {
+			return err
+		}
+		limit, err = quota.LimitBytes()
+		if err != nil {
+			return err
+		}
+		globalLimit, err = quota.GlobalLimitBytes()
 		if err != nil {
 			return err
 		}
@@ -155,29 +149,41 @@ func (r *Repository) changeAgentStoredBytes(userID string, delta int64) error {
 				return result.Error
 			}
 			if result.RowsAffected == 1 {
-				return r.enforceGlobalAgentStorageLimit()
+				return r.enforceGlobalAgentStorageLimit(globalLimit)
 			}
 		}
 		return &kernel.AppError{Status: kernel.CodeForbidden, Code: kernel.CodeQuotaExceeded, Reason: kernel.ReasonAgentHistoryCapacityExceeded,
 			Message: fmt.Sprintf("本次写入将超过账号 Agent 历史的 %d MiB 上限。请联系管理员调高 Agent 历史额度或清理历史；购买文件空间不会增加此额度。", limit>>20)}
 	}
 	if delta > 0 {
-		return r.enforceGlobalAgentStorageLimit()
+		return r.enforceGlobalAgentStorageLimit(globalLimit)
 	}
 	return nil
 }
 
-func (r *Repository) enforceGlobalAgentStorageLimit() error {
-	globalLimit, err := r.agentHistoryGlobalLimitBytes()
-	if err != nil {
-		return err
-	}
+func (r *Repository) enforceGlobalAgentStorageLimit(globalLimit int64) error {
 	var total int64
 	if err := r.db.Model(&model.AgentStorageUsage{}).Select("COALESCE(SUM(stored_bytes), 0)").Scan(&total).Error; err != nil {
 		return err
 	}
 	if total <= globalLimit {
 		return nil
+	}
+	if r.Dialect() == "postgres" {
+		var locked bool
+		if err := r.db.Raw("SELECT pg_try_advisory_xact_lock(hashtext(?)::bigint)", "agent-storage:global").Scan(&locked).Error; err != nil {
+			return err
+		}
+		if !locked {
+			return &kernel.AppError{Status: kernel.CodeForbidden, Code: kernel.CodeQuotaExceeded, Reason: kernel.ReasonAgentHistoryCapacityExceeded,
+				Message: fmt.Sprintf("平台 Agent 热历史池已达到 %d MiB 上限，请整理或删除历史", globalLimit>>20)}
+		}
+		if err := r.db.Model(&model.AgentStorageUsage{}).Select("COALESCE(SUM(stored_bytes), 0)").Scan(&total).Error; err != nil {
+			return err
+		}
+		if total <= globalLimit {
+			return nil
+		}
 	}
 	if _, err := r.compactOldestCloudAgentHistoryGlobalLocked(time.Now().Add(-time.Minute), total-globalLimit); err != nil {
 		return err
@@ -190,14 +196,6 @@ func (r *Repository) enforceGlobalAgentStorageLimit() error {
 	}
 	return &kernel.AppError{Status: kernel.CodeForbidden, Code: kernel.CodeQuotaExceeded, Reason: kernel.ReasonAgentHistoryCapacityExceeded,
 		Message: fmt.Sprintf("平台 Agent 热历史池已达到 %d MiB 上限，请整理或删除历史", globalLimit>>20)}
-}
-
-func (r *Repository) agentHistoryLimitBytes() (int64, error) {
-	quota, err := r.storedAgentHistoryQuota()
-	if err != nil {
-		return 0, err
-	}
-	return quota.LimitBytes()
 }
 
 func (r *Repository) agentHistoryGlobalLimitBytes() (int64, error) {

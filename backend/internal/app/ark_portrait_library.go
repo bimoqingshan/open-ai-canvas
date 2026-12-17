@@ -131,10 +131,14 @@ func (s *Service) createArkLibraryAsset(userID string, libraryAssetID string, re
 	if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(payload)), policy.Resource); err != nil {
 		return err
 	}
-	return s.repo.UpsertAsset(&model.Asset{
+	if err := s.repo.UpsertAsset(&model.Asset{
 		ID: libraryAssetID, UserID: userID, Kind: "image", Category: model.AssetCategoryArk, Status: model.AssetVersionStatusConfirmed,
 		Title: title, PayloadJSON: string(payload), CreatedAt: now, UpdatedAt: now,
-	})
+	}); err != nil {
+		return err
+	}
+	s.storageUsageCache.invalidate(userID)
+	return nil
 }
 
 // arkResourceDimensions 返回图片尺寸；上传时未带尺寸的旧资源从文件头解码。

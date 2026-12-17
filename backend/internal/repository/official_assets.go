@@ -12,7 +12,6 @@
 package repository
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -119,38 +118,14 @@ func (r *Repository) OfficialAssetByResourceID(resourceID string) (*model.Offici
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(id)
 	var candidates []model.OfficialAsset
-	if err := r.db.Where("deleted_at IS NULL AND character_snapshot_json <> ?", "").Find(&candidates).Error; err != nil {
+	if err := r.db.Where("deleted_at IS NULL AND character_snapshot_json LIKE ? ESCAPE '\\'", "%"+escaped+"%").Find(&candidates).Error; err != nil {
 		return nil, err
 	}
+	want := map[string]struct{}{id: {}}
 	for _, candidate := range candidates {
-		var snapshot struct {
-			Images []struct {
-				ResourceID string `json:"resourceId"`
-			} `json:"images"`
-			Representations []struct {
-				ResourceID string `json:"resourceId"`
-			} `json:"representations"`
-			Voice *struct {
-				Profile struct {
-					SampleResourceID string `json:"sampleResourceId"`
-				} `json:"profile"`
-			} `json:"voice"`
-		}
-		if err := json.Unmarshal([]byte(candidate.CharacterSnapshotJSON), &snapshot); err != nil {
-			return nil, err
-		}
-		for _, image := range snapshot.Images {
-			if image.ResourceID == id {
-				return &candidate, nil
-			}
-		}
-		for _, image := range snapshot.Representations {
-			if image.ResourceID == id {
-				return &candidate, nil
-			}
-		}
-		if snapshot.Voice != nil && snapshot.Voice.Profile.SampleResourceID == id {
+		if len(officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, want)) > 0 {
 			return &candidate, nil
 		}
 	}

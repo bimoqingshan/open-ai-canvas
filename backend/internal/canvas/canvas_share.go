@@ -152,6 +152,13 @@ func (s *Service) OpenSharedCanvasResourceRange(token string, resourceID string,
 }
 
 func (s *Service) PrepareSharedCanvasResourceDelivery(token string, resourceID string, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error) {
+	options, err := assets.NormalizeAccessOptions(options, false)
+	if err != nil {
+		return nil, err
+	}
+	if options.Purpose != assets.PurposeDisplay && options.Purpose != assets.PurposeDownload {
+		return nil, kernel.Forbidden("分享链接不支持该资源访问用途")
+	}
 	userID, resource, share, err := s.sharedCanvasResource(token, resourceID)
 	if err != nil {
 		return nil, err

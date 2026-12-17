@@ -75,51 +75,72 @@ func (c *BoundedReadCache[K, V]) Get(ctx context.Context, key K, load func(conte
 	c.loads++
 	c.mu.Unlock()
 
-	// 让原始 panic 继续传播给调用方，同时释放等待者和容量，避免永久卡住热点 key。
-	loaded := false
-	defer func() {
-		if loaded {
-			return
-		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.loads--
-		e.err = errReadCacheLoadAborted
-		if c.entries[key] == e {
-			delete(c.entries, key)
-		}
-		close(e.ready)
-		e.ready = nil
-	}()
-	value, bytes, err := load(ctx)
-	loaded = true
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.loads--
-	e.value, e.err = value, err
-	ready := e.ready
-	e.ready = nil
-	if c.entries[key] == e {
-		ttl := c.ttl
-		if err != nil {
-			ttl, bytes = time.Second, 256
-		}
-		bytes = max(bytes, 256)
-		if bytes > c.maxBytes || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			delete(c.entries, key)
-		} else {
-			for c.bytes+bytes > c.maxBytes {
-				if !c.evict() {
-					break
-				}
+	// 独立协程运行回源，让首个调用方也能立即响应自身 ctx.Done()，同时单飞回源脱离首调用方取消信号避免污染其余等待者；
+	// 若回源 panic，释放等待者与容量后在首调用方尚未取消时继续传播原始 panic。
+	done := make(chan struct{})
+	var loadPanic any
+	var panicked bool
+	go func() {
+		defer close(done)
+		loaded := false
+		defer func() {
+			if loaded {
+				return
 			}
-			e.bytes, e.expires = bytes, time.Now().Add(ttl)
-			e.position = c.lru.PushFront(e)
-			c.bytes += bytes
+			if recovered := recover(); recovered != nil {
+				loadPanic = recovered
+				panicked = true
+			}
+			c.mu.Lock()
+			c.loads--
+			e.err = errReadCacheLoadAborted
+			if c.entries[key] == e {
+				delete(c.entries, key)
+			}
+			close(e.ready)
+			e.ready = nil
+			c.mu.Unlock()
+		}()
+		loadCtx, loadCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		value, bytes, err := load(loadCtx)
+		loadCancel()
+		loaded = true
+		c.mu.Lock()
+		c.loads--
+		e.value, e.err = value, err
+		ready := e.ready
+		e.ready = nil
+		if c.entries[key] == e {
+			ttl := c.ttl
+			if err != nil {
+				ttl, bytes = time.Second, 256
+			}
+			bytes = max(bytes, 256)
+			if bytes > c.maxBytes || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				delete(c.entries, key)
+			} else {
+				for c.bytes+bytes > c.maxBytes {
+					if !c.evict() {
+						break
+					}
+				}
+				e.bytes, e.expires = bytes, time.Now().Add(ttl)
+				e.position = c.lru.PushFront(e)
+				c.bytes += bytes
+			}
 		}
+		close(ready)
+		c.mu.Unlock()
+	}()
+	select {
+	case <-done:
+		if panicked {
+			panic(loadPanic)
+		}
+		return e.value, e.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
 	}
-	close(ready)
-	return value, err
 }
 
 func (c *BoundedReadCache[K, V]) evict() bool {

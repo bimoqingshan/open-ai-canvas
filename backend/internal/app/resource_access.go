@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -250,9 +252,23 @@ func (s *Service) prepareResourceDelivery(userID string, resource *model.Resourc
 		thumbnail.ObjectKey = assets.ThumbnailObjectKey(resource.ObjectKey)
 		thumbnail.MimeType, thumbnail.Size = resource.ThumbnailMimeType, resource.ThumbnailSize
 		thumbnail.Width, thumbnail.Height = resource.ThumbnailWidth, resource.ThumbnailHeight
-		delivery.Stream, err = s.openResourceRange(resource.UserID, &thumbnail, rangeHeader)
+		if options.HeadOnly && normalizedResourceProvider(thumbnail.Provider) != "local" {
+			if thumbnail.Status != model.ResourceStatusReady {
+				return nil, BadAuthRequest("资源尚未上传完成")
+			}
+			delivery.Stream = &ResourceStream{Resource: &thumbnail, Body: io.NopCloser(http.NoBody), ETag: thumbnail.ETag, StatusCode: http.StatusOK, ContentLength: thumbnail.Size, AcceptRanges: "bytes"}
+		} else {
+			delivery.Stream, err = s.openResourceRange(resource.UserID, &thumbnail, rangeHeader)
+		}
 	default:
-		delivery.Stream, err = s.openResourceRange(resource.UserID, resource, rangeHeader)
+		if options.HeadOnly && normalizedResourceProvider(resource.Provider) != "local" {
+			if resource.Status != model.ResourceStatusReady {
+				return nil, BadAuthRequest("资源尚未上传完成")
+			}
+			delivery.Stream = &ResourceStream{Resource: resource, Body: io.NopCloser(http.NoBody), ETag: resource.ETag, StatusCode: http.StatusOK, ContentLength: resource.Size, AcceptRanges: "bytes"}
+		} else {
+			delivery.Stream, err = s.openResourceRange(resource.UserID, resource, rangeHeader)
+		}
 	}
 	if err != nil {
 		return nil, err

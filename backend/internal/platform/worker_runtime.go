@@ -12,6 +12,8 @@ type Worker struct {
 	mu          sync.Mutex
 	ctx         context.Context
 	cancel      context.CancelFunc
+	drainCh     chan struct{}
+	drainClosed bool
 	wg          sync.WaitGroup
 	started     bool
 	draining    atomic.Bool
@@ -25,6 +27,10 @@ func (r *Worker) Start() (context.Context, bool) {
 		return r.ctx, false
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	if r.drainCh == nil || r.drainClosed {
+		r.drainCh = make(chan struct{})
+		r.drainClosed = false
+	}
 	r.started = true
 	r.draining.Store(false)
 	return r.ctx, true
@@ -79,7 +85,29 @@ func (r *Worker) BeginDrain() {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	if r.drainCh == nil {
+		r.drainCh = make(chan struct{})
+	}
+	if !r.drainClosed {
+		close(r.drainCh)
+		r.drainClosed = true
+	}
 	r.mu.Unlock()
+}
+
+// DrainSignal returns a channel that closes as soon as BeginDrain is triggered,
+// allowing long-lived SSE handlers to exit cleanly without cancelling in-flight HTTP BaseContext.
+func (r *Worker) DrainSignal() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drainCh == nil {
+		r.drainCh = make(chan struct{})
+		if r.draining.Load() {
+			close(r.drainCh)
+			r.drainClosed = true
+		}
+	}
+	return r.drainCh
 }
 
 func (r *Worker) Stop(ctx context.Context) error {

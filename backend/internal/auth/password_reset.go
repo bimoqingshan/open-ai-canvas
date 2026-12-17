@@ -176,12 +176,18 @@ func (s *Service) ResetPassword(req PasswordResetRequest) error {
 	if time.Now().After(record.ExpiresAt) || record.Attempts >= 5 {
 		return invalidPasswordResetCode()
 	}
+	// 先原子占用尝试次数再比对摘要，消除并发请求绕过 5 次重试上限的 TOCTOU 窗口（与注册路径一致）。
+	if err := s.repo.AttemptLegacyEmailVerification(record.ID); err != nil {
+		if errors.Is(err, repository.ErrVerificationInvalid) {
+			return invalidPasswordResetCode()
+		}
+		return err
+	}
 	expectedHash, err := s.emailVerificationCodeHash(passwordResetPurpose, email, code)
 	if err != nil {
 		return err
 	}
 	if !hmac.Equal([]byte(expectedHash), []byte(record.CodeHash)) {
-		_ = s.repo.AttemptLegacyEmailVerification(record.ID)
 		return invalidPasswordResetCode()
 	}
 	passwordHash, err := HashPassword(req.Password)

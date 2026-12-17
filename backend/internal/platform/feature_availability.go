@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,6 +12,11 @@ import (
 
 	"gorm.io/gorm"
 )
+
+type cachedFeatureAvailability struct {
+	setting *model.SystemSetting
+	value   FeatureAvailability
+}
 
 const featureAvailabilitySettingKey = "feature_availability"
 
@@ -139,6 +145,9 @@ func (s *Service) UpdateFeatureAvailability(actor *model.User, value FeatureAvai
 	if err := s.repo.SaveSystemSetting(&setting); err != nil {
 		return nil, err
 	}
+	if s.featureCache != nil {
+		s.featureCache.Clear()
+	}
 	if err := s.appendAdminAudit(actor, "feature_availability.update", "system_setting", featureAvailabilitySettingKey, "更新功能开放配置", map[string]any{"before": before, "after": value}); err != nil {
 		return nil, err
 	}
@@ -237,7 +246,27 @@ func (s *Service) RequireFeature(feature string) error {
 }
 
 func (s *Service) readFeatureAvailability() (*model.SystemSetting, FeatureAvailability, error) {
-	setting, err := s.repo.SystemSetting(featureAvailabilitySettingKey)
+	if s.featureCache == nil {
+		return s.loadFeatureAvailabilityUncached(context.Background())
+	}
+	cached, err := s.featureCache.Get(context.Background(), featureAvailabilitySettingKey, func(ctx context.Context) (cachedFeatureAvailability, int, error) {
+		setting, value, loadErr := s.loadFeatureAvailabilityUncached(ctx)
+		if loadErr != nil {
+			return cachedFeatureAvailability{}, 0, loadErr
+		}
+		return cachedFeatureAvailability{setting: setting, value: value}, 1024, nil
+	})
+	if errors.Is(err, ErrReadCacheBusy) {
+		return s.loadFeatureAvailabilityUncached(context.Background())
+	}
+	if err != nil {
+		return nil, FeatureAvailability{}, err
+	}
+	return cached.setting, cached.value, nil
+}
+
+func (s *Service) loadFeatureAvailabilityUncached(ctx context.Context) (*model.SystemSetting, FeatureAvailability, error) {
+	setting, err := s.repo.WithContext(ctx).SystemSetting(featureAvailabilitySettingKey)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, DefaultFeatureAvailability(), nil
 	}

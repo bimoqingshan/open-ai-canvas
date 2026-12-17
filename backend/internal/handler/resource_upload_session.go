@@ -291,17 +291,18 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, chunkUploadBodyCapJSON)
 		var req struct {
-			FileName        string `json:"fileName"`
-			Kind            string `json:"kind"`
-			MimeType        string `json:"mimeType"`
-			Size            int64  `json:"size"`
-			Width           int    `json:"width"`
-			Height          int    `json:"height"`
-			DurationMs      int64  `json:"durationMs"`
-			IdempotencyKey  string `json:"idempotencyKey"`
-			Purpose         string `json:"purpose"`
-			CanvasProjectID string `json:"canvasProjectId"`
-			DirectPreferred bool   `json:"directPreferred"`
+			FileName             string `json:"fileName"`
+			Kind                 string `json:"kind"`
+			MimeType             string `json:"mimeType"`
+			Size                 int64  `json:"size"`
+			Width                int    `json:"width"`
+			Height               int    `json:"height"`
+			DurationMs           int64  `json:"durationMs"`
+			IdempotencyKey       string `json:"idempotencyKey"`
+			Purpose              string `json:"purpose"`
+			CanvasProjectID      string `json:"canvasProjectId"`
+			DirectPreferred      bool   `json:"directPreferred"`
+			FallbackFromUploadID string `json:"fallbackFromUploadId"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)
@@ -321,12 +322,18 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		if purpose == service.UploadPurposeCommunityWorkVideo {
-			if !enforceRateLimit(c, "community-work-upload-min:"+ownerKey, communityWorkUploadBurstPerMin, time.Minute) {
-				return
+			fallbackConsumed := false
+			if !req.DirectPreferred && strings.TrimSpace(req.FallbackFromUploadID) != "" {
+				fallbackConsumed = svc.ConsumeDirectUploadFallback(c.Request.Context(), ownerKey, req.FallbackFromUploadID, purpose)
 			}
-			utcDay := time.Now().UTC().Format("2006-01-02")
-			if !enforceRateLimit(c, "community-work-upload-day:"+ownerKey+":"+utcDay, policy.Request.CommunityWorkUploadPerDay, 24*time.Hour) {
-				return
+			if !fallbackConsumed {
+				if !enforceRateLimit(c, "community-work-upload-min:"+ownerKey, communityWorkUploadBurstPerMin, time.Minute) {
+					return
+				}
+				utcDay := time.Now().UTC().Format("2006-01-02")
+				if !enforceRateLimit(c, "community-work-upload-day:"+ownerKey+":"+utcDay, policy.Request.CommunityWorkUploadPerDay, 24*time.Hour) {
+					return
+				}
 			}
 		}
 
@@ -429,13 +436,16 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 						failService(c, service.WrapAppError(http.StatusInternalServerError, "直传上传会话初始化失败，请重试", recordErr))
 						return
 					}
-					session.abortRemote = func() error {
-						abortErr := svc.AbortDirectS3Upload(context.Background(), ownerKey, directInit.StorageSettingID, directInit.Provider, directInit.Endpoint, directInit.Bucket, directInit.ObjectKey, uploadIDToAbort)
-						if abortErr == nil {
-							svc.ClearDirectS3UploadSession(id)
-						}
-						return abortErr
-					}
+					// 已持久化到数据库的 direct-s3 会话不再双写进程本地内存表，
+					// 以数据库为多实例唯一真相源，彻底消除跨实例完成/取消后旧实例 90 分钟过期误清理的问题。
+					ok(c, gin.H{
+						"uploadId":   session.ID,
+						"mode":       chunkUploadModeDirectS3,
+						"chunkSize":  plan.PartSize,
+						"chunkCount": plan.PartCount,
+						"direct":     plan,
+					})
+					return
 				}
 				chunkUploadSessions.Lock()
 				chunkUploadSessions.m[session.ID] = session
@@ -492,6 +502,12 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		session := takeChunkSession(c.Param("id"))
 		if session == nil || session.UserID != ownerKey {
+			if session == nil {
+				if persisted, loadErr := svc.DirectS3UploadSession(ownerKey, c.Param("id")); loadErr == nil && persisted != nil && !time.Now().After(persisted.ExpiresAt) {
+					fail(c, http.StatusBadRequest, fmt.Errorf("当前会话为对象存储直传模式，不支持服务端分片接口"))
+					return
+				}
+			}
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 			return
 		}
@@ -586,24 +602,25 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 				}
 			}
 			resource, svcErr := svc.CompleteDirectS3ResourceUpload(c.Request.Context(), ownerKey, persisted.ID, service.DirectS3CompleteInput{
-				FileName:          persisted.FileName,
-				Kind:              persisted.Kind,
-				MimeType:          persisted.MimeType,
-				Size:              persisted.Size,
-				Width:             persisted.Width,
-				Height:            persisted.Height,
-				DurationMs:        persisted.DurationMs,
-				IdempotencyKey:    persisted.IdempotencyKey,
-				Purpose:           persisted.Purpose,
-				StorageSettingID:  persisted.StorageSettingID,
-				Provider:          persisted.Provider,
-				Endpoint:          persisted.Endpoint,
-				Bucket:            persisted.Bucket,
-				ObjectKey:         persisted.ObjectKey,
-				Multipart:         persisted.Multipart,
-				S3UploadID:        persisted.S3UploadID,
-				ExpectedPartCount: persisted.ExpectedPartCount,
-				Parts:             completeReq.Parts,
+				FileName:                persisted.FileName,
+				Kind:                    persisted.Kind,
+				MimeType:                persisted.MimeType,
+				Size:                    persisted.Size,
+				Width:                   persisted.Width,
+				Height:                  persisted.Height,
+				DurationMs:              persisted.DurationMs,
+				IdempotencyKey:          persisted.IdempotencyKey,
+				Purpose:                 persisted.Purpose,
+				StorageSettingID:        persisted.StorageSettingID,
+				Provider:                persisted.Provider,
+				Endpoint:                persisted.Endpoint,
+				Bucket:                  persisted.Bucket,
+				ObjectKey:               persisted.ObjectKey,
+				Multipart:               persisted.Multipart,
+				S3UploadID:              persisted.S3UploadID,
+				ExpectedPartCount:       persisted.ExpectedPartCount,
+				Parts:                   completeReq.Parts,
+				RequirePersistedSession: true,
 			})
 			if svcErr != nil {
 				failService(c, svcErr)

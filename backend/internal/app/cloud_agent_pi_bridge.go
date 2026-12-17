@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -394,8 +395,38 @@ func (s *Service) cloudAgentPiTool(ctx context.Context, userID, runID string, pa
 	return s.executeCloudAgentRuntimeTool(ctx, userID, runID, call)
 }
 
+type bridgeStatusError struct {
+	status int
+	err    error
+}
+
+func (e bridgeStatusError) Error() string { return e.err.Error() }
+func (e bridgeStatusError) Unwrap() error { return e.err }
+func (e bridgeStatusError) BridgeHTTPStatus() int {
+	return e.status
+}
+
+func wrapBridgeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, repository.ErrCreationConflict) {
+		return bridgeStatusError{status: http.StatusConflict, err: err}
+	}
+	var appErr *AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		if appErr.Retryable || appErr.Status >= 500 || appErr.Status == http.StatusTooManyRequests || appErr.Status == http.StatusConflict {
+			return bridgeStatusError{status: appErr.Status, err: err}
+		}
+		return err
+	}
+	return bridgeStatusError{status: http.StatusServiceUnavailable, err: err}
+}
+
 func (s *Service) executeCloudAgentRuntimeTool(ctx context.Context, userID, runID string, call cloudAgentCall) (any, error) {
 	executed := false
+	var committedRun *model.CloudAgentExecution
+	var committedState cloudAgentRuntime
 	for attempt := 0; attempt < 8 && !executed; attempt++ {
 		run, err := s.repo.CloudAgent(userID, runID)
 		if err != nil {
@@ -416,6 +447,18 @@ func (s *Service) executeCloudAgentRuntimeTool(ctx context.Context, userID, runI
 		// executor may already have advanced to the next call or completed the run.
 		if content, ok := cloudAgentToolMessage(&state, call.ID); ok {
 			return cloudAgentPiToolResult(call, content), nil
+		}
+		if run.Status == "waiting_approval" && state.Approval != nil {
+			return map[string]any{"pause": true, "approvalId": state.Approval.ID, "content": cloudAgentPiApprovalPauseText}, nil
+		}
+		if cloudAgentApprovedCallPending(run, &state, "") {
+			return map[string]any{"pause": true, "approvalId": state.Approval.ID, "content": cloudAgentPiApprovalPauseText}, nil
+		}
+		if run.Status == "waiting_user" && state.PendingPageObservation != nil {
+			return map[string]any{"pause": true, "reason": "awaiting_browser", "content": cloudAgentPiBrowserWaitPauseText}, nil
+		}
+		if batch := state.MediaBatch; batch.active() && batch.CallID == call.ID {
+			return map[string]any{"pause": true, "approvalId": batch.ID, "content": cloudAgentPiMediaBatchPauseText}, nil
 		}
 		if cloudAgentRunTerminal(run.Status) {
 			return nil, fmt.Errorf("run already terminated")
@@ -439,11 +482,26 @@ func (s *Service) executeCloudAgentRuntimeTool(ctx context.Context, userID, runI
 		if err != nil {
 			return nil, err
 		}
+		committedRun = run
+		committedState = state
 		executed = true
 	}
 	if !executed {
-		return nil, fmt.Errorf("execute tool %s: %w", call.Function.Name, repository.ErrCreationConflict)
+		return nil, bridgeStatusError{status: http.StatusConflict, err: fmt.Errorf("execute tool %s: %w", call.Function.Name, repository.ErrCreationConflict)}
 	}
+	if committedState.Approval != nil {
+		return map[string]any{"pause": true, "approvalId": committedState.Approval.ID, "content": cloudAgentPiApprovalPauseText}, nil
+	}
+	if committedState.PendingPageObservation != nil {
+		return map[string]any{"pause": true, "reason": "awaiting_browser", "content": cloudAgentPiBrowserWaitPauseText}, nil
+	}
+	if batch := committedState.MediaBatch; batch.active() && batch.CallID == call.ID {
+		return map[string]any{"pause": true, "approvalId": batch.ID, "content": cloudAgentPiMediaBatchPauseText}, nil
+	}
+	if content, ok := cloudAgentToolMessage(&committedState, call.ID); ok {
+		return cloudAgentPiToolResult(call, content), nil
+	}
+	_ = committedRun
 	// 媒体生成：等待已提交的任务结束，再由同一执行器回写画布并记录工具结果。
 	for {
 		run, err := s.repo.CloudAgent(userID, runID)
@@ -460,8 +518,11 @@ func (s *Service) executeCloudAgentRuntimeTool(ctx context.Context, userID, runI
 		if run.Status == "waiting_approval" && state.Approval != nil {
 			return map[string]any{"pause": true, "approvalId": state.Approval.ID, "content": cloudAgentPiApprovalPauseText}, nil
 		}
+		if cloudAgentApprovedCallPending(run, &state, "") {
+			return map[string]any{"pause": true, "approvalId": state.Approval.ID, "content": cloudAgentPiApprovalPauseText}, nil
+		}
 		if run.Status == "waiting_user" && state.PendingPageObservation != nil {
-			return map[string]any{"pause": true, "reason": "awaiting_browser", "content": "等待浏览器页面回执"}, nil
+			return map[string]any{"pause": true, "reason": "awaiting_browser", "content": cloudAgentPiBrowserWaitPauseText}, nil
 		}
 		if cloudAgentRunTerminal(run.Status) && run.Status != "completed" {
 			return nil, fmt.Errorf("%s", firstNonEmpty(run.FailureMessage, "Agent 工具执行失败"))
@@ -588,26 +649,31 @@ func (s *Service) cloudAgentPiEvent(ctx context.Context, userID, runID string, p
 
 	switch eventType {
 	case "message_start":
-		return s.handleMessageStart(userID, runID, data)
+		res, err := s.handleMessageStart(userID, runID, data)
+		return res, wrapBridgeError(err)
 	case "message_delta":
 		return s.handleMessageDelta(userID, runID, data)
 	case "message_end":
-		return s.handleMessageEnd(userID, runID, data)
+		res, err := s.handleMessageEnd(userID, runID, data)
+		return res, wrapBridgeError(err)
 	case "session_snapshot":
-		return s.handlePiSessionSnapshot(userID, runID, data)
+		res, err := s.handlePiSessionSnapshot(userID, runID, data)
+		return res, wrapBridgeError(err)
 	case "tool_validation_failed":
-		return s.handlePiToolValidationFailure(userID, runID, data)
+		res, err := s.handlePiToolValidationFailure(userID, runID, data)
+		return res, wrapBridgeError(err)
 	case "compaction_start", "compaction_end":
 		kind, eventPayload, ok := cloudAgentPiCompactionEvent(eventType, data)
 		if !ok {
 			return map[string]any{"ok": true}, nil
 		}
 		if err := s.broadcastAgentEvent(userID, runID, kind, eventPayload); err != nil {
-			return nil, err
+			return nil, wrapBridgeError(err)
 		}
 		return map[string]any{"ok": true}, nil
 	case "error":
-		return s.handleError(userID, runID, data)
+		res, err := s.handleError(userID, runID, data)
+		return res, wrapBridgeError(err)
 	default:
 		return map[string]any{"ok": true}, nil
 	}

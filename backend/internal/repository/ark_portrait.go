@@ -207,6 +207,9 @@ func (r *Repository) StaleArkGroupBillingOrders(before time.Time, limit int) ([]
 }
 
 func settleArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
+	if err := lockSQLiteBillingWrite(tx); err != nil {
+		return err
+	}
 	var order model.BillingOrder
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", orderID).Error; err != nil {
 		return err
@@ -223,9 +226,9 @@ func settleArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 	}
 	account := settlement.Account
 	now := time.Now()
-	if err := tx.Model(&model.BillingOrder{}).Where("id = ?", order.ID).Updates(map[string]any{
+	if err := updateBillingOrderState(tx, order, map[string]any{
 		"status": model.BillingStatusSettled, "actual_amount_microcredits": order.AmountMicrocredits, "image_actual_microcredits": settlement.Actual.Image, "video_actual_microcredits": settlement.Actual.Video, "settled_at": &now, "updated_at": now,
-	}).Error; err != nil {
+	}); err != nil {
 		return err
 	}
 	return tx.Create(&model.CreditLedgerEntry{
@@ -244,6 +247,9 @@ func settleArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 }
 
 func refundArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
+	if err := lockSQLiteBillingWrite(tx); err != nil {
+		return err
+	}
 	var order model.BillingOrder
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", orderID).Error; err != nil {
 		return err
@@ -254,6 +260,13 @@ func refundArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 	if order.Scene != model.BillingSceneArkAssetGroup {
 		return ErrBillingStateConflict
 	}
+	if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
+		return updateBillingOrderState(tx, order, map[string]any{
+			"status":     model.BillingStatusRefunded,
+			"error":      truncateArkNote(note),
+			"updated_at": time.Now(),
+		})
+	}
 	account, released, err := refundReservedOrderPools(tx, order)
 	if err != nil {
 		return err
@@ -261,10 +274,14 @@ func refundArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 	refundTotal := released.total()
 	now := time.Now()
 	note = truncateArkNote(note)
-	if err := tx.Model(&model.BillingOrder{}).Where("id = ?", order.ID).Updates(map[string]any{
+	result := tx.Model(&model.BillingOrder{}).Where("id = ? AND status = ? AND refunded_at IS NULL", order.ID, order.Status).Updates(map[string]any{
 		"status": model.BillingStatusRefunded, "error": note, "refunded_amount_microcredits": refundTotal, "refunded_at": &now, "updated_at": now,
-	}).Error; err != nil {
-		return err
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrBillingStateConflict
 	}
 	return tx.Create(&model.CreditLedgerEntry{
 		ID:                         newRepositoryID(),

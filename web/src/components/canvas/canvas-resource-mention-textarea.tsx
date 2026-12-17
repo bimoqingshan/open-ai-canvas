@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-mention-editor.css";
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ClipboardEvent, DragEvent, KeyboardEvent, TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
@@ -7,7 +8,7 @@ import { observeMovablePopupAnchor } from "@/lib/movable-popup-anchor";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { buildAssetMentionReferences, canvasResourceMentionToken, findCanvasResourceAutoLinkMatch, type CanvasResourceAutoLinkMatch, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useResolvedCanvasResourceReferences } from "./use-resolved-canvas-resource-references";
 import { InlineReferencePreview, referencePreviewUrl, syncInlineMentionPreviews } from "./canvas-mention-chips";
 import { MentionMenu, clamp, mentionCaretRect, type MentionMenuKeyboard } from "./canvas-mention-menu";
@@ -83,6 +84,8 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "onS
     mentionMenuLabels?: { connected?: string; search?: string };
 };
 
+const EMPTY_ASSETS: Asset[] = [];
+
 // 回车提交语义由调用方决定：false 只在 ⌘/Ctrl+Enter 提交，"both" 两种都提交；Shift+Enter 始终换行。
 function shouldSubmitOnEnter(event: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, sendOnEnter: boolean | "both") {
     if (event.key !== "Enter" || event.shiftKey) return false;
@@ -119,7 +122,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     forwardedRef,
 ) {
     const rawTheme = useActiveTheme();
-    const assets = useAssetStore((state) => state.assets);
+    const assets = useAssetStore((state) => (includeAssetLibrary ? state.assets : EMPTY_ASSETS));
     const theme = canvasThemes[rawTheme as keyof typeof canvasThemes] ?? canvasThemes.dark;
     const { t } = useTranslation();
     const containerRef = useRef<HTMLDivElement | null>(null);
@@ -151,6 +154,14 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         setMentionState(next);
     };
     const mentionKeyboardRef = useRef<MentionMenuKeyboard | null>(null);
+    const blurTimerRef = useRef<number | null>(null);
+    const clearBlurTimer = useCallback(() => {
+        if (blurTimerRef.current !== null) {
+            window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
+    }, []);
+    useEffect(() => clearBlurTimer, [clearBlurTimer]);
     const [autoLinkCursor, setAutoLinkCursor] = useState<number | null>(null);
     const autoLinkSuggestionRef = useRef<HTMLButtonElement | null>(null);
     const [autoLinkPosition, setAutoLinkPosition] = useState<{ left: number; top: number } | null>(null);
@@ -190,6 +201,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const reportContentSize = useCallback(
         (element: HTMLElement | null) => {
             if (!element || !onContentSizeChange) return;
+            const preservedScrollTop = element.scrollTop;
             const previous = { height: element.style.height, minHeight: element.style.minHeight, maxHeight: element.style.maxHeight, overflow: element.style.overflow };
             element.style.height = "1px";
             element.style.minHeight = "0";
@@ -200,6 +212,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
             element.style.minHeight = previous.minHeight;
             element.style.maxHeight = previous.maxHeight;
             element.style.overflow = previous.overflow;
+            element.scrollTop = preservedScrollTop;
             onContentSizeChange(height);
         },
         [onContentSizeChange],
@@ -222,7 +235,6 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
             const staleParts = staleEditableMentionParts(editor, value, activeReferences, selection && selection.start === selection.end ? selection.start : null);
             if (staleParts) redrawEditableParts(editor, staleParts, selection);
             else syncInlineMentionPreviews(editor, activeReferences);
-            if (staleParts) reportContentSize(editor);
             return;
         }
         const currentSelection = isFocused ? (getEditableSelection(editor)?.start ?? null) : null;
@@ -232,10 +244,9 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         lastRenderedValueRef.current = value;
         if (isFocused && selection !== null) setEditableSelection(editor, selection);
         pendingSelectionRef.current = null;
-        reportContentSize(editor);
         if (scrollTop !== null) editor.scrollTop = scrollTop;
         pendingScrollTopRef.current = null;
-    }, [activeReferences, reportContentSize, useRichEditor, value]);
+    }, [activeReferences, useRichEditor, value]);
 
     useLayoutEffect(() => {
         const editor = textareaRef.current,
@@ -288,19 +299,24 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
 
     useLayoutEffect(() => {
         const element = useRichEditor ? editorRef.current : textareaRef.current;
-        const container = containerRef.current;
-        if (!element || !container || !onContentSizeChange) return;
+        if (!element || !onContentSizeChange) return;
         reportContentSize(element);
+    }, [activeReferences, onContentSizeChange, reportContentSize, style?.fontSize, style?.lineHeight, useRichEditor, value]);
+
+    useLayoutEffect(() => {
+        const container = containerRef.current;
+        if (!container || !onContentSizeChange) return;
         let width = container.clientWidth;
         const observer = new ResizeObserver(() => {
             const nextWidth = container.clientWidth;
             if (nextWidth === width) return;
             width = nextWidth;
+            const element = useRichEditor ? editorRef.current : textareaRef.current;
             reportContentSize(element);
         });
         observer.observe(container);
         return () => observer.disconnect();
-    }, [onContentSizeChange, reportContentSize, style?.fontSize, style?.lineHeight, useRichEditor, value]);
+    }, [onContentSizeChange, reportContentSize, useRichEditor]);
 
     const focusEditor = (selectionStart?: number) => {
         requestAnimationFrame(() => {
@@ -360,6 +376,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 if (readOnly) return;
                 const { selection } = currentEditorRange();
                 (editorRef.current ?? textareaRef.current)?.focus({ preventScroll: true });
+                clearBlurTimer();
                 setMention({ ...selection, query: "", fromShelf: true });
             },
         };
@@ -369,7 +386,10 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         };
     });
 
-    const closeMention = () => setMention(null);
+    const closeMention = () => {
+        clearBlurTimer();
+        setMention(null);
+    };
 
     // 菜单打开时方向键、Enter/Tab、Esc 先交给菜单，按它当前显示的候选处理；输入法组字期间不拦截。
     // 菜单处理过的按键不再冒泡：弹窗在 window 上监听 Esc，放大编辑里返回上一层或关菜单时不能把弹窗一起关掉。
@@ -392,7 +412,10 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         }
         const nextMention = { start: match.index, end: cursor, query: match[1] };
         const isSameMention = mention?.start === nextMention.start && mention.end === nextMention.end && mention.query === nextMention.query;
-        if (!isSameMention) setMention(nextMention);
+        if (!isSameMention) {
+            clearBlurTimer();
+            setMention(nextMention);
+        }
     };
 
     const insertReference = async (reference: CanvasResourceReference) => {
@@ -698,11 +721,16 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                         props.onWheel?.(event as unknown as React.WheelEvent<HTMLTextAreaElement>);
                     }}
                     onScroll={(event) => props.onScroll?.(event as unknown as React.UIEvent<HTMLTextAreaElement>)}
-                    onFocus={(event) => props.onFocus?.(event as unknown as React.FocusEvent<HTMLTextAreaElement>)}
+                    onFocus={(event) => {
+                        clearBlurTimer();
+                        props.onFocus?.(event as unknown as React.FocusEvent<HTMLTextAreaElement>);
+                    }}
                     onBlur={(event) => {
                         setAutoLinkCursor(null);
                         if (event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-canvas-resource-mention-menu]")) return;
-                        window.setTimeout(() => {
+                        clearBlurTimer();
+                        blurTimerRef.current = window.setTimeout(() => {
+                            blurTimerRef.current = null;
                             if (document.activeElement?.closest("[data-canvas-resource-mention-menu]")) return;
                             closeMention();
                         }, 120);
@@ -794,6 +822,10 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                     }
                     onKeyDown?.(event);
                 }}
+                onFocus={(event) => {
+                    clearBlurTimer();
+                    props.onFocus?.(event);
+                }}
                 onWheel={(event) => {
                     event.stopPropagation();
                     const textarea = event.currentTarget;
@@ -808,7 +840,9 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 onBlur={(event) => {
                     setAutoLinkCursor(null);
                     if (event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-canvas-resource-mention-menu]")) return;
-                    window.setTimeout(() => {
+                    clearBlurTimer();
+                    blurTimerRef.current = window.setTimeout(() => {
+                        blurTimerRef.current = null;
                         if (document.activeElement?.closest("[data-canvas-resource-mention-menu]")) return;
                         closeMention();
                     }, 120);

@@ -1,3 +1,9 @@
+@import "tailwindcss/theme" reference;
+@import "tailwindcss/utilities" layer(utilities) source(none);
+@custom-variant dark (&:is(.dark *));
+@reference "../globals.css";
+@source "../../../node_modules/streamdown/dist/*.js";
+
 /* ===== AI Markdown ===== */
 
 .ai-message-markdown {

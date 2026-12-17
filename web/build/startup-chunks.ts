@@ -37,9 +37,9 @@ export function startupChunks(): Plugin {
             for (const id of this.getModuleIds()) {
                 const info = this.getModuleInfo(id);
                 if (!info?.dynamicImporters?.length) continue;
-                const isGlobalCloudAgentPanel = /[\\/]src[\\/]components[\\/]canvas[\\/]canvas-cloud-agent-panel\.tsx$/.test(id);
+                const isCrossRouteCanvasComponent = /[\\/]src[\\/]components[\\/]canvas[\\/](?:canvas-cloud-agent-panel|canvas-prompt-optimizer-drawer)\.tsx$/.test(id);
                 if (
-                    !isGlobalCloudAgentPanel &&
+                    !isCrossRouteCanvasComponent &&
                     /[\\/]src[\\/](?:pages[\\/]canvas[\\/]|components[\\/]canvas[\\/]|layouts[\\/]user-layout\.tsx$|application\.tsx$|welcome-application\.tsx$)/.test(
                         id,
                     )

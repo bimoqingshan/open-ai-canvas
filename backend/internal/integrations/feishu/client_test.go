@@ -39,7 +39,7 @@ func TestClientSendTextGetsTenantTokenAndSendsMessage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(Config{AppID: "app", AppSecret: "secret", BaseURL: server.URL}, nil)
+	client := NewClient(Config{AppID: "app", AppSecret: "secret", BaseURL: server.URL}, server.Client())
 	if err := client.SendText(context.Background(), "oc-admin", "日报"); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestClientDoesNotRetryUncertainSend(t *testing.T) {
 		writer.WriteHeader(http.StatusGatewayTimeout)
 	}))
 	defer server.Close()
-	client := NewClient(Config{AppID: "app", AppSecret: "secret", BaseURL: server.URL}, nil)
+	client := NewClient(Config{AppID: "app", AppSecret: "secret", BaseURL: server.URL}, server.Client())
 	if err := client.SendText(context.Background(), "oc-admin", "日报"); err == nil {
 		t.Fatal("expected send failure")
 	}
@@ -87,5 +87,16 @@ func TestClientRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	client = NewClient(Config{AppID: "app", AppSecret: "secret"}, nil)
 	if err := client.SendTextTo(context.Background(), "unknown", "receiver", "日报"); err == nil {
 		t.Fatal("expected invalid receiver type")
+	}
+}
+
+func TestClientDefaultTransportBlocksLoopbackSSRF(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		t.Fatalf("loopback endpoint should not be reached by default outbound client")
+	}))
+	defer server.Close()
+	client := NewClient(Config{AppID: "app", AppSecret: "secret", BaseURL: server.URL}, nil)
+	if err := client.SendText(context.Background(), "oc-admin", "日报"); err == nil {
+		t.Fatal("expected SSRF protection error for loopback BaseURL")
 	}
 }

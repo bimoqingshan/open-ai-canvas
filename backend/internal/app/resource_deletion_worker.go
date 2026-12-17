@@ -15,16 +15,33 @@ const resourceDeletionLease = 2 * time.Minute
 const incompleteResourceRetention = time.Hour
 const detachedReadyResourceRetention = 24 * time.Hour
 
+func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl time.Duration, fn func()) {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		release, acquired, err := s.coordinator.Acquire(ctx, "maintenance:"+scope, 1, ttl)
+		if err != nil || !acquired {
+			return
+		}
+		defer release()
+	}
+	fn()
+}
+
 func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 	s.runWorkerLoop(func(ctx context.Context) {
-		s.cleanupCanvasTransferSessions()
-		s.backfillTaskResourceReferences(ctx)
-		s.drainResourceDeletionJobs(32)
-		s.cleanupExpiredTeamAssetPublications()
-		s.cleanupStaleAnnouncementImageDrafts()
-		s.cleanupExpiredArchivedAssets()
-		s.cleanupDetachedResources()
-		s.cleanupExpiredDirectS3UploadSessions(ctx)
+		s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func() {
+			s.backfillTaskResourceReferences(ctx)
+			s.drainResourceDeletionJobs(32)
+			s.cleanupExpiredTeamAssetPublications()
+		})
+		s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func() {
+			s.cleanupExpiredDirectS3UploadSessions(ctx)
+		})
+		s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func() {
+			s.cleanupCanvasTransferSessions()
+			s.cleanupStaleAnnouncementImageDrafts()
+			s.cleanupExpiredArchivedAssets()
+			s.cleanupDetachedResources()
+		})
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		lastPeriodicCleanup := time.Now()
@@ -34,18 +51,24 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.backfillTaskResourceReferences(ctx)
-				s.drainResourceDeletionJobs(32)
-				s.cleanupExpiredTeamAssetPublications()
+				s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func() {
+					s.backfillTaskResourceReferences(ctx)
+					s.drainResourceDeletionJobs(32)
+					s.cleanupExpiredTeamAssetPublications()
+				})
 				if time.Since(lastDirectUploadCleanup) >= 5*time.Minute {
-					s.cleanupExpiredDirectS3UploadSessions(ctx)
+					s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func() {
+						s.cleanupExpiredDirectS3UploadSessions(ctx)
+					})
 					lastDirectUploadCleanup = time.Now()
 				}
 				if time.Since(lastPeriodicCleanup) >= time.Hour {
-					s.cleanupCanvasTransferSessions()
-					s.cleanupStaleAnnouncementImageDrafts()
-					s.cleanupExpiredArchivedAssets()
-					s.cleanupDetachedResources()
+					s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func() {
+						s.cleanupCanvasTransferSessions()
+						s.cleanupStaleAnnouncementImageDrafts()
+						s.cleanupExpiredArchivedAssets()
+						s.cleanupDetachedResources()
+					})
 					lastPeriodicCleanup = time.Now()
 				}
 			}
@@ -80,17 +103,6 @@ func (s *Service) cleanupDetachedResources() {
 	ready, readyErr := s.repo.ResourceCleanupReadyCandidatesAfter(now.Add(-detachedReadyResourceRetention), afterAt, afterID, batchLimit)
 	if readyErr != nil {
 		log.Printf("detached ready resource cleanup query failed: %v", readyErr)
-	} else {
-		s.detachedCleanupMu.Lock()
-		if len(ready) < batchLimit {
-			s.detachedCleanupAfterAt = time.Time{}
-			s.detachedCleanupAfterID = ""
-		} else {
-			last := ready[len(ready)-1]
-			s.detachedCleanupAfterAt = last.CreatedAt
-			s.detachedCleanupAfterID = last.ID
-		}
-		s.detachedCleanupMu.Unlock()
 	}
 
 	candidates := make([]model.Resource, 0, len(incomplete)+len(ready))
@@ -127,10 +139,24 @@ func (s *Service) cleanupDetachedResources() {
 			globalProtected[resourceID] = struct{}{}
 		}
 	}
+	allUsersSucceeded := true
 	for userID, resources := range byUser {
 		if err := s.cleanupDetachedUserResourcesWithGlobalProtected(userID, resources, globalProtected); err != nil {
+			allUsersSucceeded = false
 			log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
 		}
+	}
+	if readyErr == nil && allUsersSucceeded {
+		s.detachedCleanupMu.Lock()
+		if len(ready) < batchLimit {
+			s.detachedCleanupAfterAt = time.Time{}
+			s.detachedCleanupAfterID = ""
+		} else {
+			last := ready[len(ready)-1]
+			s.detachedCleanupAfterAt = last.CreatedAt
+			s.detachedCleanupAfterID = last.ID
+		}
+		s.detachedCleanupMu.Unlock()
 	}
 }
 

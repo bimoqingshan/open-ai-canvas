@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUp, Search } from "lucide-react";
 import { useNavigate } from "react-router";
-import { useReducedMotion } from "motion/react";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
@@ -36,7 +36,7 @@ const PROMPT_FLOW_PATHS = [
 export default function StudioHomePage() {
     const navigate = useNavigate();
     const { openAuth } = useAuthEntry();
-    const reducedMotion = useReducedMotion();
+    const reducedMotion = usePrefersReducedMotion();
     const { t } = useTranslation();
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
     const userId = useUserStore((state) => state.user?.id);

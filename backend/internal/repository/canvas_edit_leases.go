@@ -64,6 +64,9 @@ func (r *Repository) checkCanvasEditLeases(before *model.CanvasProject, after *m
 	if err != nil {
 		return err
 	}
+	if len(leases) == 0 && len(r.canvasEditProofs) == 0 {
+		return nil
+	}
 	oldNodes, err := canvasLeaseNodes(before.PayloadJSON)
 	if err != nil {
 		return err

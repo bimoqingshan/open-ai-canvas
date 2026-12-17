@@ -378,6 +378,20 @@ func TestSiteTrafficStorageExemptionAndRateKeysStayBounded(t *testing.T) {
 	if !storageReadOnlyExempt(http.MethodPost, "/api/traffic/events") {
 		t.Fatal("anonymous traffic events must bypass user storage ownership")
 	}
+	for _, path := range []string{
+		"/api/teams/:teamId/workspace/assets/batch-delete",
+		"/api/teams/:teamId/workspace/resources/access",
+		"/api/teams/:teamId/workspace/assets/batch",
+		"/api/teams/:teamId/workspace/tasks/:id/text-deltas",
+		"/api/teams/:teamId/workspace/canvas-projects/:id/edit-lease",
+		"/api/linghua/mcp",
+		"/api/linghua/cli/tasks/:id/cancel",
+		"/api/linghua/cli/dramas/:id/pause",
+	} {
+		if !storageReadOnlyExempt(http.MethodPost, path) {
+			t.Fatalf("expected %s to be exempt from storage read-only guard", path)
+		}
+	}
 	for _, path := range []string{"/api/traffic/anything", "/api/traffic/events/other", "/api/public/content"} {
 		if storageReadOnlyExempt(http.MethodPost, path) {
 			t.Fatalf("broad public-prefix exemption leaked to %s", path)

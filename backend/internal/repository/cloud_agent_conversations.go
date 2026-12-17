@@ -3,7 +3,6 @@ package repository
 import (
 	"encoding/json"
 	"errors"
-	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -20,57 +19,45 @@ const cloudAgentConversationIdentity = "COALESCE(NULLIF(conversation_id, ''), id
 // Only control columns are needed for directory polling; never hydrate journals.
 const cloudAgentHistoryColumns = "id, user_id, conversation_id, parent_id, title, canvas_id, status, revision, cleanup_pending, created_at, updated_at"
 
-// CloudAgentConversations fetches only the user's lightweight execution summary
-// columns via the indexed user_id predicate and computes per-conversation latest
-// rows, canvas matching, sorting and keyset pagination in O(N) in Go instead of
-// running O(N^2) correlated EXISTS/NOT EXISTS subqueries with COALESCE expressions.
+// CloudAgentConversations uses a portable CTE + ROW_NUMBER() window query (SQLite 3.25+ & PostgreSQL)
+// to select only the latest row per conversation touching canvasID with SQL cursor filtering and LIMIT,
+// avoiding loading a user's full execution history across all canvases into Go memory.
 func (r *Repository) CloudAgentConversations(userID, canvasID string, before *CloudAgentHistoryCursor, limit int) ([]model.CloudAgentExecution, error) {
 	if limit == 0 {
 		return []model.CloudAgentExecution{}, nil
 	}
-	var all []model.CloudAgentExecution
-	if err := r.db.Model(&model.CloudAgentExecution{}).
-		Select(cloudAgentHistoryColumns).
-		Where("user_id = ?", userID).
-		Find(&all).Error; err != nil {
+	sql := `
+WITH matching_convs AS (
+	SELECT DISTINCT ` + cloudAgentConversationIdentity + ` AS conv_id
+	FROM cloud_agent_executions
+	WHERE user_id = ? AND canvas_id = ?
+),
+ranked AS (
+	SELECT ` + cloudAgentHistoryColumns + `,
+	       ROW_NUMBER() OVER (
+	           PARTITION BY ` + cloudAgentConversationIdentity + `
+	           ORDER BY created_at DESC, id DESC
+	       ) AS rn
+	FROM cloud_agent_executions
+	WHERE user_id = ?
+	  AND ` + cloudAgentConversationIdentity + ` IN (SELECT conv_id FROM matching_convs)
+)
+SELECT ` + cloudAgentHistoryColumns + `
+FROM ranked
+WHERE rn = 1`
+	args := []any{userID, canvasID, userID}
+	if before != nil {
+		sql += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, before.CreatedAt, before.CreatedAt, before.ID)
+	}
+	sql += ` ORDER BY created_at DESC, id DESC`
+	if limit > 0 {
+		sql += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows := []model.CloudAgentExecution{}
+	if err := r.db.Raw(sql, args...).Scan(&rows).Error; err != nil {
 		return nil, err
-	}
-	if len(all) == 0 {
-		return []model.CloudAgentExecution{}, nil
-	}
-	latestByConv := make(map[string]model.CloudAgentExecution)
-	matchesCanvas := make(map[string]bool)
-	for _, row := range all {
-		convID := row.ConversationID
-		if convID == "" {
-			convID = row.ID
-		}
-		if row.CanvasID == canvasID {
-			matchesCanvas[convID] = true
-		}
-		prev, exists := latestByConv[convID]
-		if !exists || row.CreatedAt.After(prev.CreatedAt) || (row.CreatedAt.Equal(prev.CreatedAt) && row.ID > prev.ID) {
-			latestByConv[convID] = row
-		}
-	}
-	rows := make([]model.CloudAgentExecution, 0, len(matchesCanvas))
-	for convID := range matchesCanvas {
-		latest := latestByConv[convID]
-		if before != nil {
-			if !(latest.CreatedAt.Before(before.CreatedAt) || (latest.CreatedAt.Equal(before.CreatedAt) && latest.ID < before.ID)) {
-				continue
-			}
-		}
-		rows = append(rows, latest)
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
-			return rows[i].CreatedAt.After(rows[j].CreatedAt)
-		}
-		return rows[i].ID > rows[j].ID
-	})
-	if limit > 0 && len(rows) > limit {
-		rows = rows[:limit]
 	}
 	return rows, nil
 }

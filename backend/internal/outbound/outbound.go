@@ -37,9 +37,11 @@ type OutboundHeader struct {
 }
 
 var (
-	outboundTransport          = newOutboundTransport(resolveOutboundHost, true)
-	outboundStreamingTransport = newOutboundStreamingTransport(resolveOutboundHost, true)
-	customRelayTransport       = newOutboundTransport(resolveCustomRelayHost, false)
+	outboundTransport                = newOutboundTransport(resolveOutboundHost, true)
+	outboundStreamingTransport       = newOutboundStreamingTransport(resolveOutboundHost, true)
+	outboundDirectTransport          = newOutboundTransport(resolveOutboundHost, false)
+	outboundDirectStreamingTransport = newOutboundStreamingTransport(resolveOutboundHost, false)
+	customRelayTransport             = newOutboundTransport(resolveCustomRelayHost, false)
 	proxyTransportMu           sync.Mutex
 	proxyTransportCache        = make(map[string]*http.Transport)
 	proxyTransportOrder        []string
@@ -215,6 +217,40 @@ func OutboundHTTPClient(timeout time.Duration) *http.Client {
 func OutboundStreamingHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: outboundStreamingTransport,
+		Timeout:   0,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxOutboundRedirects {
+				return errors.New("外部服务重定向次数过多")
+			}
+			stripSensitiveRedirectHeaders(req, via)
+			_, err := ValidateOutboundURL(req.URL.String())
+			return err
+		},
+	}
+}
+
+// OutboundDirectHTTPClient disables environment HTTP(S)_PROXY so untrusted
+// user-supplied URLs cannot bypass SSRF DNS/IP validation via an upstream proxy.
+func OutboundDirectHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: outboundDirectTransport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxOutboundRedirects {
+				return errors.New("外部服务重定向次数过多")
+			}
+			stripSensitiveRedirectHeaders(req, via)
+			_, err := ValidateOutboundURL(req.URL.String())
+			return err
+		},
+	}
+}
+
+// OutboundDirectStreamingHTTPClient disables environment proxies for untrusted
+// streaming downloads while keeping ResponseHeaderTimeout protection.
+func OutboundDirectStreamingHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: outboundDirectStreamingTransport,
 		Timeout:   0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxOutboundRedirects {

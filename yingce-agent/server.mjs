@@ -320,6 +320,11 @@ export async function createAgentServer(options = {}) {
         childError ||= error;
         stop();
       });
+      let heartbeatTimer;
+      let stdoutLineBuffer = "";
+      let onStdoutData;
+      let onStdoutEnd;
+      let onResponseDrain;
       try {
         if (child.pid) await directory.childStarted(child.pid);
         if (signal.aborted) stop();
@@ -327,25 +332,64 @@ export async function createAgentServer(options = {}) {
           response.writeHead(200, { "content-type": "application/x-ndjson" });
           response.flushHeaders();
         }
-        child.stdout.on("data", chunk => {
-          const text = outputTail + chunk.toString("utf8");
-          sawRuntimeError ||= text.includes('"runtime_error"') || text.includes('"bridge_error"');
-          outputTail = text.slice(-32);
-        });
-        // pipe pauses the child when the HTTP client is slow; forward stderr via a
-        // data listener rather than pipe() so >10 concurrent sessions do not attach
-        // listeners to process.stderr and trigger MaxListenersExceededWarning.
-        child.stdout.pipe(response, { end: false });
+        const writeNDJSONLine = line => {
+          if (response.destroyed || response.writableEnded) return true;
+          try {
+            return response.write(`${line}\n`);
+          } catch {
+            return true;
+          }
+        };
+        // 按完整 NDJSON 行边界转发 child.stdout，再交错写入心跳帧，杜绝大 JSON 跨 chunk 时被心跳插断破坏解析。
+        child.stdout.setEncoding("utf8");
+        onResponseDrain = () => { child.stdout.resume(); };
+        response.on("drain", onResponseDrain);
+        onStdoutData = text => {
+          const scanText = outputTail + text;
+          sawRuntimeError ||= scanText.includes('"runtime_error"') || scanText.includes('"bridge_error"');
+          outputTail = scanText.slice(-32);
+          stdoutLineBuffer += text;
+          const lines = stdoutLineBuffer.split("\n");
+          stdoutLineBuffer = lines.pop() ?? "";
+          let canContinue = true;
+          for (const line of lines) {
+            if (!line) continue;
+            if (!writeNDJSONLine(line)) canContinue = false;
+          }
+          if (!canContinue) child.stdout.pause();
+        };
+        onStdoutEnd = () => {
+          const trailing = stdoutLineBuffer.trim();
+          stdoutLineBuffer = "";
+          if (trailing) writeNDJSONLine(trailing);
+        };
+        child.stdout.on("data", onStdoutData);
+        child.stdout.once("end", onStdoutEnd);
+        // 长时运行期间每 20s 输出一次完整 NDJSON 心跳行，保活代理/NAT 连接并供后端识别对端僵死。
+        heartbeatTimer = setInterval(() => {
+          writeNDJSONLine('{"event":"heartbeat"}');
+        }, 20_000);
+        heartbeatTimer.unref?.();
+        // Forward stderr via a data listener rather than pipe() so >10 concurrent sessions
+        // do not attach listeners to process.stderr and trigger MaxListenersExceededWarning.
         onStderrData = chunk => { process.stderr.write(chunk); };
         child.stderr.on("data", onStderrData);
         const payload = body;
         body = null;
         child.stdin.end(payload);
         const result = await exited;
+        if (stdoutLineBuffer.trim()) {
+          writeNDJSONLine(stdoutLineBuffer.trim());
+          stdoutLineBuffer = "";
+        }
         if (childError) throw childError;
         if (result.code !== 0 && !signal.aborted && !sawRuntimeError) throw new Error(`Agent runtime exited ${result.exitSignal || `with code ${result.code}`}`);
         if (!response.destroyed) response.end();
       } finally {
+        clearInterval(heartbeatTimer);
+        if (onResponseDrain) response.off("drain", onResponseDrain);
+        if (child && onStdoutData) child.stdout.off("data", onStdoutData);
+        if (child && onStdoutEnd) child.stdout.off("end", onStdoutEnd);
         signal.removeEventListener("abort", stop);
         clearTimeout(runTimer);
       }
@@ -353,7 +397,6 @@ export async function createAgentServer(options = {}) {
       clearTimeout(runTimer);
       clearTimeout(exitGraceTimer);
       if (child) {
-        child.stdout.unpipe(response);
         if (onStderrData) child.stderr.off("data", onStderrData);
       }
       if (child && child.pid && exited && !exitSettled) {
@@ -370,7 +413,7 @@ export async function createAgentServer(options = {}) {
     }
   }
 
-  const server = createServer(async (request, response) => {
+  const handleRequest = async (request, response, sendContinue = false) => {
     request.pause();
     if (request.method === "GET" && request.url === "/healthz") {
       const accepting = gate.isAccepting();
@@ -386,9 +429,11 @@ export async function createAgentServer(options = {}) {
     requests.add(controller);
     const abort = () => controller.abort();
     response.once("close", abort);
+    request.socket?.once("close", abort);
     let release;
     try {
       if (request.method === "PUT" && request.url === "/v1/limit") {
+        if (sendContinue && !response.destroyed) response.writeContinue();
         const body = JSON.parse((await readBody(request, 1024, bodyTimeout, controller.signal)).toString("utf8"));
         const next = positiveInt(body.maxSessions, 0, 64);
         if (!next) throw new AdmissionError(400, "maxSessions must be an integer from 1 to 64");
@@ -399,8 +444,9 @@ export async function createAgentServer(options = {}) {
         return;
       }
       if (request.method !== "POST" || request.url !== "/v1/runs") throw new AdmissionError(404, "not found");
-      // A queued request holds only the bounded HTTP stream, never a 32 MiB body.
+      // 仅在获取并发槽位后再响应 100 Continue 接收大请求体，避免排队期间接收缓冲打满触发 uv_read_stop 掩盖客户端断连。
       release = await gate.acquire(controller.signal);
+      if (sendContinue && !response.destroyed) response.writeContinue();
       let body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
       validateRunRequestBody(body, allowedBridgeHosts);
       const execution = execute(body, response, controller.signal);
@@ -413,8 +459,15 @@ export async function createAgentServer(options = {}) {
     } finally {
       release?.();
       response.off("close", abort);
+      request.socket?.off("close", abort);
       requests.delete(controller);
     }
+  };
+  const server = createServer((request, response) => {
+    void handleRequest(request, response, false);
+  });
+  server.on("checkContinue", (request, response) => {
+    void handleRequest(request, response, true);
   });
   // Reading an admitted body has its own deadline; queued bodies remain paused.
   server.requestTimeout = 0;

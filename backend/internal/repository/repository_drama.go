@@ -769,6 +769,25 @@ func (r *Repository) DramaJobsByStatus(projectID string, statuses ...string) ([]
 	return jobs, err
 }
 
+// RecoverableFailedDramaJobs 只返回仍在恢复窗口内且关联任务带有媒体检查点的失败作业，
+// 避免调度热循环全量扫描项目历史上所有已失败作业与任务记录。
+func (r *Repository) RecoverableFailedDramaJobs(projectID string, since time.Time) ([]model.DramaJob, error) {
+	var jobs []model.DramaJob
+	err := r.db.Table("drama_jobs").
+		Select("drama_jobs.*").
+		Joins("JOIN tasks ON tasks.id = drama_jobs.task_id").
+		Where(
+			"drama_jobs.project_id = ? AND drama_jobs.status = ? AND drama_jobs.updated_at > ? AND drama_jobs.task_id <> '' AND tasks.status = ? AND tasks.media_recovery_json IS NOT NULL AND tasks.media_recovery_json <> ''",
+			projectID,
+			model.DramaJobFailed,
+			since,
+			model.TaskStatusFailed,
+		).
+		Order("drama_jobs.priority desc, drama_jobs.created_at asc").
+		Find(&jobs).Error
+	return jobs, err
+}
+
 func (r *Repository) ActiveDramaEpisodeJobs(projectID, episodeID string, limit int) ([]model.DramaJob, error) {
 	var jobs []model.DramaJob
 	err := r.db.Where("project_id = ? AND episode_id = ? AND status IN ?", projectID, episodeID, []string{model.DramaJobQueued, model.DramaJobRunning}).Order("priority desc, created_at asc").Limit(limit).Find(&jobs).Error

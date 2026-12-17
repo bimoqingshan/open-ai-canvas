@@ -53,8 +53,12 @@ func (s *Service) beginTaskRouteAttempt(task *model.Task) (*model.RouteAttempt, 
 			if existing.ProviderRequestID != "" || task.ProviderRequestID != "" {
 				if task.ProviderRequestID == "" {
 					task.ProviderRequestID = existing.ProviderRequestID
-					if err := s.repo.UpdateTaskProviderState(task.ID, task.ProviderRequestID, task.PollStage, task.NextPollAt); err != nil {
+					applied, err := s.repo.UpdateTaskProviderStateIfRunning(task.ID, task.LeaseOwner, task.ProviderRequestID, task.PollStage, task.NextPollAt)
+					if err != nil {
 						return nil, err
+					}
+					if !applied {
+						return nil, repository.ErrTaskStateConflict
 					}
 				}
 				return existing, nil
@@ -64,8 +68,12 @@ func (s *Service) beginTaskRouteAttempt(task *model.Task) (*model.RouteAttempt, 
 			if existing.ProviderRequestID != "" || task.ProviderRequestID != "" {
 				if task.ProviderRequestID == "" {
 					task.ProviderRequestID = existing.ProviderRequestID
-					if err := s.repo.UpdateTaskProviderState(task.ID, task.ProviderRequestID, task.PollStage, task.NextPollAt); err != nil {
+					applied, err := s.repo.UpdateTaskProviderStateIfRunning(task.ID, task.LeaseOwner, task.ProviderRequestID, task.PollStage, task.NextPollAt)
+					if err != nil {
 						return nil, err
+					}
+					if !applied {
+						return nil, repository.ErrTaskStateConflict
 					}
 				}
 				existing.DispatchState = "accepted"
@@ -302,7 +310,7 @@ func (s *Service) switchTaskToNextRoute(task *model.Task, attempts []model.Route
 		if loadErr != nil {
 			return nil, loadErr
 		}
-		replacement, err = s.newBillingOrderWithPriceTierAt(current.CreatedAt, actorID, task.ID, "route-switch:"+task.ID+":"+selected.Route.ID, selected.ChannelModel.ChannelID, selected.ChannelModel.ModelKey, capability, taskBillingScene(task), requestedBillingQuantity(capability, config), s.estimateTaskBilling(actorID, nextInput, capability), strings.TrimSpace(priceTierID), intent)
+		replacement, err = s.newBillingOrderWithPriceTierAt(current.CreatedAt, actorID, task.ID, "route-switch:"+task.ID+":"+selected.Route.ID, selected.ChannelModel.ChannelID, selected.ChannelModel.ModelKey, capability, taskBillingScene(task), requestedBillingQuantity(capability, config), s.estimateTaskBilling(task.UserID, nextInput, capability), strings.TrimSpace(priceTierID), intent)
 		if err != nil {
 			return nil, err
 		}

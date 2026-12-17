@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { BookOpenCheck, FileText, Image as ImageIcon, Music2, Pencil, Video } from "lucide-react";
 
 import type { CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { CachedResourceImage } from "@/components/cached-resource-image";
-import { canvasRichTextHTML } from "@/lib/canvas/canvas-rich-text";
+import { canvasRichTextHTML } from "@/lib/canvas/canvas-rich-text-html";
 import { isMarkdownText } from "@/lib/canvas/canvas-text-format";
 import { canvasTextFontSize } from "@/lib/canvas/canvas-text-scale";
 import { loadCanvasDrawingPreview } from "@/lib/canvas/canvas-drawing-storage";
@@ -20,7 +20,8 @@ import { ART_CRITIQUE_NODE_TYPE } from "@/lib/art-critique/contracts";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { CanvasVideoPreviewImage } from "./canvas-video-preview-image";
 import { CanvasFileUploadContent } from "./canvas-file-upload-content";
-import { MarkdownTextPreview } from "./canvas-markdown-text-preview";
+
+const MarkdownTextPreview = lazy(() => import("./canvas-markdown-text-preview").then((module) => ({ default: module.MarkdownTextPreview })));
 import { ColorGradeNodeContent } from "./nodes/color-grade-node";
 import { PanoramaNodeContent } from "./nodes/panorama-node";
 import { ArtCritiqueNodeContent } from "./nodes/ai-art-critique-node";
@@ -289,7 +290,15 @@ function TextContent({ node, theme, isEditingContent, contentReadOnly, textareaR
                     onWheel={(event) => event.stopPropagation()}
                 />
             ) : markdown ? (
-                <MarkdownTextPreview node={node} theme={theme} />
+                <Suspense
+                    fallback={
+                        <div className="thin-scrollbar block h-full w-full touch-none select-text overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-4 pb-4 pt-0 font-mono" style={textStyle}>
+                            {textContent}
+                        </div>
+                    }
+                >
+                    <MarkdownTextPreview node={node} theme={theme} />
+                </Suspense>
             ) : richTextHTML ? (
                 <div
                     className="thin-scrollbar block h-full w-full touch-none select-text overflow-y-auto break-words bg-transparent px-4 pb-4 font-mono [&_a]:underline [&_blockquote]:my-2 [&_blockquote]:rounded-md [&_blockquote]:bg-foreground/5 [&_blockquote]:px-3 [&_blockquote]:py-2 [&_blockquote]:opacity-70 [&_code]:rounded [&_code]:bg-black/6 [&_code]:px-1 dark:[&_code]:bg-white/8 [&_h1]:my-2 [&_h1]:text-[1.55em] [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-[1.3em] [&_h2]:font-semibold [&_h3]:my-2 [&_h3]:text-[1.12em] [&_h3]:font-semibold [&_hr]:my-3 [&_li]:my-0.5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-black/90 [&_pre]:p-2 [&_pre]:text-white [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5"

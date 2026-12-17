@@ -175,7 +175,7 @@ func cloudAgentHandleCanvasPreflight(repo *repository.Repository, userID string,
 		}
 		remaining := int64(math.Floor(budget.MaxCredits * float64(CreditScale)))
 		for _, order := range orders {
-			remaining -= order.AmountMicrocredits
+			remaining -= cloudAgentOrderBudgetMicrocredits(order)
 		}
 		result["estimatedCredits"] = cloudAgentCreditsLabel(total)
 		result["remainingCredits"] = cloudAgentCreditsLabel(remaining)

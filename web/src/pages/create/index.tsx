@@ -16,7 +16,7 @@ import { useGenerationBatchLimit } from "@/lib/generation-batch-limit";
 import { isGenerationCostUncertainError } from "@/lib/canvas/canvas-generation-batch";
 import { imageParameterRequest } from "@/lib/image-parameters";
 import { creationResultAssetIds, creationResultStorageKeysForMessage } from "@/lib/canvas/canvas-asset-handoff";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { getActiveUserScope, scopedStorageKey } from "@/lib/user-scope";
 import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
 import { continueCreationConversationOnCanvas } from "@/services/creation-canvas-conversation";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
@@ -117,7 +117,8 @@ const TEXT_THINKING_LEVELS_PREF_KEY = "creation.composer.text-thinking-levels";
 
 function readThinkingLevelPrefs(): Record<string, ThinkingLevel> {
     try {
-        const parsed = JSON.parse(window.localStorage.getItem(TEXT_THINKING_LEVELS_PREF_KEY) || "{}") as Record<string, unknown>;
+        const raw = window.localStorage.getItem(scopedStorageKey(TEXT_THINKING_LEVELS_PREF_KEY)) ?? window.localStorage.getItem(TEXT_THINKING_LEVELS_PREF_KEY);
+        const parsed = JSON.parse(raw || "{}") as Record<string, unknown>;
         return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, ThinkingLevel] => isThinkingLevel(entry[1])));
     } catch {
         return {};
@@ -126,7 +127,7 @@ function readThinkingLevelPrefs(): Record<string, ThinkingLevel> {
 
 function writeThinkingLevelPrefs(value: Record<string, ThinkingLevel>) {
     try {
-        window.localStorage.setItem(TEXT_THINKING_LEVELS_PREF_KEY, JSON.stringify(value));
+        window.localStorage.setItem(scopedStorageKey(TEXT_THINKING_LEVELS_PREF_KEY), JSON.stringify(value));
     } catch {
         // 存储不可用：仅当前会话生效
     }
@@ -134,7 +135,7 @@ function writeThinkingLevelPrefs(value: Record<string, ThinkingLevel>) {
 
 function readComposerPref(key: string, fallback: boolean): boolean {
     try {
-        const stored = window.localStorage.getItem(key);
+        const stored = window.localStorage.getItem(scopedStorageKey(key)) ?? window.localStorage.getItem(key);
         return stored === null ? fallback : stored === "1";
     } catch {
         return fallback;
@@ -142,7 +143,7 @@ function readComposerPref(key: string, fallback: boolean): boolean {
 }
 function writeComposerPref(key: string, value: boolean) {
     try {
-        window.localStorage.setItem(key, value ? "1" : "0");
+        window.localStorage.setItem(scopedStorageKey(key), value ? "1" : "0");
     } catch {
         // 存储不可用（隐私模式/禁用）：仅当前会话生效，忽略
     }
@@ -264,6 +265,10 @@ export default function CreatePage() {
     const [resultRefreshIds, setResultRefreshIds] = useState<ReadonlySet<string>>(() => new Set());
     const resultRefreshControllersRef = useRef(new Set<AbortController>());
     const [composerPreferencesInitialized, setComposerPreferencesInitialized] = useState(false);
+    const composerPrefScopeRef = useRef(activeConversationScope);
+    const skipNextStreamingPrefWriteRef = useRef(false);
+    const textStreamingRef = useRef(textStreaming);
+    textStreamingRef.current = textStreaming;
     promptRef.current = prompt;
     attachmentsRef.current = attachments;
 
@@ -369,6 +374,20 @@ export default function CreatePage() {
     };
 
     useEffect(() => {
+        if (composerPrefScopeRef.current === activeConversationScope) return;
+        composerPrefScopeRef.current = activeConversationScope;
+        const nextStreaming = readComposerPref(TEXT_STREAMING_PREF_KEY, true);
+        skipNextStreamingPrefWriteRef.current = nextStreaming !== textStreamingRef.current;
+        setTextStreaming(nextStreaming);
+        setTextThinkingPrefs(readThinkingLevelPrefs());
+        setComposerPreferencesInitialized(false);
+    }, [activeConversationScope]);
+
+    useEffect(() => {
+        if (skipNextStreamingPrefWriteRef.current) {
+            skipNextStreamingPrefWriteRef.current = false;
+            return;
+        }
         writeComposerPref(TEXT_STREAMING_PREF_KEY, textStreaming);
     }, [textStreaming]);
     useEffect(() => {

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { AGENT_PANEL_DOCK_KEY, restoreAgentPanelDock, type AgentPanelDockPreference } from "@/lib/canvas/agent-panel-dock";
+import { scopedStorageKey } from "@/lib/user-scope";
 import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import type { CloudAgentMessagePresentation } from "@/services/cloud-agent-conversations";
@@ -79,7 +80,7 @@ type GlobalAgentStore = {
 
 function readDockPreference() {
     try {
-        return restoreAgentPanelDock(typeof localStorage === "undefined" ? null : localStorage.getItem(AGENT_PANEL_DOCK_KEY));
+        return restoreAgentPanelDock(typeof localStorage === "undefined" ? null : localStorage.getItem(scopedStorageKey(AGENT_PANEL_DOCK_KEY)));
     } catch (error) {
         console.warn("Agent 停靠偏好无法读取", error);
         return restoreAgentPanelDock(null);
@@ -126,10 +127,11 @@ let prefillSequence = 0;
 // 拖动调宽时每帧都会更新，合并后再写本地存储。
 function persistDockPreference(dock: AgentPanelDockPreference) {
     if (typeof localStorage === "undefined") return;
+    const key = scopedStorageKey(AGENT_PANEL_DOCK_KEY);
     clearTimeout(persistDockTimer);
     persistDockTimer = setTimeout(() => {
         try {
-            localStorage.setItem(AGENT_PANEL_DOCK_KEY, JSON.stringify(dock));
+            localStorage.setItem(key, JSON.stringify(dock));
         } catch (error) {
             console.warn("Agent 停靠偏好无法保存", error);
         }
@@ -184,5 +186,9 @@ export const useGlobalAgentStore = create<GlobalAgentStore>()((set, get) => ({
         set({ dock });
         persistDockPreference(dock);
     },
-    reset: () => set({ open: false, canvas: null, page: null, pageActivity: null, prefillRequest: null }),
+    reset: () => {
+        clearTimeout(persistDockTimer);
+        persistDockTimer = undefined;
+        set({ open: false, canvas: null, page: null, pageActivity: null, prefillRequest: null, dock: readDockPreference() });
+    },
 }));

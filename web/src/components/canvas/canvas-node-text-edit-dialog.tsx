@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, Modal, Spin } from "antd";
 import { FileText, RefreshCw, ScanText, X, Check } from "lucide-react";
 
@@ -9,50 +9,47 @@ import { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type Canvas
 
 export { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type CanvasImageTextLine };
 
-export function CanvasNodeTextEditDialog({
-    dataUrl,
-    open,
-    onClose,
-    onDetect,
-    onConfirm,
-}: {
-    dataUrl: string;
-    open: boolean;
-    onClose: () => void;
-    onDetect: () => Promise<CanvasImageTextLine[]>;
-    onConfirm: (payload: CanvasImageTextEditPayload) => void;
-}) {
+export function CanvasNodeTextEditDialog({ dataUrl, open, onClose, onDetect, onConfirm }: { dataUrl: string; open: boolean; onClose: () => void; onDetect: () => Promise<CanvasImageTextLine[]>; onConfirm: (payload: CanvasImageTextEditPayload) => void }) {
     const config = useEffectiveConfig();
     const [lines, setLines] = useState<CanvasImageTextLine[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
     // 是否已经发起过识别：打开弹窗只展示说明，用户点击后才调用计费的文字模型。
     const [requested, setRequested] = useState(false);
+    const requestSeqRef = useRef(0);
     const model = canvasTextDetectionModel(config);
     const modelName = model ? modelDisplayName(config, model) : "";
     const priceLabel = canvasTextDetectionPriceLabel(config, model);
     const supportError = canvasTextDetectionSupportError(config, model);
 
     const detect = async () => {
+        if (loading) return;
+        const seq = ++requestSeqRef.current;
         setRequested(true);
         setLoading(true);
         setError("");
         try {
             const detected = await onDetect();
+            if (seq !== requestSeqRef.current) return;
             setLines(detected.map((line) => ({ ...line, text: line.text || line.original })));
         } catch (reason) {
+            if (seq !== requestSeqRef.current) return;
             setError(reason instanceof Error ? reason.message : "文字识别失败");
         } finally {
-            setLoading(false);
+            if (seq === requestSeqRef.current) setLoading(false);
         }
     };
 
     useEffect(() => {
+        requestSeqRef.current += 1;
         if (!open) return;
         setLines([]);
         setError("");
         setLoading(false);
         setRequested(false);
+        return () => {
+            requestSeqRef.current += 1;
+        };
     }, [dataUrl, open]);
 
     const changed = lines.some((line) => line.text.trim() && line.text !== line.original);

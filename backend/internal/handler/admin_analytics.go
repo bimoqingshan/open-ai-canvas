@@ -56,7 +56,7 @@ func RegisterAdminAnalyticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		data, err := svc.AdminAnalyticsCSV(user, analyticsQuery(c))
+		data, err := svc.AdminAnalyticsCSVContext(c.Request.Context(), user, analyticsQuery(c))
 		if err != nil {
 			failService(c, err)
 			return

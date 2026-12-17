@@ -214,13 +214,17 @@ func putS3Object(ctx context.Context, setting Settings, objectKey string, mimeTy
 	if reader, ok := body.(io.ReadSeeker); ok {
 		seekable = reader
 	} else {
-		limit := maxBufferedUploadSize(setting) + 1
+		maxAllowed := maxBufferedUploadSize(setting)
+		limit := maxAllowed + 1
 		if size >= 0 && size < limit {
 			limit = size + 1
 		}
 		data, readErr := io.ReadAll(io.LimitReader(body, limit))
 		if readErr != nil {
 			return "", readErr
+		}
+		if int64(len(data)) > maxAllowed {
+			return "", fmt.Errorf("%s 上传内容超过允许的缓冲上限 %d bytes", s3ServiceName(setting), maxAllowed)
 		}
 		if size >= 0 && int64(len(data)) != size {
 			return "", fmt.Errorf("%s 上传内容长度与资源记录不一致", s3ServiceName(setting))

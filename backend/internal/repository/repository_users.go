@@ -190,7 +190,7 @@ func (r *Repository) ResetUserPasswordWithEmailVerification(userID string, email
 			return err
 		}
 		codeResult := tx.Model(&model.EmailVerificationCode{}).
-			Where("id = ? AND email = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?", verificationCodeID, email, purpose, usedAt).
+			Where("id = ? AND email = ? AND purpose = ? AND used_at IS NULL AND expires_at > ? AND attempts <= 5", verificationCodeID, email, purpose, usedAt).
 			Update("used_at", usedAt)
 		if codeResult.Error != nil {
 			return codeResult.Error

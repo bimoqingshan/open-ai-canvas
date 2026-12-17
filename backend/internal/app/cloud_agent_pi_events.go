@@ -2,8 +2,8 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -13,27 +13,12 @@ import (
 
 // handleMessageStart 处理消息开始事件
 func (s *Service) handleMessageStart(userID, runID string, data map[string]any) (any, error) {
-	// 记录消息开始
 	slog.Debug("agent message_start", "run", runID)
-
-	// 更新运行状态
-	run, err := s.repo.CloudAgent(userID, runID)
-	if err != nil {
+	if err := s.mutateCloudAgentRuntimeState(userID, runID, func(fresh *cloudAgentRuntime) {
+		fresh.IsGenerating = true
+	}); err != nil {
 		return nil, err
 	}
-
-	state, err := cloudAgentDecode(run)
-	if err != nil {
-		return nil, err
-	}
-
-	// 标记正在生成响应
-	state.IsGenerating = true
-
-	if err := s.saveCloudAgentRuntimeState(userID, runID, &state); err != nil {
-		return nil, err
-	}
-
 	return map[string]any{"ok": true}, nil
 }
 
@@ -61,7 +46,6 @@ func (s *Service) handleMessageEnd(userID, runID string, data map[string]any) (a
 	// 检查消息角色，防止将用户消息误认为助手消息
 	role, _ := data["role"].(string)
 	if role == "user" {
-		// 这是用户消息结束，不是助手响应，直接返回
 		slog.Debug("agent message_end ignored", "run", runID, "role", "user")
 		return map[string]any{"ok": true, "ignored": true, "reason": "user message"}, nil
 	}
@@ -69,33 +53,20 @@ func (s *Service) handleMessageEnd(userID, runID string, data map[string]any) (a
 	// 只处理助手消息结束
 	if role != "assistant" {
 		slog.Debug("agent message_end ignored", "run", runID, "role", role)
-		return map[string]any{"ok": true, "ignored": true, "reason": fmt.Sprintf("non-assistant role: %s", role)}, nil
+		return map[string]any{"ok": true, "ignored": true, "reason": "non-assistant role: " + role}, nil
 	}
 
-	// 更新运行状态
-	run, err := s.repo.CloudAgent(userID, runID)
-	if err != nil {
+	var count int
+	if err := s.mutateCloudAgentRuntimeState(userID, runID, func(fresh *cloudAgentRuntime) {
+		fresh.IsGenerating = false
+		fresh.PiAssistantResponses++
+		count = fresh.PiAssistantResponses
+	}); err != nil {
 		return nil, err
 	}
 
-	state, err := cloudAgentDecode(run)
-	if err != nil {
-		return nil, err
-	}
-
-	// 标记生成完成
-	state.IsGenerating = false
-
-	// 计数真实的助手响应
-	state.PiAssistantResponses++
-
-	slog.Debug("agent assistant response completed", "run", runID, "count", state.PiAssistantResponses)
-
-	if err := s.saveCloudAgentRuntimeState(userID, runID, &state); err != nil {
-		return nil, err
-	}
-
-	return map[string]any{"ok": true, "assistantResponses": state.PiAssistantResponses}, nil
+	slog.Debug("agent assistant response completed", "run", runID, "count", count)
+	return map[string]any{"ok": true, "assistantResponses": count}, nil
 }
 
 // handleError 处理错误事件
@@ -103,46 +74,39 @@ func (s *Service) handleError(userID, runID string, data map[string]any) (any, e
 	errorMsg, _ := data["error"].(string)
 	slog.Warn("agent runtime error", "run", runID, "error", errorMsg)
 
-	// 更新运行状态为失败
-	run, err := s.repo.CloudAgent(userID, runID)
-	if err != nil {
-		return nil, err
-	}
-
-	state, err := cloudAgentDecode(run)
-	if err != nil {
-		return nil, err
-	}
-
-	state.IsGenerating = false
-	state.LastError = errorMsg
-
-	if err := s.saveCloudAgentRuntimeState(userID, runID, &state); err != nil {
+	if err := s.mutateCloudAgentRuntimeState(userID, runID, func(fresh *cloudAgentRuntime) {
+		fresh.IsGenerating = false
+		fresh.LastError = errorMsg
+	}); err != nil {
 		return nil, err
 	}
 
 	return map[string]any{"ok": true}, nil
 }
 
-// saveCloudAgentRuntimeState persists only the Pi control fields changed by an
-// event handler, merging them into the latest revision before checkpointing.
-func (s *Service) saveCloudAgentRuntimeState(userID, runID string, state *cloudAgentRuntime) error {
-	if state == nil {
-		return fmt.Errorf("missing Agent runtime state")
-	}
-	for attempt := 0; attempt < 4; attempt++ {
+// mutateCloudAgentRuntimeState 在最新检查点事务内原子修改指定控制字段，
+// 跳过已终态运行并带退避重试，避免流式并发改写 revision 时覆盖 LastError 或丢失响应计数。
+func (s *Service) mutateCloudAgentRuntimeState(userID, runID string, mutate func(*cloudAgentRuntime)) error {
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		}
 		run, err := s.repo.CloudAgent(userID, runID)
 		if err != nil {
 			return err
 		}
+		if cloudAgentRunTerminal(run.Status) {
+			return nil
+		}
 		err = s.repo.MutateCloudAgent(userID, runID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+			if cloudAgentRunTerminal(current.Status) {
+				return nil
+			}
 			fresh, err := cloudAgentDecode(current)
 			if err != nil {
 				return err
 			}
-			fresh.IsGenerating = state.IsGenerating
-			fresh.LastError = state.LastError
-			fresh.PiAssistantResponses = state.PiAssistantResponses
+			mutate(&fresh)
 			return cloudAgentSave(current, &fresh)
 		})
 		if !errors.Is(err, repository.ErrCreationConflict) {
@@ -153,12 +117,21 @@ func (s *Service) saveCloudAgentRuntimeState(userID, runID string, state *cloudA
 }
 
 func (s *Service) broadcastAgentEvent(userID, runID, kind string, payload map[string]any) error {
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		}
 		run, err := s.repo.CloudAgent(userID, runID)
 		if err != nil {
 			return err
 		}
+		if cloudAgentRunTerminal(run.Status) {
+			return nil
+		}
 		err = s.repo.MutateCloudAgent(userID, runID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+			if cloudAgentRunTerminal(current.Status) {
+				return nil
+			}
 			state, err := cloudAgentDecode(current)
 			if err != nil {
 				return err

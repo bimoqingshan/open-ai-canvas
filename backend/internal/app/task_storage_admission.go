@@ -52,7 +52,7 @@ func (s *Service) requireStoredFileCapacityWhileLocked(userID string, taskType s
 		return err
 	}
 
-	usage, err := s.repo.UserStructuredStorageUsage(userID)
+	usage, err := s.cachedStructuredStorageUsage(s.repo, userID, 0, policy.Resource)
 	if err != nil {
 		return err
 	}

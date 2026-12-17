@@ -374,18 +374,51 @@ function isAiConfigReady(config: AiConfig, model: string) {
     return Boolean(model.trim() && channel.baseUrl.trim() && channel.apiKey.trim());
 }
 
+type PersistedModelSelection = Partial<Pick<AiConfig, "model" | "imageModel" | "videoModel" | "textModel" | "audioModel">>;
+let pendingPersistedModelSelection: PersistedModelSelection | null = null;
+
+export function clearPendingPersistedModelSelection() {
+    pendingPersistedModelSelection = null;
+}
+
+function sanitizeConfigForPersistence(config: AiConfig): Partial<AiConfig> {
+    // 系统模型目录（含大量 SKU 价格档位、能力约束）由 /model-catalog 在每次会话启动时实时下发，
+    // 不应重复序列化进 localStorage 撑爆 5MB 配额或阻塞主线程；仅持久化用户自定义渠道与偏好。
+    // 若系统目录尚未到达，叠加保留尚未恢复的系统模型选择，避免中间其他字段更新把已选系统模型冲刷成空或自定义渠道兜底值。
+    const userChannels = (config.channels || []).filter((channel) => channel.scope !== "system");
+    const { models: _m, imageModels: _im, videoModels: _vm, textModels: _tm, audioModels: _am, ...rest } = config;
+    const pending = pendingPersistedModelSelection;
+    return {
+        ...rest,
+        ...(pending?.model ? { model: pending.model } : {}),
+        ...(pending?.imageModel ? { imageModel: pending.imageModel } : {}),
+        ...(pending?.videoModel ? { videoModel: pending.videoModel } : {}),
+        ...(pending?.textModel ? { textModel: pending.textModel } : {}),
+        ...(pending?.audioModel ? { audioModel: pending.audioModel } : {}),
+        channels: userChannels,
+    };
+}
+
 export const useConfigStore = create<ConfigStore>()(
     persist(
         (set) => ({
             config: defaultConfig,
             updateConfig: (key, value) =>
-                set((state) => ({
-                    config: {
-                        ...state.config,
-                        [key]: value,
-                    },
-                })),
-            replaceConfig: (config) => set({ config }),
+                set((state) => {
+                    if (pendingPersistedModelSelection && (key === "model" || key === "imageModel" || key === "videoModel" || key === "textModel" || key === "audioModel")) {
+                        delete pendingPersistedModelSelection[key as keyof PersistedModelSelection];
+                    }
+                    return {
+                        config: {
+                            ...state.config,
+                            [key]: value,
+                        },
+                    };
+                }),
+            replaceConfig: (config) => {
+                pendingPersistedModelSelection = null;
+                set({ config });
+            },
             mergeSystemChannels: (channels) =>
                 set((state) => {
                     const systemChannels = channels.map((channel, index) =>
@@ -398,19 +431,55 @@ export const useConfigStore = create<ConfigStore>()(
                         }),
                     );
                     const userChannels = state.config.channels.filter((channel) => channel.scope !== "system");
-                    return normalizeConfigSnapshot({ config: { ...state.config, channels: [...systemChannels, ...userChannels] } });
+                    const restoredSelection = pendingPersistedModelSelection;
+                    if (systemChannels.length > 0) {
+                        pendingPersistedModelSelection = null;
+                    }
+                    const baseConfig: AiConfig =
+                        restoredSelection && systemChannels.length > 0
+                            ? {
+                                  ...state.config,
+                                  // 用户未手动改选前，优先恢复持久化时选中的系统模型，避免首次 rehydrate 填入的自定义渠道首项把系统模型顶掉。
+                                  model: restoredSelection.model || state.config.model || "",
+                                  imageModel: restoredSelection.imageModel || state.config.imageModel || "",
+                                  videoModel: restoredSelection.videoModel || state.config.videoModel || "",
+                                  textModel: restoredSelection.textModel || state.config.textModel || "",
+                                  audioModel: restoredSelection.audioModel || state.config.audioModel || "",
+                              }
+                            : state.config;
+                    return normalizeConfigSnapshot({ config: { ...baseConfig, channels: [...systemChannels, ...userChannels] } });
                 }),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
         }),
         {
             name: CONFIG_STORE_KEY,
             storage: createJSONStorage(() => scopedLocalStorage),
-            partialize: (state) => ({ config: state.config }),
+            partialize: (state) => ({ config: sanitizeConfigForPersistence(state.config) as AiConfig }),
             merge: (persisted, current) => {
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
+                const persistedConfig = persistedState.config;
+                const currentSystemChannels = (current.config.channels || []).filter((channel) => channel.scope === "system");
+                const persistedChannels = Array.isArray(persistedConfig?.channels) ? persistedConfig.channels.filter((channel) => channel.scope !== "system") : undefined;
+                if (persistedConfig && currentSystemChannels.length === 0) {
+                    pendingPersistedModelSelection = {
+                        model: persistedConfig.model,
+                        imageModel: persistedConfig.imageModel,
+                        videoModel: persistedConfig.videoModel,
+                        textModel: persistedConfig.textModel,
+                        audioModel: persistedConfig.audioModel,
+                    };
+                } else {
+                    pendingPersistedModelSelection = null;
+                }
+                const mergedConfig: Partial<AiConfig> | undefined = persistedConfig
+                    ? {
+                          ...persistedConfig,
+                          ...(persistedChannels !== undefined || currentSystemChannels.length > 0 ? { channels: [...currentSystemChannels, ...(persistedChannels || [])] } : {}),
+                      }
+                    : undefined;
                 return {
                     ...current,
-                    ...normalizeConfigSnapshot({ config: persistedState.config }),
+                    ...normalizeConfigSnapshot({ config: mergedConfig }),
                 };
             },
         },
@@ -551,6 +620,12 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
         enabled: channel?.enabled !== false,
         hasApiKey: channel?.hasApiKey,
         hasSecretKey: channel?.hasSecretKey,
+        ...(channel?.proxyUrl ? { proxyUrl: channel.proxyUrl } : {}),
+        ...(channel?.mediaTransport ? { mediaTransport: channel.mediaTransport } : {}),
+        ...(channel?.catalogProviderId ? { catalogProviderId: channel.catalogProviderId } : {}),
+        ...(channel?.capabilities ? { capabilities: [...channel.capabilities] } : {}),
+        ...(channel?.concurrencyLimit !== undefined ? { concurrencyLimit: channel.concurrencyLimit } : {}),
+        ...(channel?.modelAliases ? { modelAliases: { ...channel.modelAliases } } : {}),
         modelCosts: channel?.modelCosts?.map((item) => ({ ...item, protocol: normalizeModelProtocol(item.protocol) })),
     };
 }

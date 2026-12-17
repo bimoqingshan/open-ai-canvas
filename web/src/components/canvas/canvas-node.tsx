@@ -40,6 +40,7 @@ import { canvasConnectionTilt } from "@/lib/canvas/canvas-connection-tilt";
 import { CANVAS_SCREEN_CONTROL_SCALE, registerCanvasScreenControl } from "@/lib/canvas/canvas-live-viewport";
 import { storyboardMinNodeHeight } from "@/lib/canvas/canvas-storyboard-layout";
 import { currentMediaVersion, hasMediaVersionHistory } from "@/lib/canvas/canvas-media-versions";
+import { canvasImagePreviewVariant, canvasMediaPreviewVariant } from "@/lib/canvas/canvas-media-preview";
 import { resourceStorageLabel, resourceStorageLocation, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeTypeId, type Position } from "@/types/canvas";
@@ -91,6 +92,8 @@ type CanvasNodeProps = {
     onHoverEnd: (nodeId: string) => void;
     onConnectStart: (event: React.PointerEvent, nodeId: string, handleType: "source" | "target", handleId?: string, anchorRatio?: number) => void;
     onResize: (nodeId: string, width: number, height: number, position?: Position) => void;
+    onResizeStart?: () => void;
+    onResizeEnd?: () => void;
     onTitleChange?: (nodeId: string, title: string) => void;
     onContentChange: (nodeId: string, content: string) => void;
     onToggleBatch?: (nodeId: string) => void;
@@ -142,6 +145,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onHoverEnd,
     onConnectStart,
     onResize,
+    onResizeStart,
+    onResizeEnd,
     onTitleChange,
     onContentChange,
     onToggleBatch,
@@ -187,7 +192,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const nodeRef = useRef<HTMLDivElement>(null);
     const shellRef = useRef<HTMLDivElement>(null);
     const resizeMotion = useCanvasNodeResizeStyle(nodeRef, data, dragOffset);
-    const handleResizePointerDown = useCanvasNodeResize(data, scale, scriptMinHeight, onResize, readOnly);
+    const handleResizePointerDown = useCanvasNodeResize(data, scale, scriptMinHeight, onResize, readOnly, { onResizeStart, onResizeEnd });
     const generationStatus = data.metadata?.status;
     const generationRevealing = useGenerationReveal(generationStatus, disableMediaEffects);
     const statusShownInContent = canvasNodeRendersStatusContent(data, { isBatchRoot, isEditingContent, hasCustomRenderer: Boolean(renderNodeContent) });
@@ -407,9 +412,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                     />
                 </div>
 
-                {showChrome && data.type === CanvasNodeType.Text && data.metadata?.workflowKind !== "character" && !readOnly ? (
+                {showChrome && isSelected && data.type === CanvasNodeType.Text && data.metadata?.workflowKind !== "character" && !readOnly ? (
                     <div
-                        className={`absolute bottom-[10%] left-1/2 z-[var(--node-z-overlay)] -translate-x-1/2 motion-safe:transition motion-safe:duration-200 ${isSelected ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-3 opacity-0"}`}
+                        className="absolute bottom-[10%] left-1/2 z-[var(--node-z-overlay)] -translate-x-1/2 motion-safe:transition motion-safe:duration-200 translate-y-0 opacity-100"
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
                     >
@@ -436,8 +441,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                         {hasMediaContent && !readOnly ? <ResourceStorageBadge storageKey={data.metadata?.storageKey} active={isActive} theme={theme} /> : null}
                         {isBatchRoot ? <BatchToggleBadge count={batchCount} expanded={batchExpanded} theme={theme} onToggle={() => onToggleBatch?.(data.id)} /> : null}
                         {data.metadata?.imageLayerGroup && !readOnly ? <CanvasImageLayerControls node={data} /> : null}
-                        {isBatchChild && !data.metadata?.imageLayer && !data.metadata?.layerExtraction && !readOnly ? (
-                            <BatchPrimaryBadge visible={batchPrimary || hovered || isSelected} selected={batchPrimary} theme={theme} onSelect={() => onSetBatchPrimary?.(data)} />
+                        {isBatchChild && (batchPrimary || hovered || isSelected) && !data.metadata?.imageLayer && !data.metadata?.layerExtraction && !readOnly ? (
+                            <BatchPrimaryBadge visible selected={batchPrimary} theme={theme} onSelect={() => onSetBatchPrimary?.(data)} />
                         ) : null}
                         {dramaStale ? <DramaStaleBadge theme={theme} onRefresh={refreshFromDrama ? () => refreshFromDrama(data) : undefined} /> : null}
                         {showVersionBadge ? <MediaVersionBadge node={data} theme={theme} onOpen={() => openMediaVersions?.(data)} /> : null}
@@ -505,13 +510,30 @@ export const CanvasNode = React.memo(function CanvasNode({
     );
 }, areCanvasNodePropsEqual);
 
+function areCanvasNodeScalesEquivalent(previous: CanvasNodeProps, next: CanvasNodeProps) {
+    if (previous.scale === next.scale) return true;
+    // 选中节点需要精确 scale 支持角点缩放拖拽；未选中节点的外部标题/尺寸已通过 --canvas-live-scale CSS 变量同步，
+    // 仅在跨过外部标题显隐阈值、媒体缩略图/原图清晰度边界，或 preview LOD 档位变化时才需要触发 React 重渲染。
+    if (previous.isSelected || next.isSelected) return false;
+    if (previous.scale < NODE_EXTERNAL_HEADER_MIN_SCALE !== next.scale < NODE_EXTERNAL_HEADER_MIN_SCALE) return false;
+    if (next.data.type === CanvasNodeType.Image) {
+        const dpr = globalThis.devicePixelRatio || 1;
+        if (canvasImagePreviewVariant(next.data, previous.scale, dpr) !== canvasImagePreviewVariant(next.data, next.scale, dpr)) return false;
+    } else if (next.data.type === CanvasNodeType.Video) {
+        const dpr = globalThis.devicePixelRatio || 1;
+        if (canvasMediaPreviewVariant(next.data, previous.scale, dpr) !== canvasMediaPreviewVariant(next.data, next.scale, dpr)) return false;
+    }
+    if (next.renderLOD === "preview" && Math.round(previous.scale * 10) !== Math.round(next.scale * 10)) return false;
+    return true;
+}
+
 function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProps) {
     return (
         previous.data === next.data &&
         previous.renderLOD === next.renderLOD &&
         previous.dragOffset?.x === next.dragOffset?.x &&
         previous.dragOffset?.y === next.dragOffset?.y &&
-        previous.scale === next.scale &&
+        areCanvasNodeScalesEquivalent(previous, next) &&
         previous.isSelected === next.isSelected &&
         previous.mediaActive === next.mediaActive &&
         previous.isRelated === next.isRelated &&
@@ -546,6 +568,8 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.onHoverEnd === next.onHoverEnd &&
         previous.onConnectStart === next.onConnectStart &&
         previous.onResize === next.onResize &&
+        previous.onResizeStart === next.onResizeStart &&
+        previous.onResizeEnd === next.onResizeEnd &&
         previous.onTitleChange === next.onTitleChange &&
         previous.onContentChange === next.onContentChange &&
         previous.onToggleBatch === next.onToggleBatch &&
@@ -802,7 +826,7 @@ function NodeExternalHeader({
     if (scale < NODE_EXTERNAL_HEADER_MIN_SCALE && !editing) return null;
     const inverseScale = 1 / Math.max(scale, 0.05);
     const Icon = nodeTypeIcon(node);
-    const maxHeaderWidth = Math.min(240, node.width * scale);
+    const cssMaxHeaderWidth = "min(240px, calc(var(--canvas-node-width) * var(--canvas-live-scale, 1)))";
 
     return (
         <div
@@ -811,7 +835,7 @@ function NodeExternalHeader({
             style={
                 {
                     width: dimensionLabel ? "calc(var(--canvas-node-width) * var(--canvas-live-scale, 1))" : undefined,
-                    maxWidth: dimensionLabel ? undefined : maxHeaderWidth,
+                    maxWidth: dimensionLabel ? undefined : cssMaxHeaderWidth,
                     "--canvas-node-width": `${node.width}px`,
                     borderRadius: "var(--r-sm)",
                     background: "transparent",
@@ -824,7 +848,7 @@ function NodeExternalHeader({
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
-            <div className="flex min-w-0 items-center gap-1" style={{ maxWidth: maxHeaderWidth }}>
+            <div className="flex min-w-0 items-center gap-1" style={{ maxWidth: cssMaxHeaderWidth }}>
                 <Icon className="canvas-node-type-icon size-3 shrink-0" strokeWidth={1.8} />
                 {editing ? (
                     <input
@@ -934,6 +958,7 @@ function NodeStatusBadge({ status }: { status: "loading" | "success" | "error" }
 
 function ConnectionSideRail({ side, theme, visible, onPointerDown }: { side: "left" | "right"; theme: CanvasTheme; visible: boolean; onPointerDown: (event: React.PointerEvent, anchorRatio: number) => void }) {
     const handleRef = useRef<HTMLSpanElement>(null);
+    const boundsRef = useRef<DOMRect | null>(null);
     const [railHovered, setRailHovered] = useState(false);
     const railSize = 80;
     const handleSize = 20;
@@ -946,7 +971,8 @@ function ConnectionSideRail({ side, theme, visible, onPointerDown }: { side: "le
     }, [sideOffset]);
 
     const updateHandle = (event: React.PointerEvent<HTMLButtonElement>) => {
-        const bounds = event.currentTarget.getBoundingClientRect();
+        const bounds = boundsRef.current ?? event.currentTarget.getBoundingClientRect();
+        boundsRef.current = bounds;
         const width = Math.max(bounds.width, 1);
         const height = Math.max(bounds.height, 1);
         const followLimit = 30;
@@ -970,11 +996,16 @@ function ConnectionSideRail({ side, theme, visible, onPointerDown }: { side: "le
                 ...(side === "left" ? { right: "100%" } : { left: "100%" }),
             }}
             onPointerEnter={(event) => {
+                boundsRef.current = event.currentTarget.getBoundingClientRect();
                 setRailHovered(true);
                 updateHandle(event);
             }}
             onPointerMove={updateHandle}
+            onWheel={() => {
+                boundsRef.current = null;
+            }}
             onPointerLeave={() => {
+                boundsRef.current = null;
                 setRailHovered(false);
                 resetHandle();
             }}

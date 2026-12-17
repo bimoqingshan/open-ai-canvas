@@ -121,6 +121,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Reuse an existing commit image
         id: existing
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         env:
           IMAGE_REF: ${{ env.IMAGE }}:sha-${{ github.sha }}-${{ matrix.arch }}
         run: bash .github/scripts/resolve-image.sh "$IMAGE_REF"
@@ -148,7 +149,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
       - name: Record image digest
         env:
-          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
         shell: bash
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid image digest" >&2; exit 1; }
@@ -225,8 +226,9 @@ jobs:
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "../dist/open-ai-canvas-host-updater-linux-$arch" ./cmd/host-updater
           done
+          cp ../docker-compose.deploy.yml ../dist/docker-compose.deploy.yml
           cd ../dist
-          sha256sum open-ai-canvas-host-updater-linux-* > SHA256SUMS
+          sha256sum open-ai-canvas-host-updater-linux-* docker-compose.deploy.yml > SHA256SUMS
       - name: Prepare release notes
         shell: bash
         run: |

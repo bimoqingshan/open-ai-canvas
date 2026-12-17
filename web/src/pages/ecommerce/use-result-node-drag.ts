@@ -53,7 +53,7 @@ export function useResultNodeDrag({
             const point = saved.get(node.dataset.ecommerceImageId!);
             node.style.translate = point ? `${point.x}px ${point.y}px` : "";
         });
-    });
+    }, [content, positions]);
     useEffect(() => {
         const cancel = () => {
             const state = gesture.current;
@@ -161,7 +161,13 @@ export function useResultNodeDrag({
             const { dx, dy } = resolve(state, event.clientX, event.clientY, event.ctrlKey || event.metaKey);
             onCommit(state.nodes.map(({ id, x, y }) => ({ id, x: x + dx, y: y + dy })));
         }
-        if (state.target.hasPointerCapture(event.pointerId)) state.target.releasePointerCapture(event.pointerId);
+        if (state.target.hasPointerCapture(event.pointerId)) {
+            try {
+                state.target.releasePointerCapture(event.pointerId);
+            } catch {
+                // ignore if already released
+            }
+        }
     };
     return {
         onPointerDown: start,

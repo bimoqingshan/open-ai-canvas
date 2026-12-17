@@ -63,7 +63,14 @@ func (m *Manager) runSourceProbe(sources Sources) {
 	m.mu.Unlock()
 	m.recordProbeCheck(0, release.Version+" · "+sources.description(), nil)
 
-	composePath, err := m.prepareTargetCompose(release.Version, sources)
+	checksums, checksumErr := m.loadVerifiedReleaseChecksums(release.Version, sources)
+
+	var composePath string
+	if checksumErr != nil {
+		err = checksumErr
+	} else {
+		composePath, err = m.prepareTargetCompose(release.Version, sources, checksums)
+	}
 	if err == nil {
 		err = m.composeWithImages(composePath, release.Version, sources.images(m.config.Repository, release.Version), time.Minute, nil, "config", "--quiet")
 		_ = os.Remove(composePath)
@@ -71,8 +78,11 @@ func (m *Manager) runSourceProbe(sources Sources) {
 	m.recordProbeCheck(1, "目标版本文件可读取，docker compose config 通过", err)
 
 	asset := "open-ai-canvas-host-updater-linux-" + runtime.GOARCH
-	url := fmt.Sprintf("https://github.com/%s/releases/download/%s/SHA256SUMS", m.config.Repository, release.Version)
-	checksums, err := m.downloadReleaseAsset(url, 1<<20, sources)
+	err = checksumErr
+	if err == nil && len(checksums) == 0 {
+		url := fmt.Sprintf("https://github.com/%s/releases/download/%s/SHA256SUMS", m.config.Repository, release.Version)
+		checksums, err = m.downloadReleaseAsset(url, 1<<20, sources)
+	}
 	if err == nil {
 		_, err = releaseChecksum(checksums, asset)
 	}

@@ -21,6 +21,7 @@ import (
 
 const mediaStagingBudget int64 = 512 << 20
 const mediaStagingTTL = 24 * time.Hour
+const mediaStagingRefCacheTTL = 60 * time.Second
 
 var errMediaStagingFull = errors.New("作品暂存空间不足")
 
@@ -75,60 +76,120 @@ const mediaStagingRetainedTTL = 7 * 24 * time.Hour
 
 var mediaStagingMu sync.Mutex
 
+func (s *Service) cachedMediaStagingReferenced(aged []string) (func(string) bool, bool) {
+	s.mediaStagingRefMu.Lock()
+	defer s.mediaStagingRefMu.Unlock()
+	if s.mediaStagingRefNames == nil || time.Since(s.mediaStagingRefAt) >= mediaStagingRefCacheTTL {
+		return nil, false
+	}
+	for _, name := range aged {
+		if !s.mediaStagingRefNames[name] {
+			return nil, false
+		}
+	}
+	names := s.mediaStagingRefNames
+	return func(name string) bool { return names[name] }, true
+}
+
 // Reserve the maximum response size before opening a file. Temporary files are
 // sparse reservations, so concurrent downloads cannot oversubscribe this budget.
 func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
-	mediaStagingMu.Lock()
-	defer mediaStagingMu.Unlock()
+	if limit <= 0 || limit > mediaStagingBudget {
+		return nil, errors.New("作品暂存空间不足，请稍后重试保存")
+	}
 	dir := filepath.Join(s.dataDir, "media-staging")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var used int64
 	var referenced func(string) bool
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "result-") || !entry.Type().IsRegular() {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
+	for {
+		mediaStagingMu.Lock()
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			mediaStagingMu.Unlock()
 			return nil, err
 		}
-		age := time.Since(info.ModTime())
-		if age > mediaStagingTTL {
-			// 保存未完成的任务可能只剩这一份作品（上游地址已过期），在保留期内不清理。
-			if referenced == nil && age <= mediaStagingRetainedTTL {
-				referenced = s.referencedMediaStagingNames()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			mediaStagingMu.Unlock()
+			return nil, err
+		}
+		var used int64
+		var needLookup []string
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), "result-") || !entry.Type().IsRegular() {
+				continue
 			}
-			if age > mediaStagingRetainedTTL || !referenced(entry.Name()) {
+			info, err := entry.Info()
+			if err != nil {
+				mediaStagingMu.Unlock()
+				return nil, err
+			}
+			age := time.Since(info.ModTime())
+			if age > mediaStagingRetainedTTL {
 				if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+					mediaStagingMu.Unlock()
 					return nil, err
 				}
 				continue
 			}
+			if age > mediaStagingTTL {
+				if referenced == nil {
+					needLookup = append(needLookup, entry.Name())
+					continue
+				}
+				if !referenced(entry.Name()) {
+					if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+						mediaStagingMu.Unlock()
+						return nil, err
+					}
+					continue
+				}
+			}
+			used += info.Size()
 		}
-		used += info.Size()
+		if len(needLookup) > 0 {
+			if cached, ok := s.cachedMediaStagingReferenced(needLookup); ok {
+				referenced = cached
+				needLookup = nil
+				// All aged files are confirmed referenced in the fresh snapshot, so their
+				// sizes belong in `used`.
+				for _, entry := range entries {
+					if !strings.HasPrefix(entry.Name(), "result-") || !entry.Type().IsRegular() {
+						continue
+					}
+					info, err := entry.Info()
+					if err != nil {
+						mediaStagingMu.Unlock()
+						return nil, err
+					}
+					age := time.Since(info.ModTime())
+					if age > mediaStagingTTL && age <= mediaStagingRetainedTTL {
+						used += info.Size()
+					}
+				}
+			} else {
+				mediaStagingMu.Unlock()
+				// Query checkpoints & decrypt outside mediaStagingMu so concurrent
+				// workers do not block behind DB/crypto latency.
+				referenced = s.referencedMediaStagingNames()
+				continue
+			}
+		}
+		if used > mediaStagingBudget-limit {
+			mediaStagingMu.Unlock()
+			return nil, errMediaStagingFull
+		}
+		file, err := os.CreateTemp(dir, "result-*")
+		if err != nil {
+			mediaStagingMu.Unlock()
+			return nil, err
+		}
+		if err := file.Truncate(limit); err != nil {
+			file.Close()
+			os.Remove(file.Name())
+			mediaStagingMu.Unlock()
+			return nil, err
+		}
+		mediaStagingMu.Unlock()
+		return file, nil
 	}
-	if limit <= 0 || limit > mediaStagingBudget {
-		return nil, errors.New("作品暂存空间不足，请稍后重试保存")
-	}
-	if used > mediaStagingBudget-limit {
-		return nil, errMediaStagingFull
-	}
-	file, err := os.CreateTemp(dir, "result-*")
-	if err != nil {
-		return nil, err
-	}
-	if err := file.Truncate(limit); err != nil {
-		file.Close()
-		os.Remove(file.Name())
-		return nil, err
-	}
-	return file, nil
 }
 
 func (s *Service) stageInlineMedia(data []byte) (string, error) {
@@ -279,7 +340,10 @@ func mediaUploadKey(taskID string, index int) *string {
 
 // storeTaskMediaFile 保存一份暂存作品。fallbackCause 非 nil 表示对象存储写入失败、
 // 作品已兜底保存到本地并登记了补传任务。
-func (s *Service) storeTaskMediaFile(task *model.Task, index int, path, mimeType, kind string, existing *model.Resource) (resource *model.Resource, fallbackCause error, err error) {
+func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, index int, path, mimeType, kind string, existing *model.Resource) (resource *model.Resource, fallbackCause error, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, err
@@ -322,10 +386,13 @@ func (s *Service) storeTaskMediaFile(task *model.Task, index int, path, mimeType
 	} else if kind == "audio" {
 		durationMs, _ = measureAudioFile(path)
 	} else if kind == "video" {
-		if probed, probeErr := probeMediaFile(context.Background(), path); probeErr == nil {
+		if probed, probeErr := probeMediaFile(ctx, path); probeErr == nil {
 			durationMs = probed.DurationMs
 			width, height = probed.Width, probed.Height
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	day, err := s.reserveGeneratedResourceQuota(task.UserID, info.Size())
 	if err != nil {
@@ -337,7 +404,7 @@ func (s *Service) storeTaskMediaFile(task *model.Task, index int, path, mimeType
 			s.releaseUserUploadQuota(task.UserID, day, info.Size())
 		}
 	}()
-	writeObject := s.taskMediaObjectWriter(task, path, &fallbackCause)
+	writeObject := s.taskMediaObjectWriter(ctx, task, path, &fallbackCause)
 	if existing == nil {
 		resource, _, err = s.storeResourceWithWriter(task.UserID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, info.Size(), width, height, durationMs, file, mediaUploadKey(task.ID, index), false, writeObject)
 	} else {
@@ -428,5 +495,9 @@ func (s *Service) referencedMediaStagingNames() func(string) bool {
 		}
 		afterID = tasks[len(tasks)-1].ID
 	}
+	s.mediaStagingRefMu.Lock()
+	s.mediaStagingRefNames = names
+	s.mediaStagingRefAt = time.Now()
+	s.mediaStagingRefMu.Unlock()
 	return func(name string) bool { return names[name] }
 }

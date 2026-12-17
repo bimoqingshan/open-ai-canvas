@@ -288,6 +288,9 @@ func parseUnixSeconds(value string) int64 {
 	if _, err := fmt.Sscan(strings.TrimSpace(value), &unix); err != nil || unix < 0 {
 		return 0
 	}
+	if unix >= 1_000_000_000_000 {
+		unix /= 1000
+	}
 	return unix
 }
 

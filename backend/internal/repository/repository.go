@@ -58,6 +58,69 @@ func New(db *gorm.DB) *Repository {
 	return &Repository{db: db}
 }
 
+func isRawWriteToSystemSettings(sql string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(sql))
+	if !strings.Contains(trimmed, "system_settings") {
+		return false
+	}
+	for _, prefix := range []string{"insert", "update", "delete", "replace"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// OnSystemSettingMutation registers fixed-name GORM callbacks on the underlying *gorm.DB
+// so writes to system_settings (including direct db.Save/Create/Update/Delete calls)
+// immediately invalidate in-process read caches without leaking callback entries.
+func (r *Repository) OnSystemSettingMutation(fn func()) {
+	if r == nil || r.db == nil || fn == nil {
+		return
+	}
+	cb := r.db.Callback()
+	if cb == nil {
+		return
+	}
+	notify := func(tx *gorm.DB) {
+		if tx == nil || tx.Statement == nil {
+			return
+		}
+		if tx.Statement.Table == "system_settings" || (tx.Statement.Schema != nil && tx.Statement.Schema.Table == "system_settings") {
+			fn()
+		}
+	}
+	notifyRaw := func(tx *gorm.DB) {
+		if tx == nil || tx.Statement == nil {
+			return
+		}
+		if isRawWriteToSystemSettings(tx.Statement.SQL.String()) {
+			fn()
+		}
+	}
+	// 使用固定回调名覆盖，防止多次构造 platform.Service 时无限追加 GORM 回调。
+	if cb.Create().Get("yingce:system_setting_create") != nil {
+		_ = cb.Create().Replace("yingce:system_setting_create", notify)
+	} else {
+		_ = cb.Create().After("gorm:create").Register("yingce:system_setting_create", notify)
+	}
+	if cb.Update().Get("yingce:system_setting_update") != nil {
+		_ = cb.Update().Replace("yingce:system_setting_update", notify)
+	} else {
+		_ = cb.Update().After("gorm:update").Register("yingce:system_setting_update", notify)
+	}
+	if cb.Delete().Get("yingce:system_setting_delete") != nil {
+		_ = cb.Delete().Replace("yingce:system_setting_delete", notify)
+	} else {
+		_ = cb.Delete().After("gorm:delete").Register("yingce:system_setting_delete", notify)
+	}
+	if cb.Raw().Get("yingce:system_setting_raw") != nil {
+		_ = cb.Raw().Replace("yingce:system_setting_raw", notifyRaw)
+	} else {
+		_ = cb.Raw().After("gorm:raw").Register("yingce:system_setting_raw", notifyRaw)
+	}
+}
+
 func (r *Repository) WithContext(ctx context.Context) *Repository {
 	copy := *r
 	copy.db = r.db.WithContext(ctx)

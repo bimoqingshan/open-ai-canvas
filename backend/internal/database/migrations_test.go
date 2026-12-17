@@ -1178,3 +1178,25 @@ func TestToolsUpgradeFromMain29PreservesMigrationChecksums(t *testing.T) {
 		t.Fatal("tools tables missing")
 	}
 }
+
+func TestMigrateSchemaV137AddsHotPollingAndStreamingIndexes(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-hot-indexes-v137?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []struct {
+		entity any
+		index  string
+	}{
+		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_task"},
+		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_scan"},
+		{&model.Task{}, "idx_tasks_pending_media_recovery"},
+	} {
+		if !db.Migrator().HasIndex(spec.entity, spec.index) {
+			t.Fatalf("expected index %s to exist after v137 migration", spec.index)
+		}
+	}
+}

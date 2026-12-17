@@ -80,6 +80,12 @@ func TestOfficialAssetHasReferencesAcrossSources(t *testing.T) {
 	}
 	check(true)
 	db.Exec("DELETE FROM asset_versions")
+	if err = db.Create(&model.VoiceProfile{ID: "voice-empty", UserID: "user", VoiceKey: "empty", SampleResourceID: ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.OfficialAssetHasReferences("official-1", []string{"image-1", ""}); err != nil || got {
+		t.Fatalf("empty resource ID in slice matched empty voice sample: got=%v err=%v", got, err)
+	}
 	if err = db.Create(&model.VoiceProfile{ID: "voice", UserID: "user", SampleResourceID: "audio-1"}).Error; err != nil {
 		t.Fatal(err)
 	}

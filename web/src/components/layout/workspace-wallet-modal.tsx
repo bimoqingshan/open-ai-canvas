@@ -1,14 +1,15 @@
+import "@/styles/features/workspace-wallet-modal.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Skeleton } from "antd";
 import { ChevronLeft, ChevronRight, CircleAlert, CircleUserRound, Coins, History, RefreshCw, TicketCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { WalletTopupPanel, type TopupCategory } from "@/components/layout/workspace-wallet-topup";
 import { WalletHistoryRow } from "@/components/layout/workspace-wallet-history-row";
 import { usePaymentOrderFlow } from "@/components/payment/use-payment-order-flow";
-import { membershipQueryKey, refreshMembershipAccess, useMembershipBoundary } from "@/components/payment/membership";
+import { membershipQueryKey, refreshMembershipAccess } from "@/components/payment/membership";
 import { getMembership } from "@/services/api/membership";
 import { PaymentOrdersPanel, paymentOrdersQueryKey } from "@/components/payment/payment-orders-panel";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -20,7 +21,6 @@ import { estimatePaymentCharge, paymentOptionsFromProviders, type PaymentOption 
 import { getPaymentSettings, listPaymentProviders, listTopupProducts, type PaymentOrder, type TopupProduct, type TopupProductKind } from "@/services/api/payments";
 import { listMyStorageGrants } from "@/services/api/storage-grants";
 import { getWallet, redeemCredits, type WalletHistoryType, type WalletSummary } from "@/services/api/wallet";
-import { openWorkspaceWallet, WORKSPACE_WALLET_OPEN_EVENT, type WorkspaceWalletOpenDetail } from "@/lib/workspace-wallet";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -28,60 +28,11 @@ type WalletModalTab = "topup" | "redeem" | "income" | "history" | "orders";
 
 const storageGrantsQueryKey = ["account-storage-grants"] as const;
 
-export function WorkspaceWalletHost() {
-    useMembershipBoundary();
-    const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
-    const userId = useUserStore((state) => state.user?.id || "");
-    const loggedIn = Boolean(userId);
-    const { pathname, search } = useLocation();
-    const navigate = useNavigate();
-    const [open, setOpen] = useState(false);
-    const [openDetail, setOpenDetail] = useState<WorkspaceWalletOpenDetail>({});
-
-    // 积分关闭时仍要能打开充值页购买存储空间，只是隐藏积分余额、兑换和积分记录。
-    const applyOpen = (detail: WorkspaceWalletOpenDetail = {}) => {
-        setOpenDetail(detail);
-        setOpen(true);
-    };
-
-    useEffect(() => {
-        const handleOpen = (raw: Event) => {
-            applyOpen((raw as CustomEvent<WorkspaceWalletOpenDetail>).detail || {});
-        };
-        window.addEventListener(WORKSPACE_WALLET_OPEN_EVENT, handleOpen);
-        return () => window.removeEventListener(WORKSPACE_WALLET_OPEN_EVENT, handleOpen);
-    }, []);
-
-    useEffect(() => {
-        if (pathname !== "/wallet") return;
-        const params = new URLSearchParams(search);
-        openWorkspaceWallet({
-            paymentOrderId: params.get("paymentOrder") || undefined,
-            paymentInvalid: params.get("payment") === "invalid",
-        });
-        navigate("/", { replace: true });
-    }, [navigate, pathname, search]);
-
-    if (!loggedIn) return null;
-    return (
-        <WorkspaceWalletModal
-            key={userId}
-            open={open}
-            creditsEnabled={creditsEnabled}
-            initialTab={openDetail.tab}
-            initialCategory={openDetail.category}
-            pendingPaymentOrderId={openDetail.paymentOrderId}
-            paymentInvalid={openDetail.paymentInvalid}
-            onClose={() => {
-                setOpen(false);
-                setOpenDetail({});
-            }}
-        />
-    );
-}
+export { WorkspaceWalletHost } from "@/components/layout/workspace-wallet-host";
 
 export function WorkspaceWalletModal({
     open,
+    openSeq = 0,
     onClose,
     creditsEnabled = true,
     initialTab,
@@ -90,6 +41,7 @@ export function WorkspaceWalletModal({
     paymentInvalid,
 }: {
     open: boolean;
+    openSeq?: number;
     onClose: () => void;
     creditsEnabled?: boolean;
     initialTab?: WalletModalTab;
@@ -168,13 +120,15 @@ export function WorkspaceWalletModal({
         }
         let active = true;
         const seq = ++configSequence.current;
-        setTab(initialTab === "redeem" ? "topup" : initialTab || "topup");
-        setRedeemOpen(initialTab === "redeem");
-        const category = initialCategory && initialCategory !== "all" ? initialCategory : "credits";
+        const creditsAllowed = creditsEnabled !== false;
+        const nextTab = !creditsAllowed && (!initialTab || initialTab === "redeem" || initialTab === "income" || initialTab === "history") ? "topup" : initialTab === "redeem" ? "topup" : initialTab || "topup";
+        setTab(nextTab);
+        setRedeemOpen(creditsAllowed && initialTab === "redeem");
+        const category = !creditsAllowed ? "storage" : initialCategory && initialCategory !== "all" ? initialCategory : "credits";
         setFocusKind(category);
         setFocusToken((current) => current + 1);
         setPage(1);
-        void reloadWallet(1, initialTab === "income" ? "income" : "expenses");
+        void reloadWallet(1, nextTab === "income" ? "income" : "expenses");
         setPaymentsLoading(true);
         Promise.all([listTopupProducts(), listPaymentProviders(), getPaymentSettings()])
             .then(([productResult, providerResult, settingsResult]) => {
@@ -201,11 +155,11 @@ export function WorkspaceWalletModal({
             walletAbortRef.current?.abort();
             walletAbortRef.current = null;
         };
-    }, [open]);
+    }, [open, openSeq, creditsEnabled]);
 
     useEffect(() => {
         if (!open) setRedeemOpen(false);
-    }, [open]);
+    }, [open, openSeq, creditsEnabled]);
 
     useEffect(() => {
         if (!open || !paymentInvalid) return;

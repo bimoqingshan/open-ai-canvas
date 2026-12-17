@@ -4,7 +4,7 @@ import { buildNodeGenerationInputs, type NodeGenerationInput } from "@/component
 import { isFrameNode } from "@/lib/canvas/canvas-frame";
 import { sameNodeSemanticData } from "@/lib/canvas/canvas-project-domain";
 import { canvasNodeRenderBudget, canvasNodeRenderPadding, CANVAS_MAX_RENDERED_CONNECTIONS } from "@/lib/canvas/canvas-render-budget";
-import { buildCanvasNodeMentionReferenceMap, buildCanvasResourceReferences, buildToolMentionReference, parseToolMentionTokens, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { buildCanvasNodeMentionReferenceMap, buildCanvasResourceInputResolver, buildCanvasResourceReferences, buildToolMentionReference, parseToolMentionTokens, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { reuseCanvasReferenceListMap, reuseCanvasReferenceMap } from "@/lib/canvas/canvas-reference-stability";
 import { buildSkillMentionReferences } from "@/lib/canvas/canvas-skill-mentions";
 import { buildCanvasConnectionIndex, type CanvasIndexedConnection } from "@/lib/canvas/canvas-connection-index";
@@ -337,6 +337,7 @@ export function useCanvasRenderModel({
     const activeStylePresetId = useMemo(() => semanticNodes.find((node) => node.metadata?.workflowKind === "styleboard")?.metadata?.stylePresetId, [semanticNodes]);
     const activeScriptNode = useMemo(() => semanticNodes.find((node) => node.id === scriptEditorNodeId && node.type === CanvasNodeType.Script) || null, [scriptEditorNodeId, semanticNodes]);
     const activePrevisScene = useMemo(() => previsScenes?.find((scene) => scene.id === activePrevisNode?.metadata?.previsSceneId) || null, [activePrevisNode?.metadata?.previsSceneId, previsScenes]);
+    const resourceInputResolver = useMemo(() => buildCanvasResourceInputResolver(semanticNodes, connections), [connections, semanticNodes]);
     const resourceReferenceTargetNodes = useMemo(() => {
         const targetNodes = [...candidateNodes];
         const activeId = dialogNodeId || activeNodeId;
@@ -347,8 +348,8 @@ export function useCanvasRenderModel({
         return targetNodes;
     }, [activeNodeId, dialogNodeId, nodeById, candidateNodes]);
     const canvasResourceReferences = useMemo(
-        () => buildCanvasResourceReferences(semanticNodes, connections, dialogNodeId || activeNodeId, resourceReferenceTargetNodes),
-        [activeNodeId, connections, dialogNodeId, resourceReferenceTargetNodes, semanticNodes],
+        () => buildCanvasResourceReferences(semanticNodes, connections, dialogNodeId || activeNodeId, resourceReferenceTargetNodes, resourceInputResolver),
+        [activeNodeId, connections, dialogNodeId, resourceInputResolver, resourceReferenceTargetNodes, semanticNodes],
     );
     const resourceReferenceByNodeIdRef = useRef<ReadonlyMap<string, CanvasResourceReference>>(new Map());
     const resourceReferenceByNodeId = useMemo(() => {
@@ -377,7 +378,7 @@ export function useCanvasRenderModel({
     }, [semanticNodes]);
     const mentionReferencesByNodeIdRef = useRef<ReadonlyMap<string, CanvasResourceReference[]>>(new Map());
     const mentionReferencesByNodeId = useMemo(() => {
-        const map = buildCanvasNodeMentionReferenceMap(semanticNodes, connections, candidateNodes);
+        const map = buildCanvasNodeMentionReferenceMap(semanticNodes, connections, candidateNodes, resourceInputResolver);
         if (skillMentionReferences.length || toolMentionReferencesByNodeId.size) {
             map.forEach((references, nodeId) => {
                 const extras = [...skillMentionReferences, ...(toolMentionReferencesByNodeId.get(nodeId) ?? [])];
@@ -387,7 +388,7 @@ export function useCanvasRenderModel({
         const stable = reuseCanvasReferenceListMap(mentionReferencesByNodeIdRef.current, map);
         mentionReferencesByNodeIdRef.current = stable;
         return stable;
-    }, [connections, semanticNodes, skillMentionReferences, toolMentionReferencesByNodeId, candidateNodes]);
+    }, [candidateNodes, connections, resourceInputResolver, semanticNodes, skillMentionReferences, toolMentionReferencesByNodeId]);
 
     return {
         activePrevisNode,
@@ -415,8 +416,10 @@ export function useCanvasRenderModel({
         mentionReferencesByNodeId,
         nodeById,
         nodeRenderLODById,
+        nodeSpatialIndex,
         previewNode,
         relatedHighlight,
+        renderHiddenNodeIds,
         resourceReferenceByNodeId,
         selectedNodeBounds,
         selectedVideoNodes,

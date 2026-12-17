@@ -149,13 +149,10 @@ func applyCloudAgentApprovalSupersede(current *model.CloudAgentExecution, state 
 	if current.Status == "waiting_approval" {
 		current.Status = "running"
 	}
+	// 在同一检查点事务内写入 PiResumePrompt，避免恢复巡检在两次事务间隙按原始 Prompt 重放。
+	state.PiResumePrompt = fmt.Sprintf("用户没有使用审批卡片，而是直接在画布节点 %s 上提交了刚才等待审批的生成（taskId=%s）。该调用已记录为用户手动提交：Agent 没有提交任务、没有扣费，生成结果由画布回写。请继续剩余步骤，不要再次为该节点调用 generate_media。", nodeID, taskID)
 }
 
 func (s *Service) resumeCloudAgentAfterSupersede(userID, runID, nodeID, taskID string) {
-	prompt := fmt.Sprintf("用户没有使用审批卡片，而是直接在画布节点 %s 上提交了刚才等待审批的生成（taskId=%s）。该调用已记录为用户手动提交：Agent 没有提交任务、没有扣费，生成结果由画布回写。请继续剩余步骤，不要再次为该节点调用 generate_media。", nodeID, taskID)
-	if err := s.saveCloudAgentPiResumePrompt(userID, runID, prompt); err != nil {
-		slog.Warn("agent approval supersede resume prompt failed", "run", runID, "error", err)
-		return
-	}
 	s.resumeCloudAgentPi(userID, runID)
 }

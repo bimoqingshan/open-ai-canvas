@@ -52,6 +52,8 @@ type githubSkillTreeEntry struct {
 	Size int64  `json:"size"`
 }
 
+var newGitHubSkillHTTPClient = outbound.OutboundHTTPClient
+
 func (s *Service) DiscoverGitHubSkills(ctx context.Context, userID string, req SkillGitHubDiscoverRequest) (*SkillGitHubDiscovery, error) {
 	if err := s.RequireAdministrator(userID); err != nil {
 		return nil, err
@@ -60,7 +62,7 @@ func (s *Service) DiscoverGitHubSkills(ctx context.Context, userID string, req S
 	if err != nil {
 		return nil, err
 	}
-	result, err := discoverGitHubSkillsWithClient(ctx, &http.Client{Timeout: 2 * time.Minute}, spec)
+	result, err := discoverGitHubSkillsWithClient(ctx, newGitHubSkillHTTPClient(2*time.Minute), spec)
 	if err != nil {
 		var appErr *kernel.AppError
 		if errors.As(err, &appErr) {
@@ -178,7 +180,7 @@ func parseGitHubSkillURL(rawURL string, requestedRef string, requestedSubdir str
 }
 
 func fetchGitHubSkillArchive(ctx context.Context, spec githubSkillSpec) (skillPackageArchive, string, string, string, error) {
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := newGitHubSkillHTTPClient(2 * time.Minute)
 	return fetchGitHubSkillArchiveWithClient(ctx, client, spec)
 }
 

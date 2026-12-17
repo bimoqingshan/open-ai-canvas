@@ -24,7 +24,7 @@ func (s *Service) TeamWorkspaceTask(actorID, teamID string, req CreateTaskReques
 		return nil, err
 	}
 	mode := stringValue(req.Input["mode"])
-	if taskInputUsesCustomChannel(req.Input) || taskInputUsesWorkflowProvider(req.Input) || req.Input["agentRequests"] != nil || req.Provider != "" {
+	if taskInputUsesCustomChannel(req.Input) || taskInputUsesWorkflowProvider(req.Input) || taskInputHasNonNilFold(req.Input, "agentRequests") || req.Provider != "" {
 		return nil, BadAuthRequest("团队空间仅支持系统模型的文本、图片、视频和音频生成")
 	}
 	if !((mode == "text" && req.Type == "canvas_text" && req.Operation == "text") ||

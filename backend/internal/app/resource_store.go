@@ -127,14 +127,14 @@ func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, 
 		if kind != "video" {
 			return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
 		}
-		if probed, ok := probeLocalCommunityVideoDurationMs(file, size); ok {
-			if probed < communityWorkMinVideoDurationMs {
-				return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
-			}
-			durationMs = probed
-		} else if durationMs < communityWorkMinVideoDurationMs {
+		probed, ok := probeLocalCommunityVideoDurationMs(file, size)
+		if !ok {
+			return nil, BadAuthRequest("无法核实社区作品视频时长，请使用标准 MP4 格式重新上传")
+		}
+		if probed < communityWorkMinVideoDurationMs {
 			return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
 		}
+		durationMs = probed
 		if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
 			return nil, seekErr
 		}
@@ -145,7 +145,7 @@ func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, 
 				return nil, err
 			}
 		}
-		return s.retryStoredResourceWithPurpose(userID, existing, purpose, kind, mimeType, size, file)
+		return s.retryStoredResourceWithPurpose(userID, existing, purpose, kind, mimeType, size, durationMs, file)
 	}
 	if reservationID != "" {
 		resource, _, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, reservationID)
@@ -186,6 +186,10 @@ func uploadedResourceKind(mimeType string) string {
 }
 
 func (s *Service) ImportResourceURL(userID string, rawURL string, kind string, width int, height int, durationMs int64, uploadIdentity ...string) (*model.Resource, error) {
+	return s.ImportResourceURLContext(context.Background(), userID, rawURL, kind, width, height, durationMs, uploadIdentity...)
+}
+
+func (s *Service) ImportResourceURLContext(ctx context.Context, userID string, rawURL string, kind string, width int, height int, durationMs int64, uploadIdentity ...string) (*model.Resource, error) {
 	uploadKey := normalizedResourceUploadKey(uploadIdentity)
 	existing, err := s.resourceForUploadKey(userID, uploadKey)
 	if err != nil {
@@ -198,11 +202,86 @@ func (s *Service) ImportResourceURL(userID string, rawURL string, kind string, w
 	if err != nil {
 		return nil, err
 	}
-	payload, err := downloadRemoteResource(rawURL, megabytes(policy.Resource.ResourceUploadMB))
+	uploadLimitBytes := megabytes(policy.Resource.ResourceUploadMB)
+	maxDownloadBytes := uploadLimitBytes
+	var storedLimit int64
+	clampedByStorage := false
+	// 下载前先预检剩余存储空间，防止无配额账号并发拉取远程大文件打满磁盘/带宽。
+	if existing == nil {
+		var limitErr error
+		storedLimit, limitErr = s.storedFileLimit(userID, policy)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		storedBytes, storedErr := s.repo.UserStoredFileBytes(userID)
+		if storedErr != nil {
+			return nil, storedErr
+		}
+		reservedBytes, resErr := s.repo.UserPendingUploadReservationBytes(userID)
+		if resErr != nil {
+			return nil, resErr
+		}
+		remainingCapacity := storedLimit - storedBytes - reservedBytes - s.pendingStorageBytes(userID)
+		if remainingCapacity <= 0 {
+			return nil, StorageCapacityExceeded(fmt.Sprintf("账号资源和会话附件已达到 %s 上限，请清理素材或购买存储空间", formatStorageLimit(storedLimit)))
+		}
+		if remainingCapacity < maxDownloadBytes {
+			maxDownloadBytes = remainingCapacity
+			clampedByStorage = true
+		}
+	}
+	tempPath, fileName, _, size, err := downloadRemoteResourceToTempFileWithContext(ctx, "", rawURL, maxDownloadBytes+1)
+	if err != nil {
+		if errors.Is(err, errRemoteResourceSizeExceeded) {
+			if clampedByStorage {
+				return nil, StorageCapacityExceeded(fmt.Sprintf("账号资源和会话附件已达到 %s 上限，请清理素材或购买存储空间", formatStorageLimit(storedLimit)))
+			}
+			return nil, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(uploadLimitBytes)))
+		}
+		return nil, err
+	}
+	defer os.Remove(tempPath)
+	return s.storeFetchedResourceFile(userID, existing, uploadKey, fileName, tempPath, size, width, height, durationMs)
+}
+
+func (s *Service) storeFetchedResourceFile(userID string, existing *model.Resource, uploadKey *string, fileName string, tempPath string, size int64, width int, height int, durationMs int64) (*model.Resource, error) {
+	file, err := os.Open(tempPath)
 	if err != nil {
 		return nil, err
 	}
-	return s.storeFetchedResource(userID, existing, uploadKey, payload.fileName, payload.data, width, height, durationMs)
+	defer file.Close()
+	mimeType, err := detectUploadedMimeType(file)
+	if err != nil {
+		return nil, err
+	}
+	kind := uploadedResourceKind(mimeType)
+	if kind == "image" && (width <= 0 || height <= 0) {
+		if _, seekErr := file.Seek(0, io.SeekStart); seekErr == nil {
+			if decodedWidth, decodedHeight := imageDimensionsFromReader(file); decodedWidth > 0 && decodedHeight > 0 {
+				width = decodedWidth
+				height = decodedHeight
+			}
+		}
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return s.retryStoredResource(userID, existing, kind, mimeType, size, file)
+	}
+	day, err := s.reserveUserUploadQuota(userID, size)
+	if err != nil {
+		return nil, err
+	}
+	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false)
+	if err != nil {
+		s.releaseUserUploadQuota(userID, day, size)
+	} else if stored {
+		s.commitUserUploadQuota(userID, size)
+	} else {
+		s.releaseUserUploadQuota(userID, day, size)
+	}
+	return resource, err
 }
 
 // storeFetchedResource 保存服务端已取得的字节（远程导入、姿势库选用），
@@ -451,10 +530,10 @@ func (s *Service) storeResourceObject(resource *model.Resource, fileName string,
 }
 
 func (s *Service) retryStoredResource(userID string, resource *model.Resource, kind string, mimeType string, size int64, body io.Reader) (*model.Resource, error) {
-	return s.retryStoredResourceWithPurpose(userID, resource, UploadPurposeResource, kind, mimeType, size, body)
+	return s.retryStoredResourceWithPurpose(userID, resource, UploadPurposeResource, kind, mimeType, size, 0, body)
 }
 
-func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.Resource, purpose string, kind string, mimeType string, size int64, body io.Reader) (*model.Resource, error) {
+func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.Resource, purpose string, kind string, mimeType string, size int64, durationMs int64, body io.Reader) (*model.Resource, error) {
 	if resource == nil {
 		return nil, errors.New("资源不存在")
 	}
@@ -507,8 +586,14 @@ func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.
 		}
 		return nil, err
 	}
+	now := time.Now()
 	resource.Status = model.ResourceStatusReady
 	resource.ETag = etag
+	if durationMs > 0 {
+		resource.DurationMs = durationMs
+	}
+	resource.CreatedAt = now
+	resource.UpdatedAt = now
 	if err := s.saveResourceWithinStorageLimit(resource, ""); err != nil {
 		s.releaseRetryUploadQuota(userID, day, size)
 		cleanupErr := s.deleteStoredResourceObject(userID, resource)

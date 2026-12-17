@@ -287,7 +287,9 @@ function writeCanvasPersistenceJournal(journal: CanvasPersistenceJournal) {
         // Large media stays in IndexedDB. Oversized recovery records trigger an
         // immediate full save and remain visibly pending until that write succeeds.
         if (new TextEncoder().encode(serialized).byteLength > CANVAS_JOURNAL_MAX_BYTES) return false;
-        window.localStorage.setItem(canvasPersistenceJournalKey(journal.scope, journal.writerId), serialized);
+        const key = canvasPersistenceJournalKey(journal.scope, journal.writerId);
+        window.localStorage.setItem(key, serialized);
+        writtenCanvasJournalTokens.set(key, journal.token);
         return true;
     } catch {
         return false;
@@ -334,10 +336,20 @@ if (typeof window !== "undefined") {
     }
 }
 
+const writtenCanvasJournalTokens = new Map<string, number>();
+
 function clearCanvasPersistenceJournal(scope: string, token: number, writerId = canvasJournalWriterId) {
     try {
         if (typeof window === "undefined") return;
         const key = canvasPersistenceJournalKey(scope, writerId);
+        const tracked = writtenCanvasJournalTokens.get(key);
+        if (tracked !== undefined) {
+            if (tracked <= token) {
+                window.localStorage?.removeItem(key);
+                writtenCanvasJournalTokens.delete(key);
+            }
+            return;
+        }
         const raw = window.localStorage?.getItem(key);
         // A previous save must never clear edits made while IndexedDB was writing.
         if (raw && (JSON.parse(raw) as CanvasPersistenceJournal).token <= token) window.localStorage.removeItem(key);
@@ -364,12 +376,24 @@ async function preserveLocalRebaseConflicts(scope: string, projects: CanvasProje
     }
 }
 
+function changedCanvasProjects(previous: CanvasProject[] | undefined, next: CanvasProject[]): CanvasProject[] {
+    if (!previous || !previous.length) return next;
+    const prevById = new Map(previous.map((project) => [project.id, project]));
+    const changed = next.filter((project) => prevById.get(project.id) !== project);
+    return changed.length ? changed : [];
+}
+
 function setCanvasLocalPersistenceProgress(projects: CanvasProject[], buildPatch: (current?: SyncProjectProgress) => Partial<SyncProjectProgress>) {
+    if (!projects.length) return;
     const progress = useSyncProgressStore.getState();
-    for (const project of projects) {
+    const entries = projects.map((project) => {
         const current = progress.syncingProjects[project.id];
-        progress.setProjectProgress(project.id, { projectId: project.id, ...(current ? {} : { phase: "local" as const }), ...buildPatch(current) });
-    }
+        return {
+            projectId: project.id,
+            patch: { projectId: project.id, ...(current ? {} : { phase: "local" as const }), ...buildPatch(current) },
+        };
+    });
+    progress.setProjectsProgress(entries);
 }
 
 function markCanvasLocalPersistencePending(projects: CanvasProject[], error?: string) {
@@ -492,6 +516,7 @@ export function canvasStoreStorageRevision(scope: string) {
 }
 
 export function recordCanvasStorageDocument(scope: string, document: CanvasStorageDocument) {
+    const previousObservedProjects = observedCanvasPersists.get(scope)?.projects;
     const savedAt = document.savedAt || new Date().toISOString();
     observedCanvasPersists.set(scope, {
         projects: document.state.projects,
@@ -502,9 +527,13 @@ export function recordCanvasStorageDocument(scope: string, document: CanvasStora
     const queued = queuedCanvasPersists.get(scope);
     if (queued || failedCanvasJournalRecoveries.has(scope)) {
         if (failedCanvasJournalRecoveries.has(scope)) return;
-        markCanvasLocalPersistencePending(queued!.state.projects);
+        markCanvasLocalPersistencePending(changedCanvasProjects(document.state.projects, queued!.state.projects));
     } else {
-        markCanvasLocalPersistenceSaved(document.state.projects, savedAt);
+        const progress = useSyncProgressStore.getState().syncingProjects;
+        const targets = document.state.projects.filter(
+            (project) => progress[project.id]?.localPhase === "pending" || progress[project.id]?.localPhase === "error" || !previousObservedProjects || previousObservedProjects.find((item) => item.id === project.id) !== project,
+        );
+        markCanvasLocalPersistenceSaved(targets, savedAt);
     }
 }
 
@@ -905,7 +934,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             flushCanvasPersistenceJournal(scope);
         }, 150);
         canvasJournalTimers.set(scope, journalTimer);
-        markCanvasLocalPersistencePending(nextState.projects);
+        markCanvasLocalPersistencePending(changedCanvasProjects(previousState?.projects ?? observed?.projects, nextState.projects));
         clearCanvasSaveTimer(scope);
         const timer = setTimeout(
             () => {

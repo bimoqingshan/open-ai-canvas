@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -82,6 +83,11 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, result)
 	})
 	r.GET("/admin/settings/libtv/oauth/callback", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Referrer-Policy", "no-referrer")
+		if !enforceRateLimit(c, "libtv-oauth-callback:"+c.ClientIP(), 30, time.Minute) {
+			return
+		}
 		page, status, err := svc.CompleteLibTVOAuthCallback(c.Query("code"), c.Query("state"), c.Query("error"), c.Query("error_description"))
 		if err != nil {
 			failService(c, err)

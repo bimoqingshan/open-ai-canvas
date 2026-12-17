@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 import { startupChunks } from "./build/startup-chunks";
+import { antdDirectImports } from "./build/antd-direct-imports";
 import { resilientPreload } from "./build/resilient-preload";
 import { inspirationContent } from "./build/inspiration-content";
 
@@ -16,7 +17,7 @@ const appChangelog = readFileSync(resolve(webDir, "../CHANGELOG.md"), "utf8");
 const apiProxyTarget = process.env.VITE_API_PROXY_TARGET?.trim() || "http://127.0.0.1:8080";
 
 export default defineConfig({
-    plugins: [react(), resilientPreload(), startupChunks(), inspirationContent(webDir)],
+    plugins: [react(), antdDirectImports(webDir), resilientPreload(), startupChunks(), inspirationContent(webDir)],
     worker: { format: "es" },
     define: {
         __APP_VERSION__: JSON.stringify(appVersion),
@@ -76,12 +77,20 @@ export default defineConfig({
                             entriesAwareMergeThreshold: 16 * 1024,
                         },
                         {
-                            // 将重型管理台/编辑态 AntD 子包独立拆出，避免首页、创作页、欢迎页同步下载表格/日期选择器/树组件。
-                            name: "vendor-antd-heavy",
-                            test: /node_modules[\\/](?:(?:@rc-component[\\/]|rc-)(?:table|picker|tree|upload))[\\/]/,
-                            priority: 15,
+                            name: "vendor-motion",
+                            test: /node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
+                            priority: 18,
                             entriesAware: true,
-                            entriesAwareMergeThreshold: 16 * 1024,
+                        },
+                        {
+                            // 将重型管理台/编辑态 AntD 子包独立拆出：
+                            // 1) 排除 locale（避免 antd/locale/zh_CN 把 heavy chunk 反向拖进首屏）；
+                            // 2) 不含 form（Input/Select/Switch/Modal 等基础控件依赖 antd/es/form/context，留在 vendor-antd 可斩断 vendor-antd → vendor-antd-heavy 静态边）。
+                            name: "vendor-antd-heavy",
+                            test: /node_modules[\\/](?:(?:@rc-component[\\/]|rc-)(?:table|picker|tree|upload)[\\/](?!.*locale)|antd[\\/](?:es|lib)[\\/](?:table|date-picker|time-picker|calendar|tree|tree-select|upload|color-picker|qr-code|cascader|transfer|mentions|pagination)[\\/](?!.*locale))/,
+                            priority: 15,
+                            minSize: 16 * 1024,
+                            entriesAware: true,
                         },
                         {
                             name: "vendor-antd",

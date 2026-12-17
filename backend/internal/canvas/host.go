@@ -16,6 +16,8 @@ type Host interface {
 	StructuredQuota(userID, kind string, creating bool, deltaBytes int64) error
 	CanvasQuotaCheck(userID string) (func(*repository.Repository, bool, int64) error, error)
 	StructuredReplacementQuota(userID, kind string, count int, bytes int64) error
+	RecordStructuredStorageMutation(userID, kind string, countDelta, bytesDelta int64)
+	InvalidateStorageUsage(userID string)
 	DeleteUserAssetWithResources(userID, assetID string, purge bool) error
 	PurgeUserAssetsWithResources(userID string, assetIDs []string) error
 	RecordActivity(userID, event string, count int)
@@ -40,11 +42,13 @@ func (nopHost) WithStorageLock(_ string, fn func() error) error {
 func (nopHost) CanvasQuotaCheck(string) (func(*repository.Repository, bool, int64) error, error) {
 	return func(*repository.Repository, bool, int64) error { return nil }, nil
 }
-func (nopHost) StructuredQuota(string, string, bool, int64) error           { return nil }
-func (nopHost) StructuredReplacementQuota(string, string, int, int64) error { return nil }
-func (nopHost) DeleteUserAssetWithResources(string, string, bool) error     { return nil }
-func (nopHost) PurgeUserAssetsWithResources(string, []string) error         { return nil }
-func (nopHost) RecordActivity(string, string, int)                          {}
+func (nopHost) StructuredQuota(string, string, bool, int64) error            { return nil }
+func (nopHost) StructuredReplacementQuota(string, string, int, int64) error  { return nil }
+func (nopHost) RecordStructuredStorageMutation(string, string, int64, int64) {}
+func (nopHost) InvalidateStorageUsage(string)                                {}
+func (nopHost) DeleteUserAssetWithResources(string, string, bool) error      { return nil }
+func (nopHost) PurgeUserAssetsWithResources(string, []string) error          { return nil }
+func (nopHost) RecordActivity(string, string, int)                           {}
 
 type Service struct {
 	repo *repository.Repository

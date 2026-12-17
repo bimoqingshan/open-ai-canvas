@@ -63,6 +63,9 @@ func TestParseUnixSecondsInvalidValue(t *testing.T) {
 	if got := parseUnixSeconds(strconv.FormatInt(-1, 10)); got != 0 {
 		t.Fatalf("negative timestamp = %d", got)
 	}
+	if got := parseUnixSeconds("1700000000123"); got != 1700000000 {
+		t.Fatalf("millisecond timestamp = %d, want 1700000000", got)
+	}
 }
 
 func TestDeduplicationKeyIncludesTenant(t *testing.T) {

@@ -39,6 +39,7 @@ type AccessOptions struct {
 	DownloadName string          `json:"downloadName,omitempty"`
 	ExpiresAt    time.Time       `json:"-"`
 	DescribeOnly bool            `json:"-"`
+	HeadOnly     bool            `json:"-"`
 }
 
 type AccessRequest struct {

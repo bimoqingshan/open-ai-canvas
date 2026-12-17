@@ -1,11 +1,14 @@
 package database
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -39,38 +42,90 @@ func ReconcilePrefixedIDSequences(db *gorm.DB) error {
 	if db == nil {
 		return errors.New("database handle is nil")
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		return reconcilePrefixedIDSequences(tx)
-	})
+	var reconciled []string
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		reconciled, err = reconcilePrefixedIDSequencesCollect(tx)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, prefix := range reconciled {
+		markPrefixedIDReconciled(db, prefix)
+	}
+	return nil
+}
+
+type prefixedIDCacheKey struct {
+	db     *sql.DB
+	prefix string
+}
+
+var (
+	prefixedIDReconciledCache sync.Map
+	prefixedIDReconcileCount  atomic.Int64
+)
+
+func markPrefixedIDReconciled(tx *gorm.DB, prefix string) {
+	sqlDB, err := tx.DB()
+	if err != nil || sqlDB == nil {
+		return
+	}
+	key := prefixedIDCacheKey{db: sqlDB, prefix: prefix}
+	if _, loaded := prefixedIDReconciledCache.LoadOrStore(key, struct{}{}); !loaded {
+		if prefixedIDReconcileCount.Add(1) > 512 {
+			prefixedIDReconciledCache.Range(func(k, _ any) bool {
+				prefixedIDReconciledCache.Delete(k)
+				return true
+			})
+			prefixedIDReconcileCount.Store(1)
+			prefixedIDReconciledCache.Store(key, struct{}{})
+		}
+	}
+}
+
+func isPrefixedIDReconciled(tx *gorm.DB, prefix string) bool {
+	sqlDB, err := tx.DB()
+	if err != nil || sqlDB == nil {
+		return false
+	}
+	_, ok := prefixedIDReconciledCache.Load(prefixedIDCacheKey{db: sqlDB, prefix: prefix})
+	return ok
 }
 
 func reconcilePrefixedIDSequences(tx *gorm.DB) error {
+	_, err := reconcilePrefixedIDSequencesCollect(tx)
+	return err
+}
+
+func reconcilePrefixedIDSequencesCollect(tx *gorm.DB) ([]string, error) {
+	reconciled := make([]string, 0, len(prefixedIDDefinitions))
 	for _, definition := range prefixedIDDefinitions {
 		if !tx.Migrator().HasTable(definition.model) {
 			continue
 		}
 		maximum, err := maxPrefixedBusinessID(tx, definition)
 		if err != nil {
-			return fmt.Errorf("读取 %s 业务 ID：%w", definition.prefix, err)
+			return nil, fmt.Errorf("读取 %s 业务 ID：%w", definition.prefix, err)
 		}
 		if err := ensureSequenceRow(tx, definition.prefix); err != nil {
-			return fmt.Errorf("初始化 %s 序列：%w", definition.prefix, err)
+			return nil, fmt.Errorf("初始化 %s 序列：%w", definition.prefix, err)
 		}
 		item, err := lockedSequence(tx, definition.prefix)
 		if err != nil {
-			return fmt.Errorf("读取 %s 序列：%w", definition.prefix, err)
+			return nil, fmt.Errorf("读取 %s 序列：%w", definition.prefix, err)
 		}
-		if item.Value >= maximum {
-			continue
+		if item.Value < maximum {
+			if err := tx.Model(&model.IDSequence{}).Where("name = ?", item.Name).Updates(map[string]any{
+				"value":      maximum,
+				"updated_at": time.Now(),
+			}).Error; err != nil {
+				return nil, fmt.Errorf("校准 %s 序列到 %d：%w", definition.prefix, maximum, err)
+			}
 		}
-		if err := tx.Model(&model.IDSequence{}).Where("name = ?", item.Name).Updates(map[string]any{
-			"value":      maximum,
-			"updated_at": time.Now(),
-		}).Error; err != nil {
-			return fmt.Errorf("校准 %s 序列到 %d：%w", definition.prefix, maximum, err)
-		}
+		reconciled = append(reconciled, definition.prefix)
 	}
-	return nil
+	return reconciled, nil
 }
 
 // AllocatePrefixedID allocates the next readable ID. For known prefixes it
@@ -82,45 +137,51 @@ func AllocatePrefixedID(db *gorm.DB, prefix string) (string, error) {
 		return "", errors.New("database handle is nil")
 	}
 	var allocated string
+	var reconciled bool
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		allocated, err = allocatePrefixedID(tx, prefix)
+		allocated, reconciled, err = allocatePrefixedID(tx, prefix)
 		return err
 	}); err != nil {
 		return "", err
 	}
+	if reconciled {
+		markPrefixedIDReconciled(db, normalizeIDPrefix(prefix))
+	}
 	return allocated, nil
 }
 
-func allocatePrefixedID(tx *gorm.DB, rawPrefix string) (string, error) {
+func allocatePrefixedID(tx *gorm.DB, rawPrefix string) (string, bool, error) {
 	prefix := normalizeIDPrefix(rawPrefix)
 	if prefix == "" || len(prefix) > 16 {
-		return "", errors.New("invalid id prefix")
+		return "", false, errors.New("invalid id prefix")
 	}
 	if err := ensureSequenceRow(tx, prefix); err != nil {
-		return "", err
+		return "", false, err
 	}
 	item, err := lockedSequence(tx, prefix)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	definition, known := prefixedIDDefinitionFor(prefix)
 	candidateValue := item.Value
-	if known {
+	reconciledThisCall := false
+	if known && !isPrefixedIDReconciled(tx, prefix) {
 		if !tx.Migrator().HasTable(definition.model) {
-			return "", fmt.Errorf("ID 前缀 %s 对应的业务表不存在", prefix)
+			return "", false, fmt.Errorf("ID 前缀 %s 对应的业务表不存在", prefix)
 		}
 		maximum, err := maxPrefixedBusinessID(tx, definition)
 		if err != nil {
-			return "", fmt.Errorf("读取 %s 业务 ID：%w", prefix, err)
+			return "", false, fmt.Errorf("读取 %s 业务 ID：%w", prefix, err)
 		}
 		if candidateValue < maximum {
 			candidateValue = maximum
 		}
+		reconciledThisCall = true
 	}
 	if candidateValue == math.MaxInt64 {
-		return "", fmt.Errorf("ID 前缀 %s 序列已达到上限", prefix)
+		return "", false, fmt.Errorf("ID 前缀 %s 序列已达到上限", prefix)
 	}
 
 	for {
@@ -128,24 +189,34 @@ func allocatePrefixedID(tx *gorm.DB, rawPrefix string) (string, error) {
 		candidate := fmt.Sprintf("%s_%06d", prefix, candidateValue)
 		if !known {
 			if err := updateSequence(tx, item.Name, candidateValue); err != nil {
-				return "", err
+				return "", false, err
 			}
-			return candidate, nil
+			return candidate, false, nil
 		}
 		var count int64
 		if err := tx.Unscoped().Model(definition.model).Where("id = ?", candidate).Count(&count).Error; err != nil {
-			return "", fmt.Errorf("检查 %s 候选 ID：%w", prefix, err)
+			return "", false, fmt.Errorf("检查 %s 候选 ID：%w", prefix, err)
 		}
 		if count != 0 {
+			if !reconciledThisCall {
+				reconciledThisCall = true
+				maximum, maxErr := maxPrefixedBusinessID(tx, definition)
+				if maxErr != nil {
+					return "", false, fmt.Errorf("读取 %s 业务 ID：%w", prefix, maxErr)
+				}
+				if candidateValue < maximum {
+					candidateValue = maximum
+				}
+			}
 			if candidateValue == math.MaxInt64 {
-				return "", fmt.Errorf("ID 前缀 %s 序列已达到上限", prefix)
+				return "", false, fmt.Errorf("ID 前缀 %s 序列已达到上限", prefix)
 			}
 			continue
 		}
 		if err := updateSequence(tx, item.Name, candidateValue); err != nil {
-			return "", err
+			return "", false, err
 		}
-		return candidate, nil
+		return candidate, reconciledThisCall, nil
 	}
 }
 
@@ -189,36 +260,68 @@ func updateSequence(tx *gorm.DB, name string, value int64) error {
 }
 
 func maxPrefixedBusinessID(tx *gorm.DB, definition prefixedIDDefinition) (int64, error) {
-	var ids []string
-	if err := tx.Unscoped().Model(definition.model).Select("id").Pluck("id", &ids).Error; err != nil {
-		return 0, err
-	}
 	prefix := definition.prefix + "_"
+	prefixUpper := definition.prefix + "`"
+	prefixLen := len(prefix)
+	maxDigits := 19
+	maxInt64Text := prefix + "9223372036854775807"
+
 	var maximum int64
-	for _, id := range ids {
-		if !strings.HasPrefix(id, prefix) {
-			continue
+	switch tx.Dialector.Name() {
+	case "postgres":
+		if err := tx.Unscoped().Model(definition.model).
+			Where(`id COLLATE "C" >= ? AND id COLLATE "C" < ?`, prefix, prefixUpper).
+			Where("length(id) > ? AND length(id) <= ?", prefixLen, prefixLen+maxDigits).
+			Where(`(length(id) < ? OR id COLLATE "C" <= ?)`, prefixLen+maxDigits, maxInt64Text).
+			Where("substring(id from ?) ~ '^[0-9]+$'", prefixLen+1).
+			Select("COALESCE(MAX(CAST(substring(id from ?) AS BIGINT)), 0)", prefixLen+1).
+			Scan(&maximum).Error; err != nil {
+			return 0, err
 		}
-		digits := strings.TrimPrefix(id, prefix)
-		if digits == "" {
-			continue
+		return maximum, nil
+	default:
+		base := tx.Unscoped().Model(definition.model).
+			Where("id >= ? AND id < ?", prefix, prefixUpper).
+			Where("length(id) > ? AND length(id) <= ?", prefixLen, prefixLen+maxDigits).
+			Where("(length(id) < ? OR id <= ?)", prefixLen+maxDigits, maxInt64Text)
+		if tx.Dialector.Name() == "sqlite" {
+			if err := base.
+				Where("substr(id, ?) NOT GLOB '*[^0-9]*'", prefixLen+1).
+				Select("COALESCE(MAX(CAST(substr(id, ?) AS INTEGER)), 0)", prefixLen+1).
+				Scan(&maximum).Error; err != nil {
+				return 0, err
+			}
+			return maximum, nil
 		}
-		for _, character := range digits {
-			if character < '0' || character > '9' {
-				digits = ""
-				break
+		var ids []string
+		if err := base.Select("id").Pluck("id", &ids).Error; err != nil {
+			return 0, err
+		}
+		for _, id := range ids {
+			if !strings.HasPrefix(id, prefix) {
+				continue
+			}
+			digits := strings.TrimPrefix(id, prefix)
+			if digits == "" {
+				continue
+			}
+			for _, character := range digits {
+				if character < '0' || character > '9' {
+					digits = ""
+					break
+				}
+			}
+			if digits == "" {
+				continue
+			}
+			value, err := strconv.ParseInt(digits, 10, 64)
+			if err != nil {
+				continue
+			}
+			if value > maximum {
+				maximum = value
 			}
 		}
-		if digits == "" {
-			continue
-		}
-		value, err := strconv.ParseInt(digits, 10, 64)
-		if err != nil {
-			continue
-		}
-		if value > maximum {
-			maximum = value
-		}
+		return maximum, nil
 	}
-	return maximum, nil
 }

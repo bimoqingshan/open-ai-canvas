@@ -251,6 +251,11 @@ func (r *Repository) AssignCommunityWorksCategory(workIDs []string, category *mo
 		if len(workIDs) == 0 {
 			return nil
 		}
+		if r.Dialect() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "community-category:"+category.ID).Error; err != nil {
+				return err
+			}
+		}
 		query := tx.Where("id IN ?", workIDs).Order("id asc")
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
@@ -367,40 +372,66 @@ func sortCommunityWorksByDisplayOrder(works []model.CommunityWork) {
 
 func (r *Repository) ReviewCommunityWork(id, status, note, reviewerID string, now time.Time) (bool, error) {
 	updated := false
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		var work model.CommunityWork
-		query := tx.Where("id = ?", id)
-		if r.Dialect() == "postgres" {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		if err := query.First(&work).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
+	errRetryCategory := errors.New("community work category changed during review")
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		err := r.db.Transaction(func(tx *gorm.DB) error {
+			var catMeta struct {
+				CategoryID string
 			}
-			return err
-		}
-		if status == string(model.CommunityWorkApproved) {
-			if err := validateCommunityWorkMedia(tx, &work, r.Dialect() == "postgres"); err != nil {
+			if status == string(model.CommunityWorkApproved) && r.Dialect() == "postgres" {
+				if err := tx.Model(&model.CommunityWork{}).Select("category_id").Where("id = ?", id).First(&catMeta).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return nil
+					}
+					return err
+				}
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "community-category:"+catMeta.CategoryID).Error; err != nil {
+					return err
+				}
+			}
+			var work model.CommunityWork
+			query := tx.Where("id = ?", id)
+			if r.Dialect() == "postgres" {
+				query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+			}
+			if err := query.First(&work).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
 				return err
 			}
-		}
-		updates := map[string]any{
-			"status": status, "review_note": note, "reviewed_by": reviewerID, "reviewed_at": now, "updated_at": now,
-		}
-		if status == string(model.CommunityWorkApproved) && work.Status != model.CommunityWorkApproved {
-			var position int
-			if err := tx.Model(&model.CommunityWork{}).
-				Where("category_id = ? AND status = ?", work.CategoryID, model.CommunityWorkApproved).
-				Select("COALESCE(MAX(position), 0)").Scan(&position).Error; err != nil {
-				return err
+			// 若持行锁前分类被并发修改，回滚后重新按新分类先拿建议锁，严格维持 advisory -> row 锁序。
+			if status == string(model.CommunityWorkApproved) && r.Dialect() == "postgres" && work.CategoryID != catMeta.CategoryID {
+				return errRetryCategory
 			}
-			updates["position"] = position + 1
+			if status == string(model.CommunityWorkApproved) {
+				if err := validateCommunityWorkMedia(tx, &work, r.Dialect() == "postgres"); err != nil {
+					return err
+				}
+			}
+			updates := map[string]any{
+				"status": status, "review_note": note, "reviewed_by": reviewerID, "reviewed_at": now, "updated_at": now,
+			}
+			if status == string(model.CommunityWorkApproved) && work.Status != model.CommunityWorkApproved {
+				var position int
+				if err := tx.Model(&model.CommunityWork{}).
+					Where("category_id = ? AND status = ?", work.CategoryID, model.CommunityWorkApproved).
+					Select("COALESCE(MAX(position), 0)").Scan(&position).Error; err != nil {
+					return err
+				}
+				updates["position"] = position + 1
+			}
+			result := tx.Model(&work).Updates(updates)
+			updated = result.RowsAffected == 1
+			return result.Error
+		})
+		if errors.Is(err, errRetryCategory) && attempt+1 < maxAttempts {
+			continue
 		}
-		result := tx.Model(&work).Updates(updates)
-		updated = result.RowsAffected == 1
-		return result.Error
-	})
-	return updated, err
+		return updated, err
+	}
+	return false, errRetryCategory
 }
 
 func (r *Repository) SaveCreatorChallenge(challenge *model.CreatorChallenge) error {

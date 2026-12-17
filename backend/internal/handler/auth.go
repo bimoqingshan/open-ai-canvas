@@ -278,7 +278,14 @@ func linuxDOCallbackHandler(svc *service.Service) gin.HandlerFunc {
 				c.Redirect(http.StatusFound, "/settings?section=profile&reauth=error")
 				return
 			}
-			c.Redirect(http.StatusFound, "/login?oauth_error="+url.QueryEscape(err.Error()))
+			msg := "登录失败，请重试"
+			var appErr *service.AppError
+			if errors.As(err, &appErr) && appErr != nil && strings.TrimSpace(appErr.Message) != "" {
+				msg = appErr.Message
+			} else {
+				log.Printf("linuxdo oauth callback failed: %v", err)
+			}
+			c.Redirect(http.StatusFound, "/login?oauth_error="+url.QueryEscape(msg))
 			return
 		}
 		if !result.Reauthenticated {
@@ -596,11 +603,13 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if status == model.ApiCallStatusSucceeded {
 		if logErr != nil {
 			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但调用日志写入失败，费用状态待核对")
-		} else if err := svc.SettleBilling(billingOrderID, ""); err != nil {
+		} else if err := svc.SettleProxyBilling(billingOrderID, capability, responseBody); err != nil {
 			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但积分结算失败："+err.Error())
 		}
-	} else if statusCode == 524 || imageUsageBilling {
+	} else if statusCode == 524 {
 		markSystemProxyBillingUncertain(svc, billingOrderID, "上游返回 524，费用状态待核对")
+	} else if imageUsageBilling && statusCode >= 500 {
+		markSystemProxyBillingUncertain(svc, billingOrderID, fmt.Sprintf("上游返回 %d，图片用量费用状态待核对", statusCode))
 	} else {
 		refundSystemProxyBilling(svc, billingOrderID, "上游明确返回失败")
 	}

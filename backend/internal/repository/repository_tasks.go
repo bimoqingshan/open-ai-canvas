@@ -25,6 +25,40 @@ func (r *Repository) Task(id string) (*model.Task, error) {
 	return &task, nil
 }
 
+// TasksByIDs 按主键批量读取任务，分片查询以兼容 SQLite 参数上限。
+func (r *Repository) TasksByIDs(ids []string) (map[string]*model.Task, error) {
+	result := make(map[string]*model.Task, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		var tasks []model.Task
+		if err := r.db.Where("id IN ?", unique[start:end]).Find(&tasks).Error; err != nil {
+			return nil, err
+		}
+		for i := range tasks {
+			task := tasks[i]
+			result[task.ID] = &task
+		}
+	}
+	return result, nil
+}
+
 // TaskStatus 避免等待循环反复读取大输入、文本草稿和结果正文。
 func (r *Repository) TaskStatus(id string) (model.TaskStatus, error) {
 	var task model.Task
@@ -127,6 +161,19 @@ func (r *Repository) UpdateTaskProviderState(id string, providerRequestID string
 		updates["provider_request_id"] = strings.TrimSpace(providerRequestID)
 	}
 	return r.db.Model(&model.Task{}).Where("id = ?", id).Updates(updates).Error
+}
+
+func (r *Repository) UpdateTaskProviderStateIfRunning(id string, owner string, providerRequestID string, pollStage string, nextPollAt *time.Time) (bool, error) {
+	updates := map[string]any{"poll_stage": pollStage, "next_poll_at": nextPollAt, "updated_at": time.Now()}
+	if strings.TrimSpace(providerRequestID) != "" {
+		updates["provider_request_id"] = strings.TrimSpace(providerRequestID)
+	}
+	query := r.db.Model(&model.Task{}).Where("id = ? AND status IN ?", id, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
+	if strings.TrimSpace(owner) != "" {
+		query = taskLeaseWriter(query, owner)
+	}
+	result := query.Updates(updates)
+	return result.RowsAffected == 1, result.Error
 }
 
 func (r *Repository) DeferRunningTaskForProviderPoll(id string, owner string, stage string, delay time.Duration) error {
@@ -292,6 +339,15 @@ func (r *Repository) UpdateTaskExecutionDiagnostic(userID, taskID, diagnosticJSO
 func (r *Repository) CancelTaskIfStatus(userID string, id string, expected model.TaskStatus, now time.Time, intents ...model.TaskCancellationIntent) (bool, error) {
 	query := r.db.Model(&model.Task{}).Where("id = ? AND user_id = ? AND status = ?", id, userID, expected)
 	return cancelTask(query, now, intents...)
+}
+
+// CancelUncommittedTaskIfStatus 原子约束用户取消仅能在尚未提交上游生成时生效，
+// 防止并发 worker 刚写入 provider_request_id/media_stage 时被用户取消覆盖并漏发上游取消。
+func (r *Repository) CancelUncommittedTaskIfStatus(userID string, id string, expected model.TaskStatus, now time.Time, intent model.TaskCancellationIntent) (bool, error) {
+	allowedStages := []string{"", "queued", "等待队列调度", "后端接管任务", "正在准备创作"}
+	query := r.db.Model(&model.Task{}).
+		Where("id = ? AND user_id = ? AND status = ? AND provider_request_id = '' AND media_stage = '' AND stage IN ?", id, userID, expected, allowedStages)
+	return cancelTask(query, now, intent)
 }
 
 func (r *Repository) CancelQueuedTaskIfCurrent(task *model.Task, now time.Time, intent model.TaskCancellationIntent) (bool, error) {

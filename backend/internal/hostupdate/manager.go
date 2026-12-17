@@ -22,19 +22,21 @@ import (
 const maxReleaseResponseBytes = 4 << 20
 
 type Config struct {
-	Repository   string
-	InstallDir   string
-	ComposeFile  string
-	EnvFile      string
-	StateDir     string
-	BackupDir    string
-	HealthURL    string
-	GitHubToken  string
-	StableWindow time.Duration
-	StepTimeout  time.Duration
-	BinaryPath   string
-	ServiceName  string
-	SelfUpdate   bool
+	Repository          string
+	InstallDir          string
+	ComposeFile         string
+	EnvFile             string
+	StateDir            string
+	BackupDir           string
+	HealthURL           string
+	GitHubToken         string
+	StableWindow        time.Duration
+	StepTimeout         time.Duration
+	BinaryPath          string
+	ServiceName         string
+	SelfUpdate          bool
+	ReleasePublicKey    string
+	RequireSignedMirror bool
 }
 
 type commandRunner interface {
@@ -318,7 +320,12 @@ func (m *Manager) StartRollback(reason string) (Status, error) {
 }
 
 func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) {
-	nextCompose, err := m.prepareTargetCompose(targetVersion, sources)
+	checksums, err := m.loadVerifiedReleaseChecksums(targetVersion, sources)
+	if err != nil {
+		m.failWithoutRollback(PhaseFailed, err)
+		return
+	}
+	nextCompose, err := m.prepareTargetCompose(targetVersion, sources, checksums)
 	if err != nil {
 		m.failWithoutRollback(PhaseFailed, err)
 		return
@@ -328,7 +335,7 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		m.failWithoutRollback(PhaseFailed, err)
 		return
 	}
-	updaterBinary, err := m.prepareUpdaterBinary(targetVersion, sources)
+	updaterBinary, err := m.prepareUpdaterBinary(targetVersion, sources, checksums)
 	if err != nil {
 		m.failWithoutRollback(PhaseFailed, err)
 		return
@@ -343,7 +350,7 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		m.failWithoutRollback(PhaseFailed, err)
 		return
 	}
-	targetImages, err = m.verifyImages(targetImages)
+	targetImages, err = m.verifyImagesWithChecksums(targetImages, checksums)
 	if err != nil {
 		m.failWithoutRollback(PhaseFailed, err)
 		return

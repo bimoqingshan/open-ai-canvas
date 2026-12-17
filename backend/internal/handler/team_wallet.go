@@ -17,7 +17,7 @@ func registerTeamWalletRoutes(r *gin.RouterGroup, svc *service.Service) {
 	read.GET("/wallet/ledger", teamEndpoint(svc, func(c *gin.Context, userID string) (any, error) {
 		page, limit, err := parsePaginationQuery(c, 30)
 		if err != nil {
-			return nil, err
+			return nil, service.BadAuthRequest(err.Error())
 		}
 		return svc.GetTeamWalletLedger(userID, c.Param("teamId"), page, limit)
 	}))

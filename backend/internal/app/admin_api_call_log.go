@@ -30,6 +30,7 @@ func (s *Service) LogAPICall(log model.ApiCallLog) error {
 			stdlog.Printf("provider billing request id update failed: billing_order_id=%s provider_request_id=%s error=%v", log.BillingOrderID, log.ProviderRequestID, err)
 		}
 	}
+	var pendingCancelTask *model.Task
 	if log.TaskID != "" && (log.RequestKind == "create" || log.RequestKind == "poll" || log.RequestKind == "cancel") {
 		stage := log.RequestKind
 		acceptedID := ""
@@ -51,11 +52,38 @@ func (s *Service) LogAPICall(log model.ApiCallLog) error {
 			next := time.Now().Add(delay)
 			nextPollAt = &next
 		}
-		if err := s.repo.UpdateTaskProviderState(log.TaskID, acceptedID, stage, nextPollAt); err != nil {
+		applied, err := s.repo.UpdateTaskProviderStateIfRunning(log.TaskID, "", acceptedID, stage, nextPollAt)
+		if err != nil {
 			// 请求日志本身仍需保留；任务状态可由后续任务收尾或恢复流程
 			// 重建，不能让一次状态写失败掩盖真实的上游调用。
 			stdlog.Printf("provider task state update failed: task_id=%s provider_request_id=%s error=%v", log.TaskID, log.ProviderRequestID, err)
+		} else if !applied && acceptedID != "" {
+			// 并发用户取消刚好将任务置为 cancelled 时，补录上游任务 ID 并触发取消对账，防止遗留付费孤儿任务。
+			if task, getErr := s.repo.Task(log.TaskID); getErr == nil && task != nil && task.Status == model.TaskStatusCancelled && task.ProviderRequestID == "" {
+				task.ProviderRequestID = acceptedID
+				task.PollStage = stage
+				task.NextPollAt = nextPollAt
+				pendingCancelTask = task
+			}
 		}
+	}
+	if pendingCancelTask != nil {
+		cancelTask := *pendingCancelTask
+		defer func() {
+			if started := s.runWorkerTask(func() {
+				requestCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if cancelErr := s.requestProviderCancellation(requestCtx, &cancelTask); cancelErr != nil {
+					stdlog.Printf("concurrent cancel provider reconciliation failed: task_id=%s provider_request_id=%s error=%v", cancelTask.ID, cancelTask.ProviderRequestID, cancelErr)
+				}
+			}); !started {
+				requestCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if cancelErr := s.requestProviderCancellation(requestCtx, &cancelTask); cancelErr != nil {
+					stdlog.Printf("concurrent cancel provider reconciliation failed: task_id=%s provider_request_id=%s error=%v", cancelTask.ID, cancelTask.ProviderRequestID, cancelErr)
+				}
+			}
+		}()
 	}
 	if merged, err := s.mergeAsyncMediaAPICallLog(log); err != nil {
 		return err
@@ -68,16 +96,20 @@ func (s *Service) LogAPICall(log model.ApiCallLog) error {
 	}
 	unlock := s.lockUserStorage(log.UserID)
 	defer unlock()
-	usage, err := s.repo.UserTaskStorageUsage(log.UserID)
+	incomingBytes := int64(len(log.Path) + len(log.Model) + len(log.ProviderRequestID) + len(log.ErrorCode) + len(log.Error) + len(log.UpstreamURL) + len(log.RequestContentType) + len(log.RequestBody) + len(log.ResponseBody) + len(log.GenerationContentJSON))
+	incomingBytes += int64(len(log.ProtocolPluginID) + len(log.ProtocolPluginName) + len(log.ProtocolPluginVersion) + len(log.ProtocolProviderID))
+	usage, err := s.cachedTaskStorageUsage(s.repo, log.UserID, incomingBytes, policy.Resource)
 	if err != nil {
 		return err
 	}
-	incomingBytes := int64(len(log.Path) + len(log.Model) + len(log.ProviderRequestID) + len(log.ErrorCode) + len(log.Error) + len(log.UpstreamURL) + len(log.RequestContentType) + len(log.RequestBody) + len(log.ResponseBody) + len(log.GenerationContentJSON))
-	incomingBytes += int64(len(log.ProtocolPluginID) + len(log.ProtocolPluginName) + len(log.ProtocolPluginVersion) + len(log.ProtocolProviderID))
 	if err := validateAPICallLogQuotaWithPolicy(usage, incomingBytes, policy.Resource); err != nil {
 		return err
 	}
-	return s.repo.Create(&log)
+	if err := s.repo.Create(&log); err != nil {
+		return err
+	}
+	s.storageUsageCache.bumpTask(log.UserID, 0, 1, incomingBytes)
+	return nil
 }
 
 func (s *Service) mergeAsyncMediaAPICallLog(log model.ApiCallLog) (bool, error) {

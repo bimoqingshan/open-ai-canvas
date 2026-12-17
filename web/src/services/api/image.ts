@@ -13,7 +13,7 @@ import { aiApiUrl, aiHeaders, imageChannelTransport, postChannelJSON, postGemini
 const IMAGE_OUTPUT_FORMAT = "png";
 import type { AiTextMessage, GeminiPart, ImageApiResponse, RequestOptions, ResponseApiPayload, ResponseFunctionTool, ResponseInputMessage, ToolChoice, ToolResponseResult } from "@/services/api/image-contracts";
 import { normalizeGrokImageResolution, normalizeQuality, normalizeVolcengineArkImageSize, resolveImageRequestSize, validateImageCapability } from "@/services/api/image-validation";
-import { parseGeminiImagePayload, parseImagePayload, readAxiosError } from "@/services/api/image-response";
+import { parseGeminiImagePayload, parseImagePayload, throwNormalizedChannelError } from "@/services/api/image-response";
 import { toChatCompletionMessages, toChatCompletionToolChoice, toClaudeBody, toGeminiBody, toGeminiToolOptions, toResponseInput, toResponseTool, withSystemMessage } from "@/services/api/image-protocols";
 import { requestGeminiStreamingResponse, requestStreamingChatCompletion, requestStreamingClaude, requestStreamingResponse } from "@/services/api/image-streaming";
 import { resolveTextWire } from "@/services/api/text-wire";
@@ -79,7 +79,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         try {
             return await requestGeminiImages(requestConfig, prompt, [], n, buildGeminiImageGenerationConfig(normalizedImage.size, normalizedImage.quality, extractThinkingLevel(config), normalizedImage.imageResolution), options);
         } catch (error) {
-            throw new Error(readAxiosError(error, "请求失败"));
+            throwNormalizedChannelError(error, "请求失败");
         }
     }
     if (requestConfig.interfaceType === "grok-image") {
@@ -103,7 +103,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             );
             return parseImagePayload(responseData);
         } catch (error) {
-            throw new Error(readAxiosError(error, "Grok 图片生成失败"));
+            throwNormalizedChannelError(error, "Grok 图片生成失败");
         }
     }
     const quality = imageProfile.quality.supported && normalizedImage.quality !== "auto" ? normalizeQuality(normalizedImage.quality) || normalizedImage.quality : undefined;
@@ -135,7 +135,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         const images = parseImagePayload(responseData);
         return images;
     } catch (error) {
-        throw new Error(readAxiosError(error, "请求失败"));
+        throwNormalizedChannelError(error, "请求失败");
     }
 }
 
@@ -160,7 +160,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         try {
             return await requestGeminiImages(requestConfig, requestPrompt, references, n, buildGeminiImageGenerationConfig(normalizedImage.size, normalizedImage.quality, extractThinkingLevel(config), normalizedImage.imageResolution), options);
         } catch (error) {
-            throw new Error(readAxiosError(error, "请求失败"));
+            throwNormalizedChannelError(error, "请求失败");
         }
     }
     if (requestConfig.interfaceType === "grok-image") {
@@ -188,7 +188,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             );
             return parseImagePayload(response);
         } catch (error) {
-            throw new Error(readAxiosError(error, "Grok 图片编辑失败"));
+            throwNormalizedChannelError(error, "Grok 图片编辑失败");
         }
     }
     if (isVolcengineArkImageProtocol(requestConfig.interfaceType)) {
@@ -213,7 +213,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             );
             return parseImagePayload(response);
         } catch (error) {
-            throw new Error(readAxiosError(error, "火山方舟图片生成失败"));
+            throwNormalizedChannelError(error, "火山方舟图片生成失败");
         }
     }
     const quality = imageProfile.quality.supported && normalizedImage.quality !== "auto" ? normalizeQuality(normalizedImage.quality) || normalizedImage.quality : undefined;
@@ -242,7 +242,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         const images = parseImagePayload(await imageChannelTransport(requestConfig).postForm<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { signal: options?.signal, headers: aiHeaders(requestConfig) }));
         return images;
     } catch (error) {
-        throw new Error(readAxiosError(error, "请求失败"));
+        throwNormalizedChannelError(error, "请求失败");
     }
 }
 
@@ -301,7 +301,7 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
         if (answer === "没有返回内容") onDelta(answer);
         return answer;
     } catch (error) {
-        throw new Error(readAxiosError(error, "请求失败"));
+        throwNormalizedChannelError(error, "请求失败");
     }
 }
 
@@ -355,7 +355,7 @@ export async function requestToolResponse(config: AiConfig, messages: ResponseIn
             options,
         );
     } catch (error) {
-        throw new Error(readAxiosError(error, "请求失败"));
+        throwNormalizedChannelError(error, "请求失败");
     }
 }
 

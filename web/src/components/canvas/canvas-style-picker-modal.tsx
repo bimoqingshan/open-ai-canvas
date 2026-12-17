@@ -8,6 +8,7 @@ import { nanoid } from "nanoid";
 
 import { StyleProfileEditorModal } from "@/components/canvas/style-profile-editor-modal";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { scopedStorageKey } from "@/lib/user-scope";
 import { createStyleProfileSnapshot, parseStyleProfile, serializeStyleProfile, type StyleProfileSnapshot } from "@/lib/canvas/style-profile";
 import { canvasStylePresets, resolveCanvasStylePreset, resolveProjectCanvasStyle, type CanvasStylePreset } from "@/lib/canvas/canvas-style-presets";
 import { createStyleProfile, deleteStyleProfile, listStyleProfiles, setStyleProfileFavorite, touchStyleProfile, updateStyleProfile, type UserStyleProfile } from "@/services/api/style-profiles";
@@ -136,7 +137,11 @@ export function CanvasStylePickerModal({
         const { preset } = item;
         const next = [preset.id, ...recentIds.filter((id) => id !== preset.id)].slice(0, 12);
         setRecentIds(next);
-        localStorage.setItem(STYLE_RECENT_KEY, JSON.stringify(next));
+        try {
+            localStorage.setItem(scopedStorageKey(STYLE_RECENT_KEY), JSON.stringify(next));
+        } catch {
+            // 存储不可用时忽略
+        }
         if (item.kind === "user")
             void touchStyleProfile(item.entity.id)
                 .then(() => queryClient.invalidateQueries({ queryKey: ["style-profiles"] }))
@@ -146,7 +151,11 @@ export function CanvasStylePickerModal({
     function toggleSystemFavorite(presetId: string) {
         const next = systemFavoriteIds.includes(presetId) ? systemFavoriteIds.filter((id) => id !== presetId) : [presetId, ...systemFavoriteIds];
         setSystemFavoriteIds(next);
-        localStorage.setItem(STYLE_FAVORITES_KEY, JSON.stringify(next));
+        try {
+            localStorage.setItem(scopedStorageKey(STYLE_FAVORITES_KEY), JSON.stringify(next));
+        } catch {
+            // 存储不可用时忽略
+        }
     }
     function createNewStyle() {
         setEditor({ profile: blankUserStyle() });
@@ -265,7 +274,7 @@ export function CanvasStylePickerModal({
 
 function readStyleIds(key: string) {
     try {
-        const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+        const parsed = JSON.parse(localStorage.getItem(scopedStorageKey(key)) || "[]");
         return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string").slice(0, 100) : [];
     } catch {
         return [];
@@ -311,7 +320,7 @@ function StyleCenterCard({
                     onClick={onDetail}
                     aria-label={`查看${preset.title}规范`}
                 >
-                    <img src={preset.imageUrl} width="640" height="360" alt={`${preset.title}画风示意`} className="h-full w-full object-cover transition-transform" />
+                    <img src={preset.imageUrl} width="640" height="360" loading="lazy" decoding="async" alt={`${preset.title}画风示意`} className="h-full w-full object-cover transition-transform" />
                 </button>
                 <button
                     type="button"
@@ -471,7 +480,16 @@ export function CanvasStyleDetailModal({ open, preset, selected = false, onClose
             {preset ? (
                 <div className="canvas-style-detail-shell flex flex-col overflow-hidden" style={{ color: theme.node.text, background: theme.node.panel }}>
                     <div className="flex h-44 shrink-0 items-center justify-center overflow-hidden border-b sm:h-52" style={{ borderColor: theme.node.stroke, background: theme.canvas.background }}>
-                        <img src={preset.imageUrl} width="960" height="540" alt={`${preset.title}画风示意`} className="h-full w-full object-contain" style={preset.id === "black-white-noir" ? { filter: "grayscale(1) contrast(1.08)" } : undefined} />
+                        <img
+                            src={preset.imageUrl}
+                            width="960"
+                            height="540"
+                            loading="lazy"
+                            decoding="async"
+                            alt={`${preset.title}画风示意`}
+                            className="h-full w-full object-contain"
+                            style={preset.id === "black-white-noir" ? { filter: "grayscale(1) contrast(1.08)" } : undefined}
+                        />
                     </div>
                     <header className="border-b px-4 py-3 pr-12 sm:px-5 sm:pr-12" style={{ borderColor: theme.node.stroke }}>
                         <div className="flex items-center gap-2 text-[var(--fs-tiny)] font-medium" style={{ color: theme.node.activeStroke }}>

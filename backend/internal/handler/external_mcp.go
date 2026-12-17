@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -52,10 +53,18 @@ func RegisterExternalMCPRoutes(r *gin.RouterGroup, svc *service.Service) {
 		user, token, err := currentExternalCLIActor(c, svc, "")
 		if err != nil {
 			status := http.StatusUnauthorized
-			msg := err.Error()
+			msg := "未授权或认证无效"
 			var appErr *kernel.AppError
-			if errors.As(err, &appErr) && appErr != nil && appErr.Status == http.StatusForbidden {
-				status = http.StatusForbidden
+			if errors.As(err, &appErr) && appErr != nil {
+				switch appErr.Status {
+				case http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+					status = appErr.Status
+				}
+				if strings.TrimSpace(appErr.Message) != "" {
+					msg = appErr.Message
+				}
+			} else {
+				slog.Error("external mcp authentication failed", "error", err)
 			}
 			c.JSON(status, mcpRPCResponse{
 				JSONRPC: "2.0",
@@ -236,7 +245,7 @@ func handleMCPRequest(c *gin.Context, svc *service.Service, user *model.User, to
 		data, callErr := dispatchExternalMCPTool(c, svc, user, token, strings.TrimSpace(params.Name), params.Arguments)
 		if callErr != nil {
 			return okResp(map[string]any{
-				"content": []map[string]any{{"type": "text", "text": callErr.Error()}},
+				"content": []map[string]any{{"type": "text", "text": safeExternalMCPMessage(c, callErr)}},
 				"isError": true,
 			})
 		}
@@ -272,7 +281,7 @@ func handleMCPRequest(c *gin.Context, svc *service.Service, user *model.User, to
 		}
 		data, readErr := readExternalMCPResource(c, svc, user, token, strings.TrimSpace(params.URI))
 		if readErr != nil {
-			return errResp(-32002, readErr.Error())
+			return errResp(-32002, safeExternalMCPMessage(c, readErr))
 		}
 		pretty, _ := json.MarshalIndent(data, "", "  ")
 		return okResp(map[string]any{
@@ -284,6 +293,15 @@ func handleMCPRequest(c *gin.Context, svc *service.Service, user *model.User, to
 	default:
 		return errResp(-32601, "不支持的 MCP 方法："+req.Method)
 	}
+}
+
+func safeExternalMCPMessage(c *gin.Context, err error) string {
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil && strings.TrimSpace(appErr.Message) != "" {
+		return appErr.Message
+	}
+	slog.Error("external mcp request failed", "path", c.Request.URL.Path, "error", err)
+	return internalErrorMessage
 }
 
 func readExternalMCPResource(c *gin.Context, svc *service.Service, user *model.User, token *service.ExternalAccessTokenView, uri string) (any, error) {
@@ -492,7 +510,7 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		if err := decode(&args); err != nil {
 			return nil, err
 		}
-		res, err := svc.ImportResourceURL(user.ID, args.URL, args.Kind, 0, 0, 0)
+		res, err := svc.ImportResourceURLContext(c.Request.Context(), user.ID, args.URL, args.Kind, 0, 0, 0)
 		return map[string]any{"resource": res}, err
 
 	case "linghua_list_canvases":

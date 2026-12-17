@@ -156,9 +156,9 @@ func (s *Service) continueApprovedCloudAgentCall(userID, id, approvalID string) 
 			return err
 		}
 	}
-	released = true
-	releaseLease()
 	if batchActive {
+		released = true
+		releaseLease()
 		// 批次可能要跑几十分钟：审批请求立即返回，提交、回写与恢复都由后台执行器完成。
 		s.startCloudAgentMediaBatchRunner(userID, id)
 		return nil
@@ -174,8 +174,25 @@ func (s *Service) continueApprovedCloudAgentCall(userID, id, approvalID string) 
 		if err != nil {
 			return err
 		}
-		return s.resumeCloudAgentAfterApproval(userID, id, &state)
+		// 审批后的页面操作工具已转入 waiting_user 等待浏览器回执，或运行已终止，不得提前唤醒 Pi 计费续跑。
+		if cloudAgentRunTerminal(latest.Status) || latest.Status == "waiting_user" || state.PendingPageObservation != nil {
+			released = true
+			releaseLease()
+			return nil
+		}
+		if state.PiResumePrompt == "" {
+			state.PiResumePrompt = cloudAgentApprovalResumePrompt(&state)
+			if err := s.saveCloudAgentPiResumePrompt(userID, id, state.PiResumePrompt); err != nil {
+				return err
+			}
+		}
+		released = true
+		releaseLease()
+		s.resumeCloudAgentPi(userID, id)
+		return nil
 	}
+	released = true
+	releaseLease()
 	// 媒体生成可能要几分钟：审批请求立即返回，等待与回写在后台完成后再恢复运行。
 	s.startApprovedCloudAgentMediaWaiter(userID, id, mediaTaskID)
 	return nil

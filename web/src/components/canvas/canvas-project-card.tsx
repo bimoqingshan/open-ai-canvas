@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-project-card.css";
 import { workspacePath } from "@/lib/workspace-routes";
 import { Check, Clapperboard, CloudUpload, Download, FileText, Frame, Image as ImageIcon, MoreHorizontal, Music2, Pencil, Play, Plus, Settings2, SquareDashed, Trash2, Video, X, Blocks } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -15,7 +16,6 @@ import { MediaPlaceholder } from "@/components/ui/product/media-placeholder";
 import { cn } from "@/lib/utils";
 import { useSyncProgressStore } from "@/stores/use-sync-progress-store";
 import { resolveMediaUrl } from "@/services/file-storage";
-import { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { RelativeTime } from "@/components/ui/product/relative-time";
 
 type ProjectPreviewMedia = { node: CanvasNodeData; url: string; storageKey?: string };
@@ -51,14 +51,16 @@ export function CanvasProjectCard({ project, projectName, variant = "library", r
     const selected = selectedIds.includes(project.id);
     const open = () => navigate(workspacePath(`/canvas/${project.id}${searchParams.size ? `?${searchParams}` : ""}`));
     const saveTitle = async () => {
+        const nextTitle = editingTitle;
         stopEditing();
-        if (!hasRemoteUserDataSyncSession()) {
-            renameProject(project.id, editingTitle);
-            return;
-        }
         try {
+            const { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow } = await import("@/services/user-data-sync");
+            if (!hasRemoteUserDataSyncSession()) {
+                renameProject(project.id, nextTitle);
+                return;
+            }
             await loadCanvasProjectForEditing(project.id);
-            renameProject(project.id, editingTitle);
+            renameProject(project.id, nextTitle);
             await saveRemoteUserDataNow(project.id);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "重命名失败");

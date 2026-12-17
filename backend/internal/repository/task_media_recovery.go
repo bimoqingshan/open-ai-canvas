@@ -44,7 +44,7 @@ func (r *Repository) TasksWithPendingMediaCheckpoint(updatedSince time.Time, aft
 		limit = 500
 	}
 	query := r.db.Select("id", "user_id", "media_recovery_json").
-		Where("COALESCE(media_recovery_json, '') <> '' AND status IN ? AND updated_at >= ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning, model.TaskStatusFailed}, updatedSince)
+		Where("status IN ('queued', 'running', 'failed') AND media_recovery_json IS NOT NULL AND media_recovery_json <> '' AND updated_at >= ?", updatedSince)
 	if afterID != "" {
 		query = query.Where("id > ?", afterID)
 	}

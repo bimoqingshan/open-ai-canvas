@@ -16,7 +16,10 @@ import (
 
 const paymentNotificationMaxBytes = 1 << 20
 
-var paymentOrderIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+var (
+	paymentOrderIDPattern      = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	paymentRateKeyTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
+)
 
 func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/payments/providers", func(c *gin.Context) {
@@ -104,10 +107,18 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		if !enforceRateLimit(c, "payment-query:"+user.ID+":"+c.Param("id"), 30, time.Minute) {
+		if !enforceRateLimit(c, "payment-order-ops:"+user.ID, 60, time.Minute) {
 			return
 		}
-		order, err := svc.QueryPaymentOrder(c.Request.Context(), user, c.Param("id"))
+		orderID := strings.TrimSpace(c.Param("id"))
+		if !paymentRateKeyTokenPattern.MatchString(orderID) {
+			failService(c, service.BadAuthRequest("支付订单标识无效"))
+			return
+		}
+		if !enforceRateLimit(c, "payment-query:"+user.ID+":"+orderID, 30, time.Minute) {
+			return
+		}
+		order, err := svc.QueryPaymentOrder(c.Request.Context(), user, orderID)
 		if err != nil {
 			failService(c, err)
 			return
@@ -120,10 +131,18 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		if !enforceRateLimit(c, "payment-close:"+user.ID+":"+c.Param("id"), 10, time.Minute) {
+		if !enforceRateLimit(c, "payment-order-ops:"+user.ID, 60, time.Minute) {
 			return
 		}
-		order, err := svc.ClosePaymentOrder(c.Request.Context(), user, c.Param("id"))
+		orderID := strings.TrimSpace(c.Param("id"))
+		if !paymentRateKeyTokenPattern.MatchString(orderID) {
+			failService(c, service.BadAuthRequest("支付订单标识无效"))
+			return
+		}
+		if !enforceRateLimit(c, "payment-close:"+user.ID+":"+orderID, 10, time.Minute) {
+			return
+		}
+		order, err := svc.ClosePaymentOrder(c.Request.Context(), user, orderID)
 		if err != nil {
 			failService(c, err)
 			return
@@ -149,10 +168,18 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		if !enforceRateLimit(c, "payment-checkout-refresh:"+user.ID+":"+c.Param("id"), 5, time.Hour) {
+		if !enforceRateLimit(c, "payment-order-ops:"+user.ID, 60, time.Minute) {
 			return
 		}
-		order, err := svc.RefreshPaymentCheckout(c.Request.Context(), user, c.Param("id"))
+		orderID := strings.TrimSpace(c.Param("id"))
+		if !paymentRateKeyTokenPattern.MatchString(orderID) {
+			failService(c, service.BadAuthRequest("支付订单标识无效"))
+			return
+		}
+		if !enforceRateLimit(c, "payment-checkout-refresh:"+user.ID+":"+orderID, 5, time.Hour) {
+			return
+		}
+		order, err := svc.RefreshPaymentCheckout(c.Request.Context(), user, orderID)
 		if err != nil {
 			failService(c, err)
 			return
@@ -164,10 +191,20 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 	// layer. Authenticity is established by the pinned provider config and raw
 	// request signature before any durable event is accepted.
 	notifyHandler := func(c *gin.Context) {
+		providerID := strings.TrimSpace(c.Param("providerId"))
+		configID := strings.TrimSpace(c.Param("configId"))
+		if !paymentRateKeyTokenPattern.MatchString(providerID) || !paymentRateKeyTokenPattern.MatchString(configID) {
+			writePaymentNotificationFailure(c, svc, providerID, http.StatusBadRequest)
+			return
+		}
 		if runtimeService != nil {
-			rateKey := "payment-notify:" + c.ClientIP() + ":" + c.Param("providerId") + ":" + c.Param("configId")
+			if allowed, rlErr := allowRateLimit(c, "payment-notify-ip:"+c.ClientIP(), 240, time.Minute); rlErr != nil || !allowed {
+				writePaymentNotificationFailure(c, svc, providerID, http.StatusTooManyRequests)
+				return
+			}
+			rateKey := "payment-notify:" + c.ClientIP() + ":" + providerID + ":" + configID
 			if allowed, rlErr := allowRateLimit(c, rateKey, 120, time.Minute); rlErr != nil || !allowed {
-				writePaymentNotificationFailure(c, svc, c.Param("providerId"), http.StatusTooManyRequests)
+				writePaymentNotificationFailure(c, svc, providerID, http.StatusTooManyRequests)
 				return
 			}
 		}

@@ -31,24 +31,26 @@ func (s *Service) startArkPortraitWorker() {
 }
 
 func (s *Service) runArkPortraitMaintenance(ctx context.Context) {
-	now := time.Now()
-	sessions, err := s.repo.ExpiredPendingArkPortraitSessions(now, 50)
-	if err != nil {
-		slog.Warn("ark portrait expired sessions load failed", "error", err)
-	}
-	for _, session := range sessions {
-		s.expireArkPortraitSession(session.ID)
-	}
-	orders, err := s.repo.StaleArkGroupBillingOrders(now.Add(-arkGroupOrderStaleAfter), 50)
-	if err != nil {
-		slog.Warn("ark group stale orders load failed", "error", err)
-	}
-	for _, order := range orders {
-		if err := s.repo.RefundArkGroupBillingOrder(order.ID, "素材组创建未完成，冻结积分已自动退回"); err != nil {
-			slog.Warn("ark group stale order refund failed", "order", order.ID, "error", err)
+	s.withMaintenanceLease(ctx, "ark-portrait", 2*time.Minute, func() {
+		now := time.Now()
+		sessions, err := s.repo.ExpiredPendingArkPortraitSessions(now, 50)
+		if err != nil {
+			slog.Warn("ark portrait expired sessions load failed", "error", err)
 		}
-	}
-	s.refreshProcessingArkAssets(ctx)
+		for _, session := range sessions {
+			s.expireArkPortraitSession(session.ID)
+		}
+		orders, err := s.repo.StaleArkGroupBillingOrders(now.Add(-arkGroupOrderStaleAfter), 50)
+		if err != nil {
+			slog.Warn("ark group stale orders load failed", "error", err)
+		}
+		for _, order := range orders {
+			if err := s.repo.RefundArkGroupBillingOrder(order.ID, "素材组创建未完成，冻结积分已自动退回"); err != nil {
+				slog.Warn("ark group stale order refund failed", "order", order.ID, "error", err)
+			}
+		}
+		s.refreshProcessingArkAssets(ctx)
+	})
 }
 
 func (s *Service) refreshProcessingArkAssets(ctx context.Context) {

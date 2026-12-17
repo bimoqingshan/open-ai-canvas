@@ -68,6 +68,7 @@ export type WorkspaceNavItem = {
 };
 
 type WorkspaceNavGroup = {
+    slug?: string;
     heading?: string;
     items: WorkspaceNavItem[];
 };
@@ -92,6 +93,7 @@ function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boo
             ],
         },
         {
+            slug: "create",
             heading: t("nav.sections.create"),
             items: [
                 { id: "inspirations", title: t("nav.sidebar.inspirations"), icon: Sparkles, to: "/create" },
@@ -102,6 +104,7 @@ function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boo
             ],
         },
         {
+            slug: "community",
             heading: t("nav.sidebar.communityHeading"),
             items: [
                 { id: "guide", title: t("nav.sidebar.guide"), icon: Compass, to: "/linghua/guide", badge: guideBadge },
@@ -114,7 +117,11 @@ function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boo
 
     // 管理、设置和退出登录不再占据参考站式侧栏底部，而是通过用户卡片菜单进入。
     // 路由和写操作仍保留，避免把用户端导航变成无法访问的装饰。
-    return { groups, footer: [] };
+    // 即使公开导航接口尚未返回或暂时失败，也保留 CLI + MCP 底部入口。
+    return {
+        groups,
+        footer: [{ id: "cli-skill", title: "CLI + MCP", icon: TerminalSquare, action: "cli-mcp" as const, badge: "BETA" }],
+    };
 }
 
 const navigationIcons = {
@@ -137,13 +144,24 @@ const navigationIcons = {
     Settings2,
 };
 const managedBuiltInNavigationIds = new Set(["learning", "community-works", "challenges"]);
-function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: NavigationMenuItem[]): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
-    const grouped = new Map<string, { order: number; entries: Array<{ order: number; item: WorkspaceNavItem }> }>();
+
+function navGroupSlugForTitle(title: string): string | undefined {
+    const normalized = title.trim().toLowerCase();
+    if (normalized === "创作" || normalized === "create" || normalized === "creation") return "create";
+    if (normalized === "社区" || normalized === "community") return "community";
+    return undefined;
+}
+
+function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: NavigationMenuItem[], guideBadge?: string): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
+    const grouped = new Map<string, { slug?: string; heading: string; order: number; entries: Array<{ order: number; item: WorkspaceNavItem }> }>();
     const contactMenu = configured.find((menu) => menu.id === "contact-us");
+    const hasConfiguredGuide = configured.some((menu) => menu.id === "guide");
 
     for (const menu of configured) {
-        if (menu.id === "contact-us" || menu.id === "guide") continue;
-        const group = grouped.get(menu.groupTitle) || { order: menu.groupOrder, entries: [] };
+        if (menu.id === "contact-us") continue;
+        const slug = navGroupSlugForTitle(menu.groupTitle);
+        const key = slug ? `slug:${slug}` : `title:${menu.groupTitle}`;
+        const group = grouped.get(key) || { slug, heading: menu.groupTitle, order: menu.groupOrder, entries: [] };
         group.order = Math.min(group.order, menu.groupOrder);
         group.entries.push({
             order: menu.sortOrder,
@@ -151,31 +169,30 @@ function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: Navi
                 id: menu.id,
                 title: menu.title,
                 to: menu.path,
-                icon: navigationIcons[menu.icon as keyof typeof navigationIcons] || PenTool,
+                icon: navigationIcons[menu.icon as keyof typeof navigationIcons] || (menu.id === "guide" ? Compass : PenTool),
+                ...(menu.id === "guide" && guideBadge ? { badge: guideBadge } : {}),
             },
         });
-        grouped.set(menu.groupTitle, group);
+        grouped.set(key, group);
     }
 
-    const dynamicGroups = [...grouped.entries()]
-        .sort((left, right) => left[1].order - right[1].order || left[0].localeCompare(right[0]))
-        .map(([heading, group]) => ({ heading, items: group.entries.sort((left, right) => left.order - right.order).map((entry) => entry.item) }))
+    const dynamicGroups = [...grouped.values()]
+        .sort((left, right) => left.order - right.order || left.heading.localeCompare(right.heading))
+        .map((group) => ({ slug: group.slug, heading: group.heading, items: group.entries.sort((left, right) => left.order - right.order).map((entry) => entry.item) }))
         .filter((group) => group.items.length > 0);
     // 深拷贝每个分组的 items 数组避免在 useMemo 内原地 push 导致重复渲染；
-    // 同时移除硬编码的受管内置 Linghua 项，完全由后端公开菜单控制其显隐、改名、图标与分组顺序。
-    const merged: WorkspaceNavGroup[] = groups
-        .map((group) => ({
-            ...group,
-            items: group.items.filter((item) => !managedBuiltInNavigationIds.has(item.id)),
-        }))
-        .filter((group) => group.items.length > 0);
+    // 先保留空分组参与 dynamicGroups 按 slug 合并（保留多语言本地化分组标题，避免英文界面退回后端中文标题），最后再过滤空分组。
+    const merged: WorkspaceNavGroup[] = groups.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => !managedBuiltInNavigationIds.has(item.id) && !(hasConfiguredGuide && item.id === "guide")),
+    }));
     for (const group of dynamicGroups) {
-        const existing = merged.find((item) => item.heading === group.heading);
+        const existing = merged.find((item) => (group.slug && item.slug === group.slug) || item.heading === group.heading);
         if (existing) existing.items = [...existing.items, ...group.items];
-        else merged.push({ heading: group.heading, items: [...group.items] });
+        else merged.push({ slug: group.slug, heading: group.heading, items: [...group.items] });
     }
     return {
-        groups: merged,
+        groups: merged.filter((group) => group.items.length > 0),
         footer: [
             { id: "cli-skill", title: "CLI + MCP", icon: TerminalSquare, action: "cli-mcp" as const, badge: "BETA" },
             ...(contactMenu ? [{ id: contactMenu.id, title: contactMenu.title, icon: navigationIcons[contactMenu.icon as keyof typeof navigationIcons] || MessageCircle, action: "contact" as const, contactCards: contactMenu.contactCards }] : []),
@@ -522,9 +539,12 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
     const canUseSkills = useSkillLibraryAccess();
     const guideProgress = useCanvasBasicsProgress(user?.id);
     const guideBadge = guideProgress.completed ? undefined : `${guideProgress.watchedCount}/${guideProgress.totalCount}`;
-    const publicNavigationQuery = useQuery({ queryKey: ["public-navigation-menu"], queryFn: getPublicNavigationMenu, staleTime: 0 });
+    const publicNavigationQuery = useQuery({ queryKey: ["public-navigation-menu"], queryFn: getPublicNavigationMenu, staleTime: 5 * 60_000 });
     const baseNavigation = useMemo(() => buildNav(features, t, canUseSkills, guideBadge), [features, t, i18n.language, canUseSkills, guideBadge]);
-    const configuredNavigation = useMemo(() => (publicNavigationQuery.data ? { ...baseNavigation, ...applyPublicNavigationMenu(baseNavigation.groups, publicNavigationQuery.data.items) } : baseNavigation), [baseNavigation, publicNavigationQuery.data]);
+    const configuredNavigation = useMemo(
+        () => (publicNavigationQuery.data ? { ...baseNavigation, ...applyPublicNavigationMenu(baseNavigation.groups, publicNavigationQuery.data.items, guideBadge) } : baseNavigation),
+        [baseNavigation, publicNavigationQuery.data, guideBadge],
+    );
     const teamId = features.teamsEnabled ? teamIdFromPath(pathname) : undefined;
     const base = teamId ? `/teams/${encodeURIComponent(teamId)}` : "";
     const { groups, footer } = teamId

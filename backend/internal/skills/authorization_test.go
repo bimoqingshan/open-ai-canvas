@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/kernel"
@@ -114,13 +115,18 @@ func TestSkillManagementRejectsOrdinaryOwnersBeforeReadingContent(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Callback().Query().Remove("reject-skill-read") })
-	originalTransport := http.DefaultTransport
+	originalClientFactory := newGitHubSkillHTTPClient
 	var requests int
-	http.DefaultTransport = githubRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		requests++
-		return nil, errors.New("unauthorized network access")
-	})
-	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	newGitHubSkillHTTPClient = func(timeout time.Duration) *http.Client {
+		return &http.Client{
+			Timeout: timeout,
+			Transport: githubRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				return nil, errors.New("unauthorized network access")
+			}),
+		}
+	}
+	t.Cleanup(func() { newGitHubSkillHTTPClient = originalClientFactory })
 	forged := &model.User{ID: member.ID, Role: model.UserRoleAdmin, Status: model.UserStatusActive}
 	operations := []struct {
 		name string
@@ -421,13 +427,18 @@ func TestActiveAdministratorSkillLifecycleAndIsolation(t *testing.T) {
 func TestGitHubSyncSkipsOwnersWithoutCurrentActiveAdminAccess(t *testing.T) {
 	svc, db, admin, member, _ := newSkillAuthorizationTest(t)
 	createSkillTestUser(t, db, "disabled-owner", model.UserRoleAdmin, model.UserStatusDisabled)
-	originalTransport := http.DefaultTransport
+	originalClientFactory := newGitHubSkillHTTPClient
 	requests := 0
-	http.DefaultTransport = githubRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		requests++
-		return nil, errors.New("sync network must not be reached")
-	})
-	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	newGitHubSkillHTTPClient = func(timeout time.Duration) *http.Client {
+		return &http.Client{
+			Timeout: timeout,
+			Transport: githubRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				return nil, errors.New("sync network must not be reached")
+			}),
+		}
+	}
+	t.Cleanup(func() { newGitHubSkillHTTPClient = originalClientFactory })
 	for _, owner := range []string{member.ID, "disabled-owner", "missing-owner", admin.ID} {
 		skill := &model.Skill{ID: "github-" + owner, OwnerID: owner, Name: "Github", Description: "Existing package", SourceType: "github", SourceURL: "https://github.com/owner/repo", Status: skillStatusEnabled, AutoUpdate: true, SyncStatus: "synced", SourceCommit: "old-commit"}
 		if err := db.Create(skill).Error; err != nil {

@@ -52,9 +52,12 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	deleteReferencedResources := purge
 	_, team := model.TeamIDFromContentKey(userID)
 	if team {
-		for _, asset := range assetRecords {
-			if asset.Status != model.AssetVersionStatusArchived {
-				return BadAuthRequest("请先归档素材，再执行清理")
+		readOnly := s.RequireStorageWritable(userID) != nil
+		if !readOnly {
+			for _, asset := range assetRecords {
+				if asset.Status != model.AssetVersionStatusArchived {
+					return BadAuthRequest("请先归档素材，再执行清理")
+				}
 			}
 		}
 		deleteReferencedResources = false

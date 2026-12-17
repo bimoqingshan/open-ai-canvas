@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gabriel-vasile/mimetype"
+	"gorm.io/gorm"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/storage"
@@ -51,24 +52,25 @@ type DirectS3UploadInit struct {
 type DirectS3CompletedPart = storage.DirectS3CompletedPart
 
 type DirectS3CompleteInput struct {
-	FileName          string
-	Kind              string
-	MimeType          string
-	Size              int64
-	Width             int
-	Height            int
-	DurationMs        int64
-	IdempotencyKey    string
-	Purpose           string
-	StorageSettingID  string
-	Provider          string
-	Endpoint          string
-	Bucket            string
-	ObjectKey         string
-	Multipart         bool
-	S3UploadID        string
-	ExpectedPartCount int
-	Parts             []DirectS3CompletedPart
+	FileName                string
+	Kind                    string
+	MimeType                string
+	Size                    int64
+	Width                   int
+	Height                  int
+	DurationMs              int64
+	IdempotencyKey          string
+	Purpose                 string
+	StorageSettingID        string
+	Provider                string
+	Endpoint                string
+	Bucket                  string
+	ObjectKey               string
+	Multipart               bool
+	S3UploadID              string
+	ExpectedPartCount       int
+	Parts                   []DirectS3CompletedPart
+	RequirePersistedSession bool
 }
 
 func NormalizeUploadPurpose(raw string) (string, error) {
@@ -238,6 +240,21 @@ func (s *Service) ClearDirectS3UploadSession(id string) {
 }
 
 func (s *Service) AbortAndClearPersistedDirectS3Upload(ctx context.Context, userID, id string) error {
+	if id == "" {
+		return nil
+	}
+	unlockLocal := s.directUploadCompleteMu.Lock(id)
+	defer unlockLocal()
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		releaseCoord, acquired, coordErr := s.coordinator.Acquire(ctx, "direct-upload:complete:"+id, 1, 2*time.Minute)
+		if coordErr != nil {
+			return WrapAppError(http.StatusServiceUnavailable, "上传协调服务暂时不可用，请稍后重试", coordErr)
+		}
+		if !acquired {
+			return resourceUploadInProgress()
+		}
+		defer releaseCoord()
+	}
 	sess, err := s.repo.DirectUploadSessionForUser(userID, id)
 	if err != nil {
 		return nil
@@ -253,6 +270,58 @@ func (s *Service) AbortAndClearPersistedDirectS3Upload(ctx context.Context, user
 	return abortErr
 }
 
+// ConsumeDirectUploadFallback 校验并原子中止一条属于该用户且用途匹配的直传会话，
+// 用于客户端在直传失败后降级到 server-chunks 时免除社区作品视频日次数/突发限流的重复扣减。
+func (s *Service) ConsumeDirectUploadFallback(ctx context.Context, userID, uploadID, expectedPurpose string) bool {
+	uploadID = strings.TrimSpace(uploadID)
+	if uploadID == "" || strings.TrimSpace(userID) == "" {
+		return false
+	}
+	unlockLocal := s.directUploadCompleteMu.Lock(uploadID)
+	defer unlockLocal()
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		releaseCoord, acquired, coordErr := s.coordinator.Acquire(ctx, "direct-upload:complete:"+uploadID, 1, 2*time.Minute)
+		if coordErr != nil || !acquired {
+			return false
+		}
+		defer releaseCoord()
+	}
+	sess, err := s.repo.DirectUploadSessionForUser(userID, uploadID)
+	if err != nil || sess == nil {
+		return false
+	}
+	now := time.Now()
+	// 严禁复用到期或跨自然日（UTC）的直传会话回退免扣当日社区作品上传额度与突发限流。
+	if now.After(sess.ExpiresAt) || sess.CreatedAt.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
+		return false
+	}
+	if expectedPurpose != "" && sess.Purpose != expectedPurpose {
+		return false
+	}
+	uploadIDToAbort := ""
+	if sess.Multipart {
+		uploadIDToAbort = sess.S3UploadID
+	}
+	if abortErr := s.AbortDirectS3Upload(ctx, sess.UserID, sess.StorageSettingID, sess.Provider, sess.Endpoint, sess.Bucket, sess.ObjectKey, uploadIDToAbort); abortErr != nil {
+		log.Printf("abort direct upload during fallback failed (preserving session for cleanup retry): id=%s err=%v", sess.ID, abortErr)
+		return false
+	}
+	s.ClearDirectS3UploadSession(sess.ID)
+	_ = s.ReleaseChunkUploadSession(userID, sess.ID)
+	return true
+}
+
+func directUploadCleanupBackoff(attempts int) time.Duration {
+	delay := time.Minute
+	for i := 1; i < attempts && delay < 2*time.Hour; i++ {
+		delay *= 2
+	}
+	if delay > 2*time.Hour {
+		return 2 * time.Hour
+	}
+	return delay
+}
+
 func (s *Service) cleanupExpiredDirectS3UploadSessions(ctx context.Context) {
 	now := time.Now()
 	sessions, err := s.repo.ExpiredDirectUploadSessions(now, 50)
@@ -264,22 +333,41 @@ func (s *Service) cleanupExpiredDirectS3UploadSessions(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		uploadID := ""
-		if sess.Multipart {
-			uploadID = sess.S3UploadID
-		}
-		abortCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		abortErr := s.AbortDirectS3Upload(abortCtx, sess.UserID, sess.StorageSettingID, sess.Provider, sess.Endpoint, sess.Bucket, sess.ObjectKey, uploadID)
-		cancel()
-		if abortErr != nil && now.Sub(sess.ExpiresAt) < 24*time.Hour {
-			log.Printf("cleanup expired direct-s3 session failed (will retry): id=%s key=%s err=%v", sess.ID, sess.ObjectKey, abortErr)
-			continue
-		}
-		if abortErr != nil {
-			log.Printf("dropping stale expired direct-s3 session after 24h retries: id=%s key=%s err=%v", sess.ID, sess.ObjectKey, abortErr)
-		}
-		s.ClearDirectS3UploadSession(sess.ID)
-		_ = s.ReleaseChunkUploadSession(sess.UserID, sess.ID)
+		func(sess model.DirectUploadSession) {
+			unlockLocal := s.directUploadCompleteMu.Lock(sess.ID)
+			defer unlockLocal()
+			if s.coordinator != nil && s.coordinator.HasRedis() {
+				releaseCoord, acquired, coordErr := s.coordinator.Acquire(ctx, "direct-upload:complete:"+sess.ID, 1, 2*time.Minute)
+				if coordErr != nil || !acquired {
+					return
+				}
+				defer releaseCoord()
+			}
+			// 拿锁后复检会话仍存在，防止刚好被其他实例完成提交后误删对象。
+			fresh, lookupErr := s.repo.DirectUploadSessionForUser(sess.UserID, sess.ID)
+			if lookupErr != nil || fresh == nil {
+				return
+			}
+			uploadID := ""
+			if fresh.Multipart {
+				uploadID = fresh.S3UploadID
+			}
+			abortCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			abortErr := s.AbortDirectS3Upload(abortCtx, fresh.UserID, fresh.StorageSettingID, fresh.Provider, fresh.Endpoint, fresh.Bucket, fresh.ObjectKey, uploadID)
+			cancel()
+			if abortErr != nil && now.Sub(fresh.ExpiresAt) < 24*time.Hour {
+				attempts := fresh.CleanupAttempts + 1
+				nextAttempt := now.Add(directUploadCleanupBackoff(attempts))
+				_ = s.repo.DeferDirectUploadSessionCleanup(fresh.ID, attempts, nextAttempt)
+				log.Printf("cleanup expired direct-s3 session failed (will retry at %s): id=%s key=%s err=%v", nextAttempt.Format(time.RFC3339), fresh.ID, fresh.ObjectKey, abortErr)
+				return
+			}
+			if abortErr != nil {
+				log.Printf("dropping stale expired direct-s3 session after 24h retries: id=%s key=%s err=%v", fresh.ID, fresh.ObjectKey, abortErr)
+			}
+			s.ClearDirectS3UploadSession(fresh.ID)
+			_ = s.ReleaseChunkUploadSession(fresh.UserID, fresh.ID)
+		}(sess)
 	}
 }
 
@@ -298,6 +386,24 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 			return nil, resourceUploadInProgress()
 		}
 		defer releaseCoord()
+	}
+	if input.RequirePersistedSession {
+		// 拿锁后复查持久化直传会话仍存在，防止并发 /complete、DELETE 或回退清理竞态重复绑定同一 S3 ObjectKey。
+		fresh, lookupErr := s.repo.DirectUploadSessionForUser(userID, reservationID)
+		if lookupErr != nil {
+			if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				return nil, lookupErr
+			}
+			fresh = nil
+		}
+		if fresh == nil {
+			if uploadKey := normalizedResourceUploadKey([]string{input.IdempotencyKey}); uploadKey != nil {
+				if existing, err := s.resourceForUploadKey(userID, uploadKey); err == nil && existing != nil && existing.Status == model.ResourceStatusReady {
+					return existing, nil
+				}
+			}
+			return nil, BadAuthRequest("上传会话不存在或已过期")
+		}
 	}
 	clearSession := false
 	defer func() {
@@ -393,16 +499,16 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	kind := uploadedResourceKind(mimeType)
 	durationMs := input.DurationMs
 	if input.Purpose == UploadPurposeCommunityWorkVideo {
-		if probedDurationMs, ok := probeDirectS3CommunityVideoDurationMs(ctx, setting, input.ObjectKey, actualSize, prefix); ok {
-			if probedDurationMs < communityWorkMinVideoDurationMs {
-				cleanupObject()
-				return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
-			}
-			durationMs = probedDurationMs
-		} else if durationMs < communityWorkMinVideoDurationMs {
+		probedDurationMs, ok := probeDirectS3CommunityVideoDurationMs(ctx, setting, input.ObjectKey, actualSize, prefix)
+		if !ok {
+			cleanupObject()
+			return nil, BadAuthRequest("无法核实社区作品视频时长，请使用标准 MP4 格式重新上传")
+		}
+		if probedDurationMs < communityWorkMinVideoDurationMs {
 			cleanupObject()
 			return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
 		}
+		durationMs = probedDurationMs
 	}
 
 	uploadKey := normalizedResourceUploadKey([]string{input.IdempotencyKey})

@@ -20,7 +20,7 @@ export function workspaceApiPath(path: string, teamId = workspaceTeamId, method 
         return path;
     if (
         method.toLowerCase() === "get" &&
-        /^\/(?:features|(?:public\/)?appearance|public\/linghua\/(?:navigation-menu|home-carousel|academy)|banner-announcements|model-catalog|channels\/system|announcements|settings\/prompt-templates|plugins(?:\/catalog|\/status)?|workbench\/tools)(?:\?|$)/.test(
+        /^\/(?:features|(?:public\/)?appearance|public\/learning-square|public\/linghua\/(?:navigation-menu|home-carousel|academy(?:\/[^?]+)?|community(?:\/[^?]+)?)|banner-announcements|model-catalog|channels\/system|announcements|settings\/prompt-templates|plugins(?:\/catalog|\/status)?|workbench\/tools)(?:\?|$)/.test(
             path,
         )
     )

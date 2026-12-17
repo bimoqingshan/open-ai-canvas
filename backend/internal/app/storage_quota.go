@@ -84,12 +84,36 @@ func (s *Service) createTaskWithinStorageQuota(task *model.Task, billingOrder *m
 	unlock := s.lockUserStorage(task.UserID)
 	err := func() error {
 		defer unlock()
-		return createTaskWithStorageQuotaRepository(s.repo, task, billingOrder, policy)
+		return s.createTaskWithStorageQuotaCached(s.repo, task, billingOrder, policy)
 	}()
 	if err == nil {
 		s.wakeTaskDispatcher()
 	}
 	return err
+}
+
+func (s *Service) createTaskWithStorageQuotaCached(repo *repository.Repository, task *model.Task, billingOrder *model.BillingOrder, policy RuntimePolicySetting) error {
+	incomingBytes := int64(len([]byte(task.Prompt)) + len([]byte(task.InputJSON)) + len([]byte(task.Error)))
+	usage, err := s.cachedTaskStorageUsage(repo, task.UserID, incomingBytes, policy.Resource)
+	if err != nil {
+		return err
+	}
+	if err := validateTaskStorageQuotaWithPolicy(usage, incomingBytes, policy.Resource); err != nil {
+		return err
+	}
+	if billingOrder != nil {
+		if err := repo.CreateTaskWithCreditReservation(task, billingOrder, policy.Task.ActiveTaskLimit, policy.Task.AgentMaxRunsPerUser); err != nil {
+			return err
+		}
+	} else {
+		if err := repo.CreateTaskWithActiveLimit(task, policy.Task.ActiveTaskLimit, policy.Task.AgentMaxRunsPerUser); err != nil {
+			return err
+		}
+	}
+	if s != nil {
+		s.storageUsageCache.bumpTask(task.UserID, 1, 0, incomingBytes)
+	}
+	return nil
 }
 
 func createTaskWithStorageQuotaRepository(repo *repository.Repository, task *model.Task, billingOrder *model.BillingOrder, policy RuntimePolicySetting) error {
@@ -116,39 +140,44 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 	unlock := s.lockUserStorage(task.UserID)
 	defer unlock()
 
-	usage, err := s.repo.UserCoreStorageUsage(task.UserID)
-	if err != nil {
-		return err
-	}
-	var register func(*repository.Repository) error
-	if _, team := model.TeamIDFromContentKey(task.UserID); team && task.Type == "canvas_text" {
-		asset, encoded, err := s.workspaceTextResultAsset(task, resultJSON)
-		if err != nil {
-			return err
-		}
-		if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(asset.PayloadJSON)), policy.Resource); err != nil {
-			return err
-		}
-		register = func(repo *repository.Repository) error { return repo.UpsertAsset(&asset) }
-		resultJSON = encoded
-	}
 	publicInputJSON := publicTaskInputJSON(task.InputJSON)
 	taskDelta := int64(len(resultJSON) + len(publicInputJSON) - len(task.ResultJSON) - len(task.InputJSON))
 
 	results := make([]model.Result, 0, 2)
-	structuredDelta := int64(0)
 	if hasCanvasOps {
 		results = append(results, model.Result{ID: newID(), UserID: task.UserID, TaskID: task.ID, Kind: "canvas_ops", Payload: string(opsJSON)})
 	}
 	for index := range results {
 		taskDelta += int64(len(results[index].URL) + len(results[index].Payload))
 	}
-	if err := validateTaskDataGrowthQuotaWithPolicy(usage, taskDelta, policy.Resource); err != nil {
+
+	taskUsage, err := s.cachedTaskStorageUsage(s.repo, task.UserID, taskDelta, policy.Resource)
+	if err != nil {
 		return err
 	}
-	if err := validateStructuredStorageQuotaWithPolicy(usage, "canvas", false, structuredDelta, policy.Resource); err != nil {
+	if err := validateTaskDataGrowthQuotaWithPolicy(taskUsage, taskDelta, policy.Resource); err != nil {
 		return err
 	}
+
+	var register func(*repository.Repository) error
+	var assetDelta int64
+	if _, team := model.TeamIDFromContentKey(task.UserID); team && task.Type == "canvas_text" {
+		asset, encoded, err := s.workspaceTextResultAsset(task, resultJSON)
+		if err != nil {
+			return err
+		}
+		assetDelta = int64(len(asset.PayloadJSON))
+		structuredUsage, err := s.cachedStructuredStorageUsage(s.repo, task.UserID, assetDelta, policy.Resource)
+		if err != nil {
+			return err
+		}
+		if err := validateStructuredStorageQuotaWithPolicy(structuredUsage, "asset", true, assetDelta, policy.Resource); err != nil {
+			return err
+		}
+		register = func(repo *repository.Repository) error { return repo.UpsertAsset(&asset) }
+		resultJSON = encoded
+	}
+	usage := taskUsage
 
 	expectedStatus := task.Status
 	completed := *task
@@ -191,6 +220,16 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 	}
 	if err := s.repo.SaveTaskCompletionWithRegistration(&completed, expectedStatus, results, register); err != nil {
 		return err
+	}
+	finalTaskDelta := int64(len(completed.ResultJSON) + len(completed.InputJSON) - len(task.ResultJSON) - len(task.InputJSON))
+	for index := range results {
+		finalTaskDelta += int64(len(results[index].URL) + len(results[index].Payload))
+	}
+	s.storageUsageCache.bumpTask(task.UserID, 0, 0, finalTaskDelta)
+	if assetDelta > 0 {
+		s.storageUsageCache.bumpStructured(task.UserID, "asset", 1, assetDelta)
+	} else if register != nil {
+		s.storageUsageCache.invalidate(task.UserID)
 	}
 	*task = completed
 	return nil

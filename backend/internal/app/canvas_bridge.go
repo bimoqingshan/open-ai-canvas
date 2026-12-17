@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 
@@ -55,6 +57,10 @@ func (h canvasHost) PrepareResourceDelivery(userID string, resource *model.Resou
 	if h.svc == nil {
 		return nil, nil
 	}
+	options, err := assets.NormalizeAccessOptions(options, false)
+	if err != nil {
+		return nil, err
+	}
 	return h.svc.prepareResourceDelivery(userID, resource, options, rangeHeader)
 }
 
@@ -79,7 +85,7 @@ func (h canvasHost) CanvasQuotaCheck(userID string) (func(*repository.Repository
 		return nil, err
 	}
 	return func(repo *repository.Repository, creating bool, deltaBytes int64) error {
-		usage, err := repo.UserStructuredStorageUsage(userID)
+		usage, err := h.svc.cachedStructuredStorageUsage(repo, userID, deltaBytes, policy.Resource)
 		if err != nil {
 			return err
 		}
@@ -95,11 +101,25 @@ func (h canvasHost) StructuredQuota(userID, kind string, creating bool, deltaByt
 	if err != nil {
 		return err
 	}
-	usage, err := h.svc.repo.UserStructuredStorageUsage(userID)
+	usage, err := h.svc.cachedStructuredStorageUsage(h.svc.repo, userID, deltaBytes, policy.Resource)
 	if err != nil {
 		return err
 	}
 	return validateStructuredStorageQuotaWithPolicy(usage, kind, creating, deltaBytes, policy.Resource)
+}
+
+func (h canvasHost) RecordStructuredStorageMutation(userID, kind string, countDelta, bytesDelta int64) {
+	if h.svc == nil {
+		return
+	}
+	h.svc.storageUsageCache.bumpStructured(userID, kind, countDelta, bytesDelta)
+}
+
+func (h canvasHost) InvalidateStorageUsage(userID string) {
+	if h.svc == nil {
+		return
+	}
+	h.svc.storageUsageCache.invalidate(userID)
 }
 
 func (h canvasHost) StructuredReplacementQuota(userID, kind string, count int, bytes int64) error {
@@ -114,6 +134,7 @@ func (h canvasHost) StructuredReplacementQuota(userID, kind string, count int, b
 	if err != nil {
 		return err
 	}
+	h.svc.storageUsageCache.invalidate(userID)
 	return validateStructuredReplacementQuotaWithPolicy(usage, kind, count, bytes, policy.Resource)
 }
 
@@ -121,10 +142,15 @@ func (h canvasHost) DeleteUserAssetWithResources(userID, assetID string, purge b
 	if h.svc == nil {
 		return nil
 	}
+	h.svc.storageUsageCache.invalidate(userID)
 	return h.svc.deleteUserAssetWithResources(userID, assetID, purge)
 }
 
 func (h canvasHost) PurgeUserAssetsWithResources(userID string, assetIDs []string) error {
+	if h.svc == nil {
+		return nil
+	}
+	h.svc.storageUsageCache.invalidate(userID)
 	return h.svc.deleteUserAssetsWithResources(userID, assetIDs, true)
 }
 
@@ -295,7 +321,13 @@ func saveCreationCanvasWithHistory(repo *repository.Repository, project *model.C
 	}
 	baseRevision := project.Revision
 	request := canvas.CanvasOperationsRequest{BaseRevision: &baseRevision, Operations: operations, TrustedServerMutation: true}
-	request.MutationID = "creation-canvas:" + project.ID + ":" + canvas.CanvasOperationsDigest(request)
+	digest := canvas.CanvasOperationsDigest(request)
+	mutationID := "creation-canvas:" + project.ID + ":" + digest
+	if len(mutationID) > 160 {
+		sum := sha256.Sum256([]byte(project.ID))
+		mutationID = "creation-canvas:" + hex.EncodeToString(sum[:16]) + ":" + digest
+	}
+	request.MutationID = mutationID
 	result, err := canvas.New(repo, nil).ApplyUserCanvasOperations(project.UserID, project.ID, request)
 	if err != nil {
 		return err

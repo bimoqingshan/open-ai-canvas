@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useReducedMotion } from "motion/react";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
 import { useGlobalAgentStore, type AgentPageActivity } from "@/stores/use-global-agent-store";
 import "./agent-page-activity.css";
 
@@ -12,7 +12,7 @@ const activityLabels: Record<AgentPageActivity["kind"], string> = {
 export function AgentPageActivity() {
     const activity = useGlobalAgentStore((state) => state.pageActivity);
     const clear = useGlobalAgentStore((state) => state.clearPageActivity);
-    const reducedMotion = useReducedMotion();
+    const reducedMotion = usePrefersReducedMotion();
 
     useEffect(() => {
         if (!activity || activity.status === "running") return;

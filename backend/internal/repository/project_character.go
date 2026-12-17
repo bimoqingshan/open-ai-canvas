@@ -124,12 +124,50 @@ func (r *Repository) CharacterVoiceBinding(assetVersionID string) (*model.Charac
 	return &binding, nil
 }
 
+func (r *Repository) CharacterVoiceBindingsByVersionIDs(versionIDs []string) (map[string]model.CharacterVoiceBinding, error) {
+	result := make(map[string]model.CharacterVoiceBinding, len(versionIDs))
+	if len(versionIDs) == 0 {
+		return result, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(versionIDs); start += chunkSize {
+		end := min(start+chunkSize, len(versionIDs))
+		var bindings []model.CharacterVoiceBinding
+		if err := r.db.Where("asset_version_id IN ?", versionIDs[start:end]).Find(&bindings).Error; err != nil {
+			return nil, err
+		}
+		for _, binding := range bindings {
+			result[binding.AssetVersionID] = binding
+		}
+	}
+	return result, nil
+}
+
 func (r *Repository) VoiceProfileForUser(userID string, id string) (*model.VoiceProfile, error) {
 	var profile model.VoiceProfile
 	if err := r.db.First(&profile, "id = ? AND user_id = ?", id, userID).Error; err != nil {
 		return nil, err
 	}
 	return &profile, nil
+}
+
+func (r *Repository) VoiceProfilesByIDs(userID string, ids []string) (map[string]model.VoiceProfile, error) {
+	result := make(map[string]model.VoiceProfile, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		var profiles []model.VoiceProfile
+		if err := r.db.Where("user_id = ? AND id IN ?", userID, ids[start:end]).Find(&profiles).Error; err != nil {
+			return nil, err
+		}
+		for _, profile := range profiles {
+			result[profile.ID] = profile
+		}
+	}
+	return result, nil
 }
 
 func (r *Repository) VoiceProfiles(userID string) ([]model.VoiceProfile, error) {

@@ -231,4 +231,69 @@ func TestImageProxyIntentAndFixedRequestBatchBilling(t *testing.T) {
 	if vIntent.Operation != "image_to_video" || vIntent.Inputs["image"] != 1 || vIntent.Options["vquality"] != "1080p" || vIntent.Options["videoSeconds"] != int64(5) || vIntent.Options["videoGenerateAudio"] != "true" {
 		t.Fatalf("video intent = %#v", vIntent)
 	}
+
+	// 6. Gemini snake_case generation_config / image_config / candidate_count extraction.
+	snakeIntent, err := imageProxyIntent([]byte(`{"contents":[{"parts":[{"text":"cat"},{"inline_data":{"mime_type":"image/png","data":"AA=="}}]}],"generation_config":{"candidate_count":3,"image_config":{"image_size":"2K","aspect_ratio":"16:9"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snakeIntent.Operation != "image_to_image" || snakeIntent.Inputs["image"] != 1 || snakeIntent.Options["count"] != int64(3) || snakeIntent.Options["resolution"] != "2K" || snakeIntent.Options["aspectRatio"] != "16:9" {
+		t.Fatalf("gemini snake_case intent = %#v", snakeIntent)
+	}
+}
+
+func TestReserveProxyAudioPerSecondDefaultsQuantityAndRejectsEmptyBody(t *testing.T) {
+	s, db := imageBillingService(t)
+	if err := db.Create(&model.ModelChannel{ID: "audio-channel", Name: "Audio", APIFormat: "openai", BaseURL: "https://api.example.com", Enabled: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ChannelModel{
+		ID:                    "tts-per-second",
+		ChannelID:             "audio-channel",
+		ModelKey:              "tts-1",
+		ProviderModelKey:      "tts-1",
+		Capability:            "audio",
+		Protocol:              model.ChannelInterfaceOpenAIAudio,
+		BillingMode:           "per_second",
+		UnitPriceMicrocredits: 100_000,
+		PriceConfigured:       true,
+		PriceCurrency:         "credits",
+		Enabled:               true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: "audio-user", AvailableMicrocredits: 1_000_000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ensureTestUsers(t, db, "audio-user")
+	order, err := s.ReserveProxyBillingWithBody("audio-user", "audio-channel", "tts-1", "audio", "system_proxy", "audio-proxy-1", 0, []byte(`{"model":"tts-1","input":"hello"}`), "application/json")
+	if err != nil {
+		t.Fatalf("ReserveProxyBillingWithBody(audio, qty=0) error = %v", err)
+	}
+	if order.Quantity != 1 || order.AmountMicrocredits != 100_000 {
+		t.Fatalf("audio order = qty:%d amount:%d, want qty:1 amount:100000", order.Quantity, order.AmountMicrocredits)
+	}
+	if err := s.MarkBillingRunning(order.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SettleProxyBilling(order.ID, "audio", nil); err == nil {
+		t.Fatal("SettleProxyBilling with empty audio body should fail instead of settling minimum preauth")
+	}
+}
+
+func TestCreateTaskRejectsUnprivilegedAgentRequests(t *testing.T) {
+	s, _ := imageBillingService(t)
+	for _, key := range []string{"agentRequests", "agentrequests", "AgentRequests"} {
+		_, err := s.CreateTask("user-1", CreateTaskRequest{
+			Type:      "text",
+			Operation: "chat",
+			Prompt:    "hi",
+			Input: map[string]any{
+				key: map[string]any{"chatCompletion": map[string]any{"n": 4}},
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected unprivileged CreateTask with input.%s to be rejected", key)
+		}
+	}
 }

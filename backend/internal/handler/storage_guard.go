@@ -46,6 +46,9 @@ var storageReadOnlyExemptRoutes = map[string]struct{}{
 	"/agent/runs/:id/cancel":               {},
 	"/agent/conversations/:id/compact":     {},
 	"/dramas/:id/pause":                    {},
+	"/linghua/mcp":                         {},
+	"/linghua/cli/tasks/:id/cancel":        {},
+	"/linghua/cli/dramas/:id/pause":        {},
 	// 导出只读取已有资源，超容量只读时仍允许用户把作品带走。
 	"/dramas/:id/episodes/:episodeId/jianying-draft": {},
 	"/dramas/:id/asset-package":                      {},
@@ -67,12 +70,18 @@ func storageReadOnlyExempt(method, fullPath string) bool {
 		// 未匹配路由交给 404 处理。
 		return true
 	}
-	if _, ok := storageReadOnlyExemptRoutes[route]; ok {
-		return true
+	normalizedRoute := route
+	if strings.HasPrefix(route, "/teams/:teamId/workspace/") {
+		normalizedRoute = strings.TrimPrefix(route, "/teams/:teamId/workspace")
 	}
-	for _, prefix := range storageReadOnlyExemptPrefixes {
-		if strings.HasPrefix(route, prefix) {
+	for _, candidate := range []string{route, normalizedRoute} {
+		if _, ok := storageReadOnlyExemptRoutes[candidate]; ok {
 			return true
+		}
+		for _, prefix := range storageReadOnlyExemptPrefixes {
+			if strings.HasPrefix(candidate, prefix) {
+				return true
+			}
 		}
 	}
 	return false

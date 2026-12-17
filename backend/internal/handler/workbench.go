@@ -56,7 +56,7 @@ func RegisterWorkbenchRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<20)
 		var req service.WorkbenchTaskInput
-		if err := decodeWorkbenchJSON(c, &req); err != nil {
+		if err := decodeWorkbenchJSON(c, &req, 16<<20); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
@@ -88,7 +88,7 @@ func RegisterWorkbenchRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.WorkbenchToolInput
-		if err := decodeWorkbenchJSON(c, &req); err != nil {
+		if err := decodeWorkbenchJSON(c, &req, 2<<20); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
@@ -106,7 +106,7 @@ func RegisterWorkbenchRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.WorkbenchToolInput
-		if err := decodeWorkbenchJSON(c, &req); err != nil {
+		if err := decodeWorkbenchJSON(c, &req, 2<<20); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
@@ -127,7 +127,7 @@ func RegisterWorkbenchRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req service.WorkbenchPresetInput
-		if err := decodeWorkbenchJSON(c, &req); err != nil {
+		if err := decodeWorkbenchJSON(c, &req, 1<<20); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
@@ -149,7 +149,7 @@ func RegisterWorkbenchRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.WorkbenchPresetInput
-		if err := decodeWorkbenchJSON(c, &req); err != nil {
+		if err := decodeWorkbenchJSON(c, &req, 2<<20); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
@@ -189,8 +189,10 @@ func setWorkbenchPresetState(c *gin.Context, svc *service.Service, enabled bool)
 	ok(c, gin.H{"id": c.Param("presetId"), "enabled": enabled})
 }
 
-func decodeWorkbenchJSON(c *gin.Context, target any) error {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+func decodeWorkbenchJSON(c *gin.Context, target any, maxBytes int64) error {
+	if maxBytes > 0 {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+	}
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {

@@ -1,4 +1,4 @@
-import { App, Button, Input, InputNumber, Popconfirm, Select, Space, Switch, Table } from "antd";
+import { Alert, App, Button, Input, InputNumber, Popconfirm, Select, Space, Switch, Table } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -13,22 +13,26 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const query = useQuery({ queryKey: ["admin-navigation-menu"], queryFn: getAdminNavigationMenu });
+    const ready = Boolean(query.data) && !query.isPending && !query.isError;
     const [items, setItems] = useState<NavigationMenuItem[]>([]);
     const [persistedIds, setPersistedIds] = useState<Set<string>>(() => new Set());
+    const [dirty, setDirty] = useState(false);
     const [draft, setDraft] = useState({ id: "", title: "", path: "", groupTitle: "社区", groupOrder: 2, sortOrder: 40, icon: "Sparkles" });
 
     useEffect(() => {
-        if (query.data?.items) {
+        if (query.data?.items && !dirty) {
             setItems(query.data.items);
             setPersistedIds(new Set(query.data.items.map((item) => item.id)));
         }
-    }, [query.data?.items]);
+    }, [query.data?.items, dirty]);
 
     const saveMutation = useMutation({
         mutationFn: () => saveAdminNavigationMenu(items.map(({ builtIn: _builtIn, ...item }) => item)),
         onSuccess: async ({ items: saved }) => {
+            queryClient.setQueryData(["admin-navigation-menu"], { items: saved });
             setItems(saved);
             setPersistedIds(new Set(saved.map((item) => item.id)));
+            setDirty(false);
             await queryClient.invalidateQueries({ queryKey: ["public-navigation-menu"] });
             message.success("全站导航已更新");
         },
@@ -38,7 +42,8 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
     const deleteMutation = useMutation({
         mutationFn: deleteAdminNavigationMenuItem,
         onSuccess: async (_data, deletedId) => {
-            // 原地移除已删行而不强制重拉整表，避免冲掉管理员对其他行尚未保存的编辑。
+            // 原地移除已删行并同步更新本地查询缓存，既不冲掉未保存编辑，也不在后续 dirty=false 时复活已删项。
+            queryClient.setQueryData<{ items: NavigationMenuItem[] } | undefined>(["admin-navigation-menu"], (cached) => (cached ? { ...cached, items: cached.items.filter((item) => item.id !== deletedId) } : cached));
             setItems((current) => current.filter((item) => item.id !== deletedId));
             setPersistedIds((current) => {
                 const next = new Set(current);
@@ -61,15 +66,19 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
     };
 
     const updateItem = (id: string, changes: Partial<NavigationMenuItem>) => {
+        if (!ready) return;
+        setDirty(true);
         setItems((current) => current.map((item) => (item.id === id ? { ...item, ...changes } : item)));
     };
 
     const addItem = () => {
+        if (!ready) return;
         const id = draft.id.trim().toLowerCase();
         if (!id || items.some((item) => item.id === id)) {
             message.error("请输入唯一的小写菜单标识");
             return;
         }
+        setDirty(true);
         setItems((current) => [...current, { ...draft, id, builtIn: false, enabled: true, contactCards: [] }]);
         setDraft((current) => ({ ...current, id: "", title: "", path: "" }));
     };
@@ -101,11 +110,25 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
             description={contactOnly ? "配置工作区侧栏底部“联系我们”弹窗中的联系卡片和二维码。" : "管理 Linghua 新增页面在全站侧边栏中的分组、顺序与显示状态。"}
             scroll
             actions={
-                <Button type="primary" icon={<Save className="size-4" />} loading={saveMutation.isPending} disabled={!items.length} onClick={() => saveMutation.mutate()}>
+                <Button type="primary" icon={<Save className="size-4" />} loading={saveMutation.isPending} disabled={!ready || !items.length} onClick={() => saveMutation.mutate()}>
                     {contactOnly ? "保存联系我们" : "保存全站导航"}
                 </Button>
             }
         >
+            {query.isError ? (
+                <Alert
+                    type="error"
+                    showIcon
+                    className="mb-4"
+                    title="加载全站导航配置失败"
+                    description={query.error instanceof Error ? query.error.message : "请检查网络连接或重新登录"}
+                    action={
+                        <Button size="small" onClick={() => void query.refetch()}>
+                            重试
+                        </Button>
+                    }
+                />
+            ) : null}
             {!contactOnly ? (
                 <div className="mb-4 flex flex-wrap items-end gap-2">
                     <Input aria-label="菜单标识" placeholder="菜单标识，如 academy" value={draft.id} onChange={(event) => setDraft({ ...draft, id: event.target.value })} className="w-44" />
@@ -117,7 +140,7 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
                         <InputNumber aria-label="分组顺序" value={draft.groupOrder} onChange={(groupOrder) => setDraft({ ...draft, groupOrder: groupOrder ?? 0 })} min={0} />
                         <InputNumber aria-label="菜单顺序" value={draft.sortOrder} onChange={(sortOrder) => setDraft({ ...draft, sortOrder: sortOrder ?? 0 })} min={0} />
                     </Space>
-                    <Button icon={<Plus className="size-4" />} onClick={addItem}>
+                    <Button icon={<Plus className="size-4" />} disabled={!ready} onClick={addItem}>
                         添加菜单
                     </Button>
                 </div>
@@ -134,7 +157,7 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
                         </div>
                         <Button
                             icon={<Plus className="size-4" />}
-                            disabled={(items.find((item) => item.id === "contact-us")?.contactCards.length || 0) >= 6}
+                            disabled={!ready || (items.find((item) => item.id === "contact-us")?.contactCards.length || 0) >= 6}
                             onClick={() => updateItem("contact-us", { contactCards: [...(items.find((item) => item.id === "contact-us")?.contactCards || []), { title: "", description: "", imageUrl: "" }] })}
                         >
                             添加联系卡片

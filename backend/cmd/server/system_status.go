@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"yingce/backend/internal/buildinfo"
 	"yingce/backend/internal/database"
@@ -13,11 +15,17 @@ import (
 	"gorm.io/gorm"
 )
 
+const readySchemaCacheTTL = 30 * time.Second
+
 type systemStatus struct {
-	db       *gorm.DB
-	service  *service.Service
-	started  atomic.Bool
-	draining atomic.Bool
+	db              *gorm.DB
+	service         *service.Service
+	started         atomic.Bool
+	draining        atomic.Bool
+	schemaMu        sync.Mutex
+	cachedSchema    database.SchemaStatus
+	cachedSchemaAt  time.Time
+	hasCachedSchema bool
 }
 
 type systemStatusSnapshot struct {
@@ -63,9 +71,11 @@ func (s *systemStatus) snapshot(ctx context.Context) systemStatusSnapshot {
 	}
 	if s.db != nil {
 		snapshot.Checks.Database = s.db.WithContext(ctx).Exec("SELECT 1").Error == nil
-		if schema, err := database.ReadSchemaStatus(s.db); err == nil {
-			snapshot.Schema = schema
-			snapshot.Checks.Schema = schema.Ready
+		if snapshot.Checks.Database {
+			if schema, err := s.readSchemaStatus(ctx); err == nil {
+				snapshot.Schema = schema
+				snapshot.Checks.Schema = schema.Ready
+			}
 		}
 	}
 	snapshot.Ready = snapshot.Started && !snapshot.Draining && snapshot.Checks.Database && snapshot.Checks.Runtime && snapshot.Checks.Schema
@@ -80,6 +90,30 @@ func (s *systemStatus) snapshot(ctx context.Context) systemStatusSnapshot {
 		snapshot.Status = "unhealthy"
 	}
 	return snapshot
+}
+
+func (s *systemStatus) readSchemaStatus(ctx context.Context) (database.SchemaStatus, error) {
+	now := time.Now()
+	s.schemaMu.Lock()
+	if s.hasCachedSchema && s.cachedSchema.Ready && now.Sub(s.cachedSchemaAt) < readySchemaCacheTTL {
+		cached := s.cachedSchema
+		s.schemaMu.Unlock()
+		return cached, nil
+	}
+	s.schemaMu.Unlock()
+
+	schema, err := database.ReadSchemaStatus(s.db.WithContext(ctx))
+	if err != nil {
+		return database.SchemaStatus{}, err
+	}
+	if schema.Ready {
+		s.schemaMu.Lock()
+		s.cachedSchema = schema
+		s.cachedSchemaAt = time.Now()
+		s.hasCachedSchema = true
+		s.schemaMu.Unlock()
+	}
+	return schema, nil
 }
 
 func registerSystemStatusRoutes(api *gin.RouterGroup, status *systemStatus) {

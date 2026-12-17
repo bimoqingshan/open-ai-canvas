@@ -14,6 +14,9 @@ async function runScenario(scenario) {
   let sessionJSONL = "";
   const modelMessages = [];
   const signatureScenario = scenario.startsWith("signature-");
+  const retry409Scenario = scenario === "message-end-409-retry";
+  let messageEndAttempts = 0;
+  let thinkingDeltaAttempts = 0;
   const signature = " opaque+/=\nGemini signature ";
   const server = createServer(async (req, res) => {
     let body = "";
@@ -52,6 +55,20 @@ async function runScenario(scenario) {
       res.end(JSON.stringify(signatureScenario ? { content: "{}" }
         : { pause: true, approvalId: "approval-1", content: "操作正在等待用户审批。" }));
     } else if (req.url === "/event") {
+      if (retry409Scenario && payload.type === "message_end") {
+        messageEndAttempts++;
+        if (messageEndAttempts === 1) {
+          res.statusCode = 409;
+          res.end(JSON.stringify({ error: "conflict" }));
+          return;
+        }
+      }
+      if (retry409Scenario && payload.type === "thinking_delta") {
+        thinkingDeltaAttempts++;
+        res.statusCode = 409;
+        res.end(JSON.stringify({ error: "telemetry conflict" }));
+        return;
+      }
       if (payload.type === "session_snapshot") sessionJSONL = payload.sessionJSONL;
       res.end(JSON.stringify({ ok: true }));
     } else {
@@ -108,7 +125,11 @@ async function runScenario(scenario) {
     assert.equal(code, 0, stderr || stdout);
     assert.ok(events.some((event) => event.event === "settled"), stdout);
     assert.ok(!events.some((event) => event.event === "runtime_error"), stdout);
-    assert.equal(events.some((event) => event.event === "approval_wait"), !signatureScenario && scenario !== "normal");
+    assert.equal(events.some((event) => event.event === "approval_wait"), !signatureScenario && scenario !== "normal" && !retry409Scenario);
+    if (retry409Scenario) {
+      assert.equal(messageEndAttempts, 2, "message_end must retry on HTTP 409");
+      assert.equal(thinkingDeltaAttempts, 0);
+    }
     // The parent removes the working copy; the callback snapshot is durable.
     assert.ok(sessionJSONL, "runtime must deliver its session snapshot");
     if (scenario === "model-pause") {
@@ -143,5 +164,6 @@ test("model approval pause settles without another model or tool request", () =>
 test("tool approval pause still settles without another model request", () => runScenario("tool-pause"));
 test("unrelated model errors remain runtime failures", () => runScenario("model-error"));
 test("normal model responses still settle", () => runScenario("normal"));
+test("message_end HTTP 409 retries and settles cleanly", () => runScenario("message-end-409-retry"));
 test("Gemini sequential signatures survive runtime model continuations", () => runScenario("signature-sequential"));
 test("Gemini parallel signatures preserve order and unsigned calls", () => runScenario("signature-parallel"));

@@ -104,19 +104,19 @@ export const myCommunityActivityKey = (userId: string | undefined, tab: Communit
 
 export function getCommunityWorks(params: { keyword?: string; challengeId?: string; categoryId?: string; pageSize?: number; cursor?: string } = {}, options: { signal?: AbortSignal } = {}) {
     const query = serializeApiParams(compactApiParams(params));
-    return http.get<{ works: PublicCommunityWork[]; nextCursor?: string }>(`/public/linghua/community/works?${query.toString()}`, { signal: options.signal });
+    return http.get<{ works: PublicCommunityWork[]; nextCursor?: string }>(`/public/linghua/community/works?${query.toString()}`, { signal: options.signal, session: "public" });
 }
 
 export function getCommunityCategories() {
-    return http.get<{ categories: CommunityCategory[] }>("/public/linghua/community/categories");
+    return http.get<{ categories: CommunityCategory[] }>("/public/linghua/community/categories", { session: "public" });
 }
 
 export function getCommunityWork(id: string) {
-    return http.get<{ work: PublicCommunityWork }>(`/public/linghua/community/works/${encodeURIComponent(id)}`);
+    return http.get<{ work: PublicCommunityWork }>(`/public/linghua/community/works/${encodeURIComponent(id)}`, { session: "public" });
 }
 
 export function getCommunityWorkLike(id: string, authenticated: boolean, signal: AbortSignal) {
-    return http.get<CommunityWorkLikeState>(`${authenticated ? "" : "/public"}/linghua/community/works/${encodeURIComponent(id)}/like`, { signal });
+    return http.get<CommunityWorkLikeState>(`${authenticated ? "" : "/public"}/linghua/community/works/${encodeURIComponent(id)}/like`, { signal, ...(authenticated ? {} : { session: "public" as const }) });
 }
 
 export function setCommunityWorkLike(id: string, liked: boolean) {
@@ -134,7 +134,7 @@ export function getMyCommunityActivity(tab: CommunityActivityTab, page: number, 
 }
 
 export function getCreatorChallenges() {
-    return http.get<{ challenges: CreatorChallenge[] }>("/public/linghua/community/challenges");
+    return http.get<{ challenges: CreatorChallenge[] }>("/public/linghua/community/challenges", { session: "public" });
 }
 
 export function getCommunityWorkOptions() {

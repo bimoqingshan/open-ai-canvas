@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 func isRunningHubInterface(value string) bool {
@@ -80,7 +81,29 @@ func (s *Service) updateWorkflowProviderState(ctx context.Context, requestID str
 	if !ok || metadata.TaskID == "" {
 		return nil
 	}
-	return s.repo.UpdateTaskProviderState(metadata.TaskID, requestID, stage, nextPollAt)
+	applied, err := s.repo.UpdateTaskProviderStateIfRunning(metadata.TaskID, "", requestID, stage, nextPollAt)
+	if err != nil {
+		return err
+	}
+	if !applied && strings.TrimSpace(requestID) != "" {
+		if task, getErr := s.repo.Task(metadata.TaskID); getErr == nil && task != nil && task.Status == model.TaskStatusCancelled && task.ProviderRequestID == "" {
+			task.ProviderRequestID = strings.TrimSpace(requestID)
+			task.PollStage = stage
+			task.NextPollAt = nextPollAt
+			cancelTask := *task
+			if started := s.runWorkerTask(func() {
+				requestCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				_ = s.requestProviderCancellation(requestCtx, &cancelTask)
+			}); !started {
+				requestCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				_ = s.requestProviderCancellation(requestCtx, &cancelTask)
+				cancel()
+			}
+			return repository.ErrTaskStateConflict
+		}
+	}
+	return nil
 }
 
 // recordWorkflowProviderRequest 只在供应商生成请求首次建立时调用，同时保存任务和账单关联。
@@ -90,7 +113,7 @@ func (s *Service) recordWorkflowProviderRequest(ctx context.Context, requestID s
 	if !ok || metadata.TaskID == "" {
 		return nil
 	}
-	if err := s.repo.UpdateTaskProviderState(metadata.TaskID, requestID, stage, nextPollAt); err != nil {
+	if err := s.updateWorkflowProviderState(ctx, requestID, stage, nextPollAt); err != nil {
 		return err
 	}
 	if metadata.BillingOrderID == "" || strings.TrimSpace(requestID) == "" {

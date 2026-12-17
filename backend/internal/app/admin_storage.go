@@ -146,8 +146,9 @@ func (s *Service) PrepareResourceDeliveryAsAdmin(actor *model.User, id string, o
 		return nil, err
 	}
 	resource.Provider = normalizedResourceProvider(resource.Provider)
-	if options.Purpose == "" {
-		options.Purpose = assets.PurposeDisplay
+	options, err = assets.NormalizeAccessOptions(options, false)
+	if err != nil {
+		return nil, err
 	}
 	return s.prepareResourceDelivery(resource.UserID, resource, options, rangeHeader)
 }

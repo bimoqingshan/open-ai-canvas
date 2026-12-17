@@ -230,6 +230,18 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 			return stillReferencedErr
 		}
 	}
+	if hasTableCached(tx, &model.SystemSetting{}) {
+		var appearanceSetting model.SystemSetting
+		if err := tx.Select("value_json").Where("key = ?", "appearance").First(&appearanceSetting).Error; err == nil && appearanceSetting.ValueJSON != "" {
+			for _, id := range resourceIDs {
+				if strings.Contains(appearanceSetting.ValueJSON, id) {
+					return stillReferencedErr
+				}
+			}
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
 	if hasTableCached(tx, &model.OfficialAssetRecommendation{}) && hasTableCached(tx, &model.OfficialAsset{}) {
 		officialProtected, err := txRepo.OfficialRecommendationResourceIDs()
 		if err != nil {

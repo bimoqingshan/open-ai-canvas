@@ -25,6 +25,7 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, ca
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const staticLayerRef = useRef<HTMLCanvasElement | null>(null);
     const liveViewportRef = useRef(viewport);
+    const boundsRef = useRef<DOMRect | null>(null);
     const { t } = useTranslation();
     const [isDragging, setIsDragging] = useState(false);
     const width = MINIMAP_WIDTH;
@@ -88,7 +89,7 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, ca
     }, [canvasContainerRef, updateViewportRect]);
 
     const updateViewportFromEvent = (event: ReactPointerEvent) => {
-        const rect = containerRef.current?.getBoundingClientRect();
+        const rect = boundsRef.current || containerRef.current?.getBoundingClientRect();
         if (!rect) return;
         const world = toWorld(event.clientX - rect.left, event.clientY - rect.top);
         const current = liveViewportRef.current;
@@ -97,25 +98,46 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, ca
         onViewportPreviewChange?.(next);
     };
 
+    const draggingRef = useRef(false);
+
     return (
-        <div className="absolute bottom-[calc(var(--canvas-inset-y)+var(--space-16)+var(--space-10))] left-6 z-[var(--z-panel)] overflow-hidden rounded-lg shadow-2xl backdrop-blur-sm lg:bottom-[calc(var(--canvas-inset-y)+var(--space-12))]" style={{ width, height, background: theme.toolbar.panel }}>
+        <div
+            className="absolute bottom-[calc(var(--canvas-inset-y)+var(--space-16)+var(--space-10))] left-6 z-[var(--z-panel)] overflow-hidden rounded-lg shadow-2xl backdrop-blur-sm lg:bottom-[calc(var(--canvas-inset-y)+var(--space-12))]"
+            style={{ width, height, background: theme.toolbar.panel }}
+        >
             <div
                 ref={containerRef}
                 className="relative h-full w-full cursor-crosshair"
                 onPointerDown={(event) => {
+                    if (event.button !== 0) return;
                     event.preventDefault();
                     event.currentTarget.setPointerCapture(event.pointerId);
+                    boundsRef.current = event.currentTarget.getBoundingClientRect();
+                    draggingRef.current = true;
                     setIsDragging(true);
                     updateViewportFromEvent(event);
                 }}
                 onPointerMove={(event) => {
-                    if (isDragging) updateViewportFromEvent(event);
+                    if (draggingRef.current) updateViewportFromEvent(event);
                 }}
                 onPointerUp={() => {
+                    if (!draggingRef.current) return;
+                    draggingRef.current = false;
+                    boundsRef.current = null;
                     setIsDragging(false);
                     onViewportChange(liveViewportRef.current);
                 }}
                 onPointerCancel={() => {
+                    if (!draggingRef.current) return;
+                    draggingRef.current = false;
+                    boundsRef.current = null;
+                    setIsDragging(false);
+                    onViewportChange(liveViewportRef.current);
+                }}
+                onLostPointerCapture={() => {
+                    if (!draggingRef.current) return;
+                    draggingRef.current = false;
+                    boundsRef.current = null;
                     setIsDragging(false);
                     onViewportChange(liveViewportRef.current);
                 }}
@@ -133,7 +155,20 @@ function drawMinimapNodes(canvas: HTMLCanvasElement, nodes: CanvasNodeData[], to
     for (const node of nodes) {
         const pos = toMinimap(node.position.x, node.position.y);
         const frame = isFrameNode(node);
-        const color = node.type === CanvasNodeType.Image ? "#10b981" : node.type === CanvasNodeType.Video ? "#f97316" : node.type === CanvasNodeType.Audio ? "#a855f7" : node.type === CanvasNodeType.Config ? "#60a5fa" : node.type === CanvasNodeType.Skill ? "#818cf8" : frame ? theme.frame.stroke : theme.node.muted;
+        const color =
+            node.type === CanvasNodeType.Image
+                ? "#10b981"
+                : node.type === CanvasNodeType.Video
+                  ? "#f97316"
+                  : node.type === CanvasNodeType.Audio
+                    ? "#a855f7"
+                    : node.type === CanvasNodeType.Config
+                      ? "#60a5fa"
+                      : node.type === CanvasNodeType.Skill
+                        ? "#818cf8"
+                        : frame
+                          ? theme.frame.stroke
+                          : theme.node.muted;
         const p2 = toMinimap(node.position.x + node.width, node.position.y + node.height);
         const rectWidth = Math.max(p2.x - pos.x, 2);
         const rectHeight = Math.max(p2.y - pos.y, 2);

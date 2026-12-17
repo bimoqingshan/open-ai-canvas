@@ -1,7 +1,6 @@
 import { App } from "antd";
 import { createElement, useId, useRef, useState } from "react";
 
-import { exportCanvasTransfer } from "@/services/canvas-transfer";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasTransferAccess } from "@/hooks/use-canvas-transfer-access";
 
@@ -32,7 +31,10 @@ export function useCanvasExport() {
         try {
             onProgress("正在读取画布，准备导出…");
             const projects = await load();
+            if (controller.signal.aborted) throw controller.signal.reason ?? new DOMException("已取消导出", "AbortError");
             if (!projects.length) throw new Error("请先选择要导出的画布");
+            const { exportCanvasTransfer } = await import("@/services/canvas-transfer");
+            if (controller.signal.aborted) throw controller.signal.reason ?? new DOMException("已取消导出", "AbortError");
             const exported = await exportCanvasTransfer(projects, fileName, onProgress, controller.signal);
             if (!exported) {
                 message.destroy(messageKey);

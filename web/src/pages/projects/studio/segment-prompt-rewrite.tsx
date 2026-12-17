@@ -43,6 +43,7 @@ export function SegmentPromptRewrite({
     useEffect(() => () => abortRef.current?.abort(), []);
 
     const rewrite = async (quick = false, rerun = false) => {
+        abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
         setBusy(true);
@@ -67,6 +68,7 @@ export function SegmentPromptRewrite({
             setSource(baseline);
             if (quick && baseline === latestSource.current) {
                 await onApply(next);
+                if (controller.signal.aborted) return;
                 setCandidate("");
                 setSource("");
                 setShowCandidate(false);
@@ -75,7 +77,7 @@ export function SegmentPromptRewrite({
         } catch (reason) {
             if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "AI 修改失败");
         } finally {
-            if (!controller.signal.aborted) setBusy(false);
+            if (!controller.signal.aborted && abortRef.current === controller) setBusy(false);
         }
     };
     const apply = async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import axios from "axios";
-import localforage from "localforage";
 
+import { resourceAccessLocalForage } from "@/lib/localforage-storage";
 import { apiClient } from "@/services/api/request";
 import { clearResourceAccessCache, getResourceAccess, importResourceFromUrl, isResourceUrl, playbackVariantUrl, resourceFileUrl, ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
 
@@ -286,9 +286,10 @@ describe("资源直传失败分类", () => {
         clearResourceAccessCache();
         const previousAdapter = apiClient.defaults.adapter;
         const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-        const originalGet = localforage.getItem;
-        const originalSet = localforage.setItem;
-        const originalRemove = localforage.removeItem;
+        const originalGet = resourceAccessLocalForage.getItem;
+        const originalSet = resourceAccessLocalForage.setItem;
+        const originalRemove = resourceAccessLocalForage.removeItem;
+        const originalKeys = resourceAccessLocalForage.keys;
         const storage = new Map<string, string>();
         Object.defineProperty(globalThis, "window", {
             configurable: true,
@@ -316,14 +317,15 @@ describe("资源直传失败分类", () => {
             },
             expiresAt: Date.now() + 60_000,
         });
-        localforage.getItem = (async () => {
+        resourceAccessLocalForage.getItem = (async () => {
             persistedGetCalls += 1;
             return await new Promise<string>((resolve) => {
                 releasePersistedRead = resolve;
             });
-        }) as typeof localforage.getItem;
-        localforage.setItem = (async (_k: string, v: unknown) => v) as typeof localforage.setItem;
-        localforage.removeItem = async () => {};
+        }) as typeof resourceAccessLocalForage.getItem;
+        resourceAccessLocalForage.setItem = (async (_k: string, v: unknown) => v) as typeof resourceAccessLocalForage.setItem;
+        resourceAccessLocalForage.removeItem = async () => {};
+        resourceAccessLocalForage.keys = async () => [];
         apiClient.defaults.adapter = async (config) => {
             networkCalls += 1;
             return {
@@ -367,9 +369,10 @@ describe("资源直传失败分类", () => {
             const normal = await normalPromise;
             expect(normal.url).toBe("https://cdn.example/fresh.png");
         } finally {
-            localforage.getItem = originalGet;
-            localforage.setItem = originalSet;
-            localforage.removeItem = originalRemove;
+            resourceAccessLocalForage.getItem = originalGet;
+            resourceAccessLocalForage.setItem = originalSet;
+            resourceAccessLocalForage.removeItem = originalRemove;
+            resourceAccessLocalForage.keys = originalKeys;
             if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
             else Reflect.deleteProperty(globalThis, "window");
             apiClient.defaults.adapter = previousAdapter;

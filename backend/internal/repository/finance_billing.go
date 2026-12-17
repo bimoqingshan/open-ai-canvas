@@ -199,6 +199,7 @@ func autoRefundableBillingQuery(db *gorm.DB) *gorm.DB {
 		Where("billing_orders.status IN ? OR (billing_orders.status = ? AND billing_orders.updated_at < ?)",
 			[]model.BillingStatus{model.BillingStatusUncertain, model.BillingStatusReserved}, model.BillingStatusRunning, time.Now().Add(-40*time.Minute)).
 		Where("tasks.status IN ?", []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}).
+		Where("COALESCE(tasks.provider_cancel_status, '') <> ?", model.ProviderCancelStatusRequested).
 		Where("COALESCE(tasks.media_recovery_json, '') = '' AND COALESCE(tasks.execution_diagnostic_json, '') NOT LIKE ?", `%"code":"result_persistence_failed"%`)
 }
 
@@ -497,9 +498,17 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 			refund := settlement.TotalRefund
 			supplement := settlement.TotalSupplemnt
 			now := time.Now()
+			costQuantity := order.CostQuantity
+			if order.CostBillingMode == "per_second" && audioDurationMs != nil && *audioDurationMs > 0 {
+				costQuantity = (*audioDurationMs + 999) / 1000
+				if order.Capability == "video" && order.ReferenceVideoBilled {
+					costQuantity += (order.ReferenceVideoMillis + 999) / 1000
+				}
+			}
 			updates := map[string]any{"status": model.BillingStatusSettled, "settled_at": &now, "updated_at": now,
 				"actual_amount_microcredits": actual, "uncapped_amount_microcredits": uncappedActual, "refunded_amount_microcredits": refund,
 				"image_actual_microcredits": settlement.Actual.Image, "video_actual_microcredits": settlement.Actual.Video,
+				"cost_quantity": costQuantity,
 				"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens, "cached_tokens": usage.CachedTokens, "cache_write_tokens": usage.CacheWriteTokens,
 				"usage_available": usageSource == billingUsageSourceProvider, "usage_source": usageSource, "token_price_rule": priceRule}
 			if providerRequestID != "" {
@@ -627,7 +636,14 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 		}
 		account := settlement.Account
 		now := time.Now()
-		orderUpdates := map[string]any{"status": model.BillingStatusSettled, "actual_amount_microcredits": order.AmountMicrocredits, "uncapped_amount_microcredits": order.AmountMicrocredits, "image_actual_microcredits": settlement.Actual.Image, "video_actual_microcredits": settlement.Actual.Video, "settled_at": &now, "updated_at": now}
+		costQuantity := order.CostQuantity
+		if order.CostBillingMode == "per_second" && audioDurationMs != nil && *audioDurationMs > 0 {
+			costQuantity = (*audioDurationMs + 999) / 1000
+			if order.Capability == "video" && order.ReferenceVideoBilled {
+				costQuantity += (order.ReferenceVideoMillis + 999) / 1000
+			}
+		}
+		orderUpdates := map[string]any{"status": model.BillingStatusSettled, "actual_amount_microcredits": order.AmountMicrocredits, "uncapped_amount_microcredits": order.AmountMicrocredits, "image_actual_microcredits": settlement.Actual.Image, "video_actual_microcredits": settlement.Actual.Video, "cost_quantity": costQuantity, "settled_at": &now, "updated_at": now}
 		if providerRequestID != "" {
 			orderUpdates["provider_request_id"] = providerRequestID
 		}
@@ -869,9 +885,12 @@ func (r *Repository) AutoRefundBillingOrder(id string, note string) (bool, error
 		}
 		if candidate.TaskID != "" {
 			var task model.Task
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&task, "id = ?", candidate.TaskID).Error
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "provider_cancel_status").First(&task, "id = ?", candidate.TaskID).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
+			}
+			if err == nil && task.ProviderCancelStatus == model.ProviderCancelStatusRequested {
+				return nil
 			}
 		}
 		var order model.BillingOrder

@@ -42,13 +42,13 @@ func (s *Service) cloudAgentLeaseCoordinator() *platform.Coordinator {
 	if s == nil {
 		return nil
 	}
-	if s.coordinator != nil {
-		return s.coordinator
+	s.workerRuntimeMu.Lock()
+	coord := s.coordinator
+	if coord == nil && s.platform != nil {
+		coord = s.platform.Coordinator
 	}
-	if s.platform != nil {
-		return s.platform.Coordinator
-	}
-	return nil
+	s.workerRuntimeMu.Unlock()
+	return coord
 }
 
 func (s *Service) acquireCloudAgentScopedLease(ctx context.Context, scope string) (*platform.SlotLease, bool, error) {
@@ -369,11 +369,20 @@ func (s *Service) failPiRunner(runID, userID string, cause error) {
 	if s == nil || s.repo == nil {
 		return
 	}
-	for attempt := 0; attempt < 4; attempt++ {
+	var lastErr error
+	var lastRevision int64
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		}
 		run, err := s.repo.CloudAgent(userID, runID)
 		if err != nil {
 			return
 		}
+		if cloudAgentRunTerminal(run.Status) {
+			return
+		}
+		lastRevision = run.Revision
 		err = s.repo.MutateCloudAgent(userID, runID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
 			if cloudAgentRunTerminal(current.Status) {
 				return nil
@@ -402,6 +411,15 @@ func (s *Service) failPiRunner(runID, userID string, cause error) {
 				log.Printf("[Agent] failure checkpoint unavailable run=%s: %v", runID, err)
 			}
 			return
+		}
+		lastErr = err
+	}
+	if errors.Is(lastErr, repository.ErrCreationConflict) {
+		if latest, readErr := s.repo.CloudAgentStateRow(userID, runID); readErr == nil && !cloudAgentRunTerminal(latest.Status) {
+			lastRevision = latest.Revision
+		}
+		if markErr := s.repo.MarkCloudAgentFailed(userID, runID, lastRevision, cause.Error()); markErr != nil {
+			log.Printf("[Agent] failure checkpoint CAS exhausted run=%s: %v", runID, markErr)
 		}
 	}
 }
@@ -455,7 +473,8 @@ func (s *Service) recoverCloudAgentPiRunners() {
 		for _, header := range headers {
 			cursor = header.ID
 			if header.Status == "waiting_user" {
-				// 仅读取轻量 state_json 判断页面观察是否超时，避免每 3 秒对所有 waiting_user 运行拉取完整对话记录。
+				// 仅读取轻量 state_json 的 PendingPageObservation 判断页面观察是否超时，
+				// 避免对缺 journal/transcript 的局部行调用 cloudAgentDecode 触发 v2 Events 校验失败。
 				stateRow, loadErr := s.repo.CloudAgentStateRow(header.UserID, header.ID)
 				if loadErr != nil {
 					if !errors.Is(loadErr, gorm.ErrRecordNotFound) {
@@ -463,8 +482,15 @@ func (s *Service) recoverCloudAgentPiRunners() {
 					}
 					continue
 				}
-				state, decodeErr := cloudAgentDecode(stateRow)
-				if decodeErr == nil && cloudAgentPageObservationExpired(stateRow, &state, time.Now()) {
+				var stateHeader struct {
+					PendingPageObservation *cloudAgentPageObservation `json:"pendingPageObservation"`
+				}
+				if decodeErr := json.Unmarshal([]byte(stateRow.StateJSON), &stateHeader); decodeErr != nil {
+					log.Printf("[Agent] recovery decode waiting_user state_json run=%s failed: %v", header.ID, decodeErr)
+					continue
+				}
+				stateProbe := cloudAgentRuntime{PendingPageObservation: stateHeader.PendingPageObservation}
+				if cloudAgentPageObservationExpired(stateRow, &stateProbe, time.Now()) {
 					run, fullErr := s.repo.CloudAgent(header.UserID, header.ID)
 					if fullErr != nil {
 						if !errors.Is(fullErr, gorm.ErrRecordNotFound) {
@@ -593,6 +619,9 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		s.startCloudAgentApprovalFollowUp(userID, runID, runtimeState.Approval.ID)
 		return nil
 	}
+	if run.Status == "waiting_user" || runtimeState.PendingPageObservation != nil {
+		return nil
+	}
 
 	// 2. 解析输入
 	input := map[string]any{}
@@ -631,7 +660,9 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 	// 例外：完成闸写下的插话续跑与待办催办提示词（completeCloudAgentPiRun）晚于快照里的
 	// 最终回答，必须真正跑出去——清空收尾会让已标记送达的插话或催办永远到不了模型。
 	if ownSession && cloudAgentPiTurnSettled(sessionJSONL, &runtimeState) {
-		if !cloudAgentPiResumePromptDeliversInterjection(&runtimeState) && !cloudAgentPiResumePromptNudgesPlan(&runtimeState) {
+		if !cloudAgentPiResumePromptDeliversInterjection(&runtimeState) &&
+			!cloudAgentPiResumePromptNudgesPlan(&runtimeState) &&
+			!cloudAgentPiResumePromptNudgesRequiredAction(&runtimeState) {
 			if runtimeState.PiResumePrompt != "" {
 				if err := s.saveCloudAgentPiResumePrompt(userID, runID, ""); err != nil {
 					return err

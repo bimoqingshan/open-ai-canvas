@@ -2,7 +2,7 @@ import localforage from "localforage";
 
 import { nanoid } from "nanoid";
 import { readImageMeta } from "@/lib/image-utils";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { getResourceAccess, importResourceFromUrl, isResourceUrl, resolveResourceAccessURL, resourceFileUrl, resourceIdFromStorageKey, resourceStorageKey, ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
 import { getCachedResourceBlob, primeResourceBlobCache } from "@/services/resource-blob-cache";
 import { assertLocalMediaSession, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/services/local-media-object-urls";
@@ -30,10 +30,11 @@ export async function uploadImage(input: string | Blob, onProgress?: (uploadedBy
     // 同一个逻辑上传在直传失败后会退回 IndexedDB，并由云端数据同步再次提交。
     // 提前生成本地 key，确保两条路径向后端发送相同的幂等标识。
     const session = localMediaSession();
+    const userSession = captureUserSession();
     const storageKey = `image:${session.scope}:${nanoid()}`;
     if (typeof input === "string" && shouldImportRemoteImage(input)) {
         try {
-            const resource = await importResourceFromUrl(input, "image", { idempotencyKey: storageKey });
+            const resource = await importResourceFromUrl(input, "image", { idempotencyKey: storageKey, expectedUserId: session.scope, signal: userSession.signal });
             assertLocalMediaSession(session);
             return {
                 url: resource.publicUrl || resourceFileUrl(resource.id),
@@ -49,16 +50,29 @@ export async function uploadImage(input: string | Blob, onProgress?: (uploadedBy
             // Keep the browser-side path as a fallback for CORS-enabled HTTPS images.
         }
     }
-    const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
+    let blob: Blob;
+    if (typeof input === "string") {
+        const response = await fetch(input, { signal: userSession.signal });
+        if (!response.ok) throw new Error(`读取图片失败：HTTP ${response.status}`);
+        blob = await response.blob();
+    } else {
+        blob = input;
+    }
     assertLocalMediaSession(session);
     const previewUrl = URL.createObjectURL(blob);
     let retained = false;
     try {
         // 调用方已解码过真实尺寸时直接复用，避免同一张大图在上传前再完整解码一次。
         const meta = knownSize?.width && knownSize.height ? { ...knownSize, mimeType: blob.type || "image/png" } : await readImageMeta(previewUrl);
+        assertLocalMediaSession(session);
         let remoteUploadError = "";
         try {
-            const resource = await uploadResourceFile(blob, "image", { width: meta.width, height: meta.height, fileName: input instanceof File ? input.name : undefined, idempotencyKey: storageKey }, onProgress);
+            const resource = await uploadResourceFile(
+                blob,
+                "image",
+                { width: meta.width, height: meta.height, fileName: input instanceof File ? input.name : undefined, idempotencyKey: storageKey, expectedUserId: session.scope, signal: userSession.signal },
+                onProgress,
+            );
             assertLocalMediaSession(session);
             await primeResourceBlobCache(resourceStorageKey(resource.id), blob).catch(() => "");
             return {
@@ -125,8 +139,14 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
     const url = image.dataUrl || (await resolveImageUrl(image.storageKey, image.url || ""));
     if (!url) return url;
     if (url.startsWith("data:image/")) return url;
-    if (url.startsWith("data:")) return blobToDataUrl(await normalizeImageBlob(await (await fetch(url)).blob(), image.name));
-    const blob = await (await fetch(url, { credentials: isResourceUrl(url) ? "include" : "same-origin" })).blob();
+    if (url.startsWith("data:")) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`读取图片数据失败：HTTP ${response.status}`);
+        return blobToDataUrl(await normalizeImageBlob(await response.blob(), image.name));
+    }
+    const response = await fetch(url, { credentials: isResourceUrl(url) ? "include" : "same-origin" });
+    if (!response.ok) throw new Error(`读取图片失败：HTTP ${response.status}`);
+    const blob = await response.blob();
     return blobToDataUrl(await normalizeImageBlob(blob, image.name || url));
 }
 
@@ -140,18 +160,28 @@ export async function deleteStoredImages(keys: Iterable<string>) {
     );
 }
 
+async function listStoreKeys(): Promise<string[]> {
+    if (typeof store.keys === "function") return await store.keys();
+    const keys: string[] = [];
+    await store.iterate<Blob, void>((_value, key) => {
+        keys.push(key);
+    });
+    return keys;
+}
+
 export async function cleanupUnusedImages(usedData: unknown, scope = getActiveUserScope()) {
     const usedKeys = collectImageStorageKeys(usedData);
     const unused: string[] = [];
-    await store.iterate((_value, key) => {
+    // 优先使用 store.keys() 仅遍历键名，避免 localforage.iterate 把 IndexedDB 中全部图片 Blob 反序列化到 JS 堆内存。
+    for (const key of await listStoreKeys()) {
         const firstColon = key.indexOf(":");
         const lastColon = key.lastIndexOf(":");
-        if (firstColon <= 0 || lastColon <= firstColon) return;
+        if (firstColon <= 0 || lastColon <= firstColon) continue;
         const prefix = key.slice(0, firstColon);
-        if (prefix !== "image" && prefix !== "generation-image") return;
+        if (prefix !== "image" && prefix !== "generation-image") continue;
         // 严格匹配完整 scope 段（personal "u1" 与 team "u1:team:t1" 互不重叠），防止个人空间误删团队本地图片。
         if (key.slice(firstColon + 1, lastColon) === scope && !usedKeys.has(key)) unused.push(key);
-    });
+    }
     await deleteStoredImages(unused);
 }
 

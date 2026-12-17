@@ -63,3 +63,63 @@ func TestUnpublishedOfficialResourceRequiresPreviouslySavedCanvas(t *testing.T) 
 		}
 	}
 }
+
+func TestUnpublishedOfficialCharacterSnapshotResourcesRetained(t *testing.T) {
+	repo, db := newAssetLibraryTestRepository(t)
+	if err := db.AutoMigrate(&model.CanvasProject{}, &model.Resource{}, &model.OfficialAsset{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"primary-img", "extra-img", "rep-img", "voice-sample"} {
+		if err := db.Create(&model.Resource{ID: id, UserID: "admin", Status: model.ResourceStatusReady}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if err := db.Create(&model.OfficialAsset{
+		ID:                    "broken-char",
+		ResourceID:            "primary-img",
+		Status:                model.OfficialAssetStatusUnpublished,
+		PublishedAt:           &now,
+		CharacterSnapshotJSON: `{invalid-json`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.OfficialAsset{
+		ID:          "char-1",
+		ResourceID:  "primary-img",
+		Status:      model.OfficialAssetStatusUnpublished,
+		PublishedAt: &now,
+		CharacterSnapshotJSON: `{
+			"images":[{"resourceId":"extra-img"}],
+			"representations":[{"resourceId":"rep-img"}],
+			"voice":{"profile":{"sampleResourceId":"voice-sample"}}
+		}`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CanvasProject{
+		ID:          "saved-char",
+		UserID:      "viewer",
+		PayloadJSON: `{"nodes":[{"type":"image","metadata":{"storageKey":"resource:extra-img"}},{"type":"image","metadata":{"storageKey":"resource:rep-img"}},{"type":"audio","metadata":{"storageKey":"resource:voice-sample"}}]}`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	batch, err := repo.RetainedCanvasOfficialResourceIDs("viewer", "saved-char", []string{"extra-img", "rep-img", "voice-sample"})
+	if err != nil {
+		t.Fatalf("RetainedCanvasOfficialResourceIDs: %v", err)
+	}
+	for _, id := range []string{"extra-img", "rep-img", "voice-sample"} {
+		if !batch[id] {
+			t.Fatalf("expected batch[%q] = true", id)
+		}
+		ok, err := repo.RetainedCanvasOfficialResource("viewer", "saved-char", id)
+		if err != nil || !ok {
+			t.Fatalf("RetainedCanvasOfficialResource(%q) = %v, %v; want true, nil", id, ok, err)
+		}
+		okByUser, err := repo.RetainedOfficialResourceByUser("viewer", id)
+		if err != nil || !okByUser {
+			t.Fatalf("RetainedOfficialResourceByUser(%q) = %v, %v; want true, nil", id, okByUser, err)
+		}
+	}
+}

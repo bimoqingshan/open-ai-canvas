@@ -354,7 +354,7 @@ func (s *Service) prepareCreationTask(userID string, req CreateTaskRequest) (*mo
 	if stringValue(req.Input["mode"]) != expectedMode || strings.TrimSpace(stringValue(req.Input["prompt"])) != strings.TrimSpace(req.Prompt) {
 		return nil, nil, "", BadAuthRequest("任务类型、模式和实际提示词必须一致")
 	}
-	if expectedMode != "text" && req.Input["agentRequests"] != nil {
+	if expectedMode != "text" && taskInputHasNonNilFold(req.Input, "agentRequests") {
 		return nil, nil, "", BadAuthRequest("媒体任务不允许携带独立模型协议请求")
 	}
 	if count := stringValue(config["count"]); count != "" && count != "1" {

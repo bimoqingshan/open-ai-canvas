@@ -200,7 +200,17 @@ function finishPageActivityAfterVisible(id: string, status: "success" | "failed"
 function waitForPageNavigation(route: string, onReached: () => void, onTimeout: () => void) {
     const deadline = Date.now() + PAGE_NAVIGATION_TIMEOUT;
     const currentRoute = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    let cancelled = false;
+    let timer = 0;
+    const cancel = () => {
+        cancelled = true;
+        if (timer) {
+            window.clearTimeout(timer);
+            timer = 0;
+        }
+    };
     const check = () => {
+        if (cancelled) return;
         if (currentRoute() === route) {
             onReached();
             return;
@@ -209,9 +219,10 @@ function waitForPageNavigation(route: string, onReached: () => void, onTimeout: 
             onTimeout();
             return;
         }
-        window.setTimeout(check, PAGE_NAVIGATION_POLL_INTERVAL);
+        timer = window.setTimeout(check, PAGE_NAVIGATION_POLL_INTERVAL);
     };
     check();
+    return cancel;
 }
 
 function invalidateDramaQueriesAfterAgentMutation(projectId: string, episodeId?: string) {
@@ -1182,19 +1193,57 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         [activeConversationId, historyHydrated, pendingHydrated, messages, permissionMode, outboxEdit, run, selectedModel, restoredModel, selectedSkillIds, userId, accountScope],
     );
 
+    const syncActiveConversationSnapshotRef = useRef(syncActiveConversationSnapshot);
+    syncActiveConversationSnapshotRef.current = syncActiveConversationSnapshot;
+    const streamingSnapshotTimerRef = useRef<number | null>(null);
+    const snapshotSyncMetaRef = useRef<{
+        activeConversationId: string;
+        running: boolean;
+        runId: string;
+        runStatus: string;
+    }>({
+        activeConversationId,
+        running,
+        runId: run?.id || "",
+        runStatus: run?.status || "",
+    });
+
     useEffect(() => {
+        const previous = snapshotSyncMetaRef.current;
+        const currentRunId = run?.id || "";
+        const currentRunStatus = run?.status || "";
+        const shouldDelayDuringStream = running && previous.running && previous.activeConversationId === activeConversationId && previous.runId === currentRunId && previous.runStatus === currentRunStatus;
+        snapshotSyncMetaRef.current = {
+            activeConversationId,
+            running,
+            runId: currentRunId,
+            runStatus: currentRunStatus,
+        };
+        if (shouldDelayDuringStream) {
+            if (streamingSnapshotTimerRef.current === null) {
+                streamingSnapshotTimerRef.current = window.setTimeout(() => {
+                    streamingSnapshotTimerRef.current = null;
+                    syncActiveConversationSnapshotRef.current(promptDraftRef.current);
+                }, 400);
+            }
+            return;
+        }
+        if (streamingSnapshotTimerRef.current !== null) {
+            window.clearTimeout(streamingSnapshotTimerRef.current);
+            streamingSnapshotTimerRef.current = null;
+        }
         syncActiveConversationSnapshot(promptDraftRef.current);
-    }, [syncActiveConversationSnapshot]);
+    }, [syncActiveConversationSnapshot, activeConversationId, running, run?.id, run?.status]);
 
     // 高频打字防抖写回会话草稿，避免每次按键克隆整个会话列表并重建保存定时器。
     useEffect(() => {
         if (!historyHydrated || !pendingHydrated || hydratedAccount.current !== `${userId}:${accountScope}`) return;
         promptSyncPendingRef.current = true;
         const timer = window.setTimeout(() => {
-            syncActiveConversationSnapshot(prompt);
+            syncActiveConversationSnapshotRef.current(prompt);
         }, 350);
         return () => window.clearTimeout(timer);
-    }, [prompt, syncActiveConversationSnapshot, historyHydrated, pendingHydrated, userId, accountScope]);
+    }, [prompt, historyHydrated, pendingHydrated, userId, accountScope]);
 
     // 本机对话缓存只用于界面恢复。输入和流式事件会高频改动对话，每次都把全部对话序列化写入
     // IndexedDB 会占满主线程；这里合并后再写，连续变化时最长 3 秒也会落一次。显式保存（发送前、删除）
@@ -1218,17 +1267,52 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
 
     useEffect(() => {
         const flush = () => {
+            const pendingStreamSync = streamingSnapshotTimerRef.current !== null;
+            if (streamingSnapshotTimerRef.current !== null) {
+                window.clearTimeout(streamingSnapshotTimerRef.current);
+                streamingSnapshotTimerRef.current = null;
+            }
+            const mergeLiveState = (list: CloudAgentConversation[], conversationId: string) => {
+                const withPrompt = mergePendingPromptIntoConversations(list, conversationId);
+                if (!pendingStreamSync) return withPrompt;
+                const live = cloudLiveState.current;
+                if (live.activeConversationId !== conversationId) return withPrompt;
+                const existing = withPrompt.find((conversation) => conversation.id === conversationId);
+                if (!existing) return withPrompt;
+                return [
+                    {
+                        ...existing,
+                        title: cloudAgentConversationTitle(live.messages),
+                        messages: live.messages,
+                        run: live.run,
+                        lastEventSeq: live.run?.id === replayCursorRef.current.runId ? replayCursorRef.current.seq : existing.lastEventSeq,
+                        updatedAt: new Date().toISOString(),
+                    },
+                    ...withPrompt.filter((conversation) => conversation.id !== conversationId),
+                ];
+            };
             const pending = conversationAutosaveRef.current;
             if (pending) {
                 clearTimeout(pending.timer);
-                pending.save();
+                if (!pendingStreamSync) {
+                    pending.save();
+                    return;
+                }
+                if (conversationAutosaveRef.current === pending) conversationAutosaveRef.current = null;
+                const state = latestConversationSaveRef.current;
+                if (!state.historyHydrated || !state.pendingHydrated || hydratedAccount.current !== `${state.userId}:${state.accountScope}`) return;
+                const snapshot = mergeLiveState(state.conversations, state.activeConversationId);
+                promptSyncPendingRef.current = false;
+                void saveCloudAgentConversations(state.activeConversationId, snapshot, state.accountScope).catch((cause) => {
+                    if (accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "本机对话缓存保存失败");
+                });
                 return;
             }
             const state = latestConversationSaveRef.current;
-            if (!promptSyncPendingRef.current || !state.historyHydrated || !state.pendingHydrated || hydratedAccount.current !== `${state.userId}:${state.accountScope}`) {
+            if ((!promptSyncPendingRef.current && !pendingStreamSync) || !state.historyHydrated || !state.pendingHydrated || hydratedAccount.current !== `${state.userId}:${state.accountScope}`) {
                 return;
             }
-            const snapshot = mergePendingPromptIntoConversations(state.conversations, state.activeConversationId);
+            const snapshot = mergeLiveState(state.conversations, state.activeConversationId);
             promptSyncPendingRef.current = false;
             void saveCloudAgentConversations(state.activeConversationId, snapshot, state.accountScope).catch((cause) => {
                 if (accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "本机对话缓存保存失败");
@@ -1305,6 +1389,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         // 将高频 assistant_delta / reasoning_delta 按渲染帧合并，避免每秒数十次全量消息重渲染。
         let pendingDeltas: Array<Parameters<typeof applyAgentEvent>[0]> = [];
         let deltaRafId: number | null = null;
+        const cancelNavigationPolls = new Set<() => void>();
         const flushPendingDeltas = () => {
             if (deltaRafId !== null) {
                 window.cancelAnimationFrame(deltaRafId);
@@ -1313,7 +1398,26 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             if (!pendingDeltas.length) return;
             const batch = pendingDeltas;
             pendingDeltas = [];
-            for (const deltaEvent of batch) {
+            const coalesced: Array<Parameters<typeof applyAgentEvent>[0]> = [];
+            for (const item of batch) {
+                const previous = coalesced.at(-1);
+                const prevPayload = previous?.payload as Record<string, unknown> | undefined;
+                const itemPayload = item.payload as Record<string, unknown> | undefined;
+                if (previous && previous.type === item.type && previous.runId === item.runId && String(prevPayload?.messageId || "") === String(itemPayload?.messageId || "")) {
+                    const prevText = typeof prevPayload?.text === "string" ? prevPayload.text : typeof prevPayload?.delta === "string" ? prevPayload.delta : "";
+                    const nextText = typeof itemPayload?.text === "string" ? itemPayload.text : typeof itemPayload?.delta === "string" ? itemPayload.delta : "";
+                    coalesced[coalesced.length - 1] = {
+                        ...item,
+                        payload: {
+                            ...itemPayload,
+                            text: `${prevText}${nextText}`,
+                        },
+                    };
+                    continue;
+                }
+                coalesced.push(item);
+            }
+            for (const deltaEvent of coalesced) {
                 applyAgentEvent(deltaEvent, setMessages, setRun, setApproval);
             }
         };
@@ -1466,19 +1570,28 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                             if (submittedPageRun.current?.runId === run.id) submittedPageRun.current.epoch = -1;
                             try {
                                 navigate(route, { state: { agentNavigation: true } });
-                                waitForPageNavigation(
+                                let cancelPoll: () => void = () => {};
+                                let settled = false;
+                                cancelPoll = waitForPageNavigation(
                                     route,
                                     () => {
+                                        settled = true;
+                                        cancelNavigationPolls.delete(cancelPoll);
+                                        if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
                                         recordNavigation("已到达");
                                         if (needsBrowserReceipt) reportPageObservation({ action: "navigate", message: "已到达目标页面" });
                                         useGlobalAgentStore.getState().finishPageActivity(activityId, "success");
                                     },
                                     () => {
+                                        settled = true;
+                                        cancelNavigationPolls.delete(cancelPoll);
+                                        if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
                                         recordNavigation("页面没有完成跳转");
                                         if (needsBrowserReceipt) reportPageObservation({ action: "navigate", message: "页面没有完成跳转，请在当前页面重新发起" });
                                         useGlobalAgentStore.getState().finishPageActivity(activityId, "failed");
                                     },
                                 );
+                                if (!settled) cancelNavigationPolls.add(cancelPoll);
                             } catch {
                                 recordNavigation("跳转失败");
                                 if (needsBrowserReceipt) reportPageObservation({ action: "navigate", message: "页面跳转失败，请在当前页面重新发起" });
@@ -1510,6 +1623,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         return () => {
             if (deltaRafId !== null) window.cancelAnimationFrame(deltaRafId);
             pendingDeltas = [];
+            for (const cancel of cancelNavigationPolls) cancel();
+            cancelNavigationPolls.clear();
             unsubscribeEvents();
         };
     }, [run?.id, connectionEpoch, accountScope, conversationScope, cloudMissing]);

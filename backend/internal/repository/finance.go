@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -140,6 +141,9 @@ func (r *Repository) CreateTaskWithCreditReservation(task *model.Task, order *mo
 		if err := r.requireActiveLogicalModelForTask(tx, task); err != nil {
 			return err
 		}
+		if err := lockActiveTasksForUser(tx, task.UserID); err != nil {
+			return err
+		}
 		if err := enforceActiveTaskLimit(tx, task.UserID, activeTaskLimit); err != nil {
 			return err
 		}
@@ -174,6 +178,9 @@ func (r *Repository) CreateTaskWithActiveLimit(task *model.Task, activeTaskLimit
 		if err := r.requireActiveLogicalModelForTask(tx, task); err != nil {
 			return err
 		}
+		if err := lockActiveTasksForUser(tx, task.UserID); err != nil {
+			return err
+		}
 		if err := enforceActiveTaskLimit(tx, task.UserID, activeTaskLimit); err != nil {
 			return err
 		}
@@ -197,9 +204,39 @@ func (r *Repository) RetryTaskWithBilling(userID string, prepared *model.Task, o
 		if err := lockSQLiteBillingWrite(tx); err != nil {
 			return err
 		}
-		// 统一锁顺序（Team -> Task -> BillingOrder -> CreditAccount），避免与团队转账及自动退款产生死锁。
-		if order != nil && order.TeamID != "" {
-			if _, err := New(tx).LockTeam(order.TeamID); err != nil {
+		if err := lockActiveTasksForUser(tx, userID); err != nil {
+			return err
+		}
+		// 统一锁顺序（ActiveTasks -> Team(按字典序) -> Task -> BillingOrder -> CreditAccount），
+		// 避免重试跨团队或退回原团队订单时与团队转账及自动退款产生死锁。
+		var teamIDs []string
+		addTeamID := func(teamID string) {
+			if teamID == "" {
+				return
+			}
+			for _, existing := range teamIDs {
+				if existing == teamID {
+					return
+				}
+			}
+			teamIDs = append(teamIDs, teamID)
+		}
+		if order != nil {
+			addTeamID(order.TeamID)
+		}
+		var previousBillingTeam struct {
+			TeamID string
+		}
+		if err := tx.Table("tasks").
+			Select("billing_orders.team_id AS team_id").
+			Joins("LEFT JOIN billing_orders ON billing_orders.id = tasks.billing_order_id").
+			Where("tasks.id = ? AND tasks.user_id = ?", taskID, userID).
+			Take(&previousBillingTeam).Error; err == nil {
+			addTeamID(previousBillingTeam.TeamID)
+		}
+		sort.Strings(teamIDs)
+		for _, teamID := range teamIDs {
+			if _, err := New(tx).LockTeam(teamID); err != nil {
 				return err
 			}
 		}
@@ -280,6 +317,13 @@ func (r *Repository) RetryTaskWithBilling(userID string, prepared *model.Task, o
 		return tx.First(&task, "id = ? AND user_id = ?", taskID, userID).Error
 	})
 	return &task, err
+}
+
+func lockActiveTasksForUser(tx *gorm.DB, userID string) error {
+	if tx == nil || userID == "" || tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "active-tasks:"+userID).Error
 }
 
 func enforceActiveTaskLimit(tx *gorm.DB, userID string, activeTaskLimit int) error {

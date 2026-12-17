@@ -1,0 +1,608 @@
+/* 跨页复用的画布资源/技能 @提及输入与浮层样式，由 CanvasResourceMentionTextarea 按需加载。 */
+
+@layer utilities {
+    .canvas-resource-inline-mention {
+        position: relative;
+        display: inline-flex;
+        min-width: 0;
+        max-width: 100%;
+        height: var(--canvas-mention-chip-height);
+        align-items: center;
+        gap: var(--canvas-mention-chip-gap);
+        margin-inline: 0.06em;
+        overflow: hidden;
+        border-radius: var(--r-xs);
+        background: var(--canvas-composer-control-surface);
+        padding-inline: var(--canvas-mention-chip-padding-inline);
+        color: inherit;
+        font-size: 0.92em;
+        font-weight: 500;
+        line-height: 1;
+        vertical-align: middle;
+        user-select: none;
+        transform: translateY(-0.08em);
+    }
+
+    .canvas-resource-inline-skill-icon {
+        display: inline-grid;
+        width: var(--canvas-mention-chip-preview-size);
+        min-width: var(--canvas-mention-chip-preview-size);
+        height: var(--canvas-mention-chip-preview-size);
+        place-items: center;
+        flex: 0 0 var(--canvas-mention-chip-preview-size);
+        font-size: 0.95em;
+        line-height: 1;
+    }
+
+    .canvas-resource-inline-mention.is-replace-target {
+        outline: var(--stroke-2) solid var(--control-focus-ring);
+        outline-offset: var(--space-half);
+        background: color-mix(in srgb, var(--control-focus-ring) 18%, var(--canvas-composer-control-surface));
+    }
+
+    .canvas-resource-inline-mention.is-replace-target::after {
+        content: "替换";
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        display: grid;
+        place-items: center;
+        background: color-mix(in srgb, var(--color-neutral-950) 76%, transparent);
+        color: var(--color-neutral-0);
+        font-size: var(--fs-micro);
+        font-weight: 600;
+        letter-spacing: 0.04em;
+    }
+
+    .canvas-resource-inline-at,
+    .canvas-resource-inline-label {
+        flex: 0 0 auto;
+    }
+
+    .canvas-resource-inline-at {
+        opacity: 0.9;
+    }
+
+    .canvas-resource-inline-mention.is-skill {
+        border: 1px solid color-mix(in srgb, var(--canvas-skill-mention-color, var(--workspace-accent)) 68%, transparent);
+        background: transparent;
+        color: var(--canvas-skill-mention-color, var(--workspace-accent));
+    }
+
+    .canvas-resource-inline-preview {
+        display: block;
+        width: var(--canvas-mention-chip-preview-size);
+        min-width: var(--canvas-mention-chip-preview-size);
+        max-width: var(--canvas-mention-chip-preview-size);
+        height: var(--canvas-mention-chip-preview-size);
+        min-height: var(--canvas-mention-chip-preview-size);
+        max-height: var(--canvas-mention-chip-preview-size);
+        flex: 0 0 var(--canvas-mention-chip-preview-size);
+        overflow: hidden;
+        border-radius: var(--r-xs);
+        object-fit: cover;
+    }
+
+    .canvas-resource-inline-preview.is-video {
+        background: var(--color-neutral-950);
+    }
+
+    .canvas-resource-inline-preview.is-character {
+        background: color-mix(in srgb, var(--foreground) 5%, transparent);
+        object-fit: contain;
+    }
+
+    .canvas-resource-inline-preview.is-fallback {
+        display: grid;
+        place-items: center;
+        background: color-mix(in srgb, currentColor 10%, transparent);
+    }
+
+    /* 胶囊悬停预览：挂在 body 上，放大编辑弹窗里也要压过 AntD Modal，所以用 tooltip 层级。 */
+    .canvas-mention-hover-preview {
+        position: fixed;
+        z-index: var(--z-tooltip);
+        display: flex;
+        width: max-content;
+        min-width: 132px;
+        max-width: calc(var(--canvas-mention-hover-preview-size) + var(--space-1) * 2 + 2px);
+        flex-direction: column;
+        gap: var(--space-1);
+        border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+        border-radius: var(--r-lg);
+        background: var(--canvas-composer-surface);
+        padding: var(--space-1);
+        color: var(--cn-text);
+        box-shadow: var(--elevation-overlay);
+        pointer-events: none;
+    }
+
+    .canvas-mention-hover-preview-media {
+        display: grid;
+        min-height: 72px;
+        place-items: center;
+        overflow: hidden;
+        border-radius: var(--r-md);
+        background: color-mix(in srgb, var(--foreground) 5%, transparent);
+    }
+
+    .canvas-mention-hover-preview-media > img,
+    .canvas-mention-hover-preview-media > video {
+        display: block;
+        max-width: var(--canvas-mention-hover-preview-size);
+        max-height: var(--canvas-mention-hover-preview-size);
+        object-fit: contain;
+    }
+
+    .canvas-mention-hover-preview-fallback {
+        width: var(--space-6);
+        height: var(--space-6);
+        color: var(--cn-faint);
+    }
+
+    .canvas-mention-hover-preview-caption {
+        display: flex;
+        min-width: 0;
+        align-items: baseline;
+        gap: var(--space-1);
+        padding: 0 var(--space-1) var(--space-half);
+        font-size: var(--fs-tiny);
+        line-height: 1.4;
+    }
+
+    .canvas-mention-hover-preview-caption > strong {
+        flex: none;
+        font-weight: 500;
+    }
+
+    .canvas-mention-hover-preview-caption > span {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--cn-muted);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .canvas-mention-hover-preview-caption > small {
+        flex: none;
+        margin-left: auto;
+        color: var(--cn-faint);
+        font-size: var(--fs-micro);
+    }
+
+    .canvas-resource-mention-menu {
+        display: flex;
+        max-height: var(--canvas-mention-menu-max-height);
+        flex-direction: column;
+        overflow: hidden;
+        border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+        border-radius: var(--r-lg);
+        background: var(--canvas-composer-surface);
+        color: var(--cn-text);
+        box-shadow: var(--elevation-overlay);
+        transform-origin: top left;
+    }
+
+    .canvas-resource-mention-menu[data-placement="top"] {
+        transform-origin: bottom left;
+    }
+
+    .canvas-resource-mention-search {
+        display: flex;
+        min-height: var(--canvas-mention-search-height);
+        flex: 0 0 auto;
+        align-items: center;
+        gap: var(--space-2);
+        margin: var(--space-2);
+        border-radius: var(--r-md);
+        background: var(--canvas-composer-control-surface);
+        padding-inline: var(--space-2);
+        color: color-mix(in srgb, var(--foreground) 44%, transparent);
+    }
+
+    .canvas-resource-mention-search > svg {
+        width: var(--space-4);
+        height: var(--space-4);
+        flex: 0 0 auto;
+    }
+
+    .canvas-resource-mention-search > input {
+        min-width: 0;
+        flex: 1 1 auto;
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: var(--cn-text);
+        font-size: var(--fs-caption);
+    }
+
+    .canvas-resource-mention-search > input::placeholder {
+        color: color-mix(in srgb, var(--foreground) 36%, transparent);
+    }
+
+    .canvas-resource-mention-scroll {
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 var(--space-2) var(--space-2);
+    }
+
+    .canvas-resource-mention-section {
+        padding-top: var(--space-half);
+    }
+
+    .canvas-resource-mention-section + .canvas-resource-mention-section {
+        margin-top: var(--space-2);
+    }
+
+    .canvas-resource-mention-section > h4 {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        margin: 0;
+        padding: var(--space-1) var(--space-2) var(--space-half);
+        color: color-mix(in srgb, var(--foreground) 48%, transparent);
+        font-size: var(--fs-tiny);
+        font-weight: 600;
+        line-height: 1.4;
+    }
+
+    .canvas-resource-mention-section > h4 > small {
+        color: color-mix(in srgb, var(--foreground) 32%, transparent);
+        font-size: var(--fs-micro);
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .canvas-resource-mention-item,
+    .canvas-resource-mention-folder,
+    .canvas-resource-mention-back {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        min-height: var(--canvas-mention-item-height);
+        align-items: center;
+        gap: var(--space-2);
+        border: 0;
+        border-radius: var(--r-md);
+        background: transparent;
+        padding: var(--space-1) var(--space-2);
+        color: inherit;
+        text-align: left;
+        transition: background-color var(--motion-instant) ease-out;
+    }
+
+    .canvas-resource-mention-item.is-skill {
+        min-height: 56px;
+    }
+
+    .canvas-resource-mention-item.is-active,
+    .canvas-resource-mention-folder.is-active {
+        background: var(--control-selected-bg);
+        color: var(--control-selected-fg);
+    }
+
+    .canvas-resource-mention-item:hover,
+    .canvas-resource-mention-folder:hover,
+    .canvas-resource-mention-back:hover {
+        background: var(--canvas-composer-control-hover) !important;
+    }
+
+    .canvas-resource-mention-item:focus-visible,
+    .canvas-resource-mention-folder:focus-visible,
+    .canvas-resource-mention-back:focus-visible {
+        outline: var(--stroke-2) solid var(--control-focus-ring);
+        outline-offset: -2px;
+    }
+
+    .canvas-resource-mention-preview {
+        display: grid;
+        width: var(--space-8);
+        height: var(--space-8);
+        flex: 0 0 var(--space-8);
+        place-items: center;
+        overflow: hidden;
+        border-radius: var(--r-md);
+        background: var(--canvas-composer-control-surface);
+        object-fit: cover;
+    }
+
+    .canvas-resource-mention-preview > svg {
+        width: var(--space-4);
+        height: var(--space-4);
+    }
+
+    .canvas-resource-mention-preview.is-video {
+        background: var(--color-neutral-950);
+    }
+
+    .canvas-resource-mention-preview.is-character {
+        object-fit: contain;
+    }
+
+    .canvas-resource-mention-preview.is-skill {
+        width: 34px;
+        height: 34px;
+        flex-basis: 34px;
+        background: var(--control-selected-bg);
+        color: var(--control-selected-fg);
+    }
+
+    .canvas-resource-mention-copy {
+        display: grid;
+        min-width: 0;
+        flex: 1 1 auto;
+        gap: 2px;
+    }
+
+    .canvas-resource-mention-title-row,
+    .canvas-resource-mention-meta {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        gap: var(--space-2);
+    }
+
+    .canvas-resource-mention-title-row > strong,
+    .canvas-resource-mention-meta > span {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .canvas-resource-mention-title-row > strong {
+        flex: 1 1 auto;
+        font-size: var(--fs-caption);
+        font-weight: 600;
+        line-height: 1.35;
+    }
+
+    .canvas-resource-mention-title-row > em {
+        flex: 0 0 auto;
+        border-radius: var(--r-full);
+        background: var(--canvas-composer-control-surface);
+        padding: 2px 8px;
+        color: color-mix(in srgb, currentColor 62%, transparent);
+        font-size: var(--fs-micro);
+        font-style: normal;
+        font-weight: 500;
+        line-height: 1.2;
+    }
+
+    .canvas-resource-mention-meta {
+        color: color-mix(in srgb, currentColor 52%, transparent);
+        font-size: var(--fs-micro);
+        line-height: 1.35;
+    }
+
+    .canvas-resource-mention-meta > span {
+        flex: 1 1 auto;
+    }
+
+    .canvas-resource-mention-meta > small {
+        flex: 0 0 auto;
+        color: color-mix(in srgb, currentColor 42%, transparent);
+        font-size: inherit;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .canvas-resource-mention-folder > svg:first-child,
+    .canvas-resource-mention-back > svg:first-child {
+        width: var(--space-4);
+        height: var(--space-4);
+        flex: 0 0 auto;
+        color: color-mix(in srgb, var(--foreground) 58%, transparent);
+    }
+
+    .canvas-resource-mention-folder > span,
+    .canvas-resource-mention-back > span {
+        min-width: 0;
+        flex: 1 1 auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: var(--fs-caption);
+    }
+
+    .canvas-resource-mention-folder > small,
+    .canvas-resource-mention-back > small {
+        color: color-mix(in srgb, var(--foreground) 38%, transparent);
+        font-size: var(--fs-tiny);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .canvas-resource-mention-folder > svg:last-child {
+        width: var(--space-4);
+        height: var(--space-4);
+        flex: 0 0 auto;
+        color: color-mix(in srgb, var(--foreground) 32%, transparent);
+    }
+
+    .canvas-resource-mention-empty {
+        padding: var(--space-8) var(--space-3);
+        color: color-mix(in srgb, var(--foreground) 42%, transparent);
+        font-size: var(--fs-tiny);
+        text-align: center;
+    }
+
+    /* 画廊布局（菜单够宽时）：左侧多列卡片，右侧放大预览当前高亮的候选。列数由 auto-fill 决定，方向键读取实际列数。 */
+    .canvas-resource-mention-body {
+        display: flex;
+        min-height: 0;
+        flex: 1 1 auto;
+    }
+
+    .canvas-resource-mention-body > .canvas-resource-mention-scroll {
+        min-width: 0;
+        flex: 1 1 auto;
+    }
+
+    .canvas-resource-mention-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(var(--canvas-mention-gallery-card-min), 1fr));
+        gap: var(--space-1);
+    }
+
+    .canvas-resource-mention-card {
+        display: flex;
+        min-width: 0;
+        flex-direction: column;
+        gap: var(--space-1);
+        border: 0;
+        border-radius: var(--r-md);
+        background: transparent;
+        padding: var(--space-1);
+        color: inherit;
+        text-align: left;
+        transition: background-color var(--motion-instant) ease-out;
+    }
+
+    .canvas-resource-mention-card:hover {
+        background: var(--canvas-composer-control-hover);
+    }
+
+    .canvas-resource-mention-card.is-active {
+        background: var(--control-selected-bg);
+        color: var(--control-selected-fg);
+    }
+
+    .canvas-resource-mention-card:focus-visible {
+        outline: var(--stroke-2) solid var(--control-focus-ring);
+        outline-offset: -2px;
+    }
+
+    .canvas-resource-mention-card-media {
+        display: grid;
+        width: 100%;
+        aspect-ratio: 1;
+        place-items: center;
+        overflow: hidden;
+        border-radius: var(--r-xs);
+        background: var(--canvas-composer-control-surface);
+    }
+
+    .canvas-resource-mention-card-media > .canvas-resource-mention-preview {
+        width: 100%;
+        height: 100%;
+        flex: none;
+        border-radius: 0;
+        background: transparent;
+    }
+
+    .canvas-resource-mention-card-media > .canvas-resource-mention-preview > svg {
+        width: var(--space-6);
+        height: var(--space-6);
+        color: color-mix(in srgb, currentColor 56%, transparent);
+    }
+
+    .canvas-resource-mention-card-label {
+        min-width: 0;
+        overflow: hidden;
+        padding-inline: var(--space-half);
+        font-size: var(--fs-caption);
+        font-weight: 500;
+        line-height: 1.35;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .canvas-resource-mention-detail {
+        display: flex;
+        width: var(--canvas-mention-gallery-detail-width);
+        min-width: 0;
+        min-height: 0;
+        flex: 0 0 var(--canvas-mention-gallery-detail-width);
+        flex-direction: column;
+        gap: var(--space-2);
+        overflow: hidden;
+        border-left: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+        padding: var(--space-1) var(--space-3) var(--space-3);
+    }
+
+    /* 固定方框，切换候选时面板高度不跳；空间不足时方框先收缩。 */
+    .canvas-resource-mention-detail-media {
+        position: relative;
+        display: grid;
+        width: 100%;
+        min-height: 96px;
+        aspect-ratio: 1;
+        flex: 0 1 auto;
+        place-items: center;
+        overflow: hidden;
+        border-radius: var(--r-md);
+        background: var(--canvas-composer-control-surface);
+        color: var(--cn-faint);
+    }
+
+    .canvas-resource-mention-detail-media > img,
+    .canvas-resource-mention-detail-media > video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+
+    .canvas-resource-mention-detail-media > svg {
+        width: var(--space-8);
+        height: var(--space-8);
+    }
+
+    .canvas-resource-mention-detail-media.is-text {
+        place-items: start;
+        padding: var(--space-2) var(--space-3);
+        color: var(--cn-muted);
+    }
+
+    .canvas-resource-mention-detail-media.is-text > p {
+        display: -webkit-box;
+        margin: 0;
+        overflow: hidden;
+        font-size: var(--fs-caption);
+        line-height: 1.55;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 9;
+    }
+
+    .canvas-resource-mention-detail-caption {
+        display: grid;
+        min-width: 0;
+        gap: var(--space-half);
+    }
+
+    .canvas-resource-mention-detail-caption > strong,
+    .canvas-resource-mention-detail-caption > span {
+        display: -webkit-box;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+    }
+
+    .canvas-resource-mention-detail-caption > strong {
+        font-size: var(--fs-ui);
+        font-weight: 600;
+        line-height: 1.4;
+        -webkit-line-clamp: 2;
+    }
+
+    .canvas-resource-mention-detail-caption > span {
+        color: var(--cn-muted);
+        font-size: var(--fs-caption);
+        line-height: 1.45;
+        -webkit-line-clamp: 3;
+    }
+
+    .canvas-resource-mention-detail-caption > small,
+    .canvas-resource-mention-detail-keys {
+        color: var(--cn-faint);
+        font-size: var(--fs-micro);
+        line-height: 1.4;
+    }
+
+    .canvas-resource-mention-detail-keys {
+        margin-top: auto;
+    }
+}

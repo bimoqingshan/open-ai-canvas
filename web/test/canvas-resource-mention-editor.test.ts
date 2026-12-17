@@ -32,7 +32,7 @@ describe("canvas resource mention editor", () => {
     });
 
     test("clamps native media dimensions so video previews cannot cover prompt text", () => {
-        const css = source("../src/styles/globals.css");
+        const css = source("../src/styles/features/canvas-mention-editor.css");
         const previewRule = css.match(/\.canvas-resource-inline-preview \{[^}]+}/)?.[0] || "";
 
         expect(previewRule).toContain("width: var(--canvas-mention-chip-preview-size)");
@@ -45,7 +45,7 @@ describe("canvas resource mention editor", () => {
 
     test("exposes inline image references as replacement drop targets", () => {
         const component = moduleGroupSource("components/canvas/canvas-resource-mention-textarea.tsx");
-        const css = source("../src/styles/globals.css");
+        const css = source("../src/styles/features/canvas-mention-editor.css");
 
         expect(component).toContain("activeDropReferenceId?: string | null");
         expect(component).toContain("onReferenceFilesDrop?:");
@@ -100,7 +100,7 @@ describe("canvas resource mention editor", () => {
 
     test("renders skill references as descriptive workflow rows", () => {
         const component = moduleGroupSource("components/canvas/canvas-resource-mention-textarea.tsx");
-        const css = source("../src/styles/globals.css");
+        const css = source("../src/styles/features/canvas-mention-editor.css");
 
         expect(component).toContain('reference.kind === "skill" ? "is-skill" : ""');
         expect(component).toContain("reference.skill?.description");

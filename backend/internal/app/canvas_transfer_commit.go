@@ -246,18 +246,23 @@ func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string
 			resultPayload.NodeIDs = nodeIDs
 			resultPayload.ConnectionIDs = edgeIDs
 		} else {
-			for _, project := range rewritten.Projects {
-				raw := json.RawMessage(transferJSON(project))
-				usage, err := tx.UserStructuredStorageUsage(userID)
+			if len(rewritten.Projects) > 0 {
+				var err error
+				usage, err = tx.UserStructuredStorageUsage(userID)
 				if err != nil {
 					return err
 				}
+			}
+			for _, project := range rewritten.Projects {
+				raw := json.RawMessage(transferJSON(project))
 				if err := validateStructuredStorageQuotaWithPolicy(usage, "canvas", true, int64(len(raw)), policy.Resource); err != nil {
 					return err
 				}
 				if _, err := domain.UpsertUserCanvasProject(userID, raw); err != nil {
 					return err
 				}
+				usage.CanvasCount++
+				usage.CanvasBytes += int64(len(raw))
 				projectID, _ := project["id"].(string)
 				saved, err := domain.UserCanvasProject(userID, projectID)
 				if err != nil {
@@ -291,6 +296,9 @@ func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string
 		result, err = transferState(record)
 		return err
 	})
+	if err == nil {
+		s.storageUsageCache.invalidate(userID)
+	}
 	if err != nil {
 		original := err
 		_ = scope.write(s.repo, func(tx *repository.Repository) error {

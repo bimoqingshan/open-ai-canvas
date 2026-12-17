@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	agentruntime "yingce/backend/internal/agent/runtime"
@@ -98,7 +99,9 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	if listenAddr == "" {
 		listenAddr = "0.0.0.0:0"
 	}
-	server, err := agentruntime.StartBridgeContext(ctx, listenAddr, bridgeHost, bridge)
+	runCtx, cancelRun := context.WithTimeout(ctx, agentruntime.MaxAgentRunDuration()+time.Minute)
+	defer cancelRun()
+	server, err := agentruntime.StartBridgeContext(runCtx, listenAddr, bridgeHost, bridge)
 	if err != nil {
 		return err
 	}
@@ -112,12 +115,13 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	if len(payload) > maxRemoteRequestBytes {
 		return errors.New("agent runtime request exceeds 32 MiB")
 	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/runs", bytes.NewReader(payload))
+	httpRequest, err := http.NewRequestWithContext(runCtx, http.MethodPost, endpoint+"/v1/runs", bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("create remote Agent request: %w", err)
 	}
 	httpRequest.Header.Set("Authorization", "Bearer "+serviceToken)
 	httpRequest.Header.Set("Content-Type", "application/json")
+	httpRequest.Header.Set("Expect", "100-continue")
 	response, err := remoteClient.Do(httpRequest)
 	if err != nil {
 		return fmt.Errorf("call yingce-agent: %w", err)
@@ -127,7 +131,56 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 		detail, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return fmt.Errorf("yingce-agent returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(detail)))
 	}
-	return agentruntime.ReadOutput(response.Body)
+	// 流式保活看门狗：yingce-agent 每 20s 发送 NDJSON 心跳；若超过空闲上限无任何数据则主动断开，
+	// 并明确向上游返回 DeadlineExceeded（避免与用户主动取消的 context.Canceled 混淆导致运行卡死在 running）。
+	idleReader := newIdleDeadlineReader(response.Body, remoteStreamIdleTimeout, cancelRun)
+	defer idleReader.Stop()
+	if err := agentruntime.ReadOutput(idleReader); err != nil {
+		if idleReader.TimedOut() && ctx.Err() == nil {
+			return fmt.Errorf("yingce-agent stream idle timeout (%s): %w", remoteStreamIdleTimeout, context.DeadlineExceeded)
+		}
+		return err
+	}
+	return nil
+}
+
+var remoteStreamIdleTimeout = 2 * time.Minute
+
+type idleDeadlineReader struct {
+	r        io.Reader
+	idle     time.Duration
+	cancel   context.CancelFunc
+	timer    *time.Timer
+	timedOut atomic.Bool
+}
+
+func newIdleDeadlineReader(r io.Reader, idle time.Duration, cancel context.CancelFunc) *idleDeadlineReader {
+	ir := &idleDeadlineReader{r: r, idle: idle, cancel: cancel}
+	if idle > 0 && cancel != nil {
+		ir.timer = time.AfterFunc(idle, func() {
+			ir.timedOut.Store(true)
+			cancel()
+		})
+	}
+	return ir
+}
+
+func (ir *idleDeadlineReader) TimedOut() bool {
+	return ir.timedOut.Load()
+}
+
+func (ir *idleDeadlineReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 && ir.timer != nil {
+		ir.timer.Reset(ir.idle)
+	}
+	return n, err
+}
+
+func (ir *idleDeadlineReader) Stop() {
+	if ir.timer != nil {
+		ir.timer.Stop()
+	}
 }
 
 var remoteClient = &http.Client{
@@ -145,6 +198,7 @@ var remoteClient = &http.Client{
 		ForceAttemptHTTP2:     true,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 65 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Minute,
 	},
 }

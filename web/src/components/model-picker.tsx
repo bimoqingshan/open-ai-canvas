@@ -1,3 +1,4 @@
+import "@/styles/shared/model-picker.css";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Check, ChevronDown, ChevronLeft, Coins } from "lucide-react";
 import { Popover } from "antd";
@@ -18,6 +19,43 @@ import { ModelLogo } from "@/components/model-logo";
 import { ModelTags } from "@/components/model-tags";
 import { referenceCapabilityTag } from "@/lib/model-tags";
 import { quoteModel, type LogicalModelQuote, type PublicChannelModelAvailability } from "@/services/api/logical-models";
+
+const MODEL_QUOTE_STALE_MS = 30_000;
+const MAX_CACHED_MODEL_QUOTES = 128;
+const modelQuoteCache = new Map<string, { quote: LogicalModelQuote | undefined; fetchedAt: number }>();
+const modelQuoteInFlight = new Map<string, Promise<LogicalModelQuote | undefined>>();
+
+function readCachedModelQuote(key: string): LogicalModelQuote | undefined | null {
+    const cached = modelQuoteCache.get(key);
+    if (!cached) return null;
+    if (Date.now() - cached.fetchedAt > MODEL_QUOTE_STALE_MS) {
+        modelQuoteCache.delete(key);
+        return null;
+    }
+    return cached.quote;
+}
+
+function fetchCachedModelQuote(key: string, request: NonNullable<ReturnType<typeof modelQuoteRequest>>): Promise<LogicalModelQuote | undefined> {
+    const cached = readCachedModelQuote(key);
+    if (cached !== null) return Promise.resolve(cached);
+    const pending = modelQuoteInFlight.get(key);
+    if (pending) return pending;
+    const task = quoteModel(request)
+        .then((payload) => {
+            modelQuoteCache.set(key, { quote: payload.quote, fetchedAt: Date.now() });
+            while (modelQuoteCache.size > MAX_CACHED_MODEL_QUOTES) {
+                const oldest = modelQuoteCache.keys().next().value;
+                if (oldest === undefined) break;
+                modelQuoteCache.delete(oldest);
+            }
+            return payload.quote;
+        })
+        .finally(() => {
+            if (modelQuoteInFlight.get(key) === task) modelQuoteInFlight.delete(key);
+        });
+    modelQuoteInFlight.set(key, task);
+    return task;
+}
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -112,7 +150,36 @@ export function ModelPicker({
     const current = options.includes(resolvedCurrent) ? resolvedCurrent : "";
     const currentPrice = modelMenuPrice(config, current, capability, false, requirements);
     const quoteRequest = useMemo(() => modelQuoteRequest(config, current, capability, requirements), [capability, config, current, requirements]);
+    const quoteKey = useMemo(() => (quoteRequest ? JSON.stringify(quoteRequest) : ""), [quoteRequest]);
+    const quoteEnabled = Boolean(userId && showSelectedPrice && creditsEnabled && quoteRequest);
+    const latestQuoteRequestRef = useRef(quoteRequest);
+    latestQuoteRequestRef.current = quoteRequest;
     const [routeQuote, setRouteQuote] = useState<LogicalModelQuote | undefined>();
+
+    useEffect(() => {
+        if (!quoteEnabled || !quoteKey || !latestQuoteRequestRef.current) {
+            setRouteQuote(undefined);
+            return;
+        }
+        const cacheKey = `${userId}:${quoteKey}`;
+        const cached = readCachedModelQuote(cacheKey);
+        if (cached !== null) {
+            setRouteQuote(cached);
+            return;
+        }
+        let cancelled = false;
+        setRouteQuote(undefined);
+        void fetchCachedModelQuote(cacheKey, latestQuoteRequestRef.current)
+            .then((quote) => {
+                if (!cancelled) setRouteQuote(quote);
+            })
+            .catch(() => {
+                if (!cancelled) setRouteQuote(undefined);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [quoteEnabled, quoteKey, userId]);
     const creationVariant = variant === "creation";
     const currentChannel = current ? resolveModelChannel(config, current) : undefined;
     const isCurrentCustomChannel = Boolean(current && currentChannel && currentChannel.scope !== "system");
@@ -121,33 +188,28 @@ export function ModelPicker({
 
     useLayoutEffect(() => {
         if (!open) return;
-        const updateAvailableHeight = () => {
-            const { top, bottom } = triggerRef.current!.getBoundingClientRect();
-            setAvailableHeight(Math.max(top, window.innerHeight - bottom));
+        let frameId: number | null = null;
+        const measure = () => {
+            frameId = null;
+            const trigger = triggerRef.current;
+            if (!trigger) return;
+            const { top, bottom } = trigger.getBoundingClientRect();
+            const next = Math.max(top, window.innerHeight - bottom);
+            setAvailableHeight((prev) => (Math.abs(prev - next) >= 1 ? next : prev));
         };
-        updateAvailableHeight();
-        window.addEventListener("resize", updateAvailableHeight);
-        window.addEventListener("scroll", updateAvailableHeight, true);
+        const scheduleMeasure = (event?: Event) => {
+            if (event?.type === "scroll" && event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+            if (frameId === null) frameId = window.requestAnimationFrame(measure);
+        };
+        measure();
+        window.addEventListener("resize", scheduleMeasure);
+        window.addEventListener("scroll", scheduleMeasure, true);
         return () => {
-            window.removeEventListener("resize", updateAvailableHeight);
-            window.removeEventListener("scroll", updateAvailableHeight, true);
+            if (frameId !== null) window.cancelAnimationFrame(frameId);
+            window.removeEventListener("resize", scheduleMeasure);
+            window.removeEventListener("scroll", scheduleMeasure, true);
         };
     }, [open]);
-
-    useEffect(() => {
-        if (!userId || !showSelectedPrice || !creditsEnabled || !quoteRequest) {
-            setRouteQuote(undefined);
-            return;
-        }
-        const controller = new AbortController();
-        setRouteQuote(undefined);
-        quoteModel(quoteRequest, controller.signal)
-            .then((payload) => setRouteQuote(payload.quote))
-            .catch(() => {
-                if (!controller.signal.aborted) setRouteQuote(undefined);
-            });
-        return () => controller.abort();
-    }, [creditsEnabled, quoteRequest, showSelectedPrice, userId]);
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {

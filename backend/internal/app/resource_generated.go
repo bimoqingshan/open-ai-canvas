@@ -421,6 +421,8 @@ func intValue(value interface{}) int {
 	}
 }
 
+var errRemoteResourceSizeExceeded = errors.New("remote resource size exceeded")
+
 type remoteResourcePayload struct {
 	url      string
 	endpoint string
@@ -434,7 +436,7 @@ func downloadRemoteResource(rawURL string, maxBytes int64) (remoteResourcePayloa
 	if err != nil {
 		return remoteResourcePayload{}, err
 	}
-	client := OutboundHTTPClient(3 * time.Minute)
+	client := outbound.OutboundDirectHTTPClient(3 * time.Minute)
 	req, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return remoteResourcePayload{}, err
@@ -451,6 +453,9 @@ func downloadRemoteResource(rawURL string, maxBytes int64) (remoteResourcePayloa
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return remoteResourcePayload{}, WrapAppError(http.StatusBadGateway, fmt.Sprintf("远程资源下载失败：%s", resp.Status), nil)
+	}
+	if maxBytes <= 0 {
+		return remoteResourcePayload{}, BadAuthRequest("远程资源超过允许大小")
 	}
 	if resp.ContentLength >= maxBytes {
 		return remoteResourcePayload{}, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)))
@@ -485,32 +490,46 @@ func downloadRemoteResourceToTempFile(rawURL string, maxBytes int64) (string, st
 }
 
 func downloadRemoteResourceToTempFileInDir(dir string, rawURL string, maxBytes int64) (string, string, int64, error) {
+	tempPath, _, mimeType, written, err := downloadRemoteResourceToTempFileWithContext(context.Background(), dir, rawURL, maxBytes)
+	return tempPath, mimeType, written, err
+}
+
+func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string, rawURL string, maxBytes int64) (string, string, string, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	parsed, err := validateRemoteResourceURL(rawURL)
 	if err != nil {
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
-	client := OutboundHTTPClient(10 * time.Minute)
-	req, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
+	client := outbound.OutboundDirectHTTPClient(10 * time.Minute)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", err)
+			return "", "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", err)
 		}
-		return "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源下载失败，请检查地址是否可访问", err)
+		if errors.Is(err, context.Canceled) {
+			return "", "", "", 0, err
+		}
+		return "", "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源下载失败，请检查地址是否可访问", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", 0, WrapAppError(http.StatusBadGateway, fmt.Sprintf("远程资源下载失败：%s", resp.Status), nil)
+		return "", "", "", 0, WrapAppError(http.StatusBadGateway, fmt.Sprintf("远程资源下载失败：%s", resp.Status), nil)
+	}
+	if maxBytes <= 0 {
+		return "", "", "", 0, WrapAppError(http.StatusBadRequest, "远程资源超过允许大小", errRemoteResourceSizeExceeded)
 	}
 	if resp.ContentLength >= maxBytes {
-		return "", "", 0, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)))
+		return "", "", "", 0, WrapAppError(http.StatusBadRequest, fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)), errRemoteResourceSizeExceeded)
 	}
 	tmpFile, err := os.CreateTemp(dir, "canvas-remote-resource-*")
 	if err != nil {
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
 	tempPath := tmpFile.Name()
 	cleanupTemp := true
@@ -523,11 +542,17 @@ func downloadRemoteResourceToTempFileInDir(dir string, rawURL string, maxBytes i
 	var sniffBuf [512]byte
 	sniffN, sniffErr := io.ReadFull(io.LimitReader(resp.Body, maxBytes), sniffBuf[:])
 	if sniffErr != nil && !errors.Is(sniffErr, io.EOF) && !errors.Is(sniffErr, io.ErrUnexpectedEOF) {
-		return "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", sniffErr)
+		if errors.Is(sniffErr, context.DeadlineExceeded) {
+			return "", "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", sniffErr)
+		}
+		if errors.Is(sniffErr, context.Canceled) {
+			return "", "", "", 0, sniffErr
+		}
+		return "", "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", sniffErr)
 	}
 	if sniffN > 0 {
 		if _, err := tmpFile.Write(sniffBuf[:sniffN]); err != nil {
-			return "", "", 0, err
+			return "", "", "", 0, err
 		}
 	}
 	written := int64(sniffN)
@@ -538,17 +563,20 @@ func downloadRemoteResourceToTempFileInDir(dir string, rawURL string, maxBytes i
 			written += copied
 			if copyErr != nil {
 				if errors.Is(copyErr, context.DeadlineExceeded) {
-					return "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", copyErr)
+					return "", "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", copyErr)
 				}
-				return "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", copyErr)
+				if errors.Is(copyErr, context.Canceled) {
+					return "", "", "", 0, copyErr
+				}
+				return "", "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", copyErr)
 			}
 		}
 	}
 	if written >= maxBytes {
-		return "", "", 0, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)))
+		return "", "", "", 0, WrapAppError(http.StatusBadRequest, fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)), errRemoteResourceSizeExceeded)
 	}
 	if err := tmpFile.Close(); err != nil {
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
 	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if idx := strings.Index(mimeType, ";"); idx >= 0 {
@@ -557,8 +585,12 @@ func downloadRemoteResourceToTempFileInDir(dir string, rawURL string, maxBytes i
 	if mimeType == "" || mimeType == "application/octet-stream" {
 		mimeType = http.DetectContentType(sniffBuf[:sniffN])
 	}
+	fileName := path.Base(parsed.Path)
+	if fileName == "" || fileName == "." || !strings.Contains(fileName, ".") {
+		fileName = "resource." + extensionFromMimeType(mimeType)
+	}
 	cleanupTemp = false
-	return tempPath, mimeType, written, nil
+	return tempPath, fileName, mimeType, written, nil
 }
 
 func openRemoteResource(rawURL string) (io.ReadCloser, error) {
@@ -567,7 +599,7 @@ func openRemoteResource(rawURL string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	// 流式读取大资源不套用 90s 整请求超时，由专用流式 Transport 的 30s ResponseHeaderTimeout 控制建连/首包超时。
-	client := outbound.OutboundStreamingHTTPClient()
+	client := outbound.OutboundDirectStreamingHTTPClient()
 	resp, err := client.Get(parsed.String())
 	if err != nil {
 		return nil, err
@@ -632,7 +664,11 @@ func resourceFileExtension(fileName string, mimeType string, kind string) string
 }
 
 func imageDimensions(data []byte) (int, int) {
-	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	return imageDimensionsFromReader(bytes.NewReader(data))
+}
+
+func imageDimensionsFromReader(reader io.Reader) (int, int) {
+	config, _, err := image.DecodeConfig(reader)
 	if err != nil {
 		return 0, 0
 	}

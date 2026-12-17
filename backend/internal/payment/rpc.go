@@ -220,7 +220,9 @@ func (p *RPCProvider) executable() (string, error) {
 
 func (p *RPCProvider) startError(cause error) error {
 	providerErr := classifyPaymentPluginStartError(cause)
+	p.commandMu.Lock()
 	command := strings.TrimSpace(p.command)
+	p.commandMu.Unlock()
 	if command == "" {
 		command, _ = ResolveRPCBackendPath(p.dir, p.entry)
 	}

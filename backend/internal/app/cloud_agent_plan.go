@@ -102,6 +102,18 @@ func cloudAgentPiResumePromptNudgesPlan(state *cloudAgentRuntime) bool {
 	return context.Kind == cloudAgentContextPendingPlan
 }
 
+// cloudAgentPiResumePromptNudgesRequiredAction 判断恢复提示词是否为完成闸写下的必选工具催办。
+func cloudAgentPiResumePromptNudgesRequiredAction(state *cloudAgentRuntime) bool {
+	if state == nil || !state.RequiredActionNudged || !strings.HasPrefix(state.PiResumePrompt, cloudAgentRuntimeContextMarker) {
+		return false
+	}
+	var context cloudAgentRuntimeContext
+	if json.Unmarshal([]byte(strings.TrimPrefix(state.PiResumePrompt, cloudAgentRuntimeContextMarker)), &context) != nil {
+		return false
+	}
+	return context.Kind == cloudAgentContextRequiredAction
+}
+
 func cloudAgentPlanApprovalPreview(call cloudAgentCall) (cloudAgentApprovalPreview, bool) {
 	var args struct {
 		Items []cloudAgentPlanItem `json:"items"`

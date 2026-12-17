@@ -193,10 +193,25 @@ func (r *dramaRun) loadCasts() error {
 
 // syncJobs 读取已派发任务的终态并写回业务对象。
 func (r *dramaRun) syncJobs() error {
-	jobs, err := r.s.repo.DramaJobsByStatus(r.project.ID, model.DramaJobQueued, model.DramaJobRunning, model.DramaJobFailed)
+	jobs, err := r.s.repo.DramaJobsByStatus(r.project.ID, model.DramaJobQueued, model.DramaJobRunning)
 	if err != nil {
 		return err
 	}
+	failedRecoverable, err := r.s.repo.RecoverableFailedDramaJobs(r.project.ID, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		return err
+	}
+	if len(failedRecoverable) > 0 {
+		jobs = append(jobs, failedRecoverable...)
+	}
+	taskIDs := make([]string, 0, len(jobs))
+	for i := range jobs {
+		if (jobs[i].Status == model.DramaJobRunning || jobs[i].Status == model.DramaJobFailed) && strings.TrimSpace(jobs[i].TaskID) != "" {
+			taskIDs = append(taskIDs, jobs[i].TaskID)
+		}
+	}
+	tasksByID, batchErr := r.s.repo.TasksByIDs(taskIDs)
+	tasksLoaded := batchErr == nil
 	r.active = map[string]bool{}
 	r.running = map[string]int{}
 	for i := range jobs {
@@ -204,16 +219,23 @@ func (r *dramaRun) syncJobs() error {
 		condenseHeld := false
 		if job.Status == model.DramaJobFailed {
 			// 暂停后掉出运行中列表的可恢复失败：拉回运行并重新排队下载/保存。
-			if err := r.recoverFailedJobMedia(job); err != nil {
+			var preloaded *model.Task
+			if tasksLoaded {
+				preloaded = tasksByID[job.TaskID]
+			}
+			if err := r.recoverFailedJobMediaWithTask(job, preloaded, tasksLoaded); err != nil {
 				var deferred *dramaSyncDeferred
 				if !errors.As(err, &deferred) {
 					return err
 				}
 				slog.Warn("drama recoverable job sync deferred", "project", r.project.ID, "job", job.ID, "error", deferred.err)
 			}
-		}
-		if job.Status == model.DramaJobRunning {
-			if err := r.syncRunningJob(job); err != nil {
+		} else if job.Status == model.DramaJobRunning {
+			var preloaded *model.Task
+			if tasksLoaded {
+				preloaded = tasksByID[job.TaskID]
+			}
+			if err := r.syncRunningJobWithTask(job, preloaded, tasksLoaded); err != nil {
 				var deferred *dramaSyncDeferred
 				if !errors.As(err, &deferred) {
 					return err
@@ -252,15 +274,23 @@ func (s *Service) dramaTaskMediaRecoveryRetryable(task *model.Task) bool {
 
 // recoverFailedJobMedia 把“上游已成功、本地保存失败”的作业重新置为运行并排队恢复下载。
 func (r *dramaRun) recoverFailedJobMedia(job *model.DramaJob) error {
+	return r.recoverFailedJobMediaWithTask(job, nil, false)
+}
+
+func (r *dramaRun) recoverFailedJobMediaWithTask(job *model.DramaJob, preloaded *model.Task, tasksLoaded bool) error {
 	if strings.TrimSpace(job.TaskID) == "" {
 		return nil
 	}
-	task, err := r.s.repo.Task(job.TaskID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+	task := preloaded
+	if !tasksLoaded {
+		var err error
+		task, err = r.s.repo.Task(job.TaskID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return &dramaSyncDeferred{err: err}
 		}
-		return &dramaSyncDeferred{err: err}
 	}
 	if !r.s.dramaTaskMediaRecoveryRetryable(task) {
 		return nil
@@ -271,6 +301,7 @@ func (r *dramaRun) recoverFailedJobMedia(job *model.DramaJob) error {
 		}
 		return &dramaSyncDeferred{err: err}
 	}
+	task.Status = model.TaskStatusQueued
 	job.Status, job.Error, job.FinishedAt = model.DramaJobRunning, "", nil
 	if err := r.s.repo.SaveDramaJob(job); err != nil {
 		return err
@@ -293,13 +324,23 @@ type dramaSyncDeferred struct{ err error }
 func (e *dramaSyncDeferred) Error() string { return e.err.Error() }
 
 func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
-	task, err := r.s.repo.Task(job.TaskID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	return r.syncRunningJobWithTask(job, nil, false)
+}
+
+func (r *dramaRun) syncRunningJobWithTask(job *model.DramaJob, preloaded *model.Task, tasksLoaded bool) error {
+	task := preloaded
+	if !tasksLoaded {
+		var err error
+		task, err = r.s.repo.Task(job.TaskID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return r.failJob(job, "任务记录丢失")
+		}
+		if err != nil {
+			// 读库出错不等于任务丢失：已付费的生成结果可能还在，不能直接判失败。
+			return &dramaSyncDeferred{err: err}
+		}
+	} else if task == nil {
 		return r.failJob(job, "任务记录丢失")
-	}
-	if err != nil {
-		// 读库出错不等于任务丢失：已付费的生成结果可能还在，不能直接判失败。
-		return &dramaSyncDeferred{err: err}
 	}
 	switch task.Status {
 	case model.TaskStatusSucceeded:

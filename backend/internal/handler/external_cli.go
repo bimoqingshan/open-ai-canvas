@@ -6,13 +6,49 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+type externalBundleCacheEntry struct {
+	payload []byte
+}
+
+var externalBundleCache = struct {
+	mu      sync.Mutex
+	entries map[string][]byte
+}{
+	entries: make(map[string][]byte),
+}
+
+func cachedExternalSkillBundleZip(origin string, brand string) ([]byte, error) {
+	key := origin + "\x00" + brand
+	externalBundleCache.mu.Lock()
+	if payload, ok := externalBundleCache.entries[key]; ok {
+		externalBundleCache.mu.Unlock()
+		return payload, nil
+	}
+	externalBundleCache.mu.Unlock()
+
+	payload, err := buildExternalSkillBundleZip(origin, brand)
+	if err != nil {
+		return nil, err
+	}
+
+	externalBundleCache.mu.Lock()
+	if len(externalBundleCache.entries) >= 16 {
+		clear(externalBundleCache.entries)
+	}
+	externalBundleCache.entries[key] = payload
+	externalBundleCache.mu.Unlock()
+	return payload, nil
+}
 
 func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 	group := r.Group("/linghua/cli")
@@ -55,7 +91,7 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 	downloads.GET("/skill-bundle.zip", func(c *gin.Context) {
 		origin := requestOrigin(c)
 		brand := externalBrandName(svc)
-		payload, err := buildExternalSkillBundleZip(origin, brand)
+		payload, err := cachedExternalSkillBundleZip(origin, brand)
 		if err != nil {
 			failInternal(c, http.StatusInternalServerError, err)
 			return
@@ -681,6 +717,15 @@ func currentExternalCLIActor(c *gin.Context, svc *service.Service, requiredScope
 	var token *service.ExternalAccessTokenView
 	var err error
 	if rawToken := extractExternalBearerToken(c); rawToken != "" {
+		if svc != nil {
+			allowed, rlErr := svc.AllowRequest(c.Request.Context(), "external-pat-ip:"+c.ClientIP(), 240, time.Minute)
+			if rlErr != nil {
+				return nil, nil, kernel.NewAppError(http.StatusServiceUnavailable, "请求协调服务暂时不可用")
+			}
+			if !allowed {
+				return nil, nil, kernel.NewAppError(http.StatusTooManyRequests, "请求过于频繁，请稍后重试")
+			}
+		}
 		user, token, err = svc.AuthenticateExternalAccessToken(rawToken, c.ClientIP())
 		if err != nil {
 			return nil, nil, err
@@ -708,7 +753,9 @@ func externalCLIRequiresWritableStorage(method, fullPath string) bool {
 		return false
 	}
 	route := strings.TrimPrefix(fullPath, "/api")
-	if strings.HasSuffix(route, "/cancel") || strings.HasSuffix(route, "/pause") {
+	// Streamable HTTP MCP 所有 JSON-RPC（含 initialize、tools/list、只读工具与取消/暂停）均走 POST /linghua/mcp，
+	// 写权限由 dispatchExternalMCPTool 按 isExternalMCPWriteTool 精细校验，此处不得一刀切拦截。
+	if route == "/linghua/mcp" || strings.HasSuffix(route, "/cancel") || strings.HasSuffix(route, "/pause") {
 		return false
 	}
 	return true

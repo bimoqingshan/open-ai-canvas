@@ -1,7 +1,7 @@
-import { motion, useReducedMotion } from "motion/react";
-
 import { cn } from "@/lib/utils";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
 import { useThemePack } from "@/themes/use-theme-pack";
+import "./workspace-signal-icon.css";
 
 export type WorkspaceSignalIconVariant = "home" | "canvas" | "projects" | "assets" | "film" | "skills" | "tasks" | "wallet" | "settings" | "empty" | "error" | "loading";
 
@@ -11,42 +11,26 @@ export type WorkspaceSignalIconVariant = "home" | "canvas" | "projects" | "asset
  * 当前皮肤的主题包提供了 signalArt 时，48×48 画布里的内容改由主题包绘制。
  */
 export function WorkspaceSignalIcon({ variant, size = "md", className }: { variant: WorkspaceSignalIconVariant; size?: "sm" | "md" | "lg"; className?: string }) {
-    const reducedMotion = Boolean(useReducedMotion());
+    const reducedMotion = usePrefersReducedMotion();
     const dimension = size === "sm" ? 32 : size === "lg" ? 64 : 44;
     const dotColor = variant === "error" ? "var(--status-error)" : "var(--workspace-accent)";
     const ThemeArt = useThemePack()?.signalArt;
     const [dotX, dotY] = signalDot(variant);
 
     return (
-        <motion.span
-            initial={reducedMotion ? false : { opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className={cn("workspace-signal-icon relative grid shrink-0 place-items-center", className)}
-            style={{ width: dimension, height: dimension }}
-            aria-hidden="true"
-        >
+        <span className={cn("workspace-signal-icon relative grid shrink-0 place-items-center", className)} data-animated={reducedMotion ? undefined : "true"} style={{ width: dimension, height: dimension }} aria-hidden="true">
             <svg viewBox="0 0 48 48" className="h-full w-full overflow-visible" fill="none">
                 {ThemeArt ? (
                     <ThemeArt path={signalPath(variant)} dot={[dotX, dotY]} error={variant === "error"} reducedMotion={reducedMotion} />
                 ) : (
                     <>
                         <rect x="3.5" y="3.5" width="41" height="41" rx="12" className="fill-[var(--library-icon-surface,var(--background))] stroke-border" />
-                        <motion.path
-                            d={signalPath(variant)}
-                            stroke="var(--text-tertiary)"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            initial={reducedMotion ? false : { pathLength: 0, opacity: 0 }}
-                            animate={{ pathLength: 1, opacity: 1 }}
-                            transition={{ duration: 0.25, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
-                        />
-                        <motion.circle cx={dotX} cy={dotY} r="2.5" fill={dotColor} initial={reducedMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15, delay: 0.15, ease: "easeOut" }} />
+                        <path d={signalPath(variant)} pathLength={1} className="workspace-signal-path" stroke="var(--text-tertiary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                        <circle cx={dotX} cy={dotY} r="2.5" className="workspace-signal-dot" fill={dotColor} />
                     </>
                 )}
             </svg>
-        </motion.span>
+        </span>
     );
 }
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { App } from "antd";
 import { LoaderCircle, Upload } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -6,9 +6,10 @@ import { useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { useAuthEntry } from "@/hooks/use-auth-entry";
-import { CanvasCommunityPublishModal } from "@/components/canvas/canvas-community-publish-modal";
 import { listRemoteCanvasProjectsPage, type CanvasLibrarySummary } from "@/services/api/user-data";
 import { useUserStore } from "@/stores/use-user-store";
+
+const CanvasCommunityPublishModal = lazy(() => import("@/components/canvas/canvas-community-publish-modal").then((module) => ({ default: module.CanvasCommunityPublishModal })));
 
 export function CommunityPublishButton({ className }: { className: string }) {
     const { t } = useTranslation();
@@ -56,14 +57,16 @@ export function CommunityPublishButton({ className }: { className: string }) {
                 <span>{publishResolving ? t("create.home.preparing") : t("create.home.publishWork")}</span>
             </button>
             {publishProjects.length ? (
-                <CanvasCommunityPublishModal
-                    projectOptions={publishProjects}
-                    teamId={searchParams.get("teamId") || undefined}
-                    projectTitle={publishProjects[0].title || t("create.home.unnamedCanvas")}
-                    open
-                    onClose={() => setPublishProjects([])}
-                    beforeSubmit={async () => true}
-                />
+                <Suspense fallback={null}>
+                    <CanvasCommunityPublishModal
+                        projectOptions={publishProjects}
+                        teamId={searchParams.get("teamId") || undefined}
+                        projectTitle={publishProjects[0].title || t("create.home.unnamedCanvas")}
+                        open
+                        onClose={() => setPublishProjects([])}
+                        beforeSubmit={async () => true}
+                    />
+                </Suspense>
             ) : null}
         </>
     );

@@ -144,9 +144,11 @@ func (s *Service) skillPackageSnapshot(skill *model.Skill) (*skillPackageSnapsho
 	if err != nil || snapshot.legacy {
 		return snapshot, err
 	}
-	if err := s.verifySkillPackageContents(skill, snapshot.version, snapshot.files); err != nil {
+	contents, err := s.verifySkillPackageContents(skill, snapshot.version, snapshot.files)
+	if err != nil {
 		return nil, err
 	}
+	snapshot.contents = contents
 	return snapshot, nil
 }
 
@@ -238,7 +240,7 @@ func (s *Service) skillPackageHealth(skill *model.Skill) (*model.SkillVersion, [
 	if err := validateSkillPackageManifest(skill, version, files); err != nil {
 		return nil, nil, err
 	}
-	if err := s.verifySkillPackageContents(skill, version, files); err != nil {
+	if _, err := s.verifySkillPackageContents(skill, version, files); err != nil {
 		return nil, nil, err
 	}
 	return version, files, nil
@@ -302,28 +304,28 @@ func verifySkillFileContents(skillID string, file model.SkillFile, content []byt
 	return nil
 }
 
-func (s *Service) verifySkillPackageContents(skill *model.Skill, version *model.SkillVersion, files []model.SkillFile) error {
+func (s *Service) verifySkillPackageContents(skill *model.Skill, version *model.SkillVersion, files []model.SkillFile) (map[string][]byte, error) {
 	contents, err := readSkillArchiveEntries(s.dataDir, version.PackageKey)
 	if err != nil {
-		return fmt.Errorf("读取技能 %s ZIP 包失败: %w", skill.ID, err)
+		return nil, fmt.Errorf("读取技能 %s ZIP 包失败: %w", skill.ID, err)
 	}
 	var total int64
 	for _, file := range files {
 		content, ok := contents[file.Path]
 		if !ok {
-			return fmt.Errorf("技能 %s ZIP 缺少数据库文件 %s", skill.ID, file.Path)
+			return nil, fmt.Errorf("技能 %s ZIP 缺少数据库文件 %s", skill.ID, file.Path)
 		}
 		if err := verifySkillFileContents(skill.ID, file, content); err != nil {
-			return err
+			return nil, err
 		}
 		total += int64(len(content))
 	}
 	if len(contents) != len(files) || total != version.TotalBytes {
-		return fmt.Errorf("技能 %s ZIP 文件数量或大小与版本元数据不一致", skill.ID)
+		return nil, fmt.Errorf("技能 %s ZIP 文件数量或大小与版本元数据不一致", skill.ID)
 	}
 	hash, _ := contentHashAndSize(contents)
 	if version.ContentHash == "" || hash != version.ContentHash {
-		return fmt.Errorf("技能 %s ZIP 内容摘要与版本元数据不一致", skill.ID)
+		return nil, fmt.Errorf("技能 %s ZIP 内容摘要与版本元数据不一致", skill.ID)
 	}
-	return nil
+	return contents, nil
 }

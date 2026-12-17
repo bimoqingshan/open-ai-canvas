@@ -50,9 +50,21 @@ func (r *Repository) ExpiredDirectUploadSessions(now time.Time, limit int) ([]mo
 		limit = 50
 	}
 	var sessions []model.DirectUploadSession
-	err := r.db.Where("expires_at <= ?", now).Order("expires_at asc").Limit(limit).Find(&sessions).Error
+	err := r.db.Where("expires_at <= ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)", now, now).
+		Order("COALESCE(next_attempt_at, expires_at) asc, expires_at asc").
+		Limit(limit).
+		Find(&sessions).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	return sessions, err
+}
+
+func (r *Repository) DeferDirectUploadSessionCleanup(id string, attempts int, nextAttemptAt time.Time) error {
+	if id == "" || !hasTableCached(r.db, &model.DirectUploadSession{}) {
+		return nil
+	}
+	return r.db.Model(&model.DirectUploadSession{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"cleanup_attempts": attempts, "next_attempt_at": nextAttemptAt}).Error
 }

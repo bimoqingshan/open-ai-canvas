@@ -413,7 +413,23 @@ func (s *Service) ecommerceAgentGeneratedURL(ctx context.Context, userID string,
 	}
 	var err error
 	if len(data) == 0 && rawURL != "" {
-		_, data, _, err = s.ecommerceReference(userID, rawURL)
+		// 上游返回外部图片 URL 时直接以有界流下载到内存做补边后单次落库，
+		// 避免先经 ImportResourceURL 写入第一份资源再 UploadResourceFile 造成永久孤儿资源与双倍配额消耗。
+		u, parseErr := url.Parse(rawURL)
+		if parseErr != nil {
+			return "", "", ecommerceErr("INVALID_INPUT", "生成的图片地址无效")
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) == 4 && parts[0] == "api" && parts[1] == "resources" && parts[3] == "file" {
+			_, data, _, err = s.ecommerceReference(userID, rawURL)
+		} else {
+			tempPath, _, _, _, dlErr := downloadRemoteResourceToTempFileWithContext(ctx, "", rawURL, 10<<20)
+			if dlErr != nil {
+				return "", "", dlErr
+			}
+			data, err = os.ReadFile(tempPath)
+			_ = os.Remove(tempPath)
+		}
 		if err != nil {
 			return "", "", err
 		}
@@ -923,16 +939,14 @@ func ecommerceRunLeaseKey(runID string) string {
 }
 
 func (s *Service) enforceEcommerceAgentDailyQuota(ctx context.Context, userID, action string, dailyLimit int) error {
+	s.workerRuntimeMu.Lock()
 	if s.coordinator == nil {
-		s.workerRuntimeMu.Lock()
-		if s.coordinator == nil {
-			s.coordinator = platform.NewCoordinatorWithRedis(nil, "")
-			if s.platform != nil {
-				s.platform.Coordinator = s.coordinator
-			}
+		s.coordinator = platform.NewCoordinatorWithRedis(nil, "")
+		if s.platform != nil {
+			s.platform.Coordinator = s.coordinator
 		}
-		s.workerRuntimeMu.Unlock()
 	}
+	s.workerRuntimeMu.Unlock()
 	allowed, err := s.AllowRequest(ctx, "ecommerce-agent:live:"+action+":daily:"+userID, dailyLimit, 24*time.Hour)
 	if err != nil {
 		return NewAppError(503, "请求协调服务暂时不可用")

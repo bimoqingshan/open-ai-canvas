@@ -24,7 +24,7 @@ describe("asset library category sidebar", () => {
 describe("wallet history pagination", () => {
     test("pins ledger pagination to the history panel footer", () => {
         const modal = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-wallet-modal.tsx"), "utf8");
-        const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+        const css = readFileSync(resolve(import.meta.dir, "../src/styles/features/workspace-wallet-modal.css"), "utf8");
         expect(modal).toContain("workspace-wallet-history-scroll");
         expect(modal).toContain("workspace-wallet-pagination");
         expect(modal).not.toContain("wallet.total > 20");

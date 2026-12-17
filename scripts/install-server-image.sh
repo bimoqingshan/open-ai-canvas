@@ -100,16 +100,7 @@ prepare_environment() {
         local configured_image_tag
         configured_image_tag="$(sed -n 's/^CANVAS_IMAGE_TAG=//p' .env | tail -n 1)"
         if [[ -n "$REQUESTED_IMAGE_TAG" ]]; then
-            local temporary_env
-            temporary_env="$(mktemp "${INSTALL_DIR}/.env.XXXXXX")"
-            awk -v image_tag="$CANVAS_IMAGE_TAG" '
-                BEGIN { updated=0 }
-                /^CANVAS_IMAGE_TAG=/ { print "CANVAS_IMAGE_TAG=" image_tag; updated=1; next }
-                { print }
-                END { if (!updated) print "CANVAS_IMAGE_TAG=" image_tag }
-            ' .env > "$temporary_env"
-            chmod --reference=.env "$temporary_env"
-            mv "$temporary_env" .env
+            set_env_value .env CANVAS_IMAGE_TAG "$CANVAS_IMAGE_TAG"
         elif [[ -n "$configured_image_tag" ]]; then
             [[ "$configured_image_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ && "$configured_image_tag" != "latest" ]] || fail ".env 中的 CANVAS_IMAGE_TAG 必须固定为具体 Release"
             CANVAS_IMAGE_TAG="${configured_image_tag#v}"
@@ -123,7 +114,13 @@ prepare_environment() {
         set_env_value .env CANVAS_BACKEND_IMAGE "$CANVAS_BACKEND_IMAGE"
         set_env_value .env CANVAS_WEB_IMAGE "$CANVAS_WEB_IMAGE"
         set_env_value .env CANVAS_YINGCE_AGENT_IMAGE "$CANVAS_YINGCE_AGENT_IMAGE"
-        if ! grep -Eq '^YINGCE_AGENT_TOKEN=.{32,}$' .env; then
+        if ! grep -Eq '^REDIS_URL=.+$' .env && ! grep -Eq '^CANVAS_REDIS_PASSWORD=.{16,}$' .env; then
+            set_env_value .env CANVAS_REDIS_PASSWORD "$(openssl rand -hex 32)"
+        fi
+        local existing_agent_token existing_updater_token
+        existing_agent_token="$(sed -n 's/^YINGCE_AGENT_TOKEN=//p' .env | tail -n 1)"
+        existing_updater_token="$(sed -n 's/^CANVAS_UPDATER_TOKEN=//p' .env | tail -n 1)"
+        if [[ ${#existing_agent_token} -lt 32 || ( -n "$existing_updater_token" && "$existing_agent_token" == "$existing_updater_token" ) ]]; then
             set_env_value .env YINGCE_AGENT_TOKEN "$(openssl rand -hex 32)"
         fi
         return
@@ -132,19 +129,29 @@ prepare_environment() {
     [[ -n "$CANVAS_IMAGE_TAG" ]] || fail "首次安装必须通过 CANVAS_IMAGE_TAG 指定具体 Release，例如 v1.5.7.1"
     [[ "$CANVAS_IMAGE_TAG" != "latest" ]] || fail "生产部署必须固定到具体 Release，不能使用 latest"
 
-    step "生成 PostgreSQL 随机密码和部署配置"
-    local database_password
+    step "生成 PostgreSQL / Redis 随机密码和部署配置"
+    local database_password redis_password
     database_password="$(openssl rand -hex 32)"
+    redis_password="$(openssl rand -hex 32)"
     CANVAS_BACKEND_IMAGE="${IMAGE_REPOSITORY}-backend:${CANVAS_IMAGE_TAG}"
     CANVAS_WEB_IMAGE="${IMAGE_REPOSITORY}-web:${CANVAS_IMAGE_TAG}"
     CANVAS_YINGCE_AGENT_IMAGE="${IMAGE_REPOSITORY}-yingce-agent:${CANVAS_IMAGE_TAG}"
+    local bind_host trusted_proxies
+    bind_host="${CANVAS_BIND_HOST:-0.0.0.0}"
+    trusted_proxies="${CANVAS_TRUSTED_PROXY_CIDRS:-}"
+    if [[ "$bind_host" == "127.0.0.1" && -z "$trusted_proxies" ]]; then
+        trusted_proxies="172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
+    fi
     umask 077
     cat >.env <<EOF
 POSTGRES_DB=open_ai_canvas
 POSTGRES_USER=open_ai_canvas
 POSTGRES_PASSWORD=${database_password}
 DATABASE_URL=postgresql://open_ai_canvas:${database_password}@postgres:5432/open_ai_canvas?sslmode=disable
+CANVAS_REDIS_PASSWORD=${redis_password}
+CANVAS_BIND_HOST=${bind_host}
 CANVAS_HTTP_PORT=${CANVAS_HTTP_PORT}
+CANVAS_TRUSTED_PROXY_CIDRS=${trusted_proxies}
 CANVAS_IMAGE_TAG=${CANVAS_IMAGE_TAG}
 CANVAS_BACKEND_IMAGE=${IMAGE_REPOSITORY}-backend:${CANVAS_IMAGE_TAG}
 CANVAS_WEB_IMAGE=${IMAGE_REPOSITORY}-web:${CANVAS_IMAGE_TAG}
@@ -163,13 +170,15 @@ set_env_value() {
     local value="$3"
     local temporary
     temporary="$(mktemp "${path}.XXXXXX")"
-    awk -v key="$key" -v value="$value" '
-        BEGIN { updated=0 }
-        $0 ~ "^" key "=" { print key "=" value; updated=1; next }
+    SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+        BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; updated=0 }
+        index($0, key "=") == 1 { print key "=" value; updated=1; next }
         { print }
         END { if (!updated) print key "=" value }
     ' "$path" > "$temporary"
-    chmod --reference="$path" "$temporary"
+    if ! chmod --reference="$path" "$temporary" 2>/dev/null; then
+        chmod 600 "$temporary"
+    fi
     mv "$temporary" "$path"
 }
 
@@ -212,9 +221,14 @@ start_services() {
 }
 
 print_result() {
-    local local_ip
-    local_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-    [[ -n "$local_ip" ]] || local_ip="服务器IP"
+    local local_ip configured_bind_host
+    configured_bind_host="$(sed -n 's/^CANVAS_BIND_HOST=//p' .env 2>/dev/null | tail -n 1)"
+    if [[ "$configured_bind_host" == "127.0.0.1" ]]; then
+        local_ip="127.0.0.1"
+    else
+        local_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        [[ -n "$local_ip" ]] || local_ip="服务器IP"
+    fi
 
     printf '\n部署完成。\n'
     printf '访问地址：http://%s:%s\n' "$local_ip" "$CANVAS_HTTP_PORT"

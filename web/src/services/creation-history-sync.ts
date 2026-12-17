@@ -162,7 +162,7 @@ export class CreationHistorySync {
         const hash = fingerprint(local);
         if (!this.cache.conflicts.some((item) => !item.resolvedAt && item.id === id && fingerprint(item.local) === hash)) this.cache.conflicts.push({ id, local, at: new Date().toISOString(), snapshotId: createClientId() });
     }
-    private async apply(detail: HistoryDetail, sent?: CreationConversation) {
+    private applyInMemory(detail: HistoryDetail, sent?: CreationConversation) {
         this.assertActive();
         const local = this.cache.conversations.find((item) => item.id === detail.id);
         const base = this.cache.bases[detail.id];
@@ -226,11 +226,15 @@ export class CreationHistorySync {
             this.cache.conversations = [...this.cache.conversations.filter((item) => item.id !== detail.id), remote].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         }
         this.cache.bases[detail.id] = detail;
+        return conflicts.size > 0;
+    }
+    private async apply(detail: HistoryDetail, sent?: CreationConversation) {
+        const hasConflict = this.applyInMemory(detail, sent);
         // Crash recovery must see acknowledgements and local queue in one durable envelope.
         await this.persist();
         this.assertActive();
         this.deps.onChange(this.cache.conversations);
-        return conflicts.size > 0;
+        return hasConflict;
     }
     sync(): Promise<void> {
         if (!this.deps.cloud) return Promise.resolve();
@@ -312,9 +316,27 @@ export class CreationHistorySync {
                     this.assertActive();
                     const page = await this.deps.api.list(after);
                     this.assertActive();
-                    for (const item of page.items) {
-                        if (this.cache.bases[item.id]?.revision === item.revision) continue;
-                        hadConflict = (await this.apply(await this.deps.api.get(item.id))) || hadConflict;
+                    const changed = page.items.filter((item) => this.cache.bases[item.id]?.revision !== item.revision);
+                    if (changed.length) {
+                        const details: HistoryDetail[] = [];
+                        let index = 0;
+                        const concurrency = Math.min(4, changed.length);
+                        await Promise.all(
+                            Array.from({ length: concurrency }, async () => {
+                                while (index < changed.length) {
+                                    const item = changed[index++];
+                                    this.assertActive();
+                                    details.push(await this.deps.api.get(item.id));
+                                }
+                            }),
+                        );
+                        this.assertActive();
+                        for (const detail of details) {
+                            hadConflict = this.applyInMemory(detail) || hadConflict;
+                        }
+                        await this.persist();
+                        this.assertActive();
+                        this.deps.onChange(this.cache.conversations);
                     }
                     after = page.next;
                 } while (after);

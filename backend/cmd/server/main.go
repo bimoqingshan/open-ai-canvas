@@ -168,13 +168,17 @@ func run(ctx context.Context) error {
 	if agentTok, updaterTok := strings.TrimSpace(os.Getenv("YINGCE_AGENT_TOKEN")), strings.TrimSpace(os.Getenv("CANVAS_UPDATER_TOKEN")); agentTok != "" && updaterTok != "" && agentTok == updaterTok {
 		slog.Warn("YINGCE_AGENT_TOKEN 与 CANVAS_UPDATER_TOKEN 相同，请在生产环境为 yingce-agent 配置独立密钥")
 	}
+	// httpBaseCtx 与进程信号上下文解耦：SIGTERM 到达时先排空常规在途 HTTP 请求，
+	// 仅在 httpServer.Shutdown 结束或超时后再取消 BaseContext，避免发版瞬间打断上传、计费与支付回调。
+	httpBaseCtx, httpBaseCancel := context.WithCancel(context.Background())
+	defer httpBaseCancel()
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 	httpServer := &http.Server{
 		Handler:           r,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return runCtx },
+		BaseContext:       func(net.Listener) context.Context { return httpBaseCtx },
 	}
 	svc.StartWorker()
 	var backfillWG sync.WaitGroup
@@ -215,7 +219,8 @@ func run(ctx context.Context) error {
 	}
 
 	status.beginDrain()
-	// 共享同一总停机预算（留出清理余量），并先取消 BaseContext/实时连接/回填协程，避免长连接 SSE/WebSocket/回填阻塞或与 sqlDB.Close 竞态。
+	// 共享同一总停机预算（留出清理余量）：先取消后台回填协程并通知实时连接/长连 SSE 退出，
+	// 保留 httpBaseCtx 至 httpServer.Shutdown 返回，确保常规在途 HTTP 请求可正常落库并返回响应。
 	runCancel()
 	svc.CloseCanvasRealtime()
 	totalBudget := workerTimeout
@@ -235,6 +240,7 @@ func run(ctx context.Context) error {
 		_ = httpServer.Close()
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("关闭 HTTP 服务：%w", err))
 	}
+	httpBaseCancel()
 	runnerBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/3))
 	runnerCtx, runnerCancel := context.WithTimeout(context.Background(), runnerBudget)
 	defer runnerCancel()

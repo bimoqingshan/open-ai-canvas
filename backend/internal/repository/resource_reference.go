@@ -293,12 +293,70 @@ func (r *Repository) ResourceReferenceSnapshot(userID string, excludingAssetID s
 	return r.ResourceReferenceSnapshotExcludingAssets(userID, []string{excludingAssetID}, resourceIDs)
 }
 
+func likeContainsPattern(token string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + replacer.Replace(token) + "%"
+}
+
+func whereColumnsLikePatterns(columns []string, patterns []string) (string, []any) {
+	if len(columns) == 0 || len(patterns) == 0 {
+		return "", nil
+	}
+	parts := make([]string, 0, len(columns)*len(patterns))
+	args := make([]any, 0, len(columns)*len(patterns))
+	for _, pattern := range patterns {
+		like := likeContainsPattern(pattern)
+		for _, column := range columns {
+			parts = append(parts, column+` LIKE ? ESCAPE '\'`)
+			args = append(args, like)
+		}
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
+func uniqueReferenceDocPatterns(resourceIDs []string, includeTeamAssetID bool) []string {
+	seen := make(map[string]struct{}, len(resourceIDs)+1)
+	patterns := make([]string, 0, len(resourceIDs)+1)
+	add := func(value string) {
+		if value == "" {
+			return
+		}
+		if _, exists := seen[value]; exists {
+			return
+		}
+		seen[value] = struct{}{}
+		patterns = append(patterns, value)
+	}
+	for _, id := range resourceIDs {
+		add(strings.TrimSpace(id))
+	}
+	if includeTeamAssetID {
+		add(`"assetId"`)
+	}
+	return patterns
+}
+
+func forEachPatternChunk(patterns []string, fn func(chunk []string) error) error {
+	if len(patterns) == 0 {
+		return fn(nil)
+	}
+	const chunkSize = 50
+	for start := 0; start < len(patterns); start += chunkSize {
+		end := min(start+chunkSize, len(patterns))
+		if err := fn(patterns[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, excludingAssetIDs []string, resourceIDs []string) (ResourceReferenceSnapshot, error) {
 	snapshot := ResourceReferenceSnapshot{Documents: []ResourceReferenceDocument{}, Direct: []ResourceDirectReference{}}
 	_, team := model.TeamIDFromContentKey(userID)
 	if len(resourceIDs) == 0 && (!team || len(excludingAssetIDs) == 0) {
 		return snapshot, nil
 	}
+	docPatterns := uniqueReferenceDocPatterns(resourceIDs, team && len(excludingAssetIDs) > 0 && excludingAssetIDs[0] != "")
 	history, err := r.CanvasHistoryResourceReferences(resourceIDs)
 	if err != nil {
 		return snapshot, err
@@ -366,24 +424,53 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		}
 	}
 
-	var assets []model.Asset
-	assetQuery := r.db.Where("user_id = ?", userID)
-	if len(excludingAssetIDs) > 0 {
-		assetQuery = assetQuery.Where("id NOT IN ?", excludingAssetIDs)
-	}
-	if err := assetQuery.Find(&assets).Error; err != nil {
+	seenAssets := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var assets []model.Asset
+		assetQuery := r.db.Where("user_id = ?", userID)
+		if len(excludingAssetIDs) > 0 {
+			assetQuery = assetQuery.Where("id NOT IN ?", excludingAssetIDs)
+		}
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"payload_json"}, chunk)
+			assetQuery = assetQuery.Where(cond, args...)
+		}
+		if err := assetQuery.Find(&assets).Error; err != nil {
+			return err
+		}
+		for _, asset := range assets {
+			if _, dup := seenAssets[asset.ID]; dup {
+				continue
+			}
+			seenAssets[asset.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: asset.ID, Title: asset.Title, PrimaryJSON: asset.PayloadJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, asset := range assets {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: asset.ID, Title: asset.Title, PrimaryJSON: asset.PayloadJSON})
 	}
 
-	var canvases []model.CanvasProject
-	if err := r.db.Where("user_id = ?", userID).Find(&canvases).Error; err != nil {
+	seenCanvases := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var canvases []model.CanvasProject
+		canvasQuery := r.db.Where("user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"payload_json"}, chunk)
+			canvasQuery = canvasQuery.Where(cond, args...)
+		}
+		if err := canvasQuery.Find(&canvases).Error; err != nil {
+			return err
+		}
+		for _, canvas := range canvases {
+			if _, dup := seenCanvases[canvas.ID]; dup {
+				continue
+			}
+			seenCanvases[canvas.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "画布", ID: canvas.ID, Title: canvas.Title, PrimaryJSON: canvas.PayloadJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, canvas := range canvases {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "画布", ID: canvas.ID, Title: canvas.Title, PrimaryJSON: canvas.PayloadJSON})
 	}
 	if team && len(excludingAssetIDs) != 0 {
 		var snapshots []model.CanvasSnapshot
@@ -408,12 +495,27 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 
 	if team && len(excludingAssetIDs) > 0 && excludingAssetIDs[0] != "" {
 		// Team asset deletion also needs assetId references in the task documents.
-		var tasks []model.Task
-		if err := r.db.Select("id", "prompt", "status", "input_json", "result_json").Where("user_id = ?", userID).Find(&tasks).Error; err != nil {
+		seenTasks := make(map[string]struct{})
+		if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+			var tasks []model.Task
+			taskQuery := r.db.Select("id", "prompt", "status", "input_json", "result_json").Where("user_id = ?", userID)
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"input_json", "result_json"}, chunk)
+				taskQuery = taskQuery.Where(cond, args...)
+			}
+			if err := taskQuery.Find(&tasks).Error; err != nil {
+				return err
+			}
+			for _, task := range tasks {
+				if _, dup := seenTasks[task.ID]; dup {
+					continue
+				}
+				seenTasks[task.ID] = struct{}{}
+				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "任务", ID: task.ID, Title: task.Prompt, PrimaryJSON: task.InputJSON, SecondaryJSON: task.ResultJSON, TaskStatus: task.Status})
+			}
+			return nil
+		}); err != nil {
 			return snapshot, err
-		}
-		for _, task := range tasks {
-			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "任务", ID: task.ID, Title: task.Prompt, PrimaryJSON: task.InputJSON, SecondaryJSON: task.ResultJSON, TaskStatus: task.Status})
 		}
 	} else {
 		references, err := r.taskResourceReferences(userID, resourceIDs)
@@ -423,19 +525,49 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		snapshot.Direct = append(snapshot.Direct, references...)
 	}
 
-	var runs []model.CreationRun
-	if err := r.db.Where("user_id = ?", userID).Find(&runs).Error; err != nil {
+	seenRuns := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var runs []model.CreationRun
+		runQuery := r.db.Where("user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"state_json", "approved_operations_json"}, chunk)
+			runQuery = runQuery.Where(cond, args...)
+		}
+		if err := runQuery.Find(&runs).Error; err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if _, dup := seenRuns[run.ID]; dup {
+				continue
+			}
+			seenRuns[run.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "创作会话", ID: run.ID, Title: "智能创作", PrimaryJSON: run.StateJSON, SecondaryJSON: run.ApprovedOperationsJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
 	}
-	for _, run := range runs {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "创作会话", ID: run.ID, Title: "智能创作", PrimaryJSON: run.StateJSON, SecondaryJSON: run.ApprovedOperationsJSON})
-	}
-	var submissions []model.CreationSubmission
-	if err := r.db.Where("user_id = ? AND revoked_at IS NULL", userID).Find(&submissions).Error; err != nil {
+	seenSubmissions := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var submissions []model.CreationSubmission
+		subQuery := r.db.Where("user_id = ? AND revoked_at IS NULL", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"request_json"}, chunk)
+			subQuery = subQuery.Where(cond, args...)
+		}
+		if err := subQuery.Find(&submissions).Error; err != nil {
+			return err
+		}
+		for _, submission := range submissions {
+			if _, dup := seenSubmissions[submission.ID]; dup {
+				continue
+			}
+			seenSubmissions[submission.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "创作执行项", ID: submission.ID, Title: submission.ItemKey, PrimaryJSON: submission.RequestJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, submission := range submissions {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "创作执行项", ID: submission.ID, Title: submission.ItemKey, PrimaryJSON: submission.RequestJSON})
 	}
 
 	type taskLogRow struct {
@@ -484,44 +616,109 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		}
 	}
 
-	var results []struct {
-		model.Result
-		TaskStatus model.TaskStatus
-	}
-	if err := r.db.Table("results").
-		Select("results.id, results.kind, results.url, results.payload, COALESCE(tasks.status, '') AS task_status").
-		Joins("LEFT JOIN tasks ON tasks.id = results.task_id AND tasks.user_id = results.user_id").
-		Where("results.user_id = ?", userID).Scan(&results).Error; err != nil {
-		return snapshot, err
-	}
-	for _, result := range results {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "任务结果", ID: result.ID, Title: result.Kind, PrimaryJSON: result.URL, SecondaryJSON: result.Payload, TaskStatus: result.TaskStatus})
-	}
-
-	var projects []model.Project
-	if err := r.db.Where("user_id = ?", userID).Find(&projects).Error; err != nil {
-		return snapshot, err
-	}
-	for _, project := range projects {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "项目", ID: project.ID, Title: project.Name, PrimaryJSON: project.StyleProfileJSON})
-		if project.CoverResourceID != "" && slices.Contains(resourceIDs, project.CoverResourceID) {
-			snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "项目主图", ID: project.ID, Title: project.Name, ResourceID: project.CoverResourceID})
+	seenResults := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var results []struct {
+			model.Result
+			TaskStatus model.TaskStatus
 		}
+		q := r.db.Table("results").
+			Select("results.id, results.kind, results.url, results.payload, COALESCE(tasks.status, '') AS task_status").
+			Joins("LEFT JOIN tasks ON tasks.id = results.task_id AND tasks.user_id = results.user_id").
+			Where("results.user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"results.url", "results.payload"}, chunk)
+			q = q.Where(cond, args...)
+		}
+		if err := q.Scan(&results).Error; err != nil {
+			return err
+		}
+		for _, result := range results {
+			if _, dup := seenResults[result.ID]; dup {
+				continue
+			}
+			seenResults[result.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "任务结果", ID: result.ID, Title: result.Kind, PrimaryJSON: result.URL, SecondaryJSON: result.Payload, TaskStatus: result.TaskStatus})
+		}
+		return nil
+	}); err != nil {
+		return snapshot, err
 	}
 
-	var ecommerceProjects []model.EcommerceProject
-	if err := r.db.Where("user_id = ?", userID).Find(&ecommerceProjects).Error; err != nil {
+	seenProjects := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var projects []model.Project
+		projectQuery := r.db.Where("user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"style_profile_json"}, chunk)
+			if len(resourceIDs) > 0 {
+				projectQuery = projectQuery.Where("(cover_resource_id IN ? OR "+cond+")", append([]any{resourceIDs}, args...)...)
+			} else {
+				projectQuery = projectQuery.Where(cond, args...)
+			}
+		}
+		if err := projectQuery.Find(&projects).Error; err != nil {
+			return err
+		}
+		for _, project := range projects {
+			if _, dup := seenProjects[project.ID]; dup {
+				continue
+			}
+			seenProjects[project.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "项目", ID: project.ID, Title: project.Name, PrimaryJSON: project.StyleProfileJSON})
+			if project.CoverResourceID != "" && slices.Contains(resourceIDs, project.CoverResourceID) {
+				snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "项目主图", ID: project.ID, Title: project.Name, ResourceID: project.CoverResourceID})
+			}
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
 	}
-	for _, project := range ecommerceProjects {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商项目", ID: project.ID, Title: project.Name, PrimaryJSON: project.DraftJSON, SecondaryJSON: project.PlanJSON})
-	}
-	var styles []model.StyleProfile
-	if err := r.db.Where("user_id = ?", userID).Find(&styles).Error; err != nil {
+
+	seenEcommerceProjects := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var ecommerceProjects []model.EcommerceProject
+		ecQuery := r.db.Where("user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"draft_json", "plan_json"}, chunk)
+			ecQuery = ecQuery.Where(cond, args...)
+		}
+		if err := ecQuery.Find(&ecommerceProjects).Error; err != nil {
+			return err
+		}
+		for _, project := range ecommerceProjects {
+			if _, dup := seenEcommerceProjects[project.ID]; dup {
+				continue
+			}
+			seenEcommerceProjects[project.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商项目", ID: project.ID, Title: project.Name, PrimaryJSON: project.DraftJSON, SecondaryJSON: project.PlanJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
 	}
-	for _, style := range styles {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "风格", ID: style.ID, Title: style.Name, PrimaryJSON: style.CoverURL, SecondaryJSON: style.ProfileJSON})
+
+	seenStyles := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var styles []model.StyleProfile
+		styleQuery := r.db.Where("user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"cover_url", "profile_json"}, chunk)
+			styleQuery = styleQuery.Where(cond, args...)
+		}
+		if err := styleQuery.Find(&styles).Error; err != nil {
+			return err
+		}
+		for _, style := range styles {
+			if _, dup := seenStyles[style.ID]; dup {
+				continue
+			}
+			seenStyles[style.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "风格", ID: style.ID, Title: style.Name, PrimaryJSON: style.CoverURL, SecondaryJSON: style.ProfileJSON})
+		}
+		return nil
+	}); err != nil {
+		return snapshot, err
 	}
 
 	type joinedDocument struct {
@@ -530,57 +727,113 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		PrimaryJSON   string
 		SecondaryJSON string
 	}
-	var versions []joinedDocument
-	versionQuery := r.db.Table("asset_versions").
-		Select("asset_versions.id, assets.title, asset_versions.definition_json AS primary_json").
-		Joins("JOIN assets ON assets.id = asset_versions.asset_id").
-		Where("assets.user_id = ?", userID)
-	if len(excludingAssetIDs) > 0 {
-		versionQuery = versionQuery.Where("assets.id NOT IN ?", excludingAssetIDs)
-	}
-	if err := versionQuery.Scan(&versions).Error; err != nil {
+	seenVersions := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var versions []joinedDocument
+		versionQuery := r.db.Table("asset_versions").
+			Select("asset_versions.id, assets.title, asset_versions.definition_json AS primary_json").
+			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
+			Where("assets.user_id = ?", userID)
+		if len(excludingAssetIDs) > 0 {
+			versionQuery = versionQuery.Where("assets.id NOT IN ?", excludingAssetIDs)
+		}
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"asset_versions.definition_json"}, chunk)
+			versionQuery = versionQuery.Where(cond, args...)
+		}
+		if err := versionQuery.Scan(&versions).Error; err != nil {
+			return err
+		}
+		for _, version := range versions {
+			if _, dup := seenVersions[version.ID]; dup {
+				continue
+			}
+			seenVersions[version.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: version.ID, Title: version.Title, PrimaryJSON: version.PrimaryJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, version := range versions {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: version.ID, Title: version.Title, PrimaryJSON: version.PrimaryJSON})
 	}
 
-	var candidates []joinedDocument
-	candidateQuery := r.db.Table("project_asset_candidates").
-		Select("project_asset_candidates.id, projects.name AS title, project_asset_candidates.details_json AS primary_json").
-		Joins("JOIN projects ON projects.id = project_asset_candidates.project_id").
-		Where("projects.user_id = ?", userID)
-	if err := candidateQuery.Scan(&candidates).Error; err != nil {
+	seenCandidates := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var candidates []joinedDocument
+		candidateQuery := r.db.Table("project_asset_candidates").
+			Select("project_asset_candidates.id, projects.name AS title, project_asset_candidates.details_json AS primary_json").
+			Joins("JOIN projects ON projects.id = project_asset_candidates.project_id").
+			Where("projects.user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"project_asset_candidates.details_json"}, chunk)
+			candidateQuery = candidateQuery.Where(cond, args...)
+		}
+		if err := candidateQuery.Scan(&candidates).Error; err != nil {
+			return err
+		}
+		for _, candidate := range candidates {
+			if _, dup := seenCandidates[candidate.ID]; dup {
+				continue
+			}
+			seenCandidates[candidate.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "项目", ID: candidate.ID, Title: candidate.Title, PrimaryJSON: candidate.PrimaryJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, candidate := range candidates {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "项目", ID: candidate.ID, Title: candidate.Title, PrimaryJSON: candidate.PrimaryJSON})
 	}
 
-	var steps []joinedDocument
-	stepQuery := r.db.Table("workflow_step_instances").
-		Select("workflow_step_instances.id, workflow_step_instances.name AS title, workflow_step_instances.input_json AS primary_json, workflow_step_instances.output_json AS secondary_json").
-		Joins("JOIN workflow_instances ON workflow_instances.id = workflow_step_instances.workflow_instance_id").
-		Joins("JOIN projects ON projects.id = workflow_instances.project_id").
-		Where("projects.user_id = ?", userID)
-	if err := stepQuery.Scan(&steps).Error; err != nil {
+	seenSteps := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var steps []joinedDocument
+		stepQuery := r.db.Table("workflow_step_instances").
+			Select("workflow_step_instances.id, workflow_step_instances.name AS title, workflow_step_instances.input_json AS primary_json, workflow_step_instances.output_json AS secondary_json").
+			Joins("JOIN workflow_instances ON workflow_instances.id = workflow_step_instances.workflow_instance_id").
+			Joins("JOIN projects ON projects.id = workflow_instances.project_id").
+			Where("projects.user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"workflow_step_instances.input_json", "workflow_step_instances.output_json"}, chunk)
+			stepQuery = stepQuery.Where(cond, args...)
+		}
+		if err := stepQuery.Scan(&steps).Error; err != nil {
+			return err
+		}
+		for _, step := range steps {
+			if _, dup := seenSteps[step.ID]; dup {
+				continue
+			}
+			seenSteps[step.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "工作流", ID: step.ID, Title: step.Title, PrimaryJSON: step.PrimaryJSON, SecondaryJSON: step.SecondaryJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, step := range steps {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "工作流", ID: step.ID, Title: step.Title, PrimaryJSON: step.PrimaryJSON, SecondaryJSON: step.SecondaryJSON})
 	}
 
-	var shotArtifacts []joinedDocument
-	artifactDocumentQuery := r.db.Table("shot_artifacts").
-		Select("shot_artifacts.id, shots.title, shot_artifacts.metadata_json AS primary_json").
-		Joins("JOIN shots ON shots.id = shot_artifacts.shot_id").
-		Joins("JOIN projects ON projects.id = shots.project_id").
-		Where("projects.user_id = ?", userID)
-	if err := artifactDocumentQuery.Scan(&shotArtifacts).Error; err != nil {
+	seenShotArtifacts := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var shotArtifacts []joinedDocument
+		artifactDocumentQuery := r.db.Table("shot_artifacts").
+			Select("shot_artifacts.id, shots.title, shot_artifacts.metadata_json AS primary_json").
+			Joins("JOIN shots ON shots.id = shot_artifacts.shot_id").
+			Joins("JOIN projects ON projects.id = shots.project_id").
+			Where("projects.user_id = ?", userID)
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"shot_artifacts.metadata_json"}, chunk)
+			artifactDocumentQuery = artifactDocumentQuery.Where(cond, args...)
+		}
+		if err := artifactDocumentQuery.Scan(&shotArtifacts).Error; err != nil {
+			return err
+		}
+		for _, artifact := range shotArtifacts {
+			if _, dup := seenShotArtifacts[artifact.ID]; dup {
+				continue
+			}
+			seenShotArtifacts[artifact.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "镜头产物", ID: artifact.ID, Title: artifact.Title, PrimaryJSON: artifact.PrimaryJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, artifact := range shotArtifacts {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "镜头产物", ID: artifact.ID, Title: artifact.Title, PrimaryJSON: artifact.PrimaryJSON})
 	}
 
 	type joinedRepresentation struct {
@@ -589,21 +842,39 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		ResourceID   string
 		MetadataJSON string
 	}
-	var representations []joinedRepresentation
-	representationQuery := r.db.Table("asset_representations").
-		Select("asset_representations.id, assets.title, asset_representations.resource_id, asset_representations.metadata_json").
-		Joins("JOIN asset_versions ON asset_versions.id = asset_representations.asset_version_id").
-		Joins("JOIN assets ON assets.id = asset_versions.asset_id").
-		Where("assets.user_id = ?", userID)
-	if len(excludingAssetIDs) > 0 {
-		representationQuery = representationQuery.Where("assets.id NOT IN ?", excludingAssetIDs)
-	}
-	if err := representationQuery.Scan(&representations).Error; err != nil {
+	seenRepresentations := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var representations []joinedRepresentation
+		representationQuery := r.db.Table("asset_representations").
+			Select("asset_representations.id, assets.title, asset_representations.resource_id, asset_representations.metadata_json").
+			Joins("JOIN asset_versions ON asset_versions.id = asset_representations.asset_version_id").
+			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
+			Where("assets.user_id = ?", userID)
+		if len(excludingAssetIDs) > 0 {
+			representationQuery = representationQuery.Where("assets.id NOT IN ?", excludingAssetIDs)
+		}
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"asset_representations.metadata_json"}, chunk)
+			if len(resourceIDs) > 0 {
+				representationQuery = representationQuery.Where("(asset_representations.resource_id IN ? OR "+cond+")", append([]any{resourceIDs}, args...)...)
+			} else {
+				representationQuery = representationQuery.Where(cond, args...)
+			}
+		}
+		if err := representationQuery.Scan(&representations).Error; err != nil {
+			return err
+		}
+		for _, representation := range representations {
+			if _, dup := seenRepresentations[representation.ID]; dup {
+				continue
+			}
+			seenRepresentations[representation.ID] = struct{}{}
+			snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "素材", ID: representation.ID, Title: representation.Title, ResourceID: representation.ResourceID})
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: representation.ID, Title: representation.Title, PrimaryJSON: representation.MetadataJSON})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, representation := range representations {
-		snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "素材", ID: representation.ID, Title: representation.Title, ResourceID: representation.ResourceID})
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: representation.ID, Title: representation.Title, PrimaryJSON: representation.MetadataJSON})
 	}
 
 	var voices []model.VoiceProfile
@@ -649,23 +920,53 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 	}
 
 	// 反馈附件只记录在 user_feedbacks.attachments 中，不进入素材或画布；漏掉会被孤儿清理删除，后台收件箱无法查看。
-	var feedbacks []model.UserFeedback
-	if err := r.db.Select("id", "title", "attachments").Where("user_id = ? AND attachments <> ? AND attachments <> ?", userID, "", "[]").Find(&feedbacks).Error; err != nil {
+	seenFeedbacks := make(map[string]struct{})
+	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+		var feedbacks []model.UserFeedback
+		feedbackQuery := r.db.Select("id", "title", "attachments").Where("user_id = ? AND attachments <> ? AND attachments <> ?", userID, "", "[]")
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"attachments"}, chunk)
+			feedbackQuery = feedbackQuery.Where(cond, args...)
+		}
+		if err := feedbackQuery.Find(&feedbacks).Error; err != nil {
+			return err
+		}
+		for _, feedback := range feedbacks {
+			if _, dup := seenFeedbacks[feedback.ID]; dup {
+				continue
+			}
+			seenFeedbacks[feedback.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: FeedbackResourceReferenceKind, ID: feedback.ID, Title: feedback.Title, PrimaryJSON: feedback.Attachments})
+		}
+		return nil
+	}); err != nil {
 		return snapshot, err
-	}
-	for _, feedback := range feedbacks {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: FeedbackResourceReferenceKind, ID: feedback.ID, Title: feedback.Title, PrimaryJSON: feedback.Attachments})
 	}
 
 	if hasTableCached(r.db, &model.EcommerceAgentRun{}) {
-		var agentRuns []model.EcommerceAgentRun
-		if err := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID).Find(&agentRuns).Error; err != nil {
-			return snapshot, err
-		}
-		for _, run := range agentRuns {
-			if raw := strings.TrimSpace(run.CanvasJSON); raw != "" && raw != "{}" {
-				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商出图画布", ID: run.ID, Title: run.ProjectID, PrimaryJSON: raw})
+		seenAgentRuns := make(map[string]struct{})
+		if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+			var agentRuns []model.EcommerceAgentRun
+			q := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID)
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"canvas_json"}, chunk)
+				q = q.Where(cond, args...)
 			}
+			if err := q.Find(&agentRuns).Error; err != nil {
+				return err
+			}
+			for _, run := range agentRuns {
+				if _, dup := seenAgentRuns[run.ID]; dup {
+					continue
+				}
+				seenAgentRuns[run.ID] = struct{}{}
+				if raw := strings.TrimSpace(run.CanvasJSON); raw != "" && raw != "{}" {
+					snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商出图画布", ID: run.ID, Title: run.ProjectID, PrimaryJSON: raw})
+				}
+			}
+			return nil
+		}); err != nil {
+			return snapshot, err
 		}
 	}
 	if hasTableCached(r.db, &model.EcommerceAgentPage{}) && hasTableCached(r.db, &model.EcommerceAgentRun{}) {
@@ -674,27 +975,56 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 			Title string
 			URL   string
 		}
-		var agentPages []joinedAgentPage
-		if err := r.db.Table("ecommerce_agent_pages").
-			Select("ecommerce_agent_pages.id, ecommerce_agent_pages.title, ecommerce_agent_pages.url").
-			Joins("JOIN ecommerce_agent_runs ON ecommerce_agent_runs.id = ecommerce_agent_pages.run_id").
-			Where("ecommerce_agent_runs.user_id = ? AND ecommerce_agent_pages.url <> ?", userID, "").
-			Scan(&agentPages).Error; err != nil {
+		seenAgentPages := make(map[string]struct{})
+		if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+			var agentPages []joinedAgentPage
+			q := r.db.Table("ecommerce_agent_pages").
+				Select("ecommerce_agent_pages.id, ecommerce_agent_pages.title, ecommerce_agent_pages.url").
+				Joins("JOIN ecommerce_agent_runs ON ecommerce_agent_runs.id = ecommerce_agent_pages.run_id").
+				Where("ecommerce_agent_runs.user_id = ? AND ecommerce_agent_pages.url <> ?", userID, "")
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"ecommerce_agent_pages.url"}, chunk)
+				q = q.Where(cond, args...)
+			}
+			if err := q.Scan(&agentPages).Error; err != nil {
+				return err
+			}
+			for _, page := range agentPages {
+				if _, dup := seenAgentPages[page.ID]; dup {
+					continue
+				}
+				seenAgentPages[page.ID] = struct{}{}
+				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商出图页面", ID: page.ID, Title: page.Title, PrimaryJSON: page.URL})
+			}
+			return nil
+		}); err != nil {
 			return snapshot, err
-		}
-		for _, page := range agentPages {
-			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商出图页面", ID: page.ID, Title: page.Title, PrimaryJSON: page.URL})
 		}
 	}
 	if hasTableCached(r.db, &model.EcommerceAgentCanvasVersion{}) {
-		var versions []model.EcommerceAgentCanvasVersion
-		if err := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID).Find(&versions).Error; err != nil {
-			return snapshot, err
-		}
-		for _, version := range versions {
-			if raw := strings.TrimSpace(version.CanvasJSON); raw != "" && raw != "{}" {
-				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商画布版本", ID: version.ID, Title: version.ProjectID, PrimaryJSON: raw})
+		seenVersions := make(map[string]struct{})
+		if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+			var versions []model.EcommerceAgentCanvasVersion
+			q := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID)
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"canvas_json"}, chunk)
+				q = q.Where(cond, args...)
 			}
+			if err := q.Find(&versions).Error; err != nil {
+				return err
+			}
+			for _, version := range versions {
+				if _, dup := seenVersions[version.ID]; dup {
+					continue
+				}
+				seenVersions[version.ID] = struct{}{}
+				if raw := strings.TrimSpace(version.CanvasJSON); raw != "" && raw != "{}" {
+					snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商画布版本", ID: version.ID, Title: version.ProjectID, PrimaryJSON: raw})
+				}
+			}
+			return nil
+		}); err != nil {
+			return snapshot, err
 		}
 	}
 	return snapshot, nil

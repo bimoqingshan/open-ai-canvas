@@ -271,3 +271,20 @@ func TestProxyRequestVideoSecondsFallthroughAndDecimals(t *testing.T) {
 		t.Fatalf("multipart fallthrough decimal -> %d, want 8", got)
 	}
 }
+
+func TestValidateProxyJSONParamsHandlesGeminiSnakeCaseAndConflicts(t *testing.T) {
+	valid := []byte(`{"generation_config":{"candidate_count":2,"max_output_tokens":2048,"image_config":{"image_size":"2K","aspect_ratio":"16:9"}}}`)
+	if err := validateProxyJSONParams("application/json", valid); err != nil {
+		t.Fatalf("valid snake_case Gemini payload rejected: %v", err)
+	}
+	for _, bad := range [][]byte{
+		[]byte(`{"generationConfig":{"candidateCount":1},"generation_config":{"candidate_count":2}}`),
+		[]byte(`{"n":1,"generation_config":{"candidate_count":4}}`),
+		[]byte(`{"resolution":"1K","generation_config":{"image_config":{"image_size":"4K"}}}`),
+		[]byte(`{"max_tokens":100,"generation_config":{"max_output_tokens":2000}}`),
+	} {
+		if err := validateProxyJSONParams("application/json", bad); err == nil {
+			t.Fatalf("conflicting payload %s was allowed", string(bad))
+		}
+	}
+}

@@ -1,7 +1,7 @@
 import axios, { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse, type RawAxiosRequestHeaders } from "axios";
 
 import { translate } from "@/i18n";
-import { assertCurrentUserSession, captureUserSession } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, GUEST_SCOPE } from "@/lib/user-scope";
 import { localizedApiErrorMessage } from "@/services/api/error-codes";
 import { workspaceApiPath } from "@/lib/workspace-routes";
 
@@ -46,6 +46,60 @@ export class ApiError extends Error {
 export const apiBaseURL = import.meta.env.VITE_CANVAS_BACKEND_URL || "/api";
 export const DEFAULT_API_TIMEOUT_MS = 60_000;
 export const apiClient = axios.create({ baseURL: apiBaseURL, withCredentials: true, timeout: DEFAULT_API_TIMEOUT_MS });
+
+let unauthorizedRevalidatePromise: Promise<void> | undefined;
+let explicitLogoutInProgress = false;
+
+export function setExplicitLogoutInProgress(active: boolean) {
+    explicitLogoutInProgress = active;
+}
+
+function shouldRevalidateSessionOn401(url?: string, mode?: "public") {
+    if (mode === "public" || typeof window === "undefined") return false;
+    const normalized = String(url || "").split("?")[0];
+    if (!normalized) return false;
+    return !/^\/?(?:auth\/(?:session|login|register|logout|refresh|password|email|sms|linuxdo)|public\/)/.test(normalized);
+}
+
+function scheduleUnauthorizedSessionRevalidate(snapshot: ReturnType<typeof captureUserSession>) {
+    if (!snapshot.userId || snapshot.userId === GUEST_SCOPE || explicitLogoutInProgress || unauthorizedRevalidatePromise) return;
+    unauthorizedRevalidatePromise = (async () => {
+        try {
+            const response = await apiClient.get<BackendEnvelope<Record<string, unknown>>>("/auth/session", {
+                timeout: 10_000,
+                signal: snapshot.signal,
+            });
+            assertCurrentUserSession(snapshot);
+            const payload = response.data;
+            const user = payload?.code === 0 && payload.data && typeof payload.data === "object" ? (payload.data as { user?: unknown }).user : null;
+            if (!user) {
+                const [{ applyUserSession }, { useUserStore }, { invalidateAuthSessionCache }] = await Promise.all([import("@/lib/user-session"), import("@/stores/use-user-store"), import("@/services/api/auth")]);
+                assertCurrentUserSession(snapshot);
+                invalidateAuthSessionCache();
+                if (useUserStore.getState().user?.id === snapshot.userId) {
+                    const fallback = payload?.code === 0 && payload.data && typeof payload.data === "object" ? payload.data : {};
+                    await applyUserSession({ ...(fallback as Record<string, unknown>), user: null } as Parameters<typeof applyUserSession>[0], snapshot);
+                }
+            }
+        } catch (error) {
+            if (axios.isAxiosError(error) && error.response?.status === 401) {
+                try {
+                    assertCurrentUserSession(snapshot);
+                    const [{ applyUserSession }, { useUserStore }, { invalidateAuthSessionCache }] = await Promise.all([import("@/lib/user-session"), import("@/stores/use-user-store"), import("@/services/api/auth")]);
+                    assertCurrentUserSession(snapshot);
+                    invalidateAuthSessionCache();
+                    if (useUserStore.getState().user?.id === snapshot.userId) {
+                        await applyUserSession({ user: null } as Parameters<typeof applyUserSession>[0], snapshot);
+                    }
+                } catch {
+                    // 忽略清理期间二次异常或账号已切换导致的 AbortError，避免影响新会话。
+                }
+            }
+        } finally {
+            unauthorizedRevalidatePromise = undefined;
+        }
+    })();
+}
 
 /**
  * 解包后端业务信封的唯一边界。这里把非零业务 code 转成 ApiError，保留 reason、重试语义和 Retry-After；
@@ -177,6 +231,9 @@ async function sendWithSession<T>(config: AxiosRequestConfig, mode?: "public"): 
     } catch (error) {
         // 即使传输层忽略取消，旧会话的响应和错误也不能进入新账号的缓存或重试路径。
         assertCurrentUserSession(snapshot, mode === "public");
+        if (axios.isAxiosError(error) && error.response?.status === 401 && snapshot.userId && snapshot.userId !== GUEST_SCOPE && shouldRevalidateSessionOn401(config.url, mode)) {
+            scheduleUnauthorizedSessionRevalidate(snapshot);
+        }
         throw error;
     } finally {
         snapshot.signal.removeEventListener("abort", abort);

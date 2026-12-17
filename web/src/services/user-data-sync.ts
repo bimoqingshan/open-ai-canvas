@@ -308,7 +308,7 @@ async function rebaseCanvas(baseline: CanvasProject | undefined, remote: CanvasP
 
 export async function initializeRemoteUserDataSession(userId: string) {
     await withRemoteUserDataSyncExclusive(async () => {
-        resetRemoteUserDataSync();
+        resetRemoteUserDataSyncState();
         activeRemoteUserId = userId;
         await loadPendingCanvasMutationJournal();
         incrementalSession = true;
@@ -926,11 +926,8 @@ export function installRemoteUserDataAutoSync() {
     });
 }
 
-export function resetRemoteUserDataSync() {
+export function resetRemoteUserDataSyncState() {
     sessionEpoch += 1;
-    // Old operations retain their epoch guards, but must never hold the next
-    // account behind a stalled IndexedDB/network promise.
-    remoteOperationTail = Promise.resolve();
     syncPromise = null;
     canvasEditLeases.reset();
     incrementalSession = false;
@@ -956,6 +953,13 @@ export function resetRemoteUserDataSync() {
     syncQueued = false;
     autoSyncQueued = false;
     useSyncProgressStore.getState().clearAll();
+}
+
+export function resetRemoteUserDataSync() {
+    resetRemoteUserDataSyncState();
+    // Old operations retain their epoch guards, but must never hold the next
+    // account behind a stalled IndexedDB/network promise.
+    remoteOperationTail = Promise.resolve();
 }
 
 export function hasRemoteUserDataSyncSession() {
@@ -1737,7 +1741,28 @@ async function reconcileCanvasLocalEdits(id: string, rejected?: PendingCanvasMut
     return project;
 }
 
-async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, string>) {
+async function prefetchRemoteAssetsMap(ids: string[], epoch: number): Promise<Map<string, Asset | null>> {
+    const result = new Map<string, Asset | null>();
+    if (ids.length <= 1) return result;
+    const unique = Array.from(new Set(ids));
+    for (let offset = 0; offset < unique.length; offset += 100) {
+        const chunk = unique.slice(offset, offset + 100);
+        try {
+            const { assets } = await getRemoteAssetsByIds(chunk);
+            if (epoch !== sessionEpoch) return result;
+            const byId = new Map(assets.map((item) => [item.id, item]));
+            for (const id of chunk) {
+                result.set(id, byId.get(id) ?? null);
+            }
+        } catch {
+            // 批量预取失败时由单项逻辑回退 getRemoteAsset。
+            break;
+        }
+    }
+    return result;
+}
+
+async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, string>, prefetchedRemoteAssets?: Map<string, Asset | null>) {
     const epoch = sessionEpoch;
     const requireCurrentSession = () => {
         if (epoch !== sessionEpoch) throw new Error("账号已切换，已停止旧会话保存");
@@ -1750,12 +1775,20 @@ async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, 
         if (!baseline) {
             // 空缓存重建后也可能已有用户编辑；用实际生成默认值三方合并，不能整笔覆盖。
             let remote: Asset;
-            try {
-                remote = (await getRemoteAsset(source.id)).asset;
-            } catch (error) {
-                if (assetSyncEpoch !== sessionEpoch) throw new Error("账号已切换，已停止保存素材");
-                if (error instanceof ApiError && error.status === 404) continue;
-                throw error;
+            const prefetched = prefetchedRemoteAssets?.get(source.id);
+            if (prefetched === null) {
+                continue;
+            }
+            if (prefetched) {
+                remote = prefetched;
+            } else {
+                try {
+                    remote = (await getRemoteAsset(source.id)).asset;
+                } catch (error) {
+                    if (assetSyncEpoch !== sessionEpoch) throw new Error("账号已切换，已停止保存素材");
+                    if (error instanceof ApiError && error.status === 404) continue;
+                    throw error;
+                }
             }
             if (assetSyncEpoch !== sessionEpoch) throw new Error("账号已切换，已停止保存素材");
             const current = useAssetStore.getState().assets.find((asset) => asset.id === source.id);
@@ -1837,7 +1870,8 @@ async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, 
         for (const source of dirtyAssets) {
             const baseline = acknowledgedAssets.get(source.id);
             if (!baseline || verifiedAssets.has(source.id)) continue;
-            const { asset } = await getRemoteAsset(source.id);
+            const prefetched = prefetchedRemoteAssets?.get(source.id);
+            const asset = prefetched ?? (await getRemoteAsset(source.id)).asset;
             requireCurrentSession();
             if (Date.parse(asset.updatedAt) !== Date.parse(baseline.updatedAt)) throw assetRemoteVersionConflict();
             verifiedAssets.add(source.id);
@@ -1904,35 +1938,45 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
     let reconciled = false;
     const assetSyncEpoch = sessionEpoch;
     const failedAssets = new Map<string, unknown>();
-    for (const asset of dirtyAssets) {
-        try {
-            await syncRemoteAssetBatch([asset], uploaded);
-        } catch (error) {
-            requireCurrentSession();
-            if (error instanceof AssetSyncConflictError) {
+    const assetIdsToPrefetch = dirtyAssets.filter((asset) => !acknowledgedAssets.get(asset.id) || (incrementalSession && !verifiedAssets.has(asset.id))).map((asset) => asset.id);
+    const prefetchedRemoteAssets = await prefetchRemoteAssetsMap(assetIdsToPrefetch, epoch);
+    requireCurrentSession();
+    const assetConcurrency = Math.min(5, dirtyAssets.length);
+    let nextAssetIndex = 0;
+    await Promise.all(
+        Array.from({ length: assetConcurrency }, async () => {
+            while (nextAssetIndex < dirtyAssets.length) {
+                const asset = dirtyAssets[nextAssetIndex++];
                 try {
-                    const { asset: remote } = await getRemoteAsset(asset.id);
+                    await syncRemoteAssetBatch([asset], uploaded, prefetchedRemoteAssets);
+                } catch (error) {
                     requireCurrentSession();
-                    const current = useAssetStore.getState().assets.find((item) => item.id === asset.id);
-                    if (current) await preserveSyncRecovery(`asset:${asset.id}`, { asset: current });
-                    requireCurrentSession();
-                    if (useAssetStore.getState().assets.find((item) => item.id === asset.id) !== current) {
-                        failedAssets.set(asset.id, new CanvasSyncPendingError());
-                        continue;
+                    if (error instanceof AssetSyncConflictError) {
+                        try {
+                            const { asset: remote } = await getRemoteAsset(asset.id);
+                            requireCurrentSession();
+                            const current = useAssetStore.getState().assets.find((item) => item.id === asset.id);
+                            if (current) await preserveSyncRecovery(`asset:${asset.id}`, { asset: current });
+                            requireCurrentSession();
+                            if (useAssetStore.getState().assets.find((item) => item.id === asset.id) !== current) {
+                                failedAssets.set(asset.id, new CanvasSyncPendingError());
+                                continue;
+                            }
+                            acknowledgedAssets.set(asset.id, remote);
+                            verifiedAssets.add(asset.id);
+                            withAutoSyncSuppressed(() => {
+                                useAssetStore.setState((state) => ({ assets: state.assets.map((item) => (item.id === asset.id ? remote : item)) }));
+                            });
+                            continue;
+                        } catch (recoveryError) {
+                            error = recoveryError;
+                        }
                     }
-                    acknowledgedAssets.set(asset.id, remote);
-                    verifiedAssets.add(asset.id);
-                    withAutoSyncSuppressed(() => {
-                        useAssetStore.setState((state) => ({ assets: state.assets.map((item) => (item.id === asset.id ? remote : item)) }));
-                    });
-                    continue;
-                } catch (recoveryError) {
-                    error = recoveryError;
+                    failedAssets.set(asset.id, error);
                 }
             }
-            failedAssets.set(asset.id, error);
-        }
-    }
+        }),
+    );
     const dirtyProjectAssetIds = new Set<string>();
     for (const item of dirtyProjects) {
         collectAssetIds(item.source, dirtyProjectAssetIds);
@@ -1946,12 +1990,22 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
         const { editVersions } = item;
         const journal = pendingCanvasMutations.get(source.id);
         if (journal?.missingResources && options.retry !== journal) {
-            const pruned = pruneMissingMediaVersions(source, journal.missingResources);
-            if (pruned !== source) {
-                source = pruned;
-                useCanvasStore.setState((state) => ({
-                    projects: state.projects.map((project) => (project.id === source.id ? pruned : project)),
-                }));
+            let liveAfterPrune: CanvasProject | undefined;
+            withAutoSyncSuppressed(() => {
+                useCanvasStore.setState((state) => {
+                    let changed = false;
+                    const projects = state.projects.map((project) => {
+                        if (project.id !== source.id) return project;
+                        const pruned = pruneMissingMediaVersions(project, journal.missingResources!);
+                        liveAfterPrune = pruned;
+                        if (pruned !== project) changed = true;
+                        return pruned;
+                    });
+                    return changed ? { projects } : state;
+                });
+            });
+            if (liveAfterPrune) {
+                source = liveAfterPrune;
             }
             const remaining = remainingMissingResources(source, journal.missingResources);
             // A server-only reference cannot be verified from the draft. Only an explicit save may retry it.
@@ -2094,22 +2148,32 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             let latest = useCanvasStore.getState().openProject(source.id);
             if (!latest) throw new Error("画布已关闭，停止提交操作");
             const acknowledged = { ...remote, viewport: latest.viewport || remote.viewport, remoteContentHash: remoteHash };
-            let projected = acknowledged;
+            // 提前按需加载富文本合并器，使后续读取 live 快照 → 变基 → 写回 store 全程同步、零 await 漂移窗口。
+            if (!isCanvasRichTextMergerLoaded() && !sameCanvasContent(latest, preparedForMutation) && needsCanvasRichTextRebase(preparedForMutation, acknowledged, latest)) {
+                await ensureCanvasRichTextMergerLoaded();
+                requireCurrentSession();
+            }
+            let appliedAck = acknowledged;
             let appliedProjection = false;
-            // 异步富文本合并期间用户可能继续输入；每次 await 后核验快照未漂移再派发监听并写回，避免旧投影覆盖新输入。
             for (let rebaseAttempt = 0; rebaseAttempt < 3; rebaseAttempt += 1) {
                 const target = useCanvasStore.getState().openProject(source.id);
                 if (!target) throw new Error("画布已关闭，停止提交操作");
                 latest = target;
                 const nextAck = { ...remote, viewport: target.viewport || remote.viewport, remoteContentHash: remoteHash };
+                let projected: CanvasProject;
                 if (sameCanvasContent(target, preparedForMutation)) {
                     projected = nextAck;
                 } else {
-                    projected = { ...(await rebaseCanvas(preparedForMutation, nextAck, target)), remoteContentHash: remoteHash };
-                    requireCurrentSession();
+                    if (!isCanvasRichTextMergerLoaded() && needsCanvasRichTextRebase(preparedForMutation, nextAck, target)) {
+                        await ensureCanvasRichTextMergerLoaded();
+                        requireCurrentSession();
+                        continue;
+                    }
+                    projected = { ...rebaseCanvasLocalEdits(preparedForMutation, nextAck, target), remoteContentHash: remoteHash };
                 }
                 if (useCanvasStore.getState().openProject(source.id) !== target) continue;
                 acknowledgedProjects.set(source.id, nextAck);
+                appliedAck = nextAck;
                 if (!sameCanvasContent(target, projected)) {
                     for (const listener of agentCanvasListeners) listener(projected, target, "sync");
                 }
@@ -2120,8 +2184,27 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
                 break;
             }
             if (!appliedProjection) {
-                acknowledgedProjects.set(source.id, acknowledged);
+                // 服务端已确认落盘当前 mutationId，先清理该条 pending 变更日志并释放编辑租约，
+                // 防止下一轮同步重放已提交的旧 mutation；同时保留 unbasedProjects 且不推进 acknowledgedProjects 基线，
+                // 确保下次同步基于最新远端版本安全重新合并本地编辑。
+                pendingCanvasMutations.delete(source.id);
+                await persistPendingCanvasMutationJournal();
+                requireCurrentSession();
+                canvasEditLeases.acknowledged(source.id, acknowledgedEditVersions);
+                await canvasEditLeases.yield(source.id);
+                requireCurrentSession();
+                unbasedProjects.add(source.id);
+                syncQueued = true;
+                useSyncProgressStore.getState().setProjectProgress(source.id, {
+                    phase: "pending",
+                    cloudRevision: Number(remote.revision),
+                    pendingChanges: 1,
+                    errorKind: undefined,
+                    message: "检测到并发更新，等待重新合并保存",
+                });
+                continue;
             }
+            unbasedProjects.delete(source.id);
             await flushCanvasStorePersistence();
             requireCurrentSession();
             verifiedProjects.add(source.id);
@@ -2136,7 +2219,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             await canvasEditLeases.yield(source.id);
             requireCurrentSession();
             const currentAfterSave = useCanvasStore.getState().openProject(source.id);
-            const pending = Boolean(currentAfterSave && !sameCanvasContent(acknowledged, currentAfterSave));
+            const pending = Boolean(currentAfterSave && !sameCanvasContent(appliedAck, currentAfterSave));
             if (pending) syncQueued = true;
             useSyncProgressStore.getState().setProjectProgress(source.id, {
                 phase: pending ? "pending" : "done",
@@ -2145,7 +2228,6 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
                 errorKind: undefined,
                 message: pending ? "有新修改等待保存" : "已保存到云端",
             });
-            if (pending) syncQueued = true;
         } catch (error) {
             if (epoch !== sessionEpoch) throw error;
             if (error instanceof CanvasMutationRejectedError) {

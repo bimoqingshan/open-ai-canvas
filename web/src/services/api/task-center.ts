@@ -300,6 +300,7 @@ export function createGenerationTaskSubscriptionService(dependencies: Generation
         controller?: AbortController;
         retry?: ReturnType<typeof setTimeout>;
         failures: number;
+        fatal: boolean;
         scope: string;
     };
     const entries = new Map<string, Entry>();
@@ -309,7 +310,7 @@ export function createGenerationTaskSubscriptionService(dependencies: Generation
         for (const listener of entry.listeners) listener(task);
     };
     const observe = (id: string, entry: Entry) => {
-        if (entry.observation || !entry.listeners.size || entry.scope !== getActiveUserScope()) return;
+        if (entry.fatal || entry.observation || !entry.listeners.size || entry.scope !== getActiveUserScope()) return;
         if (entry.latest && ["succeeded", "failed", "cancelled"].includes(entry.latest.status)) return;
         if (entry.retry) clearTimeout(entry.retry);
         entry.retry = undefined;
@@ -332,11 +333,16 @@ export function createGenerationTaskSubscriptionService(dependencies: Generation
         })()
             .catch((error) => {
                 if (controller.signal.aborted) return;
+                if (error instanceof TaskTextStreamFatalError || (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404))) {
+                    entry.fatal = true;
+                    console.warn("生成任务观察遇到不可恢复错误，停止重试", { taskId: id, error });
+                    return;
+                }
                 console.warn("生成任务观察中断，将重连原任务", { taskId: id, error });
             })
             .finally(() => {
                 entry.observation = undefined;
-                if (controller.signal.aborted || !entry.listeners.size || entry.scope !== getActiveUserScope()) return;
+                if (entry.fatal || controller.signal.aborted || !entry.listeners.size || entry.scope !== getActiveUserScope()) return;
                 if (entry.latest && ["succeeded", "failed", "cancelled"].includes(entry.latest.status)) return;
                 const delayMs = Math.min(30_000, 2_000 * 2 ** Math.min(entry.failures++, 4));
                 entry.retry = setTimeout(() => observe(id, entry), delayMs);
@@ -362,7 +368,7 @@ export function createGenerationTaskSubscriptionService(dependencies: Generation
                     old.listeners.clear();
                     entries.delete(id);
                 }
-                const entry = entries.get(id) ?? { listeners: new Set<(task: GenerationTask) => void>(), failures: 0, scope: getActiveUserScope() };
+                const entry = entries.get(id) ?? { listeners: new Set<(task: GenerationTask) => void>(), failures: 0, fatal: false, scope: getActiveUserScope() };
                 entries.set(id, entry);
                 ownedEntries.set(id, entry);
                 entry.listeners.add(listener);
@@ -632,6 +638,7 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
     let fullText = options.textEventsSource === "agent" ? "" : lastTask?.textDraft || "";
     const timeoutMs = options.timeoutMs || taskWaitTimeoutMs(lastTask);
     const inactivityTimeoutMs = Math.min(timeoutMs, 45_000);
+    const streamPath = workspaceApiPath(options.textEventsSource === "agent" ? `/agent/runs/${encodeURIComponent(id)}/events` : `/tasks/${encodeURIComponent(id)}/text-events`);
     let retryAttempt = 0;
     while (Date.now() - startedAt < timeoutMs) {
         assertCurrentUserSession(session);
@@ -668,9 +675,10 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
         try {
             const base = String(apiBaseURL).replace(/\/+$/, "");
             const cursor = lastEventId > 0 ? `?after=${encodeURIComponent(String(lastEventId))}` : "";
-            const path = options.textEventsSource === "agent" ? `/agent/runs/${encodeURIComponent(id)}/events` : `/tasks/${encodeURIComponent(id)}/text-events`;
-            const response = await fetch(`${base}${workspaceApiPath(path)}${cursor}`, {
-                headers: { Accept: "text/event-stream", "X-Canvas-Expected-User": session.userId },
+            const headers: Record<string, string> = { Accept: "text/event-stream", "X-Canvas-Expected-User": session.userId };
+            if (lastEventId > 0) headers["Last-Event-ID"] = String(lastEventId);
+            const response = await fetch(`${base}${streamPath}${cursor}`, {
+                headers,
                 credentials: "include",
                 signal: attemptController.signal,
             });
@@ -743,6 +751,7 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
                     if (value?.length) resetWatchdog();
                     consumeTaskTextStream(parser, decoder.decode(value, { stream: true }), onEvent);
                 }
+                if (externalSignal.aborted) throw new DOMException("Aborted", "AbortError");
                 if (attemptTimedOut) throw new Error("任务文本流响应超时");
                 consumeTaskTextStream(parser, decoder.decode(), onEvent, true);
             } finally {

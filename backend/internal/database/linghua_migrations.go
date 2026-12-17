@@ -90,6 +90,21 @@ var linghuaSchemaMigrations = []migration{
 		}
 		return nil
 	}},
+	{version: 10, name: "linghua_direct_upload_backoff_and_community_feed_index", checksum: "sha256:linghua-direct-upload-backoff-community-feed-v10-20261217", apply: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.DirectUploadSession{}); err != nil {
+			return err
+		}
+		for _, stmt := range []string{
+			"CREATE INDEX IF NOT EXISTS idx_linghua_direct_upload_cleanup ON linghua_direct_upload_sessions (expires_at, next_attempt_at)",
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_feed_all ON linghua_community_works (status, COALESCE(reviewed_at, created_at) DESC, created_at DESC, id DESC)",
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_feed_cat ON linghua_community_works (status, category_id, position ASC, COALESCE(reviewed_at, created_at) DESC, created_at DESC, id DESC)",
+		} {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}},
 }
 
 // linghuaSchemaMigrationLockID 与主迁移锁和 backup/postgres.go 的 pg_dump 锁保持一致，
@@ -260,17 +275,25 @@ func validateLinghuaMigrationRecords(db *gorm.DB) error {
 	if !db.Migrator().HasTable(&linghuaSchemaMigration{}) {
 		return fmt.Errorf("缺少 Linghua 迁移账本")
 	}
-	var count int64
-	if err := db.Model(&linghuaSchemaMigration{}).Count(&count).Error; err != nil {
+	var rows []linghuaSchemaMigration
+	if err := db.Find(&rows).Error; err != nil {
 		return err
 	}
-	if count != int64(len(linghuaSchemaMigrations)) {
+	return validateLinghuaMigrationRecordsFromRows(rows)
+}
+
+func validateLinghuaMigrationRecordsFromRows(rows []linghuaSchemaMigration) error {
+	if int64(len(rows)) != int64(len(linghuaSchemaMigrations)) {
 		return nil
 	}
+	byVersion := make(map[int64]linghuaSchemaMigration, len(rows))
+	for _, row := range rows {
+		byVersion[row.Version] = row
+	}
 	for _, item := range linghuaSchemaMigrations {
-		var row linghuaSchemaMigration
-		if err := db.First(&row, "version = ?", item.version).Error; err != nil {
-			return err
+		row, ok := byVersion[item.version]
+		if !ok {
+			return gorm.ErrRecordNotFound
 		}
 		if err := validateMigrationRecord(schemaMigration(row), item); err != nil {
 			return err

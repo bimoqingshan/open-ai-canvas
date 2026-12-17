@@ -15,6 +15,7 @@ import (
 func RegisterCanvasAPI(api *gin.RouterGroup, svc *service.Service) {
 	// 必须先于所有业务路由挂载；Gin 只把中间件应用到之后注册的路由。
 	api.Use(StorageReadOnlyGuard(svc))
+	api.Use(AdminRouteGuard(svc))
 	RegisterOpenAPIRoutes(api)
 	RegisterAuthRoutes(api, svc)
 	RegisterAppearanceRoutes(api, svc)
@@ -90,4 +91,39 @@ func RegisterOpenAPIRoutes(api *gin.RouterGroup) {
 		c.Header("X-Robots-Tag", "noindex, nofollow")
 		c.Data(http.StatusOK, "application/yaml; charset=utf-8", openAPISpec)
 	})
+}
+
+const defaultAdminJSONBodyLimit = 16 << 20
+
+// AdminRouteGuard enforces administrator authentication before any /admin/* handler
+// decodes a request body (except the unauthenticated LibTV OAuth callback), and
+// applies a default 16 MiB cap to JSON/empty-content-type admin requests so an
+// ordinary user cannot OOM the server via large JSON bodies.
+func AdminRouteGuard(svc *service.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		route := strings.TrimPrefix(c.FullPath(), "/api")
+		if !strings.HasPrefix(route, "/admin/") || route == "/admin/settings/libtv/oauth/callback" {
+			c.Next()
+			return
+		}
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			c.Abort()
+			return
+		}
+		if err := svc.RequireAdmin(user); err != nil {
+			failService(c, err)
+			c.Abort()
+			return
+		}
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			ct := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
+			if ct == "" || strings.HasPrefix(ct, "application/json") {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultAdminJSONBodyLimit)
+			}
+		}
+		c.Next()
+	}
 }

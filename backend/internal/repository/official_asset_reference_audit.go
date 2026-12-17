@@ -62,59 +62,65 @@ func (r *Repository) OfficialAssetHasReferences(officialID string, resourceIDs [
 			ids[id] = struct{}{}
 		}
 	}
-	var canvases []model.CanvasProject
-	if err := r.db.Select("id", "payload_json").Find(&canvases).Error; err != nil {
-		return false, err
-	}
-	for _, canvas := range canvases {
-		found, err := officialAssetDocumentReferences(canvas.PayloadJSON, officialID, ids)
-		if err != nil || found {
-			return found, err
+	// 先查带索引的关联表，命中时无需扫描任何大 JSON 文档。
+	if len(ids) > 0 {
+		sanitizedIDs := assets.SortedIDs(ids)
+		for _, table := range []struct {
+			model  any
+			column string
+		}{{&model.AssetRepresentation{}, "resource_id IN ?"}, {&model.VoiceProfile{}, "sample_resource_id IN ?"}, {&model.CanvasSnapshotResource{}, "resource_id IN ?"}} {
+			var n int64
+			if err := r.db.Model(table.model).Where(table.column, sanitizedIDs).Count(&n).Error; err != nil {
+				return false, err
+			}
+			if n > 0 {
+				return true, nil
+			}
 		}
 	}
-	var snapshots []model.CanvasSnapshot
-	if err := r.db.Select("id", "payload_json").Find(&snapshots).Error; err != nil {
-		return false, err
-	}
-	for _, snapshot := range snapshots {
-		found, err := officialAssetDocumentReferences(snapshot.PayloadJSON, officialID, ids)
-		if err != nil || found {
-			return found, err
+	const batchSize = 100
+	scanBatches := func(modelPtr any, payloadCol string) (bool, error) {
+		type docRow struct {
+			ID      string `gorm:"column:id"`
+			Payload string `gorm:"column:payload"`
+		}
+		lastID := ""
+		for {
+			var batch []docRow
+			query := r.db.Model(modelPtr).Select("id, " + payloadCol + " AS payload").Order("id ASC").Limit(batchSize)
+			if lastID != "" {
+				query = query.Where("id > ?", lastID)
+			}
+			if err := query.Scan(&batch).Error; err != nil {
+				return false, err
+			}
+			if len(batch) == 0 {
+				return false, nil
+			}
+			for _, row := range batch {
+				found, refErr := officialAssetDocumentReferences(row.Payload, officialID, ids)
+				if refErr != nil || found {
+					return found, refErr
+				}
+			}
+			if len(batch) < batchSize {
+				return false, nil
+			}
+			lastID = batch[len(batch)-1].ID
 		}
 	}
-	var personalAssets []model.Asset
-	if err := r.db.Select("id", "payload_json").Find(&personalAssets).Error; err != nil {
-		return false, err
-	}
-	for _, asset := range personalAssets {
-		found, err := officialAssetDocumentReferences(asset.PayloadJSON, officialID, ids)
-		if err != nil || found {
-			return found, err
-		}
-	}
-	var versions []model.AssetVersion
-	if err := r.db.Select("id", "definition_json").Find(&versions).Error; err != nil {
-		return false, err
-	}
-	for _, version := range versions {
-		found, err := officialAssetDocumentReferences(version.DefinitionJSON, officialID, ids)
-		if err != nil || found {
-			return found, err
-		}
-	}
-	if len(ids) == 0 {
-		return false, nil
-	}
-	for _, table := range []struct {
-		model  any
-		column string
-	}{{&model.AssetRepresentation{}, "resource_id IN ?"}, {&model.VoiceProfile{}, "sample_resource_id IN ?"}, {&model.CanvasSnapshotResource{}, "resource_id IN ?"}} {
-		var n int64
-		if err := r.db.Model(table.model).Where(table.column, resourceIDs).Count(&n).Error; err != nil {
-			return false, err
-		}
-		if n > 0 {
-			return true, nil
+	for _, target := range []struct {
+		modelPtr   any
+		payloadCol string
+	}{
+		{&model.CanvasProject{}, "payload_json"},
+		{&model.CanvasSnapshot{}, "payload_json"},
+		{&model.Asset{}, "payload_json"},
+		{&model.AssetVersion{}, "definition_json"},
+	} {
+		found, scanErr := scanBatches(target.modelPtr, target.payloadCol)
+		if scanErr != nil || found {
+			return found, scanErr
 		}
 	}
 	return false, nil
@@ -122,6 +128,23 @@ func (r *Repository) OfficialAssetHasReferences(officialID string, resourceIDs [
 
 func officialAssetDocumentReferences(raw, officialID string, resourceIDs map[string]struct{}) (bool, error) {
 	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	// 快速子串预检：不含 officialID 也不含任意目标 resourceID 时跳过昂贵的 json.Unmarshal。
+	maybeReferenced := officialID != "" && strings.Contains(raw, officialID)
+	if !maybeReferenced {
+		for id := range resourceIDs {
+			if strings.Contains(raw, id) {
+				maybeReferenced = true
+				break
+			}
+		}
+	}
+	if !maybeReferenced {
+		if !json.Valid([]byte(raw)) {
+			var invalid any
+			return false, json.Unmarshal([]byte(raw), &invalid)
+		}
 		return false, nil
 	}
 	var value any

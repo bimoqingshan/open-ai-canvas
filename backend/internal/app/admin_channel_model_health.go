@@ -62,14 +62,37 @@ func (s *Service) AdminAllChannelModels(actor *model.User) ([]AdminChannelModelL
 	if err != nil {
 		return nil, err
 	}
+	if len(channels) == 0 {
+		return []AdminChannelModelListItem{}, nil
+	}
+	channelIDs := make([]string, 0, len(channels))
+	for _, channel := range channels {
+		channelIDs = append(channelIDs, channel.ID)
+	}
+	byChannel, err := s.repo.ChannelModelsByChannelIDs(channelIDs, true)
+	if err != nil {
+		return nil, err
+	}
+	registry := s.protocolRegistry()
 	result := make([]AdminChannelModelListItem, 0)
 	for _, channel := range channels {
-		items, err := s.AdminChannelModels(actor, channel.ID)
-		if err != nil {
-			return nil, err
+		items := byChannel[channel.ID]
+		if len(items) == 0 {
+			// 仅当渠道尚未初始化默认模型行时回退一次 ensureChannelModels，消除常规全量视图 N+1 查询。
+			items, err = s.ensureChannelModels(channel.ID, true)
+			if err != nil {
+				return nil, err
+			}
 		}
-		for _, item := range items {
-			result = append(result, AdminChannelModelListItem{ChannelModel: item, ChannelName: channel.Name, ChannelEnabled: channel.Enabled})
+		for index := range items {
+			if normalized, normalizeErr := normalizedChannelModelCapability(&items[index], registry); normalizeErr == nil {
+				if cfg, cfgErr := modelCapabilityConfigToMap(normalized); cfgErr == nil {
+					items[index].CapabilityConfig = cfg
+				} else {
+					return nil, cfgErr
+				}
+			}
+			result = append(result, AdminChannelModelListItem{ChannelModel: items[index], ChannelName: channel.Name, ChannelEnabled: channel.Enabled})
 		}
 	}
 	return result, nil
@@ -97,11 +120,24 @@ func (s *Service) AdminChannelModelHealth(actor *model.User, channelID string) (
 }
 
 func (s *Service) cachedAdminChannelModelHealth(now time.Time) (*AdminChannelModelHealthReport, error) {
-	s.adminModelHealthMu.Lock()
-	defer s.adminModelHealthMu.Unlock()
+	s.adminModelHealthMu.RLock()
 	if s.adminModelHealthCache != nil && now.Sub(s.adminModelHealthCache.ComputedAt) < adminModelHealthCacheTTL {
-		return s.adminModelHealthCache, nil
+		cached := s.adminModelHealthCache
+		s.adminModelHealthMu.RUnlock()
+		return cached, nil
 	}
+	s.adminModelHealthMu.RUnlock()
+
+	s.adminModelHealthRefreshMu.Lock()
+	defer s.adminModelHealthRefreshMu.Unlock()
+	s.adminModelHealthMu.RLock()
+	if s.adminModelHealthCache != nil && now.Sub(s.adminModelHealthCache.ComputedAt) < adminModelHealthCacheTTL {
+		cached := s.adminModelHealthCache
+		s.adminModelHealthMu.RUnlock()
+		return cached, nil
+	}
+	s.adminModelHealthMu.RUnlock()
+
 	channels, err := s.repo.SystemChannels(true)
 	if err != nil {
 		return nil, err
@@ -116,7 +152,9 @@ func (s *Service) cachedAdminChannelModelHealth(now time.Time) (*AdminChannelMod
 	}
 	report := buildAdminChannelModelHealth(logs, now)
 	report.Truncated = len(logs) >= adminModelHealthLogLimit
+	s.adminModelHealthMu.Lock()
 	s.adminModelHealthCache = report
+	s.adminModelHealthMu.Unlock()
 	return report, nil
 }
 

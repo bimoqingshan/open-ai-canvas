@@ -372,7 +372,11 @@ func (s *Service) newOAuthUser(profile oauthProfile) (*model.User, *model.UserId
 	}
 	username := base
 	if existing, err := s.repo.UserByUsername(username); err == nil && existing != nil {
-		username = kernel.TruncateRunes(base, 23) + "_" + shortSubject(profile.subject)
+		prefix := base
+		if runes := []rune(prefix); len(runes) > 23 {
+			prefix = string(runes[:23])
+		}
+		username = prefix + "_" + shortSubject(profile.subject)
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, err
 	}
@@ -519,7 +523,9 @@ func exchangeLinuxDOCode(setting linuxDOSettingValue, code string, verifier stri
 	if setting.ClientAuthMethod == "client_secret_basic" {
 		req.SetBasicAuth(setting.ClientID, setting.ClientSecret)
 	}
-	resp, err := outbound.OutboundHTTPClient(20 * time.Second).Do(req)
+	client := outbound.OutboundHTTPClient(20 * time.Second)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Linux.do Token 请求失败：%w", err)
 	}
@@ -550,7 +556,9 @@ func fetchLinuxDOProfile(setting linuxDOSettingValue, accessToken string) (map[s
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
-	resp, err := outbound.OutboundHTTPClient(20 * time.Second).Do(req)
+	client := outbound.OutboundHTTPClient(20 * time.Second)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("Linux.do 用户信息请求失败：%w", err)
 	}

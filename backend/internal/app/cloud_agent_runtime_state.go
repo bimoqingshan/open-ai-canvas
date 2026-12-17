@@ -23,6 +23,15 @@ import (
 const cloudAgentEventPayloadLimit = 128 << 10
 
 func cloudAgentDecode(run *model.CloudAgentExecution) (cloudAgentRuntime, error) {
+	return cloudAgentDecodeWithOptions(run, false)
+}
+
+func cloudAgentDecodeForView(run *model.CloudAgentExecution) (cloudAgentRuntime, error) {
+	allowOmitted := run != nil && !run.HistoryCompacted && len(run.Transcript) == 0 && !strings.Contains(run.StateJSON, `"pendingPageObservation"`)
+	return cloudAgentDecodeWithOptions(run, allowOmitted)
+}
+
+func cloudAgentDecodeWithOptions(run *model.CloudAgentExecution, allowOmittedTranscript bool) (cloudAgentRuntime, error) {
 	var state cloudAgentRuntime
 	if run == nil || strings.TrimSpace(run.StateJSON) == "" {
 		return state, errors.New("Agent runtime state is empty")
@@ -32,7 +41,7 @@ func cloudAgentDecode(run *model.CloudAgentExecution) (cloudAgentRuntime, error)
 	}
 	state.RuntimeRunID = run.ID
 	if run.CheckpointVersion >= 2 {
-		if len(run.Transcript) != run.MessageCount {
+		if !allowOmittedTranscript && len(run.Transcript) != run.MessageCount {
 			return state, errors.New("Agent execution transcript is incomplete")
 		}
 		// 事件只载入最近一窗（repository.CloudAgentJournalWindow），所以这里校验的是
@@ -91,7 +100,7 @@ func cloudAgentDecode(run *model.CloudAgentExecution) (cloudAgentRuntime, error)
 			}
 		}
 	}
-	if err := validateCloudAgentRuntime(run, &state); err != nil {
+	if err := validateCloudAgentRuntimeWithOptions(run, &state, allowOmittedTranscript); err != nil {
 		return state, err
 	}
 	return state, nil
@@ -113,6 +122,10 @@ func cloudAgentDecodeForExecution(run *model.CloudAgentExecution) (cloudAgentRun
 }
 
 func validateCloudAgentRuntime(run *model.CloudAgentExecution, state *cloudAgentRuntime) error {
+	return validateCloudAgentRuntimeWithOptions(run, state, false)
+}
+
+func validateCloudAgentRuntimeWithOptions(run *model.CloudAgentExecution, state *cloudAgentRuntime, allowOmittedTranscript bool) error {
 	if run == nil || state == nil {
 		return errors.New("Agent runtime state is missing")
 	}
@@ -222,7 +235,7 @@ func validateCloudAgentRuntime(run *model.CloudAgentExecution, state *cloudAgent
 	if state.ActiveTaskID != "" && state.MediaTaskID != "" {
 		return errors.New("Agent runtime has multiple active tasks")
 	}
-	if state.HistoryIncludesCurrent && len(state.Canonical.Messages) < len(state.TextHistory) {
+	if !allowOmittedTranscript && state.HistoryIncludesCurrent && len(state.Canonical.Messages) < len(state.TextHistory) {
 		return errors.New("Agent compacted history exceeds canonical transcript")
 	}
 	if len(state.TaskIDs) == 0 {

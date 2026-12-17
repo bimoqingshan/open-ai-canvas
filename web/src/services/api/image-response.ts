@@ -129,6 +129,19 @@ export function readAxiosError(error: unknown, fallback: string) {
     return text(payload.msg) || text(record(payload.error).message) || readStatusError(error.response?.status, fallback);
 }
 
+export function throwNormalizedChannelError(error: unknown, fallback: string): never {
+    if (axios.isCancel(error)) {
+        throw new DOMException("请求已取消", "AbortError");
+    }
+    if (error instanceof DOMException && error.name === "AbortError") {
+        throw error;
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+        throw new DOMException(error.message || "请求已取消", "AbortError");
+    }
+    throw new Error(readAxiosError(error, fallback));
+}
+
 export async function readFetchError(response: Response, fallback: string) {
     const body = await response.text();
     const status = readStatusError(response.status, fallback);

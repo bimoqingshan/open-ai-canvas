@@ -156,6 +156,7 @@ func (s *Service) registerRecoveredMediaAssets(task model.Task) error {
 		if err := s.repo.UpsertAsset(asset); err != nil {
 			return err
 		}
+		s.storageUsageCache.invalidate(task.UserID)
 		if projectID != "" {
 			if err := s.linkAssetToProject(asset, projectID, now); err != nil {
 				return err
