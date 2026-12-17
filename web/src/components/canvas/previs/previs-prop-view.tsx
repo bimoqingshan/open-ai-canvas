@@ -1,4 +1,4 @@
-import type { ThreeEvent } from "@react-three/fiber";
+import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import { BoxGeometry, Color, EdgesGeometry, Euler, Group, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Quaternion, Vector3 } from "three";
 
@@ -6,6 +6,7 @@ import { generatePrevisLayout } from "@/lib/canvas/previs/previs-layout";
 import type { PrevisLayoutPerson, PrevisLayoutResult, PrevisLayoutSurfaceKind } from "@/lib/canvas/previs/previs-layout-core";
 import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial } from "@/lib/canvas/previs/previs-prop-geometry";
 import { previsRandom, PrevisPropKit } from "@/lib/canvas/previs/previs-prop-kit";
+import { usePrevisWorkbenchStore } from "@/stores/canvas/use-previs-workbench-store";
 import type { PrevisLayout, PrevisObject } from "@/types/previs";
 
 /** 单个目录道具：几何体与材质都来自共享缓存，卸载时不释放。 */
@@ -176,7 +177,18 @@ export function PrevisLayoutVisual({ object, selected, playhead, onPickInstance 
             });
         };
     }, [walkers]);
-    useEffect(() => updateWalkers(playhead), [playhead, updateWalkers]);
+    const lastWalkerTimeRef = useRef<number>(Number.NaN);
+    useEffect(() => {
+        lastWalkerTimeRef.current = playhead;
+        updateWalkers(playhead);
+    }, [playhead, updateWalkers]);
+    useFrame(() => {
+        if (!walkers.length) return;
+        const state = usePrevisWorkbenchStore.getState();
+        if (!state.playing || lastWalkerTimeRef.current === state.playhead) return;
+        lastWalkerTimeRef.current = state.playhead;
+        updateWalkers(state.playhead);
+    });
     useEffect(() => {
         const group = groupRef.current;
         if (!group) return;

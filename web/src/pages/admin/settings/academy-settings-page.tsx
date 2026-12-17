@@ -131,6 +131,7 @@ export default function AcademySettingsPage() {
         return () => window.removeEventListener("beforeunload", beforeUnload);
     }, [dirty, saving]);
 
+    const [tagsInputDraft, setTagsInputDraft] = useState<{ courseId: string; raw: string } | null>(null);
     const patchDraft = (update: (current: AcademyConfig) => AcademyConfig) => setDraft((current) => update(current));
     const patchTab = (patch: Partial<AcademyTab>) => {
         if (!selectedTab) return;
@@ -432,18 +433,21 @@ export default function AcademySettingsPage() {
                                             <label className="academy-admin-field">
                                                 <span>课程标签</span>
                                                 <Input
-                                                    value={selectedCourse.tags.join(", ")}
+                                                    value={tagsInputDraft?.courseId === selectedCourse.id ? tagsInputDraft.raw : selectedCourse.tags.join(", ")}
                                                     maxLength={500}
                                                     placeholder="基础教程, 画布"
                                                     disabled={saving}
-                                                    onChange={(event) =>
+                                                    onChange={(event) => {
+                                                        const raw = event.target.value;
+                                                        setTagsInputDraft({ courseId: selectedCourse.id, raw });
                                                         patchCourse({
-                                                            tags: event.target.value
-                                                                .split(",")
+                                                            tags: raw
+                                                                .split(/[,，]/)
                                                                 .map((tag) => tag.trim())
                                                                 .filter(Boolean),
-                                                        })
-                                                    }
+                                                        });
+                                                    }}
+                                                    onBlur={() => setTagsInputDraft(null)}
                                                 />
                                             </label>
                                             <label className="academy-admin-field">

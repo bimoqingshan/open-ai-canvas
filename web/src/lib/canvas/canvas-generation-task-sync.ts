@@ -11,7 +11,7 @@ import { parseBackendGenerationResult } from "@/services/api/generation-task";
 import type { GenerationTask, GenerationTaskOutput } from "@/services/api/task-center";
 import { resolveMediaUrl, resolveVideoMediaUrl, type UploadedFile } from "@/services/file-storage";
 import { resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
-import { CanvasGenerationDurableAckError } from "@/services/canvas-generation-consumer";
+import { applyCanvasGenerationTaskNodeEffect, CanvasGenerationDurableAckError } from "@/services/canvas-generation-consumer";
 import { runGenerationConsumer } from "@/services/generation-consumer-lifecycle";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -711,7 +711,6 @@ export async function syncGenerationTaskToCanvasStore(task: GenerationTask) {
         if (generationTaskOutputsApplied(node, task, project.nodes)) return false;
         if (generationTaskMode(task) !== "text") {
             const { consumeGenerationTaskNode } = await import("@/services/project-asset-sync");
-            const { applyCanvasGenerationTaskNodeEffect } = await import("@/services/canvas-generation-consumer");
             const { attachNodeEffectKey } = await import("@/services/generation-task-materializer");
             const nodesRef = {
                 get current() {

@@ -49,18 +49,8 @@ func (r *Repository) DeleteAdminResources(resources []model.Resource, deletionJo
 		resourceIDs = append(resourceIDs, resource.ID)
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := New(tx).RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
-			return err
-		}
-		logReferences, err := New(tx).APICallLogResourceReferences("", resourceIDs)
-		if err != nil {
-			return err
-		}
-		if len(logReferences) > 0 {
-			return ErrAdminResourceStillReferenced
-		}
 		var current []model.Resource
-		query := tx.Where("id IN ?", resourceIDs)
+		query := tx.Where("id IN ?", resourceIDs).Order("id")
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -70,28 +60,11 @@ func (r *Repository) DeleteAdminResources(resources []model.Resource, deletionJo
 		if len(current) != len(resources) {
 			return ErrAdminResourceDeleteChanged
 		}
-		if err := New(tx).requireNoTaskResourceReferences(current); err != nil {
-			if errors.Is(err, ErrResourceCleanupStillReferenced) {
-				return ErrAdminResourceStillReferenced
-			}
+		if err := New(tx).RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
 			return err
 		}
-		for _, check := range []struct {
-			model any
-			query string
-		}{
-			{&model.Announcement{}, "image_resource_id IN ?"},
-			{&model.AssetRepresentation{}, "resource_id IN ?"},
-			{&model.VoiceProfile{}, "sample_resource_id IN ?"},
-			{&model.ShotArtifact{}, "resource_id IN ?"},
-		} {
-			var count int64
-			if err := tx.Model(check.model).Where(check.query, resourceIDs).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return ErrAdminResourceStillReferenced
-			}
+		if err := requireNoDeleteResourceReferences(tx, current, resourceIDs, false, ErrAdminResourceStillReferenced); err != nil {
+			return err
 		}
 		if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.ArkPrivateAssetBinding{}).Error; err != nil {
 			return err

@@ -34,8 +34,8 @@ func (s *Service) UndoCloudAgentCanvas(userID, runID, stepID, expectedSnapshotHa
 		return nil, BadAuthRequest("撤销理由过长")
 	}
 
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 
 	run, err := s.repo.CloudAgent(userID, runID)
 	if err != nil {

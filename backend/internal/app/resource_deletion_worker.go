@@ -110,14 +110,35 @@ func (s *Service) cleanupDetachedResources() {
 	for _, resource := range candidates {
 		byUser[resource.UserID] = append(byUser[resource.UserID], resource)
 	}
+	globalProtected := map[string]struct{}{}
+	if retained, err := s.repo.OfficialRecommendationResourceIDs(); err != nil {
+		log.Printf("detached resource cleanup skipped: official recommendations lookup failed: %v", err)
+		return
+	} else {
+		for resourceID := range retained {
+			globalProtected[resourceID] = struct{}{}
+		}
+	}
+	if discoverRetained, err := s.repo.DiscoverProtectedResourceIDs(); err != nil {
+		log.Printf("detached resource cleanup skipped: discover protected lookup failed: %v", err)
+		return
+	} else {
+		for resourceID := range discoverRetained {
+			globalProtected[resourceID] = struct{}{}
+		}
+	}
 	for userID, resources := range byUser {
-		if err := s.cleanupDetachedUserResources(userID, resources); err != nil {
+		if err := s.cleanupDetachedUserResourcesWithGlobalProtected(userID, resources, globalProtected); err != nil {
 			log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
 		}
 	}
 }
 
 func (s *Service) findDetachedCandidates(userID string, candidates []model.Resource) ([]model.Resource, error) {
+	return s.findDetachedCandidatesWithGlobalProtected(userID, candidates, nil)
+}
+
+func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candidates []model.Resource, preloadedGlobalProtected map[string]struct{}) ([]model.Resource, error) {
 	resourceIDs := make([]string, 0, len(candidates))
 	candidateSet := make(map[string]struct{}, len(candidates))
 	for _, resource := range candidates {
@@ -129,19 +150,27 @@ func (s *Service) findDetachedCandidates(userID string, candidates []model.Resou
 		return nil, err
 	}
 	referenced := map[string]struct{}{}
-	retained, err := s.repo.OfficialRecommendationResourceIDs()
-	if err != nil {
-		return nil, err
-	}
-	for resourceID := range retained {
-		referenced[resourceID] = struct{}{}
-	}
-	discoverRetained, err := s.repo.DiscoverProtectedResourceIDs()
-	if err != nil {
-		return nil, err
-	}
-	for resourceID := range discoverRetained {
-		referenced[resourceID] = struct{}{}
+	if preloadedGlobalProtected != nil {
+		for _, resourceID := range resourceIDs {
+			if _, exists := preloadedGlobalProtected[resourceID]; exists {
+				referenced[resourceID] = struct{}{}
+			}
+		}
+	} else {
+		retained, err := s.repo.OfficialRecommendationResourceIDs()
+		if err != nil {
+			return nil, err
+		}
+		for resourceID := range retained {
+			referenced[resourceID] = struct{}{}
+		}
+		discoverRetained, err := s.repo.DiscoverProtectedResourceIDs()
+		if err != nil {
+			return nil, err
+		}
+		for resourceID := range discoverRetained {
+			referenced[resourceID] = struct{}{}
+		}
 	}
 	linghuaRetained, err := s.repo.ProtectedLinghuaResourceIDs(resourceIDs)
 	if err != nil {
@@ -177,15 +206,19 @@ func (s *Service) findDetachedCandidates(userID string, candidates []model.Resou
 }
 
 func (s *Service) cleanupDetachedUserResources(userID string, candidates []model.Resource) error {
+	return s.cleanupDetachedUserResourcesWithGlobalProtected(userID, candidates, nil)
+}
+
+func (s *Service) cleanupDetachedUserResourcesWithGlobalProtected(userID string, candidates []model.Resource, preloadedGlobalProtected map[string]struct{}) error {
 	// 先在无锁状态下做一次全量引用预筛：绝大多数批次没有待删除孤儿资源，可直接返回，避免占用全局 storageMu。
-	preliminary, err := s.findDetachedCandidates(userID, candidates)
+	preliminary, err := s.findDetachedCandidatesWithGlobalProtected(userID, candidates, preloadedGlobalProtected)
 	if err != nil || len(preliminary) == 0 {
 		return err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	// 仅对预筛命中的少量候选在锁内复核，保证不会误删锁等待期间刚建立引用的资源。
-	detached, err := s.findDetachedCandidates(userID, preliminary)
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
+	// 仅对预筛命中的少量候选在锁内复核（重新拉取最新全局受保护集合），保证不会误删锁等待期间刚建立引用的资源。
+	detached, err := s.findDetachedCandidatesWithGlobalProtected(userID, preliminary, nil)
 	if err != nil || len(detached) == 0 {
 		return err
 	}
@@ -252,6 +285,8 @@ func (s *Service) drainResourceDeletionJobs(limit int) {
 	owner := s.workerID
 	if owner == "" {
 		owner = newID()
+	} else {
+		owner = owner + ":" + newID()
 	}
 	for index := 0; index < limit; index++ {
 		job, err := s.repo.ClaimNextResourceDeletionJob(owner, resourceDeletionLease)

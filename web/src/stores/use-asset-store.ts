@@ -108,13 +108,46 @@ type QueuedAssetPersist = {
 };
 
 let suppressAssetStorePersistence = 0;
+const ASSET_PERSIST_DEBOUNCE_MS = 250;
 const assetMemoryStates = new Map<string, PersistedAssetState>();
 const observedAssetPersists = new Map<string, ObservedAssetPersist>();
 const queuedAssetPersists = new Map<string, QueuedAssetPersist>();
 const assetPersistTokens = new Map<string, number>();
+const assetPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const assetOperations = new Set<Promise<unknown>>();
+const assetOperationScopes = new Map<Promise<unknown>, string>();
 const generationAssetFailures = new Map<string, unknown>();
 const generationAssetDefaults = new Map<string, Map<string, Asset>>();
+
+function clearAssetPersistTimer(scope: string) {
+    const timer = assetPersistTimers.get(scope);
+    if (timer !== undefined) {
+        clearTimeout(timer);
+        assetPersistTimers.delete(scope);
+    }
+}
+
+export function evictAssetStoreScopeCaches(scope?: string) {
+    if (scope) {
+        clearAssetPersistTimer(scope);
+        assetMemoryStates.delete(scope);
+        observedAssetPersists.delete(scope);
+        queuedAssetPersists.delete(scope);
+        generationAssetDefaults.delete(scope);
+        const failurePrefix = `${scope}\0`;
+        for (const key of [...generationAssetFailures.keys()]) {
+            if (key.startsWith(failurePrefix)) generationAssetFailures.delete(key);
+        }
+        return;
+    }
+    for (const timer of assetPersistTimers.values()) clearTimeout(timer);
+    assetPersistTimers.clear();
+    assetMemoryStates.clear();
+    observedAssetPersists.clear();
+    queuedAssetPersists.clear();
+    generationAssetDefaults.clear();
+    generationAssetFailures.clear();
+}
 
 // 只记录本次实际创建的生成输入，不能把重读的缓存（可能已编辑）当作默认值。
 export function getGenerationAssetDefaults(id: string): Asset | undefined {
@@ -142,6 +175,7 @@ async function commitPendingAssetStorePersistenceLocked(scope: string) {
     let committed: AssetStorageDocument | null = null;
 
     while (true) {
+        clearAssetPersistTimer(scope);
         const queued = queuedAssetPersists.get(scope);
         if (!queued) return committed;
 
@@ -198,11 +232,27 @@ async function readPersistedAssetDocumentForScope(scope: string) {
  * Promise 也会拒绝并产生未处理拒绝。用 then 的成功/失败分支做同一个清理动作，
  * 既保留原 Promise 给调用方观察真实错误，也不会制造第二条未处理错误链。
  */
-function trackAssetOperation<T>(operation: Promise<T>) {
+function trackAssetOperation<T>(scope: string, operation: Promise<T>) {
     assetOperations.add(operation);
-    const cleanup = () => assetOperations.delete(operation);
+    assetOperationScopes.set(operation, scope);
+    const cleanup = () => {
+        assetOperations.delete(operation);
+        assetOperationScopes.delete(operation);
+    };
     void operation.then(cleanup, cleanup);
     return operation;
+}
+
+function scheduleQueuedAssetPersist(scope: string) {
+    clearAssetPersistTimer(scope);
+    const timer = setTimeout(() => {
+        if (assetPersistTimers.get(scope) !== timer) return;
+        assetPersistTimers.delete(scope);
+        const latest = queuedAssetPersists.get(scope);
+        if (!latest) return;
+        void trackAssetOperation(scope, writeQueuedAssetPersist(scope, latest.token)).catch(() => undefined);
+    }, ASSET_PERSIST_DEBOUNCE_MS);
+    assetPersistTimers.set(scope, timer);
 }
 
 function persistAssetState(name: string, value: StorageValue<AssetStore>) {
@@ -224,7 +274,9 @@ function persistAssetState(name: string, value: StorageValue<AssetStore>) {
         assets: nextAssets,
         token,
     });
-    return trackAssetOperation(writeQueuedAssetPersist(scope, token));
+    // 合并短时间内的连续素材变更，减少整库 IndexedDB 读-解析-序列化-写回风暴；
+    // flushAssetStorePersistence 与 pagehide 会立即落盘。
+    scheduleQueuedAssetPersist(scope);
 }
 
 function generationAssetFailureKey(scope: string, effectKey: string) {
@@ -234,6 +286,7 @@ function generationAssetFailureKey(scope: string, effectKey: string) {
 function trackGenerationAssetOperation<T>(scope: string, effectKey: string, operation: Promise<T>) {
     const failureKey = generationAssetFailureKey(scope, effectKey);
     return trackAssetOperation(
+        scope,
         operation.then(
             (value) => {
                 generationAssetFailures.delete(failureKey);
@@ -247,24 +300,48 @@ function trackGenerationAssetOperation<T>(scope: string, effectKey: string, oper
 }
 
 export async function flushAssetStorePersistence() {
+    const flushedScopes = new Set<string>([getActiveUserScope()]);
     while (true) {
+        for (const [scope, timer] of assetPersistTimers) {
+            clearTimeout(timer);
+            flushedScopes.add(scope);
+        }
+        assetPersistTimers.clear();
+
         if (assetOperations.size) {
+            for (const operation of assetOperations) {
+                const scope = assetOperationScopes.get(operation);
+                if (scope) flushedScopes.add(scope);
+            }
             await Promise.all([...assetOperations]);
             continue;
         }
 
-        const writes = [...queuedAssetPersists.values()].map(({ scope, token }) => writeQueuedAssetPersist(scope, token));
+        const pending = [...queuedAssetPersists.values()];
+        for (const item of pending) flushedScopes.add(item.scope);
+        const writes = pending.map(({ scope, token }) => writeQueuedAssetPersist(scope, token));
         if (writes.length) {
             await Promise.all(writes);
             continue;
         }
 
         await flushGenerationAssetStorageLocks();
-        if (!assetOperations.size && !queuedAssetPersists.size) break;
+        if (!assetOperations.size && !queuedAssetPersists.size && !assetPersistTimers.size) break;
     }
 
-    const failure = generationAssetFailures.values().next();
-    if (!failure.done) throw failure.value;
+    for (const [key, error] of generationAssetFailures) {
+        const separator = key.indexOf("\0");
+        const failureScope = separator >= 0 ? key.slice(0, separator) : "";
+        if (flushedScopes.has(failureScope)) throw error;
+    }
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", () => {
+        if (assetPersistTimers.size || queuedAssetPersists.size) {
+            void flushAssetStorePersistence().catch(() => undefined);
+        }
+    });
 }
 
 const assetStorage: PersistStorage<AssetStore> = {
@@ -489,7 +566,10 @@ export const useAssetStore = create<AssetStore>()(
             storage: assetStorage,
             partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
             onRehydrateStorage: () => () => {
-                useAssetStore.setState({ hydrated: true });
+                // hydrated 不参与持久化，跳过无意义的空写回。
+                withAssetStorePersistenceSuppressed(() => {
+                    useAssetStore.setState({ hydrated: true });
+                });
             },
         },
     ),

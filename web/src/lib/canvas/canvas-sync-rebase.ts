@@ -1,6 +1,48 @@
 import { canonicalize } from "json-canonicalize";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
-import { mergeCanvasRichText, mergeCanvasText } from "@/lib/canvas/canvas-text-merge";
+import { mergeCanvasText } from "@/lib/canvas/canvas-plain-text-merge";
+
+export type CanvasRichTextMerger = (before: Record<string, unknown>, remote: Record<string, unknown>, local: Record<string, unknown>) => { richText: Record<string, unknown>; content: string };
+
+let richTextMerger: CanvasRichTextMerger | null = null;
+let richTextMergerPromise: Promise<CanvasRichTextMerger> | null = null;
+
+export function registerCanvasRichTextMerger(merger: CanvasRichTextMerger) {
+    richTextMerger = merger;
+}
+
+export function isCanvasRichTextMergerLoaded() {
+    return richTextMerger !== null;
+}
+
+export function ensureCanvasRichTextMergerLoaded(): Promise<CanvasRichTextMerger> {
+    if (richTextMerger) return Promise.resolve(richTextMerger);
+    if (!richTextMergerPromise) {
+        richTextMergerPromise = import("@/lib/canvas/canvas-text-merge")
+            .then((mod) => {
+                richTextMerger = mod.mergeCanvasRichText;
+                return mod.mergeCanvasRichText;
+            })
+            .catch((error) => {
+                richTextMergerPromise = null;
+                throw error;
+            });
+    }
+    return richTextMergerPromise;
+}
+
+export function needsCanvasRichTextRebase(baseline: CanvasProject | undefined, remote: CanvasProject, local: CanvasProject): boolean {
+    if (!baseline) return false;
+    const remoteNodes = new Map(remote.nodes.map((node) => [node.id, node]));
+    for (const edited of local.nodes) {
+        if (!["text", "script"].includes(edited.type)) continue;
+        const incoming = remoteNodes.get(edited.id);
+        if (incoming?.metadata?.richText?.type === "doc" && edited.metadata?.richText?.type === "doc" && !equal(incoming.metadata.richText, edited.metadata.richText)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 const equal = (a: unknown, b: unknown) => canonicalize(a) === canonicalize(b);
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -45,7 +87,7 @@ function rebaseValue(before: unknown, remote: unknown, local: unknown, verified:
 }
 
 export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remote: CanvasProject, local: CanvasProject): CanvasProject {
-    const merged = { ...rebaseValue(baseline, remote, local, Boolean(baseline)) as CanvasProject };
+    const merged = { ...(rebaseValue(baseline, remote, local, Boolean(baseline)) as CanvasProject) };
     const oldNodes = new Map(baseline?.nodes.map((node) => [node.id, node]));
     const remoteNodes = new Map(remote.nodes.map((node) => [node.id, node]));
     const localNodes = new Map(local.nodes.map((node) => [node.id, node]));
@@ -55,7 +97,7 @@ export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remo
         if (!incoming) return node;
         const edited = localNodes.get(node.id);
         if (baseline && edited) {
-            const text = (before: unknown, other: unknown, current: unknown) => typeof other === "string" && typeof current === "string" && (before === undefined || typeof before === "string") ? mergeCanvasText(before || "", other, current) : current;
+            const text = (before: unknown, other: unknown, current: unknown) => (typeof other === "string" && typeof current === "string" && (before === undefined || typeof before === "string") ? mergeCanvasText(before || "", other, current) : current);
             const metadata = { ...node.metadata };
             for (const field of ["prompt", "composerContent", ...(["text", "script", "markdown"].includes(node.type) ? ["content"] : [])] as const) {
                 const key = field as "prompt" | "composerContent" | "content";
@@ -67,7 +109,13 @@ export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remo
             if (["text", "script"].includes(node.type) && incoming.metadata?.richText?.type === "doc" && edited.metadata?.richText?.type === "doc" && !equal(incoming.metadata.richText, edited.metadata.richText)) {
                 const base = old?.metadata?.richText;
                 const before = base?.type === "doc" ? base : { type: "doc", content: (old?.metadata?.content || "").split("\n").map((line) => ({ type: "paragraph", ...(line ? { content: [{ type: "text", text: line }] } : {}) })) };
-                Object.assign(metadata, mergeCanvasRichText(before, incoming.metadata.richText, edited.metadata.richText));
+                if (richTextMerger) {
+                    Object.assign(metadata, richTextMerger(before, incoming.metadata.richText, edited.metadata.richText));
+                } else {
+                    const mergedContent = typeof metadata.content === "string" ? metadata.content : String(text(old?.metadata?.content, incoming.metadata.content, edited.metadata.content) || "");
+                    metadata.content = mergedContent;
+                    metadata.richText = { type: "doc", content: mergedContent.split("\n").map((line) => ({ type: "paragraph", ...(line ? { content: [{ type: "text", text: line }] } : {}) })) };
+                }
             }
             node = { ...node, title: text(old?.title, incoming.title, edited.title) as string, metadata: node.metadata || Object.keys(metadata).length ? metadata : undefined };
         }
@@ -89,5 +137,13 @@ export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remo
         return { ...node, metadata };
     });
     const ids = new Set(merged.nodes.map((node) => node.id));
-    return { ...merged, id: remote.id, revision: remote.revision, updatedAt: remote.updatedAt, remoteContentHash: remote.remoteContentHash, viewport: local.viewport, connections: merged.connections.filter((connection) => ids.has(connection.fromNodeId) && ids.has(connection.toNodeId)) };
+    return {
+        ...merged,
+        id: remote.id,
+        revision: remote.revision,
+        updatedAt: remote.updatedAt,
+        remoteContentHash: remote.remoteContentHash,
+        viewport: local.viewport,
+        connections: merged.connections.filter((connection) => ids.has(connection.fromNodeId) && ids.has(connection.toNodeId)),
+    };
 }

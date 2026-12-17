@@ -100,11 +100,7 @@ func (r *Repository) ResourceStorageSummary() (ResourceStorageSummary, error) {
 	if err != nil {
 		return summary, err
 	}
-	physicalBytes, err := r.resourcePhysicalBytes("")
-	if err != nil {
-		return summary, err
-	}
-	localBytes, err := r.resourcePhysicalBytes(resourceProviderExpression()+" = ?", "local")
+	physicalBytes, localBytes, err := r.resourcePhysicalTotalAndLocalBytes()
 	if err != nil {
 		return summary, err
 	}
@@ -114,21 +110,20 @@ func (r *Repository) ResourceStorageSummary() (ResourceStorageSummary, error) {
 	return summary, nil
 }
 
-func (r *Repository) resourcePhysicalBytes(where string, args ...any) (int64, error) {
+func (r *Repository) resourcePhysicalTotalAndLocalBytes() (int64, int64, error) {
+	providerExpr := resourceProviderExpression()
 	query := r.resourcePhysicalRows().
-		Select("MAX(size) AS size").
-		Where("status = ?", model.ResourceStatusReady)
-	if where != "" {
-		query = query.Where(where, args...)
-	}
-	query = query.Group(resourceProviderExpression() + ", endpoint, bucket, object_key")
-	var total struct {
-		Bytes int64 `gorm:"column:bytes"`
+		Select(providerExpr+" AS provider, MAX(size) AS size").
+		Where("status = ?", model.ResourceStatusReady).
+		Group(providerExpr + ", endpoint, bucket, object_key")
+	var totals struct {
+		PhysicalBytes int64 `gorm:"column:physical_bytes"`
+		LocalBytes    int64 `gorm:"column:local_bytes"`
 	}
 	err := r.db.Table("(?) AS physical_resources", query).
-		Select("COALESCE(SUM(size), 0) AS bytes").
-		Scan(&total).Error
-	return total.Bytes, err
+		Select("COALESCE(SUM(size), 0) AS physical_bytes, COALESCE(SUM(CASE WHEN provider = 'local' THEN size ELSE 0 END), 0) AS local_bytes").
+		Scan(&totals).Error
+	return totals.PhysicalBytes, totals.LocalBytes, err
 }
 
 func (r *Repository) ResourceKindStats() ([]ResourceKindStat, error) {

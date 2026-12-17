@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"net/http"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
@@ -12,6 +15,10 @@ func registerTeamAssetRoutes(api *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "team-asset-pub:"+user.ID, 30, time.Minute) {
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var request service.PublishTeamAssetsRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
 			failService(c, service.BadAuthRequest("发布请求格式无效"))

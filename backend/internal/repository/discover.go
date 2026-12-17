@@ -297,3 +297,17 @@ func (r *Repository) CommitDiscoverCloneSuccess(
 			}).Error
 	})
 }
+
+func (r *Repository) DeleteResourceAndEnqueueDeletionJobs(userID string, resourceID string, jobs []model.ResourceDeletionJob) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ? AND id = ?", userID, resourceID).Delete(&model.Resource{}).Error; err != nil {
+			return err
+		}
+		for i := range jobs {
+			if err := tx.Create(&jobs[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

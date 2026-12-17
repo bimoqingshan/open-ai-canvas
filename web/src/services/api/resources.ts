@@ -1,6 +1,6 @@
+import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { workspaceApiPath } from "@/lib/workspace-routes";
-import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { http, apiBaseURL, ApiError } from "@/services/api/request";
 import type { OSSConnectionTestInput, OSSConnectionTestResult, OSSProvider, S3Preset } from "@/lib/oss-settings";
 
@@ -115,6 +115,20 @@ export class ResourceUploadError extends Error {
     }
 }
 
+const MAX_RESOURCE_CACHE_ENTRIES = 1000;
+const MAX_ACCESS_CACHE_ENTRIES = 1500;
+const MAX_PERSISTED_ACCESS_ENTRIES_PER_SCOPE = 500;
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > limit) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined) break;
+        map.delete(oldest);
+    }
+}
+
 const resourceCache = new Map<string, RemoteResource>();
 const resourceRequests = new Map<string, Promise<RemoteResource>>();
 const missingResourceIds = new Set<string>();
@@ -161,6 +175,8 @@ const nonForcedAccessRequests = new Map<string, Promise<ResourceAccess>>();
 const pendingResourceAccess = new Map<string, PendingResourceAccess>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
 
+const persistedAccessIndexByScope = new Map<string, string[]>();
+
 function persistedDisplayAccessKey(resourceId: string, variant: ResourceAccessVariant) {
     const version = variant === "thumbnail" ? 3 : 1;
     return `resource-access-v${version}:${resourceId}:${variant}`;
@@ -181,14 +197,16 @@ function resourceAccessCacheExpiry(value: ResourceAccess, now = Date.now()) {
 }
 
 async function readPersistedDisplayAccess(scope: string, resourceId: string, variant: ResourceAccessVariant): Promise<CachedResourceAccess | undefined> {
+    const storage = localForageStorageForScope(scope);
+    const storageKey = persistedDisplayAccessKey(resourceId, variant);
     try {
-        const raw = await localForageStorageForScope(scope).getItem(persistedDisplayAccessKey(resourceId, variant));
+        const raw = await storage.getItem(storageKey);
         if (!raw) return undefined;
         const parsed = JSON.parse(raw) as Partial<CachedResourceAccess>;
         if (!parsed.value?.url || !shouldPersistDisplayAccess(parsed.value) || typeof parsed.expiresAt !== "number") return undefined;
         const actualExpiresAt = parsed.value.expiresAt ? new Date(parsed.value.expiresAt).getTime() : Number.NaN;
         if (parsed.expiresAt <= Date.now() || (Number.isFinite(actualExpiresAt) && actualExpiresAt <= Date.now() + 1_000)) {
-            await localForageStorageForScope(scope).removeItem(persistedDisplayAccessKey(resourceId, variant));
+            await storage.removeItem(storageKey);
             return undefined;
         }
         return parsed as CachedResourceAccess;
@@ -200,8 +218,22 @@ async function readPersistedDisplayAccess(scope: string, resourceId: string, var
 
 async function persistDisplayAccess(scope: string, resourceId: string, variant: ResourceAccessVariant, entry: CachedResourceAccess) {
     if (!shouldPersistDisplayAccess(entry.value) || entry.expiresAt <= Date.now()) return;
+    const storage = localForageStorageForScope(scope);
+    const storageKey = persistedDisplayAccessKey(resourceId, variant);
     try {
-        await localForageStorageForScope(scope).setItem(persistedDisplayAccessKey(resourceId, variant), JSON.stringify(entry));
+        await storage.setItem(storageKey, JSON.stringify(entry));
+        let keys = persistedAccessIndexByScope.get(scope);
+        if (!keys) {
+            keys = [];
+            persistedAccessIndexByScope.set(scope, keys);
+        }
+        const existingIndex = keys.indexOf(storageKey);
+        if (existingIndex >= 0) keys.splice(existingIndex, 1);
+        keys.push(storageKey);
+        while (keys.length > MAX_PERSISTED_ACCESS_ENTRIES_PER_SCOPE) {
+            const evicted = keys.shift();
+            if (evicted) void Promise.resolve(storage.removeItem(evicted)).catch(() => undefined);
+        }
     } catch {
         // 不把本地缓存失败升级为资源访问失败。
     }
@@ -303,6 +335,12 @@ class DirectUploadFallbackError extends Error {
     }
 }
 
+function roundedPositiveInt(value?: number): number | undefined {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+    const rounded = Math.round(value);
+    return rounded > 0 ? rounded : undefined;
+}
+
 export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "audio" | "file", meta?: ResourceUploadMeta, onProgress?: (uploadedBytes: number, totalBytes: number) => void): Promise<RemoteResource> {
     const name = meta?.fileName || (file instanceof File ? file.name : `${kind}.${extensionFromMime(file.type, kind)}`);
     // 会话直传 / 分片与 multipart 路径的失败统一归一成 ResourceUploadError，
@@ -310,15 +348,18 @@ export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "
     try {
         if (meta?.purpose === "community_work_video" || file.size > DIRECT_SESSION_THRESHOLD) {
             const resource = await uploadFileViaSession(file, name, kind, meta, onProgress);
-            resourceCache.set(resourceCacheKey(resource.id), resource);
+            setBoundedMapEntry(resourceCache, resourceCacheKey(resource.id), resource, MAX_RESOURCE_CACHE_ENTRIES);
             return resource;
         }
         const formData = new FormData();
         formData.append("kind", kind);
         formData.append("file", file, name);
-        if (meta?.width) formData.append("width", String(Math.round(meta.width)));
-        if (meta?.height) formData.append("height", String(Math.round(meta.height)));
-        if (meta?.durationMs) formData.append("durationMs", String(Math.round(meta.durationMs)));
+        const width = roundedPositiveInt(meta?.width);
+        const height = roundedPositiveInt(meta?.height);
+        const durationMs = roundedPositiveInt(meta?.durationMs);
+        if (width) formData.append("width", String(width));
+        if (height) formData.append("height", String(height));
+        if (durationMs) formData.append("durationMs", String(durationMs));
         const data = await http.post<{ resource: RemoteResource }>("/resources", formData, {
             ...scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey, file.size)),
             onUploadProgress: onProgress
@@ -327,7 +368,7 @@ export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "
                   }
                 : undefined,
         });
-        resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
+        setBoundedMapEntry(resourceCache, resourceCacheKey(data.resource.id), data.resource, MAX_RESOURCE_CACHE_ENTRIES);
         return data.resource;
     } catch (error) {
         throw normalizeUploadError(error);
@@ -406,6 +447,8 @@ async function abortUploadSession(uploadId: string, meta?: ResourceUploadMeta) {
 }
 
 async function runUploadSession(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, directPreferred: boolean, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    const userSession = captureUserSession();
+    const retrySignal = meta?.signal ? AbortSignal.any([userSession.signal, meta.signal]) : userSession.signal;
     const session = await http.post<UploadSessionResponse>(
         "/resources/uploads",
         {
@@ -413,9 +456,9 @@ async function runUploadSession(file: Blob, name: string, kind: "image" | "video
             kind,
             mimeType: file.type || undefined,
             size: file.size,
-            width: meta?.width,
-            height: meta?.height,
-            durationMs: meta?.durationMs,
+            width: roundedPositiveInt(meta?.width),
+            height: roundedPositiveInt(meta?.height),
+            durationMs: roundedPositiveInt(meta?.durationMs),
             purpose: meta?.purpose,
             canvasProjectId: meta?.canvasProjectId,
             directPreferred,
@@ -445,10 +488,10 @@ async function runUploadSession(file: Blob, name: string, kind: "image" | "video
                     break;
                 } catch (error) {
                     if (error instanceof DOMException && error.name === "AbortError") throw error;
-                    if (meta?.signal?.aborted) throw error;
+                    if (retrySignal.aborted) throw new DOMException("上传已取消", "AbortError");
                     if (error instanceof ApiError && error.status !== undefined && !error.retryable) throw error;
                     if (chunkAttempt >= SERVER_CHUNK_MAX_RETRIES) throw error;
-                    await abortableDelay(500 * (chunkAttempt + 1), meta?.signal);
+                    await abortableDelay(500 * (chunkAttempt + 1), retrySignal);
                 }
             }
             onProgress?.(Math.min(end, file.size), file.size);
@@ -466,10 +509,14 @@ async function runUploadSession(file: Blob, name: string, kind: "image" | "video
 }
 
 async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResponse, file: Blob, meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
+    const userSession = captureUserSession();
     const sessionAbort = new AbortController();
     const forwardAbort = () => sessionAbort.abort();
-    if (meta?.signal?.aborted) sessionAbort.abort();
-    else meta?.signal?.addEventListener("abort", forwardAbort, { once: true });
+    if (meta?.signal?.aborted || userSession.signal.aborted) sessionAbort.abort();
+    else {
+        meta?.signal?.addEventListener("abort", forwardAbort, { once: true });
+        userSession.signal.addEventListener("abort", forwardAbort, { once: true });
+    }
     try {
         if (!direct.multipart && direct.putUrl) {
             await putBlobDirectWithRetry(direct.putUrl, file, direct.contentType || file.type || "application/octet-stream", true, sessionAbort.signal, (loaded) => onProgress?.(Math.min(Math.max(0, file.size - 1), loaded), file.size));
@@ -524,6 +571,11 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
             );
         }
 
+        if (sessionAbort.signal.aborted) throw new DOMException("上传已取消", "AbortError");
+        if (completedParts.length !== partUrls.length || completedParts.some((part) => !part?.etag)) {
+            throw new Error("直传分片未全部完成，已中止提交");
+        }
+
         const completeTimeoutMs = Math.min(600_000, Math.max(120_000, partUrls.length * 3_000));
         const complete = await http.post<{ resource: RemoteResource }>(`/resources/uploads/${encodeURIComponent(uploadId)}/complete`, { parts: completedParts }, { ...scopedUploadConfig(meta), timeout: completeTimeoutMs });
         onProgress?.(file.size, file.size);
@@ -534,6 +586,7 @@ async function runDirectS3Session(uploadId: string, direct: DirectUploadPlanResp
         throw error;
     } finally {
         meta?.signal?.removeEventListener("abort", forwardAbort);
+        userSession.signal.removeEventListener("abort", forwardAbort);
     }
 }
 
@@ -639,8 +692,12 @@ function normalizeUploadError(error: unknown): ResourceUploadError {
 }
 
 export async function importResourceFromUrl(url: string, kind: "image" | "video" | "audio" | "file", meta?: Omit<ResourceUploadMeta, "fileName">) {
-    const data = await http.post<{ resource: RemoteResource }>("/resources/import", { url, kind, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs }, scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)));
-    resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
+    const data = await http.post<{ resource: RemoteResource }>(
+        "/resources/import",
+        { url, kind, width: roundedPositiveInt(meta?.width), height: roundedPositiveInt(meta?.height), durationMs: roundedPositiveInt(meta?.durationMs) },
+        scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)),
+    );
+    setBoundedMapEntry(resourceCache, resourceCacheKey(data.resource.id), data.resource, MAX_RESOURCE_CACHE_ENTRIES);
     return data.resource;
 }
 
@@ -679,7 +736,7 @@ export function getResource(id: string): Promise<RemoteResource> {
         .get<{ resource: RemoteResource }>(`/resources/${encodeURIComponent(id)}`)
         .then((data) => {
             assertResourceRequestCurrent(generation, scope);
-            resourceCache.set(cacheKey, data.resource);
+            setBoundedMapEntry(resourceCache, cacheKey, data.resource, MAX_RESOURCE_CACHE_ENTRIES);
             return data.resource;
         })
         .catch((error) => {
@@ -701,7 +758,7 @@ export function refreshResource(id: string): Promise<RemoteResource> {
     const cacheKey = resourceCacheKey(id);
     return http.get<{ resource: RemoteResource }>(`/resources/${encodeURIComponent(id)}`, { timeout: 15_000 }).then((data) => {
         assertResourceRequestCurrent(generation, scope);
-        resourceCache.set(cacheKey, data.resource);
+        setBoundedMapEntry(resourceCache, cacheKey, data.resource, MAX_RESOURCE_CACHE_ENTRIES);
         missingResourceIds.delete(cacheKey);
         return data.resource;
     });
@@ -750,7 +807,7 @@ async function completeResourceAccessBatchEntry(entry: PendingResourceAccess, it
     const value = item.access;
     const cachedEntry = { value, expiresAt: resourceAccessCacheExpiry(value) } satisfies CachedResourceAccess;
     if (cachedEntry.expiresAt > Date.now()) {
-        accessCache.set(entry.key, cachedEntry);
+        setBoundedMapEntry(accessCache, entry.key, cachedEntry, MAX_ACCESS_CACHE_ENTRIES);
         if (entry.payload.purpose === "display") await persistDisplayAccess(entry.scope, entry.payload.resourceId, entry.payload.variant, cachedEntry);
     }
     if (entry.generation !== accessGeneration || entry.scope !== getActiveUserScope()) {
@@ -859,7 +916,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                     const refreshed = accessCache.get(key);
                     if (refreshed && refreshed.expiresAt > Date.now()) return refreshed.value;
                 } else if (persisted) {
-                    accessCache.set(key, persisted);
+                    setBoundedMapEntry(accessCache, key, persisted, MAX_ACCESS_CACHE_ENTRIES);
                     return persisted.value;
                 }
             }
@@ -927,10 +984,15 @@ export function playbackVariantUrl(id: string) {
     return `${resourceFileUrl(id)}?variant=playback`;
 }
 
-export async function getResourceBlob(storageKey: string, purpose: ResourceAccessPurpose = "browser-process") {
+export async function getResourceBlob(storageKey: string, purpose: ResourceAccessPurpose = "browser-process", signal?: AbortSignal) {
     const id = resourceIdFromStorageKey(storageKey);
     if (!id) return null;
+    const session = captureUserSession();
+    const signals: AbortSignal[] = [session.signal, AbortSignal.timeout(60_000)];
+    if (signal) signals.push(signal);
+    const combinedSignal = AbortSignal.any(signals);
     const access = await getResourceAccess(storageKey, purpose);
+    assertCurrentUserSession(session);
     const resolvedUrl = resolveResourceAccessURL(access.url);
     const isPublicSigned = access.url.includes("/public/resources/");
     // CDN/origin/public-signed URLs carry their own authorization and must not
@@ -941,9 +1003,11 @@ export async function getResourceBlob(storageKey: string, purpose: ResourceAcces
     // 播放和整段处理可能共用签名地址，Edge 复用 206 分段缓存时会报 ERR_CACHE_READ_FAILURE。
     const fullVideo = purpose === "browser-process" && /\.(mp4|m4v|mov|webm|ogv|mpeg|mpg|mkv|avi)$/i.test(resolvedUrl.split(/[?#]/, 1)[0]);
     const cacheMode: RequestCache = credentials === "include" || fullVideo ? "no-store" : "default";
-    const response = await fetch(resolvedUrl, { credentials, mode: "cors", cache: cacheMode, signal: AbortSignal.timeout(60_000) });
+    const response = await fetch(resolvedUrl, { credentials, mode: "cors", cache: cacheMode, signal: combinedSignal });
     if (!response.ok) throw new Error(`资源读取失败（${response.status}）`);
-    return response.blob();
+    const blob = await response.blob();
+    assertCurrentUserSession(session);
+    return blob;
 }
 
 function extensionFromMime(mimeType: string, kind: string) {

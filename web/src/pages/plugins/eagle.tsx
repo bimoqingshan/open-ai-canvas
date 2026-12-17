@@ -14,6 +14,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { CollectionGrid, ListToolbar, PageHeader, PaginationBar, WorkspacePage } from "@/components/layout/workspace-page";
 import { AssetLibraryCard, AssetLibraryCardMedia } from "@/components/assets/asset-library-card";
+import "@/styles/features/assets-library.css";
 import "./eagle.css";
 
 export default function EagleLibraryPage() {

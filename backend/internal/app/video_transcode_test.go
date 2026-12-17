@@ -176,3 +176,39 @@ func TestPersistPlaybackResourceReturnsAfterExhaustedRetries(t *testing.T) {
 		t.Fatalf("calls = %d, want %d", saver.calls, playbackPersistAttempts)
 	}
 }
+
+func TestBoxBodiesRejectsExtendedSizeOverflowWithoutPanic(t *testing.T) {
+	// Crafted MP4 payload: a valid 8-byte box so pos > 0, followed by an extended-size box
+	// claiming 0x7fffffffffffffff bytes (which previously overflowed pos+size into a negative int).
+	prefix := make([]byte, 8)
+	binary.BigEndian.PutUint32(prefix[0:4], 8)
+	copy(prefix[4:8], "free")
+
+	for _, rawSize := range []uint64{
+		0x7fffffffffffffff,
+		0x8000000000000000,
+		0xffffffffffffffff,
+		15, // smaller than 16-byte extended header
+	} {
+		ext := make([]byte, 16)
+		binary.BigEndian.PutUint32(ext[0:4], 1)
+		copy(ext[4:8], "moov")
+		binary.BigEndian.PutUint64(ext[8:16], rawSize)
+		payload := append(append([]byte{}, prefix...), ext...)
+		if got := boxBodies(payload, "stsd"); len(got) != 0 {
+			t.Fatalf("rawSize=0x%x returned %v, want empty", rawSize, got)
+		}
+		if got := codecFromMoov(payload); got != "" {
+			t.Fatalf("codecFromMoov(rawSize=0x%x) = %q, want empty", rawSize, got)
+		}
+	}
+
+	// Also verify 32-bit oversized box at non-zero offset does not overflow or panic.
+	oversized32 := make([]byte, 8)
+	binary.BigEndian.PutUint32(oversized32[0:4], 0xffffffff)
+	copy(oversized32[4:8], "trak")
+	payload32 := append(append([]byte{}, prefix...), oversized32...)
+	if got := boxBodies(payload32, "stsd"); len(got) != 0 {
+		t.Fatalf("oversized 32-bit box returned %v, want empty", got)
+	}
+}

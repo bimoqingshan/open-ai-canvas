@@ -95,7 +95,7 @@ func (s *Service) UpsertAssetAs(userID string, raw json.RawMessage, actorID stri
 	if err != nil {
 		return UserDataSummary{}, err
 	}
-	err = s.host.WithStorageLock(func() error {
+	err = s.host.WithStorageLock(userID, func() error {
 		asset.CreatedBy = actorID
 		if asset.FolderID != "" {
 			if _, err := s.repo.AssetFolderForUser(userID, asset.FolderID); err != nil {
@@ -143,7 +143,7 @@ func (s *Service) UpsertAssetAs(userID string, raw json.RawMessage, actorID stri
 }
 
 func (s *Service) DeleteUserAsset(userID string, id string) error {
-	return s.host.WithStorageLock(func() error {
+	return s.host.WithStorageLock(userID, func() error {
 		return s.host.DeleteUserAssetWithResources(userID, id, false)
 	})
 }
@@ -153,7 +153,7 @@ func (s *Service) PurgeUserAsset(userID string, id string) error {
 }
 
 func (s *Service) PurgeUserAssets(userID string, ids []string) error {
-	return s.host.WithStorageLock(func() error {
+	return s.host.WithStorageLock(userID, func() error {
 		return s.host.PurgeUserAssetsWithResources(userID, ids)
 	})
 }
@@ -183,7 +183,7 @@ func (s *Service) ReplaceUserAssets(userID string, req AssetsSyncRequest) ([]jso
 		assets = append(assets, item)
 		totalBytes += int64(len(raw))
 	}
-	err := s.host.WithStorageLock(func() error {
+	err := s.host.WithStorageLock(userID, func() error {
 		if err := s.ValidateAssetReplacementCanvasReferences(userID, assets); err != nil {
 			return err
 		}
@@ -291,7 +291,7 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 	}
 	digest := CanvasOperationsDigest(req)
 	var result UserDataSummary
-	err = s.host.WithStorageLock(func() error {
+	err = s.host.WithStorageLock(userID, func() error {
 		return s.repo.Transaction(func(tx *repository.Repository) error {
 			tx = tx.WithCanvasEditProofs(req.EditProofs)
 			if err := tx.LockCanvasMutation(userID, canvasID); err != nil {
@@ -479,7 +479,7 @@ func (s *Service) upsertUserCanvasProjectWithHistory(userID string, raw json.Raw
 	}
 	raw = json.RawMessage(project.PayloadJSON)
 	var audit CanvasSaveAudit
-	err = s.host.WithStorageLock(func() error {
+	err = s.host.WithStorageLock(userID, func() error {
 		if err := s.ValidateCanvasMediaAssets(userID, raw); err != nil {
 			return err
 		}

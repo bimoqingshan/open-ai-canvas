@@ -174,3 +174,29 @@ func TestCanvasRealtimeDeviceNumbersStayConsistentAndReuseDepartedSlots(t *testi
 		t.Fatal("broadcast changed device identity")
 	}
 }
+
+func TestRealtimeHubCloseCancelsActiveSessionsAndRejectsNewOpens(t *testing.T) {
+	hub := NewRealtimeHub(nil)
+	a, _, err := hub.Open(context.Background(), "user", "canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := hub.Open(context.Background(), "user", "canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.Close()
+	hub.Close() // idempotent
+
+	for name, session := range map[string]*RealtimeSession{"a": a, "b": b} {
+		select {
+		case <-session.Done():
+		case <-time.After(time.Second):
+			t.Fatalf("session %s was not cancelled by hub.Close()", name)
+		}
+		session.Close()
+	}
+	if _, _, err := hub.Open(context.Background(), "user", "canvas"); err == nil {
+		t.Fatal("expected hub.Open after Close to fail")
+	}
+}

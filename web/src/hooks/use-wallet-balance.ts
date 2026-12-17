@@ -28,7 +28,7 @@ export function useWalletBalance(userId?: string, enabled = true) {
                 const { myAccount } = await getTeamWallet(workspaceTeamId, signal);
                 return { availableMicrocredits: myAccount.availableMicrocredits, account: null, policy: null };
             }
-            const wallet = await getWallet(1, 1);
+            const wallet = await getWallet(1, 1, "all", signal);
             if (wallet.account.userId !== activeUserId) throw new Error("积分账户与当前用户不一致");
             return { availableMicrocredits: totalAvailableMicrocredits(wallet.account), account: wallet.account, policy: wallet.policy };
         },

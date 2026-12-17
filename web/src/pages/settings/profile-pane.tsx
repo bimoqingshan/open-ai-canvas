@@ -78,10 +78,31 @@ export function ProfilePane() {
         setSearchParams(next, { replace: true });
     }, [oauthResult, bindResult, message, t, searchParams, setSearchParams]);
 
+    const hasActiveCountdown =
+        retrySeconds > 0 ||
+        ticketSeconds > 0 ||
+        reauthReady ||
+        profileSecondsRemaining(retryAt, Date.now()) > 0 ||
+        (emailTicket ? profileSecondsRemaining(emailTicket.expiresAt, Date.now()) > 0 : false) ||
+        profileReauthReady(profile?.reauthenticatedUntil, Date.now());
+
     useEffect(() => {
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, []);
+        if (!hasActiveCountdown) return;
+        setNow(Date.now());
+        const tick = () => {
+            if (document.hidden) return;
+            setNow(Date.now());
+        };
+        const onVisibilityChange = () => {
+            if (!document.hidden) setNow(Date.now());
+        };
+        const timer = window.setInterval(tick, 1000);
+        document.addEventListener("visibilitychange", onVisibilityChange);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+        };
+    }, [hasActiveCountdown]);
 
     useEffect(
         () => () => {
@@ -258,7 +279,11 @@ export function ProfilePane() {
             setNow(receivedAt);
             message.success(t("account.settings.profile.codeSent"));
         } catch (error) {
-            if (error instanceof ApiError && error.retryAfterMs) setRetryAt(Date.now() + error.retryAfterMs);
+            if (error instanceof ApiError && error.retryAfterMs) {
+                const failedAt = Date.now();
+                setRetryAt(failedAt + error.retryAfterMs);
+                setNow(failedAt);
+            }
             setError("email", errorMessage(error, t("account.settings.profile.codeFailed")));
         } finally {
             end();

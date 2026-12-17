@@ -7,7 +7,7 @@ import type { CanvasImageRegionEditPayload } from "@/components/canvas/canvas-no
 import { buildRegionEditPrompt } from "@/lib/canvas/image-region-edit";
 import type { CanvasImageEditPayload } from "@/components/canvas/canvas-node-image-edit-dialog";
 import type { CanvasImageLayerDecompositionPayload } from "@/components/canvas/canvas-node-layer-decomposition-dialog";
-import { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type CanvasImageTextLine } from "@/components/canvas/canvas-node-text-edit-dialog";
+import { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type CanvasImageTextLine } from "@/lib/canvas/canvas-text-edit-prompt";
 import { canvasTextDetectionModel, canvasTextDetectionSupportError } from "@/components/canvas/canvas-node-text-detection";
 import type { CanvasImageAnnotationPayload } from "@/components/canvas/canvas-node-annotation-dialog";
 import type { CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";

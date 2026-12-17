@@ -6,7 +6,7 @@ import { imageParameterRequest } from "@/lib/image-parameters";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
 import { resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
-import { createGenerationTask, waitForGenerationTask, type GenerationTask, type CreateTaskInput } from "@/services/api/task-center";
+import { confirmTeamGenerationTaskBatch, createGenerationTask, waitForGenerationTask, type CreateGenerationTaskOptions, type GenerationTask, type CreateTaskInput } from "@/services/api/task-center";
 import { modelCapabilityConfigFor, referenceMediaLimitError } from "@/lib/model-capabilities";
 import { grokImagePromptLimitError } from "@/lib/grok-image-prompt-limit";
 import { resolveGenerationWorkflowExecution, type GenerationWorkflowExecution } from "@/lib/generation-workflow-execution";
@@ -197,18 +197,23 @@ export async function runBackendGenerationTaskBatch(options: BackendGenerationTa
     if (options.retryContextsByBatchIndex && options.retryContextsByBatchIndex.length !== count) throw new Error("生成重试批次任务数量不匹配");
     const prepared = await prepareGenerationReferences(options);
     throwIfAborted(options.signal);
-    return Promise.allSettled(
-        Array.from({ length: count }, (_, batchIndex) =>
-            createAndWaitGenerationTask(
-                {
-                    ...options,
-                    metadata: { ...options.metadata, batchIndex, batchCount: count },
-                },
-                prepared,
-                dependencies,
-            ),
-        ),
-    );
+    const batchItems = Array.from({ length: count }, (_, batchIndex): BackendGenerationTaskOptions => {
+        const retryContext = options.retryContextsByBatchIndex?.[batchIndex];
+        return {
+            ...options,
+            ...(retryContext
+                ? {
+                      clientOperationId: retryContext.clientOperationId,
+                      retryOf: retryContext.retryOf,
+                      attemptGroupId: retryContext.attemptGroupId,
+                  }
+                : {}),
+            metadata: { ...options.metadata, batchIndex, batchCount: count },
+        };
+    });
+    const teamBatchOptions = count > 1 && dependencies.createTask === createGenerationTask ? await confirmTeamGenerationTaskBatch(backendGenerationTaskInput(batchItems[0], prepared), count) : undefined;
+    throwIfAborted(options.signal);
+    return Promise.allSettled(batchItems.map((itemOptions) => createAndWaitGenerationTask(itemOptions, prepared, dependencies, teamBatchOptions)));
 }
 
 function generationOperation(options: BackendGenerationTaskOptions) {
@@ -293,15 +298,16 @@ function usesArkVideoAssetReference(config: AiConfig) {
     return isArkPlanBaseUrl(config.baseUrl || "");
 }
 
-async function createAndWaitGenerationTask(options: BackendGenerationTaskOptions, prepared: PreparedGenerationReferences, dependencies: GenerationTaskDependencies) {
-    const task = await createBackendGenerationTask(options, prepared, dependencies);
+async function createAndWaitGenerationTask(options: BackendGenerationTaskOptions, prepared: PreparedGenerationReferences, dependencies: GenerationTaskDependencies, createOptions?: CreateGenerationTaskOptions) {
+    const task = await createBackendGenerationTask(options, prepared, dependencies, createOptions);
     const { signal, onTaskUpdate, onTextDelta } = options;
     const completed = await dependencies.waitTask(task.id, { signal, initialTask: task, onTaskUpdate, onTextDelta });
     return parseBackendGenerationResult(completed);
 }
 
-async function createBackendGenerationTask(options: BackendGenerationTaskOptions, prepared: PreparedGenerationReferences, dependencies: GenerationTaskDependencies) {
-    const task = await dependencies.createTask(backendGenerationTaskInput(options, prepared));
+async function createBackendGenerationTask(options: BackendGenerationTaskOptions, prepared: PreparedGenerationReferences, dependencies: GenerationTaskDependencies, createOptions?: CreateGenerationTaskOptions) {
+    const input = backendGenerationTaskInput(options, prepared);
+    const task = createOptions ? await dependencies.createTask(input, createOptions) : await dependencies.createTask(input);
     options.onTaskUpdate?.(task);
     return task;
 }

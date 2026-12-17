@@ -26,6 +26,7 @@ import (
 
 const requestLimit = 32 << 20
 const lineLimit = 4 << 20
+const bridgeCloseGrace = 10 * time.Second
 
 type Bridge struct {
 	Model func(context.Context, map[string]json.RawMessage) (any, error)
@@ -61,7 +62,22 @@ type BridgeServer struct {
 	Close func()
 }
 
+func maxAgentRunDuration() time.Duration {
+	const defaultSeconds = 4200
+	raw := strings.TrimSpace(os.Getenv("YINGCE_AGENT_MAX_RUN_SECONDS"))
+	if raw == "" {
+		return defaultSeconds * time.Second
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 60 {
+		return defaultSeconds * time.Second
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
+	ctx, cancelRun := context.WithTimeout(ctx, maxAgentRunDuration())
+	defer cancelRun()
 	release, err := acquireAgentProcess(ctx)
 	if err != nil {
 		return err
@@ -74,7 +90,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	if err != nil {
 		return err
 	}
-	server, err := StartBridge("127.0.0.1:0", "127.0.0.1", bridge)
+	server, err := StartBridgeContext(ctx, "127.0.0.1:0", "127.0.0.1", bridge)
 	if err != nil {
 		return err
 	}
@@ -163,12 +179,19 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout io.Reader) error {
 }
 
 func StartBridge(listenAddr, advertiseHost string, bridge Bridge) (*BridgeServer, error) {
+	return StartBridgeContext(context.Background(), listenAddr, advertiseHost, bridge)
+}
+
+func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, bridge Bridge) (*BridgeServer, error) {
 	if bridge.Model == nil || bridge.Tool == nil || bridge.Event == nil {
 		return nil, errors.New("agent bridge handlers are incomplete")
 	}
 	advertiseHost = strings.TrimSpace(advertiseHost)
 	if advertiseHost == "" || strings.ContainsAny(advertiseHost, `:/\\ `) {
 		return nil, errors.New("agent bridge host must be a hostname or IP without a scheme or port")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -184,21 +207,53 @@ func StartBridge(listenAddr, advertiseHost string, bridge Bridge) (*BridgeServer
 		_ = listener.Close()
 		return nil, errors.New("agent bridge did not receive a TCP port")
 	}
+	bridgeCtx, bridgeCancel := context.WithCancel(ctx)
+	var activeHandlers sync.WaitGroup
+	wrap := func(handler func(context.Context, map[string]json.RawMessage) (any, error)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			activeHandlers.Add(1)
+			defer activeHandlers.Done()
+			BridgeCall(w, r, token, handler)
+		}
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /model", func(w http.ResponseWriter, r *http.Request) { BridgeCall(w, r, token, bridge.Model) })
-	mux.HandleFunc("POST /tool", func(w http.ResponseWriter, r *http.Request) { BridgeCall(w, r, token, bridge.Tool) })
-	mux.HandleFunc("POST /event", func(w http.ResponseWriter, r *http.Request) { BridgeCall(w, r, token, bridge.Event) })
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 2 * time.Minute}
-	go func() { _ = server.Serve(listener) }()
+	mux.HandleFunc("POST /model", wrap(bridge.Model))
+	mux.HandleFunc("POST /tool", wrap(bridge.Tool))
+	mux.HandleFunc("POST /event", wrap(bridge.Event))
+	server := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return bridgeCtx },
+	}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = server.Serve(listener)
+	}()
+	var closeOnce sync.Once
 	return &BridgeServer{
 		URL:   fmt.Sprintf("http://%s:%d", advertiseHost, tcpAddr.Port),
 		Token: token,
 		Close: func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := server.Shutdown(ctx); err != nil {
-				_ = server.Close()
-			}
+			closeOnce.Do(func() {
+				bridgeCancel()
+				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), bridgeCloseGrace)
+				defer shutdownCancel()
+				if err := server.Shutdown(shutdownCtx); err != nil {
+					_ = server.Close()
+				}
+				handlersDone := make(chan struct{})
+				go func() {
+					activeHandlers.Wait()
+					close(handlersDone)
+				}()
+				select {
+				case <-handlersDone:
+				case <-shutdownCtx.Done():
+				}
+				<-serveDone
+			})
 		},
 	}, nil
 }
@@ -251,6 +306,10 @@ func BridgeCall(w http.ResponseWriter, r *http.Request, expectedToken string, ha
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		http.Error(w, `{"error":"invalid bridge payload"}`, http.StatusBadRequest)
+		return
+	}
+	if err := r.Context().Err(); err != nil {
+		http.Error(w, `{"error":"bridge context cancelled"}`, http.StatusServiceUnavailable)
 		return
 	}
 	result, err := handler(r.Context(), payload)

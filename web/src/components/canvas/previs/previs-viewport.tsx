@@ -28,6 +28,7 @@ import {
     Raycaster,
     Scene,
     SkeletonHelper,
+    SphereGeometry,
     SRGBColorSpace,
     Texture,
     TextureLoader,
@@ -89,6 +90,7 @@ import { evaluatePrevisTravel } from "@/lib/canvas/previs/previs-travel";
 import { evaluatePrevisCamera, samplePrevisCameraPath } from "@/lib/canvas/previs/previs-camera-moves";
 import { PrevisLayoutVisual, PrevisPropVisual } from "./previs-prop-view";
 import { PrevisWorldView } from "./previs-world-view";
+import { usePrevisWorkbenchStore } from "@/stores/canvas/use-previs-workbench-store";
 
 export type PrevisOrbitControls = ComponentRef<typeof OrbitControls>;
 
@@ -257,7 +259,9 @@ export const PrevisViewport = forwardRef<PrevisViewportHandle, PrevisViewportPro
     // 上下文失效时 renderer 不可用：capture/record/readCamera 必须明确失败而不是画出脏帧。
     const usableContext = (): CaptureContext | null => {
         if (!previsCaptureUsable(captureRef.current) || !captureContext.current) return null;
-        return { ...captureContext.current, document: sceneRef.current, playhead: playheadRef.current };
+        const storeState = usePrevisWorkbenchStore.getState();
+        const livePlayhead = storeState.playing ? storeState.playhead : playheadRef.current;
+        return { ...captureContext.current, document: sceneRef.current, playhead: livePlayhead };
     };
     const navigationRef = useRef<Pick<PrevisViewportHandle, "focusSelected" | "frameScene" | "resetCamera" | "zoom"> | null>(null);
     const [navigation, setNavigation] = useState<Pick<PrevisViewportHandle, "focusSelected" | "frameScene" | "resetCamera" | "zoom"> | null>(null);
@@ -511,6 +515,7 @@ function PrevisSceneContent({
     transformMode: requestedTransformMode,
     renderMode,
     playhead,
+    playing,
     showMotionPaths = false,
     viewMode = PREVIS_DEFAULT_VIEW_MODE,
     onSelectObject,
@@ -870,15 +875,53 @@ function PrevisSceneContent({
         invalidate();
     }, [backgroundColor, invalidate, threeScene]);
 
+    // 播放态订阅 store.playhead 触发按需重绘（frameloop="demand"），避免驱动根组件 24–60 FPS React 重渲染。
+    useEffect(() => {
+        if (!playing) return;
+        let lastTime = usePrevisWorkbenchStore.getState().playhead;
+        const unsubscribe = usePrevisWorkbenchStore.subscribe((state) => {
+            if (state.playing && state.playhead !== lastTime) {
+                lastTime = state.playhead;
+                invalidate();
+            }
+        });
+        invalidate();
+        return unsubscribe;
+    }, [invalidate, playing]);
+
     // 近裁剪面随环绕距离调整：固定 0.05m 配 12km 远裁剪面时，拉远后深度精度不够，
     // 地面与街道铺装互相穿插闪烁。近处仍保持 0.05m，便于贴近演员调骨骼。
+    // 同时在播放态直接更新 CAM 相机取景，无需重渲染 React 树。
+    const lastCamPlaybackTimeRef = useRef<number>(Number.NaN);
+    useEffect(() => {
+        lastCamPlaybackTimeRef.current = playhead;
+    }, [playhead, scene, selectedCameraId, viewMode]);
     useFrame(() => {
         const target = orbitRef.current?.target;
-        if (!target) return;
-        const near = Math.min(4, Math.max(0.05, freeCamera.position.distanceTo(target) * 0.004));
-        if (Math.abs(near - freeCamera.near) / freeCamera.near > 0.12) {
-            freeCamera.near = near;
-            freeCamera.updateProjectionMatrix();
+        if (target) {
+            const near = Math.min(4, Math.max(0.05, freeCamera.position.distanceTo(target) * 0.004));
+            if (Math.abs(near - freeCamera.near) / freeCamera.near > 0.12) {
+                freeCamera.near = near;
+                freeCamera.updateProjectionMatrix();
+            }
+        }
+        if (viewMode === "camera") {
+            const state = usePrevisWorkbenchStore.getState();
+            if (state.playing && lastCamPlaybackTimeRef.current !== state.playhead) {
+                lastCamPlaybackTimeRef.current = state.playhead;
+                const liveRaw = resolvePrevisViewFraming({ scene, mode: viewMode, playhead: state.playhead, cameraId: selectedCameraId, viewportAspect: containerAspect });
+                if (liveRaw) {
+                    const liveFov = resolvePrevisContainerFov(liveRaw.fov, shotAspect, containerAspect);
+                    const liveFar = scene.world ? Math.max(liveRaw.far, PREVIS_WORLD_CAMERA_FAR) : liveRaw.far;
+                    camCamera.up.set(...liveRaw.up);
+                    camCamera.position.set(...liveRaw.position);
+                    camCamera.fov = liveFov;
+                    camCamera.near = liveRaw.near;
+                    camCamera.far = liveFar;
+                    camCamera.lookAt(...liveRaw.target);
+                    camCamera.updateProjectionMatrix();
+                }
+            }
         }
     });
 
@@ -1206,6 +1249,20 @@ function PrevisTransformPath({
     );
     const points = useMemo(() => sorted.map((keyframe, index) => (drag && drag.index === index ? drag.point : keyframe.transform.position)), [drag, sorted]);
     const current = interpolatePrevisTransform(sorted[0].transform, sorted, playhead).position;
+    const currentMarkerRef = useRef<Mesh>(null);
+    const lastMarkerTimeRef = useRef<number>(playhead);
+    useEffect(() => {
+        lastMarkerTimeRef.current = playhead;
+    }, [playhead, sorted]);
+    useFrame(() => {
+        const marker = currentMarkerRef.current;
+        if (!marker) return;
+        const state = usePrevisWorkbenchStore.getState();
+        if (!state.playing || lastMarkerTimeRef.current === state.playhead) return;
+        lastMarkerTimeRef.current = state.playhead;
+        const live = interpolatePrevisTransform(sorted[0].transform, sorted, state.playhead).position;
+        marker.position.set(live[0], live[1], live[2]);
+    });
     const previous = points[points.length - 2];
     const end = points[points.length - 1];
     const direction = useMemo(() => {
@@ -1287,7 +1344,7 @@ function PrevisTransformPath({
                 <coneGeometry args={[0.1, 0.28, 10]} />
                 <meshBasicMaterial color={color} />
             </mesh>
-            <mesh position={current}>
+            <mesh ref={currentMarkerRef} position={current}>
                 <sphereGeometry args={[0.14, 12, 8]} />
                 <meshBasicMaterial color="#f0d36a" />
             </mesh>
@@ -1675,6 +1732,17 @@ function PrevisObjectView({
     // 捕捉按镜头时间独立求值：录像与第二屏不依赖播放头循环。拖动中冻结时不覆盖手势。
     const frozenRef = useRef(frozen);
     frozenRef.current = frozen;
+    const lastPlaybackTimeRef = useRef<number>(playhead);
+    useEffect(() => {
+        lastPlaybackTimeRef.current = playhead;
+    }, [object.keyframes, object.transform, playhead, target]);
+    useFrame(() => {
+        if (!target || frozenRef.current || object.keyframes.length === 0) return;
+        const state = usePrevisWorkbenchStore.getState();
+        if (!state.playing || lastPlaybackTimeRef.current === state.playhead) return;
+        lastPlaybackTimeRef.current = state.playhead;
+        applyObject3DTransform(target, interpolatePrevisTransform(object.transform, object.keyframes, state.playhead));
+    });
     useEffect(() => {
         if (!target) return;
         target.userData.previsEvaluate = (time: number) => {
@@ -2513,8 +2581,10 @@ function PrevisModel({
         };
     }, [activeAnimation, model, motion?.loop]);
 
+    const lastModelPlayheadRef = useRef<number>(Number.NaN);
     useEffect(() => {
         if (!model || !mixerRef.current) return;
+        lastModelPlayheadRef.current = playhead;
         if (activeAnimation && motion) {
             const localTime = Math.max(0, playhead - motion.start) * motion.playbackRate;
             const clipDuration = motion.duration || activeAnimation.duration;
@@ -2542,6 +2612,19 @@ function PrevisModel({
     }, [activeAnimation, model, motion, object, restRotations, rig]);
 
     useFrame(() => {
+        if (model && mixerRef.current) {
+            const state = usePrevisWorkbenchStore.getState();
+            if (state.playing && lastModelPlayheadRef.current !== state.playhead) {
+                lastModelPlayheadRef.current = state.playhead;
+                if (activeAnimation && motion) {
+                    const localTime = Math.max(0, state.playhead - motion.start) * motion.playbackRate;
+                    const clipDuration = motion.duration || activeAnimation.duration;
+                    mixerRef.current.setTime(motion.loop && clipDuration > 0 ? localTime % clipDuration : localTime);
+                }
+                applyPrevisBoneTracks(model, object, state.playhead, rig, restRotations, Boolean(activeAnimation && motion));
+                helper?.updateMatrixWorld(true);
+            }
+        }
         if (selectedBoneObject && selected) selectedBoneObject.updateMatrixWorld(true);
     });
 
@@ -2705,10 +2788,20 @@ function PrevisMannequinBody({
         },
         [mannequin, profileHeight, sword],
     );
+    const lastAppliedTimeRef = useRef<number>(Number.NaN);
     useEffect(() => {
+        lastAppliedTimeRef.current = playhead;
         applyActorPose(playhead);
         invalidate();
     }, [applyActorPose, invalidate, object, playhead]);
+
+    // 播放期间在 R3F useFrame 内直接读取 store.playhead 驱动骨架姿态，不触发 React 重渲染。
+    useFrame(() => {
+        const state = usePrevisWorkbenchStore.getState();
+        if (!state.playing || lastAppliedTimeRef.current === state.playhead) return;
+        lastAppliedTimeRef.current = state.playhead;
+        applyActorPose(state.playhead);
+    });
 
     useEffect(() => {
         const root = mannequin.root;
@@ -2813,6 +2906,14 @@ function PrevisBoneGizmo({ bone, onCommit, onChange, onTransforming }: { bone: O
     return <TransformControls object={bone} mode="rotate" size={0.55} onObjectChange={onChange} onMouseDown={() => transaction.begin()} onMouseUp={() => transaction.end("commit")} />;
 }
 
+// 所有 19 个骨骼控制点共享同一套静态几何体与材质实例，切换选中角色时零 GPU 对象分配/销毁开销。
+const BONE_VISIBLE_GEOMETRY = new SphereGeometry(1, 12, 8);
+const BONE_HIT_GEOMETRY = new SphereGeometry(1, 8, 6);
+const BONE_MATERIAL_SELECTED = new MeshBasicMaterial({ color: "#ffcc00", depthTest: false, transparent: true, opacity: 1 });
+const BONE_MATERIAL_DIMMED = new MeshBasicMaterial({ color: "#78a9ff", depthTest: false, transparent: true, opacity: 0.14 });
+const BONE_MATERIAL_NORMAL = new MeshBasicMaterial({ color: "#78a9ff", depthTest: false, transparent: true, opacity: 0.68 });
+const BONE_MATERIAL_HIT = new MeshBasicMaterial({ transparent: true, opacity: 0, depthTest: false });
+
 function BoneController({ bone, selected, dimmed, onSelect }: { bone: Object3D | undefined; selected: boolean; dimmed: boolean; onSelect: () => void }) {
     const ref = useRef<Group>(null);
     const visibleRef = useRef<Mesh>(null);
@@ -2842,17 +2943,12 @@ function BoneController({ bone, selected, dimmed, onSelect }: { bone: Object3D |
         event.stopPropagation();
         onSelect();
     };
+    const visibleMaterial = selected ? BONE_MATERIAL_SELECTED : dimmed ? BONE_MATERIAL_DIMMED : BONE_MATERIAL_NORMAL;
     return (
         <group ref={ref} userData={{ previsCaptureExclude: true }}>
-            <mesh ref={visibleRef} onPointerDown={handlePointerDown} frustumCulled={false}>
-                <sphereGeometry args={[1, 12, 8]} />
-                <meshBasicMaterial color={selected ? "#ffcc00" : "#78a9ff"} depthTest={false} transparent opacity={selected ? 1 : dimmed ? 0.14 : 0.68} />
-            </mesh>
+            <mesh ref={visibleRef} geometry={BONE_VISIBLE_GEOMETRY} material={visibleMaterial} onPointerDown={handlePointerDown} frustumCulled={false} />
             {/* 可视点保持小尺寸，透明球只负责提供稳定的点击面积。 */}
-            <mesh ref={hitRef} onPointerDown={handlePointerDown} frustumCulled={false}>
-                <sphereGeometry args={[1, 8, 6]} />
-                <meshBasicMaterial transparent opacity={0} depthTest={false} />
-            </mesh>
+            <mesh ref={hitRef} geometry={BONE_HIT_GEOMETRY} material={BONE_MATERIAL_HIT} onPointerDown={handlePointerDown} frustumCulled={false} />
         </group>
     );
 }

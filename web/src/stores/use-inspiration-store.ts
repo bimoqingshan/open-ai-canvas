@@ -12,6 +12,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { catalogIdOf, type CreationInspiration, type InspirationSourceId } from "@/lib/inspirations/catalog";
 import { CUSTOM_ID_PREFIX, isCustomInspiration, type InspirationOverride } from "@/lib/inspirations/resolve";
 import { localForageStorageForScope } from "@/lib/localforage-storage";
+import { withUserScopedPersistenceSuppressed } from "@/lib/user-scope";
 
 export const INSPIRATION_STORE_KEY = "open_ai_canvas:inspirations";
 /** 导入导出文件的格式版本，字段变化时递增并在这里做迁移。 */
@@ -218,8 +219,11 @@ export const useInspirationStore = create<InspirationStore>()(
             name: INSPIRATION_STORE_KEY,
             storage: createJSONStorage(() => localForageStorageForScope()),
             partialize: (state) => ({ custom: state.custom, overrides: state.overrides, hidden: state.hidden, favorites: state.favorites }),
-            onRehydrateStorage: () => (state) => {
-                state?.markHydrated();
+            onRehydrateStorage: () => (_state, error) => {
+                if (error) console.warn("[inspiration-store] 本地存储恢复失败，降级使用内存默认值", error);
+                withUserScopedPersistenceSuppressed(() => {
+                    useInspirationStore.setState({ hydrated: true });
+                });
             },
         },
     ),

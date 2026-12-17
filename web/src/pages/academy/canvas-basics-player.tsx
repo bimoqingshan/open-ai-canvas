@@ -77,6 +77,7 @@ export function CanvasBasicsPlayer() {
     useEffect(() => {
         const video = videoRef.current;
         if (!video) return;
+        video.defaultPlaybackRate = playbackRate;
         video.playbackRate = playbackRate;
     }, [playbackRate, activeEpisode.id]);
 
@@ -85,11 +86,13 @@ export function CanvasBasicsPlayer() {
         if (!video) return;
         setIsPlaying(false);
         setHasEnded(false);
+        video.defaultPlaybackRate = playbackRate;
+        video.playbackRate = playbackRate;
         if (shouldAutoPlayRef.current) {
             shouldAutoPlayRef.current = false;
-            video.load();
             void video.play().catch(() => undefined);
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeEpisode.id]);
 
     useEffect(() => {

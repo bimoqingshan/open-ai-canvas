@@ -10,6 +10,7 @@ import (
 )
 
 var ErrBusy = errors.New("更新、版本检查或来源检测正在进行，请稍后重试")
+var ErrDraining = errors.New("更新器正在退出或重启，请稍后重试")
 
 func (s Sources) Validate() error {
 	if s.GitHubSource != "direct" && s.GitHubSource != "gh_proxy" {
@@ -52,6 +53,9 @@ func (m *Manager) SaveSources(sources Sources) (Status, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.draining {
+		return m.snapshotLocked(), ErrDraining
+	}
 	if m.busyLocked() {
 		return m.snapshotLocked(), ErrBusy
 	}

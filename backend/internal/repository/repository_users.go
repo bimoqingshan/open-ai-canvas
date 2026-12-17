@@ -137,7 +137,12 @@ func (r *Repository) DeleteExpiredAuthSessions() error {
 }
 
 func (r *Repository) DeleteUserAuthSessions(userID string) error {
-	return r.db.Delete(&model.AuthSession{}, "user_id = ?", userID).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&model.AuthSession{}, "user_id = ?", userID).Error; err != nil {
+			return err
+		}
+		return revokeAllExternalAccessTokensTx(tx, []string{userID}, time.Now().UTC())
+	})
 }
 
 func (r *Repository) LatestEmailVerificationCode(email string, purpose string) (*model.EmailVerificationCode, error) {

@@ -14,7 +14,7 @@ const viewport = moduleGroupSource("components/canvas/previs/previs-viewport.tsx
 const hook = readFileSync(resolve(import.meta.dir, "../src/pages/canvas/use-canvas-previs.ts"), "utf8");
 const project = moduleGroupSource("pages/canvas/project.tsx");
 const store = readFileSync(resolve(import.meta.dir, "../src/stores/canvas/use-previs-workbench-store.ts"), "utf8");
-const styles = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+const styles = readFileSync(resolve(import.meta.dir, "../src/styles/features/canvas-previs.css"), "utf8");
 
 function slice(source: string, from: string, to: string) {
     const start = source.indexOf(from);

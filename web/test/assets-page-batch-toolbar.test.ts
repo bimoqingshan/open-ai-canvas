@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 describe("assets page batch toolbar", () => {
-    const styles = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+    const styles = readFileSync(resolve(import.meta.dir, "../src/styles/features/assets-library.css"), "utf8");
 
     test("keeps card selection in the top left with badge clearance", () => {
         const checkbox = styles.match(/\.assets-select-check\s*\{([^}]+)\}/)?.[1] ?? "";

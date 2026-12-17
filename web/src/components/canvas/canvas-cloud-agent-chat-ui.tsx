@@ -319,6 +319,34 @@ function createAgentNodeLink(nodeId: string, reference?: CanvasResourceReference
     return `[${escapeAgentMarkdownLinkText(agentNodeLinkLabel(nodeId, reference))}](${AGENT_NODE_LINK_PREFIX}${encodeURIComponent(nodeId)})`;
 }
 
+const NEW_NODE_PREFIX_PATTERN = /(新节点|节点|新建节点)\s*ID(?=\s*[：:])/gu;
+const BUILTIN_NODE_TOKEN_PATTERN = new RegExp(`(?<![A-Za-z0-9_-])(?:\\x60(${BUILTIN_AGENT_NODE_ID_PATTERN})\\x60|(${BUILTIN_AGENT_NODE_ID_PATTERN}))(?![A-Za-z0-9_-])`, "gu");
+const EMPTY_NODE_REFERENCE_MAP = new Map<string, CanvasResourceReference>();
+type CompiledAgentNodeLinkMatcher = {
+    referenceByNodeId: Map<string, CanvasResourceReference>;
+    nodeTokenPattern: RegExp;
+};
+const compiledAgentNodeLinkMatchers = new WeakMap<CanvasResourceReference[], CompiledAgentNodeLinkMatcher>();
+
+function compileAgentNodeLinkMatcher(references: CanvasResourceReference[]): CompiledAgentNodeLinkMatcher {
+    if (!references.length) {
+        return { referenceByNodeId: EMPTY_NODE_REFERENCE_MAP, nodeTokenPattern: BUILTIN_NODE_TOKEN_PATTERN };
+    }
+    const cached = compiledAgentNodeLinkMatchers.get(references);
+    if (cached) return cached;
+    const referenceByNodeId = new Map<string, CanvasResourceReference>();
+    for (const reference of references) {
+        if (reference.nodeId) referenceByNodeId.set(reference.nodeId, reference);
+    }
+    const exactNodeIds = [...referenceByNodeId.keys()].sort((left, right) => right.length - left.length).map(escapeAgentNodePattern);
+    const nodeTokenPattern = exactNodeIds.length
+        ? new RegExp(`(?<![A-Za-z0-9_-])(?:\\x60((?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN}))\\x60|((?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN})))(?![A-Za-z0-9_-])`, "gu")
+        : BUILTIN_NODE_TOKEN_PATTERN;
+    const compiled = { referenceByNodeId, nodeTokenPattern };
+    compiledAgentNodeLinkMatchers.set(references, compiled);
+    return compiled;
+}
+
 /**
  * Replace internal canvas node IDs in assistant Markdown with semantic links.
  * Fenced code is left untouched, while the historical "新节点 ID" wording is
@@ -327,11 +355,7 @@ function createAgentNodeLink(nodeId: string, reference?: CanvasResourceReference
 export function rewriteAgentNodeLinks(text: string, references: CanvasResourceReference[] = []) {
     if (!text) return text;
 
-    const referenceByNodeId = new Map(references.filter((reference) => reference.nodeId).map((reference) => [reference.nodeId, reference]));
-    const exactNodeIds = [...referenceByNodeId.keys()].sort((left, right) => right.length - left.length).map(escapeAgentNodePattern);
-    const nodeIdPattern = exactNodeIds.length ? `(?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN})` : BUILTIN_AGENT_NODE_ID_PATTERN;
-    const nodeTokenPattern = new RegExp(`(?<![A-Za-z0-9_-])(?:\\x60(${nodeIdPattern})\\x60|(${nodeIdPattern}))(?![A-Za-z0-9_-])`, "gu");
-    const newNodePrefixPattern = /(新节点|节点|新建节点)\s*ID(?=\s*[：:])/gu;
+    const { referenceByNodeId, nodeTokenPattern } = compileAgentNodeLinkMatcher(references);
     let inFence = false;
 
     return text
@@ -345,7 +369,8 @@ export function rewriteAgentNodeLinks(text: string, references: CanvasResourceRe
             }
             if (inFence) return part;
 
-            const normalized = part.replace(newNodePrefixPattern, "$1");
+            const normalized = part.replace(NEW_NODE_PREFIX_PATTERN, "$1");
+            nodeTokenPattern.lastIndex = 0;
             return normalized.replace(nodeTokenPattern, (match, backtickedId: string | undefined, plainId: string | undefined) => {
                 const nodeId = backtickedId || plainId;
                 return nodeId ? createAgentNodeLink(nodeId, referenceByNodeId.get(nodeId)) : match;
@@ -461,7 +486,8 @@ export const AgentChatMessage = memo(function AgentChatMessage({
     const showReplyOptions = Boolean(replyOptions && onReplyOption && item.role === "assistant" && !isStreaming);
     const statusCard = item.role === "assistant" && !isStreaming ? parseAgentStatusCard(item.text) : null;
     const assistantBody = humanizeAgentText(statusCard ? [statusCard.before, statusCard.after].filter(Boolean).join("\n\n") : displayedText);
-    const agentMarkdownText = rewriteAgentNodeLinks(showReplyOptions && replyOptions ? replyOptions.body : assistantBody, references);
+    const markdownSourceText = showReplyOptions && replyOptions ? replyOptions.body : assistantBody;
+    const agentMarkdownText = useMemo(() => rewriteAgentNodeLinks(markdownSourceText, references), [markdownSourceText, references]);
     const canvasReference = item.canvasReferenceNodeId ? references.find((reference) => reference.nodeId === item.canvasReferenceNodeId) : undefined;
     const userCanvasMarkdown = canvasReference ? item.text.replace("此图", createAgentNodeLink(canvasReference.nodeId, canvasReference)) : item.text;
     const errorTone = item.errorSeverity === "warning" ? "warning" : "error";
@@ -723,19 +749,45 @@ function sameFeedProps<P extends { items: readonly CloudAgentChatMessage[] }>(pr
     });
 }
 
+const TYPEWRITER_INTERVAL_MS = 33;
+
+function countCodePoints(text: string): number {
+    let count = 0;
+    for (let index = 0; index < text.length;) {
+        const code = text.charCodeAt(index);
+        index += code >= 0xd800 && code <= 0xdbff && index + 1 < text.length ? 2 : 1;
+        count += 1;
+    }
+    return count;
+}
+
+function advanceByCodePoints(text: string, startIndex: number, count: number): { index: number; advanced: number } {
+    let index = startIndex;
+    let advanced = 0;
+    while (advanced < count && index < text.length) {
+        const code = text.charCodeAt(index);
+        index += code >= 0xd800 && code <= 0xdbff && index + 1 < text.length ? 2 : 1;
+        advanced += 1;
+    }
+    return { index, advanced };
+}
+
 /**
  * Agent SSE events contain text chunks. Keep the full text in the message
- * state, but reveal it in small batches. A fixed one-code-point delay lets a
- * fast stream build an ever-growing queue, so the batch grows with the
- * backlog and eventually catches up to the latest text in one render.
+ * state, but reveal it in small batches at ~30 Hz using an incremental UTF-16
+ * code-point cursor (avoiding repeated Array.from() allocations per tick).
  */
 function useTypewriterText(targetText: string, shouldAnimate: boolean) {
+    const initialVisible = shouldAnimate ? "" : targetText;
     const targetRef = useRef(targetText);
-    const visibleRef = useRef(shouldAnimate ? "" : targetText);
+    const targetCountCacheRef = useRef<{ text: string; count: number }>({ text: targetText, count: shouldAnimate ? countCodePoints(targetText) : 0 });
+    const visibleRef = useRef(initialVisible);
+    const visibleIndexRef = useRef(initialVisible.length);
+    const visibleCodePointsRef = useRef(shouldAnimate ? 0 : countCodePoints(initialVisible));
     const hasAnimatedRef = useRef(shouldAnimate);
     const runningRef = useRef(false);
     const timerRef = useRef<number | null>(null);
-    const [visibleText, setVisibleText] = useState(visibleRef.current);
+    const [visibleText, setVisibleText] = useState(initialVisible);
 
     targetRef.current = targetText;
 
@@ -745,31 +797,36 @@ function useTypewriterText(targetText: string, shouldAnimate: boolean) {
 
         const step = () => {
             const target = targetRef.current;
-            const targetCharacters = Array.from(target);
-            const visibleCharacters = Array.from(visibleRef.current);
+            if (targetCountCacheRef.current.text !== target) {
+                targetCountCacheRef.current = { text: target, count: countCodePoints(target) };
+            }
+            const targetCodePoints = targetCountCacheRef.current.count;
             const visibleIsPrefix = target.startsWith(visibleRef.current);
 
-            if (!visibleIsPrefix || visibleCharacters.length > targetCharacters.length) {
+            if (!visibleIsPrefix || visibleIndexRef.current > target.length) {
                 visibleRef.current = "";
+                visibleIndexRef.current = 0;
+                visibleCodePointsRef.current = 0;
                 setVisibleText("");
             }
 
-            const currentCharacters = Array.from(visibleRef.current);
-            const pendingCharacters = targetCharacters.length - currentCharacters.length;
+            const pendingCharacters = targetCodePoints - visibleCodePointsRef.current;
             if (pendingCharacters <= 0) {
                 runningRef.current = false;
                 timerRef.current = null;
                 return;
             }
 
-            // Normal output remains visibly animated. Once stream chunks start
-            // outrunning the renderer, increase the batch instead of queuing
-            // every code point behind a fixed 16ms delay.
-            const revealCount = pendingCharacters > 384 ? pendingCharacters : pendingCharacters > 192 ? 32 : pendingCharacters > 96 ? 16 : pendingCharacters > 24 ? 8 : 3;
-            const nextText = targetCharacters.slice(0, currentCharacters.length + revealCount).join("");
+            // Normal output remains visibly animated at ~30 Hz. Once stream chunks
+            // outrun the renderer, grow the batch so backlog drains quickly.
+            const revealCount = pendingCharacters > 384 ? pendingCharacters : pendingCharacters > 192 ? 64 : pendingCharacters > 96 ? 32 : pendingCharacters > 24 ? 16 : 6;
+            const nextCursor = advanceByCodePoints(target, visibleIndexRef.current, revealCount);
+            const nextText = target.slice(0, nextCursor.index);
             visibleRef.current = nextText;
+            visibleIndexRef.current = nextCursor.index;
+            visibleCodePointsRef.current += nextCursor.advanced;
             setVisibleText(nextText);
-            timerRef.current = window.setTimeout(step, 12);
+            timerRef.current = window.setTimeout(step, TYPEWRITER_INTERVAL_MS);
         };
 
         step();
@@ -779,6 +836,8 @@ function useTypewriterText(targetText: string, shouldAnimate: boolean) {
         if (shouldAnimate) hasAnimatedRef.current = true;
         if (!hasAnimatedRef.current && !shouldAnimate) {
             visibleRef.current = targetText;
+            visibleIndexRef.current = targetText.length;
+            visibleCodePointsRef.current = countCodePoints(targetText);
             setVisibleText(targetText);
             return;
         }

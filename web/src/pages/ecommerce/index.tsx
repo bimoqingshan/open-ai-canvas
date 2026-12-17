@@ -33,10 +33,13 @@ import { materializeGenerationTaskAssets } from "@/services/project-asset-sync";
 import { getRemoteAsset } from "@/services/api/user-data";
 import { useCommerceAdminModels } from "./admin-models";
 import { getActiveUserScope } from "@/lib/user-scope";
+import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import {
     createEcommerceSession,
+    flushEcommerceWorkspace,
     peekEcommerceWorkspace,
+    peekEcommerceWorkspaceMeta,
     readEcommerceWorkspace,
     writeEcommerceWorkspace,
     subscribeEcommerceWorkspace,
@@ -45,6 +48,7 @@ import {
     getEcommercePlanningReceipt,
     setEcommercePlanningReceipt,
     clearEcommercePlanningReceipt,
+    registerEcommerceCacheReset,
     type EcommerceSession,
 } from "@/services/ecommerce-session";
 import {
@@ -127,6 +131,45 @@ const referenceRoles: Array<[EcommerceReferenceRole, string]> = [
 const terminal = (status: GenerationTask["status"]) => ["succeeded", "failed", "cancelled"].includes(status);
 const DETERMINISTIC_REJECT_STATUSES = new Set([400, 401, 402, 403, 404, 422, 429]);
 const QUOTE_DEBOUNCE_MS = 300;
+const WORKSPACE_WRITE_DEBOUNCE_MS = 300;
+const MAX_CACHED_QUALITY_ASSETS = 200;
+const ecommerceQualityAssetCache = new Map<string, Asset>();
+const ecommerceQualityInflight = new Map<string, Promise<Asset>>();
+registerEcommerceCacheReset(() => {
+    ecommerceQualityAssetCache.clear();
+    ecommerceQualityInflight.clear();
+});
+
+function getCachedEcommerceAsset(scope: string, assetId: string): Promise<Asset> {
+    const cacheKey = `${scope}:${assetId}`;
+    const cached = ecommerceQualityAssetCache.get(cacheKey);
+    if (cached) return Promise.resolve(cached);
+    const localAsset = useAssetStore.getState().assets.find((item) => item.id === assetId);
+    if (localAsset) {
+        if (ecommerceQualityAssetCache.size >= MAX_CACHED_QUALITY_ASSETS) {
+            const oldest = ecommerceQualityAssetCache.keys().next().value;
+            if (oldest !== undefined) ecommerceQualityAssetCache.delete(oldest);
+        }
+        ecommerceQualityAssetCache.set(cacheKey, localAsset);
+        return Promise.resolve(localAsset);
+    }
+    const inflight = ecommerceQualityInflight.get(cacheKey);
+    if (inflight) return inflight;
+    const request = getRemoteAsset(assetId)
+        .then(({ asset }) => {
+            if (ecommerceQualityAssetCache.size >= MAX_CACHED_QUALITY_ASSETS) {
+                const oldest = ecommerceQualityAssetCache.keys().next().value;
+                if (oldest !== undefined) ecommerceQualityAssetCache.delete(oldest);
+            }
+            ecommerceQualityAssetCache.set(cacheKey, asset);
+            return asset;
+        })
+        .finally(() => {
+            ecommerceQualityInflight.delete(cacheKey);
+        });
+    ecommerceQualityInflight.set(cacheKey, request);
+    return request;
+}
 type ComposerPanel = "platform" | "material";
 /** Short knowledge rules from a direction's planning context (titles/content, max 12, 120 chars each). */
 function commerceKnowledgeRules(context: unknown): string {
@@ -145,6 +188,28 @@ function ratioPreview(value: string) {
     return { width: Math.max(9, Math.round(ratio >= 1 ? 22 : 22 * ratio)), height: Math.max(9, Math.round(ratio >= 1 ? 22 / ratio : 22)) };
 }
 const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : "操作失败，请稍后重试");
+function safeSessionStorageGet(key: string): string | null {
+    try {
+        return sessionStorage.getItem(key);
+    } catch {
+        return null;
+    }
+}
+function safeSessionStorageSet(key: string, value: string): boolean {
+    try {
+        sessionStorage.setItem(key, value);
+        return true;
+    } catch {
+        return false;
+    }
+}
+function safeSessionStorageRemove(key: string): void {
+    try {
+        sessionStorage.removeItem(key);
+    } catch {
+        // 浏览器隐私模式或配额受限时忽略回执清理异常。
+    }
+}
 const mergeTaskAssets = (incoming: GenerationTask, previous?: GenerationTask): GenerationTask => ({
     ...incoming,
     outputs: incoming.outputs?.map((output) => ({ ...output, materializedAssetId: output.materializedAssetId || previous?.outputs?.find((item) => item.outputIndex === output.outputIndex)?.materializedAssetId })) || previous?.outputs,
@@ -175,6 +240,8 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     const [, refreshSession] = useState(0);
     const [restoreVersion, setRestoreVersion] = useState(0);
     const sessionRef = useRef(session);
+    const workspaceWriterSourceRef = useRef("");
+    if (!workspaceWriterSourceRef.current) workspaceWriterSourceRef.current = createClientUUID();
     const mounted = useRef(false);
     const hydrated = useRef(false);
     const [restoring, setRestoring] = useState(true);
@@ -597,7 +664,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setPlan(nextPlan);
             setTasks({});
             setSubmittedDraft(restoreSubmittedCommerceRequest(saved, nextPlan, useCache ? compatibleCache.submittedDraft : undefined));
-            const submittedFingerprint = saved && sessionStorage.getItem(`ecommerce-composer-submitted:${scope}:${saved.id}`);
+            const submittedFingerprint = saved && safeSessionStorageGet(`ecommerce-composer-submitted:${scope}:${saved.id}`);
             if (submittedFingerprint && submittedFingerprint === composerFingerprint(nextDraft)) clearSubmittedComposer(nextDraft, true);
             else {
                 setComposerHiddenRefs(new Set());
@@ -635,22 +702,38 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
 
     useEffect(() => {
         if (!hydrated.current || restoring || !isCurrent(session)) return;
-        void writeEcommerceWorkspace(scope, { sessionId: session.id, project, draft, plan, creationMode, autoGenerate, submittedDraft }).catch(() => {
+        void writeEcommerceWorkspace(scope, { sessionId: session.id, project, draft, plan, creationMode, autoGenerate, submittedDraft }, { source: workspaceWriterSourceRef.current, debounceMs: WORKSPACE_WRITE_DEBOUNCE_MS, skipClone: true }).catch(() => {
             if (isCurrent(session)) setCacheError("本机草稿缓存失败，请点击保存草稿；已提交任务仍在服务端运行");
         });
     }, [scope, session, project, draft, plan, creationMode, autoGenerate, submittedDraft, restoring]);
+    useEffect(() => {
+        const flush = () => {
+            void flushEcommerceWorkspace(scope).catch(() => undefined);
+        };
+        window.addEventListener("beforeunload", flush);
+        window.addEventListener("pagehide", flush);
+        return () => {
+            window.removeEventListener("beforeunload", flush);
+            window.removeEventListener("pagehide", flush);
+            flush();
+        };
+    }, [scope]);
     useEffect(
         () =>
-            subscribeEcommerceWorkspace(scope, () => {
+            subscribeEcommerceWorkspace(scope, (event) => {
+                // 抑制本实例自身写入触发的回流重渲染，避免每次按键双倍渲染与双倍 structuredClone。
+                if (event?.source && event.source === workspaceWriterSourceRef.current) return;
                 if (isCurrent(session)) refreshSession((value) => value + 1);
-                const cached = peekEcommerceWorkspace(scope);
+                const meta = peekEcommerceWorkspaceMeta(scope);
                 if (
-                    !cached?.project ||
+                    !meta?.projectId ||
                     !isCurrent(session) ||
-                    cached.sessionId !== session.id ||
-                    (cached.project.revision <= (projectRef.current?.revision || 0) && cached.draft.planningTaskId === draftRef.current.planningTaskId && cached.draft.directionsTaskId === draftRef.current.directionsTaskId)
+                    meta.sessionId !== session.id ||
+                    (meta.projectRevision <= (projectRef.current?.revision || 0) && meta.planningTaskId === draftRef.current.planningTaskId && meta.directionsTaskId === draftRef.current.directionsTaskId)
                 )
                     return;
+                const cached = peekEcommerceWorkspace(scope);
+                if (!cached?.project) return;
                 if (cached.draft.planningTaskId && !draftRef.current.planningTaskId) autoStartRef.current = cached.draft.planningTaskId === autoStartTaskRef.current;
                 session.adopt(cached.project);
                 projectRef.current = session.project;
@@ -691,10 +774,11 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     useEffect(() => {
         for (const image of plan?.images || []) {
             const assetId = image.taskId ? tasks[image.taskId]?.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId : undefined;
-            if (!assetId || inspectedAssets.current.has(assetId)) continue;
-            inspectedAssets.current.add(assetId);
-            void getRemoteAsset(assetId)
-                .then(({ asset }) => {
+            const inspectKey = assetId ? `${assetId}:${image.ratio}` : "";
+            if (!assetId || inspectedAssets.current.has(inspectKey)) continue;
+            inspectedAssets.current.add(inspectKey);
+            void getCachedEcommerceAsset(scope, assetId)
+                .then((asset) => {
                     const issues = inspectCommerceImageAsset(asset, image.ratio);
                     if (isCurrent(session)) setQualityIssues((current) => ({ ...current, [assetId]: issues }));
                 })
@@ -702,7 +786,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                     if (isCurrent(session)) setQualityIssues((current) => ({ ...current, [assetId]: ["文件技术检查暂不可用"] }));
                 });
         }
-    }, [plan, tasks, session]);
+    }, [plan, tasks, session, scope]);
 
     const save = useCallback(
         async (nextDraft: EcommerceDraft, nextPlan: EcommercePlan | null, owner = session, options?: { advanceRound?: boolean }) => {
@@ -717,10 +801,14 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             if (rounds && options?.advanceRound && saved.id) {
                 void loadHistoryPage(saved.id, 0).catch(() => undefined);
             }
-            const cached = peekEcommerceWorkspace(scope);
+            const cached = peekEcommerceWorkspaceMeta(scope);
             if (cached?.sessionId === owner.id || isCurrent(owner)) {
                 setEcommerceActiveProject(scope, saved.id);
-                void writeEcommerceWorkspace(scope, { sessionId: owner.id, project: saved, draft: nextDraft, plan: nextPlan, creationMode: cached?.creationMode || creationMode, autoGenerate: cached?.autoGenerate ?? autoGenerate }).catch(() => {
+                void writeEcommerceWorkspace(
+                    scope,
+                    { sessionId: owner.id, project: saved, draft: nextDraft, plan: nextPlan, creationMode: cached?.creationMode || creationMode, autoGenerate: cached?.autoGenerate ?? autoGenerate },
+                    { source: isCurrent(owner) ? workspaceWriterSourceRef.current : undefined },
+                ).catch(() => {
                     if (isCurrent(owner)) setCacheError("服务端已保存，本机草稿缓存失败");
                 });
             }
@@ -762,7 +850,9 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setPlanningSaveError(false);
             autoStartRef.current = false;
             setEcommerceActiveProject(scope, saved.id);
-            await writeEcommerceWorkspace(scope, { sessionId: owner.id, project: saved, draft: nextDraft, plan: previousPlan, creationMode, autoGenerate }).catch(() => setCacheError("服务端已保存，本机草稿缓存失败"));
+            await writeEcommerceWorkspace(scope, { sessionId: owner.id, project: saved, draft: nextDraft, plan: previousPlan, creationMode, autoGenerate }, { source: isCurrent(owner) ? workspaceWriterSourceRef.current : undefined }).catch(() =>
+                setCacheError("服务端已保存，本机草稿缓存失败"),
+            );
             if (!isCurrent(owner)) return;
             const params = new URLSearchParams({ project: saved.id });
             if (sourceCanvasId) params.set("canvas", sourceCanvasId);
@@ -1041,7 +1131,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         if (!restoringComposer) setSubmittedDraft(structuredClone(source));
         if (!restoringComposer && composerFingerprint(draftRef.current) !== composerFingerprint(source)) return;
         hideComposerInput(source);
-        if (projectRef.current?.id) sessionStorage.setItem(`ecommerce-composer-submitted:${scope}:${projectRef.current.id}`, composerFingerprint(source));
+        if (projectRef.current?.id) safeSessionStorageSet(`ecommerce-composer-submitted:${scope}:${projectRef.current.id}`, composerFingerprint(source));
     }
 
     const importImages = (source: CommerceImageTransfer, role: EcommerceReferenceRole = "primary") => {
@@ -1219,18 +1309,22 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             const task = await createGenerationTask(input);
             const nextDraft = { ...snapshot, directionsTaskId: task.id };
             setEcommerceDirectionsReceipt(scope, destination.id, task.id);
-            if (!followup) sessionStorage.setItem(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(snapshot));
-            const cached = peekEcommerceWorkspace(scope);
-            if (cached?.project?.id === destination.id || cached?.sessionId === owner.id || isCurrent(owner)) {
-                await writeEcommerceWorkspace(scope, {
-                    sessionId: cached?.project?.id === destination.id ? cached.sessionId : owner.id,
-                    project: destination,
-                    draft: nextDraft,
-                    plan: existingPlan,
-                    creationMode,
-                    autoGenerate,
-                    submittedDraft: snapshot,
-                }).catch(() => {
+            if (!followup) safeSessionStorageSet(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(snapshot));
+            const cached = peekEcommerceWorkspaceMeta(scope);
+            if (cached?.projectId === destination.id || cached?.sessionId === owner.id || isCurrent(owner)) {
+                await writeEcommerceWorkspace(
+                    scope,
+                    {
+                        sessionId: cached?.projectId === destination.id ? cached.sessionId : owner.id,
+                        project: destination,
+                        draft: nextDraft,
+                        plan: existingPlan,
+                        creationMode,
+                        autoGenerate,
+                        submittedDraft: snapshot,
+                    },
+                    { source: isCurrent(owner) ? workspaceWriterSourceRef.current : undefined },
+                ).catch(() => {
                     if (isCurrent(owner)) setCacheError("本机缓存失败，服务端任务回执已保留");
                 });
             }
@@ -1427,13 +1521,15 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             autoStartTaskRef.current = autoStartRef.current ? task.id : "";
             const nextDraft = { ...resolvedDraft, planningTaskId: task.id };
             setEcommercePlanningReceipt(scope, destination.id, task.id);
-            sessionStorage.setItem(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(resolvedDraft));
-            if (peekEcommerceWorkspace(scope)?.sessionId === owner.id || isCurrent(owner)) {
-                void writeEcommerceWorkspace(scope, { sessionId: owner.id, project: destination, draft: nextDraft, plan: previousPlan, creationMode: "ai", autoGenerate: Boolean(selectedDirection) || autoGenerate, submittedDraft: resolvedDraft }).catch(
-                    () => {
-                        if (isCurrent(owner)) setCacheError("本机缓存失败，任务回执已保留，请保存草稿");
-                    },
-                );
+            safeSessionStorageSet(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(resolvedDraft));
+            if (peekEcommerceWorkspaceMeta(scope)?.sessionId === owner.id || isCurrent(owner)) {
+                void writeEcommerceWorkspace(
+                    scope,
+                    { sessionId: owner.id, project: destination, draft: nextDraft, plan: previousPlan, creationMode: "ai", autoGenerate: Boolean(selectedDirection) || autoGenerate, submittedDraft: resolvedDraft },
+                    { source: isCurrent(owner) ? workspaceWriterSourceRef.current : undefined },
+                ).catch(() => {
+                    if (isCurrent(owner)) setCacheError("本机缓存失败，任务回执已保留，请保存草稿");
+                });
             }
             await save(nextDraft, previousPlan, owner);
             if (isCurrent(owner)) {
@@ -1535,7 +1631,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                     const channel = resolveModelChannel(config, image.imageModel);
                     const logicalModelId = logicalModelIDForConfig({ ...config, model: image.imageModel });
                     const receiptKey = `ecommerce-task:${scope}:${destination.id}:${image.id}`;
-                    const previousTaskId = sessionStorage.getItem(receiptKey);
+                    const previousTaskId = safeSessionStorageGet(receiptKey);
                     const task = previousTaskId
                         ? await queryGenerationTask(previousTaskId)
                         : await submitCommerceTaskWhenSlotAvailable({
@@ -1568,12 +1664,12 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                                   });
                               },
                           });
-                    sessionStorage.setItem(receiptKey, task.id);
+                    safeSessionStorageSet(receiptKey, task.id);
                     submittedThisRun.push(task.id);
-                    if (alreadySubmitting && index === 0) sessionStorage.setItem(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(selectedDraft));
+                    if (alreadySubmitting && index === 0) safeSessionStorageSet(`ecommerce-composer-submitted:${scope}:${destination.id}`, composerFingerprint(selectedDraft));
                     currentPlan = { ...currentPlan, images: currentPlan.images.map((entry, entryIndex) => (entryIndex === index ? { ...entry, taskId: task.id } : entry)) };
                     await save(selectedDraft, currentPlan, owner);
-                    sessionStorage.removeItem(receiptKey);
+                    safeSessionStorageRemove(receiptKey);
                     if (isCurrent(owner)) {
                         setPlan(currentPlan);
                         setTasks((existing) => ({ ...existing, [task.id]: task }));
@@ -1628,9 +1724,9 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 message.success("已重新开始保存，不会重新生成或扣费");
                 return;
             }
-            const priorId = sessionStorage.getItem(receiptKey);
+            const priorId = safeSessionStorageGet(receiptKey);
             const task = priorId ? await queryGenerationTask(priorId) : await retryGenerationTask(image.taskId);
-            sessionStorage.setItem(receiptKey, task.id);
+            safeSessionStorageSet(receiptKey, task.id);
             if (isCurrent(session)) setTasks((current) => ({ ...current, [task.id]: task }));
             const target = image.roundId ? await ensureRoundTarget(image.id) : null;
             if (image.roundId && !target) throw new Error("历史轮次已更新，请刷新后重试");
@@ -1646,7 +1742,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                     updateCommerceCanvasImage(plan, image.id, (entry) => ({ ...entry, taskId: task.id })),
                 );
             }
-            sessionStorage.removeItem(receiptKey);
+            safeSessionStorageRemove(receiptKey);
             if (!isCurrent(session)) return;
             setPlan(updateCommerceCanvasImage(plan, image.id, (entry) => ({ ...entry, taskId: task.id })));
             message.success("重试任务已提交");
@@ -1679,15 +1775,15 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         type EditReceipt = { projectId: string; signature: string; taskId?: string; submitting?: boolean };
         let receipt: EditReceipt | null = null;
         try {
-            const rawReceipt = sessionStorage.getItem(receiptKey);
+            const rawReceipt = safeSessionStorageGet(receiptKey);
             const parsed = rawReceipt ? (JSON.parse(rawReceipt) as unknown) : null;
             if (parsed && typeof parsed === "object" && typeof (parsed as EditReceipt).projectId === "string" && typeof (parsed as EditReceipt).signature === "string") {
                 receipt = parsed as EditReceipt;
             } else if (rawReceipt) {
-                sessionStorage.removeItem(receiptKey);
+                safeSessionStorageRemove(receiptKey);
             }
         } catch {
-            sessionStorage.removeItem(receiptKey);
+            safeSessionStorageRemove(receiptKey);
         }
         if (receipt && (receipt.signature !== signature || (receipt.submitting && !receipt.taskId))) throw new Error("上次提交的回执尚未确认，请先查看创作历史，避免重复扣费");
         if (!session.beginSubmission()) throw new Error("上一项操作仍在提交，请稍候");
@@ -1704,8 +1800,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             if (!target && (!activePlan || !commerceCanvasImages(activePlan).some((image) => image.id === edited.id))) throw new Error("当前图片已从画布移除，请刷新后查看任务历史");
             receipt ||= { projectId: destination.id, signature };
             receipt.submitting = true;
-            sessionStorage.setItem(receiptKey, JSON.stringify(receipt));
-            wroteSubmittingReceipt = true;
+            wroteSubmittingReceipt = safeSessionStorageSet(receiptKey, JSON.stringify(receipt));
             const logicalModelId = logicalModelIDForConfig({ ...config, model: edited.imageModel });
             // An unedited regeneration asks for a new take; otherwise the same prompt returns the same picture.
             const variation = originalImage.prompt === edited.prompt ? `\n\n${commerceRegenerationVariation(source, edited)}` : "";
@@ -1723,7 +1818,11 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             taskRequestDispatched = true;
             const task = receipt.taskId ? await queryGenerationTask(receipt.taskId) : await createWorkbenchTask(taskPayload!);
             receipt.taskId = task.id;
-            sessionStorage.setItem(receiptKey, JSON.stringify(receipt));
+            if (!safeSessionStorageSet(receiptKey, JSON.stringify(receipt)) && wroteSubmittingReceipt) {
+                // 配额满导致无法写入 taskId 时移除未带 taskId 的 submitting 回执，避免后续流程被永久阻塞。
+                safeSessionStorageRemove(receiptKey);
+                wroteSubmittingReceipt = false;
+            }
             const updatedImage = { ...edited, taskId: task.id, sourceDraft: originalImage.sourceDraft };
             if (target) {
                 // Historical rounds are patched in place; the active plan and
@@ -1747,12 +1846,12 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setTasks((current) => ({ ...current, [task.id]: task }));
             setEcommerceActiveProject(scope, destination.id);
             navigate(`/ecommerce?project=${encodeURIComponent(destination.id)}`, { replace: true });
-            sessionStorage.removeItem(receiptKey);
+            safeSessionStorageRemove(receiptKey);
             setStage(target ? "已为这轮历史图片提交新任务，历史轮次参数保持不变" : "已在当前项目提交这张图片的新任务，原作品仍保留在资产库与任务历史中");
         } catch (cause) {
             const deterministicReject = cause instanceof ApiError && cause.status !== undefined && DETERMINISTIC_REJECT_STATUSES.has(cause.status);
             if (wroteSubmittingReceipt && !receipt?.taskId && (!taskRequestDispatched || deterministicReject)) {
-                sessionStorage.removeItem(receiptKey);
+                safeSessionStorageRemove(receiptKey);
             }
             throw cause;
         } finally {
@@ -2466,6 +2565,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                     />
                 </div>
                 <EcommerceOutputGallery
+                    projectId={project?.id ?? null}
                     config={config}
                     draft={project ? projectDraft(project) : draft}
                     plan={plan}

@@ -4,11 +4,9 @@ package app
 
 import (
 	"context"
-	"errors"
 	stdlog "log"
 	"time"
 
-	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/protocol"
 )
@@ -68,9 +66,9 @@ func (s *Service) LogAPICall(log model.ApiCallLog) error {
 	if err != nil {
 		return err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	usage, err := s.repo.UserStorageUsage(log.UserID)
+	unlock := s.lockUserStorage(log.UserID)
+	defer unlock()
+	usage, err := s.repo.UserTaskStorageUsage(log.UserID)
 	if err != nil {
 		return err
 	}
@@ -91,42 +89,7 @@ func (s *Service) mergeAsyncMediaAPICallLog(log model.ApiCallLog) (bool, error) 
 	if log.TaskID == "" && log.ProviderRequestID == "" {
 		return false, nil
 	}
-	root, err := s.repo.AsyncMediaAPICallRoot(log)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	root.PollCount++
-	if log.ProviderStatus != "" {
-		root.ProviderStatus = log.ProviderStatus
-	}
-	startedAt := root.StartedAt
-	if startedAt.IsZero() {
-		startedAt = root.CreatedAt.Add(-time.Duration(root.DurationMs) * time.Millisecond)
-		root.StartedAt = startedAt
-	}
-	root.DurationMs = max(root.DurationMs, log.CreatedAt.Sub(startedAt).Milliseconds())
-	root.StatusCode = log.StatusCode
-	root.ConcurrencyLimit = log.ConcurrencyLimit
-	if log.Status == model.ApiCallStatusFailed {
-		root.Status = log.Status
-		root.ErrorCode = log.ErrorCode
-		root.Error = log.Error
-	} else {
-		root.Status = model.ApiCallStatusSucceeded
-		root.ErrorCode = ""
-		root.Error = ""
-	}
-	if log.UsageAvailable {
-		root.UsageAvailable = true
-		root.InputTokens = log.InputTokens
-		root.OutputTokens = log.OutputTokens
-		root.CachedTokens = log.CachedTokens
-		root.CacheWriteTokens = log.CacheWriteTokens
-	}
-	return true, s.repo.Save(root)
+	return s.repo.MergeAsyncMediaAPICallRoot(log)
 }
 
 // recordProviderTaskTerminalFailure 把适配器解析出的失败/取消终态写到本次上游任务的 create 根日志。
@@ -147,34 +110,11 @@ func recordProviderTaskTerminalFailure(ctx context.Context, failure providerTask
 }
 
 func (s *Service) markAPICallRootTerminalFailure(probe model.ApiCallLog, failure providerTaskTerminalError) error {
-	root, err := s.repo.AsyncMediaAPICallRoot(probe)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		// 没有根日志时由任务收尾的 ensureFailedProviderAttemptLogged 补一条失败记录。
-		return nil
-	}
-	if err != nil {
-		return err
-	}
 	code := "task_failed"
 	if failure.Status == protocol.StatusCancelled {
 		code = "task_cancelled"
 	}
-	changed := root.Status != model.ApiCallStatusFailed
-	root.Status = model.ApiCallStatusFailed
-	// 日志侧已识别出失败时保留它记下的上游错误码和原文，只补缺失字段。
-	if root.ErrorCode == "" {
-		root.ErrorCode, changed = code, true
-	}
-	if root.Error == "" {
-		root.Error, changed = truncateRunes(failure.Message, 2_000), true
-	}
-	if root.ProviderStatus == "" {
-		root.ProviderStatus, changed = string(failure.Status), true
-	}
-	if !changed {
-		return nil
-	}
-	return s.repo.Save(root)
+	return s.repo.MarkAPICallRootTerminalFailure(probe, code, truncateRunes(failure.Message, 2_000), string(failure.Status))
 }
 
 func (s *Service) APICallLogs(actor *model.User, limit int) ([]model.ApiCallLog, error) {

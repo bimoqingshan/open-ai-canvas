@@ -1,6 +1,6 @@
 import { nanoid } from "nanoid";
-import { Color, Euler, Quaternion } from "three";
 
+import { eulerXYZToQuaternion, PrevisColor, quaternionToEulerXYZ, slerpQuaternion } from "@/lib/canvas/previs/previs-math";
 import { resolvePrevisCatalogProp, resolvePrevisPropParams } from "@/lib/canvas/previs/previs-prop-catalog";
 
 import type {
@@ -304,10 +304,10 @@ export function interpolatePrevisTransform(base: PrevisTransform, keyframes: Pre
     const next = keyframes.find((item) => item.time >= time) || keyframes[keyframes.length - 1];
     if (previous.id === next.id) return previous.transform;
     const progress = resolvePrevisKeyframeProgress((time - previous.time) / Math.max(next.time - previous.time, PREVIS_KEYFRAME_EPSILON), previous.easing);
-    const rotation = new Quaternion().setFromEuler(new Euler(...previous.transform.rotation)).slerp(new Quaternion().setFromEuler(new Euler(...next.transform.rotation)), progress);
+    const rotation = slerpQuaternion(eulerXYZToQuaternion(...previous.transform.rotation), eulerXYZToQuaternion(...next.transform.rotation), progress);
     return {
         position: lerpVec3(previous.transform.position, next.transform.position, progress),
-        rotation: new Euler().setFromQuaternion(rotation).toArray().slice(0, 3) as PrevisVec3,
+        rotation: quaternionToEulerXYZ(rotation),
         scale: lerpVec3(previous.transform.scale, next.transform.scale, progress),
     };
 }
@@ -329,7 +329,7 @@ export function interpolatePrevisBoneRotation(base: PrevisQuat, keyframes: Previ
     const next = keyframes.find((item) => item.time >= time) || keyframes[keyframes.length - 1];
     if (previous.id === next.id) return previous.rotation;
     const progress = resolvePrevisKeyframeProgress((time - previous.time) / Math.max(next.time - previous.time, PREVIS_KEYFRAME_EPSILON), previous.easing);
-    return new Quaternion(...previous.rotation).slerp(new Quaternion(...next.rotation), progress).toArray() as PrevisQuat;
+    return slerpQuaternion(previous.rotation, next.rotation, progress);
 }
 
 export function previsBoneLabel(bone: string) {
@@ -466,7 +466,7 @@ export function previsPoseBoneDeltas(pose: PrevisPose): Partial<Record<PrevisHum
 
 export function previsColorLabel(value: string) {
     const hsl = { h: 0, s: 0, l: 0 };
-    new Color(value).getHSL(hsl);
+    new PrevisColor(value).getHSL(hsl);
     if (hsl.l >= 0.86 && hsl.s <= 0.2) return "白色";
     if (hsl.l <= 0.18) return "黑色";
     if (hsl.s <= 0.16) return hsl.l >= 0.52 ? "浅灰色" : "深灰色";
@@ -482,7 +482,7 @@ export function previsColorLabel(value: string) {
 }
 
 function poseQuaternion(x: number, y: number, z: number): PrevisQuat {
-    return new Quaternion().setFromEuler(new Euler(x, y, z)).toArray() as PrevisQuat;
+    return eulerXYZToQuaternion(x, y, z);
 }
 
 function lerpVec3(from: PrevisVec3, to: PrevisVec3, progress: number): PrevisVec3 {

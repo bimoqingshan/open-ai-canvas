@@ -398,6 +398,10 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		fail(c, http.StatusBadRequest, err)
 		return
 	}
+	if err := validateProxyJSONParams(c.GetHeader("Content-Type"), body); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
 	modelName := proxyRequestModelForPath(path, c.GetHeader("Content-Type"), body)
 	if modelName == "" && c.Request.Method == http.MethodGet && path == "/agnesapi" {
 		modelName = strings.TrimSpace(c.Query("model_name"))
@@ -484,7 +488,8 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	}
 	defer releaseChannel()
 	if c.Request.Method == http.MethodPost {
-		order, err := svc.ReserveProxyBillingWithBody(user.ID, channel.ID, strings.TrimPrefix(modelName, "models/"), capability, c.GetHeader("X-Canvas-Scene"), c.GetHeader("X-Idempotency-Key"), proxyRequestVideoSeconds(c.GetHeader("Content-Type"), body), body)
+		contentType := c.GetHeader("Content-Type")
+		order, err := svc.ReserveProxyBillingWithBody(user.ID, channel.ID, strings.TrimPrefix(modelName, "models/"), capability, c.GetHeader("X-Canvas-Scene"), c.GetHeader("X-Idempotency-Key"), proxyRequestVideoSeconds(contentType, body), body, contentType)
 		if err != nil {
 			failService(c, err)
 			return
@@ -548,7 +553,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	}
 	if err != nil {
 		status = model.ApiCallStatusFailed
-		errorText = err.Error()
+		errorText = service.RedactURLError(err)
 		markSystemProxyBillingUncertain(svc, billingOrderID, "系统渠道连接中断，费用状态待核对")
 		logAttempt(nil)
 		fail(c, http.StatusBadGateway, errors.New("系统渠道连接失败"))

@@ -321,11 +321,15 @@ function flushCanvasPersistenceJournal(scope?: string) {
 }
 
 if (typeof window !== "undefined") {
-    const flushAllJournals = () => flushCanvasPersistenceJournal();
-    window.addEventListener("pagehide", flushAllJournals);
+    const flushOnPageLeave = () => {
+        flushCanvasPersistenceJournal();
+        // 大画布（>450KB）超出 localStorage journal 上限，离开页面前必须立即触发 IndexedDB 落盘以免丢失 400ms 防抖内的编辑。
+        if (queuedCanvasPersists.size > 0) void flushCanvasStorePersistence().catch(() => undefined);
+    };
+    window.addEventListener("pagehide", flushOnPageLeave);
     if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", () => {
-            if (document.visibilityState === "hidden") flushAllJournals();
+            if (document.visibilityState === "hidden") flushOnPageLeave();
         });
     }
 }
@@ -360,25 +364,31 @@ async function preserveLocalRebaseConflicts(scope: string, projects: CanvasProje
     }
 }
 
-function setCanvasLocalPersistenceProgress(projects: CanvasProject[], patch: Partial<SyncProjectProgress>) {
+function setCanvasLocalPersistenceProgress(projects: CanvasProject[], buildPatch: (current?: SyncProjectProgress) => Partial<SyncProjectProgress>) {
     const progress = useSyncProgressStore.getState();
     for (const project of projects) {
         const current = progress.syncingProjects[project.id];
-        progress.setProjectProgress(project.id, { projectId: project.id, ...(current ? {} : { phase: "local" as const }), ...patch });
+        progress.setProjectProgress(project.id, { projectId: project.id, ...(current ? {} : { phase: "local" as const }), ...buildPatch(current) });
     }
 }
 
 function markCanvasLocalPersistencePending(projects: CanvasProject[], error?: string) {
-    setCanvasLocalPersistenceProgress(projects, {
+    setCanvasLocalPersistenceProgress(projects, (current) => ({
         localPhase: error ? "error" : "pending",
         localError: error,
-        errorKind: error ? "local" : undefined,
+        ...(error ? (!current?.errorKind || current.errorKind === "local" ? { errorKind: "local" as const } : {}) : current?.errorKind === "local" ? { errorKind: undefined } : {}),
         pendingWrites: 1,
-    });
+    }));
 }
 
 function markCanvasLocalPersistenceSaved(projects: CanvasProject[], savedAt: string) {
-    setCanvasLocalPersistenceProgress(projects, { localPhase: "saved", localSavedAt: savedAt, localError: undefined, errorKind: undefined, pendingWrites: 0 });
+    setCanvasLocalPersistenceProgress(projects, (current) => ({
+        localPhase: "saved",
+        localSavedAt: savedAt,
+        localError: undefined,
+        ...(current?.errorKind === "local" ? { errorKind: undefined } : {}),
+        pendingWrites: 0,
+    }));
 }
 
 function recordCanvasNodePersistenceCounts(before: CanvasProject[], after: CanvasProject[]) {
@@ -518,8 +528,10 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const savedDocument = { ...rebased.document, savedAt, journalTokens: { ...durable.journalTokens, [canvasJournalWriterId]: queued.token } };
         await storage.setItem(queued.name, serializeCanvasStorageDocument(savedDocument));
         committed = savedDocument;
-        clearCanvasJournalTimer(scope);
-        pendingCanvasJournals.delete(scope);
+        if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
+            clearCanvasJournalTimer(scope);
+            pendingCanvasJournals.delete(scope);
+        }
         clearCanvasPersistenceJournal(scope, queued.token);
         recordCanvasNodePersistenceCounts(durable.state.projects, savedDocument.state.projects);
         recordCanvasNodePersistenceCounts(queued.state.projects, savedDocument.state.projects);
@@ -924,6 +936,11 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
         canvasMemoryStates.delete(scope);
         observedCanvasPersists.delete(scope);
         queuedCanvasPersists.delete(scope);
+        failedCanvasJournalRecoveries.delete(scope);
+        const attemptPrefix = `${scope}\0`;
+        for (const key of [...pendingCanvasGenerationAttempts.keys()]) {
+            if (key === scope || key.startsWith(attemptPrefix)) pendingCanvasGenerationAttempts.delete(key);
+        }
         return;
     }
     for (const key of [...canvasJournalTimers.keys()]) clearCanvasJournalTimer(key);
@@ -932,6 +949,8 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
     canvasMemoryStates.clear();
     observedCanvasPersists.clear();
     queuedCanvasPersists.clear();
+    failedCanvasJournalRecoveries.clear();
+    pendingCanvasGenerationAttempts.clear();
 }
 
 export async function flushCanvasStorePersistence() {

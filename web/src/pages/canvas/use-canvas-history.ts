@@ -150,12 +150,13 @@ export function useCanvasHistory({
             setSelectedNodeIds(new Set());
             setSelectedConnectionId(null);
             setContextMenu(null);
+            setHistoryState({ canUndo: historyRef.current.past.length > 0, canRedo: historyRef.current.future.length > 0 });
             if (applyTimerRef.current) clearTimeout(applyTimerRef.current);
+            // 正常情况下提交后的 useEffect 会同步清理 applyingHistoryRef；此处仅作无状态差异时的兜底。
             applyTimerRef.current = setTimeout(() => {
                 applyingHistoryRef.current = false;
                 applyTimerRef.current = null;
-                setHistoryState({ canUndo: historyRef.current.past.length > 0, canRedo: historyRef.current.future.length > 0 });
-            });
+            }, 0);
         },
         [applyCanvasAppearance, clearCommitTimer, onApplyNodeHistory, setActiveChatId, setBackgroundMode, setChatSessions, setConnections, setContextMenu, setNodes, setSelectedConnectionId, setSelectedNodeIds, setShowImageInfo],
     );
@@ -182,20 +183,52 @@ export function useCanvasHistory({
     }, [applyHistorySnapshot, clearCommitTimer, createHistorySnapshot]);
 
     const redoCanvas = useCallback(() => {
+        // 仍有未落栈的新编辑（180ms 防抖内）时，重做栈已失效，不能覆盖刚做的新修改。
+        if (historyCommitTimerRef.current) {
+            if (historyRef.current.future.length) {
+                historyRef.current.future = [];
+                retainNodeHistory();
+                setHistoryState({ canUndo: historyRef.current.past.length > 0, canRedo: false });
+            }
+            return;
+        }
         const patch = historyRef.current.future.pop();
         const current = lastHistoryRef.current;
         if (!patch || !current) return;
         historyRef.current.past.push(patch);
         applyHistorySnapshot(applyCanvasHistoryPatch(current, patch, "after"));
-    }, [applyHistorySnapshot]);
+    }, [applyHistorySnapshot, retainNodeHistory]);
 
     const getHistoryCleanupContext = useCallback(() => ({ history: historyRef.current, lastHistory: lastHistoryRef.current }), []);
 
     useEffect(() => {
-        if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
+        if (!projectLoaded || historyPausedRef.current) return;
         const next = createHistorySnapshot();
         const previous = lastHistoryRef.current;
+        if (applyingHistoryRef.current) {
+            if (previous && snapshotsShareReferences(previous, next)) {
+                applyingHistoryRef.current = false;
+                if (applyTimerRef.current) {
+                    clearTimeout(applyTimerRef.current);
+                    applyTimerRef.current = null;
+                }
+                return;
+            }
+            // 在快照提交后立刻发生的新编辑：结束 applying 标记并正常记录此次新编辑。
+            applyingHistoryRef.current = false;
+            if (applyTimerRef.current) {
+                clearTimeout(applyTimerRef.current);
+                applyTimerRef.current = null;
+            }
+        }
         if (!previous || snapshotsShareReferences(previous, next)) return;
+
+        // 只要检测到新的本地分叉修改，立即清空 future 重做栈，防止 180ms 内按重做丢失新编辑。
+        if (historyRef.current.future.length > 0) {
+            historyRef.current.future = [];
+            retainNodeHistory();
+            setHistoryState((state) => (state.canRedo ? { ...state, canRedo: false } : state));
+        }
 
         clearCommitTimer();
         historyCommitTimerRef.current = setTimeout(() => {

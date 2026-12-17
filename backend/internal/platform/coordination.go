@@ -79,11 +79,15 @@ return count
 `)
 
 var acquireSlotScript = redis.NewScript(`
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end
-redis.call('ZADD', KEYS[1], ARGV[2], ARGV[4])
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local ttl_ms = tonumber(ARGV[1])
+local expires_ms = now_ms + ttl_ms
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now_ms)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], expires_ms, ARGV[3])
 local latest = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-redis.call('PEXPIRE', KEYS[1], math.max(tonumber(ARGV[5]), tonumber(latest[2]) - tonumber(ARGV[1]) + 60000))
+redis.call('PEXPIRE', KEYS[1], math.max(tonumber(ARGV[4]), tonumber(latest[2]) - now_ms + 60000))
 return 1
 `)
 
@@ -178,6 +182,39 @@ func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window t
 	return true, nil
 }
 
+var hasActiveSlotScript = redis.NewScript(`
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now_ms)
+return redis.call('ZCARD', KEYS[1])
+`)
+
+func (c *Coordinator) HasActiveSlot(ctx context.Context, scope string) (bool, error) {
+	if c == nil || scope == "" {
+		return false, nil
+	}
+	if c.redis == nil {
+		c.localMu.Lock()
+		defer c.localMu.Unlock()
+		now := time.Now()
+		slots := c.localSlots[scope]
+		for token, expiresAt := range slots {
+			if !expiresAt.After(now) {
+				delete(slots, token)
+			}
+		}
+		return len(slots) > 0, nil
+	}
+	key := "canvas:slots:" + scope
+	ctx, cancel := context.WithTimeout(ctx, CoordinationTimeout)
+	defer cancel()
+	count, err := hasActiveSlotScript.Run(ctx, c.redis, []string{key}).Int64()
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (c *Coordinator) Acquire(ctx context.Context, scope string, limit int, ttl time.Duration) (func(), bool, error) {
 	lease, acquired, err := c.AcquireLease(ctx, scope, limit, ttl)
 	if err != nil || !acquired {
@@ -215,12 +252,11 @@ func (c *Coordinator) AcquireLease(ctx context.Context, scope string, limit int,
 		c.localMu.Unlock()
 		return lease, true, nil
 	}
-	// 有过期分数的有序集合避免实例崩溃后永久占槽，业务数据库仍保存任务与账本真相。
+	// 使用 Redis 服务端 TIME 作为统一时钟源，消除多实例节点间时钟偏移导致的槽位过早过期或误拒。
 	key := "canvas:slots:" + scope
 	ctx, cancel := context.WithTimeout(ctx, CoordinationTimeout)
 	defer cancel()
-	now := time.Now()
-	ok, err := acquireSlotScript.Run(ctx, c.redis, []string{key}, now.UnixMilli(), now.Add(ttl).UnixMilli(), limit, lease.token, (ttl + time.Minute).Milliseconds()).Int()
+	ok, err := acquireSlotScript.Run(ctx, c.redis, []string{key}, ttl.Milliseconds(), limit, lease.token, (ttl + time.Minute).Milliseconds()).Int()
 	if err != nil || ok != 1 {
 		return nil, false, err
 	}
@@ -238,11 +274,14 @@ type SlotLease struct {
 }
 
 var renewSlotScript = redis.NewScript(`
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local expires = redis.call('ZSCORE', KEYS[1], ARGV[1])
-if not expires or tonumber(expires) <= tonumber(ARGV[2]) then return 0 end
-redis.call('ZADD', KEYS[1], 'XX', ARGV[3], ARGV[1])
+if not expires or tonumber(expires) <= now_ms then return 0 end
+local new_expires = now_ms + tonumber(ARGV[2])
+redis.call('ZADD', KEYS[1], 'XX', new_expires, ARGV[1])
 local latest = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-redis.call('PEXPIRE', KEYS[1], math.max(tonumber(ARGV[4]), tonumber(latest[2]) - tonumber(ARGV[2]) + 60000))
+redis.call('PEXPIRE', KEYS[1], math.max(tonumber(ARGV[3]), tonumber(latest[2]) - now_ms + 60000))
 return 1
 `)
 
@@ -258,8 +297,8 @@ func (l *SlotLease) Renew(ctx context.Context) error {
 		return err
 	}
 	c := l.coordinator
-	now := time.Now()
 	if c.redis == nil {
+		now := time.Now()
 		c.localMu.Lock()
 		defer c.localMu.Unlock()
 		if !c.localSlots[l.scope][l.token].After(now) {
@@ -270,7 +309,7 @@ func (l *SlotLease) Renew(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, CoordinationTimeout)
 	defer cancel()
-	ok, err := renewSlotScript.Run(ctx, c.redis, []string{"canvas:slots:" + l.scope}, l.token, now.UnixMilli(), now.Add(l.ttl).UnixMilli(), (l.ttl + time.Minute).Milliseconds()).Int()
+	ok, err := renewSlotScript.Run(ctx, c.redis, []string{"canvas:slots:" + l.scope}, l.token, l.ttl.Milliseconds(), (l.ttl + time.Minute).Milliseconds()).Int()
 	if err != nil {
 		return err
 	}

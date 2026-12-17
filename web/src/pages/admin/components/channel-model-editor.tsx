@@ -4,7 +4,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { ModelDisplayNameInput } from "./model-display-name-input";
 import { AdminModal } from "@/pages/admin/ui/overlays";
 import { FlaskConical, Plus } from "lucide-react";
-import { ModelIconPicker } from "@/components/model-logo";
+import { ModelIconPicker } from "@/components/model-icon-picker";
 import { ModelIcon } from "@/components/model-picker";
 import { ModelProtocolBrowser } from "@/components/model-protocol-browser";
 import { MediaTransportFields } from "./media-transport-fields";

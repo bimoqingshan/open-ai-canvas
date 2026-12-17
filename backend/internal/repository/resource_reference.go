@@ -656,10 +656,58 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 	for _, feedback := range feedbacks {
 		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: FeedbackResourceReferenceKind, ID: feedback.ID, Title: feedback.Title, PrimaryJSON: feedback.Attachments})
 	}
+
+	if hasTableCached(r.db, &model.EcommerceAgentRun{}) {
+		var agentRuns []model.EcommerceAgentRun
+		if err := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID).Find(&agentRuns).Error; err != nil {
+			return snapshot, err
+		}
+		for _, run := range agentRuns {
+			if raw := strings.TrimSpace(run.CanvasJSON); raw != "" && raw != "{}" {
+				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商出图画布", ID: run.ID, Title: run.ProjectID, PrimaryJSON: raw})
+			}
+		}
+	}
+	if hasTableCached(r.db, &model.EcommerceAgentPage{}) && hasTableCached(r.db, &model.EcommerceAgentRun{}) {
+		type joinedAgentPage struct {
+			ID    string
+			Title string
+			URL   string
+		}
+		var agentPages []joinedAgentPage
+		if err := r.db.Table("ecommerce_agent_pages").
+			Select("ecommerce_agent_pages.id, ecommerce_agent_pages.title, ecommerce_agent_pages.url").
+			Joins("JOIN ecommerce_agent_runs ON ecommerce_agent_runs.id = ecommerce_agent_pages.run_id").
+			Where("ecommerce_agent_runs.user_id = ? AND ecommerce_agent_pages.url <> ?", userID, "").
+			Scan(&agentPages).Error; err != nil {
+			return snapshot, err
+		}
+		for _, page := range agentPages {
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商出图页面", ID: page.ID, Title: page.Title, PrimaryJSON: page.URL})
+		}
+	}
+	if hasTableCached(r.db, &model.EcommerceAgentCanvasVersion{}) {
+		var versions []model.EcommerceAgentCanvasVersion
+		if err := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID).Find(&versions).Error; err != nil {
+			return snapshot, err
+		}
+		for _, version := range versions {
+			if raw := strings.TrimSpace(version.CanvasJSON); raw != "" && raw != "{}" {
+				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "电商画布版本", ID: version.ID, Title: version.ProjectID, PrimaryJSON: raw})
+			}
+		}
+	}
 	return snapshot, nil
 }
 
 func (r *Repository) AssetBusinessReferences(userID string, assetID string) ([]ResourceDirectReference, error) {
+	return r.AssetBusinessReferencesBatch(userID, []string{assetID})
+}
+
+func (r *Repository) AssetBusinessReferencesBatch(userID string, assetIDs []string) ([]ResourceDirectReference, error) {
+	if len(assetIDs) == 0 {
+		return nil, nil
+	}
 	type projectReference struct {
 		ID    string
 		Title string
@@ -668,7 +716,7 @@ func (r *Repository) AssetBusinessReferences(userID string, assetID string) ([]R
 	if err := r.db.Table("project_asset_links").
 		Distinct("projects.id, projects.name AS title").
 		Joins("JOIN projects ON projects.id = project_asset_links.project_id").
-		Where("projects.user_id = ? AND project_asset_links.asset_id = ?", userID, assetID).
+		Where("projects.user_id = ? AND project_asset_links.asset_id IN ?", userID, assetIDs).
 		Scan(&projects).Error; err != nil {
 		return nil, err
 	}
@@ -678,7 +726,7 @@ func (r *Repository) AssetBusinessReferences(userID string, assetID string) ([]R
 		Joins("JOIN asset_versions ON asset_versions.id = shot_asset_references.asset_version_id").
 		Joins("JOIN shots ON shots.id = shot_asset_references.shot_id").
 		Joins("JOIN projects ON projects.id = shots.project_id").
-		Where("projects.user_id = ? AND asset_versions.asset_id = ?", userID, assetID).
+		Where("projects.user_id = ? AND asset_versions.asset_id IN ?", userID, assetIDs).
 		Scan(&shotProjects).Error; err != nil {
 		return nil, err
 	}
@@ -686,7 +734,7 @@ func (r *Repository) AssetBusinessReferences(userID string, assetID string) ([]R
 	if err := r.db.Table("project_asset_candidates").
 		Distinct("projects.id, projects.name AS title").
 		Joins("JOIN projects ON projects.id = project_asset_candidates.project_id").
-		Where("projects.user_id = ? AND project_asset_candidates.resolved_asset_id = ?", userID, assetID).
+		Where("projects.user_id = ? AND project_asset_candidates.resolved_asset_id IN ?", userID, assetIDs).
 		Scan(&candidateProjects).Error; err != nil {
 		return nil, err
 	}

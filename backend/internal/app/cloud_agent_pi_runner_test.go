@@ -1,8 +1,19 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	"yingce/backend/internal/platform"
 )
 
 func TestStartCloudAgentPiDoesNotRestartAnActiveRunner(t *testing.T) {
@@ -31,4 +42,219 @@ func TestResumeCloudAgentPiQueuesRestartWhileRunnerIsExiting(t *testing.T) {
 	if _, queued := s.piRunnerRestarts["run-a"]; !queued {
 		t.Fatal("resume request was dropped while the previous runner was still exiting")
 	}
+}
+
+func TestCloudAgentRunLeasePreventsDuplicateSessionAndReleases(t *testing.T) {
+	coord := platform.NewCoordinatorWithRedis(nil, "replica-a")
+	held, acquired, err := coord.AcquireLease(context.Background(), cloudAgentRunLeaseScope("run-leased"), 1, time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("setup lease acquire = (%v, %v), want acquired", acquired, err)
+	}
+	defer held.Release()
+
+	// repo is intentionally nil: if runCloudAgentPiSession did not stop on the
+	// held lease, loading the run from s.repo would panic or fail.
+	s := &Service{coordinator: coord}
+	if err := s.runCloudAgentPiSession(context.Background(), "user-a", "run-leased"); err != nil {
+		t.Fatalf("session under held lease returned error: %v", err)
+	}
+
+	// Releasing the lease allows another replica/session to acquire it cleanly.
+	held.Release()
+	next, acquired, err := s.acquireCloudAgentRunLease(context.Background(), "run-leased")
+	if err != nil || !acquired || next == nil {
+		t.Fatalf("re-acquire after release = (%v, %v, %v), want acquired", next, acquired, err)
+	}
+	next.Release()
+}
+
+func TestCloudAgentRunLeaseHeartbeatRenewsAndCancelsOnLoss(t *testing.T) {
+	coord := platform.NewCoordinatorWithRedis(nil, "replica-a")
+	lease, acquired, err := coord.AcquireLease(context.Background(), cloudAgentRunLeaseScope("run-hb"), 1, 180*time.Millisecond)
+	if err != nil || !acquired {
+		t.Fatalf("acquire = (%v, %v)", acquired, err)
+	}
+	defer lease.Release()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var lost atomic.Bool
+	lostCh := make(chan struct{}, 1)
+	stop := startCloudAgentRunLeaseHeartbeat(ctx, "run-hb", lease, 180*time.Millisecond, 40*time.Millisecond, func() {
+		lost.Store(true)
+		cancel()
+		select {
+		case lostCh <- struct{}{}:
+		default:
+		}
+	})
+	defer stop()
+
+	// Wait longer than the initial 180ms TTL: heartbeat renewals must keep the lease held.
+	time.Sleep(260 * time.Millisecond)
+	if lost.Load() {
+		t.Fatal("lease heartbeat unexpectedly reported loss while active")
+	}
+	if _, otherAcquired, otherErr := coord.AcquireLease(context.Background(), cloudAgentRunLeaseScope("run-hb"), 1, time.Minute); otherErr != nil || otherAcquired {
+		t.Fatalf("second replica acquired actively renewed lease: acquired=%v err=%v", otherAcquired, otherErr)
+	}
+
+	// Simulate lease loss (expired/evicted); heartbeat must detect and invoke onLost.
+	lease.Release()
+	select {
+	case <-lostCh:
+	case <-time.After(time.Second):
+		t.Fatal("heartbeat did not detect released/lost lease")
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("session ctx not cancelled on lease loss: %v", ctx.Err())
+	}
+}
+
+func TestHasActiveCloudAgentRunLeaseChecksRedisZCountAndFailsClosed(t *testing.T) {
+	// Minimal RESP server that answers ZCOUNT with a controllable response.
+	var mode atomic.Int32 // 1 = count 1, 0 = count 0, -1 = redis error
+	mode.Store(1)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, readErr := r.ReadString('\n')
+					if readErr != nil {
+						return
+					}
+					if !strings.HasPrefix(line, "*") {
+						return
+					}
+					argc, convErr := strconv.Atoi(strings.TrimSpace(line[1:]))
+					if convErr != nil {
+						return
+					}
+					args := make([]string, 0, argc)
+					for i := 0; i < argc; i++ {
+						lenLine, err := r.ReadString('\n')
+						if err != nil || !strings.HasPrefix(lenLine, "$") {
+							return
+						}
+						n, err := strconv.Atoi(strings.TrimSpace(lenLine[1:]))
+						if err != nil {
+							return
+						}
+						buf := make([]byte, n+2)
+						if _, err := io.ReadFull(r, buf); err != nil {
+							return
+						}
+						args = append(args, string(buf[:n]))
+					}
+					cmd := ""
+					if len(args) > 0 {
+						cmd = strings.ToUpper(args[0])
+					}
+					switch cmd {
+					case "HELLO":
+						_, _ = c.Write([]byte("-ERR unknown command 'HELLO'\r\n"))
+					case "CLIENT":
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "ZCOUNT", "EVALSHA", "EVAL":
+						switch mode.Load() {
+						case 1:
+							_, _ = c.Write([]byte(":1\r\n"))
+						case 0:
+							_, _ = c.Write([]byte(":0\r\n"))
+						default:
+							_, _ = c.Write([]byte("-ERR redis unavailable\r\n"))
+						}
+					default:
+						_, _ = c.Write([]byte("+OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	client := redis.NewClient(&redis.Options{
+		Addr:                  ln.Addr().String(),
+		MaxRetries:            -1,
+		ContextTimeoutEnabled: true,
+		Protocol:              2,
+	})
+	defer client.Close()
+
+	s := &Service{coordinator: platform.NewCoordinatorWithRedis(client, "replica-b")}
+	if !s.hasActiveCloudAgentRunLease(context.Background(), "run-1") {
+		t.Fatal("expected ZCOUNT=1 to report active distributed lease")
+	}
+	mode.Store(0)
+	if s.hasActiveCloudAgentRunLease(context.Background(), "run-1") {
+		t.Fatal("expected ZCOUNT=0 to report no active distributed lease")
+	}
+	mode.Store(-1)
+	if !s.hasActiveCloudAgentRunLease(context.Background(), "run-1") {
+		t.Fatal("expected Redis error to fail closed and treat lease as active")
+	}
+}
+
+func TestStopCloudAgentRunnersAndCloseContextRespectDeadline(t *testing.T) {
+	t.Run("cancels active runners and prevents restarts", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		s := &Service{piRunners: map[string]context.CancelFunc{"run-1": cancel}}
+		s.piRunnerWg.Add(1)
+		go func() {
+			defer s.piRunnerWg.Done()
+			<-ctx.Done()
+		}()
+
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Second)
+		defer stopCancel()
+		if err := s.StopCloudAgentRunners(stopCtx); err != nil {
+			t.Fatalf("StopCloudAgentRunners = %v, want nil", err)
+		}
+		if !s.piRunnersClosed {
+			t.Fatal("piRunnersClosed was not set")
+		}
+		// Subsequent start attempts after shutdown must be ignored.
+		s.startCloudAgentPi("user-a", "run-2")
+		if s.isCloudAgentPiRunnerActive("run-2") {
+			t.Fatal("startCloudAgentPi admitted a runner after StopCloudAgentRunners")
+		}
+	})
+
+	t.Run("bounded context does not block unboundedly on wedged runner", func(t *testing.T) {
+		unblock := make(chan struct{})
+		s := &Service{piRunners: map[string]context.CancelFunc{"run-stuck": func() {}}}
+		s.piRunnerWg.Add(1)
+		go func() {
+			defer s.piRunnerWg.Done()
+			<-unblock
+		}()
+		t.Cleanup(func() {
+			close(unblock)
+			s.piRunnerWg.Wait()
+		})
+
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer stopCancel()
+		if err := s.StopCloudAgentRunners(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("StopCloudAgentRunners = %v, want context.DeadlineExceeded", err)
+		}
+
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer closeCancel()
+		if err := s.CloseContext(closeCtx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CloseContext = %v, want context.DeadlineExceeded", err)
+		}
+	})
 }

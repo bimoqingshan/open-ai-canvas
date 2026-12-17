@@ -446,6 +446,10 @@ func (s *Service) resolveBillingOrder(actor *model.User, id string, action strin
 	}
 	switch action {
 	case "settle":
+		if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
+			err = s.taskBilling().RestoreRefundedBilling(id, order.ProviderRequestID)
+			break
+		}
 		if order.BillingMode == "per_second" && order.Capability == "audio" {
 			if err := s.settleReviewedAudio(actor, order, truncateRunes(note, 500)); err != nil {
 				return nil, err
@@ -529,10 +533,22 @@ func (s *Service) taskBillingOrder(userID string, task *model.Task, input map[st
 	if capability == "" {
 		capability = capabilityFromTaskType(task.Type)
 	}
-	scene := firstNonEmpty(strings.TrimSpace(task.Operation), task.Type)
+	scene := taskBillingScene(task)
 	intent := ModelRequestIntentFromTaskInput(input, task.Type, task.Operation)
 	priceTierID, _ := config["priceTierId"].(string)
 	return s.newBillingOrderWithPriceTier(userID, task.ID, "task:"+task.ID+":"+newID(), channelID, modelKey, capability, scene, requestedBillingQuantity(capability, config), s.estimateTaskBilling(userID, input, capability), strings.TrimSpace(priceTierID), intent)
+}
+
+func taskBillingScene(task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	op := strings.TrimSpace(task.Operation)
+	// 普通任务无服务端 AgentRunID 时，不得借客户端可提交的 task.Operation 伪造 cloud_agent* 场景绕过能力积分池。
+	if strings.TrimSpace(task.AgentRunID) == "" && strings.HasPrefix(strings.ToLower(op), "cloud_agent") {
+		return task.Type
+	}
+	return firstNonEmpty(op, task.Type)
 }
 
 func (s *Service) newLogicalModelBillingOrder(userID string, task *model.Task, input map[string]any) (*model.BillingOrder, error) {
@@ -556,7 +572,7 @@ func (s *Service) newLogicalModelBillingOrder(userID string, task *model.Task, i
 	if logicalModel.PricePolicy == "channel" {
 		intent := ModelRequestIntentFromTaskInput(input, task.Type, task.Operation)
 		priceTierID, _ := config["priceTierId"].(string)
-		order, priceErr := s.newBillingOrderWithPriceTier(userID, task.ID, "task:"+task.ID+":"+newID(), channelModel.ChannelID, channelModel.ModelKey, capability, firstNonEmpty(strings.TrimSpace(task.Operation), task.Type), requestedBillingQuantity(capability, config), s.estimateTaskBilling(userID, input, capability), strings.TrimSpace(priceTierID), intent)
+		order, priceErr := s.newBillingOrderWithPriceTier(userID, task.ID, "task:"+task.ID+":"+newID(), channelModel.ChannelID, channelModel.ModelKey, capability, taskBillingScene(task), requestedBillingQuantity(capability, config), s.estimateTaskBilling(userID, input, capability), strings.TrimSpace(priceTierID), intent)
 		if priceErr != nil {
 			return nil, priceErr
 		}
@@ -629,7 +645,7 @@ func (s *Service) newLogicalModelBillingOrder(userID string, task *model.Task, i
 	order := &model.BillingOrder{
 		ID: newID(), UserID: userID, IdempotencyKey: "task:" + task.ID + ":" + newID(), TaskID: task.ID,
 		ChannelID: channelModel.ChannelID, ChannelModelID: channelModel.ID, Model: logicalModel.Code, Capability: capability,
-		Scene: truncateRunes(firstNonEmpty(strings.TrimSpace(task.Operation), task.Type), 80), BillingMode: logicalModel.BillingMode, PriceVersion: int64(revision.Version),
+		Scene: truncateRunes(taskBillingScene(task), 80), BillingMode: logicalModel.BillingMode, PriceVersion: int64(revision.Version),
 		UnitPriceMicrocredits: logicalModel.UnitPriceMicrocredits, MultiplierBasisPoints: groupBPS, Quantity: quantity, AmountMicrocredits: amount,
 		UserGroup: pricing.GroupCode, PriceCurrency: pricing.Currency, CurrencyRateMicrocredits: pricing.RateMicrocredits,
 		ReservedAmountMicrocredits: amount, InputTokenPriceMicrocredits: logicalModel.InputPriceMicrocredits,
@@ -682,7 +698,7 @@ func sanitizeProxyBillingScene(scene string) string {
 	return trimmed
 }
 
-func (s *Service) ReserveProxyBillingWithBody(userID string, channelID string, modelKey string, capability string, scene string, idempotencyKey string, quantity int64, requestBody []byte) (*model.BillingOrder, error) {
+func (s *Service) ReserveProxyBillingWithBody(userID string, channelID string, modelKey string, capability string, scene string, idempotencyKey string, quantity int64, requestBody []byte, contentType ...string) (*model.BillingOrder, error) {
 	enabled, err := s.FeatureEnabled(FeatureCredits)
 	if err != nil {
 		return nil, err
@@ -693,13 +709,28 @@ func (s *Service) ReserveProxyBillingWithBody(userID string, channelID string, m
 	if strings.TrimSpace(idempotencyKey) == "" {
 		idempotencyKey = newID()
 	}
+	ct := ""
+	if len(contentType) > 0 {
+		ct = contentType[0]
+	}
 	var intents []ModelRequestIntent
-	if capability == "image" && json.Valid(requestBody) {
-		intent, parseErr := imageProxyIntent(requestBody)
-		if parseErr != nil {
-			return nil, BadAuthRequest("无法解析图片计费请求")
+	switch capability {
+	case "image":
+		if len(requestBody) > 0 {
+			intent, parseErr := imageProxyIntentWithContentType(ct, requestBody)
+			if parseErr != nil {
+				return nil, BadAuthRequest("无法解析图片计费请求")
+			}
+			intents = append(intents, intent)
 		}
-		intents = append(intents, intent)
+	case "video":
+		if len(requestBody) > 0 || quantity > 0 {
+			intent, parseErr := videoProxyIntentWithContentType(ct, requestBody, quantity)
+			if parseErr != nil {
+				return nil, BadAuthRequest("无法解析视频计费请求")
+			}
+			intents = append(intents, intent)
+		}
 	}
 	order, err := s.newBillingOrderWithPriceTier(userID, "", "proxy:"+idempotencyKey, channelID, modelKey, capability, sanitizeProxyBillingScene(scene), quantity, estimateProxyTokens(requestBody), "", intents...)
 	if err != nil {
@@ -764,6 +795,15 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 			return nil, BadAuthRequest("图片用量计费缺少图片请求规格")
 		}
 	case "fixed_request":
+		if capability == "image" && len(intents) > 0 && intents[0].Options != nil {
+			if rawCount, exists := intents[0].Options["count"]; exists && rawCount != nil {
+				count, countErr := parsePositiveImageCount(rawCount)
+				if countErr != nil {
+					return nil, BadAuthRequest("图片输出张数无效")
+				}
+				quantity = count
+			}
+		}
 	case "per_second":
 		if (item.Capability != "video" && item.Capability != "audio") || capability != item.Capability {
 			return nil, BadAuthRequest("按秒计费仅适用于视频或音频生成")
@@ -879,6 +919,9 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 		return nil, err
 	}
 	snapshotCreditCost(order, tier, requestedQuantity, costEstimate)
+	if tier.BillingMode == "fixed_request" && capability == "image" && quantity > 1 {
+		order.CostQuantity = quantity
+	}
 	if order.CostBillingMode == imagebilling.Mode && order.BillingMode != imagebilling.Mode {
 		if len(intents) == 0 {
 			return nil, BadAuthRequest("图片用量成本缺少实际请求规格")
@@ -1042,17 +1085,31 @@ func estimatedTokens(value []byte) int64 {
 }
 
 func maxOutputTokens(payload map[string]any) int64 {
-	for _, key := range []string{"max_output_tokens", "max_tokens", "maxOutputTokens"} {
-		value, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(payload[key])), 10, 64)
-		if err == nil && value > 0 {
-			if value > 131072 {
-				return 131072
+	var best int64
+	collect := func(m map[string]any) {
+		if m == nil {
+			return
+		}
+		for _, key := range []string{"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"} {
+			if raw, ok := m[key]; ok && raw != nil {
+				if value, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(raw)), 10, 64); err == nil && value > best {
+					best = value
+				}
 			}
-			return value
 		}
 	}
+	collect(payload)
 	if config, ok := payload["config"].(map[string]any); ok {
-		return maxOutputTokens(config)
+		collect(config)
+	}
+	if genCfg, ok := payload["generationConfig"].(map[string]any); ok {
+		collect(genCfg)
+	}
+	if best > 131072 {
+		return 131072
+	}
+	if best > 0 {
+		return best
 	}
 	return 4096
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -12,8 +13,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	awss3 "github.com/aws/aws-sdk-go/service/s3"
-	"yingce/backend/internal/outbound"
 )
 
 const (
@@ -32,16 +33,23 @@ func isCloudflareR2Endpoint(endpoint string) bool {
 	return strings.HasSuffix(host, ".r2.cloudflarestorage.com")
 }
 
-func rewriteDirectS3UploadURL(setting Settings, rawURL string) string {
+func resolvedDirectS3UploadProxyBase(setting Settings) string {
 	proxyBase := strings.TrimRight(strings.TrimSpace(os.Getenv("CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE")), "/")
 	if proxyBase == "" || !isCloudflareR2Endpoint(setting.Endpoint) {
-		return rawURL
+		return ""
 	}
 	baseParsed, err := url.Parse(proxyBase)
 	if err != nil || baseParsed.Scheme != "https" || baseParsed.Hostname() == "" || baseParsed.User != nil || baseParsed.RawQuery != "" || baseParsed.Fragment != "" {
-		return rawURL
+		return ""
 	}
-	if err := outbound.ValidateOutboundHost(baseParsed.Hostname()); err != nil {
+	if err := validateStorageHostCached(baseParsed.Hostname()); err != nil {
+		return ""
+	}
+	return proxyBase
+}
+
+func rewriteDirectS3UploadURLWithBase(proxyBase, rawURL string) string {
+	if proxyBase == "" {
 		return rawURL
 	}
 	signedParsed, err := url.Parse(rawURL)
@@ -57,6 +65,10 @@ func rewriteDirectS3UploadURL(setting Settings, rawURL string) string {
 		rewritten += "?" + signedParsed.RawQuery
 	}
 	return rewritten
+}
+
+func rewriteDirectS3UploadURL(setting Settings, rawURL string) string {
+	return rewriteDirectS3UploadURLWithBase(resolvedDirectS3UploadProxyBase(setting), rawURL)
 }
 
 type DirectS3UploadPlan struct {
@@ -163,6 +175,7 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 		return nil, fmt.Errorf("%s 未返回分片上传 ID", s3ServiceName(setting))
 	}
 
+	proxyBase := resolvedDirectS3UploadProxyBase(setting)
 	partURLs := make([]string, partCount)
 	for i := 0; i < partCount; i++ {
 		partNum := int64(i + 1)
@@ -185,7 +198,7 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 			cancel()
 			return nil, fmt.Errorf("%s 生成分片 %d 预签名地址失败：%w", s3ServiceName(setting), partNum, signErr)
 		}
-		partURLs[i] = rewriteDirectS3UploadURL(setting, signedURL)
+		partURLs[i] = rewriteDirectS3UploadURLWithBase(proxyBase, signedURL)
 	}
 
 	return &DirectS3UploadPlan{
@@ -260,6 +273,21 @@ func AbortDirectS3Upload(ctx context.Context, setting Settings, objectKey string
 	return err
 }
 
+func IsNoSuchUploadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var awsErr awserr.Error
+	if errors.As(err, &awsErr) && strings.EqualFold(strings.TrimSpace(awsErr.Code()), "NoSuchUpload") {
+		return true
+	}
+	var reqFailure awserr.RequestFailure
+	if errors.As(err, &reqFailure) && reqFailure.StatusCode() == http.StatusNotFound {
+		return true
+	}
+	return strings.Contains(err.Error(), "NoSuchUpload")
+}
+
 func HeadS3Object(ctx context.Context, setting Settings, objectKey string) (int64, string, error) {
 	setting = NormalizeSettings(setting)
 	client, err := NewS3Client(setting, transferTimeout(setting))
@@ -280,11 +308,21 @@ func ReadS3ObjectPrefix(ctx context.Context, setting Settings, objectKey string,
 	if maxBytes <= 0 {
 		maxBytes = 512
 	}
-	rangeHeader := fmt.Sprintf("bytes=0-%d", maxBytes-1)
+	return ReadS3ObjectRange(ctx, setting, objectKey, 0, maxBytes)
+}
+
+func ReadS3ObjectRange(ctx context.Context, setting Settings, objectKey string, offset int64, length int64) ([]byte, error) {
+	if offset < 0 || length <= 0 {
+		return nil, nil
+	}
+	rangeHeader := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
 	stream, err := getS3ObjectRange(ctx, setting, objectKey, rangeHeader)
 	if err != nil {
 		return nil, err
 	}
 	defer stream.Body.Close()
-	return io.ReadAll(io.LimitReader(stream.Body, maxBytes))
+	if stream.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return nil, io.EOF
+	}
+	return io.ReadAll(io.LimitReader(stream.Body, length))
 }

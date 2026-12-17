@@ -315,6 +315,30 @@ func (r *Repository) CloudAgentRoots() ([]model.Task, error) {
 	return tasks, err
 }
 
+// CloudAgentStateRow reads only the execution state header without starting a
+// repeatable-read snapshot or hydrating transcript messages and event records.
+func (r *Repository) CloudAgentStateRow(userID, id string) (*model.CloudAgentExecution, error) {
+	var run model.CloudAgentExecution
+	err := r.db.Select("id", "user_id", "canvas_id", "status", "revision", "state_json", "media_task_id", "cleanup_pending", "updated_at").
+		Where("id = ? AND user_id = ?", id, userID).
+		First(&run).Error
+	return &run, err
+}
+
+// ActiveCloudAgentHeadersAfter loads only lightweight control columns for
+// periodic recovery scanning without hydrating journal events, unbounded
+// transcript messages, or StateJSON blobs.
+func (r *Repository) ActiveCloudAgentHeadersAfter(after string, limit int) ([]model.CloudAgentExecution, error) {
+	var runs []model.CloudAgentExecution
+	if limit < 1 || limit > 50 {
+		limit = 50
+	}
+	err := r.db.Select("id", "user_id", "status", "revision", "media_task_id", "cleanup_pending", "updated_at").
+		Where("(status IN ? OR cleanup_pending = ?) AND id > ?", []string{"running", "queued", "waiting_user"}, true, after).
+		Order("id").Limit(limit).Find(&runs).Error
+	return runs, err
+}
+
 // A stable keyset makes waiting rows yield to later runs without changing business timestamps.
 func (r *Repository) ActiveCloudAgentsAfter(after string, limit int) ([]model.CloudAgentExecution, error) {
 	var runs []model.CloudAgentExecution
@@ -366,23 +390,26 @@ func (r *Repository) RecentCloudAgentEventsForUser(userID string, runLimit int) 
 		return nil, nil
 	}
 	var records []model.CloudAgentEventRecord
+	if err := r.db.Where("user_id = ? AND run_id IN ?", userID, runIDs).
+		Order("created_at, sequence").Find(&records).Error; err != nil {
+		return nil, err
+	}
+	foundRunIDs := make(map[string]struct{}, len(runIDs))
+	for i := range records {
+		foundRunIDs[records[i].RunID] = struct{}{}
+	}
 	for _, runID := range runIDs {
-		var runRecords []model.CloudAgentEventRecord
-		if err := r.db.Where("user_id = ? AND run_id = ?", userID, runID).
-			Order("created_at, sequence").Find(&runRecords).Error; err != nil {
-			return nil, err
+		if _, hasLive := foundRunIDs[runID]; hasLive {
+			continue
 		}
-		if len(runRecords) == 0 {
-			payload, archiveErr := r.cloudAgentHistoryArchive(userID, runID)
-			if cloudAgentHistoryArchiveUnavailable(archiveErr) {
-				continue
-			}
-			if archiveErr != nil {
-				return nil, archiveErr
-			}
-			runRecords = payload.Events
+		payload, archiveErr := r.cloudAgentHistoryArchive(userID, runID)
+		if cloudAgentHistoryArchiveUnavailable(archiveErr) {
+			continue
 		}
-		records = append(records, runRecords...)
+		if archiveErr != nil {
+			return nil, archiveErr
+		}
+		records = append(records, payload.Events...)
 	}
 	sort.SliceStable(records, func(left, right int) bool {
 		if records[left].CreatedAt.Equal(records[right].CreatedAt) {

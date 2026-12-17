@@ -85,3 +85,55 @@ func TestPasswordResetRecordsSkipReasonsAndDeliveries(t *testing.T) {
 	expect("member@example.com", "skipped:60 秒内已发送过", 1)
 	expect("broken@example.com", "failed:550 mailbox unavailable", 0)
 }
+
+func TestSendPasswordResetEmailCodeDoesNotHoldLockAcrossSMTP(t *testing.T) {
+	svc, db := newPasswordResetTestService(t)
+	hash, err := HashPassword("old-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create([]model.User{
+		{ID: "u-slow", Username: "u-slow", Email: "slow@example.com", Status: model.UserStatusActive, PasswordHash: hash},
+		{ID: "u-fast", Username: "u-fast", Email: "fast@example.com", Status: model.UserStatusActive, PasswordHash: hash},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	slowEntered := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	svc.SetMailSender(func(_ EmailSettingValue, recipient, _, _ string) error {
+		if recipient == "slow@example.com" {
+			close(slowEntered)
+			<-releaseSlow
+		}
+		return nil
+	})
+
+	slowDone := make(chan error, 1)
+	go func() {
+		slowDone <- svc.SendPasswordResetEmailCode(EmailCodeRequest{Email: "slow@example.com"})
+	}()
+	select {
+	case <-slowEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow email sender did not start")
+	}
+
+	fastDone := make(chan error, 1)
+	go func() {
+		fastDone <- svc.SendPasswordResetEmailCode(EmailCodeRequest{Email: "fast@example.com"})
+	}()
+	select {
+	case err := <-fastDone:
+		if err != nil {
+			t.Fatalf("fast send failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseSlow)
+		t.Fatal("fast email send was blocked behind slow SMTP delivery")
+	}
+
+	close(releaseSlow)
+	if err := <-slowDone; err != nil {
+		t.Fatalf("slow send failed: %v", err)
+	}
+}

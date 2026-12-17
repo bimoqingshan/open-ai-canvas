@@ -116,8 +116,8 @@ func (r *Repository) PublicCommunityWorksAfter(keyword, challengeID, categoryID 
 		query = query.Where("category_id = ?", categoryID)
 	}
 	if keyword = strings.TrimSpace(keyword); keyword != "" {
-		like := "%" + keyword + "%"
-		query = query.Where("(title LIKE ? OR description LIKE ? OR creator_name LIKE ? OR challenge_title LIKE ? OR track_title LIKE ?)", like, like, like, like, like)
+		like := "%" + escapeLikeValue(strings.ToLower(keyword)) + "%"
+		query = query.Where("(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\' OR LOWER(creator_name) LIKE ? ESCAPE '\\' OR LOWER(challenge_title) LIKE ? ESCAPE '\\' OR LOWER(track_title) LIKE ? ESCAPE '\\')", like, like, like, like, like)
 	}
 	const publishedAt = "COALESCE(reviewed_at, created_at)"
 	if cursor != nil {
@@ -202,8 +202,8 @@ func (r *Repository) AdminCommunityWorks(status, categoryID, keyword string, pag
 		query = query.Where("category_id = ?", categoryID)
 	}
 	if keyword = strings.TrimSpace(keyword); keyword != "" {
-		pattern := "%" + keyword + "%"
-		query = query.Where("(title LIKE ? OR creator_name LIKE ? OR challenge_title LIKE ? OR user_id = ?)", pattern, pattern, pattern, keyword)
+		pattern := "%" + escapeLikeValue(strings.ToLower(keyword)) + "%"
+		query = query.Where("(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(creator_name) LIKE ? ESCAPE '\\' OR LOWER(challenge_title) LIKE ? ESCAPE '\\' OR user_id = ?)", pattern, pattern, pattern, keyword)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -295,22 +295,21 @@ func (r *Repository) AssignCommunityWorksCategory(workIDs []string, category *mo
 func (r *Repository) MoveCommunityWork(workID, categoryID string, direction int) (bool, error) {
 	moved := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		currentQuery := tx.Where("id = ? AND status = ? AND category_id = ?", workID, model.CommunityWorkApproved, categoryID)
 		if r.Dialect() == "postgres" {
-			currentQuery = currentQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+			// 按分类串行化排序变更，再按 id asc 统一加锁顺序，彻底消除与并发重排/分类归类的 AB-BA 死锁。
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "community-category:"+categoryID).Error; err != nil {
+				return err
+			}
 		}
-		var current model.CommunityWork
-		if err := currentQuery.First(&current).Error; err != nil {
-			return err
-		}
-		query := tx.Where("status = ? AND category_id = ?", model.CommunityWorkApproved, categoryID)
+		query := tx.Where("status = ? AND category_id = ?", model.CommunityWorkApproved, categoryID).Order("id asc")
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		var works []model.CommunityWork
-		if err := query.Order("position asc, reviewed_at desc, created_at desc, id desc").Find(&works).Error; err != nil {
+		if err := query.Find(&works).Error; err != nil {
 			return err
 		}
+		sortCommunityWorksByDisplayOrder(works)
 		index := -1
 		for i := range works {
 			if works[i].ID == workID {
@@ -327,9 +326,14 @@ func (r *Repository) MoveCommunityWork(workID, categoryID string, direction int)
 		}
 		works[index], works[target] = works[target], works[index]
 		now := time.Now().UTC()
+		// 仅更新位置确实发生变化的条目：通常只需交换相邻 2 条，避免 O(N) 逐行写库。
 		for position, work := range works {
+			desired := position + 1
+			if work.Position == desired {
+				continue
+			}
 			if err := tx.Model(&model.CommunityWork{}).Where("id = ?", work.ID).Updates(map[string]any{
-				"position": position + 1, "updated_at": now,
+				"position": desired, "updated_at": now,
 			}).Error; err != nil {
 				return err
 			}
@@ -338,6 +342,27 @@ func (r *Repository) MoveCommunityWork(workID, categoryID string, direction int)
 		return nil
 	})
 	return moved, err
+}
+
+func sortCommunityWorksByDisplayOrder(works []model.CommunityWork) {
+	sort.SliceStable(works, func(i, j int) bool {
+		if works[i].Position != works[j].Position {
+			return works[i].Position < works[j].Position
+		}
+		ri, rj := works[i].ReviewedAt, works[j].ReviewedAt
+		switch {
+		case ri != nil && rj != nil && !ri.Equal(*rj):
+			return ri.After(*rj)
+		case ri != nil && rj == nil:
+			return true
+		case ri == nil && rj != nil:
+			return false
+		}
+		if !works[i].CreatedAt.Equal(works[j].CreatedAt) {
+			return works[i].CreatedAt.After(works[j].CreatedAt)
+		}
+		return works[i].ID > works[j].ID
+	})
 }
 
 func (r *Repository) ReviewCommunityWork(id, status, note, reviewerID string, now time.Time) (bool, error) {

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-const stylesSource = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+const stylesSource = readFileSync(resolve(import.meta.dir, "../src/styles/features/canvas-editor.css"), "utf8");
 
 describe("canvas cross-browser positioning", () => {
     test("uses standard transforms for the committed raster layer", () => {

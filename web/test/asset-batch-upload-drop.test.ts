@@ -3,7 +3,7 @@ import { zhCN as libraryZh } from "../src/i18n/messages/areas/library/zh-CN";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../src/pages/assets/asset-batch-upload-modal.tsx", import.meta.url), "utf8").replace(/\s+/g, " ");
-const css = readFileSync(new URL("../src/styles/globals.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../src/styles/features/assets-library.css", import.meta.url), "utf8");
 
 function dropzone() {
     const start = source.indexOf('<button type="button" className={dragging');

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createAgentServer } from "../../../yingce-agent/server.mjs";
+import { createAgentServer, validateBridgeURL } from "../../../yingce-agent/server.mjs";
 import { RunDirectories } from "../../../yingce-agent/run-directories.mjs";
 import { SessionAdmission } from "../../../yingce-agent/session-admission.mjs";
 
@@ -214,5 +214,224 @@ test("runtime refuses missing or symlinked parent-owned directories", async t =>
     clearTimeout(timeout);
     assert.equal(code, 1);
     assert.match(output, /temporary directory/);
+  }
+});
+
+test("grandchild holding inherited stdio FDs is killed after child exits or aborts", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-grandchild-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fake = join(directory, "runtime.mjs");
+  await writeFile(fake, `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+process.stdin.resume();
+const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+writeFileSync(join(process.env.YINGCE_AGENT_RUN_DIR, "grandchild.pid"), String(grand.pid));
+process.stdout.write(JSON.stringify({ event: "settled" }) + "\\n");
+process.exit(0);
+`);
+
+  for (const mode of ["normal-exit", "abort"]) {
+    await t.test(mode, async t => {
+      const service = await startService(t, { runtimePath: fake, killGrace: 50 });
+      const controller = new AbortController();
+      const response = await fetch(`${service.url}/v1/runs`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: "{}",
+        signal: controller.signal,
+      });
+      let grandPID = 0;
+      await until(async () => {
+        const [name] = await readdir(service.directories.root);
+        if (!name) return false;
+        const pidText = await readFile(join(service.directories.root, name, "grandchild.pid"), "utf8").catch(() => "");
+        if (!pidText) return false;
+        grandPID = Number(pidText);
+        return grandPID > 0;
+      });
+      if (mode === "abort") {
+        // Give child a moment to exit while grandchild stays alive holding stdio.
+        await new Promise(resolve => setTimeout(resolve, 40));
+        controller.abort();
+      }
+      await response.text().catch(() => {});
+      await until(async () => service.gate.active === 0 && (await readdir(service.directories.root)).length === 0);
+      await until(() => {
+        try {
+          process.kill(grandPID, 0);
+          return false;
+        } catch (error) {
+          return error.code === "ESRCH";
+        }
+      });
+    });
+  }
+});
+
+test("healthz returns 503 when shutting down and default maxRunMs is 4200s", async t => {
+  const prevMaxRun = process.env.YINGCE_AGENT_MAX_RUN_SECONDS;
+  delete process.env.YINGCE_AGENT_MAX_RUN_SECONDS;
+  t.after(() => {
+    if (prevMaxRun !== undefined) process.env.YINGCE_AGENT_MAX_RUN_SECONDS = prevMaxRun;
+  });
+  const service = await startService(t);
+  assert.equal(service.maxRunMs, 4200 * 1000);
+
+  const okRes = await fetch(`${service.url}/healthz`);
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.ok, true);
+
+  service.gate.close();
+  const drainingRes = await fetch(`${service.url}/healthz`);
+  assert.equal(drainingRes.status, 503);
+  const drainingBody = await drainingRes.json();
+  assert.equal(drainingBody.ok, false);
+});
+
+test("concurrent stderr output above 10 sessions does not trigger MaxListenersExceededWarning", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-stderr-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fake = join(directory, "runtime.mjs");
+  await writeFile(fake, `
+process.stdin.resume();
+process.stderr.write("stderr-line\\n");
+setTimeout(() => {
+  process.stdout.write(JSON.stringify({ event: "settled" }) + "\\n");
+}, 80);
+`);
+  const service = await startService(t, { runtimePath: fake, maxSessions: 12, sessionCap: 16 });
+  const warnings = [];
+  const onWarning = warning => warnings.push(warning);
+  process.on("warning", onWarning);
+  t.after(() => process.off("warning", onWarning));
+
+  const runs = Array.from({ length: 12 }, () =>
+    fetch(`${service.url}/v1/runs`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+    }).then(res => {
+      assert.equal(res.status, 200);
+      return res.text();
+    }),
+  );
+  const outputs = await Promise.all(runs);
+  for (const out of outputs) assert.match(out, /"settled"/);
+  assert.equal(warnings.filter(w => w.name === "MaxListenersExceededWarning").length, 0);
+});
+
+test("bridgeURL validation rejects disallowed hosts, schemes, credentials and honors allowlist", async t => {
+  for (const good of [
+    "http://127.0.0.1:8080",
+    "http://[::1]:8080",
+    "http://localhost:8080",
+    "http://backend:43210",
+    "http://172.18.0.5:43210",
+    "http://10.0.0.5:43210",
+    "http://192.168.1.5:43210",
+    "https://host.docker.internal:8443",
+  ]) {
+    assert.doesNotThrow(() => validateBridgeURL(good), `expected allowed: ${good}`);
+  }
+
+  const badURLs = [
+    "http://169.254.169.254/latest/meta-data",
+    "http://metadata.google.internal/computeMetadata/v1/",
+    "http://[::ffff:169.254.169.254]/",
+    "http://[fd00:ec2::254]/",
+    "http://2852039166/",
+    "http://100.100.100.200/latest/meta-data",
+    "http://user:pass@127.0.0.1:8080",
+    "file:///etc/passwd",
+    "ftp://127.0.0.1:21",
+    "http://example.com:8080",
+    "http://0.0.0.0:8080",
+    "http://[fe80::1]:8080",
+  ];
+  const service = await startService(t);
+  for (const bad of badURLs) {
+    const res = await fetch(`${service.url}/v1/runs`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ bridgeURL: bad }),
+    });
+    assert.equal(res.status, 400, `expected HTTP 400 for ${bad}, got ${res.status}`);
+  }
+
+  const allowlistService = await startService(t, { allowedBridgeHosts: "bridge.corp.example" });
+  const deniedDefault = await fetch(`${allowlistService.url}/v1/runs`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ bridgeURL: "http://127.0.0.1:8080" }),
+  });
+  assert.equal(deniedDefault.status, 400);
+  assert.doesNotThrow(() => validateBridgeURL("https://bridge.corp.example:8443", new Set(["bridge.corp.example"])));
+});
+
+test("agent-runtime aborts stalled /event bridge calls via bounded timeout and rejects non-http bridgeURL", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "agent-event-timeout-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+
+  // 1. Non-http bridgeURL must be rejected before making any network request.
+  {
+    const child = spawn(process.execPath, [runtime], {
+      env: { PATH: process.env.PATH, NODE_ENV: "production", PI_OFFLINE: "1", YINGCE_AGENT_RUN_DIR: directory, HOME: directory, TMPDIR: directory },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.resume();
+    const exited = new Promise(resolve => child.once("close", resolve));
+    child.stdin.end(JSON.stringify({ bridgeURL: "file:///etc/passwd", bridgeToken: "test", model: { id: "test" }, prompt: "hi" }));
+    const code = await exited;
+    assert.equal(code, 1);
+    assert.match(output, /bridgeURL scheme is not allowed/);
+  }
+
+  // 2. Stalled /event POST must abort via AbortSignal.timeout instead of hanging eventChain forever.
+  {
+    const runDir = await mkdtemp(join(tmpdir(), "agent-event-stall-"));
+    t.after(() => rm(runDir, { recursive: true, force: true }));
+    const bridge = createServer(async (req, res) => {
+      for await (const chunk of req) {}
+      if (req.url === "/model") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ text: "hello" }));
+        return;
+      }
+      // Intentionally stall /event without sending headers or body.
+    });
+    await new Promise(resolve => bridge.listen(0, "127.0.0.1", resolve));
+    t.after(async () => { bridge.closeAllConnections(); await new Promise(resolve => bridge.close(resolve)); });
+
+    const child = spawn(process.execPath, [runtime], {
+      env: {
+        PATH: process.env.PATH, NODE_ENV: "production", PI_OFFLINE: "1",
+        YINGCE_AGENT_RUN_DIR: runDir, HOME: runDir, TMPDIR: runDir,
+        YINGCE_AGENT_EVENT_TIMEOUT_MS: "200",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.resume();
+    const exited = new Promise(resolve => child.once("close", resolve));
+    const watchdog = setTimeout(() => child.kill("SIGKILL"), 10000);
+    child.stdin.end(JSON.stringify({
+      bridgeURL: `http://127.0.0.1:${bridge.address().port}`,
+      bridgeToken: "local-test",
+      prompt: "test",
+      systemPrompt: "test",
+      tools: [],
+      model: { id: "test-model", contextWindow: 8192, maxTokens: 1024 },
+    }));
+    const code = await exited;
+    clearTimeout(watchdog);
+    assert.equal(code, 1, output);
+    assert.match(output, /"runtime_error"/);
+    assert.match(output, /aborted|timed out|timeout/i);
   }
 });

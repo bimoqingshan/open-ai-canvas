@@ -235,3 +235,63 @@ func TestExternalCLIModelsIncludesPricingDetails(t *testing.T) {
 		t.Fatalf("img-usage priceTiers = %+v", usage.PriceTiers)
 	}
 }
+
+func TestExternalCLIHydrateMediaInputSanitizationAndCanvasMetadata(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	user := &model.User{ID: "cli-media-user", Username: "cli-media-user", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatal(err)
+	}
+	readyImg := model.Resource{ID: "res-ready-img", UserID: user.ID, Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/a.png", MimeType: "image/png"}
+	pendingImg := model.Resource{ID: "res-pending-img", UserID: user.ID, Kind: "image", Status: model.ResourceStatusPending, Provider: "local", ObjectKey: "u/p.png", MimeType: "image/png"}
+	readyVid := model.Resource{ID: "res-ready-vid", UserID: user.ID, Kind: "video", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/v.mp4", MimeType: "video/mp4"}
+	if err := db.Create([]model.Resource{readyImg, pendingImg, readyVid}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. hydrateExternalCLIMedia sets resource:<id> StorageKey and validates ready + kind.
+	media, err := svc.hydrateExternalCLIMedia(user.ID, []string{readyImg.ID}, "image")
+	if err != nil {
+		t.Fatalf("hydrateExternalCLIMedia(ready image) error = %v", err)
+	}
+	if len(media) != 1 || media[0].StorageKey != "resource:"+readyImg.ID {
+		t.Fatalf("media = %#v, want StorageKey=resource:%s", media, readyImg.ID)
+	}
+	if _, err := svc.hydrateExternalCLIMedia(user.ID, []string{pendingImg.ID}, "image"); err == nil {
+		t.Fatal("expected pending resource to be rejected")
+	}
+	if _, err := svc.hydrateExternalCLIMedia(user.ID, []string{readyVid.ID}, "image"); err == nil {
+		t.Fatal("expected mismatched resource kind to be rejected")
+	}
+
+	// 2. attachCanvasResourceMetadata sets storageKey.
+	meta := map[string]any{}
+	if err := svc.attachCanvasResourceMetadata(user.ID, "image", readyImg.ID, meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["storageKey"] != "resource:"+readyImg.ID || meta["resourceId"] != readyImg.ID {
+		t.Fatalf("meta = %#v, want storageKey=resource:%s", meta, readyImg.ID)
+	}
+
+	// 3. ExternalCLIGenerate rejects disallowed bypass keys in raw req.Input.
+	imgProf := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceGeminiImage), "img-test")
+	cm := model.ChannelModel{ID: "cm-cli-gen", ChannelID: "channel", ModelKey: "img-test", Capability: "image", Protocol: model.ChannelInterfaceGeminiImage, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, imgProf), PriceCurrency: model.PriceCurrencyCredits, BillingMode: "fixed_request", UnitPriceMicrocredits: 100_000, PriceConfigured: true, Enabled: true}
+	tier := model.ChannelModelPriceTier{ID: "tier-cli-gen", ChannelModelID: cm.ID, SelectorKey: "{}", SelectorJSON: "{}", Resolution: "*", BillingMode: "fixed_request", UnitPriceMicrocredits: 100_000, PriceConfigured: true, Enabled: true}
+	if err := db.Create(&cm).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&tier).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"metadata", "referenceImages", "mask", "referenceAudio", "referenceVideo", "firstFrame", "lastFrame", "startFrame", "endFrame", "sourceImage", "sourceVideo", "sourceAudio", "inputImage", "inputVideo", "inputAudio"} {
+		_, err := svc.ExternalCLIGenerate(user, ExternalCLIGenerateRequest{
+			Type:   "image",
+			Prompt: "test",
+			Model:  "img-test",
+			Input:  map[string]any{key: "injected"},
+		})
+		if err == nil {
+			t.Fatalf("expected raw input key %q to be rejected", key)
+		}
+	}
+}

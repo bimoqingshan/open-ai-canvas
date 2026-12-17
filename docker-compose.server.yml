@@ -9,6 +9,7 @@ services:
     volumes:
       - ${CANVAS_POSTGRES_DATA_PATH:-./postgres-data}:/var/lib/postgresql/data
     mem_limit: ${CANVAS_POSTGRES_MEMORY_LIMIT:-2g}
+    pids_limit: ${CANVAS_POSTGRES_PIDS_LIMIT:-256}
     logging:
       driver: json-file
       options:
@@ -19,13 +20,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    networks:
+      - internal
     restart: unless-stopped
 
   redis:
     container_name: open-ai-canvas-redis
     image: redis:7.4-alpine
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "${CANVAS_REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "allkeys-lru"]
+    environment:
+      CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
+      CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy noeviction
+        if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
+          set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
+        fi
+        exec "$$@"
     mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-768m}
+    pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
     logging:
       driver: json-file
       options:
@@ -34,10 +49,12 @@ services:
     volumes:
       - ${CANVAS_REDIS_DATA_PATH:-./redis-data}:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$${CANVAS_REDIS_PASSWORD:-}\" ]; then REDISCLI_AUTH=\"$$CANVAS_REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi"]
       interval: 5s
       timeout: 5s
       retries: 20
+    networks:
+      - internal
     restart: unless-stopped
 
   migrate:
@@ -54,11 +71,24 @@ services:
       CANVAS_BACKEND_DATA_DIR: /data
       CANVAS_DATABASE_DRIVER: postgres
       DATABASE_URL: ${DATABASE_URL:?必须配置 PostgreSQL 数据库连接}
+    mem_limit: ${CANVAS_MIGRATE_MEMORY_LIMIT:-1g}
+    pids_limit: ${CANVAS_MIGRATE_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
+        max-file: "3"
+    networks:
+      - internal
     depends_on:
       postgres:
         condition: service_healthy
 
   backend:
+    init: true
     container_name: open-ai-canvas-backend
     image: open-ai-canvas-backend:server
     build:
@@ -73,7 +103,7 @@ services:
       CANVAS_SHUTDOWN_TIMEOUT: ${CANVAS_SHUTDOWN_TIMEOUT:-10m}
       CANVAS_DATABASE_DRIVER: postgres
       DATABASE_URL: ${DATABASE_URL:?必须配置 PostgreSQL 数据库连接}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://${CANVAS_REDIS_PASSWORD:+:${CANVAS_REDIS_PASSWORD}@}redis:6379/0}
       CANVAS_WORKER_CONCURRENCY: ${CANVAS_WORKER_CONCURRENCY:-3}
       CANVAS_CHANNEL_CONCURRENCY: ${CANVAS_CHANNEL_CONCURRENCY:-3}
       CANVAS_REGISTRATION_ENABLED: ${CANVAS_REGISTRATION_ENABLED:-false}
@@ -81,6 +111,7 @@ services:
       CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS: ${CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS:-}
       CANVAS_CORS_ORIGINS: ${CANVAS_CORS_ORIGINS:-}
       CANVAS_PUBLIC_BASE_URL: ${CANVAS_PUBLIC_BASE_URL:-}
+      CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}
       CANVAS_LOG_FORMAT: ${CANVAS_LOG_FORMAT:-text}
       GIN_MODE: release
@@ -89,11 +120,18 @@ services:
       # 只读挂载前端产物：首页 HTML 由后端按「站点及外观」渲染后返回。
       - canvas-web-data:/srv/web:ro
     mem_limit: ${CANVAS_BACKEND_MEMORY_LIMIT:-4g}
+    pids_limit: ${CANVAS_BACKEND_PIDS_LIMIT:-256}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:
         max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
         max-file: "3"
+    networks:
+      - internal
+      - edge
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,9 +148,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    environment:
+      # web 仅绑定 127.0.0.1:5173 供宿主机反代访问；默认信任 Docker 内网网桥来源以保留 X-Forwarded-Proto 与真实客户端 IP，生产可按需收窄。
+      CANVAS_TRUSTED_PROXY_CIDRS: ${CANVAS_TRUSTED_PROXY_CIDRS:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
     ports:
       - "127.0.0.1:5173:3000"
     mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}
+    pids_limit: ${CANVAS_WEB_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     logging:
@@ -122,10 +166,17 @@ services:
         max-file: "3"
     volumes:
       - canvas-web-data:/usr/share/nginx/html
+    networks:
+      - edge
     depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  edge:
 
 volumes:
   canvas-web-data:

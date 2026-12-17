@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +19,22 @@ const runDirectoryMarker = ".yingce-run.json"
 
 var runDirectoryName = regexp.MustCompile(`^run-[A-Za-z0-9]+$`)
 var activeRunDirectories sync.Map
+var runtimeInstanceID = newRuntimeInstanceID()
+
+func newRuntimeInstanceID() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(buf)
+}
 
 type runDirectoryOwner struct {
-	Version   int   `json:"version"`
-	ParentPID int   `json:"parentPID"`
-	ChildPID  int   `json:"childPID"`
-	CreatedAt int64 `json:"createdAt"`
+	Version    int    `json:"version"`
+	InstanceID string `json:"instanceId,omitempty"`
+	ParentPID  int    `json:"parentPID"`
+	ChildPID   int    `json:"childPID"`
+	CreatedAt  int64  `json:"createdAt"`
 }
 
 type runDirectory struct {
@@ -61,7 +73,7 @@ func createRunDirectory() (*runDirectory, error) {
 		return nil, err
 	}
 	activeRunDirectories.Store(path, struct{}{})
-	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}, stop: make(chan struct{})}
+	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, InstanceID: runtimeInstanceID, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}, stop: make(chan struct{})}
 	if err := directory.writeOwner(); err != nil {
 		activeRunDirectories.Delete(path)
 		_ = os.RemoveAll(path)
@@ -152,20 +164,53 @@ func removeOrphanRunDirectory(path string, now time.Time, ttl time.Duration) err
 	}
 	markerPath := filepath.Join(path, runDirectoryMarker)
 	markerInfo, err := os.Lstat(markerPath)
-	if err != nil || !markerInfo.Mode().IsRegular() || markerInfo.Mode().Perm()&0o077 != 0 || markerInfo.Size() > 1024 {
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && now.Sub(info.ModTime()) >= ttl {
+			return removeDirectoryIfInactive(path)
+		}
 		return err
+	}
+	if !markerInfo.Mode().IsRegular() || markerInfo.Mode().Perm()&0o077 != 0 || markerInfo.Size() > 1024 {
+		return nil
 	}
 	raw, err := os.ReadFile(markerPath)
 	if err != nil {
 		return err
 	}
+	owner, ok := parseRunDirectoryOwner(raw)
+	if !ok {
+		// 残缺或损坏标记超过 TTL 后兜底回收，避免崩溃残留目录长期占用临时空间。
+		if now.Sub(info.ModTime()) >= ttl {
+			return removeDirectoryIfInactive(path)
+		}
+		return nil
+	}
+	if !orphanOwnerReadyForRemoval(owner, now, ttl) {
+		return nil
+	}
+	return removeDirectoryIfInactive(path)
+}
+
+func parseRunDirectoryOwner(raw []byte) (runDirectoryOwner, bool) {
 	var owner runDirectoryOwner
-	if json.Unmarshal(raw, &owner) != nil || owner.Version != 1 || owner.CreatedAt <= 0 || now.Sub(time.UnixMilli(owner.CreatedAt)) < ttl {
-		return nil
+	if json.Unmarshal(raw, &owner) != nil || owner.Version != 1 || owner.CreatedAt <= 0 {
+		return runDirectoryOwner{}, false
 	}
-	if owner.ParentPID != os.Getpid() && runtimeProcessAlive(owner.ParentPID) || owner.ChildPID != 0 && runtimeProcessAlive(owner.ChildPID) {
-		return nil
+	return owner, true
+}
+
+func orphanOwnerReadyForRemoval(owner runDirectoryOwner, now time.Time, ttl time.Duration) bool {
+	fromPreviousInstance := owner.InstanceID != "" && owner.InstanceID != runtimeInstanceID
+	if !fromPreviousInstance && now.Sub(time.UnixMilli(owner.CreatedAt)) < ttl {
+		return false
 	}
+	if owner.ParentPID != os.Getpid() && runtimeProcessAlive(owner.ParentPID) {
+		return false
+	}
+	return owner.ChildPID == 0 || !runtimeProcessAlive(owner.ChildPID)
+}
+
+func removeDirectoryIfInactive(path string) error {
 	if _, active := activeRunDirectories.Load(path); active {
 		return nil
 	}

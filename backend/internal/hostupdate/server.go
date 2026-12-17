@@ -40,7 +40,9 @@ func (s *Server) Handler() http.Handler {
 		status, err := s.manager.SaveSources(sources)
 		if err != nil {
 			code := http.StatusInternalServerError
-			if errors.Is(err, ErrBusy) {
+			if errors.Is(err, ErrDraining) {
+				code = http.StatusServiceUnavailable
+			} else if errors.Is(err, ErrBusy) {
 				code = http.StatusConflict
 			}
 			writeError(w, code, err, status)
@@ -52,7 +54,9 @@ func (s *Server) Handler() http.Handler {
 		status, err := s.manager.TestSources()
 		if err != nil {
 			code := http.StatusInternalServerError
-			if errors.Is(err, ErrBusy) {
+			if errors.Is(err, ErrDraining) {
+				code = http.StatusServiceUnavailable
+			} else if errors.Is(err, ErrBusy) {
 				code = http.StatusConflict
 			}
 			writeError(w, code, err, status)
@@ -63,7 +67,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/check", func(w http.ResponseWriter, r *http.Request) {
 		status, err := s.manager.Check(r.Context())
 		if err != nil {
-			writeError(w, http.StatusBadGateway, err, status)
+			code := http.StatusBadGateway
+			if errors.Is(err, ErrDraining) {
+				code = http.StatusServiceUnavailable
+			} else if errors.Is(err, ErrBusy) {
+				code = http.StatusConflict
+			}
+			writeError(w, code, err, status)
 			return
 		}
 		writeJSON(w, http.StatusOK, status)
@@ -76,7 +86,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		status, err := s.manager.StartUpdate(request.TargetVersion)
 		if err != nil {
-			writeError(w, http.StatusConflict, err, status)
+			code := http.StatusConflict
+			if errors.Is(err, ErrDraining) {
+				code = http.StatusServiceUnavailable
+			}
+			writeError(w, code, err, status)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, status)
@@ -89,7 +103,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		status, err := s.manager.StartRollback(request.Reason)
 		if err != nil {
-			writeError(w, http.StatusConflict, err, status)
+			code := http.StatusConflict
+			if errors.Is(err, ErrDraining) {
+				code = http.StatusServiceUnavailable
+			}
+			writeError(w, code, err, status)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, status)

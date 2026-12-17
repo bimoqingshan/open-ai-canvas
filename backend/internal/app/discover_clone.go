@@ -296,6 +296,13 @@ func (s *Service) executeDiscoverCanvasClone(
 		"updated_at": time.Now().UTC(),
 	})
 
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return err
+	}
+	unlockStorage := s.lockUserStorage(userID)
+	defer unlockStorage()
+
 	copiedAssetIDsJSON := model.EncodeDiscoverStringSlice(copiedAssetIDs)
 	err = s.repo.CommitDiscoverCloneSuccess(
 		discover.ID,
@@ -308,6 +315,16 @@ func (s *Service) executeDiscoverCanvasClone(
 		copiedBytes,
 		copiedAssetIDsJSON,
 		func(tx *repository.Repository) error {
+			usage, usageErr := tx.UserStructuredStorageUsage(userID)
+			if usageErr != nil {
+				return usageErr
+			}
+			if policy.Resource.AssetCount > 0 && usage.AssetCount > int64(policy.Resource.AssetCount) {
+				return QuotaExceeded(fmt.Sprintf("账号素材数量已达到 %d 个上限，请清理素材后再试", policy.Resource.AssetCount))
+			}
+			if err := validateStructuredStorageQuotaWithPolicy(usage, "canvas", true, int64(len(project.PayloadJSON)), policy.Resource); err != nil {
+				return err
+			}
 			return canvas.New(tx, nil).ValidateCanvasMediaAssets(userID, remappedBytes)
 		},
 	)
@@ -328,12 +345,10 @@ func (s *Service) cleanupCopiedDiscoverResources(userID string, resources []*mod
 			_ = s.repo.DeleteResource(userID, res.ID)
 			continue
 		}
-		// 若物理删除失败，转入删除 outbox 并保留等待异步清理，不强行删 DB 导致幽灵文件。
+		// 物理删除失败时在同一事务内删除 Resource 行并入队异步删除 outbox，防止幽灵记录永久占用账号容量。
 		jobs := resourceDeletionJobs(userID, map[string]*model.Resource{res.ID: res})
-		for i := range jobs {
-			if err := s.repo.EnqueueResourceDeletionJob(&jobs[i]); err == nil {
-				pendingJobs = append(pendingJobs, jobs[i])
-			}
+		if err := s.repo.DeleteResourceAndEnqueueDeletionJobs(userID, res.ID, jobs); err == nil {
+			pendingJobs = append(pendingJobs, jobs...)
 		}
 	}
 	if len(pendingJobs) > 0 {

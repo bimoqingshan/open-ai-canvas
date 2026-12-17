@@ -2,11 +2,91 @@ package repository
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"yingce/backend/internal/model"
 )
+
+const communityVideoDailyUsagePrefix = "v:"
+
+// communityVideoDailyUsageDay encodes a UTC day ("2006-01-02") into a 10-char
+// synthetic day key ("v:20060102") that fits user_daily_upload_usages.day (size:10)
+// without altering any upstream table schema or colliding with regular daily keys.
+func communityVideoDailyUsageDay(utcDay string) string {
+	compact := strings.ReplaceAll(strings.TrimSpace(utcDay), "-", "")
+	if len(compact) != 8 {
+		return ""
+	}
+	return communityVideoDailyUsagePrefix + compact
+}
+
+func recordMonotonicVideoDailyUpload(tx *gorm.DB, userID string, utcDay string, size int64) error {
+	if size <= 0 || strings.TrimSpace(userID) == "" || !hasTableCached(tx, &model.UserDailyUploadUsage{}) {
+		return nil
+	}
+	if _, isTeam := model.TeamIDFromContentKey(userID); isTeam {
+		return nil
+	}
+	videoDay := communityVideoDailyUsageDay(utcDay)
+	if videoDay == "" {
+		return nil
+	}
+	usage := model.UserDailyUploadUsage{ID: userID + ":" + videoDay, UserID: userID, Day: videoDay}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&usage).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.UserDailyUploadUsage{}).
+		Where("id = ?", usage.ID).
+		Updates(map[string]any{
+			"bytes":      gorm.Expr("bytes + ?", size),
+			"updated_at": time.Now(),
+		}).Error
+}
+
+func monotonicVideoDailyUploadBytes(tx *gorm.DB, userID string, utcDay string) (int64, error) {
+	if strings.TrimSpace(userID) == "" || !hasTableCached(tx, &model.UserDailyUploadUsage{}) {
+		return 0, nil
+	}
+	videoDay := communityVideoDailyUsageDay(utcDay)
+	if videoDay == "" {
+		return 0, nil
+	}
+	var total int64
+	err := tx.Model(&model.UserDailyUploadUsage{}).
+		Select("COALESCE(bytes, 0)").
+		Where("user_id = ? AND day = ?", userID, videoDay).
+		Scan(&total).Error
+	return total, err
+}
+
+func (r *Repository) CommunityVideoDailyUsedBytes(userID string, now time.Time) (int64, error) {
+	utcNow := now.UTC()
+	dayStart := time.Date(utcNow.Year(), utcNow.Month(), utcNow.Day(), 0, 0, 0, 0, time.UTC)
+	var uploadedVideoToday int64
+	if err := r.db.Model(&model.Resource{}).
+		Select("COALESCE(SUM(size),0)").
+		Where("user_id = ? AND kind = ? AND status IN ? AND created_at >= ?", userID, "video", []model.ResourceStatus{model.ResourceStatusReady, model.ResourceStatusPending}, dayStart).
+		Scan(&uploadedVideoToday).Error; err != nil {
+		return 0, err
+	}
+	monotonicToday, err := monotonicVideoDailyUploadBytes(r.db, userID, utcNow.Format("2006-01-02"))
+	if err != nil {
+		return 0, err
+	}
+	var pending int64
+	if hasTableCached(r.db, &model.UploadReservation{}) {
+		if err := r.db.Model(&model.UploadReservation{}).
+			Select("COALESCE(SUM(size),0)").
+			Where("user_id = ? AND expires_at > ?", userID, now).
+			Scan(&pending).Error; err != nil {
+			return 0, err
+		}
+	}
+	return max(uploadedVideoToday, monotonicToday) + pending, nil
+}
 
 var ErrUploadStorageLimit = errors.New("账号存储容量不足")
 var ErrUploadSessionLimit = errors.New("同时进行中的上传过多，请稍后重试")
@@ -78,7 +158,11 @@ func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.U
 				Scan(&uploadedVideoToday).Error; err != nil {
 				return err
 			}
-			if uploadedVideoToday+pending+reservation.Size > communityVideoDailyLimit {
+			monotonicVideoToday, err := monotonicVideoDailyUploadBytes(tx, reservation.UserID, reservation.Day)
+			if err != nil {
+				return err
+			}
+			if max(uploadedVideoToday, monotonicVideoToday)+pending+reservation.Size > communityVideoDailyLimit {
 				return ErrCommunityDailyUploadLimitExceeded
 			}
 		}
@@ -86,6 +170,25 @@ func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.U
 			return err
 		}
 		return tx.Create(reservation).Error
+	})
+}
+
+func (r *Repository) ReserveRetryDailyUploadWithCommunityQuota(userID, day string, size, dailyLimit, communityVideoDailyLimit int64, now time.Time) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockUploadStorage(tx, userID); err != nil {
+			return err
+		}
+		repo := New(tx)
+		if communityVideoDailyLimit > 0 {
+			used, err := repo.CommunityVideoDailyUsedBytes(userID, now)
+			if err != nil {
+				return err
+			}
+			if used+size > communityVideoDailyLimit {
+				return ErrCommunityDailyUploadLimitExceeded
+			}
+		}
+		return repo.ReserveDailyUpload(userID, day, size, dailyLimit)
 	})
 }
 
@@ -135,6 +238,10 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 				}
 			}
 		}
+		var previous model.Resource
+		alreadyReady := resource.ID != "" &&
+			tx.Select("status").Where("id = ?", resource.ID).First(&previous).Error == nil &&
+			previous.Status == model.ResourceStatusReady
 		// Save inside the transaction so physical-object deduplication uses the
 		// existing usage query; rollback leaves the resource non-ready on denial.
 		if err := tx.Save(resource).Error; err != nil {
@@ -150,6 +257,11 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 		}
 		if stored >= limit || pending >= limit-stored {
 			return ErrUploadStorageLimit
+		}
+		if !alreadyReady && resource.Kind == "video" && resource.Status == model.ResourceStatusReady && resource.Size > 0 {
+			if err := recordMonotonicVideoDailyUpload(tx, resource.UserID, now.UTC().Format("2006-01-02"), resource.Size); err != nil {
+				return err
+			}
 		}
 		if reservationID != "" {
 			if hasTableCached(tx, &model.DirectUploadSession{}) {

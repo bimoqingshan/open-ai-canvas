@@ -576,9 +576,9 @@ func (r *Repository) paymentOrderQuery(filter PaymentOrderFilter) *gorm.DB {
 		query = query.Where("status = ?", normalized)
 	}
 	if normalized := strings.TrimSpace(filter.Keyword); normalized != "" {
-		like := "%" + normalized + "%"
-		users := r.db.Model(&model.User{}).Select("id").Where("LOWER(username) LIKE ? OR LOWER(display_name) LIKE ? OR LOWER(email) LIKE ?", strings.ToLower(like), strings.ToLower(like), strings.ToLower(like))
-		query = query.Where("merchant_order_no LIKE ? OR provider_trade_no LIKE ? OR user_id = ? OR user_id IN (?)", like, like, normalized, users)
+		escapedLower := "%" + escapeLikeValue(strings.ToLower(normalized)) + "%"
+		users := r.db.Model(&model.User{}).Select("id").Where("LOWER(username) LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\' OR LOWER(email) LIKE ? ESCAPE '\\'", escapedLower, escapedLower, escapedLower)
+		query = query.Where("LOWER(merchant_order_no) LIKE ? ESCAPE '\\' OR LOWER(provider_trade_no) LIKE ? ESCAPE '\\' OR user_id = ? OR user_id IN (?)", escapedLower, escapedLower, normalized, users)
 	}
 	if filter.ProviderID != "" && filter.ProviderID != "all" {
 		query = query.Where("provider_id = ?", filter.ProviderID)

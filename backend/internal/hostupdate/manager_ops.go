@@ -465,8 +465,8 @@ func (m *Manager) createBackup(version string) (Backup, error) {
 	if err != nil {
 		return Backup{}, err
 	}
-	// Backend 已停止；复用旧镜像与原数据卷，只执行 tar，不启动业务或依赖服务。
-	if err := m.compose(m.composePath(), version, m.config.StepTimeout, dataEntry, "run", "--rm", "--no-deps", "--pull", "never", "-T", "--user", "root", "--entrypoint", "tar", "backend", "-C", "/data", "--exclude=./database-backups", "-cf", "-", "."); err != nil {
+	// Backend 已停止；复用旧镜像与原数据卷，以默认非 root 用户（app）直接读取 /data，避免 cap_drop=[ALL] 下 --user root 失去 DAC_OVERRIDE 权限。
+	if err := m.compose(m.composePath(), version, m.config.StepTimeout, dataEntry, "run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "tar", "backend", "-C", "/data", "--exclude=./database-backups", "-cf", "-", "."); err != nil {
 		return Backup{}, fmt.Errorf("备份数据目录：%w", err)
 	}
 	if err := archive.Close(); err != nil {
@@ -587,6 +587,122 @@ func (m *Manager) restoreDatabase(backup Backup) error {
 			return fmt.Errorf("恢复 PostgreSQL：%s：%w", detail, err)
 		}
 		return fmt.Errorf("恢复 PostgreSQL：%w", err)
+	}
+	return nil
+}
+
+// restoreBackendDataScript 在目标卷内先解压到同文件系统临时目录再切换，
+// 确保 tar 流中断或损坏时不会清空原有 /data，同时保留 createBackup 排除的 database-backups 目录。
+const restoreBackendDataScript = `set -eu
+data_dir="$1"
+test -d "$data_dir"
+stage=$(mktemp -d "$data_dir/.rollback-stage.XXXXXX")
+prev=""
+cleanup() {
+    rm -rf "$stage"
+    if [ -n "$prev" ] && [ -d "$prev" ]; then
+        rmdir "$prev" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+tar -xpf - -C "$stage"
+prev=$(mktemp -d "$data_dir/.rollback-prev.XXXXXX")
+restore_prev() {
+    if [ "${1:-0}" = "1" ]; then
+        for partial in "$data_dir"/* "$data_dir"/.[!.]* "$data_dir"/..?*; do
+            [ -e "$partial" ] || [ -L "$partial" ] || continue
+            base=$(basename "$partial")
+            if [ "$base" = "database-backups" ] || [ "$partial" = "$stage" ] || [ "$partial" = "$prev" ]; then
+                continue
+            fi
+            rm -rf "$partial" || true
+        done
+    fi
+    for item in "$prev"/* "$prev"/.[!.]* "$prev"/..?*; do
+        [ -e "$item" ] || [ -L "$item" ] || continue
+        mv "$item" "$data_dir/" || true
+    done
+    rm -rf "$prev"
+}
+for entry in "$data_dir"/* "$data_dir"/.[!.]* "$data_dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    base=$(basename "$entry")
+    if [ "$base" = "database-backups" ] || [ "$entry" = "$stage" ] || [ "$entry" = "$prev" ]; then
+        continue
+    fi
+    if ! mv "$entry" "$prev/"; then
+        restore_prev 0
+        exit 1
+    fi
+done
+for entry in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    base=$(basename "$entry")
+    if [ "$base" = "database-backups" ]; then
+        continue
+    fi
+    if ! mv "$entry" "$data_dir/"; then
+        restore_prev 1
+        exit 1
+    fi
+done
+rm -rf "$prev" "$stage"
+`
+
+func (m *Manager) restoreBackendData(backup Backup) error {
+	if err := verifyZipBackup(backup.Path, backup.Checksum); err != nil {
+		return fmt.Errorf("拒绝恢复未通过校验的备份：%w", err)
+	}
+	archive, err := zip.OpenReader(backup.Path)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	var dataArchive *zip.File
+	for _, entry := range archive.File {
+		if entry.Name == "backend-data.tar" {
+			dataArchive = entry
+			break
+		}
+	}
+	if dataArchive == nil {
+		return errors.New("备份中不存在 backend-data.tar")
+	}
+	reader, err := dataArchive.Open()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	values, err := readEnvFile(m.envPath())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), m.config.StepTimeout)
+	defer cancel()
+	args := []string{
+		"compose",
+		"--project-name", composeProjectName(m.config.InstallDir),
+		"--env-file", m.envPath(),
+		"-f", m.composePath(),
+		"run", "--rm", "--no-deps", "--pull", "never", "-T",
+		"--entrypoint", "sh",
+		"backend",
+		"-ec", restoreBackendDataScript,
+		"_", "/data",
+	}
+	environment := []string{"CANVAS_IMAGE_TAG=" + strings.TrimPrefix(backup.Version, "v")}
+	for _, key := range []string{"CANVAS_BACKEND_IMAGE", "CANVAS_WEB_IMAGE", "CANVAS_YINGCE_AGENT_IMAGE"} {
+		if value := values[key]; value != "" {
+			environment = append(environment, key+"="+value)
+		}
+	}
+	var stderr bytes.Buffer
+	command := execCommandWithInput{runner: m.runner, input: reader}
+	if err := command.Run(ctx, "docker", args, environment, io.Discard, &stderr); err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return fmt.Errorf("恢复数据目录：%s：%w", detail, err)
+		}
+		return fmt.Errorf("恢复数据目录：%w", err)
 	}
 	return nil
 }

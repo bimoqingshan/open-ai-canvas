@@ -92,7 +92,9 @@ export default function AdminDiscoverCanvasesPage() {
         return () => window.clearTimeout(timer);
     }, [search]);
 
+    const reloadSeqRef = useRef(0);
     const reload = useCallback(async () => {
+        const seq = ++reloadSeqRef.current;
         setLoading(true);
         try {
             const result = await listAdminDiscoverCanvases({
@@ -101,12 +103,14 @@ export default function AdminDiscoverCanvasesPage() {
                 status: statusFilter,
                 q: debouncedSearch || undefined,
             });
+            if (seq !== reloadSeqRef.current) return;
             setItems(result.items);
             setTotal(result.total);
         } catch (error) {
+            if (seq !== reloadSeqRef.current) return;
             message.error(error instanceof Error ? error.message : "读取发现画布列表失败");
         } finally {
-            setLoading(false);
+            if (seq === reloadSeqRef.current) setLoading(false);
         }
     }, [debouncedSearch, message, page, pageSize, statusFilter]);
 
@@ -251,9 +255,14 @@ export default function AdminDiscoverCanvasesPage() {
             okButtonProps: { danger: true },
             cancelText: "取消",
             onOk: async () => {
-                await deleteAdminDiscoverCanvas(record.id);
-                message.success("已删除");
-                void reload();
+                try {
+                    await deleteAdminDiscoverCanvas(record.id);
+                    message.success("已删除");
+                    void reload();
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "删除发现画布失败");
+                    throw error;
+                }
             },
         });
     };

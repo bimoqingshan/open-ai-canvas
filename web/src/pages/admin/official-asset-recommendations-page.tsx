@@ -142,30 +142,54 @@ export default function OfficialAssetRecommendationsPage() {
         queryFn: detailId ? ({ signal }) => fetchAdminOfficialAssetRecommendation(detailId, signal) : skipToken,
         gcTime: 0,
     });
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(20);
+    const [submitting, setSubmitting] = useState(false);
     const publishTarget = detail.data;
-    const query = useQuery({ queryKey: ["admin-official-asset-recommendations", status], queryFn: () => fetchAdminOfficialAssetRecommendations({ status, page: 1, pageSize: 50 }) });
+    const query = useQuery({
+        queryKey: ["admin-official-asset-recommendations", status, page, pageSize],
+        queryFn: () => fetchAdminOfficialAssetRecommendations({ status, page, pageSize }),
+    });
     const rows = query.data?.items || [];
+    const total = query.data?.total ?? rows.length;
     const review = async (row: OfficialAssetRecommendation, action: "approve" | "reject" | "changes_requested", reviewerNote = "") => {
-        await reviewOfficialAssetRecommendation(row.id, { action, reviewerNote: reviewerNote.trim() || undefined });
-        message.success(action === "approve" ? "已发布到官方素材库" : action === "reject" ? "已拒绝推荐" : "已退回补充");
-        await client.invalidateQueries({ queryKey: ["admin-official-asset-recommendations"] });
+        if (submitting) return false;
+        setSubmitting(true);
+        try {
+            await reviewOfficialAssetRecommendation(row.id, { action, reviewerNote: reviewerNote.trim() || undefined });
+            message.success(action === "approve" ? "已发布到官方素材库" : action === "reject" ? "已拒绝推荐" : "已退回补充");
+            await client.invalidateQueries({ queryKey: ["admin-official-asset-recommendations"] });
+            return true;
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "审核操作失败");
+            return false;
+        } finally {
+            setSubmitting(false);
+        }
     };
     const submitPublish = async (values: PublishFormValues) => {
-        if (!publishTarget || !canReview(publishTarget.status)) return;
-        await reviewOfficialAssetRecommendation(publishTarget.id, {
-            action: "approve",
-            title: values.title.trim(),
-            description: values.description?.trim(),
-            category: values.category,
-            tags: parseTags(values.tagsText),
-            sourceName: values.sourceName?.trim(),
-            sourceUrl: values.sourceUrl?.trim(),
-            licenseNote: values.licenseNote?.trim(),
-            usageNote: values.usageNote?.trim(),
-        });
-        message.success("已发布到官方素材库");
-        setDetailId((current) => (current === publishTarget.id ? null : current));
-        await client.invalidateQueries({ queryKey: ["admin-official-asset-recommendations"] });
+        if (!publishTarget || !canReview(publishTarget.status) || submitting) return;
+        setSubmitting(true);
+        try {
+            await reviewOfficialAssetRecommendation(publishTarget.id, {
+                action: "approve",
+                title: values.title.trim(),
+                description: values.description?.trim(),
+                category: values.category,
+                tags: parseTags(values.tagsText),
+                sourceName: values.sourceName?.trim(),
+                sourceUrl: values.sourceUrl?.trim(),
+                licenseNote: values.licenseNote?.trim(),
+                usageNote: values.usageNote?.trim(),
+            });
+            message.success("已发布到官方素材库");
+            setDetailId((current) => (current === publishTarget.id ? null : current));
+            await client.invalidateQueries({ queryKey: ["admin-official-asset-recommendations"] });
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "发布官方素材失败");
+        } finally {
+            setSubmitting(false);
+        }
     };
     return (
         <AdminPageFrame title="素材推荐审核" description="审核用户推荐的图片、视频、音频和角色卡；通过后复用原资源，不复制文件。">
@@ -173,7 +197,10 @@ export default function OfficialAssetRecommendationsPage() {
                 <Typography.Text type="secondary">待审核推荐会保留原素材，审核结果可追溯。</Typography.Text>
                 <Select
                     value={status}
-                    onChange={setStatus}
+                    onChange={(nextStatus) => {
+                        setStatus(nextStatus);
+                        setPage(1);
+                    }}
                     options={[
                         { value: "pending", label: "待审核" },
                         { value: "changes_requested", label: "需补充" },
@@ -183,12 +210,22 @@ export default function OfficialAssetRecommendationsPage() {
                     ]}
                 />
             </div>
+            {query.isError ? <Alert type="error" showIcon className="mb-4" title={query.error instanceof Error ? query.error.message : "无法读取素材推荐列表"} action={<Button onClick={() => void query.refetch()}>重试</Button>} /> : null}
             <AdminDataTable<OfficialAssetRecommendation>
                 table={{
                     rowKey: "id",
-                    loading: query.isLoading,
+                    loading: query.isLoading || query.isFetching,
                     dataSource: rows,
-                    pagination: false,
+                    pagination: {
+                        current: page,
+                        pageSize,
+                        total,
+                        showSizeChanger: true,
+                        onChange: (nextPage, nextPageSize) => {
+                            setPage(nextPage);
+                            setPageSize(nextPageSize);
+                        },
+                    },
                     scroll: { x: 920 },
                     tableLayout: "fixed",
                     columns: [
@@ -319,6 +356,11 @@ export default function OfficialAssetRecommendationsPage() {
                                     <video controls preload="metadata" src={adminResourceFileUrl(publishTarget.assetResourceId || "")} style={{ maxHeight: 320, maxWidth: "100%", borderRadius: 8 }} aria-label="审核视频预览" />
                                 </div>
                             ) : null}
+                            {publishTarget?.assetKind === "audio" && publishTarget.assetResourceId ? (
+                                <div className="mb-4 flex justify-center">
+                                    <audio controls preload="metadata" src={adminResourceFileUrl(publishTarget.assetResourceId)} className="w-full" aria-label="审核音频预览" />
+                                </div>
+                            ) : null}
                             {publishTarget && !publishTarget.assetPreviewUrl && isEntityKind(publishTarget) ? (
                                 <div className="mb-4 flex justify-center">
                                     <EntityCardPreview large />
@@ -378,8 +420,10 @@ export default function OfficialAssetRecommendationsPage() {
                                         </div>
                                     </details>
                                     <Space style={{ display: "flex", justifyContent: "flex-end" }}>
-                                        <Button onClick={() => setDetailId(null)}>取消</Button>
-                                        <Button type="primary" htmlType="submit" disabled={publishTarget.consentVersion !== "commercial-use-v1" || !publishTarget.consentAt}>
+                                        <Button onClick={() => setDetailId(null)} disabled={submitting}>
+                                            取消
+                                        </Button>
+                                        <Button type="primary" htmlType="submit" loading={submitting} disabled={submitting || publishTarget.consentVersion !== "commercial-use-v1" || !publishTarget.consentAt}>
                                             确认发布
                                         </Button>
                                     </Space>
@@ -402,11 +446,14 @@ export default function OfficialAssetRecommendationsPage() {
             <AdminModal
                 open={Boolean(reviewing)}
                 title={reviewing?.action === "reject" ? "拒绝推荐" : "退回补充"}
-                onCancel={() => setReviewing(null)}
+                onCancel={() => {
+                    if (!submitting) setReviewing(null);
+                }}
+                confirmLoading={submitting}
                 onOk={async () => {
                     if (!reviewing) return;
-                    await review(reviewing.row, reviewing.action, note);
-                    setReviewing(null);
+                    const ok = await review(reviewing.row, reviewing.action, note);
+                    if (ok) setReviewing(null);
                 }}
                 okText="确认"
                 cancelText="取消"

@@ -81,9 +81,9 @@ func validateStructuredReplacementQuotaWithPolicy(usage repository.UserStorageUs
 }
 
 func (s *Service) createTaskWithinStorageQuota(task *model.Task, billingOrder *model.BillingOrder, policy RuntimePolicySetting) error {
-	s.storageMu.Lock()
+	unlock := s.lockUserStorage(task.UserID)
 	err := func() error {
-		defer s.storageMu.Unlock()
+		defer unlock()
 		return createTaskWithStorageQuotaRepository(s.repo, task, billingOrder, policy)
 	}()
 	if err == nil {
@@ -93,7 +93,7 @@ func (s *Service) createTaskWithinStorageQuota(task *model.Task, billingOrder *m
 }
 
 func createTaskWithStorageQuotaRepository(repo *repository.Repository, task *model.Task, billingOrder *model.BillingOrder, policy RuntimePolicySetting) error {
-	usage, err := repo.UserStorageUsage(task.UserID)
+	usage, err := repo.UserTaskStorageUsage(task.UserID)
 	if err != nil {
 		return err
 	}
@@ -113,10 +113,10 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 	if err != nil {
 		return err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(task.UserID)
+	defer unlock()
 
-	usage, err := s.repo.UserStorageUsage(task.UserID)
+	usage, err := s.repo.UserCoreStorageUsage(task.UserID)
 	if err != nil {
 		return err
 	}

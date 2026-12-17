@@ -31,7 +31,8 @@ const storageGrantsQueryKey = ["account-storage-grants"] as const;
 export function WorkspaceWalletHost() {
     useMembershipBoundary();
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
-    const loggedIn = useUserStore((state) => Boolean(state.user));
+    const userId = useUserStore((state) => state.user?.id || "");
+    const loggedIn = Boolean(userId);
     const { pathname, search } = useLocation();
     const navigate = useNavigate();
     const [open, setOpen] = useState(false);
@@ -64,6 +65,7 @@ export function WorkspaceWalletHost() {
     if (!loggedIn) return null;
     return (
         <WorkspaceWalletModal
+            key={userId}
             open={open}
             creditsEnabled={creditsEnabled}
             initialTab={openDetail.tab}
@@ -117,6 +119,8 @@ export function WorkspaceWalletModal({
     const [redeeming, setRedeeming] = useState(false);
     const [redeemOpen, setRedeemOpen] = useState(false);
     const requestSequence = useRef(0);
+    const walletAbortRef = useRef<AbortController | null>(null);
+    const configSequence = useRef(0);
     const storageQuery = useAccountFileStorageUsage(open);
     const membershipEnd = useUserStore((state) => state.userGroup?.membershipEndsAt);
     const userId = useUserStore((state) => state.user?.id);
@@ -132,16 +136,20 @@ export function WorkspaceWalletModal({
 
     const reloadWallet = async (targetPage = page, targetType: WalletHistoryType = historyType) => {
         if (!creditsEnabled) return;
+        walletAbortRef.current?.abort();
+        const controller = new AbortController();
+        walletAbortRef.current = controller;
         const sequence = ++requestSequence.current;
         setWalletLoading(true);
         setWalletError("");
         try {
-            const result = await getWallet(targetPage, 20, targetType);
-            if (sequence === requestSequence.current) setWalletResult({ type: targetType, data: result });
+            const result = await getWallet(targetPage, 20, targetType, controller.signal);
+            if (!controller.signal.aborted && sequence === requestSequence.current) setWalletResult({ type: targetType, data: result });
         } catch (error) {
+            if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) return;
             if (sequence === requestSequence.current) setWalletError(error instanceof Error ? error.message : t("account.wallet.loadFailed"));
         } finally {
-            if (sequence === requestSequence.current) setWalletLoading(false);
+            if (!controller.signal.aborted && sequence === requestSequence.current) setWalletLoading(false);
         }
     };
 
@@ -152,7 +160,14 @@ export function WorkspaceWalletModal({
     };
 
     useEffect(() => {
-        if (!open) return;
+        if (!open) {
+            walletAbortRef.current?.abort();
+            walletAbortRef.current = null;
+            configSequence.current += 1;
+            return;
+        }
+        let active = true;
+        const seq = ++configSequence.current;
         setTab(initialTab === "redeem" ? "topup" : initialTab || "topup");
         setRedeemOpen(initialTab === "redeem");
         const category = initialCategory && initialCategory !== "all" ? initialCategory : "credits";
@@ -163,6 +178,7 @@ export function WorkspaceWalletModal({
         setPaymentsLoading(true);
         Promise.all([listTopupProducts(), listPaymentProviders(), getPaymentSettings()])
             .then(([productResult, providerResult, settingsResult]) => {
+                if (!active || seq !== configSequence.current) return;
                 const enabledProducts = productResult.products.filter((item) => item.enabled);
                 const usableProviders = providerResult.providers.filter((item) => item.enabled && item.pluginEnabled && item.configured);
                 const options = paymentOptionsFromProviders(usableProviders);
@@ -173,8 +189,18 @@ export function WorkspaceWalletModal({
                 setSelectedProductId(preferred.find((item) => item.canPurchase)?.id || enabledProducts.find((item) => item.canPurchase)?.id || "");
                 setSelectedOptionKey((current) => (current && options.some((item) => item.key === current) ? current : options[0]?.key || ""));
             })
-            .catch((error) => message.error(error instanceof Error ? error.message : t("account.wallet.configLoadFailed")))
-            .finally(() => setPaymentsLoading(false));
+            .catch((error) => {
+                if (!active || seq !== configSequence.current) return;
+                message.error(error instanceof Error ? error.message : t("account.wallet.configLoadFailed"));
+            })
+            .finally(() => {
+                if (active && seq === configSequence.current) setPaymentsLoading(false);
+            });
+        return () => {
+            active = false;
+            walletAbortRef.current?.abort();
+            walletAbortRef.current = null;
+        };
     }, [open]);
 
     useEffect(() => {

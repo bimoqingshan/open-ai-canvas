@@ -2,6 +2,7 @@
 .idea
 .cursor
 .playwright-mcp
+.playwright-cli
 .spec-workflow
 .vscode
 ._*
@@ -12,6 +13,7 @@ docs
 docs2
 data
 backend/data
+backend/agent-runtime/pi/node_modules
 backend/*.db
 backend/server
 backend/cmd/server/server
@@ -21,6 +23,7 @@ plugin-packages/official-payment-*/backend/provider-darwin-*
 plugin-packages/official-payment-*/backend/provider-windows-*.exe
 .serena
 .local
+output
 web/.next
 web/dist
 web/node_modules

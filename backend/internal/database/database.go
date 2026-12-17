@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,8 +87,10 @@ func ConfigurePool(db *gorm.DB) error {
 		return err
 	}
 	if db.Dialector.Name() == "postgres" {
-		sqlDB.SetMaxOpenConns(30)
-		sqlDB.SetMaxIdleConns(10)
+		maxOpen := parsePoolEnvInt("CANVAS_DB_MAX_OPEN_CONNS", 30, 1, 500)
+		maxIdle := parsePoolEnvInt("CANVAS_DB_MAX_IDLE_CONNS", 10, 1, maxOpen)
+		sqlDB.SetMaxOpenConns(maxOpen)
+		sqlDB.SetMaxIdleConns(maxIdle)
 		sqlDB.SetConnMaxLifetime(30 * time.Minute)
 		sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 		return nil
@@ -104,4 +107,22 @@ func ConfigurePool(db *gorm.DB) error {
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	return nil
+}
+
+func parsePoolEnvInt(name string, fallback, minVal, maxVal int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	val, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	if val < minVal {
+		return minVal
+	}
+	if val > maxVal {
+		return maxVal
+	}
+	return val
 }

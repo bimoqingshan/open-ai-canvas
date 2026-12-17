@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/service"
 
@@ -52,7 +53,8 @@ func RegisterExternalMCPRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if err != nil {
 			status := http.StatusUnauthorized
 			msg := err.Error()
-			if errors.Is(err, service.Forbidden("")) {
+			var appErr *kernel.AppError
+			if errors.As(err, &appErr) && appErr != nil && appErr.Status == http.StatusForbidden {
 				status = http.StatusForbidden
 			}
 			c.JSON(status, mcpRPCResponse{
@@ -321,9 +323,34 @@ func readExternalMCPResource(c *gin.Context, svc *service.Service, user *model.U
 	}
 }
 
+func isExternalMCPWriteTool(name string, rawArgs json.RawMessage) bool {
+	switch name {
+	case "linghua_whoami", "linghua_list_models", "linghua_list_tasks", "linghua_get_task",
+		"linghua_cancel_task", "linghua_list_assets", "linghua_list_canvases", "linghua_get_canvas",
+		"linghua_list_dramas", "linghua_get_drama", "linghua_get_drama_episode",
+		"linghua_list_drama_cast", "linghua_list_skills", "linghua_get_skill":
+		return false
+	case "linghua_control_drama":
+		var args struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(rawArgs, &args) == nil && strings.EqualFold(strings.TrimSpace(args.Action), "pause") {
+			return false
+		}
+		return true
+	default:
+		return true
+	}
+}
+
 func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.User, token *service.ExternalAccessTokenView, name string, rawArgs json.RawMessage) (any, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage("{}")
+	}
+	if isExternalMCPWriteTool(name, rawArgs) {
+		if err := svc.RequireStorageWritable(user.ID); err != nil {
+			return nil, err
+		}
 	}
 	requireScope := func(scope string) error {
 		if token != nil && !token.HasScope(scope) {

@@ -1,3 +1,4 @@
+import "@/styles/features/assets-library.css";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { uploadImage } from "@/services/image-storage";
 import { assetStorageUsageQueryKey, AssetStorageUsage } from "./asset-storage-usage";
@@ -13,12 +14,12 @@ import { AssetFilterGroup, AssetsBatchBar, AssetsEmptyState, AssetDrawer } from 
 import { DeleteButton } from "@/components/ui/base/buttons/delete-button";
 import { cn } from "@/lib/utils";
 import { WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
-import { AssetCard } from "./asset-library-cards";
+import { MemoAssetCard } from "./asset-library-cards";
 import { resourceStorageTitle, resourceStorageLabel } from "@/lib/canvas/resource-storage-status";
 import { AssetBatchUploadModal } from "./asset-batch-upload-modal";
 import { AssetRenameModal } from "./asset-rename-modal";
 import { assetGridCardMinWidth, type AssetGridDensity, assetGridDensityOptions, parseAssetGridDensity } from "./asset-grid-density";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Form, Popconfirm, Button, Checkbox, Dropdown, Input, Modal, Space, Tag, Typography, Progress } from "antd";
 import { createOfficialAssetRecommendation } from "@/services/api/official-asset-recommendations";
@@ -35,7 +36,7 @@ import { arkLibraryProgressMap } from "@/lib/ark-assets";
 import { ARK_ASSET_CATEGORY, ASSET_ASSIGNABLE_CATEGORY_OPTIONS, ASSET_CATEGORY_LABELS, ASSET_CATEGORY_OPTIONS, defaultAssetCategoryForKind, normalizeAssetCategory } from "@/lib/asset-category";
 import { downloadAssetMedia } from "./asset-media-transfer";
 import { flushAssetStorePersistence, useAssetStore, type AssetCategory, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
-import { loadAssetLibraryPage, loadAssetsForUse, saveRemoteUserDataNow, localSavedRemotePendingMessage, deleteAssetsWithRemoteSync, deleteAssetWithRemoteSync } from "@/services/user-data-sync";
+import { acknowledgeRemoteAssetFolderChange, loadAssetLibraryPage, loadAssetsForUse, saveRemoteUserDataNow, localSavedRemotePendingMessage, deleteAssetsWithRemoteSync, deleteAssetWithRemoteSync } from "@/services/user-data-sync";
 import { useUserStore } from "@/stores/use-user-store";
 import { createAssetFolder, deleteAssetFolder, listAssetFolders, listRemoteAssetsPage, updateAssetFolder, type AssetFolder, moveRemoteAssetsToFolder } from "@/services/api/user-data";
 import { assetCountMap, assetSearchText, readAssetGridDensity, assetKindIcons, assetCategoryIcons } from "./asset-library-format";
@@ -198,22 +199,6 @@ export default function AssetsPage() {
     });
     const folders = foldersQuery.data?.folders || [];
 
-    const allLibraryAssets = useMemo(() => assets, [assets]);
-    const activeAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status !== "archived"), [allLibraryAssets]);
-    const trashAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status === "archived"), [allLibraryAssets]);
-    const validAssets = viewMode === "trash" ? trashAssets : activeAssets;
-    const filteredAssets = useMemo(() => {
-        const query = keyword.trim().toLowerCase();
-        return validAssets.filter((asset) => {
-            if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
-            if (categoryFilter !== "all" && (asset.category || "other") !== categoryFilter) return false;
-            if (folderFilter === "uncategorized" && asset.folderId) return false;
-            if (folderFilter !== "all" && folderFilter !== "uncategorized" && asset.folderId !== folderFilter) return false;
-            if (!query) return true;
-            return assetSearchText(asset).includes(query);
-        });
-    }, [validAssets, keyword, kindFilter, categoryFilter, folderFilter]);
-
     const assetPageQuery = useQuery({
         queryKey: [...ASSET_LIBRARY_QUERY_KEY, userId, page, pageSize, viewMode, kindFilter, categoryFilter, folderFilter, debouncedKeyword],
         queryFn: ({ signal }) =>
@@ -232,32 +217,73 @@ export default function AssetsPage() {
         placeholderData: keepPreviousData,
     });
 
-    const localVisibleAssets = useMemo(() => {
-        const start = (page - 1) * pageSize;
-        return filteredAssets.slice(start, start + pageSize);
-    }, [filteredAssets, page, pageSize]);
-    // 远端成功且本页有可展示素材时用远端。真正的空结果保持空页。
-    // 仅在「远端空、本地仍有筛选结果」或「远端总数>0 但本页全是被排除的 entity」时回退本地。
+    // 远端成功且本页有可展示素材时直接走远端分页，跳过整库本地筛选与搜索文本拼接。
     const remotePageAssets = useMemo(() => assetPageQuery.data?.assets || [], [assetPageQuery.data?.assets]);
     const remoteTotal = assetPageQuery.data?.total ?? 0;
     const remoteReady = assetPageQuery.isSuccess && assetPageQuery.data !== undefined;
-    const preferLocalUnsynced = remoteReady && remoteTotal === 0 && localVisibleAssets.length > 0;
+    const remotePageHasItems = remoteReady && remoteTotal > 0 && remotePageAssets.length > 0;
+    const activeAssets = useMemo(() => assets.filter((asset) => asset.status !== "archived"), [assets]);
+    const trashAssets = useMemo(() => assets.filter((asset) => asset.status === "archived"), [assets]);
+    const validAssets = viewMode === "trash" ? trashAssets : activeAssets;
+    const filteredAssets = useMemo(() => {
+        if (remotePageHasItems) return [];
+        const query = keyword.trim().toLowerCase();
+        return validAssets.filter((asset) => {
+            if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
+            if (categoryFilter !== "all" && (asset.category || "other") !== categoryFilter) return false;
+            if (folderFilter === "uncategorized" && asset.folderId) return false;
+            if (folderFilter !== "all" && folderFilter !== "uncategorized" && asset.folderId !== folderFilter) return false;
+            if (!query) return true;
+            return assetSearchText(asset).includes(query);
+        });
+    }, [remotePageHasItems, validAssets, keyword, kindFilter, categoryFilter, folderFilter]);
+
+    const localVisibleAssets = useMemo(() => {
+        if (remotePageHasItems) return [];
+        const start = (page - 1) * pageSize;
+        return filteredAssets.slice(start, start + pageSize);
+    }, [remotePageHasItems, filteredAssets, page, pageSize]);
+    // 远端成功且本页有可展示素材时用远端。真正的空结果保持空页。
+    // 仅在「远端空、本地仍有筛选结果」或「远端总数>0 但本页全是被排除的 entity」时回退本地。
+    const preferLocalUnsynced = !remotePageHasItems && remoteReady && remoteTotal === 0 && localVisibleAssets.length > 0;
     const remoteEntityOnlyPage = remoteReady && remotePageAssets.length === 0 && remoteTotal > 0;
-    const useRemotePage = remoteReady && !preferLocalUnsynced && !remoteEntityOnlyPage && (remotePageAssets.length > 0 || remoteTotal === 0);
+    const useRemotePage = remotePageHasItems || (remoteReady && !preferLocalUnsynced && !remoteEntityOnlyPage && (remotePageAssets.length > 0 || remoteTotal === 0));
     const visibleAssets = useMemo(() => (useRemotePage ? remotePageAssets : localVisibleAssets), [useRemotePage, remotePageAssets, localVisibleAssets]);
     const visibleAssetIds = useMemo(() => visibleAssets.map((asset) => asset.id), [visibleAssets]);
-    const allFilteredSelected = visibleAssetIds.length > 0 && visibleAssetIds.every((id) => selectedIds.includes(id));
+    const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+    const allFilteredSelected = visibleAssetIds.length > 0 && visibleAssetIds.every((id) => selectedIdSet.has(id));
     const selectionMode = selecting || selectedIds.length > 0;
     const totalAssets = useRemotePage ? remoteTotal : filteredAssets.length;
-    const kindCounts = useMemo(
-        () => assetCountMap(kindOptions, useRemotePage ? assetPageQuery.data?.kindCounts : undefined, viewMode === "trash" ? trashAssets : activeAssets, (asset) => asset.kind),
-        [activeAssets, assetPageQuery.data?.kindCounts, trashAssets, useRemotePage, viewMode],
-    );
+    const kindCounts = useMemo(() => assetCountMap(kindOptions, useRemotePage ? assetPageQuery.data?.kindCounts : undefined, validAssets, (asset) => asset.kind), [assetPageQuery.data?.kindCounts, useRemotePage, validAssets]);
     const categoryCounts = useMemo(
-        () => assetCountMap(categoryOptions, useRemotePage ? assetPageQuery.data?.categoryCounts : undefined, viewMode === "trash" ? trashAssets : activeAssets, (asset) => asset.category || "other"),
-        [activeAssets, assetPageQuery.data?.categoryCounts, trashAssets, useRemotePage, viewMode],
+        () => assetCountMap(categoryOptions, useRemotePage ? assetPageQuery.data?.categoryCounts : undefined, validAssets, (asset) => asset.category || "other"),
+        [assetPageQuery.data?.categoryCounts, useRemotePage, validAssets],
     );
+    const [assetSaving, setAssetSaving] = useState(false);
+    const trashCountQuery = useQuery({
+        queryKey: [...ASSET_LIBRARY_QUERY_KEY, "trash-count", userId],
+        queryFn: ({ signal }) => listRemoteAssetsPage({ page: 1, pageSize: 1, status: "archived", signal }),
+        enabled: Boolean(userId),
+        staleTime: 30_000,
+    });
+    const activeCountQuery = useQuery({
+        queryKey: [...ASSET_LIBRARY_QUERY_KEY, "active-count", userId],
+        queryFn: ({ signal }) => listRemoteAssetsPage({ page: 1, pageSize: 1, status: "active", signal }),
+        enabled: Boolean(userId) && viewMode === "trash",
+        staleTime: 30_000,
+    });
     const folderCounts = assetPageQuery.data?.folderCounts || {};
+    const folderCountSum = useMemo(() => {
+        const entries = Object.values(assetPageQuery.data?.folderCounts || {});
+        return entries.length ? entries.reduce((sum, count) => sum + count, 0) : undefined;
+    }, [assetPageQuery.data?.folderCounts]);
+    const sidebarActiveCount = userId && viewMode === "library" && folderCountSum !== undefined ? folderCountSum : userId && viewMode === "trash" && activeCountQuery.data !== undefined ? activeCountQuery.data.total : activeAssets.length;
+    const sidebarTrashCount =
+        userId && viewMode === "trash" && remoteReady && !debouncedKeyword && kindFilter === "all" && categoryFilter === "all" && folderFilter === "all"
+            ? remoteTotal
+            : userId && trashCountQuery.data !== undefined
+              ? trashCountQuery.data.total
+              : trashAssets.length;
 
     useEffect(() => {
         const maxPage = Math.max(1, Math.ceil(totalAssets / pageSize));
@@ -289,7 +315,7 @@ export default function AssetsPage() {
     const folderSelectOptions = useMemo(() => [{ label: t("library.assets.uncategorized"), value: "" }, ...folders.map((folder) => ({ label: folder.name, value: folder.id }))], [folders, t]);
 
     const invalidateAssetLibrary = async () => {
-        await Promise.all([queryClient.invalidateQueries({ queryKey: ASSET_LIBRARY_QUERY_KEY }), queryClient.invalidateQueries({ queryKey: ASSET_FOLDER_QUERY_KEY })]);
+        await Promise.all([queryClient.invalidateQueries({ queryKey: ASSET_LIBRARY_QUERY_KEY }), queryClient.invalidateQueries({ queryKey: ASSET_FOLDER_QUERY_KEY }), queryClient.invalidateQueries({ queryKey: assetStorageUsageQueryKey })]);
     };
 
     const saveFolder = async () => {
@@ -313,10 +339,11 @@ export default function AssetsPage() {
     const removeFolder = async (folder: AssetFolder) => {
         try {
             await deleteAssetFolder(folder.id);
-            for (const asset of useAssetStore.getState().assets) {
-                if (asset.folderId === folder.id) updateAsset(asset.id, { folderId: undefined });
-            }
-            await flushAssetStorePersistence();
+            const affectedAssetIds = useAssetStore
+                .getState()
+                .assets.filter((asset) => asset.folderId === folder.id)
+                .map((asset) => asset.id);
+            await acknowledgeRemoteAssetFolderChange(affectedAssetIds, undefined);
             if (folderFilter === folder.id) setFolderFilter("all");
             setPage(1);
             await invalidateAssetLibrary();
@@ -331,8 +358,7 @@ export default function AssetsPage() {
         if (!assetIds.length) return;
         try {
             await moveRemoteAssetsToFolder(assetIds, folderId);
-            assetIds.forEach((id) => updateAsset(id, { folderId: folderId || undefined }));
-            await flushAssetStorePersistence();
+            await acknowledgeRemoteAssetFolderChange(assetIds, folderId || undefined);
             setSelectedIds([]);
             await invalidateAssetLibrary();
             message.success(t("library.assets.moved", { count: assetIds.length }));
@@ -397,69 +423,75 @@ export default function AssetsPage() {
     };
 
     const saveAsset = async () => {
-        const values = await form.validateFields();
-        let imageData = imageDraft;
-        if (values.kind === "image" && imageFile) {
-            setImageUploading(true);
-            setImageUploadProgress({ phase: "uploading", percent: 0 });
-            try {
-                const image = await uploadImage(imageFile);
-                setImageUploadProgress({ phase: "confirming" });
-                imageData = { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
-                setImageDraft(imageData);
-                setImageFile(null);
-                void queryClient.invalidateQueries({ queryKey: assetStorageUsageQueryKey });
-            } catch (error) {
-                message.error(error instanceof Error ? error.message : t("library.assets.imageUploadFailed"));
-                return;
-            } finally {
-                setImageUploading(false);
-                setImageUploadProgress(null);
-            }
-        }
-
-        // 方舟认证绑定认证时的图片文件：换图后认证失效，恢复认证前的分类，之后可以重新提交认证。
-        const certification = editingAsset?.arkCertification;
-        const previousStorageKey = editingAsset?.kind === "image" ? editingAsset.data.storageKey : undefined;
-        const certificationLost = Boolean(certification && values.kind === "image" && imageData && imageData.storageKey !== previousStorageKey);
-        const keptCertification = certification && !certificationLost ? certification : undefined;
-        const restoredCategory = normalizeAssetCategory(certification?.previousCategory, defaultAssetCategoryForKind(values.kind));
-        const base = {
-            title: values.title.trim(),
-            category: certificationLost ? (restoredCategory === ARK_ASSET_CATEGORY ? defaultAssetCategoryForKind(values.kind) : restoredCategory) : keptCertification ? ARK_ASSET_CATEGORY : values.category,
-            folderId: values.folderId || undefined,
-            status: editingAsset?.status || ("confirmed" as const),
-            primaryVersionId: editingAsset?.primaryVersionId,
-            coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageData ? imageData.dataUrl : ""),
-            tags: values.tags || [],
-            source: values.source?.trim(),
-            note: values.note?.trim(),
-            arkAssetId: keptCertification ? editingAsset?.arkAssetId : certificationLost ? undefined : values.arkAssetId?.trim() || undefined,
-            arkCertification: keptCertification,
-            metadata: editingAsset?.metadata || { source: "manual" },
-        };
-
-        if (values.kind === "text") {
-            const asset = { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
-        } else {
-            if (!imageData) {
-                message.error(t("library.assets.batch.chooseImages"));
-                return;
-            }
-            const asset = { ...base, kind: "image" as const, data: imageData };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
-        }
-
-        await flushAssetStorePersistence();
+        if (assetSaving || imageUploading) return;
+        setAssetSaving(true);
         try {
-            await saveRemoteUserDataNow([]);
-            await invalidateAssetLibrary();
-            message.success(editingAsset ? t("library.assets.updated") : t("library.assets.saved"));
-        } catch (error) {
-            message.warning(localSavedRemotePendingMessage(editingAsset ? t("library.assets.updatedLocal") : t("library.assets.savedLocal"), error));
+            const values = await form.validateFields();
+            let imageData = imageDraft;
+            if (values.kind === "image" && imageFile) {
+                setImageUploading(true);
+                setImageUploadProgress({ phase: "uploading", percent: 0 });
+                try {
+                    const image = await uploadImage(imageFile);
+                    setImageUploadProgress({ phase: "confirming" });
+                    imageData = { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
+                    setImageDraft(imageData);
+                    setImageFile(null);
+                    void queryClient.invalidateQueries({ queryKey: assetStorageUsageQueryKey });
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : t("library.assets.imageUploadFailed"));
+                    return;
+                } finally {
+                    setImageUploading(false);
+                    setImageUploadProgress(null);
+                }
+            }
+
+            // 方舟认证绑定认证时的图片文件：换图后认证失效，恢复认证前的分类，之后可以重新提交认证。
+            const certification = editingAsset?.arkCertification;
+            const previousStorageKey = editingAsset?.kind === "image" ? editingAsset.data.storageKey : undefined;
+            const certificationLost = Boolean(certification && values.kind === "image" && imageData && imageData.storageKey !== previousStorageKey);
+            const keptCertification = certification && !certificationLost ? certification : undefined;
+            const restoredCategory = normalizeAssetCategory(certification?.previousCategory, defaultAssetCategoryForKind(values.kind));
+            const base = {
+                title: values.title.trim(),
+                category: certificationLost ? (restoredCategory === ARK_ASSET_CATEGORY ? defaultAssetCategoryForKind(values.kind) : restoredCategory) : keptCertification ? ARK_ASSET_CATEGORY : values.category,
+                folderId: values.folderId || undefined,
+                status: editingAsset?.status || ("confirmed" as const),
+                primaryVersionId: editingAsset?.primaryVersionId,
+                coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageData ? imageData.dataUrl : ""),
+                tags: values.tags || [],
+                source: values.source?.trim(),
+                note: values.note?.trim(),
+                arkAssetId: keptCertification ? editingAsset?.arkAssetId : certificationLost ? undefined : values.arkAssetId?.trim() || undefined,
+                arkCertification: keptCertification,
+                metadata: editingAsset?.metadata || { source: "manual" },
+            };
+
+            if (values.kind === "text") {
+                const asset = { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } };
+                editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
+            } else {
+                if (!imageData) {
+                    message.error(t("library.assets.batch.chooseImages"));
+                    return;
+                }
+                const asset = { ...base, kind: "image" as const, data: imageData };
+                editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
+            }
+
+            await flushAssetStorePersistence();
+            try {
+                await saveRemoteUserDataNow([]);
+                await invalidateAssetLibrary();
+                message.success(editingAsset ? t("library.assets.updated") : t("library.assets.saved"));
+            } catch (error) {
+                message.warning(localSavedRemotePendingMessage(editingAsset ? t("library.assets.updatedLocal") : t("library.assets.savedLocal"), error));
+            }
+            setIsAssetOpen(false);
+        } finally {
+            setAssetSaving(false);
         }
-        setIsAssetOpen(false);
     };
 
     const readCoverFile = async (file?: File) => {
@@ -695,6 +727,7 @@ export default function AssetsPage() {
             await deleteAssetWithRemoteSync(deletingAsset.id);
             message.success(t("library.assets.deleted"));
             setDeletingAsset(null);
+            void invalidateAssetLibrary();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.deleteFailed"));
         } finally {
@@ -731,11 +764,47 @@ export default function AssetsPage() {
             message.success(t("library.assets.batchDeleted", { count: ids.length }));
             setSelectedIds([]);
             setBatchDeleteOpen(false);
+            void invalidateAssetLibrary();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.batchDeleteFailed"));
         } finally {
             setBatchWorking(false);
         }
+    };
+
+    const assetCardActionsRef = useRef<AssetCardActions>({
+        selectAsset,
+        openPreview: setPreviewAsset,
+        openEdit: (asset) => void openEdit(asset),
+        openRename: setRenamingAsset,
+        copyAssetText,
+        downloadAsset,
+        restoreAsset: (assetId) => void changeAssetStatus([assetId], "confirmed"),
+        archiveAsset: setArchivingAsset,
+        deleteAsset: setDeletingAsset,
+        moveToFolder: (assetId, folderId) => void moveAssetsToFolder([assetId], folderId),
+        recommendAsset: (candidate) => {
+            setRecommendAsset(candidate);
+            setRecommendNote("");
+            setRecommendConsent(false);
+        },
+    });
+    assetCardActionsRef.current = {
+        selectAsset,
+        openPreview: setPreviewAsset,
+        openEdit: (asset) => void openEdit(asset),
+        openRename: setRenamingAsset,
+        copyAssetText,
+        downloadAsset,
+        restoreAsset: (assetId) => void changeAssetStatus([assetId], "confirmed"),
+        archiveAsset: setArchivingAsset,
+        deleteAsset: setDeletingAsset,
+        moveToFolder: (assetId, folderId) => void moveAssetsToFolder([assetId], folderId),
+        recommendAsset: (candidate) => {
+            setRecommendAsset(candidate);
+            setRecommendNote("");
+            setRecommendConsent(false);
+        },
     };
 
     return (
@@ -908,7 +977,7 @@ export default function AssetsPage() {
                                             }}
                                         >
                                             <span className="assets-filter-item-label">{t("library.assets.kind.all")}</span>
-                                            <span className="assets-filter-count">{activeAssets.length}</span>
+                                            <span className="assets-filter-count">{sidebarActiveCount}</span>
                                         </button>
                                         <button
                                             type="button"
@@ -977,7 +1046,7 @@ export default function AssetsPage() {
                                         <Trash2 className="size-3.5" />
                                         <span>{t("library.picker.recycleBin")}</span>
                                     </span>
-                                    <span className="assets-filter-count">{trashAssets.length}</span>
+                                    <span className="assets-filter-count">{sidebarTrashCount}</span>
                                 </button>
                             </div>
                         </aside>
@@ -1034,34 +1103,17 @@ export default function AssetsPage() {
                                     ) : (
                                         <CollectionGrid className="library-grid assets-library-grid" style={{ "--collection-grid-min-width": `${assetGridCardMinWidth[gridDensity]}px` } as React.CSSProperties}>
                                             {visibleAssets.map((asset) => (
-                                                <AssetCard
+                                                <MemoAssetCardItem
                                                     key={asset.id}
                                                     asset={asset}
-                                                    selected={selectedIds.includes(asset.id)}
+                                                    selected={selectedIdSet.has(asset.id)}
                                                     selectionMode={selectionMode}
                                                     isTrash={viewMode === "trash"}
                                                     retentionDays={retentionDays}
-                                                    onSelect={(selected, range) => selectAsset(asset.id, selected, range)}
-                                                    onOpen={() => setPreviewAsset(asset)}
-                                                    onEdit={() => void openEdit(asset)}
-                                                    onRename={() => setRenamingAsset(asset)}
-                                                    onCopy={copyAssetText}
-                                                    onDownload={downloadAsset}
-                                                    onRestore={() => void changeAssetStatus([asset.id], "confirmed")}
-                                                    onArchive={() => setArchivingAsset(asset)}
-                                                    onDelete={() => setDeletingAsset(asset)}
                                                     folderOptions={folderSelectOptions}
-                                                    onMoveToFolder={(folderId) => void moveAssetsToFolder([asset.id], folderId)}
-                                                    onRecommend={
-                                                        workspaceTeamId
-                                                            ? undefined
-                                                            : (candidate) => {
-                                                                  setRecommendAsset(candidate);
-                                                                  setRecommendNote("");
-                                                                  setRecommendConsent(false);
-                                                              }
-                                                    }
+                                                    canRecommend={!workspaceTeamId}
                                                     arkProgress={arkEnabled ? arkProgress.get(asset.id) : undefined}
+                                                    actionsRef={assetCardActionsRef}
                                                 />
                                             ))}
                                         </CollectionGrid>
@@ -1100,18 +1152,21 @@ export default function AssetsPage() {
                 title={editingAsset ? t("library.assets.form.editTitle") : t("library.assets.page.create")}
                 open={isAssetOpen}
                 onCancel={() => {
-                    if (!imageUploading) setIsAssetOpen(false);
+                    if (!imageUploading && !assetSaving) setIsAssetOpen(false);
                 }}
                 onOk={() => void saveAsset()}
                 okText={imageUploading ? t("library.assets.form.uploading") : t("common.save")}
                 cancelText={t("common.cancel")}
-                confirmLoading={imageUploading}
-                cancelButtonProps={{ disabled: imageUploading }}
-                closable={!imageUploading}
+                confirmLoading={imageUploading || assetSaving}
+                cancelButtonProps={{ disabled: imageUploading || assetSaving }}
+                closable={!imageUploading && !assetSaving}
                 destroyOnHidden
             >
                 <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
-                    <Form form={form} layout="vertical" requiredMark={false} initialValues={{ kind: "text", category: "other", tags: [] }}>
+                    <Form form={form} layout="vertical" requiredMark={false} initialValues={{ kind: "text", category: "other", folderId: "", tags: [] }}>
+                        <Form.Item name="folderId" hidden>
+                            <Input />
+                        </Form.Item>
                         <Form.Item name="kind" label={t("library.assets.form.kind")}>
                             <Select
                                 options={[
@@ -1389,3 +1444,74 @@ export default function AssetsPage() {
         </>
     );
 }
+
+type AssetCardActions = {
+    selectAsset: (id: string, selected: boolean, range?: boolean) => void;
+    openPreview: (asset: LibraryAsset) => void;
+    openEdit: (asset: LibraryAsset) => void;
+    openRename: (asset: LibraryAsset) => void;
+    copyAssetText: (asset: LibraryAsset) => void;
+    downloadAsset: (asset: LibraryAsset) => void;
+    restoreAsset: (assetId: string) => void;
+    archiveAsset: (asset: LibraryAsset) => void;
+    deleteAsset: (asset: LibraryAsset) => void;
+    moveToFolder: (assetId: string, folderId: string) => void;
+    recommendAsset: (asset: LibraryAsset) => void;
+};
+
+const MemoAssetCardItem = memo(function MemoAssetCardItem({
+    asset,
+    selected,
+    selectionMode,
+    isTrash,
+    retentionDays,
+    folderOptions,
+    canRecommend,
+    arkProgress,
+    actionsRef,
+}: {
+    asset: LibraryAsset;
+    selected: boolean;
+    selectionMode: boolean;
+    isTrash: boolean;
+    retentionDays: number;
+    folderOptions: Array<{ label: string; value: string }>;
+    canRecommend: boolean;
+    arkProgress?: ReturnType<typeof arkLibraryProgressMap> extends Map<string, infer V> ? V : never;
+    actionsRef: RefObject<AssetCardActions>;
+}) {
+    const onSelect = useCallback((next: boolean, range?: boolean) => actionsRef.current.selectAsset(asset.id, next, range), [actionsRef, asset.id]);
+    const onOpen = useCallback(() => actionsRef.current.openPreview(asset), [actionsRef, asset]);
+    const onEdit = useCallback(() => actionsRef.current.openEdit(asset), [actionsRef, asset]);
+    const onRename = useCallback(() => actionsRef.current.openRename(asset), [actionsRef, asset]);
+    const onCopy = useCallback((item: LibraryAsset) => actionsRef.current.copyAssetText(item), [actionsRef]);
+    const onDownload = useCallback((item: LibraryAsset) => actionsRef.current.downloadAsset(item), [actionsRef]);
+    const onRestore = useCallback(() => actionsRef.current.restoreAsset(asset.id), [actionsRef, asset.id]);
+    const onArchive = useCallback(() => actionsRef.current.archiveAsset(asset), [actionsRef, asset]);
+    const onDelete = useCallback(() => actionsRef.current.deleteAsset(asset), [actionsRef, asset]);
+    const onMoveToFolder = useCallback((folderId: string) => actionsRef.current.moveToFolder(asset.id, folderId), [actionsRef, asset.id]);
+    const onRecommend = useCallback((candidate: LibraryAsset) => actionsRef.current.recommendAsset(candidate), [actionsRef]);
+
+    return (
+        <MemoAssetCard
+            asset={asset}
+            selected={selected}
+            selectionMode={selectionMode}
+            isTrash={isTrash}
+            retentionDays={retentionDays}
+            onSelect={onSelect}
+            onOpen={onOpen}
+            onEdit={onEdit}
+            onRename={onRename}
+            onCopy={onCopy}
+            onDownload={onDownload}
+            onRestore={onRestore}
+            onArchive={onArchive}
+            onDelete={onDelete}
+            folderOptions={folderOptions}
+            onMoveToFolder={onMoveToFolder}
+            onRecommend={canRecommend ? onRecommend : undefined}
+            arkProgress={arkProgress}
+        />
+    );
+});

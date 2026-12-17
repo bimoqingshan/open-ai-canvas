@@ -101,7 +101,10 @@ func (r *Repository) ChangeProfilePassword(expected *model.User, session *model.
 		if result.RowsAffected != 1 {
 			return ErrProfileAuthorization
 		}
-		return tx.Where("user_id = ?", expected.ID).Delete(&model.AuthSession{}).Error
+		if err := tx.Where("user_id = ?", expected.ID).Delete(&model.AuthSession{}).Error; err != nil {
+			return err
+		}
+		return revokeAllExternalAccessTokensTx(tx, []string{expected.ID}, now)
 	})
 }
 
@@ -131,7 +134,10 @@ func (r *Repository) ChangeProfileEmail(expected *model.User, session *model.Aut
 		if result.RowsAffected != 1 {
 			return ErrProfileAuthorization
 		}
-		return tx.Where("user_id = ?", expected.ID).Delete(&model.AuthSession{}).Error
+		if err := tx.Where("user_id = ?", expected.ID).Delete(&model.AuthSession{}).Error; err != nil {
+			return err
+		}
+		return revokeAllExternalAccessTokensTx(tx, []string{expected.ID}, now)
 	})
 }
 

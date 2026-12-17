@@ -52,3 +52,29 @@ func TestWorkerRuntimeStopsLoopsAndWaitsForTasks(t *testing.T) {
 		t.Fatal("drained runtime should reject new tasks")
 	}
 }
+
+func TestWorkerRuntimeRecoversPanicsInLoopAndTask(t *testing.T) {
+	runtime := &Worker{}
+	_, started := runtime.Start()
+	if !started {
+		t.Fatal("worker runtime should start")
+	}
+	if !runtime.GoLoop(func(context.Context) {
+		panic("simulated loop panic")
+	}) {
+		t.Fatal("GoLoop should accept loop")
+	}
+	if !runtime.GoTask(func() {
+		panic("simulated task panic")
+	}) {
+		t.Fatal("GoTask should accept task")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := runtime.Stop(ctx); err != nil {
+		t.Fatalf("Stop failed after recovered panics: %v", err)
+	}
+	if runtime.ActiveTaskCount() != 0 {
+		t.Fatalf("active task count = %d, want 0", runtime.ActiveTaskCount())
+	}
+}

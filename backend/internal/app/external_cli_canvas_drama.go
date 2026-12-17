@@ -275,6 +275,7 @@ func (s *Service) ExternalCLIUpdateCanvasNode(user *model.User, canvasID string,
 		resID := strings.TrimSpace(*req.ResourceID)
 		if resID == "" {
 			delete(meta, "resourceId")
+			delete(meta, "storageKey")
 		} else {
 			if err := s.attachCanvasResourceMetadata(user.ID, stringValue(updated["type"]), resID, meta); err != nil {
 				return nil, err
@@ -572,6 +573,7 @@ func (s *Service) attachCanvasResourceMetadata(userID, nodeType, resourceID stri
 		return NotFound("绑定资源不存在或无权访问：" + resourceID)
 	}
 	meta["resourceId"] = res.ID
+	meta["storageKey"] = "resource:" + res.ID
 	meta["status"] = "success"
 	if res.Width > 0 {
 		meta["width"] = res.Width

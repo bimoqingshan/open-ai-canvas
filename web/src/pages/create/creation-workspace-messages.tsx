@@ -1,6 +1,6 @@
 // 创作页消息流：用户消息、媒体结果、生成中占位、引用素材与预览。
 
-import { conversationTimeFormatter, type CreationMessage } from "./creation-types";
+import { type CreationMessage } from "./creation-types";
 import { creationMessageNeedsResultSync } from "./creation-conversations";
 import { creationMessageMayHaveExternalVideoResult } from "@/lib/creation-message-recovery";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
@@ -15,7 +15,7 @@ import { generationErrorMessage } from "@/lib/generation-error";
 import { isGenerationCostUncertainError } from "@/lib/canvas/canvas-generation-batch";
 import { generationPhaseHint, generationPhaseLabel, generationPhaseStep, generationTaskPhase, generationTaskSavingState, generationTaskShowsProgress, type GenerationPhase } from "@/lib/generation-task-display";
 import { useTaskElapsed } from "@/hooks/use-task-elapsed";
-import { useEffect, useState, type CSSProperties, type ReactNode, type VideoHTMLAttributes } from "react";
+import { memo, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { type CreationReference, displayCreationPrompt } from "./creation-references";
 import { useUserStore } from "@/stores/use-user-store";
@@ -28,14 +28,72 @@ import { creationResultAssetIds, creationResultStorageKeys } from "@/lib/canvas/
 import { resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl } from "@/services/image-storage";
 import { Button } from "antd";
-import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
-import { AppModal } from "@/components/ui/product/app-modal";
+import { CreationAttachmentThumbnail, CreationMediaPreviewModal, CreationSignedVideo, formatMessageTime } from "./creation-attachment-preview";
+export { CreationAttachmentThumbnail, CreationMediaPreviewModal, formatMessageTime };
 import { creationResultEntries } from "./creation-result-urls";
 import { CREATION_IMAGE_DRAG_TYPE, type CreationImageDrag } from "./creation-reference-drop";
 
-export function CreationMessageView({
+export type CreationAssetIndex = {
+    byMessageId: Map<string, Array<ImageAsset | VideoAsset>>;
+    byTaskId: Map<string, Array<ImageAsset | VideoAsset>>;
+    byStorageKey: Map<string, ImageAsset | VideoAsset>;
+    byId: Map<string, ImageAsset | VideoAsset>;
+};
+
+const EMPTY_ASSETS: Asset[] = [];
+
+/** 一次性为当前素材库建立索引，避免每条消息卡片在每次按键/渲染时线性扫描全部素材。 */
+export function buildCreationAssetIndex(assets: Asset[]): CreationAssetIndex {
+    const byMessageId = new Map<string, Array<ImageAsset | VideoAsset>>();
+    const byTaskId = new Map<string, Array<ImageAsset | VideoAsset>>();
+    const byStorageKey = new Map<string, ImageAsset | VideoAsset>();
+    const byId = new Map<string, ImageAsset | VideoAsset>();
+
+    for (const asset of assets) {
+        if (asset.kind !== "image" && asset.kind !== "video") continue;
+        byId.set(asset.id, asset);
+        if (asset.data.storageKey && !byStorageKey.has(asset.data.storageKey)) {
+            byStorageKey.set(asset.data.storageKey, asset);
+        }
+        const source = asset.metadata?.source;
+        if (source !== "create-generation" && source !== "generation-task") continue;
+        const messageId = typeof asset.metadata?.messageId === "string" ? asset.metadata.messageId : "";
+        if (messageId) {
+            const list = byMessageId.get(messageId);
+            if (list) list.push(asset);
+            else byMessageId.set(messageId, [asset]);
+        }
+        const taskId = typeof asset.metadata?.taskId === "string" ? asset.metadata.taskId : "";
+        if (taskId) {
+            const list = byTaskId.get(taskId);
+            if (list) list.push(asset);
+            else byTaskId.set(taskId, [asset]);
+        }
+    }
+
+    return { byMessageId, byTaskId, byStorageKey, byId };
+}
+
+function indexedCreationResultCandidates(index: CreationAssetIndex, messageId: string, taskIds: string[]): Array<ImageAsset | VideoAsset> {
+    const seen = new Set<string>();
+    const result: Array<ImageAsset | VideoAsset> = [];
+    const pushList = (list?: Array<ImageAsset | VideoAsset>) => {
+        if (!list) return;
+        for (const asset of list) {
+            if (seen.has(asset.id)) continue;
+            seen.add(asset.id);
+            result.push(asset);
+        }
+    };
+    pushList(index.byMessageId.get(messageId));
+    for (const taskId of taskIds) pushList(index.byTaskId.get(taskId));
+    return result;
+}
+
+export const CreationMessageView = memo(function CreationMessageView({
     item,
     shotNumber,
+    assetIndex,
     onRetryFailure,
     onRefreshResult,
     onRecoverMedia,
@@ -49,6 +107,7 @@ export function CreationMessageView({
 }: {
     item: CreationMessage;
     shotNumber: number;
+    assetIndex?: CreationAssetIndex;
     onRetryFailure: () => void;
     onRefreshResult: () => void;
     onRecoverMedia: () => void;
@@ -130,6 +189,7 @@ export function CreationMessageView({
                 <GenerationToolCard status={toolStatus} heading={heading}>
                     <MediaResult
                         item={item}
+                        assetIndex={assetIndex}
                         onRetryFailure={onRetryFailure}
                         onRefreshResult={onRefreshResult}
                         onRecoverMedia={onRecoverMedia}
@@ -153,7 +213,7 @@ export function CreationMessageView({
             ) : null}
         </article>
     );
-}
+});
 
 type CreationMessageStateTone = "pending" | "syncing" | "sync" | "error" | "cancelled";
 
@@ -238,7 +298,7 @@ export function CreationUserMessage({ item, shotNumber, onEditUserMessage }: { i
                                 {kind === "video" ? (
                                     <CreationSignedVideo storageKey={attachment.storageKey} src={attachment.url || ""} poster={url !== attachment.url ? url : undefined} muted playsInline preload="metadata" />
                                 ) : kind === "image" ? (
-                                    <CachedResourceImage storageKey={attachment.storageKey} src={imageUrl} alt={attachment.name || "附件"} width={44} height={44} loading="lazy" decoding="async" />
+                                    <CachedResourceImage storageKey={attachment.storageKey} src={imageUrl} variant="thumbnail" alt={attachment.name || "附件"} width={44} height={44} loading="lazy" decoding="async" />
                                 ) : kind === "audio" ? (
                                     <Music2 />
                                 ) : (
@@ -281,6 +341,7 @@ export function CreationUserMessage({ item, shotNumber, onEditUserMessage }: { i
 
 export function MediaResult({
     item,
+    assetIndex,
     onRetryFailure,
     onRefreshResult,
     onRecoverMedia,
@@ -292,6 +353,7 @@ export function MediaResult({
     openingCanvas,
 }: {
     item: CreationMessage;
+    assetIndex?: CreationAssetIndex;
     onRetryFailure: () => void;
     onRefreshResult: () => void;
     onRecoverMedia: () => void;
@@ -305,34 +367,33 @@ export function MediaResult({
     const [previewUrl, setPreviewUrl] = useState("");
     const [previewStorageKey, setPreviewStorageKey] = useState<string | undefined>(undefined);
     const [previewType, setPreviewType] = useState<"image" | "video">("image");
-    const assets = useAssetStore((state) => state.assets);
+    const storeAssets = useAssetStore((state) => (assetIndex ? EMPTY_ASSETS : state.assets));
+    const candidateAssets = useMemo(() => (assetIndex ? indexedCreationResultCandidates(assetIndex, item.id, item.taskIds || []) : storeAssets), [assetIndex, item.id, item.taskIds, storeAssets]);
     const storedResultUrls = item.resultUrls || [];
-    const resultStorageKeys = item.resultStorageKeys?.length ? item.resultStorageKeys : creationResultStorageKeys(assets, { messageId: item.id, taskIds: item.taskIds || [], resultUrls: storedResultUrls });
+    const resultStorageKeys = useMemo(
+        () => (item.resultStorageKeys?.length ? item.resultStorageKeys : creationResultStorageKeys(candidateAssets, { messageId: item.id, taskIds: item.taskIds || [], resultUrls: storedResultUrls })),
+        [candidateAssets, item.id, item.resultStorageKeys, item.taskIds, storedResultUrls],
+    );
     // 展示地址按 storageKey 保存；effect 重跑（素材库更新、续签）时不回退到历史 hint。
     const [resolvedByKey, setResolvedByKey] = useState<Record<string, string>>({});
     const [failedByKey, setFailedByKey] = useState<Record<string, boolean>>({});
 
     useEffect(() => {
         let active = true;
-        const timers: ReturnType<typeof setTimeout>[] = [];
         const updateResultUrl = (storageKey: string, url: string) => {
             if (!active || !url) return;
             setResolvedByKey((current) => (current[storageKey] === url ? current : { ...current, [storageKey]: url }));
         };
-        const refreshRemote = async (index: number, storageKey: string): Promise<void> => {
+        const resolveRemote = async (storageKey: string): Promise<void> => {
             try {
-                const access = await getResourceAccess(storageKey, "display");
+                // 列表网格使用缩略图/播放变体按需解析一次；链接过期或加载失败时再由 onError/重试触发强制续签，避免每条历史消息无限后台定时轮询。
+                const variant = item.mode === "image" ? "thumbnail" : item.mode === "video" || item.mode === "audio" ? "playback" : "original";
+                const access = await getResourceAccess(storageKey, "display", variant);
                 if (!active) return;
                 updateResultUrl(storageKey, resolveResourceAccessURL(access.url));
-                const refreshAt = access.refreshAt ? new Date(access.refreshAt).getTime() : Number.NaN;
-                const expiresAt = access.expiresAt ? new Date(access.expiresAt).getTime() : Number.NaN;
-                const nextRefreshAt = Number.isFinite(refreshAt) ? refreshAt : expiresAt;
-                const delay = Number.isFinite(nextRefreshAt) ? Math.max(10_000, nextRefreshAt - Date.now()) : 4 * 60_000;
-                timers.push(setTimeout(() => void refreshRemote(index, storageKey), delay));
             } catch {
                 if (!active) return;
                 setFailedByKey((current) => (current[storageKey] ? current : { ...current, [storageKey]: true }));
-                timers.push(setTimeout(() => void refreshRemote(index, storageKey), 60_000));
             }
         };
         if (!resultStorageKeys.length) {
@@ -345,7 +406,7 @@ export function MediaResult({
         void Promise.all(
             resultStorageKeys.map(async (storageKey, index) => {
                 if (resourceIdFromStorageKey(storageKey)) {
-                    await refreshRemote(index, storageKey);
+                    await resolveRemote(storageKey);
                     return;
                 }
                 const url = await resolver(storageKey, storedResultUrls[index] || "");
@@ -356,7 +417,6 @@ export function MediaResult({
         });
         return () => {
             active = false;
-            timers.forEach((timer) => clearTimeout(timer));
         };
     }, [item.id, item.mode, resultStorageKeys.join("|"), storedResultUrls.join("|")]);
 
@@ -386,7 +446,14 @@ export function MediaResult({
     });
     const alignedResultUrls = resultStorageKeys.length ? resultStorageKeys.map((storageKey) => resultEntries.find((entry) => entry.key === storageKey)?.url || "") : resultEntries.map((entry) => entry.url);
     const displayResultUrls = resultEntries.map((entry) => entry.url);
-    const resultAssetIds = alignedResultUrls.length || resultStorageKeys.length ? creationResultAssetIds(assets, { messageId: item.id, taskIds: item.taskIds || [], resultUrls: alignedResultUrls, resultStorageKeys }) : [];
+    const resultAssetIds = alignedResultUrls.length || resultStorageKeys.length ? creationResultAssetIds(candidateAssets, { messageId: item.id, taskIds: item.taskIds || [], resultUrls: alignedResultUrls, resultStorageKeys }) : [];
+    const lookupAssetRatio = (storageKey: string) => {
+        if (assetIndex) {
+            const matched = assetIndex.byStorageKey.get(storageKey);
+            return matched && matched.data.width > 0 && matched.data.height > 0 ? matched.data.width / matched.data.height : undefined;
+        }
+        return creationResultAssetRatio(storeAssets, storageKey);
+    };
     const expectedResultCount = resultStorageKeys.length || alignedResultUrls.length;
     const canContinueWithResults = expectedResultCount > 0 && resultAssetIds.length === expectedResultCount;
     if (item.status === "pending") return <CreationMediaPending item={item} refreshing={refreshingResult} onRefresh={onRefreshResult} onRetry={onRetryFailure} />;
@@ -435,9 +502,10 @@ export function MediaResult({
                     data-media-state={videoState}
                     onClick={() => {
                         if (videoState === "error") return retryResultMedia(videoKey);
-                        if (!displayResultUrls[0]) return;
+                        if (!displayResultUrls[0] && !resourceIdFromStorageKey(videoKey)) return;
                         setPreviewType("video");
-                        setPreviewUrl(displayResultUrls[0]);
+                        setPreviewStorageKey(resourceIdFromStorageKey(videoKey) ? videoKey : undefined);
+                        setPreviewUrl(displayResultUrls[0] || "");
                     }}
                     aria-label={videoState === "error" ? "视频加载失败，点击重新加载" : "预览生成视频"}
                 >
@@ -458,11 +526,12 @@ export function MediaResult({
                             type="button"
                             className="creation-image-result"
                             data-media-state={mediaStates[key] || "loading"}
-                            style={creationResultTileStyle(naturalRatios[key] || creationResultAssetRatio(assets, key) || fallbackRatio)}
+                            style={creationResultTileStyle(naturalRatios[key] || lookupAssetRatio(key) || fallbackRatio)}
                             onClick={() => {
                                 if (mediaStates[key] === "error") return retryResultMedia(key);
                                 if (mediaStates[key] !== "loaded") return;
                                 setPreviewType("image");
+                                setPreviewStorageKey(resourceIdFromStorageKey(key) ? key : undefined);
                                 setPreviewUrl(url);
                             }}
                             aria-label={mediaStates[key] === "error" ? "图片加载失败，点击重新加载" : mediaStates[key] === "loaded" ? "预览生成图片" : "图片加载中"}
@@ -472,6 +541,7 @@ export function MediaResult({
                                 key={`${key}:${mediaAttempts[key] || 0}`}
                                 src={url}
                                 alt="生成结果"
+                                loading="lazy"
                                 draggable={mediaStates[key] === "loaded"}
                                 onDragStart={(event) => {
                                     if (mediaStates[key] !== "loaded") {
@@ -496,12 +566,12 @@ export function MediaResult({
                         </button>
                     ))}
                     {pendingImageKeys.map((storageKey) => (
-                        <i key={`pending:${storageKey}`} className="creation-image-result" data-media-state="loading" style={creationResultTileStyle(creationResultAssetRatio(assets, storageKey) || fallbackRatio)} aria-hidden="true" />
+                        <i key={`pending:${storageKey}`} className="creation-image-result" data-media-state="loading" style={creationResultTileStyle(lookupAssetRatio(storageKey) || fallbackRatio)} aria-hidden="true" />
                     ))}
                 </div>
             )}
             <div className="creation-media-actions">
-                <span>{isVideo ? "视频结果" : `${displayResultUrls.length} 张图片`}</span>
+                <span>{isAudio ? "音频结果" : isVideo ? "视频结果" : `${displayResultUrls.length} 张图片`}</span>
                 {item.mode === "image" && item.status === "done"
                     ? resultEntries.map(({ key }, index) => (
                           <Button key={key} type="link" size="small" disabled={imageReferenceBusy} onClick={() => onUseImageReference({ messageId: item.id, resultKey: key })}>
@@ -512,9 +582,31 @@ export function MediaResult({
                 <Button type="link" size="small" loading={openingCanvas} disabled={!canContinueWithResults} title={canContinueWithResults ? undefined : "素材保存完成后才能转入画布"} onClick={() => onContinueCanvas(resultAssetIds)}>
                     添加到画布
                 </Button>
-                {displayResultUrls.map((url, index) => (
-                    <a key={`download-${index}`} href={url} download>
-                        {displayResultUrls.length > 1 ? (
+                {resultEntries.map((entry, index) => (
+                    <a
+                        key={`download-${entry.key || index}`}
+                        href={entry.url}
+                        download
+                        onClick={(event) => {
+                            if (!resourceIdFromStorageKey(entry.key)) return;
+                            event.preventDefault();
+                            void getResourceAccess(entry.key, "download", "original")
+                                .then((access) => {
+                                    const downloadUrl = resolveResourceAccessURL(access.url);
+                                    const link = document.createElement("a");
+                                    link.href = downloadUrl;
+                                    link.download = "";
+                                    link.rel = "noopener noreferrer";
+                                    document.body.appendChild(link);
+                                    link.click();
+                                    link.remove();
+                                })
+                                .catch(() => {
+                                    window.open(entry.url, "_blank", "noopener,noreferrer");
+                                });
+                        }}
+                    >
+                        {resultEntries.length > 1 ? (
                             `下载 ${index + 1}`
                         ) : (
                             <>
@@ -525,7 +617,15 @@ export function MediaResult({
                     </a>
                 ))}
             </div>
-            <CreationMediaPreviewModal url={previewUrl} type={previewType} onClose={() => setPreviewUrl("")} />
+            <CreationMediaPreviewModal
+                url={previewUrl}
+                storageKey={previewStorageKey}
+                type={previewType}
+                onClose={() => {
+                    setPreviewUrl("");
+                    setPreviewStorageKey(undefined);
+                }}
+            />
         </div>
     );
 }
@@ -749,7 +849,7 @@ export function CreationMessageReferences({ references }: { references: Creation
                         {imageUrl && reference.kind === "video" ? (
                             <CreationSignedVideo storageKey={reference.storageKey} src={imageUrl} muted playsInline preload="metadata" aria-label={displayLabel} />
                         ) : imageUrl && reference.kind === "image" ? (
-                            <CachedResourceImage storageKey={reference.storageKey} src={imageUrl} alt="" loading="lazy" decoding="async" />
+                            <CachedResourceImage storageKey={reference.storageKey} src={imageUrl} variant="thumbnail" alt="" loading="lazy" decoding="async" />
                         ) : (
                             <Icon />
                         )}
@@ -761,110 +861,10 @@ export function CreationMessageReferences({ references }: { references: Creation
     );
 }
 
-function CreationSignedVideo({ storageKey, src = "", ...props }: Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"> & { storageKey?: string; src?: string }) {
-    const resourceId = resourceIdFromStorageKey(storageKey);
-    const [resolvedSrc, setResolvedSrc] = useState(resourceId ? "" : src);
-
-    useEffect(() => {
-        if (!storageKey || !resourceId) {
-            setResolvedSrc(src);
-            return;
-        }
-        let cancelled = false;
-        void getResourceAccess(storageKey, "display", "playback")
-            .then((access) => {
-                if (!cancelled) setResolvedSrc(resolveResourceAccessURL(access.url) || src);
-            })
-            .catch(() => {
-                if (!cancelled) setResolvedSrc(src);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [storageKey, resourceId, src]);
-
-    const effectiveSrc = resolvedSrc || (!resourceId ? src : "");
-    return <video {...props} src={effectiveSrc || undefined} />;
-}
-
-export function CreationMediaPreviewModal({ url, storageKey, type, onClose }: { url: string; storageKey?: string; type: "image" | "video"; onClose: () => void }) {
-    if (type === "image") return <CanvasImagePreview storageKey={storageKey} src={url} alt="媒体预览" onClose={onClose} />;
-
-    return (
-        <AppModal flush open={Boolean(url)} title={null} footer={null} centered destroyOnHidden width="min(1160px, calc(100vw - 32px))" onCancel={onClose} className="creation-media-preview-modal">
-            {url || storageKey ? <CreationSignedVideo controls autoPlay className="creation-media-preview-video" storageKey={storageKey} src={url} /> : null}
-        </AppModal>
-    );
-}
-
-export function CreationAttachmentThumbnail({ item, onPreview, onRemove }: { item: CreationAttachment; onPreview: (type: "image" | "video", url: string, storageKey?: string) => void; onRemove: (id: string) => void }) {
-    const kind = creationAttachmentKind(item);
-    const previewable = kind === "image" || kind === "video";
-    const url = (kind === "video" ? item.url : item.previewUrl) || "";
-    const imageUrl = kind === "image" ? resolveResourceUrl(item.storageKey, item.previewUrl) : "";
-    const previewUrl = kind === "image" ? imageUrl : url;
-    const content =
-        kind === "video" ? (
-            <CreationSignedVideo storageKey={item.storageKey} src={item.url} poster={item.previewUrl !== item.url ? item.previewUrl : undefined} muted playsInline preload="metadata" aria-label={item.name} />
-        ) : kind === "image" ? (
-            <CachedResourceImage
-                storageKey={item.storageKey}
-                src={imageUrl}
-                alt={item.name}
-                loading="lazy"
-                decoding="async"
-                fallback={
-                    <span className="creation-chat-file-icon">
-                        <ImageIcon />
-                    </span>
-                }
-            />
-        ) : (
-            <span className="creation-chat-file-icon">
-                {kind === "audio" ? <Music2 /> : <FileText />}
-                <em>{item.name}</em>
-            </span>
-        );
-    return (
-        <div className="creation-reference-card-content">
-            {previewable ? (
-                <button type="button" className="creation-reference-card-preview" title={item.name} onClick={() => onPreview(kind === "video" ? "video" : "image", previewUrl, item.storageKey)} aria-label={`放大预览 ${item.name}`} disabled={!previewUrl}>
-                    {content}
-                    <span aria-hidden="true">
-                        <Maximize2 />
-                    </span>
-                </button>
-            ) : (
-                <div className="creation-reference-card-preview is-file" title={item.name} aria-label={item.name}>
-                    {content}
-                </div>
-            )}
-            <button
-                type="button"
-                className="creation-reference-card-remove"
-                onPointerDownCapture={(event) => event.stopPropagation()}
-                onMouseDownCapture={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    onRemove(item.id);
-                }}
-                aria-label={`移除 ${item.name}`}
-            >
-                <X />
-            </button>
-        </div>
-    );
-}
-
 export type CreationThinking = { title: string; hint: string; steps: string[]; activity: string };
 
 export function thinkingFor(mode: CreationMode, brandName: string): CreationThinking {
     if (mode === "image") return { title: "正在为你画这一镜", hint: `${brandName}正在理解你的构图意图，并把画面交给模型出图。`, steps: ["理解构图", "定调画风", "生成画面"], activity: "正在理解构图并把画面交给模型出图" };
     if (mode === "text") return { title: "正在为你写这段", hint: `${brandName}正在梳理你的创作脉络，组织语言与结构。`, steps: ["梳理脉络", "组织语言", "输出段落"], activity: "正在梳理脉络并组织语言" };
     return { title: "正在为你拍这一镜", hint: `${brandName}正在拆解你的镜头脚本，设计运镜与光线，并交给模型渲染成片。`, steps: ["拆解镜头", "设计运镜", "定调布光", "渲染成片"], activity: "正在按导演思路拆解镜头并渲染" };
-}
-
-export function formatMessageTime(value: string) {
-    const timestamp = new Date(value).getTime();
-    return Number.isFinite(timestamp) ? conversationTimeFormatter.format(timestamp) : "";
 }

@@ -505,6 +505,9 @@ func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateR
 	taskType := "canvas_" + capability
 	input := map[string]any{}
 	for k, v := range req.Input {
+		if isDisallowedExternalCLIInputKey(k) {
+			return nil, BadAuthRequest("input 不允许传入内部或媒体字段：" + k)
+		}
 		input[k] = v
 	}
 	config, _ := input["config"].(map[string]any)
@@ -653,17 +656,12 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 	if user == nil {
 		return nil, Unauthorized("请先登录")
 	}
-	raws, err := s.UserCanvasProjects(user.ID)
+	projects, err := s.repo.CanvasProjects(user.ID)
 	if err != nil {
 		return nil, err
 	}
-	summaries, _ := s.UserCanvasProjectSummaries(user.ID)
-	metaByID := make(map[string]UserDataSummary, len(summaries))
-	for _, item := range summaries {
-		metaByID[item.ID] = item
-	}
-	result := make([]ExternalCLICanvasSummary, 0, len(raws))
-	for _, raw := range raws {
+	result := make([]ExternalCLICanvasSummary, 0, len(projects))
+	for _, project := range projects {
 		var doc struct {
 			ID          string            `json:"id"`
 			Name        string            `json:"name"`
@@ -672,7 +670,14 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 			Connections []json.RawMessage `json:"connections"`
 			Edges       []json.RawMessage `json:"edges"`
 		}
-		if err := json.Unmarshal(raw, &doc); err != nil || strings.TrimSpace(doc.ID) == "" {
+		if err := json.Unmarshal([]byte(project.PayloadJSON), &doc); err != nil {
+			continue
+		}
+		id := strings.TrimSpace(doc.ID)
+		if id == "" {
+			id = strings.TrimSpace(project.ID)
+		}
+		if id == "" {
 			continue
 		}
 		name := strings.TrimSpace(doc.Title)
@@ -682,18 +687,17 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 		if name == "" {
 			name = "未命名画布"
 		}
-		meta := metaByID[doc.ID]
 		edgeCount := len(doc.Connections)
 		if edgeCount == 0 {
 			edgeCount = len(doc.Edges)
 		}
 		result = append(result, ExternalCLICanvasSummary{
-			ID:        doc.ID,
+			ID:        id,
 			Name:      name,
 			NodeCount: len(doc.Nodes),
 			EdgeCount: edgeCount,
-			Revision:  meta.Revision,
-			UpdatedAt: meta.UpdatedAt,
+			Revision:  project.Revision,
+			UpdatedAt: project.UpdatedAt,
 		})
 	}
 	return result, nil
@@ -803,6 +807,31 @@ func (s *Service) resolveExternalCLIModel(user *model.User, capability string, c
 	return nil, BadAuthRequest(fmt.Sprintf("未找到匹配的 %s 模型（model=%q, channelId=%q），请先执行 linghua models --type %s 查看可用列表", capability, modelHint, channelID, capability))
 }
 
+var disallowedExternalCLIInputKeys = map[string]struct{}{
+	"metadata":        {},
+	"referenceimages": {},
+	"referencevideos": {},
+	"referenceaudios": {},
+	"mask":            {},
+	"referenceaudio":  {},
+	"referencevideo":  {},
+	"firstframe":      {},
+	"lastframe":       {},
+	"startframe":      {},
+	"endframe":        {},
+	"sourceimage":     {},
+	"sourcevideo":     {},
+	"sourceaudio":     {},
+	"inputimage":      {},
+	"inputvideo":      {},
+	"inputaudio":      {},
+}
+
+func isDisallowedExternalCLIInputKey(key string) bool {
+	_, blocked := disallowedExternalCLIInputKeys[strings.ToLower(strings.TrimSpace(key))]
+	return blocked
+}
+
 func (s *Service) hydrateExternalCLIMedia(userID string, resourceIDs []string, kind string) ([]providerMedia, error) {
 	media := make([]providerMedia, 0, len(resourceIDs))
 	for _, rawID := range resourceIDs {
@@ -814,12 +843,18 @@ func (s *Service) hydrateExternalCLIMedia(userID string, resourceIDs []string, k
 		if err != nil {
 			return nil, NotFound(fmt.Sprintf("参考资源不存在或无权访问：%s", id))
 		}
+		if res.Status != model.ResourceStatusReady {
+			return nil, BadAuthRequest(fmt.Sprintf("参考资源尚未就绪：%s", id))
+		}
+		if kind != "" && !strings.EqualFold(strings.TrimSpace(res.Kind), kind) {
+			return nil, BadAuthRequest(fmt.Sprintf("参考资源类型不匹配：%s（期望 %s，实际 %s）", id, kind, res.Kind))
+		}
 		media = append(media, providerMedia{
 			ID:               res.ID,
 			Name:             res.ObjectKey,
 			Type:             kind,
 			URL:              res.PublicURL,
-			StorageKey:       res.ObjectKey,
+			StorageKey:       "resource:" + res.ID,
 			SourceResourceID: res.ID,
 			MimeType:         res.MimeType,
 			Bytes:            res.Size,

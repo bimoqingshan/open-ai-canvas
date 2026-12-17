@@ -303,34 +303,86 @@ func (s *Service) AdminAnalyticsCSV(actor *model.User, query AnalyticsQuery) ([]
 		return nil, err
 	}
 	filter := normalizeAnalyticsFilter(query)
-	logs, err := s.repo.AnalyticsAPICallLogs(filter)
-	if err != nil {
+	type financeLogKey struct {
+		orderID   string
+		userID    string
+		channelID string
+	}
+	type firstLog struct {
+		id        string
+		createdAt time.Time
+	}
+	billableByOrder := map[financeLogKey]firstLog{}
+	orderIDSet := map[string]struct{}{}
+	if err := s.repo.ScanAnalyticsAPICallLogs(filter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
+		for _, entry := range batch {
+			if !entry.Billable || entry.BillingOrderID == "" || !isAnalyticsBillableKind(entry.RequestKind) {
+				continue
+			}
+			key := financeLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
+			prev, exists := billableByOrder[key]
+			if !exists || entry.CreatedAt.Before(prev.createdAt) || (entry.CreatedAt.Equal(prev.createdAt) && entry.ID < prev.id) {
+				billableByOrder[key] = firstLog{id: entry.ID, createdAt: entry.CreatedAt}
+				orderIDSet[entry.BillingOrderID] = struct{}{}
+			}
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	records, err := s.analyticsFinancialRecords(logs)
-	if err != nil {
-		return nil, err
+	records := make(map[string]analyticsFinancialRecord, len(orderIDSet))
+	if len(orderIDSet) > 0 {
+		orderIDs := make([]string, 0, len(orderIDSet))
+		for id := range orderIDSet {
+			orderIDs = append(orderIDs, id)
+		}
+		for start := 0; start < len(orderIDs); start += analyticsBillingChunkLen {
+			end := min(start+analyticsBillingChunkLen, len(orderIDs))
+			orders, err := s.repo.BillingOrdersByIDs(orderIDs[start:end])
+			if err != nil {
+				return nil, err
+			}
+			for _, order := range orders {
+				if order.Status != model.BillingStatusSettled {
+					continue
+				}
+				entry, exists := billableByOrder[financeLogKey{orderID: order.ID, userID: order.UserID, channelID: order.ChannelID}]
+				if !exists {
+					continue
+				}
+				cost, err := billingCreditCost(order)
+				if err != nil {
+					return nil, err
+				}
+				records[entry.id] = analyticsFinancialRecord{Revenue: order.ActualAmountMicrocredits, Cost: cost}
+			}
+		}
 	}
 	var buffer bytes.Buffer
 	buffer.WriteString("\xEF\xBB\xBF")
 	writer := csv.NewWriter(&buffer)
 	_ = writer.Write([]string{"时间", "用户ID", "渠道ID", "任务ID", "能力", "请求阶段", "模型", "状态", "状态码", "耗时毫秒", "输入Token", "输出Token", "缓存Token", "媒体数量", "视频秒数", "收入(微积分)", "成本(微积分)", "利润(微积分)", "错误类型"})
-	for _, log := range logs {
-		revenue, cost, profit := "", "", ""
-		if record, exists := records[log.ID]; exists {
-			revenue = strconv.FormatInt(record.Revenue, 10)
-			if record.Cost != nil {
-				cost = strconv.FormatInt(*record.Cost, 10)
-				profit = strconv.FormatInt(record.Revenue-*record.Cost, 10)
+	if err := s.repo.ScanAnalyticsAPICallLogs(filter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
+		for _, log := range batch {
+			revenue, cost, profit := "", "", ""
+			if record, exists := records[log.ID]; exists {
+				revenue = strconv.FormatInt(record.Revenue, 10)
+				if record.Cost != nil {
+					cost = strconv.FormatInt(*record.Cost, 10)
+					profit = strconv.FormatInt(record.Revenue-*record.Cost, 10)
+				}
 			}
+			inputTokens, outputTokens, cachedTokens := "", "", ""
+			if log.UsageAvailable {
+				inputTokens = strconv.FormatInt(log.InputTokens, 10)
+				outputTokens = strconv.FormatInt(log.OutputTokens, 10)
+				cachedTokens = strconv.FormatInt(log.CachedTokens, 10)
+			}
+			_ = writer.Write([]string{log.CreatedAt.Format(time.RFC3339), log.UserID, log.ChannelID, log.TaskID, log.Capability, log.RequestKind, log.Model, string(log.Status), strconv.Itoa(log.StatusCode), strconv.FormatInt(log.DurationMs, 10), inputTokens, outputTokens, cachedTokens, strconv.Itoa(log.MediaCount), strconv.Itoa(log.VideoSeconds), revenue, cost, profit, classifyAPICallError(log)})
 		}
-		inputTokens, outputTokens, cachedTokens := "", "", ""
-		if log.UsageAvailable {
-			inputTokens = strconv.FormatInt(log.InputTokens, 10)
-			outputTokens = strconv.FormatInt(log.OutputTokens, 10)
-			cachedTokens = strconv.FormatInt(log.CachedTokens, 10)
-		}
-		_ = writer.Write([]string{log.CreatedAt.Format(time.RFC3339), log.UserID, log.ChannelID, log.TaskID, log.Capability, log.RequestKind, log.Model, string(log.Status), strconv.Itoa(log.StatusCode), strconv.FormatInt(log.DurationMs, 10), inputTokens, outputTokens, cachedTokens, strconv.Itoa(log.MediaCount), strconv.Itoa(log.VideoSeconds), revenue, cost, profit, classifyAPICallError(log)})
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	writer.Flush()
 	return buffer.Bytes(), writer.Error()

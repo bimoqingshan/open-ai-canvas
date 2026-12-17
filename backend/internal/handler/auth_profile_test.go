@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -238,5 +239,47 @@ func TestProfileAvatarHTTPPersistsServesAndRestoresDefault(t *testing.T) {
 	db.First(&user, "id = ?", "profile-user")
 	if user.AvatarMode != "default" || user.AvatarVersion != "" {
 		t.Fatalf("default not persisted: %q", user.AvatarMode)
+	}
+}
+
+func TestProfileLinuxDOReauthStartSetsStateCookieAndSecurityHeaders(t *testing.T) {
+	router, db, cookie := profileHandlerFixture(t)
+	if err := db.Create(&model.UserIdentity{
+		ID: "ident-ld-1", UserID: "profile-user", Provider: "linuxdo", Subject: "ld-sub-1", ProviderUsername: "lduser",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	settingJSON := `{"enabled":true,"clientId":"cid","clientSecret":"csec","authorizationUrl":"https://connect.linux.do/oauth2/authorize","tokenUrl":"https://connect.linux.do/oauth2/token","userInfoUrl":"https://connect.linux.do/api/user","redirectUrl":"https://app.example.com/api/auth/linuxdo/callback","scopes":["user"]}`
+	if err := db.Create(&model.SystemSetting{Key: "linuxdo_oauth", ValueJSON: settingJSON}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := profileRequest(router, http.MethodGet, "/api/auth/profile/linuxdo/start", "", cookie)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, body = %s, want 302", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+	if rec.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", rec.Header().Get("Referrer-Policy"))
+	}
+	location := rec.Header().Get("Location")
+	parsed, err := url.Parse(location)
+	if err != nil {
+		t.Fatalf("parse Location %q: %v", location, err)
+	}
+	wantState := parsed.Query().Get("state")
+	if wantState == "" {
+		t.Fatalf("Location %q missing state query param", location)
+	}
+	var gotCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == linuxdoStateCookie {
+			gotCookie = c
+			break
+		}
+	}
+	if gotCookie == nil || gotCookie.Value != wantState || !gotCookie.HttpOnly || gotCookie.MaxAge != 600 {
+		t.Fatalf("state cookie = %+v, want value=%q HttpOnly MaxAge=600", gotCookie, wantState)
 	}
 }

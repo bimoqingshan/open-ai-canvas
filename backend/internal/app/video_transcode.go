@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 // 播放副本转码：HEVC/H.265 原片在 Chrome/Firefox 等无法解码（<video> 黑屏），
@@ -35,8 +37,12 @@ const (
 	videoCodecVP9            = "vp9"
 	videoCodecMPEG4          = "mpeg4"
 	probeMaxMoovSize         = 128 << 20
+	probeMaxBoxVisits        = 4096
+	probeMaxBoxDepth         = 16
 	playbackPersistAttempts  = 3
 	playbackTranscodeTimeout = 15 * time.Minute
+	playbackLeaseTTL         = 20 * time.Minute
+	playbackLeaseRenewEvery  = 5 * time.Minute
 	playbackStderrLimitBytes = 64 << 10
 )
 
@@ -75,33 +81,23 @@ func probeVideoCodec(path string) string {
 	}
 	fileSize := stat.Size()
 
-	// 顶层 box 遍历（跳过 mdat 数据体），定位 moov。
-	var moovSize int64
-	var moovData []byte
+	// 顶层 box 遍历（跳过 mdat 数据体），直接在文件上按需读取 moov 子树头部，避免把整个 moov 分配进堆内存。
 	pos := int64(0)
-	for pos < fileSize {
+	for visits := 0; pos < fileSize && visits < probeMaxBoxVisits; visits++ {
 		boxType, size, hdrSize, err := readMP4BoxHeaderAt(f, pos)
 		if err != nil || size < hdrSize || size > fileSize-pos {
 			return ""
 		}
-		switch boxType {
-		case "moov":
+		if boxType == "moov" {
 			bodySize := size - hdrSize
 			if size > probeMaxMoovSize || bodySize <= 0 {
 				return ""
 			}
-			moovData = make([]byte, bodySize)
-			if _, err := f.ReadAt(moovData, pos+hdrSize); err != nil {
-				return ""
-			}
-			moovSize = size
+			return codecFromMoovReaderAt(f, pos+hdrSize, pos+size)
 		}
 		pos += size
-		if moovSize != 0 {
-			break
-		}
 	}
-	return codecFromMoov(moovData)
+	return ""
 }
 
 // readMP4BoxHeaderAt 定位文件 pos 处的 box（8/16 字节头），返回类型、总大小与头部字节数。
@@ -117,7 +113,11 @@ func readMP4BoxHeaderAt(r io.ReaderAt, pos int64) (string, int64, int64, error) 
 		if _, err := r.ReadAt(hdr[8:16], pos+8); err != nil {
 			return "", 0, 0, err
 		}
-		size = int64(binary.BigEndian.Uint64(hdr[8:16]))
+		rawSize := binary.BigEndian.Uint64(hdr[8:16])
+		if rawSize < 16 || rawSize > math.MaxInt64 {
+			return "", 0, 0, fmt.Errorf("invalid box size %d", rawSize)
+		}
+		size = int64(rawSize)
 		hdrSize = 16
 	}
 	if size < hdrSize {
@@ -128,27 +128,55 @@ func readMP4BoxHeaderAt(r io.ReaderAt, pos int64) (string, int64, int64, error) 
 
 // codecFromMoov 在 moov 子树中找出所有 stsd，取首个视频 sample entry fourcc。
 func codecFromMoov(moov []byte) string {
-	for _, stsdBody := range boxBodies(moov, "stsd") {
-		// stsd = fullbox(4) + entry_count(4) + entries…
-		// 首个 sample entry：entry_size(4) + fourcc(4) → fourcc 在 body+12。
-		if stsdBody+16 > len(moov) {
-			continue
+	return codecFromMoovReaderAt(bytes.NewReader(moov), 0, int64(len(moov)))
+}
+
+// codecFromMoovReaderAt 直接在 io.ReaderAt 上递归遍历 moov/trak/mdia/minf/stbl 容器并读取 stsd fourcc，
+// 全程仅使用固定小栈缓冲，不把整块 moov 读入堆内存。
+func codecFromMoovReaderAt(r io.ReaderAt, start, end int64) string {
+	visits := 0
+	var walk func(s, e int64, depth int) string
+	walk = func(s, e int64, depth int) string {
+		if depth > probeMaxBoxDepth {
+			return ""
 		}
-		fourcc := string(moov[stsdBody+12 : stsdBody+16])
-		switch fourcc {
-		case "avc1":
-			return videoCodecH264
-		case "hvc1", "hev1":
-			return videoCodecH265
-		case "av01":
-			return videoCodecAV1
-		case "vp09":
-			return videoCodecVP9
-		case "mp4v":
-			return videoCodecMPEG4
+		pos := s
+		for e-pos >= 8 && visits < probeMaxBoxVisits {
+			visits++
+			boxType, size, hdr, err := readMP4BoxHeaderAt(r, pos)
+			if err != nil || size < hdr || size > e-pos {
+				return ""
+			}
+			bodyStart := pos + hdr
+			bodyEnd := pos + size
+			if boxType == "stsd" && bodyEnd-bodyStart >= 16 {
+				var fourccBuf [4]byte
+				if _, err := r.ReadAt(fourccBuf[:], bodyStart+12); err == nil {
+					switch string(fourccBuf[:]) {
+					case "avc1":
+						return videoCodecH264
+					case "hvc1", "hev1":
+						return videoCodecH265
+					case "av01":
+						return videoCodecAV1
+					case "vp09":
+						return videoCodecVP9
+					case "mp4v":
+						return videoCodecMPEG4
+					}
+				}
+			}
+			switch boxType {
+			case "moov", "trak", "mdia", "minf", "stbl":
+				if codec := walk(bodyStart, bodyEnd, depth+1); codec != "" {
+					return codec
+				}
+			}
+			pos += size
 		}
+		return ""
 	}
-	return ""
+	return walk(start, end, 0)
 }
 
 // boxBodies 在 data 中递归查找类型为 want 的 box，返回其 body 起始偏移。
@@ -158,19 +186,26 @@ func boxBodies(data []byte, want string) []int {
 	var walk func(start, end int)
 	walk = func(start, end int) {
 		pos := start
-		for pos+8 <= end {
-			size := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		for end-pos >= 8 {
+			rawSize32 := binary.BigEndian.Uint32(data[pos : pos+4])
 			boxType := string(data[pos+4 : pos+8])
 			hdr := 8
-			if size == 1 {
-				if pos+16 > end {
+			var size int
+			if rawSize32 == 1 {
+				if end-pos < 16 {
 					return
 				}
-				size = int(binary.BigEndian.Uint64(data[pos+8 : pos+16]))
+				rawSize := binary.BigEndian.Uint64(data[pos+8 : pos+16])
 				hdr = 16
-			}
-			if size < 8 || pos+size > end {
-				return
+				if rawSize < uint64(hdr) || rawSize > uint64(end-pos) {
+					return
+				}
+				size = int(rawSize)
+			} else {
+				if uint64(rawSize32) < uint64(hdr) || uint64(rawSize32) > uint64(end-pos) {
+					return
+				}
+				size = int(rawSize32)
 			}
 			if boxType == want {
 				out = append(out, pos+hdr)
@@ -215,14 +250,17 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 		// H.265 与 MPEG-4 Part 2（mp4v）Chromium/Firefox/Edge 均不能解码：
 		// H.265 需转 H.264；MPEG-4 Part 2 浏览器不支持，老式/损坏文件只能转码兜底
 		// （转码失败会落 failed，前端据此显示终止性错误，不再出现死循环）。
-		// 原子抢占（空/none → processing）：并发上传 + 回填、多实例同抢时
-		// 仅一个能成功置位，其余直接返回，避免重复转码。
-		claimed, err := s.repo.ClaimPlaybackTranscode(resource.ID)
+		// 原子抢占（空/none 或租约已过期 → processing）：多实例同抢时仅一个能成功持租约。
+		owner := s.workerID
+		if owner == "" {
+			owner = newID()
+		}
+		claimed, err := s.repo.ClaimPlaybackTranscodeWithLease(resource.ID, owner, playbackLeaseTTL)
 		if err != nil || !claimed {
 			return
 		}
 		resource.PlaybackStatus = model.PlaybackStatusProcessing
-		s.launchPlaybackTranscode(context.Background(), resource.UserID, resource.ID, src)
+		s.launchPlaybackTranscode(context.Background(), resource.UserID, resource.ID, src, owner)
 	case videoCodecH264, videoCodecAV1, videoCodecVP9, "":
 		// H.264 浏览器可直接解码；AV1/VP9 现代浏览器可直接解码，均不需转码；
 		// 探针读不出编码（非 mp4 / moov 在尾部 / 加密容器）也无法处理 —— 均标 none，
@@ -233,20 +271,23 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 
 var playbackTranscodeSlots = make(chan struct{}, 2)
 
-func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resourceID, src string) {
+func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resourceID, src, owner string) {
 	if parent == nil {
 		parent = context.Background()
 	}
 	s.transcodeMu.Lock()
 	if s.transcodeClosed {
 		s.transcodeMu.Unlock()
+		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
 		return
 	}
 	if s.transcodeCancels == nil {
-		s.transcodeCancels = make(map[string]context.CancelFunc)
+		s.transcodeCancels = make(map[uint64]context.CancelFunc)
 	}
+	s.transcodeCancelSeq++
+	token := s.transcodeCancelSeq
 	tCtx, cancel := context.WithCancel(parent)
-	s.transcodeCancels[resourceID] = cancel
+	s.transcodeCancels[token] = cancel
 	s.transcodeWg.Add(1)
 	s.transcodeMu.Unlock()
 
@@ -254,11 +295,11 @@ func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resour
 		defer func() {
 			cancel()
 			s.transcodeMu.Lock()
-			delete(s.transcodeCancels, resourceID)
+			delete(s.transcodeCancels, token)
 			s.transcodeMu.Unlock()
 			s.transcodeWg.Done()
 		}()
-		s.runPlaybackTranscodeBounded(tCtx, userID, resourceID, src)
+		s.runPlaybackTranscodeBounded(tCtx, cancel, userID, resourceID, src, owner)
 	}()
 }
 
@@ -272,14 +313,35 @@ func (s *Service) closePlaybackTranscodes() {
 	s.transcodeWg.Wait()
 }
 
-func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, userID, resourceID, src string) {
+func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob context.CancelFunc, userID, resourceID, src, owner string) {
+	renewCtx, stopRenew := context.WithCancel(ctx)
+	defer stopRenew()
+	if owner != "" {
+		go func() {
+			ticker := time.NewTicker(playbackLeaseRenewEvery)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-renewCtx.Done():
+					return
+				case <-ticker.C:
+					if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
+						// 租约已失去归属时立刻终止本地转码，避免覆盖接管实例的结果。
+						cancelJob()
+						return
+					}
+				}
+			}
+		}()
+	}
 	select {
 	case playbackTranscodeSlots <- struct{}{}:
 		defer func() { <-playbackTranscodeSlots }()
 	case <-ctx.Done():
+		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
 		return
 	}
-	s.runPlaybackTranscode(ctx, userID, resourceID, src)
+	s.runPlaybackTranscode(ctx, userID, resourceID, src, owner)
 }
 
 // markPlaybackNone 将资源标记为无需播放副本（幂等）。写失败必须可见：空状态会被前端当成 processing 轮询。
@@ -295,14 +357,14 @@ func markPlaybackNone(s *Service, resource *model.Resource) {
 }
 
 // runPlaybackTranscode 转码本地原件到 playback/<id>.mp4 并回写状态（幂等按 id 重载）。
-func (s *Service) runPlaybackTranscode(ctx context.Context, userID string, resourceID string, src string) {
+func (s *Service) runPlaybackTranscode(ctx context.Context, userID string, resourceID string, src string, owner string) {
 	// 转码 goroutine 意外 panic 时把状态落 failed，避免 processing 卡死到下次重启。
 	defer func() {
 		if r := recover(); r != nil {
 			if res, err := s.repo.ResourceForUser(userID, resourceID); err == nil && res != nil {
 				res.PlaybackStatus = model.PlaybackStatusFailed
 				res.PlaybackError = clipText(fmt.Sprintf("转码 panic：%v", r), 1000)
-				_ = persistPlaybackResource(s.repo, res, "panic")
+				_ = persistPlaybackResourceOwned(s.repo, res, owner, "panic")
 			}
 		}
 	}()
@@ -310,33 +372,43 @@ func (s *Service) runPlaybackTranscode(ctx context.Context, userID string, resou
 	objectKey := ""
 	var errText string
 	dst := filepath.Join(s.dataDir, playbackDirName, resourceID+".mp4")
+	createdDst := false
 	// 副本已存在且为 H.264（上次转码完成但回写随进程崩溃丢失）：直接置 ready 不重转。
 	if probeVideoCodec(dst) == videoCodecH264 {
 		status = model.PlaybackStatusReady
 		objectKey = resourceID + ".mp4"
 	} else if err := runH264Transcode(ctx, src, dst); err != nil {
 		if ctx.Err() != nil {
-			// 服务优雅停机取消时不覆盖为永久 failed，下次重启由 ResetStuckPlaybackTranscodes 恢复重跑。
+			// 服务优雅停机或租约丢失取消时主动释放本实例租约，让其他实例或下次重启立即恢复。
+			_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
 			return
 		}
 		errText = clipText(err.Error(), 1000)
 	} else {
+		createdDst = true
 		status = model.PlaybackStatusReady
 		objectKey = resourceID + ".mp4"
 	}
 	res, err := s.repo.ResourceForUser(userID, resourceID)
 	if err != nil || res == nil {
+		if createdDst {
+			_ = os.Remove(dst)
+		}
 		log.Printf("playback transcode persist skipped: resource=%s user=%s lookup_error=%v", resourceID, userID, err)
 		return
 	}
 	res.PlaybackStatus = status
 	res.PlaybackObjectKey = objectKey
 	res.PlaybackError = errText
-	_ = persistPlaybackResource(s.repo, res, "transcode_complete")
+	_ = persistPlaybackResourceOwned(s.repo, res, owner, "transcode_complete")
 }
 
 type resourcePersister interface {
 	SaveResourcePlayback(resource *model.Resource) error
+}
+
+type ownedResourcePersister interface {
+	SaveResourcePlaybackOwned(resource *model.Resource, owner string) error
 }
 
 func persistPlaybackResource(saver resourcePersister, resource *model.Resource, context string) error {
@@ -345,6 +417,18 @@ func persistPlaybackResource(saver resourcePersister, resource *model.Resource, 
 		err = saver.SaveResourcePlayback(resource)
 		if err == nil {
 			return nil
+		}
+	}
+	log.Printf("playback transcode persist failed: resource=%s context=%s attempts=%d error=%v", resource.ID, context, playbackPersistAttempts, err)
+	return err
+}
+
+func persistPlaybackResourceOwned(saver ownedResourcePersister, resource *model.Resource, owner string, context string) error {
+	var err error
+	for attempt := 1; attempt <= playbackPersistAttempts; attempt++ {
+		err = saver.SaveResourcePlaybackOwned(resource, owner)
+		if err == nil || errors.Is(err, repository.ErrResourceObjectUnavailable) {
+			return err
 		}
 	}
 	log.Printf("playback transcode persist failed: resource=%s context=%s attempts=%d error=%v", resource.ID, context, playbackPersistAttempts, err)
@@ -366,6 +450,7 @@ func runH264Transcode(ctx context.Context, src string, dst string) error {
 	tCtx, cancel := context.WithTimeout(ctx, playbackTranscodeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(tCtx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-threads", "2",
 		"-i", src,
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
 		"-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
@@ -392,10 +477,7 @@ func runH264Transcode(ctx context.Context, src string, dst string) error {
 }
 
 func clipText(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	return truncateRunes(s, max)
 }
 
 // OpenResourcePlaybackRange 打开浏览器兼容播放副本（本地 ffmpeg 转码的 H.264）。
@@ -405,6 +487,10 @@ func (s *Service) OpenResourcePlaybackRange(userID string, resourceID string) (*
 	if err != nil {
 		return nil, err
 	}
+	return s.openResourcePlaybackRange(resource)
+}
+
+func (s *Service) openResourcePlaybackRange(resource *model.Resource) (*ResourceStream, error) {
 	if resource == nil || resource.Status != model.ResourceStatusReady || resource.Provider != "local" ||
 		resource.PlaybackStatus != model.PlaybackStatusReady || resource.PlaybackObjectKey == "" {
 		return nil, ErrPlaybackNotReady

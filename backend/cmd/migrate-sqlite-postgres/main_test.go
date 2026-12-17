@@ -12,8 +12,8 @@ import (
 )
 
 func TestMigrationListCoversSchemaModels(t *testing.T) {
-	linghuaModels := []any{&model.CommunityWork{}, &model.CommunityWorkLike{}, &model.CommunityProcessView{}, &model.CommunityCategory{}, &model.CreatorChallenge{}, &model.HomeCarouselSetting{}, &model.NavigationMenuItem{}, &model.LearningSquareSetting{}, &model.AcademySetting{}, &model.ExternalAccessToken{}, &model.DirectUploadSession{}}
-	want := make(map[string]bool, len(database.Models())+len(linghuaModels))
+	extraModels := extraSchemaModels()
+	want := make(map[string]bool, len(database.Models())+len(extraModels))
 	cache := &sync.Map{}
 	for _, value := range database.Models() {
 		parsed, err := schema.Parse(value, cache, schema.NamingStrategy{})
@@ -22,7 +22,7 @@ func TestMigrationListCoversSchemaModels(t *testing.T) {
 		}
 		want[parsed.Table] = false
 	}
-	for _, value := range linghuaModels {
+	for _, value := range extraModels {
 		parsed, err := schema.Parse(value, cache, schema.NamingStrategy{})
 		if err != nil {
 			t.Fatal(err)

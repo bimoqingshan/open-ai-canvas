@@ -5,9 +5,8 @@ export function userOSSSettingQuery(userId: string | undefined) {
     return queryOptions({
         queryKey: ["user-oss-setting", userId] as const,
         queryFn: async ({ signal }) => (await getUserOSSSetting(signal)).setting,
-        staleTime: 0,
-        gcTime: 0,
-        refetchOnWindowFocus: true,
-        refetchInterval: 30_000,
+        staleTime: 60_000,
+        gcTime: 5 * 60_000,
+        refetchOnWindowFocus: false,
     });
 }

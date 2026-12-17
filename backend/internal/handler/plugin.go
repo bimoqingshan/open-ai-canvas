@@ -116,10 +116,18 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if strings.HasPrefix(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data") {
 			file, header, fileErr := c.Request.FormFile("file")
 			if fileErr != nil {
+				if c.Request.MultipartForm != nil {
+					_ = c.Request.MultipartForm.RemoveAll()
+				}
 				fail(c, http.StatusBadRequest, fileErr)
 				return
 			}
-			defer file.Close()
+			defer func() {
+				_ = file.Close()
+				if c.Request.MultipartForm != nil {
+					_ = c.Request.MultipartForm.RemoveAll()
+				}
+			}()
 			fileName = header.Filename
 			data, err = io.ReadAll(io.LimitReader(file, protocol.PluginPackageMaxBytes+1))
 		} else {

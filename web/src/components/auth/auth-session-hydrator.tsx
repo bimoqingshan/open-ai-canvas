@@ -8,7 +8,7 @@ import { ApiError } from "@/services/api/request";
 import { appQueryClient } from "@/lib/query-client";
 import { PageResourceError } from "@/lib/module-preload";
 import { PageResourceErrorState } from "@/components/layout/page-resource-error-state";
-import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, subscribeUserSessionInvalidation } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, setActiveUserScope, subscribeUserSessionInvalidation } from "@/lib/user-scope";
 import { preloadWorkspaceRoute } from "@/lib/workspace-route-modules";
 import { useUserStore } from "@/stores/use-user-store";
 import { recordDiagnosticEvent } from "@/services/diagnostics/client-diagnostics";
@@ -52,11 +52,23 @@ export function AuthSessionHydrator({ children }: { children: ReactNode }) {
                     message: payload.user ? "认证会话已恢复" : "匿名会话已确认",
                     durationMs: performance.now() - startedAt,
                 });
-                // 账号数据、画布和素材持久化只属于已登录工作区，登录页不下载这些模块。
-                const { applyUserSession } = await import("@/lib/user-session");
-                if (!isCurrent()) return;
-                assertCurrentUserSession(session, true);
-                await applyUserSession(payload, session);
+                // 账号数据、画布和素材持久化只属于已登录工作区；纯匿名首屏直接完成水合，不下载 workspace-shell。
+                if (!payload.user && !externalChange && !useUserStore.getState().user) {
+                    setActiveUserScope(null, session);
+                    const userStore = useUserStore.getState();
+                    userStore.setUser(null);
+                    userStore.setRuntimeLimits(payload.runtimeLimits);
+                    userStore.setDrawingEngine(payload.drawingEngine);
+                    userStore.setFeatures(payload.features);
+                    userStore.setReferralAvailable(payload.referralAvailable);
+                    userStore.setUserGroup(payload.userGroup);
+                    userStore.setHydrated(true);
+                } else {
+                    const { applyUserSession } = await import("@/lib/user-session");
+                    if (!isCurrent()) return;
+                    assertCurrentUserSession(session, true);
+                    await applyUserSession(payload, session);
+                }
                 if (!isCurrent()) return;
                 recordDiagnosticEvent({
                     category: "navigation",

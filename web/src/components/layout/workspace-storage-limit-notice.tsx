@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 
 import { translate } from "@/i18n";
 import { accountFileStorageUsageQueryKey } from "@/lib/account-storage-usage";
+import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { openStoragePurchase, STORAGE_LIMIT_REASONS } from "@/lib/workspace-storage";
 import { apiClient } from "@/services/api/request";
 
@@ -41,21 +42,23 @@ export function WorkspaceStorageLimitNotice() {
                                     size="small"
                                     onClick={() => {
                                         notification.destroy(NOTICE_KEY);
-                                        navigate("/assets");
+                                        navigate(workspacePath("/assets"));
                                     }}
                                 >
                                     {translate("account.layout.storageNotice.cleanUp")}
                                 </Button>
-                                <Button
-                                    size="small"
-                                    type="primary"
-                                    onClick={() => {
-                                        notification.destroy(NOTICE_KEY);
-                                        openStoragePurchase();
-                                    }}
-                                >
-                                    {translate("account.layout.storageNotice.buy")}
-                                </Button>
+                                {!workspaceTeamId ? (
+                                    <Button
+                                        size="small"
+                                        type="primary"
+                                        onClick={() => {
+                                            notification.destroy(NOTICE_KEY);
+                                            openStoragePurchase();
+                                        }}
+                                    >
+                                        {translate("account.layout.storageNotice.buy")}
+                                    </Button>
+                                ) : null}
                             </span>
                         ),
                     });

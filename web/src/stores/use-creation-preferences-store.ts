@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import { scopedLocalStorage } from "@/lib/user-scope";
+import { scopedLocalStorage, withUserScopedPersistenceSuppressed } from "@/lib/user-scope";
 
 export type CreationModePreference = "text" | "image" | "video" | "audio";
 
@@ -94,8 +94,11 @@ export const useCreationPreferencesStore = create<CreationPreferencesStore>()(
                 const stored = (persisted || {}) as Partial<CreationPreferencesStore>;
                 return { ...current, preferences: normalizeCreationComposerPreferences(stored.preferences) };
             },
-            onRehydrateStorage: () => () => {
-                useCreationPreferencesStore.setState({ hydrated: true });
+            onRehydrateStorage: () => (_state, error) => {
+                if (error) console.warn("[creation-preferences] 本地存储恢复失败，降级使用内存默认值", error);
+                withUserScopedPersistenceSuppressed(() => {
+                    useCreationPreferencesStore.setState({ hydrated: true });
+                });
             },
         },
     ),

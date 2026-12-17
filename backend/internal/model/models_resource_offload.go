@@ -24,6 +24,7 @@ type ResourceOffloadJob struct {
 	TaskID                 string                `json:"taskId" gorm:"index;size:36"`
 	Size                   int64                 `json:"size"`
 	LocalObjectKey         string                `json:"localObjectKey"`
+	LocalOwner             string                `json:"-" gorm:"index;size:120;not null;default:''"`
 	TargetProvider         string                `json:"targetProvider" gorm:"size:24"`
 	TargetEndpoint         string                `json:"targetEndpoint"`
 	TargetBucket           string                `json:"targetBucket" gorm:"size:160"`

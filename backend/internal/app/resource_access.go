@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 type ResourceAccessOptions = assets.AccessOptions
@@ -48,8 +49,47 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 	}
 	owned, readErr := s.repo.ResourcesForUserIDs(userID, ids)
 	byID := make(map[string]*model.Resource, len(owned))
+	objectIDs := make([]string, 0, len(owned))
+	preloadedObjectIDs := make(map[string]struct{}, len(owned))
 	for index := range owned {
 		byID[owned[index].ID] = &owned[index]
+		if owned[index].ObjectID != "" {
+			if _, seen := preloadedObjectIDs[owned[index].ObjectID]; !seen {
+				preloadedObjectIDs[owned[index].ObjectID] = struct{}{}
+				objectIDs = append(objectIDs, owned[index].ObjectID)
+			}
+		}
+	}
+	var preloadedObjects map[string]model.ResourceObject
+	var objectReadErr error
+	if readErr == nil && len(objectIDs) > 0 {
+		preloadedObjects, objectReadErr = s.repo.ResourceObjectsByIDs(objectIDs)
+	}
+	resolveObject := func(resource *model.Resource) error {
+		if resource == nil || resource.ObjectID == "" {
+			return nil
+		}
+		if _, wasPreloaded := preloadedObjectIDs[resource.ObjectID]; wasPreloaded {
+			if objectReadErr != nil {
+				return objectReadErr
+			}
+			obj, exists := preloadedObjects[resource.ObjectID]
+			if !exists {
+				return gorm.ErrRecordNotFound
+			}
+			return repository.ApplyResourceObject(resource, &obj)
+		}
+		// Official resources discovered inside the loop are loaded once and memoized.
+		obj, err := s.repo.ResourceObject(resource.ObjectID)
+		if err != nil {
+			return err
+		}
+		if preloadedObjects == nil {
+			preloadedObjects = make(map[string]model.ResourceObject)
+		}
+		preloadedObjects[resource.ObjectID] = *obj
+		preloadedObjectIDs[resource.ObjectID] = struct{}{}
+		return repository.ApplyResourceObject(resource, obj)
 	}
 	type storageKey struct {
 		ownerID, locationID, provider, endpoint, bucket string
@@ -81,7 +121,7 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 			err = NotFound("资源不存在或不可访问")
 		}
 		if err == nil {
-			item.Access, err = s.resolveResourceAccessWithStorage(resource, options[index], storageFor)
+			item.Access, err = s.resolveResourceAccessWithDeps(resource, options[index], storageFor, resolveObject)
 		}
 		if err != nil {
 			item.Error = resourceAccessFailure(err)
@@ -111,11 +151,15 @@ func (s *Service) resourceAccessStorageSetting(resource *model.Resource) (ossSet
 }
 
 func (s *Service) resolveResourceAccessWithStorage(resource *model.Resource, options ResourceAccessOptions, storageFor func(*model.Resource) (ossSettingValue, error)) (*ResourceAccess, error) {
+	return s.resolveResourceAccessWithDeps(resource, options, storageFor, s.repo.ResolveResourceObject)
+}
+
+func (s *Service) resolveResourceAccessWithDeps(resource *model.Resource, options ResourceAccessOptions, storageFor func(*model.Resource) (ossSettingValue, error), resolveObject func(*model.Resource) error) (*ResourceAccess, error) {
 	if resource == nil {
 		return nil, NotFound("资源不存在")
 	}
 	resolved := *resource
-	if err := s.repo.ResolveResourceObject(&resolved); err != nil {
+	if err := resolveObject(&resolved); err != nil {
 		return nil, err
 	}
 	resource = &resolved
@@ -200,7 +244,7 @@ func (s *Service) prepareResourceDelivery(userID string, resource *model.Resourc
 	}
 	switch access.ActualVariant {
 	case assets.VariantPlayback:
-		delivery.Stream, err = s.OpenResourcePlaybackRange(userID, resource.ID)
+		delivery.Stream, err = s.openResourcePlaybackRange(resource)
 	case assets.VariantThumbnail:
 		thumbnail := *resource
 		thumbnail.ObjectKey = assets.ThumbnailObjectKey(resource.ObjectKey)
@@ -208,7 +252,7 @@ func (s *Service) prepareResourceDelivery(userID string, resource *model.Resourc
 		thumbnail.Width, thumbnail.Height = resource.ThumbnailWidth, resource.ThumbnailHeight
 		delivery.Stream, err = s.openResourceRange(resource.UserID, &thumbnail, rangeHeader)
 	default:
-		delivery.Stream, err = s.openResourceRange(userID, resource, rangeHeader)
+		delivery.Stream, err = s.openResourceRange(resource.UserID, resource, rangeHeader)
 	}
 	if err != nil {
 		return nil, err

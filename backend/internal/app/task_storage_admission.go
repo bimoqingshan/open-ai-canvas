@@ -21,8 +21,8 @@ func taskTypeProducesStoredFile(taskType string) bool {
 // 账号文件容量此前只在产物回存时校验，上游调用已经发出并扣费，失败只能表现为
 // 媒体无法入库。生成任务必须在扣费前确认账号还有可用容量，容量已满时直接拒绝。
 func (s *Service) requireStoredFileCapacityForTask(userID string, taskType string, policy RuntimePolicySetting) error {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	return s.requireStoredFileCapacityWhileLocked(userID, taskType, policy)
 }
 
@@ -44,11 +44,15 @@ func (s *Service) requireStoredFileCapacityWhileLocked(userID string, taskType s
 	if err != nil {
 		return err
 	}
-	if err := validateStoredFileCapacity(storedBytes, s.pendingStorage[userID], storedLimit); err != nil {
+	reservedBytes, err := s.repo.UserPendingUploadReservationBytes(userID)
+	if err != nil {
+		return err
+	}
+	if err := validateStoredFileCapacity(storedBytes+reservedBytes, s.pendingStorageBytes(userID), storedLimit); err != nil {
 		return err
 	}
 
-	usage, err := s.repo.UserStorageUsage(userID)
+	usage, err := s.repo.UserStructuredStorageUsage(userID)
 	if err != nil {
 		return err
 	}

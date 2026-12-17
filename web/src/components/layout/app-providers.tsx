@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import type { ErrorInfo, ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ConfigProvider } from "antd";
 import type { Locale as AntdLocale } from "antd/es/locale";
@@ -78,6 +78,31 @@ function ClientRootBoundary({ children }: { children: ReactNode }) {
             <ClientRootInit>{children}</ClientRootInit>
         </Suspense>
     );
+}
+
+class RootAppErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+    state = { hasError: false };
+
+    static getDerivedStateFromError() {
+        return { hasError: true };
+    }
+
+    componentDidCatch(error: Error, info: ErrorInfo) {
+        console.error("[RootAppErrorBoundary]", error, info.componentStack);
+    }
+
+    render() {
+        if (!this.state.hasError) return this.props.children;
+        return (
+            <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, padding: 24, textAlign: "center" }}>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>页面遇到异常</div>
+                <div style={{ fontSize: 13, opacity: 0.7 }}>刷新页面即可恢复，不会影响已保存的数据。</div>
+                <button type="button" onClick={() => window.location.reload()} style={{ padding: "6px 16px", borderRadius: 8, border: "1px solid currentColor", background: "transparent", cursor: "pointer" }}>
+                    刷新页面
+                </button>
+            </div>
+        );
+    }
 }
 
 export function AppProviders({ children }: { children: ReactNode }) {
@@ -165,16 +190,18 @@ export function AppProviders({ children }: { children: ReactNode }) {
             <ConfigProvider locale={antdLocale} theme={antThemeConfig} wave={{ disabled: true }} button={{ autoInsertSpace: false }}>
                 <AppFeedbackProvider>
                     <QueryClientProvider client={appQueryClient}>
-                        {isolateDevRepro ? (
-                            children
-                        ) : (
-                            <AuthSessionHydrator>
-                                <ClientRootBoundary>
-                                    {children}
-                                    <CanvasTransferOverlay />
-                                </ClientRootBoundary>
-                            </AuthSessionHydrator>
-                        )}
+                        <RootAppErrorBoundary>
+                            {isolateDevRepro ? (
+                                children
+                            ) : (
+                                <AuthSessionHydrator>
+                                    <ClientRootBoundary>
+                                        {children}
+                                        <CanvasTransferOverlay />
+                                    </ClientRootBoundary>
+                                </AuthSessionHydrator>
+                            )}
+                        </RootAppErrorBoundary>
                     </QueryClientProvider>
                 </AppFeedbackProvider>
             </ConfigProvider>

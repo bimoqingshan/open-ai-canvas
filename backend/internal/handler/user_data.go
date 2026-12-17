@@ -276,6 +276,11 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (policy.Resource.ResourceUploadMB<<20)+(1<<20))
 		file, err := c.FormFile("file")
+		defer func() {
+			if c.Request.MultipartForm != nil {
+				_ = c.Request.MultipartForm.RemoveAll()
+			}
+		}()
 		if err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
@@ -348,15 +353,17 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 		// 图片格式转码：客户端在下载时带 format=jpeg，原件为 PNG/WebP 时由平台读取
 		// 原字节转码输出，兜底那些忽略 output_format 参数的模型/渠道。转码不可行或
 		// 失败时回落到原交付链路（重定向或原格式流）。
-		if targetFormat := strings.ToLower(strings.TrimSpace(c.Query("format"))); targetFormat == "jpeg" {
-			if resource, resErr := svc.Resource(ownerKey, c.Param("id")); resErr == nil &&
-				imageTranscodeEligible(resource.MimeType, resource.Size, targetFormat) {
-				if stream, streamErr := svc.OpenResourceRange(ownerKey, resource.ID, ""); streamErr == nil {
-					if tryServeImageTranscoded(c, stream.Body, resource.MimeType, resource.Size, targetFormat) {
+		if c.Request.Method != http.MethodHead {
+			if targetFormat := strings.ToLower(strings.TrimSpace(c.Query("format"))); targetFormat == "jpeg" {
+				if resource, resErr := svc.Resource(ownerKey, c.Param("id")); resErr == nil &&
+					imageTranscodeEligible(resource.MimeType, resource.Size, targetFormat) {
+					if stream, streamErr := svc.OpenResourceRange(ownerKey, resource.ID, ""); streamErr == nil {
+						if tryServeImageTranscoded(c, stream.Body, resource.MimeType, resource.Size, targetFormat) {
+							stream.Body.Close()
+							return
+						}
 						stream.Body.Close()
-						return
 					}
-					stream.Body.Close()
 				}
 			}
 		}
@@ -429,6 +436,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.CreateAssetFolderRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)
@@ -447,6 +455,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.UpdateAssetFolderRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)
@@ -477,6 +486,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
 		var req service.MoveUserAssetsRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)

@@ -9,7 +9,7 @@ import { displayCreationPrompt } from "./creation-references";
 import { AppDrawer } from "@/components/ui/product/app-drawer";
 import { Clapperboard, Download, Image as ImageIcon, MessageSquareText, MoreHorizontal, Pencil, Plus, Search, Trash2, X, Orbit } from "lucide-react";
 import { conversationTimestamp } from "./creation-conversations";
-import { formatMessageTime } from "./creation-workspace-messages";
+import { formatMessageTime } from "./creation-attachment-preview";
 import { useTranslation } from "react-i18next";
 import { translate } from "@/i18n";
 
@@ -272,7 +272,7 @@ export function buildConversationExportMarkdown(conversation: CreationConversati
     const lines: string[] = [`# ${conversation.title.trim() || translate("create.conversation.untitled")}`, ""];
     for (const message of conversation.messages) {
         const stamp = formatMessageTime(message.createdAt);
-        const modeTag = message.mode && message.mode !== "text" ? (message.mode === "image" ? `[${translate("create.message.imageGeneration")}] ` : `[${translate("create.message.videoGeneration")}] `) : "";
+        const modeTag = message.mode && message.mode !== "text" ? (message.mode === "image" ? `[${translate("create.message.imageGeneration")}] ` : message.mode === "audio" ? "[音频生成] " : `[${translate("create.message.videoGeneration")}] `) : "";
         const speaker = message.role === "user" ? userName || translate("create.history.exportMe") : assistantName;
         if (message.role === "user") {
             const prompt = displayCreationPrompt(message.content, message.references || []).trim();

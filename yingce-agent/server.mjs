@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RunDirectories } from "./run-directories.mjs";
@@ -10,6 +11,145 @@ function positiveInt(raw, fallback, max) {
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < 1) return fallback;
   return Math.min(parsed, max);
+}
+
+function normalizeHostToken(raw) {
+  let host = String(raw ?? "").trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  return host.replace(/\.+$/, "");
+}
+
+function parseAllowedBridgeHosts(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw ?? "").split(",");
+  const allowed = new Set();
+  for (const entry of list) {
+    const normalized = normalizeHostToken(entry);
+    if (normalized) allowed.add(normalized);
+  }
+  return allowed;
+}
+
+function isAllowedPrivateIPv4(octets) {
+  const [a, b] = octets;
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  return false; // Rejects 169.254.0.0/16 (IMDS), 100.64.0.0/10, 0.0.0.0/8, and public IPs.
+}
+
+function extractIPv4FromMappedIPv6(host) {
+  const lower = host.toLowerCase();
+  const hexMatch = /^(?:0*:){0,5}:?ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1], 16);
+    const lo = parseInt(hexMatch[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  const dottedMatch = /^(?:0*:){0,5}:?ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (dottedMatch) {
+    return dottedMatch.slice(1).map(Number);
+  }
+  return null;
+}
+
+function isAllowedDefaultBridgeHost(host) {
+  if (!host) return false;
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split(".").map(Number);
+    return parts.length === 4 && isAllowedPrivateIPv4(parts);
+  }
+  if (ipVersion === 6) {
+    const mapped = extractIPv4FromMappedIPv6(host);
+    if (mapped) return isAllowedPrivateIPv4(mapped);
+    if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+    // Block AWS IPv6 IMDS explicitly even though fc00::/7 ULA is otherwise private.
+    if (host === "fd00:ec2::254") return false;
+    const first = host.split(":")[0];
+    if (/^[0-9a-f]{1,4}$/.test(first)) {
+      const value = parseInt(first, 16);
+      if (value >= 0xfc00 && value <= 0xfdff) return true;
+    }
+    return false;
+  }
+  if (
+    host === "metadata" ||
+    host === "instance-data" ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host.endsWith(".metadata.google.internal") ||
+    host.endsWith(".google.internal") ||
+    host.startsWith("metadata.") ||
+    host.includes(".metadata.")
+  ) {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (
+    host === "host.docker.internal" ||
+    host === "gateway.docker.internal" ||
+    host.endsWith(".docker.internal") ||
+    host.endsWith(".svc.cluster.local") ||
+    host.endsWith(".cluster.local") ||
+    host.endsWith(".svc") ||
+    host.endsWith(".local")
+  ) {
+    return true;
+  }
+  // Single-label Docker Compose / internal container network service hostnames (e.g. "backend").
+  return !host.includes(".") && /^[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?$/.test(host);
+}
+
+export function validateBridgeURL(rawURL, allowedBridgeHosts) {
+  if (typeof rawURL !== "string" || !rawURL.trim()) {
+    throw new AdmissionError(400, "bridgeURL must be a non-empty URL");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawURL);
+  } catch {
+    throw new AdmissionError(400, "bridgeURL is invalid");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new AdmissionError(400, "bridgeURL must use http or https");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new AdmissionError(400, "bridgeURL must not include credentials");
+  }
+  const host = normalizeHostToken(parsed.hostname);
+  if (!host) {
+    throw new AdmissionError(400, "bridgeURL host is empty");
+  }
+  if (allowedBridgeHosts && allowedBridgeHosts.size > 0) {
+    if (!allowedBridgeHosts.has(host)) {
+      throw new AdmissionError(400, `bridgeURL host is not in allowed list: ${host}`);
+    }
+    return;
+  }
+  if (!isAllowedDefaultBridgeHost(host)) {
+    throw new AdmissionError(400, `bridgeURL host is not allowed: ${host}`);
+  }
+}
+
+// Validate JSON syntax and bridgeURL in a short-lived lexical scope so the parsed
+// JS object graph can be GC'd immediately before spawning the child runtime.
+function validateRunRequestBody(body, allowedBridgeHosts) {
+  let hasBridgeURL = false;
+  let bridgeURL;
+  {
+    const parsed = JSON.parse(body.toString("utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new AdmissionError(400, "Agent request must be a JSON object");
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, "bridgeURL")) {
+      hasBridgeURL = true;
+      bridgeURL = parsed.bridgeURL;
+    }
+  }
+  if (hasBridgeURL) {
+    validateBridgeURL(bridgeURL, allowedBridgeHosts);
+  }
 }
 
 function readBody(request, limit, timeout, signal) {
@@ -76,7 +216,8 @@ export async function createAgentServer(options = {}) {
     maxQueue: positiveInt(options.maxQueue ?? process.env.YINGCE_AGENT_MAX_QUEUE, 64, 1024),
     waitTimeout: options.waitTimeout ?? positiveInt(process.env.YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS, 60, 600) * 1000,
   });
-  const maxRunMs = options.maxRunMs ?? positiveInt(process.env.YINGCE_AGENT_MAX_RUN_SECONDS, 1800, 7200) * 1000;
+  const maxRunMs = options.maxRunMs ?? positiveInt(process.env.YINGCE_AGENT_MAX_RUN_SECONDS, 4200, 7200) * 1000;
+  const allowedBridgeHosts = parseAllowedBridgeHosts(options.allowedBridgeHosts ?? process.env.YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS);
   const requests = new Set();
   const cleanups = new Set();
   const authorized = request => {
@@ -89,8 +230,11 @@ export async function createAgentServer(options = {}) {
     const directory = await directories.create();
     let child;
     let killTimer;
+    let exitGraceTimer;
     let runTimer;
     let exited;
+    let exitSettled = false;
+    let onStderrData;
     const killProcessGroup = sig => {
       if (!child || !child.pid) return;
       try {
@@ -102,6 +246,14 @@ export async function createAgentServer(options = {}) {
           // Process already exited.
         }
       }
+    };
+    const terminateProcessGroup = () => {
+      if (!child || !child.pid || exitSettled) return;
+      killProcessGroup("SIGTERM");
+      killTimer ||= setTimeout(() => {
+        if (!exitSettled) killProcessGroup("SIGKILL");
+      }, killGrace);
+      killTimer.unref();
     };
     try {
       if (signal.aborted) throw new AdmissionError(499, "Agent request cancelled");
@@ -119,10 +271,10 @@ export async function createAgentServer(options = {}) {
         // A disconnected slow client must not leave stdout paused and delay close/cleanup.
         child.stdout.unpipe(response);
         child.stdout.resume();
-        if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-        killProcessGroup("SIGTERM");
-        killTimer ||= setTimeout(() => killProcessGroup("SIGKILL"), killGrace);
-        killTimer.unref();
+        child.stderr.resume();
+        // Always signal the process group until 'close' settles—even if child.exitCode is
+        // already set—so grandchildren holding inherited stdio FDs cannot leak slots.
+        terminateProcessGroup();
       };
       signal.addEventListener("abort", stop, { once: true });
       runTimer = setTimeout(() => {
@@ -134,10 +286,11 @@ export async function createAgentServer(options = {}) {
       let sawRuntimeError = false;
       let outputTail = "";
       exited = new Promise(resolve => {
-        let settled = false;
         const finish = value => {
-          if (settled) return;
-          settled = true;
+          if (exitSettled) return;
+          exitSettled = true;
+          clearTimeout(exitGraceTimer);
+          clearTimeout(killTimer);
           resolve(value);
         };
         child.once("close", (code, exitSignal) => finish({ code, exitSignal }));
@@ -147,7 +300,26 @@ export async function createAgentServer(options = {}) {
           finish({ code: null, exitSignal: null });
         });
       });
-      child.stdin.on("error", error => { childError ||= error; stop(); });
+      child.once("exit", () => {
+        if (exitSettled || !child.pid) return;
+        // If the child exited but stdio FDs stay open (e.g. a grandchild inherited stdout/stderr),
+        // tear down the process group after a brief drain window so 'close' settles cleanly.
+        exitGraceTimer = setTimeout(() => {
+          if (!exitSettled) {
+            child.stdout.resume();
+            child.stderr.resume();
+            terminateProcessGroup();
+          }
+        }, Math.min(killGrace, 1000));
+        exitGraceTimer.unref();
+      });
+      // 子进程在写出 runtime_error 后提前关闭 stdin/退出时，向 stdin 写入大请求体会触发 EPIPE；
+      // 忽略 EPIPE/ERR_STREAM_DESTROYED，交由 stdout 排空与 exit 状态决定最终错误，避免覆盖结构化 runtime_error。
+      child.stdin.on("error", error => {
+        if (error?.code === "EPIPE" || error?.code === "ERR_STREAM_DESTROYED") return;
+        childError ||= error;
+        stop();
+      });
       try {
         if (child.pid) await directory.childStarted(child.pid);
         if (signal.aborted) stop();
@@ -160,9 +332,12 @@ export async function createAgentServer(options = {}) {
           sawRuntimeError ||= text.includes('"runtime_error"') || text.includes('"bridge_error"');
           outputTail = text.slice(-32);
         });
-        // pipe pauses the child when the HTTP client is slow; stderr also respects backpressure.
+        // pipe pauses the child when the HTTP client is slow; forward stderr via a
+        // data listener rather than pipe() so >10 concurrent sessions do not attach
+        // listeners to process.stderr and trigger MaxListenersExceededWarning.
         child.stdout.pipe(response, { end: false });
-        child.stderr.pipe(process.stderr, { end: false });
+        onStderrData = chunk => { process.stderr.write(chunk); };
+        child.stderr.on("data", onStderrData);
         const payload = body;
         body = null;
         child.stdin.end(payload);
@@ -176,11 +351,12 @@ export async function createAgentServer(options = {}) {
       }
     } finally {
       clearTimeout(runTimer);
+      clearTimeout(exitGraceTimer);
       if (child) {
         child.stdout.unpipe(response);
-        child.stderr.unpipe(process.stderr);
+        if (onStderrData) child.stderr.off("data", onStderrData);
       }
-      if (child && child.pid && child.exitCode === null && child.signalCode === null) {
+      if (child && child.pid && exited && !exitSettled) {
         child.stdout.resume();
         child.stderr.resume();
         killProcessGroup("SIGKILL");
@@ -197,8 +373,9 @@ export async function createAgentServer(options = {}) {
   const server = createServer(async (request, response) => {
     request.pause();
     if (request.method === "GET" && request.url === "/healthz") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: !gate.closed, active: gate.active, limit: gate.limit, sessionCap, queued: gate.waiters.length, queueLimit: gate.maxQueue }));
+      const accepting = gate.isAccepting();
+      response.writeHead(accepting ? 200 : 503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: accepting, active: gate.active, limit: gate.limit, sessionCap, queued: gate.waiters.length, queueLimit: gate.maxQueue }));
       return;
     }
     if (!authorized(request)) {
@@ -224,9 +401,10 @@ export async function createAgentServer(options = {}) {
       if (request.method !== "POST" || request.url !== "/v1/runs") throw new AdmissionError(404, "not found");
       // A queued request holds only the bounded HTTP stream, never a 32 MiB body.
       release = await gate.acquire(controller.signal);
-      const body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
-      JSON.parse(body.toString("utf8"));
+      let body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
+      validateRunRequestBody(body, allowedBridgeHosts);
       const execution = execute(body, response, controller.signal);
+      body = null;
       cleanups.add(execution);
       try { await execution; } finally { cleanups.delete(execution); }
     } catch (error) {
@@ -249,12 +427,13 @@ export async function createAgentServer(options = {}) {
   const close = () => closing ||= (async () => {
     gate.close();
     directories.close();
+    const serverClosed = new Promise(resolve => server.close(resolve));
     for (const controller of requests) controller.abort();
     server.closeAllConnections();
     await Promise.allSettled([...cleanups]);
-    await new Promise(resolve => server.close(resolve));
+    await serverClosed;
   })();
-  return { server, close, gate, directories };
+  return { server, close, gate, directories, maxRunMs };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

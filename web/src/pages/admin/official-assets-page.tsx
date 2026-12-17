@@ -119,7 +119,9 @@ export default function AdminOfficialAssetsPage() {
         return () => window.clearTimeout(timer);
     }, [search]);
 
+    const reloadSeqRef = useRef(0);
     const reload = async () => {
+        const seq = ++reloadSeqRef.current;
         setLoading(true);
         try {
             const result = await fetchAdminOfficialAssets({
@@ -130,12 +132,14 @@ export default function AdminOfficialAssetsPage() {
                 category: category === "all" ? undefined : normalizeAssetCategory(category),
                 status,
             });
+            if (seq !== reloadSeqRef.current) return;
             setItems(result.items);
             setTotal(result.total);
         } catch (error) {
+            if (seq !== reloadSeqRef.current) return;
             message.error(error instanceof Error ? error.message : "读取官方素材失败");
         } finally {
-            setLoading(false);
+            if (seq === reloadSeqRef.current) setLoading(false);
         }
     };
 
@@ -489,6 +493,8 @@ export default function AdminOfficialAssetsPage() {
                                 { value: "all", label: "全部类型" },
                                 { value: "image", label: "图片" },
                                 { value: "video", label: "视频" },
+                                { value: "audio", label: "音频" },
+                                { value: "entity", label: "角色卡" },
                             ]}
                         />
                         <Select

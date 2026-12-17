@@ -7,7 +7,8 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode 
 import { Link } from "react-router";
 
 import { PaginationBar } from "@/pages/admin/components/admin-ui";
-import { ModelIconPicker, ModelLogo } from "@/components/model-logo";
+import { ModelIconPicker } from "@/components/model-icon-picker";
+import { ModelLogo } from "@/components/model-logo";
 import { ChoiceBrowser } from "@/components/choice-browser";
 import { ModelEditorModal } from "@/components/model-editor-modal";
 import { AdminPageFrame } from "@/pages/admin/components/admin-shell";

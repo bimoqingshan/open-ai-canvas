@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -11,12 +12,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	// 资源可能以 PNG/WebP 存储；注册解码器供 image.Decode 使用。
+	// 资源可能以 PNG/WebP 存储；注册解码器供 image.DecodeConfig/Decode 使用。
+	_ "golang.org/x/image/webp"
 	_ "image/png"
 )
 
 // convertibleSourceSize 限制转码读取的原件大小，与电商导出的字节中转上限保持一致。
-const convertibleSourceSize = int64(32 * 1024 * 1024)
+const (
+	convertibleSourceSize = int64(32 * 1024 * 1024)
+	// 限制解码像素上限（32MP，对应 RGBA 约 128MiB），防止超小 PNG/WebP 尺寸炸弹打爆内存。
+	convertibleMaxPixels = int64(32 << 20)
+)
+
+var imageTranscodeSlots = make(chan struct{}, 4)
 
 // imageTranscodeEligible 判断原件是否值得转码：仅 PNG/WebP 位图、大小在限制内。
 func imageTranscodeEligible(mimeType string, size int64, targetFormat string) bool {
@@ -31,9 +39,23 @@ func imageTranscodeEligible(mimeType string, size int64, targetFormat string) bo
 }
 
 // transcodeImageToJPEG 把 PNG/WebP 图片字节转码为 JPEG（透明像素铺白底）。
-// 部分模型/渠道会忽略 output_format 参数仍返回 PNG，下载侧需要平台兜底兑现用户的选择。
+// 先读取受限字节并经 DecodeConfig 校验像素尺寸，防止解压炸弹 OOM。
 func transcodeImageToJPEG(body io.Reader) ([]byte, error) {
-	source, _, err := image.Decode(body)
+	raw, err := io.ReadAll(io.LimitReader(body, convertibleSourceSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > convertibleSourceSize {
+		return nil, errors.New("image source exceeds transcode limit")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > convertibleMaxPixels {
+		return nil, errors.New("image dimensions exceed transcode pixel limit")
+	}
+	source, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +74,13 @@ func transcodeImageToJPEG(body io.Reader) ([]byte, error) {
 // tryServeImageTranscoded 按目标格式转码并直接输出；转码不可行或失败时返回 false，
 // 由调用方回落到原交付链路（CDN/origin 重定向或原格式流）。
 func tryServeImageTranscoded(c *gin.Context, body io.Reader, mimeType string, size int64, targetFormat string) bool {
-	if !imageTranscodeEligible(mimeType, size, targetFormat) {
+	if c.Request.Method == http.MethodHead || !imageTranscodeEligible(mimeType, size, targetFormat) {
+		return false
+	}
+	select {
+	case imageTranscodeSlots <- struct{}{}:
+		defer func() { <-imageTranscodeSlots }()
+	case <-c.Request.Context().Done():
 		return false
 	}
 	converted, err := transcodeImageToJPEG(body)

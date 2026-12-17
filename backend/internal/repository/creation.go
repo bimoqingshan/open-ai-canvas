@@ -42,7 +42,8 @@ func (r *Repository) CreationRunByClientKey(userID, key string) (*model.Creation
 }
 func (r *Repository) CreationRuns(userID string) ([]model.CreationRun, error) {
 	items := []model.CreationRun{}
-	err := r.db.Where("user_id = ?", userID).Order("updated_at DESC").Limit(100).Find(&items).Error
+	// 列表视图只需展示 run 状态与摘要，跳过较大的审批操作/画布快照列以降低带宽与内存开销。
+	err := r.db.Omit("ApprovedOperationsJSON", "ApprovedCanvasJSON").Where("user_id = ?", userID).Order("updated_at DESC").Limit(100).Find(&items).Error
 	return items, err
 }
 func (r *Repository) CreateCreationRun(run *model.CreationRun) error {

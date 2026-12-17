@@ -43,18 +43,33 @@ export function EcommerceTaskQueue({ onView, activeCount = 0 }: { onView: (proje
             setLoading(false);
         }
     }, [open]);
+    const active = rows.filter((row) => row.task && !["succeeded", "failed", "cancelled"].includes(row.task.status));
+    const badge = Math.max(activeCount, active.length);
+    const hasActiveTasks = badge > 0;
     useEffect(() => {
         if (!open) return;
         void refresh();
-        const timer = window.setInterval(() => void refresh(), 5000);
-        return () => window.clearInterval(timer);
     }, [open, refresh]);
+    useEffect(() => {
+        if (!open || !hasActiveTasks) return;
+        const tick = () => {
+            if (document.hidden) return;
+            void refresh();
+        };
+        const onVisibilityChange = () => {
+            if (!document.hidden) void refresh();
+        };
+        const timer = window.setInterval(tick, 5000);
+        document.addEventListener("visibilitychange", onVisibilityChange);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+        };
+    }, [hasActiveTasks, open, refresh]);
     // 关闭时也同步一次，角标能包含其他项目仍在生成的图片；当前项目数量变化时再同步。
     useEffect(() => {
-        if (!open) void refresh();
+        if (!open && !document.hidden) void refresh();
     }, [activeCount]); // eslint-disable-line react-hooks/exhaustive-deps
-    const active = rows.filter((row) => row.task && !["succeeded", "failed", "cancelled"].includes(row.task.status));
-    const badge = Math.max(activeCount, active.length);
     const completed = rows.filter((row) => finished(row.task));
     const visible = tab === "active" ? active : completed;
     return (

@@ -97,6 +97,12 @@ export function Live2DAvatar({
     const [suspended, setSuspended] = useState(false);
     const ownsSlot = useRef(false);
     const teardown = useRef<(() => void) | undefined>(undefined);
+    const sizeRef = useRef({ width, height });
+    const resizeModelRef = useRef<((nextWidth: number, nextHeight: number) => void) | null>(null);
+    useEffect(() => {
+        sizeRef.current = { width, height };
+        resizeModelRef.current?.(width, height);
+    }, [width, height]);
     // 必须声明在渲染 effect 之前：同一次提交里先确定渲染权，再决定是否初始化模型。
     useEffect(() => {
         const release = claimLive2DSlot({
@@ -133,7 +139,8 @@ export function Live2DAvatar({
             const [PIXI, { Live2DModel, Live2DFactory, Live2DLoader, MotionPreloadStrategy, Cubism4InternalModel }] = await Promise.all([import("pixi.js"), import("pixi-live2d-display/cubism4")]);
             if (disposed) return;
             installLive2DLoader(Live2DLoader);
-            const app = new PIXI.Application({ width, height, backgroundAlpha: 0, resolution: Math.min(window.devicePixelRatio || 1, 1.5), autoDensity: true, autoStart: false, antialias: true });
+            const initialSize = sizeRef.current;
+            const app = new PIXI.Application({ width: initialSize.width, height: initialSize.height, backgroundAlpha: 0, resolution: Math.min(window.devicePixelRatio || 1, 1.5), autoDensity: true, autoStart: false, antialias: true });
             const canvas = app.view as HTMLCanvasElement;
             canvas.style.width = "100%";
             canvas.style.height = "100%";
@@ -184,10 +191,14 @@ export function Live2DAvatar({
             cleanup = () => {
                 if (destroyed) return;
                 destroyed = true;
+                resizeModelRef.current = null;
                 clearInterval(timer);
                 observer.disconnect();
                 document.removeEventListener("visibilitychange", sync);
                 canvas.removeEventListener("webglcontextlost", contextLost);
+                // 主动释放底层 WebGL 上下文，避免频繁切换路由或缩放耗尽浏览器上下文配额。
+                const gl = (app.renderer as { gl?: WebGLRenderingContext | WebGL2RenderingContext }).gl;
+                gl?.getExtension("WEBGL_lose_context")?.loseContext();
                 app.destroy(true, { children: true, texture: true, baseTexture: true });
             };
             const loaded = new Live2DModel({ autoUpdate: false, autoInteract: false });
@@ -226,10 +237,19 @@ export function Live2DAvatar({
             if (!(loaded.internalModel instanceof Cubism4InternalModel)) throw new Error(translate("canvasC.live2d.unsupportedRuntime"));
             adaptLive2DRenderOrders(loaded.internalModel.coreModel);
             if (!(loaded.width > 0 && loaded.height > 0)) throw new Error(translate("canvasC.live2d.invalidSize"));
-            const scale = Math.min(width / loaded.width, height / loaded.height);
-            loaded.scale.set(scale);
-            loaded.anchor.set(0.5, 1);
-            loaded.position.set(width / 2, height);
+            const naturalWidth = loaded.width;
+            const naturalHeight = loaded.height;
+            const applyLayout = (nextWidth: number, nextHeight: number) => {
+                if (destroyed || lost) return;
+                app.renderer.resize(nextWidth, nextHeight);
+                const scale = Math.min(nextWidth / naturalWidth, nextHeight / naturalHeight);
+                loaded.scale.set(scale);
+                loaded.anchor.set(0.5, 1);
+                loaded.position.set(nextWidth / 2, nextHeight);
+                app.render();
+            };
+            resizeModelRef.current = applyLayout;
+            applyLayout(sizeRef.current.width, sizeRef.current.height);
             loaded.update(0);
             app.render();
             sync();
@@ -258,7 +278,7 @@ export function Live2DAvatar({
             stop();
             if (teardown.current === stop) teardown.current = undefined;
         };
-    }, [url, width, height, reducedMotion, suspended]);
+    }, [url, reducedMotion, suspended]);
     const showModel = !suspended && !failed && ready;
     return (
         <span aria-busy={!suspended && !failed && !ready} style={{ display: "grid", placeItems: "center", width, height, pointerEvents: "none" }}>

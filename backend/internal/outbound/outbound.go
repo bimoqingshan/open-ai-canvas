@@ -26,6 +26,7 @@ const (
 	maxOutboundHeaderCount   = 32
 	maxOutboundHeaderBytes   = 16 << 10
 	maxProxyURLBytes         = 512
+	outboundDNSLookupTimeout = 5 * time.Second
 	CustomRelayHeadersHeader = "X-Canvas-Upstream-Headers"
 	DefaultOutboundUserAgent = "CanvasViewport/1.0 (+https://github.com/ddcat-ai/open-ai-canvas)"
 )
@@ -36,13 +37,14 @@ type OutboundHeader struct {
 }
 
 var (
-	outboundTransport       = newOutboundTransport(resolveOutboundHost, true)
-	customRelayTransport    = newOutboundTransport(resolveCustomRelayHost, false)
-	proxyTransportMu        sync.Mutex
-	proxyTransportCache     = make(map[string]*http.Transport)
-	proxyTransportOrder     []string
-	maxProxyTransports      = 64
-	blockedOutboundPrefixes = []netip.Prefix{
+	outboundTransport          = newOutboundTransport(resolveOutboundHost, true)
+	outboundStreamingTransport = newOutboundStreamingTransport(resolveOutboundHost, true)
+	customRelayTransport       = newOutboundTransport(resolveCustomRelayHost, false)
+	proxyTransportMu           sync.Mutex
+	proxyTransportCache        = make(map[string]*http.Transport)
+	proxyTransportOrder        []string
+	maxProxyTransports         = 64
+	blockedOutboundPrefixes    = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("100.64.0.0/10"),
 		netip.MustParsePrefix("240.0.0.0/4"),
@@ -172,6 +174,28 @@ func ValidateProxyURL(rawURL string) (*url.URL, error) {
 	return parsed, nil
 }
 
+func sameOrigin(left, right *url.URL) bool {
+	if left == nil || right == nil {
+		return false
+	}
+	return strings.EqualFold(left.Scheme, right.Scheme) && strings.EqualFold(left.Host, right.Host)
+}
+
+func stripSensitiveRedirectHeaders(req *http.Request, via []*http.Request) {
+	if len(via) == 0 || sameOrigin(via[0].URL, req.URL) {
+		return
+	}
+	for name := range req.Header {
+		lower := strings.ToLower(name)
+		if lower == "authorization" || lower == "proxy-authorization" || lower == "cookie" ||
+			strings.Contains(lower, "key") || strings.Contains(lower, "token") ||
+			strings.Contains(lower, "secret") || strings.Contains(lower, "auth") ||
+			strings.Contains(lower, "sign") {
+			req.Header.Del(name)
+		}
+	}
+}
+
 func OutboundHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: outboundTransport,
@@ -180,6 +204,23 @@ func OutboundHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= maxOutboundRedirects {
 				return errors.New("外部服务重定向次数过多")
 			}
+			stripSensitiveRedirectHeaders(req, via)
+			_, err := ValidateOutboundURL(req.URL.String())
+			return err
+		},
+	}
+}
+
+// OutboundStreamingHTTPClient 用于大文件流式下载（不设整请求 Timeout，但通过专用 Transport 的 30s ResponseHeaderTimeout 避免源站响应头卡死永久挂起）。
+func OutboundStreamingHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: outboundStreamingTransport,
+		Timeout:   0,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxOutboundRedirects {
+				return errors.New("外部服务重定向次数过多")
+			}
+			stripSensitiveRedirectHeaders(req, via)
 			_, err := ValidateOutboundURL(req.URL.String())
 			return err
 		},
@@ -204,6 +245,7 @@ func OutboundHTTPClientWithProxy(timeout time.Duration, proxyURL string) *http.C
 			if len(via) >= maxOutboundRedirects {
 				return errors.New("外部服务重定向次数过多")
 			}
+			stripSensitiveRedirectHeaders(req, via)
 			_, err := ValidateOutboundURLWithProxy(req.URL.String(), proxyURL)
 			return err
 		},
@@ -400,6 +442,12 @@ func newOutboundTransport(resolveHost func(context.Context, string) ([]net.IP, e
 	}
 }
 
+func newOutboundStreamingTransport(resolveHost func(context.Context, string) ([]net.IP, error), allowEnvProxy bool) *http.Transport {
+	transport := newOutboundTransport(resolveHost, allowEnvProxy)
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return transport
+}
+
 func outboundProxyFromEnvironment(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
 		return nil, nil
@@ -488,12 +536,16 @@ func configuredProxyAddress(host, port string) bool {
 }
 
 func ValidateOutboundHost(host string) error {
-	_, err := resolveOutboundHost(context.Background(), host)
+	ctx, cancel := context.WithTimeout(context.Background(), outboundDNSLookupTimeout)
+	defer cancel()
+	_, err := resolveOutboundHost(ctx, host)
 	return err
 }
 
 func validateCustomRelayHost(host string) error {
-	_, err := resolveCustomRelayHost(context.Background(), host)
+	ctx, cancel := context.WithTimeout(context.Background(), outboundDNSLookupTimeout)
+	defer cancel()
+	_, err := resolveCustomRelayHost(ctx, host)
 	return err
 }
 

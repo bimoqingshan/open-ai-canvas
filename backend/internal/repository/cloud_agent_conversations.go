@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -19,20 +20,59 @@ const cloudAgentConversationIdentity = "COALESCE(NULLIF(conversation_id, ''), id
 // Only control columns are needed for directory polling; never hydrate journals.
 const cloudAgentHistoryColumns = "id, user_id, conversation_id, parent_id, title, canvas_id, status, revision, cleanup_pending, created_at, updated_at"
 
+// CloudAgentConversations fetches only the user's lightweight execution summary
+// columns via the indexed user_id predicate and computes per-conversation latest
+// rows, canvas matching, sorting and keyset pagination in O(N) in Go instead of
+// running O(N^2) correlated EXISTS/NOT EXISTS subqueries with COALESCE expressions.
 func (r *Repository) CloudAgentConversations(userID, canvasID string, before *CloudAgentHistoryCursor, limit int) ([]model.CloudAgentExecution, error) {
-	rows := []model.CloudAgentExecution{}
-	query := r.db.Table("cloud_agent_executions e").Select("e.id, e.user_id, e.conversation_id, e.parent_id, e.title, e.canvas_id, e.status, e.revision, e.cleanup_pending, e.created_at, e.updated_at").
-		Where("e.user_id = ?", userID).
-		Where(`EXISTS (SELECT 1 FROM cloud_agent_executions c WHERE c.user_id = e.user_id AND c.canvas_id = ?
-			AND COALESCE(NULLIF(c.conversation_id, ''), c.id) = COALESCE(NULLIF(e.conversation_id, ''), e.id))`, canvasID).
-		Where(`NOT EXISTS (SELECT 1 FROM cloud_agent_executions n WHERE n.user_id = e.user_id
-			AND COALESCE(NULLIF(n.conversation_id, ''), n.id) = COALESCE(NULLIF(e.conversation_id, ''), e.id)
-			AND (n.created_at > e.created_at OR (n.created_at = e.created_at AND n.id > e.id)))`)
-	if before != nil {
-		query = query.Where("e.created_at < ? OR (e.created_at = ? AND e.id < ?)", before.CreatedAt, before.CreatedAt, before.ID)
+	if limit == 0 {
+		return []model.CloudAgentExecution{}, nil
 	}
-	err := query.Order("e.created_at DESC, e.id DESC").Limit(limit).Find(&rows).Error
-	return rows, err
+	var all []model.CloudAgentExecution
+	if err := r.db.Model(&model.CloudAgentExecution{}).
+		Select(cloudAgentHistoryColumns).
+		Where("user_id = ?", userID).
+		Find(&all).Error; err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		return []model.CloudAgentExecution{}, nil
+	}
+	latestByConv := make(map[string]model.CloudAgentExecution)
+	matchesCanvas := make(map[string]bool)
+	for _, row := range all {
+		convID := row.ConversationID
+		if convID == "" {
+			convID = row.ID
+		}
+		if row.CanvasID == canvasID {
+			matchesCanvas[convID] = true
+		}
+		prev, exists := latestByConv[convID]
+		if !exists || row.CreatedAt.After(prev.CreatedAt) || (row.CreatedAt.Equal(prev.CreatedAt) && row.ID > prev.ID) {
+			latestByConv[convID] = row
+		}
+	}
+	rows := make([]model.CloudAgentExecution, 0, len(matchesCanvas))
+	for convID := range matchesCanvas {
+		latest := latestByConv[convID]
+		if before != nil {
+			if !(latest.CreatedAt.Before(before.CreatedAt) || (latest.CreatedAt.Equal(before.CreatedAt) && latest.ID < before.ID)) {
+				continue
+			}
+		}
+		rows = append(rows, latest)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.After(rows[j].CreatedAt)
+		}
+		return rows[i].ID > rows[j].ID
+	})
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, nil
 }
 
 func (r *Repository) CloudAgentConversationRuns(userID, conversationID string, after *CloudAgentHistoryCursor, limit int) ([]model.CloudAgentExecution, error) {

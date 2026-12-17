@@ -197,6 +197,15 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 			return nil, err
 		}
 	}
+	// 在获取全局 registrationMu 之前完成高耗时 bcrypt 哈希，避免并发注册在锁内串行阻塞 CPU。
+	passwordHash := ""
+	if req.Password != "" {
+		var err error
+		passwordHash, err = HashPassword(req.Password)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s.registrationMu.Lock()
 	defer s.registrationMu.Unlock()
 	count, err := s.repo.UserCount()
@@ -270,13 +279,6 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 	}
 	if email != "" {
 		if err := s.repo.CheckEmailAvailable(email, ""); err != nil {
-			return nil, err
-		}
-	}
-	passwordHash := ""
-	if req.Password != "" {
-		passwordHash, err = HashPassword(req.Password)
-		if err != nil {
 			return nil, err
 		}
 	}

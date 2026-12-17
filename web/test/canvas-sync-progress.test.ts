@@ -20,6 +20,7 @@ const paths: Record<string, string> = {
     "@/lib/workspace-routes": fileURLToPath(new URL("lib/workspace-routes.ts", root)),
     "@/lib/canvas/sync-recovery": fileURLToPath(new URL("lib/canvas/sync-recovery.ts", root)),
     "@/lib/canvas/canvas-sync-rebase": join(dir, "rebase.ts"),
+    "@/lib/canvas/canvas-plain-text-merge": fileURLToPath(new URL("lib/canvas/canvas-plain-text-merge.ts", root)),
     "@/lib/canvas/canvas-text-merge": fileURLToPath(new URL("lib/canvas/canvas-text-merge.ts", root)),
     "@/lib/canvas/canvas-content": join(dir, "content.ts"),
     "@/stores/use-sync-progress-store": join(dir, "progress.ts"),
@@ -1471,5 +1472,41 @@ describe("画布云端同步状态收尾", () => {
         expect(fixture.writes[0].mutationId).toBe("pending-mutation");
         expect(fixture.data.has("yingce:canvas-mutation-journal")).toBe(false);
         expect(useSyncProgressStore.getState().syncingProjects.canvas.phase).toBe("done");
+    });
+
+    test("存在未关联脏画布时，孤立素材同步失败不再被静默吞掉", async () => {
+        fixture.manualTimers = true;
+        const standalone = { id: "standalone-asset", kind: "text", title: "Standalone", data: { content: "A" }, metadata: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01" };
+        fixture.remoteAssetsById.set(standalone.id, structuredClone(standalone));
+        useAssetStore.setState({ assets: [structuredClone(standalone)] });
+        await reloadSession();
+
+        useAssetStore.setState({ assets: [{ ...standalone, title: "Edited standalone" }] });
+        edit({ title: "Unrelated canvas edit" });
+        fixture.assetWriteErrors.set(standalone.id, new ApiError("standalone asset failed", { status: 503, retryable: true }));
+
+        await expect(sync.saveRemoteUserDataNow()).rejects.toThrow("standalone asset failed");
+        expect(fixture.remote.title).toBe("Unrelated canvas edit");
+        expect(useSyncProgressStore.getState().syncingProjects.canvas.phase).toBe("done");
+    });
+
+    test("服务端移动素材文件夹后调用 acknowledgeRemoteAssetFolderChange 更新基线，不触发冲突副本风暴", async () => {
+        fixture.manualTimers = true;
+        const asset = { id: "folder-asset", kind: "text", title: "Folder Asset", folderId: "folder-a", data: { content: "A" }, metadata: {}, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+        fixture.remoteAssetsById.set(asset.id, structuredClone(asset));
+        useAssetStore.setState({ assets: [structuredClone(asset)] });
+        await reloadSession();
+
+        // Simulate server-side PATCH /assets/folder updating folderId + updatedAt directly.
+        const serverMoved = { ...asset, folderId: "folder-b", updatedAt: "2026-01-02T00:00:00Z" };
+        fixture.remoteAssetsById.set(asset.id, structuredClone(serverMoved));
+
+        await sync.acknowledgeRemoteAssetFolderChange([asset.id], "folder-b");
+        expect(useAssetStore.getState().assets[0]).toMatchObject({ id: asset.id, folderId: "folder-b", updatedAt: "2026-01-02T00:00:00Z" });
+        expect(fixture.timers.size).toBe(0);
+
+        await sync.saveRemoteUserDataNow();
+        expect(fixture.assetWrites).toHaveLength(0);
+        expect([...fixture.data.keys()].some((key) => key.startsWith("yingce:canvas-recovery:asset:"))).toBe(false);
     });
 });

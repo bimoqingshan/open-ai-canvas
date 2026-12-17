@@ -39,6 +39,14 @@ description: 影策后端核心持久化表与状态边界
 
 上架和刷新快照时，服务端逐项验证资源属于源画布用户、已发布官方资源或该画布保留的官方引用，拒绝跨用户资源和 `previsScenes` 等尚未支持重映射的内容。快照资源参加发现记录的删除保护。公开预览只允许读取已发布快照白名单中的资源，管理员草稿预览另走管理员权限；一键同款把媒体对象、资源、资产、版本和表示复制到目标用户，并在事务内重映射画布 JSON，失败时清理已写入对象，源资源不被移动或共享。
 
+## 播放转码与离线卸载多实例租约及高频查询索引（Schema 135）
+
+版本 135 `performance_indexes_and_worker_leases` 为多实例后台任务补充实例归属与租约列，并补齐高频热路径复合索引：
+
+- `resources` 与 `resource_objects` 新增 `playback_lease_owner`、`playback_lease_expires_at`，用于视频播放转码的多实例租约认领、续租与按过期时间安全回收，避免启动时误重置其他存活实例正在进行的转码任务。
+- `resource_offload_jobs` 新增 `local_owner`，将本地落盘后的对象存储离线补传任务绑定到持有本地文件的实例，并按 `(status, local_owner, next_attempt_at)` 建立索引。
+- 补齐 `tasks`、`api_call_logs`、`credit_transactions`、`billing_orders`、`payment_orders`、`resources`、`resource_objects`、`canvas_snapshot_resources`、`cloud_agent_runs`、`cloud_agent_events`、`cloud_agent_approvals`、`cloud_agent_resource_leases`、`drama_shots` 等表的高频查询、分析游标扫描与清理关联索引。
+
 ## 数据库定时备份（Schema 134）
 
 后台「系统设置 → 数据库备份」提供每日、每周或按小时定时备份、立即备份、取消及密文下载。默认关闭，初始计划为 `Asia/Shanghai` 时区每日 03:00，本地保留 3 份、远端保留 7 份、输出和上传速度上限 5 MiB/s、总时限 60 分钟。仅本地、复用平台对象存储、独立对象存储三种目的地互斥；独立存储支持现有阿里云 OSS、腾讯 COS、七牛 Kodo、火山 TOS 和 S3 兼容配置。
@@ -104,6 +112,10 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 | `linghua_external_access_tokens` | 个人用户维护；仅保存 `user_id` 稳定 ID，不建立指向 `users` 的级联外键 | 仅保存 SHA-256 哈希（`token_hash`）与脱敏前缀（`token_prefix`），不保存明文；按 `scopes_json` 控制接口权限，支持过期时间与吊销标记 |
 
 SQLite → PostgreSQL 复制清单包含 `linghua_external_access_tokens`。该表不修改任何上游表结构。
+
+## 直传会话跨实例恢复与社区查询索引（Linghua Schema 9）
+
+Linghua 迁移版本 9 `direct_upload_session_metadata_and_indexes` 为 `direct_upload_sessions` 增加多实例直传完成恢复所需的会话元数据列（`scope_kind`、`purpose`、`storage_location_id`、`endpoint`、`bucket`、`object_key`、`public_url`、`mime_type`、`size`、`width`、`height`、`duration_ms`、`file_name`、`idempotency_key`、`multipart_upload_id`、`part_size`、`total_parts`、`canvas_project_id`、`expires_at`），使 `POST /resources/uploads/:id/complete` 在内存会话缺失或跨实例路由时可安全回退数据库完成。同时为 `linghua_community_works`、`linghua_community_work_likes`、`linghua_community_process_views` 与 `linghua_navigation_menu_items` 补充状态、分类、活动与可见性列表索引。
 
 ## 短剧批产流水线（Schema 128）
 

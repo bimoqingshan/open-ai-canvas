@@ -16,11 +16,97 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"yingce/backend/internal/outbound"
 )
+
+// generatedMediaTempFileKey is an internal result marker produced by streaming
+// video downloads so persistGeneratedMediaResult can stream directly from disk
+// into storage without allocating a multi-hundred-MB Base64 data URL in RAM.
+// Its value MUST be stagedGeneratedMediaFile (an unexported Go type that cannot
+// be forged by JSON unmarshaling of untrusted provider or user payloads).
+const generatedMediaTempFileKey = "_tempFilePath"
+
+type stagedGeneratedMediaFile struct {
+	path string
+}
+
+func newStagedGeneratedMediaFile(tempPath string) stagedGeneratedMediaFile {
+	return stagedGeneratedMediaFile{path: tempPath}
+}
+
+func isAllowedStagedMediaFileName(name string) bool {
+	return strings.HasPrefix(name, "provider-media-") || strings.HasPrefix(name, "canvas-remote-resource-")
+}
+
+func isSafeStagedTempFilePath(tempPath string, allowedDirs ...string) bool {
+	trimmed := strings.TrimSpace(tempPath)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return false
+	}
+	base := filepath.Base(trimmed)
+	if !isAllowedStagedMediaFileName(base) {
+		return false
+	}
+	info, err := os.Lstat(trimmed)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	parentReal, err := filepath.EvalSymlinks(filepath.Dir(trimmed))
+	if err != nil {
+		return false
+	}
+	if len(allowedDirs) == 0 {
+		return true
+	}
+	for _, dir := range allowedDirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		dirReal, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(dirReal, parentReal)
+		if err == nil && rel == "." {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) mediaStagingDir() string {
+	if s == nil || strings.TrimSpace(s.dataDir) == "" {
+		return ""
+	}
+	dir := filepath.Join(s.dataDir, "media-staging")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return ""
+	}
+	return dir
+}
+
+func (s *Service) allowedStagedMediaDirs() []string {
+	dirs := make([]string, 0, 2)
+	if s != nil && strings.TrimSpace(s.dataDir) != "" {
+		dirs = append(dirs, filepath.Join(s.dataDir, "media-staging"))
+	}
+	if tmp := strings.TrimSpace(os.TempDir()); tmp != "" {
+		dirs = append(dirs, tmp)
+	}
+	return dirs
+}
+
+func removeStagedTempFile(tempPath string, allowedDirs ...string) {
+	if isSafeStagedTempFilePath(tempPath, allowedDirs...) {
+		_ = os.Remove(tempPath)
+	}
+}
 
 func localObjectKey(userID string, kind string, fileName string, mimeType string, now time.Time) string {
 	ext := resourceFileExtension(fileName, mimeType, kind)
@@ -28,16 +114,55 @@ func localObjectKey(userID string, kind string, fileName string, mimeType string
 }
 
 func (s *Service) persistGeneratedMediaResult(userID string, result map[string]interface{}) (map[string]interface{}, error) {
-	return s.persistGeneratedMediaResultMode(userID, result, false, true)
+	return s.persistGeneratedMediaResultMode(userID, result, false, true, true)
 }
 
 func (s *Service) persistLegacyGeneratedMediaResult(userID string, result map[string]interface{}) (map[string]interface{}, error) {
-	return s.persistGeneratedMediaResultMode(userID, result, true, false)
+	return s.persistGeneratedMediaResultMode(userID, result, true, false, false)
 }
 
-func (s *Service) persistGeneratedMediaResultMode(userID string, result map[string]interface{}, skipInvalidDataURL bool, enforceQuota bool) (map[string]interface{}, error) {
+func extractStagedGeneratedMediaFiles(value interface{}, markerKey string, stagedByToken map[string]string) {
+	switch item := value.(type) {
+	case []interface{}:
+		for _, child := range item {
+			extractStagedGeneratedMediaFiles(child, markerKey, stagedByToken)
+		}
+	case []map[string]interface{}:
+		for _, child := range item {
+			extractStagedGeneratedMediaFiles(child, markerKey, stagedByToken)
+		}
+	case map[string]interface{}:
+		if staged, ok := item[generatedMediaTempFileKey].(stagedGeneratedMediaFile); ok {
+			delete(item, generatedMediaTempFileKey)
+			if strings.TrimSpace(staged.path) != "" {
+				token := newID()
+				stagedByToken[token] = staged.path
+				item[markerKey] = token
+			}
+		}
+		for _, child := range item {
+			extractStagedGeneratedMediaFiles(child, markerKey, stagedByToken)
+		}
+	}
+}
+
+func (s *Service) persistGeneratedMediaResultMode(userID string, result map[string]interface{}, skipInvalidDataURL bool, enforceQuota bool, allowStagedFiles bool) (map[string]interface{}, error) {
 	if result == nil {
 		return map[string]interface{}{}, nil
+	}
+	defer cleanupGeneratedMediaTempFiles(result)
+	allowedDirs := s.allowedStagedMediaDirs()
+	var stagedMarkerKey string
+	var stagedByToken map[string]string
+	if allowStagedFiles {
+		stagedMarkerKey = "__yingce_staged_media_" + newID()
+		stagedByToken = make(map[string]string)
+		extractStagedGeneratedMediaFiles(result, stagedMarkerKey, stagedByToken)
+		defer func() {
+			for _, tempPath := range stagedByToken {
+				removeStagedTempFile(tempPath, allowedDirs...)
+			}
+		}()
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil {
@@ -47,22 +172,43 @@ func (s *Service) persistGeneratedMediaResultMode(userID string, result map[stri
 	if err := json.Unmarshal(encoded, &normalized); err != nil {
 		return nil, err
 	}
-	value, err := s.persistGeneratedMediaValueMode(userID, normalized, skipInvalidDataURL, enforceQuota)
+	value, err := s.persistGeneratedMediaValueMode(userID, normalized, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
 	if err != nil {
 		return nil, err
 	}
 	return value.(map[string]interface{}), nil
 }
 
-func (s *Service) persistGeneratedMediaValue(userID string, value interface{}) (interface{}, error) {
-	return s.persistGeneratedMediaValueMode(userID, value, false, true)
+func cleanupGeneratedMediaTempFiles(value interface{}) {
+	switch item := value.(type) {
+	case []interface{}:
+		for _, child := range item {
+			cleanupGeneratedMediaTempFiles(child)
+		}
+	case []map[string]interface{}:
+		for _, child := range item {
+			cleanupGeneratedMediaTempFiles(child)
+		}
+	case map[string]interface{}:
+		if staged, ok := item[generatedMediaTempFileKey].(stagedGeneratedMediaFile); ok {
+			removeStagedTempFile(staged.path)
+			delete(item, generatedMediaTempFileKey)
+		}
+		for _, child := range item {
+			cleanupGeneratedMediaTempFiles(child)
+		}
+	}
 }
 
-func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{}, skipInvalidDataURL bool, enforceQuota bool) (interface{}, error) {
+func (s *Service) persistGeneratedMediaValue(userID string, value interface{}) (interface{}, error) {
+	return s.persistGeneratedMediaValueMode(userID, value, false, true, "", nil)
+}
+
+func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{}, skipInvalidDataURL bool, enforceQuota bool, stagedMarkerKey string, stagedByToken map[string]string) (interface{}, error) {
 	switch item := value.(type) {
 	case []interface{}:
 		for index, child := range item {
-			stored, err := s.persistGeneratedMediaValueMode(userID, child, skipInvalidDataURL, enforceQuota)
+			stored, err := s.persistGeneratedMediaValueMode(userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
 			if err != nil {
 				return nil, err
 			}
@@ -70,7 +216,21 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 		}
 		return item, nil
 	case map[string]interface{}:
-		if raw := inlineMediaValue(item); raw != "" {
+		var stagedTempPath string
+		if stagedMarkerKey != "" && len(stagedByToken) > 0 {
+			if token, ok := item[stagedMarkerKey].(string); ok {
+				delete(item, stagedMarkerKey)
+				if candidate, found := stagedByToken[token]; found {
+					delete(stagedByToken, token)
+					stagedTempPath = candidate
+				}
+			}
+		}
+		if stagedTempPath != "" {
+			if err := s.persistGeneratedMediaTempFile(userID, item, stagedTempPath, enforceQuota); err != nil {
+				return nil, err
+			}
+		} else if raw := inlineMediaValue(item); raw != "" {
 			mimeType, data, err := s.decodeDataURL(raw)
 			if err != nil && !skipInvalidDataURL {
 				return nil, err
@@ -125,7 +285,7 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 			}
 		}
 		for key, child := range item {
-			stored, err := s.persistGeneratedMediaValueMode(userID, child, skipInvalidDataURL, enforceQuota)
+			stored, err := s.persistGeneratedMediaValueMode(userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
 			if err != nil {
 				return nil, err
 			}
@@ -135,6 +295,88 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 	default:
 		return value, nil
 	}
+}
+
+func (s *Service) persistGeneratedMediaTempFile(userID string, item map[string]interface{}, tempPath string, enforceQuota bool) error {
+	allowedDirs := s.allowedStagedMediaDirs()
+	if !isSafeStagedTempFilePath(tempPath, allowedDirs...) {
+		return errors.New("生成媒体临时文件路径非法")
+	}
+	defer removeStagedTempFile(tempPath, allowedDirs...)
+	file, err := os.Open(tempPath)
+	if err != nil {
+		return fmt.Errorf("打开生成媒体临时文件失败：%w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("读取生成媒体临时文件信息失败：%w", err)
+	}
+	size := info.Size()
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return err
+	}
+	if size > megabytes(policy.Resource.GeneratedFileMB) {
+		return fmt.Errorf("单个生成资源超过 %dMB", policy.Resource.GeneratedFileMB)
+	}
+	head := make([]byte, min(size, 512))
+	if len(head) > 0 {
+		if _, err := io.ReadFull(file, head); err != nil {
+			return fmt.Errorf("读取生成媒体文件头失败：%w", err)
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("重置生成媒体文件偏移失败：%w", err)
+		}
+	}
+	mimeType := normalizedMediaMimeType(stringField(item, "mimeType"), head)
+	kind := normalizeResourceKind("", mimeType)
+	width, height := intValue(item["width"]), intValue(item["height"])
+	if kind == "image" && (width <= 0 || height <= 0) {
+		if cfg, _, decodeErr := image.DecodeConfig(file); decodeErr == nil {
+			width, height = cfg.Width, cfg.Height
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("重置生成媒体文件偏移失败：%w", err)
+		}
+	}
+	duration := int64(intValue(item["durationMs"]))
+	if kind == "audio" {
+		if measured, measureErr := measureAudioReader(file, size); measureErr == nil && measured > 0 {
+			duration = measured
+			item["durationMs"] = duration
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("重置生成媒体文件偏移失败：%w", err)
+		}
+	}
+	quotaDay := ""
+	if enforceQuota {
+		quotaDay, err = s.reserveGeneratedResourceQuota(userID, size)
+		if err != nil {
+			return err
+		}
+	}
+	resource, _, err := s.storeResource(userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, size, width, height, duration, file, nil, false)
+	if err != nil {
+		if enforceQuota {
+			s.releaseUserUploadQuota(userID, quotaDay, size)
+		}
+		return fmt.Errorf("生成内容写入资源存储失败：%w", err)
+	}
+	if enforceQuota {
+		s.commitUserUploadQuota(userID, size)
+	}
+	resourceURL := resourceFileURL(resource.ID)
+	item["dataUrl"] = resourceURL
+	item["url"] = resourceURL
+	item["storageKey"] = "resource:" + resource.ID
+	item["resourceId"] = resource.ID
+	item["bytes"] = resource.Size
+	item["mimeType"] = resource.MimeType
+	item["width"] = resource.Width
+	item["height"] = resource.Height
+	return nil
 }
 
 func inlineMediaValue(item map[string]interface{}) string {
@@ -237,12 +479,95 @@ func downloadRemoteResource(rawURL string, maxBytes int64) (remoteResourcePayloa
 	return remoteResourcePayload{url: parsed.String(), endpoint: parsed.Host, fileName: fileName, mimeType: mimeType, data: data}, nil
 }
 
+// downloadRemoteResourceToTempFile 将远程大文件流式落盘到临时文件，避免大视频拉取时将整文件读入 RAM 并做 Base64 放大。
+func downloadRemoteResourceToTempFile(rawURL string, maxBytes int64) (string, string, int64, error) {
+	return downloadRemoteResourceToTempFileInDir("", rawURL, maxBytes)
+}
+
+func downloadRemoteResourceToTempFileInDir(dir string, rawURL string, maxBytes int64) (string, string, int64, error) {
+	parsed, err := validateRemoteResourceURL(rawURL)
+	if err != nil {
+		return "", "", 0, err
+	}
+	client := OutboundHTTPClient(10 * time.Minute)
+	req, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return "", "", 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", err)
+		}
+		return "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源下载失败，请检查地址是否可访问", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", 0, WrapAppError(http.StatusBadGateway, fmt.Sprintf("远程资源下载失败：%s", resp.Status), nil)
+	}
+	if resp.ContentLength >= maxBytes {
+		return "", "", 0, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)))
+	}
+	tmpFile, err := os.CreateTemp(dir, "canvas-remote-resource-*")
+	if err != nil {
+		return "", "", 0, err
+	}
+	tempPath := tmpFile.Name()
+	cleanupTemp := true
+	defer func() {
+		_ = tmpFile.Close()
+		if cleanupTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	var sniffBuf [512]byte
+	sniffN, sniffErr := io.ReadFull(io.LimitReader(resp.Body, maxBytes), sniffBuf[:])
+	if sniffErr != nil && !errors.Is(sniffErr, io.EOF) && !errors.Is(sniffErr, io.ErrUnexpectedEOF) {
+		return "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", sniffErr)
+	}
+	if sniffN > 0 {
+		if _, err := tmpFile.Write(sniffBuf[:sniffN]); err != nil {
+			return "", "", 0, err
+		}
+	}
+	written := int64(sniffN)
+	if sniffErr == nil {
+		remaining := maxBytes - written
+		if remaining > 0 {
+			copied, copyErr := io.Copy(tmpFile, io.LimitReader(resp.Body, remaining))
+			written += copied
+			if copyErr != nil {
+				if errors.Is(copyErr, context.DeadlineExceeded) {
+					return "", "", 0, WrapAppError(http.StatusGatewayTimeout, "远程资源下载超时，请检查地址是否可访问或稍后重试", copyErr)
+				}
+				return "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", copyErr)
+			}
+		}
+	}
+	if written >= maxBytes {
+		return "", "", 0, BadAuthRequest(fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)))
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", "", 0, err
+	}
+	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if idx := strings.Index(mimeType, ";"); idx >= 0 {
+		mimeType = strings.TrimSpace(mimeType[:idx])
+	}
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		mimeType = http.DetectContentType(sniffBuf[:sniffN])
+	}
+	cleanupTemp = false
+	return tempPath, mimeType, written, nil
+}
+
 func openRemoteResource(rawURL string) (io.ReadCloser, error) {
 	parsed, err := validateRemoteResourceURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	client := OutboundHTTPClient(90 * time.Second)
+	// 流式读取大资源不套用 90s 整请求超时，由专用流式 Transport 的 30s ResponseHeaderTimeout 控制建连/首包超时。
+	client := outbound.OutboundStreamingHTTPClient()
 	resp, err := client.Get(parsed.String())
 	if err != nil {
 		return nil, err

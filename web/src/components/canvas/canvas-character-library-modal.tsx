@@ -6,8 +6,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { PaginationBar } from "@/components/layout/workspace-page";
-import { type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
-import { projectCharacterToInsertPayload } from "@/components/canvas/canvas-project-asset-modal";
+import { projectCharacterToInsertPayload, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { createCharacter, listCharacters, type ProjectAsset } from "@/services/api/projects";
 

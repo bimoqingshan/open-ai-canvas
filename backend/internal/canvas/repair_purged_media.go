@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -88,12 +89,7 @@ func (s *Service) repairPurgedCanvasMediaReferences(userID string, before, candi
 		}
 		resetPurgedCanvasNodeTaskBindings(document, previousDocument, stale, userID, resourceByID)
 	}
-	if document == nil {
-		if err := json.Unmarshal(candidate, &document); err != nil {
-			return nil, err
-		}
-	}
-	assetBindingChanged, err := s.rebindDeletedCanvasAssets(userID, before, document, resourceByID)
+	assetBindingChanged, err := s.rebindDeletedCanvasAssets(userID, before, candidate, &document, resourceByID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,22 +99,35 @@ func (s *Service) repairPurgedCanvasMediaReferences(userID string, before, candi
 	return json.Marshal(document)
 }
 
-func (s *Service) rebindDeletedCanvasAssets(userID string, before json.RawMessage, document any, resources map[string]model.Resource) (bool, error) {
+func (s *Service) rebindDeletedCanvasAssets(userID string, before, candidate json.RawMessage, document *any, resources map[string]model.Resource) (bool, error) {
+	// Persisted documents without an assetId token (and without unicode escapes)
+	// cannot have any persisted asset binding to rebind, avoiding redundant
+	// full-document JSON unmarshaling/marshaling on the common save path.
+	if !bytes.Contains(before, []byte("assetId")) && !bytes.Contains(before, []byte(`\u`)) {
+		return false, nil
+	}
 	previous, err := MediaAssetReferences(before)
-	if err != nil {
-		return false, err
-	}
-	encoded, err := json.Marshal(document)
-	if err != nil {
-		return false, err
-	}
-	current, err := MediaAssetReferences(encoded)
 	if err != nil {
 		return false, err
 	}
 	oldBindings := make(map[canvasMediaAssetReferenceKey]struct{}, len(previous))
 	for _, reference := range previous {
+		if reference.AssetID == "" {
+			continue
+		}
 		oldBindings[canvasMediaAssetReferenceKey{path: reference.Path, resourceID: reference.ResourceID, assetID: reference.AssetID}] = struct{}{}
+	}
+	if len(oldBindings) == 0 {
+		return false, nil
+	}
+	var current []MediaAssetReference
+	if document != nil && *document != nil {
+		current = mediaAssetReferencesFromDocument(*document)
+	} else {
+		current, err = MediaAssetReferences(candidate)
+		if err != nil {
+			return false, err
+		}
 	}
 	assetIDs := make(map[string]struct{})
 	for _, reference := range current {
@@ -173,13 +182,95 @@ func (s *Service) rebindDeletedCanvasAssets(userID string, before json.RawMessag
 			if asset.ID == reference.AssetID || !assets.DocumentReferences(asset.PayloadJSON, resourceSet) {
 				continue
 			}
-			if setCanvasMediaAssetID(document, reference, asset.ID) {
+			if *document == nil {
+				if err := json.Unmarshal(candidate, document); err != nil {
+					return false, err
+				}
+			}
+			if setCanvasMediaAssetID(*document, reference, asset.ID) {
 				changed = true
 			}
 			break
 		}
 	}
 	return changed, nil
+}
+
+func mediaAssetReferencesFromDocument(document any) []MediaAssetReference {
+	root, ok := document.(map[string]any)
+	if !ok {
+		return nil
+	}
+	references := make([]MediaAssetReference, 0)
+	if nodes, ok := root["nodes"].([]any); ok {
+		for _, rawNode := range nodes {
+			node, ok := rawNode.(map[string]any)
+			if !ok {
+				continue
+			}
+			nodeType, _ := node["type"].(string)
+			if !isCanvasMediaKind(nodeType) {
+				continue
+			}
+			metadata, ok := node["metadata"].(map[string]any)
+			if !ok {
+				continue
+			}
+			storageKey, _ := metadata["storageKey"].(string)
+			content, _ := metadata["content"].(string)
+			resourceID := firstCanvasResourceID(storageKey, content)
+			if resourceID == "" {
+				continue
+			}
+			nodeID, _ := node["id"].(string)
+			assetID, _ := metadata["assetId"].(string)
+			versionID, _ := metadata["assetVersionId"].(string)
+			references = append(references, MediaAssetReference{
+				AssetID:       strings.TrimSpace(assetID),
+				VersionID:     versionID,
+				ResourceID:    resourceID,
+				NodeID:        nodeID,
+				Path:          "nodes[" + nodeID + "].metadata.storageKey",
+				ReferenceType: "storageKey",
+			})
+		}
+	}
+	if timeline, ok := root["timeline"].(map[string]any); ok {
+		if clips, ok := timeline["clips"].([]any); ok {
+			for index, rawClip := range clips {
+				clip, ok := rawClip.(map[string]any)
+				if !ok {
+					continue
+				}
+				media, ok := clip["directMedia"].(map[string]any)
+				if !ok {
+					continue
+				}
+				kind, _ := media["kind"].(string)
+				if !isCanvasMediaKind(kind) {
+					continue
+				}
+				storageKey, _ := media["storageKey"].(string)
+				rawURL, _ := media["url"].(string)
+				dataURL, _ := media["dataUrl"].(string)
+				content, _ := media["content"].(string)
+				resourceID := firstCanvasResourceID(storageKey, rawURL, dataURL, content)
+				if resourceID == "" {
+					continue
+				}
+				assetID, _ := media["assetId"].(string)
+				versionID, _ := media["assetVersionId"].(string)
+				references = append(references, MediaAssetReference{
+					AssetID:       strings.TrimSpace(assetID),
+					VersionID:     versionID,
+					ResourceID:    resourceID,
+					Path:          "timeline.clips[" + strconv.Itoa(index) + "].directMedia",
+					ReferenceType: "directMedia",
+				})
+			}
+		}
+	}
+	return references
 }
 
 func setCanvasMediaAssetID(document any, reference MediaAssetReference, assetID string) bool {
@@ -364,6 +455,16 @@ func resetPurgedCanvasNodeTaskBindings(document, previousDocument any, stale map
 }
 
 func canvasValueHasPurgedReference(value any, prefix string, stale map[canvasResourceReferenceKey]struct{}) bool {
+	hasPrefix := false
+	for reference := range stale {
+		if reference.path == prefix || strings.HasPrefix(reference.path, prefix+".") || strings.HasPrefix(reference.path, prefix+"[") {
+			hasPrefix = true
+			break
+		}
+	}
+	if !hasPrefix {
+		return false
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return false

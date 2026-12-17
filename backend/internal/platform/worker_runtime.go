@@ -2,6 +2,8 @@ package platform
 
 import (
 	"context"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 )
@@ -39,6 +41,11 @@ func (r *Worker) GoLoop(fn func(context.Context)) bool {
 	r.mu.Unlock()
 	go func() {
 		defer r.wg.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("worker loop panic recovered", "panic", rec, "stack", string(debug.Stack()))
+			}
+		}()
 		fn(ctx)
 	}()
 	return true
@@ -56,6 +63,11 @@ func (r *Worker) GoTask(fn func()) bool {
 	go func() {
 		defer r.wg.Done()
 		defer r.activeTasks.Add(-1)
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("worker task panic recovered", "panic", rec, "stack", string(debug.Stack()))
+			}
+		}()
 		fn()
 	}()
 	return true

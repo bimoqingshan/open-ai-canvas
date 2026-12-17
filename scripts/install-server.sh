@@ -80,6 +80,24 @@ sync_source() {
     cd "$INSTALL_DIR"
 }
 
+set_env_value() {
+    local path="$1"
+    local key="$2"
+    local value="$3"
+    local temporary
+    temporary="$(mktemp "${path}.XXXXXX")"
+    SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+        BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; updated=0 }
+        index($0, key "=") == 1 { print key "=" value; updated=1; next }
+        { print }
+        END { if (!updated) print key "=" value }
+    ' "$path" > "$temporary"
+    if ! chmod --reference="$path" "$temporary" 2>/dev/null; then
+        chmod 600 "$temporary"
+    fi
+    mv "$temporary" "$path"
+}
+
 prepare_environment() {
     if [[ -f .env ]]; then
         grep -Eq '^POSTGRES_PASSWORD=.+$' .env || fail "现有 .env 缺少 POSTGRES_PASSWORD"
@@ -90,6 +108,23 @@ prepare_environment() {
             [[ "$configured_http_port" =~ ^[0-9]+$ ]] || fail ".env 中的 CANVAS_HTTP_PORT 无效"
             ((configured_http_port >= 1 && configured_http_port <= 65535)) || fail ".env 中的 CANVAS_HTTP_PORT 无效"
             CANVAS_HTTP_PORT="$configured_http_port"
+        else
+            set_env_value .env CANVAS_HTTP_PORT "$CANVAS_HTTP_PORT"
+        fi
+        if ! grep -Eq '^CANVAS_IMAGE_TAG=.+$' .env; then
+            set_env_value .env CANVAS_IMAGE_TAG source
+        fi
+        if ! grep -Eq '^CANVAS_BACKEND_IMAGE=.+$' .env; then
+            set_env_value .env CANVAS_BACKEND_IMAGE open-ai-canvas-backend:server
+        fi
+        if ! grep -Eq '^CANVAS_WEB_IMAGE=.+$' .env; then
+            set_env_value .env CANVAS_WEB_IMAGE open-ai-canvas-web:server
+        fi
+        if ! grep -Eq '^CANVAS_YINGCE_AGENT_IMAGE=.+$' .env; then
+            set_env_value .env CANVAS_YINGCE_AGENT_IMAGE open-ai-canvas-yingce-agent:server
+        fi
+        if ! grep -Eq '^YINGCE_AGENT_TOKEN=.{32,}$' .env; then
+            set_env_value .env YINGCE_AGENT_TOKEN "$(openssl rand -hex 32)"
         fi
         return
     fi

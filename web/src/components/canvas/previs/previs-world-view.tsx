@@ -17,19 +17,29 @@ export function previsFogAltitudeFactor(height: number) {
 /** 天空、降水只进成片，不进深度/法线/骨骼控制图（会被 overrideMaterial 画成实体）。 */
 const DATA_PASS_EXCLUDE = { previsDataPassExclude: true } as const;
 
+function toThreeColor(color: { r: number; g: number; b: number }) {
+    return new Color().setRGB(color.r, color.g, color.b);
+}
+
 export function PrevisWorldView({ world, renderMode }: { world: PrevisWorld; renderMode: PrevisRenderMode }) {
     const lighting = useMemo(() => resolvePrevisWorldLighting(world), [world]);
     const ground = useMemo(() => resolvePrevisGroundColors(world), [world]);
+    const fogColor = useMemo(() => toThreeColor(lighting.fogColor), [lighting.fogColor]);
+    const skyColor = useMemo(() => toThreeColor(lighting.skyColor), [lighting.skyColor]);
+    const groundColor = useMemo(() => toThreeColor(lighting.groundColor), [lighting.groundColor]);
+    const sunColor = useMemo(() => toThreeColor(lighting.sunColor), [lighting.sunColor]);
+    const groundNearColor = useMemo(() => toThreeColor(ground.near), [ground.near]);
+    const groundFarColor = useMemo(() => toThreeColor(ground.far), [ground.far]);
     const { scene, invalidate } = useThree();
     const dataMode = renderMode === "depth" || renderMode === "normal" || renderMode === "pose";
 
     useEffect(() => {
-        scene.fog = new FogExp2(lighting.fogColor.clone(), lighting.fogDensity);
+        scene.fog = new FogExp2(fogColor.clone(), lighting.fogDensity);
         invalidate();
         return () => {
             scene.fog = null;
         };
-    }, [invalidate, lighting.fogColor, lighting.fogDensity, scene]);
+    }, [fogColor, invalidate, lighting.fogDensity, scene]);
 
     // 雾浓度按机位高度衰减：雾是为平视远山调的，拉远俯瞰时若不减淡，整座城会被雾刷成一片白。
     // 捕捉按镜头摄影机求值（previsEvaluate），机位一般贴近地面，用基准浓度。
@@ -78,14 +88,14 @@ export function PrevisWorldView({ world, renderMode }: { world: PrevisWorld; ren
                     mieDirectionalG={0.82}
                 />
             ) : null}
-            <hemisphereLight args={[lighting.skyColor, lighting.groundColor, lighting.hemisphereIntensity]} />
+            <hemisphereLight args={[skyColor, groundColor, lighting.hemisphereIntensity]} />
             <directionalLight
                 ref={sunRef}
                 position={sunPosition.toArray()}
-                color={lighting.sunColor}
+                color={sunColor}
                 intensity={lighting.sunIntensity}
                 castShadow
-                shadow-mapSize={[4096, 4096]}
+                shadow-mapSize={[2048, 2048]}
                 shadow-bias={-0.0004}
                 shadow-normalBias={0.04}
                 shadow-camera-near={1}
@@ -98,9 +108,9 @@ export function PrevisWorldView({ world, renderMode }: { world: PrevisWorld; ren
             {/* 地面压在铺装之下 5cm，并做深度偏移：远看时街道、广场不会与地面互相穿插闪烁。 */}
             <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]} receiveShadow>
                 <planeGeometry args={[world.groundSize, world.groundSize]} />
-                <meshStandardMaterial color={ground.near} roughness={0.96} polygonOffset polygonOffsetFactor={2} polygonOffsetUnits={4} />
+                <meshStandardMaterial color={groundNearColor} roughness={0.96} polygonOffset polygonOffsetFactor={2} polygonOffsetUnits={4} />
             </mesh>
-            {world.horizon ? <PrevisHorizon size={world.groundSize} color={ground.far} water={ground.water} /> : null}
+            {world.horizon ? <PrevisHorizon size={world.groundSize} color={groundFarColor} water={ground.water} /> : null}
             {!dataMode && (world.weather === "snow" || world.weather === "rain" || world.weather === "storm") ? <PrevisPrecipitation kind={world.weather === "snow" ? "snow" : "rain"} heavy={world.weather === "storm"} /> : null}
         </>
     );
@@ -205,12 +215,36 @@ function PrevisPrecipitation({ kind, heavy }: { kind: "snow" | "rain"; heavy: bo
 
     useEffect(() => {
         let frame = 0;
-        const loop = () => {
-            if (document.visibilityState === "visible") invalidate();
+        let lastInvalidate = 0;
+        const loop = (now: number) => {
+            if (document.visibilityState !== "visible") {
+                frame = 0;
+                return;
+            }
+            if (now - lastInvalidate >= 33) {
+                lastInvalidate = now;
+                invalidate();
+            }
             frame = requestAnimationFrame(loop);
         };
-        frame = requestAnimationFrame(loop);
-        return () => cancelAnimationFrame(frame);
+        const start = () => {
+            if (!frame && document.visibilityState === "visible") {
+                frame = requestAnimationFrame(loop);
+            }
+        };
+        const onVisibilityChange = () => {
+            if (document.visibilityState === "visible") start();
+            else if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
+        };
+        start();
+        document.addEventListener("visibilitychange", onVisibilityChange);
+        return () => {
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            if (frame) cancelAnimationFrame(frame);
+        };
     }, [invalidate]);
 
     useFrame((state) => update(state.clock.elapsedTime, state.camera.position));

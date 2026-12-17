@@ -1,10 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +20,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	_ "modernc.org/sqlite"
+	"yingce/backend/internal/database"
 	"yingce/backend/internal/ecommerceagent"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -326,5 +331,76 @@ func TestEcommerceAgentTimeoutRecordsAllPagesAndRefunds(t *testing.T) {
 	account, _ := svc.repo.CreditAccount("owner")
 	if account.AvailableMicrocredits != 1_000_000 || account.ReservedMicrocredits != 0 {
 		t.Fatalf("timeout refund=%+v", account)
+	}
+}
+
+func TestEcommerceAgentCancelledContextSkipsUploadAndDiscardRemovesUnpersistedResource(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.User{ID: "owner", Username: "owner"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
+
+	pixel := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	pixel.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, pixel); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := pngBuf.Bytes()
+
+	// 1. Cancelled context must skip UploadResourceFile entirely.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if urlStr, resID, err := svc.ecommerceAgentGeneratedURL(cancelledCtx, "owner", pngBytes, "", "1:1"); err == nil || urlStr != "" || resID != "" {
+		t.Fatalf("cancelled upload returned url=%q resID=%q err=%v, want context error and no upload", urlStr, resID, err)
+	}
+	var count int64
+	if err := db.Model(&model.Resource{}).Where("user_id = ?", "owner").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("cancelled context created %d resources, want 0", count)
+	}
+
+	// 2. An already-uploaded unpersisted resource is discarded cleanly (no free unbilled resource left behind).
+	urlStr, resID, err := svc.ecommerceAgentGeneratedURL(context.Background(), "owner", pngBytes, "", "1:1")
+	if err != nil || resID == "" || !strings.Contains(urlStr, resID) {
+		t.Fatalf("upload failed: url=%q resID=%q err=%v", urlStr, resID, err)
+	}
+	svc.discardUnpersistedEcommerceResource("owner", resID)
+	if err := db.Model(&model.Resource{}).Where("id = ?", resID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("discarded resource still present in DB: count=%d", count)
+	}
+}
+
+func TestEcommerceAgentLiveCreditFloorAndDailyQuota(t *testing.T) {
+	svc, db := mockEcommerceAgentService(t)
+	if err := db.Model(&model.CreditAccount{}).Where("user_id = ?", "owner").Update("available_microcredits", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ensureEcommerceLiveCredits("owner", 1); err == nil {
+		t.Fatal("expected dust balance (1 microcredit) to be rejected")
+	}
+	if err := db.Model(&model.CreditAccount{}).Where("user_id = ?", "owner").Update("available_microcredits", ecommerceLiveMinCredits).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ensureEcommerceLiveCredits("owner", 1); err != nil {
+		t.Fatalf("expected min balance %d to pass, got %v", ecommerceLiveMinCredits, err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := svc.enforceEcommerceAgentDailyQuota(context.Background(), "quota-user", "analyze", 2); err != nil {
+			t.Fatalf("call %d unexpectedly rejected: %v", i+1, err)
+		}
+	}
+	if err := svc.enforceEcommerceAgentDailyQuota(context.Background(), "quota-user", "analyze", 2); err == nil {
+		t.Fatal("expected 3rd call beyond daily quota to be rejected")
 	}
 }

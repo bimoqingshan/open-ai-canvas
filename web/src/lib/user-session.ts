@@ -6,9 +6,14 @@ import { appQueryClient } from "@/lib/query-client";
 import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, scopedLocalStorage, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/lib/user-scope";
 import { evictCanvasStoreScopeCaches, flushCanvasStorePersistence, useCanvasStore, withCanvasStorePersistenceSuppressed } from "@/stores/canvas/use-canvas-store";
 import { useCanvasHistoryStore } from "@/stores/canvas/use-canvas-history-store";
-import { flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
+import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
+import { usePrevisWorkbenchStore } from "@/stores/canvas/use-previs-workbench-store";
+import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
+import { clearEcommerceSessionCachesSync, flushAndClearEcommerceSessionCaches } from "@/services/ecommerce-session";
+import { evictAssetStoreScopeCaches, flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
 import { CONFIG_STORE_KEY, defaultConfig, normalizeConfigSnapshot, useConfigStore, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
+import { useInspirationStore } from "@/stores/use-inspiration-store";
 import { defaultModelCapabilityConfig, STANDARD_IMAGE_SIZE_VALUES, type ModelCapabilityConfig } from "@/lib/model-capabilities";
 import { isTextWire } from "@/lib/model-protocols";
 import { imageSizeConfigWithPresets } from "@/lib/image-size-presets";
@@ -26,10 +31,34 @@ import { withGenerationConsumersPaused } from "@/services/generation-consumer-li
 import { recordDiagnosticEvent } from "@/services/diagnostics/client-diagnostics";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 
+export const CANVAS_NODES_CLIPBOARD_STORAGE_KEY = "open-ai-canvas:nodes-clipboard";
+
+function clearCanvasNodesClipboard() {
+    if (typeof window === "undefined") return;
+    try {
+        const storage = window.sessionStorage;
+        if (!storage) return;
+        const prefix = `${CANVAS_NODES_CLIPBOARD_STORAGE_KEY}:user:`;
+        const keysToRemove: string[] = [];
+        for (let index = 0; index < storage.length; index += 1) {
+            const key = storage.key(index);
+            if (key === CANVAS_NODES_CLIPBOARD_STORAGE_KEY || key?.startsWith(prefix)) keysToRemove.push(key);
+        }
+        for (const key of keysToRemove) storage.removeItem(key);
+    } catch {
+        // sessionStorage 不可用时忽略
+    }
+}
+
 export async function switchUserStorageScope(userId?: string | null, expectedSession = captureUserSession(true), isCurrent = () => true) {
     return withGenerationConsumersPaused(async () => {
         return withRemoteUserDataSyncExclusive(async () => {
-            await Promise.all([flushCanvasStorePersistence(), flushAssetStorePersistence()]);
+            const flushResults = await Promise.allSettled([flushCanvasStorePersistence(), flushAssetStorePersistence(), flushAndClearEcommerceSessionCaches()]);
+            for (const result of flushResults) {
+                if (result.status === "rejected") {
+                    console.warn("切换账号或登出前刷新本地持久化失败，将继续清理旧会话状态", result.reason);
+                }
+            }
             assertCurrentUserSession(expectedSession, true);
             if (!isCurrent()) return false;
             resetRemoteUserDataSync();
@@ -37,7 +66,9 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             canvasAudioPlayback.resetAll();
             clearWaveformMemoryCache();
             clearSyncRecoveryCopies();
+            clearCanvasNodesClipboard();
             evictCanvasStoreScopeCaches();
+            evictAssetStoreScopeCaches();
             clearResourceAccessCache();
             clearResourceBlobCache();
             setActiveUserScope(userId, expectedSession);
@@ -66,9 +97,12 @@ export function suspendUserSession() {
     canvasAudioPlayback.resetAll();
     clearWaveformMemoryCache();
     clearSyncRecoveryCopies();
+    clearCanvasNodesClipboard();
     evictCanvasStoreScopeCaches();
+    evictAssetStoreScopeCaches();
     clearResourceAccessCache();
     clearResourceBlobCache();
+    clearEcommerceSessionCachesSync();
     withCanvasStorePersistenceSuppressed(() =>
         withAssetStorePersistenceSuppressed(() =>
             withUserScopedPersistenceSuppressed(() => {
@@ -84,32 +118,43 @@ export async function applyUserSession(payload: AuthSessionPayload, expectedSess
     const previousUserId = useUserStore.getState().user?.id || "";
     const nextUserId = payload.user?.id || "";
     useUserStore.getState().setHydrated(false);
-    // Query key 不携带用户 ID；身份变化时必须取消并清空旧账号请求，避免跨账号复用内存数据。
-    if (previousUserId !== nextUserId) appQueryClient.clear();
-    if (!(await switchUserStorageScope(payload.user?.id, expectedSession, () => isCurrentGeneration(generation)))) return;
-    // 切换存储 scope 时 user store 仍保留旧身份；此处只能先检查 generation。
-    if (!isCurrentGeneration(generation)) return;
-    withCanvasStorePersistenceSuppressed(() =>
-        withAssetStorePersistenceSuppressed(() =>
-            withUserScopedPersistenceSuppressed(() => {
-                resetUserScopedMemory();
-            }),
-        ),
-    );
-    useUserStore.getState().setUser(payload.user);
-    useUserStore.getState().setRuntimeLimits(payload.runtimeLimits);
-    useUserStore.getState().setDrawingEngine(payload.drawingEngine);
-    useUserStore.getState().setFeatures(payload.features);
-    useUserStore.getState().setReferralAvailable(payload.referralAvailable);
-    useUserStore.getState().setUserGroup(payload.userGroup);
-    installRemoteUserDataAutoSync();
+    let userApplied = false;
     try {
-        // 缓存恢复和同步基线必须先于工作区开放，防止生成/编辑抢跑，或被初始化误记为已同步。
-        await hydrateUserSessionData(payload, generation);
-    } catch (error) {
-        if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+        // Query key 不携带用户 ID；身份变化时必须取消并清空旧账号请求，避免跨账号复用内存数据。
+        if (previousUserId !== nextUserId) appQueryClient.clear();
+        if (!(await switchUserStorageScope(payload.user?.id, expectedSession, () => isCurrentGeneration(generation)))) return;
+        // 切换存储 scope 时 user store 仍保留旧身份；此处只能先检查 generation。
+        if (!isCurrentGeneration(generation)) return;
+        withCanvasStorePersistenceSuppressed(() =>
+            withAssetStorePersistenceSuppressed(() =>
+                withUserScopedPersistenceSuppressed(() => {
+                    resetUserScopedMemory();
+                }),
+            ),
+        );
+        useUserStore.getState().setUser(payload.user);
+        userApplied = true;
+        // 在用户身份生效后再次取消并清空 Query 缓存，防止异步 flush 窗口内仍有已挂载组件写回旧账号查询数据。
+        if (previousUserId !== nextUserId) {
+            void appQueryClient.cancelQueries();
+            appQueryClient.clear();
+        }
+        useUserStore.getState().setRuntimeLimits(payload.runtimeLimits);
+        useUserStore.getState().setDrawingEngine(payload.drawingEngine);
+        useUserStore.getState().setFeatures(payload.features);
+        useUserStore.getState().setReferralAvailable(payload.referralAvailable);
+        useUserStore.getState().setUserGroup(payload.userGroup);
+        installRemoteUserDataAutoSync();
+        try {
+            // 缓存恢复和同步基线必须先于工作区开放，防止生成/编辑抢跑，或被初始化误记为已同步。
+            await hydrateUserSessionData(payload, generation);
+        } catch (error) {
+            if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+        }
     } finally {
-        if (isCurrentSession(generation, nextUserId)) useUserStore.getState().setHydrated(true);
+        if (userApplied ? isCurrentSession(generation, nextUserId) : isCurrentGeneration(generation) && !isUserSessionInvalidated()) {
+            useUserStore.getState().setHydrated(true);
+        }
     }
 }
 
@@ -120,8 +165,13 @@ function resetUserScopedMemory() {
     useConfigStore.setState({ config: normalizeConfigSnapshot({ config: defaultConfig }).config });
     usePluginStore.setState({ hydrated: false, installations: [], runtimeStatuses: {}, pluginStates: {} });
     useCreationPreferencesStore.setState({ hydrated: false, preferences: {} });
-    // 全局 Agent 的开合与待投递消息属于账号会话，切换账号必须清空。
+    useInspirationStore.setState({ hydrated: false, custom: [], overrides: {}, hidden: [], favorites: [] });
+    // 全局 Agent、画布 UI 选择、预演台与导入导出状态属于账号会话，切换账号必须清空。
     useGlobalAgentStore.getState().reset();
+    useCanvasUiStore.setState({ editingProjectId: null, editingProjectTitle: "", selectedProjectIds: [], deleteProjectIds: [] });
+    usePrevisWorkbenchStore.getState().reset();
+    useCanvasTransferStore.getState().resolveExport(null);
+    useCanvasTransferStore.getState().closeImport();
 }
 
 async function hydrateUserSessionData(payload: AuthSessionPayload, generation: number) {
@@ -137,6 +187,7 @@ async function hydrateUserSessionData(payload: AuthSessionPayload, generation: n
         useConfigStore.persist.rehydrate(),
         usePluginStore.persist.rehydrate(),
         useCreationPreferencesStore.persist.rehydrate(),
+        useInspirationStore.persist.rehydrate(),
     ]);
     if (!isCurrentSession(generation, userId)) return;
 

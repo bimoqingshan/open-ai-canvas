@@ -15,6 +15,37 @@ setGlobalDispatcher(new Agent({
 
 const providerID = "yingce";
 const api = "openai-completions";
+const DEFAULT_EVENT_BRIDGE_TIMEOUT_MS = 30_000;
+
+function resolveEventBridgeTimeoutMs() {
+  const parsed = Number(process.env.YINGCE_AGENT_EVENT_TIMEOUT_MS);
+  if (!Number.isFinite(parsed) || parsed < 50) return DEFAULT_EVENT_BRIDGE_TIMEOUT_MS;
+  return Math.min(Math.floor(parsed), DEFAULT_EVENT_BRIDGE_TIMEOUT_MS);
+}
+
+const eventBridgeTimeoutMs = resolveEventBridgeTimeoutMs();
+
+function validateBridgeURL(rawURL) {
+  let parsed;
+  try {
+    parsed = new URL(rawURL);
+  } catch {
+    throw new Error("Agent runtime bridgeURL is invalid");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Agent runtime bridgeURL scheme is not allowed: ${parsed.protocol}`);
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error("Agent runtime bridgeURL must not contain credentials");
+  }
+  return parsed;
+}
+
+function eventBridgeSignal(runSignal, timeoutMs = eventBridgeTimeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!runSignal) return timeoutSignal;
+  return AbortSignal.any([runSignal, timeoutSignal]);
+}
 
 
 async function readRequest() {
@@ -65,7 +96,8 @@ function createMessage(model, result) {
 }
 
 async function bridge(request, path, body, signal) {
-  const response = await fetch(new URL(path, request.bridgeURL), {
+  const baseURL = validateBridgeURL(request.bridgeURL);
+  const response = await fetch(new URL(path, baseURL), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -84,6 +116,8 @@ async function run() {
   if (!request.bridgeURL || !request.bridgeToken || !request.model?.id) {
     throw new Error("Agent runtime is missing its bridge, session, or model configuration");
   }
+  validateBridgeURL(request.bridgeURL);
+  const runAbortController = new AbortController();
 
   // 父进程拥有目录生命周期，SIGKILL/OOM 后也能回收。路径只来自受控环境，
   // 不接受请求里的路径；SDK 不读取宿主 HOME 或项目配置。
@@ -345,10 +379,11 @@ async function run() {
   // 已有一次快照在排队时，它执行时读到的已是最新文件，不必为每条新条目再整份上传一次。
   let snapshotQueued = false;
   let lastSnapshotAt = 0;
+  const postEvent = (payload) => bridge(request, "/event", payload, eventBridgeSignal(runAbortController.signal));
   const enqueueEvent = (payload) => {
     const pending = eventChain.current
       .catch(() => undefined)
-      .then(() => bridge(request, "/event", payload))
+      .then(() => postEvent(payload))
       .catch((error) => {
         if (!eventChainError) eventChainError = error;
       });
@@ -374,7 +409,7 @@ async function run() {
           throw error;
         }
         lastSnapshotAt = Date.now();
-        return bridge(request, "/event", {
+        return postEvent({
           type: "session_snapshot",
           sessionJSONL,
           contextUsage: session.getContextUsage(),
@@ -552,7 +587,7 @@ async function run() {
       }
     }
     if (sessionJSONL) {
-      await bridge(request, "/event", {
+      await postEvent({
         type: "session_snapshot",
         sessionJSONL,
         contextUsage: session.getContextUsage(),
@@ -564,6 +599,7 @@ async function run() {
       entries: sessionManager.getEntries().length,
     });
   } finally {
+    runAbortController.abort();
     session.dispose();
   }
 }

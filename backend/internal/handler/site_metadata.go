@@ -25,6 +25,7 @@ type sitemapURL struct {
 func RegisterSiteMetadataRoutes(r *gin.Engine, svc *service.Service) {
 	r.GET("/robots.txt", func(c *gin.Context) {
 		origin := requestOrigin(c)
+		addVaryHeader(c, "Host")
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildRobots(origin)))
 	})
 	r.GET("/sitemap.xml", func(c *gin.Context) {
@@ -42,6 +43,7 @@ func RegisterSiteMetadataRoutes(r *gin.Engine, svc *service.Service) {
 			fail(c, http.StatusInternalServerError, err)
 			return
 		}
+		addVaryHeader(c, "Host")
 		c.Header("Cache-Control", "public, max-age=600")
 		c.Data(http.StatusOK, "application/xml; charset=utf-8", body)
 	})

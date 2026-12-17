@@ -193,8 +193,11 @@ export async function cleanupUnusedMedia(usedData: unknown, scope = getActiveUse
     const currentScope = scope;
     const unused: string[] = [];
     await store.iterate((_value, key) => {
-        const parts = key.split(":");
-        if (parts.length >= 3 && parts[1] === currentScope && !usedKeys.has(key)) unused.push(key);
+        const firstColon = key.indexOf(":");
+        const lastColon = key.lastIndexOf(":");
+        if (firstColon <= 0 || lastColon <= firstColon) return;
+        // 键格式为 `${prefix}:${scope}:${id}`，id 不含冒号；精确提取 scope 段以兼容团队空间 `${uid}:team:${teamId}`。
+        if (key.slice(firstColon + 1, lastColon) === currentScope && !usedKeys.has(key)) unused.push(key);
     });
     await deleteStoredMedia(unused);
 }

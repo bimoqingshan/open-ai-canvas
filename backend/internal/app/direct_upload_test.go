@@ -1,11 +1,18 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,5 +300,396 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 	})
 	if err != nil || res2.ID != failedRow.ID || deletedKeys != 2 {
 		t.Fatalf("duplicate ready retry res2=%+v deletedKeys=%d err=%v", res2, deletedKeys, err)
+	}
+}
+
+func makeSyntheticMP4Bytes(timescale, duration uint32, mdatSize int, moovAtTail bool) []byte {
+	ftyp := make([]byte, 24)
+	binary.BigEndian.PutUint32(ftyp[0:4], 24)
+	copy(ftyp[4:8], "ftyp")
+	copy(ftyp[8:12], "isom")
+	binary.BigEndian.PutUint32(ftyp[12:16], 0x200)
+	copy(ftyp[16:20], "isom")
+	copy(ftyp[20:24], "mp41")
+
+	mvhdBody := make([]byte, 100) // version 0 mvhd body
+	mvhdBody[0] = 0
+	binary.BigEndian.PutUint32(mvhdBody[12:16], timescale)
+	binary.BigEndian.PutUint32(mvhdBody[16:20], duration)
+	mvhd := make([]byte, 8+len(mvhdBody))
+	binary.BigEndian.PutUint32(mvhd[0:4], uint32(len(mvhd)))
+	copy(mvhd[4:8], "mvhd")
+	copy(mvhd[8:], mvhdBody)
+
+	moov := make([]byte, 8+len(mvhd))
+	binary.BigEndian.PutUint32(moov[0:4], uint32(len(moov)))
+	copy(moov[4:8], "moov")
+	copy(moov[8:], mvhd)
+
+	mdat := make([]byte, 8+mdatSize)
+	binary.BigEndian.PutUint32(mdat[0:4], uint32(len(mdat)))
+	copy(mdat[4:8], "mdat")
+
+	var buf bytes.Buffer
+	buf.Write(ftyp)
+	if moovAtTail {
+		buf.Write(mdat)
+		buf.Write(moov)
+	} else {
+		buf.Write(moov)
+		buf.Write(mdat)
+	}
+	return buf.Bytes()
+}
+
+func TestCompleteDirectS3CommunityVideoValidationAndMultipartOrphanCleanup(t *testing.T) {
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.AdminAuditEvent{},
+		&model.CanvasProject{},
+		&model.CommunityWork{},
+		&model.StorageLocation{},
+		&model.UserOSSSetting{},
+		&model.Resource{},
+		&model.UploadReservation{},
+		&model.UserDailyUploadUsage{},
+		&model.UserStorageGrant{},
+		&model.DirectUploadSession{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+
+	var mu sync.Mutex
+	objects := map[string][]byte{
+		"video/bogus.mp4":      bytes.Repeat([]byte{0x01, 0x02, 0x03, 0x04}, 64),
+		"video/short.mp4":      makeSyntheticMP4Bytes(1000, 10_000, 1024, false),
+		"video/tail-valid.mp4": makeSyntheticMP4Bytes(1000, 45_000, 2048, true),
+		"video/multipart.mp4":  makeSyntheticMP4Bytes(1000, 5_000, 1024, false),
+		"video/orphan.mp4":     makeSyntheticMP4Bytes(1000, 45_000, 128, false),
+	}
+	deletedKeys := map[string]int{}
+	failDelete := map[string]bool{"video/multipart.mp4": true}
+
+	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/linghua/")
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPost:
+			if r.URL.Query().Get("uploadId") != "" {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<CompleteMultipartUploadResult><ETag>"mp-etag-1"</ETag></CompleteMultipartUploadResult>`))
+				return
+			}
+		case http.MethodHead:
+			data, ok := objects[key]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Header().Set("ETag", `"etag-1"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		case http.MethodGet:
+			data, ok := objects[key]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			rangeHdr := r.Header.Get("Range")
+			start, end := 0, len(data)-1
+			if strings.HasPrefix(rangeHdr, "bytes=") {
+				parts := strings.Split(strings.TrimPrefix(rangeHdr, "bytes="), "-")
+				if len(parts) == 2 {
+					if s, err := strconv.Atoi(parts[0]); err == nil {
+						start = s
+					}
+					if e, err := strconv.Atoi(parts[1]); err == nil && e < end {
+						end = e
+					}
+				}
+			}
+			if start >= len(data) {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			slice := data[start : end+1]
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(slice)
+			return
+		case http.MethodDelete:
+			if r.URL.Query().Get("uploadId") != "" {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`<Error><Code>NoSuchUpload</Code><Message>already completed</Message></Error>`))
+				return
+			}
+			if failDelete[key] {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			deletedKeys[key]++
+			delete(objects, key)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Error(w, "unexpected", http.StatusBadRequest)
+	}))
+	defer s3Server.Close()
+
+	ossCfg := storage.Settings{
+		Enabled: true, Provider: "s3", Region: "cn-nb2",
+		Endpoint: s3Server.URL, Bucket: "linghua",
+		AccessKeyID: "ak", AccessKeySecret: "sk", PathStyle: true,
+	}
+	encodedOSS, _ := json.Marshal(ossCfg)
+	if err := db.Create(&model.StorageLocation{ID: "loc-1", Scope: "platform", Provider: "s3", ValueJSON: string(encodedOSS), Active: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	userID := "creator-s3"
+	if err := svc.repo.UpsertCanvasProject(&model.CanvasProject{ID: "c-1", UserID: userID, Title: "作品"}); err != nil {
+		t.Fatal(err)
+	}
+
+	reserve := func(sessID string, size int64) {
+		t.Helper()
+		if err := svc.ReserveUploadSessionWithSpec(userID, sessID, UploadSessionSpec{
+			Purpose: UploadPurposeCommunityWorkVideo, CanvasProjectID: "c-1",
+			Kind: "video", FileName: "v.mp4", MimeType: "video/mp4", Size: size, DurationMs: 45_000,
+		}, time.Now().Add(time.Hour), 32); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Disguised octet-stream must be rejected (no fallback to input.MimeType) and deleted.
+	reserve("sess-bogus", int64(len(objects["video/bogus.mp4"])))
+	if _, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-bogus", DirectS3CompleteInput{
+		FileName: "bogus.mp4", Kind: "video", MimeType: "video/mp4", Size: int64(len(objects["video/bogus.mp4"])),
+		DurationMs: 45_000, Purpose: UploadPurposeCommunityWorkVideo,
+		StorageSettingID: "loc-1", Provider: "s3", Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/bogus.mp4",
+	}); err == nil {
+		t.Fatal("expected octet-stream payload disguised as video/mp4 to be rejected")
+	}
+	if deletedKeys["video/bogus.mp4"] != 1 {
+		t.Fatalf("expected bogus object to be deleted, deleted=%d", deletedKeys["video/bogus.mp4"])
+	}
+
+	// 2. Short MP4 (10s in mvhd) claiming 45s must be rejected and deleted.
+	reserve("sess-short", int64(len(objects["video/short.mp4"])))
+	if _, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-short", DirectS3CompleteInput{
+		FileName: "short.mp4", Kind: "video", MimeType: "video/mp4", Size: int64(len(objects["video/short.mp4"])),
+		DurationMs: 45_000, Purpose: UploadPurposeCommunityWorkVideo,
+		StorageSettingID: "loc-1", Provider: "s3", Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/short.mp4",
+	}); err == nil {
+		t.Fatal("expected 10s MP4 claiming 45s to be rejected")
+	}
+	if deletedKeys["video/short.mp4"] != 1 {
+		t.Fatalf("expected short video object to be deleted, deleted=%d", deletedKeys["video/short.mp4"])
+	}
+
+	// 3. Valid MP4 with moov/mvhd at tail (45s) succeeds and stores server-probed 45_000 ms.
+	reserve("sess-valid", int64(len(objects["video/tail-valid.mp4"])))
+	res, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-valid", DirectS3CompleteInput{
+		FileName: "tail-valid.mp4", Kind: "video", MimeType: "video/mp4", Size: int64(len(objects["video/tail-valid.mp4"])),
+		DurationMs: 99_000, Purpose: UploadPurposeCommunityWorkVideo,
+		StorageSettingID: "loc-1", Provider: "s3", Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/tail-valid.mp4",
+	})
+	if err != nil {
+		t.Fatalf("expected valid tail-moov MP4 to succeed, got: %v", err)
+	}
+	if res.DurationMs != 45_000 {
+		t.Fatalf("probed durationMs = %d, want 45000", res.DurationMs)
+	}
+
+	// 4. Multipart Complete succeeds, DB session is immediately marked finalized (Multipart=false, S3UploadID=""),
+	// subsequent validation fails and immediate delete fails transiently -> expired cleanup deletes finalized object.
+	mpSize := int64(len(objects["video/multipart.mp4"]))
+	reserve("sess-mp", mpSize)
+	if err := svc.RecordDirectS3UploadSession(&model.DirectUploadSession{
+		ID: "sess-mp", UserID: userID, StorageSettingID: "loc-1", Provider: "s3",
+		Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/multipart.mp4",
+		Multipart: true, S3UploadID: "upload-id-mp", ExpiresAt: time.Now().Add(-time.Minute), CreatedAt: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-mp", DirectS3CompleteInput{
+		FileName: "mp.mp4", Kind: "video", MimeType: "video/mp4", Size: mpSize,
+		DurationMs: 45_000, Purpose: UploadPurposeCommunityWorkVideo,
+		StorageSettingID: "loc-1", Provider: "s3", Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/multipart.mp4",
+		Multipart: true, S3UploadID: "upload-id-mp", ExpectedPartCount: 1,
+		Parts: []DirectS3CompletedPart{{PartNumber: 1, ETag: `"p1"`}},
+	}); err == nil {
+		t.Fatal("expected 5s multipart MP4 to fail duration validation")
+	}
+	persisted, err := svc.repo.DirectUploadSessionForUser(userID, "sess-mp")
+	if err != nil {
+		t.Fatalf("expected failed cleanup to keep persisted session for retry: %v", err)
+	}
+	if persisted.Multipart || persisted.S3UploadID != "" {
+		t.Fatalf("expected persisted session to clear multipart/uploadId after completion, got %+v", persisted)
+	}
+	// Re-enable delete on S3 so expired session cleanup can reclaim the finalized object.
+	mu.Lock()
+	delete(failDelete, "video/multipart.mp4")
+	mu.Unlock()
+	// Also test NoSuchUpload fallback when session still had Multipart=true & S3UploadID!="".
+	if err := svc.RecordDirectS3UploadSession(&model.DirectUploadSession{
+		ID: "sess-orphan", UserID: userID, StorageSettingID: "loc-1", Provider: "s3",
+		Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/orphan.mp4",
+		Multipart: true, S3UploadID: "upload-id-already-done", ExpiresAt: time.Now().Add(-time.Minute), CreatedAt: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.cleanupExpiredDirectS3UploadSessions(context.Background())
+	if deletedKeys["video/multipart.mp4"] != 1 || deletedKeys["video/orphan.mp4"] != 1 {
+		t.Fatalf("expected expired cleanup to delete both finalized objects, deleted=%v", deletedKeys)
+	}
+}
+
+func TestCommunityDailyQuotaDoesNotResetAfterVideoDeletion(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.AdminAuditEvent{},
+		&model.CanvasProject{},
+		&model.CommunityWork{},
+		&model.Resource{},
+		&model.UploadReservation{},
+		&model.UserDailyUploadUsage{},
+		&model.UserStorageGrant{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	admin := &model.User{ID: "admin-1", Role: model.UserRoleAdmin, Status: "active"}
+	userID := "creator-mono"
+	if err := svc.repo.UpsertCanvasProject(&model.CanvasProject{ID: "canvas-mono", UserID: userID, Title: "画布"}); err != nil {
+		t.Fatal(err)
+	}
+	policy := defaultRuntimePolicy()
+	policy.Resource.CommunityWorkVideoUploadMB = 400
+	policy.Resource.CommunityWorkDailyUploadMB = 500
+	policy.Resource.DailyUploadMB = 2048
+	policy.Resource.StoredFileGB = 5
+	if _, err := svc.UpdateRuntimePolicySetting(admin, policy); err != nil {
+		t.Fatal(err)
+	}
+
+	size := int64(300 << 20)
+	if err := svc.ReserveUploadSessionWithSpec(userID, "sess-1", UploadSessionSpec{
+		Purpose: UploadPurposeCommunityWorkVideo, CanvasProjectID: "canvas-mono",
+		Kind: "video", FileName: "v1.mp4", Size: size, DurationMs: 45_000,
+	}, time.Now().Add(time.Hour), 32); err != nil {
+		t.Fatal(err)
+	}
+	res := &model.Resource{
+		ID: "vid-1", UserID: userID, Kind: "video", Status: model.ResourceStatusReady,
+		Provider: "local", ObjectKey: "u/v1.mp4", MimeType: "video/mp4", Size: size, DurationMs: 45_000,
+	}
+	if err := svc.saveResourceWithinStorageLimit(res, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Delete the uploaded video row: monotonic video daily usage must remain.
+	if err := db.Delete(&model.Resource{}, "id = ?", res.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReserveUploadSessionWithSpec(userID, "sess-2", UploadSessionSpec{
+		Purpose: UploadPurposeCommunityWorkVideo, CanvasProjectID: "canvas-mono",
+		Kind: "video", FileName: "v2.mp4", Size: size, DurationMs: 45_000,
+	}, time.Now().Add(time.Hour), 32); err == nil {
+		t.Fatal("expected community daily quota to stay enforced after deleting uploaded video")
+	}
+}
+
+func TestRetryStoredResourceRespectsCommunityPurposeLimitAndCleansUpOnCommitError(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.AdminAuditEvent{},
+		&model.Resource{},
+		&model.CanvasSnapshotResource{},
+		&model.UploadReservation{},
+		&model.UserDailyUploadUsage{},
+		&model.UserStorageGrant{},
+		&model.UserStorageState{},
+		&model.UserDailyActivity{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	svc := New(repository.New(db), dataDir)
+	admin := &model.User{ID: "admin-1", Role: model.UserRoleAdmin, Status: "active"}
+	userID := "retry-video-user"
+
+	policy := defaultRuntimePolicy()
+	policy.Resource.ResourceUploadMB = 1
+	policy.Resource.CommunityWorkVideoUploadMB = 10
+	policy.Resource.CommunityWorkDailyUploadMB = 20
+	policy.Resource.DailyUploadMB = 100
+	policy.Resource.StoredFileGB = 1
+	if _, err := svc.UpdateRuntimePolicySetting(admin, policy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a 2MB valid MP4 (> ResourceUploadMB=1MB, <= CommunityWorkVideoUploadMB=10MB).
+	mp4Data := makeSyntheticMP4Bytes(1000, 45_000, 2<<20, false)
+	uploadKey := normalizedResourceUploadKey([]string{"retry-community-key"})
+	failed := &model.Resource{
+		ID: "res-retry-comm", UserID: userID, Kind: "video", Status: model.ResourceStatusFailed,
+		Provider: "local", ObjectKey: "users/" + userID + "/video/retry.mp4",
+		MimeType: "video/mp4", Size: int64(len(mp4Data)), UploadKey: uploadKey,
+	}
+	if err := db.Create(failed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Retrying under UploadPurposeCommunityWorkVideo succeeds despite > ResourceUploadMB (1MB).
+	res, err := svc.uploadResourceFileWithPurpose(userID, "", UploadPurposeCommunityWorkVideo, "retry.mp4", int64(len(mp4Data)), "video", 0, 0, 45_000, bytes.NewReader(mp4Data), "retry-community-key")
+	if err != nil {
+		t.Fatalf("expected community video retry > ResourceUploadMB to succeed, got: %v", err)
+	}
+	if res.Status != model.ResourceStatusReady {
+		t.Fatalf("expected ready resource, got %s", res.Status)
+	}
+
+	// 2. When saveResourceWithinStorageLimit fails (storage capacity full), retry must delete newly written physical file.
+	if err := db.Create(&model.Resource{
+		ID: "res-fill", UserID: userID, Kind: "file", Status: model.ResourceStatusReady,
+		Provider: "local", ObjectKey: "users/" + userID + "/file/fill.bin",
+		MimeType: "application/octet-stream", Size: (1 << 30) - 1024,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cleanupKey := normalizedResourceUploadKey([]string{"retry-cleanup-key"})
+	failed2 := &model.Resource{
+		ID: "res-retry-cleanup", UserID: userID, Kind: "video", Status: model.ResourceStatusFailed,
+		Provider: "local", ObjectKey: "users/" + userID + "/video/cleanup.mp4",
+		MimeType: "video/mp4", Size: int64(len(mp4Data)), UploadKey: cleanupKey,
+	}
+	if err := db.Create(failed2).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.uploadResourceFileWithPurpose(userID, "", UploadPurposeCommunityWorkVideo, "cleanup.mp4", int64(len(mp4Data)), "video", 0, 0, 45_000, bytes.NewReader(mp4Data), "retry-cleanup-key"); err == nil {
+		t.Fatal("expected retry to fail when storage capacity is full")
+	}
+	physicalPath := filepath.Join(dataDir, "resources", filepath.FromSlash(failed2.ObjectKey))
+	if _, statErr := os.Stat(physicalPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected newly stored physical file to be cleaned up after commit failure, statErr=%v", statErr)
 	}
 }

@@ -40,13 +40,41 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 	if err != nil {
 		return nil, err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-
-	resources, err := s.repo.AdminResourcesByIDs(resourceIDs)
+	initialResources, err := s.repo.AdminResourcesByIDs(resourceIDs)
 	if err != nil {
 		return nil, err
 	}
+	lockedUsers := make(map[string]struct{}, len(initialResources))
+	for _, resource := range initialResources {
+		lockedUsers[resource.UserID] = struct{}{}
+	}
+	var unlock func()
+	var resources []model.Resource
+	for {
+		lockKeys := make([]string, 0, len(lockedUsers)+2)
+		lockKeys = append(lockKeys, storageLockKeyAnnouncement, storageLockKeyAppearance)
+		for userID := range lockedUsers {
+			lockKeys = append(lockKeys, storageLockUserKey(userID))
+		}
+		unlock = s.lockStorageKeys(lockKeys...)
+		resources, err = s.repo.AdminResourcesByIDs(resourceIDs)
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		missingOwner := false
+		for _, resource := range resources {
+			if _, ok := lockedUsers[resource.UserID]; !ok {
+				lockedUsers[resource.UserID] = struct{}{}
+				missingOwner = true
+			}
+		}
+		if !missingOwner {
+			break
+		}
+		unlock()
+	}
+	defer unlock()
 	resourcesByID := make(map[string]model.Resource, len(resources))
 	resourcesByUser := make(map[string][]model.Resource)
 	for _, resource := range resources {
@@ -103,6 +131,66 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 			blockedByID[resourceID] = blocked
 		}
 	}
+	discoverProtected, err := s.repo.DiscoverProtectedResourceIDs()
+	if err != nil {
+		return nil, err
+	}
+	for _, resourceID := range resourceIDs {
+		if _, exists := resourcesByID[resourceID]; !exists {
+			continue
+		}
+		if _, ok := discoverProtected[resourceID]; ok {
+			blocked := blockedByID[resourceID]
+			blocked.ID = resourceID
+			blocked.Reason = "资源仍被业务数据引用"
+			blocked.References = appendUniqueAdminResourceReference(blocked.References, AdminResourceReferenceView{
+				Kind:  "发现广场",
+				ID:    resourceID,
+				Title: "发现广场画布引用",
+			})
+			blockedByID[resourceID] = blocked
+		}
+	}
+	officialProtected, err := s.repo.OfficialRecommendationResourceIDs()
+	if err != nil {
+		return nil, err
+	}
+	for _, resourceID := range resourceIDs {
+		if _, exists := resourcesByID[resourceID]; !exists {
+			continue
+		}
+		if _, ok := officialProtected[resourceID]; ok {
+			blocked := blockedByID[resourceID]
+			blocked.ID = resourceID
+			blocked.Reason = "资源仍被业务数据引用"
+			blocked.References = appendUniqueAdminResourceReference(blocked.References, AdminResourceReferenceView{
+				Kind:  "官方素材库",
+				ID:    resourceID,
+				Title: "官方素材库或待审核推荐引用",
+			})
+			blockedByID[resourceID] = blocked
+		}
+	}
+	linghuaProtected, err := s.repo.ProtectedLinghuaResourceIDs(resourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, resourceID := range resourceIDs {
+		if _, exists := resourcesByID[resourceID]; !exists {
+			continue
+		}
+		if _, ok := linghuaProtected[resourceID]; ok {
+			blocked := blockedByID[resourceID]
+			blocked.ID = resourceID
+			blocked.Reason = "资源仍被业务数据引用"
+			blocked.References = appendUniqueAdminResourceReference(blocked.References, AdminResourceReferenceView{
+				Kind:  "社区作品",
+				ID:    resourceID,
+				Title: "社区作品或活动海报引用",
+			})
+			blockedByID[resourceID] = blocked
+		}
+	}
 
 	deletable := make([]model.Resource, 0, len(resources))
 	deletableIDs := make([]string, 0, len(resources))
@@ -123,23 +211,17 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 	}
 
 	physicalObjects := map[string]*model.Resource{}
-	checkedPhysical := map[string]bool{}
+	sharedCounts, countErr := s.repo.ResourceStorageReferenceCounts(deletable, deletableIDs)
+	if countErr != nil {
+		return nil, countErr
+	}
 	for index := range deletable {
 		resource := &deletable[index]
 		if strings.TrimSpace(resource.ObjectKey) == "" {
 			continue
 		}
-		identity := resourceStorageIdentity(resource)
-		if checkedPhysical[identity] {
-			continue
-		}
-		checkedPhysical[identity] = true
-		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(resource, deletableIDs)
-		if countErr != nil {
-			return nil, countErr
-		}
-		if sharedCount == 0 {
-			physicalObjects[identity] = resource
+		if sharedCounts[resource.ID] == 0 {
+			physicalObjects[resourceStorageIdentity(resource)] = resource
 		}
 	}
 	deletionJobs := resourceDeletionJobsForResources(physicalObjects)

@@ -141,8 +141,8 @@ func (s *Service) CreationCanvasSnapshot(userID, id string) (map[string]any, err
 	return map[string]any{"document": doc, "snapshotHash": creationHash(doc)}, err
 }
 func (s *Service) CreateRunCanvas(userID, id string, req CreationRequest) (map[string]any, error) {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	var out map[string]any
 	err := s.repo.MutateCreationRun(userID, id, func(run *model.CreationRun, repo *repository.Repository) error {
 		if err := validateCreationGuard(run, req.CreationGuard); err != nil {
@@ -189,8 +189,8 @@ func (s *Service) CreateRunCanvas(userID, id string, req CreationRequest) (map[s
 	return out, creationError(err)
 }
 func (s *Service) CommitCreationCanvas(userID, id string, req CreationRequest) (map[string]any, error) {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	if err := validateSyncedPayload(req.Document, "画布"); err != nil {
 		return nil, err
 	}

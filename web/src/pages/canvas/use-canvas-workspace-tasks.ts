@@ -19,13 +19,13 @@ export function useCanvasWorkspaceTasks(projectId: string, enabled: boolean) {
     const queryKey = canvasWorkspaceTasksKey(userId, projectId);
     const query = useQuery<GenerationTask[]>({
         queryKey,
-        queryFn: () => listGenerationTasks(30, { projectId }),
+        queryFn: ({ signal }) => listGenerationTasks(30, { projectId }, undefined, signal),
         enabled: enabled && Boolean(projectId) && Boolean(userId),
         refetchInterval: (current) => {
             const data = current.state.data;
-            if (!data?.length) return 10_000;
+            if (!data?.length) return false;
             const hasActive = data.some((task) => (task.status === "queued" || task.status === "running") && !isInternalAgentTask(task));
-            return hasActive ? 3_000 : 10_000;
+            return hasActive ? 3_000 : false;
         },
         refetchOnWindowFocus: true,
     });

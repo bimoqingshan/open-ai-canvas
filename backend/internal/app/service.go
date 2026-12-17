@@ -36,13 +36,16 @@ type Service struct {
 	emailCodeMu              sync.Mutex
 	redeemBatchMu            sync.Mutex
 	billingAutoRefund        billingAutoRefundScan
-	storageMu                sync.Mutex
+	storageMu                keyedMutex
+	directUploadCompleteMu   keyedMutex
+	pendingStorageMu         sync.Mutex
 	detachedCleanupMu        sync.Mutex
 	detachedCleanupAfterAt   time.Time
 	detachedCleanupAfterID   string
 	transcodeMu              sync.Mutex
 	transcodeWg              sync.WaitGroup
-	transcodeCancels         map[string]context.CancelFunc
+	transcodeCancels         map[uint64]context.CancelFunc
+	transcodeCancelSeq       uint64
 	transcodeClosed          bool
 	storageTestMu            sync.Mutex
 	workerRuntimeMu          sync.Mutex
@@ -55,6 +58,8 @@ type Service struct {
 	activeStorageTests       map[string]bool
 	characterTaskMu          sync.Mutex
 	activeCancels            map[string]context.CancelFunc
+	activeCancelTokens       map[string]uint64
+	activeCancelSeq          uint64
 	pendingStorage           map[string]int64
 	storageStatusMu          sync.Mutex
 	storageStatusCache       map[string]storageStatusEntry
@@ -70,6 +75,8 @@ type Service struct {
 	pluginRuntimeErr         error
 	paymentRegistry          *payment.Registry
 	workerID                 string
+	offloadLocalOwnerOnce    sync.Once
+	offloadLocalOwner        string
 	routeCatalogMu           sync.RWMutex
 	routeCatalogRefreshMu    sync.Mutex
 	routeCatalog             *routeCatalogSnapshot
@@ -109,23 +116,24 @@ type Service struct {
 	// model-worker path. Runtime availability must not change root task semantics.
 	legacyCloudAgentRootTask bool
 	// cloudAgentModelRetryBase 是模型步骤重试的指数退避基数；零值为 1 秒，只有测试会调小。
-	cloudAgentModelRetryBase time.Duration
-	approvedMediaMu          sync.Mutex
-	approvedMediaWg          sync.WaitGroup
-	approvedMediaWaiters     map[string]context.CancelFunc
-	approvedMediaClosed      bool
-	approvalFollowUpMu       sync.Mutex
-	approvalFollowUpWg       sync.WaitGroup
-	approvalFollowUps        map[string]struct{} // 正在执行批准后收尾的审批（runID:approvalID），见 cloud_agent_approval_followup.go
-	approvalFollowUpClosed   bool
-	providerCatalogOnce      sync.Once
-	providerCatalog          *providercatalog.Source
-	userGroups               userGroupState
-	modelAvailabilityMu      sync.RWMutex
-	modelAvailabilityCache   map[publicModelAvailabilityKey]*PublicModelAvailability
-	modelAvailabilityAt      time.Time
-	adminModelHealthMu       sync.Mutex
-	adminModelHealthCache    *AdminChannelModelHealthReport
+	cloudAgentModelRetryBase   time.Duration
+	approvedMediaMu            sync.Mutex
+	approvedMediaWg            sync.WaitGroup
+	approvedMediaWaiters       map[string]context.CancelFunc
+	approvedMediaClosed        bool
+	approvalFollowUpMu         sync.Mutex
+	approvalFollowUpWg         sync.WaitGroup
+	approvalFollowUps          map[string]struct{} // 正在执行批准后收尾的审批（runID:approvalID），见 cloud_agent_approval_followup.go
+	approvalFollowUpClosed     bool
+	providerCatalogOnce        sync.Once
+	providerCatalog            *providercatalog.Source
+	userGroups                 userGroupState
+	modelAvailabilityMu        sync.RWMutex
+	modelAvailabilityRefreshMu sync.Mutex
+	modelAvailabilityCache     map[publicModelAvailabilityKey]*PublicModelAvailability
+	modelAvailabilityAt        time.Time
+	adminModelHealthMu         sync.Mutex
+	adminModelHealthCache      *AdminChannelModelHealthReport
 	// dramaTaskHook 只在测试中替换短剧调度的任务提交，生产路径始终走 CreateTask 准入。
 	dramaTailFrameHook func(userID, resourceID string, contentDurationMs int64) (string, error)
 	dramaTaskHook      func(userID string, req CreateTaskRequest, timeline *renderProject) (*model.Task, error)
@@ -141,6 +149,7 @@ type CreateTaskRequest struct {
 	creationPrepare *creationTaskPreparation
 	admission       *taskAdmission
 	workbenchKind   string
+	ownerKey        string
 	// callerHoldsStorageMu 只给已经持有 Service.storageMu 的内部调用设置。
 	// 文件容量检查不能再锁一次，否则审批改参数会自锁。
 	callerHoldsStorageMu  bool
@@ -229,7 +238,7 @@ func (s *Service) StartWorker() {
 	s.startConsumptionReportWorker()
 	s.startFeishuFeedbackWorker()
 	s.startDatabaseBackupWorker()
-	go s.syncAgentSessionLimit()
+	s.runWorkerTask(s.syncAgentSessionLimit)
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
@@ -428,9 +437,9 @@ func (s *Service) log(userID string, taskID string, level string, message string
 	traceID := ""
 	requestID := ""
 	if taskID != "" {
-		if task, err := s.repo.Task(taskID); err == nil {
-			traceID = task.TraceID
-			requestID = task.RequestID
+		if tid, rid, err := s.repo.TaskTraceIdentity(taskID); err == nil {
+			traceID = tid
+			requestID = rid
 		}
 	}
 	return s.repo.Create(&model.TaskLog{ID: newID(), UserID: userID, TaskID: taskID, TraceID: traceID, RequestID: requestID, Level: level, Message: message, Payload: truncateTaskLogPayload(payload)})
@@ -447,16 +456,34 @@ func truncateTaskLogPayload(payload string) string {
 	return payload[:end] + fmt.Sprintf("\n...（日志内容已截断，原始长度 %d 字符）", len(payload))
 }
 
-func (s *Service) registerActiveTask(id string, cancel context.CancelFunc) {
+func (s *Service) registerActiveTask(id string, cancel context.CancelFunc) func() {
 	s.cancelMu.Lock()
-	defer s.cancelMu.Unlock()
+	if s.activeCancels == nil {
+		s.activeCancels = make(map[string]context.CancelFunc)
+	}
+	if s.activeCancelTokens == nil {
+		s.activeCancelTokens = make(map[string]uint64)
+	}
+	s.activeCancelSeq++
+	token := s.activeCancelSeq
 	s.activeCancels[id] = cancel
+	s.activeCancelTokens[id] = token
+	s.cancelMu.Unlock()
+	return func() {
+		s.cancelMu.Lock()
+		defer s.cancelMu.Unlock()
+		if s.activeCancelTokens[id] == token {
+			delete(s.activeCancels, id)
+			delete(s.activeCancelTokens, id)
+		}
+	}
 }
 
 func (s *Service) unregisterActiveTask(id string) {
 	s.cancelMu.Lock()
 	defer s.cancelMu.Unlock()
 	delete(s.activeCancels, id)
+	delete(s.activeCancelTokens, id)
 }
 
 func (s *Service) cancelActiveTask(id string) {
@@ -464,6 +491,23 @@ func (s *Service) cancelActiveTask(id string) {
 	cancel := s.activeCancels[id]
 	s.cancelMu.Unlock()
 	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Service) CancelAllActiveTasks() {
+	if s == nil {
+		return
+	}
+	s.cancelMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.activeCancels))
+	for _, cancel := range s.activeCancels {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+	}
+	s.cancelMu.Unlock()
+	for _, cancel := range cancels {
 		cancel()
 	}
 }

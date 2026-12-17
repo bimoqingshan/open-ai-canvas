@@ -7,23 +7,28 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteAdminNavigationMenuItem, getAdminNavigationMenu, saveAdminNavigationMenu, type NavigationMenuItem } from "@/services/api/navigation-menu";
 import { AdminPageFrame } from "@/pages/admin/components/admin-shell";
 
-const menuIcons = ["PenTool", "Images", "PanelsTopLeft", "Clapperboard", "Users", "ShoppingBag", "Image", "Video", "LibraryBig", "Blocks", "History", "GraduationCap", "TvMinimalPlay", "Trophy", "Sparkles", "Settings2"];
+const menuIcons = ["PenTool", "Images", "PanelsTopLeft", "Clapperboard", "Users", "ShoppingBag", "Image", "Video", "LibraryBig", "Blocks", "History", "GraduationCap", "TvMinimalPlay", "Trophy", "MessageCircle", "Sparkles", "Settings2"];
 
 function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: boolean }) {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const query = useQuery({ queryKey: ["admin-navigation-menu"], queryFn: getAdminNavigationMenu });
     const [items, setItems] = useState<NavigationMenuItem[]>([]);
+    const [persistedIds, setPersistedIds] = useState<Set<string>>(() => new Set());
     const [draft, setDraft] = useState({ id: "", title: "", path: "", groupTitle: "社区", groupOrder: 2, sortOrder: 40, icon: "Sparkles" });
 
     useEffect(() => {
-        if (query.data?.items) setItems(query.data.items);
+        if (query.data?.items) {
+            setItems(query.data.items);
+            setPersistedIds(new Set(query.data.items.map((item) => item.id)));
+        }
     }, [query.data?.items]);
 
     const saveMutation = useMutation({
         mutationFn: () => saveAdminNavigationMenu(items.map(({ builtIn: _builtIn, ...item }) => item)),
         onSuccess: async ({ items: saved }) => {
             setItems(saved);
+            setPersistedIds(new Set(saved.map((item) => item.id)));
             await queryClient.invalidateQueries({ queryKey: ["public-navigation-menu"] });
             message.success("全站导航已更新");
         },
@@ -32,13 +37,28 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
 
     const deleteMutation = useMutation({
         mutationFn: deleteAdminNavigationMenuItem,
-        onSuccess: async () => {
-            await queryClient.invalidateQueries({ queryKey: ["admin-navigation-menu"] });
+        onSuccess: async (_data, deletedId) => {
+            // 原地移除已删行而不强制重拉整表，避免冲掉管理员对其他行尚未保存的编辑。
+            setItems((current) => current.filter((item) => item.id !== deletedId));
+            setPersistedIds((current) => {
+                const next = new Set(current);
+                next.delete(deletedId);
+                return next;
+            });
             await queryClient.invalidateQueries({ queryKey: ["public-navigation-menu"] });
             message.success("菜单已删除");
         },
         onError: (error) => message.error(error instanceof Error ? error.message : "删除菜单失败"),
     });
+
+    const handleDeleteItem = (id: string) => {
+        if (!persistedIds.has(id)) {
+            setItems((current) => current.filter((item) => item.id !== id));
+            message.success("已移除未保存的菜单项");
+            return;
+        }
+        deleteMutation.mutate(id);
+    };
 
     const updateItem = (id: string, changes: Partial<NavigationMenuItem>) => {
         setItems((current) => current.map((item) => (item.id === id ? { ...item, ...changes } : item)));
@@ -68,7 +88,7 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
             key: "actions",
             width: 84,
             render: (_, item) => (
-                <Popconfirm title="删除此菜单？" description="自定义菜单删除后无法恢复。" onConfirm={() => deleteMutation.mutate(item.id)} disabled={item.builtIn}>
+                <Popconfirm title="删除此菜单？" description="自定义菜单删除后无法恢复。" onConfirm={() => handleDeleteItem(item.id)} disabled={item.builtIn}>
                     <Button aria-label={`删除${item.title}`} title={item.builtIn ? "内置菜单不能删除" : "删除菜单"} icon={<Trash2 className="size-4" />} disabled={item.builtIn || deleteMutation.isPending} />
                 </Popconfirm>
             ),

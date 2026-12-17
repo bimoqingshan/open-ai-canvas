@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -48,7 +49,7 @@ func (r *Repository) AccountUsageActivity(userID string, from, to time.Time) ([]
 	var consumption []AccountConsumptionDay
 	dayExpression := "DATE(created_at)"
 	if r.db.Dialector.Name() == "postgres" {
-		dayExpression = "DATE(created_at AT TIME ZONE 'UTC')"
+		dayExpression = "TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
 	}
 	err := r.db.Model(&model.CreditLedgerEntry{}).
 		Select(dayExpression+" AS day, COALESCE(SUM(CASE WHEN type = ? THEN ABS(amount_microcredits) ELSE 0 END), 0) AS consumed_microcredits", model.CreditLedgerConsume).
@@ -110,9 +111,8 @@ func (r *Repository) RecordUserActivity(userID string, event string, count int, 
 	}).Create(&activity).Error
 }
 
-func (r *Repository) AnalyticsTasks(filter AnalyticsFilter) ([]model.Task, error) {
-	var tasks []model.Task
-	query := whereTimeRange(r.db.Select("id", "user_id", "type", "status", "operation", "provider", "model", "started_at", "completed_at", "created_at"), "created_at", filter.From, filter.To)
+func (r *Repository) analyticsTasksBaseQuery(filter AnalyticsFilter) *gorm.DB {
+	query := whereTimeRange(r.db.Select("id", "user_id", "type", "status", "model", "created_at"), "created_at", filter.From, filter.To)
 	if filter.UserID != "" {
 		query = query.Where("user_id = ?", filter.UserID)
 	}
@@ -126,13 +126,310 @@ func (r *Repository) AnalyticsTasks(filter AnalyticsFilter) ([]model.Task, error
 			query = query.Where("type LIKE ?", "%"+filter.Capability+"%")
 		}
 	}
-	return tasks, query.Find(&tasks).Error
+	return query
+}
+
+func (r *Repository) AnalyticsTasks(filter AnalyticsFilter) ([]model.Task, error) {
+	var tasks []model.Task
+	return tasks, r.analyticsTasksBaseQuery(filter).Find(&tasks).Error
+}
+
+// ScanAnalyticsTasks keyset-streams analytics task projections in bounded batches
+// ordered by (created_at, id) (or (created_at_epoch, id) on SQLite) so multi-month
+// admin analytics never materialize the entire table or re-sort on every batch.
+func (r *Repository) ScanAnalyticsTasks(filter AnalyticsFilter, batchSize int, fn func([]model.Task) error) error {
+	if batchSize <= 0 {
+		batchSize = 2000
+	}
+	isSQLite := r.db.Dialector.Name() == "sqlite"
+	var lastEpoch int64
+	var lastCreatedAt time.Time
+	lastID := ""
+	hasCursor := false
+	for {
+		if isSQLite {
+			type sqliteTaskRow struct {
+				model.Task
+				CreatedAtEpoch int64 `gorm:"column:created_at_epoch"`
+			}
+			var rows []sqliteTaskRow
+			query := r.analyticsTasksBaseQuery(filter).Table("tasks").Select("id", "user_id", "type", "status", "model", "created_at", "created_at_epoch")
+			if hasCursor {
+				query = query.Where("(created_at_epoch > ? OR (created_at_epoch = ? AND id > ?))", lastEpoch, lastEpoch, lastID)
+			}
+			if err := query.Order("created_at_epoch asc, id asc").Limit(batchSize).Find(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return nil
+			}
+			batch := make([]model.Task, len(rows))
+			for i := range rows {
+				batch[i] = rows[i].Task
+			}
+			if err := fn(batch); err != nil {
+				return err
+			}
+			if len(rows) < batchSize {
+				return nil
+			}
+			lastEpoch = rows[len(rows)-1].CreatedAtEpoch
+			lastID = rows[len(rows)-1].ID
+			hasCursor = true
+			continue
+		}
+		var batch []model.Task
+		query := r.analyticsTasksBaseQuery(filter)
+		if hasCursor {
+			query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", lastCreatedAt, lastCreatedAt, lastID)
+		}
+		if err := query.Order("created_at asc, id asc").Limit(batchSize).Find(&batch).Error; err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := fn(batch); err != nil {
+			return err
+		}
+		if len(batch) < batchSize {
+			return nil
+		}
+		lastCreatedAt = batch[len(batch)-1].CreatedAt
+		lastID = batch[len(batch)-1].ID
+		hasCursor = true
+	}
+}
+
+func (r *Repository) analyticsAPICallLogsSelect(query *gorm.DB) *gorm.DB {
+	return query.Select(
+		"id", "user_id", "channel_id", "task_id", "billing_order_id",
+		"capability", "request_kind", "billable", "model", "status",
+		"status_code", "duration_ms", "input_tokens", "output_tokens",
+		"cached_tokens", "usage_available", "media_count", "video_seconds",
+		"error_code", "error", "created_at",
+	)
 }
 
 func (r *Repository) AnalyticsAPICallLogs(filter AnalyticsFilter) ([]model.ApiCallLog, error) {
 	var logs []model.ApiCallLog
-	query := r.apiCallLogQuery(filter)
-	return logs, query.Omit("RequestBody", "ResponseBody", "GenerationContentJSON").Find(&logs).Error
+	return logs, r.analyticsAPICallLogsSelect(r.apiCallLogQuery(filter)).Find(&logs).Error
+}
+
+// ScanAnalyticsAPICallLogs keyset-streams API call log projections in bounded
+// batches ordered by (created_at, id) so 366-day analytics and CSV exports stay
+// bounded in memory and avoid O(N^2/B) rescans.
+func (r *Repository) ScanAnalyticsAPICallLogs(filter AnalyticsFilter, batchSize int, fn func([]model.ApiCallLog) error) error {
+	if batchSize <= 0 {
+		batchSize = 2000
+	}
+	isSQLite := r.db.Dialector.Name() == "sqlite"
+	var lastEpoch int64
+	var lastCreatedAt time.Time
+	lastID := ""
+	hasCursor := false
+	for {
+		if isSQLite {
+			type sqliteAPICallLogRow struct {
+				model.ApiCallLog
+				CreatedAtEpoch int64 `gorm:"column:created_at_epoch"`
+			}
+			var rows []sqliteAPICallLogRow
+			query := r.apiCallLogQuery(filter).Table("api_call_logs").Select(
+				"id", "user_id", "channel_id", "task_id", "billing_order_id",
+				"capability", "request_kind", "billable", "model", "status",
+				"status_code", "duration_ms", "input_tokens", "output_tokens",
+				"cached_tokens", "usage_available", "media_count", "video_seconds",
+				"error_code", "error", "created_at", "created_at_epoch",
+			)
+			if hasCursor {
+				query = query.Where("(api_call_logs.created_at_epoch > ? OR (api_call_logs.created_at_epoch = ? AND api_call_logs.id > ?))", lastEpoch, lastEpoch, lastID)
+			}
+			if err := query.Order("api_call_logs.created_at_epoch asc, api_call_logs.id asc").Limit(batchSize).Find(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return nil
+			}
+			batch := make([]model.ApiCallLog, len(rows))
+			for i := range rows {
+				batch[i] = rows[i].ApiCallLog
+			}
+			if err := fn(batch); err != nil {
+				return err
+			}
+			if len(rows) < batchSize {
+				return nil
+			}
+			lastEpoch = rows[len(rows)-1].CreatedAtEpoch
+			lastID = rows[len(rows)-1].ID
+			hasCursor = true
+			continue
+		}
+		var batch []model.ApiCallLog
+		query := r.analyticsAPICallLogsSelect(r.apiCallLogQuery(filter))
+		if hasCursor {
+			query = query.Where("(api_call_logs.created_at > ? OR (api_call_logs.created_at = ? AND api_call_logs.id > ?))", lastCreatedAt, lastCreatedAt, lastID)
+		}
+		if err := query.Order("api_call_logs.created_at asc, api_call_logs.id asc").Limit(batchSize).Find(&batch).Error; err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := fn(batch); err != nil {
+			return err
+		}
+		if len(batch) < batchSize {
+			return nil
+		}
+		lastCreatedAt = batch[len(batch)-1].CreatedAt
+		lastID = batch[len(batch)-1].ID
+		hasCursor = true
+	}
+}
+
+// AnalyticsUsersByIDs fetches only the identity columns needed to label
+// analytics user rows, avoiding loading password hashes or inactive accounts.
+func (r *Repository) AnalyticsUsersByIDs(ids []string) ([]model.User, error) {
+	if len(ids) == 0 {
+		return []model.User{}, nil
+	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	const chunkSize = 500
+	users := make([]model.User, 0, len(unique))
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		var chunk []model.User
+		if err := r.db.Select("id", "username", "display_name").Where("id IN ?", unique[start:end]).Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		users = append(users, chunk...)
+	}
+	return users, nil
+}
+
+type PublicModelAvailabilityDailyRow struct {
+	ChannelID   string
+	Model       string
+	Day         string
+	Total       int
+	Success     int
+	LatestEpoch int64
+}
+
+type PublicModelAvailabilityWindowRow struct {
+	ChannelID   string
+	Model       string
+	Total       int
+	Success     int
+	LatestEpoch int64
+}
+
+type PublicModelAvailabilityRecentRow struct {
+	ChannelID string
+	Model     string
+	Status    model.ApiCallStatus
+}
+
+// PublicModelAvailabilityDailyStats aggregates 7-day create outcomes by
+// (channel_id, model, utc_day) in SQL so /api/models never loads unbounded raw
+// api_call_logs rows into memory.
+func (r *Repository) PublicModelAvailabilityDailyStats(filter PublicModelAvailabilityFilter) ([]PublicModelAvailabilityDailyRow, error) {
+	rows := []PublicModelAvailabilityDailyRow{}
+	if len(filter.ChannelIDs) == 0 || !filter.To.After(filter.From) {
+		return rows, nil
+	}
+	dayExpr := "strftime('%Y-%m-%d', api_call_logs.created_at_epoch, 'unixepoch')"
+	latestExpr := "COALESCE(MAX(api_call_logs.created_at_epoch), 0)"
+	if r.db.Dialector.Name() == "postgres" {
+		dayExpr = "TO_CHAR(api_call_logs.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+		latestExpr = "COALESCE(CAST(FLOOR(EXTRACT(EPOCH FROM MAX(api_call_logs.created_at))) AS BIGINT), 0)"
+	}
+	err := whereTimeRange(r.db.Model(&model.ApiCallLog{}), "api_call_logs.created_at", filter.From, filter.To).
+		Select(
+			"api_call_logs.channel_id AS channel_id, api_call_logs.model AS model, "+
+				dayExpr+" AS day, "+
+				"COUNT(*) AS total, "+
+				"SUM(CASE WHEN api_call_logs.status = ? THEN 1 ELSE 0 END) AS success, "+
+				latestExpr+" AS latest_epoch",
+			model.ApiCallStatusSucceeded,
+		).
+		Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+		Where("api_call_logs.user_id <> ''").
+		Where("api_call_logs.model <> ''").
+		Where("api_call_logs.request_kind = ?", "create").
+		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
+		Group("api_call_logs.channel_id, api_call_logs.model, " + dayExpr).
+		Scan(&rows).Error
+	return rows, err
+}
+
+// PublicModelAvailabilityWindowStats aggregates create outcomes over a rolling
+// window (e.g. last 24 hours) per (channel_id, model) in SQL.
+func (r *Repository) PublicModelAvailabilityWindowStats(filter PublicModelAvailabilityFilter) ([]PublicModelAvailabilityWindowRow, error) {
+	rows := []PublicModelAvailabilityWindowRow{}
+	if len(filter.ChannelIDs) == 0 || !filter.To.After(filter.From) {
+		return rows, nil
+	}
+	latestExpr := "COALESCE(MAX(api_call_logs.created_at_epoch), 0)"
+	if r.db.Dialector.Name() == "postgres" {
+		latestExpr = "COALESCE(CAST(FLOOR(EXTRACT(EPOCH FROM MAX(api_call_logs.created_at))) AS BIGINT), 0)"
+	}
+	err := whereTimeRange(r.db.Model(&model.ApiCallLog{}), "api_call_logs.created_at", filter.From, filter.To).
+		Select(
+			"api_call_logs.channel_id AS channel_id, api_call_logs.model AS model, "+
+				"COUNT(*) AS total, "+
+				"SUM(CASE WHEN api_call_logs.status = ? THEN 1 ELSE 0 END) AS success, "+
+				latestExpr+" AS latest_epoch",
+			model.ApiCallStatusSucceeded,
+		).
+		Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+		Where("api_call_logs.user_id <> ''").
+		Where("api_call_logs.model <> ''").
+		Where("api_call_logs.request_kind = ?", "create").
+		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
+		Group("api_call_logs.channel_id, api_call_logs.model").
+		Scan(&rows).Error
+	return rows, err
+}
+
+// PublicModelAvailabilityRecentResults fetches at most perModel most recent
+// create outcomes for each (channel_id, model) in chronological (oldest-first)
+// order using a SQL window function.
+func (r *Repository) PublicModelAvailabilityRecentResults(filter PublicModelAvailabilityFilter, perModel int) ([]PublicModelAvailabilityRecentRow, error) {
+	rows := []PublicModelAvailabilityRecentRow{}
+	if len(filter.ChannelIDs) == 0 || !filter.To.After(filter.From) || perModel <= 0 {
+		return rows, nil
+	}
+	orderExpr := "api_call_logs.created_at_epoch DESC, api_call_logs.created_at DESC, api_call_logs.id DESC"
+	if r.db.Dialector.Name() == "postgres" {
+		orderExpr = "api_call_logs.created_at DESC, api_call_logs.id DESC"
+	}
+	subquery := whereTimeRange(r.db.Model(&model.ApiCallLog{}), "api_call_logs.created_at", filter.From, filter.To).
+		Select("api_call_logs.channel_id, api_call_logs.model, api_call_logs.status, ROW_NUMBER() OVER (PARTITION BY api_call_logs.channel_id, api_call_logs.model ORDER BY "+orderExpr+") AS rn").
+		Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+		Where("api_call_logs.user_id <> ''").
+		Where("api_call_logs.model <> ''").
+		Where("api_call_logs.request_kind = ?", "create").
+		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed})
+	err := r.db.Table("(?) AS ranked", subquery).
+		Select("channel_id, model, status").
+		Where("rn <= ?", perModel).
+		Order("channel_id ASC, model ASC, rn DESC").
+		Scan(&rows).Error
+	return rows, err
 }
 
 // PublicModelAvailabilityLogs returns the compact, user-facing create
@@ -206,8 +503,8 @@ func (r *Repository) QueryAPICallLogs(filter APICallLogFilter) ([]model.ApiCallL
 		filter.Limit = 50
 	}
 	var total int64
-	// GORM 会把 Distinct 状态保留在同一查询链；计数和分页必须分别构造，避免 PostgreSQL 的 DISTINCT + ORDER BY 冲突。
-	if err := r.filteredAPICallLogQuery(filter).Model(&model.ApiCallLog{}).Distinct("api_call_logs.id").Count(&total).Error; err != nil {
+	// users.id 和 model_channels.id 均为主键，LEFT JOIN 不会产生重复行，直接 COUNT(*) 避免全表去重排序。
+	if err := r.filteredAPICallLogQuery(filter).Model(&model.ApiCallLog{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var logs []model.ApiCallLog
@@ -375,18 +672,109 @@ func visibleAPICallLogQuery(query *gorm.DB) *gorm.DB {
 	return query.Where("api_call_logs.request_kind <> ?", "poll")
 }
 
-func (r *Repository) AsyncMediaAPICallRoot(log model.ApiCallLog) (*model.ApiCallLog, error) {
-	var root model.ApiCallLog
-	query := r.db.Where("capability = ? AND request_kind = ? AND method <> ?", log.Capability, "create", "INTERNAL")
+func (r *Repository) asyncMediaAPICallRootQuery(tx *gorm.DB, log model.ApiCallLog) *gorm.DB {
+	query := tx.Where("capability = ? AND request_kind = ? AND method <> ?", log.Capability, "create", "INTERNAL")
 	if log.TaskID != "" {
 		query = query.Where("task_id = ?", log.TaskID)
 	} else {
 		query = query.Where("user_id = ? AND channel_id = ? AND provider_request_id = ?", log.UserID, log.ChannelID, log.ProviderRequestID)
 	}
-	if err := query.Order("created_at desc").First(&root).Error; err != nil {
+	return query.Order("created_at desc")
+}
+
+func (r *Repository) AsyncMediaAPICallRoot(log model.ApiCallLog) (*model.ApiCallLog, error) {
+	var root model.ApiCallLog
+	if err := r.asyncMediaAPICallRootQuery(r.db, log).First(&root).Error; err != nil {
 		return nil, err
 	}
 	return &root, nil
+}
+
+// MergeAsyncMediaAPICallRoot atomically merges a poll attempt into its create
+// root log under a row write lock so concurrent polls cannot clobber poll_count
+// or revert an already-recorded terminal failure back to succeeded.
+func (r *Repository) MergeAsyncMediaAPICallRoot(log model.ApiCallLog) (bool, error) {
+	merged := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		query := r.asyncMediaAPICallRootQuery(tx, log)
+		if r.Dialect() == "postgres" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var root model.ApiCallLog
+		if err := query.First(&root).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		root.PollCount++
+		if log.ProviderStatus != "" {
+			root.ProviderStatus = log.ProviderStatus
+		}
+		startedAt := root.StartedAt
+		if startedAt.IsZero() {
+			startedAt = root.CreatedAt.Add(-time.Duration(root.DurationMs) * time.Millisecond)
+			root.StartedAt = startedAt
+		}
+		root.DurationMs = max(root.DurationMs, log.CreatedAt.Sub(startedAt).Milliseconds())
+		root.StatusCode = log.StatusCode
+		root.ConcurrencyLimit = log.ConcurrencyLimit
+		if log.Status == model.ApiCallStatusFailed {
+			root.Status = log.Status
+			root.ErrorCode = log.ErrorCode
+			root.Error = log.Error
+		} else {
+			root.Status = model.ApiCallStatusSucceeded
+			root.ErrorCode = ""
+			root.Error = ""
+		}
+		if log.UsageAvailable {
+			root.UsageAvailable = true
+			root.InputTokens = log.InputTokens
+			root.OutputTokens = log.OutputTokens
+			root.CachedTokens = log.CachedTokens
+			root.CacheWriteTokens = log.CacheWriteTokens
+		}
+		if err := tx.Save(&root).Error; err != nil {
+			return err
+		}
+		merged = true
+		return nil
+	})
+	return merged, err
+}
+
+// MarkAPICallRootTerminalFailure atomically records an adapter-confirmed failure
+// on the create root log under a row lock without overwriting existing error details.
+func (r *Repository) MarkAPICallRootTerminalFailure(probe model.ApiCallLog, code, message, providerStatus string) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		query := r.asyncMediaAPICallRootQuery(tx, probe)
+		if r.Dialect() == "postgres" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var root model.ApiCallLog
+		if err := query.First(&root).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		changed := root.Status != model.ApiCallStatusFailed
+		root.Status = model.ApiCallStatusFailed
+		if root.ErrorCode == "" && code != "" {
+			root.ErrorCode, changed = code, true
+		}
+		if root.Error == "" && message != "" {
+			root.Error, changed = message, true
+		}
+		if root.ProviderStatus == "" && providerStatus != "" {
+			root.ProviderStatus, changed = providerStatus, true
+		}
+		if !changed {
+			return nil
+		}
+		return tx.Save(&root).Error
+	})
 }
 
 // VideoAPICallRoot 保留旧调用面的兼容别名。

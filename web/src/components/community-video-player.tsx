@@ -157,6 +157,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
         };
     }, [activeSourceUrl, fallbackToAvailableSource, retryToken]);
 
+    const prevSrcRef = useRef(src);
     useEffect(() => {
         probeControllerRef.current?.abort();
         probeControllerRef.current = null;
@@ -168,6 +169,10 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
         setActiveSourceUrl("");
         setReadySourceUrl("");
         setSelectedMode("auto");
+        setPlaying(false);
+        setCurrentTime(0);
+        setDuration(0);
+        setMenuOpen(false);
         videoAspectRatioRef.current = 16 / 9;
         setVideoAspectRatio(16 / 9);
         setPlayerSize(null);
@@ -204,15 +209,23 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     }, [updatePlayerSize]);
 
     useEffect(() => {
+        const srcChanged = prevSrcRef.current !== src;
+        prevSrcRef.current = src;
+        if (srcChanged) {
+            restoreRef.current = { time: 0, playing: false };
+            setActiveSourceUrl(autoSource.url);
+            return;
+        }
         if (!activeSourceUrl) {
             setActiveSourceUrl(autoSource.url);
             return;
         }
         if (selectedMode !== "auto" || !autoSource.url || autoSource.url === activeSourceUrl) return;
+        // 仅在同一视频内自适应切换清晰度时保留进度；切换了新作品 src 时不继承旧视频进度。
         const video = videoRef.current;
         restoreRef.current = { time: video?.currentTime || 0, playing: Boolean(video && !video.paused && !video.ended) };
         setActiveSourceUrl(autoSource.url);
-    }, [activeSourceUrl, autoSource.url, selectedMode]);
+    }, [activeSourceUrl, autoSource.url, selectedMode, src]);
 
     const probeBandwidth = useCallback(async () => {
         if (probeStartedRef.current || !src) return;

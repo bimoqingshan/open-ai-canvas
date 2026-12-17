@@ -24,8 +24,6 @@ import type { CanvasGenerationBatch, CanvasNodeData, CanvasWorkspaceMode, Storyb
 import type { TaskStatus } from "@/services/api/task-center";
 import { Select } from "@/components/ui/base/select";
 import { GenerationBatchDetails, StoryboardMiniPipeline, batchItemTone, generationBatchItemLabel, generationBatchSummary } from "./canvas-script-node-parts";
-import "./canvas-script-editor.css";
-export { CanvasScriptEditor } from "./canvas-script-editor";
 
 const STORYBOARD_PROMPT_MIN_HEIGHT = 40;
 const STORYBOARD_PROMPT_MAX_HEIGHT = 116;

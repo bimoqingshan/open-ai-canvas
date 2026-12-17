@@ -8,6 +8,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -396,33 +397,133 @@ func (r *Repository) ClaimNextTaskProviderCancellation(owner string, leaseDurati
 	return &task, nil
 }
 
+// TaskTraceIdentity loads only trace_id and request_id for task log correlation,
+// avoiding pulling large prompt/input_json/result_json blobs on every log write.
+func (r *Repository) TaskTraceIdentity(id string) (string, string, error) {
+	var row struct {
+		TraceID   string
+		RequestID string
+	}
+	err := r.db.Model(&model.Task{}).Select("trace_id", "request_id").First(&row, "id = ?", id).Error
+	return row.TraceID, row.RequestID, err
+}
+
+// OwnedTaskIDSet batch-checks which of the provided task IDs belong to userID
+// without fetching full task payloads one by one.
+func (r *Repository) OwnedTaskIDSet(userID string, taskIDs []string) (map[string]struct{}, error) {
+	owned := make(map[string]struct{}, len(taskIDs))
+	if userID == "" || len(taskIDs) == 0 {
+		return owned, nil
+	}
+	var ids []string
+	if err := r.db.Model(&model.Task{}).Where("user_id = ? AND id IN ?", userID, taskIDs).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		owned[id] = struct{}{}
+	}
+	return owned, nil
+}
+
 func (r *Repository) Tasks(userID string, limit int, projectID string, activeOnly bool) ([]model.Task, error) {
 	return r.TasksWithWorkbenchKind(userID, limit, projectID, activeOnly, "")
 }
 
 func (r *Repository) TasksWithWorkbenchKind(userID string, limit int, projectID string, activeOnly bool, workbenchKind string) ([]model.Task, error) {
-	var tasks []model.Task
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	query := r.db.Select("id", "project_id", "type", "workbench_kind", "status", "stage", "media_stage", "media_recovery_json", "progress", "prompt", "operation", "provider", "model", "input_json", "result_json", "error", "billing_order_id", "provider_request_id", "provider_cancel_status", "provider_cancel_error", "provider_cancel_attempts", "provider_cancel_requested_at", "provider_cancelled_at", "provider_cancel_next_check_at", "attempts", "started_at", "completed_at", "created_at", "updated_at", "agent_run_id", "generation_id", "approval_id", "authorized_charge_microcredits", "execution_diagnostic_json", "cancellation_source", "cancellation_actor_id", "cancellation_requested_at").
-		Where("user_id = ?", userID)
+	baseQuery := func() *gorm.DB {
+		q := r.db.Select("id", "project_id", "type", "workbench_kind", "status", "stage", "media_stage", "media_recovery_json", "progress", "prompt", "operation", "provider", "model", "input_json", "result_json", "error", "billing_order_id", "provider_request_id", "provider_cancel_status", "provider_cancel_error", "provider_cancel_attempts", "provider_cancel_requested_at", "provider_cancelled_at", "provider_cancel_next_check_at", "attempts", "started_at", "completed_at", "created_at", "updated_at", "agent_run_id", "generation_id", "approval_id", "authorized_charge_microcredits", "execution_diagnostic_json", "cancellation_source", "cancellation_actor_id", "cancellation_requested_at").
+			Where("user_id = ?", userID)
+		if strings.TrimSpace(projectID) != "" {
+			q = q.Where("project_id = ?", strings.TrimSpace(projectID))
+		}
+		if activeOnly {
+			q = q.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
+		}
+		return q
+	}
+	if workbenchKind == "" {
+		var tasks []model.Task
+		err := baseQuery().Order("created_at desc").Limit(limit).Find(&tasks).Error
+		return tasks, err
+	}
+
+	taskType := "canvas_" + workbenchKind
+	var modern []model.Task
+	if err := baseQuery().
+		Where("workbench_kind = ? AND type = ?", workbenchKind, taskType).
+		Order("created_at desc").Limit(limit).Find(&modern).Error; err != nil {
+		return nil, err
+	}
+
+	// Legacy workbench tasks created before the workbench_kind column existed
+	// have an empty workbench_kind. Scan only lightweight columns first so huge
+	// result_json/media_recovery_json blobs are never transferred for non-matches.
+	legacyMetaQuery := r.db.Model(&model.Task{}).
+		Select("id", "input_json", "created_at").
+		Where("user_id = ? AND COALESCE(workbench_kind, '') = '' AND type = ?", userID, taskType).
+		Where("input_json LIKE ? AND input_json LIKE ?", `%"workbench"%`, `%"workbenchKind"%`)
 	if strings.TrimSpace(projectID) != "" {
-		query = query.Where("project_id = ?", strings.TrimSpace(projectID))
+		legacyMetaQuery = legacyMetaQuery.Where("project_id = ?", strings.TrimSpace(projectID))
 	}
 	if activeOnly {
-		query = query.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
+		legacyMetaQuery = legacyMetaQuery.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
 	}
-	if workbenchKind != "" {
-		taskType := "canvas_" + workbenchKind
-		if r.db.Dialector.Name() == "postgres" {
-			query = query.Where("(workbench_kind = ? AND type = ?) OR (type = ? AND input_json::jsonb -> 'metadata' ->> 'source' = ? AND input_json::jsonb -> 'metadata' ->> 'workbenchKind' = ?)", workbenchKind, taskType, taskType, "workbench", workbenchKind)
-		} else {
-			query = query.Where("(workbench_kind = ? AND type = ?) OR (type = ? AND json_extract(input_json, '$.metadata.source') = ? AND json_extract(input_json, '$.metadata.workbenchKind') = ?)", workbenchKind, taskType, taskType, "workbench", workbenchKind)
+	if len(modern) >= limit {
+		legacyMetaQuery = legacyMetaQuery.Where("created_at >= ?", modern[len(modern)-1].CreatedAt)
+	}
+	var legacyCandidates []struct {
+		ID        string
+		InputJSON string
+		CreatedAt time.Time
+	}
+	if err := legacyMetaQuery.Order("created_at desc").Limit(limit * 4).Scan(&legacyCandidates).Error; err != nil {
+		return nil, err
+	}
+	if len(legacyCandidates) == 0 {
+		return modern, nil
+	}
+	matchedIDs := make([]string, 0, len(legacyCandidates))
+	for _, candidate := range legacyCandidates {
+		if matchesLegacyWorkbenchTaskInput(candidate.InputJSON, workbenchKind) {
+			matchedIDs = append(matchedIDs, candidate.ID)
 		}
 	}
-	err := query.Order("created_at desc").Limit(limit).Find(&tasks).Error
-	return tasks, err
+	if len(matchedIDs) == 0 {
+		return modern, nil
+	}
+	var matchedLegacy []model.Task
+	if err := baseQuery().Where("id IN ?", matchedIDs).Find(&matchedLegacy).Error; err != nil {
+		return nil, err
+	}
+	merged := make([]model.Task, 0, len(modern)+len(matchedLegacy))
+	merged = append(merged, modern...)
+	merged = append(merged, matchedLegacy...)
+	sort.SliceStable(merged, func(i, j int) bool {
+		return merged[i].CreatedAt.After(merged[j].CreatedAt)
+	})
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged, nil
+}
+
+func matchesLegacyWorkbenchTaskInput(inputJSON, workbenchKind string) bool {
+	if strings.TrimSpace(inputJSON) == "" {
+		return false
+	}
+	var payload struct {
+		Metadata struct {
+			Source        string `json:"source"`
+			WorkbenchKind string `json:"workbenchKind"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(inputJSON), &payload); err != nil {
+		return false
+	}
+	return payload.Metadata.Source == "workbench" && payload.Metadata.WorkbenchKind == workbenchKind
 }
 
 // SuccessfulWorkflowTasksForProject 返回需要补偿工作流产物的成功任务。

@@ -164,8 +164,9 @@ func (p *ZhiFuFMProvider) CreateOrder(ctx context.Context, config Config, reques
 func (p *ZhiFuFMProvider) QueryOrder(ctx context.Context, config Config, request QueryRequest) (Result, error) {
 	return Result{
 		MerchantOrderNo: request.MerchantOrderNo,
+		ProviderStatus:  "UNSUPPORTED",
 		Currency:        "CNY",
-	}, nil
+	}, &ProviderError{Code: "zhifufm_query_unsupported", Message: "支付FM未提供远端查单接口，请等待支付异步通知"}
 }
 
 func (p *ZhiFuFMProvider) CloseOrder(ctx context.Context, config Config, request CloseRequest) (Result, error) {
@@ -211,6 +212,9 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 	}
 
 	paid := state == "1"
+	if paid && platformOrderNo == "" {
+		return Notification{}, errors.New("支付FM异步通知缺少平台订单号")
+	}
 	paidAt := time.Now()
 	if payTimeStr := strings.TrimSpace(params.Get("payTime")); payTimeStr != "" {
 		if t, err := time.ParseInLocation("2006-01-02 15:04:05", payTimeStr, time.Local); err == nil {

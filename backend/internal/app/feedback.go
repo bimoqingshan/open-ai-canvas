@@ -65,6 +65,9 @@ func (s *Service) SubmitFeedback(actor *model.User, req SubmitFeedbackRequest) (
 	}
 
 	contact := strings.TrimSpace(req.Contact)
+	if len([]rune(contact)) > 200 {
+		return nil, kernel.BadAuthRequest("联系方式不能超过 200 个字符")
+	}
 	if contact == "" {
 		if actor.Email != "" {
 			contact = actor.Email
@@ -74,19 +77,44 @@ func (s *Service) SubmitFeedback(actor *model.User, req SubmitFeedbackRequest) (
 	}
 
 	attachments := strings.TrimSpace(req.Attachments)
+	if len(attachments) > 16<<10 {
+		return nil, kernel.BadAuthRequest("反馈附件信息超过大小限制")
+	}
 	if attachments == "" {
 		attachments = "[]"
 	} else {
-		// 校验 JSON 合法性
+		// 校验 JSON 合法性及条目上限，并重新规范化序列化避免携带冗余大字段。
 		var items []model.FeedbackAttachment
 		if err := json.Unmarshal([]byte(attachments), &items); err != nil {
 			attachments = "[]"
+		} else {
+			if len(items) > 10 {
+				return nil, kernel.BadAuthRequest("单条反馈最多附带 10 个附件")
+			}
+			for i := range items {
+				items[i].ID = truncateRunes(strings.TrimSpace(items[i].ID), 128)
+				items[i].Name = truncateRunes(strings.TrimSpace(items[i].Name), 255)
+				items[i].Type = truncateRunes(strings.TrimSpace(items[i].Type), 32)
+				items[i].URL = truncateRunes(strings.TrimSpace(items[i].URL), 1024)
+				items[i].MimeType = truncateRunes(strings.TrimSpace(items[i].MimeType), 128)
+			}
+			normalized, err := json.Marshal(items)
+			if err != nil {
+				attachments = "[]"
+			} else {
+				attachments = string(normalized)
+			}
 		}
 	}
 
 	env := strings.TrimSpace(req.Environment)
+	if len(env) > 16<<10 {
+		return nil, kernel.BadAuthRequest("反馈环境信息超过大小限制")
+	}
 	if env == "" {
 		env = "{}"
+	} else if !json.Valid([]byte(env)) {
+		return nil, kernel.BadAuthRequest("反馈环境信息必须是合法 JSON")
 	}
 
 	now := time.Now().UTC()

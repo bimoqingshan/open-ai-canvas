@@ -4,7 +4,21 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+
+	"gorm.io/gorm"
 )
+
+func revokeAllExternalAccessTokensTx(tx *gorm.DB, userIDs []string, now time.Time) error {
+	if tx == nil || len(userIDs) == 0 {
+		return nil
+	}
+	if !tx.Migrator().HasTable(&model.ExternalAccessToken{}) {
+		return nil
+	}
+	return tx.Model(&model.ExternalAccessToken{}).
+		Where("user_id IN ? AND revoked_at IS NULL", userIDs).
+		Updates(map[string]any{"revoked_at": now, "updated_at": now}).Error
+}
 
 func (r *Repository) ListExternalAccessTokens(userID string) ([]model.ExternalAccessToken, error) {
 	var items []model.ExternalAccessToken

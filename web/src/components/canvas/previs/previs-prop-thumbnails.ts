@@ -11,7 +11,9 @@ import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial, previ
 let thumbnails: Map<string, string> | null = null;
 let pending: Promise<Map<string, string>> | null = null;
 
-function renderThumbnails(): Map<string, string> {
+const THUMBNAIL_BATCH_SIZE = 2;
+
+async function renderThumbnails(): Promise<Map<string, string>> {
     const result = new Map<string, string>();
     const canvas = document.createElement("canvas");
     const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -27,20 +29,31 @@ function renderThumbnails(): Map<string, string> {
         sun.position.set(4, 8, 5);
         scene.add(sun);
         const camera = new PerspectiveCamera(28, 176 / 132, 0.05, 5000);
-        for (const prop of PREVIS_PROP_CATALOG) {
+        const centerVec = new Vector3();
+        const sizeVec = new Vector3();
+        const direction = new Vector3(1, 0.75, 1.25).normalize();
+        const offsetVec = new Vector3();
+        for (let index = 0; index < PREVIS_PROP_CATALOG.length; index += 1) {
+            const prop = PREVIS_PROP_CATALOG[index];
             const parts = buildPrevisPropParts(prop.id, 0);
             const meshes = parts.map((part) => new Mesh(part.geometry, previsPropMaterial(part.key, defaultPrevisPropColor(prop.id))));
             meshes.forEach((mesh) => scene.add(mesh));
             const bounds = previsPropPartsBounds(parts);
             bounds.min.y = Math.max(bounds.min.y, 0);
-            const center = bounds.getCenter(new Vector3());
-            const radius = Math.max(0.3, bounds.getSize(new Vector3()).length() / 2);
-            const direction = new Vector3(1, 0.75, 1.25).normalize();
-            camera.position.copy(center).add(direction.multiplyScalar((radius / Math.sin((camera.fov * Math.PI) / 360)) * 0.92));
+            const center = bounds.getCenter(centerVec);
+            const radius = Math.max(0.3, bounds.getSize(sizeVec).length() / 2);
+            offsetVec.copy(direction).multiplyScalar((radius / Math.sin((camera.fov * Math.PI) / 360)) * 0.92);
+            camera.position.copy(center).add(offsetVec);
             camera.lookAt(center);
             renderer.render(scene, camera);
             result.set(prop.id, canvas.toDataURL("image/png"));
             meshes.forEach((mesh) => scene.remove(mesh));
+            // 分片让出主线程，避免 20 个道具一次性同步渲染卡住弹窗首帧交互。
+            if ((index + 1) % THUMBNAIL_BATCH_SIZE === 0 && index + 1 < PREVIS_PROP_CATALOG.length) {
+                await new Promise<void>((resolve) => {
+                    window.setTimeout(resolve, 0);
+                });
+            }
         }
     } finally {
         renderer.dispose();
@@ -55,15 +68,18 @@ export function usePrevisPropThumbnails(enabled: boolean) {
         if (!enabled || thumbnails) return;
         let alive = true;
         pending ??= new Promise((resolve, reject) => {
-            // 让弹窗先完成首帧，再做一次性渲染。
+            // 让弹窗先完成首帧，再分片异步渲染。
             window.setTimeout(() => {
-                try {
-                    thumbnails = renderThumbnails();
-                    resolve(thumbnails);
-                } catch (error) {
-                    pending = null;
-                    reject(error);
-                }
+                renderThumbnails().then(
+                    (map) => {
+                        thumbnails = map;
+                        resolve(map);
+                    },
+                    (error) => {
+                        pending = null;
+                        reject(error);
+                    },
+                );
             }, 60);
         });
         pending.then(

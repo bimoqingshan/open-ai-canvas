@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,5 +129,169 @@ if (!response.ok) {
 	}
 	if status.Limit != 16 {
 		t.Fatalf("limit = %d, want 16", status.Limit)
+	}
+}
+
+func TestRemoteClientBypassesHTTPProxyAndRefusesRedirects(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		http.Error(w, "proxy must not be used", http.StatusTeapot)
+	}))
+	defer proxy.Close()
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+
+	var redirectHits atomic.Int32
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	var directHits atomic.Int32
+	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		switch r.URL.Path {
+		case "/healthz":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"active":0,"limit":4,"sessionCap":8,"queued":0}`))
+		case "/v1/limit":
+			http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+		case "/v1/runs":
+			http.Redirect(w, r, redirectTarget.URL, http.StatusTemporaryRedirect)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer agentServer.Close()
+
+	token := strings.Repeat("cd", 16)
+	ctx := context.Background()
+
+	status, err := Inspect(ctx, agentServer.URL)
+	if err != nil {
+		t.Fatalf("Inspect failed: %v", err)
+	}
+	if !status.OK || status.Limit != 4 {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+
+	if err := SetLimit(ctx, agentServer.URL, token, 2); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Fatalf("SetLimit redirect err = %v, want HTTP 302", err)
+	}
+
+	noop := func(context.Context, map[string]json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil }
+	bridge := agentruntime.Bridge{Model: noop, Tool: noop, Event: noop}
+	if err := Run(ctx, agentServer.URL, token, "127.0.0.1", agentruntime.ProcessRequest{Model: map[string]any{"id": "m"}}, bridge); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Fatalf("Run redirect err = %v, want HTTP 307", err)
+	}
+
+	if proxyHits.Load() != 0 {
+		t.Fatalf("remoteClient routed %d request(s) through HTTP_PROXY", proxyHits.Load())
+	}
+	if redirectHits.Load() != 0 {
+		t.Fatalf("remoteClient followed %d redirect(s)", redirectHits.Load())
+	}
+	if directHits.Load() != 3 {
+		t.Fatalf("directHits = %d, want 3", directHits.Load())
+	}
+}
+
+func TestRemoteRunRejectsPayloadOver32MiB(t *testing.T) {
+	var hits atomic.Int32
+	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer agentServer.Close()
+
+	token := strings.Repeat("ef", 16)
+	noop := func(context.Context, map[string]json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil }
+	bridge := agentruntime.Bridge{Model: noop, Tool: noop, Event: noop}
+
+	err := Run(context.Background(), agentServer.URL, token, "127.0.0.1", agentruntime.ProcessRequest{
+		Prompt: strings.Repeat("a", maxRemoteRequestBytes+1),
+		Model:  map[string]any{"id": "m"},
+	}, bridge)
+	if err == nil || !strings.Contains(err.Error(), "32 MiB") {
+		t.Fatalf("oversized request err = %v, want 32 MiB limit error", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("oversized request still hit remote server %d time(s)", hits.Load())
+	}
+}
+
+func TestRemoteRunCancelsBridgeContextOnRunCancellation(t *testing.T) {
+	toolEntered := make(chan struct{})
+	toolCancelled := make(chan error, 1)
+
+	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req agentruntime.ProcessRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		bridgeReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, req.BridgeURL+"/tool", strings.NewReader(`{"name":"slow"}`))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		bridgeReq.Header.Set("Authorization", "Bearer "+req.BridgeToken)
+		resp, err := http.DefaultClient.Do(bridgeReq)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer agentServer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	noop := func(context.Context, map[string]json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil }
+	bridge := agentruntime.Bridge{
+		Model: noop,
+		Event: noop,
+		Tool: func(callCtx context.Context, _ map[string]json.RawMessage) (any, error) {
+			close(toolEntered)
+			<-callCtx.Done()
+			toolCancelled <- callCtx.Err()
+			return nil, callCtx.Err()
+		},
+	}
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- Run(ctx, agentServer.URL, strings.Repeat("12", 16), "127.0.0.1", agentruntime.ProcessRequest{
+			Model: map[string]any{"id": "m"},
+		}, bridge)
+	}()
+
+	select {
+	case <-toolEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("remote agent did not invoke Go bridge /tool")
+	}
+
+	cancel()
+
+	select {
+	case err := <-toolCancelled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("bridge tool ctx err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight Go bridge handler did not cancel when remote Run ctx cancelled")
+	}
+
+	select {
+	case err := <-runDone:
+		if err == nil {
+			t.Fatal("cancelled remote Run unexpectedly succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("remote Run did not exit after cancellation")
 	}
 }

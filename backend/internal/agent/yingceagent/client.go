@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,8 @@ import (
 
 	agentruntime "yingce/backend/internal/agent/runtime"
 )
+
+const maxRemoteRequestBytes = 32 << 20
 
 type Status struct {
 	OK         bool `json:"ok"`
@@ -95,7 +98,7 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	if listenAddr == "" {
 		listenAddr = "0.0.0.0:0"
 	}
-	server, err := agentruntime.StartBridge(listenAddr, bridgeHost, bridge)
+	server, err := agentruntime.StartBridgeContext(ctx, listenAddr, bridgeHost, bridge)
 	if err != nil {
 		return err
 	}
@@ -105,6 +108,9 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode remote Agent request: %w", err)
+	}
+	if len(payload) > maxRemoteRequestBytes {
+		return errors.New("agent runtime request exceeds 32 MiB")
 	}
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/runs", bytes.NewReader(payload))
 	if err != nil {
@@ -125,8 +131,13 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 }
 
 var remoteClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		// Internal backend -> yingce-agent calls carry bearer tokens and must never
+		// route through an outbound HTTP_PROXY.
+		Proxy: nil,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,

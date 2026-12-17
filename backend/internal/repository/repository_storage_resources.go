@@ -161,6 +161,18 @@ func (r *Repository) UserStoredFileBytes(userID string) (int64, error) {
 	return total, err
 }
 
+func (r *Repository) UserPendingUploadReservationBytes(userID string) (int64, error) {
+	if strings.TrimSpace(userID) == "" || !hasTableCached(r.db, &model.UploadReservation{}) {
+		return 0, nil
+	}
+	var pending int64
+	err := r.db.Model(&model.UploadReservation{}).
+		Select("COALESCE(SUM(size), 0)").
+		Where("user_id = ? AND expires_at > ?", userID, time.Now()).
+		Scan(&pending).Error
+	return pending, err
+}
+
 func (r *Repository) DailyUploadBytes(userID string, day string) (int64, error) {
 	var total int64
 	err := r.db.Model(&model.UserDailyUploadUsage{}).Select("COALESCE(bytes, 0)").Where("user_id = ? AND day = ?", userID, day).Scan(&total).Error
@@ -193,6 +205,12 @@ func (r *Repository) SaveResource(resource *model.Resource) error {
 
 // SaveResourcePlayback 仅保存播放判定与转码结果，不覆盖并行生成的缩略图或资源元数据。
 func (r *Repository) SaveResourcePlayback(resource *model.Resource) error {
+	return r.SaveResourcePlaybackOwned(resource, "")
+}
+
+// SaveResourcePlaybackOwned 在传入 owner 时按 playback_lease_owner 做 fencing 校验，
+// 防止租约过期后的旧转码协程覆盖新接管实例的状态或清空其租约。
+func (r *Repository) SaveResourcePlaybackOwned(resource *model.Resource, owner string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var current model.Resource
 		if err := tx.First(&current, "id = ? AND user_id = ?", resource.ID, resource.UserID).Error; err != nil {
@@ -201,15 +219,47 @@ func (r *Repository) SaveResourcePlayback(resource *model.Resource) error {
 		if ResourceObjectIdentity(&current) != ResourceObjectIdentity(resource) {
 			return ErrResourceObjectUnavailable
 		}
+		if owner != "" && current.PlaybackLeaseOwner != owner {
+			return ErrResourceObjectUnavailable
+		}
 		if current.ObjectID != "" {
 			if err := lockReadyResourceObject(tx, current.ObjectID); err != nil {
 				return err
 			}
-			if err := tx.Model(&model.ResourceObject{}).Where("id = ?", current.ObjectID).Updates(map[string]any{"playback_status": resource.PlaybackStatus, "playback_object_key": resource.PlaybackObjectKey}).Error; err != nil {
-				return err
+			objUpdates := map[string]any{"playback_status": resource.PlaybackStatus, "playback_object_key": resource.PlaybackObjectKey}
+			if resource.PlaybackStatus != model.PlaybackStatusProcessing {
+				objUpdates["playback_lease_owner"] = ""
+				objUpdates["playback_lease_expires_at"] = nil
+			}
+			objQ := tx.Model(&model.ResourceObject{}).Where("id = ?", current.ObjectID)
+			if owner != "" {
+				objQ = objQ.Where("playback_lease_owner = ?", owner)
+			}
+			objRes := objQ.Updates(objUpdates)
+			if objRes.Error != nil {
+				return objRes.Error
+			}
+			if owner != "" && objRes.RowsAffected == 0 {
+				return ErrResourceObjectUnavailable
 			}
 		}
-		return tx.Model(&current).Updates(map[string]any{"playback_status": resource.PlaybackStatus, "playback_object_key": resource.PlaybackObjectKey, "playback_error": resource.PlaybackError}).Error
+		resUpdates := map[string]any{"playback_status": resource.PlaybackStatus, "playback_object_key": resource.PlaybackObjectKey, "playback_error": resource.PlaybackError}
+		if resource.PlaybackStatus != model.PlaybackStatusProcessing {
+			resUpdates["playback_lease_owner"] = ""
+			resUpdates["playback_lease_expires_at"] = nil
+		}
+		resQ := tx.Model(&model.Resource{}).Where("id = ? AND user_id = ?", current.ID, current.UserID)
+		if owner != "" {
+			resQ = resQ.Where("playback_lease_owner = ?", owner)
+		}
+		res := resQ.Updates(resUpdates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if owner != "" && res.RowsAffected == 0 {
+			return ErrResourceObjectUnavailable
+		}
+		return nil
 	})
 }
 
@@ -397,10 +447,12 @@ func (r *Repository) localVideosWithPlaybackStatus(status string, limit int) ([]
 	return resources, nil
 }
 
-// ClaimPlaybackTranscode 原子地把待判定（空/none）视频置为 processing，返回是否抢占成功。
-// 多实例或多 goroutine 并发转同一资源时仅一个能成功置位，其余返回 false 直接放弃，
-// 避免重复转码同一份文件。
+// ClaimPlaybackTranscode 原子地把待判定（空/none）或租约已过期的视频置为 processing，返回是否抢占成功。
 func (r *Repository) ClaimPlaybackTranscode(id string) (bool, error) {
+	return r.ClaimPlaybackTranscodeWithLease(id, "", 20*time.Minute)
+}
+
+func (r *Repository) ClaimPlaybackTranscodeWithLease(id, owner string, ttl time.Duration) (bool, error) {
 	resource, err := r.Resource(id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -408,10 +460,22 @@ func (r *Repository) ClaimPlaybackTranscode(id string) (bool, error) {
 		}
 		return false, err
 	}
+	now := time.Now()
+	if ttl <= 0 {
+		ttl = 20 * time.Minute
+	}
+	expiresAt := now.Add(ttl)
 	if resource.ObjectID != "" {
 		claimed := false
 		err := r.db.Transaction(func(tx *gorm.DB) error {
-			result := tx.Model(&model.ResourceObject{}).Where("id = ? AND status = ? AND (playback_status IS NULL OR playback_status IN ?)", resource.ObjectID, "ready", []string{"", model.PlaybackStatusNone}).Update("playback_status", model.PlaybackStatusProcessing)
+			result := tx.Model(&model.ResourceObject{}).
+				Where("id = ? AND status = ? AND (playback_status IS NULL OR playback_status IN ? OR (playback_status = ? AND playback_lease_expires_at IS NOT NULL AND playback_lease_expires_at <= ?))",
+					resource.ObjectID, "ready", []string{"", model.PlaybackStatusNone}, model.PlaybackStatusProcessing, now).
+				Updates(map[string]any{
+					"playback_status":           model.PlaybackStatusProcessing,
+					"playback_lease_owner":      owner,
+					"playback_lease_expires_at": expiresAt,
+				})
 			if result.Error != nil {
 				return result.Error
 			}
@@ -419,31 +483,109 @@ func (r *Repository) ClaimPlaybackTranscode(id string) (bool, error) {
 			if !claimed {
 				return nil
 			}
-			return tx.Model(&model.Resource{}).Where("id = ? AND object_id = ?", id, resource.ObjectID).Updates(map[string]any{"playback_status": model.PlaybackStatusProcessing, "playback_error": ""}).Error
+			return tx.Model(&model.Resource{}).Where("id = ? AND object_id = ?", id, resource.ObjectID).Updates(map[string]any{
+				"playback_status":           model.PlaybackStatusProcessing,
+				"playback_error":            "",
+				"playback_lease_owner":      owner,
+				"playback_lease_expires_at": expiresAt,
+			}).Error
 		})
 		return claimed, err
 	}
 	res := r.db.Model(&model.Resource{}).
-		Where("id = ? AND (playback_status = ? OR playback_status IS NULL OR playback_status = ?)",
-			id, "", model.PlaybackStatusNone).
-		Updates(map[string]any{"playback_status": model.PlaybackStatusProcessing, "playback_error": ""})
+		Where("id = ? AND (playback_status = ? OR playback_status IS NULL OR playback_status = ? OR (playback_status = ? AND playback_lease_expires_at IS NOT NULL AND playback_lease_expires_at <= ?))",
+			id, "", model.PlaybackStatusNone, model.PlaybackStatusProcessing, now).
+		Updates(map[string]any{
+			"playback_status":           model.PlaybackStatusProcessing,
+			"playback_error":            "",
+			"playback_lease_owner":      owner,
+			"playback_lease_expires_at": expiresAt,
+		})
 	if res.Error != nil {
 		return false, res.Error
 	}
 	return res.RowsAffected > 0, nil
 }
 
-// ResetStuckPlaybackTranscodes 服务重启时把卡在 processing 的转码记录重置回待判定
-// （进程崩溃后转码 goroutine 随进程消亡，状态永远停在 processing）。
+func (r *Repository) RenewPlaybackTranscodeLease(id, owner string, ttl time.Duration) error {
+	if id == "" || owner == "" {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = 20 * time.Minute
+	}
+	expiresAt := time.Now().Add(ttl)
+	resource, err := r.Resource(id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrResourceObjectUnavailable
+		}
+		return err
+	}
+	if resource.ObjectID != "" && hasTableCached(r.db, &model.ResourceObject{}) {
+		objRes := r.db.Model(&model.ResourceObject{}).
+			Where("id = ? AND playback_status = ? AND playback_lease_owner = ?", resource.ObjectID, model.PlaybackStatusProcessing, owner).
+			Update("playback_lease_expires_at", expiresAt)
+		if objRes.Error != nil {
+			return objRes.Error
+		}
+		if objRes.RowsAffected == 0 {
+			return ErrResourceObjectUnavailable
+		}
+	}
+	res := r.db.Model(&model.Resource{}).
+		Where("id = ? AND playback_status = ? AND playback_lease_owner = ?", id, model.PlaybackStatusProcessing, owner).
+		Update("playback_lease_expires_at", expiresAt)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrResourceObjectUnavailable
+	}
+	return nil
+}
+
+func (r *Repository) ReleasePlaybackTranscodeLease(id, owner string) error {
+	if id == "" {
+		return nil
+	}
+	resource, err := r.Resource(id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	var objErr error
+	if resource.ObjectID != "" && hasTableCached(r.db, &model.ResourceObject{}) {
+		q := r.db.Model(&model.ResourceObject{}).Where("id = ? AND playback_status = ?", resource.ObjectID, model.PlaybackStatusProcessing)
+		if owner != "" {
+			q = q.Where("playback_lease_owner = ?", owner)
+		}
+		objErr = q.Updates(map[string]any{"playback_status": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error
+	}
+	q := r.db.Model(&model.Resource{}).Where("id = ? AND playback_status = ?", id, model.PlaybackStatusProcessing)
+	if owner != "" {
+		q = q.Where("playback_lease_owner = ?", owner)
+	}
+	resErr := q.Updates(map[string]any{"playback_status": "", "playback_error": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error
+	return errors.Join(objErr, resErr)
+}
+
+// ResetStuckPlaybackTranscodes 仅回收无租约或租约已过期的 processing 转码记录，
+// 避免多实例滚动重启时把其他存活实例正在转码的任务误重置引发重复转码与文件覆盖。
 func (r *Repository) ResetStuckPlaybackTranscodes() error {
+	now := time.Now()
 	if hasTableCached(r.db, &model.ResourceObject{}) {
-		if err := r.db.Model(&model.ResourceObject{}).Where("status = ? AND playback_status = ?", "ready", model.PlaybackStatusProcessing).Update("playback_status", "").Error; err != nil {
+		if err := r.db.Model(&model.ResourceObject{}).
+			Where("status = ? AND playback_status = ? AND (playback_lease_expires_at IS NULL OR playback_lease_expires_at <= ?)", "ready", model.PlaybackStatusProcessing, now).
+			Updates(map[string]any{"playback_status": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error; err != nil {
 			return err
 		}
 	}
 	return r.db.Model(&model.Resource{}).
-		Where("playback_status = ?", model.PlaybackStatusProcessing).
-		Updates(map[string]any{"playback_status": "", "playback_error": ""}).Error
+		Where("playback_status = ? AND (playback_lease_expires_at IS NULL OR playback_lease_expires_at <= ?)", model.PlaybackStatusProcessing, now).
+		Updates(map[string]any{"playback_status": "", "playback_error": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error
 }
 
 func (r *Repository) HasActiveResourceForObjectKey(provider, endpoint, bucket, objectKey string) (bool, error) {

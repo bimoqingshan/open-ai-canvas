@@ -1,9 +1,13 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { resilientPreload } from "../build/resilient-preload";
-import { PageResourceError, prioritizeModuleLoad, warmPreloadResources, withModuleLoadPriority } from "../src/lib/module-preload";
+import { PageResourceError, prioritizeModuleLoad, resetWarmedPreloadUrlsForTest, warmPreloadResources, withModuleLoadPriority } from "../src/lib/module-preload";
+
+beforeEach(() => {
+    resetWarmedPreloadUrlsForTest();
+});
 
 test("有效的资源下载不受前端总时限中止", async () => {
     const original = globalThis.fetch;
@@ -18,7 +22,7 @@ test("有效的资源下载不受前端总时限中止", async () => {
     }
 });
 
-test("预热合并并发请求，最多四路下载，503 重试后完成正文读取", async () => {
+test("预热合并并发请求，最多十六路下载，503 重试后完成正文读取，且已预热 URL 不重复抓取", async () => {
     const original = globalThis.fetch;
     let active = 0;
     let peak = 0;
@@ -35,11 +39,65 @@ test("预热合并并发请求，最多四路下载，503 重试后完成正文�
         return new Response("export default 1", { headers: { "Content-Type": "application/javascript" } });
     }) as typeof fetch;
     try {
-        const urls = Array.from({ length: 8 }, (_, i) => `https://assets.example/${i}.js`);
+        const urls = Array.from({ length: 24 }, (_, i) => `https://assets.example/${i}.js`);
         await Promise.all([warmPreloadResources(urls), warmPreloadResources(urls)]);
-        expect(peak).toBeLessThanOrEqual(4);
+        expect(peak).toBeLessThanOrEqual(16);
+        expect(peak).toBeGreaterThan(4);
         expect(attempts.get(urls[0])).toBe(2);
-        expect([...attempts.values()].reduce((a, b) => a + b)).toBe(9);
+        expect([...attempts.values()].reduce((a, b) => a + b)).toBe(25);
+
+        // Subsequent route transitions skip already-warmed URLs without calling fetch again.
+        await warmPreloadResources(urls);
+        expect([...attempts.values()].reduce((a, b) => a + b)).toBe(25);
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test("通过 ReadableStream reader 消费响应体，body 缺失时回退 arrayBuffer", async () => {
+    const original = globalThis.fetch;
+    let readerReads = 0;
+    let readerReleased = false;
+    let arrayBufferCalls = 0;
+    globalThis.fetch = (async (input) => {
+        const url = String(input);
+        if (url.endsWith("/stream.js")) {
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ "Content-Type": "application/javascript" }),
+                body: {
+                    getReader: () => ({
+                        read: async () => {
+                            readerReads += 1;
+                            return readerReads === 1 ? { done: false, value: new Uint8Array([1, 2, 3]) } : { done: true, value: undefined };
+                        },
+                        releaseLock: () => {
+                            readerReleased = true;
+                        },
+                    }),
+                },
+                arrayBuffer: async () => {
+                    throw new Error("should not call arrayBuffer when body stream is present");
+                },
+            } as unknown as Response;
+        }
+        return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "Content-Type": "application/javascript" }),
+            body: null,
+            arrayBuffer: async () => {
+                arrayBufferCalls += 1;
+                return new ArrayBuffer(0);
+            },
+        } as unknown as Response;
+    }) as typeof fetch;
+    try {
+        await warmPreloadResources(["https://assets.example/stream.js", "https://assets.example/fallback.js"]);
+        expect(readerReads).toBe(2);
+        expect(readerReleased).toBe(true);
+        expect(arrayBufferCalls).toBe(1);
     } finally {
         globalThis.fetch = original;
     }
@@ -62,30 +120,29 @@ test("404 与 HTML 响应立即失败，失败请求不会永久缓存", async (
     }
 });
 
-test("后台最多三路，打开预取中的页面时提升排队资源优先级且复用请求", async () => {
+test("后台最多四路，打开预取中的页面时提升排队资源优先级且复用请求", async () => {
     const original = globalThis.fetch;
     const downloads = new Map<string, () => void>();
     globalThis.fetch = ((input) =>
         new Promise<Response>((resolve) => {
             downloads.set(String(input), () => resolve(new Response("export default 1", { headers: { "Content-Type": "application/javascript" } })));
         })) as typeof fetch;
-    const files = Array.from({ length: 6 }, (_, index) => `https://assets.example/priority-${index}.js`);
+    const files = Array.from({ length: 8 }, (_, index) => `https://assets.example/priority-${index}.js`);
     try {
-        const first = withModuleLoadPriority({ foreground: false }, () => warmPreloadResources(files.slice(0, 4)));
+        const first = withModuleLoadPriority({ foreground: false }, () => warmPreloadResources(files.slice(0, 6)));
         const priority = { foreground: false };
-        const second = withModuleLoadPriority(priority, () => warmPreloadResources([files[0], files[4]]));
-        expect([...downloads.keys()]).toEqual(files.slice(0, 3));
+        const second = withModuleLoadPriority(priority, () => warmPreloadResources([files[0], files[6]]));
+        expect([...downloads.keys()]).toEqual(files.slice(0, 4));
         prioritizeModuleLoad(priority);
-        expect([...downloads.keys()]).toEqual([files[0], files[1], files[2], files[4]]);
-        const foreground = warmPreloadResources([files[5]]);
-        expect(downloads.size).toBe(4);
-        downloads.get(files[4])!();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(downloads.has(files[5])).toBe(true);
-        expect(downloads.has(files[3])).toBe(false);
+        // Promoting priority moves files[0] to foreground (freeing 1 background slot) and prioritizes files[6] ahead of queued background files[4].
+        expect([...downloads.keys()]).toEqual([files[0], files[1], files[2], files[3], files[6], files[4]]);
+        expect(downloads.has(files[5])).toBe(false);
+        const foreground = warmPreloadResources([files[7]]);
+        expect(downloads.has(files[7])).toBe(true);
+        expect(downloads.has(files[5])).toBe(false);
         for (const finish of downloads.values()) finish();
         await new Promise((resolve) => setTimeout(resolve, 0));
-        downloads.get(files[3])!();
+        downloads.get(files[5])!();
         await Promise.all([first, second, foreground]);
     } finally {
         globalThis.fetch = original;

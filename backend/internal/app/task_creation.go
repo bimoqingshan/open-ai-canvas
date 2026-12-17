@@ -30,11 +30,16 @@ type taskAdmission struct {
 // 这是常规模型生成任务的写入口：客户端只提交创作意图，模型、渠道、协议和计价信息必须由服务端目录重新解析，
 // 以保证“可展示的模型”与“实际执行及扣费的模型”来自同一份有效配置。
 func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task, error) {
-	if req.admission == nil && (strings.HasPrefix(req.Operation, "cloud_agent") || req.Input["cloudAgent"] != nil) {
+	req.Operation = strings.TrimSpace(req.Operation)
+	if req.admission == nil && (strings.HasPrefix(strings.ToLower(req.Operation), "cloud_agent") || req.Input["cloudAgent"] != nil) {
 		return nil, BadAuthRequest("Agent 任务必须通过 Agent 接口创建")
 	}
 	if s.IsDraining() {
 		return nil, &AppError{Status: 503, Code: 503, Message: "服务正在维护，暂不接受新的生成任务", Retryable: true}
+	}
+	ownerKey := strings.TrimSpace(req.ownerKey)
+	if ownerKey == "" {
+		ownerKey = userID
 	}
 	prompt := strings.TrimSpace(req.Prompt)
 	taskType := strings.TrimSpace(req.Type)
@@ -53,7 +58,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 		// 分层规格是执行合同，不信任调用方是否同步了顶层 operation。
 		req.Operation = ImageOperationLayeredGeneration
 	}
-	draftBinding, err := s.prepareVideoDraftTask(userID, &req, normalizedInput)
+	draftBinding, err := s.prepareVideoDraftTask(ownerKey, &req, normalizedInput)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +98,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	}
 	// 视频处理（kind=processing）以源视频为主体，不要求 prompt；提示词由服务端生成，
 	// 源时长、帧率档和处理参数在这里按资源记录与后台配置重算。
-	processing, err := s.prepareVideoProcessingTask(userID, normalizedInput)
+	processing, err := s.prepareVideoProcessingTask(ownerKey, normalizedInput)
 	if err != nil {
 		return nil, err
 	}
@@ -153,9 +158,18 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 		}
 		return nil, errors.New("视频任务缺少可执行的模型配置")
 	}
+	if containsInlineMediaDataURL(normalizedInput) {
+		return nil, BadAuthRequest("任务输入不能包含内嵌媒体，请先上传到资源存储")
+	}
 	// 前端自管的文本持久化任务：直连模型生成、增量上报 text-deltas，不排入 worker 队列生成。
 	if isTextReplayTaskRequest(normalizedInput) {
-		return s.createTextReplayTask(userID, req, normalizedInput)
+		if req.creationPrepare != nil {
+			return nil, BadAuthRequest("该任务入口不支持文本持久化回放模式")
+		}
+		if capabilityFromTaskType(taskType) != "text" {
+			return nil, BadAuthRequest("仅文本任务支持文本持久化回放模式")
+		}
+		return s.createTextReplayTask(ownerKey, req, normalizedInput)
 	}
 	if err := s.requireCustomChannelsForTaskInput(normalizedInput); err != nil {
 		return nil, err
@@ -163,14 +177,11 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if err := s.ValidateTaskCapability(normalizedInput); err != nil {
 		return nil, err
 	}
-	if containsInlineMediaDataURL(normalizedInput) {
-		return nil, BadAuthRequest("任务输入不能包含内嵌媒体，请先上传到资源存储")
-	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return nil, err
 	}
-	activeTasks, err := s.repo.ActiveTaskCountForUser(userID)
+	activeTasks, err := s.repo.ActiveTaskCountForUser(ownerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -181,9 +192,9 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	// 调用方已持锁时走不加锁的版本；这里不能再抢同一把 storageMu。
 	var capacityErr error
 	if req.callerHoldsStorageMu {
-		capacityErr = s.requireStoredFileCapacityWhileLocked(userID, taskType, policy)
+		capacityErr = s.requireStoredFileCapacityWhileLocked(ownerKey, taskType, policy)
 	} else {
-		capacityErr = s.requireStoredFileCapacityForTask(userID, taskType, policy)
+		capacityErr = s.requireStoredFileCapacityForTask(ownerKey, taskType, policy)
 	}
 	if capacityErr != nil {
 		return nil, capacityErr

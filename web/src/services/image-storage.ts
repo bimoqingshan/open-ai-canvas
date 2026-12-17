@@ -43,7 +43,9 @@ export async function uploadImage(input: string | Blob, onProgress?: (uploadedBy
                 bytes: resource.size || 0,
                 mimeType: resource.mimeType || "image/png",
             };
-        } catch {
+        } catch (error) {
+            // 账号切换或显式取消产生的 AbortError 必须透传，不得回落到浏览器侧 fetch。
+            if (error instanceof DOMException && error.name === "AbortError") throw error;
             // Keep the browser-side path as a fallback for CORS-enabled HTTPS images.
         }
     }
@@ -140,10 +142,15 @@ export async function deleteStoredImages(keys: Iterable<string>) {
 
 export async function cleanupUnusedImages(usedData: unknown, scope = getActiveUserScope()) {
     const usedKeys = collectImageStorageKeys(usedData);
-    const currentPrefixes = [`image:${scope}:`, `generation-image:${scope}:`];
     const unused: string[] = [];
     await store.iterate((_value, key) => {
-        if (currentPrefixes.some((prefix) => key.startsWith(prefix)) && !usedKeys.has(key)) unused.push(key);
+        const firstColon = key.indexOf(":");
+        const lastColon = key.lastIndexOf(":");
+        if (firstColon <= 0 || lastColon <= firstColon) return;
+        const prefix = key.slice(0, firstColon);
+        if (prefix !== "image" && prefix !== "generation-image") return;
+        // 严格匹配完整 scope 段（personal "u1" 与 team "u1:team:t1" 互不重叠），防止个人空间误删团队本地图片。
+        if (key.slice(firstColon + 1, lastColon) === scope && !usedKeys.has(key)) unused.push(key);
     });
     await deleteStoredImages(unused);
 }

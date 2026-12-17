@@ -11,11 +11,13 @@ export type PrevisSaveController = {
     retrySave: () => Promise<boolean>;
     prepareClose: () => Promise<PrevisCloseDecision>;
     handlePageHide: () => Promise<boolean>;
+    discard: () => void;
 };
 
 export function usePrevisSaveCoordinator(input: { sceneId: string | null; initialScene: PrevisScene | null; persistScene: (scene: PrevisScene) => void; flushPersistence: () => void | Promise<void> }): PrevisSaveController {
     const { sceneId, initialScene, persistScene, flushPersistence } = input;
     const coordinatorRef = useRef<PrevisSaveCoordinator | null>(null);
+    const discardedRef = useRef(false);
     const persistSceneRef = useRef(persistScene);
     const flushPersistenceRef = useRef(flushPersistence);
     const initialSceneRef = useRef(initialScene);
@@ -49,6 +51,7 @@ export function usePrevisSaveCoordinator(input: { sceneId: string | null; initia
         });
 
         coordinatorRef.current = coordinator;
+        discardedRef.current = false;
         setProgress(previsSaveProgress(coordinator.getSnapshot()));
         const unsubscribe = coordinator.onStatusChange(() => {
             if (active) setProgress(previsSaveProgress(coordinator.getSnapshot()));
@@ -58,6 +61,10 @@ export function usePrevisSaveCoordinator(input: { sceneId: string | null; initia
             active = false;
             unsubscribe();
             coordinatorRef.current = null;
+            if (discardedRef.current) {
+                coordinator.dispose();
+                return;
+            }
             const pending = coordinator.getSnapshot();
             if (pending.confirmedRevision < pending.revision) {
                 void coordinator
@@ -119,5 +126,10 @@ export function usePrevisSaveCoordinator(input: { sceneId: string | null; initia
         }
     }, [syncProgress]);
 
-    return { progress, commitScene, retrySave, prepareClose, handlePageHide };
+    const discard = useCallback(() => {
+        discardedRef.current = true;
+        coordinatorRef.current?.dispose();
+    }, []);
+
+    return { progress, commitScene, retrySave, prepareClose, handlePageHide, discard };
 }

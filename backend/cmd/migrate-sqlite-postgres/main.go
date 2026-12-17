@@ -135,7 +135,7 @@ func validateTargetTableNames(actual []string) error {
 	}
 	extra := make([]string, 0)
 	for name := range actualSet {
-		if name == "schema_migrations" || name == "linghua_schema_migrations" {
+		if name == "schema_migrations" || name == "linghua_schema_migrations" || name == "yingce_schema_migrations" {
 			continue
 		}
 		if _, ok := expected[name]; !ok {
@@ -340,8 +340,30 @@ func equivalent(left reflect.Value, right reflect.Value) bool {
 	}
 }
 
+func extraSchemaModels() []any {
+	return []any{
+		// Linghua ledger tables
+		&model.CommunityWork{},
+		&model.CommunityWorkLike{},
+		&model.CommunityProcessView{},
+		&model.CommunityCategory{},
+		&model.CreatorChallenge{},
+		&model.HomeCarouselSetting{},
+		&model.NavigationMenuItem{},
+		&model.LearningSquareSetting{},
+		&model.AcademySetting{},
+		&model.ExternalAccessToken{},
+		&model.DirectUploadSession{},
+		// Yingce official asset ledger tables
+		&model.OfficialAsset{},
+		&model.OfficialAssetImport{},
+		&model.OfficialAssetRecommendation{},
+	}
+}
+
 func verifyMigrationCoverage(db *gorm.DB) error {
-	expected := make(map[string]struct{}, len(database.Models())+6)
+	extraModels := extraSchemaModels()
+	expected := make(map[string]struct{}, len(database.Models())+len(extraModels))
 	for _, value := range database.Models() {
 		statement := &gorm.Statement{DB: db}
 		if err := statement.Parse(value); err != nil {
@@ -349,7 +371,7 @@ func verifyMigrationCoverage(db *gorm.DB) error {
 		}
 		expected[statement.Schema.Table] = struct{}{}
 	}
-	for _, value := range []any{&model.CommunityWork{}, &model.CommunityCategory{}, &model.CreatorChallenge{}, &model.HomeCarouselSetting{}, &model.NavigationMenuItem{}, &model.LearningSquareSetting{}} {
+	for _, value := range extraModels {
 		statement := &gorm.Statement{DB: db}
 		if err := statement.Parse(value); err != nil {
 			return err
@@ -536,6 +558,9 @@ func migrations() []tableMigration {
 		migrateTable[model.AcademySetting]("linghua_academy_settings"),
 		migrateTable[model.ExternalAccessToken]("linghua_external_access_tokens"),
 		migrateTable[model.DirectUploadSession]("linghua_direct_upload_sessions"),
+		migrateTable[model.OfficialAsset]("official_assets"),
+		migrateTable[model.OfficialAssetImport]("official_asset_imports"),
+		migrateTable[model.OfficialAssetRecommendation]("official_asset_recommendations"),
 		migrateTable[model.PoseLibrarySource]("pose_library_sources"),
 		migrateTable[model.PoseLibraryItem]("pose_library_items"),
 		migrateTable[model.CloudAgentExecution]("cloud_agent_executions"),

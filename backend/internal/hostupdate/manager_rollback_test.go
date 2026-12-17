@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,7 +24,7 @@ type rollbackDockerCall struct {
 	Tag  string
 }
 
-// Every Docker invocation stays in this test executable, including pg_restore's stdin.
+// Every Docker invocation stays in this test executable, including pg_restore's and backend-data's stdin.
 func TestRollbackDockerHelper(t *testing.T) {
 	if os.Getenv("HOSTUPDATE_DOCKER_HELPER") != "1" {
 		return
@@ -42,7 +43,7 @@ func TestRollbackDockerHelper(t *testing.T) {
 	if err != nil {
 		os.Exit(2)
 	}
-	for _, step := range []string{"stop", "config", "dropdb", "createdb", "pg_restore", "up"} {
+	for _, step := range []string{"stop", "config", "dropdb", "createdb", "pg_restore", "run", "up"} {
 		if !slices.Contains(args, step) {
 			continue
 		}
@@ -50,6 +51,18 @@ func TestRollbackDockerHelper(t *testing.T) {
 			input, readErr := io.ReadAll(os.Stdin)
 			if readErr != nil || os.WriteFile(os.Getenv("HOSTUPDATE_RESTORED_DATABASE"), input, 0o600) != nil {
 				os.Exit(2)
+			}
+		}
+		if step == "run" && slices.Contains(args, "backend") {
+			input, readErr := io.ReadAll(os.Stdin)
+			if readErr != nil || os.WriteFile(os.Getenv("HOSTUPDATE_RESTORED_DATA"), input, 0o600) != nil {
+				os.Exit(2)
+			}
+			if os.Getenv("HOSTUPDATE_DOCKER_FAILURE") == "restore-data" {
+				if os.Getenv("HOSTUPDATE_SILENT_FAILURE") != "1" {
+					_, _ = io.WriteString(os.Stderr, "restore-data fixture failure")
+				}
+				os.Exit(1)
 			}
 		}
 		if step == os.Getenv("HOSTUPDATE_DOCKER_FAILURE") {
@@ -99,6 +112,7 @@ func rollbackFixture(t *testing.T) (*Manager, Backup, *rollbackHealthTransport) 
 	t.Setenv("HOSTUPDATE_SILENT_FAILURE", "")
 	t.Setenv("HOSTUPDATE_DOCKER_CALLS", filepath.Join(root, "docker-calls.jsonl"))
 	t.Setenv("HOSTUPDATE_RESTORED_DATABASE", filepath.Join(root, "restored-database"))
+	t.Setenv("HOSTUPDATE_RESTORED_DATA", filepath.Join(root, "restored-data.tar"))
 	transport := &rollbackHealthTransport{}
 	manager := &Manager{
 		config: Config{
@@ -183,7 +197,7 @@ func rollbackCalls(t *testing.T) []rollbackDockerCall {
 }
 
 func TestRollbackStopsAfterPrerequisiteFailure(t *testing.T) {
-	for _, failure := range []string{"stop", "missing-compose", "missing-env", "unreadable-compose", "unreadable-env", "config", "checksum", "system-database", "dropdb", "createdb", "pg_restore", "pg_restore-silent"} {
+	for _, failure := range []string{"stop", "missing-compose", "missing-env", "unreadable-compose", "unreadable-env", "config", "checksum", "system-database", "dropdb", "createdb", "pg_restore", "pg_restore-silent", "restore-data", "restore-data-silent"} {
 		t.Run(failure, func(t *testing.T) {
 			manager, backup, transport := rollbackFixture(t)
 			switch failure {
@@ -215,6 +229,9 @@ func TestRollbackStopsAfterPrerequisiteFailure(t *testing.T) {
 			case "pg_restore-silent":
 				t.Setenv("HOSTUPDATE_DOCKER_FAILURE", "pg_restore")
 				t.Setenv("HOSTUPDATE_SILENT_FAILURE", "1")
+			case "restore-data-silent":
+				t.Setenv("HOSTUPDATE_DOCKER_FAILURE", "restore-data")
+				t.Setenv("HOSTUPDATE_SILENT_FAILURE", "1")
 			default:
 				t.Setenv("HOSTUPDATE_DOCKER_FAILURE", failure)
 			}
@@ -238,8 +255,8 @@ func TestRollbackStopsAfterPrerequisiteFailure(t *testing.T) {
 			if operation.Logs[0].Message != "original evidence" || manager.state.LastBackup.ID != backup.ID || manager.state.RollbackVersion != backup.Version {
 				t.Fatal("existing operation evidence or backup metadata was changed")
 			}
-			if failure == "pg_restore-silent" && !strings.Contains(operation.RollbackError, "exit status 1") {
-				t.Errorf("pg_restore exit cause was lost: %q", operation.RollbackError)
+			if (failure == "pg_restore-silent" || failure == "restore-data-silent") && !strings.Contains(operation.RollbackError, "exit status 1") {
+				t.Errorf("%s exit cause was lost: %q", failure, operation.RollbackError)
 			}
 			if err := manager.loadState(); err != nil || manager.state.Operation.RollbackError != operation.RollbackError {
 				t.Fatalf("failure result was not persisted: %v", err)
@@ -311,6 +328,42 @@ func TestRollbackKeepsSuccessfulRecoveryContract(t *testing.T) {
 			if err != nil || string(data) != "previous database" {
 				t.Fatalf("database restore input was lost: %q, %v", data, err)
 			}
+			restoredTar, err := os.ReadFile(os.Getenv("HOSTUPDATE_RESTORED_DATA"))
+			if err != nil {
+				t.Fatalf("backend-data.tar restore input was lost: %v", err)
+			}
+			tr := tar.NewReader(bytes.NewReader(restoredTar))
+			header, err := tr.Next()
+			if err != nil || header.Name != ".settings-key" {
+				t.Fatalf("unexpected backend-data.tar entry: header=%+v err=%v", header, err)
+			}
+			keyBytes, err := io.ReadAll(tr)
+			if err != nil || string(keyBytes) != "key" {
+				t.Fatalf("unexpected .settings-key content: %q err=%v", keyBytes, err)
+			}
+			restoreDataIdx, pgRestoreIdx, upIdx := -1, -1, -1
+			for idx, call := range calls {
+				if slices.Contains(call.Args, "pg_restore") {
+					pgRestoreIdx = idx
+				}
+				if slices.Contains(call.Args, "run") && slices.Contains(call.Args, "backend") {
+					restoreDataIdx = idx
+					if slices.Contains(call.Args, "--user") {
+						t.Errorf("backend data restore must not override default app user under cap_drop=[ALL]: %v", call.Args)
+					}
+					for _, flag := range []string{"--no-deps", "--pull", "never"} {
+						if !slices.Contains(call.Args, flag) {
+							t.Errorf("backend data restore missing flag %s: %v", flag, call.Args)
+						}
+					}
+				}
+				if slices.Contains(call.Args, "up") {
+					upIdx = idx
+				}
+			}
+			if pgRestoreIdx < 0 || restoreDataIdx <= pgRestoreIdx || upIdx <= restoreDataIdx {
+				t.Fatalf("unexpected rollback step ordering: pg_restore=%d restore_data=%d up=%d", pgRestoreIdx, restoreDataIdx, upIdx)
+			}
 			if transport.requests < 2 {
 				t.Errorf("stable health verification was skipped: requests=%d", transport.requests)
 			}
@@ -318,5 +371,87 @@ func TestRollbackKeepsSuccessfulRecoveryContract(t *testing.T) {
 				t.Fatalf("recovery result was not persisted: %v", err)
 			}
 		})
+	}
+}
+
+func TestRestoreBackendDataScriptReplacesDataAndPreservesDatabaseBackups(t *testing.T) {
+	dataDir := t.TempDir()
+	// Pre-existing files from failed upgrade + preserved database-backups directory.
+	if err := os.MkdirAll(filepath.Join(dataDir, "database-backups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "database-backups", "keep.dump"), []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "stale-upgrade.txt"), []byte("should-disappear"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, ".settings-key"), []byte("new-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a valid backup tar matching createBackup's layout.
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	for _, item := range []struct {
+		name string
+		body string
+		mode int64
+	}{
+		{name: "./.settings-key", body: "old-key", mode: 0o600},
+		{name: "./resources/file.txt", body: "old-resource", mode: 0o644},
+	} {
+		if dir := filepath.Dir(item.name); dir != "." {
+			if err := tw.WriteHeader(&tar.Header{Name: dir + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: item.name, Mode: item.mode, Size: int64(len(item.body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, item.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Corrupt tar stream must fail without destroying existing data.
+	badCmd := exec.Command("sh", "-ec", restoreBackendDataScript, "_", dataDir)
+	badCmd.Stdin = strings.NewReader("not-a-valid-tar-archive")
+	if err := badCmd.Run(); err == nil {
+		t.Fatal("corrupt tar stream succeeded unexpectedly")
+	}
+	if got, err := os.ReadFile(filepath.Join(dataDir, ".settings-key")); err != nil || string(got) != "new-key" {
+		t.Fatalf("failed restore clobbered existing data: got=%q err=%v", got, err)
+	}
+
+	// 2. Valid tar stream restores backup files, removes failed-upgrade leftovers, and preserves database-backups.
+	goodCmd := exec.Command("sh", "-ec", restoreBackendDataScript, "_", dataDir)
+	goodCmd.Stdin = bytes.NewReader(archive.Bytes())
+	if output, err := goodCmd.CombinedOutput(); err != nil {
+		t.Fatalf("restoreBackendDataScript failed: %v\n%s", err, output)
+	}
+	if got, err := os.ReadFile(filepath.Join(dataDir, ".settings-key")); err != nil || string(got) != "old-key" {
+		t.Fatalf(".settings-key = %q, err = %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dataDir, "resources", "file.txt")); err != nil || string(got) != "old-resource" {
+		t.Fatalf("resources/file.txt = %q, err = %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "stale-upgrade.txt")); !os.IsNotExist(err) {
+		t.Fatalf("stale upgrade file survived rollback: err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dataDir, "database-backups", "keep.dump")); err != nil || string(got) != "keep-me" {
+		t.Fatalf("database-backups was not preserved: got=%q err=%v", got, err)
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".rollback-") {
+			t.Errorf("leftover rollback staging directory: %s", entry.Name())
+		}
 	}
 }

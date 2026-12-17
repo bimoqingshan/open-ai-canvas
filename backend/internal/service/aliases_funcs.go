@@ -9,6 +9,7 @@ var (
 	AppearanceAssetMaxBytes                    = app.AppearanceAssetMaxBytes
 	ApplyDefaultOutboundHeaders                = app.ApplyDefaultOutboundHeaders
 	ApplyOutboundHeaders                       = app.ApplyOutboundHeaders
+	RedactURLError                             = app.RedactURLError
 	BadAuthRequest                             = app.BadAuthRequest
 	CapabilitySpecFromModelCapabilityConfig    = app.CapabilitySpecFromModelCapabilityConfig
 	ChannelAPIURL                              = app.ChannelAPIURL

@@ -1,5 +1,6 @@
-const MAX_ACTIVE_PRELOADS = 4;
-const MAX_BACKGROUND_PRELOADS = MAX_ACTIVE_PRELOADS - 1;
+const MAX_ACTIVE_PRELOADS = 16;
+const MAX_BACKGROUND_PRELOADS = 4;
+const MAX_WARMED_URLS = 2000;
 
 export class PageResourceError extends Error {
     constructor(
@@ -24,8 +25,22 @@ type Download = {
 const foreground: ModuleLoadPriority = { foreground: true };
 let currentPriority = foreground;
 const requests = new Map<string, Download>();
+const warmedUrls = new Set<string>();
 const queue: Download[] = [];
 const active = new Set<Download>();
+
+function markWarmedUrl(url: string) {
+    if (warmedUrls.has(url)) return;
+    warmedUrls.add(url);
+    if (warmedUrls.size > MAX_WARMED_URLS) {
+        const oldest = warmedUrls.values().next().value;
+        if (oldest !== undefined) warmedUrls.delete(oldest);
+    }
+}
+
+export function resetWarmedPreloadUrlsForTest() {
+    warmedUrls.clear();
+}
 
 export function withModuleLoadPriority<T>(priority: ModuleLoadPriority, load: () => Promise<T>): Promise<T> {
     const previous = currentPriority;
@@ -46,13 +61,18 @@ export function prioritizeModuleLoad(priority: ModuleLoadPriority) {
 /** Validate transport before native import, which can cache a failed module for this document. */
 export async function warmPreloadResources(urls: string[]) {
     const priority = currentPriority;
-    const pending = urls.map((url) => {
+    const pending: Promise<void>[] = [];
+    for (const url of urls) {
+        if (warmedUrls.has(url)) continue;
         let download = requests.get(url);
         if (!download) {
             let start!: () => void;
             const promise = new Promise<void>((resolve, reject) => {
                 start = () => {
                     void fetchResource(url, isForeground(download!))
+                        .then(() => {
+                            markWarmedUrl(url);
+                        })
                         .finally(() => {
                             active.delete(download!);
                             requests.delete(url);
@@ -66,8 +86,9 @@ export async function warmPreloadResources(urls: string[]) {
             queue.push(download);
         }
         download.owners.add(priority);
-        return download.promise;
-    });
+        pending.push(download.promise);
+    }
+    if (!pending.length) return;
     drain();
     await Promise.all(pending);
 }
@@ -83,6 +104,22 @@ function drain() {
         const [download] = queue.splice(next === -1 ? 0 : next, 1);
         active.add(download);
         download.start();
+    }
+}
+
+async function drainResponseBody(response: Response) {
+    const reader = response.body?.getReader?.();
+    if (!reader) {
+        await response.arrayBuffer();
+        return;
+    }
+    try {
+        for (;;) {
+            const { done } = await reader.read();
+            if (done) break;
+        }
+    } finally {
+        reader.releaseLock();
     }
 }
 
@@ -103,8 +140,8 @@ async function fetchResource(url: string, foreground: boolean) {
                 await response.body?.cancel().catch(() => undefined);
                 throw new PageResourceError(url, "页面资源返回了错误的脚本或样式类型", response.status);
             }
-            // Complete the body so the subsequent module/link load can reuse the immutable HTTP cache.
-            await response.arrayBuffer();
+            // Drain the response stream so the immutable HTTP cache is populated without contiguous ArrayBuffer allocations.
+            await drainResponseBody(response);
             return;
         } catch (error) {
             if (!retryable || attempt === 2 || globalThis.navigator?.onLine === false) {

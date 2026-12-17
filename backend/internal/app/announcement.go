@@ -66,8 +66,8 @@ func (s *Service) CreateAnnouncement(actor *model.User, req CreateAnnouncementRe
 		return nil, err
 	}
 	if strings.TrimSpace(req.ImageResourceID) != "" {
-		s.storageMu.Lock()
-		defer s.storageMu.Unlock()
+		unlock := s.lockStorageKeys(storageLockKeyAnnouncement, storageLockUserKey(actor.ID))
+		defer unlock()
 	}
 	imageResourceID, err := s.validateAnnouncementImageDraft(actor, req.ImageResourceID)
 	if err != nil {
@@ -92,15 +92,43 @@ func (s *Service) UpdateAnnouncement(actor *model.User, id string, req UpdateAnn
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	announcement, err := s.repo.Announcement(strings.TrimSpace(id))
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, BadAuthRequest("公告不存在")
+	announcementID := strings.TrimSpace(id)
+	lockedUsers := map[string]struct{}{actor.ID: {}}
+	if preAnnouncement, preErr := s.repo.Announcement(announcementID); preErr == nil && preAnnouncement.ImageResourceID != "" {
+		if preRes, resErr := s.repo.Resource(preAnnouncement.ImageResourceID); resErr == nil && preRes.UserID != "" {
+			lockedUsers[preRes.UserID] = struct{}{}
 		}
-		return nil, err
 	}
+	var unlock func()
+	var announcement *model.Announcement
+	var err error
+	for {
+		lockKeys := make([]string, 0, len(lockedUsers)+1)
+		lockKeys = append(lockKeys, storageLockKeyAnnouncement)
+		for userID := range lockedUsers {
+			lockKeys = append(lockKeys, storageLockUserKey(userID))
+		}
+		unlock = s.lockStorageKeys(lockKeys...)
+		announcement, err = s.repo.Announcement(announcementID)
+		if err != nil {
+			unlock()
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, BadAuthRequest("公告不存在")
+			}
+			return nil, err
+		}
+		if announcement.ImageResourceID != "" && announcement.ImageResourceID != strings.TrimSpace(req.ImageResourceID) {
+			if oldRes, resErr := s.repo.Resource(announcement.ImageResourceID); resErr == nil && oldRes.UserID != "" {
+				if _, ok := lockedUsers[oldRes.UserID]; !ok {
+					lockedUsers[oldRes.UserID] = struct{}{}
+					unlock()
+					continue
+				}
+			}
+		}
+		break
+	}
+	defer unlock()
 	title, content, level, err := normalizeAnnouncementInput(req)
 	if err != nil {
 		return nil, err
@@ -328,8 +356,8 @@ func (s *Service) discardAnnouncementImageDraft(userID string, resourceID string
 	if resourceID == "" || len(resourceID) > 64 {
 		return BadAuthRequest("公告配图资源 ID 无效")
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockStorageKeys(storageLockKeyAnnouncement, storageLockUserKey(userID))
+	defer unlock()
 	if _, err := s.repo.AnnouncementImageDraftForUser(userID, resourceID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return NotFound("公告配图草稿不存在")

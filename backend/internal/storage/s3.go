@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/outbound"
@@ -21,9 +23,84 @@ import (
 	awss3 "github.com/aws/aws-sdk-go/service/s3"
 )
 
+const (
+	s3ClientCacheMaxEntries      = 64
+	storageHostValidationTTL     = 30 * time.Second
+	storageHostValidationMaxSize = 256
+)
+
+type s3ClientCacheKey struct {
+	provider        string
+	endpoint        string
+	region          string
+	bucket          string
+	accessKeyID     string
+	accessKeySecret string
+	sessionToken    string
+	forcePathStyle  bool
+	disableSSL      bool
+	timeout         time.Duration
+}
+
+type storageHostCacheKey struct {
+	host         string
+	allowPrivate string
+	allowedHosts string
+}
+
+var (
+	s3ClientCacheMu    sync.RWMutex
+	s3ClientCache      = make(map[s3ClientCacheKey]*awss3.S3)
+	s3ClientCacheOrder []s3ClientCacheKey
+
+	storageHostCacheMu sync.RWMutex
+	storageHostCache   = make(map[storageHostCacheKey]time.Time)
+)
+
+func validateStorageHostCached(host string) error {
+	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if normalized == "" {
+		return outbound.ValidateOutboundHost(host)
+	}
+	key := storageHostCacheKey{
+		host:         normalized,
+		allowPrivate: os.Getenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS"),
+		allowedHosts: os.Getenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS"),
+	}
+	now := time.Now()
+	storageHostCacheMu.RLock()
+	expiresAt, ok := storageHostCache[key]
+	storageHostCacheMu.RUnlock()
+	if ok && now.Before(expiresAt) {
+		return nil
+	}
+	if err := outbound.ValidateOutboundHost(host); err != nil {
+		return err
+	}
+	storageHostCacheMu.Lock()
+	if len(storageHostCache) >= storageHostValidationMaxSize {
+		for k, exp := range storageHostCache {
+			if !now.Before(exp) {
+				delete(storageHostCache, k)
+			}
+		}
+		if len(storageHostCache) >= storageHostValidationMaxSize {
+			clear(storageHostCache)
+		}
+	}
+	storageHostCache[key] = now.Add(storageHostValidationTTL)
+	storageHostCacheMu.Unlock()
+	return nil
+}
+
 func ValidateStorageEndpoint(raw string) (*url.URL, error) {
-	parsed, err := outbound.ValidateOutboundURL(raw)
-	if err != nil {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.User != nil {
+		// Delegate invalid URLs directly to outbound.ValidateOutboundURL so error
+		// messages and codes stay 100% consistent.
+		return outbound.ValidateOutboundURL(raw)
+	}
+	if err := validateStorageHostCached(parsed.Hostname()); err != nil {
 		return nil, err
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") != "" {
@@ -49,7 +126,7 @@ func PublicHTTPSStorageEndpoint(endpoint string) bool {
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
 		return false
 	}
-	return outbound.ValidateOutboundHost(parsed.Hostname()) == nil && !outbound.AllowedPrivateUpstreamHost(parsed.Hostname())
+	return validateStorageHostCached(parsed.Hostname()) == nil && !outbound.AllowedPrivateUpstreamHost(parsed.Hostname())
 }
 
 func NewS3Client(setting Settings, timeout time.Duration) (*awss3.S3, error) {
@@ -68,19 +145,59 @@ func NewS3Client(setting Settings, timeout time.Duration) (*awss3.S3, error) {
 		forcePathStyle = false
 		sessionToken = ""
 	}
-	httpClient := outbound.OutboundHTTPClient(timeout)
+	disableSSL := endpoint.Scheme == "http"
+	cacheKey := s3ClientCacheKey{
+		provider:        setting.Provider,
+		endpoint:        endpoint.String(),
+		region:          setting.Region,
+		bucket:          setting.Bucket,
+		accessKeyID:     setting.AccessKeyID,
+		accessKeySecret: setting.AccessKeySecret,
+		sessionToken:    sessionToken,
+		forcePathStyle:  forcePathStyle,
+		disableSSL:      disableSSL,
+		timeout:         timeout,
+	}
+	s3ClientCacheMu.RLock()
+	cached := s3ClientCache[cacheKey]
+	s3ClientCacheMu.RUnlock()
+	if cached != nil {
+		return cached, nil
+	}
+
+	var httpClient *http.Client
+	if timeout <= 0 {
+		httpClient = outbound.OutboundStreamingHTTPClient()
+	} else {
+		httpClient = outbound.OutboundHTTPClient(timeout)
+	}
 	config := aws.NewConfig().
 		WithRegion(setting.Region).
 		WithEndpoint(endpoint.String()).
 		WithCredentials(credentials.NewStaticCredentials(setting.AccessKeyID, setting.AccessKeySecret, sessionToken)).
 		WithHTTPClient(httpClient).
 		WithS3ForcePathStyle(forcePathStyle).
-		WithDisableSSL(endpoint.Scheme == "http")
+		WithDisableSSL(disableSSL)
 	sess, err := session.NewSession(config)
 	if err != nil {
 		return nil, err
 	}
-	return awss3.New(sess), nil
+	client := awss3.New(sess)
+
+	s3ClientCacheMu.Lock()
+	if existing := s3ClientCache[cacheKey]; existing != nil {
+		s3ClientCacheMu.Unlock()
+		return existing, nil
+	}
+	if len(s3ClientCache) >= s3ClientCacheMaxEntries && len(s3ClientCacheOrder) > 0 {
+		oldest := s3ClientCacheOrder[0]
+		s3ClientCacheOrder = s3ClientCacheOrder[1:]
+		delete(s3ClientCache, oldest)
+	}
+	s3ClientCache[cacheKey] = client
+	s3ClientCacheOrder = append(s3ClientCacheOrder, cacheKey)
+	s3ClientCacheMu.Unlock()
+	return client, nil
 }
 
 func PutS3Object(setting Settings, objectKey string, mimeType string, size int64, body io.Reader) (string, error) {
@@ -130,7 +247,8 @@ func GetS3ObjectRange(setting Settings, objectKey string, rangeHeader string) (*
 
 func getS3ObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
 	setting = NormalizeSettings(setting)
-	client, err := NewS3Client(setting, transferTimeout(setting))
+	// 流式 GET 不设整请求 Timeout，防止大于 2 分钟的大文件下载在中途被强制掐断。
+	client, err := NewS3Client(setting, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -12,7 +12,7 @@ import { StudioOpening } from "@/pages/projects/studio/studio-opening";
 import { workspaceRoutePages } from "@/lib/workspace-route-modules";
 import { preloadableLazy } from "@/lib/preloadable-lazy";
 import { CanvasRefreshShell } from "@/pages/canvas/canvas-refresh-shell";
-import { AuthScene } from "@/pages/auth/auth-scene";
+const AuthScene = preloadableLazy<object>(() => import("@/pages/auth/auth-scene").then((module) => ({ default: module.AuthScene })));
 import RouteErrorPage from "@/pages/route-error";
 import { isGuestWorkspacePath } from "@/lib/guest-workspace";
 import { teamIdFromPath } from "@/lib/team-query-keys";
@@ -169,7 +169,7 @@ function devRoutes() {
 
 const routes: RouteObject[] = [
     {
-        element: <AuthScene />,
+        element: fullScreenDeferred(<AuthScene />),
         errorElement: <RouteErrorPage />,
         children: [
             { path: "/login", element: fullScreenDeferred(<LoginPage />) },
@@ -318,11 +318,7 @@ const routes: RouteObject[] = [
             { path: "/canvas", element: <RequireAuth>{deferred(<CanvasPage />)}</RequireAuth> },
             {
                 path: "/canvas/:id",
-                element: (
-                    <RequireAuth>
-                        <CanvasProjectPage />
-                    </RequireAuth>
-                ),
+                element: <RequireAuth>{deferred(<CanvasProjectPage />, <CanvasRefreshShell />)}</RequireAuth>,
             },
             {
                 path: "/admin",
@@ -407,6 +403,7 @@ export const router = createBrowserRouter([
     {
         element: <RootLayout />,
         children: routes,
+        errorElement: <RouteErrorPage />,
         loader: ({ request }) => (teamIdFromPath(new URL(request.url).pathname) !== workspaceTeamId ? redirectDocument(request.url) : null),
         shouldRevalidate: ({ nextUrl }) => teamIdFromPath(nextUrl.pathname) !== workspaceTeamId,
     },

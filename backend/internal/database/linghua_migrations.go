@@ -74,12 +74,32 @@ var linghuaSchemaMigrations = []migration{
 		}
 		return nil
 	}},
+	{version: 9, name: "linghua_direct_upload_metadata_and_resource_indexes", checksum: "sha256:linghua-direct-upload-metadata-resource-indexes-v9-20261217", apply: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.DirectUploadSession{}); err != nil {
+			return err
+		}
+		for _, stmt := range []string{
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_video_resource ON linghua_community_works (video_resource_id)",
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_cover_resource ON linghua_community_works (cover_resource_id)",
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_status_position ON linghua_community_works (status, position, reviewed_at, created_at)",
+			"CREATE INDEX IF NOT EXISTS idx_linghua_creator_challenges_poster_resource ON linghua_creator_challenges (poster_resource_id)",
+		} {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}},
 }
+
+// linghuaSchemaMigrationLockID 与主迁移锁和 backup/postgres.go 的 pg_dump 锁保持一致，
+// 确保 Linghua DDL 与 PostgreSQL 在线备份互斥；MigrateSchema 会先提交本事务再开启主迁移事务，不会自死锁。
+const linghuaSchemaMigrationLockID = postgresSchemaMigrationLockID
 
 func MigrateLinghuaSchema(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", postgresSchemaMigrationLockID+1).Error; err != nil {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", linghuaSchemaMigrationLockID).Error; err != nil {
 				return fmt.Errorf("获取 Linghua 迁移锁：%w", err)
 			}
 		}

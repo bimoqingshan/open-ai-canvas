@@ -335,10 +335,21 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 					return BadAuthRequest("消息引用的资源尚不可用")
 				}
 			}
-			if tasks, ok := item.Data["taskIds"].([]any); ok {
+			if tasks, ok := item.Data["taskIds"].([]any); ok && len(tasks) > 0 {
+				taskIDs := make([]string, 0, len(tasks))
 				for _, taskID := range tasks {
-					task, err := repo.Task(historyString(taskID))
-					if err != nil || task.UserID != userID {
+					idStr := historyString(taskID)
+					if idStr == "" {
+						return BadAuthRequest("关联任务不存在或无权访问")
+					}
+					taskIDs = append(taskIDs, idStr)
+				}
+				ownedTasks, taskErr := repo.OwnedTaskIDSet(userID, taskIDs)
+				if taskErr != nil {
+					return taskErr
+				}
+				for _, idStr := range taskIDs {
+					if _, exists := ownedTasks[idStr]; !exists {
 						return BadAuthRequest("关联任务不存在或无权访问")
 					}
 				}
@@ -365,13 +376,35 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 			row.Revision++
 			row.UpdatedAt = time.Now().UTC()
 		}
-		// Read inside the write transaction so payload and per-message revisions share one snapshot.
-		result, err = historyDetail(repo, userID, id)
-		if err != nil {
-			return err
+		// Build the response directly from the already-loaded & mutated snapshot map
+		// instead of re-reading up to 5,000 messages from the database inside the write tx.
+		ordered := make([]model.CreationConversationMessage, 0, len(byID))
+		for _, msg := range byID {
+			ordered = append(ordered, msg)
 		}
-		result.CreationConversation = *row
-		result.Conflicts = conflicts
+		sort.Slice(ordered, func(i, j int) bool {
+			if ordered[i].Sequence != ordered[j].Sequence {
+				return ordered[i].Sequence < ordered[j].Sequence
+			}
+			return ordered[i].ID < ordered[j].ID
+		})
+		detail := &CreationHistoryDetail{
+			CreationConversation: *row,
+			Messages:             make([]CreationHistoryMessage, 0, len(ordered)),
+			Conflicts:            conflicts,
+		}
+		if !row.Deleted {
+			for _, message := range ordered {
+				data := map[string]any{}
+				if !message.Deleted {
+					if err := json.Unmarshal([]byte(message.PayloadJSON), &data); err != nil {
+						return err
+					}
+				}
+				detail.Messages = append(detail.Messages, CreationHistoryMessage{ID: message.ID, Revision: message.Revision, Data: data, Deleted: message.Deleted})
+			}
+		}
+		result = detail
 		return nil
 	})
 	return result, err

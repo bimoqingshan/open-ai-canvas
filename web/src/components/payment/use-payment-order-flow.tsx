@@ -41,14 +41,23 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     const settlingRef = useRef<{ orderId: string; promise: Promise<void> } | null>(null);
     const creatingRef = useRef(false);
     const queryingRef = useRef(false);
+    const pollingRef = useRef(false);
     const queryTokenRef = useRef(0);
     const activeOrderIdRef = useRef<string | null>(null);
     const orderAbortRef = useRef<AbortController | null>(null);
+    const pollAbortRef = useRef<AbortController | null>(null);
     const mountedRef = useRef(true);
     const onGrantedRef = useRef(onGranted);
     onGrantedRef.current = onGranted;
 
+    const abortBackgroundPoll = () => {
+        pollAbortRef.current?.abort();
+        pollAbortRef.current = null;
+        pollingRef.current = false;
+    };
+
     const resetOrderSession = (nextOrderId: string | null) => {
+        abortBackgroundPoll();
         orderAbortRef.current?.abort();
         const controller = nextOrderId ? new AbortController() : null;
         orderAbortRef.current = controller;
@@ -63,6 +72,7 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            abortBackgroundPoll();
             orderAbortRef.current?.abort();
             orderAbortRef.current = null;
             activeOrderIdRef.current = null;
@@ -181,7 +191,7 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     const showOrder = async (orderId: string) => {
         const signal = resetOrderSession(orderId);
         try {
-            const result = await getPaymentOrder(orderId);
+            const result = await getPaymentOrder(orderId, signal);
             if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return;
             setOrder(result.order);
             setOpen(true);
@@ -194,25 +204,50 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     };
 
     async function refresh(orderId = order?.id, silent = false): Promise<"ok" | "error" | "skipped"> {
-        if (!orderId || queryingRef.current) return "skipped";
+        if (!orderId) return "skipped";
         if (activeOrderIdRef.current && orderId !== activeOrderIdRef.current) return "skipped";
         const signal = orderAbortRef.current?.signal;
         if (signal?.aborted) return "skipped";
+        if (silent) {
+            if (pollingRef.current || queryingRef.current) return "skipped";
+            pollingRef.current = true;
+            const pollController = new AbortController();
+            pollAbortRef.current = pollController;
+            const forwardAbort = () => pollController.abort();
+            signal?.addEventListener("abort", forwardAbort, { once: true });
+            try {
+                const result = await queryPaymentOrder(orderId, pollController.signal);
+                if (!mountedRef.current || signal?.aborted || pollController.signal.aborted || activeOrderIdRef.current !== orderId || queryingRef.current) return "skipped";
+                setOrder(result.order);
+                if (result.order.status === "credited") await settleSafely(result.order);
+                return "ok";
+            } catch {
+                return pollController.signal.aborted || signal?.aborted ? "skipped" : "error";
+            } finally {
+                signal?.removeEventListener("abort", forwardAbort);
+                if (pollAbortRef.current === pollController) {
+                    pollAbortRef.current = null;
+                    pollingRef.current = false;
+                }
+            }
+        }
+        if (queryingRef.current) return "skipped";
+        abortBackgroundPoll();
         queryingRef.current = true;
         const token = ++queryTokenRef.current;
         setQuerying(true);
         try {
-            const result = await queryPaymentOrder(orderId);
+            const result = await queryPaymentOrder(orderId, signal);
             if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return "skipped";
             setOrder(result.order);
             if (result.order.status === "credited") {
                 await settleSafely(result.order);
-                if (!silent && mountedRef.current && activeOrderIdRef.current === orderId) message.success(grantedText(result.order));
-            } else if (!silent && result.order.status === "closed") message.warning(notGrantedText(result.order));
-            else if (!silent) message.info(t("account.payment.notConfirmed"));
+                if (mountedRef.current && activeOrderIdRef.current === orderId) message.success(grantedText(result.order));
+            } else if (result.order.status === "closed") message.warning(notGrantedText(result.order));
+            else message.info(t("account.payment.notConfirmed"));
             return "ok";
         } catch (error) {
-            if (!silent && mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
+            if (mountedRef.current && !signal?.aborted && activeOrderIdRef.current === orderId) {
                 message.error(error instanceof Error ? error.message : t("account.payment.queryFailed"));
             }
             return "error";
@@ -230,11 +265,12 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
         const orderId = currentOrder.id;
         const signal = orderAbortRef.current?.signal;
         if (signal?.aborted || activeOrderIdRef.current !== orderId) return;
+        abortBackgroundPoll();
         queryingRef.current = true;
         const token = ++queryTokenRef.current;
         setQuerying(true);
         try {
-            const result = await closePaymentOrder(orderId);
+            const result = await closePaymentOrder(orderId, signal);
             if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return;
             setOrder(result.order);
             if (result.order.status === "credited") await settleSafely(result.order);
@@ -257,11 +293,12 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
         const orderId = currentOrder.id;
         const signal = orderAbortRef.current?.signal;
         if (signal?.aborted || activeOrderIdRef.current !== orderId) return;
+        abortBackgroundPoll();
         queryingRef.current = true;
         const token = ++queryTokenRef.current;
         setQuerying(true);
         try {
-            const result = await refreshPaymentCheckout(orderId);
+            const result = await refreshPaymentCheckout(orderId, signal);
             if (!mountedRef.current || signal?.aborted || activeOrderIdRef.current !== orderId) return;
             setOrder(result.order);
             if (result.order.status === "credited") {

@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
 
+	"github.com/gofrs/flock"
 	"gorm.io/gorm"
 )
 
@@ -52,15 +54,79 @@ func (s *Service) startResourceOffloadWorker() {
 	})
 }
 
-func (s *Service) drainResourceOffloadJobs(ctx context.Context, limit int) {
-	owner := s.workerID
-	if owner == "" {
-		owner = newID()
+// resourceOffloadLocalOwner 返回与当前 dataDir/resources 卷绑定的持久化归属标识，
+// 确保服务重启后仍能认领本卷重启前落盘的离线补传与本地清理任务，而不会被临时 workerID 孤儿化。
+func (s *Service) resourceOffloadLocalOwner() string {
+	s.offloadLocalOwnerOnce.Do(func() {
+		s.offloadLocalOwner = s.loadOrCreateResourceOffloadLocalOwner()
+	})
+	if s.offloadLocalOwner != "" {
+		return s.offloadLocalOwner
 	}
+	return s.workerID
+}
+
+func (s *Service) loadOrCreateResourceOffloadLocalOwner() string {
+	if s == nil || strings.TrimSpace(s.dataDir) == "" {
+		return ""
+	}
+	dir := filepath.Join(s.dataDir, "resources")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		slog.Warn("resource offload owner directory create failed", "error", err)
+		return s.workerID
+	}
+	filename := filepath.Join(dir, ".owner")
+	lock := flock.New(filename + ".lock")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	locked, err := lock.TryLockContext(ctx, 20*time.Millisecond)
+	if err != nil || !locked {
+		slog.Warn("resource offload owner lock busy", "error", err)
+		return s.workerID
+	}
+	defer func() { _ = lock.Unlock() }()
+	if info, statErr := os.Lstat(filename); statErr == nil {
+		if info.Mode().IsRegular() && info.Size() <= 80 {
+			if data, readErr := os.ReadFile(filename); readErr == nil {
+				owner := strings.TrimSpace(string(data))
+				if databaseBackupOwnerPattern.MatchString(owner) {
+					return owner
+				}
+			}
+		}
+	}
+	owner := newID()
+	file, openErr := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if openErr != nil {
+		if errors.Is(openErr, os.ErrExist) {
+			if data, readErr := os.ReadFile(filename); readErr == nil {
+				if existing := strings.TrimSpace(string(data)); databaseBackupOwnerPattern.MatchString(existing) {
+					return existing
+				}
+			}
+		}
+		slog.Warn("resource offload owner file create failed", "error", openErr)
+		return s.workerID
+	}
+	_, writeErr := file.WriteString(owner + "\n")
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = os.Remove(filename)
+		return s.workerID
+	}
+	return owner
+}
+
+func (s *Service) drainResourceOffloadJobs(ctx context.Context, limit int) {
+	leaseOwner := s.workerID
+	if leaseOwner == "" {
+		leaseOwner = newID()
+	}
+	localOwner := s.resourceOffloadLocalOwner()
 	// 同一轮里某个存储位置写入失败后，不再对它发起新的上传，只顺延剩余任务。
 	blocked := map[string]bool{}
 	for index := 0; index < limit && ctx.Err() == nil; index++ {
-		job, err := s.repo.ClaimNextResourceOffloadJob(owner, resourceOffloadLease)
+		job, err := s.repo.ClaimNextResourceOffloadJobForLocalOwner(localOwner, leaseOwner, resourceOffloadLease)
 		if err != nil {
 			slog.Warn("resource offload claim failed", "error", err)
 			return
@@ -68,7 +134,7 @@ func (s *Service) drainResourceOffloadJobs(ctx context.Context, limit int) {
 		if job == nil {
 			return
 		}
-		s.processResourceOffloadJob(ctx, job, owner, blocked)
+		s.processResourceOffloadJob(ctx, job, leaseOwner, blocked)
 	}
 }
 
@@ -205,7 +271,7 @@ func (s *Service) removeUnreferencedLocalObject(objectKey, playbackKey string) b
 }
 
 func (s *Service) cleanupOffloadedLocalFiles() {
-	jobs, err := s.repo.DueResourceOffloadCleanups(time.Now(), 50)
+	jobs, err := s.repo.DueResourceOffloadCleanupsForOwner(s.resourceOffloadLocalOwner(), time.Now(), 50)
 	if err != nil {
 		slog.Warn("resource offload cleanup query failed", "error", err)
 		return

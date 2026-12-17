@@ -15,7 +15,7 @@ func (r *Repository) UpsertResourceOffloadJob(job *model.ResourceOffloadJob) err
 	return r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "resource_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"user_id", "task_id", "size", "local_object_key", "target_provider", "target_endpoint", "target_bucket",
+			"user_id", "task_id", "size", "local_object_key", "local_owner", "target_provider", "target_endpoint", "target_bucket",
 			"target_storage_setting_id", "target_object_key", "status", "attempts", "last_error_code", "last_error",
 			"next_attempt_at", "lease_owner", "lease_expires_at", "local_playback_key", "local_delete_after", "local_deleted_at", "updated_at",
 		}),
@@ -23,11 +23,15 @@ func (r *Repository) UpsertResourceOffloadJob(job *model.ResourceOffloadJob) err
 }
 
 func (r *Repository) ClaimNextResourceOffloadJob(owner string, leaseDuration time.Duration) (*model.ResourceOffloadJob, error) {
+	return r.ClaimNextResourceOffloadJobForLocalOwner(owner, owner, leaseDuration)
+}
+
+func (r *Repository) ClaimNextResourceOffloadJobForLocalOwner(localOwner, leaseOwner string, leaseDuration time.Duration) (*model.ResourceOffloadJob, error) {
 	var job model.ResourceOffloadJob
 	now := time.Now()
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		available := "(status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND next_attempt_at <= ?"
-		query := tx.Where(available, model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, now, now).
+		available := "(status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND next_attempt_at <= ? AND (COALESCE(local_owner, '') = '' OR local_owner = ?)"
+		query := tx.Where(available, model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, now, now, localOwner).
 			Order("next_attempt_at asc, created_at asc").Limit(1)
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
@@ -38,12 +42,12 @@ func (r *Repository) ClaimNextResourceOffloadJob(owner string, leaseDuration tim
 		}
 		claim := tx.Model(&model.ResourceOffloadJob{}).Where("id = ?", job.ID)
 		if r.Dialect() != "postgres" {
-			claim = claim.Where(available, model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, now, now)
+			claim = claim.Where(available, model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, now, now, localOwner)
 		}
 		updated := claim.Updates(map[string]any{
 			"status":           model.ResourceOffloadStatusProcessing,
 			"attempts":         gorm.Expr("attempts + ?", 1),
-			"lease_owner":      owner,
+			"lease_owner":      leaseOwner,
 			"lease_expires_at": now.Add(leaseDuration),
 			"updated_at":       now,
 		})
@@ -110,9 +114,16 @@ func (r *Repository) LocalFallbackBytes() (int64, error) {
 }
 
 func (r *Repository) DueResourceOffloadCleanups(now time.Time, limit int) ([]model.ResourceOffloadJob, error) {
+	return r.DueResourceOffloadCleanupsForOwner("", now, limit)
+}
+
+func (r *Repository) DueResourceOffloadCleanupsForOwner(owner string, now time.Time, limit int) ([]model.ResourceOffloadJob, error) {
 	var jobs []model.ResourceOffloadJob
-	err := r.db.Where("status = ? AND local_deleted_at IS NULL AND local_delete_after <= ?", model.ResourceOffloadStatusDone, now).
-		Order("local_delete_after asc").Limit(limit).Find(&jobs).Error
+	query := r.db.Where("status = ? AND local_deleted_at IS NULL AND local_delete_after <= ?", model.ResourceOffloadStatusDone, now)
+	if owner != "" {
+		query = query.Where("(COALESCE(local_owner, '') = '' OR local_owner = ?)", owner)
+	}
+	err := query.Order("local_delete_after asc").Limit(limit).Find(&jobs).Error
 	return jobs, err
 }
 

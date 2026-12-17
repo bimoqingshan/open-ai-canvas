@@ -109,17 +109,34 @@ func (r *Repository) BillingOrder(id string) (*model.BillingOrder, error) {
 	return &order, nil
 }
 
+const billingOrderIDChunkSize = 500
+
 func (r *Repository) BillingOrdersByIDs(ids []string) (map[string]model.BillingOrder, error) {
 	result := make(map[string]model.BillingOrder, len(ids))
 	if len(ids) == 0 {
 		return result, nil
 	}
-	var orders []model.BillingOrder
-	if err := r.db.Where("id IN ?", ids).Find(&orders).Error; err != nil {
-		return nil, err
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
 	}
-	for _, order := range orders {
-		result[order.ID] = order
+	for start := 0; start < len(unique); start += billingOrderIDChunkSize {
+		end := min(start+billingOrderIDChunkSize, len(unique))
+		var orders []model.BillingOrder
+		if err := r.db.Where("id IN ?", unique[start:end]).Find(&orders).Error; err != nil {
+			return nil, err
+		}
+		for _, order := range orders {
+			result[order.ID] = order
+		}
 	}
 	return result, nil
 }
@@ -129,13 +146,28 @@ func (r *Repository) BillingOrdersByTaskIDs(userID string, taskIDs []string) (ma
 	if len(taskIDs) == 0 {
 		return result, nil
 	}
-	var orders []model.BillingOrder
-	if err := r.db.Where("user_id = ? AND task_id IN ?", userID, taskIDs).Find(&orders).Error; err != nil {
-		return nil, err
+	unique := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
 	}
-	for _, order := range orders {
-		if order.TaskID != "" {
-			result[order.TaskID] = order
+	for start := 0; start < len(unique); start += billingOrderIDChunkSize {
+		end := min(start+billingOrderIDChunkSize, len(unique))
+		var orders []model.BillingOrder
+		if err := r.db.Where("user_id = ? AND task_id IN ?", userID, unique[start:end]).Find(&orders).Error; err != nil {
+			return nil, err
+		}
+		for _, order := range orders {
+			if order.TaskID != "" {
+				result[order.TaskID] = order
+			}
 		}
 	}
 	return result, nil
@@ -163,6 +195,7 @@ func (r *Repository) AutoRefundableBillingOrders(limit int, before *BillingAutoR
 func autoRefundableBillingQuery(db *gorm.DB) *gorm.DB {
 	return db.Model(&model.BillingOrder{}).
 		Joins("JOIN tasks ON tasks.id = billing_orders.task_id").
+		Where("billing_orders.refunded_at IS NULL").
 		Where("billing_orders.status IN ? OR (billing_orders.status = ? AND billing_orders.updated_at < ?)",
 			[]model.BillingStatus{model.BillingStatusUncertain, model.BillingStatusReserved}, model.BillingStatusRunning, time.Now().Add(-40*time.Minute)).
 		Where("tasks.status IN ?", []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}).
@@ -318,10 +351,32 @@ func (r *Repository) MarkBillingRunning(id string) error {
 }
 
 func (r *Repository) MarkBillingUncertain(id string, errorText string) error {
-	// uncertain 保留冻结积分，直到人工核对；这里故意不自动结算或退款。
-	return r.db.Model(&model.BillingOrder{}).
-		Where("id = ? AND status IN ?", id, []model.BillingStatus{model.BillingStatusReserved, model.BillingStatusRunning}).
-		Updates(map[string]any{"status": model.BillingStatusUncertain, "error": errorText, "updated_at": time.Now()}).Error
+	if id == "" {
+		return nil
+	}
+	// uncertain 保留冻结积分（或标记已退款订单的恢复计费冲突），直到人工核对；这里故意不自动结算或退款。
+	tx := r.db.Model(&model.BillingOrder{}).
+		Where("id = ? AND status IN ?", id, []model.BillingStatus{
+			model.BillingStatusReserved,
+			model.BillingStatusRunning,
+			model.BillingStatusRefunded,
+			model.BillingStatusUncertain,
+		}).
+		Updates(map[string]any{"status": model.BillingStatusUncertain, "error": errorText, "updated_at": time.Now()})
+	if tx.Error != nil {
+		return tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		var existing model.BillingOrder
+		if err := r.db.Select("id", "status").First(&existing, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if existing.Status == model.BillingStatusUncertain {
+			return nil
+		}
+		return ErrBillingStateConflict
+	}
+	return nil
 }
 
 func (r *Repository) SettleBillingOrder(id string, providerRequestID string) error {
@@ -390,7 +445,7 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 		if order.Status == model.BillingStatusSettled {
 			return nil
 		}
-		if order.Status == model.BillingStatusRefunded {
+		if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
 			return errors.New("billing order already refunded")
 		}
 		defer func() {
@@ -653,7 +708,7 @@ func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID st
 		if order.Status == model.BillingStatusSettled {
 			return nil
 		}
-		if order.Status != model.BillingStatusRefunded {
+		if order.Status != model.BillingStatusRefunded && !(order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
 			return ErrBillingStateConflict
 		}
 		if order.TeamID != "" {
@@ -733,7 +788,7 @@ func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID st
 			orderUpdates["token_price_rule"] = priceRule
 		}
 		orderUpdate := tx.Model(&model.BillingOrder{}).
-			Where("id = ? AND status = ?", order.ID, model.BillingStatusRefunded).
+			Where("id = ? AND status = ?", order.ID, order.Status).
 			Updates(orderUpdates)
 		if orderUpdate.Error != nil {
 			return orderUpdate.Error
@@ -860,6 +915,15 @@ func refundBillingOrder(tx *gorm.DB, order model.BillingOrder, errorText string)
 	}
 	if order.Status == model.BillingStatusSettled {
 		return errors.New("settled billing order requires a manual refund")
+	}
+	if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
+		// 订单此前已经完成退款、仅因恢复补扣冲突置为待核对；确认维持退款时不再重复退回冻结积分。
+		now := time.Now()
+		return updateBillingOrderState(tx, order, map[string]any{
+			"status":     model.BillingStatusRefunded,
+			"error":      truncateRefundReason(errorText, 1000),
+			"updated_at": now,
+		})
 	}
 	account, released, err := refundReservedOrderPools(tx, order)
 	if err != nil {

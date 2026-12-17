@@ -395,11 +395,21 @@ func skuSelectorForIntent(intent ModelRequestIntent) map[string]string {
 		}
 		rawQuality, _ := intent.Options["quality"].(string)
 		rawSize, _ := intent.Options["size"].(string)
+		rawResolution, _ := intent.Options["resolution"].(string)
+		if strings.TrimSpace(rawResolution) == "" {
+			rawResolution, _ = intent.Options["imageResolution"].(string)
+		}
 		quality := normalizeImagePriceQuality(rawQuality, "")
 		if quality != "" {
 			selector["quality"] = quality
 			if isImageResolutionTier(quality) {
 				selector["resolution"] = quality
+			}
+		}
+		if explicitResolution := normalizeImagePriceQuality(rawResolution, ""); explicitResolution != "" && explicitResolution != "auto" && explicitResolution != "any" {
+			selector["resolution"] = explicitResolution
+			if quality == "" || quality == "auto" || quality == "any" {
+				selector["quality"] = explicitResolution
 			}
 		}
 		if resolution := imageResolutionFromSize(rawSize); resolution != "" {

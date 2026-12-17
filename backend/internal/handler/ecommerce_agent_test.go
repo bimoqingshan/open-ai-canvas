@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	_ "modernc.org/sqlite"
 	"yingce/backend/internal/auth"
+	"yingce/backend/internal/ecommerceagent"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 	"yingce/backend/internal/service"
@@ -96,5 +98,45 @@ func TestEcommerceAgentHTTPMockSSEAndTaskRecovery(t *testing.T) {
 	}
 	if r := call(false, "GET", "/api/agent/projects/"+run.ProjectID+"/task", ""); r.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous project task=%d", r.Code)
+	}
+}
+
+func TestEcommerceSSEWriterNeverEmitsPingAfterDone(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for iter := 0; iter < 50; iter++ {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		stream := &ecommerceSSEWriter{writer: c.Writer}
+		if err := stream.Write(ecommerceagent.Event{Event: "workflow_started"}); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				if !stream.WriteHeartbeat() {
+					return
+				}
+			}
+		}()
+		if err := stream.Write(ecommerceagent.Event{Event: "message", Data: map[string]any{"done": true}}); err != nil {
+			t.Fatal(err)
+		}
+		// Any heartbeat called after done: true must return false and emit nothing.
+		if stream.WriteHeartbeat() {
+			t.Fatal("WriteHeartbeat returned true after done: true")
+		}
+		stream.Close()
+		wg.Wait()
+
+		body := recorder.Body.String()
+		doneIdx := strings.Index(body, `"done":true`)
+		if doneIdx < 0 {
+			t.Fatalf("missing done event in %q", body)
+		}
+		if strings.Contains(body[doneIdx:], `"event":"PING"`) {
+			t.Fatalf("PING emitted after done:true in %q", body)
+		}
 	}
 }

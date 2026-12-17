@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,8 +55,23 @@ func (e *mediaRecoveryError) Error() string {
 }
 func (e *mediaRecoveryError) Unwrap() error { return e.cause }
 
-var mediaRecoverySlots = make(chan struct{}, 2)
+var mediaRecoverySlots = make(chan struct{}, defaultMediaRecoveryConcurrency())
 var mediaRecoveryDelays = []time.Duration{15 * time.Second, time.Minute, 3 * time.Minute, 10 * time.Minute}
+
+func defaultMediaRecoveryConcurrency() int {
+	raw := strings.TrimSpace(os.Getenv("CANVAS_MEDIA_RECOVERY_CONCURRENCY"))
+	if raw == "" {
+		return 8
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 8
+	}
+	if n > 64 {
+		return 64
+	}
+	return n
+}
 
 func mediaCheckpointItemLimit(mode string) int {
 	if mode == "image" {
@@ -78,6 +94,8 @@ func mediaStageLabel(stage string) string {
 		return "本地兜底保存失败"
 	case "offload":
 		return "同步对象存储失败"
+	case "billing":
+		return "恢复计费补扣失败"
 	default:
 		return "记录恢复信息失败"
 	}
@@ -191,15 +209,28 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 			err = &mediaRecoveryError{stage: task.MediaStage, cause: err}
 		}
 	}()
-	// Do not occupy a worker waiting for a download slot.
+	// Wait briefly for a download slot before deferring so transient bursts don't immediately re-queue.
+	slotTimer := time.NewTimer(2 * time.Second)
 	select {
 	case mediaRecoverySlots <- struct{}{}:
+		slotTimer.Stop()
 		defer func() { <-mediaRecoverySlots }()
-	default:
+	case <-ctx.Done():
+		slotTimer.Stop()
+		return nil, &mediaRecoveryError{stage: task.MediaStage, retryable: true, cause: ctx.Err()}
+	case <-slotTimer.C:
 		return nil, &mediaRecoveryError{stage: task.MediaStage, retryable: true, cause: errMediaRecoveryBusy}
 	}
 	if _, err := s.mediaTaskProject(task); err != nil {
 		return nil, &mediaRecoveryError{stage: "register", cause: err}
+	}
+	// 管理员恢复已退款任务并选择补扣时，必须在把媒体落入用户 resources 之前先完成补扣，
+	// 避免用户余额不足时免费获得资源文件。
+	if checkpoint.RefundedBilling == refundedBillingCharge && task.BillingOrderID != "" {
+		if err := s.settleRecoveredBilling(task, task.ProviderRequestID); err != nil {
+			_ = s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "恢复已退款作品前积分补扣失败："+err.Error())
+			return nil, &mediaRecoveryError{stage: "billing", retryable: false, cause: err}
+		}
 	}
 	items := make([]interface{}, 0, len(checkpoint.Items))
 	for index := range checkpoint.Items {
@@ -393,7 +424,7 @@ func (s *Service) RecoverTaskMedia(userID, id string) (*model.Task, error) {
 		if order.UserID != task.UserID || order.TaskID != task.ID {
 			return nil, BadAuthRequest("任务与计费订单归属不一致")
 		}
-		if order.Status == model.BillingStatusRefunded {
+		if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
 			return nil, BadAuthRequest("原任务已退款，请联系管理员处理作品，不会自动重新扣费")
 		}
 	}
@@ -494,7 +525,7 @@ func (s *Service) AdminRecoverTaskMedia(actor *model.User, logID string, refunde
 			return nil, BadAuthRequest("任务与计费订单归属不一致")
 		}
 		billingStatus = string(order.Status)
-		if order.Status == model.BillingStatusRefunded {
+		if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
 			if refundedBilling != refundedBillingCharge && refundedBilling != refundedBillingWaive {
 				return nil, BadAuthRequest("原订单已退款，请选择恢复后补扣或免除扣费")
 			}
@@ -566,6 +597,18 @@ func (s *Service) finishTaskMediaRecovery(task *model.Task, result map[string]in
 	if err != nil {
 		return s.handleMediaRecoveryFailure(task, err)
 	}
+	// 若订单处于已退款（或已退款转待核对）状态且管理员要求补扣，必须在提交任务成功态前先完成补扣。
+	if task.BillingOrderID != "" {
+		if order, orderErr := s.repo.BillingOrder(task.BillingOrderID); orderErr == nil && order != nil &&
+			(order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil)) {
+			if checkpoint, cpErr := s.decodeMediaCheckpoint(task); cpErr == nil && checkpoint.RefundedBilling == refundedBillingCharge {
+				if settleErr := s.settleRecoveredBilling(task, task.ProviderRequestID); settleErr != nil {
+					_ = s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "恢复已退款作品时积分补扣失败："+settleErr.Error())
+					return s.handleMediaRecoveryFailure(task, &mediaRecoveryError{stage: "billing", retryable: false, cause: settleErr})
+				}
+			}
+		}
+	}
 	started := time.Now()
 	if _, err = s.finalizeCharacterTurnaroundTask(*task, result); err == nil {
 		var encoded []byte
@@ -594,7 +637,7 @@ func (s *Service) refundedMediaSettlement(task *model.Task) func() error {
 		// 读不到订单时交给常规结算报错，进入待核对并记录日志。
 		return nil
 	}
-	if order.Status != model.BillingStatusRefunded {
+	if order.Status != model.BillingStatusRefunded && !(order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
 		return nil
 	}
 	action := ""

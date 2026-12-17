@@ -208,7 +208,9 @@ function safeDiagnosticId(value?: string) {
 function redactClientText(value?: string, maxLength = 1200) {
     let text = String(value || "").trim();
     if (!text) return "";
-    text = text.replace(/(authorization|cookie|set-cookie|api[_-]?key|secret[_-]?key|password|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[REDACTED]");
+    text = text.replace(/(authorization|cookie|set-cookie|api[_-]?key|secret[_-]?key|password|token)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+/gi, "$1=[REDACTED]");
+    text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]");
+    text = text.replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "sk-[REDACTED]");
     text = text.replace(/https?:\/\/[^\s"'<>]+/gi, (url) => {
         try {
             const parsed = new URL(url);

@@ -1,6 +1,6 @@
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { captureSkillLibraryAccess, hasSkillLibraryAccess, isSkillLibraryAccessCurrent, useSkillLibraryAccess } from "@/lib/skill-access";
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { App, Button, Spin } from "antd";
 import { Tooltip } from "@/components/ui/base/tooltip";
 import { History, Maximize2, PenLine } from "lucide-react";
@@ -89,8 +89,12 @@ import {
     reconcileCreationTaskMessages,
     type PersistedCreationTask,
 } from "./creation-conversations";
-import { CreationComposer, CreationEmptySuggest, CreationHistoryDrawer, CreationMessageView, CreationModeCard, CreationModeDropdown, CreationWorkspaceToolbar, creationAssetCategoryLabels } from "./creation-workspace";
-import { appendCreationReference, creationAttachmentFromResult, type CreationReferenceDrop } from "./creation-reference-drop";
+import "@/styles/features/creation-workspace.css";
+import { CreationComposer, CreationModeCard, CreationModeDropdown, CreationWorkspaceToolbar, creationAssetCategoryLabels } from "./creation-workspace";
+import { CreationEmptySuggest } from "./creation-workspace-empty";
+import { CreationHistoryDrawer } from "./creation-workspace-history";
+import { buildCreationAssetIndex, CreationMessageView, type CreationAssetIndex } from "./creation-workspace-messages";
+import { appendCreationReference, creationAttachmentFromResult, type CreationImageDrag, type CreationReferenceDrop } from "./creation-reference-drop";
 import { declaredInspirationSources } from "@/lib/inspirations/catalog";
 import { fillablePrompt } from "@/lib/inspirations/resolve";
 import { CreationRecentCanvases } from "./creation-recent-canvases";
@@ -170,6 +174,7 @@ export default function CreatePage() {
     }, [config, promptOptimizerEnabled, promptOptimizerInstallation]);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const assets = useAssetStore((state) => state.assets);
+    const creationAssetIndex = useMemo(() => buildCreationAssetIndex(assets), [assets]);
     const addAsset = useAssetStore((state) => state.addAsset);
     const userId = useUserStore((state) => state.user?.id || null);
     const userSessionHydrated = useUserStore((state) => state.hydrated);
@@ -484,12 +489,11 @@ export default function CreatePage() {
                 if (mountedRef.current && active()) setConversationStorageError(error instanceof Error ? error.message : "读取本地创作记录失败");
             });
         const refresh = () => {
-            if (mountedRef.current && active() && document.visibilityState !== "hidden") void session.sync();
+            if (mountedRef.current && active() && !document.hidden && document.visibilityState !== "hidden") void session.sync();
         };
         window.addEventListener("online", refresh);
         window.addEventListener("focus", refresh);
         document.addEventListener("visibilitychange", refresh);
-        const poll = window.setInterval(refresh, 15000);
         return () => {
             if (persistHistoryTimerRef.current) {
                 window.clearTimeout(persistHistoryTimerRef.current);
@@ -505,12 +509,22 @@ export default function CreatePage() {
             if (historySessionRef.current === session) historySessionRef.current = null;
             if (historyTimerRef.current) window.clearTimeout(historyTimerRef.current);
             historyTimerRef.current = null;
-            window.clearInterval(poll);
             window.removeEventListener("online", refresh);
             window.removeEventListener("focus", refresh);
             document.removeEventListener("visibilitychange", refresh);
         };
     }, [userId, userSessionHydrated, conversationLoadAttempt]);
+
+    // 仅在存在进行中的生成任务时开启 15s 周期同步；无活跃任务或页面隐藏时暂停轮询。
+    const hasActiveCreationTasks = useMemo(() => conversations.some((conversation) => conversation.messages.some((entry) => entry.status === "pending" || entry.status === "streaming")), [conversations]);
+    useEffect(() => {
+        if (!hasActiveCreationTasks || !userId || !userSessionHydrated) return;
+        const poll = window.setInterval(() => {
+            if (!mountedRef.current || document.hidden || document.visibilityState === "hidden") return;
+            void historySessionRef.current?.sync();
+        }, 15000);
+        return () => window.clearInterval(poll);
+    }, [hasActiveCreationTasks, userId, userSessionHydrated]);
 
     const saveConversationHistory = useCallback(async (items: CreationConversation[]) => {
         const session = historySessionRef.current;
@@ -1270,23 +1284,48 @@ export default function CreatePage() {
         let handedOverToRecovery = false;
         try {
             if (mode === "text") {
+                let pendingTextDelta: string | null = null;
+                let textDeltaFrame = 0;
+                const flushTextDelta = () => {
+                    if (textDeltaFrame) {
+                        cancelAnimationFrame(textDeltaFrame);
+                        textDeltaFrame = 0;
+                    }
+                    if (pendingTextDelta === null) return;
+                    const value = pendingTextDelta;
+                    pendingTextDelta = null;
+                    void updateOriginAssistant((item) => ({ ...item, content: value }));
+                };
+                const scheduleTextDelta = (value: string) => {
+                    pendingTextDelta = value;
+                    if (textDeltaFrame) return;
+                    textDeltaFrame = requestAnimationFrame(() => {
+                        textDeltaFrame = 0;
+                        if (pendingTextDelta === null) return;
+                        const latest = pendingTextDelta;
+                        pendingTextDelta = null;
+                        void updateOriginAssistant((item) => ({ ...item, content: latest }));
+                    });
+                };
                 const result = await runtime.runGenerationOperationOnce(retryContext?.clientOperationId, () =>
-                    runtime.runBackendGenerationTask({
-                        mode: "text",
-                        prompt: expandedPrompt,
-                        config: requestConfig,
-                        referenceImages,
-                        referenceVideos,
-                        referenceAudios,
-                        textHistory: (activeConversation.messages || []).filter((item) => item.content.trim()).map((item) => ({ role: item.role, content: item.content })),
-                        signal: requestLifecycle.signal,
-                        metadata: { source: "create-page", conversationId: activeConversation.id, messageId: assistantMessage.id, ...referenceMetadata },
-                        onTaskUpdate: bindTask,
-                        streamText: textStreaming,
-                        thinkingLevel: thinking,
-                        onTextDelta: textStreaming ? (value) => void updateOriginAssistant((item) => ({ ...item, content: value })) : undefined,
-                        ...retryContext,
-                    }),
+                    runtime
+                        .runBackendGenerationTask({
+                            mode: "text",
+                            prompt: expandedPrompt,
+                            config: requestConfig,
+                            referenceImages,
+                            referenceVideos,
+                            referenceAudios,
+                            textHistory: (activeConversation.messages || []).filter((item) => item.content.trim()).map((item) => ({ role: item.role, content: item.content })),
+                            signal: requestLifecycle.signal,
+                            metadata: { source: "create-page", conversationId: activeConversation.id, messageId: assistantMessage.id, ...referenceMetadata },
+                            onTaskUpdate: bindTask,
+                            streamText: textStreaming,
+                            thinkingLevel: thinking,
+                            onTextDelta: textStreaming ? scheduleTextDelta : undefined,
+                            ...retryContext,
+                        })
+                        .finally(flushTextDelta),
                 );
                 if (!result.text?.trim()) throw new Error(t("create.page.noTextResult"));
                 void updateOriginAssistant((item) => ({ ...item, content: result.text || "", reasoning: result.reasoning }));
@@ -1758,6 +1797,31 @@ export default function CreatePage() {
         restoreMessageDraft(previous);
     };
 
+    const threadMessageActionsRef = useRef<CreationThreadMessageActions>({
+        regenerateMessage,
+        refreshMessageResult,
+        recoverMessageMedia,
+        createVariant,
+        useImageReference: (image) => void addComposerReferences({ kind: "result", image }),
+        continueOnCanvas: (ids) => void continueOnCanvas(ids),
+        editUserMessage: (text) => {
+            setPrompt(text);
+            window.requestAnimationFrame(() => composerFocusRef.current?.focus());
+        },
+    });
+    threadMessageActionsRef.current = {
+        regenerateMessage,
+        refreshMessageResult,
+        recoverMessageMedia,
+        createVariant,
+        useImageReference: (image) => void addComposerReferences({ kind: "result", image }),
+        continueOnCanvas: (ids) => void continueOnCanvas(ids),
+        editUserMessage: (text) => {
+            setPrompt(text);
+            window.requestAnimationFrame(() => composerFocusRef.current?.focus());
+        },
+    };
+
     if ((!hydrated || !activeConversation) && conversationStorageError) {
         return (
             <div className="grid h-full place-items-center">
@@ -1879,6 +1943,8 @@ export default function CreatePage() {
             }}
         />
     );
+
+    const imageReferenceBusy = busy || referenceReplacementBusy || referenceDropBusy;
 
     return (
         <>
@@ -2031,25 +2097,17 @@ export default function CreatePage() {
                             <section className="creation-thread-stage">
                                 <div className="creation-results">
                                     {activeConversation.messages.map((item, index) => (
-                                        <div key={item.id} id={`creation-shot-${item.id}`} className="creation-thread-message">
-                                            <CreationMessageView
-                                                item={item}
-                                                shotNumber={creationVideoShotOrdinal(videoShots, item)}
-                                                onRetryFailure={() => regenerateMessage(item, index)}
-                                                onRefreshResult={() => void refreshMessageResult(item)}
-                                                onRecoverMedia={() => void recoverMessageMedia(item)}
-                                                refreshingResult={resultRefreshIds.has(item.id)}
-                                                onCreateVariant={() => createVariant(item, index)}
-                                                onUseImageReference={(image) => void addComposerReferences({ kind: "result", image })}
-                                                imageReferenceBusy={busy || referenceReplacementBusy || referenceDropBusy}
-                                                onContinueCanvas={(ids) => void continueOnCanvas(ids)}
-                                                openingCanvas={openingCanvas}
-                                                onEditUserMessage={(text) => {
-                                                    setPrompt(text);
-                                                    window.requestAnimationFrame(() => composerFocusRef.current?.focus());
-                                                }}
-                                            />
-                                        </div>
+                                        <CreationThreadMessageRow
+                                            key={item.id}
+                                            item={item}
+                                            index={index}
+                                            shotNumber={creationVideoShotOrdinal(videoShots, item)}
+                                            assetIndex={creationAssetIndex}
+                                            refreshingResult={resultRefreshIds.has(item.id)}
+                                            imageReferenceBusy={imageReferenceBusy}
+                                            openingCanvas={openingCanvas}
+                                            actionsRef={threadMessageActionsRef}
+                                        />
                                     ))}
                                 </div>
                             </section>
@@ -2107,3 +2165,61 @@ export default function CreatePage() {
         </>
     );
 }
+
+type CreationThreadMessageActions = {
+    regenerateMessage: (item: CreationMessage, index: number) => void;
+    refreshMessageResult: (item: CreationMessage) => Promise<void> | void;
+    recoverMessageMedia: (item: CreationMessage) => Promise<void> | void;
+    createVariant: (item: CreationMessage, index: number) => void;
+    useImageReference: (image: CreationImageDrag) => void;
+    continueOnCanvas: (ids?: string[]) => void;
+    editUserMessage: (text: string) => void;
+};
+
+const CreationThreadMessageRow = memo(function CreationThreadMessageRow({
+    item,
+    index,
+    shotNumber,
+    assetIndex,
+    refreshingResult,
+    imageReferenceBusy,
+    openingCanvas,
+    actionsRef,
+}: {
+    item: CreationMessage;
+    index: number;
+    shotNumber: number;
+    assetIndex: CreationAssetIndex;
+    refreshingResult: boolean;
+    imageReferenceBusy: boolean;
+    openingCanvas: boolean;
+    actionsRef: RefObject<CreationThreadMessageActions>;
+}) {
+    const onRetryFailure = useCallback(() => actionsRef.current.regenerateMessage(item, index), [actionsRef, index, item]);
+    const onRefreshResult = useCallback(() => void actionsRef.current.refreshMessageResult(item), [actionsRef, item]);
+    const onRecoverMedia = useCallback(() => void actionsRef.current.recoverMessageMedia(item), [actionsRef, item]);
+    const onCreateVariant = useCallback(() => actionsRef.current.createVariant(item, index), [actionsRef, index, item]);
+    const onUseImageReference = useCallback((image: CreationImageDrag) => actionsRef.current.useImageReference(image), [actionsRef]);
+    const onContinueCanvas = useCallback((ids?: string[]) => actionsRef.current.continueOnCanvas(ids), [actionsRef]);
+    const onEditUserMessage = useCallback((text: string) => actionsRef.current.editUserMessage(text), [actionsRef]);
+
+    return (
+        <div id={`creation-shot-${item.id}`} className="creation-thread-message">
+            <CreationMessageView
+                item={item}
+                shotNumber={shotNumber}
+                assetIndex={assetIndex}
+                onRetryFailure={onRetryFailure}
+                onRefreshResult={onRefreshResult}
+                onRecoverMedia={onRecoverMedia}
+                refreshingResult={refreshingResult}
+                onCreateVariant={onCreateVariant}
+                onUseImageReference={onUseImageReference}
+                imageReferenceBusy={imageReferenceBusy}
+                onContinueCanvas={onContinueCanvas}
+                openingCanvas={openingCanvas}
+                onEditUserMessage={onEditUserMessage}
+            />
+        </div>
+    );
+});

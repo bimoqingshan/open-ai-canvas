@@ -61,3 +61,32 @@ func TestTasksWithWorkbenchKindRequiresMatchingTaskType(t *testing.T) {
 		}
 	}
 }
+
+func TestTasksWithWorkbenchKindToleratesEmptyAndMalformedInputJSON(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.Task{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tasks := []model.Task{
+		{ID: "empty-json", UserID: "user", Type: "canvas_image", InputJSON: "", CreatedAt: now},
+		{ID: "malformed-json", UserID: "user", Type: "canvas_image", InputJSON: `{"metadata":{"source":"workbench","workbenchKind":"image"`, CreatedAt: now.Add(time.Second)},
+		{ID: "null-json", UserID: "user", Type: "canvas_image", InputJSON: `null`, CreatedAt: now.Add(2 * time.Second)},
+		{ID: "valid-legacy", UserID: "user", Type: "canvas_image", InputJSON: `{"metadata":{"source":"workbench","workbenchKind":"image"}}`, CreatedAt: now.Add(3 * time.Second)},
+		{ID: "valid-column", UserID: "user", Type: "canvas_image", WorkbenchKind: "image", InputJSON: `{broken`, CreatedAt: now.Add(4 * time.Second)},
+	}
+	if err := db.Create(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := New(db)
+	got, err := repo.TasksWithWorkbenchKind("user", 50, "", false, "image")
+	if err != nil {
+		t.Fatalf("TasksWithWorkbenchKind failed on empty/malformed JSON: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "valid-column" || got[1].ID != "valid-legacy" {
+		t.Fatalf("unexpected tasks: %#v", got)
+	}
+}

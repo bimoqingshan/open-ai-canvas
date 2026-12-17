@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -193,6 +195,36 @@ func getProviderExternalBinary(ctx context.Context, config providerConfig, rawUR
 		ApplyOutboundHeaders(req, config.Headers)
 	}
 	return doBinary(req)
+}
+
+func getBinaryToFile(ctx context.Context, config providerConfig, path string) (string, int64, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL(config.BaseURL, path), nil)
+	if err != nil {
+		return "", 0, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+config.APIKey)
+	ApplyOutboundHeaders(req, config.Headers)
+	return doBinaryToTempFile(req)
+}
+
+func getExternalBinaryToFile(ctx context.Context, rawURL string) (string, int64, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", 0, "", err
+	}
+	return doBinaryToTempFile(req)
+}
+
+func getProviderExternalBinaryToFile(ctx context.Context, config providerConfig, rawURL string) (string, int64, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", 0, "", err
+	}
+	if sameProviderOrigin(config.BaseURL, rawURL) {
+		applyProviderAuth(req, config)
+		ApplyOutboundHeaders(req, config.Headers)
+	}
+	return doBinaryToTempFile(req)
 }
 
 func sameProviderOrigin(baseURL string, rawURL string) bool {
@@ -403,6 +435,157 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	return data, mimeType, nil
 }
 
+// doBinaryToTempFile enforces the same outbound security, concurrency, circuit
+// breaker, size limit and audit boundaries as doBinaryWithConsumer, while
+// streaming large binary responses (e.g. generated videos) straight to a temp
+// file on disk to avoid multi-hundred-MB heap buffering and Base64 spikes.
+func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
+	startedAt := time.Now()
+	requestTimeout := providerHTTPTimeout
+	if deadline, ok := req.Context().Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > 0 {
+			requestTimeout = remaining
+		}
+	}
+	var release func()
+	var coordinator *platform.Coordinator
+	var runtimeService *Service
+	requestKind := providerRequestKindFromContext(req.Context())
+	cacheManagementRequest := requestKind == "cache-create" || requestKind == "cache-delete"
+	responseLimit := maxProviderResponseBytes
+	channelID := ""
+	channelProxyURL, _ := req.Context().Value(providerProxyURLKey{}).(string)
+	if metadata, ok := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); ok && metadata.Service != nil {
+		runtimeService = metadata.Service
+		coordinator = metadata.Service.coordinator
+		channelID = metadata.ChannelID
+		channelProxyURL = metadata.ProxyURL
+		policy, err := metadata.Service.RuntimePolicy()
+		if err != nil {
+			err = fmt.Errorf("读取生成资源限制失败：%w", err)
+			recordProviderRequest(req, startedAt, 0, nil, err)
+			return "", 0, "", err
+		}
+		responseLimit = megabytes(policy.Resource.GeneratedFileMB)
+		if !cacheManagementRequest {
+			open, err := coordinator.CircuitOpen(req.Context(), channelID)
+			if err != nil {
+				err = fmt.Errorf("读取渠道熔断状态失败：%w", err)
+				recordProviderRequest(req, startedAt, 0, nil, err)
+				return "", 0, "", err
+			}
+			if open {
+				err = providerCircuitOpenError{}
+				recordProviderRequest(req, startedAt, 0, nil, err)
+				return "", 0, "", err
+			}
+			slotID := channelID
+			if slotID == "" {
+				slotID = "custom:" + strings.ToLower(req.URL.Host)
+			}
+			var concurrencyLimit int
+			release, concurrencyLimit, err = metadata.Service.AcquireChannelSlot(req.Context(), channelID, slotID, requestTimeout+time.Minute)
+			metadata.ConcurrencyLimit = concurrencyLimit
+			req = req.WithContext(context.WithValue(req.Context(), providerAnalyticsKey{}, metadata))
+			if err != nil {
+				recordProviderRequest(req, startedAt, 0, nil, err)
+				return "", 0, "", err
+			}
+		}
+		if release != nil {
+			defer release()
+		}
+	}
+	if _, err := ValidateOutboundURLWithProxy(req.URL.String(), channelProxyURL); err != nil {
+		recordProviderRequest(req, startedAt, 0, nil, err)
+		return "", 0, "", err
+	}
+	ApplyDefaultOutboundHeaders(req)
+	client := providerRequestClient(requestTimeout, channelProxyURL, requestKind)
+	resp, err := client.Do(req)
+	if err != nil {
+		err = providerConnectionError(err)
+		if runtimeService != nil && !cacheManagementRequest {
+			cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
+			_ = runtimeService.RecordChannelResult(cbCtx, channelID, !errors.Is(err, context.Canceled))
+			cbCancel()
+		}
+		recordProviderRequest(req, startedAt, 0, nil, err)
+		return "", 0, "", err
+	}
+	defer resp.Body.Close()
+	if delay, ok := req.Context().Value(providerRetryAfterKey{}).(*time.Duration); ok {
+		*delay = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	}
+	if resp.ContentLength > responseLimit {
+		err = fmt.Errorf("上游响应超过 %s 限制", formatStorageLimit(responseLimit))
+		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+		return "", 0, "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, min(responseLimit, 256<<10)))
+		if runtimeService != nil && !cacheManagementRequest {
+			_ = runtimeService.RecordChannelResult(req.Context(), channelID, resp.StatusCode >= 500)
+		}
+		httpErr := providerHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: string(errBody), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		recordProviderRequest(req, startedAt, resp.StatusCode, errBody, httpErr)
+		return "", 0, "", httpErr
+	}
+	tempDir := ""
+	if runtimeService != nil && strings.TrimSpace(runtimeService.dataDir) != "" {
+		candidateDir := filepath.Join(runtimeService.dataDir, "media-staging")
+		if mkErr := os.MkdirAll(candidateDir, 0700); mkErr == nil {
+			tempDir = candidateDir
+		}
+	}
+	tmpFile, err := os.CreateTemp(tempDir, "provider-media-*")
+	if err != nil {
+		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+		return "", 0, "", err
+	}
+	tempPath := tmpFile.Name()
+	cleanupTemp := true
+	defer func() {
+		_ = tmpFile.Close()
+		if cleanupTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	written, copyErr := io.Copy(tmpFile, io.LimitReader(resp.Body, responseLimit+1))
+	if copyErr != nil {
+		copyErr = providerConnectionError(copyErr)
+		if runtimeService != nil && !cacheManagementRequest && !errors.Is(copyErr, context.Canceled) {
+			cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
+			_ = runtimeService.RecordChannelResult(cbCtx, channelID, true)
+			cbCancel()
+		}
+		recordProviderRequest(req, startedAt, resp.StatusCode, nil, copyErr)
+		return "", 0, "", copyErr
+	}
+	if written > responseLimit {
+		err = fmt.Errorf("上游响应超过 %s 限制", formatStorageLimit(responseLimit))
+		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+		return "", 0, "", err
+	}
+	head := make([]byte, min(written, 512))
+	if len(head) > 0 {
+		if _, seekErr := tmpFile.Seek(0, io.SeekStart); seekErr == nil {
+			_, _ = io.ReadFull(tmpFile, head)
+		}
+	}
+	if err := tmpFile.Close(); err != nil {
+		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+		return "", 0, "", err
+	}
+	mimeType := normalizedMediaMimeType(resp.Header.Get("Content-Type"), head)
+	recordProviderRequest(req, startedAt, resp.StatusCode, nil, nil)
+	if runtimeService != nil && !cacheManagementRequest {
+		_ = runtimeService.RecordChannelResult(req.Context(), channelID, false)
+	}
+	cleanupTemp = false
+	return tempPath, written, mimeType, nil
+}
+
 type providerRetryAfterKey struct{}
 
 func withProviderRetryAfter(ctx context.Context, delay *time.Duration) context.Context {
@@ -421,18 +604,23 @@ func providerConnectionError(err error) error {
 	return err
 }
 
+const maxParsedRetryAfter = 10 * time.Minute
+
 func parseRetryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return 0
 	}
+	var delay time.Duration
 	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
-		return time.Duration(seconds) * time.Second
+		delay = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil && at.After(now) {
+		delay = at.Sub(now)
 	}
-	if at, err := http.ParseTime(value); err == nil && at.After(now) {
-		return at.Sub(now)
+	if delay > maxParsedRetryAfter {
+		return maxParsedRetryAfter
 	}
-	return 0
+	return delay
 }
 
 func providerPollingDeadline(ctx context.Context) time.Time {
@@ -596,12 +784,29 @@ func userVisibleFailureLabel(requestErr error, stored string) string {
 	return ""
 }
 
+// RedactURLError 脱敏 *url.Error 中的查询参数，防止 Query 鉴权渠道的 API Key 明文落盘到错误日志。
+func RedactURLError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		cleaned := *urlErr
+		if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil && parsed.RawQuery != "" {
+			parsed.RawQuery = "REDACTED"
+			cleaned.URL = parsed.String()
+		}
+		return truncateRunes(cleaned.Error(), 500)
+	}
+	return truncateRunes(err.Error(), 500)
+}
+
 func safeProviderLogError(err error) string {
 	var httpErr providerHTTPError
 	if errors.As(err, &httpErr) {
 		return fmt.Sprintf("上游 HTTP %d", httpErr.StatusCode)
 	}
-	return truncateRunes(err.Error(), 500)
+	return RedactURLError(err)
 }
 
 func providerRequestKind(method string, path string) string {

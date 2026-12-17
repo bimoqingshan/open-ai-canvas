@@ -58,15 +58,15 @@ func (h canvasHost) PrepareResourceDelivery(userID string, resource *model.Resou
 	return h.svc.prepareResourceDelivery(userID, resource, options, rangeHeader)
 }
 
-func (h canvasHost) WithStorageLock(fn func() error) error {
+func (h canvasHost) WithStorageLock(userID string, fn func() error) error {
 	if h.svc == nil {
 		if fn == nil {
 			return nil
 		}
 		return fn()
 	}
-	h.svc.storageMu.Lock()
-	defer h.svc.storageMu.Unlock()
+	unlock := h.svc.lockUserStorage(userID)
+	defer unlock()
 	return fn()
 }
 

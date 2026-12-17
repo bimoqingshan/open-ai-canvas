@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import { ConfigProvider } from "antd";
 
 import { AppWorkspaceShell } from "@/components/layout/app-top-nav";
+import { GlobalAgentLauncher } from "@/components/canvas/canvas-agent-launcher";
 import { useAgentPanelDock } from "@/components/canvas/use-agent-panel-dock";
 import { cn } from "@/lib/utils";
 import { isSpatialWorkbenchPath, workspacePagePath } from "@/lib/workspace-routes";
@@ -18,6 +19,8 @@ import "@/styles/workspace-product.css";
 import "@/styles/workspace-menus.css";
 
 const workspaceTheme = getWorkspaceAntThemeConfig();
+const WORKSPACE_SELECT_CONFIG = { classNames: { popup: { root: "workspace-quiet-popup" } } };
+const WORKSPACE_POPUP_CONFIG = { classNames: { root: "workspace-quiet-popup" } };
 // 平台唯一的 Agent 面板按需加载，不拖慢首屏；画布编辑器只发布画布上下文，不再自己渲染面板。
 const GlobalAgentPanel = lazy(() => import("@/components/canvas/canvas-cloud-agent-panel").then((module) => ({ default: module.CanvasCloudAgentPanel })));
 
@@ -93,20 +96,40 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         };
     }, [adminWorkspace, spatialWorkbench, productWorkspace]);
 
-    // 所有登录页面共用同一个面板实例：跨路由不卸载，对话、运行和事件流都不中断。
+    const agentOpen = useGlobalAgentStore((state) => state.open);
+    const hasAgentPrefill = useGlobalAgentStore((state) => Boolean(state.prefillRequest));
+    const [mountedAgentUserId, setMountedAgentUserId] = useState<string | null>(null);
+    const shouldMountAgent = Boolean(userId && !teamWorkspace && (agentOpen || hasAgentPrefill));
+    useEffect(() => {
+        if (!userId || teamWorkspace) {
+            setMountedAgentUserId(null);
+            return;
+        }
+        if (shouldMountAgent && mountedAgentUserId !== userId) {
+            setMountedAgentUserId(userId);
+        }
+    }, [mountedAgentUserId, shouldMountAgent, teamWorkspace, userId]);
+    const agentPanelMounted = Boolean(userId && !teamWorkspace && (shouldMountAgent || mountedAgentUserId === userId));
+
+    // 所有登录页面共用同一个面板实例：首次打开或收到预填请求前只挂载轻量入口；
+    // 面板一旦挂载即跨路由保留，对话、运行和事件流都不中断。
     const globalAgent =
         userId && !teamWorkspace ? (
-            <Suspense fallback={null}>
-                <GlobalAgentPanel key={userId} />
-            </Suspense>
+            agentPanelMounted ? (
+                <Suspense fallback={<GlobalAgentLauncher />}>
+                    <GlobalAgentPanel key={userId} />
+                </Suspense>
+            ) : (
+                <GlobalAgentLauncher />
+            )
         ) : null;
 
     return (
         <ConfigProvider
             theme={productWorkspace ? workspaceTheme : undefined}
-            select={productWorkspace ? { classNames: { popup: { root: "workspace-quiet-popup" } } } : undefined}
-            dropdown={productWorkspace ? { classNames: { root: "workspace-quiet-popup" } } : undefined}
-            popover={productWorkspace ? { classNames: { root: "workspace-quiet-popup" } } : undefined}
+            select={productWorkspace ? WORKSPACE_SELECT_CONFIG : undefined}
+            dropdown={productWorkspace ? WORKSPACE_POPUP_CONFIG : undefined}
+            popover={productWorkspace ? WORKSPACE_POPUP_CONFIG : undefined}
         >
             {adminWorkspace ? (
                 children

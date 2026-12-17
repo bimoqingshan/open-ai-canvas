@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { CommunityCreatorAvatar } from "@/components/community/community-creator-avatar";
 import { CommunityWorkLikeButton } from "@/components/community/community-work-like-button";
 import { CommunityVideoPlayer } from "@/components/community-video-player";
-import { communityCanvasProcessUrl } from "@/pages/community/community-canvas-url";
+import { safeCommunityCanvasProcessUrl } from "@/pages/community/community-canvas-url";
 import { getCommunityWorks, type PublicCommunityWork } from "@/services/api/community";
 
 import "@/pages/community/community-pages.css";
@@ -76,19 +76,22 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
 
                         <section className="community-detail__showcase" aria-label={t("create.home.showcase")}>
                             <div className="community-detail__stage">
-                                <CommunityVideoPlayer src={work.videoUrl} poster={work.coverUrl} sources={work.videoSources} title={work.title} playRequest={playRequest} />
+                                <CommunityVideoPlayer key={work.id} src={work.videoUrl} poster={work.coverUrl} sources={work.videoSources} title={work.title} playRequest={playRequest} />
                             </div>
                             <nav className="community-detail__action-bar" aria-label={t("create.home.workActions")}>
                                 <button type="button" className="community-detail__watch" onClick={() => setPlayRequest((value) => value + 1)}>
                                     <Play aria-hidden="true" />
                                     {t("create.home.watchNow")}
                                 </button>
-                                {work.publicCanvas && work.canvasUrl ? (
-                                    <a className="community-detail__toolbar-action" href={communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin)} target="_blank" rel="noreferrer noopener">
-                                        <Grid2X2 aria-hidden="true" />
-                                        {t("create.home.viewProcess")}
-                                    </a>
-                                ) : null}
+                                {(() => {
+                                    const processUrl = work.publicCanvas ? safeCommunityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin) : null;
+                                    return processUrl ? (
+                                        <a className="community-detail__toolbar-action" href={processUrl} target="_blank" rel="noreferrer noopener">
+                                            <Grid2X2 aria-hidden="true" />
+                                            {t("create.home.viewProcess")}
+                                        </a>
+                                    ) : null;
+                                })()}
                                 <span className="community-detail__toolbar-divider" aria-hidden="true" />
                                 <CommunityWorkLikeButton key={work.id} workId={work.id} />
                                 <button

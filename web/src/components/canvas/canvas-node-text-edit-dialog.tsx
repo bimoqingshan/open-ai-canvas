@@ -5,13 +5,9 @@ import { FileText, RefreshCw, ScanText, X, Check } from "lucide-react";
 import { modelDisplayName, useEffectiveConfig } from "@/stores/use-config-store";
 import { canvasTextDetectionModel, canvasTextDetectionPriceLabel, canvasTextDetectionSupportError } from "./canvas-node-text-detection";
 
-export type CanvasImageTextLine = { original: string; text: string; location: string };
-export type CanvasImageTextEditPayload = { lines: CanvasImageTextLine[] };
+import { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type CanvasImageTextLine } from "@/lib/canvas/canvas-text-edit-prompt";
 
-export function buildCanvasTextEditPrompt(lines: CanvasImageTextLine[]) {
-    const changed = lines.filter((line) => line.text.trim() && line.text !== line.original);
-    return `编辑提供的原图，仅修改指定位置的文字。保持原图构图、字体风格、字号、颜色、排版、材质和其他画面细节不变，不要新增水印或其他文字。${changed.map((line) => `在“${line.location}”位置，将“${line.original}”改为“${line.text}”。`).join("\n")}`;
-}
+export { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type CanvasImageTextLine };
 
 export function CanvasNodeTextEditDialog({
     dataUrl,

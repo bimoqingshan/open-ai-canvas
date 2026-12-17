@@ -1,3 +1,4 @@
+import "@/styles/features/canvas-previs.css";
 import { cameraMoveOptions, poseEditBones, BoneRotationFields, shotSizeOptions, ObjectInspector, LightInspector, ShotInspector } from "./previs-inspectors";
 import { snapPrevisTime, advancePrevisPlayhead, resolvePrevisKeyframeRecord, resolvePrevisObjectTransformEdit, resolvePrevisCameraAlignment } from "@/lib/canvas/previs/previs-animation-semantics";
 import { evaluatePrevisCamera } from "@/lib/canvas/previs/previs-camera-moves";
@@ -233,7 +234,13 @@ export function CanvasPrevisWorkbench({
     const selectedLightId = usePrevisWorkbenchStore((state) => state.selectedLightId);
     const transformMode = usePrevisWorkbenchStore((state) => state.transformMode);
     const renderMode = usePrevisWorkbenchStore((state) => state.renderMode);
-    const playhead = usePrevisWorkbenchStore((state) => state.playhead);
+    // 播放态由 3D 视口 useFrame 与时间轴叶子读数直接订阅 store.playhead，
+    // 根工作台只在非播放态（暂停/拖拽时间轴）跟随 playhead 落定，避免 24–60 FPS 全树 React 重渲染。
+    const settledPlayheadRef = useRef(usePrevisWorkbenchStore.getState().playhead);
+    const playhead = usePrevisWorkbenchStore((state) => {
+        if (!state.playing) settledPlayheadRef.current = state.playhead;
+        return settledPlayheadRef.current;
+    });
     const playing = usePrevisWorkbenchStore((state) => state.playing);
     const selectedBone = usePrevisWorkbenchStore((state) => state.selectedBone);
     const autoKey = usePrevisWorkbenchStore((state) => state.autoKey);
@@ -341,6 +348,9 @@ export function CanvasPrevisWorkbench({
         [writeDraft],
     );
 
+    const lastSeenSceneUpdatedAtRef = useRef<string | null>(null);
+    const discardingRef = useRef(false);
+
     // 会话初始化只认 scene id：同 id 的父级镜像回流不得重建会话。
     useEffect(() => {
         if (!open || !scene) return;
@@ -353,6 +363,8 @@ export function CanvasPrevisWorkbench({
         if (grounded.fixed.length) message.info(`已将 ${grounded.fixed.slice(0, 3).join("、")}${grounded.fixed.length > 3 ? " 等" : ""} 放回地面`);
         stagedRef.current?.end("cancel");
         initializedSceneIdRef.current = scene.id;
+        lastSeenSceneUpdatedAtRef.current = scene.updatedAt ?? null;
+        discardingRef.current = false;
         writeDraft(grounded.scene);
         setHistory([]);
         setFuture([]);
@@ -362,11 +374,14 @@ export function CanvasPrevisWorkbench({
 
     // 打开会话时检查合法本地恢复候选
     // 父级项目收到 Agent 的世界引擎语义补丁后，scene.id 不变但 updatedAt 会变化；
-    // 不能只按 scene.id 忽略，否则打开着的工作台永远看不到 Agent 的修改。
+    // 必须对照上一次收到的父级 scene.updatedAt，避免手势暂存期间父级重渲染传入旧 scene 被误判为外部更新。
     useEffect(() => {
         if (!open || !scene || initializedSceneIdRef.current !== scene.id) return;
+        const incomingUpdatedAt = scene.updatedAt ?? null;
+        if (incomingUpdatedAt === lastSeenSceneUpdatedAtRef.current) return;
+        lastSeenSceneUpdatedAtRef.current = incomingUpdatedAt;
         const current = draftRef.current;
-        if (!current || scene.updatedAt === current.updatedAt) return;
+        if (!current || incomingUpdatedAt === current.updatedAt) return;
         stagedRef.current?.end("cancel");
         const next = groundPrevisScene(structuredClone(scene)).scene;
         writeDraft(next);
@@ -399,9 +414,10 @@ export function CanvasPrevisWorkbench({
     const selectedLight = draft?.lights?.find((item) => item.id === selectedLightId) || null;
     const selectedCamera = draft?.cameras?.find((item) => item.id === selectedCameraId) || null;
     const inspectorCamera = selectedCamera || activeCamera;
+    const activeShotFps = activeShot?.fps || 24;
     // 写入关键帧的目的时间用吸附值；取值/显示/手势起点一律用 raw playhead，
     // 否则处在两个帧格之间时 AutoKey OFF 的增量会从错误起点计算而产生漂移。
-    const snappedPlayhead = snapPrevisTime(playhead, activeShot?.fps || 24);
+    const snappedPlayhead = snapPrevisTime(playhead, activeShotFps);
     const selectedObjectRendered = selectedObject ? interpolatePrevisTransform(selectedObject.transform, selectedObject.keyframes, playhead) : null;
 
     useEffect(() => {
@@ -514,10 +530,11 @@ export function CanvasPrevisWorkbench({
         };
     }, [mirrorDraft, stagedTransaction]);
 
-    // 卸载兜底：只把最新 draft 镜像回项目，不制造新的 canonical revision。
+    // 卸载兜底：只把最新 draft 镜像回项目，不制造新的 canonical revision；显式选择放弃修改关闭时跳过镜像。
     useEffect(
         () => () => {
             stagedRef.current?.end("cancel");
+            if (discardingRef.current) return;
             mirrorDraft();
         },
         [mirrorDraft],
@@ -603,6 +620,8 @@ export function CanvasPrevisWorkbench({
                 cancelText: "留在世界引擎",
                 okButtonProps: { danger: true },
                 onOk: () => {
+                    discardingRef.current = true;
+                    saveController.discard();
                     recordAbortRef.current?.abort();
                     onClose();
                 },
@@ -828,23 +847,30 @@ export function CanvasPrevisWorkbench({
 
     const addObjectKeyframe = () => {
         if (!selectedObject) return;
+        const livePlayhead = usePrevisWorkbenchStore.getState().playhead;
+        const liveSnappedPlayhead = snapPrevisTime(livePlayhead, activeShotFps);
         // 取值用 raw playhead（视口真正渲染的时间），写入用 snapped 目的时间。
-        const record = resolvePrevisKeyframeRecord({ base: selectedObject.transform, keyframes: selectedObject.keyframes, rawTime: playhead, snappedTime: snappedPlayhead });
+        const record = resolvePrevisKeyframeRecord({ base: selectedObject.transform, keyframes: selectedObject.keyframes, rawTime: livePlayhead, snappedTime: liveSnappedPlayhead });
         updateObject(selectedObject.id, { keyframes: record.keyframes });
     };
 
     const addCameraKeyframe = () => {
         if (!activeCamera) return;
+        const livePlayhead = usePrevisWorkbenchStore.getState().playhead;
+        const liveSnappedPlayhead = snapPrevisTime(livePlayhead, activeShotFps);
         commit((current) => ({
             ...current,
-            cameras: current.cameras.map((item) => (item.id === activeCamera.id ? { ...item, keyframes: resolvePrevisKeyframeRecord({ base: item.transform, keyframes: item.keyframes, rawTime: playhead, snappedTime: snappedPlayhead }).keyframes } : item)),
+            cameras: current.cameras.map((item) =>
+                item.id === activeCamera.id ? { ...item, keyframes: resolvePrevisKeyframeRecord({ base: item.transform, keyframes: item.keyframes, rawTime: livePlayhead, snappedTime: liveSnappedPlayhead }).keyframes } : item,
+            ),
         }));
     };
 
     const recordSelectedKeyframe = () => {
         if (selectedObject && selectedBone) {
+            const liveSnappedPlayhead = snapPrevisTime(usePrevisWorkbenchStore.getState().playhead, activeShotFps);
             const rotation = selectedObject.boneOverrides?.[selectedBone as PrevisHumanoidBone] || ([0, 0, 0, 1] as PrevisQuat);
-            updateObject(selectedObject.id, { boneTracks: upsertPrevisBoneKeyframe(selectedObject.boneTracks || [], selectedBone as PrevisHumanoidBone, snappedPlayhead, rotation) });
+            updateObject(selectedObject.id, { boneTracks: upsertPrevisBoneKeyframe(selectedObject.boneTracks || [], selectedBone as PrevisHumanoidBone, liveSnappedPlayhead, rotation) });
             return;
         }
         if (selectedObject) addObjectKeyframe();
@@ -983,16 +1009,17 @@ export function CanvasPrevisWorkbench({
     /** 对象 transform 编辑的唯一入口：gizmo 与检查器共用同一套静态/动画语义。 */
     const handleObjectTransform = useCallback(
         (id: string, from: PrevisTransform, to: PrevisTransform) => {
+            const liveSnappedPlayhead = snapPrevisTime(usePrevisWorkbenchStore.getState().playhead, activeShotFps);
             commit((current) => ({
                 ...current,
                 objects: current.objects.map((item) => {
                     if (item.id !== id) return item;
-                    const edit = resolvePrevisObjectTransformEdit({ base: item.transform, keyframes: item.keyframes, rendered: from, edited: to, autoKey, time: snappedPlayhead });
+                    const edit = resolvePrevisObjectTransformEdit({ base: item.transform, keyframes: item.keyframes, rendered: from, edited: to, autoKey, time: liveSnappedPlayhead });
                     return { ...item, transform: edit.transform, keyframes: edit.keyframes };
                 }),
             }));
         },
-        [autoKey, commit, snappedPlayhead],
+        [activeShotFps, autoKey, commit],
     );
 
     /** 摄影机 transform gizmo 写入：直接覆盖摄影机 transform（不走 object autoKey 逻辑）。 */
@@ -1018,6 +1045,7 @@ export function CanvasPrevisWorkbench({
     /** 骨骼写入语义：静态覆盖 + autoKey 时在吸附播放头补关键帧。gizmo 与数值编辑器共用。 */
     const writeBoneRotation = useCallback(
         (id: string, bone: string, rotation: PrevisQuat, mode: "stage" | "commit") => {
+            const liveSnappedPlayhead = snapPrevisTime(usePrevisWorkbenchStore.getState().playhead, activeShotFps);
             const write = mode === "stage" ? stageGesture : commit;
             write((current) => ({
                 ...current,
@@ -1026,13 +1054,13 @@ export function CanvasPrevisWorkbench({
                         ? {
                               ...item,
                               boneOverrides: { ...item.boneOverrides, [bone]: rotation },
-                              boneTracks: autoKey ? upsertPrevisBoneKeyframe(item.boneTracks || [], bone as PrevisHumanoidBone, snappedPlayhead, rotation) : item.boneTracks,
+                              boneTracks: autoKey ? upsertPrevisBoneKeyframe(item.boneTracks || [], bone as PrevisHumanoidBone, liveSnappedPlayhead, rotation) : item.boneTracks,
                           }
                         : item,
                 ),
             }));
         },
-        [autoKey, commit, snappedPlayhead, stageGesture],
+        [activeShotFps, autoKey, commit, stageGesture],
     );
 
     const handleBoneTransform = useCallback((id: string, bone: string, rotation: PrevisQuat) => writeBoneRotation(id, bone, rotation, "commit"), [writeBoneRotation]);
@@ -1056,7 +1084,8 @@ export function CanvasPrevisWorkbench({
         if (!activeCamera) return;
         const transform = viewportRef.current?.readCameraTransform();
         if (!transform) return;
-        commit((current) => ({ ...current, cameras: current.cameras.map((item) => (item.id === activeCamera.id ? resolvePrevisCameraAlignment(item, transform, snappedPlayhead) : item)) }));
+        const liveSnappedPlayhead = snapPrevisTime(usePrevisWorkbenchStore.getState().playhead, activeShotFps);
+        commit((current) => ({ ...current, cameras: current.cameras.map((item) => (item.id === activeCamera.id ? resolvePrevisCameraAlignment(item, transform, liveSnappedPlayhead) : item)) }));
         message.success("摄影机已对齐当前视图");
     };
 
@@ -1216,7 +1245,8 @@ export function CanvasPrevisWorkbench({
         const controller = new AbortController();
         captureRequestRef.current = controller;
         setCapturing(true);
-        const timecode = formatPrevisTimecode(playhead, activeShot.fps);
+        const livePlayhead = usePrevisWorkbenchStore.getState().playhead;
+        const timecode = formatPrevisTimecode(livePlayhead, activeShot.fps);
         const prompt = compilePrevisPrompt(current, activeShot);
         const title = `${activeShot.name} · ${renderModeFileLabel()}`;
         const fileName = outputFileName(`${renderModeFileLabel()}-${timecode.replaceAll(":", "")}`, "png");
@@ -1343,7 +1373,8 @@ export function CanvasPrevisWorkbench({
                 renderFrame: () => {
                     const state = monitorStateRef.current;
                     if (!state.shot) return null;
-                    return { canvas: activeSurface.render(state.mode, state.playhead), shotName: state.shot.name, timecode: formatPrevisTimecode(state.playhead, state.shot.fps), mode: state.mode };
+                    const livePlayhead = usePrevisWorkbenchStore.getState().playhead;
+                    return { canvas: activeSurface.render(state.mode, livePlayhead), shotName: state.shot.name, timecode: formatPrevisTimecode(livePlayhead, state.shot.fps), mode: state.mode };
                 },
                 onClosed: () => {
                     activeSurface.dispose();
@@ -1420,7 +1451,8 @@ export function CanvasPrevisWorkbench({
     };
     const travelSelectedActorTo = (point: PrevisGroundPoint, style: PrevisTravelStyle, duration: number) => {
         if (!selectedActor || !activeShot) return;
-        const start = Math.min(snappedPlayhead, Math.max(0, activeShot.duration - 0.1));
+        const liveSnappedPlayhead = snapPrevisTime(usePrevisWorkbenchStore.getState().playhead, activeShotFps);
+        const start = Math.min(liveSnappedPlayhead, Math.max(0, activeShot.duration - 0.1));
         const length = Math.min(duration, activeShot.duration - start);
         commit((current) => ({ ...current, objects: current.objects.map((object) => (object.id === selectedActor.id ? applyPrevisActorTravel(object, { to: [point.x, 0, point.z], start, duration: length, style }) : object)) }));
         setMode("animate");
@@ -1467,11 +1499,12 @@ export function CanvasPrevisWorkbench({
             if (trajectoryTarget?.kind === "camera") setSceneTab("shot");
             setTrajectoryDraft([]);
             // 绘制高度默认：演员贴地，道具沿用它在播放头处的高度，摄影机沿用当前机位高度。
+            const livePlayhead = usePrevisWorkbenchStore.getState().playhead;
             const height =
                 trajectoryTarget?.kind === "camera" && selectedCamera
                     ? selectedCamera.transform.position[1]
                     : trajectoryTarget?.kind === "object" && trajectoryObject
-                      ? interpolatePrevisTransform(trajectoryObject.transform, trajectoryObject.keyframes, playhead).position[1]
+                      ? interpolatePrevisTransform(trajectoryObject.transform, trajectoryObject.keyframes, livePlayhead).position[1]
                       : 0;
             setTrajectoryHeight(Number(Math.max(0, height).toFixed(2)));
             message.info(trajectoryTarget ? `为「${trajectoryTarget.name}」画${PREVIS_TRAJECTORY_LABELS[trajectoryTarget.kind]}：画笔按住拖动；折线逐次点击、双击或回车完成` : "未选择对象：画下的轨迹会保存为参考轨迹，之后可套用或交给 Agent");
@@ -1517,7 +1550,8 @@ export function CanvasPrevisWorkbench({
             // 重画是替换原路径：沿用原来的开始时间。否则上一笔画完自动播放、播放头停在中途，
             // 新路径会从那里起步，被压进镜头末尾很短的一段。
             const replacedStart = (trajectoryObject ?? selectedCamera)?.motionPath?.startDelay;
-            const start = replacedStart !== undefined ? Math.min(replacedStart, Math.max(0, shot.duration - 0.5)) : capabilities.timeline ? Math.min(snappedPlayhead, Math.max(0, shot.duration - 0.5)) : 0;
+            const liveSnappedPlayhead = snapPrevisTime(usePrevisWorkbenchStore.getState().playhead, shot.fps || 24);
+            const start = replacedStart !== undefined ? Math.min(replacedStart, Math.max(0, shot.duration - 0.5)) : capabilities.timeline ? Math.min(liveSnappedPlayhead, Math.max(0, shot.duration - 0.5)) : 0;
             const curve = tool === "brush" && waypoints.length > 2;
             try {
                 if (trajectoryObject) {

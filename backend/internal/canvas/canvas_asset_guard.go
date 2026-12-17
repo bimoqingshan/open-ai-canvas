@@ -83,24 +83,44 @@ func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) 
 			readyResources[resource.ID] = struct{}{}
 		}
 	}
-	officialResources := make(map[string]bool)
+	officialCandidateSet := make(map[string]struct{})
 	for resourceID := range resourceIDSet {
-		if _, owned := readyResources[resourceID]; owned {
-			continue
+		if _, owned := readyResources[resourceID]; !owned {
+			officialCandidateSet[resourceID] = struct{}{}
 		}
-		published, err := s.repo.PublishedOfficialResource(resourceID)
+	}
+	for _, reference := range references {
+		if reference.AssetID == "" && reference.ResourceID != "" {
+			officialCandidateSet[reference.ResourceID] = struct{}{}
+		}
+	}
+	officialResources := make(map[string]bool, len(officialCandidateSet))
+	if len(officialCandidateSet) > 0 {
+		officialCandidates := assets.SortedIDs(officialCandidateSet)
+		publishedMap, err := s.repo.PublishedOfficialResourceIDs(officialCandidates)
 		if err != nil {
 			return err
 		}
-		if !published {
-			published, err = s.repo.RetainedCanvasOfficialResource(userID, identity.ID, resourceID)
+		unresolved := make([]string, 0, len(officialCandidates))
+		for _, resourceID := range officialCandidates {
+			if publishedMap[resourceID] {
+				officialResources[resourceID] = true
+				readyResources[resourceID] = struct{}{}
+			} else {
+				unresolved = append(unresolved, resourceID)
+			}
+		}
+		if len(unresolved) > 0 {
+			retainedMap, err := s.repo.RetainedCanvasOfficialResourceIDs(userID, identity.ID, unresolved)
 			if err != nil {
 				return err
 			}
-		}
-		if published {
-			officialResources[resourceID] = true
-			readyResources[resourceID] = struct{}{}
+			for _, resourceID := range unresolved {
+				if retainedMap[resourceID] {
+					officialResources[resourceID] = true
+					readyResources[resourceID] = struct{}{}
+				}
+			}
 		}
 	}
 	missing := make([]assets.DocumentResourceReference, 0)
@@ -115,23 +135,8 @@ func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) 
 	}
 
 	for _, reference := range references {
-		if reference.AssetID == "" {
-			allowed := officialResources[reference.ResourceID]
-			if !allowed {
-				allowed, err = s.repo.PublishedOfficialResource(reference.ResourceID)
-				if err != nil {
-					return err
-				}
-			}
-			if !allowed {
-				allowed, err = s.repo.RetainedCanvasOfficialResource(userID, identity.ID, reference.ResourceID)
-				if err != nil {
-					return err
-				}
-			}
-			if allowed {
-				continue
-			}
+		if reference.AssetID == "" && officialResources[reference.ResourceID] {
+			continue
 		}
 		resourceIDs, assetExists := assetResources[reference.AssetID]
 		if !assetExists {

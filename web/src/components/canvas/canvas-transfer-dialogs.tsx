@@ -154,7 +154,7 @@ export default function CanvasTransferDialogs() {
                 }
             }
         } finally {
-            setBusy(false);
+            if (controller.current === operation && !operation.signal.aborted) setBusy(false);
         }
     };
 

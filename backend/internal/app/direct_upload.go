@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -202,22 +206,29 @@ func (s *Service) AbortDirectS3Upload(ctx context.Context, userID, storageSettin
 		return err
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
-	if uploadID == "" {
-		// 单片直传没有 S3 UploadID：删除前先确认该对象未被已提交的 Resource 引用，避免误删正式素材。
-		referenced, refErr := s.repo.HasActiveResourceForObjectKey(provider, endpoint, bucket, objectKey)
-		if refErr != nil {
-			return refErr
+	if uploadID != "" {
+		if abortErr := storage.AbortDirectS3Upload(ctx, setting, objectKey, uploadID); abortErr != nil && !storage.IsNoSuchUploadError(abortErr) {
+			return abortErr
 		}
-		if referenced {
-			return nil
-		}
-		return storage.DeleteS3Object(setting, objectKey)
 	}
-	return storage.AbortDirectS3Upload(ctx, setting, objectKey, uploadID)
+	// 无论单片直传还是分片直传（包含已完成合并后出现 NoSuchUpload 的残留对象），
+	// 删除前先确认该对象未被已提交的 Resource 引用，避免误删正式素材。
+	referenced, refErr := s.repo.HasActiveResourceForObjectKey(provider, endpoint, bucket, objectKey)
+	if refErr != nil {
+		return refErr
+	}
+	if referenced {
+		return nil
+	}
+	return storage.DeleteS3Object(setting, objectKey)
 }
 
 func (s *Service) RecordDirectS3UploadSession(sess *model.DirectUploadSession) error {
 	return s.repo.CreateDirectUploadSession(sess)
+}
+
+func (s *Service) DirectS3UploadSession(userID, id string) (*model.DirectUploadSession, error) {
+	return s.repo.DirectUploadSessionForUser(userID, id)
 }
 
 func (s *Service) ClearDirectS3UploadSession(id string) {
@@ -276,13 +287,25 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	if reservationID == "" {
 		return nil, BadAuthRequest("上传会话不存在")
 	}
+	unlockLocal := s.directUploadCompleteMu.Lock(reservationID)
+	defer unlockLocal()
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		releaseCoord, acquired, coordErr := s.coordinator.Acquire(ctx, "direct-upload:complete:"+reservationID, 1, 2*time.Minute)
+		if coordErr != nil {
+			return nil, WrapAppError(http.StatusServiceUnavailable, "上传确认协调服务暂时不可用，请稍后重试", coordErr)
+		}
+		if !acquired {
+			return nil, resourceUploadInProgress()
+		}
+		defer releaseCoord()
+	}
 	clearSession := false
 	defer func() {
 		if clearSession {
 			s.ClearDirectS3UploadSession(reservationID)
-		}
-		if err := s.ReleaseChunkUploadSession(userID, reservationID); err != nil {
-			log.Printf("release direct upload session failed: %v", err)
+			if err := s.ReleaseChunkUploadSession(userID, reservationID); err != nil {
+				log.Printf("release direct upload session failed: %v", err)
+			}
 		}
 	}()
 
@@ -305,6 +328,16 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	setting = s.storageSettingWithRuntimePolicy(setting)
 
 	cleanupObject := func() {
+		// 防止跨实例并发 /complete 时，后到冲突请求误删先到请求刚刚提交生效的线上对象。
+		active, checkErr := s.repo.HasActiveResourceForObjectKey(input.Provider, input.Endpoint, input.Bucket, input.ObjectKey)
+		if checkErr != nil {
+			log.Printf("check active resource before direct-s3 cleanup failed: key=%s err=%v", input.ObjectKey, checkErr)
+			return
+		}
+		if active {
+			clearSession = true
+			return
+		}
 		if delErr := storage.DeleteS3Object(setting, input.ObjectKey); delErr != nil {
 			log.Printf("cleanup invalid direct-s3 object failed: key=%s err=%v", input.ObjectKey, delErr)
 			return
@@ -316,12 +349,17 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	if input.Multipart {
 		completedETag, compErr := storage.CompleteDirectS3Upload(ctx, setting, input.ObjectKey, input.S3UploadID, input.ExpectedPartCount, input.Parts)
 		if compErr != nil {
-			if abortErr := storage.AbortDirectS3Upload(context.WithoutCancel(ctx), setting, input.ObjectKey, input.S3UploadID); abortErr == nil {
+			if abortErr := s.AbortDirectS3Upload(context.WithoutCancel(ctx), userID, input.StorageSettingID, input.Provider, input.Endpoint, input.Bucket, input.ObjectKey, input.S3UploadID); abortErr == nil {
 				clearSession = true
 			}
 			return nil, &resourceObjectWriteError{provider: input.Provider, err: compErr}
 		}
 		etag = completedETag
+		// 分片一经合并完成，立即清空持久化会话中的 multipart/upload_id，避免后续校验或入库失败后
+		// 过期清理任务仅调 AbortMultipartUpload 而遗漏已定型的孤儿对象。
+		if markErr := s.repo.MarkDirectUploadSessionFinalized(reservationID); markErr != nil {
+			log.Printf("mark direct-s3 upload session finalized failed: id=%s key=%s err=%v", reservationID, input.ObjectKey, markErr)
+		}
 	}
 
 	actualSize, headETag, headErr := storage.HeadS3Object(ctx, setting, input.ObjectKey)
@@ -342,14 +380,29 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		cleanupObject()
 		return nil, &resourceObjectWriteError{provider: input.Provider, err: sniffErr}
 	}
-	mimeType := strings.TrimSpace(strings.Split(mimetype.Detect(prefix).String(), ";")[0])
-	if (mimeType == "" || mimeType == "application/octet-stream") && strings.TrimSpace(input.MimeType) != "" {
+	sniffedMime := strings.TrimSpace(strings.Split(mimetype.Detect(prefix).String(), ";")[0])
+	mimeType := sniffedMime
+	if input.Purpose == UploadPurposeCommunityWorkVideo {
+		if sniffedMime == "" || sniffedMime == "application/octet-stream" || uploadedResourceKind(sniffedMime) != "video" {
+			cleanupObject()
+			return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
+		}
+	} else if (mimeType == "" || mimeType == "application/octet-stream") && strings.TrimSpace(input.MimeType) != "" {
 		mimeType = strings.TrimSpace(strings.Split(input.MimeType, ";")[0])
 	}
 	kind := uploadedResourceKind(mimeType)
-	if input.Purpose == UploadPurposeCommunityWorkVideo && kind != "video" {
-		cleanupObject()
-		return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
+	durationMs := input.DurationMs
+	if input.Purpose == UploadPurposeCommunityWorkVideo {
+		if probedDurationMs, ok := probeDirectS3CommunityVideoDurationMs(ctx, setting, input.ObjectKey, actualSize, prefix); ok {
+			if probedDurationMs < communityWorkMinVideoDurationMs {
+				cleanupObject()
+				return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
+			}
+			durationMs = probedDurationMs
+		} else if durationMs < communityWorkMinVideoDurationMs {
+			cleanupObject()
+			return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
+		}
 	}
 
 	uploadKey := normalizedResourceUploadKey([]string{input.IdempotencyKey})
@@ -374,13 +427,13 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		Size:             input.Size,
 		Width:            input.Width,
 		Height:           input.Height,
-		DurationMs:       input.DurationMs,
+		DurationMs:       durationMs,
 		ETag:             etag,
 		UploadKey:        uploadKey,
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
-	var supersededObjectKey string
+	var supersededResource *model.Resource
 	if existing != nil {
 		if existing.Status == model.ResourceStatusPending {
 			cleanupObject()
@@ -391,7 +444,11 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 			return nil, idErr
 		}
 		if existing.Status == model.ResourceStatusReady {
-			cleanupObject()
+			if existing.ObjectKey == input.ObjectKey {
+				clearSession = true
+			} else {
+				cleanupObject()
+			}
 			return existing, nil
 		}
 		// 原子认领历史失败记录（failed -> pending），防止并发 /complete 同时覆盖并产生孤儿对象。
@@ -406,7 +463,8 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		}
 		// 复用历史失败记录的 ID 与 upload_key，但 CreatedAt 使用本次完成时间，确保当日社区视频配额准确计入。
 		if existing.ObjectKey != "" && existing.ObjectKey != input.ObjectKey {
-			supersededObjectKey = existing.ObjectKey
+			copied := *existing
+			supersededResource = &copied
 		}
 		resource.ID = existing.ID
 		resource.CreatedAt = now
@@ -421,7 +479,11 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		}
 		if raced, raceErr := s.resourceForUploadKey(userID, uploadKey); raceErr == nil && raced != nil && raced.Status == model.ResourceStatusReady {
 			if idErr := validateResourceUploadIdentity(raced, kind, mimeType, input.Size); idErr == nil {
-				cleanupObject()
+				if raced.ObjectKey == input.ObjectKey {
+					clearSession = true
+				} else {
+					cleanupObject()
+				}
 				return raced, nil
 			}
 		}
@@ -429,14 +491,51 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		return nil, err
 	}
 	clearSession = true
-	if supersededObjectKey != "" {
-		if delErr := storage.DeleteS3Object(setting, supersededObjectKey); delErr != nil {
-			log.Printf("cleanup superseded failed direct-s3 object failed: key=%s err=%v", supersededObjectKey, delErr)
+	if supersededResource != nil {
+		if delErr := s.deleteSupersededFailedObject(userID, supersededResource); delErr != nil {
+			log.Printf("cleanup superseded failed direct-s3 object failed: key=%s provider=%s err=%v", supersededResource.ObjectKey, supersededResource.Provider, delErr)
 		}
 	}
 	s.recordActivity(userID, "resource", 1)
 	s.maybeStartPlaybackTranscode(&resource)
 	return &resource, nil
+}
+
+// deleteSupersededFailedObject 按原失败记录自身归属的存储渠道删除被覆盖的旧对象，避免跨桶/跨云错删或触发画布快照表查询。
+func (s *Service) deleteSupersededFailedObject(userID string, resource *model.Resource) error {
+	if resource == nil || strings.TrimSpace(resource.ObjectKey) == "" {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(resource.Provider)) {
+	case "", "local":
+		return s.deleteLocalResourceObject(resource.ObjectKey)
+	case aliyunOSSProvider:
+		oldSetting, err := s.ossSettingForResource(userID, resource)
+		if err != nil {
+			return err
+		}
+		return deleteAliyunOSSObject(s.storageSettingWithRuntimePolicy(oldSetting), resource.ObjectKey)
+	case tencentCOSProvider:
+		oldSetting, err := s.ossSettingForResource(userID, resource)
+		if err != nil {
+			return err
+		}
+		return deleteTencentCOSObject(s.storageSettingWithRuntimePolicy(oldSetting), resource.ObjectKey)
+	case qiniuKodoProvider:
+		oldSetting, err := s.ossSettingForResource(userID, resource)
+		if err != nil {
+			return err
+		}
+		return deleteQiniuObject(s.storageSettingWithRuntimePolicy(oldSetting), resource.ObjectKey)
+	case volcengineTOSProvider, s3Provider:
+		oldSetting, err := s.ossSettingForResource(userID, resource)
+		if err != nil {
+			return err
+		}
+		return deleteS3Object(s.storageSettingWithRuntimePolicy(oldSetting), resource.ObjectKey)
+	default:
+		return fmt.Errorf("不支持的旧存储渠道 %q", resource.Provider)
+	}
 }
 
 func fallbackMimeForKind(kind string) string {
@@ -457,4 +556,213 @@ func StorageWriteFailureError(err error) *AppError {
 	appErr.Retryable = true
 	appErr.Cause = err
 	return appErr
+}
+
+type s3RangeReaderAt struct {
+	ctx      context.Context
+	setting  ossSettingValue
+	key      string
+	size     int64
+	cacheOff int64
+	cache    []byte
+	fetches  int
+	maxFetch int
+}
+
+func (r *s3RangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off < 0 || off >= r.size {
+		return 0, io.EOF
+	}
+	want := int64(len(p))
+	if off+want > r.size {
+		want = r.size - off
+	}
+	if len(r.cache) > 0 && off >= r.cacheOff && off+want <= r.cacheOff+int64(len(r.cache)) {
+		n := copy(p[:want], r.cache[off-r.cacheOff:])
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	if r.fetches >= r.maxFetch {
+		return 0, errors.New("mp4 probe exceeded range fetch limit")
+	}
+	r.fetches++
+	fetchLen := max(want, int64(64<<10))
+	if off+fetchLen > r.size {
+		fetchLen = r.size - off
+	}
+	chunk, err := storage.ReadS3ObjectRange(r.ctx, r.setting, r.key, off, fetchLen)
+	if err != nil {
+		return 0, err
+	}
+	r.cacheOff = off
+	r.cache = chunk
+	n := copy(p[:want], chunk)
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func probeDirectS3CommunityVideoDurationMs(ctx context.Context, setting ossSettingValue, objectKey string, actualSize int64, prefix []byte) (int64, bool) {
+	if actualSize <= 0 {
+		return 0, false
+	}
+	reader := &s3RangeReaderAt{
+		ctx:      ctx,
+		setting:  setting,
+		key:      objectKey,
+		size:     actualSize,
+		cacheOff: 0,
+		cache:    prefix,
+		maxFetch: 16,
+	}
+	if durationMs, ok := probeMP4DurationMs(reader, actualSize); ok {
+		return durationMs, true
+	}
+	if !mediaProbeAvailable() {
+		return 0, false
+	}
+	headLen := min(actualSize, mediaProbeRemoteHeadBytes)
+	var data []byte
+	if int64(len(prefix)) >= headLen {
+		data = prefix[:headLen]
+	} else {
+		var err error
+		data, err = storage.ReadS3ObjectRange(ctx, setting, objectKey, 0, headLen)
+		if err != nil || len(data) == 0 {
+			return 0, false
+		}
+	}
+	tmp, err := os.CreateTemp("", "linghua-community-probe-*")
+	if err != nil {
+		return 0, false
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil || closeErr != nil {
+		return 0, false
+	}
+	info, err := probeMediaFile(ctx, tmpPath)
+	if err != nil || info.DurationMs <= 0 {
+		return 0, false
+	}
+	return info.DurationMs, true
+}
+
+func readMP4BoxHeaderBounded(r io.ReaderAt, pos int64, limit int64) (string, int64, int64, error) {
+	if pos < 0 || limit-pos < 8 {
+		return "", 0, 0, io.EOF
+	}
+	var hdr [16]byte
+	if _, err := r.ReadAt(hdr[:8], pos); err != nil {
+		return "", 0, 0, err
+	}
+	raw32 := binary.BigEndian.Uint32(hdr[:4])
+	boxType := string(hdr[4:8])
+	hdrSize := int64(8)
+	var size int64
+	switch raw32 {
+	case 0:
+		size = limit - pos
+	case 1:
+		if limit-pos < 16 {
+			return "", 0, 0, io.ErrUnexpectedEOF
+		}
+		if _, err := r.ReadAt(hdr[8:16], pos+8); err != nil {
+			return "", 0, 0, err
+		}
+		raw64 := binary.BigEndian.Uint64(hdr[8:16])
+		if raw64 < 16 || raw64 > uint64(limit-pos) {
+			return "", 0, 0, fmt.Errorf("invalid extended box size %d", raw64)
+		}
+		size = int64(raw64)
+		hdrSize = 16
+	default:
+		size = int64(raw32)
+	}
+	if size < hdrSize || size > limit-pos {
+		return "", 0, 0, fmt.Errorf("invalid box size %d", size)
+	}
+	return boxType, size, hdrSize, nil
+}
+
+// probeMP4DurationMs parses top-level MP4/QuickTime boxes to locate moov/mvhd
+// and compute media duration in milliseconds without downloading mdat payload.
+func probeMP4DurationMs(r io.ReaderAt, fileSize int64) (int64, bool) {
+	if r == nil || fileSize < 16 {
+		return 0, false
+	}
+	pos := int64(0)
+	for boxes := 0; boxes < 128 && pos < fileSize; boxes++ {
+		boxType, size, hdrSize, err := readMP4BoxHeaderBounded(r, pos, fileSize)
+		if err != nil {
+			return 0, false
+		}
+		if boxType == "moov" {
+			childPos := pos + hdrSize
+			moovEnd := pos + size
+			for children := 0; children < 128 && childPos < moovEnd; children++ {
+				childType, childSize, childHdr, childErr := readMP4BoxHeaderBounded(r, childPos, moovEnd)
+				if childErr != nil {
+					return 0, false
+				}
+				if childType == "mvhd" {
+					bodyLen := childSize - childHdr
+					if bodyLen < 20 {
+						return 0, false
+					}
+					var body [32]byte
+					readLen := min(bodyLen, int64(len(body)))
+					if _, err := r.ReadAt(body[:readLen], childPos+childHdr); err != nil && !errors.Is(err, io.EOF) {
+						return 0, false
+					}
+					switch body[0] {
+					case 0:
+						timescale := uint64(binary.BigEndian.Uint32(body[12:16]))
+						duration := uint64(binary.BigEndian.Uint32(body[16:20]))
+						if timescale == 0 || duration == 0 || duration == math.MaxUint32 {
+							return 0, false
+						}
+						return durationMsFromTimescale(duration, timescale), true
+					case 1:
+						if readLen < 32 {
+							return 0, false
+						}
+						timescale := uint64(binary.BigEndian.Uint32(body[20:24]))
+						duration := binary.BigEndian.Uint64(body[24:32])
+						if timescale == 0 || duration == 0 || duration == math.MaxUint64 {
+							return 0, false
+						}
+						return durationMsFromTimescale(duration, timescale), true
+					default:
+						return 0, false
+					}
+				}
+				childPos += childSize
+			}
+			return 0, false
+		}
+		pos += size
+	}
+	return 0, false
+}
+
+func durationMsFromTimescale(duration, timescale uint64) int64 {
+	if timescale == 0 || duration == 0 {
+		return 0
+	}
+	secs := duration / timescale
+	rem := duration % timescale
+	ms := secs*1000 + uint64(math.Round(float64(rem)*1000.0/float64(timescale)))
+	if ms > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(ms)
 }

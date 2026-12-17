@@ -3,7 +3,7 @@ import { zhCN as canvasAZh } from "../src/i18n/messages/areas/canvasA/zh-CN";
 import { readFileSync } from "node:fs";
 
 const component = readFileSync(new URL("../src/components/canvas/canvas-workspace-overlays.tsx", import.meta.url), "utf8");
-const css = readFileSync(new URL("../src/styles/globals.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../src/styles/features/canvas-editor.css", import.meta.url), "utf8");
 
 test("connection menu omits the header and provides descriptions for every option", () => {
     expect(component).not.toContain("引用当前节点");

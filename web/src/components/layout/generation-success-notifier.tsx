@@ -115,16 +115,33 @@ export function GenerationSuccessNotifier() {
         });
 
         const inFlight = new Set<string>();
+        const abortController = new AbortController();
+        let backoffUntil = 0;
+        let consecutiveServerErrors = 0;
         const pollStaleTasks = () => {
+            if (abortController.signal.aborted) return;
             if (document.visibilityState === "hidden") return;
             if (!useNotificationPreferencesStore.getState().generationNotice) return;
+            if (Date.now() < backoffUntil) return;
             for (const id of staleActiveGenerationTaskIds(WATCH_STALE_MS, WATCH_MAX_AGE_MS, WATCH_LIMIT)) {
                 if (inFlight.has(id)) continue;
                 inFlight.add(id);
-                // 查询结果经 task-center 汇入完成跟踪；任务已删除时停止跟踪，其余失败下一轮再试。
-                void queryGenerationTask(id)
+                // 查询结果经 task-center 汇入完成跟踪；任务已删除时停止跟踪，5xx 时指数退避避免雪崩。
+                void queryGenerationTask(id, { signal: abortController.signal })
+                    .then(() => {
+                        consecutiveServerErrors = 0;
+                        backoffUntil = 0;
+                    })
                     .catch((error) => {
-                        if (error instanceof ApiError && (error.status === 404 || error.reason === "not_found")) forgetGenerationTask(id);
+                        if (error instanceof DOMException && error.name === "AbortError") return;
+                        if (error instanceof ApiError && (error.status === 404 || error.reason === "not_found")) {
+                            forgetGenerationTask(id);
+                            return;
+                        }
+                        if (error instanceof ApiError && (!error.status || error.status >= 500)) {
+                            consecutiveServerErrors = Math.min(consecutiveServerErrors + 1, 5);
+                            backoffUntil = Date.now() + WATCH_INTERVAL_MS * 2 ** consecutiveServerErrors;
+                        }
                     })
                     .finally(() => {
                         inFlight.delete(id);
@@ -146,6 +163,7 @@ export function GenerationSuccessNotifier() {
         const watch = window.setInterval(pollStaleTasks, WATCH_INTERVAL_MS);
 
         return () => {
+            abortController.abort();
             unsubscribe();
             if (flushTimer) clearTimeout(flushTimer);
             window.clearInterval(watch);

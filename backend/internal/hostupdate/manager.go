@@ -63,10 +63,40 @@ type persistedState struct {
 
 type Manager struct {
 	mu         sync.Mutex
+	opsWG      sync.WaitGroup
+	draining   bool
 	config     Config
 	runner     commandRunner
 	httpClient *http.Client
 	state      persistedState
+}
+
+// Shutdown 拒绝新的变更请求，并等待在途更新、回退或来源检测完成后再退出进程。
+func (m *Manager) Shutdown(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.draining = true
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.opsWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) StepTimeout() time.Duration {
+	if m == nil || m.config.StepTimeout <= 0 {
+		return 20 * time.Minute
+	}
+	return m.config.StepTimeout
 }
 
 func NewManager(config Config) (*Manager, error) {
@@ -150,6 +180,11 @@ func (m *Manager) Snapshot() Status {
 
 func (m *Manager) Check(ctx context.Context) (Status, error) {
 	m.mu.Lock()
+	if m.draining {
+		status := m.snapshotLocked()
+		m.mu.Unlock()
+		return status, ErrDraining
+	}
 	if m.busyLocked() {
 		status := m.snapshotLocked()
 		m.mu.Unlock()
@@ -206,6 +241,9 @@ func (m *Manager) StartUpdate(targetVersion string) (Status, error) {
 	targetVersion = strings.TrimSpace(targetVersion)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.draining {
+		return m.snapshotLocked(), ErrDraining
+	}
 	if m.busyLocked() {
 		return m.snapshotLocked(), ErrBusy
 	}
@@ -235,13 +273,20 @@ func (m *Manager) StartUpdate(targetVersion string) (Status, error) {
 		m.state.Operation = previous
 		return m.snapshotLocked(), fmt.Errorf("保存更新任务：%w", err)
 	}
-	go m.runUpdate(current, targetVersion, sources)
+	m.opsWG.Add(1)
+	go func() {
+		defer m.opsWG.Done()
+		m.runUpdate(current, targetVersion, sources)
+	}()
 	return m.snapshotLocked(), nil
 }
 
 func (m *Manager) StartRollback(reason string) (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.draining {
+		return m.snapshotLocked(), ErrDraining
+	}
 	if m.busyLocked() {
 		return m.snapshotLocked(), ErrBusy
 	}
@@ -264,7 +309,11 @@ func (m *Manager) StartRollback(reason string) (Status, error) {
 	}
 	_ = m.saveStateLocked()
 	backup := *m.state.LastBackup
-	go m.runRollback(target, backup, false)
+	m.opsWG.Add(1)
+	go func() {
+		defer m.opsWG.Done()
+		m.runRollback(target, backup, false)
+	}()
 	return m.snapshotLocked(), nil
 }
 
@@ -376,8 +425,13 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		m.appendLogLocked(PhaseSucceeded, "Host Updater 二进制已同步到目标 Release")
 	}
 	_ = m.saveStateLocked()
+	shouldRestart := updaterBinary != "" && m.config.ServiceName != ""
+	if shouldRestart {
+		// 先进入排空态，防止 1s 后重启 systemd 服务的窗口内受理新的更新/回退请求。
+		m.draining = true
+	}
 	m.mu.Unlock()
-	if updaterBinary != "" && m.config.ServiceName != "" {
+	if shouldRestart {
 		go m.restartSelf()
 	}
 }
@@ -437,8 +491,9 @@ func (m *Manager) runRollback(targetVersion string, backup Backup, automatic boo
 }
 
 func (m *Manager) restorePreviousVersion(targetVersion string, backup Backup) error {
-	// 只有前置恢复全部成功，才允许旧服务接触恢复后的数据库。
-	if err := m.compose(m.composePath(), targetVersion, 5*time.Minute, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
+	// 只有前置恢复全部成功，才允许旧服务接触恢复后的数据库与数据目录。
+	// 使用 StepTimeout（默认 20m）而非固定 5m，避免短于 backend 的 stop_grace_period（默认 10m）。
+	if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
 		return fmt.Errorf("停止待回退服务：%w", err)
 	}
 	if err := replaceFile(m.previousComposePath(), m.composePath(), 0o600); err != nil {
@@ -451,6 +506,9 @@ func (m *Manager) restorePreviousVersion(targetVersion string, backup Backup) er
 		return fmt.Errorf("校验旧 Compose 配置：%w", err)
 	}
 	if err := m.restoreDatabase(backup); err != nil {
+		return err
+	}
+	if err := m.restoreBackendData(backup); err != nil {
 		return err
 	}
 	if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "up", "-d", "--pull", "never", "--remove-orphans", "--wait", "--wait-timeout", "600"); err != nil {

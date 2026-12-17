@@ -63,6 +63,76 @@ func acquireEcommerceAgentSSESlot(userID string) (func(), bool) {
 	}, true
 }
 
+func isDoneEcommerceEvent(event ecommerceagent.Event) bool {
+	switch data := event.Data.(type) {
+	case map[string]any:
+		done, _ := data["done"].(bool)
+		return done
+	case gin.H:
+		done, _ := data["done"].(bool)
+		return done
+	default:
+		return false
+	}
+}
+
+type ecommerceSSEWriter struct {
+	mu      sync.Mutex
+	writer  gin.ResponseWriter
+	started bool
+	done    bool
+	closed  bool
+}
+
+func (w *ecommerceSSEWriter) Write(event ecommerceagent.Event) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writeLocked(event)
+}
+
+func (w *ecommerceSSEWriter) writeLocked(event ecommerceagent.Event) error {
+	if w.closed || w.done {
+		return nil
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if event.Event == "workflow_started" {
+		w.started = true
+	}
+	if isDoneEcommerceEvent(event) {
+		w.done = true
+	}
+	if _, err = fmt.Fprintf(w.writer, "data: %s\n\n", data); err != nil {
+		return err
+	}
+	w.writer.Flush()
+	return nil
+}
+
+func (w *ecommerceSSEWriter) WriteHeartbeat() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.done {
+		return false
+	}
+	if !w.started {
+		if _, err := fmt.Fprint(w.writer, ": preparing\n\n"); err != nil {
+			return false
+		}
+		w.writer.Flush()
+		return true
+	}
+	return w.writeLocked(ecommerceagent.Event{Event: "PING"}) == nil
+}
+
+func (w *ecommerceSSEWriter) Close() {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+}
+
 func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.POST("/agent/quote", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
@@ -95,6 +165,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:analyze:"+user.ID, 12, time.Minute) {
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:analyze:daily:"+user.ID, 60, 24*time.Hour) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -117,6 +190,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:analyze:"+user.ID, 12, time.Minute) {
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:analyze:daily:"+user.ID, 60, 24*time.Hour) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -137,6 +213,9 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:help-write:"+user.ID, 15, time.Minute) {
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-agent:help-write:daily:"+user.ID, 100, 24*time.Hour) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
@@ -204,32 +283,12 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Header("Connection", "keep-alive")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(http.StatusOK)
-		var mu sync.Mutex
-		started := false
-		write := func(event ecommerceagent.Event) error {
-			data, err := json.Marshal(event)
-			if err != nil {
-				return err
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if event.Event == "workflow_started" {
-				started = true
-			}
-			if _, err = fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
-				return err
-			}
-			c.Writer.Flush()
-			return nil
-		}
+		stream := &ecommerceSSEWriter{writer: c.Writer}
 		stop := make(chan struct{})
-		closed := false
 		var heartbeatWG sync.WaitGroup
 		heartbeatWG.Add(1)
 		defer func() {
-			mu.Lock()
-			closed = true
-			mu.Unlock()
+			stream.Close()
 			close(stop)
 			heartbeatWG.Wait()
 		}()
@@ -244,24 +303,13 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				case <-c.Request.Context().Done():
 					return
 				case <-ticker.C:
-					mu.Lock()
-					if closed {
-						mu.Unlock()
+					if !stream.WriteHeartbeat() {
 						return
-					}
-					ready := started
-					if !ready {
-						_, _ = fmt.Fprint(c.Writer, ": preparing\n\n")
-						c.Writer.Flush()
-					}
-					mu.Unlock()
-					if ready {
-						_ = write(ecommerceagent.Event{Event: "PING"})
 					}
 				}
 			}
 		}()
-		_, err = svc.GenerateEcommerceAgent(c.Request.Context(), user.ID, req, write)
+		_, err = svc.GenerateEcommerceAgent(c.Request.Context(), user.ID, req, stream.Write)
 		if err != nil {
 			code := "UPSTREAM_ERROR"
 			message := "生成失败"
@@ -272,7 +320,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			if errors.Is(err, c.Request.Context().Err()) {
 				code, message = "CANCELLED", "任务已取消"
 			}
-			_ = write(ecommerceagent.Event{Event: "message", Answer: "ERROR: " + message, Data: gin.H{"done": true, "error": true, "code": code}})
+			_ = stream.Write(ecommerceagent.Event{Event: "message", Answer: "ERROR: " + message, Data: gin.H{"done": true, "error": true, "code": code}})
 		}
 	})
 	r.POST("/canvas/placeholder", func(c *gin.Context) {

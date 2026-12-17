@@ -1,4 +1,4 @@
-import { Color, Vector3 } from "three";
+import { PrevisColor, PrevisVector3 } from "@/lib/canvas/previs/previs-math";
 
 import type { PrevisGroundSize, PrevisGroundType, PrevisWeather, PrevisWorld } from "@/types/previs";
 
@@ -67,16 +67,16 @@ export function formatPrevisTimeOfDay(hours: number) {
 }
 
 export type PrevisWorldLighting = {
-    sunDirection: Vector3;
+    sunDirection: PrevisVector3;
     /** 太阳高度角（弧度），负值为夜晚。 */
     elevation: number;
-    sunColor: Color;
+    sunColor: PrevisColor;
     sunIntensity: number;
-    skyColor: Color;
-    groundColor: Color;
+    skyColor: PrevisColor;
+    groundColor: PrevisColor;
     hemisphereIntensity: number;
     /** 雾色同时作为阴天/雨雪天的背景色，远山与天空无缝衔接。 */
-    fogColor: Color;
+    fogColor: PrevisColor;
     fogDensity: number;
     /** 晴天和多云用物理天空着色器，其余天气用纯色天幕。 */
     physicalSky: boolean;
@@ -103,20 +103,20 @@ export function resolvePrevisWorldLighting(world: PrevisWorld): PrevisWorldLight
     const dayPhase = ((world.timeOfDay - 6) / 12) * Math.PI;
     const elevation = Math.sin(dayPhase) * ((62 * Math.PI) / 180);
     const azimuth = dayPhase;
-    const sunDirection = new Vector3(Math.cos(azimuth), Math.sin(Math.max(elevation, 0.04)), -Math.sin(azimuth) * 0.55 - 0.35).normalize();
+    const sunDirection = new PrevisVector3(Math.cos(azimuth), Math.sin(Math.max(elevation, 0.04)), -Math.sin(azimuth) * 0.55 - 0.35).normalize();
     const daylight = Math.max(0, Math.min(1, (elevation + 0.08) / 0.4));
     const golden = Math.max(0, 1 - Math.abs(elevation) / 0.32) * daylight;
-    const sunColor = new Color("#fff4e2").lerp(new Color("#ffb46b"), golden * 0.85);
-    const night = new Color("#2a3448");
-    const tint = new Color(params.tint);
-    const skyColor = night.clone().lerp(tint.clone().lerp(new Color("#ffd7b0"), golden * 0.4), daylight);
+    const sunColor = new PrevisColor("#fff4e2").lerp(new PrevisColor("#ffb46b"), golden * 0.85);
+    const night = new PrevisColor("#2a3448");
+    const tint = new PrevisColor(params.tint);
+    const skyColor = night.clone().lerp(tint.clone().lerp(new PrevisColor("#ffd7b0"), golden * 0.4), daylight);
     const groundOption = PREVIS_GROUND_OPTIONS.find((item) => item.value === world.ground) ?? PREVIS_GROUND_OPTIONS[0];
-    const groundColor = new Color(groundOption.near).multiplyScalar(0.55 + daylight * 0.35);
-    const fogColor = night.clone().lerp(tint.clone().lerp(new Color("#f2c9a0"), golden * 0.35), daylight);
+    const groundColor = new PrevisColor(groundOption.near).multiplyScalar(0.55 + daylight * 0.35);
+    const fogColor = night.clone().lerp(tint.clone().lerp(new PrevisColor("#f2c9a0"), golden * 0.35), daylight);
     return {
         sunDirection,
         elevation,
-        sunColor: daylight > 0 ? sunColor : new Color("#9fb4d6"),
+        sunColor: daylight > 0 ? sunColor : new PrevisColor("#9fb4d6"),
         sunIntensity: daylight > 0 ? (0.6 + daylight * 2.4) * params.sun : 0.25,
         skyColor,
         groundColor,
@@ -132,6 +132,6 @@ export function resolvePrevisWorldLighting(world: PrevisWorld): PrevisWorldLight
 export function resolvePrevisGroundColors(world: PrevisWorld) {
     const option = PREVIS_GROUND_OPTIONS.find((item) => item.value === world.ground) ?? PREVIS_GROUND_OPTIONS[0];
     // 下雪时近景地面积雪，远山也偏白。
-    if (world.weather === "snow") return { near: new Color(option.near).lerp(new Color("#f3f5f7"), 0.75), far: new Color(option.far).lerp(new Color("#e9edf1"), 0.6), water: option.value === "water" };
-    return { near: new Color(option.near), far: new Color(option.far), water: option.value === "water" };
+    if (world.weather === "snow") return { near: new PrevisColor(option.near).lerp(new PrevisColor("#f3f5f7"), 0.75), far: new PrevisColor(option.far).lerp(new PrevisColor("#e9edf1"), 0.6), water: option.value === "water" };
+    return { near: new PrevisColor(option.near), far: new PrevisColor(option.far), water: option.value === "water" };
 }

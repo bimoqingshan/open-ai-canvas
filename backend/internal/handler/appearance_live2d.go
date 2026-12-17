@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,23 +71,28 @@ func registerLive2DRoutes(r *gin.RouterGroup, svc *service.Service) {
 					}
 				}
 			}
-			var data []byte
-			var mime string
+			var stream *service.AppearanceAssetStream
 			var err error
 			name := strings.TrimPrefix(c.Param("file"), "/")
 			if scope == "personal" {
-				data, mime, err = svc.PersonalLive2DAsset(actor, c.Param("id"), name)
+				stream, err = svc.OpenPersonalLive2DAsset(actor, c.Param("id"), name)
 			} else {
-				data, mime, err = svc.Live2DAsset(actor, c.Param("id"), name)
+				stream, err = svc.OpenLive2DAsset(actor, c.Param("id"), name)
 			}
 			if err != nil {
 				failService(c, err)
 				return
 			}
+			defer stream.Body.Close()
 			c.Header("X-Content-Type-Options", "nosniff")
 			c.Header("Cache-Control", "private, no-cache")
 			c.Header("Content-Security-Policy", "default-src 'none'")
-			c.Data(http.StatusOK, mime, data)
+			c.Header("Content-Type", stream.ContentType)
+			if stream.Size >= 0 {
+				c.Header("Content-Length", strconv.FormatInt(stream.Size, 10))
+			}
+			c.Status(http.StatusOK)
+			_, _ = io.Copy(c.Writer, stream.Body)
 		}
 	}
 	r.GET("/public/appearance/live2d/:id/*file", serve("public"))

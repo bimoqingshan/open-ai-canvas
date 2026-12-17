@@ -99,11 +99,17 @@ func (s *Service) TeamWorkspaceTask(actorID, teamID string, req CreateTaskReques
 		const outputBudget = 1024
 		req.Input = map[string]any{"mode": mode, "prompt": req.Prompt, "maxOutputTokens": outputBudget, "config": map[string]any{"channelId": stringValue(config["channelId"]), "model": stringValue(config["model"]), "priceTierId": stringValue(config["priceTierId"])}, "textHistory": req.Input["textHistory"], "metadata": context, "textOptions": map[string]any{"maxOutputTokens": outputBudget, "stream": options["stream"], "thinkingLevel": options["thinkingLevel"]}}
 	} else {
+		if config == nil {
+			config = map[string]any{}
+			req.Input["config"] = config
+		}
 		config["channelId"] = strings.TrimSpace(stringValue(config["channelId"]))
 		config["model"] = strings.TrimSpace(stringValue(config["model"]))
 		req.Input["metadata"] = context
+		delete(req.Input, "replay")
 	}
 	req.ProjectID = ""
+	req.ownerKey = storageKey
 	prepared := &creationTaskPreparation{}
 	req.creationPrepare = prepared
 	task, err := s.CreateTask(actorID, req)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"log"
 	"time"
@@ -101,6 +102,27 @@ func (s *Service) closeCloudAgentApprovalFollowUps() {
 // 每次尝试前都确认调用仍待执行：另一方已经执行过时直接返回，
 // 不会把同批的下一个调用当成本次审批再执行一次。
 func (s *Service) continueApprovedCloudAgentCall(userID, id, approvalID string) error {
+	// Acquire a distributed lease so multiple replicas cannot concurrently execute the same approved tool.
+	leaseScope := "cloud-agent:approval:" + id + ":" + approvalID
+	lease, acquired, leaseErr := s.acquireCloudAgentScopedLease(context.Background(), leaseScope)
+	if leaseErr != nil {
+		return leaseErr
+	}
+	if !acquired {
+		return nil
+	}
+	releaseLease := func() {
+		if lease != nil {
+			lease.Release()
+		}
+	}
+	released := false
+	defer func() {
+		if !released {
+			releaseLease()
+		}
+	}()
+
 	// Approval only releases the paused tool. Execute it once in the Go business
 	// executor, then give the durable result back to Pi; Go never asks a model
 	// what to do next.
@@ -134,6 +156,8 @@ func (s *Service) continueApprovedCloudAgentCall(userID, id, approvalID string) 
 			return err
 		}
 	}
+	released = true
+	releaseLease()
 	if batchActive {
 		// 批次可能要跑几十分钟：审批请求立即返回，提交、回写与恢复都由后台执行器完成。
 		s.startCloudAgentMediaBatchRunner(userID, id)

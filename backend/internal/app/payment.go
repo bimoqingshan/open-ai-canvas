@@ -260,6 +260,9 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 		return nil, err
 	}
 	if !created {
+		if order.ProductID != productID || order.ProviderID != providerID || order.PaymentMethod != method {
+			return nil, NewAppError(http.StatusConflict, "支付幂等标识已用于不同的商品或支付渠道")
+		}
 		view := paymentOrderView(*order)
 		return &view, nil
 	}
@@ -489,10 +492,16 @@ func (s *Service) AcceptPaymentNotification(ctx context.Context, providerID, con
 		return err
 	}
 	digest := sha256.Sum256(rawBody)
+	payloadDigest := hex.EncodeToString(digest[:])
+	eventID := strings.TrimSpace(notification.EventID)
+	if eventID == "" {
+		// 支付插件未返回稳定 EventID 时回落为正文摘要，防止多笔不同通知在 (provider_id, "") 上碰撞被静默吞单。
+		eventID = "digest:" + payloadDigest
+	}
 	inbox := &model.PaymentNotification{
-		ID: newID(), ProviderID: providerID, ProviderEventID: truncateRunes(notification.EventID, 160),
+		ID: newID(), ProviderID: providerID, ProviderEventID: truncateRunes(eventID, 160),
 		ProviderConfigID: config.ID, MerchantOrderNo: order.MerchantOrderNo, PaymentOrderID: order.ID,
-		PayloadDigest: hex.EncodeToString(digest[:]), PayloadCipher: payloadCipher, NormalizedJSON: string(normalized),
+		PayloadDigest: payloadDigest, PayloadCipher: payloadCipher, NormalizedJSON: string(normalized),
 		Status: model.PaymentNotificationPending, NextAttemptAt: time.Now(),
 	}
 	created, err := s.repo.SaveVerifiedPaymentNotification(inbox)
@@ -513,6 +522,12 @@ func (s *Service) processPaymentNotification(notification *model.PaymentNotifica
 		return err
 	}
 	if !result.Paid {
+		if result.Closed {
+			if _, err := s.applyPaymentResult(notification.ProviderID, result); err != nil {
+				return err
+			}
+			return s.repo.CompletePaymentNotification(notification.ID)
+		}
 		return errors.New("支付通知不是成功状态")
 	}
 	if _, err := s.applyPaymentResult(notification.ProviderID, result); err != nil {

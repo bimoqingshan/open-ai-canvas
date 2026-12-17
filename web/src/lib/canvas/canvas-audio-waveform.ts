@@ -1,3 +1,4 @@
+import { getResourceBlob, isResourceUrl, resourceIdFromStorageKey } from "@/services/api/resources";
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
 import { resolveAudioSource, type CanvasAudioSource } from "@/services/canvas-audio-playback";
 
@@ -18,6 +19,7 @@ function runWithAudioDecodeSlot<T>(task: () => Promise<T>): Promise<T> {
                     activeAudioDecodes = Math.max(0, activeAudioDecodes - 1);
                     const next = audioDecodeQueue.shift();
                     if (next) next();
+                    else if (activeAudioDecodes === 0) scheduleAudioContextIdleSuspend();
                 });
         };
         if (activeAudioDecodes < MAX_CONCURRENT_AUDIO_DECODES) execute();
@@ -87,10 +89,36 @@ export function computeWaveformPeaks(buffer: AudioBuffer, barCount = AUDIO_WAVEF
     });
 }
 
+const AUDIO_CONTEXT_IDLE_SUSPEND_MS = 15_000;
 let sharedDecodeAudioContext: AudioContext | null = null;
+let audioContextIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelAudioContextIdleSuspend() {
+    if (audioContextIdleTimer !== null) {
+        clearTimeout(audioContextIdleTimer);
+        audioContextIdleTimer = null;
+    }
+}
+
+function scheduleAudioContextIdleSuspend() {
+    cancelAudioContextIdleSuspend();
+    if (!sharedDecodeAudioContext || sharedDecodeAudioContext.state === "closed" || activeAudioDecodes > 0) return;
+    audioContextIdleTimer = setTimeout(() => {
+        audioContextIdleTimer = null;
+        if (activeAudioDecodes > 0) return;
+        const ctx = sharedDecodeAudioContext;
+        if (ctx && ctx.state === "running" && typeof ctx.suspend === "function") {
+            void ctx.suspend().catch(() => undefined);
+        }
+    }, AUDIO_CONTEXT_IDLE_SUSPEND_MS);
+}
 
 function getSharedDecodeAudioContext(): AudioContext {
+    cancelAudioContextIdleSuspend();
     if (sharedDecodeAudioContext && sharedDecodeAudioContext.state !== "closed") {
+        if (sharedDecodeAudioContext.state === "suspended" && typeof sharedDecodeAudioContext.resume === "function") {
+            void sharedDecodeAudioContext.resume().catch(() => undefined);
+        }
         return sharedDecodeAudioContext;
     }
     const AudioContextClass = typeof window !== "undefined" ? window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext : undefined;
@@ -101,6 +129,12 @@ function getSharedDecodeAudioContext(): AudioContext {
 
 export function clearWaveformMemoryCache() {
     waveformMemoryCache.clear();
+    cancelAudioContextIdleSuspend();
+    const ctx = sharedDecodeAudioContext;
+    sharedDecodeAudioContext = null;
+    if (ctx && ctx.state !== "closed" && typeof ctx.close === "function") {
+        void ctx.close().catch(() => undefined);
+    }
 }
 
 /**
@@ -124,10 +158,21 @@ export async function loadAudioWaveform(source: CanvasAudioSource, barCount = AU
                 // fall back to network fetch
             }
         }
+        if (!arrayBuffer && source.storageKey && resourceIdFromStorageKey(source.storageKey)) {
+            try {
+                // 使用按交付方式自动选择 credentials 的 getResourceBlob，避免对 ACAO:* 的 CDN/OSS 签名地址强带 Cookie 触发 CORS 报错。
+                const blob = await getResourceBlob(source.storageKey, "browser-process");
+                if (blob) arrayBuffer = await blob.arrayBuffer();
+            } catch {
+                // 回落至下方播放地址解析
+            }
+        }
         if (!arrayBuffer) {
             const url = await resolveAudioSource(source);
             if (!url) throw new Error("缺少音频播放地址");
-            const response = await fetch(url, { credentials: "include" });
+            const sameOrigin = typeof window !== "undefined" && new URL(url, window.location.origin).origin === window.location.origin;
+            const credentials: RequestCredentials = isResourceUrl(url) || sameOrigin ? "include" : "omit";
+            const response = await fetch(url, { credentials });
             if (!response.ok) throw new Error(`音频读取失败 (${response.status})`);
             arrayBuffer = await response.arrayBuffer();
         }

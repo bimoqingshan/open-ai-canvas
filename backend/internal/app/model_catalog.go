@@ -159,16 +159,23 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 		return nil, err
 	}
 
-	result := make([]PublicChannelCatalog, 0, len(channels))
+	allowedChannels := make([]model.ModelChannel, 0, len(channels))
+	allowedChannelIDs := make([]string, 0, len(channels))
 	for _, channel := range channels {
 		if !channel.Enabled || !access.allowsChannel(channel.ID) {
 			continue
 		}
+		allowedChannels = append(allowedChannels, channel)
+		allowedChannelIDs = append(allowedChannelIDs, channel.ID)
+	}
+	modelsByChannel, err := s.repo.ChannelModelsByChannelIDs(allowedChannelIDs, false)
+	if err != nil {
+		return nil, err
+	}
 
-		channelModels, err := s.repo.ChannelModels(channel.ID, false)
-		if err != nil {
-			return nil, err
-		}
+	result := make([]PublicChannelCatalog, 0, len(allowedChannels))
+	for _, channel := range allowedChannels {
+		channelModels := modelsByChannel[channel.ID]
 
 		publicModels := make([]PublicChannelModel, 0, len(channelModels))
 		for _, cm := range channelModels {

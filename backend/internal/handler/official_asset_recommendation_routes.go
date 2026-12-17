@@ -56,6 +56,7 @@ func resubmitOfficialAssetRecommendationHandler(svc *service.Service) gin.Handle
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req resubmitOfficialAssetRecommendationRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)
@@ -93,6 +94,7 @@ func createOfficialAssetRecommendationHandler(svc *service.Service) gin.HandlerF
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req createOfficialAssetRecommendationRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)

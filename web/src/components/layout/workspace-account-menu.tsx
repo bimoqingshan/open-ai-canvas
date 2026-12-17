@@ -1,17 +1,19 @@
 import { Popover } from "antd";
 import { CircleUserRound } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AuthLoginLink } from "@/components/auth/auth-login-link";
 import { WorkspaceAccountCard } from "./workspace-account-card";
-import { WorkspaceAccountManagementDialog, type AccountSection } from "./workspace-account-management-dialog";
+import type { AccountSection } from "./workspace-account-management-dialog";
 import { UserAvatar } from "./user-avatar";
 import { UserGroupAvatarRing } from "./user-group-badge";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { WORKSPACE_ACCOUNT_MANAGEMENT_OPEN_EVENT, type WorkspaceAccountManagementOpenDetail } from "@/lib/workspace-account-management";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
 import { useUserStore } from "@/stores/use-user-store";
+
+const WorkspaceAccountManagementDialog = lazy(() => import("./workspace-account-management-dialog").then((module) => ({ default: module.WorkspaceAccountManagementDialog })));
 
 /** 顶部账户入口展示完整账户菜单。 */
 export function WorkspaceAccountMenu() {
@@ -71,7 +73,11 @@ export function WorkspaceAccountMenu() {
                     </UserGroupAvatarRing>
                 </button>
             </Popover>
-            <WorkspaceAccountManagementDialog open={managementOpen} initialSection={managementSection} onClose={() => setManagementOpen(false)} onWallet={() => openWorkspaceWallet()} />
+            {managementOpen ? (
+                <Suspense fallback={null}>
+                    <WorkspaceAccountManagementDialog open={managementOpen} initialSection={managementSection} onClose={() => setManagementOpen(false)} onWallet={() => openWorkspaceWallet()} />
+                </Suspense>
+            ) : null}
         </>
     ) : (
         <AuthLoginLink className="inline-flex items-center gap-2 px-2 text-xs text-foreground/55" aria-label={t("shell.login")} title={t("shell.login")}>

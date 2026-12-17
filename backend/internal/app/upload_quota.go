@@ -93,6 +93,14 @@ func (s *Service) reserveGeneratedResourceQuota(userID string, size int64) (stri
 
 // 失败资源的记录已经计入账号存储用量；重试只重新预留当日上传额度，避免重复计算存储容量。
 func (s *Service) reserveRetryUploadQuota(userID string, size int64) (string, error) {
+	return s.reserveRetryUploadQuotaWithPurpose(userID, size, UploadPurposeResource)
+}
+
+func (s *Service) reserveRetryUploadQuotaWithPurpose(userID string, size int64, purpose string) (string, error) {
+	normalizedPurpose, err := NormalizeUploadPurpose(purpose)
+	if err != nil {
+		return "", err
+	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return "", err
@@ -100,13 +108,25 @@ func (s *Service) reserveRetryUploadQuota(userID string, size int64) (string, er
 	if size <= 0 {
 		return "", BadAuthRequest("上传文件不能为空")
 	}
-	if size >= megabytes(policy.Resource.ResourceUploadMB) {
+	if normalizedPurpose == UploadPurposeCommunityWorkVideo {
+		if size > megabytes(policy.Resource.CommunityWorkVideoUploadMB) {
+			return "", BadAuthRequest(fmt.Sprintf("社区作品视频不能超过 %dMB", policy.Resource.CommunityWorkVideoUploadMB))
+		}
+	} else if size >= megabytes(policy.Resource.ResourceUploadMB) {
 		return "", BadAuthRequest(fmt.Sprintf("单个上传文件必须小于 %dMB", policy.Resource.ResourceUploadMB))
 	}
-	day := time.Now().UTC().Format("2006-01-02")
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	if err := s.repo.ReserveDailyUpload(userID, day, size, megabytes(policy.Resource.DailyUploadMB)); err != nil {
+	now := time.Now()
+	day := now.UTC().Format("2006-01-02")
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
+	var communityLimit int64
+	if normalizedPurpose == UploadPurposeCommunityWorkVideo {
+		communityLimit = megabytes(policy.Resource.CommunityWorkDailyUploadMB)
+	}
+	if err := s.repo.ReserveRetryDailyUploadWithCommunityQuota(userID, day, size, megabytes(policy.Resource.DailyUploadMB), communityLimit, now); err != nil {
+		if errors.Is(err, repository.ErrCommunityDailyUploadLimitExceeded) {
+			return "", QuotaExceeded(repository.ErrCommunityDailyUploadLimitExceeded.Error())
+		}
 		if errors.Is(err, repository.ErrDailyUploadLimitExceeded) {
 			return "", QuotaExceeded(fmt.Sprintf("每个账号 UTC 自然日上传总量必须小于 %s", formatStorageLimit(megabytes(policy.Resource.DailyUploadMB))))
 		}
@@ -123,19 +143,20 @@ func (s *Service) reserveUserStoredFileQuota(userID string, size int64, exclusiv
 		return "", BadAuthRequest(singleFileMessage)
 	}
 	day := time.Now().UTC().Format("2006-01-02")
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	storedBytes, err := s.repo.UserStoredFileBytes(userID)
 	if err != nil {
 		return "", err
 	}
-	if s.pendingStorage == nil {
-		s.pendingStorage = map[string]int64{}
+	reservedBytes, err := s.repo.UserPendingUploadReservationBytes(userID)
+	if err != nil {
+		return "", err
 	}
-	if storedBytes+s.pendingStorage[userID]+size >= storedLimit {
+	if storedBytes+reservedBytes+s.pendingStorageBytes(userID)+size >= storedLimit {
 		return "", StorageCapacityExceeded(fmt.Sprintf("账号资源和会话附件已达到 %s 上限，请清理素材或购买存储空间", formatStorageLimit(storedLimit)))
 	}
-	s.pendingStorage[userID] += size
+	s.addPendingStorage(userID, size)
 	if err := s.repo.ReserveDailyUpload(userID, day, size, dailyLimit); err != nil {
 		s.decreasePendingStorage(userID, size)
 		if errors.Is(err, repository.ErrDailyUploadLimitExceeded) {
@@ -157,8 +178,8 @@ func (s *Service) releaseUserUploadQuota(userID string, day string, size int64) 
 	if day == "" || size <= 0 {
 		return
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	s.decreasePendingStorage(userID, size)
 	if err := s.repo.ReleaseDailyUpload(userID, day, size); err != nil {
 		log.Printf("release upload quota failed: user=%s day=%s size=%d error=%v", userID, day, size, err)
@@ -169,8 +190,8 @@ func (s *Service) releaseRetryUploadQuota(userID string, day string, size int64)
 	if day == "" || size <= 0 {
 		return
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	if err := s.repo.ReleaseDailyUpload(userID, day, size); err != nil {
 		log.Printf("release retry upload quota failed: user=%s day=%s size=%d error=%v", userID, day, size, err)
 	}
@@ -180,12 +201,29 @@ func (s *Service) commitUserUploadQuota(userID string, size int64) {
 	if size <= 0 {
 		return
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	s.decreasePendingStorage(userID, size)
 }
 
+func (s *Service) pendingStorageBytes(userID string) int64 {
+	s.pendingStorageMu.Lock()
+	defer s.pendingStorageMu.Unlock()
+	return s.pendingStorage[userID]
+}
+
+func (s *Service) addPendingStorage(userID string, size int64) {
+	s.pendingStorageMu.Lock()
+	defer s.pendingStorageMu.Unlock()
+	if s.pendingStorage == nil {
+		s.pendingStorage = map[string]int64{}
+	}
+	s.pendingStorage[userID] += size
+}
+
 func (s *Service) decreasePendingStorage(userID string, size int64) {
+	s.pendingStorageMu.Lock()
+	defer s.pendingStorageMu.Unlock()
 	remaining := s.pendingStorage[userID] - size
 	if remaining > 0 {
 		s.pendingStorage[userID] = remaining

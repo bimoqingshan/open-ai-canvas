@@ -243,9 +243,19 @@ func updateOfficialAssetHandler(svc *service.Service) gin.HandlerFunc {
 			failService(c, err)
 			return
 		}
+		if err := svc.RequireAdmin(user); err != nil {
+			failService(c, err)
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req service.UpdateOfficialAssetRequest
 		body, err := io.ReadAll(c.Request.Body)
 		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				fail(c, http.StatusRequestEntityTooLarge, errors.New("请求体超过 1 MiB 上限"))
+				return
+			}
 			fail(c, http.StatusBadRequest, err)
 			return
 		}

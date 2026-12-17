@@ -15,11 +15,11 @@ var ErrOfficialResourceReferenced = errors.New("resource is referenced by offici
 // published character snapshots. Malformed snapshots must fail closed.
 func (r *Repository) OfficialRecommendationResourceIDs() (map[string]struct{}, error) {
 	var recommendations []model.OfficialAssetRecommendation
-	if err := r.db.Where("status IN ? AND snapshot_json <> ?", []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}, "").Find(&recommendations).Error; err != nil {
+	if err := r.db.Select("snapshot_json").Where("status IN ? AND snapshot_json <> ?", []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}, "").Find(&recommendations).Error; err != nil {
 		return nil, err
 	}
 	var official []model.OfficialAsset
-	if err := r.db.Where("deleted_at IS NULL").Find(&official).Error; err != nil {
+	if err := r.db.Select("resource_id", "character_snapshot_json").Where("deleted_at IS NULL").Find(&official).Error; err != nil {
 		return nil, err
 	}
 	result := map[string]struct{}{}

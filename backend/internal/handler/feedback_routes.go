@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -16,6 +17,10 @@ func RegisterFeedbackRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "feedback-submit:"+user.ID, 10, time.Minute) {
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 
 		var req service.SubmitFeedbackRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -56,6 +61,14 @@ func RegisterFeedbackRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "feedback-attachment:"+user.ID, 10, time.Minute) {
+			return
+		}
+		defer func() {
+			if c.Request != nil && c.Request.MultipartForm != nil {
+				_ = c.Request.MultipartForm.RemoveAll()
+			}
+		}()
 
 		// 限制请求体上限 55MB（50MB 附件 + 表单头）
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 55*1024*1024)

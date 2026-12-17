@@ -2,13 +2,14 @@ import { useMemo } from "react";
 
 import { AssetLibraryPickerModal, type AssetLibraryPickerItem, type AssetPickerMediaKind } from "@/components/assets/asset-library-picker-modal";
 import { useExternalAssetSources } from "@/hooks/use-external-asset-sources";
-import { externalAssetToInsertPayload, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
-import { compileCharacterReferencePrompt } from "@/lib/canvas/canvas-character-reference";
+import { externalAssetToInsertPayload, projectCharacterToInsertPayload, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
 import { ASSET_CATEGORY_LABELS, normalizeAssetCategory } from "@/lib/asset-category";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
 import type { ProjectAsset, ProjectDetail } from "@/services/api/projects";
 import { getRemoteAsset } from "@/services/api/user-data";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
+
+export { projectCharacterToInsertPayload };
 
 const categoryLabels: Record<string, string> = { all: "全部资产", ...ASSET_CATEGORY_LABELS };
 
@@ -203,36 +204,4 @@ export function toInsertPayload(item: ProjectPickerItem): InsertAssetPayload {
 function projectAssetMediaUrl(storageKey?: string, fallback = "") {
     const resourceId = resourceIdFromStorageKey(storageKey);
     return resourceId ? resourceFileUrl(resourceId) : fallback;
-}
-
-export function projectCharacterToInsertPayload(asset: ProjectAsset): InsertAssetPayload {
-    if (!asset.character) throw new Error("项目角色信息不完整");
-    const card = asset.character;
-    const definition = card.definition;
-    const cover =
-        card.representations.find((representation) => representation.role === "turnaround_sheet") ||
-        card.representations.find((representation) => representation.role === "primary") ||
-        card.representations.find((representation) => representation.role === "front");
-    return {
-        kind: "character",
-        title: asset.title,
-        assetId: asset.id,
-        versionId: card.versionId,
-        prompt: compileCharacterReferencePrompt(asset.title, definition),
-        aliases: Array.isArray(definition.aliases) ? definition.aliases.filter((alias): alias is string => typeof alias === "string") : [],
-        definition,
-        coverUrl: cover ? resourceFileUrl(cover.resourceId) : undefined,
-        visualStatus: card.visualStatus,
-        voiceStatus: card.voiceStatus,
-        voiceName: card.voice?.profile.name,
-        voiceProfile: card.voice
-            ? {
-                  name: card.voice.profile.name,
-                  provider: card.voice.profile.provider,
-                  language: card.voice.profile.language,
-                  timbre: card.voice.profile.timbre,
-              }
-            : undefined,
-        voiceInstructions: card.voice?.instructions,
-    };
 }

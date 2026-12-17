@@ -14,7 +14,7 @@ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { CanvasCharacterReferenceModal } from "./canvas-character-reference-modal";
 import { useUserStore } from "@/stores/use-user-store";
 import type { Asset } from "@/stores/use-asset-store";
-import { assetPickerItemsToInsertPayloads, officialAssetToInsertPayload, type InsertAssetPayload } from "./asset-picker-modal";
+import { assetPickerItemsToInsertPayloads, officialAssetToInsertPayload, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
 import { Select } from "@/components/ui/base/select";
 import { CanvasWorkspacePersonalAssetPreview, personalAssetIcon } from "./canvas-workspace-personal-asset-preview";
 import { CanvasWorkspaceVideoThumbnail } from "./canvas-workspace-video-thumbnail";

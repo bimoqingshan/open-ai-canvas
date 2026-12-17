@@ -34,6 +34,39 @@ func (r *Repository) ResourceObject(id string) (*model.ResourceObject, error) {
 	return &object, err
 }
 
+// ResourceObjectsByIDs batch-loads ResourceObject rows so batch resource access
+// avoids issuing one query per resource.
+func (r *Repository) ResourceObjectsByIDs(ids []string) (map[string]model.ResourceObject, error) {
+	result := make(map[string]model.ResourceObject, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		var rows []model.ResourceObject
+		if err := r.db.Where("id IN ?", unique[start:end]).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			result[row.ID] = row
+		}
+	}
+	return result, nil
+}
+
 // BindUntrackedResourceStorage 仅补齐同一物理文件的空归属，不覆盖并发上传、迁移或已有共享对象的绑定。
 func (r *Repository) BindUntrackedResourceStorage(source *model.Resource, locationID string) (*model.Resource, error) {
 	err := r.db.Model(&model.Resource{}).
@@ -173,6 +206,12 @@ func (r *Repository) ResolveResourceObject(resource *model.Resource) error {
 	if err != nil {
 		return err
 	}
+	return applyResourceObject(resource, object)
+}
+
+// ApplyResourceObject applies a preloaded ResourceObject onto a Resource copy,
+// preserving the caller's resource ID and ownership metadata.
+func ApplyResourceObject(resource *model.Resource, object *model.ResourceObject) error {
 	return applyResourceObject(resource, object)
 }
 

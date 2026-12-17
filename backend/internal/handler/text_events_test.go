@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -107,5 +109,108 @@ func TestStreamTaskTextEventsWritesSequenceAndTerminalEvent(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(body, "event: progress") || !strings.Contains(body, `"progress":100`) || !strings.Contains(body, "id: 8\nevent: delta") || !strings.Contains(body, "event: terminal") {
 		t.Fatalf("unexpected SSE body: %q", body)
+	}
+}
+
+type failingSSEWriter struct {
+	*httptest.ResponseRecorder
+	failAfter int
+	writes    int
+}
+
+func (w *failingSSEWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes > w.failAfter {
+		return 0, errors.New("client disconnected")
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestStreamTaskTextEventsExitsOnWriteError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	writer := &failingSSEWriter{ResponseRecorder: httptest.NewRecorder(), failAfter: 1}
+	c, _ := gin.CreateTestContext(writer)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/tasks/task-1/text-events", nil)
+	replay := &service.TextReplayResult{
+		Deltas:   []model.TaskTextDelta{{Sequence: 1, Content: "chunk"}},
+		Complete: false,
+		Status:   model.TaskStatusRunning,
+		Progress: 10,
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		streamTaskTextEvents(c, nil, "user-1", "task-1", 0, replay)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("streamTaskTextEvents did not exit after write failure")
+	}
+}
+
+func TestAcquireTaskTextSSESlotEnforcesPerUserCap(t *testing.T) {
+	userID := "sse-cap-user-" + t.Name()
+	releases := make([]func(), 0, maxTaskTextSSEPerUser)
+	for i := 0; i < maxTaskTextSSEPerUser; i++ {
+		release, ok := acquireTaskTextSSESlot(userID)
+		if !ok {
+			t.Fatalf("slot %d rejected unexpectedly", i)
+		}
+		releases = append(releases, release)
+	}
+	if _, ok := acquireTaskTextSSESlot(userID); ok {
+		t.Fatal("exceeded per-user task text SSE cap")
+	}
+	releases[0]()
+	release, ok := acquireTaskTextSSESlot(userID)
+	if !ok {
+		t.Fatal("released slot was not reusable")
+	}
+	release()
+	for _, fn := range releases[1:] {
+		fn()
+	}
+}
+
+func TestStreamTaskTextEventsRevalidatesPersonalAuthOnHeartbeat(t *testing.T) {
+	t.Setenv("REDIS_URL", "")
+	previousInterval := taskTextSSEHeartbeatInterval
+	taskTextSSEHeartbeatInterval = 25 * time.Millisecond
+	t.Cleanup(func() { taskTextSSEHeartbeatInterval = previousInterval })
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.AuthSession{}, &model.Task{}, &model.TaskTextDelta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Task{ID: "task-auth", UserID: "user-auth", Status: model.TaskStatusRunning}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(repository.New(db), t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	// No valid session cookie -> personal stream heartbeat re-validation must terminate the stream.
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/tasks/task-auth/text-events", nil).WithContext(ctx)
+	initial := &service.TextReplayResult{Status: model.TaskStatusRunning, Progress: 10}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		streamTaskTextEvents(c, svc, "user-auth", "task-auth", 0, initial)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("personal task text SSE did not terminate after session became invalid")
+	}
+	if strings.Contains(response.Body.String(), ": heartbeat") {
+		t.Fatalf("wrote heartbeat despite invalid personal session: %q", response.Body.String())
 	}
 }

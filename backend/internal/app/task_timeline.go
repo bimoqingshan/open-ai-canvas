@@ -152,15 +152,19 @@ func prepareWhisperWav(ctx context.Context, reader io.Reader, mime string) (stri
 		return "", nil, fmt.Errorf("关闭临时文件失败: %w", err)
 	}
 	wavPath := filepath.Join(tmpDir, "audio16k.wav")
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-y", "-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)
+	select {
+	case ffmpegProcessSlots <- struct{}{}:
+		defer func() { <-ffmpegProcessSlots }()
+	case <-ctx.Done():
+		cleanup()
+		return "", nil, ctx.Err()
+	}
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-y", "-threads", "2", "-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)
 	hideCommandWindow(cmd)
 	output, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		cleanup()
-		detail := strings.TrimSpace(string(output))
-		if len(detail) > 400 {
-			detail = detail[len(detail)-400:]
-		}
+		detail := tailRunes(strings.TrimSpace(string(output)), 400)
 		return "", nil, fmt.Errorf("音频预处理失败（ffmpeg）: %s", detail)
 	}
 	return wavPath, cleanup, nil

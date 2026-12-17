@@ -4,6 +4,16 @@ set -eu
 release_dir=${CANVAS_WEB_RELEASE_DIR:-/opt/canvas-release}
 html_dir=${CANVAS_WEB_HTML_DIR:-/usr/share/nginx/html}
 content_dir=${CANVAS_INSPIRATION_BUNDLE_DIR:-/opt/canvas-inspiration-content}
+
+# 兼容从旧 root 镜像升级：若当前以 root 启动且存在 su-exec，先将存量挂载卷与运行时目录属主统一迁移到 nginx，
+# 再立刻降权重新执行本脚本，确保发布逻辑与 nginx 进程均以零特权非 root 运行。
+if [ "$(id -u)" -eq 0 ] && command -v su-exec >/dev/null 2>&1; then
+    mkdir -p "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx
+    for dir in "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx; do
+        find "$dir" \( ! -user nginx -o ! -group nginx \) -exec chown nginx:nginx {} + 2>/dev/null || chown -R nginx:nginx "$dir"
+    done
+    exec su-exec nginx:nginx "$0" "$@"
+fi
 case "${1:-}" in
     install-inspirations) test "$#" -eq 2 || { echo 'Expected install-inspirations <sha256> and ZIP on stdin' >&2; exit 1; }; exec canvas-inspiration-store install "$html_dir" "$2";;
     rollback-inspirations) test "$#" -eq 1 || { echo 'Expected rollback-inspirations' >&2; exit 1; }; exec canvas-inspiration-store rollback "$html_dir";;
@@ -86,5 +96,47 @@ find "$html_dir/assets" -type f -mtime +"$retention_days" | while IFS= read -r f
 done
 cleanup
 trap - EXIT HUP INT TERM
+
+render_trusted_proxies() {
+    runtime_dir=${CANVAS_NGINX_RUNTIME_DIR:-/etc/nginx/canvas-runtime}
+    realip_file="$runtime_dir/trusted-proxies-realip.inc"
+    geo_file="$runtime_dir/trusted-proxies-geo.inc"
+    if test ! -d "$runtime_dir" || test ! -w "$runtime_dir"; then
+        if test -n "${CANVAS_TRUSTED_PROXY_CIDRS:-}"; then
+            echo "Cannot write trusted proxy config to $runtime_dir" >&2
+            exit 1
+        fi
+        return 0
+    fi
+    realip_tmp=$(mktemp "$runtime_dir/.trusted-realip.XXXXXX")
+    geo_tmp=$(mktemp "$runtime_dir/.trusted-geo.XXXXXX")
+    raw_cidrs=$(printf '%s' "${CANVAS_TRUSTED_PROXY_CIDRS:-}" | tr ',;\t\r\n' '     ')
+    set -f
+    for entry in $raw_cidrs; do
+        case "$entry" in
+            ''|*[!0-9a-fA-F.:/]*)
+                set +f
+                rm -f "$realip_tmp" "$geo_tmp"
+                echo "Invalid CIDR/IP in CANVAS_TRUSTED_PROXY_CIDRS: $entry" >&2
+                exit 1
+                ;;
+            127.0.0.1|127.0.0.1/32|::1|::1/128)
+                continue
+                ;;
+        esac
+        printf 'set_real_ip_from %s;\n' "$entry" >> "$realip_tmp"
+        case "$entry" in
+            */*) printf '%s 1;\n' "$entry" >> "$geo_tmp" ;;
+            *:*) printf '%s/128 1;\n' "$entry" >> "$geo_tmp" ;;
+            *)   printf '%s/32 1;\n' "$entry" >> "$geo_tmp" ;;
+        esac
+    done
+    set +f
+    chmod 644 "$realip_tmp" "$geo_tmp"
+    mv -f "$realip_tmp" "$realip_file"
+    mv -f "$geo_tmp" "$geo_file"
+}
+
+render_trusted_proxies
 
 exec nginx -g 'daemon off;'

@@ -80,10 +80,17 @@ func (s *Service) startResourceThumbnailWorker() {
 				case <-ctx.Done():
 					return
 				case id := <-queue:
-					s.prepareResourceThumbnail(ctx, id)
-					worker.mu.Lock()
-					delete(pending, id)
-					worker.mu.Unlock()
+					func(resourceID string) {
+						defer func() {
+							if r := recover(); r != nil {
+								slog.Error("resource thumbnail worker panicked", "resourceId", resourceID, "panic", r)
+							}
+							worker.mu.Lock()
+							delete(pending, resourceID)
+							worker.mu.Unlock()
+						}()
+						s.prepareResourceThumbnail(ctx, resourceID)
+					}(id)
 				}
 			}
 		})

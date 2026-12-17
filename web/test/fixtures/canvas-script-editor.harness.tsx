@@ -29,7 +29,7 @@ for (const [key, value] of Object.entries({
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { App, ConfigProvider } = await import("antd");
-const { CanvasScriptEditor } = await import("../../src/components/canvas/canvas-script-node");
+const { CanvasScriptEditor } = await import("../../src/components/canvas/canvas-script-editor");
 const { storyboardGenerationTargets } = await import("../../src/components/canvas/canvas-script-editor-model");
 const { useGlobalAgentStore } = await import("../../src/stores/use-global-agent-store");
 const { CanvasNodeType } = await import("../../src/types/canvas");

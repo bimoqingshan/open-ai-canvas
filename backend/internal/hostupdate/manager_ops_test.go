@@ -186,11 +186,14 @@ func TestCreateBackupReadsBackendDataAsRoot(t *testing.T) {
 	}
 	for _, call := range runner.calls {
 		joined := strings.Join(call, " ")
-		if strings.Contains(joined, "run --rm --no-deps --pull never -T --user root --entrypoint tar backend -C /data --exclude=./database-backups -cf - .") {
+		if strings.Contains(joined, "--user root") {
+			t.Fatalf("backend data backup must not force --user root under cap_drop=[ALL]: %#v", call)
+		}
+		if strings.Contains(joined, "run --rm --no-deps --pull never -T --entrypoint tar backend -C /data --exclude=./database-backups -cf - .") {
 			return
 		}
 	}
-	t.Fatalf("backend data backup did not use root: %#v", runner.calls)
+	t.Fatalf("backend data backup did not invoke expected tar command: %#v", runner.calls)
 }
 
 func TestCheckWritableDirectory(t *testing.T) {

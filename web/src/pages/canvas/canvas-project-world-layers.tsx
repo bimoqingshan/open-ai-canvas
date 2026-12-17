@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { Link2 } from "lucide-react";
 import { CANVAS_CONNECTION_STROKE_WIDTH, canvasThemes } from "@/lib/canvas-theme";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
@@ -98,6 +98,51 @@ type CanvasProjectWorldLayersProps = {
 const EMPTY_RESOURCE_REFERENCES: CanvasResourceReference[] = [];
 const EMPTY_CANVAS_NODES: CanvasNodeData[] = [];
 
+const WorldConnectionPath = memo(function WorldConnectionPath({
+    connection,
+    from,
+    to,
+    fromScrollTop,
+    toScrollTop,
+    fromBatchScroll,
+    toBatchScroll,
+    active,
+    hideVisual,
+    onConnectionSelect,
+    onConnectionContextMenu,
+}: {
+    connection: CanvasDisplayConnection["connection"];
+    from: CanvasNodeData;
+    to: CanvasNodeData;
+    fromScrollTop: number;
+    toScrollTop: number;
+    fromBatchScroll?: BatchScroll;
+    toBatchScroll?: BatchScroll;
+    active: boolean;
+    hideVisual: boolean;
+    onConnectionSelect: (connectionId: string) => void;
+    onConnectionContextMenu: (event: ReactMouseEvent<SVGPathElement>, connectionId: string) => void;
+}) {
+    const handleSelect = useCallback(() => onConnectionSelect(connection.id), [connection.id, onConnectionSelect]);
+    const handleContextMenu = useCallback((event: ReactMouseEvent<SVGPathElement>) => onConnectionContextMenu(event, connection.id), [connection.id, onConnectionContextMenu]);
+    return (
+        <ConnectionPath
+            connection={connection}
+            from={from}
+            to={to}
+            fromScrollTop={fromScrollTop}
+            toScrollTop={toScrollTop}
+            fromBatchScroll={fromBatchScroll}
+            toBatchScroll={toBatchScroll}
+            active={active}
+            visualMode="hover-only"
+            hideVisual={hideVisual}
+            onSelect={handleSelect}
+            onContextMenu={handleContextMenu}
+        />
+    );
+});
+
 export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(props: CanvasProjectWorldLayersProps) {
     const { viewportScale } = props;
     const [activeMediaNodeId, setActiveMediaNodeId] = useState<string | null>(null);
@@ -157,7 +202,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
             >
                 {!props.referencePickStates &&
                     props.displayConnections.map(({ connection, from, to }) => (
-                        <ConnectionPath
+                        <WorldConnectionPath
                             key={connection.id}
                             connection={connection}
                             from={from}
@@ -167,11 +212,10 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                             fromBatchScroll={props.batchScrollById?.[from.id]}
                             toBatchScroll={props.batchScrollById?.[to.id]}
                             active={props.selectedConnectionId === connection.id || props.relatedConnectionIds.has(connection.id)}
-                            visualMode="hover-only"
                             // 拖动预览由 Leafer 图形层逐帧同步；隐藏这层静态 SVG 描边，避免两套位置叠出残影。
                             hideVisual={props.isNodeDragging}
-                            onSelect={() => props.onConnectionSelect(connection.id)}
-                            onContextMenu={(event) => props.onConnectionContextMenu(event, connection.id)}
+                            onConnectionSelect={props.onConnectionSelect}
+                            onConnectionContextMenu={props.onConnectionContextMenu}
                         />
                     ))}
             </svg>

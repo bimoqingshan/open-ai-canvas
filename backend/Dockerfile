@@ -8,8 +8,18 @@ ENV GOPROXY=$GOPROXY
 RUN apk add --no-cache nodejs unzip zip
 
 WORKDIR /src
-# 插件只下载实际依赖，不为四个小程序预取整个业务后端的模块图。
-COPY backend ./backend
+# 仅复制支付插件实际依赖的 Go 模块元数据与子包，避免无关业务后端改动反复失效插件构建缓存。
+COPY backend/go.mod backend/go.sum ./backend/
+COPY backend/third_party ./backend/third_party
+COPY backend/internal/kernel ./backend/internal/kernel
+COPY backend/internal/outbound ./backend/internal/outbound
+COPY backend/payment-sdk ./backend/payment-sdk
+COPY backend/payment-plugins ./backend/payment-plugins
+COPY backend/cmd/payment-wechat ./backend/cmd/payment-wechat
+COPY backend/cmd/payment-alipay ./backend/cmd/payment-alipay
+COPY backend/cmd/payment-xunhupay ./backend/cmd/payment-xunhupay
+COPY backend/cmd/payment-zhifufm ./backend/cmd/payment-zhifufm
+COPY backend/cmd/payment-epay ./backend/cmd/payment-epay
 COPY plugin-packages ./plugin-packages
 ARG TARGETOS
 ARG TARGETARCH

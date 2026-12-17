@@ -159,6 +159,77 @@ func TestDeleteAdminResourcesRejectsNonAdminAndOversizedBatch(t *testing.T) {
 	}
 }
 
+func TestDeleteAdminResourcesAndDetachedCleanupProtectEcommerceDiscoverAndOfficial(t *testing.T) {
+	svc, db, _, admin := newAdminStorageDeleteTestService(t)
+	resources := []model.Resource{
+		{ID: "res-discover", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/d.png"},
+		{ID: "res-official", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/o.png"},
+		{ID: "res-ec-page", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/p.png"},
+		{ID: "res-ec-run", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/r.png"},
+		{ID: "res-ec-ver", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/v.png"},
+		{ID: "res-drama", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/dr.png"},
+		{ID: "res-conv", UserID: "user-1", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "u/c.png"},
+	}
+	if err := db.Create(&resources).Error; err != nil {
+		t.Fatal(err)
+	}
+	discover := model.DiscoverCanvas{ID: "disc-1", Title: "发现画布", CoverResourceID: "res-discover", SnapshotResourceIDsJSON: "[]", Status: model.DiscoverCanvasStatusPublished}
+	official := model.OfficialAsset{ID: "off-1", Title: "官方素材", MediaType: "image", ResourceID: "res-official"}
+	ecRun := model.EcommerceAgentRun{ID: "ec-run-1", UserID: "user-1", IdempotencyKey: "k-1", ProjectID: "ec-proj-1", Status: "completed", CanvasJSON: `{"objects":[{"type":"image","src":"/api/resources/res-ec-run/file"}]}`}
+	ecPage := model.EcommerceAgentPage{ID: "ec-page-1", RunID: ecRun.ID, Index: 1, Title: "主图", URL: "/api/resources/res-ec-page/file", Status: "completed"}
+	ecVer := model.EcommerceAgentCanvasVersion{ID: "ec-ver-1", UserID: "user-1", ProjectID: "ec-proj-1", Version: 1, CanvasJSON: `{"objects":[{"type":"image","src":"/api/resources/res-ec-ver/file"}]}`}
+	dramaCast := model.DramaCast{ID: "cast-1", ProjectID: "drama-1", Kind: "character", Name: "主角", ImageResourceID: "res-drama"}
+	convLink := model.CreationConversationResource{UserID: "user-1", ConversationID: "conv-1", ResourceID: "res-conv"}
+	for _, record := range []any{&discover, &official, &ecRun, &ecPage, &ecVer, &dramaCast, &convLink} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := svc.DeleteAdminResources(admin, AdminResourceDeleteRequest{ResourceIDs: []string{
+		"res-discover", "res-official", "res-ec-page", "res-ec-run", "res-ec-ver",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Deleted) != 0 || len(result.Blocked) != 5 {
+		t.Fatalf("result = %#v, want 0 deleted and 5 blocked", result)
+	}
+	wantKinds := map[string]string{
+		"res-discover": "发现广场",
+		"res-official": "官方素材库",
+		"res-ec-page":  "电商出图页面",
+		"res-ec-run":   "电商出图画布",
+		"res-ec-ver":   "电商画布版本",
+	}
+	for _, blocked := range result.Blocked {
+		wantKind := wantKinds[blocked.ID]
+		if len(blocked.References) == 0 || blocked.References[0].Kind != wantKind {
+			t.Fatalf("blocked[%s] = %#v, want kind %q", blocked.ID, blocked, wantKind)
+		}
+	}
+
+	// Detached orphan cleanup snapshot must also protect ecommerce agent resources.
+	detached, err := svc.findDetachedCandidates("user-1", resources[2:5])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detached) != 0 {
+		t.Fatalf("findDetachedCandidates returned %d ecommerce agent resources, want 0", len(detached))
+	}
+
+	// Transactional DeleteDetachedResources & DeleteAdminResources must reject direct calls too.
+	for _, res := range resources {
+		if err := svc.repo.DeleteDetachedResources([]model.Resource{res}, nil); err != repository.ErrResourceCleanupStillReferenced {
+			t.Fatalf("DeleteDetachedResources(%s) = %v, want ErrResourceCleanupStillReferenced", res.ID, err)
+		}
+		audit := model.AdminAuditEvent{ID: newID(), Action: "resource.delete", TargetType: "resource", TargetID: res.ID}
+		if err := svc.repo.DeleteAdminResources([]model.Resource{res}, nil, []model.AdminAuditEvent{audit}); err != repository.ErrAdminResourceStillReferenced {
+			t.Fatalf("DeleteAdminResources(%s) = %v, want ErrAdminResourceStillReferenced", res.ID, err)
+		}
+	}
+}
+
 func newAdminStorageDeleteTestService(t *testing.T) (*Service, *gorm.DB, string, *model.User) {
 	t.Helper()
 	db := newSQLiteTestDB(t)

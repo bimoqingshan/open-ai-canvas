@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"os"
@@ -80,15 +81,45 @@ func parseAgentAvatarManifest(data []byte) (AgentAvatarBundleManifest, error) {
 	return manifest, nil
 }
 
-func validAgentAvatarMP4(data []byte) bool {
-	if len(data) < 12 {
+func validAgentAvatarMP4Header(head []byte, totalSize int64) bool {
+	if len(head) < 12 || totalSize < 12 {
 		return false
 	}
-	sample := data
+	sample := head
 	if len(sample) > 512 {
 		sample = sample[:512]
 	}
-	return detectAppearanceMIME(AppearanceAssetVideo, sample, int64(len(data))) == "video/mp4"
+	return detectAppearanceMIME(AppearanceAssetVideo, sample, totalSize) == "video/mp4"
+}
+
+func validAgentAvatarMP4(data []byte) bool {
+	return validAgentAvatarMP4Header(data, int64(len(data)))
+}
+
+func validateAgentAvatarMP4File(file *zip.File, maxBytes int64) error {
+	if file.UncompressedSize64 > uint64(maxBytes) {
+		return BadAuthRequest("动画包文件超过大小限制")
+	}
+	reader, err := file.Open()
+	if err != nil {
+		return BadAuthRequest("动画包文件损坏")
+	}
+	defer reader.Close()
+	head := make([]byte, 512)
+	headLen, readErr := io.ReadFull(io.LimitReader(reader, maxBytes+1), head)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return BadAuthRequest("动画包文件损坏或超过大小限制")
+	}
+	head = head[:headLen]
+	rest, copyErr := io.Copy(io.Discard, io.LimitReader(reader, maxBytes+1-int64(headLen)))
+	total := int64(headLen) + rest
+	if copyErr != nil || total > maxBytes || uint64(total) != file.UncompressedSize64 {
+		return BadAuthRequest("动画包文件损坏或超过大小限制")
+	}
+	if !validAgentAvatarMP4Header(head, total) {
+		return BadAuthRequest("动画文件不是有效 MP4：" + file.Name)
+	}
+	return nil
 }
 
 func validateAgentAvatarBundleArchive(reader io.ReaderAt, size int64) (AgentAvatarBundleManifest, error) {
@@ -152,12 +183,8 @@ func validateAgentAvatarBundleArchive(reader io.ReaderAt, size int64) (AgentAvat
 			return AgentAvatarBundleManifest{}, BadAuthRequest("多个动画不能重复引用同一个 MP4：" + fileName)
 		}
 		usedFiles[fileName] = struct{}{}
-		data, err := readAgentAvatarZipFile(file, agentAvatarBundleMaxFileBytes)
-		if err != nil {
+		if err := validateAgentAvatarMP4File(file, agentAvatarBundleMaxFileBytes); err != nil {
 			return AgentAvatarBundleManifest{}, err
-		}
-		if !validAgentAvatarMP4(data) {
-			return AgentAvatarBundleManifest{}, BadAuthRequest("动画文件不是有效 MP4：" + fileName)
 		}
 	}
 	if len(usedFiles) != len(files)-1 {
@@ -210,13 +237,21 @@ func (s *Service) agentAvatarBundleAvailable(id string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func (s *Service) validateAgentAvatarBundleResource(actor *model.User, id, currentID string) (AgentAvatarBundleManifest, error) {
+func (s *Service) validateAgentAvatarBundleResourceMetadata(actor *model.User, id, currentID string) (*model.Resource, error) {
 	resource, err := s.repo.Resource(id)
 	if err != nil || resource.Kind != agentAvatarBundleResourceKind || resource.Provider != "local" || resource.Status != model.ResourceStatusReady {
-		return AgentAvatarBundleManifest{}, BadAuthRequest("Agent 动画包不存在或未就绪")
+		return nil, BadAuthRequest("Agent 动画包不存在或未就绪")
 	}
 	if id != currentID && resource.UserID != actor.ID {
-		return AgentAvatarBundleManifest{}, Forbidden("只能启用自己上传的 Agent 动画包")
+		return nil, Forbidden("只能启用自己上传的 Agent 动画包")
+	}
+	return resource, nil
+}
+
+func (s *Service) validateAgentAvatarBundleResource(actor *model.User, id, currentID string) (AgentAvatarBundleManifest, error) {
+	resource, err := s.validateAgentAvatarBundleResourceMetadata(actor, id, currentID)
+	if err != nil {
+		return AgentAvatarBundleManifest{}, err
 	}
 	_, body, err := s.OpenResource(resource.UserID, id)
 	if err != nil {
@@ -230,42 +265,47 @@ func (s *Service) validateAgentAvatarBundleResource(actor *model.User, id, curre
 	return validateAgentAvatarBundleArchive(reader, resource.Size)
 }
 
-func (s *Service) AgentAvatarBundleAsset(actor *model.User, id, name string) ([]byte, string, error) {
+func (s *Service) OpenAgentAvatarBundleAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
 	if !validAgentAvatarBundlePath(name) || name != "avatar.json" && (path.Base(name) != name || strings.ToLower(path.Ext(name)) != ".mp4") {
-		return nil, "", BadAuthRequest("Agent 动画文件路径无效")
+		return nil, BadAuthRequest("Agent 动画文件路径无效")
 	}
 	_, appearance, err := s.readAppearance()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	active := appearance.Canvas.AvatarType == "bundle" && appearance.Canvas.AvatarBundleResourceID == id
 	resource, err := s.repo.Resource(id)
 	if err != nil || resource.Kind != agentAvatarBundleResourceKind || resource.Provider != "local" || resource.Status != model.ResourceStatusReady {
-		return nil, "", NotFound("Agent 动画包不存在")
+		return nil, NotFound("Agent 动画包不存在")
 	}
 	if !active {
 		if actor == nil {
-			return nil, "", NotFound("Agent 动画包未启用")
+			return nil, NotFound("Agent 动画包未启用")
 		}
 		if err := requirePersonalAppearanceActor(actor); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		if resource.UserID != actor.ID {
-			return nil, "", Forbidden("不能读取其他账号未启用的 Agent 动画包")
+			return nil, Forbidden("不能读取其他账号未启用的 Agent 动画包")
 		}
 	}
 	_, body, err := s.OpenResource(resource.UserID, id)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	defer body.Close()
+	keepOpen := false
+	defer func() {
+		if !keepOpen {
+			_ = body.Close()
+		}
+	}()
 	reader, ok := body.(io.ReaderAt)
 	if !ok {
-		return nil, "", BadAuthRequest("Agent 动画包无法读取")
+		return nil, BadAuthRequest("Agent 动画包无法读取")
 	}
 	archive, err := zip.NewReader(reader, resource.Size)
 	if err != nil {
-		return nil, "", BadAuthRequest("Agent 动画 ZIP 损坏")
+		return nil, BadAuthRequest("Agent 动画 ZIP 损坏")
 	}
 	files := make(map[string]*zip.File, len(archive.File))
 	for _, file := range archive.File {
@@ -275,18 +315,24 @@ func (s *Service) AgentAvatarBundleAsset(actor *model.User, id, name string) ([]
 	}
 	manifestFile := files["avatar.json"]
 	if manifestFile == nil {
-		return nil, "", BadAuthRequest("Agent 动画包缺少 avatar.json")
+		return nil, BadAuthRequest("Agent 动画包缺少 avatar.json")
 	}
 	manifestData, err := readAgentAvatarZipFile(manifestFile, agentAvatarManifestMaxBytes)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	manifest, err := parseAgentAvatarManifest(manifestData)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if name == "avatar.json" {
-		return manifestData, "application/json", nil
+		memReader := bytes.NewReader(manifestData)
+		return &AppearanceAssetStream{
+			Body:        io.NopCloser(memReader),
+			Seeker:      memReader,
+			ContentType: "application/json",
+			Size:        int64(len(manifestData)),
+		}, nil
 	}
 	referenced := false
 	for _, file := range manifest.Clips {
@@ -297,14 +343,67 @@ func (s *Service) AgentAvatarBundleAsset(actor *model.User, id, name string) ([]
 	}
 	file := files[name]
 	if !referenced || file == nil {
-		return nil, "", NotFound("Agent 动画文件不存在")
+		return nil, NotFound("Agent 动画文件不存在")
 	}
-	data, err := readAgentAvatarZipFile(file, agentAvatarBundleMaxFileBytes)
+	if file.UncompressedSize64 > uint64(agentAvatarBundleMaxFileBytes) {
+		return nil, BadAuthRequest("动画包文件超过大小限制")
+	}
+	size := int64(file.UncompressedSize64)
+	if file.Method == zip.Store {
+		if offset, offErr := file.DataOffset(); offErr == nil {
+			section := io.NewSectionReader(reader, offset, size)
+			head := make([]byte, min(size, 512))
+			if len(head) > 0 {
+				if _, readErr := section.ReadAt(head, 0); readErr != nil && !errors.Is(readErr, io.EOF) {
+					return nil, BadAuthRequest("动画包文件损坏")
+				}
+			}
+			if !validAgentAvatarMP4Header(head, size) {
+				return nil, BadAuthRequest("Agent 动画文件不是有效 MP4")
+			}
+			keepOpen = true
+			return &AppearanceAssetStream{
+				Body:        &compositeReadCloser{Reader: section, closers: []io.Closer{body}},
+				Seeker:      section,
+				ContentType: "video/mp4",
+				Size:        size,
+			}, nil
+		}
+	}
+	entryReader, err := file.Open()
+	if err != nil {
+		return nil, BadAuthRequest("动画包文件损坏")
+	}
+	head := make([]byte, min(size, 512))
+	headLen, readErr := io.ReadFull(entryReader, head)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		_ = entryReader.Close()
+		return nil, BadAuthRequest("动画包文件损坏")
+	}
+	head = head[:headLen]
+	if !validAgentAvatarMP4Header(head, size) {
+		_ = entryReader.Close()
+		return nil, BadAuthRequest("Agent 动画文件不是有效 MP4")
+	}
+	keepOpen = true
+	remaining := max(size-int64(headLen), int64(0))
+	streamReader := io.MultiReader(bytes.NewReader(head), io.LimitReader(entryReader, remaining))
+	return &AppearanceAssetStream{
+		Body:        &compositeReadCloser{Reader: streamReader, closers: []io.Closer{entryReader, body}},
+		ContentType: "video/mp4",
+		Size:        size,
+	}, nil
+}
+
+func (s *Service) AgentAvatarBundleAsset(actor *model.User, id, name string) ([]byte, string, error) {
+	stream, err := s.OpenAgentAvatarBundleAsset(actor, id, name)
 	if err != nil {
 		return nil, "", err
 	}
-	if !validAgentAvatarMP4(data) {
-		return nil, "", BadAuthRequest("Agent 动画文件不是有效 MP4")
+	defer stream.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(stream.Body, agentAvatarBundleMaxFileBytes+1))
+	if err != nil || int64(len(data)) > agentAvatarBundleMaxFileBytes || (stream.Size >= 0 && int64(len(data)) != stream.Size) {
+		return nil, "", BadAuthRequest("动画包文件损坏或超过大小限制")
 	}
-	return data, "video/mp4", nil
+	return data, stream.ContentType, nil
 }

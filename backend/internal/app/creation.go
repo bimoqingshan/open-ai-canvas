@@ -167,8 +167,8 @@ func (s *Service) CreateCreationRun(userID string, req CreationRequest) (*Creati
 	} else if !errors.Is(e, gorm.ErrRecordNotFound) {
 		return nil, e
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	if err := s.validateCreationStorage(s.repo, userID, true, int64(len(b))); err != nil {
 		return nil, err
 	}
@@ -202,8 +202,8 @@ func (s *Service) ListCreationRuns(userID string) (map[string]any, error) {
 }
 func (s *Service) ChangeCreationRun(userID, id, action string, req CreationRequest) (any, error) {
 	if action == "save" || action == "proposal-approve" || action == "proposal-invalidate" {
-		s.storageMu.Lock()
-		defer s.storageMu.Unlock()
+		unlock := s.lockUserStorage(userID)
+		defer unlock()
 	}
 	var out any
 	err := s.repo.MutateCreationRun(userID, id, func(run *model.CreationRun, repo *repository.Repository) error {
@@ -580,8 +580,8 @@ func (s *Service) PrepareCreationSubmission(userID, id string, req CreationReque
 	if err != nil {
 		return nil, err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	err = s.repo.MutateCreationRun(userID, id, func(current *model.CreationRun, repo *repository.Repository) error {
 		if e := validateCreationGuard(current, req.CreationGuard); e != nil {
 			return e
@@ -680,8 +680,8 @@ func (s *Service) RefreshCreationSubmission(userID, id string, req CreationReque
 	if err != nil {
 		return nil, err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	err = s.repo.MutateCreationRun(userID, id, func(current *model.CreationRun, repo *repository.Repository) error {
 		if e := validateCreationGuard(current, req.CreationGuard); e != nil {
 			return e
@@ -866,8 +866,8 @@ func (s *Service) ExecuteCreationSubmission(userID, id string, req CreationReque
 	if err != nil {
 		return nil, err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	err = s.repo.MutateCreationRun(userID, id, func(current *model.CreationRun, repo *repository.Repository) error {
 		if e := validateCreationGuard(current, req.CreationGuard); e != nil {
 			return e

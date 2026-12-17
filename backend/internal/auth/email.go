@@ -189,14 +189,6 @@ func (s *Service) SendRegistrationEmailCode(req EmailCodeRequest) error {
 	if !setting.Enabled {
 		return kernel.Forbidden("平台尚未启用注册邮件，请联系管理员")
 	}
-	s.emailCodeMu.Lock()
-	defer s.emailCodeMu.Unlock()
-	if latest, err := s.repo.LatestEmailVerificationCode(email, registrationEmailPurpose); err == nil && time.Since(latest.CreatedAt) < time.Minute {
-		seconds := max(1, int((time.Until(latest.CreatedAt.Add(time.Minute))+time.Second-1)/time.Second))
-		return &EmailCodeCooldownError{Seconds: seconds}
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
 	code, err := randomNumericCode(6)
 	if err != nil {
 		return err
@@ -205,14 +197,30 @@ func (s *Service) SendRegistrationEmailCode(req EmailCodeRequest) error {
 	if err != nil {
 		return err
 	}
+	// 仅在检查冷却期与写入验证码记录期间持锁，释放锁后再执行最长 45s 的同步 SMTP 投递，
+	// 避免慢邮件服务器阻塞其他用户的验证码发送。
+	s.emailCodeMu.Lock()
+	if latest, err := s.repo.LatestEmailVerificationCode(email, registrationEmailPurpose); err == nil && time.Since(latest.CreatedAt) < time.Minute {
+		s.emailCodeMu.Unlock()
+		seconds := max(1, int((time.Until(latest.CreatedAt.Add(time.Minute))+time.Second-1)/time.Second))
+		return &EmailCodeCooldownError{Seconds: seconds}
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		s.emailCodeMu.Unlock()
+		return err
+	}
 	now := time.Now()
 	record := model.EmailVerificationCode{ID: kernel.NewID(), Email: email, CodeHash: codeHash, Purpose: registrationEmailPurpose, ExpiresAt: now.Add(registrationCodeTTL), CreatedAt: now}
 	if err := s.repo.Create(&record); err != nil {
+		s.emailCodeMu.Unlock()
 		return err
 	}
+	s.emailCodeMu.Unlock()
 	setting = resolveEmailSender(setting, s.host.BrandName())
 	rendered, err := registrationEmail(setting.FromName, email, code)
 	if err != nil {
+		if cleanupErr := s.repo.DeleteEmailVerificationCode(record.ID); cleanupErr != nil {
+			return errors.Join(err, fmt.Errorf("清理失效验证码失败：%w", cleanupErr))
+		}
 		return err
 	}
 	if err := s.deliverEmail(setting, EmailDelivery{Purpose: EmailPurposeRegistration, Recipient: email, Mail: rendered}); err != nil {

@@ -74,18 +74,74 @@ var chunkUploadSessions = struct {
 	m map[string]*chunkedUploadSession
 }{m: make(map[string]*chunkedUploadSession)}
 
-var chunkSessionReaperOnce sync.Once
+type chunkSessionReaper struct {
+	stopCh chan struct{}
+	wg     sync.WaitGroup
+}
+
+var chunkSessionLifecycle = struct {
+	mu     sync.Mutex
+	active *chunkSessionReaper
+}{}
 
 func ensureChunkSessionReaper() {
-	chunkSessionReaperOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(5 * time.Minute)
-			defer ticker.Stop()
-			for range ticker.C {
+	chunkSessionLifecycle.mu.Lock()
+	if chunkSessionLifecycle.active != nil {
+		chunkSessionLifecycle.mu.Unlock()
+		return
+	}
+	reaper := &chunkSessionReaper{stopCh: make(chan struct{})}
+	reaper.wg.Add(1)
+	chunkSessionLifecycle.active = reaper
+	chunkSessionLifecycle.mu.Unlock()
+
+	go func(r *chunkSessionReaper) {
+		defer r.wg.Done()
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.stopCh:
+				return
+			case <-ticker.C:
 				removeExpiredChunkSessions()
 			}
-		}()
-	})
+		}
+	}(reaper)
+}
+
+func runDetachedChunkCleanup(sess *chunkedUploadSession, abortRemote bool) {
+	if sess == nil {
+		return
+	}
+	chunkSessionLifecycle.mu.Lock()
+	reaper := chunkSessionLifecycle.active
+	if reaper == nil {
+		chunkSessionLifecycle.mu.Unlock()
+		cleanupDetachedChunkSession(sess, abortRemote)
+		return
+	}
+	reaper.wg.Add(1)
+	chunkSessionLifecycle.mu.Unlock()
+	go func(r *chunkSessionReaper) {
+		defer r.wg.Done()
+		cleanupDetachedChunkSession(sess, abortRemote)
+	}(reaper)
+}
+
+// ShutdownChunkUploadSessions stops the background chunk upload reaper and waits
+// for any in-flight detached cleanups to finish before DB/storage shutdown.
+func ShutdownChunkUploadSessions() {
+	chunkSessionLifecycle.mu.Lock()
+	reaper := chunkSessionLifecycle.active
+	chunkSessionLifecycle.active = nil
+	if reaper != nil {
+		close(reaper.stopCh)
+	}
+	chunkSessionLifecycle.mu.Unlock()
+	if reaper != nil {
+		reaper.wg.Wait()
+	}
 }
 
 func newUploadSessionID() string {
@@ -168,7 +224,7 @@ func takeChunkSession(id string) *chunkedUploadSession {
 		delete(chunkUploadSessions.m, id)
 		sess.mu.Unlock()
 		chunkUploadSessions.Unlock()
-		go cleanupDetachedChunkSession(sess, true)
+		runDetachedChunkCleanup(sess, true)
 		return nil
 	}
 	chunkUploadSessions.Unlock()
@@ -189,6 +245,35 @@ func dropChunkSessionWithAbort(id string, abortRemote bool) {
 	}
 	chunkUploadSessions.Unlock()
 	cleanupDetachedChunkSession(sess, abortRemote)
+}
+
+// detachChunkSession 仅将已完成或交由服务端持久化状态接管的直传会话从本机内存摘除，
+// 不触发 sess.release()，避免覆盖 CompleteDirectS3ResourceUpload 故意保留的延迟清理与配额预留。
+func detachChunkSession(id string) {
+	chunkUploadSessions.Lock()
+	if sess := chunkUploadSessions.m[id]; sess != nil {
+		sess.closed = true
+		delete(chunkUploadSessions.m, id)
+	}
+	chunkUploadSessions.Unlock()
+}
+
+func normalizeUploadSessionKind(rawKind, mimeType string) string {
+	switch strings.ToLower(strings.TrimSpace(rawKind)) {
+	case "image", "video", "audio", "file":
+		return strings.ToLower(strings.TrimSpace(rawKind))
+	}
+	lowerMime := strings.ToLower(strings.TrimSpace(mimeType))
+	switch {
+	case strings.HasPrefix(lowerMime, "image/"):
+		return "image"
+	case strings.HasPrefix(lowerMime, "video/"):
+		return "video"
+	case strings.HasPrefix(lowerMime, "audio/"):
+		return "audio"
+	default:
+		return "file"
+	}
 }
 
 // RegisterChunkedUploadRoutes 注册本地媒体分片/直传上传接口（POST 开始 / PUT 上传片 / POST 合并 / DELETE 取消）。
@@ -249,11 +334,16 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if idempotencyKey == "" {
 			idempotencyKey = strings.TrimSpace(c.GetHeader("X-Idempotency-Key"))
 		}
+		if len(idempotencyKey) > 128 {
+			fail(c, http.StatusBadRequest, fmt.Errorf("幂等键不能超过 128 个字符"))
+			return
+		}
+		normalizedKind := normalizeUploadSessionKind(req.Kind, req.MimeType)
 		spec := service.UploadSessionSpec{
 			Purpose:         purpose,
 			CanvasProjectID: strings.TrimSpace(req.CanvasProjectID),
 			IsTeamWorkspace: strings.TrimSpace(c.Param("teamId")) != "",
-			Kind:            strings.TrimSpace(req.Kind),
+			Kind:            normalizedKind,
 			FileName:        req.FileName,
 			MimeType:        strings.TrimSpace(req.MimeType),
 			Size:            req.Size,
@@ -279,6 +369,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			}
 			if directInit != nil && directInit.Plan != nil {
 				plan := directInit.Plan
+				resolvedKind := normalizeUploadSessionKind(normalizedKind, directInit.MimeType)
 				session := &chunkedUploadSession{
 					ID:               id,
 					release:          release,
@@ -287,7 +378,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 					Purpose:          purpose,
 					CanvasProjectID:  spec.CanvasProjectID,
 					FileName:         req.FileName,
-					Kind:             req.Kind,
+					Kind:             resolvedKind,
 					MimeType:         directInit.MimeType,
 					Size:             req.Size,
 					Width:            req.Width,
@@ -305,24 +396,38 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 					CreatedAt:        createdAt,
 				}
 				if directInit.ObjectKey != "" {
-					if recordErr := svc.RecordDirectS3UploadSession(&model.DirectUploadSession{
-						ID:               id,
-						UserID:           ownerKey,
-						StorageSettingID: directInit.StorageSettingID,
-						Provider:         directInit.Provider,
-						Endpoint:         directInit.Endpoint,
-						Bucket:           directInit.Bucket,
-						ObjectKey:        directInit.ObjectKey,
-						Multipart:        plan.Multipart,
-						S3UploadID:       plan.UploadID,
-						ExpiresAt:        createdAt.Add(chunkUploadTTL),
-						CreatedAt:        createdAt,
-					}); recordErr != nil {
-						log.Printf("record direct-s3 upload session failed: id=%s err=%v", id, recordErr)
-					}
 					uploadIDToAbort := ""
 					if plan.Multipart {
 						uploadIDToAbort = plan.UploadID
+					}
+					if recordErr := svc.RecordDirectS3UploadSession(&model.DirectUploadSession{
+						ID:                id,
+						UserID:            ownerKey,
+						StorageSettingID:  directInit.StorageSettingID,
+						Provider:          directInit.Provider,
+						Endpoint:          directInit.Endpoint,
+						Bucket:            directInit.Bucket,
+						ObjectKey:         directInit.ObjectKey,
+						Multipart:         plan.Multipart,
+						S3UploadID:        plan.UploadID,
+						FileName:          req.FileName,
+						Kind:              resolvedKind,
+						MimeType:          directInit.MimeType,
+						Size:              req.Size,
+						Width:             req.Width,
+						Height:            req.Height,
+						DurationMs:        req.DurationMs,
+						IdempotencyKey:    idempotencyKey,
+						Purpose:           purpose,
+						ExpectedPartCount: plan.PartCount,
+						ExpiresAt:         createdAt.Add(chunkUploadTTL),
+						CreatedAt:         createdAt,
+					}); recordErr != nil {
+						log.Printf("record direct-s3 upload session failed: id=%s err=%v", id, recordErr)
+						_ = svc.AbortDirectS3Upload(context.WithoutCancel(c.Request.Context()), ownerKey, directInit.StorageSettingID, directInit.Provider, directInit.Endpoint, directInit.Bucket, directInit.ObjectKey, uploadIDToAbort)
+						_ = release()
+						failService(c, service.WrapAppError(http.StatusInternalServerError, "直传上传会话初始化失败，请重试", recordErr))
+						return
 					}
 					session.abortRemote = func() error {
 						abortErr := svc.AbortDirectS3Upload(context.Background(), ownerKey, directInit.StorageSettingID, directInit.Provider, directInit.Endpoint, directInit.Bucket, directInit.ObjectKey, uploadIDToAbort)
@@ -463,7 +568,51 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		id := c.Param("id")
 		session := takeChunkSession(id)
-		if session == nil || session.UserID != ownerKey {
+		if session == nil {
+			// 多实例或进程重启场景下，直传 S3 会话可从持久化表恢复完成，避免误返 404。
+			persisted, loadErr := svc.DirectS3UploadSession(ownerKey, id)
+			if loadErr != nil || persisted == nil || time.Now().After(persisted.ExpiresAt) || persisted.Size <= 0 {
+				fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
+				return
+			}
+			var completeReq struct {
+				Parts []service.DirectS3CompletedPart `json:"parts"`
+			}
+			if c.Request.Body != nil {
+				limited := http.MaxBytesReader(c.Writer, c.Request.Body, chunkUploadCompleteBodyCapJSON)
+				if decodeErr := json.NewDecoder(limited).Decode(&completeReq); decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
+					fail(c, http.StatusBadRequest, fmt.Errorf("直传完成参数格式无效"))
+					return
+				}
+			}
+			resource, svcErr := svc.CompleteDirectS3ResourceUpload(c.Request.Context(), ownerKey, persisted.ID, service.DirectS3CompleteInput{
+				FileName:          persisted.FileName,
+				Kind:              persisted.Kind,
+				MimeType:          persisted.MimeType,
+				Size:              persisted.Size,
+				Width:             persisted.Width,
+				Height:            persisted.Height,
+				DurationMs:        persisted.DurationMs,
+				IdempotencyKey:    persisted.IdempotencyKey,
+				Purpose:           persisted.Purpose,
+				StorageSettingID:  persisted.StorageSettingID,
+				Provider:          persisted.Provider,
+				Endpoint:          persisted.Endpoint,
+				Bucket:            persisted.Bucket,
+				ObjectKey:         persisted.ObjectKey,
+				Multipart:         persisted.Multipart,
+				S3UploadID:        persisted.S3UploadID,
+				ExpectedPartCount: persisted.ExpectedPartCount,
+				Parts:             completeReq.Parts,
+			})
+			if svcErr != nil {
+				failService(c, svcErr)
+				return
+			}
+			ok(c, gin.H{"resource": resource})
+			return
+		}
+		if session.UserID != ownerKey {
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 			return
 		}
@@ -505,7 +654,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 				ExpectedPartCount: session.ChunkCount,
 				Parts:             completeReq.Parts,
 			})
-			dropChunkSession(id)
+			detachChunkSession(id)
 			if svcErr != nil {
 				failService(c, svcErr)
 				return

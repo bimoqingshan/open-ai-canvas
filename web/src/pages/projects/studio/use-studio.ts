@@ -19,7 +19,7 @@ export function useDramaSummary(projectId: string) {
         enabled: Boolean(projectId),
         refetchInterval: ({ state: { data } }) => {
             const queuedRewrite = data?.jobCounts.queued && data.episodes.some((episode) => episode.rewriteReviewRequired && (episode.stage === "script" || episode.stage === "prompts"));
-            return dramaIsWorking(data) || queuedRewrite ? 3_000 : 20_000;
+            return dramaIsWorking(data) || queuedRewrite ? 3_000 : false;
         },
         refetchOnWindowFocus: true,
     });
@@ -27,7 +27,11 @@ export function useDramaSummary(projectId: string) {
 
 function episodePollInterval(detail: DramaEpisodeDetail | undefined, active: boolean) {
     if (!detail) return false;
-    if (detail.shots.some((shot) => shot.deleteAfter)) return 1_000;
+    const deleteDeadlines = detail.shots.map((shot) => (shot.deleteAfter ? Date.parse(shot.deleteAfter) : Number.NaN)).filter((ts) => Number.isFinite(ts));
+    if (deleteDeadlines.length > 0) {
+        const remainingMs = Math.min(...deleteDeadlines) - Date.now();
+        return remainingMs <= 2_000 ? 1_000 : Math.min(10_000, Math.max(1_500, remainingMs));
+    }
     if (detail.composeJob?.status === "queued" || detail.composeJob?.status === "running" || detail.jobs.some((job) => job.status === "running")) return 2_500;
     if (!active && !detail.episode.rewriteReviewRequired) return false;
     return detail.jobs.length || detail.segments.some((segment) => segment.promptStatus === "queued" || segment.promptStatus === "running" || segment.videoStatus === "queued" || segment.videoStatus === "running") ? 2_500 : false;

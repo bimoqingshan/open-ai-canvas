@@ -7,8 +7,7 @@ import { captureUserSession, assertCurrentUserSession, getActiveUserScope } from
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
 import { appQueryClient } from "@/lib/query-client";
-import { refreshCanvasAfterAgent, saveRemoteUserDataNow } from "@/services/user-data-sync";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { acknowledgeImportedAssets, refreshCanvasAfterAgent, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import {
     createCanvasTransferExport,
     downloadCanvasTransferExport,
@@ -302,9 +301,6 @@ export async function applyCanvasTransferResult(state: TransferImportStatus) {
         assertCurrentUserSession(session);
     }
     assertCurrentUserSession(session);
-    const assets = useAssetStore.getState().assets;
-    const byID = new Map(assets.map((asset) => [asset.id, asset]));
-    for (const asset of state.result.assets) byID.set(asset.id, asset);
-    useAssetStore.setState({ assets: [...byID.values()] });
-    await appQueryClient.invalidateQueries({ queryKey: ["canvas-library"] });
+    await acknowledgeImportedAssets(state.result.assets);
+    await Promise.all([appQueryClient.invalidateQueries({ queryKey: ["canvas-library"] }), appQueryClient.invalidateQueries({ queryKey: ["asset-library"] }), appQueryClient.invalidateQueries({ queryKey: ["asset-folders"] })]);
 }

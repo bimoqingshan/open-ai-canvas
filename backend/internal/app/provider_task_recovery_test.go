@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
 	"yingce/backend/internal/protocol"
+	"yingce/backend/internal/repository"
 )
 
 func TestVideoResultParserRequiresSameCompletedTask(t *testing.T) {
@@ -273,5 +275,104 @@ func TestRetryableProtocolMediaDownload(t *testing.T) {
 		if retryableProtocolMediaDownload(err) {
 			t.Fatalf("retryableProtocolMediaDownload(%v) = true", err)
 		}
+	}
+}
+
+func TestMarkBillingUncertainHandlesRefundedAndRejectsSettled(t *testing.T) {
+	svc, db := newMediaRecoveryTestService(t)
+	now := time.Now()
+	if err := db.Create(&model.User{ID: "u-billing", Username: "u-billing"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: "u-billing", AvailableMicrocredits: 500_000, ReservedMicrocredits: 0}).Error; err != nil {
+		t.Fatal(err)
+	}
+	refunded := model.BillingOrder{
+		ID: "ord-ref", UserID: "u-billing", IdempotencyKey: "k-ref",
+		Status: model.BillingStatusRefunded, AmountMicrocredits: 100_000,
+		ReservedAmountMicrocredits: 100_000, RefundedAmountMicrocredits: 100_000, RefundedAt: &now,
+	}
+	settled := model.BillingOrder{
+		ID: "ord-set", UserID: "u-billing", IdempotencyKey: "k-set",
+		Status: model.BillingStatusSettled, AmountMicrocredits: 100_000,
+	}
+	if err := db.Create([]model.BillingOrder{refunded, settled}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.MarkBillingUncertain("ord-ref", "恢复补扣失败"); err != nil {
+		t.Fatalf("MarkBillingUncertain(refunded) = %v, want nil", err)
+	}
+	got, err := svc.repo.BillingOrder("ord-ref")
+	if err != nil || got.Status != model.BillingStatusUncertain || got.RefundedAt == nil {
+		t.Fatalf("order after MarkBillingUncertain = %+v, err=%v", got, err)
+	}
+	if err := svc.repo.MarkBillingUncertain("ord-set", "should conflict"); !errors.Is(err, repository.ErrBillingStateConflict) {
+		t.Fatalf("MarkBillingUncertain(settled) = %v, want ErrBillingStateConflict", err)
+	}
+	// Confirming refund on an already-refunded uncertain order must not double-refund credits.
+	if err := svc.repo.RefundBillingOrder("ord-ref", "管理员确认免除"); err != nil {
+		t.Fatalf("RefundBillingOrder(already-refunded uncertain) = %v", err)
+	}
+	acc, err := svc.repo.CreditAccount("u-billing")
+	if err != nil || acc.AvailableMicrocredits != 500_000 || acc.ReservedMicrocredits != 0 {
+		t.Fatalf("account changed on waive-refund: %+v, err=%v", acc, err)
+	}
+}
+
+func TestAdminRecoverVideoByURLBlocksMediaDeliveryWhenBillingRestoreFails(t *testing.T) {
+	allowLoopbackProviderTest(t)
+	svc, db := newMediaRecoveryTestService(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("\x00\x00\x00\x14ftypisom\x00\x00\x00\x00isom"))
+	}))
+	defer server.Close()
+
+	admin := &model.User{ID: "admin-rec", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	user := &model.User{ID: "poor-user", Username: "poor-user", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create([]*model.User{admin, user}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: user.ID, AvailableMicrocredits: 0, ReservedMicrocredits: 0}).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	order := model.BillingOrder{
+		ID: "ord-poor", UserID: user.ID, TeamID: "team-1", TaskID: "task-poor", IdempotencyKey: "k-poor",
+		Capability: "video", BillingMode: "fixed_request", Status: model.BillingStatusRefunded,
+		AmountMicrocredits: 200_000, ReservedAmountMicrocredits: 200_000,
+		RefundedAmountMicrocredits: 200_000, RefundedAt: &now,
+	}
+	task := model.Task{
+		ID: "task-poor", UserID: user.ID, Type: "canvas_video", Status: model.TaskStatusFailed,
+		BillingOrderID: order.ID, ProviderRequestID: "prov-poor",
+	}
+	apiLog := model.ApiCallLog{
+		ID: "log-poor", UserID: user.ID, TaskID: task.ID, Capability: "video",
+		ProviderRequestID: "prov-poor", RequestKind: "create", Method: "POST",
+	}
+	for _, rec := range []any{&order, &task, &apiLog} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := svc.AdminRecoverVideoByURL(context.Background(), admin, apiLog.ID, server.URL+"/clip.mp4", "prov-poor"); err == nil {
+		t.Fatal("expected billing restoration failure for refunded team order")
+	}
+	storedTask, err := svc.repo.Task(task.ID)
+	if err != nil || storedTask.Status != model.TaskStatusFailed {
+		t.Fatalf("task status = %v, want failed (must not expose succeeded task when billing failed)", storedTask.Status)
+	}
+	var resCount int64
+	if err := db.Model(&model.Resource{}).Where("user_id = ?", user.ID).Count(&resCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if resCount != 0 {
+		t.Fatalf("persisted %d resources despite billing failure, want 0", resCount)
+	}
+	storedOrder, err := svc.repo.BillingOrder(order.ID)
+	if err != nil || storedOrder.Status != model.BillingStatusUncertain {
+		t.Fatalf("order status = %v, want uncertain", storedOrder.Status)
 	}
 }

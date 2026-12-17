@@ -5,6 +5,8 @@ set -Eeuo pipefail
 INSTALL_DIR="${INSTALL_DIR:-/opt/open-ai-canvas}"
 REPOSITORY="${REPOSITORY:-ddcat-ai/open-ai-canvas}"
 SOCKET_DIR="${CANVAS_UPDATER_SOCKET_DIR:-/run/open-ai-canvas-updater}"
+SOCKET_MODE="${HOST_UPDATER_SOCKET_MODE:-0660}"
+SOCKET_GID="${HOST_UPDATER_SOCKET_GID:-}"
 UPDATER_BIN="/usr/local/bin/open-ai-canvas-host-updater"
 UPDATER_ENV="/etc/open-ai-canvas-updater.env"
 UPDATER_SERVICE="/etc/systemd/system/open-ai-canvas-updater.service"
@@ -76,13 +78,23 @@ ensure_token() {
         mv "$temporary" "${INSTALL_DIR}/.env"
     fi
     [[ ${#token} -ge 32 ]] || fail "CANVAS_UPDATER_TOKEN 长度不足"
+    if [[ -z "$SOCKET_GID" ]]; then
+        SOCKET_GID="$(sed -n 's/^CANVAS_UPDATER_SOCKET_GID=//p' "${INSTALL_DIR}/.env" | tail -n 1)"
+    fi
+    if [[ -z "$SOCKET_GID" ]]; then
+        SOCKET_GID="65500"
+    fi
+    [[ "$SOCKET_GID" =~ ^[0-9]+$ ]] || fail "HOST_UPDATER_SOCKET_GID 必须是非负整数"
+    [[ "$SOCKET_MODE" =~ ^0?[0-7]{3}$ ]] || fail "HOST_UPDATER_SOCKET_MODE 必须是八进制权限（例如 0660）"
     umask 077
-    printf 'CANVAS_UPDATER_TOKEN=%s\nCANVAS_UPDATER_INSTALL_DIR=%s\nCANVAS_UPDATER_SOCKET=%s/updater.sock\n' "$token" "$INSTALL_DIR" "$SOCKET_DIR" > "$UPDATER_ENV"
+    printf 'CANVAS_UPDATER_TOKEN=%s\nCANVAS_UPDATER_INSTALL_DIR=%s\nCANVAS_UPDATER_SOCKET=%s/updater.sock\nHOST_UPDATER_SOCKET_MODE=%s\nHOST_UPDATER_SOCKET_GID=%s\n' \
+        "$token" "$INSTALL_DIR" "$SOCKET_DIR" "$SOCKET_MODE" "$SOCKET_GID" > "$UPDATER_ENV"
 }
 
 install_service() {
     local temporary_service
-    install -d -m 0755 "$SOCKET_DIR"
+    install -d -m 0750 "$SOCKET_DIR"
+    chown "0:${SOCKET_GID}" "$SOCKET_DIR"
     install -d -m 0700 /var/lib/open-ai-canvas-updater "${INSTALL_DIR}/backups"
     temporary_service="$(mktemp)"
     printf '%s\n' \

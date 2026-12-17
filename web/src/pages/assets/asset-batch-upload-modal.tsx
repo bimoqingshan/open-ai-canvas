@@ -1,3 +1,4 @@
+import "@/styles/features/assets-library.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Modal, Progress } from "antd";
 import { useTranslation } from "react-i18next";
@@ -5,6 +6,7 @@ import { StatusBadge } from "@/components/ui/base/badges";
 import { FileImage, UploadCloud, X } from "lucide-react";
 
 import { ASSET_ASSIGNABLE_CATEGORY_OPTIONS, type AssetCategory } from "@/lib/asset-category";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { uploadImage } from "@/services/image-storage";
 import { localSavedRemotePendingMessage, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { flushAssetStorePersistence, useAssetStore } from "@/stores/use-asset-store";
@@ -65,9 +67,11 @@ export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose,
         uploadingRef.current = true;
         setUploading(true);
         setDragging(false);
+        const uploadScope = getActiveUserScope();
         let cursor = 0;
         const worker = async () => {
             while (cursor < pending.length) {
+                if (getActiveUserScope() !== uploadScope) return;
                 const item = pending[cursor++];
                 setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status: "uploading", percent: 10, error: undefined } : entry)));
                 try {
@@ -76,6 +80,7 @@ export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose,
                         const percent = total > 0 ? Math.min(95, Math.max(10, Math.round((loaded / total) * 95))) : 10;
                         setItems((current) => current.map((entry) => (entry.id === item.id && entry.status === "uploading" ? { ...entry, percent } : entry)));
                     });
+                    if (getActiveUserScope() !== uploadScope) return;
                     addAsset({
                         kind: "image",
                         title: item.file.name.replace(/\.[^.]+$/, ""),
@@ -100,6 +105,7 @@ export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose,
         let syncError: unknown = null;
         try {
             await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()));
+            if (getActiveUserScope() !== uploadScope) return;
             if (succeeded) {
                 // flush 可能抛出此前其他生成任务遗留的写入失败，不能让它卡住本次上传的收尾。
                 await flushAssetStorePersistence().catch((error) => {

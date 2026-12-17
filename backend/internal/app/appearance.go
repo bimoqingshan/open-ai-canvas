@@ -225,21 +225,21 @@ func (s *Service) UpdateAppearance(actor *model.User, value AppearanceSetting) (
 		return nil, err
 	}
 
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	current, before, err := s.readAppearance()
+	// Heavy archive validations (up to 384 MiB ZIP decompression) run BEFORE
+	// acquiring any storage lock; resource bytes are immutable once Ready.
+	_, beforePre, err := s.readAppearance()
 	if err != nil {
 		return nil, err
 	}
 	if value.Canvas.Live2DResourceID != "" {
-		entry, err := s.validateLive2DResource(actor, value.Canvas.Live2DResourceID, before.Canvas.Live2DResourceID)
+		entry, err := s.validateLive2DResource(actor, value.Canvas.Live2DResourceID, beforePre.Canvas.Live2DResourceID)
 		if err != nil {
 			return nil, err
 		}
 		value.Canvas.Live2DEntry = entry
 	}
 	if value.Canvas.AvatarBundleResourceID != "" {
-		manifest, err := s.validateAgentAvatarBundleResource(actor, value.Canvas.AvatarBundleResourceID, before.Canvas.AvatarBundleResourceID)
+		manifest, err := s.validateAgentAvatarBundleResource(actor, value.Canvas.AvatarBundleResourceID, beforePre.Canvas.AvatarBundleResourceID)
 		if err != nil {
 			return nil, err
 		}
@@ -247,6 +247,33 @@ func (s *Service) UpdateAppearance(actor *model.User, value AppearanceSetting) (
 			if _, exists := manifest.Clips[clip]; !exists {
 				return nil, BadAuthRequest("状态映射引用的动画不存在：" + clip)
 			}
+		}
+	}
+
+	lockKeys := []string{storageLockKeyAppearance, storageLockUserKey(actor.ID)}
+	if referencedIDs := appearanceReferencedResourceIDs(value); len(referencedIDs) > 0 {
+		referencedResources, refErr := s.repo.AdminResourcesByIDs(referencedIDs)
+		if refErr != nil {
+			return nil, refErr
+		}
+		for _, resource := range referencedResources {
+			lockKeys = append(lockKeys, storageLockUserKey(resource.UserID))
+		}
+	}
+	unlock := s.lockStorageKeys(lockKeys...)
+	defer unlock()
+	current, before, err := s.readAppearance()
+	if err != nil {
+		return nil, err
+	}
+	if value.Canvas.Live2DResourceID != "" {
+		if _, err := s.validateLive2DResourceMetadata(actor, value.Canvas.Live2DResourceID, before.Canvas.Live2DResourceID); err != nil {
+			return nil, err
+		}
+	}
+	if value.Canvas.AvatarBundleResourceID != "" {
+		if _, err := s.validateAgentAvatarBundleResourceMetadata(actor, value.Canvas.AvatarBundleResourceID, before.Canvas.AvatarBundleResourceID); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.validateUpdateAnnouncementResources(actor, value.Updates, before.Updates); err != nil {
@@ -288,8 +315,8 @@ func (s *Service) ResetAppearance(actor *model.User) (*AdminAppearanceSetting, e
 		return nil, err
 	}
 
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockStorageKeys(storageLockKeyAppearance)
+	defer unlock()
 	_, before, err := s.readAppearance()
 	if err != nil {
 		return nil, err
@@ -380,6 +407,25 @@ func (s *Service) PrepareAppearanceAssetDelivery(slot string, options ResourceAc
 		options.Purpose = assets.PurposeDisplay
 	}
 	return s.prepareResourceDelivery(resource.UserID, resource, options, rangeHeader)
+}
+
+func appearanceReferencedResourceIDs(value AppearanceSetting) []string {
+	candidates := []string{
+		value.LogoResourceID,
+		value.DarkLogoResourceID,
+		value.AuthVideoResourceID,
+		value.AuthVideoPosterResourceID,
+		value.Canvas.Live2DResourceID,
+		value.Canvas.AvatarBundleResourceID,
+	}
+	for _, release := range value.Updates.Releases {
+		for _, block := range release.Blocks {
+			if block.ResourceID != "" {
+				candidates = append(candidates, block.ResourceID)
+			}
+		}
+	}
+	return uniqueNonemptyStrings(candidates)
 }
 
 func (s *Service) appearanceResourceReferences(resourceIDs []string) map[string][]AdminResourceReferenceView {

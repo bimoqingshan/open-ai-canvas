@@ -92,7 +92,8 @@ func (r *Repository) CreateEcommerceAgentRun(run *model.EcommerceAgentRun, proje
 func (r *Repository) SaveEcommerceAgentPage(userID string, page *model.EcommerceAgentPage) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var run model.EcommerceAgentRun
-		if err := tx.Where("user_id = ? AND id = ?", userID, page.RunID).First(&run).Error; err != nil {
+		// 加行级排他锁与 FinishEcommerceAgentRun 串行化，防止全额退款/终态结算后仍提交成图。
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND id = ?", userID, page.RunID).First(&run).Error; err != nil {
 			return err
 		}
 		if run.Status != "running" {
@@ -104,9 +105,16 @@ func (r *Repository) SaveEcommerceAgentPage(userID string, page *model.Ecommerce
 		}).Create(page).Error; err != nil {
 			return err
 		}
-		return tx.Model(&model.EcommerceAgentRun{}).
+		res := tx.Model(&model.EcommerceAgentRun{}).
 			Where("user_id = ? AND id = ? AND status = ?", userID, page.RunID, "running").
-			Update("updated_at", time.Now()).Error
+			Update("updated_at", time.Now())
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrTaskStateConflict
+		}
+		return nil
 	})
 }
 

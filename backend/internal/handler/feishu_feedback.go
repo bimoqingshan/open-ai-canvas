@@ -4,16 +4,22 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 
 	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
 
+const feishuEventsRateLimitPerMinute = 60
+
 // RegisterFeishuFeedbackRoutes exposes the unauthenticated Feishu callback and
 // the authenticated administrator configuration/preview endpoints.
 func RegisterFeishuFeedbackRoutes(api *gin.RouterGroup, svc *service.Service) {
 	api.POST("/integrations/feishu/events", func(c *gin.Context) {
+		if !enforceRateLimit(c, "feishu-events:"+c.ClientIP(), feishuEventsRateLimitPerMinute, time.Minute) {
+			return
+		}
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20))
 		if err != nil {
 			fail(c, http.StatusBadRequest, err)

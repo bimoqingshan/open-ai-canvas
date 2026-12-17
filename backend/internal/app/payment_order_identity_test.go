@@ -4,6 +4,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"yingce/backend/internal/database"
+	"yingce/backend/internal/model"
+	"yingce/backend/internal/payment"
+	"yingce/backend/internal/repository"
 )
 
 func TestPaymentOrderIdentityOnlyInAdminList(t *testing.T) {
@@ -35,5 +41,55 @@ func TestPaymentOrderIdentityOnlyInAdminList(t *testing.T) {
 	}
 	if !strings.Contains(string(missing), `"user":null`) || !strings.Contains(string(missing), `"userId":"user"`) {
 		t.Fatalf("missing user loses original identity: %s", missing)
+	}
+}
+
+func TestProcessPaymentNotificationHandlesClosedUnpaidNotification(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
+
+	order := model.PaymentOrder{
+		ID: "pay-ord-closed", UserID: "u-pay", IdempotencyKey: "idem-closed",
+		MerchantOrderNo: "M-CLOSED-1", ProductID: "p1", ProviderID: "zhifufm",
+		AmountFen: 1000, ChargeAmountFen: 1000, Currency: "CNY", ChargeCurrency: "CNY",
+		Status: model.PaymentOrderPending, ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	normalized, _ := json.Marshal(payment.Result{
+		MerchantOrderNo: order.MerchantOrderNo,
+		ProviderStatus:  "2",
+		AmountFen:       1000,
+		Currency:        "CNY",
+		Paid:            false,
+		Closed:          true,
+	})
+	inbox := &model.PaymentNotification{
+		ID: "notif-closed-1", ProviderID: "zhifufm", ProviderEventID: "M-CLOSED-1:2:10.00",
+		MerchantOrderNo: order.MerchantOrderNo, PaymentOrderID: order.ID,
+		NormalizedJSON: string(normalized), Status: model.PaymentNotificationPending,
+		NextAttemptAt: time.Now(),
+	}
+	if err := db.Create(inbox).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.processPaymentNotification(inbox); err != nil {
+		t.Fatalf("processPaymentNotification(closed) error = %v", err)
+	}
+	updatedOrder, err := svc.repo.PaymentOrder(order.ID)
+	if err != nil || updatedOrder.Status != model.PaymentOrderClosed {
+		t.Fatalf("order status = %v, err=%v, want closed", updatedOrder, err)
+	}
+	var updatedNotif model.PaymentNotification
+	if err := db.First(&updatedNotif, "id = ?", inbox.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updatedNotif.Status != model.PaymentNotificationProcessed {
+		t.Fatalf("notification status = %q, want processed", updatedNotif.Status)
 	}
 }

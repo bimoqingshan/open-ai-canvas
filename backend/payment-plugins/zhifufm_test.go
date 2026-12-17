@@ -2,6 +2,7 @@ package paymentplugins
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -79,5 +80,18 @@ func TestZhiFuFMProviderCreateOrderAndVerifyNotification(t *testing.T) {
 	}
 	if !notification.Paid || notification.AmountFen != 1000 || notification.MerchantOrderNo != "TEST_ORDER_12345" {
 		t.Fatalf("unexpected notification: %#v", notification)
+	}
+
+	// state == "1" without platformOrderNo must be rejected.
+	missingTradeNoForm := "merchantNum=" + merchantNum + "&orderNo=" + orderNo + "&amount=" + amount + "&state=" + state + "&sign=" + notifySign
+	if _, err := provider.VerifyNotification(context.Background(), config, nil, []byte(missingTradeNoForm)); err == nil {
+		t.Fatal("expected VerifyNotification to reject paid notification missing platformOrderNo")
+	}
+
+	// QueryOrder must explicitly report zhifufm_query_unsupported.
+	_, queryErr := provider.QueryOrder(context.Background(), config, QueryRequest{MerchantOrderNo: orderNo})
+	var providerErr *ProviderError
+	if !errors.As(queryErr, &providerErr) || providerErr.Code != "zhifufm_query_unsupported" {
+		t.Fatalf("QueryOrder err = %v, want ProviderError zhifufm_query_unsupported", queryErr)
 	}
 }

@@ -157,7 +157,7 @@ export function TeamWorkspacePage() {
         queryFn: ({ signal }) => getTeam(teamId, signal),
         staleTime: 10_000,
         refetchOnWindowFocus: true,
-        refetchInterval: () => (document.visibilityState === "visible" ? 30_000 : false),
+        refetchInterval: 30_000,
         retry: false,
     });
     useEffect(() => {

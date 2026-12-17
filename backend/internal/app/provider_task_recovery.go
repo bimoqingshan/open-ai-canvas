@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -155,34 +156,44 @@ func (s *Service) AdminRecoverVideoByURL(ctx context.Context, actor *model.User,
 	if err != nil {
 		return nil, err
 	}
-	payload, err := downloadRemoteResource(parsed.String(), megabytes(policy.Resource.GeneratedFileMB)+1)
+	tempPath, mimeType, _, err := downloadRemoteResourceToTempFileInDir(s.mediaStagingDir(), parsed.String(), megabytes(policy.Resource.GeneratedFileMB)+1)
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(strings.ToLower(payload.mimeType), "video/") {
+	defer func() { _ = os.Remove(tempPath) }()
+	if !strings.HasPrefix(strings.ToLower(mimeType), "video/") {
 		return nil, BadAuthRequest("上游地址返回的不是视频文件")
 	}
-	resultPayload := map[string]interface{}{"mode": "video", "video": map[string]interface{}{"dataUrl": dataURL(payload.mimeType, payload.data), "mimeType": payload.mimeType}}
+	if capErr := s.requireStoredFileCapacityForTask(task.UserID, task.Type, policy); capErr != nil {
+		return nil, capErr
+	}
+	resultPayload := map[string]interface{}{"mode": "video", "video": map[string]interface{}{generatedMediaTempFileKey: newStagedGeneratedMediaFile(tempPath), "mimeType": mimeType}}
 	resultPayload, err = s.persistGeneratedMediaResult(task.UserID, resultPayload)
 	if err != nil {
 		return nil, err
 	}
 	resultJSON, err := json.Marshal(resultPayload)
 	if err != nil {
+		s.cleanupRecoveredTaskMediaResources(task.UserID, resultPayload)
+		return nil, err
+	}
+	probeTask := *task
+	probeTask.ResultJSON = string(resultJSON)
+	if err := s.settleRecoveredBilling(&probeTask, task.ProviderRequestID); err != nil {
+		// 计费恢复/结算失败时立即回滚已入库的临时恢复资源，确保 0 交付泄漏后再将订单转入待核对。
+		s.cleanupRecoveredTaskMediaResources(task.UserID, resultPayload)
+		uncertainErr := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "人工转存视频已取得结果，但积分结算失败："+err.Error())
+		if uncertainErr != nil {
+			return nil, errors.Join(err, uncertainErr)
+		}
 		return nil, err
 	}
 	task.Error = ""
 	task.PollStage = "succeeded"
 	task.NextPollAt = nil
 	if err := s.saveTaskCompletionWithinStorageQuota(task, resultJSON, nil, false); err != nil {
-		return nil, err
-	}
-	if err := s.settleRecoveredBilling(task, task.ProviderRequestID); err != nil {
-		uncertainErr := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "人工转存视频已成功，但积分结算失败："+err.Error())
-		if uncertainErr != nil {
-			return nil, errors.Join(err, uncertainErr)
-		}
-		return nil, err
+		_ = s.log(task.UserID, task.ID, "error", "人工转存视频已完成积分结算但任务落库失败，请人工核对", err.Error())
+		return nil, fmt.Errorf("积分已完成结算但任务恢复落库失败，请人工核对：%w", err)
 	}
 	if err := s.RegisterTaskOutputFromTask(*task); err != nil {
 		return nil, err
@@ -278,6 +289,20 @@ func (s *Service) billingSettled(task *model.Task) bool {
 	return err == nil && order.Status == model.BillingStatusSettled
 }
 
+func (s *Service) needsVideoProcessingDurationForSettlement(task model.Task) (bool, error) {
+	if task.BillingOrderID == "" || !s.taskIsVideoProcessing(task) {
+		return false, nil
+	}
+	order, err := s.taskBilling().BillingOrder(task.BillingOrderID)
+	if err != nil || order == nil {
+		return false, err
+	}
+	if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
+		return false, nil
+	}
+	return order.Capability == "video" && order.BillingMode == "per_second", nil
+}
+
 func (s *Service) settleRecoveredBilling(task *model.Task, providerRequestID string) error {
 	if task == nil || task.BillingOrderID == "" {
 		return nil
@@ -293,7 +318,7 @@ func (s *Service) settleRecoveredBilling(task *model.Task, providerRequestID str
 	if order.Status == model.BillingStatusSettled {
 		return nil
 	}
-	if order.Status == model.BillingStatusRefunded {
+	if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
 		return billing.RestoreRefundedBilling(task.BillingOrderID, providerRequestID)
 	}
 	if handled, err := s.settleVideoProcessingBilling(*task, providerRequestID); handled || err != nil {
@@ -391,6 +416,7 @@ func (s *Service) queryFailedVideoTask(ctx context.Context, task *model.Task, cl
 	defer cancelRecovery()
 	queryCtx := withProviderAnalytics(recoveryCtx, s, *task)
 	var result map[string]interface{}
+	defer func() { cleanupGeneratedMediaTempFiles(result) }()
 	var providerStatus string
 	result, providerStatus, err = queryProtocolAdapterVideoTask(queryCtx, input, adapter, providerRequestID)
 	if err != nil {
@@ -402,6 +428,13 @@ func (s *Service) queryFailedVideoTask(ctx context.Context, task *model.Task, cl
 		return &ProviderTaskQueryResult{Task: taskForOutput(*task), ProviderStatus: providerStatus, Recovered: false}, nil
 	}
 
+	policy, policyErr := s.RuntimePolicy()
+	if policyErr != nil {
+		return nil, policyErr
+	}
+	if capErr := s.requireStoredFileCapacityForTask(task.UserID, task.Type, policy); capErr != nil {
+		return nil, capErr
+	}
 	result, err = s.persistGeneratedMediaResult(task.UserID, result)
 	if err != nil {
 		_ = s.log(task.UserID, task.ID, "error", "人工查询已取得视频，但结果保存失败", err.Error())
@@ -409,37 +442,81 @@ func (s *Service) queryFailedVideoTask(ctx context.Context, task *model.Task, cl
 	}
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
+		s.cleanupRecoveredTaskMediaResources(task.UserID, result)
 		return nil, err
+	}
+	probeTask := *task
+	probeTask.ResultJSON = string(resultJSON)
+	if billingErr := s.settleRecoveredBilling(&probeTask, providerRequestID); billingErr != nil {
+		s.cleanupRecoveredTaskMediaResources(task.UserID, result)
+		uncertainErr := billing.MarkBillingUncertain(task.BillingOrderID, "人工查询确认生成成功，但积分结算失败："+billingErr.Error())
+		_ = s.log(task.UserID, task.ID, "error", "人工查询确认上游成功但积分结算失败，已进入待核对", billingErr.Error())
+		if uncertainErr != nil {
+			return nil, errors.Join(billingErr, fmt.Errorf("记录任务恢复后的计费待核对状态失败：%w", uncertainErr))
+		}
+		return nil, billingErr
 	}
 	task.Error = ""
 	task.PollStage = strings.ToLower(providerStatus)
 	task.NextPollAt = nil
 	if err := s.saveTaskCompletionWithinStorageQuota(task, resultJSON, nil, false); err != nil {
-		uncertainErr := billing.MarkBillingUncertain(task.BillingOrderID, "人工查询确认上游成功，但任务结果未保存："+err.Error())
-		_ = s.log(task.UserID, task.ID, "error", "人工查询已取得视频，但任务恢复失败", err.Error())
-		if uncertainErr != nil {
-			return nil, errors.Join(err, fmt.Errorf("记录任务结果未保存的计费待核对状态失败：%w", uncertainErr))
-		}
-		return nil, err
-	}
-	billingSettled := true
-	var billingErr error
-	billingErr = s.settleRecoveredBilling(task, providerRequestID)
-	if billingErr != nil {
-		billingSettled = false
-		uncertainErr := billing.MarkBillingUncertain(task.BillingOrderID, "人工查询确认生成成功，但积分结算失败："+billingErr.Error())
-		_ = s.log(task.UserID, task.ID, "error", "任务恢复成功但积分结算失败，已进入待核对", billingErr.Error())
-		if uncertainErr != nil {
-			return nil, errors.Join(billingErr, fmt.Errorf("记录任务恢复后的计费待核对状态失败：%w", uncertainErr))
-		}
-		return nil, billingErr
+		_ = s.log(task.UserID, task.ID, "error", "人工查询已完成积分结算但任务落库失败，请人工核对", err.Error())
+		return nil, fmt.Errorf("积分已完成结算但任务恢复落库失败，请人工核对：%w", err)
 	}
 	if err := s.RegisterTaskOutputFromTask(*task); err != nil {
 		_ = s.log(task.UserID, task.ID, "error", "任务恢复成功但项目产物登记失败", err.Error())
 		return nil, fmt.Errorf("任务已恢复并完成扣费，但项目素材登记失败：%w", err)
 	}
 	_ = s.log(task.UserID, task.ID, "info", "人工查询确认生成成功，任务已恢复、完成结算并登记项目产物", providerStatus)
-	return &ProviderTaskQueryResult{Task: taskForOutput(*task), ProviderStatus: providerStatus, Recovered: true, BillingSettled: billingSettled}, nil
+	return &ProviderTaskQueryResult{Task: taskForOutput(*task), ProviderStatus: providerStatus, Recovered: true, BillingSettled: true}, nil
+}
+
+func (s *Service) cleanupRecoveredTaskMediaResources(userID string, payload map[string]interface{}) {
+	if s == nil || len(payload) == 0 {
+		return
+	}
+	ids := collectResultResourceIDs(payload)
+	if len(ids) == 0 {
+		return
+	}
+	var resources []*model.Resource
+	for _, id := range ids {
+		if res, err := s.repo.ResourceForUser(userID, id); err == nil && res != nil {
+			resources = append(resources, res)
+		}
+	}
+	if len(resources) > 0 {
+		s.cleanupCopiedDiscoverResources(userID, resources)
+	}
+}
+
+func collectResultResourceIDs(value interface{}) []string {
+	seen := make(map[string]struct{})
+	var ids []string
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch item := v.(type) {
+		case []interface{}:
+			for _, child := range item {
+				walk(child)
+			}
+		case map[string]interface{}:
+			if id, ok := item["resourceId"].(string); ok {
+				id = strings.TrimSpace(id)
+				if id != "" {
+					if _, exists := seen[id]; !exists {
+						seen[id] = struct{}{}
+						ids = append(ids, id)
+					}
+				}
+			}
+			for _, child := range item {
+				walk(child)
+			}
+		}
+	}
+	walk(value)
+	return ids
 }
 
 func providerTaskRecoveryContext(parent context.Context) (context.Context, context.CancelFunc) {

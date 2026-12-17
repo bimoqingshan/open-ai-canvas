@@ -134,8 +134,24 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	if err := cmd.Start(); err != nil {
 		return p.startError(err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(stdout, pluginRPCMaxOutput+1))
-	_, _ = io.ReadAll(io.LimitReader(stderr, 64<<10))
+	// 并发排空 stdout 和 stderr，防止插件向 stderr 写出超过 64KB 管道缓冲时阻塞在 cmd.Wait 死锁。
+	var data []byte
+	var readErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		data, readErr = io.ReadAll(io.LimitReader(stdout, pluginRPCMaxOutput+1))
+		if len(data) > pluginRPCMaxOutput && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(io.Discard, io.LimitReader(stderr, 256<<10))
+		_, _ = io.Copy(io.Discard, stderr)
+	}()
+	wg.Wait()
 	waitErr := cmd.Wait()
 	if readErr != nil {
 		return &ProviderError{Code: "plugin_read_failed", Message: "读取支付插件响应失败", Temporary: true, Cause: readErr}

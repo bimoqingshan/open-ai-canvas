@@ -4,15 +4,18 @@ import {
     clearEcommercePlanningReceipt,
     clearEcommerceWorkspace,
     createEcommerceSession,
+    flushEcommerceWorkspace,
     getEcommerceActiveProject,
     getEcommercePlanningReceipt,
     peekEcommerceWorkspace,
+    peekEcommerceWorkspaceMeta,
     readEcommerceWorkspace,
     setEcommerceActiveProject,
     setEcommercePlanningReceipt,
     subscribeEcommerceWorkspace,
     writeEcommerceWorkspace,
     type EcommerceSessionDependencies,
+    type EcommerceWorkspaceChangeEvent,
     type EcommerceWorkspaceCheckpoint,
 } from "../src/services/ecommerce-session";
 
@@ -258,6 +261,47 @@ describe("电商项目跨页面恢复", () => {
         } finally {
             if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
             else Reflect.deleteProperty(globalThis, "window");
+        }
+    });
+
+    test("peekEcommerceWorkspaceMeta 零拷贝返回元数据，source 令牌区分自身写入与外部通知，防抖写入支持立即 flush", async () => {
+        const scope = crypto.randomUUID();
+        const events: Array<EcommerceWorkspaceChangeEvent | undefined> = [];
+        const unsubscribe = subscribeEcommerceWorkspace(scope, (event) => events.push(event));
+        try {
+            expect(peekEcommerceWorkspaceMeta(scope)).toBeNull();
+            const base: EcommerceWorkspaceCheckpoint = {
+                sessionId: "sess-1",
+                project: project("proj-1", 4),
+                draft: { ...emptyEcommerceDraft(), planningTaskId: "plan-1", directionsTaskId: "dir-1" },
+                plan: null,
+                creationMode: "ai",
+                autoGenerate: true,
+            };
+            const first = writeEcommerceWorkspace(scope, base, { source: "writer-a", debounceMs: 250, skipClone: true });
+            const second = writeEcommerceWorkspace(scope, { ...base, draft: { ...base.draft, instruction: "第二次按键" } }, { source: "writer-a", debounceMs: 250, skipClone: true });
+            expect(peekEcommerceWorkspaceMeta(scope)).toEqual({
+                sessionId: "sess-1",
+                projectId: "proj-1",
+                projectRevision: 4,
+                planningTaskId: "plan-1",
+                directionsTaskId: "dir-1",
+                creationMode: "ai",
+                autoGenerate: true,
+            });
+            expect(peekEcommerceWorkspace(scope)?.draft.instruction).toBe("第二次按键");
+            expect(events).toEqual([
+                { source: "writer-a", reason: "write" },
+                { source: "writer-a", reason: "write" },
+            ]);
+            await flushEcommerceWorkspace(scope);
+            await Promise.all([first, second]);
+            await writeEcommerceWorkspace(scope, { ...base, project: project("proj-1", 5) }, { source: "writer-b" });
+            expect(events.at(-1)).toEqual({ source: "writer-b", reason: "write" });
+            expect(peekEcommerceWorkspaceMeta(scope)?.projectRevision).toBe(5);
+        } finally {
+            unsubscribe();
+            await clearEcommerceWorkspace(scope);
         }
     });
 });

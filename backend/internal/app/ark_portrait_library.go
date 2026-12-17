@@ -63,8 +63,8 @@ func arkCertificationPayload(asset model.ArkPortraitAsset, group model.ArkPortra
 // certifyArkLibraryAsset 把认证结果写入用户素材库中已有的图片素材。素材不存在、不是图片，
 // 或图片已被替换成其他文件时返回 false，调用方改为新建素材。
 func (s *Service) certifyArkLibraryAsset(userID string, libraryAssetID string, asset model.ArkPortraitAsset, group model.ArkPortraitGroup, resourceID string) (bool, error) {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	return s.repo.UpdateUserAssetPayload(userID, libraryAssetID, func(record *model.Asset, payload map[string]any) (bool, error) {
 		if record.Kind != "image" {
 			return false, nil
@@ -122,8 +122,8 @@ func (s *Service) createArkLibraryAsset(userID string, libraryAssetID string, re
 	if err != nil {
 		return err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	usage, err := s.repo.UserStorageUsage(userID)
 	if err != nil {
 		return err
@@ -205,8 +205,8 @@ func (s *Service) uncertifyArkLibraryAssets(asset model.ArkPortraitAsset) {
 }
 
 func (s *Service) uncertifyArkLibraryAsset(userID string, libraryAssetID string, portraitAssetID string) error {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	_, err := s.repo.UpdateUserAssetPayload(userID, libraryAssetID, func(record *model.Asset, payload map[string]any) (bool, error) {
 		certification, _ := payload["arkCertification"].(map[string]any)
 		if certification == nil {

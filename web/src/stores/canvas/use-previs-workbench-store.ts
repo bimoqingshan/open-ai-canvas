@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { PREVIS_DEFAULT_MODE, previsModeCapabilities, resolvePrevisModeTransition, type PrevisMode } from "@/lib/canvas/previs/previs-modes";
-import { PREVIS_DEFAULT_VIEW_MODE, type PrevisViewMode } from "@/lib/canvas/previs/previs-view-modes";
+import { PREVIS_DEFAULT_VIEW_MODE, type PrevisViewMode } from "@/lib/canvas/previs/previs-view-mode-types";
 import type { PrevisRenderMode } from "@/types/previs";
 import type { PrevisToolMode } from "@/lib/canvas/previs/previs-shortcuts";
 

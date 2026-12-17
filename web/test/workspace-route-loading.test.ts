@@ -69,7 +69,7 @@ describe("workspace route loading", () => {
         expect(router).toContain('{ path: "/create", element: deferred(<CreatePage />) }');
         expect(router).toContain("<RequireAuth allowAnonymous={isGuestWorkspacePath(pathname)}>");
         expect(router).toMatch(/path: "\/assets",\s+element: \(\s+<RequireAuth>\s+<RequireFeature feature="assetsEnabled">\{deferred\(<AssetsPage \/>\)\}<\/RequireFeature>\s+<\/RequireAuth>\s+\),/);
-        expect(router).toMatch(/path: "\/canvas\/:id",\s+element: \(\s+<RequireAuth>\s+<CanvasProjectPage \/>\s+<\/RequireAuth>\s+\),/);
+        expect(router).toMatch(/path: "\/canvas\/:id",\s+element: <RequireAuth>\{deferred\(<CanvasProjectPage \/>, <CanvasRefreshShell \/>\)\}<\/RequireAuth>,/);
         expect(router).not.toContain('path: "/home"');
         expect(router).not.toContain("deferred(<HomePage />)");
         expect(navigation).toMatch(/\{ \.\.\.toolItem\("create", "\/", t\), id: "home", title: t\("shell\.palette\.home"\)(?:, icon: Home)? \}/);

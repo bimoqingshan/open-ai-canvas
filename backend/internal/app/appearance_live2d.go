@@ -47,6 +47,119 @@ func live2DFileName(name string) bool {
 	return name != "" && len(name) <= 240 && path.Clean(name) == name && !strings.HasPrefix(name, "/") && name != ".." && !strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\\:%?#") && strings.IndexFunc(name, unicode.IsControl) == -1
 }
 
+type AppearanceAssetStream struct {
+	Body        io.ReadCloser
+	Seeker      io.ReadSeeker
+	ContentType string
+	Size        int64
+}
+
+type compositeReadCloser struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (c *compositeReadCloser) Close() error {
+	var firstErr error
+	for _, closer := range c.closers {
+		if closer == nil {
+			continue
+		}
+		if err := closer.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+type limitedCountingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *limitedCountingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func validateLive2DEntry(file *zip.File, ext string, texturePixels *int64, actualExpanded *uint64) error {
+	if *actualExpanded >= live2DMaxExpanded {
+		return BadAuthRequest("模型包解压内容超过限制")
+	}
+	remaining := int64(live2DMaxExpanded - *actualExpanded)
+	entryLimit := live2DMaxFileBytes
+	if remaining < entryLimit {
+		entryLimit = remaining
+	}
+	if ext == ".json" {
+		jsonLimit := int64(2 << 20)
+		if entryLimit < jsonLimit {
+			jsonLimit = entryLimit
+		}
+		if file.UncompressedSize64 > uint64(jsonLimit) {
+			return BadAuthRequest("模型 JSON 无效或超过 2 MiB")
+		}
+		data, err := readLive2DFile(file, jsonLimit)
+		if err != nil {
+			return BadAuthRequest("模型 JSON 无效或超过 2 MiB")
+		}
+		if uint64(len(data)) != file.UncompressedSize64 {
+			return BadAuthRequest("Live2D 文件头大小与实际解压内容不一致")
+		}
+		*actualExpanded += uint64(len(data))
+		if !json.Valid(data) {
+			return BadAuthRequest("模型 JSON 无效或超过 2 MiB")
+		}
+		return nil
+	}
+	r, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	cr := &limitedCountingReader{r: io.LimitReader(r, entryLimit+1)}
+	if ext == ".moc3" {
+		var magic [4]byte
+		if _, err := io.ReadFull(cr, magic[:]); err != nil || string(magic[:]) != "MOC3" {
+			return BadAuthRequest("模型 moc3 文件无效")
+		}
+		if _, err := io.Copy(io.Discard, cr); err != nil {
+			return BadAuthRequest("Live2D 文件损坏")
+		}
+		if cr.n > entryLimit {
+			return BadAuthRequest("Live2D 文件超过大小限制")
+		}
+		if uint64(cr.n) != file.UncompressedSize64 {
+			return BadAuthRequest("Live2D 文件头大小与实际解压内容不一致")
+		}
+		*actualExpanded += uint64(cr.n)
+		return nil
+	}
+	if ext == ".png" {
+		cfg, err := png.DecodeConfig(cr)
+		if err != nil || cfg.Width > 4096 || cfg.Height > 4096 {
+			return BadAuthRequest("纹理须为有效 PNG，且不超过 4096×4096")
+		}
+		*texturePixels += int64(cfg.Width) * int64(cfg.Height)
+		if *texturePixels > 32*1024*1024 {
+			return BadAuthRequest("模型纹理总像素超过 32 Mi，需压缩纹理")
+		}
+		if _, err := io.Copy(io.Discard, cr); err != nil {
+			return BadAuthRequest("Live2D 文件损坏")
+		}
+		if cr.n > entryLimit {
+			return BadAuthRequest("Live2D 文件超过大小限制")
+		}
+		if uint64(cr.n) != file.UncompressedSize64 {
+			return BadAuthRequest("Live2D 文件头大小与实际解压内容不一致")
+		}
+		*actualExpanded += uint64(cr.n)
+		return nil
+	}
+	return nil
+}
+
 func readLive2DFile(file *zip.File, max int64) ([]byte, error) {
 	if file.UncompressedSize64 > uint64(max) {
 		return nil, BadAuthRequest("Live2D 文件超过大小限制")
@@ -82,6 +195,7 @@ func validateLive2DArchive(reader io.ReaderAt, size int64) (string, error) {
 	folded := map[string]bool{}
 	entry := ""
 	var total uint64
+	var actualExpanded uint64
 	var texturePixels int64
 	for _, f := range z.File {
 		name := strings.TrimSuffix(f.Name, "/")
@@ -106,25 +220,8 @@ func validateLive2DArchive(reader io.ReaderAt, size int64) (string, error) {
 		if ext != ".json" && ext != ".moc3" && ext != ".png" {
 			return "", BadAuthRequest("仅支持 JSON、moc3 和 PNG；请移除脚本、音频及其他文件")
 		}
-		data, err := readLive2DFile(f, live2DMaxFileBytes)
-		if err != nil {
+		if err := validateLive2DEntry(f, ext, &texturePixels, &actualExpanded); err != nil {
 			return "", err
-		}
-		if ext == ".json" && (len(data) > 2<<20 || !json.Valid(data)) {
-			return "", BadAuthRequest("模型 JSON 无效或超过 2 MiB")
-		}
-		if ext == ".moc3" && (len(data) < 4 || string(data[:4]) != "MOC3") {
-			return "", BadAuthRequest("模型 moc3 文件无效")
-		}
-		if ext == ".png" {
-			cfg, err := png.DecodeConfig(bytes.NewReader(data))
-			if err != nil || cfg.Width > 4096 || cfg.Height > 4096 {
-				return "", BadAuthRequest("纹理须为有效 PNG，且不超过 4096×4096")
-			}
-			texturePixels += int64(cfg.Width) * int64(cfg.Height)
-			if texturePixels > 32*1024*1024 {
-				return "", BadAuthRequest("模型纹理总像素超过 32 Mi，需压缩纹理")
-			}
 		}
 		files[name] = f
 		if strings.HasSuffix(name, ".model3.json") {
@@ -228,13 +325,21 @@ func (s *Service) uploadLive2D(actor *model.User, header *multipart.FileHeader) 
 	return &Live2DImport{ResourceID: resource.ID, Entry: entry}, nil
 }
 
-func (s *Service) validateLive2DResource(actor *model.User, id, currentID string) (string, error) {
+func (s *Service) validateLive2DResourceMetadata(actor *model.User, id, currentID string) (*model.Resource, error) {
 	resource, err := s.repo.Resource(id)
 	if err != nil || resource.Kind != "live2d" || resource.Provider != "local" || resource.Status != model.ResourceStatusReady {
-		return "", BadAuthRequest("Live2D 资源不存在或未就绪")
+		return nil, BadAuthRequest("Live2D 资源不存在或未就绪")
 	}
 	if id != currentID && resource.UserID != actor.ID {
-		return "", Forbidden("只能启用自己上传的模型")
+		return nil, Forbidden("只能启用自己上传的模型")
+	}
+	return resource, nil
+}
+
+func (s *Service) validateLive2DResource(actor *model.User, id, currentID string) (string, error) {
+	resource, err := s.validateLive2DResourceMetadata(actor, id, currentID)
+	if err != nil {
+		return "", err
 	}
 	_, body, err := s.OpenResource(resource.UserID, id)
 	if err != nil {
@@ -248,54 +353,100 @@ func (s *Service) validateLive2DResource(actor *model.User, id, currentID string
 	return validateLive2DArchive(reader, resource.Size)
 }
 
-func (s *Service) Live2DAsset(actor *model.User, id, name string) ([]byte, string, error) {
+func (s *Service) OpenLive2DAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
 	if !live2DFileName(name) {
-		return nil, "", BadAuthRequest("模型资源路径无效")
+		return nil, BadAuthRequest("模型资源路径无效")
 	}
 	_, appearance, err := s.readAppearance()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	resource, err := s.repo.Resource(id)
 	if err != nil || resource.Kind != "live2d" || resource.Provider != "local" || resource.Status != model.ResourceStatusReady {
-		return nil, "", BadAuthRequest("模型资源不可用")
+		return nil, BadAuthRequest("模型资源不可用")
 	}
 	if appearance.Canvas.AvatarType != "live2d" || appearance.Canvas.Live2DResourceID != id {
 		if err := requirePersonalAppearanceActor(actor); err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		if resource.UserID != actor.ID && appearance.Canvas.Live2DResourceID != id {
-			return nil, "", Forbidden("不能读取其他账号的未启用模型")
+		if resource.UserID != actor.ID {
+			return nil, Forbidden("不能读取其他账号的未启用模型")
 		}
 	}
 	_, body, err := s.OpenResource(resource.UserID, id)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	defer body.Close()
+	keepOpen := false
+	defer func() {
+		if !keepOpen {
+			_ = body.Close()
+		}
+	}()
 	reader, ok := body.(io.ReaderAt)
 	if !ok {
-		return nil, "", BadAuthRequest("模型资源不可读取")
+		return nil, BadAuthRequest("模型资源不可读取")
 	}
 	z, err := zip.NewReader(reader, resource.Size)
 	if err != nil {
-		return nil, "", err
+		return nil, BadAuthRequest("模型资源不可读取")
 	}
 	for _, f := range z.File {
-		if f.Name == name {
-			mime := "application/octet-stream"
-			switch strings.ToLower(path.Ext(name)) {
-			case ".json":
-				mime = "application/json"
-			case ".png":
-				mime = "image/png"
-			case ".moc3":
-			default:
-				return nil, "", BadAuthRequest("不支持的模型资源类型")
-			}
-			data, err := readLive2DFile(f, live2DMaxFileBytes)
-			return data, mime, err
+		if f.Name != name {
+			continue
 		}
+		mime := "application/octet-stream"
+		switch strings.ToLower(path.Ext(name)) {
+		case ".json":
+			mime = "application/json"
+		case ".png":
+			mime = "image/png"
+		case ".moc3":
+		default:
+			return nil, BadAuthRequest("不支持的模型资源类型")
+		}
+		if f.UncompressedSize64 > uint64(live2DMaxFileBytes) {
+			return nil, BadAuthRequest("Live2D 文件超过大小限制")
+		}
+		size := int64(f.UncompressedSize64)
+		if f.Method == zip.Store {
+			if offset, offErr := f.DataOffset(); offErr == nil {
+				section := io.NewSectionReader(reader, offset, size)
+				keepOpen = true
+				return &AppearanceAssetStream{
+					Body:        &compositeReadCloser{Reader: section, closers: []io.Closer{body}},
+					Seeker:      section,
+					ContentType: mime,
+					Size:        size,
+				}, nil
+			}
+		}
+		entryReader, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		keepOpen = true
+		return &AppearanceAssetStream{
+			Body:        &compositeReadCloser{Reader: io.LimitReader(entryReader, live2DMaxFileBytes), closers: []io.Closer{entryReader, body}},
+			ContentType: mime,
+			Size:        size,
+		}, nil
 	}
-	return nil, "", BadAuthRequest("模型文件不存在")
+	return nil, BadAuthRequest("模型文件不存在")
+}
+
+func (s *Service) Live2DAsset(actor *model.User, id, name string) ([]byte, string, error) {
+	stream, err := s.OpenLive2DAsset(actor, id, name)
+	if err != nil {
+		return nil, "", err
+	}
+	defer stream.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(stream.Body, live2DMaxFileBytes+1))
+	if err != nil {
+		return nil, "", BadAuthRequest("Live2D 文件损坏")
+	}
+	if int64(len(data)) > live2DMaxFileBytes {
+		return nil, "", BadAuthRequest("Live2D 文件超过大小限制")
+	}
+	return data, stream.ContentType, nil
 }

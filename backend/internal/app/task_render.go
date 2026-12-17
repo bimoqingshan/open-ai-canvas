@@ -19,6 +19,21 @@ import (
 
 const renderFfmpegEnv = "CANVAS_FFMPEG_PATH"
 
+// ffmpegProcessSlots 限制并发 ffmpeg 渲染/音频混合进程数，防止突发任务打满 CPU 与内存。
+var ffmpegProcessSlots = make(chan struct{}, 4)
+
+// tailRunes 按 UTF-8 字符边界截取末尾最多 max 个字符，避免截断多字节中文报错。
+func tailRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[len(runes)-max:])
+}
+
 // processTimelineRender 执行时间线渲染：按快照把引用的媒体落盘 →
 // ffprobe 探测音轨 → ffmpeg concat 合成 → 产物写入资源存储。
 // 渲染是本地重编码，不经模型路由与计费；失败一律落明确终态。
@@ -66,15 +81,18 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 	if err := w.progress(task, "正在渲染…", 30); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	select {
+	case ffmpegProcessSlots <- struct{}{}:
+		defer func() { <-ffmpegProcessSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-threads", "2"}, args...)...)
 	hideCommandWindow(cmd)
 	cmd.Dir = workDir
 	output, runErr := cmd.CombinedOutput()
 	if runErr != nil {
-		detail := strings.TrimSpace(string(output))
-		if len(detail) > 400 {
-			detail = detail[len(detail)-400:]
-		}
+		detail := tailRunes(strings.TrimSpace(string(output)), 400)
 		return w.failTimelineTask(task, "渲染失败", fmt.Sprintf("ffmpeg 渲染失败：%s", detail))
 	}
 

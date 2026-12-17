@@ -44,9 +44,6 @@ func (s *Service) SendPasswordResetEmailCode(req EmailCodeRequest) error {
 		return kernel.Forbidden("管理员尚未启用密码找回，请联系管理员")
 	}
 
-	s.emailCodeMu.Lock()
-	defer s.emailCodeMu.Unlock()
-
 	// 以下不发信的分支对外仍返回成功，避免枚举账号；原因写入发送记录，管理员可在后台排查“收不到邮件”。
 	user, err := s.repo.UserByEmail(email)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -64,13 +61,6 @@ func (s *Service) SendPasswordResetEmailCode(req EmailCodeRequest) error {
 		s.recordSkippedEmail(EmailPurposePasswordReset, user.ID, email, "账号未设置密码（第三方登录或验证码注册），请用原方式登录后在账号设置中设置密码")
 		return nil
 	}
-	if latest, latestErr := s.repo.LatestEmailVerificationCode(email, passwordResetPurpose); latestErr == nil && time.Since(latest.CreatedAt) < time.Minute {
-		s.recordSkippedEmail(EmailPurposePasswordReset, user.ID, email, "60 秒内已发送过验证码，本次未重复发送")
-		return nil
-	} else if latestErr != nil && !errors.Is(latestErr, gorm.ErrRecordNotFound) {
-		return latestErr
-	}
-
 	code, err := randomNumericCode(6)
 	if err != nil {
 		return err
@@ -78,6 +68,17 @@ func (s *Service) SendPasswordResetEmailCode(req EmailCodeRequest) error {
 	codeHash, err := s.emailVerificationCodeHash(passwordResetPurpose, email, code)
 	if err != nil {
 		return err
+	}
+
+	// 仅在冷却校验与记录落库期间持有 emailCodeMu，释放后再进行同步 SMTP 投递。
+	s.emailCodeMu.Lock()
+	if latest, latestErr := s.repo.LatestEmailVerificationCode(email, passwordResetPurpose); latestErr == nil && time.Since(latest.CreatedAt) < time.Minute {
+		s.emailCodeMu.Unlock()
+		s.recordSkippedEmail(EmailPurposePasswordReset, user.ID, email, "60 秒内已发送过验证码，本次未重复发送")
+		return nil
+	} else if latestErr != nil && !errors.Is(latestErr, gorm.ErrRecordNotFound) {
+		s.emailCodeMu.Unlock()
+		return latestErr
 	}
 	now := time.Now()
 	record := model.EmailVerificationCode{
@@ -89,11 +90,17 @@ func (s *Service) SendPasswordResetEmailCode(req EmailCodeRequest) error {
 		CreatedAt: now,
 	}
 	if err := s.repo.Create(&record); err != nil {
+		s.emailCodeMu.Unlock()
 		return err
 	}
+	s.emailCodeMu.Unlock()
+
 	setting = resolveEmailSender(setting, s.host.BrandName())
 	rendered, err := passwordResetEmail(setting.FromName, email, code)
 	if err != nil {
+		if cleanupErr := s.repo.DeleteEmailVerificationCode(record.ID); cleanupErr != nil {
+			log.Printf("password reset email cleanup failed: recipient=%s error=%v", maskedEmail(email), cleanupErr)
+		}
 		return err
 	}
 	if err := s.deliverEmail(setting, EmailDelivery{Purpose: EmailPurposePasswordReset, UserID: user.ID, Recipient: email, Mail: rendered}); err != nil {

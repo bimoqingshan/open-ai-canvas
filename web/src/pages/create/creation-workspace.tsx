@@ -46,13 +46,10 @@ import { hasCreationReferenceDrop, readCreationReferenceDrop, type CreationRefer
 import { creationAttachmentKind, type CreationAttachment, type CreationMode } from "./creation-assets";
 import { countOptions, modeLabels, qualityOptions, resolutionOptions, type CreationShotRailEntry } from "./creation-types";
 import { creationMessageNeedsResultSync } from "./creation-conversations";
+import "@/styles/features/creation-workspace.css";
 import "./creation-product.css";
 import "./creation-scrollbars.css";
-import { CreationAttachmentThumbnail, CreationMediaPreviewModal } from "./creation-workspace-messages";
-
-export { CreationHistoryDrawer } from "./creation-workspace-history";
-export { CreationMessageView } from "./creation-workspace-messages";
-export { CreationEmptyBanner, CreationEmptySuggest, CreationFeaturedWorks } from "./creation-workspace-empty";
+import { CreationAttachmentThumbnail, CreationMediaPreviewModal } from "./creation-attachment-preview";
 
 const CanvasPromptOptimizerDrawer = lazy(() => import("@/components/canvas/canvas-prompt-optimizer-drawer").then((module) => ({ default: module.CanvasPromptOptimizerDrawer })));
 
@@ -254,9 +251,12 @@ export function CreationComposer(props: ComposerProps) {
     const priceChannel = resolveModelChannel(props.config, props.model);
     // 实际提交单数与 index.tsx 的 taskCount 同样 clamp。
     const imageTaskCount = Math.max(1, Math.min(imageBatchLimit, Math.floor(Number(props.count)) || 1));
-    // 服务端按单任务报价，图片按每单 1 张询价，显示时再乘实际单数。
+    // 服务端按单任务报价，图片按每单 1 张询价，显示时再乘实际单数；同时忽略 props.config.count 的变更避免切换张数触发多余重询价。
     const quoteRequirements = useMemo(() => (props.mode === "image" ? { ...props.modelRequirements, options: { ...props.modelRequirements.options, count: 1 } } : props.modelRequirements), [props.mode, props.modelRequirements]);
-    const quoteRequest = useMemo(() => modelQuoteRequest(props.config, props.model, props.mode, quoteRequirements), [props.config, props.mode, props.model, quoteRequirements]);
+    const quoteRequestCandidate = modelQuoteRequest(props.config, props.model, props.mode, quoteRequirements);
+    const quoteRequestKey = quoteRequestCandidate ? JSON.stringify(quoteRequestCandidate) : "";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const quoteRequest = useMemo(() => quoteRequestCandidate, [quoteRequestKey]);
     const [routeQuote, setRouteQuote] = useState<LogicalModelQuote | null>(null);
     const canOptimizePrompt = Boolean(props.promptOptimizerProvider) && (props.mode === "image" || props.mode === "video");
     const optimizerReferences = props.references.filter((reference) => reference.active && reference.kind !== "skill");
@@ -737,8 +737,8 @@ export function CreationComposer(props: ComposerProps) {
             ) : null}
             <CreationMediaPreviewModal
                 url={previewUrl}
-                storageKey={previewStorageKey}
                 type={previewType}
+                storageKey={previewStorageKey}
                 onClose={() => {
                     setPreviewUrl("");
                     setPreviewStorageKey(undefined);

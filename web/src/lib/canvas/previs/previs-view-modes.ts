@@ -18,7 +18,8 @@ import type { PrevisCamera, PrevisScene, PrevisShot, PrevisVec3 } from "@/types/
  * resolvePrevisOrthographicFrustum 再按视口宽高比收成安全的正交半范围。
  */
 
-export type PrevisViewMode = "free" | "camera" | "top" | "front" | "back" | "left" | "right";
+import { PREVIS_DEFAULT_VIEW_MODE, type PrevisViewMode } from "@/lib/canvas/previs/previs-view-mode-types";
+export { PREVIS_DEFAULT_VIEW_MODE, type PrevisViewMode };
 
 export type PrevisViewModeCapabilities = {
     /** 是否允许 OrbitControls 自由环绕。只有 free 允许；CAM 与五个正交轴向都要锁定构图，拖拽会破坏取景。 */
@@ -51,8 +52,6 @@ export const PREVIS_VIEW_MODES: Array<{ mode: PrevisViewMode; label: string; hin
     { mode: "left", label: "LEFT", hint: "左视：沿 +X 方向看向场景，正交投影，环绕已锁定" },
     { mode: "right", label: "RIGHT", hint: "右视：沿 -X 方向看向场景，正交投影，环绕已锁定" },
 ];
-
-export const PREVIS_DEFAULT_VIEW_MODE: PrevisViewMode = "free";
 
 /** 未知模式回落默认能力，绝不返回 undefined —— 调用方直接读 .orbit / .framed。 */
 export function previsViewModeCapabilities(mode: PrevisViewMode): PrevisViewModeCapabilities {

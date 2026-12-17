@@ -1,3 +1,4 @@
+import "@/styles/features/assets-library.css";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";

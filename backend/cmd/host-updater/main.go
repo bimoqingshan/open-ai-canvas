@@ -10,11 +10,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"yingce/backend/internal/hostupdate"
+)
+
+const (
+	defaultSocketMode os.FileMode = 0o660
+	defaultSocketGID              = 65500
 )
 
 func main() {
@@ -50,7 +56,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0o750); err != nil {
+		return err
+	}
+	socketMode, err := parseSocketMode(firstEnv("HOST_UPDATER_SOCKET_MODE", "CANVAS_UPDATER_SOCKET_MODE"), defaultSocketMode)
+	if err != nil {
+		return err
+	}
+	socketGID, applyGID, err := resolveSocketGID(firstEnv("HOST_UPDATER_SOCKET_GID", "CANVAS_UPDATER_SOCKET_GID"), os.Geteuid() == 0)
+	if err != nil {
 		return err
 	}
 	if err := removeStaleSocket(socketPath); err != nil {
@@ -62,7 +76,7 @@ func run(ctx context.Context) error {
 	}
 	defer listener.Close()
 	defer os.Remove(socketPath)
-	if err := os.Chmod(socketPath, 0o666); err != nil {
+	if err := configureSocketPermissions(socketPath, socketMode, socketGID, applyGID); err != nil {
 		return err
 	}
 	httpServer := &http.Server{Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -72,8 +86,12 @@ func run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return httpServer.Shutdown(shutdownCtx)
+		httpErr := httpServer.Shutdown(shutdownCtx)
+		cancel()
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), manager.StepTimeout())
+		drainErr := manager.Shutdown(drainCtx)
+		drainCancel()
+		return errors.Join(httpErr, drainErr)
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -101,6 +119,76 @@ func env(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func firstEnv(keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func parseSocketMode(raw string, fallback os.FileMode) (os.FileMode, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseUint(raw, 8, 32)
+	if err != nil || parsed == 0 || parsed > 0o777 {
+		return 0, fmt.Errorf("HOST_UPDATER_SOCKET_MODE 无效：%q（应为 0660 这类八进制权限）", raw)
+	}
+	return os.FileMode(parsed), nil
+}
+
+func resolveSocketGID(raw string, isRoot bool) (int, bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		if isRoot {
+			return defaultSocketGID, true, nil
+		}
+		return -1, false, nil
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 0 {
+		return -1, false, fmt.Errorf("HOST_UPDATER_SOCKET_GID 无效：%q（必须是非负整数）", raw)
+	}
+	return parsed, true, nil
+}
+
+func isSharedSystemDir(dir string) bool {
+	cleaned := filepath.Clean(dir)
+	if cleaned == filepath.Clean(os.TempDir()) {
+		return true
+	}
+	switch cleaned {
+	case "/", "/tmp", "/var/tmp", "/run", "/var/run":
+		return true
+	default:
+		return false
+	}
+}
+
+func configureSocketPermissions(socketPath string, mode os.FileMode, gid int, applyGID bool) error {
+	socketDir := filepath.Dir(socketPath)
+	if applyGID {
+		if !isSharedSystemDir(socketDir) {
+			if err := os.Chown(socketDir, -1, gid); err != nil {
+				return fmt.Errorf("设置 Socket 目录属组：%w", err)
+			}
+			if err := os.Chmod(socketDir, 0o750); err != nil {
+				return fmt.Errorf("设置 Socket 目录权限：%w", err)
+			}
+		}
+		if err := os.Chown(socketPath, -1, gid); err != nil {
+			return fmt.Errorf("设置 Socket 属组：%w", err)
+		}
+	}
+	if err := os.Chmod(socketPath, mode); err != nil {
+		return fmt.Errorf("设置 Socket 权限：%w", err)
+	}
+	return nil
 }
 
 func envDuration(key string, fallback time.Duration) time.Duration {

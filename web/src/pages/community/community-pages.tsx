@@ -16,7 +16,7 @@ import { getCommunityWork, getCommunityWorks, getCreatorChallenges, getMyCommuni
 import { CommunityVideoPlayer } from "@/components/community-video-player";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useUserStore } from "@/stores/use-user-store";
-import { communityCanvasProcessUrl } from "./community-canvas-url";
+import { safeCommunityCanvasProcessUrl } from "./community-canvas-url";
 import "./community-pages.css";
 
 type PublicWork = NonNullable<Awaited<ReturnType<typeof getCommunityWorks>>["works"]>[number];
@@ -224,12 +224,15 @@ export function CommunityWorkDetailPage() {
                             <Play aria-hidden="true" />
                             立即观看
                         </button>
-                        {work.publicCanvas && work.canvasUrl ? (
-                            <a className="community-detail__toolbar-action" href={communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin)} target="_blank" rel="noreferrer noopener">
-                                <Grid2X2 aria-hidden="true" />
-                                查看制作过程
-                            </a>
-                        ) : null}
+                        {(() => {
+                            const processUrl = work.publicCanvas ? safeCommunityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin) : null;
+                            return processUrl ? (
+                                <a className="community-detail__toolbar-action" href={processUrl} target="_blank" rel="noreferrer noopener">
+                                    <Grid2X2 aria-hidden="true" />
+                                    查看制作过程
+                                </a>
+                            ) : null;
+                        })()}
                         <span className="community-detail__toolbar-divider" aria-hidden="true" />
                         <CommunityWorkLikeButton key={work.id} workId={work.id} />
                         <button type="button" className="community-detail__toolbar-icon" aria-label={shared ? "链接已复制" : "分享"} onClick={handleShare} title={shared ? "链接已复制" : "分享"}>

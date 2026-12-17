@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -305,25 +306,41 @@ func channelAllowsModel(channel *model.ModelChannel, requested string) bool {
 // validateProxyMultipartParams 拒绝包含重复 model / seconds / duration 字段的 multipart 表单，
 // 避免网关取首值鉴权计费而上游取末值执行导致的参数混淆绕过。
 func validateProxyMultipartParams(contentType string, body []byte) error {
-	mediaType, params, _ := mime.ParseMediaType(contentType)
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		if strings.Contains(strings.ToLower(contentType), "multipart/") {
+			return errors.New("multipart 请求头格式无效")
+		}
+		return nil
+	}
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return nil
 	}
-	boundary := params["boundary"]
+	boundary := strings.TrimSpace(params["boundary"])
 	if boundary == "" {
-		return nil
+		return errors.New("multipart 请求缺少 boundary 参数")
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	partCount := 0
 	modelSeen := 0
 	durationSeen := 0
+	countSeen := 0
+	sizeSeen := 0
+	qualitySeen := 0
+	resolutionSeen := 0
+	aspectSeen := 0
 	for {
 		part, err := reader.NextPart()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if partCount == 0 && len(bytes.TrimSpace(body)) > 0 {
+					return errors.New("multipart 表单解析失败")
+				}
 				return nil
 			}
-			return nil
+			return errors.New("multipart 表单解析失败")
 		}
+		partCount++
 		name := part.FormName()
 		_ = part.Close()
 		switch name {
@@ -337,8 +354,191 @@ func validateProxyMultipartParams(contentType string, body []byte) error {
 			if durationSeen > 1 {
 				return errors.New("请求表单包含重复的视频时长参数")
 			}
+		case "n", "count":
+			countSeen++
+			if countSeen > 1 {
+				return errors.New("请求表单包含重复的生成数量参数")
+			}
+		case "size":
+			sizeSeen++
+			if sizeSeen > 1 {
+				return errors.New("请求表单包含重复的尺寸参数")
+			}
+		case "quality":
+			qualitySeen++
+			if qualitySeen > 1 {
+				return errors.New("请求表单包含重复的质量参数")
+			}
+		case "resolution", "imageResolution", "image_resolution":
+			resolutionSeen++
+			if resolutionSeen > 1 {
+				return errors.New("请求表单包含重复的分辨率参数")
+			}
+		case "aspect_ratio", "aspectRatio":
+			aspectSeen++
+			if aspectSeen > 1 {
+				return errors.New("请求表单包含重复的画幅比例参数")
+			}
 		}
 	}
+}
+
+// validateProxyJSONParams 拒绝包含重复字段或相互冲突计费别名（如 seconds 与 duration、顶层 n 与 generationConfig.candidateCount）
+// 的 JSON 代理请求，避免网关与上游按不同键计费导致的参数混淆绕过。
+func validateProxyJSONParams(contentType string, body []byte) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if mediaType != "" && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+		return nil
+	}
+	root, err := parseStrictJSONObject(trimmed)
+	if err != nil {
+		return err
+	}
+	if err := checkConflictingScalarAliases(root, []string{"seconds", "duration"}, "视频时长"); err != nil {
+		return err
+	}
+	if err := checkConflictingScalarAliases(root, []string{"n", "count", "candidateCount"}, "生成数量"); err != nil {
+		return err
+	}
+	if err := checkConflictingScalarAliases(root, []string{"resolution", "imageResolution", "image_resolution"}, "分辨率"); err != nil {
+		return err
+	}
+	if err := checkConflictingScalarAliases(root, []string{"aspect_ratio", "aspectRatio"}, "画幅比例"); err != nil {
+		return err
+	}
+	if err := checkConflictingScalarAliases(root, []string{"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"}, "最大输出 Token"); err != nil {
+		return err
+	}
+	if genCfg, ok := root["generationConfig"].(map[string]any); ok {
+		if topCount, ok := firstNonNilAlias(root, "n", "count", "candidateCount"); ok {
+			if nestedCount, exists := genCfg["candidateCount"]; exists && nestedCount != nil && normalizedScalar(topCount) != normalizedScalar(nestedCount) {
+				return errors.New("请求包含相互冲突的生成数量参数")
+			}
+		}
+		if topTokens, ok := firstNonNilAlias(root, "max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"); ok {
+			if nestedTokens, exists := genCfg["maxOutputTokens"]; exists && nestedTokens != nil && normalizedScalar(topTokens) != normalizedScalar(nestedTokens) {
+				return errors.New("请求包含相互冲突的最大输出 Token 参数")
+			}
+		}
+		if imgCfg, ok := genCfg["imageConfig"].(map[string]any); ok {
+			if err := checkConflictingScalarAliases(imgCfg, []string{"imageSize", "image_size"}, "分辨率"); err != nil {
+				return err
+			}
+			if topRes, ok := firstNonNilAlias(root, "resolution", "imageResolution", "image_resolution"); ok {
+				if nestedRes, ok := firstNonNilAlias(imgCfg, "imageSize", "image_size"); ok && normalizedScalar(topRes) != normalizedScalar(nestedRes) {
+					return errors.New("请求包含相互冲突的分辨率参数")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func parseStrictJSONObject(raw []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	val, err := decodeStrictJSONValue(dec, 0)
+	if err != nil {
+		return nil, err
+	}
+	obj, ok := val.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	return obj, nil
+}
+
+func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
+	if depth > 32 {
+		return nil, errors.New("JSON 嵌套层级过深")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, errors.New("JSON 请求体解析失败")
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		out := make(map[string]any)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, errors.New("JSON 请求体解析失败")
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, errors.New("JSON 请求体键名无效")
+			}
+			if _, dup := out[key]; dup {
+				return nil, fmt.Errorf("JSON 请求体包含重复字段 %q", key)
+			}
+			val, err := decodeStrictJSONValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = val
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, errors.New("JSON 请求体解析失败")
+		}
+		return out, nil
+	case '[':
+		var arr []any
+		for dec.More() {
+			val, err := decodeStrictJSONValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, errors.New("JSON 请求体解析失败")
+		}
+		return arr, nil
+	default:
+		return nil, errors.New("JSON 请求体格式无效")
+	}
+}
+
+func normalizedScalar(v any) string {
+	return strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+}
+
+func firstNonNilAlias(obj map[string]any, keys ...string) (any, bool) {
+	for _, key := range keys {
+		if v, exists := obj[key]; exists && v != nil && normalizedScalar(v) != "" {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func checkConflictingScalarAliases(obj map[string]any, keys []string, label string) error {
+	seen := ""
+	hasSeen := false
+	for _, key := range keys {
+		val, exists := obj[key]
+		if !exists || val == nil {
+			continue
+		}
+		norm := normalizedScalar(val)
+		if norm == "" {
+			continue
+		}
+		if hasSeen && norm != seen {
+			return fmt.Errorf("请求包含相互冲突的%s参数", label)
+		}
+		seen = norm
+		hasSeen = true
+	}
+	return nil
 }
 
 func proxyRequestModel(contentType string, body []byte) string {
@@ -375,19 +575,44 @@ func proxyRequestModelForPath(requestPath string, contentType string, body []byt
 	return proxyRequestModel(contentType, body)
 }
 
+func parsePositiveVideoSeconds(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if seconds > 0 {
+			return seconds
+		}
+		return 0
+	}
+	if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f <= 86400 {
+		return int64(math.Ceil(f))
+	}
+	return 0
+}
+
 func proxyRequestVideoSeconds(contentType string, body []byte) int64 {
 	mediaType, params, _ := mime.ParseMediaType(contentType)
 	if strings.HasPrefix(mediaType, "multipart/") {
-		reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		boundary := strings.TrimSpace(params["boundary"])
+		if boundary == "" {
+			return 0
+		}
+		reader := multipart.NewReader(bytes.NewReader(body), boundary)
 		for {
 			part, err := reader.NextPart()
 			if err != nil {
 				return 0
 			}
-			if part.FormName() == "seconds" || part.FormName() == "duration" {
+			name := part.FormName()
+			if name == "seconds" || name == "duration" {
 				value, _ := io.ReadAll(io.LimitReader(part, 32))
-				seconds, _ := strconv.ParseInt(strings.TrimSpace(string(value)), 10, 64)
-				return seconds
+				_ = part.Close()
+				if seconds := parsePositiveVideoSeconds(string(value)); seconds > 0 {
+					return seconds
+				}
+				continue
 			}
 			_ = part.Close()
 		}
@@ -396,13 +621,15 @@ func proxyRequestVideoSeconds(contentType string, body []byte) int64 {
 	if json.Unmarshal(body, &payload) != nil {
 		return 0
 	}
+	var maxSeconds int64
 	for _, key := range []string{"seconds", "duration"} {
 		value, exists := payload[key]
-		if !exists {
+		if !exists || value == nil {
 			continue
 		}
-		seconds, _ := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64)
-		return seconds
+		if seconds := parsePositiveVideoSeconds(fmt.Sprint(value)); seconds > maxSeconds {
+			maxSeconds = seconds
+		}
 	}
-	return 0
+	return maxSeconds
 }

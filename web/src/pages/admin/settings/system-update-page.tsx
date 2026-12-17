@@ -40,26 +40,30 @@ export default function SystemUpdatePage() {
     const [sourceBusy, setSourceBusy] = useState(false);
     const mountedRef = useRef(true);
 
-    const load = useCallback(
-        async (initial = false) => {
-            if (initial) setLoading(true);
-            try {
-                const next = await getSystemUpdateStatus();
-                if (!mountedRef.current) return;
-                setStatus(next);
-                setLoadError("");
-                setReconnecting(false);
-            } catch (error) {
-                if (!mountedRef.current) return;
-                const errorMessage = error instanceof Error ? error.message : "读取系统更新状态失败";
-                setLoadError(errorMessage);
-                if (status && activePhases.has(status.operation.phase)) setReconnecting(true);
-            } finally {
-                if (mountedRef.current && initial) setLoading(false);
-            }
-        },
-        [status],
-    );
+    const statusRef = useRef<SystemUpdateStatus | null>(null);
+    statusRef.current = status;
+    const pollInFlightRef = useRef(false);
+
+    const load = useCallback(async (initial = false) => {
+        if (!initial && pollInFlightRef.current) return;
+        pollInFlightRef.current = true;
+        if (initial) setLoading(true);
+        try {
+            const next = await getSystemUpdateStatus();
+            if (!mountedRef.current) return;
+            setStatus(next);
+            setLoadError("");
+            setReconnecting(false);
+        } catch (error) {
+            if (!mountedRef.current) return;
+            const errorMessage = error instanceof Error ? error.message : "读取系统更新状态失败";
+            setLoadError(errorMessage);
+            if (statusRef.current && activePhases.has(statusRef.current.operation.phase)) setReconnecting(true);
+        } finally {
+            pollInFlightRef.current = false;
+            if (mountedRef.current && initial) setLoading(false);
+        }
+    }, []);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -67,13 +71,17 @@ export default function SystemUpdatePage() {
         return () => {
             mountedRef.current = false;
         };
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [load]);
 
+    const needsPolling = Boolean(status && (activePhases.has(status.operation.phase) || status.sourceProbe?.status === "running"));
     useEffect(() => {
-        if (!status || (!activePhases.has(status.operation.phase) && status.sourceProbe?.status !== "running")) return;
-        const timer = window.setInterval(() => void load(false), 2500);
+        if (!needsPolling) return;
+        const timer = window.setInterval(() => {
+            if (document.visibilityState === "hidden") return;
+            void load(false);
+        }, 2500);
         return () => window.clearInterval(timer);
-    }, [load, status]);
+    }, [load, needsPolling]);
 
     const operationActive = Boolean(status && (activePhases.has(status.operation.phase) || status.sourceProbe?.status === "running")) || sourceBusy;
     const blockingCheckFailed = status?.checks.some((check) => check.blocking && check.status === "failed") ?? true;

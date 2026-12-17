@@ -31,3 +31,10 @@ func (s *Service) OpenCanvasRealtime(ctx context.Context, userID, canvasID strin
 	}
 	return session, peers, nil
 }
+
+func (s *Service) CloseCanvasRealtime() {
+	if s == nil || s.canvasRealtime == nil {
+		return
+	}
+	s.canvasRealtime.Close()
+}

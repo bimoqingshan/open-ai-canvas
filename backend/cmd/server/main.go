@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,7 +81,12 @@ func run(ctx context.Context) error {
 	if updaterToken := strings.TrimSpace(os.Getenv("CANVAS_UPDATER_TOKEN")); updaterToken != "" {
 		svc.ConfigureUpdateManager(updaterclient.New(env("CANVAS_UPDATER_SOCKET", "/run/open-ai-canvas-updater/updater.sock"), updaterToken))
 	}
-	defer svc.Close()
+	svcClosed := false
+	defer func() {
+		if !svcClosed {
+			_ = svc.Close()
+		}
+	}()
 	if err := svc.ValidateRuntime(); err != nil {
 		return err
 	}
@@ -176,12 +182,22 @@ func run(ctx context.Context) error {
 	backfillWG.Add(1)
 	go func() {
 		defer backfillWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("playback transcode backfill panic recovered", "panic", rec, "stack", string(debug.Stack()))
+			}
+		}()
 		svc.BackfillPlaybackTranscodesContext(runCtx)
 	}()
 	// 启动后为本地存储中尺寸未知的存量视频补探测宽高（有界、幂等；对象存储视频在短剧投送时按需修复）。
 	backfillWG.Add(1)
 	go func() {
 		defer backfillWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("video dimensions backfill panic recovered", "panic", rec, "stack", string(debug.Stack()))
+			}
+		}()
 		svc.BackfillVideoResourceDimensions(runCtx)
 	}()
 	status.markStarted()
@@ -199,8 +215,9 @@ func run(ctx context.Context) error {
 	}
 
 	status.beginDrain()
-	// 共享同一总停机预算（留出清理余量），并先取消 BaseContext/回填协程，避免长连接 SSE/回填阻塞或与 sqlDB.Close 竞态。
+	// 共享同一总停机预算（留出清理余量），并先取消 BaseContext/实时连接/回填协程，避免长连接 SSE/WebSocket/回填阻塞或与 sqlDB.Close 竞态。
 	runCancel()
+	svc.CloseCanvasRealtime()
 	totalBudget := workerTimeout
 	if totalBudget > 15*time.Second {
 		totalBudget -= 10 * time.Second
@@ -210,19 +227,46 @@ func run(ctx context.Context) error {
 	if serveFailure != nil {
 		shutdownFailures = append(shutdownFailures, serveFailure)
 	}
-	httpBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/2))
+	// 先停止受理新 HTTP 请求并排空常规 API，再排空云端 Agent 运行器与审批收尾，避免排空窗口内仍有新请求落库或拉起新运行。
+	httpBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/3))
 	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), httpBudget)
 	defer httpShutdownCancel()
 	if err := httpServer.Shutdown(httpShutdownCtx); err != nil {
 		_ = httpServer.Close()
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("关闭 HTTP 服务：%w", err))
 	}
+	runnerBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/3))
+	runnerCtx, runnerCancel := context.WithTimeout(context.Background(), runnerBudget)
+	defer runnerCancel()
+	if err := svc.StopCloudAgentRunners(runnerCtx); err != nil {
+		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待云端 Agent 运行退出：%w", err))
+	}
+	handler.ShutdownChunkUploadSessions()
 	workerCtx, workerCancel := context.WithDeadline(context.Background(), shutdownDeadline)
 	defer workerCancel()
 	if err := svc.StopWorker(workerCtx); err != nil {
+		// 停机预算耗尽仍有在途任务时主动取消其上下文，防止数据库关闭后仍继续写入。
+		svc.CancelAllActiveTasks()
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待后台任务退出：%w", err))
 	}
-	backfillWG.Wait()
+	backfillDone := make(chan struct{})
+	go func() {
+		backfillWG.Wait()
+		close(backfillDone)
+	}()
+	backfillWait := max(2*time.Second, time.Until(shutdownDeadline))
+	select {
+	case <-backfillDone:
+	case <-time.After(backfillWait):
+		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待启动回填协程退出超时"))
+	}
+	closeBudget := max(2*time.Second, time.Until(shutdownDeadline))
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), closeBudget)
+	defer closeCancel()
+	svcClosed = true
+	if err := svc.CloseContext(closeCtx); err != nil {
+		shutdownFailures = append(shutdownFailures, fmt.Errorf("关闭服务资源：%w", err))
+	}
 	if err := errors.Join(shutdownFailures...); err != nil {
 		return err
 	}

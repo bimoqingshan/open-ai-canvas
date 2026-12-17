@@ -29,6 +29,7 @@ func RegisterLogicalModelRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var intent service.ModelRequestIntent
 		if err := c.ShouldBindJSON(&intent); err != nil {
 			fail(c, http.StatusBadRequest, errors.New("模型能力请求格式错误"))
@@ -47,6 +48,7 @@ func RegisterLogicalModelRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var intent service.ModelRequestIntent
 		if err := c.ShouldBindJSON(&intent); err != nil {
 			fail(c, http.StatusBadRequest, errors.New("模型报价请求格式错误"))

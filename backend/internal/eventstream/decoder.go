@@ -79,14 +79,18 @@ func (d *Decoder) Feed(chunk []byte, emit func(event, data string)) {
 		switch field {
 		case "data":
 			v := strings.TrimPrefix(value, " ")
-			if d.dataBytes+len(v) > maxSSEEventBytes {
+			// Count line separator + per-line overhead and enforce a line cap so
+			// repeated empty `data:` lines cannot grow d.data unboundedly.
+			const maxSSEEventLines = 16384
+			lineCost := len(v) + 1
+			if len(d.data) >= maxSSEEventLines || d.dataBytes+lineCost > maxSSEEventBytes {
 				d.eventOverflow = true
 				d.data = nil
 				d.dataBytes = 0
 				continue
 			}
 			d.data = append(d.data, v)
-			d.dataBytes += len(v)
+			d.dataBytes += lineCost
 		case "event":
 			d.event = strings.TrimPrefix(value, " ")
 		}

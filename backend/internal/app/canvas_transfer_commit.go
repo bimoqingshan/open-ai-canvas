@@ -31,8 +31,8 @@ func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string
 	if err != nil {
 		return result, err
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	err = scope.storageWrite(s.repo, func(tx *repository.Repository) error {
 		record, err := tx.CanvasTransferImport(userID, id, true)
 		if err != nil {

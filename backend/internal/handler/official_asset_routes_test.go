@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -569,5 +570,30 @@ func TestOfficialAssetAdminCreateValidation(t *testing.T) {
 		if status != http.StatusBadRequest {
 			t.Fatalf("%s: want 400, got %d", tc.name, status)
 		}
+	}
+}
+
+func TestUpdateOfficialAssetEnforcesAdminEarlyAndBoundsBodySize(t *testing.T) {
+	env := setupOfficialAssetTestEnv(t)
+	oversized := `{"title":"` + strings.Repeat("a", (1<<20)+1024) + `"}`
+
+	// Non-admin must get 403 Forbidden BEFORE body read.
+	nonAdminReq := httptest.NewRequest(http.MethodPatch, "/api/admin/official-assets/oa-draft", strings.NewReader(oversized))
+	nonAdminReq.Header.Set("Content-Type", "application/json")
+	nonAdminReq.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: env.userCookie})
+	nonAdminRec := httptest.NewRecorder()
+	env.router.ServeHTTP(nonAdminRec, nonAdminReq)
+	if nonAdminRec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin oversized PATCH status = %d, want 403", nonAdminRec.Code)
+	}
+
+	// Admin sending > 1 MiB body must be rejected with 413 Request Entity Too Large.
+	adminReq := httptest.NewRequest(http.MethodPatch, "/api/admin/official-assets/oa-draft", strings.NewReader(oversized))
+	adminReq.Header.Set("Content-Type", "application/json")
+	adminReq.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: env.adminCookie})
+	adminRec := httptest.NewRecorder()
+	env.router.ServeHTTP(adminRec, adminReq)
+	if adminRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("admin oversized PATCH status = %d, want 413", adminRec.Code)
 	}
 }

@@ -240,3 +240,34 @@ func TestAuthorizeSystemProxyLimitsPluginProtocolsToDeclaredPaths(t *testing.T) 
 		t.Fatal("declared path must still require an authorized model")
 	}
 }
+
+func TestValidateProxyMultipartParamsFailsClosedAndBlocksDuplicates(t *testing.T) {
+	if err := validateProxyMultipartParams("multipart/form-data; boundary=abc", []byte("corrupted-not-multipart")); err == nil {
+		t.Fatal("expected malformed multipart body to fail closed")
+	}
+	if err := validateProxyMultipartParams("multipart/form-data", []byte("")); err == nil {
+		t.Fatal("expected multipart without boundary to fail closed")
+	}
+	dup := "--abc\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n1\r\n" +
+		"--abc\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n4\r\n--abc--\r\n"
+	if err := validateProxyMultipartParams("multipart/form-data; boundary=abc", []byte(dup)); err == nil {
+		t.Fatal("expected duplicate n field to be rejected")
+	}
+}
+
+func TestProxyRequestVideoSecondsFallthroughAndDecimals(t *testing.T) {
+	if got := proxyRequestVideoSeconds("application/json", []byte(`{"seconds":"","duration":10}`)); got != 10 {
+		t.Fatalf("empty seconds + duration=10 -> %d, want 10", got)
+	}
+	if got := proxyRequestVideoSeconds("application/json", []byte(`{"seconds":0,"duration":"5.0"}`)); got != 5 {
+		t.Fatalf("zero seconds + decimal duration -> %d, want 5", got)
+	}
+	if got := proxyRequestVideoSeconds("application/json", []byte(`{"seconds":"bad","duration":5.2}`)); got != 6 {
+		t.Fatalf("invalid seconds + fractional duration -> %d, want 6", got)
+	}
+	mp := "--b\r\nContent-Disposition: form-data; name=\"seconds\"\r\n\r\n\r\n" +
+		"--b\r\nContent-Disposition: form-data; name=\"duration\"\r\n\r\n8.0\r\n--b--\r\n"
+	if got := proxyRequestVideoSeconds("multipart/form-data; boundary=b", []byte(mp)); got != 8 {
+		t.Fatalf("multipart fallthrough decimal -> %d, want 8", got)
+	}
+}

@@ -48,11 +48,25 @@ func (s *Service) requirePersonalAvatarOwner(actor *model.User, id, kind string)
 	return nil
 }
 
+func (s *Service) OpenPersonalAgentAvatarBundleAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
+	if err := s.requirePersonalAvatarOwner(actor, id, agentAvatarBundleResourceKind); err != nil {
+		return nil, err
+	}
+	return s.OpenAgentAvatarBundleAsset(actor, id, name)
+}
+
 func (s *Service) PersonalAgentAvatarBundleAsset(actor *model.User, id, name string) ([]byte, string, error) {
 	if err := s.requirePersonalAvatarOwner(actor, id, agentAvatarBundleResourceKind); err != nil {
 		return nil, "", err
 	}
 	return s.AgentAvatarBundleAsset(actor, id, name)
+}
+
+func (s *Service) OpenPersonalLive2DAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
+	if err := s.requirePersonalAvatarOwner(actor, id, "live2d"); err != nil {
+		return nil, err
+	}
+	return s.OpenLive2DAsset(actor, id, name)
 }
 
 func (s *Service) PersonalLive2DAsset(actor *model.User, id, name string) ([]byte, string, error) {

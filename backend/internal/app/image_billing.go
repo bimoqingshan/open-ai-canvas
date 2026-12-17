@@ -9,6 +9,10 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
+	"math"
+	"mime"
+	"mime/multipart"
 	"strconv"
 	"strings"
 
@@ -136,7 +140,156 @@ func recordProtocolImageUsage(ctx context.Context, input canvasGenerationInput, 
 	return metadata.Service.repo.RecordImageBillingUsage(order.ID, usage)
 }
 
+func parsePositiveImageCount(raw any) (int64, error) {
+	switch v := raw.(type) {
+	case int:
+		if v < 1 || v > 128 {
+			return 0, errors.New("invalid image count")
+		}
+		return int64(v), nil
+	case int64:
+		if v < 1 || v > 128 {
+			return 0, errors.New("invalid image count")
+		}
+		return v, nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < 1 || v > 128 {
+			return 0, errors.New("invalid image count")
+		}
+		return int64(v), nil
+	case json.Number:
+		return parsePositiveImageCount(v.String())
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return 1, nil
+		}
+		parsed, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil {
+			f, fErr := strconv.ParseFloat(trimmed, 64)
+			if fErr != nil || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+				return 0, errors.New("invalid image count")
+			}
+			parsed = int64(f)
+		}
+		if parsed < 1 || parsed > 128 {
+			return 0, errors.New("invalid image count")
+		}
+		return parsed, nil
+	default:
+		return parsePositiveImageCount(fmt.Sprint(raw))
+	}
+}
+
+func multipartBoundaryForProxyBody(contentType string, body []byte) (string, bool, error) {
+	if strings.TrimSpace(contentType) != "" {
+		mediaType, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			if strings.Contains(strings.ToLower(contentType), "multipart/") {
+				return "", true, err
+			}
+			return "", false, nil
+		}
+		if strings.HasPrefix(mediaType, "multipart/") {
+			boundary := strings.TrimSpace(params["boundary"])
+			if boundary == "" {
+				return "", true, errors.New("missing multipart boundary")
+			}
+			return boundary, true, nil
+		}
+		return "", false, nil
+	}
+	trimmed := bytes.TrimSpace(body)
+	if bytes.HasPrefix(trimmed, []byte("--")) {
+		if idx := bytes.IndexAny(trimmed, "\r\n"); idx > 2 {
+			candidate := strings.TrimSpace(string(trimmed[2:idx]))
+			if candidate != "" && !strings.HasSuffix(candidate, "--") {
+				return candidate, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}
+
 func imageProxyIntent(body []byte) (ModelRequestIntent, error) {
+	return imageProxyIntentWithContentType("", body)
+}
+
+func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequestIntent, error) {
+	boundary, isMultipart, err := multipartBoundaryForProxyBody(contentType, body)
+	if err != nil {
+		return ModelRequestIntent{}, err
+	}
+	if isMultipart {
+		reader := multipart.NewReader(bytes.NewReader(body), boundary)
+		partCount := 0
+		inputs := 0
+		masks := 0
+		options := map[string]any{}
+		for {
+			part, partErr := reader.NextPart()
+			if errors.Is(partErr, io.EOF) {
+				if partCount == 0 && len(bytes.TrimSpace(body)) > 0 {
+					return ModelRequestIntent{}, errors.New("empty multipart body")
+				}
+				break
+			}
+			if partErr != nil {
+				return ModelRequestIntent{}, partErr
+			}
+			partCount++
+			name := strings.TrimSpace(part.FormName())
+			switch {
+			case name == "image" || name == "image[]" || strings.HasPrefix(name, "image["):
+				inputs++
+			case name == "mask":
+				masks++
+			case name == "n" || name == "count":
+				raw, _ := io.ReadAll(io.LimitReader(part, 64))
+				if val := strings.TrimSpace(string(raw)); val != "" {
+					options["count"] = val
+				}
+			case name == "size":
+				raw, _ := io.ReadAll(io.LimitReader(part, 64))
+				if val := strings.TrimSpace(string(raw)); val != "" {
+					options["size"] = val
+				}
+			case name == "quality":
+				raw, _ := io.ReadAll(io.LimitReader(part, 64))
+				if val := strings.TrimSpace(string(raw)); val != "" {
+					options["quality"] = val
+				}
+			case name == "resolution" || name == "imageResolution" || name == "image_resolution":
+				raw, _ := io.ReadAll(io.LimitReader(part, 64))
+				if val := strings.TrimSpace(string(raw)); val != "" {
+					options["resolution"] = val
+					options["imageResolution"] = val
+				}
+			case name == "aspect_ratio" || name == "aspectRatio":
+				raw, _ := io.ReadAll(io.LimitReader(part, 64))
+				if val := strings.TrimSpace(string(raw)); val != "" {
+					options["aspectRatio"] = val
+					options["aspect_ratio"] = val
+				}
+			}
+			_ = part.Close()
+		}
+		if _, hasSize := options["size"]; !hasSize {
+			if ratio, ok := options["aspectRatio"].(string); ok && ratio != "" {
+				options["size"] = ratio
+			}
+		}
+		inputMap := map[string]int{"image": inputs}
+		if masks > 0 {
+			inputMap["mask"] = masks
+		}
+		operation := "text_to_image"
+		if inputs > 0 {
+			operation = "image_to_image"
+		}
+		return ModelRequestIntent{Capability: "image", Operation: operation, Inputs: inputMap, Options: options}, nil
+	}
+
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return ModelRequestIntent{}, err
@@ -144,15 +297,107 @@ func imageProxyIntent(body []byte) (ModelRequestIntent, error) {
 	inputs := 0
 	switch value := payload["image"].(type) {
 	case string:
-		if value != "" {
+		if strings.TrimSpace(value) != "" {
 			inputs = 1
 		}
 	case []any:
 		inputs = len(value)
 	}
+	if inputs == 0 {
+		if images, ok := payload["images"].([]any); ok {
+			inputs = len(images)
+		}
+	}
+	if contents, ok := payload["contents"].([]any); ok {
+		for _, item := range contents {
+			contentMap, _ := item.(map[string]any)
+			parts, _ := contentMap["parts"].([]any)
+			for _, part := range parts {
+				partMap, _ := part.(map[string]any)
+				if partMap == nil {
+					continue
+				}
+				if partMap["inlineData"] != nil || partMap["inline_data"] != nil || partMap["fileData"] != nil || partMap["file_data"] != nil {
+					inputs++
+				}
+			}
+		}
+	}
+	masks := 0
+	if mask, ok := payload["mask"].(string); ok && strings.TrimSpace(mask) != "" {
+		masks = 1
+	}
 	options := map[string]any{}
-	if value, ok := payload["n"]; ok {
-		options["count"] = value
+	var maxCount int64
+	for _, key := range []string{"n", "count", "candidateCount"} {
+		if value, ok := payload[key]; ok && value != nil {
+			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n > maxCount {
+				maxCount = n
+			} else if _, has := options["count"]; !has {
+				options["count"] = value
+			}
+		}
+	}
+	if maxCount > 0 {
+		options["count"] = maxCount
+	}
+	if value := strings.TrimSpace(stringValue(payload["size"])); value != "" {
+		options["size"] = value
+	}
+	if value := strings.TrimSpace(stringValue(payload["quality"])); value != "" {
+		options["quality"] = value
+	}
+	for _, key := range []string{"resolution", "imageResolution", "image_resolution"} {
+		if value := strings.TrimSpace(stringValue(payload[key])); value != "" {
+			options["resolution"] = value
+			options["imageResolution"] = value
+			break
+		}
+	}
+	for _, key := range []string{"aspectRatio", "aspect_ratio"} {
+		if value := strings.TrimSpace(stringValue(payload[key])); value != "" {
+			options["aspectRatio"] = value
+			options["aspect_ratio"] = value
+			break
+		}
+	}
+	if genCfg, ok := payload["generationConfig"].(map[string]any); ok {
+		if value, ok := genCfg["candidateCount"]; ok && value != nil {
+			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n > maxCount {
+				maxCount = n
+				options["count"] = maxCount
+			} else if _, hasCount := options["count"]; !hasCount {
+				options["count"] = value
+			}
+		}
+		if imgCfg, ok := genCfg["imageConfig"].(map[string]any); ok {
+			for _, key := range []string{"imageSize", "image_size"} {
+				if value := strings.TrimSpace(stringValue(imgCfg[key])); value != "" {
+					if _, hasRes := options["resolution"]; !hasRes {
+						options["resolution"] = value
+						options["imageResolution"] = value
+					}
+					if _, hasQuality := options["quality"]; !hasQuality {
+						options["quality"] = value
+					}
+					break
+				}
+			}
+			for _, key := range []string{"aspectRatio", "aspect_ratio"} {
+				if value := strings.TrimSpace(stringValue(imgCfg[key])); value != "" {
+					if _, hasRatio := options["aspectRatio"]; !hasRatio {
+						options["aspectRatio"] = value
+						options["aspect_ratio"] = value
+					}
+					break
+				}
+			}
+		}
+	}
+	if _, hasSize := options["size"]; !hasSize {
+		if ratio, ok := options["aspectRatio"].(string); ok && ratio != "" {
+			options["size"] = ratio
+		}
 	}
 	options["layerDecomposition"] = payload["layer_decomposition"]
 	if layerOptions, ok := payload["layer_decomposition_options"].(map[string]any); ok {
@@ -160,7 +405,163 @@ func imageProxyIntent(body []byte) (ModelRequestIntent, error) {
 			options["maxImages"] = value
 		}
 	}
-	return ModelRequestIntent{Capability: "image", Inputs: map[string]int{"image": inputs}, Options: options}, nil
+	inputMap := map[string]int{"image": inputs}
+	if masks > 0 {
+		inputMap["mask"] = masks
+	}
+	operation := "text_to_image"
+	if inputs > 0 {
+		operation = "image_to_image"
+	}
+	return ModelRequestIntent{Capability: "image", Operation: operation, Inputs: inputMap, Options: options}, nil
+}
+
+func videoProxyIntentWithContentType(contentType string, body []byte, fallbackSeconds int64) (ModelRequestIntent, error) {
+	options := map[string]any{}
+	inputs := map[string]int{}
+	if fallbackSeconds > 0 {
+		options["videoSeconds"] = fallbackSeconds
+	}
+	if len(body) == 0 {
+		return ModelRequestIntent{Capability: "video", Operation: "text_to_video", Inputs: inputs, Options: options}, nil
+	}
+	boundary, isMultipart, err := multipartBoundaryForProxyBody(contentType, body)
+	if err != nil {
+		return ModelRequestIntent{}, err
+	}
+	if isMultipart {
+		reader := multipart.NewReader(bytes.NewReader(body), boundary)
+		partCount := 0
+		for {
+			part, partErr := reader.NextPart()
+			if errors.Is(partErr, io.EOF) {
+				if partCount == 0 && len(bytes.TrimSpace(body)) > 0 {
+					return ModelRequestIntent{}, errors.New("empty multipart body")
+				}
+				break
+			}
+			if partErr != nil {
+				return ModelRequestIntent{}, partErr
+			}
+			partCount++
+			name := strings.TrimSpace(part.FormName())
+			switch name {
+			case "image", "image[]", "input_reference", "first_frame_image", "last_frame_image", "first_frame", "last_frame":
+				inputs["image"]++
+			case "video", "video[]", "reference_video", "source_video":
+				inputs["video"]++
+			case "resolution", "vquality", "quality", "size":
+				raw, _ := io.ReadAll(io.LimitReader(part, 64))
+				if val := strings.TrimSpace(string(raw)); val != "" {
+					if _, exists := options["vquality"]; !exists || name == "resolution" || name == "vquality" {
+						options["vquality"] = val
+					}
+				}
+			case "seconds", "duration":
+				raw, _ := io.ReadAll(io.LimitReader(part, 32))
+				if sec := parsePositiveProxySeconds(string(raw)); sec > 0 {
+					options["videoSeconds"] = sec
+				}
+			case "generate_audio", "generateAudio", "with_audio", "withAudio", "audio":
+				raw, _ := io.ReadAll(io.LimitReader(part, 32))
+				if lower := strings.ToLower(strings.TrimSpace(string(raw))); lower == "true" || lower == "false" {
+					options["videoGenerateAudio"] = lower
+				}
+			}
+			_ = part.Close()
+		}
+	} else {
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return ModelRequestIntent{}, err
+		}
+		countMedia := func(v any) int {
+			switch typed := v.(type) {
+			case string:
+				if strings.TrimSpace(typed) != "" {
+					return 1
+				}
+			case []any:
+				return len(typed)
+			}
+			return 0
+		}
+		for _, key := range []string{"image", "image_url", "images", "input_reference", "first_frame_image", "last_frame_image", "first_frame", "last_frame", "reference_images"} {
+			inputs["image"] += countMedia(payload[key])
+		}
+		for _, key := range []string{"video", "video_url", "reference_video", "reference_videos", "source_video"} {
+			inputs["video"] += countMedia(payload[key])
+		}
+		if contentList, ok := payload["content"].([]any); ok {
+			for _, item := range contentList {
+				entry, _ := item.(map[string]any)
+				kind := strings.ToLower(strings.TrimSpace(stringValue(entry["type"])))
+				switch kind {
+				case "image_url", "image":
+					inputs["image"]++
+				case "video_url", "video":
+					inputs["video"]++
+				}
+			}
+		}
+		for _, key := range []string{"resolution", "vquality", "quality", "size"} {
+			if val := strings.TrimSpace(stringValue(payload[key])); val != "" {
+				options["vquality"] = val
+				break
+			}
+		}
+		var maxVideoSeconds int64
+		for _, key := range []string{"seconds", "duration"} {
+			if raw, exists := payload[key]; exists && raw != nil {
+				if sec := parsePositiveProxySeconds(fmt.Sprint(raw)); sec > maxVideoSeconds {
+					maxVideoSeconds = sec
+				}
+			}
+		}
+		if maxVideoSeconds > 0 {
+			options["videoSeconds"] = maxVideoSeconds
+		}
+		for _, key := range []string{"generate_audio", "generateAudio", "with_audio", "withAudio", "audio"} {
+			if raw, exists := payload[key]; exists && raw != nil {
+				switch v := raw.(type) {
+				case bool:
+					if v || options["videoGenerateAudio"] == nil {
+						options["videoGenerateAudio"] = strconv.FormatBool(v)
+					}
+				case string:
+					if lower := strings.ToLower(strings.TrimSpace(v)); lower == "true" || lower == "false" {
+						if lower == "true" || options["videoGenerateAudio"] == nil {
+							options["videoGenerateAudio"] = lower
+						}
+					}
+				}
+			}
+		}
+	}
+	operation := "text_to_video"
+	if inputs["video"] > 0 {
+		operation = "video_to_video"
+	} else if inputs["image"] > 0 {
+		operation = "image_to_video"
+	}
+	return ModelRequestIntent{Capability: "video", Operation: operation, Inputs: inputs, Options: options}, nil
+}
+
+func parsePositiveProxySeconds(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if v, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if v > 0 {
+			return v
+		}
+		return 0
+	}
+	if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f <= 86400 {
+		return int64(math.Ceil(f))
+	}
+	return 0
 }
 
 func (s *Service) RecordProxyImageBillingUsage(log model.ApiCallLog, responseBody []byte) error {

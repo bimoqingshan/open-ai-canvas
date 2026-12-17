@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
@@ -156,21 +158,55 @@ func (s *Service) RecordChannelResult(ctx context.Context, channelID string, fai
 }
 
 func (s *Service) Close() error {
+	return s.CloseContext(context.Background())
+}
+
+// CloseContext drains service-owned background runners within ctx before closing
+// shared coordination clients, preventing shutdown from blocking unboundedly
+// after the server shutdown budget has expired.
+func (s *Service) CloseContext(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// 收尾可能拉起 Pi 会话或媒体等待，先等它结束，再统一取消会话和等待。
-	s.closeCloudAgentApprovalFollowUps()
-	s.closeCloudAgentPiRunners()
-	s.closeApprovedCloudAgentMediaWaiters()
-	s.closePlaybackTranscodes()
-	if s.coordinator == nil {
+	s.CloseCanvasRealtime()
+	var errs []error
+	if err := waitCloseStep(ctx, s.closeCloudAgentApprovalFollowUps); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.StopCloudAgentRunners(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := waitCloseStep(ctx, s.closePlaybackTranscodes); err != nil {
+		errs = append(errs, err)
+	}
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		if err := s.coordinator.Redis().Close(); err != nil && !errors.Is(err, redis.ErrClosed) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func waitCloseStep(ctx context.Context, fn func()) error {
+	if ctx.Done() == nil {
+		fn()
 		return nil
 	}
-	if !s.coordinator.HasRedis() {
+	done := make(chan struct{})
+	go func() {
+		fn()
+		close(done)
+	}()
+	select {
+	case <-done:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return s.coordinator.Redis().Close()
 }
 
 func ChannelSlotFailureDetails(err error) (string, string) {

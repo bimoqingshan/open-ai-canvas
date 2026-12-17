@@ -95,28 +95,16 @@ func (r *Repository) NextPrefixedID(prefix string) (string, error) {
 	return database.AllocatePrefixedID(r.db, prefix)
 }
 
-func (r *Repository) UserStorageUsage(userID string) (UserStorageUsage, error) {
-	var usage UserStorageUsage
-	query := `
-		SELECT
-			(SELECT COUNT(*) FROM assets WHERE user_id = ?) AS asset_count,
-			(SELECT COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) FROM assets WHERE user_id = ?) AS asset_bytes,
-			(SELECT COUNT(*) FROM canvas_projects WHERE user_id = ?) AS canvas_count,
-			(SELECT COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) FROM canvas_projects WHERE user_id = ?) AS canvas_bytes,
-			(SELECT COUNT(*) FROM tasks WHERE user_id = ?) AS task_count,
-			(SELECT COALESCE(SUM(length(CAST(COALESCE(prompt, '') AS BLOB)) + length(CAST(COALESCE(input_json, '') AS BLOB)) + length(CAST(COALESCE(result_json, '') AS BLOB)) + length(CAST(COALESCE(media_recovery_json, '') AS BLOB)) + length(CAST(COALESCE(text_draft, '') AS BLOB)) + length(CAST(COALESCE(error, '') AS BLOB))), 0) FROM tasks WHERE user_id = ?)
-			+ (SELECT COALESCE(SUM(length(CAST(COALESCE(message, '') AS BLOB)) + length(CAST(COALESCE(payload, '') AS BLOB))), 0) FROM task_logs WHERE user_id = ?)
-			+ (SELECT COALESCE(SUM(length(CAST(COALESCE(url, '') AS BLOB)) + length(CAST(COALESCE(payload, '') AS BLOB))), 0) FROM results WHERE user_id = ?)
-			+ (SELECT COALESCE(SUM(byte_count), 0) FROM task_text_delta WHERE user_id = ?)
-			+ (SELECT COALESCE(SUM(length(CAST(COALESCE(path, '') AS BLOB)) + length(CAST(COALESCE(model, '') AS BLOB)) + length(CAST(COALESCE(provider_request_id, '') AS BLOB)) + length(CAST(COALESCE(error_code, '') AS BLOB)) + length(CAST(COALESCE(error, '') AS BLOB)) + length(CAST(COALESCE(upstream_url, '') AS BLOB)) + length(CAST(COALESCE(request_body, '') AS BLOB)) + length(CAST(COALESCE(response_body, '') AS BLOB)) + length(CAST(COALESCE(generation_content_json, '') AS BLOB))
-				+ length(CAST(COALESCE(protocol_plugin_id, '') AS BLOB)) + length(CAST(COALESCE(protocol_plugin_name, '') AS BLOB)) + length(CAST(COALESCE(protocol_plugin_version, '') AS BLOB)) + length(CAST(COALESCE(protocol_provider_id, '') AS BLOB))), 0) FROM api_call_logs WHERE user_id = ?) AS task_bytes,
-			(SELECT COUNT(*) FROM api_call_logs WHERE user_id = ?) AS api_call_count
-	`
+func (r *Repository) rewriteLengthSQL(query string) string {
 	if r.Dialect() == "postgres" {
 		query = strings.ReplaceAll(query, "length(CAST(COALESCE(", "octet_length(COALESCE(")
 		query = strings.ReplaceAll(query, ", '') AS BLOB))", ", ''))")
 	}
-	err := r.db.Raw(query, userID, userID, userID, userID, userID, userID, userID, userID, userID, userID, userID).Scan(&usage).Error
+	return query
+}
+
+func (r *Repository) UserStorageUsage(userID string) (UserStorageUsage, error) {
+	usage, err := r.UserCoreStorageUsage(userID)
 	if err != nil {
 		return usage, err
 	}
@@ -128,23 +116,70 @@ func (r *Repository) UserStorageUsage(userID string) (UserStorageUsage, error) {
 	return usage, err
 }
 
+// UserCoreStorageUsage computes asset, canvas, task and API call log storage
+// counters in a single scan per table (avoiding duplicate COUNT/SUM passes and
+// skipping unrelated agent/MCP storage tables).
+func (r *Repository) UserCoreStorageUsage(userID string) (UserStorageUsage, error) {
+	var usage UserStorageUsage
+	query := r.rewriteLengthSQL(`
+		SELECT
+			a.asset_count,
+			a.asset_bytes,
+			c.canvas_count,
+			c.canvas_bytes,
+			t.task_count,
+			(t.task_bytes + tl.log_bytes + res.result_bytes + td.delta_bytes + acl.api_bytes) AS task_bytes,
+			acl.api_call_count
+		FROM
+			(SELECT COUNT(*) AS asset_count, COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) AS asset_bytes FROM assets WHERE user_id = ?) a,
+			(SELECT COUNT(*) AS canvas_count, COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) AS canvas_bytes FROM canvas_projects WHERE user_id = ?) c,
+			(SELECT COUNT(*) AS task_count, COALESCE(SUM(length(CAST(COALESCE(prompt, '') AS BLOB)) + length(CAST(COALESCE(input_json, '') AS BLOB)) + length(CAST(COALESCE(result_json, '') AS BLOB)) + length(CAST(COALESCE(media_recovery_json, '') AS BLOB)) + length(CAST(COALESCE(text_draft, '') AS BLOB)) + length(CAST(COALESCE(error, '') AS BLOB))), 0) AS task_bytes FROM tasks WHERE user_id = ?) t,
+			(SELECT COALESCE(SUM(length(CAST(COALESCE(message, '') AS BLOB)) + length(CAST(COALESCE(payload, '') AS BLOB))), 0) AS log_bytes FROM task_logs WHERE user_id = ?) tl,
+			(SELECT COALESCE(SUM(length(CAST(COALESCE(url, '') AS BLOB)) + length(CAST(COALESCE(payload, '') AS BLOB))), 0) AS result_bytes FROM results WHERE user_id = ?) res,
+			(SELECT COALESCE(SUM(byte_count), 0) AS delta_bytes FROM task_text_delta WHERE user_id = ?) td,
+			(SELECT COUNT(*) AS api_call_count, COALESCE(SUM(length(CAST(COALESCE(path, '') AS BLOB)) + length(CAST(COALESCE(model, '') AS BLOB)) + length(CAST(COALESCE(provider_request_id, '') AS BLOB)) + length(CAST(COALESCE(error_code, '') AS BLOB)) + length(CAST(COALESCE(error, '') AS BLOB)) + length(CAST(COALESCE(upstream_url, '') AS BLOB)) + length(CAST(COALESCE(request_body, '') AS BLOB)) + length(CAST(COALESCE(response_body, '') AS BLOB)) + length(CAST(COALESCE(generation_content_json, '') AS BLOB))
+				+ length(CAST(COALESCE(protocol_plugin_id, '') AS BLOB)) + length(CAST(COALESCE(protocol_plugin_name, '') AS BLOB)) + length(CAST(COALESCE(protocol_plugin_version, '') AS BLOB)) + length(CAST(COALESCE(protocol_provider_id, '') AS BLOB))), 0) AS api_bytes FROM api_call_logs WHERE user_id = ?) acl
+	`)
+	err := r.db.Raw(query, userID, userID, userID, userID, userID, userID, userID).Scan(&usage).Error
+	return usage, err
+}
+
+// UserTaskStorageUsage computes only task and API call log quota metrics
+// (single pass per table), avoiding scans of assets, canvas_projects, agent and MCP tables.
+func (r *Repository) UserTaskStorageUsage(userID string) (UserStorageUsage, error) {
+	var usage UserStorageUsage
+	query := r.rewriteLengthSQL(`
+		SELECT
+			t.task_count,
+			(t.task_bytes + tl.log_bytes + res.result_bytes + td.delta_bytes + acl.api_bytes) AS task_bytes,
+			acl.api_call_count
+		FROM
+			(SELECT COUNT(*) AS task_count, COALESCE(SUM(length(CAST(COALESCE(prompt, '') AS BLOB)) + length(CAST(COALESCE(input_json, '') AS BLOB)) + length(CAST(COALESCE(result_json, '') AS BLOB)) + length(CAST(COALESCE(media_recovery_json, '') AS BLOB)) + length(CAST(COALESCE(text_draft, '') AS BLOB)) + length(CAST(COALESCE(error, '') AS BLOB))), 0) AS task_bytes FROM tasks WHERE user_id = ?) t,
+			(SELECT COALESCE(SUM(length(CAST(COALESCE(message, '') AS BLOB)) + length(CAST(COALESCE(payload, '') AS BLOB))), 0) AS log_bytes FROM task_logs WHERE user_id = ?) tl,
+			(SELECT COALESCE(SUM(length(CAST(COALESCE(url, '') AS BLOB)) + length(CAST(COALESCE(payload, '') AS BLOB))), 0) AS result_bytes FROM results WHERE user_id = ?) res,
+			(SELECT COALESCE(SUM(byte_count), 0) AS delta_bytes FROM task_text_delta WHERE user_id = ?) td,
+			(SELECT COUNT(*) AS api_call_count, COALESCE(SUM(length(CAST(COALESCE(path, '') AS BLOB)) + length(CAST(COALESCE(model, '') AS BLOB)) + length(CAST(COALESCE(provider_request_id, '') AS BLOB)) + length(CAST(COALESCE(error_code, '') AS BLOB)) + length(CAST(COALESCE(error, '') AS BLOB)) + length(CAST(COALESCE(upstream_url, '') AS BLOB)) + length(CAST(COALESCE(request_body, '') AS BLOB)) + length(CAST(COALESCE(response_body, '') AS BLOB)) + length(CAST(COALESCE(generation_content_json, '') AS BLOB))
+				+ length(CAST(COALESCE(protocol_plugin_id, '') AS BLOB)) + length(CAST(COALESCE(protocol_plugin_name, '') AS BLOB)) + length(CAST(COALESCE(protocol_plugin_version, '') AS BLOB)) + length(CAST(COALESCE(protocol_provider_id, '') AS BLOB))), 0) AS api_bytes FROM api_call_logs WHERE user_id = ?) acl
+	`)
+	err := r.db.Raw(query, userID, userID, userID, userID, userID).Scan(&usage).Error
+	return usage, err
+}
+
 // UserStructuredStorageUsage reads only the counters and payload bytes used by
-// asset/canvas structured-data quotas. Keeping task and API-log accounting out of
-// this path avoids scanning unrelated large history rows on every canvas write.
+// asset/canvas structured-data quotas in a single pass per table.
 func (r *Repository) UserStructuredStorageUsage(userID string) (UserStorageUsage, error) {
 	var usage UserStorageUsage
-	query := `
+	query := r.rewriteLengthSQL(`
 		SELECT
-			(SELECT COUNT(*) FROM assets WHERE user_id = ?) AS asset_count,
-			(SELECT COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) FROM assets WHERE user_id = ?) AS asset_bytes,
-			(SELECT COUNT(*) FROM canvas_projects WHERE user_id = ?) AS canvas_count,
-			(SELECT COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) FROM canvas_projects WHERE user_id = ?) AS canvas_bytes
-	`
-	if r.Dialect() == "postgres" {
-		query = strings.ReplaceAll(query, "length(CAST(COALESCE(", "octet_length(COALESCE(")
-		query = strings.ReplaceAll(query, ", '') AS BLOB))", ", ''))")
-	}
-	err := r.db.Raw(query, userID, userID, userID, userID).Scan(&usage).Error
+			a.asset_count,
+			a.asset_bytes,
+			c.canvas_count,
+			c.canvas_bytes
+		FROM
+			(SELECT COUNT(*) AS asset_count, COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) AS asset_bytes FROM assets WHERE user_id = ?) a,
+			(SELECT COUNT(*) AS canvas_count, COALESCE(SUM(length(CAST(COALESCE(payload_json, '') AS BLOB))), 0) AS canvas_bytes FROM canvas_projects WHERE user_id = ?) c
+	`)
+	err := r.db.Raw(query, userID, userID).Scan(&usage).Error
 	return usage, err
 }
 

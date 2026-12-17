@@ -15,6 +15,9 @@ import (
 func (m *Manager) TestSources() (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.draining {
+		return m.snapshotLocked(), ErrDraining
+	}
 	if m.busyLocked() {
 		return m.snapshotLocked(), ErrBusy
 	}
@@ -35,7 +38,11 @@ func (m *Manager) TestSources() (Status, error) {
 		m.state.SourceProbe = previous
 		return m.snapshotLocked(), fmt.Errorf("保存来源检测任务：%w", err)
 	}
-	go m.runSourceProbe(sources)
+	m.opsWG.Add(1)
+	go func() {
+		defer m.opsWG.Done()
+		m.runSourceProbe(sources)
+	}()
 	return m.snapshotLocked(), nil
 }
 

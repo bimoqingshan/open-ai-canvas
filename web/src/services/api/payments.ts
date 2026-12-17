@@ -134,24 +134,24 @@ export function createPaymentOrder(input: { productId: string; providerId: strin
     return http.post<{ order: PaymentOrder }>("/payments/orders", input);
 }
 
-export function getPaymentOrder(id: string) {
-    return http.get<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}`);
+export function getPaymentOrder(id: string, signal?: AbortSignal) {
+    return http.get<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}`, { signal });
 }
 
 export function listPaymentOrders(page = 1, signal?: AbortSignal) {
     return http.get<{ orders: PaymentOrder[]; total: number; page: number; pageSize: number }>("/payments/orders", { params: { page, pageSize: 20 }, signal });
 }
 
-export function queryPaymentOrder(id: string) {
-    return http.post<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}/query`);
+export function queryPaymentOrder(id: string, signal?: AbortSignal) {
+    return http.post<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}/query`, undefined, { signal });
 }
 
-export function closePaymentOrder(id: string) {
-    return http.post<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}/close`);
+export function closePaymentOrder(id: string, signal?: AbortSignal) {
+    return http.post<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}/close`, undefined, { signal });
 }
 
-export function refreshPaymentCheckout(id: string) {
-    return http.post<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}/checkout/refresh`);
+export function refreshPaymentCheckout(id: string, signal?: AbortSignal) {
+    return http.post<{ order: PaymentOrder }>(`/payments/orders/${encodeURIComponent(id)}/checkout/refresh`, undefined, { signal });
 }
 
 export function listAdminPaymentProviders() {

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -178,4 +180,97 @@ if (process.env.DATABASE_URL) {
 		}
 		t.Fatal(err)
 	}
+}
+
+func TestStartBridgeContextCancelsInFlightHandlersAndDrainsOnClose(t *testing.T) {
+	t.Run("parent context cancel propagates to in-flight handler", func(t *testing.T) {
+		parentCtx, parentCancel := context.WithCancel(context.Background())
+		entered := make(chan struct{})
+		handlerDone := make(chan error, 1)
+
+		bridge := noopBridge()
+		bridge.Tool = func(callCtx context.Context, _ map[string]json.RawMessage) (any, error) {
+			close(entered)
+			<-callCtx.Done()
+			handlerDone <- callCtx.Err()
+			return nil, callCtx.Err()
+		}
+		server, err := StartBridgeContext(parentCtx, "127.0.0.1:0", "127.0.0.1", bridge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+
+		reqDone := make(chan struct{})
+		go func() {
+			defer close(reqDone)
+			req, _ := http.NewRequest(http.MethodPost, server.URL+"/tool", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer "+server.Token)
+			resp, reqErr := http.DefaultClient.Do(req)
+			if reqErr == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("bridge handler was not reached")
+		}
+
+		parentCancel()
+
+		select {
+		case err := <-handlerDone:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("handler err = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("in-flight bridge handler did not receive parent context cancellation")
+		}
+		<-reqDone
+	})
+
+	t.Run("Close cancels handler context and waits for handler unwind", func(t *testing.T) {
+		entered := make(chan struct{})
+		var unwound atomic.Bool
+
+		bridge := noopBridge()
+		bridge.Model = func(callCtx context.Context, _ map[string]json.RawMessage) (any, error) {
+			close(entered)
+			<-callCtx.Done()
+			time.Sleep(60 * time.Millisecond)
+			unwound.Store(true)
+			return nil, callCtx.Err()
+		}
+		server, err := StartBridgeContext(context.Background(), "127.0.0.1:0", "127.0.0.1", bridge)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		reqDone := make(chan struct{})
+		go func() {
+			defer close(reqDone)
+			req, _ := http.NewRequest(http.MethodPost, server.URL+"/model", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer "+server.Token)
+			resp, reqErr := http.DefaultClient.Do(req)
+			if reqErr == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("bridge handler was not reached")
+		}
+
+		server.Close()
+		if !unwound.Load() {
+			t.Fatal("BridgeServer.Close returned before in-flight handler finished unwinding")
+		}
+		// Close must also be idempotent.
+		server.Close()
+		<-reqDone
+	})
 }

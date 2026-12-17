@@ -67,8 +67,11 @@ export default function SystemPerformancePage() {
     const [loadError, setLoadError] = useState("");
     const mountedRef = useRef(true);
     const requestSequence = useRef(0);
+    const inFlightRef = useRef(false);
 
     const load = useCallback(async (initial = false) => {
+        if (!initial && inFlightRef.current) return;
+        inFlightRef.current = true;
         const sequence = ++requestSequence.current;
         if (initial) setLoading(true);
         else setRefreshing(true);
@@ -81,6 +84,7 @@ export default function SystemPerformancePage() {
             if (!mountedRef.current || sequence !== requestSequence.current) return;
             setLoadError(error instanceof Error ? error.message : "读取系统性能失败");
         } finally {
+            inFlightRef.current = false;
             if (mountedRef.current && sequence === requestSequence.current) {
                 setLoading(false);
                 setRefreshing(false);
@@ -96,7 +100,10 @@ export default function SystemPerformancePage() {
 
     useEffect(() => {
         if (!autoRefresh) return;
-        const timer = window.setInterval(() => void load(false), refreshIntervalMs);
+        const timer = window.setInterval(() => {
+            if (document.visibilityState === "hidden") return;
+            void load(false);
+        }, refreshIntervalMs);
         return () => window.clearInterval(timer);
     }, [autoRefresh, load]);
 

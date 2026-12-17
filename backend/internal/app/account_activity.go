@@ -47,7 +47,11 @@ func (s *Service) AccountActivity(actor *model.User) (*AccountActivity, error) {
 func buildAccountActivity(from, today time.Time, consumption []repository.AccountConsumptionDay, activities []model.UserDailyActivity) *AccountActivity {
 	consumedByDay := make(map[string]int64, len(consumption))
 	for _, row := range consumption {
-		consumedByDay[row.Day] = row.ConsumedMicrocredits
+		dayKey := row.Day
+		if len(dayKey) > 10 {
+			dayKey = dayKey[:10]
+		}
+		consumedByDay[dayKey] += row.ConsumedMicrocredits
 	}
 	activeByDay := make(map[string]bool, len(activities))
 	for _, activity := range activities {

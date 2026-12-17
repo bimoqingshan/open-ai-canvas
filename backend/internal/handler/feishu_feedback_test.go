@@ -188,3 +188,31 @@ func TestFeishuFeedbackHTTPAdminPermissionsAndSettings(t *testing.T) {
 		t.Fatalf("admin read response = %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestFeishuFeedbackEventsEnforcesIPRateLimit(t *testing.T) {
+	fixture, svc := newFeishuHTTPFixture(t)
+	admin := &model.User{ID: "feishu-admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	if _, err := svc.SaveFeishuFeedbackSettings(admin, service.FeishuFeedbackSettingsInput{
+		Enabled: true, AppID: "app", AppSecret: "secret", VerificationToken: "verify", AdminChatID: "oc_admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < feishuEventsRateLimitPerMinute; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/integrations/feishu/events", strings.NewReader(`{"type":"url_verification","challenge":"c","token":"verify"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "198.51.100.42:12345"
+		w := httptest.NewRecorder()
+		fixture.router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d status = %d, want 200: %s", i+1, w.Code, w.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/integrations/feishu/events", strings.NewReader(`{"type":"url_verification","challenge":"c","token":"verify"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "198.51.100.42:12345"
+	w := httptest.NewRecorder()
+	fixture.router.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited request status = %d, want 429: %s", w.Code, w.Body.String())
+	}
+}

@@ -5,21 +5,30 @@ package feishuintegration
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 const (
-	maxCallbackBytes = 1 << 20
-	maxFeedbackRunes = 10000
+	maxCallbackBytes         = 1 << 20
+	maxFeedbackRunes         = 10000
+	maxCallbackTimestampSkew = 5 * time.Minute
 )
+
+var callbackNow = time.Now
 
 // Config contains the credentials required by a Feishu app. Secrets should be
 // loaded by the app layer from encrypted settings; this package never persists
@@ -50,6 +59,35 @@ type IncomingFeedback struct {
 type CallbackResult struct {
 	Challenge string
 	Feedback  *IncomingFeedback
+}
+
+// decryptFeishuCallback 按飞书事件订阅规范使用 SHA256(EncryptKey) 作为 AES-256-CBC 密钥解密事件体。
+func decryptFeishuCallback(encrypted, encryptKey string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(encrypted)
+	if err != nil {
+		return nil, errors.New("密文 Base64 解码失败")
+	}
+	if len(raw) < aes.BlockSize*2 || len(raw)%aes.BlockSize != 0 {
+		return nil, errors.New("密文长度无效")
+	}
+	key := sha256.Sum256([]byte(encryptKey))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	iv := raw[:aes.BlockSize]
+	plain := make([]byte, len(raw)-aes.BlockSize)
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, raw[aes.BlockSize:])
+	pad := int(plain[len(plain)-1])
+	if pad <= 0 || pad > aes.BlockSize || pad > len(plain) {
+		return nil, errors.New("密文填充无效")
+	}
+	for i := len(plain) - pad; i < len(plain); i++ {
+		if int(plain[i]) != pad {
+			return nil, errors.New("密文填充校验失败")
+		}
+	}
+	return plain[:len(plain)-pad], nil
 }
 
 // DeduplicationKey is the value the repository should put under a unique
@@ -116,20 +154,34 @@ func ParseCallback(body []byte, headers http.Header, cfg Config) (CallbackResult
 		if !verifySignature(body, headers, cfg.EncryptKey) {
 			return CallbackResult{}, errors.New("飞书回调签名无效")
 		}
+	} else if rawTimestamp := strings.TrimSpace(headers.Get("X-Lark-Request-Timestamp")); rawTimestamp != "" {
+		if !validateTimestampFreshness(rawTimestamp, callbackNow()) {
+			return CallbackResult{}, errors.New("飞书回调时间戳无效或已过期")
+		}
 	}
 
 	var envelope callbackEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return CallbackResult{}, fmt.Errorf("飞书回调 JSON 无效：%w", err)
 	}
-	if strings.TrimSpace(envelope.Encrypt) != "" {
-		return CallbackResult{}, errors.New("飞书加密事件暂不支持，请在飞书事件订阅中关闭事件加密")
+	if encrypted := strings.TrimSpace(envelope.Encrypt); encrypted != "" {
+		if strings.TrimSpace(cfg.EncryptKey) == "" {
+			return CallbackResult{}, errors.New("收到飞书加密事件，但未配置 Encrypt Key")
+		}
+		plain, err := decryptFeishuCallback(encrypted, cfg.EncryptKey)
+		if err != nil {
+			return CallbackResult{}, fmt.Errorf("解密飞书加密事件失败：%w", err)
+		}
+		envelope = callbackEnvelope{}
+		if err := json.Unmarshal(plain, &envelope); err != nil {
+			return CallbackResult{}, fmt.Errorf("飞书解密后 JSON 无效：%w", err)
+		}
 	}
 	token := strings.TrimSpace(envelope.Token)
 	if token == "" {
 		token = strings.TrimSpace(envelope.Header.Token)
 	}
-	if token != strings.TrimSpace(cfg.VerificationToken) {
+	if subtle.ConstantTimeCompare([]byte(token), []byte(strings.TrimSpace(cfg.VerificationToken))) != 1 {
 		return CallbackResult{}, errors.New("飞书回调 token 无效")
 	}
 	if envelope.Type == "url_verification" || envelope.Challenge != "" {
@@ -178,6 +230,9 @@ func verifySignature(body []byte, headers http.Header, encryptKey string) bool {
 	if timestamp == "" || nonce == "" || provided == "" {
 		return false
 	}
+	if !validateTimestampFreshness(timestamp, callbackNow()) {
+		return false
+	}
 	h := sha256.New()
 	_, _ = h.Write([]byte(timestamp))
 	_, _ = h.Write([]byte(nonce))
@@ -185,6 +240,18 @@ func verifySignature(body []byte, headers http.Header, encryptKey string) bool {
 	_, _ = h.Write(body)
 	computed := hex.EncodeToString(h.Sum(nil))
 	return hmac.Equal([]byte(strings.ToLower(provided)), []byte(computed))
+}
+
+func validateTimestampFreshness(raw string, now time.Time) bool {
+	ts, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || ts <= 0 {
+		return false
+	}
+	diff := now.Sub(time.Unix(ts, 0))
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= maxCallbackTimestampSkew
 }
 
 func messageText(content string) (string, error) {

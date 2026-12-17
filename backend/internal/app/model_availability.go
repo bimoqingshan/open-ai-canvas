@@ -7,7 +7,11 @@ import (
 	"yingce/backend/internal/repository"
 )
 
-const publicModelAvailabilityMinimumSamples = 10
+const (
+	publicModelAvailabilityMinimumSamples = 10
+	publicModelAvailabilityCacheTTL       = 30 * time.Second
+	publicModelAvailabilityRecentLimit    = 10
+)
 
 type publicModelAvailabilityKey struct {
 	channelID string
@@ -20,9 +24,33 @@ type publicModelAvailabilityAccumulator struct {
 	latest  time.Time
 }
 
+func availabilityCacheCovers(cache map[publicModelAvailabilityKey]*PublicModelAvailability, requested map[publicModelAvailabilityKey]struct{}) bool {
+	for key := range requested {
+		if _, ok := cache[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func copyRequestedAvailability(cache map[publicModelAvailabilityKey]*PublicModelAvailability, requested map[publicModelAvailabilityKey]struct{}) map[publicModelAvailabilityKey]*PublicModelAvailability {
+	result := make(map[publicModelAvailabilityKey]*PublicModelAvailability, len(requested))
+	for key := range requested {
+		if value, ok := cache[key]; ok {
+			result[key] = value
+		}
+	}
+	return result
+}
+
 // publicModelAvailability builds a deliberately small public read model. The
 // current binary Available field remains owned by the catalog/route-health
 // logic; these values describe only recorded user-facing create outcomes.
+//
+// Availability is always computed across ALL enabled system channels (merged
+// with the caller's channels) so a restricted user group can never poison the
+// shared cache for other groups, and refresh is serialized to prevent cache
+// stampedes.
 func (s *Service) publicModelAvailability(channels []PublicChannelCatalog, now time.Time) (map[publicModelAvailabilityKey]*PublicModelAvailability, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -30,80 +58,154 @@ func (s *Service) publicModelAvailability(channels []PublicChannelCatalog, now t
 	now = now.UTC()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	trendFrom := dayStart.AddDate(0, 0, -6)
-	channelIDs := make([]string, 0, len(channels))
-	known := make(map[publicModelAvailabilityKey]struct{})
+	requestedKnown := make(map[publicModelAvailabilityKey]struct{})
 	for _, channel := range channels {
 		if channel.ID == "" {
 			continue
 		}
-		channelIDs = append(channelIDs, channel.ID)
 		for _, item := range channel.Models {
-			known[publicModelAvailabilityKey{channelID: channel.ID, modelKey: item.ModelKey}] = struct{}{}
+			requestedKnown[publicModelAvailabilityKey{channelID: channel.ID, modelKey: item.ModelKey}] = struct{}{}
 		}
 	}
-	result := make(map[publicModelAvailabilityKey]*PublicModelAvailability, len(known))
-	if len(channelIDs) == 0 || len(known) == 0 {
-		return result, nil
+	if len(requestedKnown) == 0 {
+		return map[publicModelAvailabilityKey]*PublicModelAvailability{}, nil
 	}
 
-	// 30 秒 TTL 缓存，避免每次模型目录请求都全量扫描 api_call_logs。
+	// Fast path: 30s TTL cache hit covering all requested keys.
 	s.modelAvailabilityMu.RLock()
-	if s.modelAvailabilityCache != nil && time.Since(s.modelAvailabilityAt) < 30*time.Second {
-		cached := make(map[publicModelAvailabilityKey]*PublicModelAvailability, len(s.modelAvailabilityCache))
-		for k, v := range s.modelAvailabilityCache {
-			cached[k] = v
-		}
+	if s.modelAvailabilityCache != nil && time.Since(s.modelAvailabilityAt) < publicModelAvailabilityCacheTTL && availabilityCacheCovers(s.modelAvailabilityCache, requestedKnown) {
+		cached := copyRequestedAvailability(s.modelAvailabilityCache, requestedKnown)
 		s.modelAvailabilityMu.RUnlock()
 		return cached, nil
 	}
 	s.modelAvailabilityMu.RUnlock()
 
+	// Single-flight refresh guard prevents concurrent callers from issuing
+	// duplicate SQL aggregations when the cache expires.
+	s.modelAvailabilityRefreshMu.Lock()
+	defer s.modelAvailabilityRefreshMu.Unlock()
+
+	// Double-check after acquiring refresh lock.
+	s.modelAvailabilityMu.RLock()
+	if s.modelAvailabilityCache != nil && time.Since(s.modelAvailabilityAt) < publicModelAvailabilityCacheTTL && availabilityCacheCovers(s.modelAvailabilityCache, requestedKnown) {
+		cached := copyRequestedAvailability(s.modelAvailabilityCache, requestedKnown)
+		s.modelAvailabilityMu.RUnlock()
+		return cached, nil
+	}
+	s.modelAvailabilityMu.RUnlock()
+
+	// Collect ALL enabled system channels and their enabled models so the
+	// shared cache is never scoped to a single restricted user group.
+	allChannelIDSet := make(map[string]struct{}, len(channels))
+	allKnown := make(map[publicModelAvailabilityKey]struct{}, len(requestedKnown))
+	for _, channel := range channels {
+		if channel.ID == "" {
+			continue
+		}
+		allChannelIDSet[channel.ID] = struct{}{}
+		for _, item := range channel.Models {
+			allKnown[publicModelAvailabilityKey{channelID: channel.ID, modelKey: item.ModelKey}] = struct{}{}
+		}
+	}
+	if systemChannels, chErr := s.repo.SystemChannels(true); chErr == nil && len(systemChannels) > 0 {
+		enabledIDs := make([]string, 0, len(systemChannels))
+		for _, ch := range systemChannels {
+			if ch.Enabled && ch.ID != "" {
+				enabledIDs = append(enabledIDs, ch.ID)
+				allChannelIDSet[ch.ID] = struct{}{}
+			}
+		}
+		if len(enabledIDs) > 0 {
+			if modelsByCh, cmErr := s.repo.ChannelModelsByChannelIDs(enabledIDs, false); cmErr == nil {
+				for chID, cms := range modelsByCh {
+					for _, cm := range cms {
+						if cm.Enabled && cm.ModelKey != "" {
+							allKnown[publicModelAvailabilityKey{channelID: chID, modelKey: cm.ModelKey}] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+	}
+	allChannelIDs := make([]string, 0, len(allChannelIDSet))
+	for id := range allChannelIDSet {
+		allChannelIDs = append(allChannelIDs, id)
+	}
+
 	from := trendFrom
-	logs, err := s.repo.PublicModelAvailabilityLogs(repository.PublicModelAvailabilityFilter{From: from, To: now, ChannelIDs: channelIDs})
+	filter7d := repository.PublicModelAvailabilityFilter{From: from, To: now, ChannelIDs: allChannelIDs}
+	filter24h := repository.PublicModelAvailabilityFilter{From: now.Add(-24 * time.Hour), To: now, ChannelIDs: allChannelIDs}
+
+	dailyRows, err := s.repo.PublicModelAvailabilityDailyStats(filter7d)
+	if err != nil {
+		return nil, err
+	}
+	windowRows, err := s.repo.PublicModelAvailabilityWindowStats(filter24h)
+	if err != nil {
+		return nil, err
+	}
+	recentRows, err := s.repo.PublicModelAvailabilityRecentResults(filter7d, publicModelAvailabilityRecentLimit)
 	if err != nil {
 		return nil, err
 	}
 
-	// 从趋势数据逆序遍历导出最近结果，避免第二次全表扫描。
-	recentMap := make(map[publicModelAvailabilityKey][]bool)
-	for i := len(logs) - 1; i >= 0; i-- {
-		log := logs[i]
-		key := publicModelAvailabilityKey{channelID: log.ChannelID, modelKey: log.Model}
-		if _, ok := known[key]; !ok {
+	last24 := make(map[publicModelAvailabilityKey]*publicModelAvailabilityAccumulator, len(windowRows))
+	for _, row := range windowRows {
+		key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
+		if _, ok := allKnown[key]; !ok {
 			continue
 		}
-		if len(recentMap[key]) < 10 {
-			recentMap[key] = append(recentMap[key], log.Status == model.ApiCallStatusSucceeded)
+		acc := &publicModelAvailabilityAccumulator{
+			total:   row.Total,
+			success: row.Success,
 		}
+		if row.LatestEpoch > 0 {
+			acc.latest = time.Unix(row.LatestEpoch, 0).UTC()
+		}
+		last24[key] = acc
 	}
 
-	last24 := make(map[publicModelAvailabilityKey]*publicModelAvailabilityAccumulator)
+	dayIndexByName := make(map[string]int, 7)
+	for index := 0; index < 7; index++ {
+		dayIndexByName[from.Add(time.Duration(index)*24*time.Hour).UTC().Format("2006-01-02")] = index
+	}
 	trend := make([]map[publicModelAvailabilityKey]*publicModelAvailabilityAccumulator, 7)
 	for index := range trend {
 		trend[index] = make(map[publicModelAvailabilityKey]*publicModelAvailabilityAccumulator)
 	}
-	for _, log := range logs {
-		key := publicModelAvailabilityKey{channelID: log.ChannelID, modelKey: log.Model}
-		if _, ok := known[key]; !ok {
+	for _, row := range dailyRows {
+		key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
+		if _, ok := allKnown[key]; !ok {
 			continue
 		}
-		if !log.CreatedAt.Before(now.Add(-24 * time.Hour)) {
-			addAvailabilityLog(last24, key, log)
+		segment, ok := dayIndexByName[row.Day]
+		if !ok {
+			continue
 		}
-		segment := int(log.CreatedAt.Sub(from) / (24 * time.Hour))
-		if segment >= 0 && segment < len(trend) {
-			addAvailabilityLog(trend[segment], key, log)
+		acc := &publicModelAvailabilityAccumulator{
+			total:   row.Total,
+			success: row.Success,
 		}
+		if row.LatestEpoch > 0 {
+			acc.latest = time.Unix(row.LatestEpoch, 0).UTC()
+		}
+		trend[segment][key] = acc
 	}
 
-	for key := range known {
+	recentMap := make(map[publicModelAvailabilityKey][]bool)
+	for _, row := range recentRows {
+		key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
+		if _, ok := allKnown[key]; !ok {
+			continue
+		}
+		recentMap[key] = append(recentMap[key], row.Status == model.ApiCallStatusSucceeded)
+	}
+
+	fullResult := make(map[publicModelAvailabilityKey]*PublicModelAvailability, len(allKnown))
+	for key := range allKnown {
 		primary := last24[key]
 		results := make([]bool, len(recentMap[key]))
 		copy(results, recentMap[key])
-		// 将倒序取出的切片反转，使得从左到右表示时间演进（最右侧为最新一次调用）
-		for i, j := 0, len(results)-1; i < j; i, j = i+1, j-1 {
-			results[i], results[j] = results[j], results[i]
-		}
 		item := &PublicModelAvailability{
 			Trend7d:       make([]PublicModelAvailabilityDay, 0, 7),
 			RecentResults: results,
@@ -132,20 +234,20 @@ func (s *Service) publicModelAvailability(channels []PublicChannelCatalog, now t
 				if bucket.total >= publicModelAvailabilityMinimumSamples {
 					day.Rate = publicAvailabilityRate(bucket)
 				}
-				if item.DataThrough == nil || bucket.latest.After(*item.DataThrough) {
+				if !bucket.latest.IsZero() && (item.DataThrough == nil || bucket.latest.After(*item.DataThrough)) {
 					latest := bucket.latest.UTC()
 					item.DataThrough = &latest
 				}
 			}
 			item.Trend7d = append(item.Trend7d, day)
 		}
-		result[key] = item
+		fullResult[key] = item
 	}
 	s.modelAvailabilityMu.Lock()
-	s.modelAvailabilityCache = result
+	s.modelAvailabilityCache = fullResult
 	s.modelAvailabilityAt = time.Now()
 	s.modelAvailabilityMu.Unlock()
-	return result, nil
+	return copyRequestedAvailability(fullResult, requestedKnown), nil
 }
 
 func addAvailabilityLog(target map[publicModelAvailabilityKey]*publicModelAvailabilityAccumulator, key publicModelAvailabilityKey, log model.ApiCallLog) {

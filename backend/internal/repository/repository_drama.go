@@ -44,6 +44,13 @@ func (r *Repository) RunningDramaProductions(limit int) ([]model.DramaProduction
 	return productions, err
 }
 
+// TouchDramaProduction 将调度失败的项目移到队列末尾，避免永久性错误项目长期霸占前 N 名饿死其他项目。
+func (r *Repository) TouchDramaProduction(projectID string) error {
+	return r.db.Model(&model.DramaProduction{}).
+		Where("project_id = ?", projectID).
+		Update("updated_at", time.Now()).Error
+}
+
 // CreateDramaProject 在同一事务内写入项目、章节与制作控制面，避免出现无章节的半成品项目。
 // episodes 非空表示每章直接成为一集（逐集制作），不经过分集规划。
 func (r *Repository) CreateDramaProject(project *model.Project, chapters []model.ProjectUnit, production *model.DramaProduction, episodes ...model.DramaEpisode) error {

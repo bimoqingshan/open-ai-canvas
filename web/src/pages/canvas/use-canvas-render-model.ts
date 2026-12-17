@@ -25,7 +25,6 @@ type UseCanvasRenderModelOptions = {
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
     selectedNodeIds: Set<string>;
-    hoveredNodeId: string | null;
     dragPreview: DragPreview;
     collapsingBatchIds: Set<string>;
     addedSkills: Skill[];
@@ -54,7 +53,6 @@ export function useCanvasRenderModel({
     viewport,
     viewportSize,
     selectedNodeIds,
-    hoveredNodeId,
     dragPreview,
     collapsingBatchIds,
     addedSkills,

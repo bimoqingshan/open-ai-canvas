@@ -254,6 +254,15 @@ func validateLayeredImageResult(input canvasGenerationInput, result map[string]i
 		if decodeErr != nil {
 			return fmt.Errorf("第 %d 张图层数据无效", index+1)
 		}
+		// 先经 DecodeConfig 校验像素尺寸上限，避免超大尺寸 PNG 在完整解码时打爆内存。
+		pngCfg, cfgErr := png.DecodeConfig(bytes.NewReader(raw))
+		if cfgErr != nil {
+			return fmt.Errorf("第 %d 张图层不是有效 PNG", index+1)
+		}
+		cfgPixels := int64(pngCfg.Width) * int64(pngCfg.Height)
+		if pngCfg.Width <= 0 || pngCfg.Height <= 0 || cfgPixels > 16_777_216 || totalPixels+cfgPixels > 67_108_864 {
+			return errors.New("分层图片像素量超过处理上限")
+		}
 		decoded, decodeErr := png.Decode(bytes.NewReader(raw))
 		if decodeErr != nil {
 			return fmt.Errorf("第 %d 张图层不是有效 PNG", index+1)

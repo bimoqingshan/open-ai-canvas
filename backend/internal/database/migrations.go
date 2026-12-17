@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 134
+const CurrentSchemaVersion int64 = 135
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -592,6 +592,78 @@ var upstreamSchemaMigrations = []migration{
 	{version: 134, name: "database_backup_jobs", checksum: "sha256:database-backup-jobs-v126", apply: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.DatabaseBackup{})
 	}},
+	{version: 135, name: "performance_indexes_and_worker_leases", checksum: "sha256:performance-indexes-worker-leases-v135-20261217", apply: migratePerformanceIndexesAndWorkerLeases},
+}
+
+func migratePerformanceIndexesAndWorkerLeases(tx *gorm.DB) error {
+	for _, change := range []struct {
+		entity any
+		fields []string
+	}{
+		{&model.Resource{}, []string{"PlaybackLeaseOwner", "PlaybackLeaseExpiresAt"}},
+		{&model.ResourceObject{}, []string{"PlaybackLeaseOwner", "PlaybackLeaseExpiresAt"}},
+		{&model.ResourceOffloadJob{}, []string{"LocalOwner"}},
+	} {
+		if !tx.Migrator().HasTable(change.entity) {
+			continue
+		}
+		for _, field := range change.fields {
+			if !tx.Migrator().HasColumn(change.entity, field) {
+				if err := tx.Migrator().AddColumn(change.entity, field); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	indexSpecs := []struct {
+		entity any
+		sql    string
+	}{
+		{&model.ResourceObject{}, "CREATE INDEX IF NOT EXISTS idx_resource_objects_object_key ON resource_objects (object_key)"},
+		{&model.Resource{}, "CREATE INDEX IF NOT EXISTS idx_resources_user_status ON resources (user_id, status)"},
+		{&model.Resource{}, "CREATE INDEX IF NOT EXISTS idx_resources_status_created_id ON resources (status, created_at, id)"},
+		{&model.Resource{}, "CREATE INDEX IF NOT EXISTS idx_resources_status_updated_id ON resources (status, updated_at, id)"},
+		{&model.ResourceOffloadJob{}, "CREATE INDEX IF NOT EXISTS idx_resource_offload_jobs_local_owner ON resource_offload_jobs (local_owner)"},
+		{&model.Asset{}, "CREATE INDEX IF NOT EXISTS idx_assets_status_updated_id ON assets (status, updated_at, id)"},
+		{&model.CreditLedgerEntry{}, "CREATE INDEX IF NOT EXISTS idx_credit_ledger_account_created_id ON credit_ledger_entries (account_id, created_at, id)"},
+		{&model.BillingOrder{}, "CREATE INDEX IF NOT EXISTS idx_billing_orders_account_created_id ON billing_orders (billing_account_id, created_at, id)"},
+		{&model.BillingOrder{}, "CREATE INDEX IF NOT EXISTS idx_billing_orders_user_status ON billing_orders (user_id, status)"},
+		{&model.BillingOrder{}, "CREATE INDEX IF NOT EXISTS idx_billing_orders_status_created ON billing_orders (status, created_at)"},
+		{&model.Task{}, "CREATE INDEX IF NOT EXISTS idx_tasks_user_status ON tasks (user_id, status)"},
+		{&model.Task{}, "CREATE INDEX IF NOT EXISTS idx_tasks_created_id ON tasks (created_at, id)"},
+		{&model.Task{}, "CREATE INDEX IF NOT EXISTS idx_tasks_operation_agent_ready ON tasks (operation, agent_execution_ready)"},
+		{&model.Task{}, "CREATE INDEX IF NOT EXISTS idx_tasks_user_workbench_type_created ON tasks (user_id, workbench_kind, type, created_at)"},
+		{&model.TaskLog{}, "CREATE INDEX IF NOT EXISTS idx_task_logs_task_created ON task_logs (task_id, created_at)"},
+		{&model.TaskLog{}, "CREATE INDEX IF NOT EXISTS idx_task_logs_user_task ON task_logs (user_id, task_id)"},
+		{&model.DramaJob{}, "CREATE INDEX IF NOT EXISTS idx_drama_jobs_status_updated_project ON drama_jobs (status, updated_at, project_id)"},
+		{&model.ApiCallLog{}, "CREATE INDEX IF NOT EXISTS idx_api_call_logs_user_cap_kind ON api_call_logs (user_id, capability, request_kind)"},
+		{&model.ApiCallLog{}, "CREATE INDEX IF NOT EXISTS idx_api_call_logs_created_id ON api_call_logs (created_at, id)"},
+		{&model.CloudAgentExecution{}, "CREATE INDEX IF NOT EXISTS idx_cloud_agent_executions_user_created ON cloud_agent_executions (user_id, created_at)"},
+	}
+	for _, spec := range indexSpecs {
+		if !tx.Migrator().HasTable(spec.entity) {
+			continue
+		}
+		if err := tx.Exec(spec.sql).Error; err != nil {
+			return err
+		}
+	}
+	if tx.Dialector.Name() == "sqlite" {
+		for _, spec := range []struct {
+			entity any
+			sql    string
+		}{
+			{&model.Task{}, "CREATE INDEX IF NOT EXISTS idx_tasks_created_epoch_id ON tasks (created_at_epoch, id)"},
+			{&model.ApiCallLog{}, "CREATE INDEX IF NOT EXISTS idx_api_call_logs_created_epoch_id ON api_call_logs (created_at_epoch, id)"},
+		} {
+			if tx.Migrator().HasTable(spec.entity) && tx.Migrator().HasColumn(spec.entity, "created_at_epoch") {
+				if err := tx.Exec(spec.sql).Error; err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func migratePaymentReconciliationBillImport(tx *gorm.DB) error {

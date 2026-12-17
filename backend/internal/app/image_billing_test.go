@@ -163,3 +163,72 @@ func TestImageBillingCostUsesIndependentSnapshotAndIsPrivate(t *testing.T) {
 		t.Fatal("internal cost exposed")
 	}
 }
+
+func TestImageProxyIntentAndFixedRequestBatchBilling(t *testing.T) {
+	// 1. JSON with size, quality, resolution, aspectRatio, n
+	intent, err := imageProxyIntent([]byte(`{"model":"gpt-image-1","size":"2048x2048","quality":"high","n":4,"aspect_ratio":"16:9"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.Operation != "text_to_image" || intent.Options["size"] != "2048x2048" || intent.Options["quality"] != "high" || intent.Options["aspectRatio"] != "16:9" {
+		t.Fatalf("json intent = %#v", intent)
+	}
+	count, err := parsePositiveImageCount(intent.Options["count"])
+	if err != nil || count != 4 {
+		t.Fatalf("count = %d, err = %v", count, err)
+	}
+
+	// 2. Gemini generationConfig.imageConfig
+	geminiIntent, err := imageProxyIntent([]byte(`{"contents":[{"parts":[{"text":"cat"},{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}],"generationConfig":{"candidateCount":2,"imageConfig":{"imageSize":"4K","aspectRatio":"3:4"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if geminiIntent.Operation != "image_to_image" || geminiIntent.Inputs["image"] != 1 || geminiIntent.Options["resolution"] != "4K" || geminiIntent.Options["aspectRatio"] != "3:4" {
+		t.Fatalf("gemini intent = %#v", geminiIntent)
+	}
+
+	// 3. Multipart /images/edits
+	mpBody := "--testbound\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-image-1\r\n" +
+		"--testbound\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n" +
+		"--testbound\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n3\r\n" +
+		"--testbound\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n1536x1024\r\n" +
+		"--testbound\r\nContent-Disposition: form-data; name=\"quality\"\r\n\r\nhigh\r\n" +
+		"--testbound--\r\n"
+	mpIntent, err := imageProxyIntentWithContentType("multipart/form-data; boundary=testbound", []byte(mpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mpIntent.Operation != "image_to_image" || mpIntent.Inputs["image"] != 1 || mpIntent.Options["size"] != "1536x1024" || mpIntent.Options["quality"] != "high" || mpIntent.Options["count"] != "3" {
+		t.Fatalf("multipart intent = %#v", mpIntent)
+	}
+
+	// 4. Fixed-request image billing multiplies quantity by validated n and selects matching SKU tier.
+	s, db := imageBillingService(t)
+	if err := db.Create(&model.ChannelModel{ID: "fixed-img-model", ChannelID: "image-channel", ModelKey: "gpt-image-fixed", ProviderModelKey: "gpt-image-fixed", Capability: "image", Protocol: model.ChannelInterfaceOpenAIImage, Enabled: true, PriceConfigured: true, PriceCurrency: "credits"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	t2iTier := model.ChannelModelPriceTier{ID: "tier-t2i", ChannelModelID: "fixed-img-model", SelectorKey: `{"operation":"text_to_image","quality":"low"}`, SelectorJSON: `{"operation":"text_to_image","quality":"low"}`, Resolution: "*", ProviderModelKey: "gpt-image-fixed", BillingMode: "fixed_request", UnitPriceMicrocredits: 100_000, PriceConfigured: true, Enabled: true, PriceVersion: 1}
+	i2iHighTier := model.ChannelModelPriceTier{ID: "tier-i2i-high", ChannelModelID: "fixed-img-model", SelectorKey: `{"operation":"image_to_image","quality":"high"}`, SelectorJSON: `{"operation":"image_to_image","quality":"high"}`, Resolution: "*", ProviderModelKey: "gpt-image-fixed", BillingMode: "fixed_request", UnitPriceMicrocredits: 500_000, PriceConfigured: true, Enabled: true, PriceVersion: 1}
+	if err := db.Create([]model.ChannelModelPriceTier{t2iTier, i2iHighTier}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: "image-user", AvailableMicrocredits: 5_000_000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	order, err := s.ReserveProxyBillingWithBody("image-user", "image-channel", "gpt-image-fixed", "image", "system_proxy", "mp-edits-1", 0, []byte(mpBody), "multipart/form-data; boundary=testbound")
+	if err != nil {
+		t.Fatalf("ReserveProxyBillingWithBody(multipart) error = %v", err)
+	}
+	if order.PriceTierID != "tier-i2i-high" || order.Quantity != 3 || order.AmountMicrocredits != 1_500_000 {
+		t.Fatalf("order = tier:%s qty:%d amount:%d, want tier-i2i-high qty:3 amount:1500000", order.PriceTierID, order.Quantity, order.AmountMicrocredits)
+	}
+
+	// 5. Video proxy intent extracts resolution, duration, and image_to_video operation.
+	vIntent, err := videoProxyIntentWithContentType("application/json", []byte(`{"model":"v1","image":"https://example.com/a.png","resolution":"1080p","seconds":"","duration":"5.0","generate_audio":true}`), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vIntent.Operation != "image_to_video" || vIntent.Inputs["image"] != 1 || vIntent.Options["vquality"] != "1080p" || vIntent.Options["videoSeconds"] != int64(5) || vIntent.Options["videoGenerateAudio"] != "true" {
+		t.Fatalf("video intent = %#v", vIntent)
+	}
+}

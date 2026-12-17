@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 describe("create page sidebar theme", () => {
     test("keeps the shared workspace sidebar surface", () => {
-        const styles = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+        const styles = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8") + "\n" + readFileSync(resolve(import.meta.dir, "../src/styles/features/creation-workspace.css"), "utf8");
 
         expect(styles).not.toContain(".app-workspace-shell.is-creation-workspace .app-workspace-sidebar");
         expect(styles).toContain(".app-workspace-shell.is-creation-workspace .app-workspace-stage");

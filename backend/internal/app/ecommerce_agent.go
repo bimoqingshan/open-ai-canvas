@@ -12,12 +12,14 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/ecommerceagent"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
 )
 
@@ -132,7 +134,7 @@ func (s *Service) AnalyzeEcommerceAgent(ctx context.Context, userID string, req 
 		return nil, err
 	}
 	if cfg.Mode == "live" {
-		if err := s.ensureEcommerceLiveCredits(userID, 1); err != nil {
+		if err := s.ensureEcommerceLiveCredits(userID, ecommerceLiveMinCredits); err != nil {
 			return nil, err
 		}
 	}
@@ -146,6 +148,9 @@ func (s *Service) AnalyzeEcommerceAgent(ctx context.Context, userID string, req 
 			}
 		} else if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
 			return nil, e
+		}
+		if err := s.enforceEcommerceAgentDailyQuota(ctx, userID, "analyze", ecommerceAgentAnalyzeDailyLimit); err != nil {
+			return nil, err
 		}
 	}
 	brief := ecommerceagent.MockBrief(req.Query)
@@ -251,7 +256,10 @@ func (s *Service) HelpWriteEcommerceAgent(ctx context.Context, userID, text, pla
 	if cfg.Mode == "mock" {
 		return map[string]any{"status": "normal", "optimized": text + "；请以真实商品图为准，指定场景、光线和构图，不添加未经确认的参数。", "reason": "补充画面与真实性约束", "alternatives": []map[string]string{{"label": "白底商品", "text": text + "，纯白背景，完整商品"}, {"label": "真实场景", "text": text + "，自然光下的真实使用环境"}}}, nil
 	}
-	if err := s.ensureEcommerceLiveCredits(userID, 1); err != nil {
+	if err := s.ensureEcommerceLiveCredits(userID, ecommerceLiveMinCredits); err != nil {
+		return nil, err
+	}
+	if err := s.enforceEcommerceAgentDailyQuota(ctx, userID, "help-write", ecommerceAgentHelpWriteDailyLimit); err != nil {
 		return nil, err
 	}
 	var result map[string]any
@@ -263,6 +271,13 @@ func (s *Service) HelpWriteEcommerceAgent(ctx context.Context, userID, text, pla
 }
 
 func (s *Service) ecommerceAgentOrder(userID, runID, key string, req ecommerceagent.Request, cfg ecommerceProviderConfig, count int) (*model.BillingOrder, int64, error) {
+	creditsEnabled, err := s.FeatureEnabled(FeatureCredits)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !creditsEnabled {
+		return nil, 0, nil
+	}
 	if cfg.Mode == "mock" {
 		unit := int64(32000)
 		if req.ModelKey == "gpt-image-2-2K" {
@@ -342,7 +357,16 @@ func (s *Service) QuoteEcommerceAgent(userID string, req ecommerceagent.Request)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"pageCount": count, "unitMicrocredits": unit, "totalMicrocredits": order.AmountMicrocredits, "modelKey": order.Model, "channel": req.Channel}, nil
+	totalMicrocredits := int64(0)
+	modelKey := strings.TrimSpace(req.ModelKey)
+	if modelKey == "" {
+		modelKey = cfg.ImageModel
+	}
+	if order != nil {
+		totalMicrocredits = order.AmountMicrocredits
+		modelKey = order.Model
+	}
+	return map[string]any{"pageCount": count, "unitMicrocredits": unit, "totalMicrocredits": totalMicrocredits, "modelKey": modelKey, "channel": req.Channel}, nil
 }
 
 func (s *Service) ecommerceLiveImageConfig(req ecommerceagent.Request, cfg ecommerceProviderConfig) (ecommerceProviderConfig, error) {
@@ -383,26 +407,67 @@ func (s *Service) ecommerceLiveImageConfig(req ecommerceagent.Request, cfg ecomm
 	return cfg, nil
 }
 
-func (s *Service) ecommerceAgentGeneratedURL(userID string, data []byte, rawURL, ratio string) (string, error) {
+func (s *Service) ecommerceAgentGeneratedURL(ctx context.Context, userID string, data []byte, rawURL, ratio string) (string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
 	var err error
 	if len(data) == 0 && rawURL != "" {
 		_, data, _, err = s.ecommerceReference(userID, rawURL)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	if len(data) == 0 {
-		return "", errors.New("图像模型没有返回图片")
+		return "", "", errors.New("图像模型没有返回图片")
 	}
 	data, err = ecommerceagent.PadImageToRatio(data, ratio)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
 	resource, err := s.UploadResourceFile(userID, "ecommerce-agent.png", int64(len(data)), "image", 0, 0, 0, bytes.NewReader(data))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return "/api/resources/" + resource.ID + "/file", nil
+	if err := ctx.Err(); err != nil {
+		s.discardUnpersistedEcommerceResource(userID, resource.ID)
+		return "", "", err
+	}
+	return "/api/resources/" + resource.ID + "/file", resource.ID, nil
+}
+
+func (s *Service) discardUnpersistedEcommerceResource(userID, resourceID string) {
+	if strings.TrimSpace(resourceID) == "" {
+		return
+	}
+	resources, err := s.repo.ResourcesForUserIDs(userID, []string{resourceID})
+	if err != nil || len(resources) == 0 {
+		return
+	}
+	res := &resources[0]
+	physicalObjects := map[string]*model.Resource{}
+	if strings.TrimSpace(res.ObjectKey) != "" {
+		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(res, []string{res.ID})
+		if countErr == nil && sharedCount == 0 {
+			physicalObjects[resourceStorageIdentity(res)] = res
+		}
+	}
+	deletionJobs := resourceDeletionJobs(userID, physicalObjects)
+	if err := s.repo.DeleteDetachedResources(resources, deletionJobs); err == nil {
+		if len(deletionJobs) > 0 {
+			s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(deletionJobs)) })
+		}
+		return
+	} else if errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+		return
+	}
+	// Fallback for minimal test schemas that do not migrate full outbox/cleanup tables.
+	if err := s.repo.DeleteResource(userID, resourceID); err == nil && len(physicalObjects) > 0 {
+		_ = s.deleteStoredResourceFiles(userID, res)
+	}
 }
 
 func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req ecommerceagent.Request, emit func(ecommerceagent.Event) error) (view *EcommerceAgentTaskView, err error) {
@@ -477,7 +542,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Mode == "live" {
+	if cfg.Mode == "live" && order != nil {
 		pricedModel, loadErr := s.repo.ChannelModel(order.ChannelModelID)
 		if loadErr != nil {
 			return nil, loadErr
@@ -492,7 +557,13 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			cfg.ImageProvider.Model = cfg.ImageModel
 		}
 	}
-	run := &model.EcommerceAgentRun{ID: runID, UserID: userID, IdempotencyKey: key, ProjectID: projectID, BillingOrderID: order.ID, Status: "running", Mode: cfg.Mode, Platform: req.Platform, Language: req.Language, GenerateType: req.GenerateType, PageCount: len(pages), UnitMicrocredits: unit}
+	billingOrderID := ""
+	chargedAmount := int64(0)
+	if order != nil {
+		billingOrderID = order.ID
+		chargedAmount = order.AmountMicrocredits
+	}
+	run := &model.EcommerceAgentRun{ID: runID, UserID: userID, IdempotencyKey: key, ProjectID: projectID, BillingOrderID: billingOrderID, Status: "running", Mode: cfg.Mode, Platform: req.Platform, Language: req.Language, GenerateType: req.GenerateType, PageCount: len(pages), UnitMicrocredits: unit}
 	if err = s.repo.CreateEcommerceAgentRun(run, project, order); err != nil {
 		if prior, e := s.repo.EcommerceAgentRunByKey(userID, key); e == nil {
 			return s.replayEcommerceAgent(userID, prior, emit)
@@ -502,19 +573,59 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		}
 		return nil, err
 	}
-	if err = s.MarkBillingRunning(order.ID); err != nil {
-		_, _ = s.repo.FinishEcommerceAgentRun(userID, runID, "failed", "UPSTREAM_ERROR")
-		return nil, err
+	if billingOrderID != "" {
+		if err = s.MarkBillingRunning(billingOrderID); err != nil {
+			_, _ = s.repo.FinishEcommerceAgentRun(userID, runID, "failed", "UPSTREAM_ERROR")
+			return nil, err
+		}
 	}
 	workCtx, cancel := context.WithTimeout(ctx, cfg.GenerateTimeout)
-	s.registerActiveTask(runID, cancel)
+	unregisterCancel := s.registerActiveTask(runID, cancel)
 	s.touchEcommerceRunLease(workCtx, userID, runID)
+	type result struct {
+		page       ecommerceagent.Page
+		resourceID string
+		latency    int64
+	}
+	results := make(chan result, cfg.MaxConcurrent)
+	var pollWG sync.WaitGroup
+	var workerWG sync.WaitGroup
+	finished := false
 	defer func() {
+		// Capture pre-existing cancellation/timeout before triggering shutdown cancel(),
+		// then wait for all workers and discard any unpersisted uploads before billing settlement.
+		preCancelErr := workCtx.Err()
 		cancel()
-		s.unregisterActiveTask(runID)
+		drainDone := make(chan struct{})
+		go func() {
+			defer close(drainDone)
+			for item := range results {
+				if item.resourceID != "" {
+					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
+				}
+			}
+		}()
+		workerWG.Wait()
+		close(results)
+		<-drainDone
+		pollWG.Wait()
+		if !finished {
+			status, code := "failed", "UPSTREAM_ERROR"
+			if preCancelErr != nil {
+				if errors.Is(preCancelErr, context.DeadlineExceeded) {
+					status, code = "failed", "MODEL_TIMEOUT"
+				} else {
+					status, code = "cancelled", "CANCELLED"
+				}
+			}
+			_, _ = s.repo.FinishEcommerceAgentRun(userID, runID, status, code)
+		}
+		unregisterCancel()
 		s.releaseEcommerceRunLease(runID)
 	}()
+	pollWG.Add(1)
 	go func() {
+		defer pollWG.Done()
 		pollTicker := time.NewTicker(500 * time.Millisecond)
 		heartbeatTicker := time.NewTicker(30 * time.Second)
 		defer pollTicker.Stop()
@@ -534,21 +645,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			}
 		}
 	}()
-	finished := false
-	defer func() {
-		if !finished {
-			status, code := "failed", "UPSTREAM_ERROR"
-			if workCtx.Err() != nil {
-				if errors.Is(workCtx.Err(), context.DeadlineExceeded) {
-					status, code = "failed", "MODEL_TIMEOUT"
-				} else {
-					status, code = "cancelled", "CANCELLED"
-				}
-			}
-			_, _ = s.repo.FinishEcommerceAgentRun(userID, runID, status, code)
-		}
-	}()
-	if err = emit(ecommerceagent.Event{Event: "workflow_started", TaskID: runID, ConversationID: projectID, Data: map[string]any{"pageCount": len(pages), "charged": float64(order.AmountMicrocredits) / float64(CreditScale), "mode": cfg.Mode}}); err != nil {
+	if err = emit(ecommerceagent.Event{Event: "workflow_started", TaskID: runID, ConversationID: projectID, Data: map[string]any{"pageCount": len(pages), "charged": float64(chargedAmount) / float64(CreditScale), "mode": cfg.Mode}}); err != nil {
 		return nil, err
 	}
 	if err = emit(ecommerceagent.Event{Event: "node_finished", Data: map[string]any{"step": map[string]string{"name": "vision", "label": "分析商品图"}, "outputs": map[string]any{"answer": analysis.Brief}}}); err != nil {
@@ -591,30 +688,28 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			return nil, err
 		}
 	}
-	type result struct {
-		page    ecommerceagent.Page
-		latency int64
-	}
-	results := make(chan result, cfg.MaxConcurrent)
 	next, active, done := 0, 0, 0
 	persisted := make([]bool, len(pages))
 	launch := func(index int) {
 		page := pages[index]
+		workerWG.Add(1)
 		go func() {
+			defer workerWG.Done()
 			start := time.Now()
+			var resourceID string
 			page.Prompt = ecommerceImagePrompt(page, p, req.Brand, analysis.Brief, selected)
 			if cfg.Mode == "mock" {
 				page.URL = ecommerceagent.MockImage(page, analysis.Brief.Category)
 			} else {
 				data, upstreamURL, e := ecommerceImage(workCtx, cfg, runID, page.Prompt, page.AspectRatio, mime, reference, unit)
 				if e == nil {
-					page.URL, e = s.ecommerceAgentGeneratedURL(userID, data, upstreamURL, page.AspectRatio)
+					page.URL, resourceID, e = s.ecommerceAgentGeneratedURL(workCtx, userID, data, upstreamURL, page.AspectRatio)
 				}
 				if e != nil {
 					page.Error = "出图失败，请重试"
 				}
 			}
-			results <- result{page: page, latency: time.Since(start).Milliseconds()}
+			results <- result{page: page, resourceID: resourceID, latency: time.Since(start).Milliseconds()}
 		}()
 	}
 	for done < len(pages) {
@@ -629,8 +724,11 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		select {
 		case <-workCtx.Done(): // The workers share this context and will stop before further upstream requests.
 			for active > 0 {
-				<-results
+				item := <-results
 				active--
+				if item.resourceID != "" {
+					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
+				}
 			}
 			done = len(pages)
 		case item := <-results:
@@ -643,6 +741,9 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			}
 			row := &model.EcommerceAgentPage{ID: newID(), RunID: runID, Index: page.Index, Role: page.Role, Title: page.Title, Headline: page.Headline, Prompt: page.Prompt, URL: page.URL, Status: status, Error: page.Error, Ratio: page.AspectRatio, NeedText: page.NeedText, LatencyMs: item.latency}
 			if saveErr := s.repo.SaveEcommerceAgentPage(userID, row); saveErr != nil {
+				if item.resourceID != "" {
+					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
+				}
 				return nil, saveErr
 			}
 			persisted[page.Index-1] = true
@@ -810,12 +911,36 @@ func (s *Service) isActiveTaskID(id string) bool {
 }
 
 const (
-	ecommerceRunLeaseTTL       = 2 * time.Minute
-	ecommerceRunStaleThreshold = 3 * time.Minute
+	ecommerceRunLeaseTTL              = 2 * time.Minute
+	ecommerceRunStaleThreshold        = 3 * time.Minute
+	ecommerceLiveMinCredits           = CreditScale / 100 // 0.01 credit floor against dust-balance abuse
+	ecommerceAgentAnalyzeDailyLimit   = 60
+	ecommerceAgentHelpWriteDailyLimit = 100
 )
 
 func ecommerceRunLeaseKey(runID string) string {
 	return "canvas:ecommerce:run:" + runID
+}
+
+func (s *Service) enforceEcommerceAgentDailyQuota(ctx context.Context, userID, action string, dailyLimit int) error {
+	if s.coordinator == nil {
+		s.workerRuntimeMu.Lock()
+		if s.coordinator == nil {
+			s.coordinator = platform.NewCoordinatorWithRedis(nil, "")
+			if s.platform != nil {
+				s.platform.Coordinator = s.coordinator
+			}
+		}
+		s.workerRuntimeMu.Unlock()
+	}
+	allowed, err := s.AllowRequest(ctx, "ecommerce-agent:live:"+action+":daily:"+userID, dailyLimit, 24*time.Hour)
+	if err != nil {
+		return NewAppError(503, "请求协调服务暂时不可用")
+	}
+	if !allowed {
+		return RateLimited("今日电商智能调用次数已达上限，请明日再试")
+	}
+	return nil
 }
 
 func (s *Service) ensureEcommerceLiveCredits(userID string, minRequiredMicrocredits int64) error {
@@ -830,8 +955,8 @@ func (s *Service) ensureEcommerceLiveCredits(userID string, minRequiredMicrocred
 	if err != nil {
 		return err
 	}
-	if minRequiredMicrocredits <= 0 {
-		minRequiredMicrocredits = 1
+	if minRequiredMicrocredits < ecommerceLiveMinCredits {
+		minRequiredMicrocredits = ecommerceLiveMinCredits
 	}
 	available := account.AvailableMicrocredits + account.ImageAvailableMicrocredits
 	if available < minRequiredMicrocredits {

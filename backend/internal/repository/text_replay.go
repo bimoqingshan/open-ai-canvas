@@ -1,7 +1,7 @@
 package repository
 
 import (
-	"errors"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -9,6 +9,21 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+const textReplayCleanupBatchSize = 200
+
+func joinTextDeltas(items []model.TaskTextDelta) string {
+	totalLen := 0
+	for _, item := range items {
+		totalLen += len(item.Content)
+	}
+	var b strings.Builder
+	b.Grow(totalLen)
+	for _, item := range items {
+		b.WriteString(item.Content)
+	}
+	return b.String()
+}
 
 type TextReplayLimits struct {
 	MaxTaskBytes  int64
@@ -76,9 +91,7 @@ func (r *Repository) CompactTaskTextDeltas(taskID string, expiresAt time.Time, k
 				return err
 			}
 			if task.TextDraft == "" {
-				for _, item := range items {
-					task.TextDraft += item.Content
-				}
+				task.TextDraft = joinTextDeltas(items)
 				if err := tx.Model(&task).Update("text_draft", task.TextDraft).Error; err != nil {
 					return err
 				}
@@ -90,38 +103,74 @@ func (r *Repository) CompactTaskTextDeltas(taskID string, expiresAt time.Time, k
 
 func (r *Repository) CleanupTaskTextDeltas(now time.Time) (int64, error) {
 	var deleted int64
-	err := r.db.Transaction(func(tx *gorm.DB) error {
+	for {
 		var taskIDs []string
-		if err := tx.Model(&model.TaskTextDelta{}).Where("expires_at <= ?", now).Distinct().Pluck("task_id", &taskIDs).Error; err != nil {
-			return err
+		if err := r.db.Model(&model.TaskTextDelta{}).
+			Where("expires_at <= ?", now).
+			Distinct("task_id").
+			Order("task_id asc").
+			Limit(textReplayCleanupBatchSize).
+			Pluck("task_id", &taskIDs).Error; err != nil {
+			return deleted, err
 		}
-		for _, taskID := range taskIDs {
-			var task model.Task
-			if err := tx.Select("id", "status", "text_draft").First(&task, "id = ?", taskID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+		if len(taskIDs) == 0 {
+			break
+		}
+		var batchDeleted int64
+		err := r.db.Transaction(func(tx *gorm.DB) error {
+			var tasks []model.Task
+			if err := tx.Select("id", "status", "text_draft").Where("id IN ?", taskIDs).Find(&tasks).Error; err != nil {
+				return err
+			}
+			for i := range tasks {
+				task := &tasks[i]
+				if task.TextDraft != "" || (task.Status != model.TaskStatusFailed && task.Status != model.TaskStatusCancelled) {
 					continue
 				}
-				return err
+				var items []model.TaskTextDelta
+				if err := tx.Select("content").Where("task_id = ?", task.ID).Order("sequence asc").Find(&items).Error; err != nil {
+					return err
+				}
+				task.TextDraft = joinTextDeltas(items)
+				if err := tx.Model(task).Update("text_draft", task.TextDraft).Error; err != nil {
+					return err
+				}
 			}
-			if task.TextDraft != "" || (task.Status != model.TaskStatusFailed && task.Status != model.TaskStatusCancelled) {
-				continue
-			}
-			var items []model.TaskTextDelta
-			if err := tx.Select("content").Where("task_id = ?", taskID).Order("sequence asc").Find(&items).Error; err != nil {
-				return err
-			}
-			for _, item := range items {
-				task.TextDraft += item.Content
-			}
-			if err := tx.Model(&task).Update("text_draft", task.TextDraft).Error; err != nil {
-				return err
-			}
+			result := tx.Where("task_id IN ? AND expires_at <= ?", taskIDs, now).Delete(&model.TaskTextDelta{})
+			batchDeleted = result.RowsAffected
+			return result.Error
+		})
+		if err != nil {
+			return deleted, err
 		}
-		result := tx.Where("expires_at <= ? OR NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = task_text_delta.task_id)", now).Delete(&model.TaskTextDelta{})
-		deleted = result.RowsAffected
-		return result.Error
-	})
-	return deleted, err
+		deleted += batchDeleted
+		if batchDeleted == 0 {
+			break
+		}
+	}
+	for {
+		var orphanTaskIDs []string
+		if err := r.db.Model(&model.TaskTextDelta{}).
+			Where("NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = task_text_delta.task_id)").
+			Distinct("task_id").
+			Order("task_id asc").
+			Limit(textReplayCleanupBatchSize).
+			Pluck("task_id", &orphanTaskIDs).Error; err != nil {
+			return deleted, err
+		}
+		if len(orphanTaskIDs) == 0 {
+			break
+		}
+		result := r.db.Where("task_id IN ? AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = task_text_delta.task_id)", orphanTaskIDs).Delete(&model.TaskTextDelta{})
+		if result.Error != nil {
+			return deleted, result.Error
+		}
+		deleted += result.RowsAffected
+		if result.RowsAffected == 0 {
+			break
+		}
+	}
+	return deleted, nil
 }
 
 // CompleteTextReplayTask 把前端自管的 text_replay 任务原子收尾：写入最终正文并置为 succeeded。

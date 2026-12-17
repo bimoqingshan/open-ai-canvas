@@ -135,7 +135,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	s := w.service
 	terminal := s.terminalCoordinator()
 	policyCtx, cancelPolicy := context.WithTimeout(context.Background(), 3*time.Second)
-	reader := &Service{repo: s.repo.WithContext(policyCtx)}
+	reader := &Service{repo: s.repo.WithContext(policyCtx), platform: s.platformDomain()}
 	policy, err := reader.RuntimePolicy()
 	cancelPolicy()
 	if err != nil {
@@ -176,8 +176,8 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	if task.ProviderRequestID == "" || task.PollStage != "poll" {
 		_ = s.log(task.UserID, task.ID, "info", "后端任务开始处理", "")
 	}
-	s.registerActiveTask(task.ID, cancel)
-	defer s.unregisterActiveTask(task.ID)
+	unregisterCancel := s.registerActiveTask(task.ID, cancel)
+	defer unregisterCancel()
 	// 取消请求可能在任务领取和注册 worker context 之间到达；再次读取终态
 	// 可以避免这种极窄窗口仍然向上游发起调用。
 	if latest, latestErr := s.repo.Task(task.ID); latestErr == nil && latest.Status == model.TaskStatusCancelled {
@@ -284,6 +284,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 		return terminal.markPreparationFailure(task, "计费准备失败", err, uncertain, "计费准备失败，上游请求未发出")
 	}
 	routeResult, stateErr := s.routeExecutor().execute(ctx, task, routeAttempt)
+	defer cleanupGeneratedMediaTempFiles(routeResult.result)
 	if stateErr != nil {
 		return stateErr
 	}

@@ -22,6 +22,15 @@ func (r *Repository) DeleteDirectUploadSession(id string) error {
 	return r.db.Delete(&model.DirectUploadSession{}, "id = ?", id).Error
 }
 
+func (r *Repository) MarkDirectUploadSessionFinalized(id string) error {
+	if id == "" || !hasTableCached(r.db, &model.DirectUploadSession{}) {
+		return nil
+	}
+	return r.db.Model(&model.DirectUploadSession{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"multipart": false, "s3_upload_id": ""}).Error
+}
+
 func (r *Repository) DirectUploadSessionForUser(userID, id string) (*model.DirectUploadSession, error) {
 	if userID == "" || id == "" || !hasTableCached(r.db, &model.DirectUploadSession{}) {
 		return nil, gorm.ErrRecordNotFound

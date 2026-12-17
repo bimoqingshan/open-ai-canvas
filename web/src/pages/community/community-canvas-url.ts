@@ -15,3 +15,12 @@ export function communityCanvasProcessUrl(canvasUrl: string, workId: string, ori
     if (embed) params.set("embed", "1");
     return `/share/canvas/${encodeURIComponent(token)}?${params}`;
 }
+
+export function safeCommunityCanvasProcessUrl(canvasUrl: string | undefined | null, workId: string, origin: string, embed = false): string | null {
+    if (!canvasUrl) return null;
+    try {
+        return communityCanvasProcessUrl(canvasUrl, workId, origin, embed);
+    } catch {
+        return null;
+    }
+}

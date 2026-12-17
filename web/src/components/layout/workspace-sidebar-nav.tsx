@@ -15,6 +15,7 @@ import {
     Palette,
     PenTool,
     Plus,
+    Settings2,
     ShoppingBag,
     Sparkles,
     TerminalSquare,
@@ -116,13 +117,32 @@ function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boo
     return { groups, footer: [] };
 }
 
-const navigationIcons = { PenTool, Images, PanelsTopLeft, Clapperboard, Users, ShoppingBag, Image: ImageIcon, Video, LibraryBig, Blocks, History: HistoryIcon, GraduationCap, TvMinimalPlay, Trophy, MessageCircle };
+const navigationIcons = {
+    PenTool,
+    Images,
+    PanelsTopLeft,
+    Clapperboard,
+    Users,
+    ShoppingBag,
+    Image: ImageIcon,
+    Video,
+    LibraryBig,
+    Blocks,
+    History: HistoryIcon,
+    GraduationCap,
+    TvMinimalPlay,
+    Trophy,
+    MessageCircle,
+    Sparkles,
+    Settings2,
+};
+const managedBuiltInNavigationIds = new Set(["learning", "community-works", "challenges"]);
 function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: NavigationMenuItem[]): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
     const grouped = new Map<string, { order: number; entries: Array<{ order: number; item: WorkspaceNavItem }> }>();
     const contactMenu = configured.find((menu) => menu.id === "contact-us");
 
     for (const menu of configured) {
-        if (menu.id === "contact-us") continue;
+        if (menu.id === "contact-us" || menu.id === "guide") continue;
         const group = grouped.get(menu.groupTitle) || { order: menu.groupOrder, entries: [] };
         group.order = Math.min(group.order, menu.groupOrder);
         group.entries.push({
@@ -137,16 +157,22 @@ function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: Navi
         grouped.set(menu.groupTitle, group);
     }
 
-    const customGroups = [...grouped.entries()]
+    const dynamicGroups = [...grouped.entries()]
         .sort((left, right) => left[1].order - right[1].order || left[0].localeCompare(right[0]))
         .map(([heading, group]) => ({ heading, items: group.entries.sort((left, right) => left.order - right.order).map((entry) => entry.item) }))
         .filter((group) => group.items.length > 0);
-    const customOnlyGroups = customGroups.map((group) => ({ ...group, items: group.items.filter((item) => !["guide", "learning", "community-works", "challenges"].includes(item.id)) })).filter((group) => group.items.length > 0);
-    const merged = [...groups];
-    for (const group of customOnlyGroups) {
+    // 深拷贝每个分组的 items 数组避免在 useMemo 内原地 push 导致重复渲染；
+    // 同时移除硬编码的受管内置 Linghua 项，完全由后端公开菜单控制其显隐、改名、图标与分组顺序。
+    const merged: WorkspaceNavGroup[] = groups
+        .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => !managedBuiltInNavigationIds.has(item.id)),
+        }))
+        .filter((group) => group.items.length > 0);
+    for (const group of dynamicGroups) {
         const existing = merged.find((item) => item.heading === group.heading);
-        if (existing) existing.items.push(...group.items);
-        else merged.push(group);
+        if (existing) existing.items = [...existing.items, ...group.items];
+        else merged.push({ heading: group.heading, items: [...group.items] });
     }
     return {
         groups: merged,
@@ -432,7 +458,7 @@ function NavGroup({
     collapsed: boolean;
     mobile: boolean;
 }) {
-    const hasActive = group.items.some((item) => item.id === activeId || (item.id === "settings" && activeId.startsWith("settings:")));
+    const hasActive = group.items.some((item) => item.id === activeId || (item.id === "settings" && activeId.startsWith("settings:")) || Boolean(item.children?.some((child) => child.id === activeId)));
     const [isOpen, setIsOpen] = useState(true);
 
     // 激活项所在分组自动展开，保证当前位置可见。
@@ -479,7 +505,8 @@ export function workspaceNavActiveId(pathname: string, section?: string | null) 
 }
 
 function configuredNavigationActiveID(groups: WorkspaceNavGroup[], pathname: string) {
-    const matches = groups.flatMap((group) => group.items).filter((item) => item.to && (item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(`${item.to}/`)));
+    const flatItems = groups.flatMap((group) => group.items.flatMap((item) => (item.children?.length ? [item, ...item.children] : [item])));
+    const matches = flatItems.filter((item) => item.to && (item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(`${item.to}/`)));
     return matches.sort((left, right) => (right.to?.length || 0) - (left.to?.length || 0))[0]?.id;
 }
 
@@ -567,12 +594,21 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
     return (
         <div className={cn("app-workspace-sidebar-nav flex h-full shrink-0 flex-col", collapsed && "is-collapsed")}>
             <WorkspaceSwitcher collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} onExpand={onExpand} onCollapse={onCollapse} />
-            <Link to="/projects/new" onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("create.home.newProject")} title={collapsed ? t("create.home.newProject") : undefined}>
-                <span className="app-workspace-sidebar-create-icon" aria-hidden>
-                    <Plus />
-                </span>
-                {!collapsed ? <span>{t("create.home.newProject")}</span> : null}
-            </Link>
+            {!teamId && features.shortDramaEnabled ? (
+                <Link to="/projects/new" onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("create.home.newProject")} title={collapsed ? t("create.home.newProject") : undefined}>
+                    <span className="app-workspace-sidebar-create-icon" aria-hidden>
+                        <Plus />
+                    </span>
+                    {!collapsed ? <span>{t("create.home.newProject")}</span> : null}
+                </Link>
+            ) : teamId ? (
+                <Link to={`${base}/canvas`} onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("nav.sidebar.canvas")} title={collapsed ? t("nav.sidebar.canvas") : undefined}>
+                    <span className="app-workspace-sidebar-create-icon" aria-hidden>
+                        <Plus />
+                    </span>
+                    {!collapsed ? <span>{t("nav.sidebar.canvas")}</span> : null}
+                </Link>
+            ) : null}
 
             <LayoutGroup id="workspace-sidebar-nav">
                 <div

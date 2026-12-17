@@ -5,7 +5,7 @@ import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { communityCanvasProcessUrl, publicCanvasShareToken } from "@/pages/community/community-canvas-url";
+import { publicCanvasShareToken, safeCommunityCanvasProcessUrl } from "@/pages/community/community-canvas-url";
 import { getPublicCanvasShare } from "@/services/api/canvas-share";
 import type { PublicCommunityWork } from "@/services/api/community";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -52,57 +52,63 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
         }
     };
 
-    let previewUrl = "";
-    if (work?.canvasUrl) {
-        try {
-            previewUrl = communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin, true);
-        } catch {
-            previewUrl = "";
-        }
-    }
+    const previewUrl = work ? safeCommunityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin, true) || "" : "";
 
     return (
         <AppModal open={Boolean(work)} onCancel={closePreview} footer={null} closable={false} width="100vw" rootClassName="community-canvas-modal" flush>
-            {work && previewUrl ? (
+            {work ? (
                 <div className="community-canvas-modal__shell">
                     <div className="community-canvas-modal__bar">
                         <div>
                             <span>{t("create.home.readOnly")}</span>
                             <strong>{work.title}</strong>
                         </div>
-                        <div className="community-canvas-modal__view-switch" role="group" aria-label={t("create.home.processView")}>
-                            <button
-                                type="button"
-                                className={previewView === "canvas" ? "is-active" : ""}
-                                aria-label={t("create.home.canvasView")}
-                                aria-pressed={previewView === "canvas"}
-                                title={t("create.home.canvasView")}
-                                onClick={() => changePreviewView("canvas")}
-                            >
-                                <Workflow aria-hidden="true" />
-                            </button>
-                            <button
-                                type="button"
-                                className={previewView === "assets" ? "is-active" : ""}
-                                aria-label={t("create.home.assetsView")}
-                                aria-pressed={previewView === "assets"}
-                                title={t("create.home.assetsView")}
-                                onClick={() => changePreviewView("assets")}
-                            >
-                                <FolderTree aria-hidden="true" />
-                            </button>
-                        </div>
+                        {previewUrl ? (
+                            <div className="community-canvas-modal__view-switch" role="group" aria-label={t("create.home.processView")}>
+                                <button
+                                    type="button"
+                                    className={previewView === "canvas" ? "is-active" : ""}
+                                    aria-label={t("create.home.canvasView")}
+                                    aria-pressed={previewView === "canvas"}
+                                    title={t("create.home.canvasView")}
+                                    onClick={() => changePreviewView("canvas")}
+                                >
+                                    <Workflow aria-hidden="true" />
+                                </button>
+                                <button
+                                    type="button"
+                                    className={previewView === "assets" ? "is-active" : ""}
+                                    aria-label={t("create.home.assetsView")}
+                                    aria-pressed={previewView === "assets"}
+                                    title={t("create.home.assetsView")}
+                                    onClick={() => changePreviewView("assets")}
+                                >
+                                    <FolderTree aria-hidden="true" />
+                                </button>
+                            </div>
+                        ) : null}
                         <div className="community-canvas-modal__actions">
-                            <span>{t("create.home.createPrompt")}</span>
-                            <Button type="primary" className="community-canvas-modal__copy-button" size="small" icon={<Copy className="size-3.5" />} loading={copying} onClick={() => void copyProject()}>
-                                {t("create.home.copyProject")}
-                            </Button>
+                            {previewUrl ? (
+                                <>
+                                    <span>{t("create.home.createPrompt")}</span>
+                                    <Button type="primary" className="community-canvas-modal__copy-button" size="small" icon={<Copy className="size-3.5" />} loading={copying} onClick={() => void copyProject()}>
+                                        {t("create.home.copyProject")}
+                                    </Button>
+                                </>
+                            ) : null}
                             <button type="button" aria-label={t("create.home.closeProcess")} onClick={closePreview}>
                                 <X aria-hidden="true" />
                             </button>
                         </div>
                     </div>
-                    <iframe ref={iframeRef} title={`${t("create.home.viewProcess")}: ${work.title}`} src={previewUrl} onLoad={() => sendPreviewView(previewView)} />
+                    {previewUrl ? (
+                        <iframe ref={iframeRef} title={`${t("create.home.viewProcess")}: ${work.title}`} src={previewUrl} onLoad={() => sendPreviewView(previewView)} />
+                    ) : (
+                        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-sm text-foreground/65">
+                            <p>公开画布地址无效或域名不匹配，暂无法预览制作过程。</p>
+                            <Button onClick={closePreview}>{t("create.home.closeProcess")}</Button>
+                        </div>
+                    )}
                 </div>
             ) : null}
         </AppModal>

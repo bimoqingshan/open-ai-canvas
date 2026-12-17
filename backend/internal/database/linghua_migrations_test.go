@@ -40,7 +40,8 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != 8 || status.LinghuaExpected != 8 {
+	expectedLinghua := int64(len(linghuaSchemaMigrations))
+	if !status.Ready || status.Current != CurrentSchemaVersion || status.LinghuaCurrent != expectedLinghua || status.LinghuaExpected != expectedLinghua {
 		t.Fatalf("unexpected schema status: %#v", status)
 	}
 	for _, table := range []string{
@@ -63,10 +64,16 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 	for _, indexName := range []string{
 		"idx_linghua_community_works_public_feed",
 		"idx_linghua_community_works_user_canvas_status",
+		"idx_linghua_community_works_video_resource",
+		"idx_linghua_community_works_cover_resource",
+		"idx_linghua_community_works_status_position",
 	} {
 		if !db.Migrator().HasIndex(&model.CommunityWork{}, indexName) {
 			t.Errorf("missing Linghua composite index %s", indexName)
 		}
+	}
+	if !db.Migrator().HasIndex(&model.CreatorChallenge{}, "idx_linghua_creator_challenges_poster_resource") {
+		t.Errorf("missing Linghua index idx_linghua_creator_challenges_poster_resource")
 	}
 	if db.Migrator().HasTable("community_works") || db.Migrator().HasTable("navigation_menu_items") {
 		t.Fatal("created a table without the Linghua prefix")
@@ -175,5 +182,11 @@ func TestLinghuaMigrationMovesUnreleasedTablesAndKeepsOnlyLinghuaMenuItems(t *te
 	var remaining int64
 	if err := db.Model(&schemaMigration{}).Where("version IN ?", []int64{111, 112}).Count(&remaining).Error; err != nil || remaining != 0 {
 		t.Fatalf("legacy extension entries remain in upstream ledger: count=%d err=%v", remaining, err)
+	}
+}
+
+func TestLinghuaMigrationLockAlignsWithPostgresBackupLock(t *testing.T) {
+	if linghuaSchemaMigrationLockID != postgresSchemaMigrationLockID {
+		t.Fatalf("linghuaSchemaMigrationLockID=%d, want %d (must match postgresSchemaMigrationLockID and pg_dump backup lock)", linghuaSchemaMigrationLockID, postgresSchemaMigrationLockID)
 	}
 }

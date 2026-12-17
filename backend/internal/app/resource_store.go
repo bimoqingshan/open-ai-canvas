@@ -123,8 +123,21 @@ func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, 
 		return nil, err
 	}
 	kind = uploadedResourceKind(mimeType)
-	if strings.TrimSpace(purpose) == UploadPurposeCommunityWorkVideo && kind != "video" {
-		return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
+	if strings.TrimSpace(purpose) == UploadPurposeCommunityWorkVideo {
+		if kind != "video" {
+			return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
+		}
+		if probed, ok := probeLocalCommunityVideoDurationMs(file, size); ok {
+			if probed < communityWorkMinVideoDurationMs {
+				return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
+			}
+			durationMs = probed
+		} else if durationMs < communityWorkMinVideoDurationMs {
+			return nil, BadAuthRequest("社区作品视频时长不能少于 30 秒")
+		}
+		if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+			return nil, seekErr
+		}
 	}
 	if existing != nil {
 		if reservationID != "" {
@@ -132,7 +145,7 @@ func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, 
 				return nil, err
 			}
 		}
-		return s.retryStoredResource(userID, existing, kind, mimeType, size, file)
+		return s.retryStoredResourceWithPurpose(userID, existing, purpose, kind, mimeType, size, file)
 	}
 	if reservationID != "" {
 		resource, _, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, reservationID)
@@ -438,6 +451,10 @@ func (s *Service) storeResourceObject(resource *model.Resource, fileName string,
 }
 
 func (s *Service) retryStoredResource(userID string, resource *model.Resource, kind string, mimeType string, size int64, body io.Reader) (*model.Resource, error) {
+	return s.retryStoredResourceWithPurpose(userID, resource, UploadPurposeResource, kind, mimeType, size, body)
+}
+
+func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.Resource, purpose string, kind string, mimeType string, size int64, body io.Reader) (*model.Resource, error) {
 	if resource == nil {
 		return nil, errors.New("资源不存在")
 	}
@@ -468,7 +485,7 @@ func (s *Service) retryStoredResource(userID string, resource *model.Resource, k
 	resource.Status = model.ResourceStatusPending
 	resource.Error = ""
 	resource.UpdatedAt = time.Now()
-	day, err := s.reserveRetryUploadQuota(userID, size)
+	day, err := s.reserveRetryUploadQuotaWithPurpose(userID, size, purpose)
 	if err != nil {
 		resource.Status = model.ResourceStatusFailed
 		resource.Error = err.Error()
@@ -494,16 +511,38 @@ func (s *Service) retryStoredResource(userID string, resource *model.Resource, k
 	resource.ETag = etag
 	if err := s.saveResourceWithinStorageLimit(resource, ""); err != nil {
 		s.releaseRetryUploadQuota(userID, day, size)
+		cleanupErr := s.deleteStoredResourceObject(userID, resource)
 		resource.Status = model.ResourceStatusFailed
-		resource.Error = "保存资源重试就绪状态失败"
+		if cleanupErr != nil {
+			resource.Error = fmt.Sprintf("保存资源重试就绪状态失败，物理对象清理失败：%v", cleanupErr)
+		} else {
+			resource.Error = "保存资源重试就绪状态失败"
+		}
 		if saveErr := s.repo.SaveResource(resource); saveErr != nil {
-			return nil, errors.Join(err, fmt.Errorf("记录资源重试失败状态失败：%w", saveErr))
+			return nil, errors.Join(err, cleanupErr, fmt.Errorf("记录资源重试失败状态失败：%w", saveErr))
+		}
+		if cleanupErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("清理已上传重试资源对象失败：%w", cleanupErr))
 		}
 		return nil, fmt.Errorf("保存资源重试就绪状态失败：%w", err)
 	}
 	s.recordActivity(userID, "resource", 1)
 	s.maybeStartPlaybackTranscode(resource)
 	return resource, nil
+}
+
+func probeLocalCommunityVideoDurationMs(file io.ReadSeeker, size int64) (int64, bool) {
+	if ra, ok := file.(io.ReaderAt); ok {
+		if durationMs, parsed := probeMP4DurationMs(ra, size); parsed {
+			return durationMs, true
+		}
+	}
+	if osFile, ok := file.(*os.File); ok && mediaProbeAvailable() {
+		if info, err := probeMediaFile(context.Background(), osFile.Name()); err == nil && info.DurationMs > 0 {
+			return info.DurationMs, true
+		}
+	}
+	return 0, false
 }
 
 func validateResourceUploadIdentity(resource *model.Resource, kind, mimeType string, size int64) error {

@@ -2,7 +2,9 @@ package repository
 
 import (
 	"errors"
+	"sort"
 	"strings"
+	"time"
 
 	"yingce/backend/internal/model"
 
@@ -25,6 +27,24 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 		resourceIDs = append(resourceIDs, resource.ID)
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		userSet := make(map[string]struct{}, len(resources))
+		for _, resource := range resources {
+			if strings.TrimSpace(resource.UserID) != "" {
+				userSet[resource.UserID] = struct{}{}
+			}
+		}
+		sortedUsers := make([]string, 0, len(userSet))
+		for uid := range userSet {
+			sortedUsers = append(sortedUsers, uid)
+		}
+		sort.Strings(sortedUsers)
+		if tx.Dialector.Name() == "postgres" {
+			for _, uid := range sortedUsers {
+				if err := lockUploadStorage(tx, uid); err != nil {
+					return err
+				}
+			}
+		}
 		var current []model.Resource
 		query := tx.Where("id IN ?", resourceIDs).Order("id")
 		if r.Dialect() == "postgres" {
@@ -36,99 +56,8 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 		if len(current) != len(resources) {
 			return ErrResourceCleanupSetChanged
 		}
-		if err := New(tx).requireNoTaskResourceReferences(current); err != nil {
+		if err := requireNoDeleteResourceReferences(tx, current, resourceIDs, true, ErrResourceCleanupStillReferenced); err != nil {
 			return err
-		}
-		// The service performs exact JSON parsing before entering this transaction.
-		// This conservative second check closes the common race where an Asset or
-		// canvas is attached after that snapshot but before Resource deletion.
-		documentsByUser := map[string][]string{}
-		for _, resource := range current {
-			if _, loaded := documentsByUser[resource.UserID]; loaded {
-				continue
-			}
-			var assetDocuments []string
-			if err := tx.Model(&model.Asset{}).Where("user_id = ?", resource.UserID).Pluck("payload_json", &assetDocuments).Error; err != nil {
-				return err
-			}
-			var canvasDocuments []string
-			if err := tx.Model(&model.CanvasProject{}).Where("user_id = ?", resource.UserID).Pluck("payload_json", &canvasDocuments).Error; err != nil {
-				return err
-			}
-			var feedbackDocuments []string
-			if err := tx.Model(&model.UserFeedback{}).Where("user_id = ?", resource.UserID).Pluck("attachments", &feedbackDocuments).Error; err != nil {
-				return err
-			}
-			documentsByUser[resource.UserID] = append(append(assetDocuments, canvasDocuments...), feedbackDocuments...)
-		}
-		for _, resource := range current {
-			storageKey := "resource:" + resource.ID + `"`
-			fileURL := "/api/resources/" + resource.ID + "/"
-			for _, document := range documentsByUser[resource.UserID] {
-				if strings.Contains(document, storageKey) || strings.Contains(document, fileURL) {
-					return ErrResourceCleanupStillReferenced
-				}
-			}
-		}
-		logReferences, err := New(tx).APICallLogResourceReferences("", resourceIDs)
-		if err != nil {
-			return err
-		}
-		if len(logReferences) > 0 {
-			return ErrResourceCleanupStillReferenced
-		}
-		for _, check := range []struct {
-			model any
-			query string
-		}{
-			{&model.Announcement{}, "image_resource_id IN ?"},
-			{&model.AnnouncementImageDraft{}, "resource_id IN ?"},
-			{&model.AssetRepresentation{}, "resource_id IN ?"},
-			{&model.CreationConversationResource{}, "resource_id IN ?"},
-			{&model.VoiceProfile{}, "sample_resource_id IN ?"},
-			{&model.ShotArtifact{}, "resource_id IN ?"},
-			// 短剧表直接持有参考图、段视频、尾帧、成片与历史版本，不出现在任何 JSON 文档里。
-			{&model.DramaCast{}, "image_resource_id IN ?"},
-			{&model.DramaSegment{}, "video_resource_id IN ?"},
-			{&model.DramaSegment{}, "tail_frame_resource_id IN ?"},
-			{&model.DramaEpisode{}, "final_resource_id IN ?"},
-			{&model.DramaTake{}, "resource_id IN ?"},
-		} {
-			var count int64
-			if err := tx.Model(check.model).Where(check.query, resourceIDs).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return ErrResourceCleanupStillReferenced
-			}
-		}
-		txRepo := New(tx)
-		linghuaProtected, err := txRepo.ProtectedLinghuaResourceIDs(resourceIDs)
-		if err != nil {
-			return err
-		}
-		if len(linghuaProtected) > 0 {
-			return ErrResourceCleanupStillReferenced
-		}
-		discoverProtected, err := txRepo.DiscoverProtectedResourceIDs()
-		if err != nil {
-			return err
-		}
-		for _, id := range resourceIDs {
-			if _, ok := discoverProtected[id]; ok {
-				return ErrResourceCleanupStillReferenced
-			}
-		}
-		if hasTableCached(tx, &model.OfficialAssetRecommendation{}) && hasTableCached(tx, &model.OfficialAsset{}) {
-			officialProtected, err := txRepo.OfficialRecommendationResourceIDs()
-			if err != nil {
-				return err
-			}
-			for _, id := range resourceIDs {
-				if _, ok := officialProtected[id]; ok {
-					return ErrResourceCleanupStillReferenced
-				}
-			}
 		}
 		if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.ArkPrivateAssetBinding{}).Error; err != nil {
 			return err
@@ -147,4 +76,309 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 		}
 		return nil
 	})
+}
+
+func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, resourceIDs []string, includeAnnouncementDrafts bool, stillReferencedErr error) error {
+	txRepo := New(tx)
+	if err := txRepo.requireNoTaskResourceReferences(current); err != nil {
+		if errors.Is(err, ErrResourceCleanupStillReferenced) {
+			return stillReferencedErr
+		}
+		return err
+	}
+	// The service performs exact JSON parsing before entering this transaction.
+	// This conservative second check closes the common race where an Asset,
+	// canvas, feedback attachment, or ecommerce agent artifact is attached after
+	// that snapshot but before Resource deletion.
+	documentsByUser := map[string][]string{}
+	for _, resource := range current {
+		if _, loaded := documentsByUser[resource.UserID]; loaded {
+			continue
+		}
+		var docs []string
+		var assetDocuments []string
+		if err := tx.Model(&model.Asset{}).Where("user_id = ?", resource.UserID).Pluck("payload_json", &assetDocuments).Error; err != nil {
+			return err
+		}
+		docs = append(docs, assetDocuments...)
+		var canvasDocuments []string
+		if err := tx.Model(&model.CanvasProject{}).Where("user_id = ?", resource.UserID).Pluck("payload_json", &canvasDocuments).Error; err != nil {
+			return err
+		}
+		docs = append(docs, canvasDocuments...)
+		if hasTableCached(tx, &model.UserFeedback{}) {
+			var feedbackDocuments []string
+			if err := tx.Model(&model.UserFeedback{}).Where("user_id = ?", resource.UserID).Pluck("attachments", &feedbackDocuments).Error; err != nil {
+				return err
+			}
+			docs = append(docs, feedbackDocuments...)
+		}
+		if hasTableCached(tx, &model.EcommerceAgentRun{}) {
+			var agentRuns []model.EcommerceAgentRun
+			if err := tx.Select("canvas_json").Where("user_id = ?", resource.UserID).Find(&agentRuns).Error; err != nil {
+				return err
+			}
+			for _, run := range agentRuns {
+				if raw := strings.TrimSpace(run.CanvasJSON); raw != "" && raw != "{}" {
+					docs = append(docs, raw)
+				}
+			}
+		}
+		if hasTableCached(tx, &model.EcommerceAgentPage{}) && hasTableCached(tx, &model.EcommerceAgentRun{}) {
+			var pageURLs []string
+			if err := tx.Table("ecommerce_agent_pages").
+				Joins("JOIN ecommerce_agent_runs ON ecommerce_agent_runs.id = ecommerce_agent_pages.run_id").
+				Where("ecommerce_agent_runs.user_id = ? AND ecommerce_agent_pages.url <> ?", resource.UserID, "").
+				Pluck("ecommerce_agent_pages.url", &pageURLs).Error; err != nil {
+				return err
+			}
+			docs = append(docs, pageURLs...)
+		}
+		if hasTableCached(tx, &model.EcommerceAgentCanvasVersion{}) {
+			var versions []model.EcommerceAgentCanvasVersion
+			if err := tx.Select("canvas_json").Where("user_id = ?", resource.UserID).Find(&versions).Error; err != nil {
+				return err
+			}
+			for _, version := range versions {
+				if raw := strings.TrimSpace(version.CanvasJSON); raw != "" && raw != "{}" {
+					docs = append(docs, raw)
+				}
+			}
+		}
+		documentsByUser[resource.UserID] = docs
+	}
+	for _, resource := range current {
+		bareStorageKey := "resource:" + resource.ID
+		storageKey := bareStorageKey + `"`
+		fileURL := "/api/resources/" + resource.ID + "/"
+		teamFileURL := "/workspace/resources/" + resource.ID + "/"
+		for _, document := range documentsByUser[resource.UserID] {
+			if document == bareStorageKey || strings.Contains(document, storageKey) || strings.Contains(document, fileURL) || strings.Contains(document, teamFileURL) {
+				return stillReferencedErr
+			}
+		}
+	}
+	userIDs := make([]string, 0, len(documentsByUser))
+	for userID := range documentsByUser {
+		if strings.TrimSpace(userID) != "" {
+			userIDs = append(userIDs, userID)
+		}
+	}
+	logReferences, err := txRepo.APICallLogResourceReferencesForUsers(userIDs, resourceIDs)
+	if err != nil {
+		return err
+	}
+	if len(logReferences) > 0 {
+		return stillReferencedErr
+	}
+	checks := []struct {
+		model any
+		query string
+	}{
+		{&model.Announcement{}, "image_resource_id IN ?"},
+		{&model.AssetRepresentation{}, "resource_id IN ?"},
+		{&model.CreationConversationResource{}, "resource_id IN ?"},
+		{&model.VoiceProfile{}, "sample_resource_id IN ?"},
+		{&model.ShotArtifact{}, "resource_id IN ?"},
+		{&model.CanvasSnapshotResource{}, "resource_id IN ?"},
+	}
+	if includeAnnouncementDrafts {
+		checks = append(checks, struct {
+			model any
+			query string
+		}{&model.AnnouncementImageDraft{}, "resource_id IN ?"})
+	}
+	for _, check := range checks {
+		if !hasTableCached(tx, check.model) {
+			continue
+		}
+		var count int64
+		if err := tx.Model(check.model).Where(check.query, resourceIDs).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return stillReferencedErr
+		}
+	}
+	if hasTableCached(tx, &model.CloudAgentResourceLease{}) {
+		var leaseCount int64
+		if err := tx.Model(&model.CloudAgentResourceLease{}).
+			Where("resource_id IN ? AND expires_at > ?", resourceIDs, time.Now()).
+			Count(&leaseCount).Error; err != nil {
+			return err
+		}
+		if leaseCount > 0 {
+			return stillReferencedErr
+		}
+	}
+	if err := requireNoDramaDeleteResourceReferences(tx, userIDs, resourceIDs, stillReferencedErr); err != nil {
+		return err
+	}
+	linghuaProtected, err := txRepo.ProtectedLinghuaResourceIDs(resourceIDs)
+	if err != nil {
+		return err
+	}
+	if len(linghuaProtected) > 0 {
+		return stillReferencedErr
+	}
+	discoverProtected, err := txRepo.DiscoverProtectedResourceIDs()
+	if err != nil {
+		return err
+	}
+	for _, id := range resourceIDs {
+		if _, ok := discoverProtected[id]; ok {
+			return stillReferencedErr
+		}
+	}
+	if hasTableCached(tx, &model.OfficialAssetRecommendation{}) && hasTableCached(tx, &model.OfficialAsset{}) {
+		officialProtected, err := txRepo.OfficialRecommendationResourceIDs()
+		if err != nil {
+			return err
+		}
+		for _, id := range resourceIDs {
+			if _, ok := officialProtected[id]; ok {
+				return stillReferencedErr
+			}
+		}
+	}
+	return nil
+}
+
+// requireNoDramaDeleteResourceReferences checks the drama tables scoped by the
+// affected owners' indexed project_id values whenever drama/project ownership
+// rows exist, skipping unindexed full scans for users without any drama project
+// while falling back safely if standalone drama rows exist without parent rows.
+func requireNoDramaDeleteResourceReferences(tx *gorm.DB, userIDs []string, resourceIDs []string, stillReferencedErr error) error {
+	if len(resourceIDs) == 0 {
+		return nil
+	}
+	hasProductionTable := hasTableCached(tx, &model.DramaProduction{})
+	hasProjectTable := hasTableCached(tx, &model.Project{})
+	if (hasProductionTable || hasProjectTable) && len(userIDs) > 0 {
+		var anyParent int64
+		if hasProductionTable {
+			var probe int
+			if err := tx.Model(&model.DramaProduction{}).Select("1").Limit(1).Scan(&probe).Error; err != nil {
+				return err
+			}
+			if probe == 1 {
+				anyParent = 1
+			}
+		}
+		if anyParent == 0 && hasProjectTable {
+			var probe int
+			if err := tx.Model(&model.Project{}).Select("1").Limit(1).Scan(&probe).Error; err != nil {
+				return err
+			}
+			if probe == 1 {
+				anyParent = 1
+			}
+		}
+		if anyParent > 0 {
+			seenProjects := map[string]struct{}{}
+			var projectIDs []string
+			appendIDs := func(ids []string) {
+				for _, id := range ids {
+					if id == "" {
+						continue
+					}
+					if _, ok := seenProjects[id]; !ok {
+						seenProjects[id] = struct{}{}
+						projectIDs = append(projectIDs, id)
+					}
+				}
+			}
+			if hasProductionTable {
+				var ids []string
+				if err := tx.Model(&model.DramaProduction{}).Where("user_id IN ?", userIDs).Pluck("project_id", &ids).Error; err != nil {
+					return err
+				}
+				appendIDs(ids)
+			}
+			if hasProjectTable {
+				var ids []string
+				if err := tx.Model(&model.Project{}).Where("user_id IN ?", userIDs).Pluck("id", &ids).Error; err != nil {
+					return err
+				}
+				appendIDs(ids)
+			}
+			if len(projectIDs) == 0 {
+				return nil
+			}
+			const projectChunkSize = 500
+			for start := 0; start < len(projectIDs); start += projectChunkSize {
+				end := min(start+projectChunkSize, len(projectIDs))
+				chunk := projectIDs[start:end]
+				if hasTableCached(tx, &model.DramaCast{}) {
+					var count int64
+					if err := tx.Model(&model.DramaCast{}).
+						Where("project_id IN ? AND (image_resource_id IN ? OR voice_sample_resource_id IN ?)", chunk, resourceIDs, resourceIDs).
+						Count(&count).Error; err != nil {
+						return err
+					}
+					if count > 0 {
+						return stillReferencedErr
+					}
+				}
+				if hasTableCached(tx, &model.DramaSegment{}) {
+					var count int64
+					if err := tx.Model(&model.DramaSegment{}).
+						Where("project_id IN ? AND (video_resource_id IN ? OR tail_frame_resource_id IN ?)", chunk, resourceIDs, resourceIDs).
+						Count(&count).Error; err != nil {
+						return err
+					}
+					if count > 0 {
+						return stillReferencedErr
+					}
+				}
+				if hasTableCached(tx, &model.DramaEpisode{}) {
+					var count int64
+					if err := tx.Model(&model.DramaEpisode{}).
+						Where("project_id IN ? AND final_resource_id IN ?", chunk, resourceIDs).
+						Count(&count).Error; err != nil {
+						return err
+					}
+					if count > 0 {
+						return stillReferencedErr
+					}
+				}
+				if hasTableCached(tx, &model.DramaTake{}) {
+					var count int64
+					if err := tx.Model(&model.DramaTake{}).
+						Where("project_id IN ? AND resource_id IN ?", chunk, resourceIDs).
+						Count(&count).Error; err != nil {
+						return err
+					}
+					if count > 0 {
+						return stillReferencedErr
+					}
+				}
+			}
+			return nil
+		}
+	}
+	fallbackChecks := []struct {
+		model any
+		query string
+	}{
+		{&model.DramaCast{}, "image_resource_id IN ?"},
+		{&model.DramaCast{}, "voice_sample_resource_id IN ?"},
+		{&model.DramaSegment{}, "video_resource_id IN ?"},
+		{&model.DramaSegment{}, "tail_frame_resource_id IN ?"},
+		{&model.DramaEpisode{}, "final_resource_id IN ?"},
+		{&model.DramaTake{}, "resource_id IN ?"},
+	}
+	for _, check := range fallbackChecks {
+		if !hasTableCached(tx, check.model) {
+			continue
+		}
+		var count int64
+		if err := tx.Model(check.model).Where(check.query, resourceIDs).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return stillReferencedErr
+		}
+	}
+	return nil
 }

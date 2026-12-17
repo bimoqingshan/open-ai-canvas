@@ -13,6 +13,37 @@ const APICallLogResourceReferenceKind = "请求生成内容"
 // Snapshot references are owned by the log, so normal log retention/deletion
 // releases them without retaining credentials or a second resource index.
 func (r *Repository) APICallLogResourceReferences(userID string, resourceIDs []string) ([]ResourceDirectReference, error) {
+	if userID != "" {
+		return r.APICallLogResourceReferencesForUsers([]string{userID}, resourceIDs)
+	}
+	return r.apiCallLogResourceReferences(nil, resourceIDs)
+}
+
+// APICallLogResourceReferencesForUsers scopes the lookup to the specified
+// owner user IDs so resource cleanup never scans every user's API call history.
+func (r *Repository) APICallLogResourceReferencesForUsers(userIDs []string, resourceIDs []string) ([]ResourceDirectReference, error) {
+	if len(resourceIDs) == 0 || len(userIDs) == 0 {
+		return []ResourceDirectReference{}, nil
+	}
+	uniqueUsers := make([]string, 0, len(userIDs))
+	seenUsers := make(map[string]struct{}, len(userIDs))
+	for _, userID := range userIDs {
+		if userID == "" {
+			continue
+		}
+		if _, exists := seenUsers[userID]; exists {
+			continue
+		}
+		seenUsers[userID] = struct{}{}
+		uniqueUsers = append(uniqueUsers, userID)
+	}
+	if len(uniqueUsers) == 0 {
+		return []ResourceDirectReference{}, nil
+	}
+	return r.apiCallLogResourceReferences(uniqueUsers, resourceIDs)
+}
+
+func (r *Repository) apiCallLogResourceReferences(userIDs []string, resourceIDs []string) ([]ResourceDirectReference, error) {
 	result := []ResourceDirectReference{}
 	if len(resourceIDs) == 0 {
 		return result, nil
@@ -23,8 +54,10 @@ func (r *Repository) APICallLogResourceReferences(userID string, resourceIDs []s
 	}
 	var logs []model.ApiCallLog
 	query := r.db.Select("id", "generation_content_json").Where("capability = ? AND request_kind = ? AND generation_content_json <> ''", "video", "create")
-	if userID != "" {
-		query = query.Where("user_id = ?", userID)
+	if len(userIDs) == 1 {
+		query = query.Where("user_id = ?", userIDs[0])
+	} else if len(userIDs) > 1 {
+		query = query.Where("user_id IN ?", userIDs)
 	}
 	err := query.FindInBatches(&logs, 100, func(_ *gorm.DB, _ int) error {
 		for _, log := range logs {

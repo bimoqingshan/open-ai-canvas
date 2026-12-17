@@ -263,6 +263,11 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (policy.Resource.ResourceUploadMB<<20)+(1<<20))
 		file, err := c.FormFile("file")
+		defer func() {
+			if c.Request.MultipartForm != nil {
+				_ = c.Request.MultipartForm.RemoveAll()
+			}
+		}()
 		if err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
@@ -672,21 +677,41 @@ func extractExternalBearerToken(c *gin.Context) string {
 }
 
 func currentExternalCLIActor(c *gin.Context, svc *service.Service, requiredScope string) (*model.User, *service.ExternalAccessTokenView, error) {
+	var user *model.User
+	var token *service.ExternalAccessTokenView
+	var err error
 	if rawToken := extractExternalBearerToken(c); rawToken != "" {
-		user, token, err := svc.AuthenticateExternalAccessToken(rawToken, c.ClientIP())
+		user, token, err = svc.AuthenticateExternalAccessToken(rawToken, c.ClientIP())
 		if err != nil {
 			return nil, nil, err
 		}
 		if requiredScope != "" && !token.HasScope(requiredScope) {
 			return nil, nil, service.Forbidden(fmt.Sprintf("当前接入密钥缺少 %s 权限，请在网页端重新创建包含该权限的密钥", requiredScope))
 		}
-		return user, token, nil
+	} else {
+		user, err = currentUser(c, svc)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	user, err := currentUser(c, svc)
-	if err != nil {
-		return nil, nil, err
+	if externalCLIRequiresWritableStorage(c.Request.Method, c.FullPath()) {
+		if writeErr := svc.RequireStorageWritable(user.ID); writeErr != nil {
+			return nil, nil, writeErr
+		}
 	}
-	return user, nil, nil
+	return user, token, nil
+}
+
+func externalCLIRequiresWritableStorage(method, fullPath string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodDelete:
+		return false
+	}
+	route := strings.TrimPrefix(fullPath, "/api")
+	if strings.HasSuffix(route, "/cancel") || strings.HasSuffix(route, "/pause") {
+		return false
+	}
+	return true
 }
 
 func externalBrandName(svc *service.Service) string {

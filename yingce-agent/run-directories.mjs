@@ -90,11 +90,21 @@ export class RunDirectories {
         // 重启后若存在上一实例留下的标记且已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
         const fromPreviousInstance = typeof marker.instanceId === "string" && marker.instanceId !== this.instanceId;
         if (!fromPreviousInstance && now - marker.createdAt < this.orphanTTL) continue;
-        if (!fromPreviousInstance && marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
+        if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
         if (marker.childPID && processAlive(marker.childPID)) continue;
         if (!this.active.has(path)) await rm(path, { recursive: true, force: true });
       } catch (error) {
-        if (!["ENOENT", "ELOOP"].includes(error.code) && !(error instanceof SyntaxError)) this.onError("Agent orphan directory was retained after cleanup failure", error);
+        if (error.code === "ENOENT" || error instanceof SyntaxError) {
+          // 进程在 mkdtemp 与写入标记之间崩溃时可能残留无标记/残缺标记目录，超期后按目录 mtime 兜底回收。
+          try {
+            const dirInfo = await lstat(path);
+            if (dirInfo.isDirectory() && !dirInfo.isSymbolicLink() && (!process.getuid || dirInfo.uid === process.getuid()) && now - dirInfo.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
+              await rm(path, { recursive: true, force: true });
+            }
+          } catch {}
+        } else if (error.code !== "ELOOP") {
+          this.onError("Agent orphan directory was retained after cleanup failure", error);
+        }
       } finally {
         await handle?.close();
       }

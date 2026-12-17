@@ -5,7 +5,7 @@ import type { CanvasTransferMode } from "../../src/services/api/canvas-transfer"
 
 const modes: CanvasTransferMode[] = [];
 let reason = "transfer_requires_portable";
-mock.module("../../src/services/user-data-sync", () => ({ saveRemoteUserDataNow: async () => {}, refreshCanvasAfterAgent: async () => {} }));
+mock.module("../../src/services/user-data-sync", () => ({ saveRemoteUserDataNow: async () => {}, refreshCanvasAfterAgent: async () => {}, acknowledgeImportedAssets: async () => {} }));
 mock.module("../../src/services/canvas-transfer-drawings", () => ({ prepareCanvasTransferDrawings: async () => [] }));
 mock.module("../../src/services/api/canvas-transfer", () => ({
     createCanvasTransferExport: async (_ids: string[], mode: CanvasTransferMode) => {

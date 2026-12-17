@@ -1,4 +1,4 @@
-import { http, compactApiParams, serializeApiParams } from "@/services/api/request";
+import { apiBaseURL, http, compactApiParams, serializeApiParams } from "@/services/api/request";
 
 export type CommunityWorkStatus = "pending" | "approved" | "rejected";
 
@@ -183,5 +183,6 @@ export function saveCreatorChallenge(payload: CreatorChallengeInput) {
 }
 
 export function communityAdminMediaUrl(id: string, kind: "cover" | "video") {
-    return `/api/admin/linghua/community/works/${encodeURIComponent(id)}/media/${kind}`;
+    const base = String(apiBaseURL || "/api").replace(/\/+$/, "");
+    return `${base}/admin/linghua/community/works/${encodeURIComponent(id)}/media/${kind}`;
 }

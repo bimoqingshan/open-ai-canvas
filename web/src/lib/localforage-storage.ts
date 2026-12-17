@@ -15,25 +15,44 @@ function browserStorageAvailable(): boolean {
     return typeof window.localStorage !== "undefined" || typeof window.indexedDB !== "undefined";
 }
 
+function isMissingGlobalDriverError(error: unknown): boolean {
+    return typeof globalThis.localStorage === "undefined" && typeof globalThis.indexedDB === "undefined" && error instanceof Error && error.message === "No available storage method found.";
+}
+
 export function localForageStorageForScope(scope?: string): StateStorage {
     const keyFor = (name: string) => scopedStorageKey(name, scope);
     return {
         getItem: async (name) => {
             if (!browserStorageAvailable()) return null;
             const session = captureUserSession(true);
-            const value = await localforage.getItem<string>(scopedStorageKey(name, scope ?? session.scope));
-            assertCurrentUserSession(session, true);
-            return value || null;
+            try {
+                const value = await localforage.getItem<string>(scopedStorageKey(name, scope ?? session.scope));
+                assertCurrentUserSession(session, true);
+                return value || null;
+            } catch (error) {
+                if (isMissingGlobalDriverError(error)) return null;
+                throw error;
+            }
         },
         setItem: async (name, value) => {
             if (!browserStorageAvailable()) return;
             if (isUserScopedPersistenceSuppressed()) return;
-            await localforage.setItem(keyFor(name), value);
+            try {
+                await localforage.setItem(keyFor(name), value);
+            } catch (error) {
+                if (isMissingGlobalDriverError(error)) return;
+                throw error;
+            }
         },
         removeItem: async (name) => {
             if (!browserStorageAvailable()) return;
             if (isUserScopedPersistenceSuppressed()) return;
-            await localforage.removeItem(keyFor(name));
+            try {
+                await localforage.removeItem(keyFor(name));
+            } catch (error) {
+                if (isMissingGlobalDriverError(error)) return;
+                throw error;
+            }
         },
     };
 }

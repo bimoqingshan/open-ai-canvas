@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -90,22 +91,41 @@ func finishProtocolResult(ctx context.Context, config providerConfig, mode strin
 		}
 		return output, err
 	}
+	if mode == "video" && len(references) > 1 {
+		references = references[:1]
+	}
 	items := make([]interface{}, 0, len(references))
+	cleanupTempItems := func() {
+		cleanupGeneratedMediaTempFiles(items)
+	}
 	for _, reference := range references {
-		var data []byte
-		var mimeType string
-		var err error
-		if mode == "video" {
-			data, mimeType, err = runVideoDownload(ctx, taskID, pollPolicy, func(ctx context.Context) ([]byte, string, error) {
-				return protocolMediaBytesOnce(ctx, config, reference)
+		var item map[string]interface{}
+		if mode == "video" && shouldStreamVideoDownloadToFile(ctx) && strings.TrimSpace(reference.DataURL) == "" && strings.TrimSpace(reference.URL) != "" {
+			tempPath, _, mimeType, err := runVideoDownloadToFile(ctx, taskID, pollPolicy, func(ctx context.Context) (string, int64, string, error) {
+				return protocolMediaToTempFileOnce(ctx, config, reference)
 			})
+			if err != nil {
+				cleanupTempItems()
+				return nil, err
+			}
+			item = map[string]interface{}{generatedMediaTempFileKey: newStagedGeneratedMediaFile(tempPath), "mimeType": mimeType}
 		} else {
-			data, mimeType, err = protocolMediaBytes(ctx, config, reference)
+			var data []byte
+			var mimeType string
+			var err error
+			if mode == "video" {
+				data, mimeType, err = runVideoDownload(ctx, taskID, pollPolicy, func(ctx context.Context) ([]byte, string, error) {
+					return protocolMediaBytesOnce(ctx, config, reference)
+				})
+			} else {
+				data, mimeType, err = protocolMediaBytes(ctx, config, reference)
+			}
+			if err != nil {
+				cleanupTempItems()
+				return nil, err
+			}
+			item = map[string]interface{}{"dataUrl": dataURL(mimeType, data), "mimeType": mimeType}
 		}
-		if err != nil {
-			return nil, err
-		}
-		item := map[string]interface{}{"dataUrl": dataURL(mimeType, data), "mimeType": mimeType}
 		if len(reference.Metadata) > 0 {
 			item["metadata"] = reference.Metadata
 		}
@@ -154,23 +174,63 @@ func finishProtocolAdapterResult(ctx context.Context, input canvasGenerationInpu
 	if err != nil {
 		return nil, err
 	}
-	download := func(ctx context.Context) ([]byte, string, error) {
-		return executeProtocolBinaryRequest(withProviderRequestKind(ctx, "download"), input.Config, spec)
-	}
 	var data []byte
 	var mimeType string
-	if input.Mode == "video" {
-		data, mimeType, err = runVideoDownload(ctx, taskID, pollPolicy, download)
+	if input.Mode == "video" && shouldStreamVideoDownloadToFile(ctx) {
+		downloadToFile := func(ctx context.Context) (string, int64, string, error) {
+			return executeProtocolBinaryRequestToFile(withProviderRequestKind(ctx, "download"), input.Config, spec)
+		}
+		tempPath, size, contentType, dlErr := runVideoDownloadToFile(ctx, taskID, pollPolicy, downloadToFile)
+		if dlErr != nil {
+			return nil, fmt.Errorf("声明式协议结果下载失败：%w", dlErr)
+		}
+		if size == 0 {
+			_ = os.Remove(tempPath)
+			return nil, errors.New("声明式协议结果下载返回空内容")
+		}
+		mimeType = strings.TrimSpace(strings.Split(contentType, ";")[0])
+		if mimeType == "application/json" || strings.HasSuffix(mimeType, "+json") {
+			if size > 16<<20 {
+				_ = os.Remove(tempPath)
+				return nil, errors.New("声明式协议结果清单体积过大")
+			}
+			manifestData, readErr := os.ReadFile(tempPath)
+			_ = os.Remove(tempPath)
+			if readErr != nil {
+				return nil, fmt.Errorf("读取声明式协议结果清单失败：%w", readErr)
+			}
+			data = manifestData
+		} else {
+			if mimeType == "" {
+				mimeType = "application/octet-stream"
+			}
+			output := map[string]interface{}{
+				"mode": "video",
+				"video": map[string]interface{}{
+					generatedMediaTempFileKey: newStagedGeneratedMediaFile(tempPath),
+					"mimeType":                mimeType,
+				},
+			}
+			attachProtocolUsage(output, input.Mode, result)
+			return output, nil
+		}
 	} else {
-		data, mimeType, err = download(ctx)
+		download := func(ctx context.Context) ([]byte, string, error) {
+			return executeProtocolBinaryRequest(withProviderRequestKind(ctx, "download"), input.Config, spec)
+		}
+		if input.Mode == "video" {
+			data, mimeType, err = runVideoDownload(ctx, taskID, pollPolicy, download)
+		} else {
+			data, mimeType, err = download(ctx)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("声明式协议结果下载失败：%w", err)
+		}
+		if len(data) == 0 {
+			return nil, errors.New("声明式协议结果下载返回空内容")
+		}
+		mimeType = strings.TrimSpace(strings.Split(mimeType, ";")[0])
 	}
-	if err != nil {
-		return nil, fmt.Errorf("声明式协议结果下载失败：%w", err)
-	}
-	if len(data) == 0 {
-		return nil, errors.New("声明式协议结果下载返回空内容")
-	}
-	mimeType = strings.TrimSpace(strings.Split(mimeType, ";")[0])
 	if mimeType == "application/json" || strings.HasSuffix(mimeType, "+json") {
 		state, parseErr := adapter.ParsePoll(ctx, protocol.PollContext{BaseURL: input.Config.BaseURL, Model: request.Model, Request: request, TaskID: taskID}, data)
 		if parseErr != nil {
@@ -329,6 +389,18 @@ func protocolMediaBytesOnce(ctx context.Context, config providerConfig, referenc
 	}
 	data, mimeType, err := getProviderExternalBinary(withProviderRequestKind(ctx, "download"), config, value)
 	return data, normalizedMediaMimeType(mimeType, data), err
+}
+
+func protocolMediaToTempFileOnce(ctx context.Context, config providerConfig, reference protocol.MediaReference) (string, int64, string, error) {
+	value := strings.TrimSpace(reference.URL)
+	if value == "" {
+		return "", 0, "", errors.New("声明式协议媒体结果地址为空")
+	}
+	value, err := resolveProtocolMediaURL(config.BaseURL, value)
+	if err != nil {
+		return "", 0, "", err
+	}
+	return getProviderExternalBinaryToFile(withProviderRequestKind(ctx, "download"), config, value)
 }
 
 func resolveProtocolMediaURL(baseURL, rawURL string) (string, error) {

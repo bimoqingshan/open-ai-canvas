@@ -189,8 +189,8 @@ func (s *Service) UpdateAssetFolder(userID string, folderID string, req UpdateAs
 }
 
 func (s *Service) DeleteAssetFolder(userID string, folderID string) error {
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	err := s.repo.DeleteAssetFolder(userID, strings.TrimSpace(folderID))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return BadAuthRequest("素材分类不存在")
@@ -206,8 +206,8 @@ func (s *Service) MoveUserAssetsToFolder(userID string, req MoveUserAssetsReques
 	if len(ids) > 200 {
 		return BadAuthRequest("一次最多移动 200 个素材")
 	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	folderID := strings.TrimSpace(req.FolderID)
 	if folderID != "" {
 		if _, err := s.repo.AssetFolderForUser(userID, folderID); err != nil {

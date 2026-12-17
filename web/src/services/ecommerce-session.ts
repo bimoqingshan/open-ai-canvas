@@ -13,25 +13,81 @@ export type EcommerceWorkspaceCheckpoint = {
     submittedDraft?: EcommerceDraft | null;
 };
 
+export type EcommerceWorkspaceMeta = {
+    sessionId: string;
+    projectId: string | null;
+    projectRevision: number;
+    planningTaskId?: string;
+    directionsTaskId?: string;
+    creationMode: "ai" | "direct";
+    autoGenerate: boolean;
+};
+
+export type EcommerceWorkspaceChangeEvent = {
+    source?: string;
+    reason: "write" | "clear" | "submission";
+};
+
+export type EcommerceWorkspaceListener = (event?: EcommerceWorkspaceChangeEvent) => void;
+
+export type WriteEcommerceWorkspaceOptions = {
+    source?: string;
+    debounceMs?: number;
+    skipClone?: boolean;
+};
+
+type PendingWorkspacePersist = {
+    timer: ReturnType<typeof setTimeout> | null;
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (reason?: unknown) => void;
+    version: number;
+};
+
 const WORKSPACE_KEY = "ecommerce-workspace";
 const ACTIVE_PROJECT_KEY = "ecommerce-active-project";
 const workspaces = new Map<string, EcommerceWorkspaceCheckpoint | null>();
 const workspaceVersions = new Map<string, number>();
 const workspaceWrites = new Map<string, Promise<void>>();
-const workspaceListeners = new Map<string, Set<() => void>>();
+const workspacePendingPersists = new Map<string, PendingWorkspacePersist>();
+const workspaceListeners = new Map<string, Set<EcommerceWorkspaceListener>>();
 const smallValues = new Map<string, string | null>();
 const unpersistedSmallValues = new Set<string>();
+const extraEcommerceCacheResetters = new Set<() => void>();
+
+export function registerEcommerceCacheReset(cleaner: () => void): void {
+    extraEcommerceCacheResetters.add(cleaner);
+}
 
 function copy<T>(value: T): T {
     return structuredClone(value);
+}
+
+function notifyWorkspaceListeners(scope: string, event: EcommerceWorkspaceChangeEvent): void {
+    workspaceListeners.get(scope)?.forEach((listener) => listener(event));
 }
 
 export function peekEcommerceWorkspace(scope: string): EcommerceWorkspaceCheckpoint | null {
     return copy(workspaces.get(scope) || null);
 }
 
-export function subscribeEcommerceWorkspace(scope: string, listener: () => void): () => void {
-    const listeners = workspaceListeners.get(scope) || new Set<() => void>();
+/** 零拷贝读取当前工作区元数据，用于订阅去重与状态比对，避免无谓 structuredClone。 */
+export function peekEcommerceWorkspaceMeta(scope: string): EcommerceWorkspaceMeta | null {
+    const current = workspaces.get(scope);
+    if (!current) return null;
+    return {
+        sessionId: current.sessionId,
+        projectId: current.project?.id ?? null,
+        projectRevision: current.project?.revision ?? 0,
+        planningTaskId: current.draft.planningTaskId,
+        directionsTaskId: current.draft.directionsTaskId,
+        creationMode: current.creationMode,
+        autoGenerate: current.autoGenerate,
+    };
+}
+
+export function subscribeEcommerceWorkspace(scope: string, listener: EcommerceWorkspaceListener): () => void {
+    const listeners = workspaceListeners.get(scope) || new Set<EcommerceWorkspaceListener>();
     listeners.add(listener);
     workspaceListeners.set(scope, listeners);
     return () => {
@@ -85,23 +141,104 @@ function queueWorkspaceWrite(scope: string, operation: () => Promise<unknown> | 
     return pending;
 }
 
-export function writeEcommerceWorkspace(scope: string, checkpoint: EcommerceWorkspaceCheckpoint): Promise<void> {
+function cancelPendingWorkspacePersist(scope: string, replacement?: Promise<void>): void {
+    const pending = workspacePendingPersists.get(scope);
+    if (!pending) return;
+    if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+        pending.timer = null;
+    }
+    workspacePendingPersists.delete(scope);
+    if (replacement) replacement.then(pending.resolve, pending.reject);
+    else pending.resolve();
+}
+
+export function clearEcommerceSessionCachesSync(): void {
+    for (const scope of [...workspacePendingPersists.keys()]) cancelPendingWorkspacePersist(scope);
+    workspaces.clear();
+    workspaceVersions.clear();
+    workspaceWrites.clear();
+    sessions.clear();
+    projectSessions.clear();
+    smallValues.clear();
+    unpersistedSmallValues.clear();
+    for (const cleaner of extraEcommerceCacheResetters) cleaner();
+}
+
+export async function flushAndClearEcommerceSessionCaches(): Promise<void> {
+    const pendingScopes = new Set<string>([...workspacePendingPersists.keys(), ...workspaceWrites.keys()]);
+    if (pendingScopes.size) {
+        await Promise.allSettled([...pendingScopes].map((scope) => flushEcommerceWorkspace(scope)));
+    }
+    clearEcommerceSessionCachesSync();
+}
+
+export function flushEcommerceWorkspace(scope: string): Promise<void> {
+    const pending = workspacePendingPersists.get(scope);
+    if (!pending) return workspaceWrites.get(scope) || Promise.resolve();
+    if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+        pending.timer = null;
+    }
+    workspacePendingPersists.delete(scope);
+    const current = workspaces.get(scope);
+    const write = current ? queueWorkspaceWrite(scope, () => localForageStorageForScope(scope).setItem(WORKSPACE_KEY, JSON.stringify(current))) : Promise.resolve();
+    write.then(pending.resolve, pending.reject);
+    return write;
+}
+
+export function writeEcommerceWorkspace(scope: string, checkpoint: EcommerceWorkspaceCheckpoint, options?: WriteEcommerceWorkspaceOptions): Promise<void> {
     const previous = workspaces.get(scope);
     const sameOwner = previous && (previous.project && checkpoint.project ? previous.project.id === checkpoint.project.id : previous.sessionId === checkpoint.sessionId);
-    const snapshot = copy(checkpoint);
-    if (snapshot.submittedDraft === undefined && sameOwner && previous.submittedDraft !== undefined) snapshot.submittedDraft = copy(previous.submittedDraft);
+    const snapshot = options?.skipClone ? { ...checkpoint } : copy(checkpoint);
+    if (snapshot.submittedDraft === undefined && sameOwner && previous.submittedDraft !== undefined) {
+        snapshot.submittedDraft = options?.skipClone ? previous.submittedDraft : copy(previous.submittedDraft);
+    }
     workspaces.set(scope, snapshot);
-    workspaceVersions.set(scope, (workspaceVersions.get(scope) || 0) + 1);
-    const pending = queueWorkspaceWrite(scope, () => localForageStorageForScope(scope).setItem(WORKSPACE_KEY, JSON.stringify(snapshot)));
-    workspaceListeners.get(scope)?.forEach((listener) => listener());
+    const nextVersion = (workspaceVersions.get(scope) || 0) + 1;
+    workspaceVersions.set(scope, nextVersion);
+    const debounceMs = options?.debounceMs ?? 0;
+    let pending: Promise<void>;
+    if (debounceMs > 0) {
+        let entry = workspacePendingPersists.get(scope);
+        if (!entry) {
+            let resolve!: () => void;
+            let reject!: (reason?: unknown) => void;
+            const promise = new Promise<void>((res, rej) => {
+                resolve = res;
+                reject = rej;
+            });
+            entry = { timer: null, promise, resolve, reject, version: nextVersion };
+            workspacePendingPersists.set(scope, entry);
+        } else {
+            if (entry.timer !== null) clearTimeout(entry.timer);
+            entry.version = nextVersion;
+        }
+        entry.timer = setTimeout(() => {
+            if (workspacePendingPersists.get(scope) !== entry) return;
+            void flushEcommerceWorkspace(scope).catch(() => undefined);
+        }, debounceMs);
+        pending = entry.promise;
+    } else {
+        const replaced = workspacePendingPersists.get(scope);
+        if (replaced?.timer !== null && replaced?.timer !== undefined) {
+            clearTimeout(replaced.timer);
+            replaced.timer = null;
+        }
+        if (replaced) workspacePendingPersists.delete(scope);
+        pending = queueWorkspaceWrite(scope, () => localForageStorageForScope(scope).setItem(WORKSPACE_KEY, JSON.stringify(snapshot)));
+        if (replaced) pending.then(replaced.resolve, replaced.reject);
+    }
+    notifyWorkspaceListeners(scope, { source: options?.source, reason: "write" });
     return pending;
 }
 
-export function clearEcommerceWorkspace(scope: string): Promise<void> {
+export function clearEcommerceWorkspace(scope: string, options?: Pick<WriteEcommerceWorkspaceOptions, "source">): Promise<void> {
     workspaces.set(scope, null);
     workspaceVersions.set(scope, (workspaceVersions.get(scope) || 0) + 1);
     const pending = queueWorkspaceWrite(scope, () => localForageStorageForScope(scope).removeItem(WORKSPACE_KEY));
-    workspaceListeners.get(scope)?.forEach((listener) => listener());
+    cancelPendingWorkspacePersist(scope, pending);
+    notifyWorkspaceListeners(scope, { source: options?.source, reason: "clear" });
     return pending;
 }
 
@@ -204,13 +341,13 @@ export function createEcommerceSession(scope: string, initialProject?: Ecommerce
             assertScope();
             if (state.submitting) return false;
             state.submitting = true;
-            workspaceListeners.get(scope)?.forEach((listener) => listener());
+            notifyWorkspaceListeners(scope, { reason: "submission" });
             return true;
         },
         endSubmission(): void {
             if (!state.submitting) return;
             state.submitting = false;
-            workspaceListeners.get(scope)?.forEach((listener) => listener());
+            notifyWorkspaceListeners(scope, { reason: "submission" });
         },
         adopt,
         save(draft: EcommerceDraft, plan: EcommercePlan | null, options?: EcommerceSaveOptions): Promise<EcommerceProject> {

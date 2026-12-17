@@ -19,7 +19,7 @@ function useTeamInvitations(userId: string, enabled: boolean) {
         staleTime: 15_000,
         refetchOnWindowFocus: true,
         retry: false,
-        refetchInterval: () => (document.visibilityState === "visible" ? 60_000 : false),
+        refetchInterval: 60_000,
     });
 }
 

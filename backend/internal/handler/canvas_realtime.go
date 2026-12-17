@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,7 +18,7 @@ func RegisterCanvasRealtimeRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(c.Request.Context())
 		defer cancel()
 		session, peers, err := svc.OpenCanvasRealtime(ctx, ownerKey, c.Param("id"))
 		if err != nil {
@@ -27,15 +28,26 @@ func RegisterCanvasRealtimeRoutes(r *gin.RouterGroup, svc *service.Service) {
 		defer session.Close()
 		options := &websocket.AcceptOptions{}
 		// The shared CORS middleware has already validated this exact origin,
-		// including the public forwarded host behind Vite/Nginx.
+		// including the public forwarded host behind Vite/Nginx. Escape path.Match
+		// metacharacters (e.g. IPv6 brackets like http://[::1]:5173) so literal
+		// origins never fail pattern matching.
 		if origin := c.GetHeader("Origin"); origin != "" && c.Writer.Header().Get("Access-Control-Allow-Origin") == origin {
-			options.OriginPatterns = []string{origin}
+			escaped := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(origin)
+			options.OriginPatterns = []string{escaped}
 		}
 		conn, err := websocket.Accept(c.Writer, c.Request, options)
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		readerDone := make(chan struct{})
+		readerStarted := false
+		defer func() {
+			cancel()
+			_ = conn.CloseNow()
+			if readerStarted {
+				<-readerDone
+			}
+		}()
 		conn.SetReadLimit(32768)
 		write := func(value any) error {
 			deadline, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -45,7 +57,9 @@ func RegisterCanvasRealtimeRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if write(gin.H{"type": "welcome", "selfId": session.ID(), "peers": peers}) != nil {
 			return
 		}
+		readerStarted = true
 		go func() {
+			defer close(readerDone)
 			defer cancel()
 			window, count := time.Now(), 0
 			for {

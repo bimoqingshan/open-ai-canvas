@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	awsv4 "github.com/aws/aws-sdk-go/aws/signer/v4"
 	qiniuAuth "github.com/qiniu/go-sdk/v7/auth"
+	qiniuClient "github.com/qiniu/go-sdk/v7/client"
 	qiniuStorage "github.com/qiniu/go-sdk/v7/storage"
 	cos "github.com/tencentyun/cos-go-sdk-v5"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/outbound"
@@ -158,7 +160,7 @@ func getCDNObjectRange(setting Settings, objectKey string, rangeHeader string) (
 		req.Header.Set("Range", rangeHeader)
 	}
 	outbound.ApplyDefaultOutboundHeaders(req)
-	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req)
+	resp, err := outbound.OutboundStreamingHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("CDN 读取失败：%w", err)
 	}
@@ -183,7 +185,7 @@ func getAliyunOSSObjectRange(ctx context.Context, setting Settings, objectKey st
 	if rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
 	}
-	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req.WithContext(ctx))
+	resp, err := outbound.OutboundStreamingHTTPClient().Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -371,6 +373,10 @@ func putCOSObject(ctx context.Context, setting Settings, objectKey string, mimeT
 	}
 	options := &cos.ObjectPutOptions{ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: mimeType, ContentLength: size}}
 	resp, err := client.Object.Put(ctx, objectKey, body, options)
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	}
 	if err != nil {
 		return "", fmt.Errorf("COS 上传失败：%w", err)
 	}
@@ -389,10 +395,17 @@ func putQiniuObject(ctx context.Context, setting Settings, objectKey string, mim
 	if setting.Bucket == "" || objectKey == "" {
 		return "", errors.New("七牛云 Kodo Bucket 或对象路径为空")
 	}
+	timeout := transferTimeout(setting)
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	config := qiniuStorage.NewConfig()
 	config.Region = QiniuRegion(setting.Region)
 	config.UpHost = strings.TrimRight(setting.Endpoint, "/")
-	uploader := qiniuStorage.NewFormUploader(config)
+	// 使用受 SSRF 拨号校验与超时约束的 OutboundHTTPClient，避免绕过出站防护。
+	uploader := qiniuStorage.NewFormUploaderEx(config, &qiniuClient.Client{Client: outbound.OutboundHTTPClient(timeout)})
 	policy := qiniuStorage.PutPolicy{Scope: setting.Bucket + ":" + strings.TrimLeft(objectKey, "/"), Expires: 3600}
 	token := policy.UploadToken(qiniuAuth.New(setting.AccessKeyID, setting.AccessKeySecret))
 	ret := qiniuStorage.PutRet{}
@@ -412,7 +425,7 @@ func GetCOSObjectRange(setting Settings, objectKey string, rangeHeader string) (
 
 func getCOSObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
 	setting = NormalizeSettings(setting)
-	client, err := NewCOSClient(setting, transferTimeout(setting))
+	client, err := NewCOSClient(setting, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +461,7 @@ func getQiniuObjectRange(ctx context.Context, setting Settings, objectKey string
 		req.Header.Set("Range", rangeHeader)
 	}
 	outbound.ApplyDefaultOutboundHeaders(req)
-	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req)
+	resp, err := outbound.OutboundStreamingHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("七牛云 Kodo 读取失败：%w", err)
 	}
@@ -612,14 +625,61 @@ func QiniuRegion(region string) *qiniuStorage.Region {
 	}
 }
 
+type cosClientCacheKey struct {
+	bucketURL       string
+	accessKeyID     string
+	accessKeySecret string
+	timeout         time.Duration
+}
+
+const cosClientCacheMaxEntries = 64
+
+var (
+	cosClientCacheMu    sync.RWMutex
+	cosClientCache      = make(map[cosClientCacheKey]*cos.Client)
+	cosClientCacheOrder []cosClientCacheKey
+)
+
 func NewCOSClient(setting Settings, timeout time.Duration) (*cos.Client, error) {
 	bucketURL, err := CosBucketBaseURL(setting)
 	if err != nil {
 		return nil, err
 	}
-	httpClient := outbound.OutboundHTTPClient(timeout)
+	cacheKey := cosClientCacheKey{
+		bucketURL:       bucketURL.String(),
+		accessKeyID:     setting.AccessKeyID,
+		accessKeySecret: setting.AccessKeySecret,
+		timeout:         timeout,
+	}
+	cosClientCacheMu.RLock()
+	cached := cosClientCache[cacheKey]
+	cosClientCacheMu.RUnlock()
+	if cached != nil {
+		return cached, nil
+	}
+	var httpClient *http.Client
+	if timeout <= 0 {
+		httpClient = outbound.OutboundStreamingHTTPClient()
+	} else {
+		httpClient = outbound.OutboundHTTPClient(timeout)
+	}
 	httpClient.Transport = &cos.AuthorizationTransport{SecretID: setting.AccessKeyID, SecretKey: setting.AccessKeySecret, Transport: httpClient.Transport}
-	return cos.NewClient(&cos.BaseURL{BucketURL: bucketURL}, httpClient), nil
+	client := cos.NewClient(&cos.BaseURL{BucketURL: bucketURL}, httpClient)
+
+	cosClientCacheMu.Lock()
+	if existing := cosClientCache[cacheKey]; existing != nil {
+		cosClientCacheMu.Unlock()
+		return existing, nil
+	}
+	if len(cosClientCache) >= cosClientCacheMaxEntries && len(cosClientCacheOrder) > 0 {
+		oldest := cosClientCacheOrder[0]
+		cosClientCacheOrder = cosClientCacheOrder[1:]
+		delete(cosClientCache, oldest)
+	}
+	cosClientCache[cacheKey] = client
+	cosClientCacheOrder = append(cosClientCacheOrder, cacheKey)
+	cosClientCacheMu.Unlock()
+	return client, nil
 }
 
 func CosBucketBaseURL(setting Settings) (*url.URL, error) {
@@ -794,7 +854,8 @@ func DeleteQiniuObject(setting Settings, objectKey string) error {
 		return errors.New("七牛云 Kodo Bucket 或对象路径为空")
 	}
 	mac := qiniuAuth.New(setting.AccessKeyID, setting.AccessKeySecret)
-	manager := qiniuStorage.NewBucketManager(mac, &qiniuStorage.Config{Region: QiniuRegion(setting.Region), UseHTTPS: true})
+	qiniuCfg := &qiniuStorage.Config{Region: QiniuRegion(setting.Region), UseHTTPS: true}
+	manager := qiniuStorage.NewBucketManagerEx(mac, qiniuCfg, &qiniuClient.Client{Client: outbound.OutboundHTTPClient(transferTimeout(setting))})
 	if err := manager.Delete(setting.Bucket, strings.TrimLeft(objectKey, "/")); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such") || strings.Contains(strings.ToLower(err.Error()), "not found") {
 			return nil

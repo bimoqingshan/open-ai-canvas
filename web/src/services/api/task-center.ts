@@ -2,7 +2,7 @@ import { generationErrorMessage } from "@/lib/generation-error";
 import { isMissingVideoResult } from "@/lib/creation-message-recovery";
 import { workspaceApiPath, workspaceTeamId } from "@/lib/workspace-routes";
 import { createClientUUID } from "@/lib/client-id";
-import { http, apiBaseURL, type BackendEnvelope } from "@/services/api/request";
+import { ApiError, http, apiBaseURL, type BackendEnvelope } from "@/services/api/request";
 import { consumeTaskTextStream, createTaskTextStreamParser, type TaskTextStreamEvent } from "@/services/api/task-text-stream";
 import { recordDiagnosticEvent } from "@/services/diagnostics/client-diagnostics";
 import { observeGenerationTaskStatus, observeGenerationTaskStatuses } from "@/services/generation-completion-tracker";
@@ -145,23 +145,57 @@ export type CreateTaskInput = {
     logicalModelId?: string;
     input?: Record<string, unknown>;
 };
-export async function createGenerationTask(input: CreateTaskInput) {
+export type CreateGenerationTaskOptions = {
+    teamChargeConfirmed?: boolean;
+    maxChargeMicrocredits?: number;
+};
+
+function assertTeamSupportedTask(input: CreateTaskInput) {
+    if (!(
+        (input.type === "canvas_text" && input.operation === "text") ||
+        (input.type === "canvas_image" && input.operation === "image") ||
+        (input.type === "canvas_video" && ["video", "text_to_video", "image_to_video", "reference_to_video", "extend", "video_edit"].includes(input.operation || "")) ||
+        (input.type === "canvas_audio" && input.operation === "audio")
+    )) {
+        throw new Error("团队空间仅支持系统模型的文本、图片、视频和音频生成");
+    }
+}
+
+async function quoteTeamGenerationTask(input: CreateTaskInput) {
+    const session = captureUserSession();
+    const quote = await http.post<{ maxChargeMicrocredits: number }>("/tasks/quote", input);
+    assertCurrentUserSession(session);
+    if (!Number.isSafeInteger(quote.maxChargeMicrocredits) || quote.maxChargeMicrocredits < 0) throw new Error("未取得有效的积分报价");
+    return quote.maxChargeMicrocredits;
+}
+
+export async function confirmTeamGenerationTaskBatch(input: CreateTaskInput, count: number): Promise<CreateGenerationTaskOptions | undefined> {
+    if (!workspaceTeamId || count <= 1) return undefined;
+    assertTeamSupportedTask(input);
+    const maxChargeMicrocredits = await quoteTeamGenerationTask(input);
+    if (!window.confirm(`本次批量生成（${count} 项）将从你的团队额度中扣除最多 ${(maxChargeMicrocredits * count) / 1_000_000} 积分，继续生成？`)) {
+        throw new DOMException("已取消生成", "AbortError");
+    }
+    return { teamChargeConfirmed: true, maxChargeMicrocredits };
+}
+
+export async function createGenerationTask(input: CreateTaskInput, options?: CreateGenerationTaskOptions) {
     if (workspaceTeamId) {
-        if (!(
-            (input.type === "canvas_text" && input.operation === "text") ||
-            (input.type === "canvas_image" && input.operation === "image") ||
-            (input.type === "canvas_video" && ["video", "text_to_video", "image_to_video", "reference_to_video", "extend", "video_edit"].includes(input.operation || "")) ||
-            (input.type === "canvas_audio" && input.operation === "audio")
-        )) {
-            throw new Error("团队空间仅支持系统模型的文本、图片、视频和音频生成");
+        assertTeamSupportedTask(input);
+        let maxChargeMicrocredits: number;
+        if (options?.teamChargeConfirmed && Number.isSafeInteger(options.maxChargeMicrocredits) && (options.maxChargeMicrocredits as number) >= 0) {
+            maxChargeMicrocredits = options.maxChargeMicrocredits!;
+        } else {
+            maxChargeMicrocredits = await quoteTeamGenerationTask(input);
+            if (!options?.teamChargeConfirmed && !window.confirm(`本次生成将从你的团队额度中扣除最多 ${maxChargeMicrocredits / 1_000_000} 积分，继续生成？`)) {
+                throw new DOMException("已取消生成", "AbortError");
+            }
         }
-        const session = captureUserSession();
-        const quote = await http.post<{ maxChargeMicrocredits: number }>("/tasks/quote", input);
-        assertCurrentUserSession(session);
-        if (!Number.isSafeInteger(quote.maxChargeMicrocredits) || quote.maxChargeMicrocredits < 0) throw new Error("未取得有效的积分报价");
-        if (!window.confirm(`本次生成将从你的团队额度中扣除最多 ${quote.maxChargeMicrocredits / 1_000_000} 积分，继续生成？`)) throw new DOMException("已取消生成", "AbortError");
-        const metadata = input.input?.metadata as { clientOperationId?: string; messageId?: string } | undefined;
-        input = { ...input, maxChargeMicrocredits: quote.maxChargeMicrocredits, idempotencyKey: input.idempotencyKey || metadata?.clientOperationId || metadata?.messageId || createClientUUID() };
+        const metadata = input.input?.metadata as { clientOperationId?: string; messageId?: string; batchIndex?: unknown } | undefined;
+        const batchIndex = typeof metadata?.batchIndex === "number" && Number.isSafeInteger(metadata.batchIndex) && metadata.batchIndex >= 0 ? metadata.batchIndex : undefined;
+        const derivedBase = metadata?.clientOperationId || metadata?.messageId;
+        const derivedIdempotencyKey = derivedBase ? (batchIndex !== undefined ? `${derivedBase}:batch:${batchIndex}` : derivedBase) : createClientUUID();
+        input = { ...input, maxChargeMicrocredits, idempotencyKey: input.idempotencyKey || derivedIdempotencyKey };
     }
     return http.post<GenerationTask>("/tasks", input).then((task) => {
         recordDiagnosticEvent({ level: "info", category: "task", message: "任务已创建", taskId: task.id, projectId: task.projectId });
@@ -513,22 +547,43 @@ export type WaitForGenerationTaskOptions = {
 
 export async function waitForGenerationTask(id: string, options?: WaitForGenerationTaskOptions) {
     if (options?.onTextDelta || options?.useTextEvents) return waitForGenerationTaskTextEvents(id, options);
+    const session = captureUserSession();
+    const signal = options?.signal ? AbortSignal.any([session.signal, options.signal]) : session.signal;
     const startedAt = Date.now();
-    const intervalMs = options?.intervalMs || 2000;
+    const baseIntervalMs = options?.intervalMs || 2000;
     let lastTask = options?.initialTask;
     let lastQueryError: unknown;
     let consecutiveFailures = 0;
+    let pollCount = 0;
+    const nextPollDelayMs = () => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+            return Math.max(baseIntervalMs * 4, 8_000);
+        }
+        if (pollCount >= 20) return Math.min(baseIntervalMs * 2.5, 5_000);
+        if (pollCount >= 8) return Math.min(baseIntervalMs * 1.5, 3_500);
+        return baseIntervalMs;
+    };
     try {
         while (Date.now() - startedAt < (options?.timeoutMs || taskWaitTimeoutMs(lastTask))) {
-            if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            assertCurrentUserSession(session);
+            if (signal.aborted) throw new DOMException("Aborted", "AbortError");
             let task: GenerationTask;
             try {
-                task = await queryGenerationTask(id, { signal: options?.signal });
+                task = await queryGenerationTask(id, { signal });
+                assertCurrentUserSession(session);
                 lastTask = task;
                 lastQueryError = undefined;
                 consecutiveFailures = 0;
+                pollCount += 1;
                 options?.onTaskUpdate?.(task);
             } catch (error) {
+                if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+                    throw new DOMException("Aborted", "AbortError");
+                }
+                // 鉴权失效、越权或任务不存在不可自愈，立即终止轮询避免无谓重打接口。
+                if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404)) {
+                    throw error;
+                }
                 lastQueryError = error;
                 consecutiveFailures += 1;
                 // 连续失败说明查询通道已不可用，继续轮询只会空转到整体超时；
@@ -536,7 +591,7 @@ export async function waitForGenerationTask(id: string, options?: WaitForGenerat
                 if (consecutiveFailures >= 5) {
                     throw error instanceof Error ? error : new Error(String(error));
                 }
-                await delay(intervalMs, options?.signal);
+                await delay(Math.min(baseIntervalMs * consecutiveFailures, 10_000), signal);
                 continue;
             }
             if (task.status === "succeeded") {
@@ -547,10 +602,10 @@ export async function waitForGenerationTask(id: string, options?: WaitForGenerat
                 window.dispatchEvent(new CustomEvent("wallet:updated"));
                 throw terminalTaskError(task);
             }
-            await delay(intervalMs, options?.signal);
+            await delay(nextPollDelayMs(), signal);
         }
     } catch (error) {
-        if (options?.signal?.aborted) {
+        if (signal.aborted) {
             // Abort 只停止当前页面的状态监听，不能把已发起的上游任务改成取消状态。
             throw new DOMException("Aborted", "AbortError");
         }
@@ -561,24 +616,55 @@ export async function waitForGenerationTask(id: string, options?: WaitForGenerat
 
 async function waitForGenerationTaskTextEvents(id: string, options: WaitForGenerationTaskOptions) {
     const session = captureUserSession();
-    options = { ...options, signal: options.signal ? AbortSignal.any([session.signal, options.signal]) : session.signal };
+    const externalSignal = options.signal ? AbortSignal.any([session.signal, options.signal]) : session.signal;
+    options = { ...options, signal: externalSignal };
     const startedAt = Date.now();
     const intervalMs = options.intervalMs || 1000;
     let lastTask = options.initialTask;
     let lastEventId = 0;
+    let lastStreamError: unknown;
+    if (!lastTask) {
+        lastTask = await queryGenerationTask(id, { signal: externalSignal });
+        options.onTaskUpdate?.(lastTask);
+    }
     // Agent subscriptions replay from cursor 0; an existing draft must not be
     // prepended to the same persisted deltas when reopening a conversation.
     let fullText = options.textEventsSource === "agent" ? "" : lastTask?.textDraft || "";
-    let lastStreamError: unknown;
-    if (!lastTask) {
-        lastTask = await queryGenerationTask(id, { signal: options.signal });
-        options.onTaskUpdate?.(lastTask);
-    }
     const timeoutMs = options.timeoutMs || taskWaitTimeoutMs(lastTask);
+    const inactivityTimeoutMs = Math.min(timeoutMs, 45_000);
+    let retryAttempt = 0;
     while (Date.now() - startedAt < timeoutMs) {
         assertCurrentUserSession(session);
-        if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (externalSignal.aborted) throw new DOMException("Aborted", "AbortError");
         let terminalReceived = false;
+        const attemptController = new AbortController();
+        const abortAttempt = () => attemptController.abort();
+        externalSignal.addEventListener("abort", abortAttempt, { once: true });
+        let attemptTimedOut = false;
+        let watchdog: ReturnType<typeof setTimeout> | undefined;
+        const clearWatchdog = () => {
+            if (watchdog !== undefined) {
+                clearTimeout(watchdog);
+                watchdog = undefined;
+            }
+        };
+        const resetWatchdog = () => {
+            clearWatchdog();
+            const remaining = timeoutMs - (Date.now() - startedAt);
+            if (remaining <= 0) {
+                attemptTimedOut = true;
+                attemptController.abort();
+                return;
+            }
+            watchdog = setTimeout(
+                () => {
+                    attemptTimedOut = true;
+                    attemptController.abort();
+                },
+                Math.min(remaining, inactivityTimeoutMs),
+            );
+        };
+        resetWatchdog();
         try {
             const base = String(apiBaseURL).replace(/\/+$/, "");
             const cursor = lastEventId > 0 ? `?after=${encodeURIComponent(String(lastEventId))}` : "";
@@ -586,23 +672,34 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
             const response = await fetch(`${base}${workspaceApiPath(path)}${cursor}`, {
                 headers: { Accept: "text/event-stream", "X-Canvas-Expected-User": session.userId },
                 credentials: "include",
-                signal: options.signal,
+                signal: attemptController.signal,
             });
             assertCurrentUserSession(session);
-            if (!response.ok) throw new TaskTextStreamFatalError(await taskTextStreamHTTPError(response));
+            if (!response.ok) {
+                const errorMessage = await taskTextStreamHTTPError(response);
+                await response.body?.cancel().catch(() => undefined);
+                if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                    throw new TaskTextStreamFatalError(errorMessage);
+                }
+                throw new Error(errorMessage);
+            }
             if (!(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+                await response.body?.cancel().catch(() => undefined);
                 throw new TaskTextStreamFatalError("任务文本流接口未返回事件流，请检查后端地址和反向代理配置");
             }
             if (!response.body) throw new Error("任务文本流不可用");
+            resetWatchdog();
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             const parser = createTaskTextStreamParser();
             const onEvent = (event: TaskTextStreamEvent) => {
                 assertCurrentUserSession(session);
+                retryAttempt = 0;
                 const payload = asTaskTextStreamRecord(event.data);
                 if (event.event === "delta") {
                     const sequence = numberValue(payload.sequence) || event.id || 0;
                     if (sequence <= lastEventId) return;
+                    if (lastEventId === 0 && sequence === 1) fullText = "";
                     const content = typeof payload.content === "string" ? payload.content : "";
                     lastEventId = sequence;
                     if (!content) return;
@@ -636,22 +733,26 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
                 if (event.event === "error") throw new Error(typeof payload.message === "string" ? payload.message : "任务文本流不可用");
             };
             const cancelReader = () => void reader.cancel().catch(() => undefined);
-            options.signal?.addEventListener("abort", cancelReader, { once: true });
+            attemptController.signal.addEventListener("abort", cancelReader, { once: true });
             try {
                 for (;;) {
                     const { done, value } = await reader.read();
                     assertCurrentUserSession(session);
+                    if (attemptTimedOut) throw new Error("任务文本流响应超时");
                     if (done) break;
+                    if (value?.length) resetWatchdog();
                     consumeTaskTextStream(parser, decoder.decode(value, { stream: true }), onEvent);
                 }
+                if (attemptTimedOut) throw new Error("任务文本流响应超时");
                 consumeTaskTextStream(parser, decoder.decode(), onEvent, true);
             } finally {
-                options.signal?.removeEventListener("abort", cancelReader);
+                attemptController.signal.removeEventListener("abort", cancelReader);
                 await reader.cancel().catch(() => undefined);
                 reader.releaseLock();
             }
+            clearWatchdog();
             if (terminalReceived) {
-                const completed = await queryGenerationTask(id, { signal: options.signal });
+                const completed = await queryGenerationTask(id, { signal: externalSignal });
                 options.onTaskUpdate?.(completed);
                 window.dispatchEvent(new CustomEvent("wallet:updated"));
                 if (completed.status === "succeeded") return completed;
@@ -660,11 +761,18 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
             lastStreamError = new Error("任务文本流连接提前结束");
         } catch (error) {
             assertCurrentUserSession(session);
-            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            if (externalSignal.aborted) throw new DOMException("Aborted", "AbortError");
             if (error instanceof TaskTextStreamFatalError || error instanceof GenerationTaskTerminalError) throw error;
-            lastStreamError = error;
+            lastStreamError = attemptTimedOut ? new Error("任务文本流响应超时") : error;
+        } finally {
+            clearWatchdog();
+            externalSignal.removeEventListener("abort", abortAttempt);
         }
-        await delay(intervalMs, options.signal);
+        const remainingMs = timeoutMs - (Date.now() - startedAt);
+        if (remainingMs <= 0) break;
+        const backoffMs = Math.min(remainingMs, Math.min(15_000, intervalMs * 2 ** Math.min(retryAttempt, 4)));
+        retryAttempt += 1;
+        await delay(backoffMs, externalSignal);
     }
     throw new Error(lastStreamError instanceof Error ? `任务文本流同步失败：${lastStreamError.message}` : "任务执行超时，请稍后重试");
 }

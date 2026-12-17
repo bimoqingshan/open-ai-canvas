@@ -833,10 +833,23 @@ func (s *Service) finishCloudAgentPiModelStepWithInvalidCalls(userID, runID, tas
 	return repository.ErrCreationConflict
 }
 
+var cloudAgentTaskWaitBackoff = []time.Duration{
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+	500 * time.Millisecond,
+	1 * time.Second,
+	2 * time.Second,
+}
+
 func (s *Service) waitCloudAgentTask(ctx context.Context, taskID string) (*model.Task, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	repo := s.repo.WithContext(ctx)
+	step := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -866,10 +879,23 @@ func (s *Service) waitCloudAgentTask(ctx context.Context, taskID string) (*model
 			}
 			return task, nil
 		}
+		delay := cloudAgentTaskWaitBackoff[min(step, len(cloudAgentTaskWaitBackoff)-1)]
+		step++
+		if timer == nil {
+			timer = time.NewTimer(delay)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(delay)
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

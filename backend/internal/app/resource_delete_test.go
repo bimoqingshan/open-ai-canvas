@@ -535,6 +535,77 @@ func TestDetachedFailedResourceWithoutObjectKeyNeedsNoDeletionJob(t *testing.T) 
 	}
 }
 
+func TestDeleteLocalResourceWithoutObjectIDRemovesPlaybackTranscode(t *testing.T) {
+	svc, db, dataDir := newResourceDeletionTestService(t)
+
+	// 1. Direct deleteStoredResourceObject on local resource without ObjectID.
+	directKey := "users/user-1/video/direct-hevc.mp4"
+	directPlaybackKey := "direct-hevc-playback.mp4"
+	directSrc := filepath.Join(dataDir, "resources", filepath.FromSlash(directKey))
+	directPlayback := filepath.Join(dataDir, playbackDirName, directPlaybackKey)
+	for _, p := range []string{directSrc, directPlayback} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("mp4"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directRes := &model.Resource{
+		ID: "res-local-direct", UserID: "user-1", Provider: "local", ObjectID: "",
+		ObjectKey: directKey, PlaybackStatus: model.PlaybackStatusReady, PlaybackObjectKey: directPlaybackKey,
+	}
+	if err := svc.deleteStoredResourceObject("user-1", directRes); err != nil {
+		t.Fatalf("deleteStoredResourceObject failed: %v", err)
+	}
+	if _, err := os.Stat(directSrc); !os.IsNotExist(err) {
+		t.Fatalf("direct local source still exists: %v", err)
+	}
+	if _, err := os.Stat(directPlayback); !os.IsNotExist(err) {
+		t.Fatalf("direct local playback file still exists: %v", err)
+	}
+
+	// 2. Full asset purge + outbox drain on local resource without ObjectID.
+	outboxKey := "users/user-1/video/outbox-hevc.mp4"
+	outboxPlaybackKey := "outbox-hevc-playback.mp4"
+	outboxSrc := filepath.Join(dataDir, "resources", filepath.FromSlash(outboxKey))
+	outboxPlayback := filepath.Join(dataDir, playbackDirName, outboxPlaybackKey)
+	for _, p := range []string{outboxSrc, outboxPlayback} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("mp4"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := model.Resource{
+		ID: "res-local-outbox", UserID: "user-1", Kind: "video", Status: model.ResourceStatusReady,
+		Provider: "local", ObjectID: "", ObjectKey: outboxKey,
+		PlaybackStatus: model.PlaybackStatusReady, PlaybackObjectKey: outboxPlaybackKey,
+	}
+	asset := model.Asset{
+		ID: "asset-local-outbox", UserID: "user-1", Title: "本地 H.265 视频",
+		Status:      model.AssetVersionStatusConfirmed,
+		PayloadJSON: `{"data":{"storageKey":"resource:res-local-outbox"}}`,
+	}
+	if err := db.Create(&res).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&asset).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PurgeUserAsset("user-1", asset.ID); err != nil {
+		t.Fatalf("PurgeUserAsset failed: %v", err)
+	}
+	svc.drainResourceDeletionJobs(4)
+	if _, err := os.Stat(outboxSrc); !os.IsNotExist(err) {
+		t.Fatalf("outbox local source still exists: %v", err)
+	}
+	if _, err := os.Stat(outboxPlayback); !os.IsNotExist(err) {
+		t.Fatalf("outbox local playback file still exists: %v", err)
+	}
+}
+
 func newResourceDeletionTestService(t *testing.T) (*Service, *gorm.DB, string) {
 	t.Helper()
 	db := newSQLiteTestDB(t)

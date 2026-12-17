@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { App, Button, Input, Popconfirm, Select, Space, Image as AntImage, Segmented } from "antd";
 import { AdminDrawer, AdminModal } from "@/pages/admin/ui/overlays";
 import type { ColumnsType } from "antd/es/table";
@@ -33,6 +33,11 @@ export default function AdminFeedbacksPage() {
     const [statusFilter, setStatusFilter] = useState<string>("all");
     const [archivedTab, setArchivedTab] = useState<"active" | "archived" | "all">("active");
     const [keyword, setKeyword] = useState<string>("");
+    const [debouncedKeyword, setDebouncedKeyword] = useState<string>("");
+    useEffect(() => {
+        const timer = window.setTimeout(() => setDebouncedKeyword(keyword.trim()), 250);
+        return () => window.clearTimeout(timer);
+    }, [keyword]);
 
     // Detail drawer
     const [drawerOpen, setDrawerOpen] = useState(false);
@@ -44,25 +49,29 @@ export default function AdminFeedbacksPage() {
     // Video preview modal
     const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
 
+    const loadSeqRef = useRef(0);
     const loadData = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         setLoading(true);
         try {
             const res = await getAdminFeedbacks({
                 type: typeFilter,
                 status: statusFilter,
                 archived: archivedTab === "all" ? "all" : archivedTab === "archived",
-                keyword: keyword.trim() || undefined,
+                keyword: debouncedKeyword || undefined,
                 page,
                 limit,
             });
+            if (seq !== loadSeqRef.current) return;
             setList(res.list);
             setTotal(res.total);
         } catch (error) {
+            if (seq !== loadSeqRef.current) return;
             message.error(error instanceof Error ? error.message : "获取反馈列表失败");
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) setLoading(false);
         }
-    }, [typeFilter, statusFilter, archivedTab, keyword, page, limit, message]);
+    }, [typeFilter, statusFilter, archivedTab, debouncedKeyword, page, limit, message]);
 
     useEffect(() => {
         void loadData();

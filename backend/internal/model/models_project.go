@@ -49,9 +49,11 @@ type Resource struct {
 	ETag             string `json:"etag" gorm:"size:160"`
 	// 浏览器兼容播放副本（HEVC/H.265 原片在 Chrome 等无法解码，由 ffmpeg 转 H.264）：
 	// PlaybackStatus: none|processing|ready|failed；PlaybackObjectKey 为本地播放目录下的文件名。
-	PlaybackStatus    string `json:"playbackStatus" gorm:"index;size:24"`
-	PlaybackObjectKey string `json:"playbackObjectKey"`
-	PlaybackError     string `json:"playbackError" gorm:"type:text"`
+	PlaybackStatus         string     `json:"playbackStatus" gorm:"index;size:24"`
+	PlaybackObjectKey      string     `json:"playbackObjectKey"`
+	PlaybackError          string     `json:"playbackError" gorm:"type:text"`
+	PlaybackLeaseOwner     string     `json:"-" gorm:"size:120;not null;default:''"`
+	PlaybackLeaseExpiresAt *time.Time `json:"-"`
 	// 单档画布展示缩略图；对象键固定由 ObjectKey 派生，不单独持久化。
 	ThumbnailStatus   string `json:"thumbnailStatus" gorm:"size:24"`
 	ThumbnailMimeType string `json:"thumbnailMimeType" gorm:"size:120"`

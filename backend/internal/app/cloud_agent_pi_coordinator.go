@@ -15,13 +15,149 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
 )
+
+const (
+	cloudAgentRunLeaseTTL           = 90 * time.Second
+	cloudAgentRunLeaseRenewInterval = 25 * time.Second
+)
+
+func cloudAgentRunLeaseScope(runID string) string {
+	return "cloud-agent:run:" + runID
+}
+
+func cloudAgentRunLeaseRedisKey(runID string) string {
+	return "canvas:slots:" + cloudAgentRunLeaseScope(runID)
+}
+
+func (s *Service) cloudAgentLeaseCoordinator() *platform.Coordinator {
+	if s == nil {
+		return nil
+	}
+	if s.coordinator != nil {
+		return s.coordinator
+	}
+	if s.platform != nil {
+		return s.platform.Coordinator
+	}
+	return nil
+}
+
+func (s *Service) acquireCloudAgentScopedLease(ctx context.Context, scope string) (*platform.SlotLease, bool, error) {
+	coord := s.cloudAgentLeaseCoordinator()
+	if coord == nil || scope == "" {
+		return nil, true, nil
+	}
+	return coord.AcquireLease(ctx, scope, 1, cloudAgentRunLeaseTTL)
+}
+
+func (s *Service) acquireCloudAgentRunLease(ctx context.Context, runID string) (*platform.SlotLease, bool, error) {
+	if runID == "" {
+		return nil, true, nil
+	}
+	return s.acquireCloudAgentScopedLease(ctx, cloudAgentRunLeaseScope(runID))
+}
+
+func (s *Service) hasActiveCloudAgentScopedLease(ctx context.Context, scope string) bool {
+	if s == nil || scope == "" {
+		return false
+	}
+	coord := s.cloudAgentLeaseCoordinator()
+	if coord == nil || !coord.HasRedis() {
+		return false
+	}
+	leaseCtx, cancel := context.WithTimeout(ctx, runtimeCoordinationTimeout)
+	defer cancel()
+	active, err := coord.HasActiveSlot(leaseCtx, scope)
+	// Redis 短暂故障时保守视为仍存活，避免多实例下重复拉起执行器。
+	if err != nil || active {
+		return true
+	}
+	return false
+}
+
+func (s *Service) hasActiveCloudAgentRunLease(ctx context.Context, runID string) bool {
+	if s == nil || runID == "" {
+		return false
+	}
+	if s.isCloudAgentPiRunnerActive(runID) {
+		return true
+	}
+	return s.hasActiveCloudAgentScopedLease(ctx, cloudAgentRunLeaseScope(runID))
+}
+
+func (s *Service) hasAnyActiveCloudAgentLease(ctx context.Context, runID, mediaTaskID string) bool {
+	if s.hasActiveCloudAgentRunLease(ctx, runID) {
+		return true
+	}
+	if s.hasActiveCloudAgentScopedLease(ctx, "cloud-agent:batch:"+runID) {
+		return true
+	}
+	if mediaTaskID != "" && s.hasActiveCloudAgentScopedLease(ctx, "cloud-agent:media:"+runID+":"+mediaTaskID) {
+		return true
+	}
+	return false
+}
+
+func startCloudAgentRunLeaseHeartbeat(ctx context.Context, runID string, lease *platform.SlotLease, ttl, interval time.Duration, onLost func()) func() {
+	if lease == nil || interval <= 0 {
+		return func() {}
+	}
+	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
+	exited := make(chan struct{})
+	graceWindow := ttl - min(15*time.Second, ttl/3)
+	if graceWindow <= 0 {
+		graceWindow = ttl / 2
+	}
+	go func() {
+		defer close(exited)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		lastRenewedAt := time.Now()
+		for {
+			select {
+			case <-heartbeatCtx.Done():
+				return
+			case <-ticker.C:
+				renewCtx, cancelRenew := context.WithTimeout(heartbeatCtx, runtimeCoordinationTimeout)
+				err := lease.Renew(renewCtx)
+				cancelRenew()
+				if err == nil {
+					lastRenewedAt = time.Now()
+					continue
+				}
+				if heartbeatCtx.Err() != nil {
+					return
+				}
+				// 租约明确失效（已被淘汰或过期）或距上次续租已临近 TTL 边界时主动退让，
+				// 防止网络分区后与接管实例同时调用模型造成双计费。
+				if strings.Contains(err.Error(), "已失效") || time.Since(lastRenewedAt) >= graceWindow {
+					log.Printf("[Agent] run lease lost run=%s: %v", runID, err)
+					if onLost != nil {
+						onLost()
+					}
+					return
+				}
+				log.Printf("[Agent] run lease renew transient failure run=%s: %v", runID, err)
+			}
+		}
+	}()
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			cancelHeartbeat()
+			<-exited
+		})
+	}
+}
 
 // startCloudAgentPi 是唯一的生产入口
 func (s *Service) startCloudAgentPi(userID, runID string) {
@@ -93,19 +229,44 @@ func (s *Service) resumeCloudAgentPi(userID, runID string) {
 	s.startCloudAgentPi(userID, runID)
 }
 
+// StopCloudAgentRunners cancels every active Pi session and approved media
+// waiter, stops new ones from starting, and waits until they exit or ctx
+// expires.
+func (s *Service) StopCloudAgentRunners(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 先排空审批后收尾，防止收尾阶段重新拉起新的 Pi 会话或媒体等待。
+	followUpErr := waitCloseStep(ctx, s.closeCloudAgentApprovalFollowUps)
+	return errors.Join(
+		followUpErr,
+		s.closeCloudAgentPiRunnersContext(ctx),
+		s.closeApprovedCloudAgentMediaWaitersContext(ctx),
+	)
+}
+
 // closeCloudAgentPiRunners cancels and joins every Pi session before the
 // service's database and other dependencies are closed. Without the join, a
 // test or graceful shutdown can close the repository while a child runtime is
 // still persisting its final checkpoint.
 func (s *Service) closeCloudAgentPiRunners() {
+	_ = s.closeCloudAgentPiRunnersContext(context.Background())
+}
+
+func (s *Service) closeCloudAgentPiRunnersContext(ctx context.Context) error {
 	if s == nil {
-		return
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	s.piRunnerMu.Lock()
-	if !s.piRunnersClosed {
-		s.piRunnersClosed = true
-	}
+	s.piRunnersClosed = true
+	clear(s.piRunnerRestarts)
 	cancels := make([]context.CancelFunc, 0, len(s.piRunners))
 	for _, cancel := range s.piRunners {
 		cancels = append(cancels, cancel)
@@ -115,7 +276,17 @@ func (s *Service) closeCloudAgentPiRunners() {
 	for _, cancel := range cancels {
 		cancel()
 	}
-	s.piRunnerWg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.piRunnerWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Service) startApprovedCloudAgentMediaWaiter(userID, runID, mediaTaskID string) {
@@ -160,8 +331,15 @@ func (s *Service) startApprovedCloudAgentMediaWaiter(userID, runID, mediaTaskID 
 }
 
 func (s *Service) closeApprovedCloudAgentMediaWaiters() {
+	_ = s.closeApprovedCloudAgentMediaWaitersContext(context.Background())
+}
+
+func (s *Service) closeApprovedCloudAgentMediaWaitersContext(ctx context.Context) error {
 	if s == nil {
-		return
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	s.approvedMediaMu.Lock()
 	s.approvedMediaClosed = true
@@ -174,7 +352,17 @@ func (s *Service) closeApprovedCloudAgentMediaWaiters() {
 	for _, cancel := range cancels {
 		cancel()
 	}
-	s.approvedMediaWg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.approvedMediaWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Service) failPiRunner(runID, userID string, cause error) {
@@ -227,6 +415,30 @@ func (s *Service) stopCloudAgentPi(runID string) {
 	}
 }
 
+func (s *Service) isCloudAgentPiRunnerActive(runID string) bool {
+	s.piRunnerMu.Lock()
+	_, exists := s.piRunners[runID]
+	s.piRunnerMu.Unlock()
+	return exists
+}
+
+func (s *Service) isCloudAgentRunTrackedInMemory(runID, mediaTaskID string) bool {
+	if s.isCloudAgentPiRunnerActive(runID) {
+		return true
+	}
+	s.approvedMediaMu.Lock()
+	defer s.approvedMediaMu.Unlock()
+	if _, exists := s.approvedMediaWaiters["batch:"+runID]; exists {
+		return true
+	}
+	if mediaTaskID != "" {
+		if _, exists := s.approvedMediaWaiters[runID+":"+mediaTaskID]; exists {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) recoverCloudAgentPiRunners() {
 	if s == nil || s.repo == nil {
 		return
@@ -234,38 +446,74 @@ func (s *Service) recoverCloudAgentPiRunners() {
 
 	cursor := ""
 	for {
-		runs, err := s.repo.ActiveCloudAgentsAfter(cursor, 50)
+		headers, err := s.repo.ActiveCloudAgentHeadersAfter(cursor, 50)
 		if err != nil {
 			log.Printf("[Agent] recovery scan failed: %v", err)
 			return
 		}
 
-		for _, run := range runs {
-			cursor = run.ID
-			if run.Status == "waiting_user" {
-				state, decodeErr := cloudAgentDecode(&run)
-				if decodeErr == nil && cloudAgentPageObservationExpired(&run, &state, time.Now()) {
-					if expireErr := s.expireCloudAgentPageObservation(&run, &state); expireErr != nil && !errors.Is(expireErr, repository.ErrCreationConflict) {
-						log.Printf("[Agent] page observation timeout run=%s: %v", run.ID, expireErr)
+		for _, header := range headers {
+			cursor = header.ID
+			if header.Status == "waiting_user" {
+				// 仅读取轻量 state_json 判断页面观察是否超时，避免每 3 秒对所有 waiting_user 运行拉取完整对话记录。
+				stateRow, loadErr := s.repo.CloudAgentStateRow(header.UserID, header.ID)
+				if loadErr != nil {
+					if !errors.Is(loadErr, gorm.ErrRecordNotFound) {
+						log.Printf("[Agent] recovery load waiting_user run=%s failed: %v", header.ID, loadErr)
+					}
+					continue
+				}
+				state, decodeErr := cloudAgentDecode(stateRow)
+				if decodeErr == nil && cloudAgentPageObservationExpired(stateRow, &state, time.Now()) {
+					run, fullErr := s.repo.CloudAgent(header.UserID, header.ID)
+					if fullErr != nil {
+						if !errors.Is(fullErr, gorm.ErrRecordNotFound) {
+							log.Printf("[Agent] recovery load expired waiting_user run=%s failed: %v", header.ID, fullErr)
+						}
+						continue
+					}
+					fullState, fullDecodeErr := cloudAgentDecode(run)
+					if fullDecodeErr == nil && cloudAgentPageObservationExpired(run, &fullState, time.Now()) {
+						if expireErr := s.expireCloudAgentPageObservation(run, &fullState); expireErr != nil && !errors.Is(expireErr, repository.ErrCreationConflict) {
+							log.Printf("[Agent] page observation timeout run=%s: %v", run.ID, expireErr)
+						}
 					}
 				}
 				continue
 			}
-			if cloudAgentRunTerminal(run.Status) {
+			if cloudAgentRunTerminal(header.Status) {
 				// Cleanup is resumable after HTTP cancellation times out or a worker
 				// exits. The terminal branch never starts a model/session again.
-				if run.CleanupPending {
-					s.startCloudAgentPi(run.UserID, run.ID)
+				if header.CleanupPending && !s.isCloudAgentRunTrackedInMemory(header.ID, header.MediaTaskID) && !s.hasAnyActiveCloudAgentLease(context.Background(), header.ID, header.MediaTaskID) {
+					s.startCloudAgentPi(header.UserID, header.ID)
 				}
 				continue
 			}
 			// 跳过等待状态
-			if run.Status == "waiting_approval" || run.Status == "waiting_user" {
+			if header.Status == "waiting_approval" {
+				continue
+			}
+			// Fast path: runs already owned by an active Pi runner, media waiter,
+			// media batch runner, or another replica's distributed lease need no
+			// DB hydration on every 3s recovery tick.
+			if s.isCloudAgentRunTrackedInMemory(header.ID, header.MediaTaskID) || s.hasAnyActiveCloudAgentLease(context.Background(), header.ID, header.MediaTaskID) {
+				continue
+			}
+			if header.MediaTaskID != "" {
+				s.startApprovedCloudAgentMediaWaiter(header.UserID, header.ID, header.MediaTaskID)
+				continue
+			}
+			// Slow path: hydrate only runs that genuinely need recovery after restart.
+			run, loadErr := s.repo.CloudAgent(header.UserID, header.ID)
+			if loadErr != nil {
+				if !errors.Is(loadErr, gorm.ErrRecordNotFound) {
+					log.Printf("[Agent] recovery load run=%s failed: %v", header.ID, loadErr)
+				}
 				continue
 			}
 			// 批准后的媒体任务仍在生成。进程重启后内存 waiter 已经消失，这里按
 			// 持久化的任务 ID 重建；不能同时再启动一轮模型步骤。
-			state, decodeErr := cloudAgentDecode(&run)
+			state, decodeErr := cloudAgentDecode(run)
 			if decodeErr == nil && state.MediaTaskID != "" {
 				s.startApprovedCloudAgentMediaWaiter(run.UserID, run.ID, state.MediaTaskID)
 				continue
@@ -275,10 +523,14 @@ func (s *Service) recoverCloudAgentPiRunners() {
 				s.startCloudAgentMediaBatchRunner(run.UserID, run.ID)
 				continue
 			}
+			// 长时间无任何存活任务与事件进展的孤立运行直接按卡死收尾，避免恢复循环无限空转。
+			if s.terminateStuckCloudAgent(run) {
+				continue
+			}
 			s.startCloudAgentPi(run.UserID, run.ID)
 		}
 
-		if len(runs) < 50 {
+		if len(headers) < 50 {
 			return
 		}
 	}
@@ -286,13 +538,39 @@ func (s *Service) recoverCloudAgentPiRunners() {
 
 // runCloudAgentPiSession 核心会话管理
 func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID string) error {
+	lease, acquired, err := s.acquireCloudAgentRunLease(ctx, runID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Redis 短暂不可用时不能强行并发运行，也不能把可能正由其他实例执行的运行标为失败。
+		log.Printf("[Agent] acquire run lease unavailable run=%s: %v", runID, err)
+		return nil
+	}
+	if !acquired {
+		return nil
+	}
+	sessionCtx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
+	var leaseLost atomic.Bool
+	if lease != nil {
+		stopHeartbeat := startCloudAgentRunLeaseHeartbeat(sessionCtx, runID, lease, cloudAgentRunLeaseTTL, cloudAgentRunLeaseRenewInterval, func() {
+			leaseLost.Store(true)
+			cancelSession()
+		})
+		defer func() {
+			stopHeartbeat()
+			lease.Release()
+		}()
+	}
+
 	// Terminal cleanup must also work when the runtime/input cannot be decoded.
 	run, err := s.repo.CloudAgent(userID, runID)
 	if err != nil {
 		return fmt.Errorf("load run: %w", err)
 	}
 	if cloudAgentRunTerminal(run.Status) {
-		return s.finishCloudAgentCleanup(ctx, run)
+		return s.finishCloudAgentCleanup(sessionCtx, run)
 	}
 	task, state, err := s.cloudAgentTask(userID, runID)
 	if err != nil {
@@ -364,7 +642,7 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 	}
 
 	// 5. 构建完整的 Pi 请求（核心重构）
-	request, err := s.buildEnhancedPiRequest(ctx, EnhancedPiRequestParams{
+	request, err := s.buildEnhancedPiRequest(sessionCtx, EnhancedPiRequestParams{
 		UserID:       userID,
 		RunID:        runID,
 		CanvasID:     state.Request.CanvasID,
@@ -386,7 +664,7 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 
 	// 7. 运行 Pi 会话
 	var pausedForApproval atomic.Bool
-	err = runCloudAgentPi(ctx, request, cloudAgentPiBridge{
+	err = runCloudAgentPi(sessionCtx, request, cloudAgentPiBridge{
 		Model: func(callCtx context.Context, payload map[string]json.RawMessage) (any, error) {
 			result, err := s.cloudAgentPiModel(callCtx, userID, runID, payload)
 			// A model request can encounter durable approval state before the runtime
@@ -409,6 +687,9 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		},
 	})
 	if err != nil {
+		if leaseLost.Load() {
+			return context.Canceled
+		}
 		// The runtime can abort a prompt before the in-process pause flag is set
 		// (for example when the SDK races into a second model request). The durable
 		// run state is authoritative: an approval/user wait owns the next action
@@ -418,7 +699,17 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 			log.Printf("[Agent] session error after durable pause ignored run=%s: %v", runID, err)
 			return nil
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
+	}
+
+	if leaseLost.Load() {
+		return context.Canceled
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	// The same durable check covers a clean runtime exit after an asynchronous

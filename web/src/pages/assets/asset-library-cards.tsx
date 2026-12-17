@@ -3,7 +3,7 @@
 // 纯展示组件，数据与操作回调由素材库页面传入。
 
 import { Dropdown, type MenuProps } from "antd";
-import type { MouseEvent } from "react";
+import { memo, type MouseEvent } from "react";
 import { AlertTriangle, AudioLines, Box, Clock3, Copy, Download, FileText, FolderOpen, MoreHorizontal, PencilLine, Play, RotateCcw, Send, ShieldAlert, ShieldCheck, ShieldX, Trash2 } from "lucide-react";
 import { AssetLibraryCard, AssetLibraryCardMedia } from "@/components/assets/asset-library-card";
 import { type AssetKind } from "@/stores/use-asset-store";
@@ -141,6 +141,8 @@ export function AssetCard({
         </AssetLibraryCard>
     );
 }
+
+export const MemoAssetCard = memo(AssetCard);
 
 export function isKnownAssetKind(kind: unknown): kind is AssetKind {
     return kind === "image" || kind === "video" || kind === "audio" || kind === "model" || kind === "text" || kind === "entity";

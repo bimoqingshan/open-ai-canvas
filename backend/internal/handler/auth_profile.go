@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -160,6 +162,8 @@ func registerAuthProfileRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, result)
 	})
 	profile.GET("/linuxdo/start", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Referrer-Policy", "no-referrer")
 		if !enforceRateLimit(c, "profile-linuxdo-reauth:"+actor(c).ID, 10, 10*time.Minute) {
 			return
 		}
@@ -168,6 +172,17 @@ func registerAuthProfileRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		parsedTarget, parseErr := url.Parse(target)
+		if parseErr != nil {
+			failService(c, service.BadAuthRequest("Linux.do 重新验证跳转地址无效"))
+			return
+		}
+		state := strings.TrimSpace(parsedTarget.Query().Get("state"))
+		if state == "" {
+			failService(c, service.BadAuthRequest("Linux.do 重新验证状态缺失"))
+			return
+		}
+		setLinuxDOStateCookie(c, state, 600)
 		c.Redirect(http.StatusFound, target)
 	})
 }

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { localForageStorageForScope } from "@/lib/localforage-storage";
+import { withUserScopedPersistenceSuppressed } from "@/lib/user-scope";
 import type { PluginInstallation, PluginManifest } from "@/lib/plugins/plugin-types";
 import type { PluginState } from "@/services/api/plugins";
 
@@ -60,8 +61,11 @@ export const usePluginStore = create<PluginStore>()(
             name: PLUGIN_STORE_KEY,
             storage: createJSONStorage(() => localForageStorageForScope()),
             partialize: (state) => ({ installations: state.installations }),
-            onRehydrateStorage: () => (state) => {
-                if (state) usePluginStore.setState({ hydrated: true });
+            onRehydrateStorage: () => (_state, error) => {
+                if (error) console.warn("[plugin-store] 本地存储恢复失败，降级使用内存默认值", error);
+                withUserScopedPersistenceSuppressed(() => {
+                    usePluginStore.setState({ hydrated: true });
+                });
             },
         },
     ),

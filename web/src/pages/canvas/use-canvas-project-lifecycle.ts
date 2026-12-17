@@ -5,7 +5,7 @@ import { markAgentCanvasEntrance } from "@/lib/canvas/agent-canvas-entrance";
 import { agentCanvasFocusTargets, type AgentCanvasFocus } from "@/lib/canvas/agent-canvas-focus";
 import { mergeAgentCanvasEditor } from "@/lib/canvas/agent-canvas-patch";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
-import { rebaseCanvasLocalEdits } from "@/lib/canvas/canvas-sync-rebase";
+import { ensureCanvasRichTextMergerLoaded, rebaseCanvasLocalEdits } from "@/lib/canvas/canvas-sync-rebase";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { App } from "antd";
 import { useLocation, useNavigate } from "react-router";
@@ -156,6 +156,9 @@ export function useCanvasProjectLifecycle({
                 createdAt: targetProject.createdAt,
                 updatedAt: targetProject.updatedAt,
             });
+            if (initialNodes.some((node) => (node.type === "text" || node.type === "script") && node.metadata?.richText?.type === "doc")) {
+                void ensureCanvasRichTextMergerLoaded().catch(() => undefined);
+            }
             const snapshot: CanvasHistorySnapshot = {
                 nodes: initialNodes,
                 connections: targetProject.connections,
@@ -323,12 +326,39 @@ export function useCanvasProjectLifecycle({
         };
     }, [projectLoaded, canUseSkills, userId]);
 
+    useEffect(() => {
+        if (!projectLoaded) return;
+        // 画布加载后预热富文本合并器，避免同步 rebaseCanvasLocalEdits 退化为纯文本并丢失 TipTap 排版。
+        void ensureCanvasRichTextMergerLoaded().catch(() => undefined);
+    }, [projectLoaded]);
+
     useEffect(
         () =>
             subscribeAgentCanvasRefresh((project, previous, source) => {
                 if (!projectLoaded || project.id !== projectId) return;
                 if (source === "sync") {
                     const fallbackTheme = useCanvasThemeStore.getState().theme;
+                    const remoteSnapshot: CanvasHistorySnapshot = {
+                        nodes: project.nodes,
+                        connections: project.connections,
+                        chatSessions: project.chatSessions || [],
+                        activeChatId: project.activeChatId || null,
+                        canvasAppearance: project.appearance ? normalizeCanvasAppearance(project.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme),
+                        backgroundMode: project.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
+                        showImageInfo: project.showImageInfo || false,
+                    };
+                    observedContentRef.current = remoteSnapshot;
+                    // 拖拽/框选等历史暂停期间不直接覆盖编辑器画布状态，避免拖拽中途跳回；仅推进远端基线供松手后合并。
+                    if (historyPausedRef.current) {
+                        syncRemoteHistoryRef.current?.(remoteSnapshot.nodes, remoteSnapshot.connections, {
+                            chatSessions: remoteSnapshot.chatSessions,
+                            activeChatId: remoteSnapshot.activeChatId,
+                            canvasAppearance: remoteSnapshot.canvasAppearance,
+                            backgroundMode: remoteSnapshot.backgroundMode,
+                            showImageInfo: remoteSnapshot.showImageInfo,
+                        });
+                        return;
+                    }
                     const editor = {
                         ...(previous || project),
                         nodes: nodesRef.current,
@@ -350,21 +380,21 @@ export function useCanvasProjectLifecycle({
                         backgroundMode: merged.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
                         showImageInfo: merged.showImageInfo || false,
                     };
-                    observedContentRef.current = {
-                        ...snapshot,
-                        nodes: project.nodes,
-                        connections: project.connections,
-                        chatSessions: project.chatSessions || [],
-                        activeChatId: project.activeChatId || null,
-                        canvasAppearance: project.appearance ? normalizeCanvasAppearance(project.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme),
-                        backgroundMode: project.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
-                        showImageInfo: project.showImageInfo || false,
-                    };
                     nodesRef.current = snapshot.nodes;
                     connectionsRef.current = snapshot.connections;
                     chatSessionsRef.current = snapshot.chatSessions;
                     activeChatIdRef.current = snapshot.activeChatId;
-                    resetHistory(snapshot);
+                    if (syncRemoteHistoryRef.current) {
+                        syncRemoteHistoryRef.current(snapshot.nodes, snapshot.connections, {
+                            chatSessions: snapshot.chatSessions,
+                            activeChatId: snapshot.activeChatId,
+                            canvasAppearance: snapshot.canvasAppearance,
+                            backgroundMode: snapshot.backgroundMode,
+                            showImageInfo: snapshot.showImageInfo,
+                        });
+                    } else {
+                        resetHistory(snapshot);
+                    }
                     setNodes(snapshot.nodes);
                     setConnections(snapshot.connections);
                     setChatSessions(snapshot.chatSessions);

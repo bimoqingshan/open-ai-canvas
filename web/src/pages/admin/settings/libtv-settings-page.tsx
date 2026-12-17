@@ -85,6 +85,7 @@ export default function LibTVSettingsPage() {
         return () => {
             requestVersionRef.current += 1;
             window.clearInterval(pollTimerRef.current);
+            window.clearTimeout(pollStopTimerRef.current);
         };
     }, [load]);
 
@@ -173,18 +174,32 @@ export default function LibTVSettingsPage() {
         setSaveError("");
     };
 
-    const startPoll = () => {
+    const pollStopTimerRef = useRef<number | undefined>(undefined);
+    const pollInFlightRef = useRef(false);
+
+    const stopPoll = () => {
         window.clearInterval(pollTimerRef.current);
+        window.clearTimeout(pollStopTimerRef.current);
+    };
+
+    const startPoll = () => {
+        stopPoll();
         pollTimerRef.current = window.setInterval(() => {
+            if (document.visibilityState === "hidden" || pollInFlightRef.current) return;
+            pollInFlightRef.current = true;
             void (async () => {
-                const next = await load(false);
-                if (next?.connected) {
-                    window.clearInterval(pollTimerRef.current);
-                    message.success("已连接 LibTV 账号");
+                try {
+                    const next = await load(false);
+                    if (next?.connected) {
+                        stopPoll();
+                        message.success("已连接 LibTV 账号");
+                    }
+                } finally {
+                    pollInFlightRef.current = false;
                 }
             })();
         }, 2000);
-        window.setTimeout(() => window.clearInterval(pollTimerRef.current), 10 * 60 * 1000);
+        pollStopTimerRef.current = window.setTimeout(() => stopPoll(), 10 * 60 * 1000);
     };
 
     const startConnect = async () => {

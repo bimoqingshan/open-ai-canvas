@@ -60,6 +60,9 @@ func (r *Repository) BulkDisableUsers(actorID string, userIDs []string, events [
 		if err := tx.Delete(&model.AuthSession{}, "user_id IN ?", userIDs).Error; err != nil {
 			return err
 		}
+		if err := revokeAllExternalAccessTokensTx(tx, userIDs, now); err != nil {
+			return err
+		}
 		if err := tx.Delete(&model.TaskTextDelta{}, "user_id IN ?", userIDs).Error; err != nil {
 			return err
 		}

@@ -19,11 +19,24 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    networks:
+      - internal
     restart: unless-stopped
 
   redis:
     image: redis:7.4-alpine
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "${CANVAS_REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "allkeys-lru"]
+    environment:
+      CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
+      CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy noeviction
+        if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
+          set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
+        fi
+        exec "$$@"
     mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-768m}
     pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
     logging:
@@ -34,10 +47,12 @@ services:
     volumes:
       - ${CANVAS_REDIS_DATA_PATH:-redis-data}:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$${CANVAS_REDIS_PASSWORD:-}\" ]; then REDISCLI_AUTH=\"$$CANVAS_REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi"]
       interval: 10s
       timeout: 5s
       retries: 10
+    networks:
+      - internal
     restart: unless-stopped
 
   migrate:
@@ -48,6 +63,18 @@ services:
       CANVAS_BACKEND_DATA_DIR: /data
       CANVAS_DATABASE_DRIVER: postgres
       DATABASE_URL: ${DATABASE_URL:?请先运行一键部署脚本生成数据库连接}
+    mem_limit: ${CANVAS_MIGRATE_MEMORY_LIMIT:-1g}
+    pids_limit: ${CANVAS_MIGRATE_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
+        max-file: "3"
+    networks:
+      - internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -66,6 +93,7 @@ services:
       YINGCE_AGENT_BODY_TIMEOUT_SECONDS: ${YINGCE_AGENT_BODY_TIMEOUT_SECONDS:-30}
       YINGCE_AGENT_KILL_GRACE_SECONDS: ${YINGCE_AGENT_KILL_GRACE_SECONDS:-5}
       YINGCE_AGENT_ORPHAN_TTL_SECONDS: ${YINGCE_AGENT_ORPHAN_TTL_SECONDS:-86400}
+      YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=${YINGCE_AGENT_TMPFS_SIZE:-512m},mode=1777
@@ -86,10 +114,16 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+    networks:
+      - internal
     restart: unless-stopped
+    stop_grace_period: ${YINGCE_AGENT_STOP_GRACE_PERIOD:-30s}
 
   backend:
+    init: true
     image: ${CANVAS_BACKEND_IMAGE:?请先配置 CANVAS_BACKEND_IMAGE（必须包含镜像 digest）}
+    group_add:
+      - "${CANVAS_UPDATER_SOCKET_GID:-65500}"
     environment:
       CANVAS_BACKEND_ADDR: ":8080"
       CANVAS_BACKEND_DATA_DIR: /data
@@ -97,7 +131,7 @@ services:
       CANVAS_SHUTDOWN_TIMEOUT: ${CANVAS_SHUTDOWN_TIMEOUT:-10m}
       CANVAS_DATABASE_DRIVER: postgres
       DATABASE_URL: ${DATABASE_URL:?请先运行一键部署脚本生成数据库连接}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://${CANVAS_REDIS_PASSWORD:+:${CANVAS_REDIS_PASSWORD}@}redis:6379/0}
       CANVAS_WORKER_CONCURRENCY: ${CANVAS_WORKER_CONCURRENCY:-3}
       CANVAS_CHANNEL_CONCURRENCY: ${CANVAS_CHANNEL_CONCURRENCY:-3}
       CANVAS_REGISTRATION_ENABLED: ${CANVAS_REGISTRATION_ENABLED:-false}
@@ -112,6 +146,7 @@ services:
       CANVAS_CORS_ORIGINS: ${CANVAS_CORS_ORIGINS:-}
       CANVAS_PUBLIC_BASE_URL: ${CANVAS_PUBLIC_BASE_URL:-}
       CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE: ${CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE:-}
+      CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
       CANVAS_UPDATER_SOCKET: /run/open-ai-canvas-updater/updater.sock
       CANVAS_UPDATER_TOKEN: ${CANVAS_UPDATER_TOKEN:-}
       YINGCE_AGENT_URL: http://yingce-agent:8081
@@ -128,11 +163,17 @@ services:
     mem_limit: ${CANVAS_BACKEND_MEMORY_LIMIT:-4g}
     cpus: ${CANVAS_BACKEND_CPUS:-2}
     pids_limit: ${CANVAS_BACKEND_PIDS_LIMIT:-256}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:
         max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
         max-file: "3"
+    networks:
+      - internal
+      - edge
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,11 +188,17 @@ services:
 
   web:
     image: ${CANVAS_WEB_IMAGE:?请先配置 CANVAS_WEB_IMAGE（必须包含镜像 digest）}
+    environment:
+      # 若部署在宿主机 Nginx/Caddy/Traefik 反代或内网网关后，请配置可信代理 CIDR（如 Docker 网桥网段 172.16.0.0/12）以保留 HTTPS 协议头与真实客户端 IP。
+      CANVAS_TRUSTED_PROXY_CIDRS: ${CANVAS_TRUSTED_PROXY_CIDRS:-}
     ports:
       - "${CANVAS_HTTP_PORT:-3000}:3000"
     mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}
     cpus: ${CANVAS_WEB_CPUS:-1}
     pids_limit: ${CANVAS_WEB_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    # 仅保留启动时将存量 root 属主 web-data 迁移至 nginx 并降权所需能力；su-exec 切至 nginx 后内核自动清空全部能力。
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     logging:
@@ -162,10 +209,17 @@ services:
     volumes:
       # Keep hashed chunks from the current and previous web releases for old tabs.
       - ${CANVAS_WEB_DATA_PATH:-web-data}:/usr/share/nginx/html
+    networks:
+      - edge
     depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  edge:
 
 volumes:
   backend-data:

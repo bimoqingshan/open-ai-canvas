@@ -375,8 +375,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const historyRestoreScope = useRef("");
     const hydratedAccount = useRef("");
     const conversationAutosaveRef = useRef<{ timer: ReturnType<typeof setTimeout>; save: () => void; since: number } | null>(null);
+    const promptSyncPendingRef = useRef(false);
     // 显式保存的快照总是更新；先丢掉还没写的旧快照，避免它晚到时覆盖（例如把刚删除的对话写回去）。
     const cancelConversationAutosave = () => {
+        promptSyncPendingRef.current = false;
         const pending = conversationAutosaveRef.current;
         if (!pending) return;
         clearTimeout(pending.timer);
@@ -1118,30 +1120,81 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         };
     }, [historyHydrated, pendingHydrated, userId, accountScope, canvasId, cloudHistoryCanvasId, cloudRefreshEpoch, observesCloudHistory]);
 
+    const promptDraftRef = useRef(prompt);
+    promptDraftRef.current = prompt;
+    const latestConversationSaveRef = useRef({
+        activeConversationId,
+        conversations,
+        accountScope,
+        userId,
+        historyHydrated,
+        pendingHydrated,
+        outboxEdit,
+    });
+    latestConversationSaveRef.current = {
+        activeConversationId,
+        conversations,
+        accountScope,
+        userId,
+        historyHydrated,
+        pendingHydrated,
+        outboxEdit,
+    };
+
+    const mergePendingPromptIntoConversations = useCallback((list: CloudAgentConversation[], conversationId: string) => {
+        if (!promptSyncPendingRef.current) return list;
+        const draftSource = latestConversationSaveRef.current.outboxEdit ? latestConversationSaveRef.current.outboxEdit.stash : promptDraftRef.current;
+        const nextDraft = draftSource || undefined;
+        const nextPrefill = resolveAgentPromptPrefill(draftSource, prefilledSubmissionRef.current) || undefined;
+        const existing = list.find((conversation) => conversation.id === conversationId);
+        if (!existing) return list;
+        if (existing.draft === nextDraft && existing.draftPrefill === nextPrefill) return list;
+        const now = new Date().toISOString();
+        return [{ ...existing, draft: nextDraft, draftPrefill: nextPrefill, updatedAt: now }, ...list.filter((conversation) => conversation.id !== conversationId)];
+    }, []);
+
+    const syncActiveConversationSnapshot = useCallback(
+        (draftText: string) => {
+            if (!historyHydrated || !pendingHydrated || hydratedAccount.current !== `${userId}:${accountScope}`) return;
+            promptSyncPendingRef.current = false;
+            const now = new Date().toISOString();
+            setConversations((current) => {
+                const existing = current.find((conversation) => conversation.id === activeConversationId);
+                const next: CloudAgentConversation = {
+                    ...existing,
+                    id: activeConversationId,
+                    title: cloudAgentConversationTitle(messages),
+                    messages,
+                    run,
+                    lastEventSeq: run?.id === replayCursorRef.current.runId ? replayCursorRef.current.seq : existing?.lastEventSeq,
+                    // 编辑排队消息时输入框里是那条消息，草稿是暂存的原输入。
+                    draft: (outboxEdit ? outboxEdit.stash : draftText) || undefined,
+                    draftPrefill: resolveAgentPromptPrefill(outboxEdit ? outboxEdit.stash : draftText, prefilledSubmissionRef.current) || undefined,
+                    model: restoredModel || selectedModel || undefined,
+                    permissionMode,
+                    skillIds: hasSkillLibraryAccess() ? selectedSkillIds : [],
+                    createdAt: existing?.createdAt || now,
+                    updatedAt: now,
+                };
+                return [next, ...current.filter((conversation) => conversation.id !== activeConversationId)];
+            });
+        },
+        [activeConversationId, historyHydrated, pendingHydrated, messages, permissionMode, outboxEdit, run, selectedModel, restoredModel, selectedSkillIds, userId, accountScope],
+    );
+
+    useEffect(() => {
+        syncActiveConversationSnapshot(promptDraftRef.current);
+    }, [syncActiveConversationSnapshot]);
+
+    // 高频打字防抖写回会话草稿，避免每次按键克隆整个会话列表并重建保存定时器。
     useEffect(() => {
         if (!historyHydrated || !pendingHydrated || hydratedAccount.current !== `${userId}:${accountScope}`) return;
-        const now = new Date().toISOString();
-        setConversations((current) => {
-            const existing = current.find((conversation) => conversation.id === activeConversationId);
-            const next: CloudAgentConversation = {
-                ...existing,
-                id: activeConversationId,
-                title: cloudAgentConversationTitle(messages),
-                messages,
-                run,
-                lastEventSeq: run?.id === replayCursorRef.current.runId ? replayCursorRef.current.seq : existing?.lastEventSeq,
-                // 编辑排队消息时输入框里是那条消息，草稿是暂存的原输入。
-                draft: (outboxEdit ? outboxEdit.stash : prompt) || undefined,
-                draftPrefill: resolveAgentPromptPrefill(outboxEdit ? outboxEdit.stash : prompt, prefilledSubmissionRef.current) || undefined,
-                model: restoredModel || selectedModel || undefined,
-                permissionMode,
-                skillIds: hasSkillLibraryAccess() ? selectedSkillIds : [],
-                createdAt: existing?.createdAt || now,
-                updatedAt: now,
-            };
-            return [next, ...current.filter((conversation) => conversation.id !== activeConversationId)];
-        });
-    }, [activeConversationId, historyHydrated, pendingHydrated, messages, permissionMode, prompt, outboxEdit, run, selectedModel, restoredModel, selectedSkillIds, userId, accountScope]);
+        promptSyncPendingRef.current = true;
+        const timer = window.setTimeout(() => {
+            syncActiveConversationSnapshot(prompt);
+        }, 350);
+        return () => window.clearTimeout(timer);
+    }, [prompt, syncActiveConversationSnapshot, historyHydrated, pendingHydrated, userId, accountScope]);
 
     // 本机对话缓存只用于界面恢复。输入和流式事件会高频改动对话，每次都把全部对话序列化写入
     // IndexedDB 会占满主线程；这里合并后再写，连续变化时最长 3 秒也会落一次。显式保存（发送前、删除）
@@ -1153,20 +1206,33 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const since = previous?.since ?? Date.now();
         const save = () => {
             if (conversationAutosaveRef.current?.save === save) conversationAutosaveRef.current = null;
-            void saveCloudAgentConversations(activeConversationId, conversations, accountScope).catch((cause) => {
+            const snapshot = mergePendingPromptIntoConversations(conversations, activeConversationId);
+            promptSyncPendingRef.current = false;
+            void saveCloudAgentConversations(activeConversationId, snapshot, accountScope).catch((cause) => {
                 if (accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "本机对话缓存保存失败");
             });
         };
         const delay = Math.max(0, Math.min(CONVERSATION_AUTOSAVE_DELAY_MS, since + CONVERSATION_AUTOSAVE_MAX_WAIT_MS - Date.now()));
         conversationAutosaveRef.current = { timer: setTimeout(save, delay), save, since };
-    }, [activeConversationId, conversations, historyHydrated, pendingHydrated, userId, accountScope]);
+    }, [activeConversationId, conversations, historyHydrated, pendingHydrated, userId, accountScope, mergePendingPromptIntoConversations]);
 
     useEffect(() => {
         const flush = () => {
             const pending = conversationAutosaveRef.current;
-            if (!pending) return;
-            clearTimeout(pending.timer);
-            pending.save();
+            if (pending) {
+                clearTimeout(pending.timer);
+                pending.save();
+                return;
+            }
+            const state = latestConversationSaveRef.current;
+            if (!promptSyncPendingRef.current || !state.historyHydrated || !state.pendingHydrated || hydratedAccount.current !== `${state.userId}:${state.accountScope}`) {
+                return;
+            }
+            const snapshot = mergePendingPromptIntoConversations(state.conversations, state.activeConversationId);
+            promptSyncPendingRef.current = false;
+            void saveCloudAgentConversations(state.activeConversationId, snapshot, state.accountScope).catch((cause) => {
+                if (accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "本机对话缓存保存失败");
+            });
         };
         const flushWhenHidden = () => {
             if (document.visibilityState === "hidden") flush();
@@ -1178,7 +1244,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             document.removeEventListener("visibilitychange", flushWhenHidden);
             flush();
         };
-    }, []);
+    }, [mergePendingPromptIntoConversations]);
 
     // 读出当前对话的本机队列。读出的非空队列处于暂停（刷新不自动发起计费）；读失败时提示，不当成空队列静默吞掉。
     useEffect(() => {
@@ -1236,7 +1302,22 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const after = replayCursorRef.current.runId === run.id ? replayCursorRef.current.seq : 0;
         replayCursorRef.current = { runId: run.id, seq: after };
         lastSeqRef.current = after;
-        return subscribeAgentEvents(
+        // 将高频 assistant_delta / reasoning_delta 按渲染帧合并，避免每秒数十次全量消息重渲染。
+        let pendingDeltas: Array<Parameters<typeof applyAgentEvent>[0]> = [];
+        let deltaRafId: number | null = null;
+        const flushPendingDeltas = () => {
+            if (deltaRafId !== null) {
+                window.cancelAnimationFrame(deltaRafId);
+                deltaRafId = null;
+            }
+            if (!pendingDeltas.length) return;
+            const batch = pendingDeltas;
+            pendingDeltas = [];
+            for (const deltaEvent of batch) {
+                applyAgentEvent(deltaEvent, setMessages, setRun, setApproval);
+            }
+        };
+        const unsubscribeEvents = subscribeAgentEvents(
             run.id,
             (event) => {
                 if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
@@ -1248,6 +1329,22 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                     lastSeqRef.current = event.seq;
                     replayCursorRef.current = { runId: run.id, seq: event.seq };
                 }
+                if (event.type === "assistant_delta" || event.type === "reasoning_delta") {
+                    pendingDeltas.push(event);
+                    if (deltaRafId === null) {
+                        deltaRafId = window.requestAnimationFrame(() => {
+                            deltaRafId = null;
+                            if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) {
+                                pendingDeltas = [];
+                                return;
+                            }
+                            setMessages((current) => (current.some((item) => item.id === `stream-error-${run.id}`) ? current.filter((item) => item.id !== `stream-error-${run.id}`) : current));
+                            flushPendingDeltas();
+                        });
+                    }
+                    return;
+                }
+                flushPendingDeltas();
                 setMessages((current) => (current.some((item) => item.id === `stream-error-${run.id}`) ? current.filter((item) => item.id !== `stream-error-${run.id}`) : current));
                 setContextUsage((current) => reduceAgentContextUsage(current, event));
                 applyAgentEvent(event, setMessages, setRun, setApproval);
@@ -1401,6 +1498,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 },
                 onError: (cause) => {
                     if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
+                    flushPendingDeltas();
                     canvasSyncRef.current?.reconcile();
                     setMessages((current) => appendAgentError(current, `stream-error-${run.id}`, cause, "Agent 事件流已断开"));
                     // The observation channel failed, not the durable run. Keep
@@ -1409,6 +1507,11 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 },
             },
         );
+        return () => {
+            if (deltaRafId !== null) window.cancelAnimationFrame(deltaRafId);
+            pendingDeltas = [];
+            unsubscribeEvents();
+        };
     }, [run?.id, connectionEpoch, accountScope, conversationScope, cloudMissing]);
 
     useEffect(() => {
@@ -2182,6 +2285,12 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
 
     const newConversation = () => {
         if (!canSwitchConversation()) return;
+        const previousId = activeConversationId;
+        const hadPendingDraft = promptSyncPendingRef.current;
+        const previousDraftSource = outboxEdit ? outboxEdit.stash : promptDraftRef.current;
+        const previousDraft = previousDraftSource || undefined;
+        const previousPrefill = resolveAgentPromptPrefill(previousDraftSource, prefilledSubmissionRef.current) || undefined;
+        promptSyncPendingRef.current = false;
         if (selectedModel) setModel(selectedModel);
         else setRestoredModel(null);
         const id = nanoid();
@@ -2216,26 +2325,38 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         // Persist the blank conversation immediately. Otherwise the active id
         // can point at no conversation after a reload, losing the inherited
         // skill selection before the first message is sent.
-        setConversations((current) => [
-            {
-                id,
-                title: "新对话",
-                messages: [],
-                run: null,
-                draft: "",
-                localNewCanvasId: canvasId || "global",
-                model: selectedModel || undefined,
-                permissionMode,
-                skillIds: inheritedSkillIds,
-                createdAt: now,
-                updatedAt: now,
-            },
-            ...current.filter((conversation) => conversation.messages.length > 0 || conversation.run || conversation.draft?.trim()),
-        ]);
+        setConversations((current) => {
+            const withPreviousDraft = hadPendingDraft ? current.map((conversation) => (conversation.id === previousId ? { ...conversation, draft: previousDraft, draftPrefill: previousPrefill, updatedAt: now } : conversation)) : current;
+            return [
+                {
+                    id,
+                    title: "新对话",
+                    messages: [],
+                    run: null,
+                    draft: "",
+                    localNewCanvasId: canvasId || "global",
+                    model: selectedModel || undefined,
+                    permissionMode,
+                    skillIds: inheritedSkillIds,
+                    createdAt: now,
+                    updatedAt: now,
+                },
+                ...withPreviousDraft.filter((conversation) => conversation.messages.length > 0 || conversation.run || conversation.draft?.trim()),
+            ];
+        });
         setView("chat");
     };
 
     const restoreConversation = (conversation: CloudAgentConversation) => {
+        if (promptSyncPendingRef.current && conversation.id !== activeConversationId) {
+            const previousId = activeConversationId;
+            const previousDraftSource = outboxEdit ? outboxEdit.stash : promptDraftRef.current;
+            const previousDraft = previousDraftSource || undefined;
+            const previousPrefill = resolveAgentPromptPrefill(previousDraftSource, prefilledSubmissionRef.current) || undefined;
+            const now = new Date().toISOString();
+            promptSyncPendingRef.current = false;
+            setConversations((current) => current.map((item) => (item.id === previousId ? { ...item, draft: previousDraft, draftPrefill: previousPrefill, updatedAt: now } : item)));
+        }
         const cursor = conversation.run?.id === replayCursorRef.current.runId ? Math.max(lastSeqRef.current, conversation.lastEventSeq || 0) : conversation.lastEventSeq || 0;
         currentScope.current = conversation.id;
         cloudRunTransitionRef.current = conversation.run?.id || null;

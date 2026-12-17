@@ -69,6 +69,7 @@ func registerCanvasTransferRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Header("Content-Type", "application/zip")
 		c.Header("Content-Disposition", `attachment; filename="canvas.zip"`)
 		c.Header("Cache-Control", "private, no-store")
+		c.Header("X-Accel-Buffering", "no")
 		if err := svc.WriteCanvasTransferExport(user.ID, c.Param("id"), c.Writer, c.Param("teamId")); err != nil && !c.Writer.Written() {
 			c.Header("Content-Disposition", "")
 			c.Header("Content-Type", "")
@@ -91,6 +92,9 @@ func registerCanvasTransferRoutes(r *gin.RouterGroup, svc *service.Service) {
 		user, err := currentUser(c, svc)
 		if err != nil {
 			failService(c, err)
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "canvas-transfer-import:"+user.ID, 30, time.Hour) {
 			return
 		}
 		var req service.CanvasTransferImportRequest

@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
+	"os"
+	"strings"
 
 	"yingce/backend/internal/service"
 
@@ -79,6 +82,12 @@ func RegisterCanvasAPI(api *gin.RouterGroup, svc *service.Service) {
 
 func RegisterOpenAPIRoutes(api *gin.RouterGroup) {
 	api.GET("/openapi.yaml", func(c *gin.Context) {
+		if raw := strings.TrimSpace(os.Getenv("CANVAS_EXPOSE_OPENAPI")); strings.EqualFold(raw, "false") || raw == "0" {
+			fail(c, http.StatusNotFound, errors.New("接口文档未公开"))
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("X-Robots-Tag", "noindex, nofollow")
 		c.Data(http.StatusOK, "application/yaml; charset=utf-8", openAPISpec)
 	})
 }

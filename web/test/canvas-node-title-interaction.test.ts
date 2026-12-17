@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-const canvasStylesSource = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+const canvasStylesSource = [readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8"), readFileSync(resolve(import.meta.dir, "../src/styles/features/canvas-editor.css"), "utf8")].join("\n");
 const nodeSource = readFileSync(resolve(import.meta.dir, "../src/components/canvas/canvas-node.tsx"), "utf8");
 const liveViewportSource = readFileSync(resolve(import.meta.dir, "../src/lib/canvas/canvas-live-viewport.ts"), "utf8");
 

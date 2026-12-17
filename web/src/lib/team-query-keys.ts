@@ -8,7 +8,12 @@ export const teamKeys = {
 
 export function teamIdFromPath(pathname: string): string | undefined {
     const match = /^\/teams\/([^/]+)(?:\/|$)/.exec(pathname);
-    return match ? decodeURIComponent(match[1]) : undefined;
+    if (!match) return undefined;
+    try {
+        return decodeURIComponent(match[1]);
+    } catch {
+        return undefined;
+    }
 }
 
 export function teamCredits(microcredits: number, maximumFractionDigits = 6) {

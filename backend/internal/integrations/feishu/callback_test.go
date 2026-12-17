@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseCallbackURLVerification(t *testing.T) {
@@ -21,7 +22,7 @@ func TestParseCallbackURLVerification(t *testing.T) {
 
 func TestParseCallbackTextMessageAndSignature(t *testing.T) {
 	body := []byte(`{"schema":"2.0","header":{"event_id":"evt-1","event_type":"im.message.receive_v1","tenant_key":"tenant-1","token":"verify"},"event":{"sender":{"sender_id":{"open_id":"ou-1"}},"message":{"message_id":"om-1","chat_id":"oc-1","message_type":"text","content":"{\"text\":\"Bug: 页面打不开\"}","create_time":"1700000000"}}}`)
-	stamp, nonce, key := "1700000000", "nonce", "encrypt-key"
+	stamp, nonce, key := strconv.FormatInt(time.Now().Unix(), 10), "nonce", "encrypt-key"
 	h := sha256.Sum256([]byte(stamp + nonce + key + string(body)))
 	headers := http.Header{}
 	headers.Set("X-Lark-Request-Timestamp", stamp)
@@ -70,5 +71,39 @@ func TestDeduplicationKeyIncludesTenant(t *testing.T) {
 	}
 	if got := DeduplicationKey(IncomingFeedback{EventID: "event"}); got != "event" {
 		t.Fatalf("fallback deduplication key = %q", got)
+	}
+}
+
+func TestParseCallbackTimestampFreshness(t *testing.T) {
+	body := []byte(`{"type":"url_verification","token":"verify","challenge":"ok"}`)
+	sign := func(stamp, nonce, key string) http.Header {
+		h := sha256.Sum256([]byte(stamp + nonce + key + string(body)))
+		hdr := http.Header{}
+		hdr.Set("X-Lark-Request-Timestamp", stamp)
+		hdr.Set("X-Lark-Request-Nonce", nonce)
+		hdr.Set("X-Lark-Signature", hex.EncodeToString(h[:]))
+		return hdr
+	}
+	now := time.Now()
+	stalePast := strconv.FormatInt(now.Add(-6*time.Minute).Unix(), 10)
+	staleFuture := strconv.FormatInt(now.Add(6*time.Minute).Unix(), 10)
+	withinPast := strconv.FormatInt(now.Add(-4*time.Minute).Unix(), 10)
+	withinFuture := strconv.FormatInt(now.Add(4*time.Minute).Unix(), 10)
+
+	for _, stamp := range []string{stalePast, staleFuture, "not-a-number", "0", "-10"} {
+		if _, err := ParseCallback(body, sign(stamp, "n", "k"), Config{VerificationToken: "verify", EncryptKey: "k"}); err == nil {
+			t.Fatalf("expected invalid/stale timestamp %q with encrypt key to be rejected", stamp)
+		}
+	}
+	for _, stamp := range []string{withinPast, withinFuture} {
+		if res, err := ParseCallback(body, sign(stamp, "n", "k"), Config{VerificationToken: "verify", EncryptKey: "k"}); err != nil || res.Challenge != "ok" {
+			t.Fatalf("expected fresh timestamp %q to pass, res=%+v err=%v", stamp, res, err)
+		}
+	}
+	// Stale timestamp header must also be rejected when EncryptKey is not configured.
+	hdr := http.Header{}
+	hdr.Set("X-Lark-Request-Timestamp", stalePast)
+	if _, err := ParseCallback(body, hdr, Config{VerificationToken: "verify"}); err == nil {
+		t.Fatal("expected stale X-Lark-Request-Timestamp without EncryptKey to be rejected")
 	}
 }

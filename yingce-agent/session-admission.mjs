@@ -67,6 +67,10 @@ export class SessionAdmission {
     this.admit();
   }
 
+  isAccepting() {
+    return !this.closed;
+  }
+
   close() {
     this.closed = true;
     for (const waiter of this.waiters.splice(0)) {

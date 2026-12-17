@@ -78,6 +78,16 @@ func TestRegisterCanvasAPIExposesOpenAPIAndProjects(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "openapi: 3.0.3") || !strings.Contains(recorder.Body.String(), "url: /api") {
 		t.Fatalf("openapi.yaml status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("openapi.yaml Cache-Control=%q, want no-store", got)
+	}
+
+	t.Setenv("CANVAS_EXPOSE_OPENAPI", "false")
+	hidden := httptest.NewRecorder()
+	router.ServeHTTP(hidden, httptest.NewRequest(http.MethodGet, "/api/openapi.yaml", nil))
+	if hidden.Code != http.StatusNotFound {
+		t.Fatalf("openapi.yaml with CANVAS_EXPOSE_OPENAPI=false status=%d, want 404", hidden.Code)
+	}
 
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/skills/presets", nil))

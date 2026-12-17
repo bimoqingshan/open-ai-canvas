@@ -22,74 +22,76 @@ func (s *Service) finishCloudAgentMediaBatchAtCapacity(ctx context.Context, run 
 	if err != nil {
 		return false, err
 	}
-	s.storageMu.Lock()
-	err = s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, repo *repository.Repository) error {
-		if !cloudAgentRunTerminal(current.Status) || !current.CleanupPending {
-			return repository.ErrCreationConflict
-		}
-		state, err := cloudAgentDecode(current)
-		if err != nil {
-			return err
-		}
-		batch := state.MediaBatch
-		if batch == nil {
-			return repository.ErrCreationConflict
-		}
-		for index := range batch.Items {
-			if err := ctx.Err(); err != nil {
-				return err
+	err = func() error {
+		unlock := s.lockUserStorage(run.UserID)
+		defer unlock()
+		return s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, repo *repository.Repository) error {
+			if !cloudAgentRunTerminal(current.Status) || !current.CleanupPending {
+				return repository.ErrCreationConflict
 			}
-			item := &batch.Items[index]
-			if item.Status == cloudAgentMediaBatchItemPending {
-				item.Status = cloudAgentMediaBatchItemCancelled
-				continue
-			}
-			if item.Status != cloudAgentMediaBatchItemSubmitted {
-				continue
-			}
-			task, err := repo.TaskForUser(run.UserID, item.taskID())
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				item.Status = cloudAgentMediaBatchItemFailed
-				continue
-			}
+			state, err := cloudAgentDecode(current)
 			if err != nil {
 				return err
 			}
-			// finishCloudAgentCleanup retains submitted upstream work on user
-			// cancellation and cancels other tasks. Wait for that durable outcome.
-			if !cloudAgentTaskTerminal(task.Status) {
-				return errCloudAgentMediaBatchWait
+			batch := state.MediaBatch
+			if batch == nil {
+				return repository.ErrCreationConflict
 			}
-			_, writeErr := completeCloudAgentMediaNode(repo, run.UserID, state.Request.CanvasID, item.NodeID, task, policy)
-			if writeErr != nil {
-				var appErr *AppError
-				if !errors.Is(writeErr, gorm.ErrRecordNotFound) && !(errors.As(writeErr, &appErr) && (appErr.Status == 400 || appErr.Status == 409)) {
-					return writeErr
+			for index := range batch.Items {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				item := &batch.Items[index]
+				if item.Status == cloudAgentMediaBatchItemPending {
+					item.Status = cloudAgentMediaBatchItemCancelled
+					continue
+				}
+				if item.Status != cloudAgentMediaBatchItemSubmitted {
+					continue
+				}
+				task, err := repo.TaskForUser(run.UserID, item.taskID())
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					item.Status = cloudAgentMediaBatchItemFailed
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				// finishCloudAgentCleanup retains submitted upstream work on user
+				// cancellation and cancels other tasks. Wait for that durable outcome.
+				if !cloudAgentTaskTerminal(task.Status) {
+					return errCloudAgentMediaBatchWait
+				}
+				_, writeErr := completeCloudAgentMediaNode(repo, run.UserID, state.Request.CanvasID, item.NodeID, task, policy)
+				if writeErr != nil {
+					var appErr *AppError
+					if !errors.Is(writeErr, gorm.ErrRecordNotFound) && !(errors.As(writeErr, &appErr) && (appErr.Status == 400 || appErr.Status == 409)) {
+						return writeErr
+					}
+				}
+				item.Status = cloudAgentMediaBatchItemFailed
+				if task.Status == model.TaskStatusSucceeded && writeErr == nil {
+					item.Status, item.Error = cloudAgentMediaBatchItemSucceeded, ""
+				}
+				if writeErr != nil {
+					recordTaskWritebackDiagnostic(task, item.NodeID, "failed", "canvas_writeback_failed", writeErr)
+				} else {
+					recordTaskWritebackDiagnostic(task, item.NodeID, "succeeded", "", nil)
+				}
+				if err := repo.UpdateTaskExecutionDiagnostic(run.UserID, task.ID, task.ExecutionDiagnosticJSON); err != nil {
+					return err
 				}
 			}
-			item.Status = cloudAgentMediaBatchItemFailed
-			if task.Status == model.TaskStatusSucceeded && writeErr == nil {
-				item.Status, item.Error = cloudAgentMediaBatchItemSucceeded, ""
-			}
-			if writeErr != nil {
-				recordTaskWritebackDiagnostic(task, item.NodeID, "failed", "canvas_writeback_failed", writeErr)
-			} else {
-				recordTaskWritebackDiagnostic(task, item.NodeID, "succeeded", "", nil)
-			}
-			if err := repo.UpdateTaskExecutionDiagnostic(run.UserID, task.ID, task.ExecutionDiagnosticJSON); err != nil {
+			batch.Phase, batch.MaxRetries = cloudAgentMediaBatchPhaseDone, 0
+			if err := cloudAgentStoreTerminalBatchReceipt(current, batch); err != nil {
 				return err
 			}
-		}
-		batch.Phase, batch.MaxRetries = cloudAgentMediaBatchPhaseDone, 0
-		if err := cloudAgentStoreTerminalBatchReceipt(current, batch); err != nil {
-			return err
-		}
-		if current.FailureMessage == "" {
-			current.FailureMessage = "Agent 会话存储已满；批次已收尾，未追加日志，任务结果请查看画布或任务中心"
-		}
-		return repo.ReleaseCloudAgentResourceLeases(run.UserID, batch.ID)
-	})
-	s.storageMu.Unlock()
+			if current.FailureMessage == "" {
+				current.FailureMessage = "Agent 会话存储已满；批次已收尾，未追加日志，任务结果请查看画布或任务中心"
+			}
+			return repo.ReleaseCloudAgentResourceLeases(run.UserID, batch.ID)
+		})
+	}()
 	if errors.Is(err, errCloudAgentMediaBatchWait) {
 		return false, nil
 	}

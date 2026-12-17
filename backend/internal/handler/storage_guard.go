@@ -78,8 +78,8 @@ func storageReadOnlyExempt(method, fullPath string) bool {
 	return false
 }
 
-// StorageReadOnlyGuard 在账号超出文件容量且 7 天宽限期结束后拒绝内容写入。
-// 未登录请求直接放行，由具体 handler 返回 401。
+// StorageReadOnlyGuard 在账号或团队空间超出文件容量且 7 天宽限期结束后拒绝内容写入。
+// 未登录请求直接放行，由具体 handler 返回 401；团队空间写入检查目标团队存储而非成员个人存储。
 func StorageReadOnlyGuard(svc *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if storageReadOnlyExempt(c.Request.Method, c.FullPath()) {
@@ -91,7 +91,18 @@ func StorageReadOnlyGuard(svc *service.Service) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if err := svc.RequireStorageWritable(user.ID); err != nil {
+		ownerKey := user.ID
+		route := strings.TrimPrefix(c.FullPath(), "/api")
+		if teamID := strings.TrimSpace(c.Param("teamId")); teamID != "" && (strings.HasPrefix(route, "/teams/:teamId/workspace/") || route == "/teams/:teamId/asset-publications") {
+			resolved, resolveErr := svc.WorkspaceContentKey(user.ID, teamID)
+			if resolveErr != nil {
+				// 非成员或团队不存在等权限错误交给具体 handler 返回准确状态码。
+				c.Next()
+				return
+			}
+			ownerKey = resolved
+		}
+		if err := svc.RequireStorageWritable(ownerKey); err != nil {
 			failService(c, err)
 			c.Abort()
 			return

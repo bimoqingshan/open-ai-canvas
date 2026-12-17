@@ -209,6 +209,9 @@ func invalidatePasswordResetState(tx *gorm.DB, userID, email, purpose string, no
 	if err := tx.Delete(&model.AuthSession{}, "user_id = ?", userID).Error; err != nil {
 		return err
 	}
+	if err := revokeAllExternalAccessTokensTx(tx, []string{userID}, now); err != nil {
+		return err
+	}
 	if err := tx.Model(&model.AuthVerification{}).Where("user_id = ? AND purpose IN ? AND used_at IS NULL", userID, []string{purpose, "bind", "login"}).Update("used_at", now).Error; err != nil {
 		return err
 	}

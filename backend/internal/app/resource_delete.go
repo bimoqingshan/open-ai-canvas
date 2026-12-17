@@ -102,15 +102,13 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	}
 
 	usages := make([]resourceUsage, 0)
-	if !deleteReferencedResources {
-		for _, assetID := range assetIDs {
-			assetReferences, referenceErr := s.repo.AssetBusinessReferences(userID, assetID)
-			if referenceErr != nil {
-				return referenceErr
-			}
-			for _, reference := range assetReferences {
-				usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
-			}
+	if !deleteReferencedResources && len(assetIDs) > 0 {
+		assetReferences, referenceErr := s.repo.AssetBusinessReferencesBatch(userID, assetIDs)
+		if referenceErr != nil {
+			return referenceErr
+		}
+		for _, reference := range assetReferences {
+			usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
 		}
 	}
 	if len(ownedIDs) > 0 || team {
@@ -241,16 +239,28 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 
 	// 所有引用校验必须先完成；仍被其他资源记录共享的物理对象不会进入删除队列。
 	physicalObjects := map[string]*model.Resource{}
-	for index := range resources {
-		resource := &resources[index]
-		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(resource, ownedIDs)
+	if len(ownedIDs) > 0 {
+		ownedSet := make(map[string]struct{}, len(ownedIDs))
+		for _, id := range ownedIDs {
+			ownedSet[id] = struct{}{}
+		}
+		deletableResources := make([]model.Resource, 0, len(ownedIDs))
+		for index := range resources {
+			if _, ok := ownedSet[resources[index].ID]; ok {
+				deletableResources = append(deletableResources, resources[index])
+			}
+		}
+		sharedCounts, countErr := s.repo.ResourceStorageReferenceCounts(deletableResources, ownedIDs)
 		if countErr != nil {
 			return countErr
 		}
-		if sharedCount > 0 {
-			continue
+		for index := range deletableResources {
+			resource := &deletableResources[index]
+			if sharedCounts[resource.ID] > 0 {
+				continue
+			}
+			physicalObjects[resourceStorageIdentity(resource)] = resource
 		}
-		physicalObjects[resourceStorageIdentity(resource)] = resource
 	}
 	deletionJobs := resourceDeletionJobs(userID, physicalObjects)
 	// 业务记录和 Outbox 必须在同一事务提交。事务失败时物理文件完全不动；
@@ -277,6 +287,8 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	return nil
 }
 
+const localPlaybackDeletionPrefix = "local-playback:"
+
 func resourceDeletionJobs(userID string, physicalObjects map[string]*model.Resource) []model.ResourceDeletionJob {
 	keys := make([]string, 0, len(physicalObjects))
 	for key := range physicalObjects {
@@ -296,8 +308,15 @@ func resourceDeletionJobs(userID string, physicalObjects map[string]*model.Resou
 			(resourceThumbnailPending(resource) || (resource.ThumbnailStatus == model.ThumbnailStatusFailed && resourceThumbnailEligible(resource)))) {
 			jobs = append(jobs, resourceObjectDeletionJob(userID, resource, assets.ThumbnailObjectKey(resource.ObjectKey), now))
 		}
-		// 云端播放副本是独立对象；资源记录删除后只能由 outbox 保留其对象键。
-		if resource.Provider != "local" && resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" && resource.PlaybackObjectKey != resource.ObjectKey {
+		// 播放副本：云端播放副本保存在对象存储中；本地播放副本位于 data/playback/<PlaybackObjectKey>，
+		// 无 ObjectID 时资源行删除后需通过 outbox 保留其派生键。
+		isLocal := strings.TrimSpace(resource.Provider) == "" || strings.EqualFold(strings.TrimSpace(resource.Provider), "local")
+		if isLocal {
+			playbackKey := strings.TrimSpace(resource.PlaybackObjectKey)
+			if playbackKey != "" && playbackKey != resource.ObjectKey && filepath.Base(playbackKey) == playbackKey && playbackKey != "." && playbackKey != ".." {
+				jobs = append(jobs, resourceObjectDeletionJob(userID, resource, localPlaybackDeletionPrefix+playbackKey, now))
+			}
+		} else if resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" && resource.PlaybackObjectKey != resource.ObjectKey {
 			jobs = append(jobs, resourceObjectDeletionJob(userID, resource, resource.PlaybackObjectKey, now))
 		}
 	}
@@ -409,13 +428,19 @@ func (s *Service) deleteStoredResourceObject(userID string, resource *model.Reso
 					return err
 				}
 			}
-			if original.Provider == "local" && original.PlaybackObjectKey != "" {
-				// 本地播放副本位于独立目录，身份固定为原始文件的受管派生键。
-				if filepath.Base(original.PlaybackObjectKey) != original.PlaybackObjectKey {
-					return errors.New("播放副本路径不合法")
-				}
-				if err := os.Remove(filepath.Join(s.dataDir, playbackDirName, original.PlaybackObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		}
+		isLocal := strings.TrimSpace(original.Provider) == "" || strings.EqualFold(strings.TrimSpace(original.Provider), "local")
+		if isLocal && !strings.HasPrefix(original.ObjectKey, localPlaybackDeletionPrefix) {
+			if playbackKey := strings.TrimSpace(original.PlaybackObjectKey); playbackKey != "" {
+				if err := s.deleteLocalPlaybackObject(playbackKey); err != nil {
 					return err
+				}
+			} else if original.ObjectID == "" && strings.TrimSpace(original.ID) != "" {
+				fallbackKey := strings.TrimSpace(original.ID) + ".mp4"
+				if filepath.Base(fallbackKey) == fallbackKey && fallbackKey != "." && fallbackKey != ".." {
+					if err := s.deleteLocalPlaybackObject(fallbackKey); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -439,6 +464,9 @@ func (s *Service) deleteStoredResourceFiles(userID string, resource *model.Resou
 	}
 	switch strings.ToLower(strings.TrimSpace(resource.Provider)) {
 	case "", "local":
+		if strings.HasPrefix(resource.ObjectKey, localPlaybackDeletionPrefix) {
+			return s.deleteLocalPlaybackObject(strings.TrimPrefix(resource.ObjectKey, localPlaybackDeletionPrefix))
+		}
 		return s.deleteLocalResourceObject(resource.ObjectKey)
 	case aliyunOSSProvider:
 		setting, err := s.ossSettingForResource(userID, resource)
@@ -511,6 +539,50 @@ func (s *Service) deleteLocalResourceObject(objectKey string) error {
 	}
 	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("删除服务器本地文件失败：%w", err)
+	}
+	return nil
+}
+
+func (s *Service) deleteLocalPlaybackObject(playbackKey string) error {
+	key := strings.TrimSpace(playbackKey)
+	if key == "" || filepath.Base(key) != key || key == "." || key == ".." {
+		return errors.New("播放副本路径不合法")
+	}
+	root, err := filepath.Abs(filepath.Join(s.dataDir, playbackDirName))
+	if err != nil {
+		return fmt.Errorf("解析本地播放目录失败：%w", err)
+	}
+	target, err := filepath.Abs(filepath.Join(root, key))
+	if err != nil {
+		return fmt.Errorf("解析本地播放副本路径失败：%w", err)
+	}
+	relative, err := filepath.Rel(root, target)
+	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return errors.New("播放副本路径不合法")
+	}
+	fileInfo, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("检查本地播放副本失败：%w", err)
+	}
+	if fileInfo.IsDir() {
+		return errors.New("播放副本路径指向目录，已停止删除")
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("检查本地播放目录失败：%w", err)
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return fmt.Errorf("检查本地播放副本路径失败：%w", err)
+	}
+	resolvedRelative, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil || resolvedRelative == "." || resolvedRelative == ".." || strings.HasPrefix(resolvedRelative, ".."+string(filepath.Separator)) {
+		return errors.New("播放副本真实路径超出允许目录")
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("删除本地播放副本失败：%w", err)
 	}
 	return nil
 }
