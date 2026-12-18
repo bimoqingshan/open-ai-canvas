@@ -168,6 +168,7 @@ func (s *Service) advanceCloudAgents() {
 	for i := range runs {
 		s.agentSchedulerCursor = runs[i].ID
 		if s.terminateStuckCloudAgent(&runs[i]) {
+			s.clearCloudAgentSchedulerConflict(runs[i].ID)
 			continue
 		}
 		err = s.advanceCloudAgent(&runs[i])

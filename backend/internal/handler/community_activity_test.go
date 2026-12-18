@@ -85,6 +85,7 @@ func TestCommunityActivityRoutes(t *testing.T) {
 
 	var submission struct{ Work model.CommunityWork }
 	call(http.MethodPost, base+"/works", author, `{"canvasProjectId":"canvas","videoResourceId":"video","coverResourceId":"cover","title":"已投稿作品","description":"创作说明","publicCanvas":true,"termsAccepted":true}`, http.StatusOK, &submission)
+	call(http.MethodPost, base+"/works", author, `{"canvasProjectId":"canvas","videoResourceId":"video","coverResourceId":"cover","title":"重复画布投稿","description":"创作说明","publicCanvas":true,"termsAccepted":true}`, http.StatusBadRequest, nil)
 	id := submission.Work.ID
 	if id == "" || submission.Work.Status != model.CommunityWorkPending {
 		t.Fatalf("unexpected submission: %#v", submission.Work)

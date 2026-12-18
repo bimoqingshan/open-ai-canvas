@@ -147,7 +147,7 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
 export function CommunityWorkDetailPage() {
     const { id = "" } = useParams();
     const basePath = "/linghua/community";
-    const query = useQuery({ queryKey: ["public-community-work", id], queryFn: () => getCommunityWork(id), enabled: Boolean(id), staleTime: 30_000 });
+    const query = useQuery({ queryKey: ["public-community-work", id], queryFn: ({ signal }) => getCommunityWork(id, { signal }), enabled: Boolean(id), staleTime: 30_000 });
     const work = query.data?.work;
     const relatedQuery = useQuery({
         queryKey: ["public-community-work-related", work?.categoryId || "all", id],
@@ -362,7 +362,7 @@ export function MyCommunityWorksPage() {
 }
 
 export function CreatorChallengesPage() {
-    const challengeQuery = useQuery({ queryKey: ["creator-challenges"], queryFn: getCreatorChallenges, staleTime: 30_000 });
+    const challengeQuery = useQuery({ queryKey: ["creator-challenges"], queryFn: () => getCreatorChallenges(), staleTime: 30_000 });
     return (
         <main className="community-page community-page--challenges">
             <div className="community-page__inner">
@@ -400,14 +400,28 @@ export function CreatorChallengesPage() {
 
 export function CreatorChallengeDetailPage() {
     const { id = "" } = useParams();
-    const challengeQuery = useQuery({ queryKey: ["creator-challenges"], queryFn: getCreatorChallenges, staleTime: 30_000 });
+    const challengeQuery = useQuery({ queryKey: ["creator-challenges"], queryFn: () => getCreatorChallenges(), staleTime: 30_000 });
     const challenge = challengeQuery.data?.challenges.find((item) => item.id === id);
-    const workQuery = useQuery({
+    const workQuery = useInfiniteQuery({
         queryKey: ["public-community-works", "challenge-detail", id],
-        queryFn: ({ signal }) => getCommunityWorks({ challengeId: id, pageSize: 48 }, { signal }),
+        initialPageParam: undefined as string | undefined,
+        queryFn: ({ pageParam, signal }) => getCommunityWorks({ challengeId: id, pageSize: 48, cursor: pageParam }, { signal }),
+        getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
         enabled: Boolean(id && challenge),
         staleTime: 30_000,
     });
+    const challengeWorks = useMemo(() => {
+        const seen = new Set<string>();
+        const list: PublicWork[] = [];
+        for (const page of workQuery.data?.pages || []) {
+            for (const work of page.works || []) {
+                if (seen.has(work.id)) continue;
+                seen.add(work.id);
+                list.push(work);
+            }
+        }
+        return list;
+    }, [workQuery.data?.pages]);
     if (challengeQuery.isLoading)
         return (
             <main className="community-page">
@@ -469,18 +483,33 @@ export function CreatorChallengeDetailPage() {
                 <section className="community-challenge-detail__works-section">
                     <div className="community-challenge-detail__section-heading">
                         <h2>参赛作品</h2>
-                        {workQuery.data?.works.length ? <span>{workQuery.data.works.length} 件</span> : null}
+                        {challengeWorks.length ? <span>{challengeWorks.length} 件</span> : null}
                     </div>
                     {workQuery.isLoading ? (
                         <p className="community-page__state">正在加载参赛作品…</p>
-                    ) : workQuery.isError ? (
+                    ) : workQuery.isError && !challengeWorks.length ? (
                         <p className="community-challenge__empty">参赛作品暂时无法加载</p>
-                    ) : workQuery.data?.works.length ? (
-                        <div className="community-challenge-detail__works">
-                            {workQuery.data.works.map((work) => (
-                                <CommunityWorkCard key={work.id} work={work} basePath="/linghua/community" />
-                            ))}
-                        </div>
+                    ) : challengeWorks.length ? (
+                        <>
+                            <div className="community-challenge-detail__works">
+                                {challengeWorks.map((work) => (
+                                    <CommunityWorkCard key={work.id} work={work} basePath="/linghua/community" />
+                                ))}
+                            </div>
+                            {workQuery.isFetchNextPageError ? (
+                                <div style={{ display: "flex", justifyContent: "center", marginTop: "24px" }}>
+                                    <button type="button" className="community-page__header-link" onClick={() => void workQuery.fetchNextPage()}>
+                                        加载更多失败，点击重试
+                                    </button>
+                                </div>
+                            ) : workQuery.hasNextPage ? (
+                                <div style={{ display: "flex", justifyContent: "center", marginTop: "24px" }}>
+                                    <button type="button" className="community-page__header-link" disabled={workQuery.isFetchingNextPage} onClick={() => void workQuery.fetchNextPage()}>
+                                        {workQuery.isFetchingNextPage ? "正在加载更多…" : "加载更多作品"}
+                                    </button>
+                                </div>
+                            ) : null}
+                        </>
                     ) : (
                         <p className="community-challenge__empty">还没有审核通过的参赛作品</p>
                     )}

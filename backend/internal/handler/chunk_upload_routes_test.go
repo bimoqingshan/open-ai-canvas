@@ -204,4 +204,71 @@ func TestChunkedUploadSessionPersistsAcrossReplicasAndSurvivesShutdown(t *testin
 	if completeResp.Code != 200 {
 		t.Fatalf("complete status=%d body=%s", completeResp.Code, completeResp.Body.String())
 	}
+
+	// Verify sweepExpiredSharedChunkDirs skips active locked session without data race or dir deletion.
+	activeID := "abcdef123456"
+	activeDir := filepath.Join(sharedDataDir, "chunk-uploads", activeID)
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	metaBytes, _ := json.Marshal(persistedChunkUploadSession{
+		ID: activeID, UserID: "chunk-ha-user", Mode: chunkUploadModeServerChunks,
+		CreatedAt: time.Now().Add(-2 * chunkUploadTTL),
+	})
+	if err := os.WriteFile(filepath.Join(activeDir, "session.json"), metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	activeSess := &chunkedUploadSession{ID: activeID, UserID: "chunk-ha-user", Dir: activeDir, CreatedAt: time.Now().Add(-2 * chunkUploadTTL)}
+	chunkUploadSessions.Lock()
+	chunkUploadSessions.m[activeID] = activeSess
+	chunkUploadSessions.Unlock()
+
+	activeSess.mu.Lock()
+	sweepExpiredSharedChunkDirs(svc)
+	if _, err := os.Stat(activeDir); err != nil {
+		activeSess.mu.Unlock()
+		t.Fatalf("sweepExpiredSharedChunkDirs deleted locked active session dir: %v", err)
+	}
+	if activeSess.closed {
+		activeSess.mu.Unlock()
+		t.Fatal("sweepExpiredSharedChunkDirs mutated closed on locked active session")
+	}
+	activeSess.mu.Unlock()
+
+	// Once unlocked, sweep cleans it up.
+	sweepExpiredSharedChunkDirs(svc)
+	if _, err := os.Stat(activeDir); !os.IsNotExist(err) {
+		t.Fatalf("expected unlocked expired shared dir to be swept, err=%v", err)
+	}
+
+	// Verify /complete recovers Ready resource via X-Idempotency-Key even after session deletion.
+	initIdemReq := httptest.NewRequest("POST", "/api/resources/uploads", strings.NewReader(`{"fileName":"idem.txt","mimeType":"text/plain","kind":"file","size":5}`))
+	initIdemReq.Header.Set("Content-Type", "application/json")
+	initIdemReq.Header.Set("X-Idempotency-Key", "retry-after-complete-key")
+	initIdemReq.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "chunk-ha-sess.ha-token"})
+	initIdemW := httptest.NewRecorder()
+	router.ServeHTTP(initIdemW, initIdemReq)
+	if initIdemW.Code != 200 {
+		t.Fatalf("init idem status=%d body=%s", initIdemW.Code, initIdemW.Body.String())
+	}
+	var idemInit struct {
+		Data struct {
+			UploadID string `json:"uploadId"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(initIdemW.Body.Bytes(), &idemInit)
+	if put := doReq("PUT", "/api/resources/uploads/"+idemInit.Data.UploadID+"/chunks/0", "hello"); put.Code != 200 {
+		t.Fatalf("put idem chunk status=%d body=%s", put.Code, put.Body.String())
+	}
+	if comp := doReq("POST", "/api/resources/uploads/"+idemInit.Data.UploadID+"/complete", `{}`); comp.Code != 200 {
+		t.Fatalf("complete idem status=%d body=%s", comp.Code, comp.Body.String())
+	}
+	retryReq := httptest.NewRequest("POST", "/api/resources/uploads/"+idemInit.Data.UploadID+"/complete", strings.NewReader(`{"idempotencyKey":"retry-after-complete-key"}`))
+	retryReq.Header.Set("Content-Type", "application/json")
+	retryReq.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "chunk-ha-sess.ha-token"})
+	retryW := httptest.NewRecorder()
+	router.ServeHTTP(retryW, retryReq)
+	if retryW.Code != 200 {
+		t.Fatalf("expected idempotent retry after complete to return 200, got %d body=%s", retryW.Code, retryW.Body.String())
+	}
 }

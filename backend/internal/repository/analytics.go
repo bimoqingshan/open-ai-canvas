@@ -446,7 +446,8 @@ func (r *Repository) PublicModelAvailabilityLogs(filter PublicModelAvailabilityF
 		Where("api_call_logs.model <> ''").
 		Where("api_call_logs.request_kind = ?", "create").
 		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
-		Order("api_call_logs.created_at asc")
+		Order("api_call_logs.created_at asc").
+		Limit(100_000)
 	return logs, query.Find(&logs).Error
 }
 
@@ -492,7 +493,39 @@ func (r *Repository) AnalyticsActivities(filter AnalyticsFilter) ([]model.UserDa
 	if filter.UserID != "" {
 		query = query.Where("user_id = ?", filter.UserID)
 	}
-	return activities, query.Find(&activities).Error
+	return activities, query.Order("id asc").Limit(100_000).Find(&activities).Error
+}
+
+// ScanAnalyticsActivities 按主键游标分批流式扫描活跃统计，避免跨年大范围查询一次性加载全部记录。
+func (r *Repository) ScanAnalyticsActivities(filter AnalyticsFilter, fn func([]model.UserDailyActivity) error) error {
+	if fn == nil {
+		return nil
+	}
+	const batchSize = 2000
+	lastID := ""
+	for {
+		var batch []model.UserDailyActivity
+		query := r.db.Where("day >= ? AND day < ?", filter.From, filter.To)
+		if filter.UserID != "" {
+			query = query.Where("user_id = ?", filter.UserID)
+		}
+		if lastID != "" {
+			query = query.Where("id > ?", lastID)
+		}
+		if err := query.Order("id asc").Limit(batchSize).Find(&batch).Error; err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := fn(batch); err != nil {
+			return err
+		}
+		if len(batch) < batchSize {
+			return nil
+		}
+		lastID = batch[len(batch)-1].ID
+	}
 }
 
 func (r *Repository) QueryAPICallLogs(filter APICallLogFilter) ([]model.ApiCallLog, int64, error) {

@@ -103,6 +103,17 @@ redis.call('PEXPIRE', KEYS[1], math.max(tonumber(ARGV[4]), tonumber(latest[2]) -
 return 1
 `)
 
+func parseRedisOptions(redisURL, fallbackPassword string) (*redis.Options, error) {
+	options, err := redis.ParseURL(redisURL)
+	if err != nil {
+		return nil, fmt.Errorf("REDIS_URL 无效：%w", err)
+	}
+	if options.Password == "" && fallbackPassword != "" {
+		options.Password = fallbackPassword
+	}
+	return options, nil
+}
+
 func NewCoordinator(dialect string) (*Coordinator, error) {
 	coordinator := &Coordinator{instanceID: kernel.NewID(), localRate: map[string]localRateEntry{}, localSlots: map[string]map[string]time.Time{}}
 	redisURL := strings.TrimSpace(os.Getenv("REDIS_URL"))
@@ -112,9 +123,9 @@ func NewCoordinator(dialect string) (*Coordinator, error) {
 		}
 		return coordinator, nil
 	}
-	options, err := redis.ParseURL(redisURL)
+	options, err := parseRedisOptions(redisURL, os.Getenv("CANVAS_REDIS_PASSWORD"))
 	if err != nil {
-		return coordinator, fmt.Errorf("REDIS_URL 无效：%w", err)
+		return coordinator, err
 	}
 	// 协调写操作不透明重试；限流/并发失败必须及时向调用方返回，不能放大故障流量。
 	options.MaxRetries = -1
@@ -754,6 +765,30 @@ func (c *Coordinator) RateRetryAfter(ctx context.Context, key string, window tim
 		return max(time.Second, time.Until(entry.started.Add(window)))
 	}
 	return time.Second
+}
+
+func (c *Coordinator) GetValue(ctx context.Context, key string) (string, bool, error) {
+	if c == nil || c.redis == nil || strings.TrimSpace(key) == "" {
+		return "", false, nil
+	}
+	val, err := c.redis.Get(ctx, "canvas:kv:"+key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (c *Coordinator) SetValue(ctx context.Context, key, value string, ttl time.Duration) error {
+	if c == nil || c.redis == nil || strings.TrimSpace(key) == "" {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	return c.redis.Set(ctx, "canvas:kv:"+key, value, ttl).Err()
 }
 
 func (s *Service) RecordChannelResult(ctx context.Context, channelID string, failed bool) error {

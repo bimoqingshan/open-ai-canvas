@@ -58,18 +58,33 @@ export function parseAllowedBridgeHosts(raw) {
   };
 }
 
+function isIMDSv4Octets(parts) {
+  if (parts.length !== 4) return false;
+  const [a, b, c, d] = parts;
+  // 169.254.0.0/16 (AWS/GCP/Azure link-local & IMDS) + 100.100.100.200 (Alibaba Cloud IMDS)
+  return (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200);
+}
+
 function isIMDSOrLinkLocalIP(host) {
   const ipVersion = isIP(host);
   if (ipVersion === 4) {
     const parts = host.split(".").map(Number);
-    return parts.length === 4 && parts[0] === 169 && parts[1] === 254;
+    return isIMDSv4Octets(parts);
   }
   if (ipVersion === 6) {
     const mapped = extractIPv4FromMappedIPv6(host);
-    if (mapped && mapped[0] === 169 && mapped[1] === 254) return true;
+    if (mapped && isIMDSv4Octets(mapped)) return true;
     const lower = host.toLowerCase();
-    if (lower === "fd00:ec2::254" || lower.startsWith("fe80:") || lower.startsWith("fe80::")) {
+    if (lower === "fd00:ec2::254") {
       return true;
+    }
+    // RFC 4291 IPv6 link-local unicast is fe80::/10 (fe80:: through febf::).
+    const first = lower.split(":")[0];
+    if (/^[0-9a-f]{1,4}$/.test(first)) {
+      const value = parseInt(first, 16);
+      if ((value & 0xffc0) === 0xfe80) {
+        return true;
+      }
     }
   }
   return false;

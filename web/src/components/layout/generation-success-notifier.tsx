@@ -39,7 +39,7 @@ export function GenerationSuccessNotifier() {
     const taskCenterEnabledRef = useRef(taskCenterEnabled);
     taskCenterEnabledRef.current = taskCenterEnabled;
 
-    useEffect(() => installNotificationAudioUnlock(), []);
+    useEffect(() => installNotificationAudioUnlock(() => useNotificationPreferencesStore.getState().generationSound), []);
 
     useEffect(() => {
         if (!userId) return;

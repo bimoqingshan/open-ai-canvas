@@ -1,4 +1,4 @@
-import { useRef, useState, type Key } from "react";
+import { useEffect, useRef, useState, type Key } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Modal, Select, Switch, Tag } from "antd";
 import type { TableProps } from "antd";
@@ -41,6 +41,20 @@ function localDateTime(value?: string) {
     return offsetDate.toISOString().slice(0, 16);
 }
 
+function safeExternalHttpUrl(raw?: string) {
+    const value = raw?.trim() || "";
+    if (!value) return undefined;
+    try {
+        const parsed = new URL(value);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return parsed.toString();
+        }
+    } catch {
+        return undefined;
+    }
+    return undefined;
+}
+
 function utcDateTime(value: string) {
     if (!value) return undefined;
     const date = new Date(value);
@@ -63,6 +77,12 @@ export function AdminCommunityWorksPage() {
     const [categoryEditor, setCategoryEditor] = useState<{ id?: string; name: string; description: string; sortOrder: number; enabled: boolean } | null>(null);
     const query = useQuery({ queryKey: ["admin-community-works", status, categoryFilter, debouncedKeyword, page], queryFn: () => getAdminCommunityWorks({ status, categoryId: categoryFilter, keyword: debouncedKeyword || undefined, page, pageSize: 20 }) });
     const categoryQuery = useQuery({ queryKey: ["admin-community-categories"], queryFn: getAdminCommunityCategories });
+
+    useEffect(() => {
+        if (!query.isPlaceholderData && !query.isFetching && (query.data?.works?.length ?? 0) === 0 && page > 1) {
+            setPage((current) => Math.max(1, current - 1));
+        }
+    }, [page, query.data?.works?.length, query.isFetching, query.isPlaceholderData]);
 
     const review = async (result: "approved" | "rejected") => {
         if (!selected) return;
@@ -150,14 +170,16 @@ export function AdminCommunityWorksPage() {
             title: "社媒链接",
             dataIndex: "socialUrl",
             key: "socialUrl",
-            render: (value) =>
-                value ? (
-                    <a href={value} target="_blank" rel="noreferrer noopener">
+            render: (value) => {
+                const safeUrl = safeExternalHttpUrl(value);
+                return safeUrl ? (
+                    <a href={safeUrl} target="_blank" rel="noreferrer noopener">
                         打开链接
                     </a>
                 ) : (
                     "—"
-                ),
+                );
+            },
         },
         { title: "状态", dataIndex: "status", key: "status", render: (value) => <Tag color={value === "approved" ? "green" : value === "rejected" ? "red" : "gold"}>{value === "approved" ? "已通过" : value === "rejected" ? "已驳回" : "待审核"}</Tag> },
         { title: "提交时间", dataIndex: "createdAt", key: "createdAt", render: (value) => new Date(value).toLocaleString("zh-CN") },
@@ -313,8 +335,8 @@ export function AdminCommunityWorksPage() {
                             <span>创作者：{selected.creatorName}</span>
                             <span>活动 / 赛道：{selected.challengeTitle ? `${selected.challengeTitle}${selected.trackTitle ? ` · ${selected.trackTitle}` : ""}` : "未参加活动"}</span>
                             <span>公开画布：{selected.publicCanvas ? "是" : "否"}</span>
-                            {selected.socialUrl ? (
-                                <a href={selected.socialUrl} target="_blank" rel="noreferrer noopener">
+                            {safeExternalHttpUrl(selected.socialUrl) ? (
+                                <a href={safeExternalHttpUrl(selected.socialUrl)} target="_blank" rel="noreferrer noopener">
                                     打开社媒作品
                                 </a>
                             ) : null}
@@ -425,8 +447,11 @@ export function AdminCreatorChallengesPage() {
     const [saving, setSaving] = useState(false);
     const [imageUploading, setImageUploading] = useState(false);
     const imageInputRef = useRef<HTMLInputElement>(null);
+    const modalSessionRef = useRef(0);
 
     const openChallenge = (challenge?: CreatorChallenge) => {
+        modalSessionRef.current += 1;
+        setImageUploading(false);
         setEditing(
             challenge
                 ? {
@@ -451,25 +476,34 @@ export function AdminCreatorChallengesPage() {
             message.warning("请选择图片文件");
             return;
         }
+        const sessionId = modalSessionRef.current;
         setImageUploading(true);
         try {
             const resource = await uploadResourceFile(file, "image", { fileName: file.name });
+            if (modalSessionRef.current !== sessionId) return;
             setEditing((current) => {
-                if (!current) return current;
+                if (!current || modalSessionRef.current !== sessionId) return current;
                 const marker = `![活动主视觉](resource:${resource.id})`;
                 const description = /!\[活动主视觉\]\([^)]*\)/.test(current.description) ? current.description.replace(/!\[活动主视觉\]\([^)]*\)/, marker) : `${current.description.trimEnd()}${current.description.trim() ? "\n\n" : ""}${marker}`;
                 return { ...current, description };
             });
             message.success("图片已上传并插入活动详情");
         } catch (error) {
+            if (modalSessionRef.current !== sessionId) return;
             message.error(error instanceof Error ? error.message : "活动图片上传失败");
         } finally {
-            setImageUploading(false);
+            if (modalSessionRef.current === sessionId) {
+                setImageUploading(false);
+            }
         }
     };
 
     const save = async () => {
         if (!editing || imageUploading) return;
+        if (!editing.title.trim()) {
+            message.warning("请填写活动名称");
+            return;
+        }
         setSaving(true);
         try {
             const payload = { ...editing, startsAt: utcDateTime(localDateTime(editing.startsAt)) || undefined, endsAt: utcDateTime(localDateTime(editing.endsAt)) || undefined, tracks: editing.tracks.filter((track) => track.name.trim()) };
@@ -545,7 +579,11 @@ export function AdminCreatorChallengesPage() {
                 open={Boolean(editing)}
                 title={editing?.id ? "编辑创作者挑战赛" : "新增创作者挑战赛"}
                 width={680}
-                onCancel={() => setEditing(null)}
+                onCancel={() => {
+                    modalSessionRef.current += 1;
+                    setImageUploading(false);
+                    setEditing(null);
+                }}
                 onOk={() => void save()}
                 confirmLoading={saving}
                 okButtonProps={{ disabled: imageUploading }}

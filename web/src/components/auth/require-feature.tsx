@@ -27,13 +27,22 @@ export function RequireFeature({ feature, children }: { feature: FeatureKey; chi
     const features = useUserStore((state) => state.features);
     const [checking, setChecking] = useState(() => !useUserStore.getState().features[feature]);
     const [error, setError] = useState("");
+    const [retryNonce, setRetryNonce] = useState(0);
 
     useEffect(() => {
         let cancelled = false;
+        const alreadyEnabled = useUserStore.getState().features[feature];
         setError("");
+        setChecking(!alreadyEnabled);
         refreshFeatureAvailability()
             .catch((reason) => {
-                if (!cancelled) setError(reason instanceof Error ? reason.message : "读取功能开放状态失败");
+                if (cancelled) return;
+                // 当前特性本地已放行时，后台刷新失败不应直接卸载已挂载的工作区；仅在未放行时展示重试错误页。
+                if (useUserStore.getState().features[feature]) {
+                    console.warn("后台刷新功能开放状态失败，沿用当前已知状态", reason);
+                    return;
+                }
+                setError(reason instanceof Error ? reason.message : "读取功能开放状态失败");
             })
             .finally(() => {
                 if (!cancelled) setChecking(false);
@@ -41,7 +50,7 @@ export function RequireFeature({ feature, children }: { feature: FeatureKey; chi
         return () => {
             cancelled = true;
         };
-    }, [feature, user?.id]);
+    }, [feature, retryNonce, user?.id]);
 
     if (checking)
         return (
@@ -52,7 +61,16 @@ export function RequireFeature({ feature, children }: { feature: FeatureKey; chi
     if (error)
         return (
             <WorkspacePage>
-                <WorkspaceErrorState title="无法确认功能状态" description={error} actionLabel="返回创作台" onRetry={() => navigate("/", { replace: true })} />
+                <WorkspaceErrorState
+                    title="无法确认功能状态"
+                    description={error}
+                    actionLabel="重试"
+                    onRetry={() => {
+                        setError("");
+                        setChecking(true);
+                        setRetryNonce((value) => value + 1);
+                    }}
+                />
             </WorkspacePage>
         );
     if (!features[feature]) {

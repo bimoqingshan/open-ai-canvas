@@ -198,9 +198,17 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         const retryable = items.filter((task) => isTaskFailed(task) && task.errorCode !== CONTENT_MODERATION_ERROR_CODE && !isContentModerationError(task.error));
         if (!retryable.length) return;
         setRetryingGroup(key);
+        let activatedAny = false;
         try {
             for (const task of retryable) {
-                await runAction(task.id);
+                const updated = await runAction(task.id, { switchToActive: false });
+                if (updated && (updated.status === "queued" || updated.status === "running")) {
+                    activatedAny = true;
+                }
+            }
+            if (activatedAny) {
+                setStatusFilter("active");
+                setPage(1);
             }
         } finally {
             setRetryingGroup("");
@@ -274,24 +282,26 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     }, []);
 
     const loadTasks = useCallback(
-        async (showLoading = false) => {
-            if (tasksInFlightRef.current) return undefined;
+        async (showLoading = false, signal?: AbortSignal) => {
+            if (tasksInFlightRef.current || signal?.aborted) return undefined;
             tasksInFlightRef.current = true;
             if (showLoading) setLoading(true);
             try {
-                const next = await listGenerationTasks(200);
+                const next = await listGenerationTasks(200, undefined, undefined, signal);
+                if (signal?.aborted) return undefined;
                 setLoadError(null);
                 setTasks((current) => reconcileTaskSummaries(current, next));
                 void syncCompletedCanvasTasks(next);
                 return next;
             } catch (error) {
+                if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) return undefined;
                 const msg = error instanceof Error ? error.message : t("library.tasks.page.loadFailed");
                 setLoadError(msg);
                 if (showLoading) message.error(msg);
                 return undefined;
             } finally {
                 tasksInFlightRef.current = false;
-                if (showLoading) setLoading(false);
+                if (showLoading && !signal?.aborted) setLoading(false);
             }
         },
         [message, syncCompletedCanvasTasks, t],
@@ -333,13 +343,40 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     useEffect(() => {
         let stopped = false;
         let timer = 0;
-        const poll = async (initial = false) => {
-            const next = await loadTasks(initial);
+        let running = false;
+        let pendingRefresh = false;
+        const controller = new AbortController();
+
+        const schedule = (items: GenerationTask[]) => {
             if (stopped) return;
-            const items = next || tasksRef.current;
+            window.clearTimeout(timer);
             const hasActiveTasks = items.some((task) => task.status === "queued" || task.status === "running");
             timer = window.setTimeout(() => void poll(false), document.hidden ? 60_000 : hasActiveTasks ? 10_000 : 60_000);
         };
+
+        const poll = async (initial = false) => {
+            if (stopped) return;
+            if (running) {
+                pendingRefresh = true;
+                return;
+            }
+            running = true;
+            window.clearTimeout(timer);
+            let next: GenerationTask[] | undefined;
+            try {
+                next = await loadTasks(initial, controller.signal);
+            } finally {
+                running = false;
+            }
+            if (stopped) return;
+            if (pendingRefresh) {
+                pendingRefresh = false;
+                void poll(false);
+                return;
+            }
+            schedule(next || tasksRef.current);
+        };
+
         const handleVisibility = () => {
             if (document.hidden) return;
             window.clearTimeout(timer);
@@ -349,12 +386,13 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         document.addEventListener("visibilitychange", handleVisibility);
         return () => {
             stopped = true;
+            controller.abort();
             window.clearTimeout(timer);
             document.removeEventListener("visibilitychange", handleVisibility);
         };
     }, [loadTasks]);
 
-    const runAction = async (id: string) => {
+    const runAction = async (id: string, options?: { switchToActive?: boolean }): Promise<GenerationTask | undefined> => {
         setActingId(id);
         try {
             const currentTask = await queryGenerationTask(id);
@@ -362,11 +400,15 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             const next = currentTask.status === "queued" || currentTask.status === "running" || currentTask.status === "succeeded" ? currentTask : savingMedia ? await recoverGenerationTaskMedia(id) : await retryGenerationTask(id);
             setTasks((items) => items.map((item) => (item.id === id ? next : item)));
             setDetailTask((current) => (current?.id === id ? { ...current, ...next } : current));
-            setStatusFilter("active");
-            setPage(1);
+            if ((options?.switchToActive ?? true) && (next.status === "queued" || next.status === "running")) {
+                setStatusFilter("active");
+                setPage(1);
+            }
             message.success(next.status === "succeeded" ? t("library.tasks.page.taskCompleted") : savingMedia ? t("library.tasks.page.recoveringMedia") : t("library.tasks.page.taskQueued"));
+            return next;
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.tasks.page.actionFailed"));
+            return undefined;
         } finally {
             setActingId("");
         }

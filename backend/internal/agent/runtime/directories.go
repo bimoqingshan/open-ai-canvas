@@ -129,10 +129,10 @@ func (d *runDirectory) childStarted(pid int) error {
 }
 
 func (d *runDirectory) cleanup() {
-	activeRunDirectories.Delete(d.path)
-	if err := os.RemoveAll(d.path); err != nil {
+	if err := removeRunTree(d.path); err != nil {
 		slog.Error("Agent run directory cleanup failed", "error", err)
 	}
+	activeRunDirectories.Delete(d.path)
 }
 
 func sweepRunDirectories(root string, now time.Time) error {
@@ -228,8 +228,37 @@ func removeDirectoryIfInactive(path string) error {
 	if _, active := activeRunDirectories.Load(path); active {
 		return nil
 	}
-	if err := os.RemoveAll(path); err != nil {
+	if err := removeRunTree(path); err != nil {
 		return fmt.Errorf("remove orphan runtime directory: %w", err)
 	}
 	return nil
+}
+
+func removeRunTree(path string) error {
+	err := os.RemoveAll(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		_ = filepath.WalkDir(path, func(entry string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				_ = os.Chmod(entry, 0o700)
+			} else {
+				_ = os.Chmod(entry, 0o600)
+			}
+			return nil
+		})
+		if retryErr := os.RemoveAll(path); retryErr == nil || errors.Is(retryErr, os.ErrNotExist) {
+			return nil
+		} else {
+			return retryErr
+		}
+	}
+	return err
 }

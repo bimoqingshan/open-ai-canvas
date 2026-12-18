@@ -1,6 +1,7 @@
 package outbound
 
 import (
+	"context"
 	"encoding/base64"
 	"net"
 	"net/http"
@@ -226,5 +227,66 @@ func TestCustomRelayHTTPClientDoesNotFollowRedirects(t *testing.T) {
 	}
 	if redirected {
 		t.Fatal("redirect destination should not receive the request")
+	}
+}
+
+func TestProxyAndPublicMediaValidationRejectNonCanonicalIPLiteralsAndZonedIPv6(t *testing.T) {
+	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "")
+	vectors := []string{
+		"http://127.1/secret",
+		"http://0177.0.0.1/secret",
+		"http://0xa9fea9fe/latest/meta-data",
+		"http://2852039166/latest/meta-data",
+		"http://169.254.43518/latest/meta-data",
+		"http://[fe80::1%25eth0]/secret",
+	}
+	for _, raw := range vectors {
+		if _, err := ValidateOutboundURLWithProxy(raw, "http://proxy.example.com:8080"); err == nil {
+			t.Fatalf("ValidateOutboundURLWithProxy(%q) should reject non-canonical/zoned IP literal", raw)
+		}
+		if IsPublicMediaURL(raw, true) {
+			t.Fatalf("IsPublicMediaURL(%q) should return false", raw)
+		}
+	}
+	if !IsPublicMediaURL("https://cdn.example.com/video.mp4", false) {
+		t.Fatal("IsPublicMediaURL rejected valid public domain")
+	}
+	for _, header := range []string{"x-api-key", "api-key", "x-goog-api-key", "authorization"} {
+		if !blockedOutboundHeader(header) {
+			t.Fatalf("blockedOutboundHeader(%q) = false, want true", header)
+		}
+	}
+}
+
+func TestDialResolvedAddressesStaggersDualStackFallback(t *testing.T) {
+	v6A := net.ParseIP("2001:db8::1")
+	v6B := net.ParseIP("2001:db8::2")
+	v4A := net.ParseIP("203.0.113.10")
+	ordered := interleaveDualStackIPs([]net.IP{v6A, v6B, v4A})
+	if len(ordered) != 3 || !ordered[0].Equal(v6A) || !ordered[1].Equal(v4A) || !ordered[2].Equal(v6B) {
+		t.Fatalf("unexpected interleaved order: %v", ordered)
+	}
+
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	dialFn := func(ctx context.Context, _, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if host == v4A.String() {
+			return c1, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	start := time.Now()
+	conn, err := dialResolvedAddresses(context.Background(), dialFn, "tcp", "443", []net.IP{v6A, v6B, v4A}, 20*time.Millisecond)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("dialResolvedAddresses failed: %v", err)
+	}
+	_ = conn.Close()
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("expected fast Happy Eyeballs fallback, took %v", elapsed)
 	}
 }

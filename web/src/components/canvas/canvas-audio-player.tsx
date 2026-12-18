@@ -115,16 +115,28 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
     const isLoading = snapshot.phase === "loading";
     const isError = snapshot.phase === "error";
 
-    // 非播放态同步静态位置与时长文案
+    // 非播放态同步静态位置、波形颜色与时长文案
     useEffect(() => {
         if (isPlaying && durationMs) return;
+        const clamped = Math.min(1, Math.max(0, progress));
         if (playheadRef.current) {
-            playheadRef.current.style.left = `calc(12px + (100% - 24px) * ${Math.min(1, Math.max(0, progress))})`;
+            playheadRef.current.style.left = `calc(12px + (100% - 24px) * ${clamped})`;
+        }
+        if (barsContainerRef.current) {
+            const bars = barsContainerRef.current.children;
+            const totalBars = bars.length;
+            for (let i = 0; i < totalBars; i++) {
+                const barSpan = bars[i].firstElementChild as HTMLElement | null;
+                if (barSpan) {
+                    const isPassed = durationMs > 0 && i / totalBars <= clamped;
+                    barSpan.style.backgroundColor = isPassed ? "#ef4444" : "rgba(255, 255, 255, 0.35)";
+                }
+            }
         }
         if (timeDisplayRef.current) {
             timeDisplayRef.current.textContent = `${formatAudioTime(snapshot.currentTimeMs)} / ${durationMs ? formatAudioTime(durationMs) : "00:00"}`;
         }
-    }, [durationMs, isPlaying, progress, snapshot.currentTimeMs]);
+    }, [durationMs, isPlaying, progress, snapshot.currentTimeMs, waveform]);
 
     // 播放状态下使用独立 60fps rAF 驱动红色游标平滑位移，不再因 250ms timeupdate 反复销毁重建 rAF
     useEffect(() => {
@@ -204,6 +216,24 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
         window.addEventListener("pointerup", cleanup, { once: true, signal: controller.signal });
         window.addEventListener("pointercancel", cleanup, { once: true, signal: controller.signal });
     };
+    const waveformBars = useMemo(
+        () =>
+            waveform.map((height, index) => (
+                <div key={`${node.id}-${index}`} className="flex h-full flex-1 items-center justify-center max-w-[2.5px]">
+                    {height > 0 ? (
+                        <span
+                            className="w-full rounded-full"
+                            style={{
+                                height: `${Math.max(6, Math.round(height * 86))}%`,
+                                backgroundColor: "rgba(255, 255, 255, 0.35)",
+                            }}
+                        />
+                    ) : null}
+                </div>
+            )),
+        [node.id, waveform],
+    );
+
     const label = node.title || t("canvasA.audioPlayer.defaultTitle");
 
     return (
@@ -225,25 +255,9 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
                 {/* 中心虚线基准线 */}
                 <div className="pointer-events-none absolute inset-x-3 top-1/2 -translate-y-1/2 border-b border-dashed border-white/15" />
 
-                {/* 细波形柱状图（对称垂直居中） */}
+                {/* 细波形柱状图（对称垂直居中，播放态由 rAF 直接更新柱条颜色） */}
                 <div ref={barsContainerRef} className="pointer-events-none relative z-10 flex h-full w-full items-center justify-between gap-[1.5px]">
-                    {waveform.map((height, index) => {
-                        const isPassed = durationMs > 0 && index / waveform.length <= progress;
-                        const hasSound = height > 0;
-                        return (
-                            <div key={`${node.id}-${index}`} className="flex h-full flex-1 items-center justify-center max-w-[2.5px]">
-                                {hasSound ? (
-                                    <span
-                                        className="w-full rounded-full"
-                                        style={{
-                                            height: `${Math.max(6, Math.round(height * 86))}%`,
-                                            backgroundColor: isPassed ? "#ef4444" : "rgba(255, 255, 255, 0.35)",
-                                        }}
-                                    />
-                                ) : null}
-                            </div>
-                        );
-                    })}
+                    {waveformBars}
                 </div>
 
                 {/* 垂直红色播放游标指针（原生无 transition 驱动以保证 60fps 丝滑平移） */}
@@ -251,7 +265,6 @@ export function CanvasAudioPlayer({ node, theme }: CanvasAudioPlayerProps) {
                     ref={playheadRef}
                     className="pointer-events-none absolute bottom-1.5 top-1.5 z-20 w-[2px] rounded-full bg-red-500 shadow-sm"
                     style={{
-                        left: `calc(12px + (100% - 24px) * ${Math.min(1, Math.max(0, progress))})`,
                         transform: "translateX(-50%)",
                     }}
                 />

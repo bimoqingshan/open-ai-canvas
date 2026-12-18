@@ -3,6 +3,7 @@ package generation
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,10 +156,16 @@ func LoadOfficialFallbackRegistry() *protocol.Registry {
 	load := func() {
 		directory, err := OfficialPluginPackageDir()
 		if err != nil {
+			if os.IsNotExist(err) {
+				officialFallbackRegistryLoaded = true
+			}
 			return
 		}
 		entries, err := os.ReadDir(directory)
 		if err != nil {
+			if os.IsNotExist(err) {
+				officialFallbackRegistryLoaded = true
+			}
 			return
 		}
 		adapters := make([]protocol.Adapter, 0, len(entries))
@@ -166,17 +173,20 @@ func LoadOfficialFallbackRegistry() *protocol.Registry {
 			if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".yingce-plugin") {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-			if err != nil {
-				return
+			data, readErr := os.ReadFile(filepath.Join(directory, entry.Name()))
+			if readErr != nil {
+				log.Printf("skip unreadable official fallback plugin %s: %v", entry.Name(), readErr)
+				continue
 			}
-			pkg, err := protocol.ParsePluginPackage(data)
-			if err != nil {
-				return
+			pkg, parseErr := protocol.ParsePluginPackage(data)
+			if parseErr != nil {
+				log.Printf("skip invalid official fallback plugin %s: %v", entry.Name(), parseErr)
+				continue
 			}
-			providers, err := protocol.LoadInstalledProviders(pkg.ManifestRaw, nil)
-			if err != nil {
-				return
+			providers, loadErr := protocol.LoadInstalledProviders(pkg.ManifestRaw, nil)
+			if loadErr != nil {
+				log.Printf("skip failed official fallback providers %s: %v", entry.Name(), loadErr)
+				continue
 			}
 			adapters = append(adapters, providers...)
 		}
@@ -184,6 +194,8 @@ func LoadOfficialFallbackRegistry() *protocol.Registry {
 		if err == nil {
 			officialFallbackRegistry = registry
 			officialFallbackRegistryLoaded = true
+		} else {
+			log.Printf("build official fallback registry failed: %v", err)
 		}
 	}
 	load()

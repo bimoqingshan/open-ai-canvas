@@ -111,8 +111,8 @@ export function getCommunityCategories() {
     return http.get<{ categories: CommunityCategory[] }>("/public/linghua/community/categories", { session: "public" });
 }
 
-export function getCommunityWork(id: string) {
-    return http.get<{ work: PublicCommunityWork }>(`/public/linghua/community/works/${encodeURIComponent(id)}`, { session: "public" });
+export function getCommunityWork(id: string, options: { signal?: AbortSignal } = {}) {
+    return http.get<{ work: PublicCommunityWork }>(`/public/linghua/community/works/${encodeURIComponent(id)}`, { signal: options.signal, session: "public" });
 }
 
 export function getCommunityWorkLike(id: string, authenticated: boolean, signal: AbortSignal) {

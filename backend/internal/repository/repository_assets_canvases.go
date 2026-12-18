@@ -97,25 +97,31 @@ type CanvasSummaryMeta struct {
 func (r *Repository) CanvasSummaryMetaList(userID string) ([]CanvasSummaryMeta, error) {
 	var rows []CanvasSummaryMeta
 	dialect := r.Dialect()
-	var expr string
-	switch dialect {
-	case "postgres":
-		expr = `id, title, revision, updated_at,
-			CASE WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'nodes') = 'array' THEN jsonb_array_length(payload_json::jsonb->'nodes') ELSE 0 END AS node_count,
+	if dialect == "postgres" {
+		sql := `SELECT id, title, revision, updated_at,
+			CASE WHEN doc IS NOT NULL AND jsonb_typeof(doc->'nodes') = 'array' THEN jsonb_array_length(doc->'nodes') ELSE 0 END AS node_count,
 			CASE
-				WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'connections') = 'array' AND jsonb_array_length(payload_json::jsonb->'connections') > 0 THEN jsonb_array_length(payload_json::jsonb->'connections')
-				WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'edges') = 'array' THEN jsonb_array_length(payload_json::jsonb->'edges')
+				WHEN doc IS NOT NULL AND jsonb_typeof(doc->'connections') = 'array' AND jsonb_array_length(doc->'connections') > 0 THEN jsonb_array_length(doc->'connections')
+				WHEN doc IS NOT NULL AND jsonb_typeof(doc->'edges') = 'array' THEN jsonb_array_length(doc->'edges')
 				ELSE 0
-			END AS edge_count`
-	default:
-		expr = `id, title, revision, updated_at,
-			CASE WHEN json_valid(payload_json) AND json_type(payload_json, '$.nodes') = 'array' THEN json_array_length(payload_json, '$.nodes') ELSE 0 END AS node_count,
-			CASE
-				WHEN json_valid(payload_json) AND json_type(payload_json, '$.connections') = 'array' AND json_array_length(payload_json, '$.connections') > 0 THEN json_array_length(payload_json, '$.connections')
-				WHEN json_valid(payload_json) AND json_type(payload_json, '$.edges') = 'array' THEN json_array_length(payload_json, '$.edges')
-				ELSE 0
-			END AS edge_count`
+			END AS edge_count
+		FROM (
+			SELECT id, title, revision, updated_at,
+				CASE WHEN payload_json IS NOT NULL AND payload_json <> '' THEN payload_json::jsonb ELSE NULL END AS doc
+			FROM canvas_projects
+			WHERE user_id = ?
+		) AS canvases
+		ORDER BY updated_at DESC`
+		err := r.db.Raw(sql, userID).Scan(&rows).Error
+		return rows, err
 	}
+	expr := `id, title, revision, updated_at,
+		CASE WHEN json_valid(payload_json) AND json_type(payload_json, '$.nodes') = 'array' THEN json_array_length(payload_json, '$.nodes') ELSE 0 END AS node_count,
+		CASE
+			WHEN json_valid(payload_json) AND json_type(payload_json, '$.connections') = 'array' AND json_array_length(payload_json, '$.connections') > 0 THEN json_array_length(payload_json, '$.connections')
+			WHEN json_valid(payload_json) AND json_type(payload_json, '$.edges') = 'array' THEN json_array_length(payload_json, '$.edges')
+			ELSE 0
+		END AS edge_count`
 	err := r.db.Model(&model.CanvasProject{}).
 		Select(expr).
 		Where("user_id = ?", userID).

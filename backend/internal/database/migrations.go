@@ -2274,8 +2274,11 @@ func RequireSchemaVersion(db *gorm.DB) error {
 	if status.LinghuaCurrent > status.LinghuaExpected {
 		return fmt.Errorf("Linghua 数据库结构版本 %d 高于程序支持的 %d，拒绝使用旧程序连接新数据库", status.LinghuaCurrent, status.LinghuaExpected)
 	}
-	if !status.Ready {
+	if status.YingceCurrent < status.YingceExpected {
 		return fmt.Errorf("出彩数据库迁移尚未完成，请先执行 migrate-schema up")
+	}
+	if !status.Ready {
+		return fmt.Errorf("数据库迁移尚未完成，请先执行 migrate-schema up")
 	}
 	return nil
 }

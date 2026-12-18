@@ -142,6 +142,9 @@ func isLargeBodyHandlerRoute(route string) bool {
 		"/auth/profile/avatar",
 		"/feedbacks/attachments",
 		"/linghua/cli/assets/upload",
+		"/linghua/cli/generate",
+		"/linghua/cli/canvases",
+		"/linghua/cli/dramas",
 		"/diagnostics",
 		"/linghua/mcp",
 	} {
@@ -160,7 +163,8 @@ func isAdminUploadRoute(route string) bool {
 		"/admin/settings/appearance/avatar-bundles",
 		"/admin/announcement-images",
 		"/admin/pose-library/import",
-		"/admin/pose-library/items":
+		"/admin/pose-library/items",
+		"/admin/skills/:id/files":
 		return true
 	default:
 		return false

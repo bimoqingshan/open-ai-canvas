@@ -228,12 +228,22 @@ func run(ctx context.Context) error {
 		totalBudget -= 10 * time.Second
 	}
 	shutdownDeadline := time.Now().Add(totalBudget)
+	stageBudget := func(capDuration time.Duration, floor time.Duration) time.Duration {
+		remaining := time.Until(shutdownDeadline)
+		if remaining <= 0 {
+			return min(floor, max(200*time.Millisecond, totalBudget/5))
+		}
+		if totalBudget <= 15*time.Second {
+			floor = min(floor, max(200*time.Millisecond, totalBudget/5))
+		}
+		return min(capDuration, max(floor, remaining/3))
+	}
 	var shutdownFailures []error
 	if serveFailure != nil {
 		shutdownFailures = append(shutdownFailures, serveFailure)
 	}
 	// 先停止受理新 HTTP 请求并排空常规 API，再排空云端 Agent 运行器与审批收尾，避免排空窗口内仍有新请求落库或拉起新运行。
-	httpBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/3))
+	httpBudget := stageBudget(30*time.Second, 5*time.Second)
 	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), httpBudget)
 	defer httpShutdownCancel()
 	if err := httpServer.Shutdown(httpShutdownCtx); err != nil {
@@ -241,7 +251,7 @@ func run(ctx context.Context) error {
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("关闭 HTTP 服务：%w", err))
 	}
 	httpBaseCancel()
-	runnerBudget := min(30*time.Second, max(5*time.Second, time.Until(shutdownDeadline)/3))
+	runnerBudget := stageBudget(30*time.Second, 5*time.Second)
 	runnerCtx, runnerCancel := context.WithTimeout(context.Background(), runnerBudget)
 	defer runnerCancel()
 	if err := svc.StopCloudAgentRunners(runnerCtx); err != nil {
@@ -251,22 +261,29 @@ func run(ctx context.Context) error {
 	workerCtx, workerCancel := context.WithDeadline(context.Background(), shutdownDeadline)
 	defer workerCancel()
 	if err := svc.StopWorker(workerCtx); err != nil {
-		// 停机预算耗尽仍有在途任务时主动取消其上下文，防止数据库关闭后仍继续写入。
+		// 停机预算耗尽仍有在途任务时主动取消其上下文，并短时等待取消收尾落库后再关闭 DB/Redis。
 		svc.CancelAllActiveTasks()
-		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待后台任务退出：%w", err))
+		cancelWaitBudget := min(5*time.Second, max(500*time.Millisecond, totalBudget/4))
+		cancelWaitCtx, cancelWaitCancel := context.WithTimeout(context.Background(), cancelWaitBudget)
+		if waitErr := svc.StopWorker(cancelWaitCtx); waitErr != nil {
+			shutdownFailures = append(shutdownFailures, fmt.Errorf("等待后台任务退出：%w (强制取消后仍未完成: %v)", err, waitErr))
+		} else {
+			shutdownFailures = append(shutdownFailures, fmt.Errorf("等待后台任务退出：%w", err))
+		}
+		cancelWaitCancel()
 	}
 	backfillDone := make(chan struct{})
 	go func() {
 		backfillWG.Wait()
 		close(backfillDone)
 	}()
-	backfillWait := max(2*time.Second, time.Until(shutdownDeadline))
+	backfillWait := stageBudget(30*time.Second, 2*time.Second)
 	select {
 	case <-backfillDone:
 	case <-time.After(backfillWait):
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待启动回填协程退出超时"))
 	}
-	closeBudget := max(2*time.Second, time.Until(shutdownDeadline))
+	closeBudget := stageBudget(30*time.Second, 2*time.Second)
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), closeBudget)
 	defer closeCancel()
 	svcClosed = true
@@ -483,6 +500,65 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 	return false, false
 }
 
+type trustedProxyRules struct {
+	raw      string
+	disabled bool
+	nets     []*net.IPNet
+	ips      []net.IP
+}
+
+var (
+	trustedProxyCacheMu sync.RWMutex
+	trustedProxyCache   trustedProxyRules
+	trustedProxyInit    bool
+)
+
+func parseTrustedProxyRules(raw string) trustedProxyRules {
+	rules := trustedProxyRules{raw: raw}
+	if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
+		rules.disabled = true
+		return rules
+	}
+	var cidrs []string
+	if raw == "" {
+		cidrs = []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+	} else {
+		for _, part := range strings.Split(raw, ",") {
+			if value := strings.TrimSpace(part); value != "" {
+				cidrs = append(cidrs, value)
+			}
+		}
+	}
+	for _, entry := range cidrs {
+		if _, network, err := net.ParseCIDR(entry); err == nil {
+			rules.nets = append(rules.nets, network)
+			continue
+		}
+		if single := net.ParseIP(entry); single != nil {
+			rules.ips = append(rules.ips, single)
+		}
+	}
+	return rules
+}
+
+func currentTrustedProxyRules() trustedProxyRules {
+	raw := strings.TrimSpace(os.Getenv("CANVAS_TRUSTED_PROXIES"))
+	trustedProxyCacheMu.RLock()
+	if trustedProxyInit && trustedProxyCache.raw == raw {
+		cached := trustedProxyCache
+		trustedProxyCacheMu.RUnlock()
+		return cached
+	}
+	trustedProxyCacheMu.RUnlock()
+
+	parsed := parseTrustedProxyRules(raw)
+	trustedProxyCacheMu.Lock()
+	trustedProxyCache = parsed
+	trustedProxyInit = true
+	trustedProxyCacheMu.Unlock()
+	return parsed
+}
+
 func isTrustedForwardedPeer(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return false
@@ -495,27 +571,17 @@ func isTrustedForwardedPeer(c *gin.Context) bool {
 	if ip == nil {
 		return false
 	}
-	raw := strings.TrimSpace(os.Getenv("CANVAS_TRUSTED_PROXIES"))
-	var cidrs []string
-	if raw == "" {
-		cidrs = []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
-	} else if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
+	rules := currentTrustedProxyRules()
+	if rules.disabled {
 		return false
-	} else {
-		for _, part := range strings.Split(raw, ",") {
-			if value := strings.TrimSpace(part); value != "" {
-				cidrs = append(cidrs, value)
-			}
+	}
+	for _, network := range rules.nets {
+		if network.Contains(ip) {
+			return true
 		}
 	}
-	for _, entry := range cidrs {
-		if _, network, err := net.ParseCIDR(entry); err == nil {
-			if network.Contains(ip) {
-				return true
-			}
-			continue
-		}
-		if single := net.ParseIP(entry); single != nil && single.Equal(ip) {
+	for _, single := range rules.ips {
+		if single.Equal(ip) {
 			return true
 		}
 	}

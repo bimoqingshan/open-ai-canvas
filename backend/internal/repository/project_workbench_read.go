@@ -193,6 +193,10 @@ func (r *Repository) UserCanvasProjectsPage(userID string, page int, pageSize in
 		}
 	}
 	err := query.Order(order).Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error
+	if err != nil && sort == "nodes" && r.db.Dialector.Name() == "postgres" {
+		// 若存在损坏的 payload_json 行导致 Postgres jsonb 强转报错，降级回默认时间倒序以避免整页不可用。
+		err = query.Order("updated_at desc, id asc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error
+	}
 	return projects, total, err
 }
 

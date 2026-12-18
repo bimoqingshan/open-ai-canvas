@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ const (
 	maxOutboundHeaderBytes   = 16 << 10
 	maxProxyURLBytes         = 512
 	outboundDNSLookupTimeout = 5 * time.Second
+	happyEyeballsFallback    = 300 * time.Millisecond
 	CustomRelayHeadersHeader = "X-Canvas-Upstream-Headers"
 	DefaultOutboundUserAgent = "CanvasViewport/1.0 (+https://github.com/ddcat-ai/open-ai-canvas)"
 )
@@ -106,10 +108,46 @@ func ValidateOutboundURLWithProxy(rawURL string, proxyURL string) (*url.URL, err
 	if !allowPrivateHost && (host == "localhost" || strings.HasSuffix(host, ".localhost")) {
 		return nil, BadAuthRequest("不允许访问本机或内网地址")
 	}
+	if !allowPrivateHost && isSuspiciousNonCanonicalIPLiteral(host) {
+		return nil, BadAuthRequest("不允许访问非标准格式 IP 或带区域标识的地址")
+	}
 	if ip := net.ParseIP(host); ip != nil && !allowPrivateHost && blockedOutboundIP(ip) {
 		return nil, BadAuthRequest("不允许访问本机、内网或链路本地地址")
 	}
 	return parsed, nil
+}
+
+func isCNumericLiteral(part string) bool {
+	if part == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(part, 0, 64)
+	return err == nil
+}
+
+// isSuspiciousNonCanonicalIPLiteral catches IPv6 zone IDs (e.g. fe80::1%eth0) and
+// non-canonical IPv4 literals (e.g. 127.1, 0177.0.0.1, 0xa9fea9fe, 2852039166) that
+// net.ParseIP rejects as hostnames but downstream proxy resolvers interpret as IPs.
+func isSuspiciousNonCanonicalIPLiteral(host string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.Contains(host, "%") {
+		return true
+	}
+	if net.ParseIP(host) != nil {
+		return false
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if !isCNumericLiteral(part) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseOutboundURL(rawURL string) (*url.URL, error) {
@@ -431,10 +469,170 @@ func validOutboundHeaderValue(value string) bool {
 
 func blockedOutboundHeader(name string) bool {
 	switch name {
-	case "authorization", "proxy-authorization", "cookie", "set-cookie", "host", "content-length", "content-type", "accept", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "forwarded", "x-goog-api-key":
+	case "authorization", "proxy-authorization", "cookie", "set-cookie", "host", "content-length", "content-type", "accept", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "forwarded", "x-goog-api-key", "x-api-key", "api-key":
 		return true
 	}
 	return strings.HasPrefix(name, "x-canvas-") || strings.HasPrefix(name, "x-forwarded-")
+}
+
+func resolveAndDialPinned(
+	ctx context.Context,
+	dialer *net.Dialer,
+	resolveHost func(context.Context, string) ([]net.IP, error),
+	network string,
+	host string,
+	port string,
+) (net.Conn, error) {
+	dnsCtx, dnsCancel := context.WithTimeout(ctx, outboundDNSLookupTimeout)
+	addresses, err := resolveHost(dnsCtx, host)
+	dnsCancel()
+	if err != nil {
+		return nil, err
+	}
+	return dialResolvedAddresses(ctx, dialer.DialContext, network, port, addresses, happyEyeballsFallback)
+}
+
+func interleaveDualStackIPs(addresses []net.IP) []net.IP {
+	if len(addresses) <= 1 {
+		return addresses
+	}
+	var primary, secondary []net.IP
+	firstIsV4 := addresses[0].To4() != nil
+	for _, ip := range addresses {
+		if ip == nil {
+			continue
+		}
+		if (ip.To4() != nil) == firstIsV4 {
+			primary = append(primary, ip)
+		} else {
+			secondary = append(secondary, ip)
+		}
+	}
+	ordered := make([]net.IP, 0, len(primary)+len(secondary))
+	for i := 0; i < len(primary) || i < len(secondary); i++ {
+		if i < len(primary) {
+			ordered = append(ordered, primary[i])
+		}
+		if i < len(secondary) {
+			ordered = append(ordered, secondary[i])
+		}
+	}
+	return ordered
+}
+
+type dialAttemptResult struct {
+	conn net.Conn
+	err  error
+}
+
+// dialResolvedAddresses implements RFC 6555 style staggered parallel dialing across
+// DNS-pinned IPs so a blackholed IPv6 address does not stall IPv4 fallback for 15s+.
+func dialResolvedAddresses(
+	ctx context.Context,
+	dialFn func(context.Context, string, string) (net.Conn, error),
+	network string,
+	port string,
+	addresses []net.IP,
+	fallbackDelay time.Duration,
+) (net.Conn, error) {
+	ordered := interleaveDualStackIPs(addresses)
+	if len(ordered) == 0 {
+		return nil, errors.New("no resolved addresses")
+	}
+	if len(ordered) == 1 {
+		return dialFn(ctx, network, net.JoinHostPort(ordered[0].String(), port))
+	}
+	if fallbackDelay <= 0 {
+		fallbackDelay = happyEyeballsFallback
+	}
+
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	results := make(chan dialAttemptResult, len(ordered))
+	var wg sync.WaitGroup
+	launch := func(ip net.IP) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn, err := dialFn(raceCtx, network, net.JoinHostPort(ip.String(), port))
+			results <- dialAttemptResult{conn: conn, err: err}
+		}()
+	}
+
+	nextIdx := 0
+	inFlight := 0
+	launch(ordered[nextIdx])
+	nextIdx++
+	inFlight++
+
+	timer := time.NewTimer(fallbackDelay)
+	defer timer.Stop()
+
+	var lastErr error
+	drainOnExit := func() {
+		raceCancel()
+		go func() {
+			wg.Wait()
+			close(results)
+			for res := range results {
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+			}
+		}()
+	}
+
+	for inFlight > 0 || nextIdx < len(ordered) {
+		var timerCh <-chan time.Time
+		if nextIdx < len(ordered) {
+			timerCh = timer.C
+		}
+		select {
+		case res := <-results:
+			inFlight--
+			if res.conn != nil {
+				drainOnExit()
+				return res.conn, nil
+			}
+			if res.err != nil {
+				lastErr = res.err
+			}
+			// Fast-fail on immediate error (e.g. ECONNREFUSED) by launching next IP right away.
+			if nextIdx < len(ordered) && raceCtx.Err() == nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				launch(ordered[nextIdx])
+				nextIdx++
+				inFlight++
+				if nextIdx < len(ordered) {
+					timer.Reset(fallbackDelay)
+				}
+			}
+		case <-timerCh:
+			if nextIdx < len(ordered) && raceCtx.Err() == nil {
+				launch(ordered[nextIdx])
+				nextIdx++
+				inFlight++
+				if nextIdx < len(ordered) {
+					timer.Reset(fallbackDelay)
+				}
+			}
+		case <-ctx.Done():
+			drainOnExit()
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, ctx.Err()
+		}
+	}
+	raceCancel()
+	if lastErr == nil {
+		lastErr = errors.New("dial failed")
+	}
+	return nil, lastErr
 }
 
 func newOutboundTransport(resolveHost func(context.Context, string) ([]net.IP, error), allowEnvProxy bool) *http.Transport {
@@ -454,23 +652,7 @@ func newOutboundTransport(resolveHost func(context.Context, string) ([]net.IP, e
 			if allowEnvProxy && configuredProxyAddress(host, port) {
 				return dialer.DialContext(ctx, network, address)
 			}
-			addresses, err := resolveHost(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			// 遍历全部已校验公网 IP，确保 IPv6/IPv4 双栈或多 A 记录可自动回退与故障转移。
-			var lastErr error
-			for _, ip := range addresses {
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if dialErr == nil {
-					return conn, nil
-				}
-				lastErr = dialErr
-				if ctx.Err() != nil {
-					break
-				}
-			}
-			return nil, lastErr
+			return resolveAndDialPinned(ctx, dialer, resolveHost, network, host, port)
 		},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -739,6 +921,9 @@ func IsPublicMediaURL(raw string, allowHTTP bool) bool {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if isSuspiciousNonCanonicalIPLiteral(host) {
+		return false
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		return !blockedCustomRelayIP(ip)
 	}

@@ -120,7 +120,10 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
         [assets, connectionsRef, message, nodesRef, projectId, setNodes],
     );
 
-    const hasGenerationBatches = useMemo(() => nodes.some((node) => Boolean(node.metadata?.generationBatches?.length)), [nodes]);
+    const hasActiveGenerationBatches = useMemo(
+        () => nodes.some((node) => node.metadata?.generationBatches?.some((batch) => batch.status === "queued" || batch.status === "running" || batch.items.some((item) => ["waiting", "submitting", "queued", "running"].includes(item.status)))),
+        [nodes],
+    );
 
     const reconcileBatches = useCallback(() => {
         if (!nodesRef.current.some((node) => Boolean(node.metadata?.generationBatches?.length))) return;
@@ -374,19 +377,32 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
     }, [projectId]);
 
     useEffect(() => {
-        if (!projectLoaded || !hasGenerationBatches) return;
+        if (!projectLoaded || !hasActiveGenerationBatches) return;
         reconcileBatches();
-    }, [hasGenerationBatches, nodes, projectLoaded, reconcileBatches]);
+    }, [hasActiveGenerationBatches, nodes, projectLoaded, reconcileBatches]);
 
     useEffect(() => {
-        if (!projectLoaded || !hasGenerationBatches) return;
-        void scheduleWaitingItems();
-        const timer = window.setInterval(() => {
+        if (!projectLoaded || !hasActiveGenerationBatches) return;
+        const runTick = () => {
+            if (typeof document !== "undefined" && document.hidden) return;
             reconcileBatches();
             void scheduleWaitingItems();
-        }, SCHEDULER_INTERVAL_MS);
-        return () => window.clearInterval(timer);
-    }, [hasGenerationBatches, projectLoaded, reconcileBatches, scheduleWaitingItems]);
+        };
+        runTick();
+        const timer = window.setInterval(runTick, SCHEDULER_INTERVAL_MS);
+        const handleVisibility = () => {
+            if (!document.hidden) runTick();
+        };
+        if (typeof document !== "undefined") {
+            document.addEventListener("visibilitychange", handleVisibility);
+        }
+        return () => {
+            window.clearInterval(timer);
+            if (typeof document !== "undefined") {
+                document.removeEventListener("visibilitychange", handleVisibility);
+            }
+        };
+    }, [hasActiveGenerationBatches, projectLoaded, reconcileBatches, scheduleWaitingItems]);
 
     return {
         enqueueGenerationBatch,

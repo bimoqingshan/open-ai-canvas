@@ -294,11 +294,22 @@ func adminResourceReferences(snapshot repository.ResourceReferenceSnapshot, reso
 	for _, reference := range snapshot.Direct {
 		appendAdminResourceReference(result, seen, reference.ResourceID, AdminResourceReferenceView{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
 	}
-	for _, resource := range resources {
-		candidate := map[string]struct{}{resource.ID: {}}
+	if len(resources) > 0 {
+		candidateSet := make(map[string]struct{}, len(resources))
+		for _, resource := range resources {
+			if resource.ID != "" {
+				candidateSet[resource.ID] = struct{}{}
+			}
+		}
 		for _, document := range snapshot.Documents {
-			if documentReferencesResources(document.PrimaryJSON, candidate) || documentReferencesResources(document.SecondaryJSON, candidate) {
-				appendAdminResourceReference(result, seen, resource.ID, AdminResourceReferenceView{Kind: document.Kind, ID: document.ID, Title: document.Title})
+			matched := documentReferencedResourceIDs(document.PrimaryJSON, candidateSet)
+			if len(matched) < len(candidateSet) && document.SecondaryJSON != "" {
+				for id := range documentReferencedResourceIDs(document.SecondaryJSON, candidateSet) {
+					matched[id] = struct{}{}
+				}
+			}
+			for resourceID := range matched {
+				appendAdminResourceReference(result, seen, resourceID, AdminResourceReferenceView{Kind: document.Kind, ID: document.ID, Title: document.Title})
 			}
 		}
 	}

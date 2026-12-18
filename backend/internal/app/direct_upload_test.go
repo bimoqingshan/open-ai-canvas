@@ -375,6 +375,7 @@ func TestCompleteDirectS3CommunityVideoValidationAndMultipartOrphanCleanup(t *te
 	}
 	deletedKeys := map[string]int{}
 	failDelete := map[string]bool{"video/multipart.mp4": true}
+	failHead := map[string]int{}
 
 	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/linghua/")
@@ -389,6 +390,11 @@ func TestCompleteDirectS3CommunityVideoValidationAndMultipartOrphanCleanup(t *te
 				return
 			}
 		case http.MethodHead:
+			if failHead[key] > 0 {
+				failHead[key]--
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			data, ok := objects[key]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -553,6 +559,44 @@ func TestCompleteDirectS3CommunityVideoValidationAndMultipartOrphanCleanup(t *te
 	svc.cleanupExpiredDirectS3UploadSessions(context.Background())
 	if deletedKeys["video/multipart.mp4"] != 1 || deletedKeys["video/orphan.mp4"] != 1 {
 		t.Fatalf("expected expired cleanup to delete both finalized objects, deleted=%v", deletedKeys)
+	}
+
+	// 5. Transient HeadS3Object 500 error after multipart completion must NOT delete the finalized S3 object
+	// or clear the persisted session, allowing subsequent retry to succeed.
+	objects["video/transient-head.mp4"] = makeSyntheticMP4Bytes(1000, 45_000, 2048, true)
+	transientSize := int64(len(objects["video/transient-head.mp4"]))
+	reserve("sess-transient-head", transientSize)
+	if err := svc.RecordDirectS3UploadSession(&model.DirectUploadSession{
+		ID: "sess-transient-head", UserID: userID, StorageSettingID: "loc-1", Provider: "s3",
+		Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/transient-head.mp4",
+		Multipart: true, S3UploadID: "upload-id-th", ExpectedPartCount: 1, ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	failHead["video/transient-head.mp4"] = 5
+	mu.Unlock()
+	if _, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-transient-head", DirectS3CompleteInput{
+		FileName: "th.mp4", Kind: "video", MimeType: "video/mp4", Size: transientSize,
+		DurationMs: 45_000, Purpose: UploadPurposeCommunityWorkVideo,
+		StorageSettingID: "loc-1", Provider: "s3", Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/transient-head.mp4",
+		Multipart: true, S3UploadID: "upload-id-th", ExpectedPartCount: 1,
+		Parts: []DirectS3CompletedPart{{PartNumber: 1, ETag: `"p1"`}}, RequirePersistedSession: true,
+	}); err == nil {
+		t.Fatal("expected transient HeadS3Object 500 error to fail first attempt")
+	}
+	if deletedKeys["video/transient-head.mp4"] != 0 {
+		t.Fatalf("transient HeadS3Object error deleted finalized object! deleted=%d", deletedKeys["video/transient-head.mp4"])
+	}
+	retryRes, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-transient-head", DirectS3CompleteInput{
+		FileName: "th.mp4", Kind: "video", MimeType: "video/mp4", Size: transientSize,
+		DurationMs: 45_000, Purpose: UploadPurposeCommunityWorkVideo,
+		StorageSettingID: "loc-1", Provider: "s3", Endpoint: s3Server.URL, Bucket: "linghua", ObjectKey: "video/transient-head.mp4",
+		Multipart: true, S3UploadID: "upload-id-th", ExpectedPartCount: 1,
+		Parts: []DirectS3CompletedPart{{PartNumber: 1, ETag: `"p1"`}}, RequirePersistedSession: true,
+	})
+	if err != nil || retryRes == nil || retryRes.Status != model.ResourceStatusReady {
+		t.Fatalf("expected retry after transient HeadS3Object error to succeed, got res=%+v err=%v", retryRes, err)
 	}
 }
 

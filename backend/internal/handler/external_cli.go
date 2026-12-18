@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,11 +24,16 @@ type externalBundleCacheEntry struct {
 var externalBundleCache = struct {
 	mu      sync.Mutex
 	entries map[string][]byte
+	order   []string
 }{
 	entries: make(map[string][]byte),
 }
 
 func cachedExternalSkillBundleZip(origin string, brand string) ([]byte, error) {
+	if strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL")) == "" {
+		// 未固定公网基址时跳过跨请求缓存，防止恶意 Host 头频繁击穿并清空缓存。
+		return buildExternalSkillBundleZip(origin, brand)
+	}
 	key := origin + "\x00" + brand
 	externalBundleCache.mu.Lock()
 	if payload, ok := externalBundleCache.entries[key]; ok {
@@ -42,8 +48,13 @@ func cachedExternalSkillBundleZip(origin string, brand string) ([]byte, error) {
 	}
 
 	externalBundleCache.mu.Lock()
-	if len(externalBundleCache.entries) >= 16 {
-		clear(externalBundleCache.entries)
+	if _, exists := externalBundleCache.entries[key]; !exists {
+		if len(externalBundleCache.order) >= 16 {
+			oldest := externalBundleCache.order[0]
+			externalBundleCache.order = externalBundleCache.order[1:]
+			delete(externalBundleCache.entries, oldest)
+		}
+		externalBundleCache.order = append(externalBundleCache.order, key)
 	}
 	externalBundleCache.entries[key] = payload
 	externalBundleCache.mu.Unlock()

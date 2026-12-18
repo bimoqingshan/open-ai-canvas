@@ -729,8 +729,8 @@ func canvasProjectFromJSONWithValidationDetail(userID string, raw json.RawMessag
 
 func ValidateSyncedPayload(raw json.RawMessage, label string) error {
 	// Skip full-document unmarshal unless raw text contains literal "data:" or
-	// unicode escapes that could spell "data:" (\u0064 / \u0044 / \u003a).
-	if !bytesContainsASCIIFold(raw, "data:") && !bytesContainsASCIIFold(raw, `\u0064`) && !bytesContainsASCIIFold(raw, `\u0044`) && !bytesContainsASCIIFold(raw, `\u003a`) {
+	// any JSON unicode escape that could spell "data:" (e.g. "d\u0061ta:").
+	if !bytesContainsASCIIFold(raw, "data:") && !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte(`\U`)) {
 		return nil
 	}
 	var payload interface{}

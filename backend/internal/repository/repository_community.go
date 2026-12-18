@@ -12,10 +12,32 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrCommunityWorkMediaUnavailable = errors.New("community work video or cover resource is unavailable")
+var (
+	ErrCommunityWorkMediaUnavailable = errors.New("community work video or cover resource is unavailable")
+	ErrCommunityWorkCanvasDuplicate  = errors.New("community work already active for canvas")
+)
 
 func (r *Repository) CreateCommunityWork(work *model.CommunityWork) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if work != nil && strings.TrimSpace(work.CanvasProjectID) != "" && strings.TrimSpace(work.TeamID) == "" {
+			lockQuery := tx.Model(&model.CanvasProject{}).Select("id").Where("id = ? AND user_id = ?", work.CanvasProjectID, work.UserID)
+			if r.Dialect() == "postgres" {
+				lockQuery = lockQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+			}
+			var canvasID string
+			if err := lockQuery.Take(&canvasID).Error; err != nil {
+				return err
+			}
+			var count int64
+			if err := tx.Model(&model.CommunityWork{}).
+				Where("user_id = ? AND canvas_project_id = ? AND team_id = '' AND status IN ?", work.UserID, work.CanvasProjectID, []model.CommunityWorkStatus{model.CommunityWorkPending, model.CommunityWorkApproved}).
+				Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrCommunityWorkCanvasDuplicate
+			}
+		}
 		if err := validateCommunityWorkMedia(tx, work, r.Dialect() == "postgres"); err != nil {
 			return err
 		}

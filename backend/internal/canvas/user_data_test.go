@@ -175,6 +175,15 @@ func TestValidateSyncedPayloadRejectsNestedInlineMedia(t *testing.T) {
 			t.Fatalf("ValidateSyncedPayload(%q) error = nil", content)
 		}
 	}
+	for _, escaped := range []string{
+		`{"nodes":[{"metadata":{"content":"d\u0061ta:image/png;base64,aW1n"}}]}`,
+		`{"nodes":[{"metadata":{"content":"da\u0074a:video/mp4;base64,dmlkZW8="}}]}`,
+		`{"nodes":[{"metadata":{"content":"dat\u0061:audio/mpeg;base64,YXVkaW8="}}]}`,
+	} {
+		if err := ValidateSyncedPayload(json.RawMessage(escaped), "画布"); err == nil {
+			t.Fatalf("ValidateSyncedPayload(%s) bypassed escape check", escaped)
+		}
+	}
 }
 
 func TestCanvasMediaAssetReferencesCollectsNodesAndTimeline(t *testing.T) {

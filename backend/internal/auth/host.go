@@ -9,6 +9,8 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const DefaultBrandName = "影策"
@@ -58,6 +60,7 @@ type Service struct {
 	emailCodeMu         sync.Mutex
 	registrationMu      sync.Mutex
 	libtvMu             sync.Mutex
+	libtvRefreshGroup   singleflight.Group
 	libtv               *libTVRuntime
 	sms                 SMSDelivery
 	wechatHTTPClient    *http.Client

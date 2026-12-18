@@ -134,3 +134,20 @@ func TestLocalHasActiveSlotPrunesExpiredEmptyScopeMap(t *testing.T) {
 		t.Fatal("expected empty expired scope map to be removed")
 	}
 }
+
+func TestParseRedisOptionsFallbackPasswordWithSpecialChars(t *testing.T) {
+	opts, err := parseRedisOptions("redis://redis:6379/0", "p@ss/w?rd#1%2")
+	if err != nil {
+		t.Fatalf("parseRedisOptions failed: %v", err)
+	}
+	if opts.Password != "p@ss/w?rd#1%2" {
+		t.Fatalf("password = %q, want exact fallback password", opts.Password)
+	}
+	optsEmbedded, err := parseRedisOptions("redis://:urlpass@redis:6379/0", "ignored")
+	if err != nil {
+		t.Fatalf("parseRedisOptions embedded failed: %v", err)
+	}
+	if optsEmbedded.Password != "urlpass" {
+		t.Fatalf("embedded password = %q, want urlpass", optsEmbedded.Password)
+	}
+}

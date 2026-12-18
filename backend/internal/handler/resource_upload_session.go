@@ -414,16 +414,39 @@ func sweepExpiredSharedChunkDirs(svc *service.Service) {
 			continue
 		}
 		if time.Since(meta.CreatedAt) > chunkUploadTTL {
-			if meta.UserID != "" {
-				_ = svc.ReleaseChunkUploadSession(meta.UserID, meta.ID)
-			}
-			_ = os.RemoveAll(dirPath)
-			chunkUploadSessions.Lock()
-			if sess, ok := chunkUploadSessions.m[id]; ok {
-				sess.closed = true
-				delete(chunkUploadSessions.m, id)
-			}
-			chunkUploadSessions.Unlock()
+			func() {
+				chunkUploadSessions.Lock()
+				sess := chunkUploadSessions.m[id]
+				chunkUploadSessions.Unlock()
+				if sess != nil {
+					if !sess.mu.TryLock() {
+						return
+					}
+					defer sess.mu.Unlock()
+					if sess.closed {
+						return
+					}
+				}
+				if svc != nil {
+					lockCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+					unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(lockCtx, id)
+					cancel()
+					if lockErr != nil {
+						return
+					}
+					defer unlockDist()
+				}
+				if sess != nil {
+					sess.closed = true
+					chunkUploadSessions.Lock()
+					delete(chunkUploadSessions.m, id)
+					chunkUploadSessions.Unlock()
+				}
+				if meta.UserID != "" && svc != nil {
+					_ = svc.ReleaseChunkUploadSession(meta.UserID, meta.ID)
+				}
+				_ = os.RemoveAll(dirPath)
+			}()
 		}
 	}
 }
@@ -841,14 +864,9 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		id := c.Param("id")
 		session := loadChunkSession(svc, id)
 		if session == nil {
-			// 多实例或进程重启场景下，直传 S3 会话可从持久化表恢复完成，避免误返 404。
-			persisted, loadErr := svc.DirectS3UploadSession(ownerKey, id)
-			if loadErr != nil || persisted == nil || time.Now().After(persisted.ExpiresAt) || persisted.Size <= 0 {
-				fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
-				return
-			}
 			var completeReq struct {
-				Parts []service.DirectS3CompletedPart `json:"parts"`
+				Parts          []service.DirectS3CompletedPart `json:"parts"`
+				IdempotencyKey string                          `json:"idempotencyKey"`
 			}
 			if c.Request.Body != nil {
 				limited := http.MaxBytesReader(c.Writer, c.Request.Body, chunkUploadCompleteBodyCapJSON)
@@ -856,6 +874,22 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 					fail(c, http.StatusBadRequest, fmt.Errorf("直传完成参数格式无效"))
 					return
 				}
+			}
+			// 多实例或进程重启场景下，直传 S3 会话可从持久化表恢复完成，避免误返 404。
+			persisted, loadErr := svc.DirectS3UploadSession(ownerKey, id)
+			if loadErr != nil || persisted == nil || time.Now().After(persisted.ExpiresAt) || persisted.Size <= 0 {
+				idempotencyKey := strings.TrimSpace(c.GetHeader("X-Idempotency-Key"))
+				if idempotencyKey == "" {
+					idempotencyKey = strings.TrimSpace(completeReq.IdempotencyKey)
+				}
+				if idempotencyKey != "" {
+					if existing, keyErr := svc.ReadyResourceByUploadKey(ownerKey, idempotencyKey); keyErr == nil && existing != nil {
+						ok(c, gin.H{"resource": existing})
+						return
+					}
+				}
+				fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
+				return
 			}
 			resource, svcErr := svc.CompleteDirectS3ResourceUpload(c.Request.Context(), ownerKey, persisted.ID, service.DirectS3CompleteInput{
 				FileName:                persisted.FileName,
@@ -1033,9 +1067,18 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		session.mu.Lock()
 		defer session.mu.Unlock()
 		if session.shared && svc != nil {
-			if unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(c.Request.Context(), id); lockErr == nil {
-				defer unlockDist()
+			lockCtx, cancel := context.WithTimeout(c.Request.Context(), 500*time.Millisecond)
+			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(lockCtx, id)
+			cancel()
+			if lockErr != nil {
+				if errors.Is(lockErr, context.DeadlineExceeded) {
+					failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
+				} else {
+					failService(c, service.WrapAppError(http.StatusServiceUnavailable, "上传协调服务暂时不可用，请稍后重试", lockErr))
+				}
+				return
 			}
+			defer unlockDist()
 		}
 		dropChunkSessionWithAbort(id, true)
 		ok(c, gin.H{"aborted": true})

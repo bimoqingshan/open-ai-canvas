@@ -5,18 +5,32 @@ release_dir=${CANVAS_WEB_RELEASE_DIR:-/opt/canvas-release}
 html_dir=${CANVAS_WEB_HTML_DIR:-/usr/share/nginx/html}
 content_dir=${CANVAS_INSPIRATION_BUNDLE_DIR:-/opt/canvas-inspiration-content}
 
-# 兼容从旧 root 镜像升级：若当前以 root 启动且存在 su-exec，先将存量挂载卷与运行时目录属主统一迁移到 nginx，
-# 再立刻降权重新执行本脚本，确保发布逻辑与 nginx 进程均以零特权非 root 运行。
+prepare_only=0
 if [ "$(id -u)" -eq 0 ] && command -v su-exec >/dev/null 2>&1; then
     mkdir -p "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx
     for dir in "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx; do
         find "$dir" ! -type l \( ! -user nginx -o ! -group nginx \) -exec chown nginx:nginx {} + 2>/dev/null || chown -R nginx:nginx "$dir"
     done
-    exec su-exec nginx:nginx "$0" "$@"
+    case "${1:-}" in
+        install-inspirations|rollback-inspirations)
+            exec su-exec nginx:nginx "$0" "$@"
+            ;;
+        '')
+            # 资源发布、灵感基线与反代配置均降权为 nginx:nginx 执行；
+            # 随后 nginx master 以最小权限打开 /dev/stdout、/dev/stderr 日志并按 user nginx; 派生无特权 worker。
+            su-exec nginx:nginx "$0" --prepare-only
+            exec nginx -g 'daemon off;'
+            ;;
+        *)
+            echo "Unknown web command: $1" >&2
+            exit 1
+            ;;
+    esac
 fi
 case "${1:-}" in
     install-inspirations) test "$#" -eq 2 || { echo 'Expected install-inspirations <sha256> and ZIP on stdin' >&2; exit 1; }; exec canvas-inspiration-store install "$html_dir" "$2";;
     rollback-inspirations) test "$#" -eq 1 || { echo 'Expected rollback-inspirations' >&2; exit 1; }; exec canvas-inspiration-store rollback "$html_dir";;
+    --prepare-only) prepare_only=1;;
     '') ;;
     *) echo "Unknown web command: $1" >&2; exit 1;;
 esac
@@ -53,7 +67,7 @@ if test "$skip_publish" -eq 0; then
         fi
     }
     trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM
+    trap 'exit 1' HUP INT QUIT TERM
     exec 9>"$lock"
     lock_open=1
     wait_seconds=0
@@ -94,6 +108,14 @@ if test "$skip_publish" -eq 0; then
                 mv -f "$stage/$relative" "$dst"
                 touch "$dst"
             fi
+            case "$relative" in
+                *.gz) ;;
+                *)
+                    if ! test -f "$release_dir/$relative.gz" && test -f "$dst.gz"; then
+                        rm -f "$dst.gz"
+                    fi
+                    ;;
+            esac
         done
         if test -f "$html_dir/.canvas-assets-current" && ! cmp -s "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"; then
             cp "$html_dir/.canvas-assets-current" "$html_dir/.canvas-assets-previous"
@@ -117,7 +139,7 @@ if test "$skip_publish" -eq 0; then
         done
     fi
     cleanup
-    trap - EXIT HUP INT TERM
+    trap - EXIT HUP INT QUIT TERM
 fi
 
 render_trusted_proxies() {
@@ -162,4 +184,11 @@ render_trusted_proxies() {
 
 render_trusted_proxies
 
+if test "$prepare_only" -eq 1; then
+    exit 0
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec nginx -g 'daemon off; error_log stderr notice;'
+fi
 exec nginx -g 'daemon off;'

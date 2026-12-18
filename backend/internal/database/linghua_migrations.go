@@ -285,32 +285,32 @@ func copyLegacyLinghuaRows(tx *gorm.DB, oldTable, newTable string, columns []str
 	return nil
 }
 
-func validateLinghuaMigrationRecords(db *gorm.DB) error {
-	if !db.Migrator().HasTable(&linghuaSchemaMigration{}) {
-		return fmt.Errorf("缺少 Linghua 迁移账本")
-	}
-	var rows []linghuaSchemaMigration
-	if err := db.Find(&rows).Error; err != nil {
-		return err
-	}
-	return validateLinghuaMigrationRecordsFromRows(rows)
-}
-
 func validateLinghuaMigrationRecordsFromRows(rows []linghuaSchemaMigration) error {
-	if int64(len(rows)) != int64(len(linghuaSchemaMigrations)) {
-		return nil
+	expectedByVersion := make(map[int64]migration, len(linghuaSchemaMigrations))
+	for _, item := range linghuaSchemaMigrations {
+		expectedByVersion[item.version] = item
 	}
 	byVersion := make(map[int64]linghuaSchemaMigration, len(rows))
+	var maxVersion int64
 	for _, row := range rows {
+		expected, ok := expectedByVersion[row.Version]
+		if !ok {
+			return fmt.Errorf("数据库存在未知的 Linghua 迁移记录 %d（%s）", row.Version, row.Name)
+		}
+		if err := validateMigrationRecord(schemaMigration(row), expected); err != nil {
+			return err
+		}
 		byVersion[row.Version] = row
+		if row.Version > maxVersion {
+			maxVersion = row.Version
+		}
 	}
 	for _, item := range linghuaSchemaMigrations {
-		row, ok := byVersion[item.version]
-		if !ok {
-			return gorm.ErrRecordNotFound
+		if item.version > maxVersion {
+			continue
 		}
-		if err := validateMigrationRecord(schemaMigration(row), item); err != nil {
-			return err
+		if _, ok := byVersion[item.version]; !ok {
+			return fmt.Errorf("Linghua 数据库缺少迁移记录 %d（%s）", item.version, item.name)
 		}
 	}
 	return nil

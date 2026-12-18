@@ -430,33 +430,34 @@ func (s *Service) AdminAnalyticsContext(ctx context.Context, actor *model.User, 
 		return nil, err
 	}
 
-	activities, err := repo.AnalyticsActivities(activityFilter)
-	if err != nil {
-		return nil, err
-	}
 	if !creationFiltered {
-		for _, activity := range activities {
-			if !meaningfulActivity(activity) {
-				continue
+		if err := repo.ScanAnalyticsActivities(activityFilter, func(activities []model.UserDailyActivity) error {
+			for _, activity := range activities {
+				if !meaningfulActivity(activity) {
+					continue
+				}
+				recordRollingUser(activity.UserID, activity.Day)
+				if activity.Day.Before(filter.From) || !activity.Day.Before(filter.To) {
+					continue
+				}
+				activeUsers[activity.UserID] = struct{}{}
+				knownUserIDs[activity.UserID] = struct{}{}
+				day := activity.Day.UTC().Format("2006-01-02")
+				if points[day] != nil {
+					recordDayUser(day, activity.UserID)
+				}
+				row := getUserRow(activity.UserID)
+				row.ActiveDays++
+				row.AgentMessages += activity.AgentMessageCount
+				if activity.CanvasActive {
+					row.CanvasDays++
+				}
+				row.Assets += activity.AssetCount
+				row.Resources += activity.ResourceCount
 			}
-			recordRollingUser(activity.UserID, activity.Day)
-			if activity.Day.Before(filter.From) || !activity.Day.Before(filter.To) {
-				continue
-			}
-			activeUsers[activity.UserID] = struct{}{}
-			knownUserIDs[activity.UserID] = struct{}{}
-			day := activity.Day.UTC().Format("2006-01-02")
-			if points[day] != nil {
-				recordDayUser(day, activity.UserID)
-			}
-			row := getUserRow(activity.UserID)
-			row.ActiveDays++
-			row.AgentMessages += activity.AgentMessageCount
-			if activity.CanvasActive {
-				row.CanvasDays++
-			}
-			row.Assets += activity.AssetCount
-			row.Resources += activity.ResourceCount
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 

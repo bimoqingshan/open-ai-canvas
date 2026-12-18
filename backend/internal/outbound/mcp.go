@@ -71,22 +71,7 @@ func newMCPTransport() *http.Transport {
 		if err != nil {
 			return nil, err
 		}
-		addresses, err := resolveMCPHost(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		var lastErr error
-		for _, ip := range addresses {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if dialErr == nil {
-				return conn, nil
-			}
-			lastErr = dialErr
-			if ctx.Err() != nil {
-				break
-			}
-		}
-		return nil, lastErr
+		return resolveAndDialPinned(ctx, dialer, resolveMCPHost, network, host, port)
 	}
 	transport.MaxConnsPerHost = 16
 	return transport

@@ -169,6 +169,7 @@ export default function AssetsPage() {
     const [teamShareIds, setTeamShareIds] = useState<string[] | null>(null);
     const [selecting, setSelecting] = useState(false);
     const selectionAnchor = useRef<string | undefined>(undefined);
+    const editRequestSeqRef = useRef(0);
     const [batchWorking, setBatchWorking] = useState(false);
     const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
     const [batchArchiveOpen, setBatchArchiveOpen] = useState(false);
@@ -269,6 +270,14 @@ export default function AssetsPage() {
         staleTime: 30_000,
     });
     const folderCounts = assetPageQuery.data?.folderCounts || {};
+    const localFolderCounts = useMemo(() => {
+        const counts: Record<string, number> = {};
+        for (const asset of activeAssets) {
+            const key = asset.folderId || "";
+            counts[key] = (counts[key] || 0) + 1;
+        }
+        return counts;
+    }, [activeAssets]);
     const folderCountSum = useMemo(() => {
         const entries = Object.values(assetPageQuery.data?.folderCounts || {});
         return entries.length ? entries.reduce((sum, count) => sum + count, 0) : undefined;
@@ -282,9 +291,10 @@ export default function AssetsPage() {
               : trashAssets.length;
 
     useEffect(() => {
+        if (assetPageQuery.isPlaceholderData) return;
         const maxPage = Math.max(1, Math.ceil(totalAssets / pageSize));
         setPage((value) => Math.min(value, maxPage));
-    }, [pageSize, totalAssets]);
+    }, [assetPageQuery.isPlaceholderData, pageSize, totalAssets]);
 
     useEffect(() => {
         try {
@@ -375,6 +385,7 @@ export default function AssetsPage() {
     };
 
     const openEdit = async (asset: LibraryAsset) => {
+        const requestSeq = ++editRequestSeqRef.current;
         let editableAsset = useAssetStore.getState().assets.find((item) => item.id === asset.id);
         // 服务端会直接改写素材（方舟认证通过后移入「方舟认证」分类）；列表里的版本更新时先刷新本机副本，避免拿旧版本编辑。
         const remoteNewer = Boolean(editableAsset && Date.parse(asset.updatedAt) > Date.parse(editableAsset.updatedAt));
@@ -382,12 +393,15 @@ export default function AssetsPage() {
             try {
                 // 分页卡片是轻量 DTO，编辑前补齐完整记录，避免保存时覆盖远端 metadata。
                 await loadAssetsForUse([asset.id], remoteNewer ? { refresh: true } : undefined);
+                if (editRequestSeqRef.current !== requestSeq) return;
                 editableAsset = useAssetStore.getState().assets.find((item) => item.id === asset.id);
             } catch (error) {
+                if (editRequestSeqRef.current !== requestSeq) return;
                 message.error(error instanceof Error ? error.message : t("library.assets.detailFailed"));
                 return;
             }
         }
+        if (editRequestSeqRef.current !== requestSeq) return;
         if (!editableAsset) {
             message.error(t("library.assets.detailFailed"));
             return;
@@ -965,9 +979,10 @@ export default function AssetsPage() {
                                     <div className="collection-folder-list">
                                         <button
                                             type="button"
-                                            aria-pressed={folderFilter === "all"}
-                                            className={`assets-filter-item ${folderFilter === "all" ? "is-active" : ""}`}
+                                            aria-pressed={viewMode === "library" && folderFilter === "all"}
+                                            className={`assets-filter-item ${viewMode === "library" && folderFilter === "all" ? "is-active" : ""}`}
                                             onClick={() => {
+                                                setViewMode("library");
                                                 setFolderFilter("all");
                                                 setPage(1);
                                             }}
@@ -977,29 +992,31 @@ export default function AssetsPage() {
                                         </button>
                                         <button
                                             type="button"
-                                            aria-pressed={folderFilter === "uncategorized"}
-                                            className={`assets-filter-item ${folderFilter === "uncategorized" ? "is-active" : ""}`}
+                                            aria-pressed={viewMode === "library" && folderFilter === "uncategorized"}
+                                            className={`assets-filter-item ${viewMode === "library" && folderFilter === "uncategorized" ? "is-active" : ""}`}
                                             onClick={() => {
+                                                setViewMode("library");
                                                 setFolderFilter("uncategorized");
                                                 setPage(1);
                                             }}
                                         >
                                             <span className="assets-filter-item-label">{t("library.assets.uncategorized")}</span>
-                                            <span className="assets-filter-count">{folderCounts[""] ?? activeAssets.filter((asset) => !asset.folderId).length}</span>
+                                            <span className="assets-filter-count">{folderCounts[""] ?? localFolderCounts[""] ?? 0}</span>
                                         </button>
                                         {folders.map((folder) => (
                                             <div key={folder.id} className="assets-folder-row">
                                                 <button
                                                     type="button"
-                                                    aria-pressed={folderFilter === folder.id}
-                                                    className={`assets-filter-item min-w-0 flex-1 ${folderFilter === folder.id ? "is-active" : ""}`}
+                                                    aria-pressed={viewMode === "library" && folderFilter === folder.id}
+                                                    className={`assets-filter-item min-w-0 flex-1 ${viewMode === "library" && folderFilter === folder.id ? "is-active" : ""}`}
                                                     onClick={() => {
+                                                        setViewMode("library");
                                                         setFolderFilter(folder.id);
                                                         setPage(1);
                                                     }}
                                                 >
                                                     <span className="assets-filter-item-label min-w-0 truncate">{folder.name}</span>
-                                                    <span className="assets-filter-count">{folderCounts[folder.id] ?? activeAssets.filter((asset) => asset.folderId === folder.id).length}</span>
+                                                    <span className="assets-filter-count">{folderCounts[folder.id] ?? localFolderCounts[folder.id] ?? 0}</span>
                                                 </button>
                                                 <button
                                                     type="button"

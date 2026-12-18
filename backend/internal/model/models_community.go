@@ -44,7 +44,6 @@ type CommunityWorkLike struct {
 	UserID    string        `gorm:"primaryKey;size:36;not null;index:idx_community_likes_user_time,priority:1"`
 	CreatedAt time.Time     `gorm:"not null;index:idx_community_likes_user_time,priority:2,sort:desc"`
 	Work      CommunityWork `gorm:"foreignKey:WorkID;constraint:OnDelete:CASCADE"`
-	User      User          `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE"`
 }
 
 func (CommunityWorkLike) TableName() string { return "linghua_community_work_likes" }
@@ -54,7 +53,6 @@ type CommunityProcessView struct {
 	UserID   string        `gorm:"primaryKey;size:36;not null;index:idx_community_views_user_time,priority:1"`
 	ViewedAt time.Time     `gorm:"not null;index:idx_community_views_user_time,priority:2,sort:desc"`
 	Work     CommunityWork `gorm:"foreignKey:WorkID;constraint:OnDelete:CASCADE"`
-	User     User          `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE"`
 }
 
 func (CommunityProcessView) TableName() string { return "linghua_community_process_views" }

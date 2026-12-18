@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"math"
@@ -108,6 +109,17 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 	afterAt := s.detachedCleanupAfterAt
 	afterID := s.detachedCleanupAfterID
 	s.detachedCleanupMu.Unlock()
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		if raw, ok, getErr := s.coordinator.GetValue(ctx, "maintenance:resource-cleanup-cursor"); getErr == nil && ok {
+			var persisted struct {
+				AfterAt time.Time `json:"afterAt"`
+				AfterID string    `json:"afterID"`
+			}
+			if json.Unmarshal([]byte(raw), &persisted) == nil {
+				afterAt, afterID = persisted.AfterAt, persisted.AfterID
+			}
+		}
+	}
 
 	ready, readyErr := s.repo.ResourceCleanupReadyCandidatesAfter(now.Add(-detachedReadyResourceRetention), afterAt, afterID, batchLimit)
 	if readyErr != nil {
@@ -164,16 +176,24 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 		}
 	}
 	if readyErr == nil && allUsersSucceeded {
-		s.detachedCleanupMu.Lock()
-		if len(ready) < batchLimit {
-			s.detachedCleanupAfterAt = time.Time{}
-			s.detachedCleanupAfterID = ""
-		} else {
+		var nextAt time.Time
+		var nextID string
+		if len(ready) >= batchLimit {
 			last := ready[len(ready)-1]
-			s.detachedCleanupAfterAt = last.CreatedAt
-			s.detachedCleanupAfterID = last.ID
+			nextAt = last.CreatedAt
+			nextID = last.ID
 		}
+		s.detachedCleanupMu.Lock()
+		s.detachedCleanupAfterAt = nextAt
+		s.detachedCleanupAfterID = nextID
 		s.detachedCleanupMu.Unlock()
+		if s.coordinator != nil && s.coordinator.HasRedis() {
+			encoded, _ := json.Marshal(struct {
+				AfterAt time.Time `json:"afterAt"`
+				AfterID string    `json:"afterID"`
+			}{AfterAt: nextAt, AfterID: nextID})
+			_ = s.coordinator.SetValue(ctx, "maintenance:resource-cleanup-cursor", string(encoded), 24*time.Hour)
+		}
 	}
 }
 

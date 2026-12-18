@@ -117,12 +117,23 @@ func TestRequestOriginPrefersPublicBaseURL(t *testing.T) {
 
 	t.Setenv("CANVAS_PUBLIC_BASE_URL", "")
 	req2 := httptest.NewRequest(http.MethodGet, "/origin", nil)
+	req2.RemoteAddr = "127.0.0.1:1234"
 	req2.Host = "studio.example.com"
 	req2.Header.Set("X-Forwarded-Proto", "https")
 	rec2 := httptest.NewRecorder()
 	engine.ServeHTTP(rec2, req2)
 	if !strings.Contains(rec2.Body.String(), `"https://studio.example.com"`) {
 		t.Fatalf("requestOrigin fallback mismatch: %s", rec2.Body.String())
+	}
+
+	req3 := httptest.NewRequest(http.MethodGet, "/origin", nil)
+	req3.RemoteAddr = "203.0.113.5:1234"
+	req3.Host = "studio.example.com"
+	req3.Header.Set("X-Forwarded-Proto", "https")
+	rec3 := httptest.NewRecorder()
+	engine.ServeHTTP(rec3, req3)
+	if !strings.Contains(rec3.Body.String(), `"http://studio.example.com"`) {
+		t.Fatalf("untrusted peer spoofed X-Forwarded-Proto: %s", rec3.Body.String())
 	}
 }
 
@@ -143,6 +154,9 @@ func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLarg
 	api.POST("/auth/login", readBodyErr)
 	api.POST("/diagnostics/preview", readBodyErr)
 	api.POST("/linghua/mcp", readBodyErr)
+	api.POST("/linghua/cli/dramas", readBodyErr)
+	api.POST("/linghua/cli/generate", readBodyErr)
+	api.POST("/linghua/cli/canvases", readBodyErr)
 	api.POST("/auth/profile/avatar", readBodyErr)
 	api.POST("/feedbacks/attachments", readBodyErr)
 
@@ -157,7 +171,15 @@ func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLarg
 		}
 	}
 
-	for _, path := range []string{"/api/diagnostics/preview", "/api/linghua/mcp", "/api/auth/profile/avatar", "/api/feedbacks/attachments"} {
+	for _, path := range []string{
+		"/api/diagnostics/preview",
+		"/api/linghua/mcp",
+		"/api/linghua/cli/dramas",
+		"/api/linghua/cli/generate",
+		"/api/linghua/cli/canvases",
+		"/api/auth/profile/avatar",
+		"/api/feedbacks/attachments",
+	} {
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(oversized))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -165,5 +187,9 @@ func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLarg
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST %s got status=%d, want 200 (route should manage its own larger limit)", path, rec.Code)
 		}
+	}
+
+	if !isAdminUploadRoute("/admin/skills/:id/files") {
+		t.Fatal("expected /admin/skills/:id/files to be treated as an admin upload route")
 	}
 }

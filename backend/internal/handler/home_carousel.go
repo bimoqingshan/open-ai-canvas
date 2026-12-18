@@ -9,7 +9,7 @@ import (
 )
 
 func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
-	r.GET("/public/learning-square", func(c *gin.Context) {
+	publicLearningSquare := func(c *gin.Context) {
 		config, err := svc.PublicLearningSquareConfig()
 		if err != nil {
 			failService(c, err)
@@ -17,7 +17,9 @@ func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Header("Cache-Control", "no-store")
 		ok(c, gin.H{"learningSquare": config})
-	})
+	}
+	r.GET("/public/learning-square", publicLearningSquare)
+	r.GET("/public/linghua/learning-square", publicLearningSquare)
 	r.GET("/admin/linghua/learning-square", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {

@@ -102,6 +102,8 @@ export type AudioPreviewState = {
 /** 音频试听状态：懒创建 <audio>，进度与时长随播放更新，卸载时停止播放。传 null 时不做任何事。 */
 export function useAudioPreview(asset: AudioAsset | null, onPlayingChange?: (playing: boolean) => void): AudioPreviewState {
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const audioListenersRef = useRef<{ cleanup: () => void } | null>(null);
+    const mountedRef = useRef(true);
     const [playing, setPlaying] = useState(false);
     const [currentMs, setCurrentMs] = useState(0);
     const [measuredDurationMs, setMeasuredDurationMs] = useState(0);
@@ -115,54 +117,91 @@ export function useAudioPreview(asset: AudioAsset | null, onPlayingChange?: (pla
     });
 
     useEffect(() => {
+        // 切换素材时复位音频实例，避免复用上一个素材的缓存 src。
+        const audio = audioRef.current;
+        if (audio) {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+            if (activePreviewAudio === audio) activePreviewAudio = null;
+        }
+        setPlaying(false);
+        setCurrentMs(0);
+        setMeasuredDurationMs(0);
+    }, [asset?.id]);
+
+    useEffect(() => {
         // 只在状态真正变化时通知，挂载时不发一次多余的 false。
         if (reportedPlayingRef.current === playing) return;
         reportedPlayingRef.current = playing;
         onPlayingChangeRef.current?.(playing);
     }, [playing]);
 
-    useEffect(
-        () => () => {
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            audioListenersRef.current?.cleanup();
+            audioListenersRef.current = null;
             const audio = audioRef.current;
             if (!audio) return;
             audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+            audioRef.current = null;
             if (activePreviewAudio === audio) activePreviewAudio = null;
-        },
-        [],
-    );
+        };
+    }, []);
 
     const ensureAudio = () => {
         if (audioRef.current) return audioRef.current;
         const audio = new Audio();
         audio.preload = "metadata";
-        audio.addEventListener("timeupdate", () => setCurrentMs(Math.round(audio.currentTime * 1000)));
-        audio.addEventListener("loadedmetadata", () => {
+        const onTimeUpdate = () => setCurrentMs(Math.round(audio.currentTime * 1000));
+        const onLoadedMetadata = () => {
             if (Number.isFinite(audio.duration) && audio.duration > 0) setMeasuredDurationMs(Math.round(audio.duration * 1000));
-        });
-        audio.addEventListener("play", () => setPlaying(true));
-        audio.addEventListener("pause", () => setPlaying(false));
-        audio.addEventListener("ended", () => {
+        };
+        const onPlay = () => setPlaying(true);
+        const onPause = () => setPlaying(false);
+        const onEnded = () => {
             setPlaying(false);
             setCurrentMs(0);
-        });
+        };
+        audio.addEventListener("timeupdate", onTimeUpdate);
+        audio.addEventListener("loadedmetadata", onLoadedMetadata);
+        audio.addEventListener("play", onPlay);
+        audio.addEventListener("pause", onPause);
+        audio.addEventListener("ended", onEnded);
+        audioListenersRef.current = {
+            cleanup: () => {
+                audio.removeEventListener("timeupdate", onTimeUpdate);
+                audio.removeEventListener("loadedmetadata", onLoadedMetadata);
+                audio.removeEventListener("play", onPlay);
+                audio.removeEventListener("pause", onPause);
+                audio.removeEventListener("ended", onEnded);
+            },
+        };
         audioRef.current = audio;
         return audio;
     };
 
-    const ensureSource = async (audio: HTMLAudioElement) => {
+    const ensureSource = async (audio: HTMLAudioElement, expectedAssetId: string) => {
         const current = assetRef.current;
-        if (!current) return false;
+        if (!current || current.id !== expectedAssetId) return false;
         // 首次装载或上次加载失败（多半是签名过期）时重新换取地址。
         if (!audio.src || audio.error) {
             const position = audio.currentTime;
-            audio.src = await audioPreviewSource(current);
+            const resolved = await audioPreviewSource(current);
+            if (!mountedRef.current || assetRef.current?.id !== expectedAssetId) return false;
+            audio.src = resolved;
             if (position > 0) audio.currentTime = position;
         }
         return Boolean(audio.src);
     };
 
     const toggle = async () => {
-        if (!assetRef.current) return;
+        const target = assetRef.current;
+        if (!target) return;
         const audio = ensureAudio();
         if (!audio.paused) {
             audio.pause();
@@ -171,20 +210,26 @@ export function useAudioPreview(asset: AudioAsset | null, onPlayingChange?: (pla
         // 先给出暂停态反馈，换取地址和缓冲期间按钮不显得没反应。
         setPlaying(true);
         try {
-            if (!(await ensureSource(audio))) throw new Error("音频地址为空");
+            if (!(await ensureSource(audio, target.id))) throw new Error("音频地址为空");
+            if (!mountedRef.current || assetRef.current?.id !== target.id) {
+                audio.pause();
+                return;
+            }
             if (activePreviewAudio && activePreviewAudio !== audio) activePreviewAudio.pause();
             activePreviewAudio = audio;
             await audio.play();
         } catch {
-            setPlaying(false);
+            if (mountedRef.current) setPlaying(false);
         }
     };
 
     const seek = async (ratio: number) => {
-        if (!assetRef.current) return;
+        const target = assetRef.current;
+        if (!target) return;
         const audio = ensureAudio();
         try {
-            if (!(await ensureSource(audio))) return;
+            if (!(await ensureSource(audio, target.id))) return;
+            if (!mountedRef.current || assetRef.current?.id !== target.id) return;
             if (audio.readyState < HTMLMediaElement.HAVE_METADATA) {
                 await new Promise<void>((resolve) => {
                     const done = () => resolve();
@@ -192,6 +237,7 @@ export function useAudioPreview(asset: AudioAsset | null, onPlayingChange?: (pla
                     audio.addEventListener("error", done, { once: true });
                 });
             }
+            if (!mountedRef.current || assetRef.current?.id !== target.id) return;
             const seconds = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (assetRef.current.data.durationMs || 0) / 1000;
             if (!seconds) return;
             audio.currentTime = Math.min(seconds, Math.max(0, ratio * seconds));

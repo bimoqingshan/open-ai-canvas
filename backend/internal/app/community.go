@@ -258,6 +258,9 @@ func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmis
 		Status: model.CommunityWorkPending, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	if err := s.repo.CreateCommunityWork(work); err != nil {
+		if errors.Is(err, repository.ErrCommunityWorkCanvasDuplicate) {
+			return nil, BadAuthRequest("该画布已有审核中或已发布的社区作品，请勿重复提交")
+		}
 		if errors.Is(err, repository.ErrCommunityWorkMediaUnavailable) {
 			return nil, BadAuthRequest("视频或封面资源不存在或尚未就绪")
 		}
@@ -349,13 +352,9 @@ func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cur
 	if err != nil {
 		return nil, err
 	}
-	videoResources, err := s.repo.ResourcesByIDs(videoResourceIDs)
+	videoResourceByID, err := s.repo.ResolvedResourcesByIDs(videoResourceIDs)
 	if err != nil {
 		return nil, err
-	}
-	videoResourceByID := make(map[string]model.Resource, len(videoResources))
-	for _, res := range videoResources {
-		videoResourceByID[res.ID] = res
 	}
 	canvasURLs, err := s.publicCommunityCanvasURLs(items)
 	if err != nil {
@@ -366,12 +365,7 @@ func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cur
 		if item.ReviewedAt != nil {
 			publishedAt = *item.ReviewedAt
 		}
-		var videoRes *model.Resource
-		if res, ok := videoResourceByID[item.VideoResourceID]; ok {
-			resCopy := res
-			videoRes = &resCopy
-		}
-		view := s.publicCommunityWorkView(item, publishedAt, creatorAvatars[item.UserID], videoRes)
+		view := s.publicCommunityWorkView(item, publishedAt, creatorAvatars[item.UserID], videoResourceByID[item.VideoResourceID])
 		view.CanvasURL = canvasURLs[item.ID]
 		page.Works = append(page.Works, view)
 	}

@@ -65,6 +65,7 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	doJSON := func(method, path, sessionActor, bearerToken, body string) (*httptest.ResponseRecorder, map[string]any) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Host = "linghua.example.com"
 		req.Header.Set("X-Forwarded-Proto", "https")
 		if body != "" {
@@ -179,6 +180,7 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		{"/api/linghua/cli/download/api.md", "/api/linghua/cli/whoami"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Host = "linghua.example.com"
 		req.Header.Set("X-Forwarded-Proto", "https")
 		rec := httptest.NewRecorder()
@@ -192,6 +194,7 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	}
 
 	zipReq := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/download/skill-bundle.zip", nil)
+	zipReq.RemoteAddr = "127.0.0.1:1234"
 	zipReq.Host = "linghua.example.com"
 	zipReq.Header.Set("X-Forwarded-Proto", "https")
 	zipRec := httptest.NewRecorder()
@@ -349,6 +352,7 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	callMCP := func(bearer string, rpcBody string) (*httptest.ResponseRecorder, map[string]any) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/api/linghua/mcp", strings.NewReader(rpcBody))
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Host = "linghua.example.com"
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("Content-Type", "application/json")

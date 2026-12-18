@@ -19,7 +19,20 @@ import (
 	agentruntime "yingce/backend/internal/agent/runtime"
 )
 
-const maxRemoteRequestBytes = 32 << 20
+const (
+	maxRemoteRequestBytes = 32 << 20
+	controlPlaneTimeout   = 15 * time.Second
+)
+
+func withControlPlaneTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), controlPlaneTimeout)
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= controlPlaneTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, controlPlaneTimeout)
+}
 
 type Status struct {
 	OK         bool `json:"ok"`
@@ -34,7 +47,9 @@ func Inspect(ctx context.Context, endpoint string) (Status, error) {
 	if endpoint == "" {
 		return Status{}, fmt.Errorf("YINGCE_AGENT_URL is empty")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/healthz", nil)
+	reqCtx, cancel := withControlPlaneTimeout(ctx)
+	defer cancel()
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint+"/healthz", nil)
 	if err != nil {
 		return Status{}, err
 	}
@@ -66,7 +81,9 @@ func SetLimit(ctx context.Context, endpoint, serviceToken string, limit int) err
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"/v1/limit", bytes.NewReader(payload))
+	reqCtx, cancel := withControlPlaneTimeout(ctx)
+	defer cancel()
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodPut, endpoint+"/v1/limit", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -202,6 +219,8 @@ var remoteClient = &http.Client{
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: remoteExpectContinueTimeout(),

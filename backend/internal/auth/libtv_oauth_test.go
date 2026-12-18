@@ -40,6 +40,8 @@ type libTVFakeServer struct {
 	projectPayload map[string]any
 	accountPayload map[string]any
 	tokenStatus    int
+	tokenErrorCode string
+	onToken        func()
 }
 
 func newLibTVFakeServer() *libTVFakeServer {
@@ -109,8 +111,15 @@ func (f *libTVFakeServer) start(t *testing.T) *httptest.Server {
 		case r.Method == http.MethodPost && r.URL.Path == "/token":
 			f.tokenCalls.Add(1)
 			_ = r.ParseForm()
+			if f.onToken != nil {
+				f.onToken()
+			}
 			if f.tokenStatus != 0 {
-				writeJSON(w, f.tokenStatus, map[string]any{"error": "invalid_grant"})
+				errCode := f.tokenErrorCode
+				if errCode == "" {
+					errCode = "invalid_grant"
+				}
+				writeJSON(w, f.tokenStatus, map[string]any{"error": errCode})
 				return
 			}
 			if r.Form.Get("resource") == "" {
@@ -490,4 +499,66 @@ func mustQueryParam(t *testing.T, raw, key string) string {
 		t.Fatalf("missing query %s in %s", key, raw)
 	}
 	return value
+}
+
+func TestLibTVAccessTokenPreservesCredentialsOnTransientErrorAndAdoptsReplicaRefresh(t *testing.T) {
+	fake := newLibTVFakeServer()
+	server := fake.start(t)
+	svc, _, admin := newLibTVTestService(t, server)
+	now := time.Now()
+	svc.libtv.now = func() time.Time { return now }
+	if err := seedLibTVConnection(svc, admin.ID, "old-access", "old-refresh", now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateLibTVSetting(admin, LibTVSettingRequest{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Transient 503 error must NOT wipe RefreshToken or Enabled.
+	fake.tokenStatus = http.StatusServiceUnavailable
+	fake.tokenErrorCode = "temporarily_unavailable"
+	if _, err := svc.libTVAccessToken(false); err == nil {
+		t.Fatal("expected transient 503 refresh error")
+	}
+	_, val, err := svc.readLibTVSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !val.Enabled || val.RefreshToken != "old-refresh" {
+		t.Fatalf("transient error wiped credentials: %#v", val)
+	}
+
+	// 2. Another replica rotates token in DB while this call receives invalid_grant -> adopt fresh DB token.
+	fake.tokenStatus = http.StatusBadRequest
+	fake.tokenErrorCode = "invalid_grant"
+	fake.onToken = func() {
+		fake.onToken = nil
+		_ = seedLibTVConnection(svc, admin.ID, "replica-access", "replica-refresh", now.Add(time.Hour))
+	}
+	tok, err := svc.libTVAccessToken(false)
+	if err != nil || tok != "replica-access" {
+		t.Fatalf("expected adoption of replica token, got tok=%q err=%v", tok, err)
+	}
+	_, val, err = svc.readLibTVSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !val.Enabled || val.RefreshToken != "replica-refresh" {
+		t.Fatalf("replica credentials damaged: %#v", val)
+	}
+
+	// 3. Real permanent invalid_grant when DB still has expired token clears credentials and disables.
+	if err := seedLibTVConnection(svc, admin.ID, "expired-access", "revoked-refresh", now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.libTVAccessToken(false); err == nil {
+		t.Fatal("expected permanent invalid_grant error")
+	}
+	_, val, err = svc.readLibTVSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if val.Enabled || val.RefreshToken != "" || val.AccessToken != "" {
+		t.Fatalf("expected permanent revocation to clear credentials, got %#v", val)
+	}
 }

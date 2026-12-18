@@ -377,8 +377,19 @@ func (s *Service) blockLogicalRouteForFailure(attempt *model.RouteAttempt, taskE
 	if key == "" || duration <= 0 {
 		return
 	}
-	until := time.Now().Add(duration)
+	now := time.Now()
+	until := now.Add(duration)
 	s.routeHealthMu.Lock()
+	if len(s.routeHealthBlocked) >= 1024 {
+		for k, exp := range s.routeHealthBlocked {
+			if !now.Before(exp) {
+				delete(s.routeHealthBlocked, k)
+			}
+		}
+		if len(s.routeHealthBlocked) >= 1024 {
+			clear(s.routeHealthBlocked)
+		}
+	}
 	// 本地状态是 Redis 不可用时的降级，也能覆盖 Redis 写入瞬间的网络抖动。
 	s.routeHealthBlocked[key] = until
 	s.routeHealthMu.Unlock()

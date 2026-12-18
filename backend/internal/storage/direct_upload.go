@@ -296,6 +296,24 @@ func IsNoSuchUploadError(err error) bool {
 	return strings.Contains(err.Error(), "NoSuchUpload")
 }
 
+func IsNoSuchKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var awsErr awserr.Error
+	if errors.As(err, &awsErr) {
+		code := strings.TrimSpace(awsErr.Code())
+		if strings.EqualFold(code, "NoSuchKey") || strings.EqualFold(code, "NotFound") {
+			return true
+		}
+	}
+	var reqFailure awserr.RequestFailure
+	if errors.As(err, &reqFailure) && reqFailure.StatusCode() == http.StatusNotFound {
+		return true
+	}
+	return false
+}
+
 func HeadS3Object(ctx context.Context, setting Settings, objectKey string) (int64, string, error) {
 	setting = NormalizeSettings(setting)
 	client, err := NewS3Client(setting, transferTimeout(setting))

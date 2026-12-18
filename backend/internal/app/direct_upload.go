@@ -233,6 +233,18 @@ func (s *Service) DirectS3UploadSession(userID, id string) (*model.DirectUploadS
 	return s.repo.DirectUploadSessionForUser(userID, id)
 }
 
+func (s *Service) ReadyResourceByUploadKey(userID, idempotencyKey string) (*model.Resource, error) {
+	uploadKey := normalizedResourceUploadKey([]string{idempotencyKey})
+	if uploadKey == nil {
+		return nil, nil
+	}
+	existing, err := s.resourceForUploadKey(userID, uploadKey)
+	if err != nil || existing == nil || existing.Status != model.ResourceStatusReady {
+		return nil, err
+	}
+	return existing, nil
+}
+
 func (s *Service) ClearDirectS3UploadSession(id string) {
 	if err := s.repo.DeleteDirectUploadSession(id); err != nil {
 		log.Printf("clear direct-s3 upload session failed: id=%s err=%v", id, err)
@@ -482,9 +494,16 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		}
 	}
 
-	actualSize, headETag, headErr := storage.HeadS3Object(ctx, setting, input.ObjectKey)
+	// 分片合并或客户端直传完成后，使用脱离客户端断连的短超时上下文校验对象元数据；
+	// 仅在对象明确不存在（404/NoSuchKey）或内容校验不通过时清理，瞬时网络/5xx 保留会话以便客户端安全重试。
+	verifyCtx, verifyCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer verifyCancel()
+
+	actualSize, headETag, headErr := storage.HeadS3Object(verifyCtx, setting, input.ObjectKey)
 	if headErr != nil {
-		cleanupObject()
+		if storage.IsNoSuchKeyError(headErr) {
+			cleanupObject()
+		}
 		return nil, &resourceObjectWriteError{provider: input.Provider, err: headErr}
 	}
 	if etag == "" {
@@ -495,9 +514,11 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		return nil, BadAuthRequest("上传文件大小与声明不一致，请重新上传")
 	}
 
-	prefix, sniffErr := storage.ReadS3ObjectPrefix(ctx, setting, input.ObjectKey, 512)
+	prefix, sniffErr := storage.ReadS3ObjectPrefix(verifyCtx, setting, input.ObjectKey, 512)
 	if sniffErr != nil {
-		cleanupObject()
+		if storage.IsNoSuchKeyError(sniffErr) {
+			cleanupObject()
+		}
 		return nil, &resourceObjectWriteError{provider: input.Provider, err: sniffErr}
 	}
 	sniffedMime := strings.TrimSpace(strings.Split(mimetype.Detect(prefix).String(), ";")[0])
@@ -513,7 +534,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	kind := uploadedResourceKind(mimeType)
 	durationMs := input.DurationMs
 	if input.Purpose == UploadPurposeCommunityWorkVideo {
-		probedDurationMs, ok := probeDirectS3CommunityVideoDurationMs(ctx, setting, input.ObjectKey, actualSize, prefix)
+		probedDurationMs, ok := probeDirectS3CommunityVideoDurationMs(verifyCtx, setting, input.ObjectKey, actualSize, prefix)
 		if !ok {
 			cleanupObject()
 			return nil, BadAuthRequest("无法核实社区作品视频时长，请使用标准 MP4 格式重新上传")
@@ -528,7 +549,6 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	uploadKey := normalizedResourceUploadKey([]string{input.IdempotencyKey})
 	existing, lookupErr := s.resourceForUploadKey(userID, uploadKey)
 	if lookupErr != nil {
-		cleanupObject()
 		return nil, lookupErr
 	}
 

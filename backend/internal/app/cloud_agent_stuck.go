@@ -96,6 +96,9 @@ func (s *Service) noteCloudAgentSchedulerConflict(runID string) {
 	if s.agentConflictStreak == nil {
 		s.agentConflictStreak = map[string]int{}
 	}
+	if _, exists := s.agentConflictStreak[runID]; !exists && len(s.agentConflictStreak) >= 2048 {
+		clear(s.agentConflictStreak)
+	}
 	s.agentConflictStreak[runID]++
 	if streak := s.agentConflictStreak[runID]; streak == cloudAgentConflictLogThreshold {
 		log.Printf("agent scheduler: run=%s 连续 %d 次 CAS 冲突（另有写者持续占用该行），这一轮很可能卡住了", runID, streak)

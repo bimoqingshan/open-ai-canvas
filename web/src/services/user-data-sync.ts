@@ -2018,9 +2018,9 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
         .map((source) => ({ source, editVersions: canvasEditLeases.versions(source.id) }));
     const canvasAssetIds = selectedProjectIds?.size ? new Set(currentProjects.filter((project) => selectedProjectIds.has(project.id)).flatMap((project) => [...collectAssetIds(project)])) : undefined;
     const dirtyAssets = currentAssets.filter((asset) => {
-        const dirty = !sameEntitySnapshot(acknowledgedAssets.get(asset.id), asset);
         const selected = !canvasAssetIds || canvasAssetIds.has(asset.id) || (typeof asset.metadata?.canvasId === "string" && selectedProjectIds!.has(asset.metadata.canvasId));
-        return selected && dirty;
+        if (!selected) return false;
+        return !sameEntitySnapshot(acknowledgedAssets.get(asset.id), asset);
     });
     if (!dirtyProjects.length && !dirtyAssets.length) return;
 

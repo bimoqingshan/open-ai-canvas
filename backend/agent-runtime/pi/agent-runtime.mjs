@@ -111,6 +111,7 @@ async function bridge(request, path, body, signal) {
   const baseURL = validateBridgeURL(request.bridgeURL);
   const response = await fetch(new URL(path, baseURL), {
     method: "POST",
+    redirect: "error",
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${request.bridgeToken}`,
@@ -205,6 +206,11 @@ async function run() {
           // Deliver lifecycle events/snapshots before scheduling the next request.
           // In particular, compaction must be visible before its model call begins.
           await eventChain.current;
+          if (pausedForApproval || terminatedByTool) {
+            stream.push({ type: "error", reason: "aborted", error: { ...partial, stopReason: "aborted", errorMessage: pausedForApproval ? "paused for approval" : "terminated by tool" } });
+            stream.end();
+            return;
+          }
           const result = await bridge(request, "/model", {
             modelId: model.id,
             purpose,
@@ -278,8 +284,24 @@ async function run() {
     parameters: Type.Unsafe(tool.parameters ?? { type: "object", properties: {} }),
     executionMode: tool.executionMode || "sequential",
     async execute(toolCallId, params, signal) {
+      if (pausedForApproval || terminatedByTool) {
+        return {
+          content: [{ type: "text", text: pausedForApproval ? "操作正在等待用户审批。" : "当前轮次已终止。" }],
+          details: { skipped: true },
+          isError: true,
+          terminate: true,
+        };
+      }
       // SDK 在 execute 之前拒绝的调用也要先写回 Go 的调用游标。
       await eventChain.current;
+      if (pausedForApproval || terminatedByTool) {
+        return {
+          content: [{ type: "text", text: pausedForApproval ? "操作正在等待用户审批。" : "当前轮次已终止。" }],
+          details: { skipped: true },
+          isError: true,
+          terminate: true,
+        };
+      }
       executedToolCalls.add(toolCallId);
       const result = await bridge(request, "/tool", {
         callId: toolCallId,
@@ -529,7 +551,7 @@ async function run() {
     if (event.type === "message_start") {
       const message = event.message;
       if (message?.role === "assistant") {
-        enqueueEvent({
+        enqueueTelemetryEvent({
           type: "message_start",
           role: "assistant",
           messageId: event.messageId,
@@ -608,8 +630,12 @@ async function run() {
     } catch (error) {
       if (!pausedForApproval && !terminatedByTool) throw error;
     }
+    if (snapshotTimer) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
     await Promise.all([eventChain.current, telemetryChain]);
-    if (eventChainError && !pausedForApproval && !terminatedByTool) throw eventChainError;
+    if (eventChainError) throw eventChainError;
     if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
     let sessionJSONL = "";

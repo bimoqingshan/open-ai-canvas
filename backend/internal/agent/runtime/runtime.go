@@ -131,16 +131,21 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	if err != nil {
 		return fmt.Errorf("open Agent runtime input: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("open Agent runtime output: %w", err)
 	}
+	cmd.Stdout = stdoutW
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return fmt.Errorf("start Agent runtime: %w", err)
 	}
+	_ = stdoutW.Close()
 	if err := directory.childStarted(cmd.Process.Pid); err != nil {
 		_ = killRuntimeProcessGroup(cmd)
+		_ = stdoutR.Close()
 		_ = cmd.Wait()
 		return fmt.Errorf("record Agent runtime owner: %w", err)
 	}
@@ -149,7 +154,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 		_, err := io.Copy(stdin, bytes.NewReader(payload))
 		inputDone <- errors.Join(err, stdin.Close())
 	}()
-	exitErr := waitForOutput(ctx, cmd, stdout)
+	exitErr := waitForOutput(ctx, cmd, stdoutR)
 	inputErr := <-inputDone
 	if exitErr != nil {
 		return exitErr
@@ -160,14 +165,41 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	return nil
 }
 
-func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout io.Reader) error {
-	// StdoutPipe 的读取必须在 Wait 之前结束。Wait 会关闭管道，提前调用会把
-	// 正常退出误报为 "file already closed"。
-	lineErr := ReadOutput(stdout)
-	if lineErr != nil {
-		_ = killRuntimeProcessGroup(cmd)
+func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
+	defer stdout.Close()
+	readDone := make(chan error, 1)
+	go func() {
+		readDone <- ReadOutput(stdout)
+	}()
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cmd.Wait()
+	}()
+
+	var lineErr error
+	var waitErr error
+	select {
+	case lineErr = <-readDone:
+		if lineErr != nil {
+			_ = killRuntimeProcessGroup(cmd)
+		}
+		waitErr = <-waitDone
+	case waitErr = <-waitDone:
+		// 子进程已退出但孙进程仍可能继承 stdout 写端导致管道不 EOF；超过 WaitDelay 后强杀进程组并关闭管道。
+		grace := cmd.WaitDelay
+		if grace <= 0 {
+			grace = 5 * time.Second
+		}
+		timer := time.NewTimer(grace)
+		select {
+		case lineErr = <-readDone:
+			timer.Stop()
+		case <-timer.C:
+			_ = killRuntimeProcessGroup(cmd)
+			_ = stdout.Close()
+			lineErr = <-readDone
+		}
 	}
-	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -219,10 +251,21 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 		return nil, errors.New("agent bridge did not receive a TCP port")
 	}
 	bridgeCtx, bridgeCancel := context.WithCancel(ctx)
-	var activeHandlers sync.WaitGroup
+	var (
+		handlersMu     sync.Mutex
+		bridgeClosing  bool
+		activeHandlers sync.WaitGroup
+	)
 	wrap := func(handler func(context.Context, map[string]json.RawMessage) (any, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			handlersMu.Lock()
+			if bridgeClosing {
+				handlersMu.Unlock()
+				http.Error(w, `{"error":"agent bridge closing"}`, http.StatusServiceUnavailable)
+				return
+			}
 			activeHandlers.Add(1)
+			handlersMu.Unlock()
 			defer activeHandlers.Done()
 			BridgeCall(w, r, token, handler)
 		}
@@ -250,18 +293,25 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 			closeOnce.Do(func() {
 				bridgeCancel()
 				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), bridgeCloseGrace)
-				defer shutdownCancel()
-				if err := server.Shutdown(shutdownCtx); err != nil {
+				err := server.Shutdown(shutdownCtx)
+				shutdownCancel()
+				if err != nil {
 					_ = server.Close()
 				}
+				handlersMu.Lock()
+				bridgeClosing = true
+				handlersMu.Unlock()
+
 				handlersDone := make(chan struct{})
 				go func() {
 					activeHandlers.Wait()
 					close(handlersDone)
 				}()
+				drainTimer := time.NewTimer(2 * time.Second)
 				select {
 				case <-handlersDone:
-				case <-shutdownCtx.Done():
+					drainTimer.Stop()
+				case <-drainTimer.C:
 				}
 				<-serveDone
 			})
@@ -450,7 +500,8 @@ func acquireAgentProcess(ctx context.Context) (func(), error) {
 		if processGate.active < processGate.limit {
 			processGate.active++
 			processGate.mu.Unlock()
-			return releaseAgentProcess, nil
+			var once sync.Once
+			return func() { once.Do(releaseAgentProcess) }, nil
 		}
 		if !waiting {
 			if processGate.waiting >= boundedRuntimeEnvInt("YINGCE_AGENT_MAX_QUEUE", 64, 1024) {

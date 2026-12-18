@@ -192,3 +192,26 @@ func TestLinghuaMigrationLockAlignsWithPostgresBackupLock(t *testing.T) {
 		t.Fatalf("linghuaSchemaMigrationLockID=%d, want %d (must match postgresSchemaMigrationLockID and pg_dump backup lock)", linghuaSchemaMigrationLockID, postgresSchemaMigrationLockID)
 	}
 }
+
+func TestLinghuaMigrationDoesNotCreateUpstreamUsersTableAndDetectsLedgerGaps(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: fmt.Sprintf("file:linghua-iso-%p?mode=memory&cache=shared", t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateLinghuaSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if db.Migrator().HasTable("users") {
+		t.Fatal("MigrateLinghuaSchema prematurely created upstream users table")
+	}
+
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&linghuaSchemaMigration{}, "version = ?", 6).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := RequireSchemaVersion(db); err == nil {
+		t.Fatal("expected RequireSchemaVersion to reject missing Linghua migration row")
+	}
+}

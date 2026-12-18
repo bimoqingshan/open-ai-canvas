@@ -51,13 +51,12 @@ COPY --chmod=755 docker/canvas-inspiration-update.sh /usr/local/bin/canvas-inspi
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 RUN apk add --no-cache su-exec \
-    && sed -i '/^[[:space:]]*user[[:space:]]/d' /etc/nginx/nginx.conf \
     && sed -i -E 's,pid[[:space:]]+/[^;]+;,pid /tmp/nginx.pid;,' /etc/nginx/nginx.conf \
     && mkdir -p /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html \
     && touch /etc/nginx/canvas-runtime/trusted-proxies-realip.inc /etc/nginx/canvas-runtime/trusted-proxies-geo.inc \
     && chown -R nginx:nginx /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html
 
-# 入口在检测到旧部署遗留的 root 属主卷时仅用最小权限修正 /usr/share/nginx/html 属主，随后立刻通过 su-exec 降权为非 root nginx 运行。
+# 入口先以 nginx:nginx 完成静态资源发布与配置生成，再由 nginx master 按 user nginx; 派生无特权 worker（保留 master 打开容器 stdout/stderr 日志所需能力）。
 ENTRYPOINT ["/usr/local/bin/canvas-web-entrypoint"]
 
 EXPOSE 3000

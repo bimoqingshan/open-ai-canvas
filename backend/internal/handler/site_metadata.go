@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/xml"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,9 +46,43 @@ func RegisterSiteMetadataRoutes(r *gin.Engine, svc *service.Service) {
 			return
 		}
 		addVaryHeader(c, "Host")
-		c.Header("Cache-Control", "public, max-age=600")
+		if strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL")) != "" {
+			c.Header("Cache-Control", "public, max-age=600")
+		} else {
+			c.Header("Cache-Control", "private, max-age=60")
+		}
 		c.Data(http.StatusOK, "application/xml; charset=utf-8", body)
 	})
+}
+
+var metadataTrustedProxyNets = func() []*net.IPNet {
+	var nets []*net.IPNet
+	for _, cidr := range []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+		if _, network, err := net.ParseCIDR(cidr); err == nil {
+			nets = append(nets, network)
+		}
+	}
+	return nets
+}()
+
+func isTrustedMetadataPeer(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	remoteHost := strings.TrimSpace(c.Request.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteHost); err == nil {
+		remoteHost = host
+	}
+	ip := net.ParseIP(strings.TrimSpace(remoteHost))
+	if ip == nil {
+		return false
+	}
+	for _, network := range metadataTrustedProxyNets {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func requestOrigin(c *gin.Context) string {
@@ -56,7 +91,10 @@ func requestOrigin(c *gin.Context) string {
 			return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
 		}
 	}
-	scheme := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
+	scheme := ""
+	if isTrustedMetadataPeer(c) {
+		scheme = strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
+	}
 	if scheme != "http" && scheme != "https" {
 		if c.Request.TLS != nil {
 			scheme = "https"

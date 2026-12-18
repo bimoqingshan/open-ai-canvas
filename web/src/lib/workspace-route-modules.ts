@@ -23,6 +23,8 @@ export const workspaceRoutePages = {
     referral: preloadableLazy(() => import("@/pages/referral")),
 };
 
+export const workspaceShellLayout = preloadableLazy(() => import("@/layouts/user-layout"));
+
 export const loadCanvasProjectPage = workspaceRoutePages.canvasProject.preload;
 
 const workspaceRouteSlugs: Record<string, keyof typeof workspaceRoutePages> = {
@@ -43,34 +45,49 @@ function warm(key: keyof typeof workspaceRoutePages) {
     void workspaceRoutePages[key].preload().catch(() => undefined);
 }
 
+function warmShell() {
+    void workspaceShellLayout.preload().catch(() => undefined);
+}
+
 export function preloadWorkspaceRoute(pathnameOrSlug: string) {
     const rawSegments = pathnameOrSlug.split(/[?#]/, 1)[0].split("/").filter(Boolean);
     const isTeamRoute = rawSegments[0] === "teams" && rawSegments.length >= 2;
     const segments = isTeamRoute ? rawSegments.slice(2) : rawSegments;
     if (segments.length === 0) {
+        warmShell();
         warm(isTeamRoute ? "create" : "studioHome");
         return;
     }
     const slug = segments[0];
-    // 具体画布项目由 /canvas/:id 自己加载；不要在认证恢复阶段额外预加载画布列表。
-    if (slug === "canvas" && segments.length > 1) return;
+    if (slug === "canvas" && segments.length > 1) {
+        warmShell();
+        warm("canvasProject");
+        return;
+    }
     if (slug === "projects" && segments.length > 1) {
+        warmShell();
         warm(segments[1] === "new" ? "projectCreate" : "projectDetail");
         return;
     }
     if (slug === "skills" && segments[2] === "edit") {
+        warmShell();
         warm("skillWorkbench");
         return;
     }
     if (slug === "plugins" && segments[1] === "eagle") {
+        warmShell();
         warm("eagleLibrary");
         return;
     }
     if (slug === "toolbox") {
+        warmShell();
         if (segments[1] === "image") warm("imageWorkbench");
         if (segments[1] === "video") warm("videoWorkbench");
         return;
     }
     const key = workspaceRouteSlugs[slug];
-    if (key) warm(key);
+    if (key) {
+        warmShell();
+        warm(key);
+    }
 }
