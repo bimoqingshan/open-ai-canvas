@@ -66,6 +66,15 @@ export const koKR: Messages = {
             learning: "학습 광장",
             communityWorks: "커뮤니티 작품",
             challenges: "이벤트와 대회",
+            newProject: "새 프로젝트",
+            contactUs: "문의하기",
+            untitledCanvas: "제목 없는 캔버스",
+            mode: {
+                text: "텍스트",
+                image: "이미지",
+                video: "영상",
+                audio: "오디오",
+            },
         },
         collapsed: {
             home: "창작",

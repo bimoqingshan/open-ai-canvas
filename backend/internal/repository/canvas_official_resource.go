@@ -130,25 +130,41 @@ func (r *Repository) matchOfficialCharacterSnapshots(status model.OfficialAssetS
 	if len(remaining) == 0 {
 		return nil
 	}
-	query := r.db.Select("character_snapshot_json").
-		Where("status = ? AND deleted_at IS NULL AND character_snapshot_json <> ''", status)
-	if requirePublishedAt {
-		query = query.Where("published_at IS NOT NULL")
-	}
-	var candidates []model.OfficialAsset
-	if err := query.Find(&candidates).Error; err != nil {
-		return err
-	}
-	for _, candidate := range candidates {
-		for _, id := range officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, remaining) {
-			result[id] = true
-			delete(remaining, id)
+	patterns := make([]string, 0, len(remaining))
+	for id := range remaining {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			patterns = append(patterns, trimmed)
 		}
+	}
+	if len(patterns) == 0 {
+		return nil
+	}
+	return forEachPatternChunk(patterns, func(chunk []string) error {
 		if len(remaining) == 0 {
-			break
+			return nil
 		}
-	}
-	return nil
+		cond, args := whereColumnsLikePatterns([]string{"character_snapshot_json"}, chunk)
+		query := r.db.Select("character_snapshot_json").
+			Where("status = ? AND deleted_at IS NULL AND character_snapshot_json <> ''", status).
+			Where(cond, args...)
+		if requirePublishedAt {
+			query = query.Where("published_at IS NOT NULL")
+		}
+		var candidates []model.OfficialAsset
+		if err := query.Find(&candidates).Error; err != nil {
+			return err
+		}
+		for _, candidate := range candidates {
+			for _, id := range officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, remaining) {
+				result[id] = true
+				delete(remaining, id)
+			}
+			if len(remaining) == 0 {
+				break
+			}
+		}
+		return nil
+	})
 }
 
 // RetainedCanvasOfficialResourceIDs batch-checks which resource IDs were already

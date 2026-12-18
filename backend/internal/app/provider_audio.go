@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -77,7 +76,7 @@ func runAsyncAudioTask(ctx context.Context, input canvasGenerationInput, body ma
 	for deadline := providerPollingDeadline(ctx); time.Now().Before(deadline); {
 		state = map[string]interface{}{}
 		pollCtx := withProviderRequestKind(ctx, "poll")
-		if err := getJSON(pollCtx, input.Config, "/audio/tasks/"+url.PathEscape(id), &state); err != nil {
+		if err := getJSON(pollCtx, input.Config, "/audio/tasks/"+escapeProviderTaskIDPathSegment(id), &state); err != nil {
 			return nil, err
 		}
 		state = asyncAudioPayload(state)
@@ -136,7 +135,7 @@ func asyncAudioResult(ctx context.Context, config providerConfig, id string, sta
 	} else if isPublicMediaURL(resultURL) {
 		data, mimeType, err = getExternalBinary(withProviderRequestKind(ctx, "download"), resultURL)
 	} else {
-		data, mimeType, err = getBinary(withProviderRequestKind(ctx, "download"), config, "/audio/tasks/"+url.PathEscape(id)+"/content")
+		data, mimeType, err = getBinary(withProviderRequestKind(ctx, "download"), config, "/audio/tasks/"+escapeProviderTaskIDPathSegment(id)+"/content")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("异步音频结果下载失败（任务 %s）：%w", id, err)

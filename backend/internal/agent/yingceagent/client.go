@@ -233,7 +233,7 @@ var remoteClient = &http.Client{
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: remoteExpectContinueTimeout(),
-		ResponseHeaderTimeout: 10 * time.Minute,
+		ResponseHeaderTimeout: remoteResponseHeaderTimeout(),
 	},
 }
 
@@ -281,4 +281,8 @@ func remoteExpectContinueTimeout() time.Duration {
 		return minTimeout
 	}
 	return candidate
+}
+
+func remoteResponseHeaderTimeout() time.Duration {
+	return remoteExpectContinueTimeout() + 2*time.Minute
 }

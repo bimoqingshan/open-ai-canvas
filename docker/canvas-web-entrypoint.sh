@@ -96,7 +96,10 @@ if test "$skip_publish" -eq 0; then
         (cd "$release_dir" && find assets -type f | LC_ALL=C sort) > "$stage/.canvas-assets"
 
         # Publish only new/changed files through staging so restarts and minor upgrades avoid copying ~330MB unnecessarily.
-        (cd "$release_dir" && find . -type f ! -path './index.html' ! -path './.canvas-release-id') | while IFS= read -r rel_dot; do
+        (cd "$release_dir" && find . -type f ! -path './index.html' ! -path './.canvas-release-id') > "$stage/.canvas-release-files"
+        mkdir -p "$stage/payload"
+        last_stage_dir=''
+        while IFS= read -r rel_dot; do
             relative=${rel_dot#./}
             src="$release_dir/$relative"
             dst="$html_dir/$relative"
@@ -105,9 +108,34 @@ if test "$skip_publish" -eq 0; then
                     assets/*) touch "$dst" ;;
                 esac
             else
-                mkdir -p "$stage/$(dirname "$relative")" "$html_dir/$(dirname "$relative")"
-                cp "$src" "$stage/$relative"
-                mv -f "$stage/$relative" "$dst"
+                case "$relative" in
+                    */*)
+                        rel_dir=${relative%/*}
+                        if test "$rel_dir" != "$last_stage_dir"; then
+                            mkdir -p "$stage/payload/$rel_dir"
+                            last_stage_dir=$rel_dir
+                        fi
+                        ;;
+                esac
+                cp "$src" "$stage/payload/$relative"
+            fi
+        done < "$stage/.canvas-release-files"
+        last_dst_dir=''
+        while IFS= read -r rel_dot; do
+            relative=${rel_dot#./}
+            staged="$stage/payload/$relative"
+            dst="$html_dir/$relative"
+            if test -f "$staged"; then
+                case "$relative" in
+                    */*)
+                        rel_dir=${relative%/*}
+                        if test "$rel_dir" != "$last_dst_dir"; then
+                            mkdir -p "$html_dir/$rel_dir"
+                            last_dst_dir=$rel_dir
+                        fi
+                        ;;
+                esac
+                mv -f "$staged" "$dst"
                 case "$relative" in
                     assets/*) touch "$dst" ;;
                 esac
@@ -120,7 +148,7 @@ if test "$skip_publish" -eq 0; then
                     fi
                     ;;
             esac
-        done
+        done < "$stage/.canvas-release-files"
         if test -f "$html_dir/.canvas-assets-current" && ! cmp -s "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"; then
             cp "$html_dir/.canvas-assets-current" "$html_dir/.canvas-assets-previous"
         fi
@@ -134,13 +162,14 @@ if test "$skip_publish" -eq 0; then
 
         # Retain current + previous builds unconditionally, and older chunks for 7 days.
         # Only prune hashed assets, never application data or non-asset public files.
-        find "$html_dir/assets" -type f -mtime +"$retention_days" | while IFS= read -r file; do
+        find "$html_dir/assets" -type f -mtime +"$retention_days" > "$stage/.canvas-prune-candidates"
+        while IFS= read -r file; do
             relative=${file#"$html_dir/"}
             if grep -Fxq "$relative" "$html_dir/.canvas-assets-current" || { test -f "$html_dir/.canvas-assets-previous" && grep -Fxq "$relative" "$html_dir/.canvas-assets-previous"; }; then
                 continue
             fi
             rm -f "$file"
-        done
+        done < "$stage/.canvas-prune-candidates"
     fi
     cleanup
     trap - EXIT HUP INT QUIT TERM
@@ -156,6 +185,9 @@ render_trusted_proxies() {
             exit 1
         fi
         return 0
+    fi
+    if test -z "${CANVAS_TRUSTED_PROXY_CIDRS:-}"; then
+        echo "Info: CANVAS_TRUSTED_PROXY_CIDRS is empty; only loopback proxies (127.0.0.1, ::1) are trusted."
     fi
     realip_tmp=$(mktemp "$runtime_dir/.trusted-realip.XXXXXX")
     geo_tmp=$(mktemp "$runtime_dir/.trusted-geo.XXXXXX")

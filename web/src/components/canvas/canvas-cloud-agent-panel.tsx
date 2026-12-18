@@ -2914,6 +2914,36 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         else setPrompt((current) => (current.trim() ? `${current}\n\n${text}` : text));
     };
 
+    const conversationHandlersRef = useRef({
+        draftWelcomePrompt,
+        undoCanvasStep,
+        submitApproval,
+        withdrawInterjection,
+        requeueInterjection,
+        retryFailedRun,
+        submit,
+    });
+    conversationHandlersRef.current = {
+        draftWelcomePrompt,
+        undoCanvasStep,
+        submitApproval,
+        withdrawInterjection,
+        requeueInterjection,
+        retryFailedRun,
+        submit,
+    };
+
+    const handleChooseSkill = useCallback(() => setSkillsOpen(true), []);
+    const handleDraftPrompt = useCallback((text: string) => conversationHandlersRef.current.draftWelcomePrompt(text), []);
+    const handleUndoStep = useCallback((target: AgentCanvasUndoTarget) => void conversationHandlersRef.current.undoCanvasStep(target), []);
+    const handleApprovalReasonChange = useCallback((reason: string) => setApproval((current) => (current ? { ...current, reason } : current)), []);
+    const handleApprove = useCallback((settings?: AgentMediaSettings) => void conversationHandlersRef.current.submitApproval("approve", settings), []);
+    const handleReject = useCallback(() => void conversationHandlersRef.current.submitApproval("reject"), []);
+    const handleWithdrawInterjection = useCallback((messageId: string) => void conversationHandlersRef.current.withdrawInterjection(messageId), []);
+    const handleRequeueInterjection = useCallback((messageId: string, mode: "send" | "edit") => conversationHandlersRef.current.requeueInterjection(messageId, mode), []);
+    const handleRetryRun = useCallback(() => void conversationHandlersRef.current.retryFailedRun(), []);
+    const handleReplyOption = useCallback((text: string) => void conversationHandlersRef.current.submit(text), []);
+
     const handleComposerSubmit = (options?: { alternate: boolean }) => {
         const alternate = Boolean(options?.alternate);
         const draft = prompt.trim();
@@ -3308,10 +3338,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                         nodeCount={canvasId ? nodeCount : null}
                                         dramaPageLabel={pageContext?.kind === "drama" ? pageLabel : undefined}
                                         workspacePageLabel={pageContext?.kind === "workspace" ? pageLabel : undefined}
-                                        onChooseSkill={() => setSkillsOpen(true)}
-                                        onDraftPrompt={historyHydrated && pendingHydrated && !cloudOpeningId && (!canvasId || cloudHistoryReady) ? draftWelcomePrompt : undefined}
+                                        onChooseSkill={handleChooseSkill}
+                                        onDraftPrompt={historyHydrated && pendingHydrated && !cloudOpeningId && (!canvasId || cloudHistoryReady) ? handleDraftPrompt : undefined}
                                         onFocusNode={onFocusNode}
-                                        onUndo={busy || running || otherAgentRunning ? undefined : (target) => void undoCanvasStep(target)}
+                                        onUndo={busy || running || otherAgentRunning ? undefined : handleUndoStep}
                                         undoStates={undoStates}
                                         references={conversationReferences}
                                         busy={busy || running}
@@ -3320,17 +3350,17 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                         approvalTargetGenerating={approvalTargetGenerating}
                                         approvalSubmitting={approvalSubmitting}
                                         approvalBlockedReason={approvalBlockedReason}
-                                        onApprovalReasonChange={(reason) => setApproval((current) => (current ? { ...current, reason } : current))}
-                                        onApprove={(settings) => void submitApproval("approve", settings)}
-                                        onReject={() => void submitApproval("reject")}
-                                        onWithdrawInterjection={running && !otherAgentRunning && connectionStatus === "connected" ? (messageId) => void withdrawInterjection(messageId) : undefined}
+                                        onApprovalReasonChange={handleApprovalReasonChange}
+                                        onApprove={handleApprove}
+                                        onReject={handleReject}
+                                        onWithdrawInterjection={running && !otherAgentRunning && connectionStatus === "connected" ? handleWithdrawInterjection : undefined}
                                         withdrawingInterjectionId={withdrawingInterjectionId}
-                                        onRequeueInterjection={outboxReady && !otherAgentRunning ? requeueInterjection : undefined}
+                                        onRequeueInterjection={outboxReady && !otherAgentRunning ? handleRequeueInterjection : undefined}
                                         retryableErrorId={retryableErrorId}
-                                        onRetryRun={retryableErrorId ? () => void retryFailedRun() : undefined}
+                                        onRetryRun={retryableErrorId ? handleRetryRun : undefined}
                                         retryingRun={retryingRun}
                                         // ask_user 提问条在输入区上方时不再重复出选项卡片。
-                                        onReplyOption={pendingQuestion ? undefined : (text) => void submit(text)}
+                                        onReplyOption={pendingQuestion ? undefined : handleReplyOption}
                                         replyOptionsDisabled={
                                             otherAgentRunning ||
                                             Boolean(pendingSubmission.current?.request) ||

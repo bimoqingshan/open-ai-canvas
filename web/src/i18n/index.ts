@@ -7,13 +7,13 @@ import { zhCN } from "./messages/zh-CN";
 import { zhCN as accountZhCN } from "./messages/areas/account/zh-CN";
 import { membershipMessages } from "./membership-messages";
 
-export type LazyI18nArea = "create" | "library" | "canvasPage" | "canvasA" | "canvasB" | "canvasC" | "drama" | "ecommerce" | "personalAppearance" | "personalAvatar";
+export type LazyI18nArea = "create" | "library" | "accountSettings" | "canvasPage" | "canvasA" | "canvasB" | "canvasC" | "drama" | "ecommerce" | "personalAppearance" | "personalAvatar";
 
 function buildCoreZhCNBundle() {
     return {
         ...zhCN,
         membership: membershipMessages["zh-CN"],
-        account: accountZhCN,
+        account: { ...accountZhCN },
     };
 }
 
@@ -22,6 +22,26 @@ const pendingLocaleLoads = new Map<AppLocale, Promise<void>>();
 const activatedAreas = new Set<LazyI18nArea>();
 const loadedAreasByLocale = new Map<AppLocale, Set<LazyI18nArea>>();
 const pendingAreaLoads = new Map<string, Promise<void>>();
+const areaListeners = new Set<() => void>();
+let i18nAreasVersion = 0;
+
+function notifyI18nAreasChange() {
+    i18nAreasVersion += 1;
+    for (const listener of areaListeners) {
+        listener();
+    }
+}
+
+export function subscribeI18nAreas(listener: () => void): () => void {
+    areaListeners.add(listener);
+    return () => {
+        areaListeners.delete(listener);
+    };
+}
+
+export function getI18nAreasVersion(): number {
+    return i18nAreasVersion;
+}
 
 async function loadAreaBundle(area: LazyI18nArea, locale: AppLocale): Promise<Record<string, unknown>> {
     switch (area) {
@@ -54,6 +74,21 @@ async function loadAreaBundle(area: LazyI18nArea, locale: AppLocale): Promise<Re
                     return (await import("./messages/areas/library/ja-JP")).jaJP;
                 case "ko-KR":
                     return (await import("./messages/areas/library/ko-KR")).koKR;
+            }
+        case "accountSettings":
+            switch (locale) {
+                case "zh-CN":
+                    return (await import("./messages/areas/accountSettings/zh-CN")).zhCN;
+                case "en-US":
+                    return (await import("./messages/areas/accountSettings/en-US")).enUS;
+                case "fr-FR":
+                    return (await import("./messages/areas/accountSettings/fr-FR")).frFR;
+                case "de-DE":
+                    return (await import("./messages/areas/accountSettings/de-DE")).deDE;
+                case "ja-JP":
+                    return (await import("./messages/areas/accountSettings/ja-JP")).jaJP;
+                case "ko-KR":
+                    return (await import("./messages/areas/accountSettings/ko-KR")).koKR;
             }
         case "canvasPage":
             switch (locale) {
@@ -168,6 +203,9 @@ export async function ensureI18nAreas(areas: readonly LazyI18nArea[], locale: Ap
         loaded = new Set<LazyI18nArea>();
         loadedAreasByLocale.set(locale, loaded);
     }
+    if (locale !== DEFAULT_LOCALE) {
+        void ensureI18nAreas(uniqueAreas, DEFAULT_LOCALE).catch(() => undefined);
+    }
     const missing = uniqueAreas.filter((area) => !loaded.has(area));
     if (missing.length === 0) return;
     await Promise.all(
@@ -177,8 +215,10 @@ export async function ensureI18nAreas(areas: readonly LazyI18nArea[], locale: Ap
             if (!pending) {
                 pending = (async () => {
                     const messages = await loadAreaBundle(area, locale);
-                    i18n.addResourceBundle(locale, "translation", { [area]: messages }, true, true);
+                    const bundle = area === "accountSettings" ? { account: { settings: messages } } : { [area]: messages };
+                    i18n.addResourceBundle(locale, "translation", bundle, true, true);
                     loaded.add(area);
+                    notifyI18nAreasChange();
                 })().finally(() => {
                     pendingAreaLoads.delete(key);
                 });
@@ -193,23 +233,23 @@ async function loadNonDefaultLocaleBundle(locale: Exclude<AppLocale, "zh-CN">) {
     switch (locale) {
         case "en-US": {
             const [core, account] = await Promise.all([import("./messages/en-US"), import("./messages/areas/account/en-US")]);
-            return { ...core.enUS, account: account.enUS };
+            return { ...core.enUS, account: { ...account.enUS } };
         }
         case "fr-FR": {
             const [core, account] = await Promise.all([import("./messages/fr-FR"), import("./messages/areas/account/fr-FR")]);
-            return { ...core.frFR, account: account.frFR };
+            return { ...core.frFR, account: { ...account.frFR } };
         }
         case "de-DE": {
             const [core, account] = await Promise.all([import("./messages/de-DE"), import("./messages/areas/account/de-DE")]);
-            return { ...core.deDE, account: account.deDE };
+            return { ...core.deDE, account: { ...account.deDE } };
         }
         case "ja-JP": {
             const [core, account] = await Promise.all([import("./messages/ja-JP"), import("./messages/areas/account/ja-JP")]);
-            return { ...core.jaJP, account: account.jaJP };
+            return { ...core.jaJP, account: { ...account.jaJP } };
         }
         case "ko-KR": {
             const [core, account] = await Promise.all([import("./messages/ko-KR"), import("./messages/areas/account/ko-KR")]);
-            return { ...core.koKR, account: account.koKR };
+            return { ...core.koKR, account: { ...account.koKR } };
         }
     }
 }
@@ -250,6 +290,7 @@ export async function ensureLocaleLoaded(locale: AppLocale = currentLocale()): P
                     true,
                 );
                 loadedLocales.add(locale);
+                notifyI18nAreasChange();
             })().finally(() => {
                 pendingLocaleLoads.delete(locale);
             });
@@ -267,7 +308,9 @@ export async function ensureLocaleLoaded(locale: AppLocale = currentLocale()): P
 
 // 若初始设备偏好非简体中文，启动后立刻触发按需加载（入口也会 await ensureLocaleLoaded）。
 if (useLocaleStore.getState().locale !== "zh-CN") {
-    void ensureLocaleLoaded(useLocaleStore.getState().locale);
+    void ensureLocaleLoaded(useLocaleStore.getState().locale).catch((error) => {
+        console.warn("[i18n] initial locale load failed", error);
+    });
 }
 
 useLocaleStore.subscribe((state, previous) => {
@@ -275,7 +318,9 @@ useLocaleStore.subscribe((state, previous) => {
     if (loadedLocales.has(state.locale) && hasI18nAreasLoaded(Array.from(activatedAreas), state.locale)) {
         void i18n.changeLanguage(state.locale);
     } else {
-        void ensureLocaleLoaded(state.locale);
+        void ensureLocaleLoaded(state.locale).catch((error) => {
+            console.warn("[i18n] locale change load failed", error);
+        });
     }
 });
 

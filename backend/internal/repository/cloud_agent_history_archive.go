@@ -207,7 +207,7 @@ func (r *Repository) compactOldestCloudAgentHistoryLocked(userID string, before 
 		return 0, nil
 	}
 	var runs []model.CloudAgentExecution
-	err := r.db.Where("user_id = ? AND history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", userID, []string{"completed", "failed", "cancelled", "rejected"}, before).
+	err := r.db.Select("id").Where("user_id = ? AND history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", userID, []string{"completed", "failed", "cancelled", "rejected"}, before).
 		Order("updated_at ASC, id ASC").Limit(32).Find(&runs).Error
 	if err != nil {
 		return 0, err
@@ -237,7 +237,7 @@ func (r *Repository) compactOldestCloudAgentHistoryGlobalLocked(callerUserID str
 		return 0, nil
 	}
 	var runs []model.CloudAgentExecution
-	if err := r.db.Where("history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", []string{"completed", "failed", "cancelled", "rejected"}, before).
+	if err := r.db.Select("id", "user_id").Where("history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", []string{"completed", "failed", "cancelled", "rejected"}, before).
 		Order("updated_at ASC, id ASC").Limit(64).Find(&runs).Error; err != nil {
 		return 0, err
 	}
@@ -388,7 +388,9 @@ func (r *Repository) DeleteCloudAgentConversation(userID, conversationID string)
 			return err
 		}
 		var runs []model.CloudAgentExecution
-		if err := tx.Where("user_id = ? AND "+cloudAgentConversationIdentity+" = ?", userID, conversationID).Find(&runs).Error; err != nil {
+		if err := tx.Select("id", "status", "cleanup_pending", "state_json").
+			Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID, conversationID).
+			Find(&runs).Error; err != nil {
 			return err
 		}
 		if len(runs) == 0 {

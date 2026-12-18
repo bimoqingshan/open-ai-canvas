@@ -537,6 +537,10 @@ func (s *Service) shouldDeferProviderTask(task model.Task, decryptedInput string
 		canResume := installed && adapter.Metadata().Execution == "declarative" && adapter.Metadata().Poll != "" || !resolved.pinned && resolved.InterfaceType == string(model.ChannelInterfaceNewAPIChannel2)
 		return canResume && !providerTaskWaitExpired(task, time.Now())
 	}
+	if input.Mode == "text" || strings.HasPrefix(task.Type, "canvas_text") {
+		canResume := installed && strings.TrimSpace(adapter.Metadata().Poll) != ""
+		return canResume && !providerTaskWaitExpired(task, time.Now())
+	}
 	if input.Mode != "image" && !strings.HasPrefix(task.Type, "canvas_image") {
 		return false
 	}

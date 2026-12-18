@@ -69,7 +69,14 @@ class CanvasAudioPlaybackController {
             this.audio.removeAttribute("src");
             this.audio.load();
         }
+        const pendingListeners: Listener[] = [];
+        for (const nodeListeners of this.listeners.values()) {
+            pendingListeners.push(...nodeListeners);
+        }
         this.snapshots.clear();
+        for (const listener of pendingListeners) {
+            listener();
+        }
     }
 
     async toggle(source: CanvasAudioSource) {

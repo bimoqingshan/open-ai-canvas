@@ -98,6 +98,10 @@ type Service struct {
 	concurrencyReadCache     *platform.BoundedReadCache[string, platform.RuntimeTaskPolicy]
 	textReplayReadCache      *platform.BoundedReadCache[textReplayCacheKey, *TextReplayResult]
 	routeVersionReadCache    *platform.BoundedReadCache[string, int64]
+	analyticsReadCache       *platform.BoundedReadCache[analyticsCacheKey, *AnalyticsOverview]
+	taskCancelHubMu          sync.Mutex
+	taskCancelHub            *cloudAgentCancelHub
+	taskCancelClosed         bool
 	geminiCacheLocks         map[string]*geminiCacheKeyLock
 	routeCatalogRetryAt      time.Time
 	routeCatalogRefreshError error
@@ -629,7 +633,14 @@ func (s *Service) registerActiveTask(id string, cancel context.CancelFunc) func(
 	s.activeCancels[id] = cancel
 	s.activeCancelTokens[id] = token
 	s.cancelMu.Unlock()
+	var unregisterHub func()
+	if hub := s.ensureTaskCancelHub(); hub != nil {
+		unregisterHub = hub.register(id, cancel)
+	}
 	return func() {
+		if unregisterHub != nil {
+			unregisterHub()
+		}
 		s.cancelMu.Lock()
 		defer s.cancelMu.Unlock()
 		if s.activeCancelTokens[id] == token {
@@ -653,6 +664,7 @@ func (s *Service) cancelActiveTask(id string) {
 	if cancel != nil {
 		cancel()
 	}
+	s.publishTaskCancel(id)
 }
 
 func (s *Service) CancelAllActiveTasks() {

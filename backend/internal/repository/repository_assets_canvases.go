@@ -94,42 +94,16 @@ type CanvasSummaryMeta struct {
 	EdgeCount int
 }
 
-// CanvasSummaryMetaList 优先在数据库侧计算节点与连线数量，避免列表接口传输并反序列化多 MB payload_json。
+// CanvasSummaryMetaList 直接读取预计算的 node_count / edge_count 元信息，避免全表读取并解析多 MB payload_json。
 func (r *Repository) CanvasSummaryMetaList(userID string) ([]CanvasSummaryMeta, error) {
 	var rows []CanvasSummaryMeta
-	dialect := r.Dialect()
-	if dialect == "postgres" {
-		sql := `SELECT id, title, revision, updated_at,
-			CASE WHEN doc IS NOT NULL AND jsonb_typeof(doc->'nodes') = 'array' THEN jsonb_array_length(doc->'nodes') ELSE 0 END AS node_count,
-			CASE
-				WHEN doc IS NOT NULL AND jsonb_typeof(doc->'connections') = 'array' AND jsonb_array_length(doc->'connections') > 0 THEN jsonb_array_length(doc->'connections')
-				WHEN doc IS NOT NULL AND jsonb_typeof(doc->'edges') = 'array' THEN jsonb_array_length(doc->'edges')
-				ELSE 0
-			END AS edge_count
-		FROM (
-			SELECT id, title, revision, updated_at,
-				CASE WHEN payload_json IS NOT NULL AND payload_json <> '' AND pg_input_is_valid(payload_json, 'jsonb') THEN payload_json::jsonb ELSE NULL END AS doc
-			FROM canvas_projects
-			WHERE user_id = ?
-		) AS canvases
-		ORDER BY updated_at DESC`
-		if err := r.db.Raw(sql, userID).Scan(&rows).Error; err == nil {
-			return rows, nil
-		}
-		return r.canvasSummaryMetaListFallback(userID)
-	}
-	expr := `id, title, revision, updated_at,
-		CASE WHEN json_valid(payload_json) AND json_type(payload_json, '$.nodes') = 'array' THEN json_array_length(payload_json, '$.nodes') ELSE 0 END AS node_count,
-		CASE
-			WHEN json_valid(payload_json) AND json_type(payload_json, '$.connections') = 'array' AND json_array_length(payload_json, '$.connections') > 0 THEN json_array_length(payload_json, '$.connections')
-			WHEN json_valid(payload_json) AND json_type(payload_json, '$.edges') = 'array' THEN json_array_length(payload_json, '$.edges')
-			ELSE 0
-		END AS edge_count`
-	if err := r.db.Model(&model.CanvasProject{}).
-		Select(expr).
+	err := r.db.Model(&model.CanvasProject{}).
+		Select("id", "title", "revision", "updated_at", "node_count", "edge_count").
 		Where("user_id = ?", userID).
-		Order("updated_at desc").
-		Scan(&rows).Error; err == nil {
+		Order("updated_at desc, id asc").
+		Limit(500).
+		Scan(&rows).Error
+	if err == nil {
 		return rows, nil
 	}
 	return r.canvasSummaryMetaListFallback(userID)
@@ -207,6 +181,41 @@ func (r *Repository) ReplaceAssets(userID string, assets []model.Asset) error {
 		}
 		return tx.Create(&assets).Error
 	})
+}
+
+// ForEachAsset 按更新时间倒序分批读取用户素材，避免快照导出一次性将全部多 MB payload_json 载入内存。
+func (r *Repository) ForEachAsset(userID string, batchSize int, fn func(model.Asset) error) error {
+	if batchSize <= 0 {
+		batchSize = 32
+	}
+	var ids []string
+	if err := r.db.Model(&model.Asset{}).
+		Where("user_id = ?", userID).
+		Order("updated_at desc, id asc").
+		Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return err
+	}
+	for start := 0; start < len(ids); start += batchSize {
+		end := min(start+batchSize, len(ids))
+		batch, err := r.AssetsForUserIDs(userID, ids[start:end])
+		if err != nil {
+			return err
+		}
+		byID := make(map[string]model.Asset, len(batch))
+		for _, item := range batch {
+			byID[item.ID] = item
+		}
+		for _, id := range ids[start:end] {
+			item, ok := byID[id]
+			if !ok {
+				continue
+			}
+			if err := fn(item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (r *Repository) CanvasProjects(userID string) ([]model.CanvasProject, error) {
@@ -334,8 +343,9 @@ func (r *Repository) upsertCanvasProject(project *model.CanvasProject) error {
 	if expected < 0 {
 		return ErrCanvasRevisionConflict
 	}
-	nodeCount, previewJSON := model.ComputeCanvasProjectSummary(project.PayloadJSON)
+	nodeCount, edgeCount, previewJSON := model.ComputeCanvasProjectSummaryWithEdges(project.PayloadJSON)
 	project.NodeCount = nodeCount
+	project.EdgeCount = edgeCount
 	project.PreviewNodesJSON = previewJSON
 	if expected == 0 {
 		created := *project
@@ -355,7 +365,7 @@ func (r *Repository) upsertCanvasProject(project *model.CanvasProject) error {
 	// A missing row is a conflict, never an invitation to recreate a deleted canvas.
 	result := r.db.Model(&model.CanvasProject{}).
 		Where("id = ? AND user_id = ? AND revision = ?", project.ID, project.UserID, expected).
-		Updates(map[string]any{"project_id": project.ProjectID, "title": project.Title, "payload_json": project.PayloadJSON, "node_count": nodeCount, "preview_nodes_json": previewJSON, "updated_at": project.UpdatedAt, "revision": expected + 1})
+		Updates(map[string]any{"project_id": project.ProjectID, "title": project.Title, "payload_json": project.PayloadJSON, "node_count": nodeCount, "edge_count": edgeCount, "preview_nodes_json": previewJSON, "updated_at": project.UpdatedAt, "revision": expected + 1})
 	if result.Error != nil {
 		return result.Error
 	}

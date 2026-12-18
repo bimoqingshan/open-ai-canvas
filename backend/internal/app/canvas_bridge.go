@@ -247,6 +247,10 @@ func (s *Service) UserDataSnapshot(userID string) (UserDataSnapshot, error) {
 	return s.canvasDomain().UserDataSnapshot(userID)
 }
 
+func (s *Service) StreamUserDataSnapshot(ctx context.Context, w io.Writer, userID string) error {
+	return s.canvasDomain().StreamUserDataSnapshot(ctx, w, userID)
+}
+
 func (s *Service) UserAssetSummaries(userID string) ([]UserDataSummary, error) {
 	return s.canvasDomain().UserAssetSummaries(userID)
 }

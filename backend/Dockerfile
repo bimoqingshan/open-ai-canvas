@@ -57,7 +57,11 @@ COPY backend/go.mod backend/go.sum ./
 COPY backend/third_party ./third_party
 # 模块保留在普通镜像层中，供后续编译及跨 Runner 的 GHA 层缓存复用。
 RUN go mod download
-COPY backend ./
+COPY backend/builtin ./builtin
+COPY backend/cmd ./cmd
+COPY backend/internal ./internal
+COPY backend/payment-plugins ./payment-plugins
+COPY backend/payment-sdk ./payment-sdk
 COPY VERSION /src/VERSION
 ARG BUILD_VERSION
 ARG BUILD_COMMIT=unknown
@@ -73,7 +77,7 @@ FROM node:22.19-alpine AS pi-runtime-deps
 
 WORKDIR /app/backend/agent-runtime/pi
 COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
 
 FROM alpine:3.22 AS runtime-slim
 

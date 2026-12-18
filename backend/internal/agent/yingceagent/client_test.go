@@ -309,3 +309,12 @@ func TestResolveBridgeHostAutoAndExplicit(t *testing.T) {
 		t.Fatalf("resolveBridgeHost(explicit) = (%q, %v)", explicit, err)
 	}
 }
+
+func TestRemoteResponseHeaderTimeoutScalesWithQueueTimeout(t *testing.T) {
+	t.Setenv("YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS", "600")
+	got := remoteResponseHeaderTimeout()
+	want := remoteExpectContinueTimeout() + 2*time.Minute
+	if got != want || got <= 10*time.Minute {
+		t.Fatalf("remoteResponseHeaderTimeout() = %v, want %v (> 10m)", got, want)
+	}
+}

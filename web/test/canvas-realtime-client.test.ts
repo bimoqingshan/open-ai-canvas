@@ -51,6 +51,7 @@ function fixture() {
         client,
         sockets,
         events,
+        timers,
         get state() {
             return state;
         },
@@ -144,4 +145,54 @@ test("leave removes ghosts and malformed remote coordinates cannot enter the ren
     f.sockets[0].receive({ type: "leave", peerId: "remote" });
     expect(f.state.peers.map((peer) => peer.id)).toEqual(["self"]);
     f.client.close();
+});
+
+test("repeated visibilitychange/online events never leak duplicate watchdog timers", () => {
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    const windowListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: {
+            addEventListener: (type: string, fn: () => void) => {
+                if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+                windowListeners.get(type)!.add(fn);
+            },
+            removeEventListener: (type: string, fn: () => void) => {
+                windowListeners.get(type)?.delete(fn);
+            },
+        },
+    });
+    Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: {
+            visibilityState: "visible",
+            addEventListener: (type: string, fn: () => void) => {
+                if (!docListeners.has(type)) docListeners.set(type, new Set());
+                docListeners.get(type)!.add(fn);
+            },
+            removeEventListener: (type: string, fn: () => void) => {
+                docListeners.get(type)?.delete(fn);
+            },
+        },
+    });
+    try {
+        const f = fixture();
+        f.welcome();
+        for (let i = 0; i < 10; i++) {
+            for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+            for (const fn of windowListeners.get("online") ?? []) fn();
+        }
+        expect(f.timers.size).toBeLessThanOrEqual(1);
+        f.advance(15000);
+        expect(f.timers.size).toBeLessThanOrEqual(1);
+        f.client.close();
+        expect(f.timers.size).toBe(0);
+    } finally {
+        if (originalWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+        else Object.defineProperty(globalThis, "window", { configurable: true, value: originalWindow });
+        if (originalDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+        else Object.defineProperty(globalThis, "document", { configurable: true, value: originalDocument });
+    }
 });

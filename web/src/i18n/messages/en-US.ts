@@ -65,6 +65,15 @@ export const enUS: Messages = {
             learning: "Learning hub",
             communityWorks: "Community works",
             challenges: "Challenges",
+            newProject: "New project",
+            contactUs: "Contact us",
+            untitledCanvas: "Untitled canvas",
+            mode: {
+                text: "Text",
+                image: "Image",
+                video: "Video",
+                audio: "Audio",
+            },
         },
         collapsed: {
             home: "Create",

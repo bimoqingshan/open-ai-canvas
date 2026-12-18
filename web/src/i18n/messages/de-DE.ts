@@ -66,6 +66,15 @@ export const deDE: Messages = {
             learning: "Lernbereich",
             communityWorks: "Community-Werke",
             challenges: "Wettbewerbe",
+            newProject: "Neues Projekt",
+            contactUs: "Kontakt",
+            untitledCanvas: "Unbenannte Leinwand",
+            mode: {
+                text: "Text",
+                image: "Bild",
+                video: "Video",
+                audio: "Audio",
+            },
         },
         collapsed: {
             home: "Start",

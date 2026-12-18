@@ -255,6 +255,7 @@ func TestResourceReferenceSnapshotExcludingAssetsSQLFilteringAndTeamAssetId(t *t
 		&model.CanvasProject{ID: "cv-match", UserID: userKey, Title: "MatchCanvas", PayloadJSON: `{"nodes":[{"resourceId":"res-target"}]}`},
 		&model.CanvasProject{ID: "cv-other", UserID: userKey, Title: "OtherCanvas", PayloadJSON: `{"nodes":[{"resourceId":"res-unrelated"}]}`},
 		&model.Task{ID: "task-asset-ref", UserID: userKey, Prompt: "TeamTask", Status: model.TaskStatusRunning, InputJSON: `{"assetId":"asset-del"}`},
+		&model.Task{ID: "task-other-asset-ref", UserID: userKey, Prompt: "OtherTeamTask", Status: model.TaskStatusRunning, InputJSON: `{"assetId":"asset-other"}`},
 		&model.Task{ID: "task-unrelated", UserID: userKey, Prompt: "NoiseTask", Status: model.TaskStatusRunning, InputJSON: `{"prompt":"hello"}`},
 	} {
 		if err := db.Create(value).Error; err != nil {
@@ -274,7 +275,7 @@ func TestResourceReferenceSnapshotExcludingAssetsSQLFilteringAndTeamAssetId(t *t
 	if !docIDs["cv-match"] || !docIDs["task-asset-ref"] {
 		t.Fatalf("expected cv-match and task-asset-ref in snapshot.Documents, got %+v", docIDs)
 	}
-	if docIDs["cv-other"] || docIDs["task-unrelated"] {
+	if docIDs["cv-other"] || docIDs["task-other-asset-ref"] || docIDs["task-unrelated"] {
 		t.Fatalf("unrelated documents should be filtered out in SQL, got %+v", docIDs)
 	}
 }

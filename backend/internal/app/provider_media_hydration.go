@@ -109,17 +109,26 @@ func (s *Service) hydrateProviderMedia(userID string, media *providerMedia, poli
 
 func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string, media *providerMedia, policy providerMediaHydrationPolicy) error {
 	if !strings.HasPrefix(media.StorageKey, "resource:") {
+		value := strings.TrimSpace(media.URL)
 		if policy.explicitTransport == "url" {
-			value := strings.TrimSpace(media.URL)
 			if value == "" || strings.HasPrefix(value, "data:") {
 				return errors.New("URL 模式需要已上传素材或公网地址，请先把素材上传到画布")
 			}
-			if _, err := ValidateOutboundURL(value); err != nil {
-				return err
+			if !strings.HasPrefix(value, "asset://") {
+				if _, err := ValidateUserMediaURL(value); err != nil {
+					return err
+				}
 			}
 			media.URL = value
 			media.DataURL = ""
 			return nil
+		}
+		if value != "" && !strings.HasPrefix(value, "asset://") && !strings.HasPrefix(value, "data:") {
+			normalized, err := validateUserInputMediaURLSyntax(value)
+			if err != nil {
+				return err
+			}
+			media.URL = normalized
 		}
 		if policy.forceBase64 {
 			if !strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {

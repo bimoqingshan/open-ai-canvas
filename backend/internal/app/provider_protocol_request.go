@@ -351,7 +351,7 @@ func protocolRequestBody(ctx context.Context, config providerConfig, spec protoc
 			}
 		}
 		for _, file := range spec.Files {
-			data, detectedMIME, err := protocolMediaBytes(ctx, config, file.Reference)
+			data, detectedMIME, err := protocolInputMediaBytes(ctx, file.Reference)
 			if err != nil {
 				_ = writer.Close()
 				return nil, "", fmt.Errorf("读取 multipart 文件 %s 失败：%w", file.Name, err)

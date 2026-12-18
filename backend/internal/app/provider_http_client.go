@@ -185,6 +185,21 @@ func getExternalBinary(ctx context.Context, rawURL string) ([]byte, string, erro
 	return doBinary(req)
 }
 
+// getUserMediaBinary 专用于抓取用户侧提供的公开参考媒体 URL：
+// 剥离渠道代理与渠道 ID，强制执行严格的 ValidateUserMediaURL 与 UserMediaHTTPClient 边界，
+// 绝不附带任何系统渠道 API Key 或管理员请求头。
+func getUserMediaBinary(ctx context.Context, rawURL string) ([]byte, string, error) {
+	userCtx := withStrictUserRelay(withProviderRequestKind(ctx, "download"))
+	userCtx = context.WithValue(userCtx, providerProxyURLKey{}, "")
+	if metadata, ok := userCtx.Value(providerAnalyticsKey{}).(providerAnalyticsContext); ok {
+		metadata.ChannelID = ""
+		metadata.ProxyURL = ""
+		metadata.RequestKind = "download"
+		userCtx = context.WithValue(userCtx, providerAnalyticsKey{}, metadata)
+	}
+	return getExternalBinary(userCtx, rawURL)
+}
+
 func getProviderExternalBinary(ctx context.Context, config providerConfig, rawURL string) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {

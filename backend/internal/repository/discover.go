@@ -221,7 +221,7 @@ func (r *Repository) DiscoverProtectedResourceIDs(resourceIDs ...string) (map[st
 		}
 		return nil
 	}
-	patterns := uniqueReferenceDocPatterns(resourceIDs, false)
+	patterns := uniqueReferenceDocPatterns(resourceIDs, nil)
 	if len(resourceIDs) > 0 && len(patterns) == 0 {
 		return ids, nil
 	}

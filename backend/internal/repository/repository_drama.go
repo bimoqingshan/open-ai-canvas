@@ -31,16 +31,45 @@ func (r *Repository) DramaProduction(projectID string) (*model.DramaProduction, 
 // 另包含获准在暂停期间执行的单段生成与单集重写作业。
 // 含“上游已成功、本地保存失败且仍有恢复检查点”的失败作业，避免暂停后项目掉出调度、已出图无法落库。
 func (r *Repository) RunningDramaProductions(limit int) ([]model.DramaProduction, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	cutoff := time.Now().Add(-24 * time.Hour)
+	sql := `
+WITH candidate_ids AS (
+	SELECT project_id FROM drama_productions WHERE status = ?
+	UNION
+	SELECT project_id FROM drama_jobs WHERE status = ? OR (status = ? AND (run_while_paused = ? OR kind IN (?, ?)))
+	UNION
+	SELECT j.project_id
+	FROM drama_jobs j
+	JOIN tasks t ON t.id = j.task_id
+	WHERE j.status = ?
+	  AND j.updated_at > ?
+	  AND j.task_id <> ''
+	  AND t.status = ?
+	  AND t.media_recovery_json IS NOT NULL
+	  AND t.media_recovery_json <> ''
+)
+SELECT p.project_id, p.status, p.updated_at
+FROM drama_productions p
+JOIN candidate_ids c ON c.project_id = p.project_id
+ORDER BY p.updated_at ASC
+LIMIT ?`
 	var productions []model.DramaProduction
-	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (run_while_paused = ? OR kind IN ?))", model.DramaJobRunning, model.DramaJobQueued, true, []string{model.DramaJobCompose, model.DramaJobRender})
-	recoverable := r.db.Model(&model.DramaJob{}).Select("project_id").Where(
-		"status = ? AND updated_at > ? AND task_id IN (?)",
+	err := r.db.Raw(
+		sql,
+		model.DramaStatusRunning,
+		model.DramaJobRunning,
+		model.DramaJobQueued,
+		true,
+		model.DramaJobCompose,
+		model.DramaJobRender,
 		model.DramaJobFailed,
-		time.Now().Add(-24*time.Hour),
-		r.db.Model(&model.Task{}).Select("id").Where("status = ? AND media_recovery_json <> '' AND media_recovery_json IS NOT NULL", model.TaskStatusFailed),
-	)
-	err := r.db.Where("status = ? OR project_id IN (?) OR project_id IN (?)", model.DramaStatusRunning, pending, recoverable).
-		Order("updated_at asc").Limit(limit).Find(&productions).Error
+		cutoff,
+		model.TaskStatusFailed,
+		limit,
+	).Scan(&productions).Error
 	return productions, err
 }
 

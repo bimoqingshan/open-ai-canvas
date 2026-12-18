@@ -27,6 +27,8 @@ func TestAgentHistoryUpgradeFrom109(t *testing.T) {
 		`DROP TABLE cloud_agent_history_archives`,
 		`DROP INDEX idx_cloud_agent_executions_history_compacted`,
 		`DROP INDEX IF EXISTS idx_cloud_agent_executions_user_canvas_compacted_updated`,
+		`DROP INDEX IF EXISTS idx_cloud_agent_executions_compact_user`,
+		`DROP INDEX IF EXISTS idx_cloud_agent_executions_compact_global`,
 		`ALTER TABLE cloud_agent_executions DROP COLUMN history_compacted`,
 		`ALTER TABLE cloud_agent_executions DROP COLUMN compacted_at`,
 	} {

@@ -4,4 +4,4 @@ import { ensureI18nAreas } from "@/i18n";
 import { useLocaleStore } from "@/stores/use-locale-store";
 
 useLocaleStore.setState({ locale: "zh-CN" });
-await ensureI18nAreas(["create", "library", "canvasPage", "canvasA", "canvasB", "canvasC", "drama", "ecommerce", "personalAppearance", "personalAvatar"], "zh-CN");
+await ensureI18nAreas(["create", "library", "accountSettings", "canvasPage", "canvasA", "canvasB", "canvasC", "drama", "ecommerce", "personalAppearance", "personalAvatar"], "zh-CN");

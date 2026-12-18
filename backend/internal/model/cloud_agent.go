@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // CloudAgentExecution checkpoints orchestration independently of billed tasks.
 type CloudAgentExecution struct {
@@ -28,6 +32,13 @@ type CloudAgentExecution struct {
 	StateJSON                string `gorm:"type:text"`
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+}
+
+func (e *CloudAgentExecution) BeforeCreate(*gorm.DB) error {
+	if e != nil && e.ConversationID == "" {
+		e.ConversationID = e.ID
+	}
+	return nil
 }
 
 // CloudAgentHistoryArchive stores the cold copy of a terminal run. The payload

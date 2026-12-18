@@ -167,8 +167,28 @@ func (s *Service) AdminAnalyticsContext(ctx context.Context, actor *model.User, 
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
-	repo := s.repo.WithContext(ctx)
 	filter := normalizeAnalyticsFilter(query)
+	s.initReadCaches()
+	key := analyticsCacheKey{
+		fromUnix:   filter.From.Unix(),
+		toUnix:     filter.To.Unix(),
+		userID:     filter.UserID,
+		model:      filter.Model,
+		channelID:  filter.ChannelID,
+		capability: filter.Capability,
+	}
+	return s.analyticsReadCache.Get(ctx, key, func(loadCtx context.Context) (*AnalyticsOverview, int, error) {
+		overview, err := s.computeAdminAnalytics(loadCtx, filter)
+		if err != nil {
+			return nil, 0, err
+		}
+		approxBytes := 4096 + len(overview.Trend)*160 + len(overview.Models)*192 + len(overview.Users)*192 + len(overview.Failures)*160
+		return overview, approxBytes, nil
+	})
+}
+
+func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.AnalyticsFilter) (*AnalyticsOverview, error) {
+	repo := s.repo.WithContext(ctx)
 	activityFilter := filter
 	rollingFrom := filter.To.AddDate(0, 0, -30)
 	if rollingFrom.Before(activityFilter.From) {

@@ -51,9 +51,10 @@ function processAlive(pid) {
 }
 
 export class RunDirectories {
-  constructor({ root = process.env.YINGCE_AGENT_TEMP_DIR || join(tmpdir(), "yingce-agent-runs"), orphanTTL = 24 * 60 * 60 * 1000, onError = console.error, removeDir = forceRemoveDir } = {}) {
+  constructor({ root = process.env.YINGCE_AGENT_TEMP_DIR || join(tmpdir(), "yingce-agent-runs"), orphanTTL = 24 * 60 * 60 * 1000, maxRunMs = 4200 * 1000, onError = console.error, removeDir = forceRemoveDir } = {}) {
     this.root = root;
     this.orphanTTL = orphanTTL;
+    this.maxRunMs = maxRunMs;
     this.onError = onError;
     this.removeDir = removeDir;
     this.instanceId = randomUUID();
@@ -132,8 +133,11 @@ export class RunDirectories {
         const sameInstanceInactive = marker.instanceId === this.instanceId;
         const deadExternalParent = Number.isSafeInteger(marker.parentPID) && marker.parentPID > 0 && marker.parentPID !== process.pid && !processAlive(marker.parentPID);
         if (!fromPreviousInstance && !sameInstanceInactive && !deadExternalParent && now - marker.createdAt < this.orphanTTL) continue;
-        if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
-        if (marker.childPID && processAlive(marker.childPID)) continue;
+        const stalePidOverride = now - marker.createdAt >= Math.max(this.orphanTTL, 2 * this.maxRunMs);
+        if (!stalePidOverride) {
+          if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
+          if (marker.childPID && processAlive(marker.childPID)) continue;
+        }
         if (!this.active.has(path)) await this.removeDir(path);
       } catch (error) {
         if (error.code === "ENOENT" || error instanceof SyntaxError) {

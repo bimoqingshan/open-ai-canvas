@@ -135,6 +135,13 @@ process.stdout.write(JSON.stringify({ event: "done", envBridge: process.env.YING
       setTimeout(() => reject(new Error("timed out waiting for 413")), 5000).unref();
     });
     assert.equal(oversizedStatus, 413);
+
+    // 5. /healthz accepts GET/HEAD with query strings without auth
+    const healthGet = await fetch(`http://127.0.0.1:${port}/healthz?ts=123`);
+    assert.equal(healthGet.status, 200);
+    const healthHead = await fetch(`http://127.0.0.1:${port}/healthz?ts=123`, { method: "HEAD" });
+    assert.equal(healthHead.status, 200);
+    assert.equal(await healthHead.text(), "");
   } finally {
     await agent.close();
     await rm(root, { recursive: true, force: true });

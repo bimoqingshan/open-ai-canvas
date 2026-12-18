@@ -199,15 +199,16 @@ func (s *Service) resolveDiscoverSnapshotStats(project *model.CanvasProject, act
 	}
 	resList := make([]model.Resource, 0, len(resourceIDs))
 	if len(resourceIDs) > 0 {
+		resolvedByID, resolveErr := s.discoverSourceResources(project, resourceIDs)
+		if resolveErr != nil {
+			return "", nil, 0, 0, 0, "", resolveErr
+		}
 		for _, resourceID := range resourceIDs {
-			resource, resourceErr := s.discoverSourceResource(project, resourceID)
-			if resourceErr != nil {
-				if errors.Is(resourceErr, gorm.ErrRecordNotFound) {
-					return "", nil, 0, 0, 0, "", BadAuthRequest("源画布引用了不存在或无权访问的资源")
-				}
-				return "", nil, 0, 0, 0, "", resourceErr
+			resource, ok := resolvedByID[strings.TrimSpace(resourceID)]
+			if !ok {
+				return "", nil, 0, 0, 0, "", BadAuthRequest("源画布引用了不存在或无权访问的资源")
 			}
-			resList = append(resList, *resource)
+			resList = append(resList, resource)
 		}
 	}
 	firstImageID := ""
@@ -275,33 +276,77 @@ func (s *Service) discoverStandaloneCover(resourceID string) (*model.Resource, e
 	return resource, nil
 }
 
-func (s *Service) discoverSourceResource(project *model.CanvasProject, resourceID string) (*model.Resource, error) {
-	if project == nil {
-		return nil, gorm.ErrRecordNotFound
+func (s *Service) discoverSourceResources(project *model.CanvasProject, resourceIDs []string) (map[string]model.Resource, error) {
+	resolved := make(map[string]model.Resource, len(resourceIDs))
+	if project == nil || len(resourceIDs) == 0 {
+		return resolved, nil
 	}
-	resourceID = strings.TrimSpace(resourceID)
-	resource, err := s.repo.ResourceForUser(project.UserID, resourceID)
-	if err == nil {
-		return resource, nil
+	unique := make([]string, 0, len(resourceIDs))
+	seen := make(map[string]struct{}, len(resourceIDs))
+	for _, rawID := range resourceIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+	if len(unique) == 0 {
+		return resolved, nil
 	}
-	published, err := s.repo.PublishedOfficialResource(resourceID)
+	owned, err := s.repo.ResourcesForUserIDs(project.UserID, unique)
 	if err != nil {
 		return nil, err
 	}
-	if published {
-		return s.repo.Resource(resourceID)
+	for _, res := range owned {
+		resolved[res.ID] = res
 	}
-	retained, err := s.repo.RetainedCanvasOfficialResource(project.UserID, project.ID, resourceID)
+	nonOwned := make([]string, 0, len(unique))
+	for _, id := range unique {
+		if _, ok := resolved[id]; !ok {
+			nonOwned = append(nonOwned, id)
+		}
+	}
+	if len(nonOwned) == 0 {
+		return resolved, nil
+	}
+	publishedMap, err := s.repo.PublishedOfficialResourceIDs(nonOwned)
 	if err != nil {
 		return nil, err
 	}
-	if retained {
-		return s.repo.Resource(resourceID)
+	unresolved := make([]string, 0, len(nonOwned))
+	allowedOfficial := make([]string, 0, len(nonOwned))
+	for _, id := range nonOwned {
+		if publishedMap[id] {
+			allowedOfficial = append(allowedOfficial, id)
+		} else {
+			unresolved = append(unresolved, id)
+		}
 	}
-	return nil, gorm.ErrRecordNotFound
+	if len(unresolved) > 0 {
+		retainedMap, err := s.repo.RetainedCanvasOfficialResourceIDsFromPayload(project.PayloadJSON, unresolved)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range unresolved {
+			if retainedMap[id] {
+				allowedOfficial = append(allowedOfficial, id)
+			}
+		}
+	}
+	if len(allowedOfficial) > 0 {
+		officialRes, err := s.repo.ResourcesByIDs(allowedOfficial)
+		if err != nil {
+			return nil, err
+		}
+		for _, res := range officialRes {
+			resolved[res.ID] = res
+		}
+	}
+	return resolved, nil
 }
 
 func (s *Service) ListPublicDiscoverCanvases(userID string, page int, pageSize int, filter DiscoverCanvasFilter) (DiscoverCanvasPage, error) {

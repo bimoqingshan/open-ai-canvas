@@ -116,7 +116,7 @@ function ConversationHistory({ userId, onNavigate }: { userId: string; onNavigat
                                     else onNavigate();
                                 }}
                             >
-                                <span className="workspace-history-thumb" role="img" aria-label={t(`create.mode.${item.mode}`)}>
+                                <span className="workspace-history-thumb" role="img" aria-label={t(`nav.sidebar.mode.${item.mode}`)}>
                                     <Icon aria-hidden />
                                 </span>
                                 <span className="workspace-history-title">{item.title || t("nav.sidebar.newConversation")}</span>
@@ -196,9 +196,9 @@ function CanvasHistory({ userId, onNavigate }: { userId: string; onNavigate: () 
                 <ul className="workspace-history-list">
                     {projects.slice(0, visibleCount).map((project) => (
                         <li key={project.id}>
-                            <Link to={`/canvas/${project.id}`} className="workspace-history-item" title={project.title || t("create.recent.untitledCanvas")} onClick={onNavigate} onPointerEnter={preload} onFocus={preload}>
+                            <Link to={`/canvas/${project.id}`} className="workspace-history-item" title={project.title || t("nav.sidebar.untitledCanvas")} onClick={onNavigate} onPointerEnter={preload} onFocus={preload}>
                                 <CanvasThumbnail project={project} />
-                                <span className="workspace-history-title">{project.title || t("create.recent.untitledCanvas")}</span>
+                                <span className="workspace-history-title">{project.title || t("nav.sidebar.untitledCanvas")}</span>
                             </Link>
                         </li>
                     ))}

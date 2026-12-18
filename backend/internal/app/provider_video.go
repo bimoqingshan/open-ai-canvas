@@ -8,12 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"mime/multipart"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/protocol"
 )
+
+func escapeProviderTaskIDPathSegment(id string) string {
+	return url.PathEscape(strings.TrimSpace(id))
+}
 
 func validateResolvedVideoCapability(input *canvasGenerationInput) error {
 	profile := input.Config.CapabilityConfig
@@ -127,7 +132,7 @@ func runVideoTaskWithPolicy(ctx context.Context, input canvasGenerationInput, ov
 	}
 	return runVideoPollLoop(ctx, id, pollPolicy, func(ctx context.Context) (videoPollOutcome, error) {
 		var state map[string]interface{}
-		if err := getJSON(ctx, input.Config, "/videos/"+id, &state); err != nil {
+		if err := getJSON(withProviderRequestKind(ctx, "poll"), input.Config, "/videos/"+escapeProviderTaskIDPathSegment(id), &state); err != nil {
 			return videoPollOutcome{}, err
 		}
 		if data, ok := state["data"].(map[string]interface{}); ok {
@@ -155,10 +160,10 @@ func runVideoTaskWithPolicy(ctx context.Context, input canvasGenerationInput, ov
 			}
 			result, err := downloadVideoOutcome(ctx, id, pollPolicy,
 				func(ctx context.Context) (string, int64, string, error) {
-					return getBinaryToFile(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+id+"/content")
+					return getBinaryToFile(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+escapeProviderTaskIDPathSegment(id)+"/content")
 				},
 				func(ctx context.Context) ([]byte, string, error) {
-					return getBinary(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+id+"/content")
+					return getBinary(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+escapeProviderTaskIDPathSegment(id)+"/content")
 				},
 			)
 			if err != nil {
@@ -256,7 +261,7 @@ func runSeedanceVideosTask(ctx context.Context, input canvasGenerationInput, pol
 	}
 	return runVideoPollLoop(ctx, id, pollPolicy, func(ctx context.Context) (videoPollOutcome, error) {
 		var state map[string]interface{}
-		if err := getJSON(ctx, input.Config, "/videos/"+id, &state); err != nil {
+		if err := getJSON(withProviderRequestKind(ctx, "poll"), input.Config, "/videos/"+escapeProviderTaskIDPathSegment(id), &state); err != nil {
 			return videoPollOutcome{}, err
 		}
 		if data, ok := state["data"].(map[string]interface{}); ok {
@@ -281,10 +286,10 @@ func runSeedanceVideosTask(ctx context.Context, input canvasGenerationInput, pol
 			}
 			result, err := downloadVideoOutcome(ctx, id, pollPolicy,
 				func(ctx context.Context) (string, int64, string, error) {
-					return getBinaryToFile(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+id+"/content")
+					return getBinaryToFile(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+escapeProviderTaskIDPathSegment(id)+"/content")
 				},
 				func(ctx context.Context) ([]byte, string, error) {
-					return getBinary(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+id+"/content")
+					return getBinary(withProviderRequestKind(ctx, "download"), input.Config, "/videos/"+escapeProviderTaskIDPathSegment(id)+"/content")
 				},
 			)
 			if err != nil {
@@ -356,7 +361,7 @@ func runSeedanceAgentPlanVideoTask(ctx context.Context, input canvasGenerationIn
 	}
 	return runVideoPollLoop(ctx, id, pollPolicy, func(ctx context.Context) (videoPollOutcome, error) {
 		var state map[string]interface{}
-		if err := getJSON(ctx, input.Config, "/contents/generations/tasks/"+id, &state); err != nil {
+		if err := getJSON(withProviderRequestKind(ctx, "poll"), input.Config, "/contents/generations/tasks/"+escapeProviderTaskIDPathSegment(id), &state); err != nil {
 			return videoPollOutcome{}, err
 		}
 		if data, ok := state["data"].(map[string]interface{}); ok {

@@ -66,6 +66,15 @@ export const frFR: Messages = {
             learning: "Espace d’apprentissage",
             communityWorks: "Créations de la communauté",
             challenges: "Défis",
+            newProject: "Nouveau projet",
+            contactUs: "Nous contacter",
+            untitledCanvas: "Canevas sans titre",
+            mode: {
+                text: "Texte",
+                image: "Image",
+                video: "Vidéo",
+                audio: "Audio",
+            },
         },
         collapsed: {
             home: "Créer",

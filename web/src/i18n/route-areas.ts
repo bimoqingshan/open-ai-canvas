@@ -3,7 +3,7 @@ import { workspacePagePath } from "@/lib/workspace-routes";
 
 const CANVAS_AREAS: readonly LazyI18nArea[] = ["canvasPage", "canvasA", "canvasB", "canvasC", "library"];
 const PROJECT_AREAS: readonly LazyI18nArea[] = ["drama", "library", "canvasPage", "canvasA", "canvasB", "canvasC"];
-const SETTINGS_AREAS: readonly LazyI18nArea[] = ["library", "personalAppearance", "personalAvatar"];
+const SETTINGS_AREAS: readonly LazyI18nArea[] = ["library", "accountSettings", "personalAppearance", "personalAvatar"];
 const ECOMMERCE_AREAS: readonly LazyI18nArea[] = ["ecommerce", "library"];
 const HOME_AREAS: readonly LazyI18nArea[] = ["create"];
 const CREATE_AREAS: readonly LazyI18nArea[] = ["create", "library", "canvasB"];

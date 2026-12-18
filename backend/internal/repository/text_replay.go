@@ -71,12 +71,24 @@ func (r *Repository) AppendTaskTextDelta(userID string, taskID string, content s
 }
 
 func (r *Repository) TaskTextDeltas(userID string, taskID string, after int64, limit int) ([]model.TaskTextDelta, error) {
+	items, _, err := r.TaskTextDeltasPage(userID, taskID, after, limit)
+	return items, err
+}
+
+func (r *Repository) TaskTextDeltasPage(userID string, taskID string, after int64, limit int) ([]model.TaskTextDelta, bool, error) {
 	var items []model.TaskTextDelta
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	err := r.db.Where("user_id = ? AND task_id = ? AND sequence > ?", userID, taskID, after).Order("sequence asc").Limit(limit).Find(&items).Error
-	return items, err
+	err := r.db.Where("user_id = ? AND task_id = ? AND sequence > ?", userID, taskID, after).Order("sequence asc").Limit(limit + 1).Find(&items).Error
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	return items, hasMore, nil
 }
 
 func (r *Repository) CompactTaskTextDeltas(taskID string, expiresAt time.Time, keepDraft bool) error {

@@ -181,6 +181,9 @@ func (s *Service) CloseContext(ctx context.Context) error {
 	if err := s.StopCloudAgentRunners(ctx); err != nil {
 		errs = append(errs, err)
 	}
+	if err := s.closeTaskCancelHubContext(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	agentruntime.StopRunDirectorySweepers()
 	if err := waitCloseStep(ctx, s.closePlaybackTranscodes); err != nil {
 		errs = append(errs, err)

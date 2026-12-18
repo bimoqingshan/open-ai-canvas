@@ -3122,3 +3122,22 @@ html:not(.dark) .creation-home .creation-user-message-copy-wrap {
     display: block !important;
     margin-top: 8px !important;
 }
+
+@media (max-width: 680px) {
+    .creation-thread-stage,
+    .creation-thread-composer {
+        width: calc(100% - 28px);
+    }
+}
+
+.creation-history-drawer .creation-history-row button.creation-history-more:is(:hover, .is-open) {
+    background: var(--user-surface-hover) !important;
+    color: var(--user-ink) !important;
+}
+
+/* antd v6 把 ant-dropdown-menu-item-icon 直接加在 svg 上，旧版是外层 span，两种都要命中。 */
+.creation-history-menu-overlay :is(.ant-dropdown-menu-item-icon svg, svg.ant-dropdown-menu-item-icon) {
+    display: block;
+    width: 14px;
+    height: 14px;
+}

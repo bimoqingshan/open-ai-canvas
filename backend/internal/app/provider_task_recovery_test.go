@@ -400,3 +400,47 @@ func TestAdminBatchQueryFailedVideoTasksCapsIDsAndHonorsCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminRecoverVideoByURLDoesNotSettleBillingWhenQuotaRejected(t *testing.T) {
+	svc, db := newMediaRecoveryTestService(t)
+	user := &model.User{ID: "quota-user", Username: "quota-user", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: user.ID, AvailableMicrocredits: 0, ReservedMicrocredits: 200_000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	order := model.BillingOrder{
+		ID: "ord-quota", UserID: user.ID, TaskID: "task-quota", IdempotencyKey: "k-quota",
+		Capability: "video", BillingMode: "fixed_request", Status: model.BillingStatusReserved,
+		AmountMicrocredits: 200_000, ReservedAmountMicrocredits: 200_000,
+	}
+	task := model.Task{
+		ID: "task-quota", UserID: user.ID, Type: "canvas_video", Status: model.TaskStatusFailed,
+		BillingOrderID: order.ID, ProviderRequestID: "prov-quota",
+	}
+	for _, rec := range []any{&order, &task} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resultJSON := []byte(`{"mode":"video","video":{"url":"/api/resources/res-1/file"}}`)
+	err := svc.saveTaskCompletionWithinStorageQuotaWithHook(&task, resultJSON, nil, false, func(txRepo *repository.Repository) error {
+		if err := svc.settleRecoveredBillingTx(txRepo, &task, "prov-quota", false, 0); err != nil {
+			return err
+		}
+		return errors.New("simulated post-settlement tx failure")
+	})
+	if err == nil {
+		t.Fatal("expected transactional failure")
+	}
+	storedOrder, err := svc.repo.BillingOrder(order.ID)
+	if err != nil || storedOrder.Status != model.BillingStatusReserved {
+		t.Fatalf("order status = %v, want reserved (billing settlement must roll back with completion tx)", storedOrder.Status)
+	}
+	storedTask, err := svc.repo.Task(task.ID)
+	if err != nil || storedTask.Status != model.TaskStatusFailed {
+		t.Fatalf("task status = %v, want failed", storedTask.Status)
+	}
+}

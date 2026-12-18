@@ -70,7 +70,7 @@ export default defineConfig({
                         },
                         {
                             name: "vendor-icons",
-                            test: /node_modules[\\/](?:lucide-react|@ant-design[\\/]icons)[\\/]/,
+                            test: /node_modules[\\/]lucide-react[\\/]/,
                             priority: 20,
                             entriesAware: true,
                             entriesAwareMergeThreshold: 16 * 1024,
@@ -98,7 +98,7 @@ export default defineConfig({
                         },
                         {
                             name: "vendor-antd",
-                            test: (id) => /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/.test(id) && !/(?:antd(?:[\\/](?:es|lib))?|dayjs)[\\/]locale[\\/]/.test(id),
+                            test: (id) => /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/.test(id) && !/(?:antd(?:[\\/](?:es|lib))?|dayjs)[\\/]locale[\\/](?!en_US\b)/.test(id),
                             priority: 10,
                         },
                     ],

@@ -577,7 +577,7 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
     const footerNavigation = footer.map((item) => (
         <NavItem
             key={item.id}
-            item={item.id === "contact-us" && item.title === "联系我们" ? { ...item, title: t("create.home.contactUs") } : item}
+            item={item.id === "contact-us" && item.title === "联系我们" ? { ...item, title: t("nav.sidebar.contactUs") } : item}
             activeId={activeId}
             onSelect={onNavigate}
             onOpenSearch={onOpenSearch}
@@ -615,11 +615,11 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
         <div className={cn("app-workspace-sidebar-nav flex h-full shrink-0 flex-col", collapsed && "is-collapsed")}>
             <WorkspaceSwitcher collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} onExpand={onExpand} onCollapse={onCollapse} />
             {!teamId && features.shortDramaEnabled ? (
-                <Link to="/projects/new" onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("create.home.newProject")} title={collapsed ? t("create.home.newProject") : undefined}>
+                <Link to="/projects/new" onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("nav.sidebar.newProject")} title={collapsed ? t("nav.sidebar.newProject") : undefined}>
                     <span className="app-workspace-sidebar-create-icon" aria-hidden>
                         <Plus />
                     </span>
-                    {!collapsed ? <span>{t("create.home.newProject")}</span> : null}
+                    {!collapsed ? <span>{t("nav.sidebar.newProject")}</span> : null}
                 </Link>
             ) : teamId ? (
                 <Link to={`${base}/canvas`} onClick={onNavigate} className={cn("app-workspace-sidebar-create", collapsed && "is-collapsed")} aria-label={t("nav.sidebar.canvas")} title={collapsed ? t("nav.sidebar.canvas") : undefined}>

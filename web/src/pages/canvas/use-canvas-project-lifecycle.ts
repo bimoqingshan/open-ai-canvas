@@ -534,8 +534,8 @@ export function useCanvasProjectLifecycle({
         () =>
             subscribeAgentCanvasRefresh((project, previous, source) => {
                 if (!projectLoaded || project.id !== projectId) return;
-                if (historyPausedRef.current) {
-                    // 拖拽/框选/缩放等历史暂停期间暂存远端同步或 Agent 刷新（保留最早基线），松手后再与本地编辑 rebase。
+                if (historyPausedRef.current || syncingRemoteTokenRef.current !== 0) {
+                    // 拖拽/框选/缩放或异步远端同步期间暂存远端同步或 Agent 刷新（保留最早基线），完成后再与本地编辑 rebase。
                     pendingRemoteSyncRef.current = {
                         project,
                         previous: pendingRemoteSyncRef.current?.previous ?? previous,

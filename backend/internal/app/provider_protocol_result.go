@@ -400,6 +400,33 @@ func protocolMediaBytesOnce(ctx context.Context, config providerConfig, referenc
 	return data, normalizedMediaMimeType(mimeType, data), err
 }
 
+// protocolInputMediaBytes 读取用户输入参考媒体字节：仅解码已水合的 DataURL，或严格按用户公开媒体边界拉取绝对 HTTP(S) URL，
+// 绝不基于渠道 BaseURL 解析相对路径，也不附带系统渠道凭证或代理配置。
+func protocolInputMediaBytes(ctx context.Context, reference protocol.MediaReference) ([]byte, string, error) {
+	if strings.TrimSpace(reference.DataURL) != "" {
+		mimeType, data, err := decodeProviderDataURL(reference.DataURL)
+		return data, mimeType, err
+	}
+	value, err := validateUserInputMediaURLSyntax(reference.URL)
+	if err != nil {
+		return nil, "", err
+	}
+	data, mimeType, err := getUserMediaBinary(ctx, value)
+	return data, normalizedMediaMimeType(mimeType, data), err
+}
+
+func validateUserInputMediaURLSyntax(rawURL string) (string, error) {
+	value := strings.TrimSpace(rawURL)
+	if value == "" {
+		return "", errors.New("参考媒体地址为空")
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("参考媒体地址只支持完整的 HTTP 或 HTTPS URL")
+	}
+	return parsed.String(), nil
+}
+
 func protocolMediaToTempFileOnce(ctx context.Context, config providerConfig, reference protocol.MediaReference) (string, int64, string, error) {
 	value := strings.TrimSpace(reference.URL)
 	if value == "" {

@@ -14,11 +14,21 @@ type textReplayCacheKey struct {
 	after          int64
 }
 
+type analyticsCacheKey struct {
+	fromUnix   int64
+	toUnix     int64
+	userID     string
+	model      string
+	channelID  string
+	capability string
+}
+
 func (s *Service) initReadCaches() {
 	s.readCachesOnce.Do(func() {
 		s.concurrencyReadCache = platform.NewBoundedReadCache[string, platform.RuntimeTaskPolicy](1, 1024, 1, 2*time.Second)
 		s.textReplayReadCache = platform.NewBoundedReadCache[textReplayCacheKey, *TextReplayResult](256, 8<<20, 8, 750*time.Millisecond)
 		s.routeVersionReadCache = platform.NewBoundedReadCache[string, int64](1, 1024, 1, 250*time.Millisecond)
+		s.analyticsReadCache = platform.NewBoundedReadCache[analyticsCacheKey, *AnalyticsOverview](32, 16<<20, 4, 20*time.Second)
 	})
 }
 

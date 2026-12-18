@@ -8,17 +8,20 @@ import (
 )
 
 const (
-	storageUsageCacheTTL        = 20 * time.Second
-	storageUsageCacheMaxEntries = 4096
+	storageUsageCacheTTL          = 20 * time.Second
+	storageUsageNearLimitCacheTTL = 4 * time.Second
+	storageUsageCacheMaxEntries   = 4096
 )
 
 type cachedTaskStorageEntry struct {
 	usage     repository.UserStorageUsage
+	scannedAt time.Time
 	expiresAt time.Time
 }
 
 type cachedStructuredStorageEntry struct {
 	usage     repository.UserStorageUsage
+	scannedAt time.Time
 	expiresAt time.Time
 }
 
@@ -33,19 +36,24 @@ type userStorageUsageCache struct {
 }
 
 func (c *userStorageUsageCache) getTask(userID string, now time.Time) (repository.UserStorageUsage, bool) {
+	usage, _, ok := c.getTaskWithMeta(userID, now)
+	return usage, ok
+}
+
+func (c *userStorageUsageCache) getTaskWithMeta(userID string, now time.Time) (repository.UserStorageUsage, time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.task == nil {
-		return repository.UserStorageUsage{}, false
+		return repository.UserStorageUsage{}, time.Time{}, false
 	}
 	entry, ok := c.task[userID]
 	if !ok || now.After(entry.expiresAt) {
 		if ok {
 			delete(c.task, userID)
 		}
-		return repository.UserStorageUsage{}, false
+		return repository.UserStorageUsage{}, time.Time{}, false
 	}
-	return entry.usage, true
+	return entry.usage, entry.scannedAt, true
 }
 
 func (c *userStorageUsageCache) setTask(userID string, usage repository.UserStorageUsage, now time.Time) {
@@ -68,7 +76,7 @@ func (c *userStorageUsageCache) setTask(userID string, usage repository.UserStor
 			delete(c.task, k)
 		}
 	}
-	c.task[userID] = cachedTaskStorageEntry{usage: usage, expiresAt: now.Add(storageUsageCacheTTL)}
+	c.task[userID] = cachedTaskStorageEntry{usage: usage, scannedAt: now, expiresAt: now.Add(storageUsageCacheTTL)}
 }
 
 func (c *userStorageUsageCache) bumpTask(userID string, taskCountDelta, apiCallCountDelta, taskBytesDelta int64) {
@@ -101,19 +109,24 @@ func (c *userStorageUsageCache) bumpTask(userID string, taskCountDelta, apiCallC
 }
 
 func (c *userStorageUsageCache) getStructured(userID string, now time.Time) (repository.UserStorageUsage, bool) {
+	usage, _, ok := c.getStructuredWithMeta(userID, now)
+	return usage, ok
+}
+
+func (c *userStorageUsageCache) getStructuredWithMeta(userID string, now time.Time) (repository.UserStorageUsage, time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.structured == nil {
-		return repository.UserStorageUsage{}, false
+		return repository.UserStorageUsage{}, time.Time{}, false
 	}
 	entry, ok := c.structured[userID]
 	if !ok || now.After(entry.expiresAt) {
 		if ok {
 			delete(c.structured, userID)
 		}
-		return repository.UserStorageUsage{}, false
+		return repository.UserStorageUsage{}, time.Time{}, false
 	}
-	return entry.usage, true
+	return entry.usage, entry.scannedAt, true
 }
 
 func (c *userStorageUsageCache) setStructured(userID string, usage repository.UserStorageUsage, now time.Time) {
@@ -136,7 +149,7 @@ func (c *userStorageUsageCache) setStructured(userID string, usage repository.Us
 			delete(c.structured, k)
 		}
 	}
-	c.structured[userID] = cachedStructuredStorageEntry{usage: usage, expiresAt: now.Add(storageUsageCacheTTL)}
+	c.structured[userID] = cachedStructuredStorageEntry{usage: usage, scannedAt: now, expiresAt: now.Add(storageUsageCacheTTL)}
 }
 
 func (c *userStorageUsageCache) bumpStructured(userID, kind string, countDelta, bytesDelta int64) {
@@ -192,10 +205,16 @@ func (s *Service) cachedTaskStorageUsage(repo *repository.Repository, userID str
 	taskBytesLimit := gigabytes(policy.TaskDataGB)
 	positiveBytes := max(incomingBytes, int64(0))
 	if s != nil && policy.TaskCount >= 20 && policy.APICallLogCount >= 20 && taskBytesLimit > 0 && positiveBytes < taskBytesLimit/10 {
-		if usage, ok := s.storageUsageCache.getTask(userID, now); ok {
-			safeCount := (usage.TaskCount+1)*100 < policy.TaskCount*85 && (usage.APICallCount+1)*100 < policy.APICallLogCount*85
-			safeBytes := (usage.TaskBytes+positiveBytes)*100 < taskBytesLimit*85
-			if safeCount && safeBytes {
+		if usage, scannedAt, ok := s.storageUsageCache.getTaskWithMeta(userID, now); ok {
+			below85 := (usage.TaskCount+1)*100 < policy.TaskCount*85 &&
+				(usage.APICallCount+1)*100 < policy.APICallLogCount*85 &&
+				(usage.TaskBytes+positiveBytes)*100 < taskBytesLimit*85
+			nearLimitFresh := positiveBytes < taskBytesLimit/20 &&
+				now.Sub(scannedAt) < storageUsageNearLimitCacheTTL &&
+				(usage.TaskCount+1)*100 < policy.TaskCount*98 &&
+				(usage.APICallCount+1)*100 < policy.APICallLogCount*98 &&
+				(usage.TaskBytes+positiveBytes)*100 < taskBytesLimit*98
+			if below85 || nearLimitFresh {
 				return usage, nil
 			}
 		}
@@ -229,10 +248,16 @@ func (s *Service) cachedStructuredStorageUsageWithPopulate(repo *repository.Repo
 	structuredLimit := megabytes(policy.StructuredDataMB)
 	positiveDelta := max(deltaBytes, int64(0))
 	if s != nil && policy.AssetCount >= 20 && policy.CanvasCount >= 20 && policy.StructuredDataMB >= 10 && structuredLimit > 0 && positiveDelta < structuredLimit/10 {
-		if usage, ok := s.storageUsageCache.getStructured(userID, now); ok {
-			safeCount := (usage.AssetCount+1)*100 < policy.AssetCount*85 && (usage.CanvasCount+1)*100 < policy.CanvasCount*85
-			safeBytes := (structuredBytes(usage)+positiveDelta)*100 < structuredLimit*85
-			if safeCount && safeBytes {
+		if usage, scannedAt, ok := s.storageUsageCache.getStructuredWithMeta(userID, now); ok {
+			below85 := (usage.AssetCount+1)*100 < policy.AssetCount*85 &&
+				(usage.CanvasCount+1)*100 < policy.CanvasCount*85 &&
+				(structuredBytes(usage)+positiveDelta)*100 < structuredLimit*85
+			nearLimitFresh := positiveDelta < structuredLimit/20 &&
+				now.Sub(scannedAt) < storageUsageNearLimitCacheTTL &&
+				(usage.AssetCount+1)*100 < policy.AssetCount*98 &&
+				(usage.CanvasCount+1)*100 < policy.CanvasCount*98 &&
+				(structuredBytes(usage)+positiveDelta)*100 < structuredLimit*98
+			if below85 || nearLimitFresh {
 				return usage, true, nil
 			}
 		}

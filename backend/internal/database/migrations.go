@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 144
+const CurrentSchemaVersion int64 = 146
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -603,6 +603,8 @@ var upstreamSchemaMigrations = []migration{
 	{version: 142, name: "query_performance_indexes_v3_and_ledger_account_backfill", checksum: "sha256:query-performance-indexes-v3-ledger-account-backfill-v142-20261218", apply: migrateV142InTx, applyPreTx: migrateV142IndexesConcurrent},
 	{version: 143, name: "canvas_project_summary_and_shot_artifact_selected_index", checksum: "sha256:canvas-project-summary-and-shot-artifact-selected-v143-20261218", apply: migrateV143InTx, applyPreTx: migrateV143IndexesConcurrent},
 	{version: 144, name: "canvas_transfer_summary_json", checksum: "sha256:canvas-transfer-summary-json-v144-20261218", apply: migrateV144InTx},
+	{version: 145, name: "canvas_edge_count_and_legacy_backfills", checksum: "sha256:canvas-edge-count-and-legacy-backfills-v145-20261218", apply: migrateV145InTx},
+	{version: 146, name: "performance_hot_path_partial_indexes", checksum: "sha256:performance-hot-path-partial-indexes-v146-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV146IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -938,6 +940,154 @@ func migrateV144InTx(tx *gorm.DB) error {
 	}
 
 	return nil
+}
+
+func migrateV145InTx(tx *gorm.DB) error {
+	baseTx := tx.Session(&gorm.Session{NewDB: true})
+	if baseTx.Migrator().HasTable(&model.CanvasProject{}) {
+		if !baseTx.Migrator().HasColumn(&model.CanvasProject{}, "edge_count") {
+			if err := baseTx.Migrator().AddColumn(&model.CanvasProject{}, "EdgeCount"); err != nil {
+				return err
+			}
+		}
+		const batchSize = 100
+		lastID := ""
+		for {
+			var rows []struct {
+				ID          string
+				PayloadJSON string
+			}
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).
+				Model(&model.CanvasProject{}).
+				Select("id", "payload_json").
+				Where("id > ? AND edge_count = 0 AND (payload_json LIKE ? OR payload_json LIKE ?)", lastID, `%"connections"%`, `%"edges"%`).
+				Order("id ASC").
+				Limit(batchSize).
+				Scan(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				_, edgeCount, _ := model.ComputeCanvasProjectSummaryWithEdges(row.PayloadJSON)
+				if edgeCount > 0 {
+					if err := baseTx.Session(&gorm.Session{NewDB: true}).
+						Model(&model.CanvasProject{}).
+						Where("id = ?", row.ID).
+						Update("edge_count", edgeCount).Error; err != nil {
+						return err
+					}
+				}
+				lastID = row.ID
+			}
+			if len(rows) < batchSize {
+				break
+			}
+		}
+	}
+
+	if hasAllColumns(baseTx, &model.Task{}, "id", "type", "workbench_kind", "input_json") {
+		const batchSize = 200
+		lastID := ""
+		for {
+			var rows []struct {
+				ID        string
+				Type      string
+				InputJSON string
+			}
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).
+				Model(&model.Task{}).
+				Select("id", "type", "input_json").
+				Where("id > ? AND (workbench_kind = '' OR workbench_kind IS NULL) AND type IN ('canvas_image', 'canvas_video') AND input_json LIKE ? AND input_json LIKE ?", lastID, `%"workbench"%`, `%"workbenchKind"%`).
+				Order("id ASC").
+				Limit(batchSize).
+				Scan(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				var payload struct {
+					Metadata struct {
+						Source        string `json:"source"`
+						WorkbenchKind string `json:"workbenchKind"`
+					} `json:"metadata"`
+				}
+				if json.Unmarshal([]byte(row.InputJSON), &payload) == nil && payload.Metadata.Source == "workbench" {
+					kind := strings.TrimSpace(payload.Metadata.WorkbenchKind)
+					if (kind == "image" || kind == "video") && row.Type == "canvas_"+kind {
+						if err := baseTx.Session(&gorm.Session{NewDB: true}).
+							Model(&model.Task{}).
+							Where("id = ?", row.ID).
+							Update("workbench_kind", kind).Error; err != nil {
+							return err
+						}
+					}
+				}
+				lastID = row.ID
+			}
+			if len(rows) < batchSize {
+				break
+			}
+		}
+	}
+
+	if hasAllColumns(baseTx, &model.CloudAgentExecution{}, "id", "conversation_id") {
+		if err := baseTx.Exec(`UPDATE cloud_agent_executions SET conversation_id = id WHERE COALESCE(conversation_id, '') = ''`).Error; err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func migrateV146IndexesConcurrent(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.DramaProduction{}, "status", "updated_at", "project_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaProduction{}, "idx_drama_productions_running", "ON drama_productions (updated_at ASC, project_id) WHERE status = 'running'"})
+	}
+	if hasAllColumns(db, &model.DramaJob{}, "project_id", "status", "run_while_paused", "kind") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaJob{}, "idx_drama_jobs_active_dispatch", "ON drama_jobs (project_id) WHERE status = 'running' OR (status = 'queued' AND (run_while_paused = true OR kind IN ('compose', 'render')))"})
+	}
+	if hasAllColumns(db, &model.OfficialAsset{}, "status", "deleted_at", "character_snapshot_json") {
+		specs = append(specs, concurrentIndexSpec{&model.OfficialAsset{}, "idx_official_assets_char_snapshot", "ON official_assets (status) WHERE deleted_at IS NULL AND character_snapshot_json <> ''"})
+	}
+	if hasAllColumns(db, &model.CloudAgentExecution{}, "user_id", "conversation_id", "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_user_conv_created", "ON cloud_agent_executions (user_id, conversation_id, created_at DESC, id DESC)"})
+	}
+	if hasAllColumns(db, &model.CloudAgentExecution{}, "user_id", "canvas_id", "conversation_id") {
+		specs = append(specs, concurrentIndexSpec{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_user_canvas_conv", "ON cloud_agent_executions (user_id, canvas_id, conversation_id)"})
+	}
+	if hasAllColumns(db, &model.CloudAgentExecution{}, "user_id", "history_compacted", "cleanup_pending", "status", "updated_at", "id") {
+		specs = append(specs,
+			concurrentIndexSpec{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_compact_user", "ON cloud_agent_executions (user_id, updated_at ASC, id ASC) WHERE history_compacted = false AND cleanup_pending = false AND status IN ('completed', 'failed', 'cancelled', 'rejected')"},
+			concurrentIndexSpec{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_compact_global", "ON cloud_agent_executions (updated_at ASC, id ASC) WHERE history_compacted = false AND cleanup_pending = false AND status IN ('completed', 'failed', 'cancelled', 'rejected')"},
+		)
+	}
+	if hasAllColumns(db, &model.DramaCast{}, "image_resource_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaCast{}, "idx_drama_casts_image_resource", "ON drama_casts (image_resource_id) WHERE image_resource_id <> ''"})
+	}
+	if hasAllColumns(db, &model.DramaCast{}, "voice_sample_resource_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaCast{}, "idx_drama_casts_voice_sample_resource", "ON drama_casts (voice_sample_resource_id) WHERE voice_sample_resource_id <> ''"})
+	}
+	if hasAllColumns(db, &model.DramaSegment{}, "video_resource_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaSegment{}, "idx_drama_segments_video_resource", "ON drama_segments (video_resource_id) WHERE video_resource_id <> ''"})
+	}
+	if hasAllColumns(db, &model.DramaSegment{}, "tail_frame_resource_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaSegment{}, "idx_drama_segments_tail_frame_resource", "ON drama_segments (tail_frame_resource_id) WHERE tail_frame_resource_id <> ''"})
+	}
+	if hasAllColumns(db, &model.DramaEpisode{}, "final_resource_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaEpisode{}, "idx_drama_episodes_final_resource", "ON drama_episodes (final_resource_id) WHERE final_resource_id <> ''"})
+	}
+	if hasAllColumns(db, &model.DramaTake{}, "resource_id") {
+		specs = append(specs, concurrentIndexSpec{&model.DramaTake{}, "idx_drama_takes_resource", "ON drama_takes (resource_id) WHERE resource_id <> ''"})
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, specs)
 }
 
 type concurrentIndexSpec struct {

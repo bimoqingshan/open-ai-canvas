@@ -36,6 +36,10 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 			assetIDs = append(assetIDs, id)
 		}
 	}
+	unlock := s.lockStorageKeys(storageLockKeyAnnouncement, storageLockKeyAppearance, storageLockUserKey(userID))
+	defer unlock()
+	defer s.storageUsageCache.invalidate(userID)
+
 	assetRecords, err := s.repo.AssetsForUserIDs(userID, assetIDs)
 	if err != nil {
 		return err
@@ -232,6 +236,32 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 			}
 			ownedIDs = deletableOwnedIDs
 		}
+		if len(ownedIDs) > 0 {
+			ownedRemainingSet := make(map[string]struct{}, len(ownedIDs))
+			for _, resourceID := range ownedIDs {
+				ownedRemainingSet[resourceID] = struct{}{}
+			}
+			announcementRefs, announcementErr := s.repo.AnnouncementResourceReferences(ownedIDs)
+			if announcementErr != nil {
+				return announcementErr
+			}
+			for _, reference := range announcementRefs {
+				usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
+			}
+			for _, references := range s.appearanceResourceReferences(ownedIDs) {
+				for _, reference := range references {
+					usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
+				}
+			}
+			for _, reference := range snapshot.Direct {
+				if _, ok := ownedRemainingSet[reference.ResourceID]; !ok {
+					continue
+				}
+				if reference.Kind == "工作台工具图标" || reference.Kind == "工作台工具封面" {
+					usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
+				}
+			}
+		}
 	}
 	if message := resourceOccupiedMessage(usages); message != "" {
 		if team {
@@ -277,6 +307,9 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		}
 		if errors.Is(err, repository.ErrLinghuaResourceReferenced) {
 			return BadAuthRequest("素材正在被社区作品或活动海报引用，暂不能删除")
+		}
+		if errors.Is(err, repository.ErrSiteResourceReferenced) {
+			return BadAuthRequest("素材正在被系统公告、工作台或外观配置引用，暂不能删除")
 		}
 		if errors.Is(err, repository.ErrAdminResourceStillReferenced) {
 			return BadAuthRequest("素材仍被上游调用日志引用，暂不能删除")

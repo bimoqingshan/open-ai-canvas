@@ -88,6 +88,26 @@ func TestZhiFuFMProviderCreateOrderAndVerifyNotification(t *testing.T) {
 		t.Fatal("expected VerifyNotification to reject paid notification missing platformOrderNo")
 	}
 
+	// Non-paid state must be rejected rather than closing orders or polluting idempotency.
+	unpaidSign := md5Hex("0" + merchantNum + orderNo + amount + secretKey)
+	unpaidForm := "merchantNum=" + merchantNum + "&orderNo=" + orderNo + "&amount=" + amount + "&state=0&sign=" + unpaidSign
+	if _, err := provider.VerifyNotification(context.Background(), config, nil, []byte(unpaidForm)); err == nil {
+		t.Fatal("expected VerifyNotification to reject non-paid state")
+	}
+
+	// Duplicate query/form parameter must be rejected.
+	dupForm := notifyForm + "&amount=1.00"
+	if _, err := provider.VerifyNotification(context.Background(), config, nil, []byte(dupForm)); err == nil {
+		t.Fatal("expected VerifyNotification to reject duplicate parameters")
+	}
+
+	// Zero/negative amount must be rejected.
+	zeroSign := md5Hex(state + merchantNum + orderNo + "0.00" + secretKey)
+	zeroForm := "merchantNum=" + merchantNum + "&orderNo=" + orderNo + "&amount=0.00&state=1&platformOrderNo=ZFM0&sign=" + zeroSign
+	if _, err := provider.VerifyNotification(context.Background(), config, nil, []byte(zeroForm)); err == nil {
+		t.Fatal("expected VerifyNotification to reject zero amount")
+	}
+
 	// QueryOrder must explicitly report zhifufm_query_unsupported.
 	_, queryErr := provider.QueryOrder(context.Background(), config, QueryRequest{MerchantOrderNo: orderNo})
 	var providerErr *ProviderError

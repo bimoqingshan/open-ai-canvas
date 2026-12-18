@@ -268,6 +268,7 @@ function streamBodyToChild(request, stdin, limit, timeout, signal) {
   return new Promise((resolve, reject) => {
     let size = 0;
     let settled = false;
+    let requestEnded = false;
     let pausedForBackpressure = false;
     const finish = error => {
       if (settled) return;
@@ -283,7 +284,7 @@ function streamBodyToChild(request, stdin, limit, timeout, signal) {
       signal.removeEventListener("abort", onAbort);
       request.pause();
       if (error) reject(error);
-      else resolve();
+      else resolve({ requestEnded });
     };
     const onStdinDrain = () => {
       if (settled || !pausedForBackpressure) return;
@@ -315,6 +316,7 @@ function streamBodyToChild(request, stdin, limit, timeout, signal) {
       }
     };
     const onEnd = () => {
+      requestEnded = true;
       if (!stdin.destroyed && stdin.writable) stdin.end();
       finish(null);
     };
@@ -360,16 +362,17 @@ export async function createAgentServer(options = {}) {
   if (!Number.isInteger(sessionCap) || sessionCap < 1 || sessionCap > 64) throw new Error("YINGCE_AGENT_SESSION_CAP must be an integer from 1 to 64");
   const bodyTimeout = options.bodyTimeout ?? positiveInt(process.env.YINGCE_AGENT_BODY_TIMEOUT_SECONDS, 30, 300) * 1000;
   const killGrace = options.killGrace ?? positiveInt(process.env.YINGCE_AGENT_KILL_GRACE_SECONDS, 5, 60) * 1000;
+  const maxRunMs = options.maxRunMs ?? positiveInt(process.env.YINGCE_AGENT_MAX_RUN_SECONDS, 4200, 7200) * 1000;
   const directories = await new RunDirectories({
     root: options.tempRoot,
     orphanTTL: options.orphanTTL ?? positiveInt(process.env.YINGCE_AGENT_ORPHAN_TTL_SECONDS, 86400, 604800) * 1000,
+    maxRunMs,
   }).initialize();
   const gate = new SessionAdmission({
     limit: Math.min(positiveInt(options.maxSessions ?? process.env.MAX_CONCURRENT_SESSIONS, 8, 64), sessionCap),
     maxQueue: positiveInt(options.maxQueue ?? process.env.YINGCE_AGENT_MAX_QUEUE, 64, 1024),
     waitTimeout: options.waitTimeout ?? positiveInt(process.env.YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS, 60, 600) * 1000,
   });
-  const maxRunMs = options.maxRunMs ?? positiveInt(process.env.YINGCE_AGENT_MAX_RUN_SECONDS, 4200, 7200) * 1000;
   const allowedBridgeHosts = parseAllowedBridgeHosts(options.allowedBridgeHosts ?? process.env.YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS);
   const requests = new Set();
   const cleanups = new Set();
@@ -424,16 +427,22 @@ export async function createAgentServer(options = {}) {
       });
       let heartbeatTimer;
       const maxStdoutLineBytes = 4 * 1024 * 1024;
+      const maxPendingStdoutLines = 64;
+      const maxPendingStdoutBytes = 4 * 1024 * 1024;
       let stdoutLineBuffer = "";
       let onStdoutData;
       let onStdoutEnd;
       let onResponseDrain;
+      const pendingStdoutLines = [];
+      let pendingStdoutBytes = 0;
       const stop = () => {
         // A disconnected slow client must not leave stdout paused and delay close/cleanup.
         if (onResponseDrain) response.off("drain", onResponseDrain);
         if (onStdoutData) child.stdout.off("data", onStdoutData);
         if (onStdoutEnd) child.stdout.off("end", onStdoutEnd);
         stdoutLineBuffer = "";
+        pendingStdoutLines.length = 0;
+        pendingStdoutBytes = 0;
         child.stdout.resume();
         child.stderr.resume();
         // Always signal the process group until 'close' settles—even if child.exitCode is
@@ -502,21 +511,31 @@ export async function createAgentServer(options = {}) {
           throw new AdmissionError(499, "Agent request cancelled");
         }
         let responseHeadersSent = false;
-        const pendingStdoutLines = [];
+        let closeAfterResponse = false;
         const ensureHeadersSent = () => {
           if (responseHeadersSent || response.destroyed) return;
           responseHeadersSent = true;
-          response.writeHead(200, { "content-type": "application/x-ndjson" });
+          response.writeHead(200, {
+            "content-type": "application/x-ndjson",
+            ...(closeAfterResponse ? { connection: "close" } : {}),
+          });
           response.flushHeaders();
+          let canWriteMore = true;
           while (pendingStdoutLines.length > 0) {
             const pending = pendingStdoutLines.shift();
+            pendingStdoutBytes = Math.max(0, pendingStdoutBytes - Buffer.byteLength(pending, "utf8"));
             if (!response.destroyed && !response.writableEnded) {
               try {
-                response.write(`${pending}\n`);
+                if (!response.write(`${pending}\n`)) {
+                  canWriteMore = false;
+                }
               } catch {
                 // Ignore socket write failure; close listener triggers cleanup.
               }
             }
+          }
+          if (canWriteMore && !signal.aborted) {
+            child.stdout.resume();
           }
         };
         if (!input.stream) {
@@ -524,8 +543,13 @@ export async function createAgentServer(options = {}) {
         }
         const writeNDJSONLine = line => {
           if (!responseHeadersSent) {
+            const lineBytes = Buffer.byteLength(line, "utf8");
+            if (pendingStdoutLines.length >= maxPendingStdoutLines || pendingStdoutBytes + lineBytes > maxPendingStdoutBytes) {
+              return false;
+            }
             pendingStdoutLines.push(line);
-            return true;
+            pendingStdoutBytes += lineBytes;
+            return pendingStdoutLines.length < maxPendingStdoutLines && pendingStdoutBytes < maxPendingStdoutBytes;
           }
           if (response.destroyed || response.writableEnded) return true;
           try {
@@ -577,6 +601,7 @@ export async function createAgentServer(options = {}) {
         child.stdout.once("end", onStdoutEnd);
         // 长时运行期间每 20s 输出一次完整 NDJSON 心跳行，保活代理/NAT 连接并供后端识别对端僵死。
         heartbeatTimer = setInterval(() => {
+          if (!responseHeadersSent) return;
           writeNDJSONLine('{"event":"heartbeat"}');
         }, 20_000);
         heartbeatTimer.unref?.();
@@ -606,7 +631,10 @@ export async function createAgentServer(options = {}) {
         if (input.stream) {
           if (input.sendContinue && !response.destroyed) response.writeContinue();
           try {
-            await streamBodyToChild(input.stream, child.stdin, 32 * 1024 * 1024, bodyTimeout, signal);
+            const bodyResult = await streamBodyToChild(input.stream, child.stdin, 32 * 1024 * 1024, bodyTimeout, signal);
+            if (!bodyResult?.requestEnded) {
+              closeAfterResponse = true;
+            }
           } catch (error) {
             stop();
             await exited;
@@ -659,10 +687,15 @@ export async function createAgentServer(options = {}) {
 
   const handleRequest = async (request, response, sendContinue = false) => {
     request.pause();
-    if (request.method === "GET" && request.url === "/healthz") {
+    const requestPath = (request.url || "/").split("?")[0];
+    if ((request.method === "GET" || request.method === "HEAD") && requestPath === "/healthz") {
       const accepting = gate.isAccepting();
       response.writeHead(accepting ? 200 : 503, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: accepting, active: gate.active, limit: gate.limit, sessionCap, queued: gate.waiters.length, queueLimit: gate.maxQueue }));
+      if (request.method === "HEAD") {
+        response.end();
+      } else {
+        response.end(JSON.stringify({ ok: accepting, active: gate.active, limit: gate.limit, sessionCap, queued: gate.waiters.length, queueLimit: gate.maxQueue }));
+      }
       return;
     }
     if (!authorized(request)) {
@@ -673,6 +706,7 @@ export async function createAgentServer(options = {}) {
     requests.add(controller);
     const abort = () => controller.abort();
     response.once("close", abort);
+    response.once("error", abort);
     request.socket?.once("close", abort);
     let release;
     try {
@@ -727,6 +761,7 @@ export async function createAgentServer(options = {}) {
     } finally {
       release?.();
       response.off("close", abort);
+      response.off("error", abort);
       request.socket?.off("close", abort);
       requests.delete(controller);
     }

@@ -84,7 +84,7 @@ func (r *Repository) OfficialRecommendationResourceIDs(resourceIDs ...string) (m
 		}
 		return nil
 	}
-	patterns := uniqueReferenceDocPatterns(resourceIDs, false)
+	patterns := uniqueReferenceDocPatterns(resourceIDs, nil)
 	if len(resourceIDs) > 0 && len(patterns) == 0 {
 		return result, nil
 	}

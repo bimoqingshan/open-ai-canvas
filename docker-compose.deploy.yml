@@ -22,6 +22,9 @@ services:
       retries: 10
     networks:
       - internal
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
     restart: unless-stopped
 
   redis:
@@ -55,6 +58,9 @@ services:
       retries: 10
     networks:
       - internal
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
     restart: unless-stopped
 
   migrate:
@@ -157,13 +163,14 @@ services:
       CANVAS_MCP_ALLOWED_PRIVATE_HOSTS: ${CANVAS_MCP_ALLOWED_PRIVATE_HOSTS:-}
       CANVAS_CORS_ORIGINS: ${CANVAS_CORS_ORIGINS:-}
       CANVAS_PUBLIC_BASE_URL: ${CANVAS_PUBLIC_BASE_URL:-}
+      ENABLE_PROVIDER_PLUGINS: ${ENABLE_PROVIDER_PLUGINS:-false}
       CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE: ${CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE:-}
       CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
       CANVAS_UPDATER_SOCKET: /run/open-ai-canvas-updater/updater.sock
       CANVAS_UPDATER_TOKEN: ${CANVAS_UPDATER_TOKEN:-}
       YINGCE_AGENT_URL: http://yingce-agent:8081
       YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先配置 YINGCE_AGENT_TOKEN}}
-      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-auto}
+      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-backend}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
       YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}

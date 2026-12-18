@@ -111,6 +111,7 @@ export type TaskTextDelta = {
 
 export type TaskTextReplay = {
     deltas: TaskTextDelta[];
+    hasMore?: boolean;
     textDraft?: string;
     finalText?: string;
     complete: boolean;

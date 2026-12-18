@@ -92,6 +92,7 @@ func TestOrphanCleanupPreservesActiveOwnersAndSymlinks(t *testing.T) {
 	}
 	defer directory.cleanup()
 	old := time.Now().Add(-48 * time.Hour).UnixMilli()
+	fresh := time.Now().Add(-5 * time.Minute).UnixMilli()
 	writeOwner := func(path string, owner runDirectoryOwner) {
 		t.Helper()
 		raw, err := json.Marshal(owner)
@@ -102,17 +103,18 @@ func TestOrphanCleanupPreservesActiveOwnersAndSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	makeDirectory := func(name string, childPID int) string {
+	makeDirectory := func(name string, childPID int, createdAt int64) string {
 		t.Helper()
 		path := filepath.Join(root, name)
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		writeOwner(path, runDirectoryOwner{Version: 1, ParentPID: os.Getpid(), ChildPID: childPID, CreatedAt: old})
+		writeOwner(path, runDirectoryOwner{Version: 1, ParentPID: os.Getpid(), ChildPID: childPID, CreatedAt: createdAt})
 		return path
 	}
-	orphan := makeDirectory("run-orphan", 0)
-	liveChild := makeDirectory("run-live", os.Getpid())
+	orphan := makeDirectory("run-orphan", 0, old)
+	stalePIDReuse := makeDirectory("run-stalepidreuse", os.Getpid(), old)
+	liveChild := makeDirectory("run-live", os.Getpid(), fresh)
 	writeOwner(directory.path, runDirectoryOwner{Version: 1, ParentPID: os.Getpid(), CreatedAt: old})
 	unknown := filepath.Join(root, "run-unknown")
 	if err := os.Mkdir(unknown, 0o700); err != nil {
@@ -126,8 +128,10 @@ func TestOrphanCleanupPreservesActiveOwnersAndSymlinks(t *testing.T) {
 	if err := sweepRunDirectories(root, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
-		t.Fatalf("orphan was retained: %v", err)
+	for _, removed := range []string{orphan, stalePIDReuse} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Fatalf("stale directory was retained (%s): %v", removed, err)
+		}
 	}
 	for _, path := range []string{directory.path, liveChild, unknown, outside} {
 		if _, err := os.Stat(path); err != nil {

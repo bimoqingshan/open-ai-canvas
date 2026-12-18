@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -504,12 +505,14 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		snapshot, err := svc.UserDataSnapshot(ownerKey)
-		if err != nil {
-			failService(c, err)
+		if !enforceServiceRateLimit(c, svc, "user-data-snapshot:"+ownerKey, 30, time.Minute) {
 			return
 		}
-		ok(c, snapshot)
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		c.Status(http.StatusOK)
+		if err := svc.StreamUserDataSnapshot(c.Request.Context(), c.Writer, ownerKey); err != nil && !errors.Is(err, context.Canceled) {
+			_ = c.Error(err)
+		}
 	})
 	r.GET("/assets/:id", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)

@@ -133,6 +133,10 @@ func createTaskWithStorageQuotaRepository(repo *repository.Repository, task *mod
 
 // 任务完成会同时扩张任务历史和画布操作数据，必须在同一临界区核算并原子写入。
 func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJSON []byte, opsJSON []byte, hasCanvasOps bool) error {
+	return s.saveTaskCompletionWithinStorageQuotaWithHook(task, resultJSON, opsJSON, hasCanvasOps, nil)
+}
+
+func (s *Service) saveTaskCompletionWithinStorageQuotaWithHook(task *model.Task, resultJSON []byte, opsJSON []byte, hasCanvasOps bool, beforeCommit func(*repository.Repository) error) error {
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return err
@@ -218,7 +222,19 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 			return writer.registerRecoveredMediaAssets(completed)
 		}
 	}
-	if err := s.repo.SaveTaskCompletionWithRegistration(&completed, expectedStatus, results, register); err != nil {
+	txRegister := register
+	if beforeCommit != nil {
+		prevRegister := register
+		txRegister = func(repo *repository.Repository) error {
+			if prevRegister != nil {
+				if err := prevRegister(repo); err != nil {
+					return err
+				}
+			}
+			return beforeCommit(repo)
+		}
+	}
+	if err := s.repo.SaveTaskCompletionWithRegistration(&completed, expectedStatus, results, txRegister); err != nil {
 		return err
 	}
 	finalTaskDelta := int64(len(completed.ResultJSON) + len(completed.InputJSON) - len(task.ResultJSON) - len(task.InputJSON))

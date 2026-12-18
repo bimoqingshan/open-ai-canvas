@@ -2,9 +2,11 @@ package canvas
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -64,6 +66,66 @@ func (s *Service) UserDataSnapshot(userID string) (UserDataSnapshot, error) {
 		return UserDataSnapshot{}, err
 	}
 	return UserDataSnapshot{Assets: assets, Projects: projects}, nil
+}
+
+// StreamUserDataSnapshot 以分批读取方式流式写出用户全部素材与画布 JSON，
+// 避免一次把数百 MB payload_json 全部装入切片后再整体序列化造成双倍堆内存峰值。
+func (s *Service) StreamUserDataSnapshot(ctx context.Context, w io.Writer, userID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	repo := s.repo.WithContext(ctx)
+	if _, err := io.WriteString(w, `{"code":0,"data":{"assets":[`); err != nil {
+		return err
+	}
+	firstAsset := true
+	if err := repo.ForEachAsset(userID, 32, func(asset model.Asset) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		payload := ClientAssetPayload(asset)
+		if len(payload) == 0 {
+			return nil
+		}
+		if !firstAsset {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		firstAsset = false
+		_, err := w.Write(payload)
+		return err
+	}); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, `],"projects":[`); err != nil {
+		return err
+	}
+	firstProject := true
+	if err := repo.ForEachCanvasProject(userID, 16, func(project model.CanvasProject) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if strings.TrimSpace(project.PayloadJSON) == "" {
+			return nil
+		}
+		payload, err := canvasProjectPayload(project)
+		if err != nil {
+			return err
+		}
+		if !firstProject {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		firstProject = false
+		_, err = w.Write(payload)
+		return err
+	}); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, `]},"msg":"ok"}`)
+	return err
 }
 
 func (s *Service) UserAssetSummaries(userID string) ([]UserDataSummary, error) {
@@ -150,9 +212,7 @@ func (s *Service) UpsertAssetAs(userID string, raw json.RawMessage, actorID stri
 }
 
 func (s *Service) DeleteUserAsset(userID string, id string) error {
-	return s.host.WithStorageLock(userID, func() error {
-		return s.host.DeleteUserAssetWithResources(userID, id, false)
-	})
+	return s.host.DeleteUserAssetWithResources(userID, id, false)
 }
 
 func (s *Service) PurgeUserAsset(userID string, id string) error {
@@ -160,9 +220,7 @@ func (s *Service) PurgeUserAsset(userID string, id string) error {
 }
 
 func (s *Service) PurgeUserAssets(userID string, ids []string) error {
-	return s.host.WithStorageLock(userID, func() error {
-		return s.host.PurgeUserAssetsWithResources(userID, ids)
-	})
+	return s.host.PurgeUserAssetsWithResources(userID, ids)
 }
 
 func (s *Service) UserAssets(userID string) ([]json.RawMessage, error) {
@@ -419,7 +477,11 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 				if err := guard.validateNewWorkspaceBindings(userID, existing, raw); err != nil {
 					return err
 				}
-				if err := guard.validateCanvasMediaAssetsWithCache(userID, raw, canvasID, repairCache); err != nil {
+				var existingPayloadHint string
+				if existing != nil {
+					existingPayloadHint = existing.PayloadJSON
+				}
+				if err := guard.validateCanvasMediaAssetsWithCache(userID, raw, canvasID, existingPayloadHint, repairCache); err != nil {
 					return err
 				}
 			}

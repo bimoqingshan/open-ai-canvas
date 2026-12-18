@@ -235,8 +235,13 @@ func parseRunDirectoryOwner(raw []byte) (runDirectoryOwner, bool) {
 
 func orphanOwnerReadyForRemoval(owner runDirectoryOwner, now time.Time, ttl time.Duration) bool {
 	fromPreviousInstance := owner.InstanceID != "" && owner.InstanceID != runtimeInstanceID
-	if !fromPreviousInstance && now.Sub(time.UnixMilli(owner.CreatedAt)) < ttl {
+	sameInstanceInactive := owner.InstanceID != "" && owner.InstanceID == runtimeInstanceID
+	age := now.Sub(time.UnixMilli(owner.CreatedAt))
+	if !fromPreviousInstance && !sameInstanceInactive && age < ttl {
 		return false
+	}
+	if age >= max(ttl, 2*maxAgentRunDuration()) {
+		return true
 	}
 	if owner.ParentPID != os.Getpid() && runtimeProcessAlive(owner.ParentPID) {
 		return false

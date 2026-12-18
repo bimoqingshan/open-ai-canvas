@@ -224,6 +224,23 @@ describe("Agent SSE recovery", () => {
         result.finish();
         await result.done;
     });
+
+    it("cancels the response body stream on a non-SSE 200 response", async () => {
+        let cancelled = false;
+        globalThis.fetch = (async () =>
+            new Response(
+                new ReadableStream({
+                    cancel() {
+                        cancelled = true;
+                    },
+                }),
+                { status: 200, headers: { "content-type": "text/html" } },
+            )) as typeof fetch;
+        const result = observe({ maxReconnectFailures: 1 });
+        await result.done;
+        expect(cancelled).toBe(true);
+        expect(result.statuses.at(-1)).toBe("disconnected");
+    });
 });
 
 describe("Agent admission replay and durable pending records", () => {

@@ -386,6 +386,21 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 			}
 			after = delta.Sequence
 		}
+		if replay.HasMore && svc != nil && len(replay.Deltas) > 0 {
+			next, err := svc.CachedTaskTextReplay(c.Request.Context(), userID, taskID, after)
+			if err != nil {
+				_ = writeTaskTextSSE(c, "error", 0, map[string]string{"message": "任务文本流不可用"})
+				return
+			}
+			if next.Status != lastStatus || next.Stage != lastStage || next.Progress != lastProgress {
+				if err := writeTaskTextSSE(c, "progress", 0, map[string]any{"status": next.Status, "stage": next.Stage, "progress": next.Progress}); err != nil {
+					return
+				}
+				lastStatus, lastStage, lastProgress = next.Status, next.Stage, next.Progress
+			}
+			replay = next
+			continue
+		}
 		if replay.Complete {
 			_ = writeTaskTextSSE(c, "terminal", 0, replay)
 			return

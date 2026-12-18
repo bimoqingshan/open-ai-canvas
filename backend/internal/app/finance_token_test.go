@@ -265,4 +265,32 @@ func TestSSEAuditCollectorRetainsUsageBeyondFourMiB(t *testing.T) {
 			t.Fatalf("EnrichAPICallLog() = %#v", log)
 		}
 	})
+
+	t.Run("oversized responses.completed frame over 256KiB retains usage", func(t *testing.T) {
+		collector := NewSSEAuditCollector()
+		hugeOutput := strings.Repeat("a", 320<<10)
+		collector.Feed([]byte(`event: response.created` + "\n" + `data: {"type":"response.created","response":{"id":"resp-big","status":"in_progress"}}` + "\n\n"))
+		collector.Feed([]byte(`event: response.completed` + "\n" + `data: {"type":"response.completed","response":{"id":"resp-big","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + hugeOutput + `"}]}],"usage":{"input_tokens":512,"output_tokens":1024,"input_tokens_details":{"cached_tokens":128}}}}` + "\n\n"))
+
+		audit := collector.AuditBody()
+		if len(audit) >= maxProviderPayloadDecodeBytes {
+			t.Fatalf("audit body len = %d, want compact < %d", len(audit), maxProviderPayloadDecodeBytes)
+		}
+		log := &model.ApiCallLog{Capability: "text", Path: "/v1/responses"}
+		(&Service{}).EnrichAPICallLog(log, audit)
+		if !log.UsageAvailable || log.InputTokens != 512 || log.OutputTokens != 1024 || log.CachedTokens != 128 || log.ProviderRequestID != "resp-big" {
+			t.Fatalf("EnrichAPICallLog() = %#v", log)
+		}
+	})
+
+	t.Run("multiline SSE data frame re-encodes cleanly", func(t *testing.T) {
+		collector := NewSSEAuditCollector()
+		collector.Feed([]byte("data: {\ndata: \"id\":\"chatcmpl-multi\",\ndata: \"choices\":[],\ndata: \"usage\":{\"prompt_tokens\":21,\"completion_tokens\":34}\ndata: }\n\ndata: [DONE]\n\n"))
+
+		log := &model.ApiCallLog{Capability: "text", Path: "/v1/chat/completions"}
+		(&Service{}).EnrichAPICallLog(log, collector.AuditBody())
+		if !log.UsageAvailable || log.InputTokens != 21 || log.OutputTokens != 34 || log.ProviderRequestID != "chatcmpl-multi" {
+			t.Fatalf("EnrichAPICallLog() = %#v", log)
+		}
+	})
 }

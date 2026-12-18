@@ -1,6 +1,5 @@
 import "@/styles/features/canvas-folder.css";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
-import { migrateCanvasNodeModel } from "@/lib/canvas/migrate-canvas-node-model";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -13,28 +12,18 @@ import { CollectionGrid, PageHeader, WorkspacePage } from "@/components/layout/w
 import { CollectionToolbar } from "@/components/layout/collection-toolbar";
 import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
 
-import { readZip } from "@/lib/zip";
-import { setMediaBlob } from "@/services/file-storage";
-import { setImageBlob } from "@/services/image-storage";
 import { CanvasFolderCard } from "@/components/canvas/canvas-folder-card";
 import { CanvasHistoryDrawer } from "@/components/canvas/canvas-history-drawer";
-import type { CanvasExportFile } from "@/types/canvas-export";
-import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
-import { canvasDraftNavigationState, flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { CanvasNodeType } from "@/types/canvas";
+import { canvasDraftNavigationState, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
 import { useCanvasExport } from "@/components/canvas/use-canvas-export";
-import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
-import { saveCanvasDrawing, type CanvasDrawingRenderDraft } from "@/lib/canvas/canvas-drawing-storage";
-import { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow, scheduleRemoteUserDataSync } from "@/services/user-data-sync";
+import { loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { listRemoteCanvasProjectsPage, type CanvasLibrarySummary } from "@/services/api/user-data";
 import { useUserStore } from "@/stores/use-user-store";
 import { listProjects } from "@/services/api/projects";
 import { loadCanvasProjectPage } from "@/lib/workspace-route-modules";
-import { resourceFileUrl, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
-import { primeResourceBlobCache } from "@/services/resource-blob-cache";
-import { useSyncProgressStore } from "@/stores/use-sync-progress-store";
-import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { trackSiteTrafficAction } from "@/services/site-traffic";
 
@@ -90,7 +79,6 @@ export default function CanvasPage() {
         return sessionHydrated && hydrated ? localSummaries : [];
     }, [libraryQuery.data, localSummaries, userId, sessionHydrated, hydrated]);
     const totalProjects = userId ? (libraryQuery.data?.pages[0]?.total ?? 0) : projects.length;
-    const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const deleteDialogOpen = useCanvasUiStore((state) => state.deleteProjectIds.length > 0);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);

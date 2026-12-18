@@ -263,8 +263,8 @@ func (s *Service) uploadRunningHubMedia(ctx context.Context, root string, config
 	raw, mimeType, err := mediaBytes(media)
 	if err != nil && isPublicMediaURL(strings.TrimSpace(media.URL)) {
 		// 任务里可能只携带了已公开的参考图/视频 URL；RunningHub 上传接口需要字节，
-		// 这里在 SSRF 白名单校验后下载一次，不把外部 URL 直接交给供应商。
-		raw, mimeType, err = getExternalBinary(withProviderRequestKind(ctx, "upload"), strings.TrimSpace(media.URL))
+		// 通过用户媒体严格下载通道校验 SSRF/TLS 后抓取，避免复用代理或渠道上下文。
+		raw, mimeType, err = getUserMediaBinary(ctx, strings.TrimSpace(media.URL))
 	}
 	if err != nil {
 		return "", err

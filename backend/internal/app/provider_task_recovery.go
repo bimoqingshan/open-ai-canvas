@@ -183,21 +183,37 @@ func (s *Service) AdminRecoverVideoByURL(ctx context.Context, actor *model.User,
 	}
 	probeTask := *task
 	probeTask.ResultJSON = string(resultJSON)
-	if err := s.settleRecoveredBilling(&probeTask, task.ProviderRequestID); err != nil {
-		// 计费恢复/结算失败时立即回滚已入库的临时恢复资源，确保 0 交付泄漏后再将订单转入待核对。
+	durationMs, useDuration, err := s.prepareRecoveredVideoBillingDuration(&probeTask)
+	if err != nil {
 		s.cleanupRecoveredTaskMediaResources(task.UserID, resultPayload)
-		uncertainErr := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "人工转存视频已取得结果，但积分结算失败："+err.Error())
-		if uncertainErr != nil {
-			return nil, errors.Join(err, uncertainErr)
+		var billingErr *recoveryBillingError
+		innerErr := err
+		if errors.As(err, &billingErr) {
+			innerErr = billingErr.err
 		}
-		return nil, err
+		uncertainErr := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "人工转存视频已取得结果，但积分结算失败："+innerErr.Error())
+		if uncertainErr != nil {
+			return nil, errors.Join(innerErr, uncertainErr)
+		}
+		return nil, innerErr
 	}
 	task.Error = ""
 	task.PollStage = "succeeded"
 	task.NextPollAt = nil
-	if err := s.saveTaskCompletionWithinStorageQuota(task, resultJSON, nil, false); err != nil {
-		_ = s.log(task.UserID, task.ID, "error", "人工转存视频已完成积分结算但任务落库失败，请人工核对", err.Error())
-		return nil, fmt.Errorf("积分已完成结算但任务恢复落库失败，请人工核对：%w", err)
+	if err := s.saveTaskCompletionWithinStorageQuotaWithHook(task, resultJSON, nil, false, func(txRepo *repository.Repository) error {
+		return s.settleRecoveredBillingTx(txRepo, &probeTask, task.ProviderRequestID, useDuration, durationMs)
+	}); err != nil {
+		s.cleanupRecoveredTaskMediaResources(task.UserID, resultPayload)
+		var billingErr *recoveryBillingError
+		if errors.As(err, &billingErr) {
+			uncertainErr := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "人工转存视频已取得结果，但积分结算失败："+billingErr.err.Error())
+			if uncertainErr != nil {
+				return nil, errors.Join(billingErr.err, uncertainErr)
+			}
+			return nil, billingErr.err
+		}
+		_ = s.log(task.UserID, task.ID, "error", "人工转存视频任务恢复落库失败，已回滚计费结算", err.Error())
+		return nil, fmt.Errorf("任务恢复落库失败，计费与任务已回滚：%w", err)
 	}
 	if err := s.RegisterTaskOutputFromTask(*task); err != nil {
 		return nil, err
@@ -343,27 +359,99 @@ func (s *Service) needsVideoProcessingDurationForSettlement(task model.Task) (bo
 }
 
 func (s *Service) settleRecoveredBilling(task *model.Task, providerRequestID string) error {
+	durationMs, useDuration, err := s.prepareRecoveredVideoBillingDuration(task)
+	if err != nil {
+		var billingErr *recoveryBillingError
+		if errors.As(err, &billingErr) {
+			return billingErr.err
+		}
+		return err
+	}
+	if err := s.settleRecoveredBillingWithCoordinator(s.taskBilling(), task, providerRequestID, useDuration, durationMs); err != nil {
+		var billingErr *recoveryBillingError
+		if errors.As(err, &billingErr) {
+			return billingErr.err
+		}
+		return err
+	}
+	return nil
+}
+
+type recoveryBillingError struct {
+	err error
+}
+
+func (e *recoveryBillingError) Error() string { return e.err.Error() }
+func (e *recoveryBillingError) Unwrap() error { return e.err }
+
+func (s *Service) prepareRecoveredVideoBillingDuration(task *model.Task) (int64, bool, error) {
+	if task == nil || task.BillingOrderID == "" {
+		return 0, false, nil
+	}
+	order, err := s.taskBilling().BillingOrder(task.BillingOrderID)
+	if err != nil {
+		return 0, false, &recoveryBillingError{err: err}
+	}
+	if order == nil {
+		return 0, false, &recoveryBillingError{err: fmt.Errorf("任务计费订单不存在：%s", task.BillingOrderID)}
+	}
+	if order.Status == model.BillingStatusSettled || order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
+		return 0, false, nil
+	}
+	if order.Capability != "video" || (order.BillingMode != "per_second" && order.CostBillingMode != "per_second") {
+		return 0, false, nil
+	}
+	durationMs, handled, durErr := s.VideoProcessingOutputDurationMs(*task)
+	if !handled {
+		return 0, false, nil
+	}
+	if durErr != nil {
+		if order.BillingMode != "per_second" {
+			return 0, false, nil
+		}
+		return 0, false, &recoveryBillingError{err: durErr}
+	}
+	return durationMs, true, nil
+}
+
+func (s *Service) settleRecoveredBillingTx(txRepo *repository.Repository, task *model.Task, providerRequestID string, useDuration bool, durationMs int64) error {
+	billing := s.taskBilling()
+	if txRepo != nil {
+		billing = newTaskBillingCoordinator(txRepo)
+	}
+	return s.settleRecoveredBillingWithCoordinator(billing, task, providerRequestID, useDuration, durationMs)
+}
+
+func (s *Service) settleRecoveredBillingWithCoordinator(billing *taskBillingCoordinator, task *model.Task, providerRequestID string, useDuration bool, durationMs int64) error {
 	if task == nil || task.BillingOrderID == "" {
 		return nil
 	}
-	billing := s.taskBilling()
 	order, err := billing.BillingOrder(task.BillingOrderID)
 	if err != nil {
-		return err
+		return &recoveryBillingError{err: err}
 	}
 	if order == nil {
-		return fmt.Errorf("任务计费订单不存在：%s", task.BillingOrderID)
+		return &recoveryBillingError{err: fmt.Errorf("任务计费订单不存在：%s", task.BillingOrderID)}
 	}
 	if order.Status == model.BillingStatusSettled {
 		return nil
 	}
 	if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
-		return billing.RestoreRefundedBilling(task.BillingOrderID, providerRequestID)
+		if err := billing.RestoreRefundedBilling(task.BillingOrderID, providerRequestID); err != nil {
+			return &recoveryBillingError{err: err}
+		}
+		return nil
 	}
-	if handled, err := s.settleVideoProcessingBilling(*task, providerRequestID); handled || err != nil {
-		return err
+	if useDuration {
+		if err := billing.SettleBillingWithAudioDuration(task.BillingOrderID, providerRequestID, durationMs); err != nil {
+			return &recoveryBillingError{err: err}
+		}
+		return nil
 	}
-	return billing.SettleBilling(task.BillingOrderID, providerRequestID)
+	if err := billing.SettleBilling(task.BillingOrderID, providerRequestID); err != nil {
+		return &recoveryBillingError{err: err}
+	}
+	return nil
 }
 
 func errorString(err error) string {
@@ -486,21 +574,39 @@ func (s *Service) queryFailedVideoTask(ctx context.Context, task *model.Task, cl
 	}
 	probeTask := *task
 	probeTask.ResultJSON = string(resultJSON)
-	if billingErr := s.settleRecoveredBilling(&probeTask, providerRequestID); billingErr != nil {
+	durationMs, useDuration, billingPrepErr := s.prepareRecoveredVideoBillingDuration(&probeTask)
+	if billingPrepErr != nil {
 		s.cleanupRecoveredTaskMediaResources(task.UserID, result)
-		uncertainErr := billing.MarkBillingUncertain(task.BillingOrderID, "人工查询确认生成成功，但积分结算失败："+billingErr.Error())
-		_ = s.log(task.UserID, task.ID, "error", "人工查询确认上游成功但积分结算失败，已进入待核对", billingErr.Error())
-		if uncertainErr != nil {
-			return nil, errors.Join(billingErr, fmt.Errorf("记录任务恢复后的计费待核对状态失败：%w", uncertainErr))
+		var billingErr *recoveryBillingError
+		innerErr := billingPrepErr
+		if errors.As(billingPrepErr, &billingErr) {
+			innerErr = billingErr.err
 		}
-		return nil, billingErr
+		uncertainErr := billing.MarkBillingUncertain(task.BillingOrderID, "人工查询确认生成成功，但积分结算失败："+innerErr.Error())
+		_ = s.log(task.UserID, task.ID, "error", "人工查询确认上游成功但积分结算失败，已进入待核对", innerErr.Error())
+		if uncertainErr != nil {
+			return nil, errors.Join(innerErr, fmt.Errorf("记录任务恢复后的计费待核对状态失败：%w", uncertainErr))
+		}
+		return nil, innerErr
 	}
 	task.Error = ""
 	task.PollStage = strings.ToLower(providerStatus)
 	task.NextPollAt = nil
-	if err := s.saveTaskCompletionWithinStorageQuota(task, resultJSON, nil, false); err != nil {
-		_ = s.log(task.UserID, task.ID, "error", "人工查询已完成积分结算但任务落库失败，请人工核对", err.Error())
-		return nil, fmt.Errorf("积分已完成结算但任务恢复落库失败，请人工核对：%w", err)
+	if err := s.saveTaskCompletionWithinStorageQuotaWithHook(task, resultJSON, nil, false, func(txRepo *repository.Repository) error {
+		return s.settleRecoveredBillingTx(txRepo, &probeTask, providerRequestID, useDuration, durationMs)
+	}); err != nil {
+		s.cleanupRecoveredTaskMediaResources(task.UserID, result)
+		var billingErr *recoveryBillingError
+		if errors.As(err, &billingErr) {
+			uncertainErr := billing.MarkBillingUncertain(task.BillingOrderID, "人工查询确认生成成功，但积分结算失败："+billingErr.err.Error())
+			_ = s.log(task.UserID, task.ID, "error", "人工查询确认上游成功但积分结算失败，已进入待核对", billingErr.err.Error())
+			if uncertainErr != nil {
+				return nil, errors.Join(billingErr.err, fmt.Errorf("记录任务恢复后的计费待核对状态失败：%w", uncertainErr))
+			}
+			return nil, billingErr.err
+		}
+		_ = s.log(task.UserID, task.ID, "error", "人工查询任务恢复落库失败，已回滚计费结算", err.Error())
+		return nil, fmt.Errorf("任务恢复落库失败，计费与任务已回滚：%w", err)
 	}
 	if err := s.RegisterTaskOutputFromTask(*task); err != nil {
 		_ = s.log(task.UserID, task.ID, "error", "任务恢复成功但项目产物登记失败", err.Error())

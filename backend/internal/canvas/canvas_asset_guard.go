@@ -25,10 +25,10 @@ type MediaAssetReference struct {
 // owned by the same user. The client writes Assets before canvases, so rejecting
 // an incomplete pair prevents a durable Resource-only (ghost capacity) state.
 func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) error {
-	return s.validateCanvasMediaAssetsWithCache(userID, raw, "", nil)
+	return s.validateCanvasMediaAssetsWithCache(userID, raw, "", "", nil)
 }
 
-func (s *Service) validateCanvasMediaAssetsWithCache(userID string, raw json.RawMessage, canvasIDHint string, cache *canvasRepairCache) error {
+func (s *Service) validateCanvasMediaAssetsWithCache(userID string, raw json.RawMessage, canvasIDHint string, existingPayloadHint string, cache *canvasRepairCache) error {
 	canvasID := strings.TrimSpace(canvasIDHint)
 	if canvasID == "" {
 		var identity struct {
@@ -167,7 +167,13 @@ func (s *Service) validateCanvasMediaAssetsWithCache(userID string, raw json.Raw
 			}
 		}
 		if len(unresolved) > 0 {
-			retainedMap, err := s.repo.RetainedCanvasOfficialResourceIDs(userID, canvasID, unresolved)
+			var retainedMap map[string]bool
+			var err error
+			if strings.TrimSpace(existingPayloadHint) != "" {
+				retainedMap, err = s.repo.RetainedCanvasOfficialResourceIDsFromPayload(existingPayloadHint, unresolved)
+			} else {
+				retainedMap, err = s.repo.RetainedCanvasOfficialResourceIDs(userID, canvasID, unresolved)
+			}
 			if err != nil {
 				return err
 			}

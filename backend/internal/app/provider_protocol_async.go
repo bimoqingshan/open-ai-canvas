@@ -30,7 +30,10 @@ const detachedProviderPollDelay = 15 * time.Second
 const idempotentCreateAttempts = 3
 
 func protocolDetachedPolling(adapter protocol.Adapter, mode string) bool {
-	return adapter != nil && adapter.Metadata().DetachedPolling && (mode == "video" || mode == "image")
+	if adapter == nil || !adapter.Metadata().DetachedPolling {
+		return false
+	}
+	return mode == "video" || mode == "image" || (mode == "text" && strings.TrimSpace(adapter.Metadata().Poll) != "")
 }
 
 // uploadProtocolMedia 按清单 upload 步骤把输入媒体逐个上传到上游，并把返回的素材 ID

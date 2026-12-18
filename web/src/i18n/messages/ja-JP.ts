@@ -66,6 +66,15 @@ export const jaJP: Messages = {
             learning: "ラーニングハブ",
             communityWorks: "コミュニティ作品",
             challenges: "イベント・コンテスト",
+            newProject: "新規プロジェクト",
+            contactUs: "お問い合わせ",
+            untitledCanvas: "無題のキャンバス",
+            mode: {
+                text: "テキスト",
+                image: "画像",
+                video: "動画",
+                audio: "音声",
+            },
         },
         collapsed: {
             home: "作成",

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -629,71 +630,94 @@ func (r *Repository) TasksPage(userID string, limit int, projectID string, activ
 		return nil, false, err
 	}
 
-	// Legacy workbench tasks created before the workbench_kind column existed
-	// have an empty workbench_kind. Scan only lightweight columns first so huge
-	// result_json/media_recovery_json blobs are never transferred for non-matches.
-	legacyMetaQuery := r.db.Model(&model.Task{}).
-		Select("id", "input_json", "created_at").
-		Where("user_id = ? AND (workbench_kind = '' OR workbench_kind IS NULL) AND type = ?", userID, taskType).
-		Where("input_json LIKE ? AND input_json LIKE ?", `%"workbench"%`, `%"workbenchKind"%`)
-	if strings.TrimSpace(projectID) != "" {
-		legacyMetaQuery = legacyMetaQuery.Where("project_id = ?", strings.TrimSpace(projectID))
-	}
-	if activeOnly {
-		legacyMetaQuery = legacyMetaQuery.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
-	}
-	if beforeCreatedAt != nil && beforeID != "" {
-		legacyMetaQuery = legacyMetaQuery.Where("(created_at < ? OR (created_at = ? AND id < ?))", *beforeCreatedAt, *beforeCreatedAt, beforeID)
-	}
-	if len(modern) > limit {
-		legacyMetaQuery = legacyMetaQuery.Where("created_at >= ?", modern[limit-1].CreatedAt)
-	}
-	var legacyCandidates []struct {
-		ID        string
-		InputJSON string
-		CreatedAt time.Time
-	}
-	if err := legacyMetaQuery.Order("created_at desc, id desc").Limit((limit + 1) * 4).Scan(&legacyCandidates).Error; err != nil {
-		return nil, false, err
-	}
-	if len(legacyCandidates) == 0 {
-		hasMore := len(modern) > limit
-		if hasMore {
-			modern = modern[:limit]
+	if !r.workbenchKindBackfilled() {
+		// Legacy workbench tasks created before the workbench_kind column existed
+		// have an empty workbench_kind. Scan only lightweight columns first so huge
+		// result_json/media_recovery_json blobs are never transferred for non-matches.
+		legacyMetaQuery := r.db.Model(&model.Task{}).
+			Select("id", "input_json", "created_at").
+			Where("user_id = ? AND (workbench_kind = '' OR workbench_kind IS NULL) AND type = ?", userID, taskType).
+			Where("input_json LIKE ? AND input_json LIKE ?", `%"workbench"%`, `%"workbenchKind"%`)
+		if strings.TrimSpace(projectID) != "" {
+			legacyMetaQuery = legacyMetaQuery.Where("project_id = ?", strings.TrimSpace(projectID))
 		}
-		return modern, hasMore, nil
-	}
-	matchedIDs := make([]string, 0, len(legacyCandidates))
-	for _, candidate := range legacyCandidates {
-		if matchesLegacyWorkbenchTaskInput(candidate.InputJSON, workbenchKind) {
-			matchedIDs = append(matchedIDs, candidate.ID)
+		if activeOnly {
+			legacyMetaQuery = legacyMetaQuery.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
+		}
+		if beforeCreatedAt != nil && beforeID != "" {
+			legacyMetaQuery = legacyMetaQuery.Where("(created_at < ? OR (created_at = ? AND id < ?))", *beforeCreatedAt, *beforeCreatedAt, beforeID)
+		}
+		if len(modern) > limit {
+			legacyMetaQuery = legacyMetaQuery.Where("created_at >= ?", modern[limit-1].CreatedAt)
+		}
+		var legacyCandidates []struct {
+			ID        string
+			InputJSON string
+			CreatedAt time.Time
+		}
+		if err := legacyMetaQuery.Order("created_at desc, id desc").Limit((limit + 1) * 4).Scan(&legacyCandidates).Error; err != nil {
+			return nil, false, err
+		}
+		if len(legacyCandidates) > 0 {
+			matchedIDs := make([]string, 0, len(legacyCandidates))
+			for _, candidate := range legacyCandidates {
+				if matchesLegacyWorkbenchTaskInput(candidate.InputJSON, workbenchKind) {
+					matchedIDs = append(matchedIDs, candidate.ID)
+				}
+			}
+			if len(matchedIDs) > 0 {
+				var matchedLegacy []model.Task
+				if err := baseQuery().Where("id IN ?", matchedIDs).Find(&matchedLegacy).Error; err != nil {
+					return nil, false, err
+				}
+				merged := make([]model.Task, 0, len(modern)+len(matchedLegacy))
+				merged = append(merged, modern...)
+				merged = append(merged, matchedLegacy...)
+				sort.SliceStable(merged, func(i, j int) bool {
+					if !merged[i].CreatedAt.Equal(merged[j].CreatedAt) {
+						return merged[i].CreatedAt.After(merged[j].CreatedAt)
+					}
+					return merged[i].ID > merged[j].ID
+				})
+				hasMore := len(merged) > limit
+				if hasMore {
+					merged = merged[:limit]
+				}
+				return merged, hasMore, nil
+			}
 		}
 	}
-	if len(matchedIDs) == 0 {
-		hasMore := len(modern) > limit
-		if hasMore {
-			modern = modern[:limit]
-		}
-		return modern, hasMore, nil
-	}
-	var matchedLegacy []model.Task
-	if err := baseQuery().Where("id IN ?", matchedIDs).Find(&matchedLegacy).Error; err != nil {
-		return nil, false, err
-	}
-	merged := make([]model.Task, 0, len(modern)+len(matchedLegacy))
-	merged = append(merged, modern...)
-	merged = append(merged, matchedLegacy...)
-	sort.SliceStable(merged, func(i, j int) bool {
-		if !merged[i].CreatedAt.Equal(merged[j].CreatedAt) {
-			return merged[i].CreatedAt.After(merged[j].CreatedAt)
-		}
-		return merged[i].ID > merged[j].ID
-	})
-	hasMore := len(merged) > limit
+	hasMore := len(modern) > limit
 	if hasMore {
-		merged = merged[:limit]
+		modern = modern[:limit]
 	}
-	return merged, hasMore, nil
+	return modern, hasMore, nil
+}
+
+var workbenchBackfillCache sync.Map
+
+func (r *Repository) workbenchKindBackfilled() bool {
+	if r == nil || r.db == nil {
+		return false
+	}
+	sqlDB, err := r.db.DB()
+	if err != nil || sqlDB == nil {
+		return false
+	}
+	if cached, ok := workbenchBackfillCache.Load(sqlDB); ok {
+		if done, _ := cached.(bool); done {
+			return true
+		}
+	}
+	if !r.db.Migrator().HasTable("schema_migrations") {
+		return false
+	}
+	var count int64
+	if err := r.db.Table("schema_migrations").Where("version >= ?", 145).Limit(1).Count(&count).Error; err != nil || count == 0 {
+		return false
+	}
+	workbenchBackfillCache.Store(sqlDB, true)
+	return true
 }
 
 func matchesLegacyWorkbenchTaskInput(inputJSON, workbenchKind string) bool {

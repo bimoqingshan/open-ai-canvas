@@ -55,6 +55,16 @@ const projectAssetLinkQueues = new Map<string, ReturnType<typeof createCanvasPro
 const projectAssetLinkFlights = new Map<string, Promise<{ linked: boolean; pending: boolean }>>();
 const projectAssetLinkTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const projectAssetLinkFailureListeners = new Set<(failure: { domainProjectId: string; message: string }) => void>();
+
+export function clearProjectAssetSyncRuntimeCaches() {
+    pendingAssetSyncs.clear();
+    for (const timer of projectAssetLinkTimers.values()) {
+        globalThis.clearTimeout(timer);
+    }
+    projectAssetLinkTimers.clear();
+    projectAssetLinkFlights.clear();
+    projectAssetLinkQueues.clear();
+}
 const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000;
 const MAX_RATE_LIMIT_RETRY_MS = 5 * 60_000;
 const BLOCKED_PROJECT_ASSET_LINK_RETRY_AT = Number.MAX_SAFE_INTEGER;

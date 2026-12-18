@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -212,5 +213,62 @@ func TestStreamTaskTextEventsRevalidatesPersonalAuthOnHeartbeat(t *testing.T) {
 	}
 	if strings.Contains(response.Body.String(), ": heartbeat") {
 		t.Fatalf("wrote heartbeat despite invalid personal session: %q", response.Body.String())
+	}
+}
+
+func TestStreamTaskTextEventsPaginatesOver1000DeltasBeforeTerminal(t *testing.T) {
+	t.Setenv("REDIS_URL", "")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.Task{}, &model.TaskTextDelta{}); err != nil {
+		t.Fatal(err)
+	}
+	user := model.User{ID: "user-pag", Username: "pag", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	task := model.Task{
+		ID: "task-pag", UserID: user.ID, Type: "canvas_text", Status: model.TaskStatusSucceeded,
+		Progress: 100, Stage: "已完成", ResultJSON: `{"mode":"text","text":"full"}`,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	deltas := make([]model.TaskTextDelta, 0, 1005)
+	now := time.Now()
+	expires := now.Add(time.Hour)
+	for i := 1; i <= 1005; i++ {
+		deltas = append(deltas, model.TaskTextDelta{
+			ID: fmt.Sprintf("delta-%d", i), UserID: user.ID, TaskID: task.ID, Sequence: int64(i),
+			Content: "c", ByteCount: 1, CreatedAt: now, ExpiresAt: expires,
+		})
+	}
+	if err := db.CreateInBatches(&deltas, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(repository.New(db), t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
+
+	initial, err := svc.CachedTaskTextReplay(context.Background(), user.ID, task.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !initial.HasMore || len(initial.Deltas) != 1000 {
+		t.Fatalf("expected HasMore=true and 1000 deltas, got HasMore=%v len=%d", initial.HasMore, len(initial.Deltas))
+	}
+
+	gin.SetMode(gin.TestMode)
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/tasks/task-pag/text-events", nil)
+	streamTaskTextEvents(c, svc, user.ID, task.ID, 0, initial)
+	body := response.Body.String()
+	if strings.Count(body, "event: delta\n") != 1005 {
+		t.Fatalf("streamed %d deltas, want 1005", strings.Count(body, "event: delta\n"))
+	}
+	if !strings.Contains(body, "id: 1005\nevent: delta\n") || strings.Count(body, "event: terminal\n") != 1 {
+		t.Fatalf("missing final paginated delta or terminal event: %q", body)
 	}
 }

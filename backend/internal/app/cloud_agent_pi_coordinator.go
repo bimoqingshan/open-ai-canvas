@@ -29,9 +29,11 @@ import (
 const (
 	cloudAgentCancelChannelPrefix = "canvas:cloud-agent:cancel:"
 	cloudAgentCancelPattern       = cloudAgentCancelChannelPrefix + "*"
+	taskCancelChannelPrefix       = "canvas:task:cancel:"
 )
 
 type cloudAgentCancelHub struct {
+	prefix  string
 	mu      sync.Mutex
 	waiters map[string]map[uint64]context.CancelFunc
 	nextSeq uint64
@@ -40,6 +42,54 @@ type cloudAgentCancelHub struct {
 	cancel  context.CancelFunc
 	pubsub  *redis.PubSub
 	wg      sync.WaitGroup
+}
+
+func (h *cloudAgentCancelHub) channelPrefix() string {
+	if h != nil && h.prefix != "" {
+		return h.prefix
+	}
+	return cloudAgentCancelChannelPrefix
+}
+
+func (s *Service) ensureTaskCancelHub() *cloudAgentCancelHub {
+	if s == nil || s.coordinator == nil || !s.coordinator.HasRedis() {
+		return nil
+	}
+	s.taskCancelHubMu.Lock()
+	defer s.taskCancelHubMu.Unlock()
+	if s.taskCancelClosed {
+		return nil
+	}
+	if s.taskCancelHub == nil {
+		s.taskCancelHub = &cloudAgentCancelHub{
+			prefix:  taskCancelChannelPrefix,
+			waiters: map[string]map[uint64]context.CancelFunc{},
+		}
+	}
+	s.taskCancelHub.ensureStarted(s.coordinator.Redis())
+	return s.taskCancelHub
+}
+
+func (s *Service) closeTaskCancelHubContext(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.taskCancelHubMu.Lock()
+	s.taskCancelClosed = true
+	hub := s.taskCancelHub
+	s.taskCancelHubMu.Unlock()
+	return hub.closeContext(ctx)
+}
+
+func (s *Service) publishTaskCancel(taskID string) {
+	if s == nil || taskID == "" || s.coordinator == nil || !s.coordinator.HasRedis() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), platform.CoordinationTimeout)
+	defer cancel()
+	if err := s.coordinator.Redis().Publish(ctx, taskCancelChannelPrefix+taskID, "cancel").Err(); err != nil {
+		log.Printf("[Task] publish cancel signal failed task=%s: %v", taskID, err)
+	}
 }
 
 func (s *Service) ensureCloudAgentCancelHub(coord *platform.Coordinator) *cloudAgentCancelHub {
@@ -114,10 +164,11 @@ func (h *cloudAgentCancelHub) register(runID string, cancel context.CancelFunc) 
 }
 
 func (h *cloudAgentCancelHub) dispatch(channel string) {
-	if !strings.HasPrefix(channel, cloudAgentCancelChannelPrefix) {
+	prefix := h.channelPrefix()
+	if !strings.HasPrefix(channel, prefix) {
 		return
 	}
-	runID := strings.TrimPrefix(channel, cloudAgentCancelChannelPrefix)
+	runID := strings.TrimPrefix(channel, prefix)
 	if runID == "" {
 		return
 	}
@@ -150,7 +201,7 @@ func (h *cloudAgentCancelHub) run(ctx context.Context, client *redis.Client) {
 		if ctx.Err() != nil {
 			return
 		}
-		ps := client.PSubscribe(ctx, cloudAgentCancelPattern)
+		ps := client.PSubscribe(ctx, h.channelPrefix()+"*")
 		h.setPubSub(ps)
 		if _, err := ps.Receive(ctx); err != nil {
 			_ = ps.Close()

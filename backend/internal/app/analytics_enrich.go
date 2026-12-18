@@ -229,7 +229,10 @@ const (
 	maxProviderPayloadDecodeBytes = 4 << 20
 	maxSSEAuditPreviewBytes       = 128 << 10
 	maxSSEAuditFrameBytes         = 256 << 10
+	maxSSEAuditInputFrameBytes    = 8 << 20
+	maxSSEAuditOutputBytes        = 2 << 20
 	maxSSEAuditTailFrames         = 16
+	maxSSEAuditMessageBytes       = 2048
 )
 
 // SSEAuditCollector 在 SSE 流式传输期间增量提取首帧、尾帧和携带 usage/status/error 的元数据帧，
@@ -255,8 +258,18 @@ func (c *SSEAuditCollector) Feed(chunk []byte) {
 	}
 	c.decoder.Feed(chunk, func(_, raw string) {
 		frame := strings.TrimSpace(raw)
-		if frame == "" || frame == "[DONE]" || len(frame) > maxSSEAuditFrameBytes {
+		if frame == "" || frame == "[DONE]" {
 			return
+		}
+		if len(frame) > maxSSEAuditFrameBytes {
+			if len(frame) > maxSSEAuditInputFrameBytes || !isAuditRelevantSSEData(frame) {
+				return
+			}
+			compact, ok := compactOversizedAuditSSEFrame(frame)
+			if !ok {
+				return
+			}
+			frame = compact
 		}
 		if c.firstFrame == "" {
 			c.firstFrame = frame
@@ -282,9 +295,10 @@ func (c *SSEAuditCollector) AuditBody() []byte {
 	if c == nil {
 		return nil
 	}
-	var out bytes.Buffer
+	// 先去重保留顺序：[firstFrame, tailMetaFrames..., lastFrame]，再按总字节上限优先保留首帧与最新尾帧。
+	ordered := make([]string, 0, len(c.tailMetaFrames)+2)
 	seen := make(map[string]struct{}, maxSSEAuditTailFrames+2)
-	writeFrame := func(frame string) {
+	addFrame := func(frame string) {
 		if frame == "" {
 			return
 		}
@@ -292,19 +306,171 @@ func (c *SSEAuditCollector) AuditBody() []byte {
 			return
 		}
 		seen[frame] = struct{}{}
-		out.WriteString("data: ")
-		out.WriteString(frame)
-		out.WriteString("\n\n")
+		ordered = append(ordered, frame)
 	}
-	writeFrame(c.firstFrame)
+	addFrame(c.firstFrame)
 	for _, frame := range c.tailMetaFrames {
-		writeFrame(frame)
+		addFrame(frame)
 	}
-	writeFrame(c.lastFrame)
+	addFrame(c.lastFrame)
+	if len(ordered) == 0 {
+		return c.preview.Bytes()
+	}
+
+	formatted := make([]string, len(ordered))
+	for i, frame := range ordered {
+		formatted[i] = formatAuditSSEFrame(frame)
+	}
+
+	kept := make([]bool, len(formatted))
+	usedBytes := 0
+	tryKeep := func(idx int) {
+		if kept[idx] {
+			return
+		}
+		if usedBytes+len(formatted[idx]) <= maxSSEAuditOutputBytes || (usedBytes == 0 && len(formatted[idx]) < maxProviderPayloadDecodeBytes) {
+			kept[idx] = true
+			usedBytes += len(formatted[idx])
+		}
+	}
+	tryKeep(0)
+	if len(formatted) > 1 {
+		tryKeep(len(formatted) - 1)
+	}
+	for idx := len(formatted) - 2; idx >= 1; idx-- {
+		tryKeep(idx)
+	}
+
+	var out bytes.Buffer
+	out.Grow(usedBytes)
+	for idx, entry := range formatted {
+		if kept[idx] {
+			out.WriteString(entry)
+		}
+	}
 	if out.Len() == 0 {
 		return c.preview.Bytes()
 	}
 	return out.Bytes()
+}
+
+func formatAuditSSEFrame(frame string) string {
+	var out bytes.Buffer
+	lines := strings.Split(frame, "\n")
+	for _, line := range lines {
+		out.WriteString("data: ")
+		out.WriteString(strings.TrimSuffix(line, "\r"))
+		out.WriteByte('\n')
+	}
+	out.WriteByte('\n')
+	return out.String()
+}
+
+func compactOversizedAuditSSEFrame(frame string) (string, bool) {
+	payload, ok := decodeProviderResponsePayload([]byte(frame))
+	if !ok {
+		return "", false
+	}
+	compact := make(map[string]any, 16)
+	copyAuditScalarKeys(payload, compact, "id", "task_id", "taskId", "name", "request_id", "type", "status", "task_status", "code", "msg", "fail_reason")
+	if msg, ok := payload["message"].(string); ok {
+		compact["message"] = truncateAuditString(msg, maxSSEAuditMessageBytes)
+	}
+	if usage, ok := payload["usage"].(map[string]any); ok {
+		compact["usage"] = usage
+	}
+	if usageMeta, ok := payload["usageMetadata"].(map[string]any); ok {
+		compact["usageMetadata"] = usageMeta
+	}
+	if errVal, exists := payload["error"]; exists && errVal != nil {
+		compact["error"] = compactAuditErrorValue(errVal)
+	}
+	if resp, ok := payload["response"].(map[string]any); ok {
+		compactResp := make(map[string]any, 6)
+		copyAuditScalarKeys(resp, compactResp, "id", "status")
+		if usage, ok := resp["usage"].(map[string]any); ok {
+			compactResp["usage"] = usage
+		}
+		if errVal, exists := resp["error"]; exists && errVal != nil {
+			compactResp["error"] = compactAuditErrorValue(errVal)
+		}
+		if incomplete, exists := resp["incomplete_details"]; exists && incomplete != nil {
+			compactResp["incomplete_details"] = incomplete
+		}
+		if len(compactResp) > 0 {
+			compact["response"] = compactResp
+		}
+	}
+	if msgObj, ok := payload["message"].(map[string]any); ok {
+		compactMsg := make(map[string]any, 5)
+		copyAuditScalarKeys(msgObj, compactMsg, "id", "type", "status", "stop_reason")
+		if usage, ok := msgObj["usage"].(map[string]any); ok {
+			compactMsg["usage"] = usage
+		}
+		if len(compactMsg) > 0 {
+			compact["message"] = compactMsg
+		}
+	}
+	if dataObj, ok := payload["data"].(map[string]any); ok {
+		compactData := make(map[string]any, 12)
+		copyAuditScalarKeys(dataObj, compactData, "id", "task_id", "taskId", "name", "status", "code", "msg", "fail_reason")
+		if msg, ok := dataObj["message"].(string); ok {
+			compactData["message"] = truncateAuditString(msg, maxSSEAuditMessageBytes)
+		}
+		if errVal, exists := dataObj["error"]; exists && errVal != nil {
+			compactData["error"] = compactAuditErrorValue(errVal)
+		}
+		if usage, ok := dataObj["usage"].(map[string]any); ok {
+			compactData["usage"] = usage
+		}
+		if len(compactData) > 0 {
+			compact["data"] = compactData
+		}
+	}
+	if len(compact) == 0 {
+		return "", false
+	}
+	encoded, err := json.Marshal(compact)
+	if err != nil || len(encoded) == 0 || len(encoded) > maxSSEAuditFrameBytes {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+func copyAuditScalarKeys(src, dst map[string]any, keys ...string) {
+	for _, key := range keys {
+		val, exists := src[key]
+		if !exists || val == nil {
+			continue
+		}
+		switch v := val.(type) {
+		case string:
+			dst[key] = truncateAuditString(v, maxSSEAuditMessageBytes)
+		case bool, json.Number, float64, int64:
+			dst[key] = v
+		}
+	}
+}
+
+func compactAuditErrorValue(val any) any {
+	switch v := val.(type) {
+	case string:
+		return truncateAuditString(v, maxSSEAuditMessageBytes)
+	case map[string]any:
+		out := make(map[string]any, 6)
+		copyAuditScalarKeys(v, out, "code", "type", "status", "msg", "param", "message")
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+func truncateAuditString(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes]
 }
 
 func isAuditRelevantSSEData(data string) bool {

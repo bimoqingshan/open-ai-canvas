@@ -760,9 +760,19 @@ func (r *Repository) AsyncMediaAPICallRoot(log model.ApiCallLog) (*model.ApiCall
 // root log under a row write lock so concurrent polls cannot clobber poll_count
 // or revert an already-recorded terminal failure back to succeeded.
 func (r *Repository) MergeAsyncMediaAPICallRoot(log model.ApiCallLog) (bool, error) {
+	merged, _, err := r.MergeAsyncMediaAPICallRootWithDelta(log)
+	return merged, err
+}
+
+func (r *Repository) MergeAsyncMediaAPICallRootWithDelta(log model.ApiCallLog) (bool, int64, error) {
 	merged := false
+	var bytesDelta int64
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		query := r.asyncMediaAPICallRootQuery(tx, log)
+		query := r.asyncMediaAPICallRootQuery(tx, log).Select(
+			"id", "poll_count", "provider_status", "started_at", "created_at",
+			"duration_ms", "status_code", "concurrency_limit", "status", "error_code", "error",
+			"usage_available", "input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens",
+		)
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -773,41 +783,50 @@ func (r *Repository) MergeAsyncMediaAPICallRoot(log model.ApiCallLog) (bool, err
 			}
 			return err
 		}
-		root.PollCount++
-		if log.ProviderStatus != "" {
-			root.ProviderStatus = log.ProviderStatus
-		}
 		startedAt := root.StartedAt
 		if startedAt.IsZero() {
 			startedAt = root.CreatedAt.Add(-time.Duration(root.DurationMs) * time.Millisecond)
-			root.StartedAt = startedAt
 		}
-		root.DurationMs = max(root.DurationMs, log.CreatedAt.Sub(startedAt).Milliseconds())
-		root.StatusCode = log.StatusCode
-		root.ConcurrencyLimit = log.ConcurrencyLimit
+		updates := map[string]any{
+			"poll_count":        root.PollCount + 1,
+			"started_at":        startedAt,
+			"duration_ms":       max(root.DurationMs, log.CreatedAt.Sub(startedAt).Milliseconds()),
+			"status_code":       log.StatusCode,
+			"concurrency_limit": log.ConcurrencyLimit,
+		}
+		if log.ProviderStatus != "" {
+			updates["provider_status"] = log.ProviderStatus
+		}
+		newErrorCode := root.ErrorCode
+		newError := root.Error
 		if log.Status == model.ApiCallStatusFailed {
-			root.Status = log.Status
-			root.ErrorCode = log.ErrorCode
-			root.Error = log.Error
+			updates["status"] = log.Status
+			updates["error_code"] = log.ErrorCode
+			updates["error"] = log.Error
+			newErrorCode = log.ErrorCode
+			newError = log.Error
 		} else if !(root.Status == model.ApiCallStatusFailed && (root.ErrorCode == "task_failed" || root.ErrorCode == "task_cancelled")) {
-			root.Status = model.ApiCallStatusSucceeded
-			root.ErrorCode = ""
-			root.Error = ""
+			updates["status"] = model.ApiCallStatusSucceeded
+			updates["error_code"] = ""
+			updates["error"] = ""
+			newErrorCode = ""
+			newError = ""
 		}
 		if log.UsageAvailable {
-			root.UsageAvailable = true
-			root.InputTokens = log.InputTokens
-			root.OutputTokens = log.OutputTokens
-			root.CachedTokens = log.CachedTokens
-			root.CacheWriteTokens = log.CacheWriteTokens
+			updates["usage_available"] = true
+			updates["input_tokens"] = log.InputTokens
+			updates["output_tokens"] = log.OutputTokens
+			updates["cached_tokens"] = log.CachedTokens
+			updates["cache_write_tokens"] = log.CacheWriteTokens
 		}
-		if err := tx.Save(&root).Error; err != nil {
+		if err := tx.Model(&model.ApiCallLog{}).Where("id = ?", root.ID).Updates(updates).Error; err != nil {
 			return err
 		}
+		bytesDelta = int64(len(newErrorCode)+len(newError)) - int64(len(root.ErrorCode)+len(root.Error))
 		merged = true
 		return nil
 	})
-	return merged, err
+	return merged, bytesDelta, err
 }
 
 // MarkAPICallRootTerminalFailure atomically records an adapter-confirmed failure

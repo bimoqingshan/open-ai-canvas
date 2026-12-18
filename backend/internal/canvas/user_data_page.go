@@ -88,7 +88,7 @@ func (s *Service) UserCanvasProjectsPage(userID string, page int, pageSize int, 
 			})
 			continue
 		}
-		nodeCount, previewJSON := model.ComputeCanvasProjectSummary(project.PayloadJSON)
+		nodeCount, _, previewJSON := model.ComputeCanvasProjectSummaryWithEdges(project.PayloadJSON)
 		preview := make([]map[string]any, 0, 4)
 		if err := json.Unmarshal([]byte(previewJSON), &preview); err != nil {
 			log.Printf("canvas page skip corrupted payload id=%s user=%s: %v", project.ID, userID, err)

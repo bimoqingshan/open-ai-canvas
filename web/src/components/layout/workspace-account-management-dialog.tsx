@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Skeleton, Tag } from "antd";
 import { ArrowDownLeft, ArrowRight, Bell, CheckCheck, ChevronRight, Coins, FileText, History, RefreshCw, TerminalSquare, UserRound, UsersRound, WalletCards, X, type LucideIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+
+import { ensureI18nAreas, getI18nAreasVersion, hasI18nAreasLoaded, subscribeI18nAreas } from "@/i18n";
 
 import { AnnouncementContent } from "@/components/ui/announcement-content";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -39,6 +41,8 @@ const accountNavItems: AccountNavItem[] = [
 export function WorkspaceAccountManagementDialog({ open, initialSection = "profile", onClose, onWallet }: { open: boolean; initialSection?: AccountSection; onClose: () => void; onWallet: () => void }) {
     const [selectedSection, setSelectedSection] = useState<AccountSection>(initialSection);
     const { t } = useTranslation();
+    const areasVersion = useSyncExternalStore(subscribeI18nAreas, getI18nAreasVersion, getI18nAreasVersion);
+    const accountSettingsReady = useMemo(() => hasI18nAreasLoaded(["accountSettings"]), [areasVersion, t]);
     const scrollRef = useRef<HTMLDivElement>(null);
     const features = useUserStore((state) => state.features);
     const user = useUserStore((state) => state.user);
@@ -73,14 +77,26 @@ export function WorkspaceAccountManagementDialog({ open, initialSection = "profi
                     .filter((section) => ["storage", "ark-assets", "feedbacks", "diagnostics"].includes(section.key))
                     .map((section) => ({
                         key: section.key,
-                        label: section.key === "storage" ? t("account.layout.oss.title") : section.key === "feedbacks" ? t("account.settings.feedbacks.title") : t(`settings.sections.${section.key}.label`),
+                        label:
+                            section.key === "storage"
+                                ? t("account.layout.oss.title")
+                                : section.key === "feedbacks"
+                                  ? accountSettingsReady
+                                      ? t("account.settings.feedbacks.title")
+                                      : t("settings.sections.feedbacks.label")
+                                  : t(`settings.sections.${section.key}.label`),
                         icon: section.icon,
                     })),
             },
             { label: "实验功能", items: [{ key: "cli" as const, label: "CLI + MCP", icon: <TerminalSquare aria-hidden="true" />, beta: true }] },
         ].filter((group) => group.items.length > 0);
-    }, [enabledConfigSections, t]);
+    }, [accountSettingsReady, enabledConfigSections, t]);
     const accountItems = useMemo(() => accountNavItems.filter((item) => (item.key !== "history" || features.taskCenterEnabled) && (item.key !== "teams" || features.teamsEnabled)), [features.taskCenterEnabled, features.teamsEnabled]);
+
+    useEffect(() => {
+        if (!open || hasI18nAreasLoaded(["accountSettings"])) return;
+        void ensureI18nAreas(["accountSettings"]).catch(() => undefined);
+    }, [open, areasVersion, t]);
 
     useEffect(() => {
         if (open) {
@@ -129,9 +145,13 @@ export function WorkspaceAccountManagementDialog({ open, initialSection = "profi
                     </header>
                     <div ref={scrollRef} className="workspace-account-management-scroll">
                         {isConfigSection(activeSection) ? (
-                            <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
-                                <SettingsPage embeddedSection={activeSection} />
-                            </Suspense>
+                            accountSettingsReady ? (
+                                <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
+                                    <SettingsPage embeddedSection={activeSection} />
+                                </Suspense>
+                            ) : (
+                                <Skeleton active paragraph={{ rows: 8 }} />
+                            )
                         ) : activeSection === "billing" ? (
                             <BillingPanel onWallet={closeAndWallet} />
                         ) : activeSection === "messages" ? (

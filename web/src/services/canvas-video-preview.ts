@@ -83,6 +83,13 @@ function clearCanvasVideoHydration(key: string, entry: CanvasVideoHydrationEntry
     if (canvasVideoHydrationBySource.get(key) === entry) canvasVideoHydrationBySource.delete(key);
 }
 
+export function clearCanvasVideoHydrationCache() {
+    for (const entry of canvasVideoHydrationBySource.values()) {
+        entry.controller.abort();
+    }
+    canvasVideoHydrationBySource.clear();
+}
+
 async function generateCanvasVideoPreview(node: CanvasNodeData, signal?: AbortSignal, persist = true): Promise<HydratedPoster | null> {
     await waitForBrowserIdle(signal);
     throwIfAborted(signal);

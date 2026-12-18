@@ -142,6 +142,19 @@ async function run() {
     }
   }
   const runAbortController = new AbortController();
+  let activeSession = null;
+  const onTerminationSignal = (signalName) => {
+    runAbortController.abort(new Error(`Agent runtime terminated by ${signalName}`));
+    try {
+      void activeSession?.abort?.();
+    } catch {
+      // Ignore abort errors during shutdown.
+    }
+  };
+  const onSigTerm = () => onTerminationSignal("SIGTERM");
+  const onSigInt = () => onTerminationSignal("SIGINT");
+  process.once("SIGTERM", onSigTerm);
+  process.once("SIGINT", onSigInt);
 
   // 父进程拥有目录生命周期，SIGKILL/OOM 后也能回收。路径只来自受控环境，
   // 不接受请求里的路径；SDK 不读取宿主 HOME 或项目配置。
@@ -408,6 +421,14 @@ async function run() {
   sessionConfig.tools = platformToolNames;
   
   ({ session } = await createAgentSession(sessionConfig));
+  activeSession = session;
+  if (runAbortController.signal.aborted) {
+    try {
+      await session.abort();
+    } catch {
+      // Ignore abort errors if terminated while initializing.
+    }
+  }
 
   const compactionConfig = request.compaction || {
     enabled: true,
@@ -430,7 +451,10 @@ async function run() {
   let snapshotQueued = false;
   let lastSnapshotAt = 0;
   let snapshotTimer = null;
-  let telemetryChain = Promise.resolve();
+  const MAX_TELEMETRY_QUEUE = 64;
+  const telemetryQueue = [];
+  let telemetryWorkerPromise = null;
+  let telemetryClosing = false;
   const sleep = (ms, signal) => new Promise((resolve) => {
     if (signal?.aborted) {
       resolve();
@@ -501,13 +525,67 @@ async function run() {
     eventChain.current = pending;
     return pending;
   };
+  const tryCoalesceDelta = (prev, next) => {
+    if (!prev || !next || prev.type !== "message_delta" || next.type !== "message_delta") return null;
+    if (prev.messageId !== next.messageId) return null;
+    if (typeof prev.delta === "string" && typeof next.delta === "string") {
+      return { ...prev, delta: prev.delta + next.delta };
+    }
+    if (prev.delta && next.delta && typeof prev.delta === "object" && typeof next.delta === "object" && prev.delta.type === next.delta.type) {
+      if (typeof prev.delta.delta === "string" && typeof next.delta.delta === "string") {
+        return { ...prev, delta: { ...prev.delta, delta: prev.delta.delta + next.delta.delta } };
+      }
+      if (typeof prev.delta.text === "string" && typeof next.delta.text === "string") {
+        return { ...prev, delta: { ...prev.delta, text: prev.delta.text + next.delta.text } };
+      }
+    }
+    return null;
+  };
+  const pumpTelemetry = () => {
+    if (telemetryWorkerPromise) return telemetryWorkerPromise;
+    telemetryWorkerPromise = (async () => {
+      while (telemetryQueue.length > 0 && !runAbortController.signal.aborted && !telemetryClosing) {
+        const nextPayload = telemetryQueue.shift();
+        try {
+          await postEvent(nextPayload);
+        } catch {
+          // Non-fatal telemetry failure never poisons subsequent events or run settlement.
+        }
+      }
+    })().finally(() => {
+      telemetryWorkerPromise = null;
+      if (telemetryQueue.length > 0 && !runAbortController.signal.aborted && !telemetryClosing) {
+        pumpTelemetry();
+      }
+    });
+    return telemetryWorkerPromise;
+  };
   const enqueueTelemetryEvent = (payload) => {
-    const pending = telemetryChain
-      .catch(() => undefined)
-      .then(() => postEvent(payload))
-      .catch(() => undefined);
-    telemetryChain = pending;
-    return pending;
+    if (runAbortController.signal.aborted || telemetryClosing) return;
+    const tail = telemetryQueue[telemetryQueue.length - 1];
+    const merged = tryCoalesceDelta(tail, payload);
+    if (merged) {
+      telemetryQueue[telemetryQueue.length - 1] = merged;
+      return;
+    }
+    if (telemetryQueue.length >= MAX_TELEMETRY_QUEUE) {
+      const dropIdx = telemetryQueue.findIndex((item) => item?.type === "message_delta");
+      telemetryQueue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+    }
+    telemetryQueue.push(payload);
+    pumpTelemetry();
+  };
+  const drainTelemetry = async (timeoutMs = 2000) => {
+    if (!telemetryWorkerPromise && telemetryQueue.length === 0) return;
+    await Promise.race([
+      pumpTelemetry(),
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    telemetryClosing = true;
+    telemetryQueue.length = 0;
   };
   const enqueueSessionSnapshot = (force = false) => {
     if (snapshotQueued) return;
@@ -641,7 +719,8 @@ async function run() {
       clearTimeout(snapshotTimer);
       snapshotTimer = null;
     }
-    await Promise.all([eventChain.current, telemetryChain]);
+    await eventChain.current;
+    await drainTelemetry(2000);
     if (eventChainError) throw eventChainError;
     if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
@@ -669,6 +748,10 @@ async function run() {
       entries: sessionManager.getEntries().length,
     });
   } finally {
+    process.off("SIGTERM", onSigTerm);
+    process.off("SIGINT", onSigInt);
+    telemetryClosing = true;
+    telemetryQueue.length = 0;
     if (snapshotTimer) {
       clearTimeout(snapshotTimer);
       snapshotTimer = null;

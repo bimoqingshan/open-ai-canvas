@@ -1,7 +1,8 @@
 import type { Plugin } from "vite";
 
 const isCssId = (id: string) => /\.css(?:\?|$)/.test(id);
-const isSrcJsId = (id: string) => /[\\/]src[\\/]/.test(id) && !isCssId(id);
+const isAppSrcId = (id: string) => /[\\/]src[\\/]/.test(id) && !/[\\/]node_modules[\\/]/.test(id);
+const isSrcJsId = (id: string) => isAppSrcId(id) && !isCssId(id);
 
 /** Keep the startup dependency graph together without pulling in lazy routes. */
 export function startupChunks(): Plugin {
@@ -60,8 +61,8 @@ export function startupChunks(): Plugin {
                         },
                         {
                             name: "app-bootstrap",
-                            // 排除与 /welcome 欢迎页共享的轻量模块，防止欢迎页反向拉入整包 app-bootstrap JS/CSS。
-                            test: (id) => startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
+                            // 排除与 /welcome 欢迎页共享的轻量模块及第三方依赖，防止欢迎页或 vendor-antd-core 与 app-bootstrap 形成环形依赖。
+                            test: (id) => startupModules.has(id) && isAppSrcId(id) && !entryModules.has(id) && !welcomeModules.has(id),
                             // Dedicated framework groups remain authoritative.
                             priority: 5,
                             minSize: 0,
@@ -78,8 +79,14 @@ export function startupChunks(): Plugin {
                         },
                         {
                             name: "workspace-shell",
-                            // 合并所有工作区路由必经的 UserLayout 共享 src JS 模块（排除启动与欢迎页集合）。
-                            test: (id) => isSrcJsId(id) && userLayoutModules.has(id) && !startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
+                            // 合并所有工作区路由必经的 UserLayout 共享 src 模块（含 CSS init thunk，排除布局入口本身、启动与欢迎页集合）。
+                            test: (id) =>
+                                isAppSrcId(id) &&
+                                userLayoutModules.has(id) &&
+                                !/[\\/]src[\\/]layouts[\\/]user-layout\.tsx$/.test(id) &&
+                                !startupModules.has(id) &&
+                                !entryModules.has(id) &&
+                                !welcomeModules.has(id),
                             priority: 3,
                             minSize: 0,
                             includeDependenciesRecursively: false,
@@ -96,8 +103,16 @@ export function startupChunks(): Plugin {
                         {
                             name: "home-shared",
                             // 合并仅被首页（及复用其 composer 的创作页）静态依赖的 src JS 模块，
-                            // 排除画布编辑页共享模块，避免 /canvas/:id 反向拉入首页独有代码。
-                            test: (id) => isSrcJsId(id) && studioHomeModules.has(id) && !canvasProjectModules.has(id) && !userLayoutModules.has(id) && !startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
+                            // 排除首页入口与画布编辑页共享模块，避免 chunk 循环依赖与跨路由膨胀。
+                            test: (id) =>
+                                isSrcJsId(id) &&
+                                studioHomeModules.has(id) &&
+                                !/[\\/]src[\\/]pages[\\/]studio-home\.tsx$/.test(id) &&
+                                !canvasProjectModules.has(id) &&
+                                !userLayoutModules.has(id) &&
+                                !startupModules.has(id) &&
+                                !entryModules.has(id) &&
+                                !welcomeModules.has(id),
                             priority: 2.5,
                             minSize: 0,
                             includeDependenciesRecursively: false,
@@ -107,7 +122,7 @@ export function startupChunks(): Plugin {
                             // 合并仅被画布编辑器（/canvas/:id 与 /shared/:id 及编辑器内弹窗）使用的 src 模块（含 CSS init thunk），
                             // 排除画布入口文件本身及被其他顶层懒路由引用的模块，避免 chunk 循环依赖与跨路由膨胀。
                             test: (id) =>
-                                /[\\/]src[\\/]/.test(id) &&
+                                isAppSrcId(id) &&
                                 canvasProjectModules.has(id) &&
                                 !/[\\/]src[\\/]pages[\\/]canvas[\\/]project\.tsx$/.test(id) &&
                                 !otherRouteModules.has(id) &&
@@ -122,7 +137,7 @@ export function startupChunks(): Plugin {
                         },
                         {
                             name: "canvas-shared-lib",
-                            // 合并被画布编辑器与其它懒路由共享的轻量 lib/services/stores/constant/types 模块，收敛画布首屏 <10 KB 微碎片。
+                            // 仅合并被画布编辑器与其它懒路由共享的纯常量/类型模块，避免拉入跨路由循环依赖与重型画布服务。
                             test: (id) =>
                                 isSrcJsId(id) &&
                                 canvasProjectModules.has(id) &&
@@ -132,7 +147,7 @@ export function startupChunks(): Plugin {
                                 !startupModules.has(id) &&
                                 !entryModules.has(id) &&
                                 !welcomeModules.has(id) &&
-                                /[\\/]src[\\/](?:lib|services|stores|constant|types)[\\/]/.test(id),
+                                /[\\/]src[\\/](?:constant|types)[\\/]/.test(id),
                             priority: 1.8,
                             minSize: 0,
                             includeDependenciesRecursively: false,

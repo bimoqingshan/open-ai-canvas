@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -616,4 +617,44 @@ func newResourceDeletionTestService(t *testing.T) (*Service, *gorm.DB, string) {
 	svc := New(repository.New(db), dataDir)
 	startDeletionTestWorkers(t, svc)
 	return svc, db, dataDir
+}
+
+func TestPurgeUserAssetBlocksSiteWideAnnouncementAndRemainingAssetInTx(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	resAnn := model.Resource{
+		ID: "res-ann-1", UserID: "user-1", Provider: "local",
+		ObjectKey: "ann.png", Status: model.ResourceStatusReady,
+	}
+	assetAnn := model.Asset{
+		ID: "asset-ann-1", UserID: "user-1", Title: "公告配图",
+		Status: model.AssetVersionStatusConfirmed, PayloadJSON: `{"storageKey":"resource:res-ann-1"}`,
+	}
+	ann := model.Announcement{
+		ID: "ann-1", Title: "系统公告", ImageResourceID: "res-ann-1",
+	}
+	resShared := model.Resource{
+		ID: "res-shared-tx", UserID: "user-1", Provider: "local",
+		ObjectKey: "shared.png", Status: model.ResourceStatusReady,
+	}
+	assetPrimary := model.Asset{
+		ID: "asset-primary-tx", UserID: "user-1", Title: "主素材",
+		Status: model.AssetVersionStatusConfirmed, PayloadJSON: `{"storageKey":"resource:res-shared-tx"}`,
+	}
+	assetOther := model.Asset{
+		ID: "asset-other-tx", UserID: "user-1", Title: "并发引用素材",
+		Status: model.AssetVersionStatusConfirmed, PayloadJSON: `{"storageKey":"resource:res-shared-tx"}`,
+	}
+	for _, rec := range []any{&resAnn, &assetAnn, &ann, &resShared, &assetPrimary, &assetOther} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := svc.PurgeUserAsset("user-1", assetAnn.ID); err == nil || !strings.Contains(err.Error(), "公告") {
+		t.Fatalf("expected announcement reference error during purge, got %v", err)
+	}
+	err := svc.repo.DeleteAssetsAndResources("user-1", []string{assetPrimary.ID}, []string{resShared.ID}, nil, true)
+	if !errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+		t.Fatalf("expected ErrResourceCleanupStillReferenced for remaining asset in tx, got %v", err)
+	}
 }

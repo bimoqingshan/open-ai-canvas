@@ -224,6 +224,8 @@ export default function CreatePage() {
     const [imageParameters, setImageParameters] = useState("{}");
     const [videoQuality, setVideoQuality] = useState(config.vquality || "720");
     const [count, setCount] = useState(String(Math.max(1, Math.min(4, Number(config.count) || 1))));
+    const countRef = useRef(count);
+    countRef.current = count;
     const [textStreaming, setTextStreaming] = useState(() => readComposerPref(TEXT_STREAMING_PREF_KEY, true));
     const [textThinkingPrefs, setTextThinkingPrefs] = useState(readThinkingLevelPrefs);
     const [busy, setBusy] = useState(false);
@@ -273,6 +275,13 @@ export default function CreatePage() {
     attachmentsRef.current = attachments;
 
     const activeConversation = useMemo(() => (conversationScope === activeConversationScope ? conversations.find((item) => item.id === activeId) || conversations[0] : undefined), [activeConversationScope, activeId, conversationScope, conversations]);
+    const DEFAULT_VISIBLE_THREAD_MESSAGES = 40;
+    const [visibleMessageCount, setVisibleMessageCount] = useState(DEFAULT_VISIBLE_THREAD_MESSAGES);
+    useEffect(() => {
+        setVisibleMessageCount(DEFAULT_VISIBLE_THREAD_MESSAGES);
+    }, [activeConversation?.id]);
+    const totalMessages = activeConversation?.messages.length || 0;
+    const visibleMessageStart = Math.max(0, totalMessages - visibleMessageCount);
     const historyConversations = useMemo(
         () => conversations.filter((conversation) => conversation.id === activeId || conversation.messages.length > 0).sort((left, right) => conversationTimestamp(right.updatedAt) - conversationTimestamp(left.updatedAt)),
         [activeId, conversations],
@@ -370,7 +379,18 @@ export default function CreatePage() {
     const videoShots = useMemo(() => creationShotRail(activeConversation?.messages || []), [activeConversation]);
     const jumpToShot = (shot: CreationShotRailEntry) => {
         const id = shot.result?.id;
-        if (id) document.getElementById(`creation-shot-${id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+        if (!id || !activeConversation) return;
+        const targetIndex = activeConversation.messages.findIndex((item) => item.id === id);
+        if (targetIndex >= 0 && targetIndex < visibleMessageStart) {
+            setVisibleMessageCount(Math.max(DEFAULT_VISIBLE_THREAD_MESSAGES, activeConversation.messages.length - targetIndex));
+            window.requestAnimationFrame(() => {
+                window.requestAnimationFrame(() => {
+                    document.getElementById(`creation-shot-${id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+                });
+            });
+            return;
+        }
+        document.getElementById(`creation-shot-${id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
     };
 
     useEffect(() => {
@@ -423,7 +443,7 @@ export default function CreatePage() {
                 quality: saved?.quality || imageProfile.quality.default,
                 imageResolution: saved?.imageResolution,
                 imageParameters: saved?.imageParameters,
-                count: saved?.count || count,
+                count: saved?.count || countRef.current,
             },
             resolveModelRequestConfig(config, selectedModel).interfaceType,
         );
@@ -432,7 +452,7 @@ export default function CreatePage() {
         setImageResolution(normalized.imageResolution || imageProfile.resolution.default);
         setImageParameters(normalized.imageParameters || "{}");
         // 恢复上次张数时按账号同时任务数 clamp，不再被单模型 maxOutputs(=1) 压回 1。
-        setCount(String(Math.max(1, Math.min(imageBatchLimit, Math.floor(Number(saved?.count || count)) || 1))));
+        setCount(String(Math.max(1, Math.min(imageBatchLimit, Math.floor(Number(saved?.count || countRef.current)) || 1))));
     }, [composerPreferencesHydrated, composerPreferencesInitialized, mode, selectedModel, imageProfile]);
 
     useEffect(() => {
@@ -2127,11 +2147,18 @@ export default function CreatePage() {
                         <main ref={threadScrollRef} onScroll={handleThreadScroll} className="creation-thread-scroll creation-scrollbar">
                             <section className="creation-thread-stage">
                                 <div className="creation-results">
-                                    {activeConversation.messages.map((item, index) => (
+                                    {visibleMessageStart > 0 ? (
+                                        <div className="mb-3 flex justify-center">
+                                            <Button size="small" type="text" onClick={() => setVisibleMessageCount((current) => Math.min(totalMessages, current + DEFAULT_VISIBLE_THREAD_MESSAGES))}>
+                                                查看更早的 {Math.min(DEFAULT_VISIBLE_THREAD_MESSAGES, visibleMessageStart)} 条消息（共 {totalMessages} 条）
+                                            </Button>
+                                        </div>
+                                    ) : null}
+                                    {activeConversation.messages.slice(visibleMessageStart).map((item, offset) => (
                                         <CreationThreadMessageRow
                                             key={item.id}
                                             item={item}
-                                            index={index}
+                                            index={visibleMessageStart + offset}
                                             shotNumber={creationVideoShotOrdinal(videoShots, item)}
                                             assetIndex={creationAssetIndex}
                                             refreshingResult={resultRefreshIds.has(item.id)}

@@ -25,6 +25,7 @@ const (
 
 type TextReplayResult struct {
 	Deltas    []model.TaskTextDelta `json:"deltas"`
+	HasMore   bool                  `json:"hasMore,omitempty"`
 	TextDraft string                `json:"textDraft,omitempty"`
 	FinalText string                `json:"finalText,omitempty"`
 	Complete  bool                  `json:"complete"`
@@ -112,12 +113,12 @@ func (s *Service) TaskTextReplay(userID string, taskID string, after int64) (*Te
 	if err != nil {
 		return nil, err
 	}
-	deltas, err := s.repo.TaskTextDeltas(userID, taskID, after, 1000)
+	deltas, hasMore, err := s.repo.TaskTextDeltasPage(userID, taskID, after, 1000)
 	if err != nil {
 		return nil, err
 	}
 	result := &TextReplayResult{
-		Deltas: deltas, TextDraft: task.TextDraft,
+		Deltas: deltas, HasMore: hasMore, TextDraft: task.TextDraft,
 		Complete: task.Status == model.TaskStatusSucceeded || task.Status == model.TaskStatusFailed || task.Status == model.TaskStatusCancelled,
 		Status:   task.Status, Stage: task.Stage, Progress: task.Progress, Error: task.Error,
 	}

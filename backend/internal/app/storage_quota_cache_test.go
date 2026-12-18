@@ -45,4 +45,22 @@ func TestStorageUsageCachePopulatedOnCanvasCommitAndHitOnNegativeTaskDelta(t *te
 	if got.TaskCount != 7 || got.TaskBytes != 12345 {
 		t.Fatalf("negative incomingBytes bypassed task storage cache: %#v", got)
 	}
+
+	// 3. 85%-98% 区间在短 TTL 内应继续命中单调追踪缓存，>=98% 时回退 DB 精确扫描。
+	svc.storageUsageCache.setTask("u-cache", repository.UserStorageUsage{TaskCount: 90, APICallCount: 90, TaskBytes: 12345}, time.Now())
+	gotNear, err := svc.cachedTaskStorageUsage(svc.repo, "u-cache", 64, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNear.TaskCount != 90 {
+		t.Fatalf("85-98%% near-limit missed cache: got TaskCount=%d, want 90", gotNear.TaskCount)
+	}
+	svc.storageUsageCache.setTask("u-cache", repository.UserStorageUsage{TaskCount: 98, APICallCount: 90, TaskBytes: 12345}, time.Now())
+	gotCeiling, err := svc.cachedTaskStorageUsage(svc.repo, "u-cache", 64, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCeiling.TaskCount == 98 {
+		t.Fatalf(">=98%% ceiling should fall back to exact DB scan, got cached %d", gotCeiling.TaskCount)
+	}
 }

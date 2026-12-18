@@ -204,16 +204,26 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 	if err != nil {
 		return Notification{}, err
 	}
+	values := make(map[string]string, len(params))
+	for key, items := range params {
+		if len(items) != 1 {
+			return Notification{}, errors.New("支付FM异步通知存在重复参数")
+		}
+		values[key] = items[0]
+	}
 
-	merchantNum := strings.TrimSpace(params.Get("merchantNum"))
-	orderNo := strings.TrimSpace(params.Get("orderNo"))
-	amountStr := strings.TrimSpace(params.Get("amount"))
-	state := strings.TrimSpace(params.Get("state"))
-	platformOrderNo := strings.TrimSpace(params.Get("platformOrderNo"))
-	sign := strings.TrimSpace(params.Get("sign"))
+	merchantNum := strings.TrimSpace(values["merchantNum"])
+	orderNo := strings.TrimSpace(values["orderNo"])
+	amountStr := strings.TrimSpace(values["amount"])
+	state := strings.TrimSpace(values["state"])
+	platformOrderNo := strings.TrimSpace(values["platformOrderNo"])
+	sign := strings.TrimSpace(values["sign"])
 
 	if merchantNum != strings.TrimSpace(config["merchantNum"]) {
 		return Notification{}, errors.New("支付FM异步通知商户号不匹配")
+	}
+	if orderNo == "" || amountStr == "" {
+		return Notification{}, errors.New("支付FM异步通知缺少订单号或金额")
 	}
 
 	// 验签: sign = md5(state + merchantNum + orderNo + amount + secretKey)
@@ -224,16 +234,18 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 
 	// 仅信任已参与签名的 amount 字段，避免未签名的 actualPayAmount 被篡改。
 	amountFen, err := parseYuanToFen(amountStr)
-	if err != nil {
-		return Notification{}, fmt.Errorf("支付FM异步通知金额格式错误: %s", amountStr)
+	if err != nil || amountFen <= 0 {
+		return Notification{}, fmt.Errorf("支付FM异步通知金额无效: %s", amountStr)
 	}
 
-	paid := state == "1"
-	if paid && platformOrderNo == "" {
+	if state != "1" {
+		return Notification{}, errors.New("支付FM异步通知不是支付成功状态")
+	}
+	if platformOrderNo == "" {
 		return Notification{}, errors.New("支付FM异步通知缺少平台订单号")
 	}
 	paidAt := time.Now()
-	if payTimeStr := strings.TrimSpace(params.Get("payTime")); payTimeStr != "" {
+	if payTimeStr := strings.TrimSpace(values["payTime"]); payTimeStr != "" {
 		if t, err := time.ParseInLocation("2006-01-02 15:04:05", payTimeStr, time.Local); err == nil {
 			paidAt = t
 		}
@@ -250,8 +262,8 @@ func (p *ZhiFuFMProvider) VerifyNotification(_ context.Context, config Config, h
 			ProviderStatus:  state,
 			AmountFen:       amountFen,
 			Currency:        "CNY",
-			Paid:            paid,
-			Closed:          !paid,
+			Paid:            true,
+			Closed:          false,
 			PaidAt:          paidAt,
 		},
 	}, nil

@@ -3,6 +3,7 @@
 import { catalog as create } from "./messages/areas/create";
 import { catalog as library } from "./messages/areas/library";
 import { catalog as account } from "./messages/areas/account";
+import { catalog as accountSettings } from "./messages/areas/accountSettings";
 import { catalog as canvasPage } from "./messages/areas/canvasPage";
 import { catalog as canvasA } from "./messages/areas/canvasA";
 import { catalog as canvasB } from "./messages/areas/canvasB";
@@ -14,6 +15,7 @@ export const AREA_CATALOGS = {
     create,
     library,
     account,
+    accountSettings,
     canvasPage,
     canvasA,
     canvasB,

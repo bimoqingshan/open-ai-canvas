@@ -17,6 +17,7 @@ import (
 var (
 	ErrDiscoverResourceReferenced = errors.New("resource is referenced by discover canvas")
 	ErrLinghuaResourceReferenced  = errors.New("resource is referenced by community or activity")
+	ErrSiteResourceReferenced     = errors.New("resource is referenced by site configuration")
 )
 
 // ResourceReferenceDocument 是资源删除校验使用的只读业务文档快照。
@@ -77,7 +78,7 @@ func (r *Repository) AssetsResourceRecords(assetIDs []string) ([]model.AssetVers
 // 传入待删资源 ID 时在 SQL 层以 LIKE 预筛与列投影缩小扫描范围，避免把用户全部资产 JSON 拉进内存。
 func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetIDs []string, resourceIDs ...string) (ResourceReferenceSnapshot, error) {
 	snapshot := ResourceReferenceSnapshot{}
-	patterns := uniqueReferenceDocPatterns(resourceIDs, false)
+	patterns := uniqueReferenceDocPatterns(resourceIDs, nil)
 	if len(resourceIDs) > 0 && len(patterns) == 0 {
 		return snapshot, nil
 	}
@@ -389,24 +390,25 @@ func whereColumnsLikePatterns(columns []string, patterns []string) (string, []an
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
-func uniqueReferenceDocPatterns(resourceIDs []string, includeTeamAssetID bool) []string {
-	seen := make(map[string]struct{}, len(resourceIDs)+1)
-	patterns := make([]string, 0, len(resourceIDs)+1)
+func uniqueReferenceDocPatterns(resourceIDs []string, teamAssetIDs []string) []string {
+	seen := make(map[string]struct{}, len(resourceIDs)+len(teamAssetIDs))
+	patterns := make([]string, 0, len(resourceIDs)+len(teamAssetIDs))
 	add := func(value string) {
-		if value == "" {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
 			return
 		}
-		if _, exists := seen[value]; exists {
+		if _, exists := seen[trimmed]; exists {
 			return
 		}
-		seen[value] = struct{}{}
-		patterns = append(patterns, value)
+		seen[trimmed] = struct{}{}
+		patterns = append(patterns, trimmed)
 	}
 	for _, id := range resourceIDs {
-		add(strings.TrimSpace(id))
+		add(id)
 	}
-	if includeTeamAssetID {
-		add(`"assetId"`)
+	for _, assetID := range teamAssetIDs {
+		add(assetID)
 	}
 	return patterns
 }
@@ -428,10 +430,14 @@ func forEachPatternChunk(patterns []string, fn func(chunk []string) error) error
 func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, excludingAssetIDs []string, resourceIDs []string) (ResourceReferenceSnapshot, error) {
 	snapshot := ResourceReferenceSnapshot{Documents: []ResourceReferenceDocument{}, Direct: []ResourceDirectReference{}}
 	_, team := model.TeamIDFromContentKey(userID)
-	if len(resourceIDs) == 0 && (!team || len(excludingAssetIDs) == 0) {
+	var teamAssetIDs []string
+	if team {
+		teamAssetIDs = excludingAssetIDs
+	}
+	docPatterns := uniqueReferenceDocPatterns(resourceIDs, teamAssetIDs)
+	if len(docPatterns) == 0 {
 		return snapshot, nil
 	}
-	docPatterns := uniqueReferenceDocPatterns(resourceIDs, team && len(excludingAssetIDs) > 0 && excludingAssetIDs[0] != "")
 	history, err := r.CanvasHistoryResourceReferences(resourceIDs)
 	if err != nil {
 		return snapshot, err
@@ -718,18 +724,8 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		}
 		return nil
 	}
-	if len(resourceIDs) == 0 {
-		if err := scanTaskLogs(nil); err != nil {
-			return snapshot, err
-		}
-	} else {
-		const taskLogChunkSize = 100
-		for start := 0; start < len(resourceIDs); start += taskLogChunkSize {
-			end := min(start+taskLogChunkSize, len(resourceIDs))
-			if err := scanTaskLogs(resourceIDs[start:end]); err != nil {
-				return snapshot, err
-			}
-		}
+	if err := forEachPatternChunk(docPatterns, scanTaskLogs); err != nil {
+		return snapshot, err
 	}
 
 	seenResults := make(map[string]struct{})
@@ -1197,6 +1193,11 @@ func (r *Repository) DeleteAssetAndResources(userID string, assetID string, reso
 
 func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, resourceIDs []string, deletionJobs []model.ResourceDeletionJob, deleteReferencedResources bool) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if r.Dialect() == "postgres" && strings.TrimSpace(userID) != "" {
+			if err := lockUploadStorage(tx, userID); err != nil {
+				return err
+			}
+		}
 		logReferences, err := New(tx).APICallLogResourceReferences(userID, resourceIDs)
 		if err != nil {
 			return err
@@ -1249,6 +1250,51 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 		for _, resourceID := range resourceIDs {
 			if _, exists := linghuaRetained[resourceID]; exists {
 				return ErrLinghuaResourceReferenced
+			}
+		}
+		if len(resourceIDs) > 0 {
+			if hasTableCached(tx, &model.Announcement{}) {
+				matched, err := hasAnyMatchingRow(tx.Model(&model.Announcement{}).Where("image_resource_id IN ?", resourceIDs))
+				if err != nil {
+					return err
+				}
+				if matched {
+					return ErrSiteResourceReferenced
+				}
+			}
+			if hasTableCached(tx, &model.WorkbenchTool{}) {
+				matched, err := hasAnyMatchingRow(tx.Model(&model.WorkbenchTool{}).
+					Where("(icon_resource_id IN ? OR cover_resource_id IN ?) AND enabled = ?", resourceIDs, resourceIDs, true))
+				if err != nil {
+					return err
+				}
+				if matched {
+					return ErrSiteResourceReferenced
+				}
+			}
+			if hasTableCached(tx, &model.SystemSetting{}) {
+				var appearanceSetting model.SystemSetting
+				if err := tx.Select("value_json").Where("key = ?", "appearance").First(&appearanceSetting).Error; err == nil && appearanceSetting.ValueJSON != "" {
+					for _, resourceID := range resourceIDs {
+						if strings.Contains(appearanceSetting.ValueJSON, resourceID) {
+							return ErrSiteResourceReferenced
+						}
+					}
+				} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+			}
+			if err := requireNoDramaDeleteResourceReferences(tx, []string{userID}, resourceIDs, ErrResourceCleanupStillReferenced); err != nil {
+				return err
+			}
+			if hasTableCached(tx, &model.Asset{}) {
+				matched, err := hasAnyRemainingAssetResourceReference(tx, userID, assetIDs, resourceIDs)
+				if err != nil {
+					return err
+				}
+				if matched {
+					return ErrResourceCleanupStillReferenced
+				}
 			}
 		}
 		if deleteReferencedResources {
@@ -1308,4 +1354,22 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 		}
 		return tx.Where("user_id = ? AND id IN ?", userID, resourceIDs).Delete(&model.Resource{}).Error
 	})
+}
+
+func hasAnyRemainingAssetResourceReference(tx *gorm.DB, userID string, excludingAssetIDs []string, resourceIDs []string) (bool, error) {
+	const chunkSize = 16
+	dialect := tx.Dialector.Name()
+	for start := 0; start < len(resourceIDs); start += chunkSize {
+		end := min(start+chunkSize, len(resourceIDs))
+		cond, args := whereDocumentDeleteIDsMatch(dialect, "payload_json", resourceIDs[start:end])
+		query := tx.Model(&model.Asset{}).Where("user_id = ?", userID)
+		if len(excludingAssetIDs) > 0 {
+			query = query.Where("id NOT IN ?", excludingAssetIDs)
+		}
+		matched, err := hasAnyMatchingRow(query.Where(cond, args...))
+		if err != nil || matched {
+			return matched, err
+		}
+	}
+	return false, nil
 }

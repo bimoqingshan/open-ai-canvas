@@ -407,6 +407,42 @@ func TestAdminPaymentOrdersSearchUserIdentity(t *testing.T) {
 	}
 }
 
+func TestCompletePaymentOrderClosedInventoryReConsumesStock(t *testing.T) {
+	db := openPaymentTestDB(t)
+	repo := New(db)
+	product := model.TopupProduct{
+		ID: "prod-inv-closed", Name: "限量礼包", Kind: model.TopupProductKindCredits,
+		SaleStrategy: model.TopupSaleStrategyInventory, StockTotal: 5, StockRemaining: 1,
+		AmountFen: 100, Currency: "CNY", CreditsMicrocredits: 100_000_000, Enabled: true,
+	}
+	order := model.PaymentOrder{
+		ID: "order-inv-closed", UserID: "user-inv", IdempotencyKey: "idem-inv-closed", MerchantOrderNo: "merchant-inv-closed",
+		ProductID: product.ID, ProductName: product.Name, ProviderID: "wechat-native", PluginID: "plugin",
+		ProviderConfigID: "config", ProviderConfigVersion: 1, AmountFen: 100, Currency: "CNY", ChargeAmountFen: 100, ChargeCurrency: "CNY",
+		CreditsMicrocredits: 100_000_000, Status: model.PaymentOrderClosed, StockReserved: false, ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := db.Create(&product).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	completed, granted, err := repo.CompletePaymentOrder(order.ProviderID, order.MerchantOrderNo, PaymentEvidence{
+		ProviderTradeNo: "trade-inv-closed", ProviderStatus: "SUCCESS", AmountFen: order.AmountFen, Currency: order.Currency,
+	})
+	if err != nil || !granted || completed.Status != model.PaymentOrderCredited || completed.StockReserved {
+		t.Fatalf("CompletePaymentOrder = (%+v, %v, %v)", completed, granted, err)
+	}
+	var refreshed model.TopupProduct
+	if err := db.First(&refreshed, "id = ?", product.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.StockRemaining != 0 {
+		t.Fatalf("StockRemaining = %d, want 0", refreshed.StockRemaining)
+	}
+}
+
 func openPaymentTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared&_busy_timeout=5000"), &gorm.Config{})

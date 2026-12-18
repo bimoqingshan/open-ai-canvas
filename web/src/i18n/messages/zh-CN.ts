@@ -67,6 +67,15 @@ export const zhCN = {
             learning: "学习广场",
             communityWorks: "社区作品",
             challenges: "活动赛事",
+            newProject: "新建项目",
+            contactUs: "联系我们",
+            untitledCanvas: "未命名画布",
+            mode: {
+                text: "文本",
+                image: "图片",
+                video: "视频",
+                audio: "音频",
+            },
         },
         collapsed: {
             home: "创作",

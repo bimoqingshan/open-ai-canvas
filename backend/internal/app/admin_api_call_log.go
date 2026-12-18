@@ -89,9 +89,12 @@ func (s *Service) logAPICallWithLeaseOwner(log model.ApiCallLog, leaseOwner stri
 			}
 		}()
 	}
-	if merged, err := s.mergeAsyncMediaAPICallLog(log); err != nil {
+	if merged, bytesDelta, err := s.mergeAsyncMediaAPICallLogWithDelta(log); err != nil {
 		return err
 	} else if merged {
+		if bytesDelta != 0 {
+			s.storageUsageCache.bumpTask(log.UserID, 0, 0, bytesDelta)
+		}
 		return nil
 	}
 	policy, err := s.RuntimePolicy()
@@ -117,15 +120,20 @@ func (s *Service) logAPICallWithLeaseOwner(log model.ApiCallLog, leaseOwner stri
 }
 
 func (s *Service) mergeAsyncMediaAPICallLog(log model.ApiCallLog) (bool, error) {
+	merged, _, err := s.mergeAsyncMediaAPICallLogWithDelta(log)
+	return merged, err
+}
+
+func (s *Service) mergeAsyncMediaAPICallLogWithDelta(log model.ApiCallLog) (bool, int64, error) {
 	// Delivery is a separate outcome: a failed download must not rewrite a
 	// successful generation request as failed.
 	if (log.Capability != "video" && log.Capability != "image" && log.Capability != "audio") || log.RequestKind != "poll" {
-		return false, nil
+		return false, 0, nil
 	}
 	if log.TaskID == "" && log.ProviderRequestID == "" {
-		return false, nil
+		return false, 0, nil
 	}
-	return s.repo.MergeAsyncMediaAPICallRoot(log)
+	return s.repo.MergeAsyncMediaAPICallRootWithDelta(log)
 }
 
 // recordProviderTaskTerminalFailure 把适配器解析出的失败/取消终态写到本次上游任务的 create 根日志。

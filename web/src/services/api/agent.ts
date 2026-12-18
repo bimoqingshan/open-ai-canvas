@@ -348,7 +348,10 @@ export function subscribeAgentEvents(
                     }
                     throw error;
                 }
-                if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new AgentStreamError(response.status);
+                if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+                    await response.body?.cancel().catch(() => undefined);
+                    throw new AgentStreamError(response.status);
+                }
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
                 const parser = createTaskTextStreamParser();

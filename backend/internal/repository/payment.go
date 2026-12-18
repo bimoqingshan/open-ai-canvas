@@ -381,8 +381,23 @@ func (r *Repository) CompletePaymentOrder(providerID, merchantOrderNo string, ev
 		if duplicate > 0 {
 			return ErrPaymentTradeNoConflict
 		}
-		referenceKey := "payment:" + providerID + ":" + merchantOrderNo
 		now := time.Now()
+		if order.Status == model.PaymentOrderClosed && !order.StockReserved && strings.TrimSpace(order.ProductID) != "" {
+			var product model.TopupProduct
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, "id = ?", order.ProductID).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err == nil && product.SaleStrategy == model.TopupSaleStrategyInventory {
+				if err := tx.Model(&model.TopupProduct{}).Where("id = ?", product.ID).Updates(map[string]any{
+					"stock_remaining": gorm.Expr("CASE WHEN stock_remaining > 0 THEN stock_remaining - 1 ELSE 0 END"),
+					"updated_at":      now,
+				}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		referenceKey := "payment:" + providerID + ":" + merchantOrderNo
 		if storageOrder {
 			if err := grantPaymentStorage(tx, &order, referenceKey, now); err != nil {
 				return err

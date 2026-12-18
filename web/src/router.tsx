@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createBrowserRouter, Navigate, Outlet, redirectDocument, useLocation, useNavigate, type RouteObject } from "react-router";
-import { ensureI18nAreas, hasI18nAreasLoaded } from "@/i18n";
+import { ensureI18nAreas, getI18nAreasVersion, hasI18nAreasLoaded, subscribeI18nAreas } from "@/i18n";
 import { i18nAreasForPath } from "@/i18n/route-areas";
 import { useLocaleStore } from "@/stores/use-locale-store";
 import { lazyAdminPage } from "@/pages/admin/admin-page-loader";
@@ -10,7 +10,9 @@ import { RequireAuth } from "@/components/auth/require-auth";
 import { RequireSkillAdmin } from "@/components/auth/require-skill-admin";
 // 功能开关守卫包在页面 Suspense 之外，懒加载会让整个工作区退回全屏加载页；体积很小，直接静态引入。
 import { RequireFeature } from "@/components/auth/require-feature";
+import { PageResourceErrorState } from "@/components/layout/page-resource-error-state";
 import { FullScreenLoader, WorkspaceRouteLoader } from "@/components/ui/aceternity/full-screen-loader";
+import { PageResourceError } from "@/lib/module-preload";
 import { StudioOpening } from "@/pages/projects/studio/studio-opening";
 import { workspaceRoutePages, workspaceShellLayout } from "@/lib/workspace-route-modules";
 import { preloadableLazy } from "@/lib/preloadable-lazy";
@@ -118,30 +120,43 @@ function RouteI18nAreasGate({ fallback, children }: { fallback: ReactNode; child
     const { pathname } = useLocation();
     const locale = useLocaleStore((state) => state.locale);
     const areas = i18nAreasForPath(pathname);
+    useSyncExternalStore(subscribeI18nAreas, getI18nAreasVersion, getI18nAreasVersion);
     const loadedNow = hasI18nAreasLoaded(areas, locale);
-    const [, setVersion] = useState(0);
-
-    if (!loadedNow && areas.length > 0) {
-        void ensureI18nAreas(areas, locale);
-    }
+    const requestKey = `${locale}:${areas.join(",")}`;
+    const [failure, setFailure] = useState<{ key: string; error: PageResourceError } | null>(null);
+    const [retryAttempt, setRetryAttempt] = useState(0);
 
     useEffect(() => {
         if (hasI18nAreasLoaded(areas, locale)) return;
         let active = true;
         void ensureI18nAreas(areas, locale).then(
             () => {
-                if (active) setVersion((v) => v + 1);
+                if (active) setFailure(null);
             },
-            () => {
-                if (active) setVersion((v) => v + 1);
+            (cause) => {
+                if (!active) return;
+                const error = cause instanceof PageResourceError ? cause : new PageResourceError(`i18n:${requestKey}`, cause instanceof Error ? cause.message : "语言资源加载失败，请重试", undefined, cause);
+                setFailure({ key: requestKey, error });
             },
         );
         return () => {
             active = false;
         };
-    }, [areas, locale]);
+    }, [areas, locale, requestKey, retryAttempt]);
 
-    return loadedNow ? <>{children}</> : <>{fallback}</>;
+    if (loadedNow) return <>{children}</>;
+    if (failure?.key === requestKey) {
+        return (
+            <PageResourceErrorState
+                error={failure.error}
+                onRetry={() => {
+                    setFailure(null);
+                    setRetryAttempt((value) => value + 1);
+                }}
+            />
+        );
+    }
+    return <>{fallback}</>;
 }
 
 function deferred(element: ReactNode, fallback: ReactNode = <WorkspaceRouteLoader />) {

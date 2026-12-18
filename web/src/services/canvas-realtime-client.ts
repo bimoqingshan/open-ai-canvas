@@ -203,7 +203,7 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         };
     };
     const inspect = () => {
-        watchdog = undefined;
+        stopWatchdog();
         if (stopped || !socket || isOfflineOrHidden()) return;
         if ((socket.readyState === 0 && now() - lastMessage > 20000) || (socket.readyState === 1 && now() - lastMessage > 45000)) {
             socket.close();
@@ -215,7 +215,7 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
                 expired = true;
             }
         if (expired) emit("presence");
-        if (socket) watchdog = schedule(inspect, 15000);
+        if (socket && !stopped) startWatchdog();
     };
     return {
         isStopped() {
@@ -245,10 +245,18 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         close() {
             stopped = true;
             detachEnvironmentListeners();
-            if (retry !== undefined) clear(retry);
-            if (sending !== undefined) clear(sending);
-            if (watchdog !== undefined) clear(watchdog);
-            socket?.close();
+            if (retry !== undefined) {
+                clear(retry);
+                retry = undefined;
+            }
+            if (sending !== undefined) {
+                clear(sending);
+                sending = undefined;
+            }
+            stopWatchdog();
+            const currentSocket = socket;
+            socket = undefined;
+            currentSocket?.close();
             peers.clear();
             listeners.clear();
         },

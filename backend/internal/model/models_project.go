@@ -402,6 +402,7 @@ type CanvasProject struct {
 	Title            string    `json:"title" gorm:"size:240"`
 	PayloadJSON      string    `json:"payloadJson" gorm:"type:text"`
 	NodeCount        int       `json:"nodeCount" gorm:"not null;default:0"`
+	EdgeCount        int       `json:"edgeCount" gorm:"not null;default:0"`
 	PreviewNodesJSON string    `json:"previewNodesJson" gorm:"type:text"`
 	Revision         int64     `json:"revision" gorm:"not null;default:1"`
 	CreatedAt        time.Time `json:"createdAt"`
@@ -410,14 +411,19 @@ type CanvasProject struct {
 
 func (c *CanvasProject) BeforeCreate(*gorm.DB) error {
 	if c.PreviewNodesJSON == "" {
-		c.NodeCount, c.PreviewNodesJSON = ComputeCanvasProjectSummary(c.PayloadJSON)
+		c.NodeCount, c.EdgeCount, c.PreviewNodesJSON = ComputeCanvasProjectSummaryWithEdges(c.PayloadJSON)
 	}
 	return nil
 }
 
 func ComputeCanvasProjectSummary(payloadJSON string) (int, string) {
+	nodeCount, _, previewJSON := ComputeCanvasProjectSummaryWithEdges(payloadJSON)
+	return nodeCount, previewJSON
+}
+
+func ComputeCanvasProjectSummaryWithEdges(payloadJSON string) (int, int, string) {
 	if strings.TrimSpace(payloadJSON) == "" {
-		return 0, "[]"
+		return 0, 0, "[]"
 	}
 	var document struct {
 		Nodes []struct {
@@ -430,9 +436,15 @@ func ComputeCanvasProjectSummary(payloadJSON string) (int, string) {
 				StorageKey string `json:"storageKey"`
 			} `json:"metadata"`
 		} `json:"nodes"`
+		Connections []json.RawMessage `json:"connections"`
+		Edges       []json.RawMessage `json:"edges"`
 	}
 	if err := json.Unmarshal([]byte(payloadJSON), &document); err != nil {
-		return 0, "[]"
+		return 0, 0, "[]"
+	}
+	edgeCount := len(document.Connections)
+	if edgeCount == 0 {
+		edgeCount = len(document.Edges)
 	}
 	preview := make([]map[string]any, 0, 4)
 	for _, node := range document.Nodes {
@@ -463,9 +475,9 @@ func ComputeCanvasProjectSummary(payloadJSON string) (int, string) {
 	}
 	encoded, err := json.Marshal(preview)
 	if err != nil {
-		return len(document.Nodes), "[]"
+		return len(document.Nodes), edgeCount, "[]"
 	}
-	return len(document.Nodes), string(encoded)
+	return len(document.Nodes), edgeCount, string(encoded)
 }
 
 func truncateSummaryRunes(value string, maxRunes int) string {
