@@ -273,8 +273,8 @@ func maxPrefixedBusinessID(tx *gorm.DB, definition prefixedIDDefinition) (int64,
 			Where(`id COLLATE "C" >= ? AND id COLLATE "C" < ?`, prefix, prefixUpper).
 			Where("length(id) > ? AND length(id) <= ?", prefixLen, prefixLen+maxDigits).
 			Where(`(length(id) < ? OR id COLLATE "C" <= ?)`, prefixLen+maxDigits, maxInt64Text).
-			Where("substring(id from ?) ~ '^[0-9]+$'", prefixLen+1).
-			Select("COALESCE(MAX(CAST(substring(id from ?) AS BIGINT)), 0)", prefixLen+1).
+			Where("substr(id, CAST(? AS INTEGER)) ~ '^[0-9]+$'", prefixLen+1).
+			Select("COALESCE(MAX(CAST(substr(id, CAST(? AS INTEGER)) AS BIGINT)), 0)", prefixLen+1).
 			Scan(&maximum).Error; err != nil {
 			return 0, err
 		}

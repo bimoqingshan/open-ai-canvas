@@ -1111,6 +1111,7 @@ func ensureConcurrentIndexes(db *gorm.DB, specs []concurrentIndexSpec) error {
 }
 
 func ensureConcurrentIndexesWithUnique(db *gorm.DB, specs []concurrentIndexSpec, unique bool) error {
+	db = db.Session(&gorm.Session{NewDB: true})
 	isPostgres := db.Dialector.Name() == "postgres"
 	for _, spec := range specs {
 		if !db.Migrator().HasTable(spec.entity) {
@@ -2290,6 +2291,7 @@ func MigrateSchema(db *gorm.DB) error {
 		return err
 	}
 	err := db.Connection(func(conn *gorm.DB) error {
+		conn = conn.Session(&gorm.Session{NewDB: true})
 		if conn.Dialector.Name() == "postgres" {
 			if err := conn.Exec("SELECT pg_advisory_lock(?)", postgresSchemaMigrationLockID).Error; err != nil {
 				return fmt.Errorf("获取数据库迁移锁：%w", err)
