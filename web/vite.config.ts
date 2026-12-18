@@ -101,6 +101,8 @@ export default defineConfig({
                             name: "vendor-antd",
                             test: /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/,
                             priority: 10,
+                            entriesAware: true,
+                            entriesAwareMergeThreshold: 24 * 1024,
                         },
                     ],
                 },

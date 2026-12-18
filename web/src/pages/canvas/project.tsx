@@ -57,7 +57,6 @@ import { getNodeSpec } from "@/constant/canvas";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasActiveTaskPanel } from "@/components/canvas/canvas-active-task-panel";
-import { CanvasDramaSidebar } from "@/components/canvas/canvas-drama-sidebar";
 import { canvasStoryboardToDramaSource } from "@/lib/canvas/drama-canvas-projection";
 import { CanvasCharacterReferenceNodeContent } from "@/components/canvas/canvas-character-reference-node";
 import { WorkspaceState } from "@/components/layout/workspace-state";
@@ -65,8 +64,6 @@ import { resolveProjectCanvasStyle } from "@/lib/canvas/canvas-style-presets";
 import { createStyleProfileSnapshot, resolveStyleProfile, serializeStyleProfile } from "@/lib/canvas/style-profile";
 import { CanvasNodeToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-toolbar";
 import { listVideoProcessingModels } from "@/lib/canvas/canvas-video-processing";
-import { CanvasNodeAnglePanel } from "@/components/canvas/canvas-node-angle-dialog";
-import { CanvasNodeLightingPanel } from "@/components/canvas/canvas-node-lighting-dialog";
 import { CanvasFileDropOverlay } from "@/components/canvas/canvas-file-drop-overlay";
 import { CanvasViewport } from "@/components/canvas/canvas-viewport";
 import { CanvasCollaborationLayer } from "@/components/canvas/canvas-collaboration-layer";
@@ -81,11 +78,9 @@ import { assetPickerSelectionToInsertPayloads, type InsertAssetPayload } from "@
 import { getProject, listCharacters, type ProjectAsset } from "@/services/api/projects";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { persistCanvasAgentCameraFollow, readCanvasAgentCameraFollow } from "@/lib/canvas/canvas-agent-camera-follow";
-import { CanvasScriptNodeContent } from "@/components/canvas/canvas-script-node";
 import { bindingForConnectedNode, replaceStoryboardRowAssets, storyboardRowReferenceNodeIds } from "@/lib/canvas/canvas-storyboard-materializer";
 import { normalizeStoryboardAssetBindings } from "@/lib/canvas/canvas-storyboard-assets";
 import { normalizeAssetCategory } from "@/lib/asset-category";
-import { CanvasBatchTableNodeContent } from "@/components/canvas/canvas-batch-table-node";
 import { promoteLegacyBatchTableSize } from "@/lib/canvas/canvas-batch-table";
 import { filterBatchCellConnections, parseBatchCellHandle, reconcileBatchCellConnections, syncBatchColumnReferences, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
 import { useCanvasBatchReferences } from "./use-canvas-batch-references";
@@ -238,6 +233,11 @@ const BatchGenerationSettingsDialog = lazy(() => import("@/components/canvas/bat
 const CanvasAudioStemDialog = lazy(() => import("@/components/canvas/canvas-audio-stem-dialog").then((module) => ({ default: module.CanvasAudioStemDialog })));
 const CanvasImageCollageDialog = lazy(() => import("./canvas-image-collage-dialog").then((module) => ({ default: module.CanvasImageCollageDialog })));
 const AiArtCritiqueModal = lazy(() => import("@/components/canvas/art-critique/ai-art-critique-modal").then((module) => ({ default: module.AiArtCritiqueModal })));
+const CanvasDramaSidebar = lazy(() => import("@/components/canvas/canvas-drama-sidebar").then((module) => ({ default: module.CanvasDramaSidebar })));
+const CanvasNodeAnglePanel = lazy(() => import("@/components/canvas/canvas-node-angle-dialog").then((module) => ({ default: module.CanvasNodeAnglePanel })));
+const CanvasNodeLightingPanel = lazy(() => import("@/components/canvas/canvas-node-lighting-dialog").then((module) => ({ default: module.CanvasNodeLightingPanel })));
+const CanvasScriptNodeContent = lazy(() => import("@/components/canvas/canvas-script-node").then((module) => ({ default: module.CanvasScriptNodeContent })));
+const CanvasBatchTableNodeContent = lazy(() => import("@/components/canvas/canvas-batch-table-node").then((module) => ({ default: module.CanvasBatchTableNodeContent })));
 const CanvasAssetView = lazy(() => import("@/components/canvas/canvas-asset-view").then((module) => ({ default: module.CanvasAssetView })));
 
 const LibTVImportDialog = lazy(() => import("./components/libtv-import-dialog").then((module) => ({ default: module.LibTVImportDialog })));
@@ -1243,6 +1243,7 @@ function CanvasViewportPage() {
         connectionTargetNodeId,
         connectionApproach,
         connectionReplaceHover,
+        connectionReplaceOverlayRef,
         connectingParams,
         createConnectedNode,
         getConnectionCreateDisabledReason,
@@ -2609,75 +2610,79 @@ function CanvasViewportPage() {
             }
             if (contentNode.type === CanvasNodeType.BatchTable) {
                 return (
-                    <CanvasBatchTableNodeContent
-                        node={contentNode}
-                        nodes={nodesRef.current}
-                        connections={batchTableConnections}
-                        batch={visibleGenerationBatch(contentNode)}
-                        theme={theme}
-                        onPatchTable={(patch) => patchBatchTable(contentNode.id, patch)}
-                        onAddRow={(afterRowId) => addBatchRow(contentNode.id, afterRowId)}
-                        onRemoveRow={(rowId) => removeBatchRow(contentNode.id, rowId)}
-                        onUpdateRow={(rowId, patch) => updateBatchRow(contentNode.id, rowId, patch)}
-                        onFillRows={() => void batchReferences.fillColumns(contentNode.id)}
-                        onGenerate={(rowIds) => void generateBatchRows(contentNode.id, rowIds)}
-                        onCreateStoryboard={() => createStoryboardFromBatchTable(contentNode.id)}
-                        onRetryItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
-                        onAddReferenceColumn={() => addBatchReferenceColumn(contentNode.id)}
-                        onRemoveReferenceColumn={() => removeBatchReferenceColumn(contentNode.id)}
-                        onFocusOutput={(nodeId) => focusCanvasImageNode(nodeId)}
-                        onReorderReferenceColumns={(fromColumnId, toColumnId) => reorderBatchReferenceColumns(contentNode.id, fromColumnId, toColumnId)}
-                        readOnly={Boolean(contentNode.metadata?.locked)}
-                        onPickReference={(rowId, columnIndex) => batchReferences.pick(contentNode.id, rowId, columnIndex)}
-                        onRemoveReference={(rowId, columnIndex) => batchReferences.remove(contentNode.id, rowId, columnIndex)}
-                        onScrollChange={(scroll) => setBatchScrollById((previous) => (previous[contentNode.id]?.top === scroll.top && previous[contentNode.id]?.left === scroll.left ? previous : { ...previous, [contentNode.id]: scroll }))}
-                        onMoveReferenceCell={(sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex) => void batchReferences.move(contentNode.id, sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex)}
-                        onUploadReference={(rowId, columnIndex, file) => {
-                            batchReferences.upload(contentNode.id, rowId, columnIndex, file);
-                        }}
-                        onConnectStart={(event, handleId) => handleConnectStart(event, contentNode.id, "target", handleId)}
-                        onConnectDrop={(event, handleId) => handleConnectDrop(event, contentNode.id, handleId)}
-                    />
+                    <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载批量表…</div>}>
+                        <CanvasBatchTableNodeContent
+                            node={contentNode}
+                            nodes={nodesRef.current}
+                            connections={batchTableConnections}
+                            batch={visibleGenerationBatch(contentNode)}
+                            theme={theme}
+                            onPatchTable={(patch) => patchBatchTable(contentNode.id, patch)}
+                            onAddRow={(afterRowId) => addBatchRow(contentNode.id, afterRowId)}
+                            onRemoveRow={(rowId) => removeBatchRow(contentNode.id, rowId)}
+                            onUpdateRow={(rowId, patch) => updateBatchRow(contentNode.id, rowId, patch)}
+                            onFillRows={() => void batchReferences.fillColumns(contentNode.id)}
+                            onGenerate={(rowIds) => void generateBatchRows(contentNode.id, rowIds)}
+                            onCreateStoryboard={() => createStoryboardFromBatchTable(contentNode.id)}
+                            onRetryItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
+                            onAddReferenceColumn={() => addBatchReferenceColumn(contentNode.id)}
+                            onRemoveReferenceColumn={() => removeBatchReferenceColumn(contentNode.id)}
+                            onFocusOutput={(nodeId) => focusCanvasImageNode(nodeId)}
+                            onReorderReferenceColumns={(fromColumnId, toColumnId) => reorderBatchReferenceColumns(contentNode.id, fromColumnId, toColumnId)}
+                            readOnly={Boolean(contentNode.metadata?.locked)}
+                            onPickReference={(rowId, columnIndex) => batchReferences.pick(contentNode.id, rowId, columnIndex)}
+                            onRemoveReference={(rowId, columnIndex) => batchReferences.remove(contentNode.id, rowId, columnIndex)}
+                            onScrollChange={(scroll) => setBatchScrollById((previous) => (previous[contentNode.id]?.top === scroll.top && previous[contentNode.id]?.left === scroll.left ? previous : { ...previous, [contentNode.id]: scroll }))}
+                            onMoveReferenceCell={(sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex) => void batchReferences.move(contentNode.id, sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex)}
+                            onUploadReference={(rowId, columnIndex, file) => {
+                                batchReferences.upload(contentNode.id, rowId, columnIndex, file);
+                            }}
+                            onConnectStart={(event, handleId) => handleConnectStart(event, contentNode.id, "target", handleId)}
+                            onConnectDrop={(event, handleId) => handleConnectDrop(event, contentNode.id, handleId)}
+                        />
+                    </Suspense>
                 );
             }
             if (contentNode.type === CanvasNodeType.Script) {
                 const pipeline = storyboardPipelineByNodeId.get(contentNode.id) || deriveStoryboardPipelineProgress(contentNode, nodesRef.current, connectionsRef.current);
                 return (
-                    <CanvasScriptNodeContent
-                        node={contentNode}
-                        nodes={nodesRef.current}
-                        batch={visibleGenerationBatch(contentNode)}
-                        pipeline={pipeline}
-                        mentionReferences={mentionReferencesByNodeId.get(contentNode.id) || EMPTY_RESOURCE_REFERENCES}
-                        onOpen={() => setScriptEditorNodeId(contentNode.id)}
-                        onCreateImageNodes={() => createScriptImageNodes(contentNode.id)}
-                        onCreateVideoNodes={() => createScriptVideoNodes(contentNode.id)}
-                        onGenerateImages={(rowIds) => void generateScriptImages(contentNode.id, rowIds)}
-                        onGenerateVideos={(rowIds) => (contentNode.metadata?.storyboardVideoInputMode === "keyframe" ? void generateScriptVideos(contentNode.id, rowIds) : void createAndGenerateScriptVideos(contentNode.id, rowIds))}
-                        onVideoInputModeChange={(storyboardVideoInputMode) => handleConfigNodeChange(contentNode.id, { storyboardVideoInputMode })}
-                        onCreateActionBoards={() => void createScriptActionBoards(contentNode.id)}
-                        onRetryBatch={(batchId) => retryFailedBatchItems(contentNode.id, batchId)}
-                        onRetryBatchItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
-                        onStopBatch={(batchId) => stopRemainingBatchItems(contentNode.id, batchId)}
-                        onAddRow={() => addScriptRow(contentNode.id)}
-                        onRemoveRow={(rowId) => removeScriptRow(contentNode.id, rowId)}
-                        onUpdateRow={(rowId, patch) => updateScriptRow(contentNode.id, rowId, patch)}
-                        onEditAssets={(rowId) => setStoryboardAssetTarget({ nodeId: contentNode.id, rowId })}
-                        onPromptChange={(composerContent) => handleConfigNodeChange(contentNode.id, { composerContent })}
-                        onGenerateScript={(prompt) => void generateScriptRows(contentNode.id, prompt)}
-                        onModelChange={(model) => handleConfigNodeChange(contentNode.id, { model })}
-                        onShotDurationChange={(duration: StoryboardShotDuration) => handleConfigNodeChange(contentNode.id, { storyboardShotDuration: duration })}
-                        onShotCountChange={(count: StoryboardShotCount) => handleConfigNodeChange(contentNode.id, { storyboardShotCount: count })}
-                        workspaceMode={workspaceMode}
-                        onComposerHeightChange={(height) => {
-                            if (contentNode.metadata?.storyboardComposerHeight === height) return;
-                            handleConfigNodeChange(contentNode.id, { storyboardComposerHeight: height });
-                            const minHeight = storyboardMinNodeHeight(height);
-                            if (contentNode.height < minHeight) handleNodeResize(contentNode.id, contentNode.width, minHeight);
-                        }}
-                        onConnectStart={(event, rowId, handleType) => handleConnectStart(event, contentNode.id, handleType, rowId === "context" ? "storyboard:context" : `row:${rowId}`)}
-                        onScrollTopChange={(scrollTop) => setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }))}
-                    />
+                    <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载分镜剧本…</div>}>
+                        <CanvasScriptNodeContent
+                            node={contentNode}
+                            nodes={nodesRef.current}
+                            batch={visibleGenerationBatch(contentNode)}
+                            pipeline={pipeline}
+                            mentionReferences={mentionReferencesByNodeId.get(contentNode.id) || EMPTY_RESOURCE_REFERENCES}
+                            onOpen={() => setScriptEditorNodeId(contentNode.id)}
+                            onCreateImageNodes={() => createScriptImageNodes(contentNode.id)}
+                            onCreateVideoNodes={() => createScriptVideoNodes(contentNode.id)}
+                            onGenerateImages={(rowIds) => void generateScriptImages(contentNode.id, rowIds)}
+                            onGenerateVideos={(rowIds) => (contentNode.metadata?.storyboardVideoInputMode === "keyframe" ? void generateScriptVideos(contentNode.id, rowIds) : void createAndGenerateScriptVideos(contentNode.id, rowIds))}
+                            onVideoInputModeChange={(storyboardVideoInputMode) => handleConfigNodeChange(contentNode.id, { storyboardVideoInputMode })}
+                            onCreateActionBoards={() => void createScriptActionBoards(contentNode.id)}
+                            onRetryBatch={(batchId) => retryFailedBatchItems(contentNode.id, batchId)}
+                            onRetryBatchItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
+                            onStopBatch={(batchId) => stopRemainingBatchItems(contentNode.id, batchId)}
+                            onAddRow={() => addScriptRow(contentNode.id)}
+                            onRemoveRow={(rowId) => removeScriptRow(contentNode.id, rowId)}
+                            onUpdateRow={(rowId, patch) => updateScriptRow(contentNode.id, rowId, patch)}
+                            onEditAssets={(rowId) => setStoryboardAssetTarget({ nodeId: contentNode.id, rowId })}
+                            onPromptChange={(composerContent) => handleConfigNodeChange(contentNode.id, { composerContent })}
+                            onGenerateScript={(prompt) => void generateScriptRows(contentNode.id, prompt)}
+                            onModelChange={(model) => handleConfigNodeChange(contentNode.id, { model })}
+                            onShotDurationChange={(duration: StoryboardShotDuration) => handleConfigNodeChange(contentNode.id, { storyboardShotDuration: duration })}
+                            onShotCountChange={(count: StoryboardShotCount) => handleConfigNodeChange(contentNode.id, { storyboardShotCount: count })}
+                            workspaceMode={workspaceMode}
+                            onComposerHeightChange={(height) => {
+                                if (contentNode.metadata?.storyboardComposerHeight === height) return;
+                                handleConfigNodeChange(contentNode.id, { storyboardComposerHeight: height });
+                                const minHeight = storyboardMinNodeHeight(height);
+                                if (contentNode.height < minHeight) handleNodeResize(contentNode.id, contentNode.width, minHeight);
+                            }}
+                            onConnectStart={(event, rowId, handleType) => handleConnectStart(event, contentNode.id, handleType, rowId === "context" ? "storyboard:context" : `row:${rowId}`)}
+                            onScrollTopChange={(scrollTop) => setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }))}
+                        />
+                    </Suspense>
                 );
             }
             if (contentNode.metadata?.previsSceneId) {
@@ -3221,16 +3226,18 @@ function CanvasViewportPage() {
                     />
                 ) : null}
                 {!focusMode && drama.summary ? (
-                    <CanvasDramaSidebar
-                        summary={drama.summary}
-                        cast={drama.cast}
-                        presence={drama.presence}
-                        busyKey={drama.busyKey}
-                        onProjectCast={drama.projectCast}
-                        onProjectSegment={drama.projectSegment}
-                        onProjectEpisode={drama.projectEpisode}
-                        onProjectFinal={drama.projectFinal}
-                    />
+                    <Suspense fallback={null}>
+                        <CanvasDramaSidebar
+                            summary={drama.summary}
+                            cast={drama.cast}
+                            presence={drama.presence}
+                            busyKey={drama.busyKey}
+                            onProjectCast={drama.projectCast}
+                            onProjectSegment={drama.projectSegment}
+                            onProjectEpisode={drama.projectEpisode}
+                            onProjectFinal={drama.projectFinal}
+                        />
+                    </Suspense>
                 ) : null}
                 <CanvasOverlayLayerProvider>
                     <div className="canvas-editor-shell relative flex min-w-0 flex-1" data-previs-open={previsNodeId && activePrevisScene ? "" : undefined}>
@@ -3517,25 +3524,29 @@ function CanvasViewportPage() {
                                     dragOffset={dragPreview?.nodeIds.has(angleNode.id) ? { x: dragPreview.x, y: dragPreview.y } : null}
                                     isDragging={isNodeDragging && Boolean(dragPreview?.nodeIds.has(angleNode.id))}
                                 >
-                                    <CanvasNodeAnglePanel
-                                        dataUrl={angleNode.metadata.content}
-                                        onClose={() => setAngleNodeId(null)}
-                                        onConfirm={(params) => {
-                                            void generateAngleNode(angleNode, params);
-                                        }}
-                                    />
+                                    <Suspense fallback={null}>
+                                        <CanvasNodeAnglePanel
+                                            dataUrl={angleNode.metadata.content}
+                                            onClose={() => setAngleNodeId(null)}
+                                            onConfirm={(params) => {
+                                                void generateAngleNode(angleNode, params);
+                                            }}
+                                        />
+                                    </Suspense>
                                 </CanvasNodePanelOverlay>
                             ) : null}
 
                             {lightingNode?.metadata?.content ? (
                                 <AppModal flush open centered title={null} closable={false} footer={null} width={720} onCancel={() => setLightingNodeId(null)}>
-                                    <CanvasNodeLightingPanel
-                                        dataUrl={lightingNode.metadata.content}
-                                        onClose={() => setLightingNodeId(null)}
-                                        onConfirm={(options, prompt) => {
-                                            generateLightingNode(lightingNode, options, prompt);
-                                        }}
-                                    />
+                                    <Suspense fallback={null}>
+                                        <CanvasNodeLightingPanel
+                                            dataUrl={lightingNode.metadata.content}
+                                            onClose={() => setLightingNodeId(null)}
+                                            onConfirm={(options, prompt) => {
+                                                generateLightingNode(lightingNode, options, prompt);
+                                            }}
+                                        />
+                                    </Suspense>
                                 </AppModal>
                             ) : null}
 
@@ -3605,11 +3616,10 @@ function CanvasViewportPage() {
 
                             {connectionReplaceHover ? (
                                 <div
-                                    className="pointer-events-none fixed z-[var(--z-dialog-popover)] flex select-none items-center gap-2 rounded-full border border-white/15 bg-black/60 px-2 py-1 text-[var(--fs-label)] font-medium text-white/90 shadow-[0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-md transition-opacity duration-150"
+                                    ref={connectionReplaceOverlayRef}
+                                    className="pointer-events-none fixed left-0 top-0 z-[var(--z-dialog-popover)] flex select-none items-center gap-2 rounded-full border border-white/15 bg-black/60 px-2 py-1 text-[var(--fs-label)] font-medium text-white/90 shadow-[0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-md transition-opacity duration-150"
                                     style={{
-                                        left: connectionReplaceHover.clientX + 14,
-                                        top: connectionReplaceHover.clientY + 14,
-                                        transform: "translateY(-50%)",
+                                        transform: `translate3d(${connectionReplaceHover.clientX + 14}px, ${connectionReplaceHover.clientY + 14}px, 0) translateY(-50%)`,
                                     }}
                                 >
                                     <ArrowLeftRight className="size-3 text-blue-400" />

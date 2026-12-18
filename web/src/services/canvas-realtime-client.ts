@@ -81,7 +81,11 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
     let abnormalStreak = 0;
     const isOfflineOrHidden = () => (typeof navigator !== "undefined" && navigator.onLine === false) || (typeof document !== "undefined" && document.visibilityState === "hidden");
     const resumeFromEnvironment = () => {
-        if (stopped || socket || isOfflineOrHidden()) return;
+        if (stopped || isOfflineOrHidden()) return;
+        if (socket) {
+            inspect();
+            return;
+        }
         abnormalStreak = 0;
         connect();
     };

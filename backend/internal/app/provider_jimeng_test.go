@@ -44,8 +44,8 @@ func TestVolcengineJiMengImageTaskUsesSignedAsyncProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runVolcengineJiMengImageTask() error = %v", err)
 	}
-	images, ok := result["images"].([]string)
-	if !ok || len(images) != 1 || !strings.HasPrefix(images[0], "data:image/png;base64,") {
+	images, ok := result["images"].([]map[string]string)
+	if !ok || len(images) != 1 || !strings.HasPrefix(images[0]["dataUrl"], "data:image/png;base64,") {
 		t.Fatalf("result = %#v", result)
 	}
 }

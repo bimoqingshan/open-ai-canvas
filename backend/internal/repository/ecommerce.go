@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -520,6 +521,65 @@ func (r *Repository) EcommerceRoundCoverTaskIDs(userID, projectID string, limit 
 		}
 	}
 	return ids, nil
+}
+
+func (r *Repository) EcommerceRoundCountsByProjectIDs(userID string, projectIDs []string) (map[string]int64, error) {
+	counts := make(map[string]int64, len(projectIDs))
+	if strings.TrimSpace(userID) == "" || len(projectIDs) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		ProjectID string
+		Count     int64
+	}
+	var rows []row
+	if err := r.db.Model(&model.EcommerceRound{}).
+		Select("project_id, COUNT(*) AS count").
+		Where("user_id = ? AND project_id IN ?", userID, projectIDs).
+		Group("project_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		counts[item.ProjectID] = item.Count
+	}
+	return counts, nil
+}
+
+func (r *Repository) EcommerceRoundCoverTaskIDsBatch(userID string, projectIDs []string, maxPerProject int) (map[string][]string, error) {
+	result := make(map[string][]string, len(projectIDs))
+	if strings.TrimSpace(userID) == "" || len(projectIDs) == 0 || maxPerProject <= 0 {
+		return result, nil
+	}
+	var rounds []model.EcommerceRound
+	if err := r.db.Select("project_id", "ordinal", "plan_json").
+		Where("user_id = ? AND project_id IN ?", userID, projectIDs).
+		Order("project_id asc, ordinal desc").
+		Find(&rounds).Error; err != nil {
+		return nil, err
+	}
+	seenRounds := make(map[string]int, len(projectIDs))
+	for _, round := range rounds {
+		if seenRounds[round.ProjectID] >= 4 {
+			continue
+		}
+		seenRounds[round.ProjectID]++
+		ids := result[round.ProjectID]
+		if len(ids) >= maxPerProject {
+			continue
+		}
+		var plan model.EcommercePlan
+		if json.Unmarshal([]byte(round.PlanJSON), &plan) != nil {
+			continue
+		}
+		for i := len(plan.Images) - 1; i >= 0 && len(ids) < maxPerProject; i-- {
+			if plan.Images[i].TaskID != "" {
+				ids = append(ids, plan.Images[i].TaskID)
+			}
+		}
+		result[round.ProjectID] = ids
+	}
+	return result, nil
 }
 
 type EcommerceRoundImageUpdate struct {

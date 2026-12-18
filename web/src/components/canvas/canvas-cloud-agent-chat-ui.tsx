@@ -328,6 +328,10 @@ type CompiledAgentNodeLinkMatcher = {
 };
 const compiledAgentNodeLinkMatchers = new WeakMap<CanvasResourceReference[], CompiledAgentNodeLinkMatcher>();
 
+const TOKEN_NODE_LINK_PATTERN = new RegExp(`(?<![A-Za-z0-9_-])(?:\\x60([A-Za-z0-9_-]+)\\x60|([A-Za-z0-9_-]+))(?![A-Za-z0-9_-])`, "gu");
+const BUILTIN_NODE_ID_EXACT_PATTERN = new RegExp(`^(?:${BUILTIN_AGENT_NODE_ID_PATTERN})$`, "u");
+const SIMPLE_NODE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
 function compileAgentNodeLinkMatcher(references: CanvasResourceReference[]): CompiledAgentNodeLinkMatcher {
     if (!references.length) {
         return { referenceByNodeId: EMPTY_NODE_REFERENCE_MAP, nodeTokenPattern: BUILTIN_NODE_TOKEN_PATTERN };
@@ -335,13 +339,20 @@ function compileAgentNodeLinkMatcher(references: CanvasResourceReference[]): Com
     const cached = compiledAgentNodeLinkMatchers.get(references);
     if (cached) return cached;
     const referenceByNodeId = new Map<string, CanvasResourceReference>();
+    let allSimple = true;
     for (const reference of references) {
-        if (reference.nodeId) referenceByNodeId.set(reference.nodeId, reference);
+        if (reference.nodeId) {
+            referenceByNodeId.set(reference.nodeId, reference);
+            if (!SIMPLE_NODE_ID_PATTERN.test(reference.nodeId)) allSimple = false;
+        }
     }
-    const exactNodeIds = [...referenceByNodeId.keys()].sort((left, right) => right.length - left.length).map(escapeAgentNodePattern);
-    const nodeTokenPattern = exactNodeIds.length
-        ? new RegExp(`(?<![A-Za-z0-9_-])(?:\\x60((?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN}))\\x60|((?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN})))(?![A-Za-z0-9_-])`, "gu")
-        : BUILTIN_NODE_TOKEN_PATTERN;
+    let nodeTokenPattern: RegExp;
+    if (allSimple || !referenceByNodeId.size) {
+        nodeTokenPattern = TOKEN_NODE_LINK_PATTERN;
+    } else {
+        const exactNodeIds = [...referenceByNodeId.keys()].sort((left, right) => right.length - left.length).map(escapeAgentNodePattern);
+        nodeTokenPattern = new RegExp(`(?<![A-Za-z0-9_-])(?:\\x60((?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN}))\\x60|((?:${exactNodeIds.join("|")}|${BUILTIN_AGENT_NODE_ID_PATTERN})))(?![A-Za-z0-9_-])`, "gu");
+    }
     const compiled = { referenceByNodeId, nodeTokenPattern };
     compiledAgentNodeLinkMatchers.set(references, compiled);
     return compiled;
@@ -373,7 +384,10 @@ export function rewriteAgentNodeLinks(text: string, references: CanvasResourceRe
             nodeTokenPattern.lastIndex = 0;
             return normalized.replace(nodeTokenPattern, (match, backtickedId: string | undefined, plainId: string | undefined) => {
                 const nodeId = backtickedId || plainId;
-                return nodeId ? createAgentNodeLink(nodeId, referenceByNodeId.get(nodeId)) : match;
+                if (!nodeId) return match;
+                const ref = referenceByNodeId.get(nodeId);
+                if (!ref && !BUILTIN_NODE_ID_EXACT_PATTERN.test(nodeId)) return match;
+                return createAgentNodeLink(nodeId, ref);
             });
         })
         .join("");

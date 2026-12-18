@@ -294,18 +294,30 @@ func doBinary(req *http.Request) ([]byte, string, error) {
 // doBinaryWithConsumer 是 Provider 出站响应的统一安全边界。JSON、SSE 和媒体下载最终都在这里执行
 // 渠道并发/熔断、SSRF、超时、响应大小、HTTP 状态和审计检查；onChunk 仅观察已读取的流片段，
 // 不会绕过完整响应的大小上限或错误判定。
-func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error) ([]byte, string, error) {
-	startedAt := time.Now()
+func providerRequestTimeoutForContext(ctx context.Context, requestKind string) time.Duration {
 	requestTimeout := providerHTTPTimeout
-	if deadline, ok := req.Context().Deadline(); ok {
+	if deadline, ok := ctx.Deadline(); ok {
 		if remaining := time.Until(deadline); remaining > 0 {
 			requestTimeout = remaining
 		}
 	}
+	switch requestKind {
+	case "poll", "cancel-query", "receipt", "cancel":
+		return min(requestTimeout, 60*time.Second)
+	case "create":
+		return min(requestTimeout, 15*time.Minute)
+	default:
+		return requestTimeout
+	}
+}
+
+func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error) ([]byte, string, error) {
+	startedAt := time.Now()
 	var release func()
 	var coordinator *platform.Coordinator
 	var runtimeService *Service
 	requestKind := providerRequestKindFromContext(req.Context())
+	requestTimeout := providerRequestTimeoutForContext(req.Context(), requestKind)
 	cacheManagementRequest := requestKind == "cache-create" || requestKind == "cache-delete"
 	responseLimit := maxProviderResponseBytes
 	channelID := ""
@@ -378,19 +390,30 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		return nil, "", err
 	}
 	mimeType := resp.Header.Get("Content-Type")
+	isEventStream := strings.Contains(strings.ToLower(mimeType), "event-stream")
 	var buffered bytes.Buffer
+	var totalBytes int64
 	var streamErr error
 	reader := io.LimitReader(resp.Body, responseLimit+1)
 	chunk := make([]byte, 32<<10)
 	for {
 		readCount, readErr := reader.Read(chunk)
 		if readCount > 0 {
-			if int64(buffered.Len()+readCount) > responseLimit {
+			totalBytes += int64(readCount)
+			if totalBytes > responseLimit {
 				err = fmt.Errorf("上游响应超过 %s 限制", formatStorageLimit(responseLimit))
 				recordProviderRequest(req, startedAt, resp.StatusCode, buffered.Bytes(), err)
 				return nil, "", err
 			}
-			_, _ = buffered.Write(chunk[:readCount])
+			// 流式 SSE 且由 onChunk 实时消费时，审计日志最多只会读取 maxProviderPayloadDecodeBytes，
+			// 截留缓冲上限避免长流将数十/数百 MB 全量驻留堆内存。
+			if onChunk != nil && isEventStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				if remainingLog := maxProviderPayloadDecodeBytes - buffered.Len(); remainingLog > 0 {
+					_, _ = buffered.Write(chunk[:min(readCount, remainingLog)])
+				}
+			} else {
+				_, _ = buffered.Write(chunk[:readCount])
+			}
 			if onChunk != nil && streamErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				streamErr = onChunk(mimeType, chunk[:readCount])
 			}
@@ -410,7 +433,7 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		}
 	}
 	data := buffered.Bytes()
-	if int64(len(data)) > responseLimit {
+	if totalBytes > responseLimit {
 		err = fmt.Errorf("上游响应超过 %s 限制", formatStorageLimit(responseLimit))
 		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
 		return nil, "", err
@@ -441,16 +464,11 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 // file on disk to avoid multi-hundred-MB heap buffering and Base64 spikes.
 func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 	startedAt := time.Now()
-	requestTimeout := providerHTTPTimeout
-	if deadline, ok := req.Context().Deadline(); ok {
-		if remaining := time.Until(deadline); remaining > 0 {
-			requestTimeout = remaining
-		}
-	}
 	var release func()
 	var coordinator *platform.Coordinator
 	var runtimeService *Service
 	requestKind := providerRequestKindFromContext(req.Context())
+	requestTimeout := providerRequestTimeoutForContext(req.Context(), requestKind)
 	cacheManagementRequest := requestKind == "cache-create" || requestKind == "cache-delete"
 	responseLimit := maxProviderResponseBytes
 	channelID := ""

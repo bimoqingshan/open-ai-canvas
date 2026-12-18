@@ -903,6 +903,7 @@ function enqueueResourceAccess(entry: Omit<PendingResourceAccess, "waiters">) {
     return new Promise<ResourceAccess>((resolve, reject) => {
         const existing = pendingResourceAccess.get(entry.key);
         if (existing && existing.scope === entry.scope && existing.generation === entry.generation) {
+            existing.refreshEpoch = Math.max(existing.refreshEpoch, entry.refreshEpoch);
             existing.waiters.push({ resolve, reject });
         } else {
             if (existing) {

@@ -381,7 +381,7 @@ func (r *Repository) ClaimTaskProviderCancellation(userID string, id string, now
 			"provider_cancel_status":        model.ProviderCancelStatusRequested,
 			"provider_cancel_attempts":      1,
 			"provider_cancel_requested_at":  &now,
-			"provider_cancel_next_check_at": now.Add(15 * time.Second),
+			"provider_cancel_next_check_at": now.Add(45 * time.Second),
 			"provider_cancel_error":         "",
 			"updated_at":                    now,
 		})
@@ -394,7 +394,24 @@ func (r *Repository) ClaimTaskProviderCancellation(userID string, id string, now
 	return nil
 }
 
+func (r *Repository) ScheduleTaskProviderCancellationCheck(id string, nextCheckAt time.Time) error {
+	result := r.db.Model(&model.Task{}).
+		Where("id = ? AND status = ? AND provider_cancel_status = ? AND lease_owner = ''", id, model.TaskStatusCancelled, model.ProviderCancelStatusRequested).
+		Updates(map[string]any{
+			"provider_cancel_next_check_at": nextCheckAt,
+			"updated_at":                    time.Now(),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	return nil
+}
+
 func (r *Repository) UpdateTaskProviderCancellation(id string, expected model.ProviderCancelStatus, status model.ProviderCancelStatus, errorText string, nextCheckAt *time.Time, cancelledAt *time.Time) error {
+	return r.UpdateTaskProviderCancellationWithLease(id, "", expected, status, errorText, nextCheckAt, cancelledAt)
+}
+
+func (r *Repository) UpdateTaskProviderCancellationWithLease(id string, leaseOwner string, expected model.ProviderCancelStatus, status model.ProviderCancelStatus, errorText string, nextCheckAt *time.Time, cancelledAt *time.Time) error {
 	updates := map[string]any{
 		"provider_cancel_status":        status,
 		"provider_cancel_error":         errorText,
@@ -406,7 +423,11 @@ func (r *Repository) UpdateTaskProviderCancellation(id string, expected model.Pr
 	if cancelledAt != nil {
 		updates["provider_cancelled_at"] = cancelledAt
 	}
-	result := r.db.Model(&model.Task{}).Where("id = ? AND status = ? AND provider_cancel_status = ?", id, model.TaskStatusCancelled, expected).Updates(updates)
+	query := r.db.Model(&model.Task{}).Where("id = ? AND status = ? AND provider_cancel_status = ?", id, model.TaskStatusCancelled, expected)
+	if strings.TrimSpace(leaseOwner) != "" {
+		query = query.Where("lease_owner = ?", leaseOwner)
+	}
+	result := query.Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -479,6 +500,42 @@ func (r *Repository) OwnedTaskIDSet(userID string, taskIDs []string) (map[string
 		owned[id] = struct{}{}
 	}
 	return owned, nil
+}
+
+func (r *Repository) TasksForUserByIDs(userID string, taskIDs []string) (map[string]model.Task, error) {
+	result := make(map[string]model.Task, len(taskIDs))
+	if strings.TrimSpace(userID) == "" || len(taskIDs) == 0 {
+		return result, nil
+	}
+	unique := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+	for start := 0; start < len(unique); start += 200 {
+		end := min(start+200, len(unique))
+		var rows []model.Task
+		if err := r.db.Select("id", "type", "status", "input_json").
+			Where("user_id = ? AND id IN ?", userID, unique[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			result[row.ID] = row
+		}
+	}
+	return result, nil
 }
 
 func (r *Repository) Tasks(userID string, limit int, projectID string, activeOnly bool) ([]model.Task, error) {

@@ -90,6 +90,16 @@ func (s *Service) UpdateAdminHomeCarousel(actor *model.User, config HomeCarousel
 			return HomeCarouselConfig{}, BadAuthRequest("首页轮播引用了不存在的项目")
 		}
 	}
+	for _, id := range config.RegionRefs.Banner {
+		if !ids[id] {
+			return HomeCarouselConfig{}, BadAuthRequest("首页横幅引用了不存在的项目")
+		}
+	}
+	for _, id := range config.RegionRefs.Support {
+		if !ids[id] {
+			return HomeCarouselConfig{}, BadAuthRequest("首页精选引用了不存在的项目")
+		}
+	}
 	if len(config.RegionRefs.Primary) == 0 {
 		return HomeCarouselConfig{}, BadAuthRequest("首页主视觉至少需要一个项目")
 	}

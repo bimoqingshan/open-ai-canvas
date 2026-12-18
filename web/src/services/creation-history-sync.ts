@@ -254,10 +254,15 @@ export class CreationHistorySync {
             do {
                 this.again = false;
                 this.assertActive();
-                await this.writes;
+                await this.writes.catch(() => undefined);
                 for (const id of [...this.cache.deleted]) {
-                    this.assertActive();
-                    await this.apply(await this.deps.api.sync(id, { delete: true }));
+                    try {
+                        this.assertActive();
+                        await this.apply(await this.deps.api.sync(id, { delete: true }));
+                    } catch (error) {
+                        this.assertActive();
+                        failure = error instanceof Error ? error.message : "部分历史尚未同步，本机记录已保留";
+                    }
                 }
                 for (const source of [...this.cache.conversations]) {
                     try {

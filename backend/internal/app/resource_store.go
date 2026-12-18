@@ -401,6 +401,15 @@ func (s *Service) openResourceRangeContext(ctx context.Context, userID string, r
 	return &ResourceStream{Resource: resource, Body: stream.Body, ETag: stream.ETag, StatusCode: stream.StatusCode, ContentLength: stream.ContentLength, ContentRange: stream.ContentRange, AcceptRanges: stream.AcceptRanges}, nil
 }
 
+func (s *Service) storeResourceContext(ctx context.Context, userID string, kind string, fileName string, mimeType string, size int64, width int, height int, durationMs int64, body io.Reader, uploadKey *string, forceLocal bool, reservationIDs ...string) (*model.Resource, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.storeResourceWithWriter(userID, kind, fileName, mimeType, size, width, height, durationMs, body, uploadKey, forceLocal, func(resource *model.Resource, name string, r io.Reader) (string, error) {
+		return s.storeResourceObjectContext(ctx, resource, name, r)
+	}, reservationIDs...)
+}
+
 func (s *Service) storeResource(userID string, kind string, fileName string, mimeType string, size int64, width int, height int, durationMs int64, body io.Reader, uploadKey *string, forceLocal bool, reservationIDs ...string) (*model.Resource, bool, error) {
 	return s.storeResourceWithWriter(userID, kind, fileName, mimeType, size, width, height, durationMs, body, uploadKey, forceLocal, s.storeResourceObject, reservationIDs...)
 }
@@ -525,6 +534,16 @@ func writeLocalResourceObject(filePath string, body io.Reader) error {
 // enabled, a failed origin write must fail the resource instead of silently
 // changing its storage location to local disk.
 func (s *Service) storeResourceObject(resource *model.Resource, fileName string, body io.Reader) (string, error) {
+	return s.storeResourceObjectContext(context.Background(), resource, fileName, body)
+}
+
+func (s *Service) storeResourceObjectContext(ctx context.Context, resource *model.Resource, fileName string, body io.Reader) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if resource == nil {
 		return "", errors.New("资源不存在")
 	}
@@ -537,9 +556,9 @@ func (s *Service) storeResourceObject(resource *model.Resource, fileName string,
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
 	if resource.Size >= (6 << 20) {
-		return putMediaObjectContext(context.Background(), setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
+		return putMediaObjectContext(ctx, setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
 	}
-	return putOSSObject(setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
+	return putOSSObjectContext(ctx, setting, resource.ObjectKey, resource.MimeType, resource.Size, body)
 }
 
 func (s *Service) retryStoredResource(userID string, resource *model.Resource, kind string, mimeType string, size int64, body io.Reader) (*model.Resource, error) {

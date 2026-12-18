@@ -325,12 +325,24 @@ func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cur
 		items = items[:limit]
 	}
 	creatorIDs := make([]string, 0, len(items))
+	videoResourceIDs := make([]string, 0, len(items))
 	for _, item := range items {
 		creatorIDs = append(creatorIDs, item.UserID)
+		if item.VideoResourceID != "" {
+			videoResourceIDs = append(videoResourceIDs, item.VideoResourceID)
+		}
 	}
 	creatorAvatars, err := s.repo.CommunityCreatorAvatars(creatorIDs)
 	if err != nil {
 		return nil, err
+	}
+	videoResources, err := s.repo.ResourcesByIDs(videoResourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	videoResourceByID := make(map[string]model.Resource, len(videoResources))
+	for _, res := range videoResources {
+		videoResourceByID[res.ID] = res
 	}
 	canvasURLs, err := s.publicCommunityCanvasURLs(items)
 	if err != nil {
@@ -341,7 +353,12 @@ func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cur
 		if item.ReviewedAt != nil {
 			publishedAt = *item.ReviewedAt
 		}
-		view := s.publicCommunityWorkView(item, publishedAt, creatorAvatars[item.UserID])
+		var videoRes *model.Resource
+		if res, ok := videoResourceByID[item.VideoResourceID]; ok {
+			resCopy := res
+			videoRes = &resCopy
+		}
+		view := s.publicCommunityWorkView(item, publishedAt, creatorAvatars[item.UserID], videoRes)
 		view.CanvasURL = canvasURLs[item.ID]
 		page.Works = append(page.Works, view)
 	}
@@ -478,7 +495,7 @@ func (s *Service) PublicCommunityWork(id string) (*PublicCommunityWork, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := s.publicCommunityWorkView(*work, publishedAt, creatorAvatars[work.UserID])
+	view := s.publicCommunityWorkView(*work, publishedAt, creatorAvatars[work.UserID], nil)
 	view.CanvasURL, err = s.publicCommunityCanvasURL(*work)
 	if err != nil {
 		return nil, err
@@ -897,7 +914,7 @@ func validateCommunitySocialURL(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
-func (s *Service) publicCommunityWorkView(work model.CommunityWork, publishedAt time.Time, creatorAvatar repository.CommunityCreatorAvatar) PublicCommunityWork {
+func (s *Service) publicCommunityWorkView(work model.CommunityWork, publishedAt time.Time, creatorAvatar repository.CommunityCreatorAvatar, preloadedVideo *model.Resource) PublicCommunityWork {
 	videoURL := "/api/public/linghua/community/works/" + url.PathEscape(work.ID) + "/media/video"
 	coverURL := "/api/public/linghua/community/works/" + url.PathEscape(work.ID) + "/media/cover"
 	view := PublicCommunityWork{
@@ -918,7 +935,13 @@ func (s *Service) publicCommunityWorkView(work model.CommunityWork, publishedAt 
 	} else if creatorAvatar.AvatarMode != "default" {
 		view.CreatorAvatarURL = creatorAvatar.IdentityAvatarURL
 	}
-	if resource, err := s.repo.Resource(work.VideoResourceID); err == nil {
+	resource := preloadedVideo
+	if resource == nil && work.VideoResourceID != "" {
+		if loaded, err := s.repo.Resource(work.VideoResourceID); err == nil {
+			resource = loaded
+		}
+	}
+	if resource != nil {
 		if resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" {
 			view.VideoSources = append(view.VideoSources,
 				CommunityVideoSource{URL: videoURL + "?variant=playback", Label: "兼容播放", Quality: "playback", Width: resource.Width, Height: resource.Height},

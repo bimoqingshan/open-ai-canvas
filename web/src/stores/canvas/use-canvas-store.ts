@@ -337,6 +337,7 @@ if (typeof window !== "undefined") {
 }
 
 const writtenCanvasJournalTokens = new Map<string, number>();
+const lastSerializedCanvasDocSizes = new Map<string, number>();
 
 function clearCanvasPersistenceJournal(scope: string, token: number, writerId = canvasJournalWriterId) {
     try {
@@ -555,7 +556,9 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         await preserveLocalRebaseConflicts(scope, queued.state.projects, rebased.conflicts);
         const savedAt = new Date().toISOString();
         const savedDocument = { ...rebased.document, savedAt, journalTokens: { ...durable.journalTokens, [canvasJournalWriterId]: queued.token } };
-        await storage.setItem(queued.name, serializeCanvasStorageDocument(savedDocument));
+        const serializedDocument = serializeCanvasStorageDocument(savedDocument);
+        lastSerializedCanvasDocSizes.set(scope, serializedDocument.length);
+        await storage.setItem(queued.name, serializedDocument);
         committed = savedDocument;
         if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
             clearCanvasJournalTimer(scope);
@@ -925,15 +928,23 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             state: queuedState,
             token,
         });
-        // 合并高频按键/拖拽后的 localStorage 恢复日志写入（150ms 防抖 + pagehide/hidden 立即刷盘），
-        // 避免每次敲字都在主线程同步 JSON.stringify 整张画布并阻塞输入。
-        pendingCanvasJournals.set(scope, { scope, name, baseProjects: journalBaseProjects, projects: queuedState.projects, token, baseRevision });
-        clearCanvasJournalTimer(scope);
-        const journalTimer = setTimeout(() => {
-            if (canvasJournalTimers.get(scope) === journalTimer) canvasJournalTimers.delete(scope);
-            flushCanvasPersistenceJournal(scope);
-        }, 150);
-        canvasJournalTimers.set(scope, journalTimer);
+        // 若已知最近一次持久化的完整文档已远超 localStorage journal 上限（journal 同时含 baseProjects + projects 两份），
+        // 直接跳过主线程同步 JSON.stringify(journal) 分配，避免大画布每 150ms 触发一次无意义的多 MB 序列化。
+        const lastDocSize = lastSerializedCanvasDocSizes.get(scope) ?? 0;
+        if (lastDocSize <= CANVAS_JOURNAL_MAX_BYTES) {
+            // 合并高频按键/拖拽后的 localStorage 恢复日志写入（150ms 防抖 + pagehide/hidden 立即刷盘），
+            // 避免每次敲字都在主线程同步 JSON.stringify 整张画布并阻塞输入。
+            pendingCanvasJournals.set(scope, { scope, name, baseProjects: journalBaseProjects, projects: queuedState.projects, token, baseRevision });
+            clearCanvasJournalTimer(scope);
+            const journalTimer = setTimeout(() => {
+                if (canvasJournalTimers.get(scope) === journalTimer) canvasJournalTimers.delete(scope);
+                flushCanvasPersistenceJournal(scope);
+            }, 150);
+            canvasJournalTimers.set(scope, journalTimer);
+        } else {
+            clearCanvasJournalTimer(scope);
+            pendingCanvasJournals.delete(scope);
+        }
         markCanvasLocalPersistencePending(changedCanvasProjects(previousState?.projects ?? observed?.projects, nextState.projects));
         clearCanvasSaveTimer(scope);
         const timer = setTimeout(
@@ -961,6 +972,7 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
     if (scope) {
         clearCanvasJournalTimer(scope);
         pendingCanvasJournals.delete(scope);
+        lastSerializedCanvasDocSizes.delete(scope);
         clearCanvasSaveTimer(scope);
         canvasMemoryStates.delete(scope);
         observedCanvasPersists.delete(scope);
@@ -974,6 +986,7 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
     }
     for (const key of [...canvasJournalTimers.keys()]) clearCanvasJournalTimer(key);
     pendingCanvasJournals.clear();
+    lastSerializedCanvasDocSizes.clear();
     for (const key of [...canvasSaveTimers.keys()]) clearCanvasSaveTimer(key);
     canvasMemoryStates.clear();
     observedCanvasPersists.clear();

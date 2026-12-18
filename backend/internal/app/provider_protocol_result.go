@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"yingce/backend/internal/model"
 	"yingce/backend/internal/protocol"
 )
 
@@ -270,7 +271,7 @@ func finishProtocolAdapterResult(ctx context.Context, input canvasGenerationInpu
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	reference := protocol.MediaReference{DataURL: dataURL(mimeType, data), MIMEType: mimeType}
+	reference := protocol.MediaReference{Data: data, MIMEType: mimeType}
 	downloaded := &protocol.Result{}
 	if result != nil {
 		downloaded.Usage = result.Usage
@@ -287,6 +288,14 @@ func finishProtocolAdapterResult(ctx context.Context, input canvasGenerationInpu
 	}
 	if err := recordProtocolImageUsage(ctx, input, request, downloaded); err != nil {
 		return nil, err
+	}
+	// 仅在非 task worker 回退路径下按需补回 DataURL，避免异步生成主路径做一次无意义的 base64 编解码往返。
+	if _, inTask := ctx.Value(mediaExecutionTaskKey{}).(model.Task); !inTask {
+		for _, slice := range []*[]protocol.MediaReference{&downloaded.Images, &downloaded.Videos, &downloaded.Audios} {
+			if len(*slice) > 0 && (*slice)[0].DataURL == "" && len((*slice)[0].Data) > 0 {
+				(*slice)[0].DataURL = dataURL(mimeType, (*slice)[0].Data)
+			}
+		}
 	}
 	return finishProtocolResult(ctx, input.Config, input.Mode, taskID, downloaded, pollPolicy)
 }

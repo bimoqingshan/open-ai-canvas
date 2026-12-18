@@ -209,11 +209,7 @@ func (s *Service) ValidateAssetReplacementCanvasReferences(userID string, replac
 	for _, asset := range replacement {
 		assetByID[asset.ID] = asset
 	}
-	canvases, err := s.repo.CanvasProjects(userID)
-	if err != nil {
-		return err
-	}
-	for _, canvas := range canvases {
+	return s.repo.ForEachCanvasProject(userID, 16, func(canvas model.CanvasProject) error {
 		references, parseErr := MediaAssetReferences(json.RawMessage(canvas.PayloadJSON))
 		if parseErr != nil {
 			return kernel.BadAuthRequest("已有画布媒体数据无法解析，已停止替换素材库")
@@ -229,8 +225,8 @@ func (s *Service) ValidateAssetReplacementCanvasReferences(userID string, replac
 				return kernel.BadAuthRequest("画布媒体与替换后的素材库记录不一致")
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // 场景、道具换图后保留旧画布的不可变资源引用；信任版本表，不信任客户端声明的历史。

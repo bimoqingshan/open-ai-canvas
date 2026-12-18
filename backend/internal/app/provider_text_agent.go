@@ -388,7 +388,7 @@ func claudeToolChoice(value interface{}) interface{} {
 		case "required":
 			return map[string]interface{}{"type": "any"}
 		case "none":
-			return map[string]interface{}{"type": "auto"}
+			return map[string]interface{}{"type": "none"}
 		default:
 			return map[string]interface{}{"type": "auto"}
 		}

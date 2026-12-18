@@ -24,6 +24,7 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
     const [shared, setShared] = useState(false);
     const [playRequest, setPlayRequest] = useState(0);
     const railRef = useRef<HTMLDivElement>(null);
+    const shareTimerRef = useRef<number | null>(null);
     const relatedQuery = useQuery({
         queryKey: ["public-community-work-related", work?.categoryId || "all", work?.id],
         queryFn: () => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }),
@@ -31,9 +32,18 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
         staleTime: 30_000,
     });
 
+    const clearShareTimer = () => {
+        if (shareTimerRef.current !== null) {
+            window.clearTimeout(shareTimerRef.current);
+            shareTimerRef.current = null;
+        }
+    };
+
     useEffect(() => {
+        clearShareTimer();
         setShared(false);
         setPlayRequest(0);
+        return clearShareTimer;
     }, [work?.id]);
 
     const relatedWorks = useMemo(() => relatedQuery.data?.works?.slice(0, 14) || [], [relatedQuery.data?.works]);
@@ -45,7 +55,11 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
             if (navigator.share) await navigator.share({ title: work.title, url: shareUrl });
             else await navigator.clipboard.writeText(shareUrl);
             setShared(true);
-            window.setTimeout(() => setShared(false), 1800);
+            clearShareTimer();
+            shareTimerRef.current = window.setTimeout(() => {
+                shareTimerRef.current = null;
+                setShared(false);
+            }, 1800);
         } catch {
             // Sharing can be cancelled by the browser without affecting playback.
         }

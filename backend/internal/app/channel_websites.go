@@ -34,17 +34,21 @@ func (s *Service) AdminChannelWebsites(actor *model.User) ([]AdminChannelWebsite
 	if err != nil {
 		return nil, err
 	}
+	websiteIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		websiteIDs = append(websiteIDs, row.ID)
+	}
+	keyCounts, err := s.repo.WebsiteChannelCounts(websiteIDs)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]AdminChannelWebsite, 0, len(rows))
 	for _, row := range rows {
-		channels, err := s.repo.WebsiteChannels(row.ID)
-		if err != nil {
-			return nil, err
-		}
 		headers, err := ParseOutboundHeadersJSON(row.HeadersJSON)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, AdminChannelWebsite{ChannelWebsite: row, Headers: headers, KeyCount: len(channels)})
+		result = append(result, AdminChannelWebsite{ChannelWebsite: row, Headers: headers, KeyCount: keyCounts[row.ID]})
 	}
 	return result, nil
 }

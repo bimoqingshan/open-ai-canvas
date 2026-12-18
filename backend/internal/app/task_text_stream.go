@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -103,10 +104,15 @@ func (p *taskTextStreamPublisher) drain(wait bool) {
 		p.mu.Unlock()
 
 		var err error
-		if p.sink != nil {
-			err = p.sink(content)
-		} else {
-			_, err = p.service.AppendTaskTextDelta(p.userID, p.taskID, content)
+		for _, chunk := range splitTextStreamChunks(content, textReplayMaxEventBytes) {
+			if p.sink != nil {
+				err = p.sink(chunk)
+			} else {
+				_, err = p.service.appendTaskTextDelta(p.userID, p.taskID, chunk, true)
+			}
+			if err != nil {
+				break
+			}
 		}
 
 		p.mu.Lock()
@@ -128,4 +134,31 @@ func (p *taskTextStreamPublisher) drain(wait bool) {
 			return
 		}
 	}
+}
+
+func splitTextStreamChunks(content string, maxBytes int) []string {
+	if content == "" || maxBytes <= 0 || len(content) <= maxBytes {
+		return []string{content}
+	}
+	chunks := make([]string, 0, (len(content)/maxBytes)+1)
+	for len(content) > maxBytes {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(content[cut]) {
+			cut--
+		}
+		if cut == 0 {
+			// Single invalid byte sequence fallback: advance at least one rune/byte.
+			_, size := utf8.DecodeRuneInString(content)
+			if size <= 0 {
+				size = 1
+			}
+			cut = min(size, len(content))
+		}
+		chunks = append(chunks, content[:cut])
+		content = content[cut:]
+	}
+	if content != "" {
+		chunks = append(chunks, content)
+	}
+	return chunks
 }

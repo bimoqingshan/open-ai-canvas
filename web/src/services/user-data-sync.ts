@@ -1279,7 +1279,10 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
                 break;
             }
         }
-        if (epoch === sessionEpoch && deletedProjectIds.length > 0 && activeRemoteUserId) {
+        if (epoch !== sessionEpoch) {
+            throw deletionError ?? new Error("账号已切换，请刷新原账号画布列表确认删除结果");
+        }
+        if (deletedProjectIds.length > 0 && activeRemoteUserId) {
             await persistConfirmedCanvasBaselines(deletedProjectIds).catch(() => undefined);
             if (pendingJournalDirty) await persistPendingCanvasMutationJournal().catch(() => undefined);
         }

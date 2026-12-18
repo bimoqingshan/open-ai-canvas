@@ -20,14 +20,24 @@ export function reuseCanvasReferenceList(previous: CanvasResourceReference[] | u
 }
 
 export function reuseCanvasReferenceListMap(previous: ReadonlyMap<string, CanvasResourceReference[]>, next: Map<string, CanvasResourceReference[]>) {
-    next.forEach((references, nodeId) => next.set(nodeId, reuseCanvasReferenceList(previous.get(nodeId), references)));
-    return next;
+    let allSame = previous.size === next.size;
+    next.forEach((references, nodeId) => {
+        const reused = reuseCanvasReferenceList(previous.get(nodeId), references);
+        next.set(nodeId, reused);
+        if (allSame && reused !== previous.get(nodeId)) allSame = false;
+    });
+    return allSame ? (previous as Map<string, CanvasResourceReference[]>) : next;
 }
 
 export function reuseCanvasReferenceMap(previous: ReadonlyMap<string, CanvasResourceReference>, next: Map<string, CanvasResourceReference>) {
+    let allSame = previous.size === next.size;
     next.forEach((reference, nodeId) => {
         const current = previous.get(nodeId);
-        if (current && sameCanvasResourceReference(current, reference)) next.set(nodeId, current);
+        if (current && sameCanvasResourceReference(current, reference)) {
+            next.set(nodeId, current);
+        } else {
+            allSame = false;
+        }
     });
-    return next;
+    return allSame ? (previous as Map<string, CanvasResourceReference>) : next;
 }

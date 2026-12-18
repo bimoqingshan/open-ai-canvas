@@ -41,15 +41,17 @@ func (s *Service) startProviderCancellationReconciliation(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				task, err := s.repo.ClaimNextTaskProviderCancellation("provider-cancel:"+s.workerID, providerCancellationLeaseDuration)
-				if err != nil || task == nil {
-					continue
+				for range 16 {
+					task, err := s.repo.ClaimNextTaskProviderCancellation("provider-cancel:"+s.workerID, providerCancellationLeaseDuration)
+					if err != nil || task == nil {
+						break
+					}
+					reconcileCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					if err := s.reconcileProviderCancellation(reconcileCtx, task); err != nil {
+						_ = s.log(task.UserID, task.ID, "error", "上游取消状态对账失败", err.Error())
+					}
+					cancel()
 				}
-				reconcileCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				if err := s.reconcileProviderCancellation(reconcileCtx, task); err != nil {
-					_ = s.log(task.UserID, task.ID, "error", "上游取消状态对账失败", err.Error())
-				}
-				cancel()
 			}
 		}
 	})
@@ -91,6 +93,7 @@ func (s *Service) requestProviderCancellation(ctx context.Context, task *model.T
 	if err := s.cancelProviderTask(requestCtx, input, task.ProviderRequestID); err != nil {
 		return s.markProviderCancellationUncertain(task, "上游取消请求结果不明确，费用待核对："+safeProviderLogError(err))
 	}
+	_ = s.repo.ScheduleTaskProviderCancellationCheck(task.ID, time.Now().Add(15*time.Second))
 	_ = s.log(task.UserID, task.ID, "info", "已请求上游取消，等待供应商确认", task.ProviderRequestID)
 	return nil
 }
@@ -113,7 +116,7 @@ func (s *Service) reconcileProviderCancellation(ctx context.Context, task *model
 			return s.markProviderCancellationUncertain(task, "连续查询上游取消状态失败，费用待核对："+safeProviderLogError(err))
 		}
 		next := time.Now().Add(30 * time.Second)
-		return s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusRequested, safeProviderLogError(err), &next, nil)
+		return s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusRequested, safeProviderLogError(err), &next, nil)
 	}
 
 	switch outcome {
@@ -122,7 +125,7 @@ func (s *Service) reconcileProviderCancellation(ctx context.Context, task *model
 			return s.deferProviderCancellation(task, "上游已取消，但积分退回失败："+err.Error())
 		}
 		now := time.Now()
-		if err := s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusConfirmed, "", nil, &now); err != nil {
+		if err := s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusConfirmed, "", nil, &now); err != nil {
 			return err
 		}
 		_ = s.log(task.UserID, task.ID, "info", "上游已确认取消，积分已退回", providerStatus)
@@ -136,7 +139,7 @@ func (s *Service) reconcileProviderCancellation(ctx context.Context, task *model
 				billingErr = errors.Join(billingErr, fmt.Errorf("记录取消确认后的计费待核对状态失败：%w", uncertainErr))
 			}
 		}
-		if err := s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain, errorText, nil, nil); err != nil {
+		if err := s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain, errorText, nil, nil); err != nil {
 			return err
 		}
 		_ = s.log(task.UserID, task.ID, "warn", "上游任务在取消确认前已完成", providerStatus)
@@ -148,25 +151,25 @@ func (s *Service) reconcileProviderCancellation(ctx context.Context, task *model
 		if err := billing.RefundBilling(task.BillingOrderID, errorText); err != nil {
 			return s.deferProviderCancellation(task, "上游任务已失败，但积分退回失败："+err.Error())
 		}
-		if err := s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain, errorText, nil, nil); err != nil {
+		if err := s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain, errorText, nil, nil); err != nil {
 			return err
 		}
 		_ = s.log(task.UserID, task.ID, "warn", errorText, providerStatus)
 	default:
 		next := time.Now().Add(15 * time.Second)
-		return s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusRequested, "", &next, nil)
+		return s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusRequested, "", &next, nil)
 	}
 	return nil
 }
 
 func (s *Service) deferProviderCancellation(task *model.Task, errorText string) error {
 	next := time.Now().Add(30 * time.Second)
-	return s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusRequested, truncateRunes(errorText, 1000), &next, nil)
+	return s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusRequested, truncateRunes(errorText, 1000), &next, nil)
 }
 
 func (s *Service) markProviderCancellationUncertain(task *model.Task, errorText string) error {
 	message := truncateRunes(errorText, 1000)
-	if err := s.repo.UpdateTaskProviderCancellation(task.ID, model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain, message, nil, nil); err != nil {
+	if err := s.repo.UpdateTaskProviderCancellationWithLease(task.ID, task.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain, message, nil, nil); err != nil {
 		return err
 	}
 	if err := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, message); err != nil {

@@ -128,6 +128,15 @@ type resourceThumbnail struct {
 }
 
 func (s *Service) prepareResourceThumbnail(ctx context.Context, id string) {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		release, acquired, coordErr := s.coordinator.Acquire(ctx, "resource-thumbnail:"+id, 1, resourceThumbnailTimeout)
+		if coordErr == nil && !acquired {
+			return
+		}
+		if acquired {
+			defer release()
+		}
+	}
 	resource, err := s.repo.Resource(id)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {

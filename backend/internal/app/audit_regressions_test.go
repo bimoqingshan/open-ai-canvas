@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -233,5 +236,252 @@ func TestCachedStructuredStorageUsageTxDoesNotPopulateSharedCache(t *testing.T) 
 	}
 	if _, cached := svc.storageUsageCache.getStructured("u-tx", time.Now()); cached {
 		t.Fatal("cachedStructuredStorageUsageTx unexpectedly populated shared cache")
+	}
+}
+
+func TestDeleteDetachedResourcesBlocksProjectAndWorkbenchToolReferences(t *testing.T) {
+	svc, db, _, _ := newAdminStorageDeleteTestService(t)
+	now := time.Now()
+	user := model.User{ID: "user-ref-1", Username: "refuser", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	resProject := model.Resource{
+		ID:        "res-project-cover",
+		UserID:    user.ID,
+		Kind:      "image",
+		Status:    model.ResourceStatusReady,
+		Provider:  "local",
+		ObjectKey: "users/user-ref-1/image/project-cover.png",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	resWorkbench := model.Resource{
+		ID:        "res-workbench-icon",
+		UserID:    user.ID,
+		Kind:      "image",
+		Status:    model.ResourceStatusReady,
+		Provider:  "local",
+		ObjectKey: "users/user-ref-1/image/workbench-icon.png",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := db.Create([]model.Resource{resProject, resWorkbench}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Project{
+		ID:              "proj-1",
+		UserID:          user.ID,
+		Name:            "Cover Project",
+		CoverResourceID: resProject.ID,
+		Status:          model.ProjectStatusActive,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.WorkbenchTool{
+		ID:             "tool-1",
+		Kind:           "image",
+		CategoryID:     "cat-1",
+		Name:           "Tool",
+		IconResourceID: resWorkbench.ID,
+		Enabled:        true,
+		CapabilityJSON: "{}",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	detached, err := svc.findDetachedCandidates(user.ID, []model.Resource{resProject, resWorkbench})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detached) != 0 {
+		t.Fatalf("findDetachedCandidates returned %d referenced resources, want 0", len(detached))
+	}
+	for _, res := range []model.Resource{resProject, resWorkbench} {
+		if err := svc.repo.DeleteDetachedResources([]model.Resource{res}, nil); !errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+			t.Fatalf("DeleteDetachedResources(%s) = %v, want ErrResourceCleanupStillReferenced", res.ID, err)
+		}
+	}
+}
+
+func TestTextStreamAllowsWhitespaceFlushAndSplitsUTF8Chunks(t *testing.T) {
+	svc, db, _, _ := newAdminStorageDeleteTestService(t)
+	user := model.User{ID: "user-stream-1", Username: "streamuser", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{
+		ID:        "task-text-stream-1",
+		UserID:    user.ID,
+		Type:      "canvas_text",
+		Operation: "text",
+		Status:    model.TaskStatusRunning,
+		InputJSON: `{"replay":true}`,
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.AppendTaskTextDelta(user.ID, task.ID, "   \n  "); err == nil {
+		t.Fatal("AppendTaskTextDelta accepted whitespace-only HTTP delta")
+	}
+	if _, err := svc.appendTaskTextDelta(user.ID, task.ID, "   \n  ", true); err != nil {
+		t.Fatalf("internal appendTaskTextDelta rejected whitespace flush: %v", err)
+	}
+
+	bigChinese := strings.Repeat("灵", 30000) // 90,000 UTF-8 bytes (> 64 KiB)
+	chunks := splitTextStreamChunks(bigChinese, textReplayMaxEventBytes)
+	if len(chunks) < 2 {
+		t.Fatalf("splitTextStreamChunks returned %d chunks, want >= 2", len(chunks))
+	}
+	var rebuilt strings.Builder
+	for i, chunk := range chunks {
+		if len(chunk) > textReplayMaxEventBytes {
+			t.Fatalf("chunk %d length = %d > %d", i, len(chunk), textReplayMaxEventBytes)
+		}
+		if !utf8.ValidString(chunk) {
+			t.Fatalf("chunk %d is not valid UTF-8", i)
+		}
+		rebuilt.WriteString(chunk)
+	}
+	if rebuilt.String() != bigChinese {
+		t.Fatal("rebuilt text mismatch after splitting chunks")
+	}
+}
+
+func TestReclaimStaleArkPrivateAssetBinding(t *testing.T) {
+	svc, db, _, _ := newAdminStorageDeleteTestService(t)
+	staleUpdated := time.Now().Add(-10 * time.Minute)
+	binding := model.ArkPrivateAssetBinding{
+		ID:          "ark-bind-1",
+		UserID:      "user-1",
+		ResourceID:  "res-1",
+		ProjectName: "default",
+		Status:      arkPrivateAssetStatusNew,
+		ArkAssetID:  "",
+		Error:       "previous transient error",
+		CreatedAt:   staleUpdated,
+		UpdatedAt:   staleUpdated,
+	}
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ArkPrivateAssetBinding{}).Where("id = ?", binding.ID).UpdateColumn("updated_at", staleUpdated).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	staleBefore := time.Now().Add(-arkPrivateAssetCreatingStaleAfter)
+	reclaimed, err := svc.repo.ReclaimStaleArkPrivateAssetBinding(binding.ID, staleBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reclaimed {
+		t.Fatal("first ReclaimStaleArkPrivateAssetBinding returned false, want true")
+	}
+	reclaimedAgain, err := svc.repo.ReclaimStaleArkPrivateAssetBinding(binding.ID, staleBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reclaimedAgain {
+		t.Fatal("second ReclaimStaleArkPrivateAssetBinding returned true, want false")
+	}
+}
+
+func TestVideoPollTransientFailureLimitAndBackoff(t *testing.T) {
+	var waits []time.Duration
+	policy := fastVideoPollPolicy()
+	policy.InitialDelay = 10 * time.Millisecond
+	policy.Interval = 10 * time.Millisecond
+	policy.MaxTransientFailures = 3
+	policy.Sleep = func(_ context.Context, delay time.Duration) error {
+		waits = append(waits, delay)
+		return nil
+	}
+	attempts := 0
+	_, err := runVideoPollLoop(context.Background(), "provider-task-transient", policy, func(context.Context) (videoPollOutcome, error) {
+		attempts++
+		return videoPollOutcome{}, providerHTTPError{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway"}
+	})
+	var httpErr providerHTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadGateway {
+		t.Fatalf("err = %#v, want 502 provider error", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+	if len(waits) != 3 || waits[1] != 10*time.Millisecond || waits[2] < 20*time.Millisecond {
+		t.Fatalf("waits = %v, want exact first retry interval then backoff >= 20ms", waits)
+	}
+}
+
+func TestUpdateTaskProviderCancellationWithLeaseRejectsStaleOwner(t *testing.T) {
+	svc, db, _, _ := newAdminStorageDeleteTestService(t)
+	now := time.Now()
+	task := model.Task{
+		ID:                        "task-cancel-lease-1",
+		UserID:                    "user-1",
+		Type:                      "canvas_video",
+		Operation:                 "video",
+		Status:                    model.TaskStatusCancelled,
+		ProviderRequestID:         "prov-req-1",
+		ProviderCancelStatus:      model.ProviderCancelStatusRequested,
+		ProviderCancelAttempts:    1,
+		ProviderCancelRequestedAt: &now,
+		ProviderCancelNextCheckAt: &now,
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.repo.ClaimNextTaskProviderCancellation("provider-cancel:worker-a", time.Minute)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimNextTaskProviderCancellation = %+v, %v", claimed, err)
+	}
+	if err := svc.repo.UpdateTaskProviderCancellationWithLease(task.ID, "provider-cancel:stale-worker", model.ProviderCancelStatusRequested, model.ProviderCancelStatusConfirmed, "", nil, &now); !errors.Is(err, repository.ErrTaskProviderCancellationConflict) {
+		t.Fatalf("stale owner update err = %v, want ErrTaskProviderCancellationConflict", err)
+	}
+	if err := svc.repo.UpdateTaskProviderCancellationWithLease(task.ID, claimed.LeaseOwner, model.ProviderCancelStatusRequested, model.ProviderCancelStatusConfirmed, "", nil, &now); err != nil {
+		t.Fatalf("active owner update err = %v", err)
+	}
+}
+
+func TestNavigationMenuRejectsProtocolRelativeImageURL(t *testing.T) {
+	_, err := normalizeNavigationMenuItem(NavigationMenuItemInput{
+		ID:         "contact-us",
+		Title:      "联系我们",
+		Path:       "/linghua/contact",
+		GroupTitle: "支持",
+		Icon:       "phone",
+		Enabled:    true,
+		ContactCards: []model.NavigationContactCard{
+			{Title: "客服", Description: "扫码", ImageURL: "//evil.example/a.png"},
+		},
+	})
+	if err == nil {
+		t.Fatal("normalizeNavigationMenuItem accepted protocol-relative // image URL")
+	}
+}
+
+func TestHomeCarouselRejectsInvalidBannerAndSupportRefs(t *testing.T) {
+	svc, _, _, admin := newAdminStorageDeleteTestService(t)
+	baseSlide := HomeCarouselSlide{
+		ID:            "slide-1",
+		Enabled:       true,
+		Title:         "Hero",
+		PosterURL:     "/home-banner/hero.png",
+		DetailContent: json.RawMessage(`[]`),
+	}
+	if _, err := svc.UpdateAdminHomeCarousel(admin, HomeCarouselConfig{
+		IntervalMS: 5000,
+		Slides:     []HomeCarouselSlide{baseSlide},
+		RegionRefs: HomeCarouselRegionRefs{Primary: []string{"slide-1"}, Banner: []string{"missing-banner"}},
+	}); err == nil {
+		t.Fatal("UpdateAdminHomeCarousel accepted unknown banner slide ref")
+	}
+	if _, err := svc.UpdateAdminHomeCarousel(admin, HomeCarouselConfig{
+		IntervalMS: 5000,
+		Slides:     []HomeCarouselSlide{baseSlide},
+		RegionRefs: HomeCarouselRegionRefs{Primary: []string{"slide-1"}, Support: []string{"missing-support"}},
+	}); err == nil {
+		t.Fatal("UpdateAdminHomeCarousel accepted unknown support slide ref")
 	}
 }

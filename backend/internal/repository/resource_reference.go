@@ -1024,7 +1024,7 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 			var agentRuns []model.EcommerceAgentRun
 			q := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID)
 			if len(chunk) > 0 {
-				cond, args := whereColumnsLikePatterns([]string{"canvas_json"}, chunk)
+				cond, args := whereColumnsLikePatterns([]string{"CAST(canvas_json AS TEXT)"}, chunk)
 				q = q.Where(cond, args...)
 			}
 			if err := q.Find(&agentRuns).Error; err != nil {
@@ -1082,7 +1082,7 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 			var versions []model.EcommerceAgentCanvasVersion
 			q := r.db.Select("id", "project_id", "canvas_json").Where("user_id = ?", userID)
 			if len(chunk) > 0 {
-				cond, args := whereColumnsLikePatterns([]string{"canvas_json"}, chunk)
+				cond, args := whereColumnsLikePatterns([]string{"CAST(canvas_json AS TEXT)"}, chunk)
 				q = q.Where(cond, args...)
 			}
 			if err := q.Find(&versions).Error; err != nil {

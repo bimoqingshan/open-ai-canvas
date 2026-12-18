@@ -139,7 +139,7 @@ func normalizeNavigationMenuItem(input NavigationMenuItemInput) (*model.Navigati
 		card.Title = strings.TrimSpace(card.Title)
 		card.Description = strings.TrimSpace(card.Description)
 		card.ImageURL = strings.TrimSpace(card.ImageURL)
-		if card.Title == "" || len([]rune(card.Title)) > 80 || len([]rune(card.Description)) > 240 || len(card.ImageURL) > 2048 || (card.ImageURL != "" && !strings.HasPrefix(card.ImageURL, "/") && !strings.HasPrefix(card.ImageURL, "https://") && !strings.HasPrefix(card.ImageURL, "http://")) {
+		if card.Title == "" || len([]rune(card.Title)) > 80 || len([]rune(card.Description)) > 240 || len(card.ImageURL) > 2048 || (card.ImageURL != "" && (strings.HasPrefix(card.ImageURL, "//") || (!strings.HasPrefix(card.ImageURL, "/") && !strings.HasPrefix(card.ImageURL, "https://") && !strings.HasPrefix(card.ImageURL, "http://")))) {
 			return nil, BadAuthRequest("联系我们卡片内容无效")
 		}
 	}

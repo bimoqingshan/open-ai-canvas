@@ -22,10 +22,27 @@ export function sameCanvasContent(left: CanvasProject | undefined, right: Canvas
     const b = canvasContentSnapshot(right) as Record<string, unknown>;
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => {
         if (a[key] === b[key]) return true;
-        if ((key === "nodes" || key === "connections") && Array.isArray(a[key]) && Array.isArray(b[key])) {
+        if ((key === "nodes" || key === "connections" || key === "chatSessions" || key === "previsScenes") && Array.isArray(a[key]) && Array.isArray(b[key])) {
             const leftItems = a[key] as unknown[];
             const rightItems = b[key] as unknown[];
             return leftItems.length === rightItems.length && leftItems.every((item, index) => item === rightItems[index] || canonicalValue(item) === canonicalValue(rightItems[index]));
+        }
+        if (key === "timeline" && a[key] && b[key] && typeof a[key] === "object" && typeof b[key] === "object") {
+            const leftTimeline = a[key] as { clips?: unknown[]; tracks?: unknown[] };
+            const rightTimeline = b[key] as { clips?: unknown[]; tracks?: unknown[] };
+            if (leftTimeline.clips === rightTimeline.clips && leftTimeline.tracks === rightTimeline.tracks) {
+                const lt = a[key] as Record<string, unknown>;
+                const rt = b[key] as Record<string, unknown>;
+                const keys = new Set([...Object.keys(lt), ...Object.keys(rt)]);
+                let allSame = true;
+                for (const tk of keys) {
+                    if (lt[tk] !== rt[tk] && canonicalValue(lt[tk]) !== canonicalValue(rt[tk])) {
+                        allSame = false;
+                        break;
+                    }
+                }
+                if (allSame) return true;
+            }
         }
         return canonicalValue(a[key]) === canonicalValue(b[key]);
     });

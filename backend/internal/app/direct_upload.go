@@ -404,6 +404,11 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 			}
 			return nil, BadAuthRequest("上传会话不存在或已过期")
 		}
+		// 拿锁后用最新持久化状态覆盖入参中的分片标志与 UploadID，防止前一个并发请求已合并
+		// 分片并清空 s3_upload_id 后，后到请求仍按 Multipart=true 触发 NoSuchUpload 并误删已合并对象。
+		input.Multipart = fresh.Multipart
+		input.S3UploadID = fresh.S3UploadID
+		input.ExpectedPartCount = fresh.ExpectedPartCount
 	}
 	clearSession := false
 	defer func() {

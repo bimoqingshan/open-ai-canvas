@@ -44,6 +44,86 @@ func (r *Repository) AssetsForUserIDs(userID string, ids []string) ([]model.Asse
 	return assets, err
 }
 
+// AssetsContainingAnyText 按关键词 chunk SQL 预筛用户素材，避免恢复缺失引用时全量加载所有 payload_json。
+func (r *Repository) AssetsContainingAnyText(userID string, needles []string) ([]model.Asset, error) {
+	cleaned := make([]string, 0, len(needles))
+	seen := make(map[string]struct{}, len(needles))
+	for _, needle := range needles {
+		needle = strings.TrimSpace(needle)
+		if needle == "" {
+			continue
+		}
+		if _, ok := seen[needle]; ok {
+			continue
+		}
+		seen[needle] = struct{}{}
+		cleaned = append(cleaned, needle)
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	byID := make(map[string]model.Asset)
+	err := forEachPatternChunk(cleaned, func(chunk []string) error {
+		cond, args := whereColumnsLikePatterns([]string{"payload_json"}, chunk)
+		var batch []model.Asset
+		if err := r.db.Where("user_id = ?", userID).Where(cond, args...).Find(&batch).Error; err != nil {
+			return err
+		}
+		for _, item := range batch {
+			byID[item.ID] = item
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]model.Asset, 0, len(byID))
+	for _, item := range byID {
+		result = append(result, item)
+	}
+	return result, nil
+}
+
+type CanvasSummaryMeta struct {
+	ID        string
+	Title     string
+	Revision  int64
+	UpdatedAt time.Time
+	NodeCount int
+	EdgeCount int
+}
+
+// CanvasSummaryMetaList 优先在数据库侧计算节点与连线数量，避免列表接口传输并反序列化多 MB payload_json。
+func (r *Repository) CanvasSummaryMetaList(userID string) ([]CanvasSummaryMeta, error) {
+	var rows []CanvasSummaryMeta
+	dialect := r.Dialect()
+	var expr string
+	switch dialect {
+	case "postgres":
+		expr = `id, title, revision, updated_at,
+			CASE WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'nodes') = 'array' THEN jsonb_array_length(payload_json::jsonb->'nodes') ELSE 0 END AS node_count,
+			CASE
+				WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'connections') = 'array' AND jsonb_array_length(payload_json::jsonb->'connections') > 0 THEN jsonb_array_length(payload_json::jsonb->'connections')
+				WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'edges') = 'array' THEN jsonb_array_length(payload_json::jsonb->'edges')
+				ELSE 0
+			END AS edge_count`
+	default:
+		expr = `id, title, revision, updated_at,
+			CASE WHEN json_valid(payload_json) AND json_type(payload_json, '$.nodes') = 'array' THEN json_array_length(payload_json, '$.nodes') ELSE 0 END AS node_count,
+			CASE
+				WHEN json_valid(payload_json) AND json_type(payload_json, '$.connections') = 'array' AND json_array_length(payload_json, '$.connections') > 0 THEN json_array_length(payload_json, '$.connections')
+				WHEN json_valid(payload_json) AND json_type(payload_json, '$.edges') = 'array' THEN json_array_length(payload_json, '$.edges')
+				ELSE 0
+			END AS edge_count`
+	}
+	err := r.db.Model(&model.CanvasProject{}).
+		Select(expr).
+		Where("user_id = ?", userID).
+		Order("updated_at desc").
+		Scan(&rows).Error
+	return rows, err
+}
+
 func (r *Repository) UpsertAsset(asset *model.Asset) error {
 	result := r.db.Model(&model.Asset{}).
 		Where("id = ? AND user_id = ?", asset.ID, asset.UserID).

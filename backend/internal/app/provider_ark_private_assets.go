@@ -18,13 +18,14 @@ import (
 )
 
 const (
-	arkPrivateAssetAPIVersion = "2024-01-01"
-	arkPrivateAssetGroupType  = "AIGC"
-	arkPrivateAssetStatusNew  = "creating"
-	arkPrivateAssetStatusWait = "processing"
-	arkPrivateAssetStatusLive = "active"
-	arkPrivateAssetStatusFail = "failed"
-	arkPrivateAssetPollLimit  = 3 * time.Minute
+	arkPrivateAssetAPIVersion         = "2024-01-01"
+	arkPrivateAssetGroupType          = "AIGC"
+	arkPrivateAssetStatusNew          = "creating"
+	arkPrivateAssetStatusWait         = "processing"
+	arkPrivateAssetStatusLive         = "active"
+	arkPrivateAssetStatusFail         = "failed"
+	arkPrivateAssetPollLimit          = 3 * time.Minute
+	arkPrivateAssetCreatingStaleAfter = 2 * time.Minute
 )
 
 // 测试可以注入本地控制面服务；生产环境必须根据管理员显式配置的 Region 推导方舟控制面地址，
@@ -259,15 +260,29 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 			}
 			return s.waitForArkPrivateAsset(ctx, binding, setting)
 		}
-		if !shouldRetryArkPrivateAssetBinding(binding) {
+		if strings.EqualFold(strings.TrimSpace(binding.Status), arkPrivateAssetStatusNew) && strings.TrimSpace(binding.ArkAssetID) == "" && time.Since(binding.UpdatedAt) >= arkPrivateAssetCreatingStaleAfter {
+			reclaimed, reclaimErr := s.repo.ReclaimStaleArkPrivateAssetBinding(binding.ID, time.Now().Add(-arkPrivateAssetCreatingStaleAfter))
+			if reclaimErr != nil {
+				return "", reclaimErr
+			}
+			if !reclaimed {
+				latest, latestErr := s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName)
+				if latestErr != nil {
+					return "", latestErr
+				}
+				return s.waitForArkPrivateAsset(ctx, latest, setting)
+			}
+			binding.UpdatedAt = time.Now()
+		} else if !shouldRetryArkPrivateAssetBinding(binding) {
 			return s.waitForArkPrivateAsset(ctx, binding, setting)
-		}
-		// 早期字段解析未识别方舟返回的 Id。仅重试尚未创建素材或素材组的记录，
-		// 审核拒绝等真实业务失败仍保持终态，避免重复上传。
-		binding.Status = arkPrivateAssetStatusNew
-		binding.Error = ""
-		if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-			return "", err
+		} else {
+			// 早期字段解析未识别方舟返回的 Id。仅重试尚未创建素材或素材组的记录，
+			// 审核拒绝等真实业务失败仍保持终态，避免重复上传。
+			binding.Status = arkPrivateAssetStatusNew
+			binding.Error = ""
+			if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
+				return "", err
+			}
 		}
 	}
 	if err != nil {

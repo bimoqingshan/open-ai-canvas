@@ -1,6 +1,6 @@
 import { App, Button, Checkbox, Input, Select, Skeleton, Tag } from "antd";
 import { AlertTriangle, Check, CheckCircle2, Copy, Download, KeyRound, Play, Plug, Plus, RefreshCw, ShieldOff, TerminalSquare, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -133,24 +133,34 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
         },
     });
 
+    const verifySeqRef = useRef(0);
+
     const verifyMutation = useMutation({
-        mutationFn: async (plainToken: string) => {
+        mutationFn: async ({ plainToken }: { plainToken: string; seq: number }) => {
             const [whoami, mcp] = await Promise.all([verifyExternalCLIToken(plainToken), verifyExternalMCPEndpoint(plainToken)]);
             return { whoami, mcp };
         },
-        onSuccess: (result) => {
+        onSuccess: (result, variables) => {
+            if (variables.seq !== verifySeqRef.current) return;
             setTestResult(result);
             setTestError(null);
             void queryClient.invalidateQueries({ queryKey: ["external-cli-tokens", userId] });
             message.success(`CLI 与 MCP Server 连通性校验通过（已解锁 ${result.mcp.tools.length} 个 MCP 工具）`);
         },
-        onError: (err) => {
+        onError: (err, variables) => {
+            if (variables.seq !== verifySeqRef.current) return;
             setTestResult(null);
             const msg = err instanceof Error ? err.message : "验证失败";
             setTestError(msg);
             message.error(msg);
         },
     });
+
+    const handleVerifyToken = () => {
+        if (verifyMutation.isPending || !testTokenInput.trim()) return;
+        const seq = ++verifySeqRef.current;
+        verifyMutation.mutate({ plainToken: testTokenInput, seq });
+    };
 
     const origin = useMemo(() => {
         if (typeof window !== "undefined" && window.location.origin) {
@@ -393,17 +403,8 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
                         </div>
                     </div>
                     <div className="cli-skill-tester-row">
-                        <Input.Password
-                            value={testTokenInput}
-                            onChange={(e) => setTestTokenInput(e.target.value)}
-                            placeholder="粘贴以 lhtv_ 开头的接入密钥..."
-                            aria-label="测试用接入密钥"
-                            style={{ flex: "1 1 320px" }}
-                            onPressEnter={() => {
-                                if (testTokenInput.trim()) verifyMutation.mutate(testTokenInput);
-                            }}
-                        />
-                        <Button type="primary" icon={<Play className="size-4" aria-hidden="true" />} loading={verifyMutation.isPending} onClick={() => verifyMutation.mutate(testTokenInput)}>
+                        <Input.Password value={testTokenInput} onChange={(e) => setTestTokenInput(e.target.value)} placeholder="粘贴以 lhtv_ 开头的接入密钥..." aria-label="测试用接入密钥" style={{ flex: "1 1 320px" }} onPressEnter={handleVerifyToken} />
+                        <Button type="primary" icon={<Play className="size-4" aria-hidden="true" />} loading={verifyMutation.isPending} disabled={verifyMutation.isPending} onClick={handleVerifyToken}>
                             测试 CLI + MCP
                         </Button>
                     </div>

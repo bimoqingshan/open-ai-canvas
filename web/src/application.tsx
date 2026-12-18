@@ -10,8 +10,13 @@ import { RouterProvider } from "react-router";
 
 import { AppProviders } from "@/components/layout/app-providers";
 import { currentLocale, ensureLocaleLoaded } from "@/i18n";
+import { preloadWorkspaceRoute } from "@/lib/workspace-route-modules";
 import { router } from "@/router";
 import { installSiteTrafficCollector } from "@/services/site-traffic";
+
+if (typeof window !== "undefined") {
+    void preloadWorkspaceRoute(window.location.pathname);
+}
 
 async function mountApplication() {
     try {

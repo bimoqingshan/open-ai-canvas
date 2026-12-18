@@ -105,6 +105,20 @@ var linghuaSchemaMigrations = []migration{
 		}
 		return nil
 	}},
+	{version: 11, name: "linghua_community_challenge_and_user_indexes", checksum: "sha256:linghua-community-challenge-user-indexes-v11-20261218", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&model.CommunityWork{}) {
+			return nil
+		}
+		for _, stmt := range []string{
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_challenge_feed ON linghua_community_works (status, challenge_id, COALESCE(reviewed_at, created_at) DESC, created_at DESC, id DESC)",
+			"CREATE INDEX IF NOT EXISTS idx_linghua_community_works_user_created ON linghua_community_works (user_id, created_at DESC, id DESC)",
+		} {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}},
 }
 
 // linghuaSchemaMigrationLockID 与主迁移锁和 backup/postgres.go 的 pg_dump 锁保持一致，

@@ -15,6 +15,34 @@ type CachedResourceImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src">
     variant?: ResourceAccessVariant;
 };
 
+const viewportObserverCallbacks = new WeakMap<Element, () => void>();
+let sharedViewportObserver: IntersectionObserver | null = null;
+
+function observeViewportEntry(element: Element, onVisible: () => void) {
+    if (!sharedViewportObserver) {
+        sharedViewportObserver = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (!entry.isIntersecting) continue;
+                    const callback = viewportObserverCallbacks.get(entry.target);
+                    if (callback) {
+                        viewportObserverCallbacks.delete(entry.target);
+                        sharedViewportObserver?.unobserve(entry.target);
+                        callback();
+                    }
+                }
+            },
+            { rootMargin: "240px" },
+        );
+    }
+    viewportObserverCallbacks.set(element, onVisible);
+    sharedViewportObserver.observe(element);
+    return () => {
+        viewportObserverCallbacks.delete(element);
+        sharedViewportObserver?.unobserve(element);
+    };
+}
+
 /**
  * 远程资源图片统一使用 OSS/CDN 授权地址。
  * Blob 缓存仍可用于导出、抽帧等字节处理，但不作为媒体展示 src，避免把
@@ -27,6 +55,7 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
     const scope = getActiveUserScope();
     const identity = `${scope}:${resourceId || storageKey || src}`;
     const targetRef = useRef<HTMLSpanElement>(null);
+    const retryControllerRef = useRef<AbortController | null>(null);
     const [nearViewport, setNearViewport] = useState(eager || (!remoteResource && !lazy));
     const [displayed, setDisplayed] = useState<{ identity: string; src: string } | null>(null);
     const displayedRef = useRef(displayed);
@@ -44,18 +73,15 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
             setNearViewport(true);
             return;
         }
-        const observer = new IntersectionObserver(
-            (entries) => {
-                if (entries.some((entry) => entry.isIntersecting)) {
-                    setNearViewport(true);
-                    observer.disconnect();
-                }
-            },
-            { rootMargin: "240px" },
-        );
-        observer.observe(image);
-        return () => observer.disconnect();
+        return observeViewportEntry(image, () => setNearViewport(true));
     }, [eager, lazy, remoteResource]);
+
+    useEffect(() => {
+        return () => {
+            retryControllerRef.current?.abort();
+            retryControllerRef.current = null;
+        };
+    }, [identity]);
 
     useEffect(() => {
         if ((remoteResource || lazy) && !nearViewport) return;
@@ -107,15 +133,22 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
 
     const handleImgError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
         if (localImageResource && storageKey && cachedSrc.startsWith("blob:")) {
+            retryControllerRef.current?.abort();
+            const controller = new AbortController();
+            retryControllerRef.current = controller;
             void resolveImageUrl(storageKey)
                 .then((url) => {
+                    if (controller.signal.aborted) return;
                     if (url && url !== cachedSrc) {
-                        const controller = new AbortController();
                         void prepareCanvasImage(url, controller.signal)
-                            .then(() => setDisplayed({ identity, src: url }))
+                            .then(() => {
+                                if (!controller.signal.aborted) setDisplayed({ identity, src: url });
+                            })
                             .catch(() => {
-                                setFailedIdentity(identity);
-                                onError?.(e);
+                                if (!controller.signal.aborted) {
+                                    setFailedIdentity(identity);
+                                    onError?.(e);
+                                }
                             });
                         return;
                     }
@@ -123,8 +156,10 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
                     onError?.(e);
                 })
                 .catch(() => {
-                    setFailedIdentity(identity);
-                    onError?.(e);
+                    if (!controller.signal.aborted) {
+                        setFailedIdentity(identity);
+                        onError?.(e);
+                    }
                 });
             return;
         }

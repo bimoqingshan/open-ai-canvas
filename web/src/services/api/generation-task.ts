@@ -106,7 +106,7 @@ export async function runBackendGenerationTask(
     throwIfAborted(signal);
     assertClientPromptLimit(mode, prompt, config, metadata);
     assertBackendRuntimeConfigured(config, mode);
-    const prepared = await prepareGenerationReferences({ config, mode, referenceImages, referenceVideos, referenceAudios, mask });
+    const prepared = await prepareGenerationReferences({ config, mode, referenceImages, referenceVideos, referenceAudios, mask, signal });
     throwIfAborted(signal);
     return createAndWaitGenerationTask(
         { projectId, mode, prompt, config, referenceImages, referenceVideos, referenceAudios, textHistory, signal, metadata, onTaskUpdate, onTextDelta, streamText, thinkingLevel, clientOperationId, retryOf, attemptGroupId },
@@ -179,7 +179,7 @@ export function prepareBackendToolGenerationTask(options: BackendToolGenerationO
 }
 
 export async function runBackendToolGenerationTask(options: BackendToolGenerationOptions): Promise<ToolResponseResult> {
-    const task = await createGenerationTask(prepareBackendToolGenerationTask(options));
+    const task = await createGenerationTask(prepareBackendToolGenerationTask(options), { signal: options.signal });
     options.onTaskCreated?.(task);
     const completed = await waitForGenerationTask(task.id, { signal: options.signal, initialTask: task, onTextDelta: options.onDelta });
     const result = parseBackendGenerationResult(completed);
@@ -211,7 +211,7 @@ export async function runBackendGenerationTaskBatch(options: BackendGenerationTa
             metadata: { ...options.metadata, batchIndex, batchCount: count },
         };
     });
-    const teamBatchOptions = count > 1 && dependencies.createTask === createGenerationTask ? await confirmTeamGenerationTaskBatch(backendGenerationTaskInput(batchItems[0], prepared), count) : undefined;
+    const teamBatchOptions = count > 1 && dependencies.createTask === createGenerationTask ? await confirmTeamGenerationTaskBatch(backendGenerationTaskInput(batchItems[0], prepared), count, options.signal) : undefined;
     throwIfAborted(options.signal);
     return Promise.allSettled(batchItems.map((itemOptions) => createAndWaitGenerationTask(itemOptions, prepared, dependencies, teamBatchOptions)));
 }
@@ -259,7 +259,8 @@ async function prepareGenerationReferences({
     referenceVideos = [],
     referenceAudios = [],
     mask,
-}: Pick<BackendGenerationTaskOptions, "config" | "mode" | "referenceImages" | "referenceVideos" | "referenceAudios" | "mask">): Promise<PreparedGenerationReferences> {
+    signal,
+}: Pick<BackendGenerationTaskOptions, "config" | "mode" | "referenceImages" | "referenceVideos" | "referenceAudios" | "mask" | "signal">): Promise<PreparedGenerationReferences> {
     if (mode === "video" && (referenceVideos.length > 0 || referenceAudios.length > 0) && !logicalModelIDForConfig(config) && !resolveGenerationWorkflowExecution(config, mode)) {
         const references = modelCapabilityConfigFor(config, config.model).video?.references;
         if (references) {
@@ -281,11 +282,11 @@ async function prepareGenerationReferences({
     const preferArkAssetUrl = mode === "video" && usesArkVideoAssetReference(config);
     const requiresAudioReference = mode === "audio" && (config.audioMode === "unified_edit" || (config.audioMode !== "tts" && referenceAudios.length > 0));
     if (requiresAudioReference && referenceAudios.length === 0) throw new Error("全能配音需要连接参考音频；请检查音频是否已连接，或切换为文本朗读");
-    const preparedImages = await Promise.all(referenceImages.map((image) => prepareBackendImageReference(image, preferArkAssetUrl)));
-    const preparedVideos = await Promise.all(referenceVideos.map(prepareBackendMediaReference));
+    const preparedImages = await Promise.all(referenceImages.map((image) => prepareBackendImageReference(image, preferArkAssetUrl, signal)));
+    const preparedVideos = await Promise.all(referenceVideos.map((media) => prepareBackendMediaReference(media, signal)));
     const effectiveAudios = mode === "audio" && config.audioMode === "tts" ? [] : referenceAudios;
-    const preparedAudios = await Promise.all(effectiveAudios.map(prepareBackendMediaReference));
-    const preparedMask = mask ? await prepareBackendImageReference(mask, false) : undefined;
+    const preparedAudios = await Promise.all(effectiveAudios.map((media) => prepareBackendMediaReference(media, signal)));
+    const preparedMask = mask ? await prepareBackendImageReference(mask, false, signal) : undefined;
     return { referenceImages: preparedImages, referenceVideos: preparedVideos, referenceAudios: preparedAudios, mask: preparedMask };
 }
 
@@ -307,7 +308,8 @@ async function createAndWaitGenerationTask(options: BackendGenerationTaskOptions
 
 async function createBackendGenerationTask(options: BackendGenerationTaskOptions, prepared: PreparedGenerationReferences, dependencies: GenerationTaskDependencies, createOptions?: CreateGenerationTaskOptions) {
     const input = backendGenerationTaskInput(options, prepared);
-    const task = createOptions ? await dependencies.createTask(input, createOptions) : await dependencies.createTask(input);
+    const mergedOptions: CreateGenerationTaskOptions | undefined = createOptions || options.signal ? { ...createOptions, ...(options.signal ? { signal: options.signal } : {}) } : undefined;
+    const task = mergedOptions ? await dependencies.createTask(input, mergedOptions) : await dependencies.createTask(input);
     options.onTaskUpdate?.(task);
     return task;
 }
@@ -377,13 +379,21 @@ function generationMetadata(config: AiConfig, metadata?: Record<string, unknown>
     return { ...metadata, providerOptions: { ...existing, [protocol]: { ...defaults, ...namespace } } };
 }
 
-async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAudio) {
+async function fetchLocalMediaBlob(sourceUrl: string, signal?: AbortSignal) {
+    const response = await fetch(sourceUrl, { signal });
+    if (!response.ok) {
+        throw new Error(`参考资源读取失败（HTTP ${response.status}）`);
+    }
+    return response.blob();
+}
+
+async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAudio, signal?: AbortSignal) {
     if (resourceIdFromStorageKey(media.storageKey)) return backendMediaReference(media, { storageKey: media.storageKey });
     const url = media.url || "";
     if (/^https?:\/\//i.test(url)) return backendMediaReference(media, { url });
     let blob: Blob | null = null;
     if (media.storageKey) blob = await getMediaBlob(media.storageKey);
-    if (!blob && (url.startsWith("blob:") || url.startsWith("data:"))) blob = await (await fetch(url)).blob();
+    if (!blob && (url.startsWith("blob:") || url.startsWith("data:"))) blob = await fetchLocalMediaBlob(url, signal);
     if (!blob) throw new Error("参考媒体尚未保存，请重新上传后再生成");
     try {
         const kind: "video" | "audio" | "file" = blob.type.startsWith("video/") ? "video" : blob.type.startsWith("audio/") ? "audio" : "file";
@@ -394,12 +404,12 @@ async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAud
     }
 }
 
-async function prepareBackendImageReference(image: ReferenceImage, preferArkAssetUrl = false) {
+async function prepareBackendImageReference(image: ReferenceImage, preferArkAssetUrl = false, signal?: AbortSignal) {
     if (preferArkAssetUrl && image.arkAssetId) return backendImageReference(image, { url: `asset://${image.arkAssetId}`, sourceResourceId: resourceIdFromStorageKey(image.storageKey) || undefined });
     if (resourceIdFromStorageKey(image.storageKey)) return backendImageReference(image, { storageKey: image.storageKey });
     const sourceUrl = image.url || image.dataUrl;
     if (/^https?:\/\//i.test(sourceUrl)) return backendImageReference(image, { url: sourceUrl });
-    const blob = image.storageKey ? await getImageBlob(image.storageKey) : sourceUrl ? await (await fetch(sourceUrl)).blob() : null;
+    const blob = image.storageKey ? await getImageBlob(image.storageKey) : sourceUrl ? await fetchLocalMediaBlob(sourceUrl, signal) : null;
     if (!blob) throw new Error("参考图片尚未保存，请重新上传后再生成");
     try {
         const resource = await uploadResourceFile(blob, "image", { fileName: image.name });

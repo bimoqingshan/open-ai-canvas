@@ -20,6 +20,8 @@ import (
 )
 
 const mediaStagingBudget int64 = 512 << 20
+const mediaStagingMaxBudget int64 = 4 << 30
+const mediaStagingChunkedInitialReserve int64 = 8 << 20
 const mediaStagingTTL = 24 * time.Hour
 const mediaStagingRefCacheTTL = 60 * time.Second
 
@@ -91,10 +93,30 @@ func (s *Service) cachedMediaStagingReferenced(aged []string) (func(string) bool
 	return func(name string) bool { return names[name] }, true
 }
 
+func (s *Service) mediaStagingLimitBytes() int64 {
+	budget := mediaStagingBudget
+	if s != nil {
+		if policy, err := s.RuntimePolicy(); err == nil && policy.Resource.GeneratedFileMB > 0 {
+			dynamic := 4 * megabytes(policy.Resource.GeneratedFileMB)
+			if dynamic > budget {
+				budget = min(dynamic, mediaStagingMaxBudget)
+			}
+		}
+	}
+	return budget
+}
+
 // Reserve the maximum response size before opening a file. Temporary files are
 // sparse reservations, so concurrent downloads cannot oversubscribe this budget.
 func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
-	if limit <= 0 || limit > mediaStagingBudget {
+	return s.newMediaTempWithBudget(limit, limit, s.mediaStagingLimitBytes())
+}
+
+func (s *Service) newMediaTempWithBudget(reserve int64, maxLimit int64, budget int64) (*os.File, error) {
+	if budget <= 0 {
+		budget = mediaStagingBudget
+	}
+	if maxLimit <= 0 || maxLimit > budget || reserve <= 0 || reserve > budget {
 		return nil, errors.New("作品暂存空间不足，请稍后重试保存")
 	}
 	dir := filepath.Join(s.dataDir, "media-staging")
@@ -178,7 +200,7 @@ func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
 				continue
 			}
 		}
-		if used > mediaStagingBudget-limit {
+		if used > budget-reserve {
 			mediaStagingMu.Unlock()
 			return nil, errMediaStagingFull
 		}
@@ -187,7 +209,7 @@ func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
 			mediaStagingMu.Unlock()
 			return nil, err
 		}
-		if err := file.Truncate(limit); err != nil {
+		if err := file.Truncate(reserve); err != nil {
 			file.Close()
 			os.Remove(file.Name())
 			mediaStagingMu.Unlock()
@@ -230,7 +252,8 @@ func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, 
 	if err != nil {
 		return "", "", err
 	}
-	limit := min(megabytes(policy.Resource.GeneratedFileMB), mediaStagingBudget)
+	budget := s.mediaStagingLimitBytes()
+	limit := min(megabytes(policy.Resource.GeneratedFileMB), budget)
 	deadlineCtx, cancelDeadline := context.WithTimeout(withProviderRequestKind(ctx, "download"), mediaDownloadMaxDuration)
 	defer cancelDeadline()
 	downloadCtx, cancelStalled := context.WithCancelCause(deadlineCtx)
@@ -289,10 +312,15 @@ func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, 
 	if response.ContentLength > limit {
 		return "", "", errors.New("生成文件超过大小限制")
 	}
+	reserve := limit
 	if response.ContentLength > 0 {
 		limit = response.ContentLength
+		reserve = limit
+	} else {
+		// Chunked 未知长度响应只做小额稀疏预留，避免单路直接预占整块 budget 阻塞并发下载。
+		reserve = min(limit, mediaStagingChunkedInitialReserve)
 	}
-	file, err := s.newMediaTemp(limit)
+	file, err := s.newMediaTempWithBudget(reserve, limit, budget)
 	if err != nil {
 		return "", "", err
 	}

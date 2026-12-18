@@ -106,13 +106,17 @@ func (s *Service) ProjectWorkflows(projectID string) ([]ProjectWorkflowDetail, e
 	if err != nil {
 		return nil, err
 	}
+	instanceIDs := make([]string, 0, len(instances))
+	for _, instance := range instances {
+		instanceIDs = append(instanceIDs, instance.ID)
+	}
+	stepsByInstance, stepsErr := s.repo.WorkflowStepsByInstanceIDs(instanceIDs)
+	if stepsErr != nil {
+		return nil, stepsErr
+	}
 	result := make([]ProjectWorkflowDetail, 0, len(instances))
 	for _, instance := range instances {
-		steps, stepsErr := s.repo.WorkflowSteps(instance.ID)
-		if stepsErr != nil {
-			return nil, stepsErr
-		}
-		result = append(result, ProjectWorkflowDetail{Instance: instance, Steps: steps})
+		result = append(result, ProjectWorkflowDetail{Instance: instance, Steps: stepsByInstance[instance.ID]})
 	}
 	return result, nil
 }

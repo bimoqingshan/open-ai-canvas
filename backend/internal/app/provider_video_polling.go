@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,7 +15,11 @@ import (
 	"time"
 )
 
-const defaultVideoPollInterval = 30 * time.Second
+const (
+	defaultVideoPollInterval      = 30 * time.Second
+	defaultMaxTransientPollErrors = 8
+	maxTransientPollBackoff       = 2 * time.Minute
+)
 
 type videoPollPolicy struct {
 	InitialDelay          time.Duration
@@ -23,6 +28,7 @@ type videoPollPolicy struct {
 	MaxNotFoundMisses     int
 	MaxMalformedResponses int
 	MaxDownloadTries      int
+	MaxTransientFailures  int
 	RetryTransient        bool
 	// TransientRetryLimit 只在 RetryTransient=false（fail-fast 策略）时生效：允许连续多少次
 	// 暂时性轮询错误（连接中断、5xx、429 等）后继续查询原任务。0 表示保持 fail-fast。
@@ -65,6 +71,7 @@ func defaultVideoPollPolicy() videoPollPolicy {
 		MaxNotFoundMisses:     3,
 		MaxMalformedResponses: 3,
 		MaxDownloadTries:      3,
+		MaxTransientFailures:  defaultMaxTransientPollErrors,
 		RetryTransient:        true,
 		Sleep:                 sleepContext,
 		Notify:                notifyTaskVideoPollEvent,
@@ -107,24 +114,32 @@ func runVideoPollLoop(ctx context.Context, taskID string, policy videoPollPolicy
 			if malformed {
 				malformedResponses++
 				notFoundMisses = 0
+				transientFailures = 0
 				if malformedResponses >= policy.MaxMalformedResponses {
 					return nil, err
 				}
+				nextDelay = max(policy.Interval, providerRetryAfter(err))
 			} else if notFound {
 				malformedResponses = 0
+				transientFailures = 0
 				notFoundMisses++
 				if notFoundMisses >= policy.MaxNotFoundMisses {
 					return nil, err
 				}
+				nextDelay = max(policy.Interval, providerRetryAfter(err))
 			} else {
 				malformedResponses = 0
 				notFoundMisses = 0
+				transientFailures++
+				if transientFailures >= policy.MaxTransientFailures {
+					return nil, err
+				}
+				nextDelay = transientPollRetryDelay(policy.Interval, transientFailures, providerRetryAfter(err))
 			}
 			if !retrying {
 				retrying = true
 				policy.Notify(ctx, taskID, videoPollEventRetrying, err)
 			}
-			nextDelay = max(policy.Interval, providerRetryAfter(err))
 			continue
 		}
 		notFoundMisses = 0
@@ -161,6 +176,9 @@ func normalizeVideoPollPolicy(policy videoPollPolicy) videoPollPolicy {
 	if policy.MaxDownloadTries <= 0 {
 		policy.MaxDownloadTries = 3
 	}
+	if policy.MaxTransientFailures <= 0 {
+		policy.MaxTransientFailures = defaultMaxTransientPollErrors
+	}
 	if policy.Sleep == nil {
 		policy.Sleep = sleepContext
 	}
@@ -168,6 +186,24 @@ func normalizeVideoPollPolicy(policy videoPollPolicy) videoPollPolicy {
 		policy.Notify = func(context.Context, string, videoPollEvent, error) {}
 	}
 	return policy
+}
+
+func transientPollRetryDelay(baseInterval time.Duration, transientFailures int, retryAfter time.Duration) time.Duration {
+	if transientFailures <= 1 {
+		return max(baseInterval, retryAfter)
+	}
+	shift := min(transientFailures-1, 4)
+	backoff := baseInterval << shift
+	maxBackoff := max(baseInterval, maxTransientPollBackoff)
+	if backoff <= 0 || backoff > maxBackoff {
+		backoff = maxBackoff
+	}
+	jitterRange := backoff / 5
+	jitter := time.Duration(0)
+	if jitterRange > 0 {
+		jitter = time.Duration(rand.Int64N(int64(jitterRange) + 1))
+	}
+	return max(backoff+jitter, retryAfter)
 }
 
 func runVideoDownload(ctx context.Context, taskID string, policy videoPollPolicy, download func(context.Context) ([]byte, string, error)) ([]byte, string, error) {

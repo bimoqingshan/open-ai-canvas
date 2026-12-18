@@ -40,6 +40,7 @@ type MediaReference struct {
 	ID        string         `json:"id,omitempty"`
 	URL       string         `json:"url,omitempty"`
 	DataURL   string         `json:"dataUrl,omitempty"`
+	Data      []byte         `json:"-"`
 	Kind      string         `json:"kind,omitempty"`
 	Role      string         `json:"role,omitempty"`
 	MIMEType  string         `json:"mimeType,omitempty"`

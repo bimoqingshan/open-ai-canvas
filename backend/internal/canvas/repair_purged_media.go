@@ -170,7 +170,11 @@ func (s *Service) rebindDeletedCanvasAssets(userID string, before, candidate jso
 	if len(missing) == 0 {
 		return false, nil
 	}
-	allAssets, err := s.repo.Assets(userID)
+	needles := make([]string, 0, len(missing))
+	for _, reference := range missing {
+		needles = append(needles, reference.ResourceID)
+	}
+	allAssets, err := s.repo.AssetsContainingAnyText(userID, needles)
 	if err != nil {
 		return false, err
 	}

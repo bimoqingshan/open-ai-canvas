@@ -5,10 +5,13 @@ import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { AppModal } from "@/components/ui/product/app-modal";
+import { useAuthEntry } from "@/hooks/use-auth-entry";
+import { workspacePath } from "@/lib/workspace-routes";
 import { publicCanvasShareToken, safeCommunityCanvasProcessUrl } from "@/pages/community/community-canvas-url";
 import { getPublicCanvasShare } from "@/services/api/canvas-share";
 import type { PublicCommunityWork } from "@/services/api/community";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { useUserStore } from "@/stores/use-user-store";
 
 import "./community-canvas-preview-modal.css";
 
@@ -17,6 +20,8 @@ type CommunityCanvasView = "canvas" | "assets";
 export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCommunityWork | null; onClose: () => void }) {
     const { t } = useTranslation();
     const { message } = App.useApp();
+    const { openAuth } = useAuthEntry();
+    const userId = useUserStore((state) => state.user?.id);
     const navigate = useNavigate();
     const iframeRef = useRef<HTMLIFrameElement>(null);
     const [copying, setCopying] = useState(false);
@@ -36,6 +41,10 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
     };
     const copyProject = async () => {
         if (!work?.canvasUrl) return;
+        if (!userId) {
+            openAuth({ preferDialog: true });
+            return;
+        }
         setCopying(true);
         try {
             const token = publicCanvasShareToken(work.canvasUrl, window.location.origin);
@@ -44,7 +53,7 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
             if (!projectId) throw new Error(t("create.home.copyCreated"));
             message.success(t("create.home.copiedToCanvas"));
             closePreview();
-            navigate(`/canvas/${encodeURIComponent(projectId)}`);
+            navigate(workspacePath(`/canvas/${encodeURIComponent(projectId)}`));
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("create.home.copyFailed"));
         } finally {

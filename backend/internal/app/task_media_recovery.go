@@ -158,16 +158,24 @@ func recoverProtocolMedia(ctx context.Context, config providerConfig, mode strin
 		}
 		item := mediaCheckpointItem{Reference: protocol.MediaReference{URL: reference.URL, MIMEType: reference.MIMEType, Name: reference.Name, Order: reference.Order, Metadata: reference.Metadata}}
 		// Inline bytes are staged, never stored as a large base64 DB checkpoint.
-		if reference.DataURL != "" {
-			mimeType, data, decodeErr := decodeProviderDataURL(reference.DataURL)
-			if decodeErr != nil {
-				return nil, true, &mediaRecoveryError{stage: "checkpoint", cause: decodeErr}
+		if len(reference.Data) > 0 || reference.DataURL != "" {
+			var mimeType string
+			var data []byte
+			if len(reference.Data) > 0 {
+				mimeType = normalizedMediaMimeType(reference.MIMEType, reference.Data)
+				data = reference.Data
+			} else {
+				var decodeErr error
+				mimeType, data, decodeErr = decodeProviderDataURL(reference.DataURL)
+				if decodeErr != nil {
+					return nil, true, &mediaRecoveryError{stage: "checkpoint", cause: decodeErr}
+				}
 			}
 			policy, policyErr := s.RuntimePolicy()
 			if policyErr != nil {
 				return nil, true, &mediaRecoveryError{stage: "checkpoint", cause: policyErr}
 			}
-			if int64(len(data)) > min(megabytes(policy.Resource.GeneratedFileMB), mediaStagingBudget) || !strings.HasPrefix(mimeType, mode+"/") {
+			if int64(len(data)) > s.mediaStagingLimitBytes() || int64(len(data)) > megabytes(policy.Resource.GeneratedFileMB) || !strings.HasPrefix(mimeType, mode+"/") {
 				return nil, true, &mediaRecoveryError{stage: "checkpoint", cause: errors.New("生成文件类型或大小不符合限制")}
 			}
 			item.TempName, err = s.stageInlineMedia(data)

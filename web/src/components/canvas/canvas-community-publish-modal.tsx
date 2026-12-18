@@ -114,6 +114,10 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         setVideo(emptyUpload);
         setCover(emptyUpload);
         setMyWorks(null);
+    }, [open, projectId, projectTitle]);
+
+    useEffect(() => {
+        if (!open) return;
         let cancelled = false;
         getCommunityWorkOptions()
             .then((result) => {
@@ -135,7 +139,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         return () => {
             cancelled = true;
         };
-    }, [message, open, projectId, projectTitle]);
+    }, [message, open]);
 
     useEffect(() => () => abortAllUploads(), []);
 

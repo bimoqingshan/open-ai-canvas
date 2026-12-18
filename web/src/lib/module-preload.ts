@@ -40,6 +40,30 @@ function markWarmedUrl(url: string) {
 
 export function resetWarmedPreloadUrlsForTest() {
     warmedUrls.clear();
+    domPreloadsScanned = false;
+}
+
+let domPreloadsScanned = false;
+
+function scanDocumentPreloadedUrls() {
+    if (domPreloadsScanned || typeof document === "undefined") return;
+    domPreloadsScanned = true;
+    try {
+        const base = typeof window !== "undefined" ? window.location.href : undefined;
+        const nodes = document.querySelectorAll('link[rel="modulepreload"][href], link[rel="stylesheet"][href], script[type="module"][src]');
+        for (const el of nodes) {
+            const raw = el.getAttribute("href") || el.getAttribute("src");
+            if (!raw) continue;
+            try {
+                const resolved = base ? new URL(raw, base).href : raw;
+                markWarmedUrl(resolved);
+            } catch {
+                // ignore malformed URLs
+            }
+        }
+    } catch {
+        // ignore non-DOM test environments
+    }
 }
 
 export function withModuleLoadPriority<T>(priority: ModuleLoadPriority, load: () => Promise<T>): Promise<T> {
@@ -60,6 +84,7 @@ export function prioritizeModuleLoad(priority: ModuleLoadPriority) {
 
 /** Validate transport before native import, which can cache a failed module for this document. */
 export async function warmPreloadResources(urls: string[]) {
+    scanDocumentPreloadedUrls();
     const priority = currentPriority;
     const pending: Promise<void>[] = [];
     for (const url of urls) {

@@ -307,7 +307,7 @@ func safeExternalMCPMessage(c *gin.Context, err error) string {
 func readExternalMCPResource(c *gin.Context, svc *service.Service, user *model.User, token *service.ExternalAccessTokenView, uri string) (any, error) {
 	requireScope := func(scope string) error {
 		if token != nil && !token.HasScope(scope) {
-			return fmt.Errorf("当前密钥缺少 %s 权限", scope)
+			return kernel.Forbidden(fmt.Sprintf("当前密钥缺少 %s 权限", scope))
 		}
 		return nil
 	}
@@ -337,7 +337,7 @@ func readExternalMCPResource(c *gin.Context, svc *service.Service, user *model.U
 		}
 		return svc.ListDramas(user.ID, service.DramaListRequest{Page: 1, PageSize: 20})
 	default:
-		return nil, fmt.Errorf("未知资源 URI：%s", uri)
+		return nil, kernel.NotFound(fmt.Sprintf("未知资源 URI：%s", uri))
 	}
 }
 
@@ -372,13 +372,13 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 	}
 	requireScope := func(scope string) error {
 		if token != nil && !token.HasScope(scope) {
-			return fmt.Errorf("当前接入密钥缺少 %s 权限，请在网页端重新创建包含该权限的密钥", scope)
+			return kernel.Forbidden(fmt.Sprintf("当前接入密钥缺少 %s 权限，请在网页端重新创建包含该权限的密钥", scope))
 		}
 		return nil
 	}
 	decode := func(dst any) error {
 		if err := json.Unmarshal(rawArgs, dst); err != nil {
-			return fmt.Errorf("工具参数格式错误：%w", err)
+			return kernel.BadAuthRequest("工具参数格式错误：" + err.Error())
 		}
 		return nil
 	}
@@ -672,7 +672,7 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 			}
 			return svc.RetryFailedDrama(user.ID, args.DramaID, scope)
 		default:
-			return nil, errors.New("action 必须是 start、pause 或 retry_failed")
+			return nil, kernel.BadAuthRequest("action 必须是 start、pause 或 retry_failed")
 		}
 
 	case "linghua_add_drama_episode":
@@ -830,7 +830,7 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		return svc.ExternalCLISkillDetail(user, args.SkillID)
 
 	default:
-		return nil, fmt.Errorf("未知工具：%s", name)
+		return nil, kernel.NotFound(fmt.Sprintf("未知工具：%s", name))
 	}
 }
 

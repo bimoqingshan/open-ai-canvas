@@ -35,7 +35,6 @@ export function parseAssetStorageDocument(value: string | null, fallback: Asset[
     };
 }
 
-
 export type InvalidAssetRecord = {
     index: number;
     id?: string;
@@ -103,9 +102,30 @@ export function serializeAssetStorageDocument(document: AssetStorageDocument) {
     return JSON.stringify(document);
 }
 
-function deepEqual(left: unknown, right: unknown) {
+function deepEqual(left: unknown, right: unknown): boolean {
     if (Object.is(left, right)) return true;
-    return JSON.stringify(left) === JSON.stringify(right);
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+    if (Array.isArray(left)) {
+        if (!Array.isArray(right) || left.length !== right.length) return false;
+        for (let i = 0; i < left.length; i += 1) {
+            if (!deepEqual(left[i], right[i])) return false;
+        }
+        return true;
+    }
+    if (Array.isArray(right)) return false;
+    const a = left as Record<string, unknown>;
+    const b = right as Record<string, unknown>;
+    for (const key of Object.keys(a)) {
+        const av = a[key];
+        if (av === undefined) continue;
+        if (!Object.prototype.hasOwnProperty.call(b, key) || !deepEqual(av, b[key])) return false;
+    }
+    for (const key of Object.keys(b)) {
+        const bv = b[key];
+        if (bv === undefined) continue;
+        if (!Object.prototype.hasOwnProperty.call(a, key) || a[key] === undefined) return false;
+    }
+    return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

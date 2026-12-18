@@ -1,5 +1,5 @@
 import { Streamdown, type Components } from "streamdown";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { AiMessageCodeBlock } from "./ai-message-code-block";
 
 import "streamdown/styles.css";
@@ -102,6 +102,10 @@ const staticComponents = buildComponents(false);
 const streamingComponents = buildComponents(true);
 
 export const AIMessageMarkdown = memo(function AIMessageMarkdown({ children, isStreaming = false, streamingAnimation = "word", className = "", components }: AIMessageMarkdownProps) {
+    const mergedComponents = useMemo(() => {
+        const base = isStreaming ? streamingComponents : staticComponents;
+        return components ? { ...base, ...components } : base;
+    }, [components, isStreaming]);
     if (!children.trim()) return null;
     return (
         <Streamdown
@@ -113,7 +117,7 @@ export const AIMessageMarkdown = memo(function AIMessageMarkdown({ children, isS
             parseIncompleteMarkdown
             skipHtml
             lineNumbers={false}
-            components={components ? { ...(isStreaming ? streamingComponents : staticComponents), ...components } : isStreaming ? streamingComponents : staticComponents}
+            components={mergedComponents}
         >
             {children}
         </Streamdown>

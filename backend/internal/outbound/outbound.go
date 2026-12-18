@@ -42,11 +42,14 @@ var (
 	outboundDirectTransport          = newOutboundTransport(resolveOutboundHost, false)
 	outboundDirectStreamingTransport = newOutboundStreamingTransport(resolveOutboundHost, false)
 	customRelayTransport             = newOutboundTransport(resolveCustomRelayHost, false)
-	proxyTransportMu           sync.Mutex
-	proxyTransportCache        = make(map[string]*http.Transport)
-	proxyTransportOrder        []string
-	maxProxyTransports         = 64
-	blockedOutboundPrefixes    = []netip.Prefix{
+	proxyTransportMu                 sync.Mutex
+	envProxyMu                       sync.RWMutex
+	cachedEnvProxyKey                string
+	cachedEnvProxyFunc               func(*url.URL) (*url.URL, error)
+	proxyTransportCache              = make(map[string]*http.Transport)
+	proxyTransportOrder              []string
+	maxProxyTransports               = 64
+	blockedOutboundPrefixes          = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("100.64.0.0/10"),
 		netip.MustParsePrefix("240.0.0.0/4"),
@@ -475,6 +478,7 @@ func newOutboundTransport(resolveHost func(context.Context, string) ([]net.IP, e
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: 10 * time.Minute,
 	}
 }
 
@@ -488,7 +492,20 @@ func outboundProxyFromEnvironment(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
 		return nil, nil
 	}
-	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	key := os.Getenv("HTTP_PROXY") + "\x00" + os.Getenv("HTTPS_PROXY") + "\x00" + os.Getenv("NO_PROXY") + "\x00" +
+		os.Getenv("http_proxy") + "\x00" + os.Getenv("https_proxy") + "\x00" + os.Getenv("no_proxy")
+	envProxyMu.RLock()
+	fn := cachedEnvProxyFunc
+	hit := key == cachedEnvProxyKey && fn != nil
+	envProxyMu.RUnlock()
+	if !hit {
+		fn = httpproxy.FromEnvironment().ProxyFunc()
+		envProxyMu.Lock()
+		cachedEnvProxyKey = key
+		cachedEnvProxyFunc = fn
+		envProxyMu.Unlock()
+	}
+	return fn(req.URL)
 }
 
 // newOutboundTransportWithProxy 创建使用指定代理的 Transport。
@@ -511,6 +528,7 @@ func newOutboundTransportWithProxy(proxyURL string) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: 10 * time.Minute,
 	}
 
 	switch scheme {

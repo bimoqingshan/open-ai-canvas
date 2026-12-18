@@ -284,10 +284,7 @@ func (s *Service) EcommerceProjects(userID string) ([]model.EcommerceProject, er
 	if err != nil {
 		return nil, err
 	}
-	for index := range projects {
-		s.refreshEcommerceStatus(userID, &projects[index])
-		s.fillEcommerceListMeta(userID, &projects[index])
-	}
+	s.hydrateEcommerceProjectList(userID, projects)
 	return projects, nil
 }
 
@@ -296,11 +293,79 @@ func (s *Service) EcommerceProjectPage(userID string, page, pageSize int) ([]mod
 	if err != nil {
 		return nil, 0, err
 	}
-	for index := range projects {
-		s.refreshEcommerceStatus(userID, &projects[index])
-		s.fillEcommerceListMeta(userID, &projects[index])
-	}
+	s.hydrateEcommerceProjectList(userID, projects)
 	return projects, total, nil
+}
+
+func (s *Service) hydrateEcommerceProjectList(userID string, projects []model.EcommerceProject) {
+	if len(projects) == 0 {
+		return
+	}
+	projectIDs := make([]string, 0, len(projects))
+	taskIDs := make([]string, 0, len(projects)*8)
+	drafts := make([]EcommerceDraft, len(projects))
+	plans := make([]model.EcommercePlan, len(projects))
+	draftValid := make([]bool, len(projects))
+	planValid := make([]bool, len(projects))
+	for i := range projects {
+		projectIDs = append(projectIDs, projects[i].ID)
+		if json.Unmarshal([]byte(projects[i].DraftJSON), &drafts[i]) == nil {
+			draftValid[i] = true
+			if drafts[i].PlanningTaskID != "" {
+				taskIDs = append(taskIDs, drafts[i].PlanningTaskID)
+			}
+			if drafts[i].DirectionsTaskID != "" && drafts[i].CreativeDirectionID == "" {
+				taskIDs = append(taskIDs, drafts[i].DirectionsTaskID)
+			}
+		}
+		if json.Unmarshal([]byte(projects[i].PlanJSON), &plans[i]) == nil {
+			planValid[i] = true
+			for _, image := range plans[i].Images {
+				if image.TaskID != "" {
+					taskIDs = append(taskIDs, image.TaskID)
+				}
+			}
+		}
+	}
+	tasksByID, err := s.repo.TasksForUserByIDs(userID, taskIDs)
+	if err != nil {
+		tasksByID = nil
+	}
+	roundCounts, countsErr := s.repo.EcommerceRoundCountsByProjectIDs(userID, projectIDs)
+	coverTasksByProject, coverErr := s.repo.EcommerceRoundCoverTaskIDsBatch(userID, projectIDs, 4)
+	for i := range projects {
+		if tasksByID != nil {
+			if draftValid[i] {
+				applyEcommerceStatusFromTaskMap(&projects[i], &drafts[i], plans[i], planValid[i], tasksByID)
+			}
+		} else {
+			s.refreshEcommerceStatus(userID, &projects[i])
+		}
+		if countsErr == nil {
+			projects[i].RoundCount = roundCounts[projects[i].ID]
+		} else if count, err := s.repo.EcommerceRoundCount(userID, projects[i].ID); err == nil {
+			projects[i].RoundCount = count
+		}
+		if coverErr == nil && planValid[i] {
+			ids := make([]string, 0, 4)
+			for _, image := range plans[i].Images {
+				if image.TaskID != "" {
+					ids = append(ids, image.TaskID)
+				}
+			}
+			if len(ids) < 4 {
+				for _, tid := range coverTasksByProject[projects[i].ID] {
+					ids = append(ids, tid)
+					if len(ids) >= 4 {
+						break
+					}
+				}
+			}
+			projects[i].CoverTaskIDs = ids
+		} else {
+			s.fillEcommerceCoverTasks(userID, &projects[i])
+		}
+	}
 }
 
 func (s *Service) fillEcommerceListMeta(userID string, project *model.EcommerceProject) {
@@ -381,12 +446,32 @@ func (s *Service) SaveEcommerceProject(userID, id string, req SaveEcommerceProje
 	if req.Draft.Platform == "" || req.Draft.ImageType == "" {
 		return nil, BadAuthRequest("请选择平台和图片类型")
 	}
-	for _, ref := range append(append([]EcommerceReference{}, req.Draft.References...), req.Draft.LayoutReferences...) {
+	allRefs := append(append([]EcommerceReference{}, req.Draft.References...), req.Draft.LayoutReferences...)
+	refResourceIDs := make([]string, 0, len(allRefs)+len(req.Draft.Skus))
+	for _, ref := range allRefs {
 		if !validEcommerceReferenceRole(ref.Role) {
 			return nil, BadAuthRequest("参考图片用途无效")
 		}
-		resource, e := s.repo.ResourceForUser(userID, ref.ResourceID)
-		if e != nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
+		if ref.ResourceID != "" {
+			refResourceIDs = append(refResourceIDs, ref.ResourceID)
+		}
+	}
+	for _, sku := range req.Draft.Skus {
+		if sku.ResourceID != "" {
+			refResourceIDs = append(refResourceIDs, sku.ResourceID)
+		}
+	}
+	refResources, resErr := s.repo.ResourcesForUserIDs(userID, refResourceIDs)
+	if resErr != nil {
+		return nil, resErr
+	}
+	refResourceByID := make(map[string]model.Resource, len(refResources))
+	for _, res := range refResources {
+		refResourceByID[res.ID] = res
+	}
+	for _, ref := range allRefs {
+		resource, ok := refResourceByID[ref.ResourceID]
+		if !ok || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
 			return nil, BadAuthRequest("参考图片不存在或不可用")
 		}
 	}
@@ -407,8 +492,8 @@ func (s *Service) SaveEcommerceProject(userID, id string, req SaveEcommerceProje
 			return nil, BadAuthRequest("SKU生成数量无效")
 		}
 		if sku.ResourceID != "" {
-			resource, e := s.repo.ResourceForUser(userID, sku.ResourceID)
-			if e != nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
+			resource, ok := refResourceByID[sku.ResourceID]
+			if !ok || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
 				return nil, BadAuthRequest("SKU参考图不存在或不可用")
 			}
 			linked := false
@@ -471,12 +556,23 @@ func (s *Service) SaveEcommerceProject(userID, id string, req SaveEcommerceProje
 				}
 				seen[image.ID] = true
 			}
+			prevTaskIDs := make([]string, 0, len(req.Plan.PreviousImages))
 			for _, image := range req.Plan.PreviousImages {
 				if len(image.SourceDraft) > 128<<10 {
 					return nil, BadAuthRequest("历史图片参数快照过长")
 				}
-				task, err := s.repo.TaskForUser(userID, image.TaskID)
-				if image.TaskID == "" || err != nil || task.Type != "canvas_image" {
+				if image.TaskID == "" {
+					return nil, BadAuthRequest("历史生成任务不存在或不属于当前用户")
+				}
+				prevTaskIDs = append(prevTaskIDs, image.TaskID)
+			}
+			prevTasksByID, prevTaskErr := s.repo.TasksForUserByIDs(userID, prevTaskIDs)
+			if prevTaskErr != nil {
+				return nil, prevTaskErr
+			}
+			for _, image := range req.Plan.PreviousImages {
+				task, ok := prevTasksByID[image.TaskID]
+				if !ok || task.Type != "canvas_image" {
 					return nil, BadAuthRequest("历史生成任务不存在或不属于当前用户")
 				}
 			}
@@ -670,6 +766,16 @@ func (s *Service) validateEcommercePlan(userID string, plan *model.EcommercePlan
 	}
 	seen := make(map[string]bool, len(plan.Images))
 	seenTasks := make(map[string]bool, len(plan.Images))
+	taskIDs := make([]string, 0, len(plan.Images))
+	for _, image := range plan.Images {
+		if image.TaskID != "" {
+			taskIDs = append(taskIDs, image.TaskID)
+		}
+	}
+	tasksByID, err := s.repo.TasksForUserByIDs(userID, taskIDs)
+	if err != nil {
+		return err
+	}
 	for index, image := range plan.Images {
 		if image.ID == "" || seen[image.ID] {
 			return BadAuthRequest(fmt.Sprintf("第%d张图片的策划ID无效", index+1))
@@ -694,11 +800,84 @@ func (s *Service) validateEcommercePlan(userID string, plan *model.EcommercePlan
 				return BadAuthRequest("同一生成任务不能绑定多张策划图")
 			}
 			seenTasks[image.TaskID] = true
-			task, err := s.repo.TaskForUser(userID, image.TaskID)
-			if err != nil || task.Type != "canvas_image" {
+			task, ok := tasksByID[image.TaskID]
+			if !ok || task.Type != "canvas_image" {
 				return BadAuthRequest("生成任务不存在或不属于当前用户")
 			}
 		}
 	}
 	return nil
+}
+
+func applyEcommerceStatusFromTaskMap(project *model.EcommerceProject, draft *EcommerceDraft, plan model.EcommercePlan, planValid bool, tasksByID map[string]model.Task) {
+	if draft.PlanningTaskID != "" {
+		if task, ok := tasksByID[draft.PlanningTaskID]; ok {
+			switch task.Status {
+			case model.TaskStatusFailed:
+				project.Status = "failed"
+			case model.TaskStatusCancelled:
+				project.Status = "cancelled"
+			default:
+				project.Status = "planning"
+			}
+		}
+		return
+	}
+	if draft.DirectionsTaskID != "" && draft.CreativeDirectionID == "" {
+		if task, ok := tasksByID[draft.DirectionsTaskID]; ok {
+			switch task.Status {
+			case model.TaskStatusFailed:
+				project.Status = "failed"
+			case model.TaskStatusCancelled:
+				project.Status = "cancelled"
+			case model.TaskStatusSucceeded:
+				project.Status = "awaiting_confirmation"
+			default:
+				project.Status = "planning"
+			}
+			return
+		}
+	}
+	if !planValid || len(plan.Images) == 0 {
+		project.Status = "draft"
+		return
+	}
+	queued, running, succeeded, failed, cancelled := 0, 0, 0, 0, 0
+	for _, image := range plan.Images {
+		if image.TaskID == "" {
+			continue
+		}
+		task, ok := tasksByID[image.TaskID]
+		if !ok {
+			continue
+		}
+		switch task.Status {
+		case model.TaskStatusSucceeded:
+			succeeded++
+		case model.TaskStatusFailed:
+			failed++
+		case model.TaskStatusCancelled:
+			cancelled++
+		case model.TaskStatusRunning:
+			running++
+		default:
+			queued++
+		}
+	}
+	switch {
+	case succeeded == len(plan.Images):
+		project.Status = "completed"
+	case running > 0:
+		project.Status = "running"
+	case queued > 0:
+		project.Status = "queued"
+	case succeeded > 0 && failed+cancelled > 0:
+		project.Status = "partial_success"
+	case failed > 0:
+		project.Status = "failed"
+	case cancelled > 0:
+		project.Status = "cancelled"
+	default:
+		project.Status = "awaiting_confirmation"
+	}
 }

@@ -562,6 +562,9 @@ func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateR
 	input["prompt"] = prompt
 	input["config"] = config
 
+	if len(req.ImageResourceIDs) > 32 || len(req.VideoResourceIDs) > 32 || len(req.AudioResourceIDs) > 32 {
+		return nil, BadAuthRequest("单类参考资源数量不能超过 32 个")
+	}
 	if len(req.ImageResourceIDs) > 0 {
 		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.ImageResourceIDs, "image")
 		if mediaErr != nil {
@@ -656,8 +659,31 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 	if user == nil {
 		return nil, Unauthorized("请先登录")
 	}
+	metas, err := s.repo.CanvasSummaryMetaList(user.ID)
+	if err == nil {
+		result := make([]ExternalCLICanvasSummary, 0, len(metas))
+		for _, meta := range metas {
+			id := strings.TrimSpace(meta.ID)
+			if id == "" {
+				continue
+			}
+			name := strings.TrimSpace(meta.Title)
+			if name == "" {
+				name = "未命名画布"
+			}
+			result = append(result, ExternalCLICanvasSummary{
+				ID:        id,
+				Name:      name,
+				NodeCount: meta.NodeCount,
+				EdgeCount: meta.EdgeCount,
+				Revision:  meta.Revision,
+				UpdatedAt: meta.UpdatedAt,
+			})
+		}
+		return result, nil
+	}
 	result := make([]ExternalCLICanvasSummary, 0)
-	err := s.repo.ForEachCanvasProject(user.ID, 16, func(project model.CanvasProject) error {
+	err = s.repo.ForEachCanvasProject(user.ID, 16, func(project model.CanvasProject) error {
 		var doc struct {
 			ID          string     `json:"id"`
 			Name        string     `json:"name"`
@@ -834,14 +860,27 @@ func isDisallowedExternalCLIInputKey(key string) bool {
 }
 
 func (s *Service) hydrateExternalCLIMedia(userID string, resourceIDs []string, kind string) ([]providerMedia, error) {
-	media := make([]providerMedia, 0, len(resourceIDs))
+	cleaned := make([]string, 0, len(resourceIDs))
 	for _, rawID := range resourceIDs {
-		id := strings.TrimSpace(rawID)
-		if id == "" {
-			continue
+		if id := strings.TrimSpace(rawID); id != "" {
+			cleaned = append(cleaned, id)
 		}
-		res, err := s.Resource(userID, id)
-		if err != nil {
+	}
+	if len(cleaned) == 0 {
+		return []providerMedia{}, nil
+	}
+	rows, err := s.repo.ResourcesForUserIDs(userID, cleaned)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]model.Resource, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	media := make([]providerMedia, 0, len(cleaned))
+	for _, id := range cleaned {
+		res, ok := byID[id]
+		if !ok {
 			return nil, NotFound(fmt.Sprintf("参考资源不存在或无权访问：%s", id))
 		}
 		if res.Status != model.ResourceStatusReady {

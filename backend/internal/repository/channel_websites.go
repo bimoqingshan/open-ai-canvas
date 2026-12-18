@@ -49,6 +49,29 @@ func (r *Repository) WebsiteChannels(id string) ([]model.ModelChannel, error) {
 	return rows, err
 }
 
+func (r *Repository) WebsiteChannelCounts(websiteIDs []string) (map[string]int, error) {
+	counts := make(map[string]int, len(websiteIDs))
+	if len(websiteIDs) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		WebsiteID string
+		Count     int
+	}
+	var rows []row
+	if err := r.db.Model(&model.ModelChannel{}).
+		Select("website_id, COUNT(*) AS count").
+		Where("website_id IN ? AND scope = ?", websiteIDs, model.ChannelScopeSystem).
+		Group("website_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		counts[item.WebsiteID] = item.Count
+	}
+	return counts, nil
+}
+
 func (r *Repository) CreateChannelWebsite(site *model.ChannelWebsite) error {
 	version := nextChannelEditVersion(r.db.NowFunc(), time.Time{})
 	return r.db.Session(&gorm.Session{NowFunc: func() time.Time { return version }}).Create(site).Error

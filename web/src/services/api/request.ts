@@ -59,7 +59,7 @@ function shouldRevalidateSessionOn401(url?: string, mode?: "public") {
     if (mode === "public" || typeof window === "undefined") return false;
     const normalized = String(url || "").split("?")[0];
     if (!normalized) return false;
-    return !/^\/?(?:auth\/(?:session|login|register|logout|refresh|password|email|sms|linuxdo)|public\/)/.test(normalized);
+    return !/^\/?(?:auth\/(?:session|login|register|logout|refresh|password|email|sms|linuxdo|wechat|oidc|verification)|public\/)/.test(normalized);
 }
 
 function scheduleUnauthorizedSessionRevalidate(snapshot: ReturnType<typeof captureUserSession>) {

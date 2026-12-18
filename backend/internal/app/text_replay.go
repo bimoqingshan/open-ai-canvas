@@ -78,6 +78,10 @@ func (s *Service) CompleteTextReplayTask(userID string, taskID string, text stri
 }
 
 func (s *Service) AppendTaskTextDelta(userID string, taskID string, content string) (*model.TaskTextDelta, error) {
+	return s.appendTaskTextDelta(userID, taskID, content, false)
+}
+
+func (s *Service) appendTaskTextDelta(userID string, taskID string, content string, allowWhitespace bool) (*model.TaskTextDelta, error) {
 	task, err := s.repo.TaskForUser(userID, taskID)
 	if err != nil {
 		return nil, err
@@ -85,7 +89,7 @@ func (s *Service) AppendTaskTextDelta(userID string, taskID string, content stri
 	if capabilityFromTaskType(task.Type) != "text" {
 		return nil, BadAuthRequest("只有文本生成任务支持增量回放")
 	}
-	if strings.TrimSpace(content) == "" {
+	if content == "" || (!allowWhitespace && strings.TrimSpace(content) == "") {
 		return nil, BadAuthRequest("文本增量不能为空")
 	}
 	if len([]byte(content)) > textReplayMaxEventBytes {

@@ -1,10 +1,11 @@
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Clock3, FileText, Image, Layers, Pencil, Search, X } from "lucide-react";
 
 import { CanvasVideoPreviewImage } from "@/components/canvas/canvas-video-preview-image";
 import { WorkspaceState } from "@/components/layout/workspace-state";
-import { canvasNodeMaterialSummary, canvasNodeSearchContext, canvasNodeSearchTimes } from "@/lib/canvas/canvas-node-search";
+import { canvasNodeMaterialSummary, canvasNodeSearchTimes } from "@/lib/canvas/canvas-node-search";
 import type { AiConfig } from "@/stores/use-config-store";
 import { getNodeListLabel } from "@/lib/canvas/node-registry";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
@@ -31,6 +32,13 @@ export function CanvasWorkspaceNodeListPanel({
     onFocus: (nodeId: string) => void;
 }) {
     const { t } = useTranslation();
+    const listContainerRef = useRef<HTMLDivElement>(null);
+    const virtualizer = useVirtualizer({
+        count: results.length,
+        getScrollElement: () => listContainerRef.current,
+        estimateSize: () => 56,
+        overscan: 8,
+    });
     return (
         <>
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2">
@@ -56,9 +64,19 @@ export function CanvasWorkspaceNodeListPanel({
                 </label>
                 {deferredQuery ? <div className="mt-1 px-0.5 text-[var(--fs-micro)] tabular-nums text-foreground/35">{t("canvasC.nodeList.found", { count: results.length.toLocaleString(currentLocale()) })}</div> : null}
             </div>
-            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain py-1" role="listbox" aria-label={t("canvasC.nodeList.listLabel")}>
+            <div ref={listContainerRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain py-1" role="listbox" aria-label={t("canvasC.nodeList.listLabel")}>
                 {results.length ? (
-                    results.map((node) => <CanvasNodeListItem key={node.id} node={node} config={config} active={selectedNodeIds.has(node.id)} onSelect={() => onFocus(node.id)} />)
+                    <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+                        {virtualizer.getVirtualItems().map((virtualRow) => {
+                            const node = results[virtualRow.index];
+                            if (!node) return null;
+                            return (
+                                <div key={node.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className="absolute left-0 top-0 w-full" style={{ transform: `translateY(${virtualRow.start}px)` }}>
+                                    <CanvasNodeListItem node={node} config={config} active={selectedNodeIds.has(node.id)} onSelect={onFocus} />
+                                </div>
+                            );
+                        })}
+                    </div>
                 ) : (
                     <WorkspaceState icon="canvas" compact title={t("canvasC.nodeList.emptyTitle")} description={t("canvasC.nodeList.emptyDescription")} />
                 )}
@@ -67,10 +85,9 @@ export function CanvasWorkspaceNodeListPanel({
     );
 }
 
-const CanvasNodeListItem = memo(function CanvasNodeListItem({ node, config, active, onSelect }: { node: CanvasNodeData; config: AiConfig; active: boolean; onSelect: () => void }) {
+const CanvasNodeListItem = memo(function CanvasNodeListItem({ node, config, active, onSelect }: { node: CanvasNodeData; config: AiConfig; active: boolean; onSelect: (nodeId: string) => void }) {
     const times = canvasNodeSearchTimes(node);
     const materialSummary = canvasNodeMaterialSummary(node, config);
-    const context = canvasNodeSearchContext(node);
     return (
         <button
             type="button"
@@ -80,10 +97,8 @@ const CanvasNodeListItem = memo(function CanvasNodeListItem({ node, config, acti
             style={{
                 background: active ? "var(--surface-active)" : undefined,
                 boxShadow: active ? "inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent)" : undefined,
-                contentVisibility: "auto",
-                containIntrinsicSize: "48px",
             }}
-            onClick={onSelect}
+            onClick={() => onSelect(node.id)}
         >
             <CanvasNodeListThumbnail node={node} />
             <span className="min-w-0 self-center">

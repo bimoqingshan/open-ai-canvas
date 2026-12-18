@@ -7,6 +7,7 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { canvasConnectionPath, CanvasConnectionBeam, ConnectionPath } from "@/components/canvas/canvas-connections";
 import { CanvasFrameNode } from "@/components/canvas/canvas-frame-node";
 import { CanvasNode } from "@/components/canvas/canvas-node";
+import { canvasNodeUsesCustomContent } from "@/components/canvas/canvas-node-content";
 import type { CanvasReferencePickState } from "@/components/canvas/canvas-reference-picker";
 import { useCanvasVisualNode } from "@/components/canvas/canvas-node-resize-motion";
 import type { CanvasConnectionApproach } from "@/lib/canvas/canvas-connection-tilt";
@@ -273,7 +274,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                         referencePickState={props.referencePickStates?.get(node.id)}
                         onPickReference={props.onPickReference}
                         mentionReferences={props.mentionReferencesByNodeId.get(node.id) || EMPTY_RESOURCE_REFERENCES}
-                        renderNodeContent={props.renderCanvasNodeContent}
+                        renderNodeContent={canvasNodeUsesCustomContent(node) ? props.renderCanvasNodeContent : undefined}
                         drawingProjectId={props.projectId}
                         onMouseDown={props.onNodeMouseDown}
                         onHoverStart={props.onNodeHoverStart}

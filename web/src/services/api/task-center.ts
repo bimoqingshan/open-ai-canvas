@@ -148,6 +148,7 @@ export type CreateTaskInput = {
 export type CreateGenerationTaskOptions = {
     teamChargeConfirmed?: boolean;
     maxChargeMicrocredits?: number;
+    signal?: AbortSignal;
 };
 
 function assertTeamSupportedTask(input: CreateTaskInput) {
@@ -161,43 +162,49 @@ function assertTeamSupportedTask(input: CreateTaskInput) {
     }
 }
 
-async function quoteTeamGenerationTask(input: CreateTaskInput) {
+async function quoteTeamGenerationTask(input: CreateTaskInput, signal?: AbortSignal) {
     const session = captureUserSession();
-    const quote = await http.post<{ maxChargeMicrocredits: number }>("/tasks/quote", input);
+    const quote = await http.post<{ maxChargeMicrocredits: number }>("/tasks/quote", input, { signal });
     assertCurrentUserSession(session);
     if (!Number.isSafeInteger(quote.maxChargeMicrocredits) || quote.maxChargeMicrocredits < 0) throw new Error("未取得有效的积分报价");
     return quote.maxChargeMicrocredits;
 }
 
-export async function confirmTeamGenerationTaskBatch(input: CreateTaskInput, count: number): Promise<CreateGenerationTaskOptions | undefined> {
+export async function confirmTeamGenerationTaskBatch(input: CreateTaskInput, count: number, signal?: AbortSignal): Promise<CreateGenerationTaskOptions | undefined> {
     if (!workspaceTeamId || count <= 1) return undefined;
     assertTeamSupportedTask(input);
-    const maxChargeMicrocredits = await quoteTeamGenerationTask(input);
+    const maxChargeMicrocredits = await quoteTeamGenerationTask(input, signal);
     if (!window.confirm(`本次批量生成（${count} 项）将从你的团队额度中扣除最多 ${(maxChargeMicrocredits * count) / 1_000_000} 积分，继续生成？`)) {
         throw new DOMException("已取消生成", "AbortError");
     }
     return { teamChargeConfirmed: true, maxChargeMicrocredits };
 }
 
+function derivedTaskIdempotencyKey(input: CreateTaskInput) {
+    const metadata = input.input?.metadata as { clientOperationId?: string; messageId?: string; batchIndex?: unknown } | undefined;
+    const batchIndex = typeof metadata?.batchIndex === "number" && Number.isSafeInteger(metadata.batchIndex) && metadata.batchIndex >= 0 ? metadata.batchIndex : undefined;
+    const derivedBase = metadata?.clientOperationId || metadata?.messageId;
+    return derivedBase ? (batchIndex !== undefined ? `${derivedBase}:batch:${batchIndex}` : derivedBase) : createClientUUID();
+}
+
 export async function createGenerationTask(input: CreateTaskInput, options?: CreateGenerationTaskOptions) {
+    const idempotencyKey = input.idempotencyKey || derivedTaskIdempotencyKey(input);
     if (workspaceTeamId) {
         assertTeamSupportedTask(input);
         let maxChargeMicrocredits: number;
         if (options?.teamChargeConfirmed && Number.isSafeInteger(options.maxChargeMicrocredits) && (options.maxChargeMicrocredits as number) >= 0) {
             maxChargeMicrocredits = options.maxChargeMicrocredits!;
         } else {
-            maxChargeMicrocredits = await quoteTeamGenerationTask(input);
+            maxChargeMicrocredits = await quoteTeamGenerationTask(input, options?.signal);
             if (!options?.teamChargeConfirmed && !window.confirm(`本次生成将从你的团队额度中扣除最多 ${maxChargeMicrocredits / 1_000_000} 积分，继续生成？`)) {
                 throw new DOMException("已取消生成", "AbortError");
             }
         }
-        const metadata = input.input?.metadata as { clientOperationId?: string; messageId?: string; batchIndex?: unknown } | undefined;
-        const batchIndex = typeof metadata?.batchIndex === "number" && Number.isSafeInteger(metadata.batchIndex) && metadata.batchIndex >= 0 ? metadata.batchIndex : undefined;
-        const derivedBase = metadata?.clientOperationId || metadata?.messageId;
-        const derivedIdempotencyKey = derivedBase ? (batchIndex !== undefined ? `${derivedBase}:batch:${batchIndex}` : derivedBase) : createClientUUID();
-        input = { ...input, maxChargeMicrocredits, idempotencyKey: input.idempotencyKey || derivedIdempotencyKey };
+        input = { ...input, maxChargeMicrocredits, idempotencyKey };
+    } else if (idempotencyKey) {
+        input = { ...input, idempotencyKey };
     }
-    return http.post<GenerationTask>("/tasks", input).then((task) => {
+    return http.post<GenerationTask>("/tasks", input, { signal: options?.signal }).then((task) => {
         recordDiagnosticEvent({ level: "info", category: "task", message: "任务已创建", taskId: task.id, projectId: task.projectId });
         observeGenerationTaskStatus(task);
         notifyCanvasTaskCreated(task);

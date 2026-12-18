@@ -147,26 +147,42 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	leaseDone := make(chan struct{})
 	leaseLost := make(chan error, 1)
 	taskID, leaseOwner := task.ID, task.LeaseOwner
+	leaseTTL := 45 * time.Second
+	graceWindow := 35 * time.Second
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		lastRenewedAt := time.Now()
 		for {
 			select {
 			case <-ticker.C:
+				if time.Since(lastRenewedAt) < 15*time.Second && time.Until(lastRenewedAt.Add(leaseTTL)) > 15*time.Second {
+					continue
+				}
 				renewCtx, cancelRenew := taskLeaseRenewContext(ctx)
 				var err error
 				if globalSlot != nil {
 					err = globalSlot.Renew(renewCtx)
 				}
 				if err == nil {
-					err = s.repo.WithContext(renewCtx).RenewTaskLease(taskID, leaseOwner, 45*time.Second)
+					err = s.repo.WithContext(renewCtx).RenewTaskLease(taskID, leaseOwner, leaseTTL)
 				}
 				cancelRenew()
-				if err != nil {
+				if err == nil {
+					lastRenewedAt = time.Now()
+					continue
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				// 明确的租约归属失效或距上次成功续租接近 TTL 上限时立即中止，避免双执行；
+				// 瞬态 Redis/DB 抖动在宽限窗口内按 5s 节拍重试，防止直接误杀在途生成任务。
+				if strings.Contains(err.Error(), "已失效") || time.Since(lastRenewedAt) >= graceWindow {
 					leaseLost <- err
 					cancel()
 					return
 				}
+				log.Printf("[TaskWorker] task lease renew transient failure task=%s: %v", taskID, err)
 			case <-leaseDone:
 				return
 			}
@@ -195,6 +211,11 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	}
 	if task.MediaRecoveryJSON != "" {
 		result, recoveryErr := s.resumeTaskMedia(ctx, task)
+		select {
+		case leaseErr := <-leaseLost:
+			return fmt.Errorf("任务租约失效，停止保存恢复结果：%w", leaseErr)
+		default:
+		}
 		return s.finishTaskMediaRecovery(task, result, recoveryErr)
 	}
 
@@ -307,7 +328,12 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	}
 	providerSucceeded := routeResult.providerSucceeded
 	if err == nil {
-		result, err = s.persistGeneratedMediaResult(task.UserID, result)
+		result, err = s.persistGeneratedMediaResultContext(ctx, task.UserID, result)
+	}
+	select {
+	case leaseErr := <-leaseLost:
+		return fmt.Errorf("任务租约失效，停止保存生成结果：%w", leaseErr)
+	default:
 	}
 	if err == nil {
 		_, err = s.finalizeCharacterTurnaroundTask(*task, result)
@@ -397,6 +423,11 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 		s.noteAgentMemoryCompactTask(*task, nil, err)
 		_, terminalErr := terminal.handleResultPersistenceFailure(task, fmt.Errorf("序列化画布操作失败：%w", err))
 		return terminalErr
+	}
+	select {
+	case leaseErr := <-leaseLost:
+		return fmt.Errorf("任务租约失效，停止落库任务结果：%w", leaseErr)
+	default:
 	}
 	if err := s.saveTaskCompletionWithinStorageQuota(task, resultJSON, opsJSON, len(canvasOps) > 0); err != nil {
 		s.noteAgentMemoryCompactTask(*task, nil, err)

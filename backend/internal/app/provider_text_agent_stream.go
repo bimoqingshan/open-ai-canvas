@@ -58,7 +58,14 @@ type streamingAgentToolCall struct {
 	id        string
 	itemID    string
 	name      string
-	arguments string
+	arguments strings.Builder
+}
+
+type claudeThinkingBuilder struct {
+	kind      string
+	data      string
+	thinking  strings.Builder
+	signature strings.Builder
 }
 
 type streamingAgentParser struct {
@@ -75,7 +82,7 @@ type streamingAgentParser struct {
 	emit          func(string)
 	emitReasoning func(string)
 	// claudeThinking 按内容块下标收集 Claude thinking / redacted_thinking 原文与签名，供多轮原样回传。
-	claudeThinking map[int]map[string]interface{}
+	claudeThinking map[int]*claudeThinkingBuilder
 }
 
 func newStreamingAgentParser(protocol string, emit func(string)) *streamingAgentParser {
@@ -163,6 +170,10 @@ func (p *streamingAgentParser) consumeResponsesEvent(eventName string, payload m
 		p.completed, _ = payload["response"].(map[string]interface{})
 	case "response.incomplete":
 		p.terminal = true
+		resp, _ := payload["response"].(map[string]interface{})
+		if details, _ := resp["incomplete_details"].(map[string]interface{}); stringField(details, "reason") == "max_output_tokens" || stringField(details, "reason") == "" {
+			p.diagnostic.FinishReason = "length"
+		}
 	case "response.failed":
 		p.terminal = true
 		response, _ := payload["response"].(map[string]interface{})
@@ -176,11 +187,13 @@ func (p *streamingAgentParser) consumeResponsesEvent(eventName string, payload m
 		}
 	case "response.function_call_arguments.delta":
 		index := p.responseToolCallIndex(payload)
-		p.toolCall(index).arguments += stringField(payload, "delta")
+		p.toolCall(index).arguments.WriteString(stringField(payload, "delta"))
 	case "response.function_call_arguments.done":
 		index := p.responseToolCallIndex(payload)
 		if arguments := stringField(payload, "arguments"); arguments != "" {
-			p.toolCall(index).arguments = arguments
+			call := p.toolCall(index)
+			call.arguments.Reset()
+			call.arguments.WriteString(arguments)
 		}
 	}
 }
@@ -239,7 +252,7 @@ func (p *streamingAgentParser) consumeChatCompletionEvent(payload map[string]int
 			if name := stringField(function, "name"); name != "" {
 				current.name += name
 			}
-			current.arguments += stringField(function, "arguments")
+			current.arguments.WriteString(stringField(function, "arguments"))
 		}
 	}
 }
@@ -255,12 +268,13 @@ func (p *streamingAgentParser) consumeClaudeEvent(payload map[string]interface{}
 		case "thinking":
 			thinking := firstRawString(stringField(block, "thinking"), stringField(block, "text"))
 			p.appendReasoning(thinking)
-			p.claudeThinkingBlock(index, "thinking")["thinking"] = thinking
+			tb := p.claudeThinkingBlock(index, "thinking")
+			tb.thinking.WriteString(thinking)
 			if signature := stringField(block, "signature"); signature != "" {
-				p.claudeThinkingBlock(index, "thinking")["signature"] = signature
+				tb.signature.WriteString(signature)
 			}
 		case "redacted_thinking":
-			p.claudeThinkingBlock(index, "redacted_thinking")["data"] = stringField(block, "data")
+			p.claudeThinkingBlock(index, "redacted_thinking").data = stringField(block, "data")
 		case "tool_use":
 			arguments := ""
 			if input := block["input"]; input != nil {
@@ -279,20 +293,21 @@ func (p *streamingAgentParser) consumeClaudeEvent(payload map[string]interface{}
 		if stringField(delta, "type") == "thinking_delta" {
 			thinking := firstRawString(stringField(delta, "thinking"), stringField(delta, "text"))
 			p.appendReasoning(thinking)
-			block := p.claudeThinkingBlock(index, "thinking")
-			block["thinking"] = stringField(block, "thinking") + thinking
+			p.claudeThinkingBlock(index, "thinking").thinking.WriteString(thinking)
 		}
 		if stringField(delta, "type") == "signature_delta" {
-			block := p.claudeThinkingBlock(index, "thinking")
-			block["signature"] = stringField(block, "signature") + stringField(delta, "signature")
+			p.claudeThinkingBlock(index, "thinking").signature.WriteString(stringField(delta, "signature"))
 		}
 		if stringField(delta, "type") == "input_json_delta" {
-			p.toolCall(index).arguments += stringField(delta, "partial_json")
+			p.toolCall(index).arguments.WriteString(stringField(delta, "partial_json"))
 		}
 	case "message_delta":
 		delta, _ := payload["delta"].(map[string]interface{})
-		if stringField(delta, "stop_reason") != "" {
+		if stopReason := stringField(delta, "stop_reason"); stopReason != "" {
 			p.terminal = true
+			if stopReason == "max_tokens" {
+				p.diagnostic.FinishReason = "length"
+			}
 		}
 	case "message_stop":
 		p.terminal = true
@@ -306,13 +321,13 @@ func resultString(value map[string]interface{}, key string) string {
 	return stringField(value, key)
 }
 
-func (p *streamingAgentParser) claudeThinkingBlock(index int, kind string) map[string]interface{} {
+func (p *streamingAgentParser) claudeThinkingBlock(index int, kind string) *claudeThinkingBuilder {
 	if p.claudeThinking == nil {
-		p.claudeThinking = map[int]map[string]interface{}{}
+		p.claudeThinking = map[int]*claudeThinkingBuilder{}
 	}
 	block := p.claudeThinking[index]
 	if block == nil {
-		block = map[string]interface{}{"type": kind}
+		block = &claudeThinkingBuilder{kind: kind}
 		p.claudeThinking[index] = block
 	}
 	return block
@@ -329,7 +344,17 @@ func (p *streamingAgentParser) claudeThinkingBlocks() []interface{} {
 	sort.Ints(indices)
 	blocks := make([]interface{}, 0, len(indices))
 	for _, index := range indices {
-		blocks = append(blocks, p.claudeThinking[index])
+		tb := p.claudeThinking[index]
+		block := map[string]interface{}{"type": tb.kind}
+		if tb.kind == "redacted_thinking" {
+			block["data"] = tb.data
+		} else {
+			block["thinking"] = tb.thinking.String()
+			if tb.signature.Len() > 0 {
+				block["signature"] = tb.signature.String()
+			}
+		}
+		blocks = append(blocks, block)
 	}
 	return blocks
 }
@@ -366,7 +391,9 @@ func (p *streamingAgentParser) toolCall(index int) *streamingAgentToolCall {
 
 func (p *streamingAgentParser) setToolCall(index int, id string, itemID string, name string, arguments string) {
 	call := p.toolCall(index)
-	call.id, call.itemID, call.name, call.arguments = id, itemID, name, arguments
+	call.id, call.itemID, call.name = id, itemID, name
+	call.arguments.Reset()
+	call.arguments.WriteString(arguments)
 	if id != "" {
 		p.toolCallByID[id] = index
 	}
@@ -418,7 +445,7 @@ func (p *streamingAgentParser) result() (map[string]interface{}, error) {
 		if call == nil || strings.TrimSpace(call.id) == "" || strings.TrimSpace(call.name) == "" {
 			continue
 		}
-		arguments := call.arguments
+		arguments := call.arguments.String()
 		if strings.TrimSpace(arguments) == "" {
 			arguments = "{}"
 		}

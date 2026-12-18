@@ -303,8 +303,15 @@ func decodeJSONFrames(body []byte) ([]map[string]any, error) {
 		}
 	}
 	// Some gateways wrap each JSON object in an SSE-like "data:" line.
+	frames = frames[:0]
 	for _, line := range strings.Split(string(body), "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+			continue
+		}
 		line = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if line == "" || line == "[DONE]" {
 			continue

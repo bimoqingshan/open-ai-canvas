@@ -12,10 +12,10 @@ export function wechatLoginURL(next: string, acceptedTerms: boolean) {
 }
 export const profileWechatURL = (purpose: "bind" | "reauth") => `${apiBaseURL.replace(/\/$/, "")}/auth/profile/wechat/${purpose === "bind" ? "bind" : "start"}`;
 export type WechatRegistrationInfo = { displayName: string; next: string; acceptedTerms: boolean };
-export const getWechatRegistration = (signal?: AbortSignal) => http.get<WechatRegistrationInfo>("/auth/wechat/registration", { signal });
-export const cancelWechatRegistration = () => http.delete<{ cleared: true }>("/auth/wechat/registration");
+export const getWechatRegistration = (signal?: AbortSignal) => http.get<WechatRegistrationInfo>("/auth/wechat/registration", { signal, session: "public" });
+export const cancelWechatRegistration = () => http.delete<{ cleared: true }>("/auth/wechat/registration", { session: "public" });
 export async function completeWechatRegistration(input: Partial<VerificationDraft> & { email: string; acceptedTerms: boolean; referralCode?: string } & CaptchaProof) {
-    const result = await http.post<{ user: LocalUser; next: string }>("/auth/wechat/registration", input);
+    const result = await http.post<{ user: LocalUser; next: string }>("/auth/wechat/registration", input, { session: "public" });
     invalidateAuthSessionCache();
     return result;
 }

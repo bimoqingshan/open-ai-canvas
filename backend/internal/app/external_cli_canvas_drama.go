@@ -99,9 +99,29 @@ func (s *Service) ExternalCLICreateCanvas(user *model.User, req ExternalCLICreat
 		},
 	}
 
+	if len(req.Nodes)+len(req.Connections) > 499 {
+		return nil, BadAuthRequest("单次创建画布的节点与连线总数不能超过 499 个")
+	}
+	resourceIDs := make([]string, 0, len(req.Nodes))
+	for _, nodeInput := range req.Nodes {
+		if resID := strings.TrimSpace(nodeInput.ResourceID); resID != "" {
+			resourceIDs = append(resourceIDs, resID)
+		}
+	}
+	var preloadedResources map[string]model.Resource
+	if len(resourceIDs) > 0 {
+		rows, resErr := s.repo.ResourcesForUserIDs(user.ID, resourceIDs)
+		if resErr != nil {
+			return nil, resErr
+		}
+		preloadedResources = make(map[string]model.Resource, len(rows))
+		for _, row := range rows {
+			preloadedResources[row.ID] = row
+		}
+	}
 	builtNodes := make([]map[string]any, 0, len(req.Nodes))
 	for index, nodeInput := range req.Nodes {
-		nodeObj, err := s.buildExternalCanvasNode(user.ID, nodeInput, builtNodes, index, nowISO)
+		nodeObj, err := s.buildExternalCanvasNodeWithResources(user.ID, nodeInput, builtNodes, index, nowISO, preloadedResources)
 		if err != nil {
 			return nil, err
 		}
@@ -504,6 +524,10 @@ func (s *Service) readExternalCanvasDoc(userID, canvasID string) (map[string]any
 }
 
 func (s *Service) buildExternalCanvasNode(userID string, input ExternalCLICanvasNodeInput, existing []map[string]any, fallbackIndex int, nowISO string) (map[string]any, error) {
+	return s.buildExternalCanvasNodeWithResources(userID, input, existing, fallbackIndex, nowISO, nil)
+}
+
+func (s *Service) buildExternalCanvasNodeWithResources(userID string, input ExternalCLICanvasNodeInput, existing []map[string]any, fallbackIndex int, nowISO string, preloadedResources map[string]model.Resource) (map[string]any, error) {
 	nodeType := strings.ToLower(strings.TrimSpace(input.Type))
 	if nodeType == "" {
 		nodeType = "text"
@@ -546,7 +570,7 @@ func (s *Service) buildExternalCanvasNode(userID string, input ExternalCLICanvas
 		meta["prompt"] = input.Prompt
 	}
 	if resID := strings.TrimSpace(input.ResourceID); resID != "" {
-		if err := s.attachCanvasResourceMetadata(userID, nodeType, resID, meta); err != nil {
+		if err := s.attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resID, meta, preloadedResources); err != nil {
 			return nil, err
 		}
 	}
@@ -568,9 +592,24 @@ func (s *Service) buildExternalCanvasNode(userID string, input ExternalCLICanvas
 }
 
 func (s *Service) attachCanvasResourceMetadata(userID, nodeType, resourceID string, meta map[string]any) error {
-	res, err := s.Resource(userID, resourceID)
-	if err != nil {
-		return NotFound("绑定资源不存在或无权访问：" + resourceID)
+	return s.attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resourceID, meta, nil)
+}
+
+func (s *Service) attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resourceID string, meta map[string]any, preloadedResources map[string]model.Resource) error {
+	var res *model.Resource
+	if preloadedResources != nil {
+		if row, ok := preloadedResources[resourceID]; ok {
+			rowCopy := row
+			res = &rowCopy
+		} else {
+			return NotFound("绑定资源不存在或无权访问：" + resourceID)
+		}
+	} else {
+		loaded, err := s.Resource(userID, resourceID)
+		if err != nil {
+			return NotFound("绑定资源不存在或无权访问：" + resourceID)
+		}
+		res = loaded
 	}
 	meta["resourceId"] = res.ID
 	meta["storageKey"] = "resource:" + res.ID

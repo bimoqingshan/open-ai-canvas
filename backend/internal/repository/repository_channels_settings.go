@@ -209,6 +209,17 @@ func (r *Repository) SaveArkPrivateAssetBinding(binding *model.ArkPrivateAssetBi
 	return r.db.Save(binding).Error
 }
 
+func (r *Repository) ReclaimStaleArkPrivateAssetBinding(id string, staleBefore time.Time) (bool, error) {
+	now := time.Now()
+	result := r.db.Model(&model.ArkPrivateAssetBinding{}).
+		Where("id = ? AND status = ? AND ark_asset_id = '' AND updated_at < ?", id, "creating", staleBefore).
+		Updates(map[string]any{"error": "", "updated_at": now})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *Repository) DeleteSystemSetting(key string) error {
 	return r.db.Delete(&model.SystemSetting{}, "key = ?", key).Error
 }

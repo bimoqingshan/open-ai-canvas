@@ -1194,9 +1194,12 @@ func TestMigrateSchemaV137AddsHotPollingAndStreamingIndexes(t *testing.T) {
 		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_task"},
 		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_scan"},
 		{&model.Task{}, "idx_tasks_pending_media_recovery"},
+		{&model.PaymentOrder{}, "idx_payment_orders_user_created_id"},
+		{&model.PaymentOrder{}, "idx_payment_orders_user_status_product_created"},
+		{&model.Resource{}, "idx_resources_provider"},
 	} {
 		if !db.Migrator().HasIndex(spec.entity, spec.index) {
-			t.Fatalf("expected index %s to exist after v137 migration", spec.index)
+			t.Fatalf("expected index %s to exist after migration", spec.index)
 		}
 	}
 }

@@ -82,7 +82,11 @@ func runVolcengineJiMengImageTask(ctx context.Context, input canvasGenerationInp
 			if err != nil {
 				return nil, fmt.Errorf("即梦图片任务 %s 结果读取失败：%w", taskID, err)
 			}
-			return map[string]interface{}{"mode": "image", "images": images}, nil
+			items := make([]map[string]string, 0, len(images))
+			for _, dataURL := range images {
+				items = append(items, map[string]string{"dataUrl": dataURL})
+			}
+			return map[string]interface{}{"mode": "image", "images": items}, nil
 		case "not_found", "expired":
 			return nil, fmt.Errorf("即梦图片任务 %s 已失效，请重新生成", taskID)
 		}

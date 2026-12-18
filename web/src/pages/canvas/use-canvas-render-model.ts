@@ -324,26 +324,31 @@ export function useCanvasRenderModel({
     const resourceInputResolver = useMemo(() => buildCanvasResourceInputResolver(semanticNodes, connections), [connections, semanticNodes]);
     const configInputsById = useMemo(() => {
         const map = new Map<string, NodeGenerationInput[]>();
-        const configNodeIds = new Set<string>();
-        candidateNodes.forEach((node) => {
-            if (node.type === CanvasNodeType.Config) configNodeIds.add(node.id);
-        });
-        selectedNodeIds.forEach((nodeId) => {
-            if (nodeById.get(nodeId)?.type === CanvasNodeType.Config) configNodeIds.add(nodeId);
-        });
-        if (dialogNodeId && nodeById.get(dialogNodeId)?.type === CanvasNodeType.Config) configNodeIds.add(dialogNodeId);
-        configNodeIds.forEach((nodeId) => map.set(nodeId, buildNodeGenerationInputs(nodeId, semanticNodes, connections, resourceInputResolver)));
-        return map;
-    }, [candidateNodes, connections, dialogNodeId, nodeById, resourceInputResolver, selectedNodeIds, semanticNodes]);
-    const storyboardPipelineByNodeId = useMemo(() => {
-        const map = new Map<string, CanvasStoryboardPipelineProgress>();
         for (const node of semanticNodes) {
-            if (node.type === CanvasNodeType.Script) {
-                map.set(node.id, deriveStoryboardPipelineProgress(node, semanticNodes, connections));
+            if (node.type === CanvasNodeType.Config) {
+                map.set(node.id, buildNodeGenerationInputs(node.id, semanticNodes, connections, resourceInputResolver));
             }
         }
         return map;
-    }, [connections, semanticNodes]);
+    }, [connections, resourceInputResolver, semanticNodes]);
+    const storyboardPipelineByNodeId = useMemo(() => {
+        const map = new Map<string, CanvasStoryboardPipelineProgress>();
+        let incomingConnectionsByNodeId: Map<string, typeof connections> | undefined;
+        for (const node of semanticNodes) {
+            if (node.type === CanvasNodeType.Script) {
+                if (!incomingConnectionsByNodeId) {
+                    incomingConnectionsByNodeId = new Map();
+                    for (const connection of connections) {
+                        const list = incomingConnectionsByNodeId.get(connection.toNodeId);
+                        if (list) list.push(connection);
+                        else incomingConnectionsByNodeId.set(connection.toNodeId, [connection]);
+                    }
+                }
+                map.set(node.id, deriveStoryboardPipelineProgress(node, semanticNodes, connections, { nodeById, incomingConnectionsByNodeId }));
+            }
+        }
+        return map;
+    }, [connections, nodeById, semanticNodes]);
     const activePrevisNode = useMemo(() => semanticNodes.find((node) => node.id === previsNodeId) || null, [previsNodeId, semanticNodes]);
     const activeStylePresetId = useMemo(() => semanticNodes.find((node) => node.metadata?.workflowKind === "styleboard")?.metadata?.stylePresetId, [semanticNodes]);
     const activeScriptNode = useMemo(() => semanticNodes.find((node) => node.id === scriptEditorNodeId && node.type === CanvasNodeType.Script) || null, [scriptEditorNodeId, semanticNodes]);

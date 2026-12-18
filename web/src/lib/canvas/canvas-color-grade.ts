@@ -25,7 +25,22 @@ export function colorGradeCssFilter(grade: CanvasColorGrade) {
 
 // 同一张图 + 同一组参数在一次会话内只上传一次。
 // 不做跨会话缓存：那需要往节点 metadata 回写，而构建参考图的路径拿不到写入通道。
+const MAX_PUBLISHED_COLOR_GRADE_CACHE = 128;
 const publishedCache = new Map<string, { url: string; storageKey: string; type: string }>();
+
+export function clearCanvasColorGradeCache() {
+    publishedCache.clear();
+}
+
+function setBoundedPublishedCache(key: string, value: { url: string; storageKey: string; type: string }) {
+    if (publishedCache.has(key)) {
+        publishedCache.delete(key);
+    } else if (publishedCache.size >= MAX_PUBLISHED_COLOR_GRADE_CACHE) {
+        const oldest = publishedCache.keys().next().value;
+        if (oldest !== undefined) publishedCache.delete(oldest);
+    }
+    publishedCache.set(key, value);
+}
 
 function cacheKey(url: string, grade: CanvasColorGrade) {
     return `${url}|${grade.brightness}|${grade.contrast}|${grade.saturate}|${grade.hueRotate}`;
@@ -66,8 +81,12 @@ export async function resolveCanvasColorGradeReference(image: ReferenceImage): P
     const source = image.source;
     if (!source || source.kind !== "colorgrade") return image;
 
-    const cached = publishedCache.get(cacheKey(source.url, source.grade));
-    if (cached) return { ...image, dataUrl: "", url: cached.url, storageKey: cached.storageKey, type: cached.type };
+    const key = cacheKey(source.url, source.grade);
+    const cached = publishedCache.get(key);
+    if (cached) {
+        setBoundedPublishedCache(key, cached);
+        return { ...image, dataUrl: "", url: cached.url, storageKey: cached.storageKey, type: cached.type };
+    }
 
     try {
         const render = await renderGradedBlob(source.url, source.grade);
@@ -79,7 +98,7 @@ export async function resolveCanvasColorGradeReference(image: ReferenceImage): P
         const storageKey = resourceStorageKey(resource.id);
         const url = resource.publicUrl || resourceFileUrl(resource.id);
         const type = resource.mimeType || "image/png";
-        publishedCache.set(cacheKey(source.url, source.grade), { url, storageKey, type });
+        setBoundedPublishedCache(key, { url, storageKey, type });
         return { ...image, dataUrl: "", url, storageKey, type };
     } catch (error) {
         throw new Error(error instanceof Error ? `调色参考图生成失败：${error.message}` : "调色参考图生成失败");

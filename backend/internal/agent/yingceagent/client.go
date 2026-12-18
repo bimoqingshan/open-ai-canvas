@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -198,7 +199,24 @@ var remoteClient = &http.Client{
 		ForceAttemptHTTP2:     true,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 65 * time.Second,
+		ExpectContinueTimeout: remoteExpectContinueTimeout(),
 		ResponseHeaderTimeout: 10 * time.Minute,
 	},
+}
+
+func remoteExpectContinueTimeout() time.Duration {
+	const minTimeout = 65 * time.Second
+	raw := strings.TrimSpace(os.Getenv("YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS"))
+	if raw == "" {
+		return minTimeout
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds <= 0 {
+		return minTimeout
+	}
+	candidate := time.Duration(seconds)*time.Second + 10*time.Second
+	if candidate < minTimeout {
+		return minTimeout
+	}
+	return candidate
 }

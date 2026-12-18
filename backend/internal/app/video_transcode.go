@@ -251,12 +251,19 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 		// H.265 需转 H.264；MPEG-4 Part 2 浏览器不支持，老式/损坏文件只能转码兜底
 		// （转码失败会落 failed，前端据此显示终止性错误，不再出现死循环）。
 		// 原子抢占（空/none 或租约已过期 → processing）：多实例同抢时仅一个能成功持租约。
+		// 先受有界队列上限约束，避免海量待转码文件在内存里堆积无界协程并提前占住租约。
+		select {
+		case playbackTranscodePending <- struct{}{}:
+		default:
+			return
+		}
 		owner := s.workerID
 		if owner == "" {
 			owner = newID()
 		}
 		claimed, err := s.repo.ClaimPlaybackTranscodeWithLease(resource.ID, owner, playbackLeaseTTL)
 		if err != nil || !claimed {
+			<-playbackTranscodePending
 			return
 		}
 		resource.PlaybackStatus = model.PlaybackStatusProcessing
@@ -269,7 +276,10 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 	}
 }
 
-var playbackTranscodeSlots = make(chan struct{}, 2)
+var (
+	playbackTranscodeSlots   = make(chan struct{}, 2)
+	playbackTranscodePending = make(chan struct{}, 32)
+)
 
 func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resourceID, src, owner string) {
 	if parent == nil {
@@ -278,6 +288,7 @@ func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resour
 	s.transcodeMu.Lock()
 	if s.transcodeClosed {
 		s.transcodeMu.Unlock()
+		<-playbackTranscodePending
 		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
 		return
 	}
@@ -293,6 +304,7 @@ func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resour
 
 	go func() {
 		defer func() {
+			<-playbackTranscodePending
 			cancel()
 			s.transcodeMu.Lock()
 			delete(s.transcodeCancels, token)
@@ -314,6 +326,18 @@ func (s *Service) closePlaybackTranscodes() {
 }
 
 func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob context.CancelFunc, userID, resourceID, src, owner string) {
+	select {
+	case playbackTranscodeSlots <- struct{}{}:
+		defer func() { <-playbackTranscodeSlots }()
+	case <-ctx.Done():
+		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
+		return
+	}
+	if owner != "" {
+		if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
+			return
+		}
+	}
 	renewCtx, stopRenew := context.WithCancel(ctx)
 	defer stopRenew()
 	if owner != "" {
@@ -333,13 +357,6 @@ func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob con
 				}
 			}
 		}()
-	}
-	select {
-	case playbackTranscodeSlots <- struct{}{}:
-		defer func() { <-playbackTranscodeSlots }()
-	case <-ctx.Done():
-		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
-		return
 	}
 	s.runPlaybackTranscode(ctx, userID, resourceID, src, owner)
 }

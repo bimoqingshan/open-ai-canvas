@@ -242,8 +242,7 @@ async function run() {
             stream.push({ type: "text_end", contentIndex, content: result.text, partial });
             contentIndex++;
           }
-          for (const call of result.toolCalls ?? []) {
-            const toolCall = message.content.find((item) => item.type === "toolCall" && item.id === call.id);
+          for (const toolCall of message.content.filter((item) => item.type === "toolCall")) {
             partial.content.push(toolCall);
             stream.push({ type: "toolcall_start", contentIndex, partial });
             stream.push({ type: "toolcall_end", contentIndex, toolCall, partial });

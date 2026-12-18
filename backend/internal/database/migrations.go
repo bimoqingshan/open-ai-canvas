@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 137
+const CurrentSchemaVersion int64 = 138
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -596,6 +596,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 135, name: "performance_indexes_and_worker_leases", checksum: "sha256:performance-indexes-worker-leases-v135-20261217", apply: migratePerformanceIndexesAndWorkerLeases},
 	{version: 136, name: "index_hygiene_and_hot_queries", checksum: "sha256:index-hygiene-hot-queries-v136-20261217", apply: migrateIndexHygieneInTx, applyPreTx: migrateIndexHygieneConcurrent},
 	{version: 137, name: "hot_polling_and_streaming_indexes", checksum: "sha256:hot-polling-and-streaming-indexes-v137-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateHotPollingIndexesConcurrent},
+	{version: 138, name: "payment_order_and_resource_provider_indexes", checksum: "sha256:payment-order-resource-provider-indexes-v138-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migratePaymentAndResourceIndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -634,6 +635,35 @@ func migrateHotPollingIndexesConcurrent(db *gorm.DB) error {
 		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_scan", "ON cloud_agent_executions (id) WHERE status IN ('running', 'queued', 'waiting_user') OR cleanup_pending = true"},
 		{&model.Task{}, "idx_tasks_pending_media_recovery", "ON tasks (id) WHERE status IN ('queued', 'running', 'failed') AND media_recovery_json IS NOT NULL AND media_recovery_json <> ''"},
 	})
+}
+
+func hasAllColumns(db *gorm.DB, entity any, columns ...string) bool {
+	if !db.Migrator().HasTable(entity) {
+		return false
+	}
+	for _, column := range columns {
+		if !db.Migrator().HasColumn(entity, column) {
+			return false
+		}
+	}
+	return true
+}
+
+func migratePaymentAndResourceIndexesConcurrent(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.PaymentOrder{}, "user_id", "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{&model.PaymentOrder{}, "idx_payment_orders_user_created_id", "ON payment_orders (user_id, created_at DESC, id DESC)"})
+	}
+	if hasAllColumns(db, &model.PaymentOrder{}, "user_id", "status", "product_id", "created_at") {
+		specs = append(specs, concurrentIndexSpec{&model.PaymentOrder{}, "idx_payment_orders_user_status_product_created", "ON payment_orders (user_id, status, product_id, created_at)"})
+	}
+	if hasAllColumns(db, &model.Resource{}, "provider") {
+		specs = append(specs, concurrentIndexSpec{&model.Resource{}, "idx_resources_provider", "ON resources (provider)"})
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, specs)
 }
 
 type concurrentIndexSpec struct {

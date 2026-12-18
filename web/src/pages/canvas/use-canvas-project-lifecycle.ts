@@ -9,6 +9,7 @@ import { ensureCanvasRichTextMergerLoaded, isCanvasRichTextMergerLoaded, needsCa
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { App } from "antd";
 import { useLocation, useNavigate } from "react-router";
+import { useShallow } from "zustand/react/shallow";
 
 import { canvasAppearanceBaseTheme, canvasAppearanceForTheme, DEFAULT_CANVAS_BACKGROUND_MODE, normalizeCanvasAppearance, type CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -106,7 +107,20 @@ export function useCanvasProjectLifecycle({
     const openProject = useCanvasStore((state) => state.openProject);
     const updateProject = useCanvasStore((state) => state.updateProject);
     const renameProject = useCanvasStore((state) => state.renameProject);
-    const currentProject = useCanvasStore((state) => state.openProject(projectId));
+    const currentProject = useCanvasStore(
+        useShallow((state) => {
+            const project = state.projects.find((item) => item.id === projectId) || state.getDraftProject(projectId);
+            if (!project) return undefined;
+            return {
+                id: project.id,
+                projectId: project.projectId,
+                title: project.title,
+                revision: project.revision,
+                starterMode: project.starterMode,
+                previsScenes: project.previsScenes,
+            };
+        }),
+    );
     const isDraft = useCanvasStore((state) => Boolean(state.getDraftProject(projectId)));
     const [addedSkills, setAddedSkills] = useState<Skill[]>([]);
     const [loadError, setLoadError] = useState("");

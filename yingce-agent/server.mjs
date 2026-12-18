@@ -294,7 +294,17 @@ export async function createAgentServer(options = {}) {
       runTimer.unref();
       let childError;
       let sawRuntimeError = false;
-      let outputTail = "";
+      const recordRuntimeErrorFromLine = line => {
+        if (!line) return;
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed?.event === "runtime_error" || parsed?.event === "bridge_error") {
+            sawRuntimeError = true;
+          }
+        } catch {
+          // Ignore malformed or non-JSON diagnostic lines.
+        }
+      };
       exited = new Promise(resolve => {
         const finish = value => {
           if (exitSettled) return;
@@ -350,9 +360,6 @@ export async function createAgentServer(options = {}) {
         onResponseDrain = () => { child.stdout.resume(); };
         response.on("drain", onResponseDrain);
         onStdoutData = text => {
-          const scanText = outputTail + text;
-          sawRuntimeError ||= scanText.includes('"runtime_error"') || scanText.includes('"bridge_error"');
-          outputTail = scanText.slice(-32);
           stdoutLineBuffer += text;
           if (Buffer.byteLength(stdoutLineBuffer, "utf8") > maxStdoutLineBytes && !stdoutLineBuffer.includes("\n")) {
             childError ||= new Error("Agent runtime stdout line exceeded limit");
@@ -374,6 +381,7 @@ export async function createAgentServer(options = {}) {
               stop();
               return;
             }
+            recordRuntimeErrorFromLine(line);
             if (!writeNDJSONLine(line)) canContinue = false;
           }
           if (!canContinue) child.stdout.pause();
@@ -381,7 +389,10 @@ export async function createAgentServer(options = {}) {
         onStdoutEnd = () => {
           const trailing = stdoutLineBuffer.trim();
           stdoutLineBuffer = "";
-          if (trailing) writeNDJSONLine(trailing);
+          if (trailing) {
+            recordRuntimeErrorFromLine(trailing);
+            writeNDJSONLine(trailing);
+          }
         };
         child.stdout.on("data", onStdoutData);
         child.stdout.once("end", onStdoutEnd);
@@ -399,7 +410,9 @@ export async function createAgentServer(options = {}) {
         child.stdin.end(payload);
         const result = await exited;
         if (stdoutLineBuffer.trim()) {
-          writeNDJSONLine(stdoutLineBuffer.trim());
+          const trailing = stdoutLineBuffer.trim();
+          recordRuntimeErrorFromLine(trailing);
+          writeNDJSONLine(trailing);
           stdoutLineBuffer = "";
         }
         if (childError) throw childError;

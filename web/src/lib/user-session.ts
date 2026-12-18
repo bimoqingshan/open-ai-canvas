@@ -25,6 +25,7 @@ import { clearCreationConversationSnapshot } from "@/services/creation-conversat
 import { clearResourceAccessCache } from "@/services/api/resources";
 import { clearResourceBlobCache } from "@/services/resource-blob-cache";
 import { clearAllUploadPreviews } from "@/services/canvas-upload-preview";
+import { clearCanvasColorGradeCache } from "@/lib/canvas/canvas-color-grade";
 import { clearCanvasImageLoaderCaches } from "@/services/canvas-image-loader";
 import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-probe";
 import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
@@ -77,6 +78,7 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             clearResourceAccessCache();
             clearResourceBlobCache();
             clearAllUploadPreviews();
+            clearCanvasColorGradeCache();
             clearCanvasImageLoaderCaches();
             clearAudioSampleRateProbeCache();
             setActiveUserScope(userId, expectedSession);
@@ -114,6 +116,7 @@ export function suspendUserSession() {
     clearResourceAccessCache();
     clearResourceBlobCache();
     clearAllUploadPreviews();
+    clearCanvasColorGradeCache();
     clearCanvasImageLoaderCaches();
     clearAudioSampleRateProbeCache();
     clearEcommerceSessionCachesSync();

@@ -114,11 +114,15 @@ func localObjectKey(userID string, kind string, fileName string, mimeType string
 }
 
 func (s *Service) persistGeneratedMediaResult(userID string, result map[string]interface{}) (map[string]interface{}, error) {
-	return s.persistGeneratedMediaResultMode(userID, result, false, true, true)
+	return s.persistGeneratedMediaResultContext(context.Background(), userID, result)
+}
+
+func (s *Service) persistGeneratedMediaResultContext(ctx context.Context, userID string, result map[string]interface{}) (map[string]interface{}, error) {
+	return s.persistGeneratedMediaResultModeContext(ctx, userID, result, false, true, true)
 }
 
 func (s *Service) persistLegacyGeneratedMediaResult(userID string, result map[string]interface{}) (map[string]interface{}, error) {
-	return s.persistGeneratedMediaResultMode(userID, result, true, false, false)
+	return s.persistGeneratedMediaResultModeContext(context.Background(), userID, result, true, false, false)
 }
 
 func extractStagedGeneratedMediaFiles(value interface{}, markerKey string, stagedByToken map[string]string) {
@@ -147,6 +151,16 @@ func extractStagedGeneratedMediaFiles(value interface{}, markerKey string, stage
 }
 
 func (s *Service) persistGeneratedMediaResultMode(userID string, result map[string]interface{}, skipInvalidDataURL bool, enforceQuota bool, allowStagedFiles bool) (map[string]interface{}, error) {
+	return s.persistGeneratedMediaResultModeContext(context.Background(), userID, result, skipInvalidDataURL, enforceQuota, allowStagedFiles)
+}
+
+func (s *Service) persistGeneratedMediaResultModeContext(ctx context.Context, userID string, result map[string]interface{}, skipInvalidDataURL bool, enforceQuota bool, allowStagedFiles bool) (map[string]interface{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if result == nil {
 		return map[string]interface{}{}, nil
 	}
@@ -164,19 +178,88 @@ func (s *Service) persistGeneratedMediaResultMode(userID string, result map[stri
 			}
 		}()
 	}
-	encoded, err := json.Marshal(result)
+	normalized, err := cloneAndNormalizeGeneratedValue(result)
 	if err != nil {
 		return nil, err
 	}
-	var normalized map[string]interface{}
-	if err := json.Unmarshal(encoded, &normalized); err != nil {
-		return nil, err
+	normalizedMap, ok := normalized.(map[string]interface{})
+	if !ok {
+		return nil, errors.New("生成结果格式无效")
 	}
-	value, err := s.persistGeneratedMediaValueMode(userID, normalized, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
+	value, err := s.persistGeneratedMediaValueModeContext(ctx, userID, normalizedMap, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
 	if err != nil {
 		return nil, err
 	}
 	return value.(map[string]interface{}), nil
+}
+
+func cloneAndNormalizeGeneratedValue(value interface{}) (interface{}, error) {
+	switch item := value.(type) {
+	case nil, bool, string, float64, float32, int, int64, int32, uint, uint64, uint32:
+		return item, nil
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(item))
+		for k, v := range item {
+			cloned, err := cloneAndNormalizeGeneratedValue(v)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = cloned
+		}
+		return out, nil
+	case map[string]string:
+		out := make(map[string]interface{}, len(item))
+		for k, v := range item {
+			out[k] = v
+		}
+		return out, nil
+	case []interface{}:
+		out := make([]interface{}, len(item))
+		for i, v := range item {
+			cloned, err := cloneAndNormalizeGeneratedValue(v)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = cloned
+		}
+		return out, nil
+	case []map[string]interface{}:
+		out := make([]interface{}, len(item))
+		for i, v := range item {
+			cloned, err := cloneAndNormalizeGeneratedValue(v)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = cloned
+		}
+		return out, nil
+	case []map[string]string:
+		out := make([]interface{}, len(item))
+		for i, v := range item {
+			cloned, err := cloneAndNormalizeGeneratedValue(v)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = cloned
+		}
+		return out, nil
+	case []string:
+		out := make([]interface{}, len(item))
+		for i, v := range item {
+			out[i] = v
+		}
+		return out, nil
+	default:
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		var normalized interface{}
+		if err := json.Unmarshal(encoded, &normalized); err != nil {
+			return nil, err
+		}
+		return normalized, nil
+	}
 }
 
 func cleanupGeneratedMediaTempFiles(value interface{}) {
@@ -201,14 +284,20 @@ func cleanupGeneratedMediaTempFiles(value interface{}) {
 }
 
 func (s *Service) persistGeneratedMediaValue(userID string, value interface{}) (interface{}, error) {
-	return s.persistGeneratedMediaValueMode(userID, value, false, true, "", nil)
+	return s.persistGeneratedMediaValueModeContext(context.Background(), userID, value, false, true, "", nil)
 }
 
-func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{}, skipInvalidDataURL bool, enforceQuota bool, stagedMarkerKey string, stagedByToken map[string]string) (interface{}, error) {
+func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, userID string, value interface{}, skipInvalidDataURL bool, enforceQuota bool, stagedMarkerKey string, stagedByToken map[string]string) (interface{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch item := value.(type) {
 	case []interface{}:
 		for index, child := range item {
-			stored, err := s.persistGeneratedMediaValueMode(userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
+			stored, err := s.persistGeneratedMediaValueModeContext(ctx, userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
 			if err != nil {
 				return nil, err
 			}
@@ -227,7 +316,7 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 			}
 		}
 		if stagedTempPath != "" {
-			if err := s.persistGeneratedMediaTempFile(userID, item, stagedTempPath, enforceQuota); err != nil {
+			if err := s.persistGeneratedMediaTempFileContext(ctx, userID, item, stagedTempPath, enforceQuota); err != nil {
 				return nil, err
 			}
 		} else if raw := inlineMediaValue(item); raw != "" {
@@ -256,7 +345,7 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 						return nil, err
 					}
 				}
-				resource, _, err := s.storeResource(userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, int64(len(data)), width, height, duration, bytes.NewReader(data), nil, false)
+				resource, _, err := s.storeResourceContext(ctx, userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, int64(len(data)), width, height, duration, bytes.NewReader(data), nil, false)
 				if err != nil {
 					if enforceQuota {
 						s.releaseUserUploadQuota(userID, quotaDay, int64(len(data)))
@@ -285,7 +374,7 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 			}
 		}
 		for key, child := range item {
-			stored, err := s.persistGeneratedMediaValueMode(userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
+			stored, err := s.persistGeneratedMediaValueModeContext(ctx, userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
 			if err != nil {
 				return nil, err
 			}
@@ -297,7 +386,7 @@ func (s *Service) persistGeneratedMediaValueMode(userID string, value interface{
 	}
 }
 
-func (s *Service) persistGeneratedMediaTempFile(userID string, item map[string]interface{}, tempPath string, enforceQuota bool) error {
+func (s *Service) persistGeneratedMediaTempFileContext(ctx context.Context, userID string, item map[string]interface{}, tempPath string, enforceQuota bool) error {
 	allowedDirs := s.allowedStagedMediaDirs()
 	if !isSafeStagedTempFilePath(tempPath, allowedDirs...) {
 		return errors.New("生成媒体临时文件路径非法")
@@ -357,7 +446,7 @@ func (s *Service) persistGeneratedMediaTempFile(userID string, item map[string]i
 			return err
 		}
 	}
-	resource, _, err := s.storeResource(userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, size, width, height, duration, file, nil, false)
+	resource, _, err := s.storeResourceContext(ctx, userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, size, width, height, duration, file, nil, false)
 	if err != nil {
 		if enforceQuota {
 			s.releaseUserUploadQuota(userID, quotaDay, size)

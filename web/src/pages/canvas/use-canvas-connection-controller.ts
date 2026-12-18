@@ -130,6 +130,8 @@ export function useCanvasConnectionController({
     const pointerMoveFrameRef = useRef<number | null>(null);
     const latestPointerMoveRef = useRef<PointerEvent | null>(null);
     const hoveredReplaceElRef = useRef<HTMLElement | null>(null);
+    const connectionReplaceOverlayRef = useRef<HTMLDivElement | null>(null);
+    const connectionReplaceClientPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     // 按钮入口的按下被接管后，同一次操作随后的鼠标事件和 click 由它吞掉。
     const batchPressGuardRef = useRef<{ pointerId: number; timer: number | null } | null>(null);
 
@@ -141,10 +143,12 @@ export function useCanvasConnectionController({
     }, []);
 
     const updateConnectionReplaceHover = useCallback((element: HTMLElement | null, clientX = 0, clientY = 0) => {
+        connectionReplaceClientPosRef.current = { x: clientX, y: clientY };
+        const overlay = connectionReplaceOverlayRef.current;
+        if (overlay && element) {
+            overlay.style.transform = `translate3d(${clientX + 14}px, ${clientY + 14}px, 0) translateY(-50%)`;
+        }
         if (hoveredReplaceElRef.current === element) {
-            if (element) {
-                setConnectionReplaceHover((prev) => (prev ? { ...prev, clientX, clientY } : null));
-            }
             return;
         }
         if (hoveredReplaceElRef.current) {
@@ -1062,6 +1066,7 @@ export function useCanvasConnectionController({
         connectionTargetNodeId,
         connectionApproach,
         connectionReplaceHover,
+        connectionReplaceOverlayRef,
         connectingParams,
         createConnectedNode,
         getConnectionCreateDisabledReason,
