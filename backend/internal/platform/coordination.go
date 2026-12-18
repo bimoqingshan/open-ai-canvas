@@ -519,6 +519,62 @@ func (c *Coordinator) RouteBlockedUntil(ctx context.Context, key string) (time.T
 	return time.UnixMilli(value), nil
 }
 
+func (c *Coordinator) RouteBlockedUntilBatch(ctx context.Context, keys []string) (map[string]time.Time, error) {
+	result := make(map[string]time.Time, len(keys))
+	if c == nil || len(keys) == 0 {
+		return result, nil
+	}
+	unique := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, key)
+	}
+	if c.redis == nil {
+		now := time.Now()
+		c.localMu.Lock()
+		defer c.localMu.Unlock()
+		for _, key := range unique {
+			until := c.localBlocked[key]
+			if !until.After(now) {
+				delete(c.localBlocked, key)
+				continue
+			}
+			result[key] = until
+		}
+		return result, nil
+	}
+	redisKeys := make([]string, len(unique))
+	for i, key := range unique {
+		redisKeys[i] = routeHealthKey(key)
+	}
+	values, err := c.redis.MGet(ctx, redisKeys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, raw := range values {
+		if raw == nil {
+			continue
+		}
+		var millis int64
+		switch v := raw.(type) {
+		case string:
+			millis, _ = strconv.ParseInt(v, 10, 64)
+		case []byte:
+			millis, _ = strconv.ParseInt(string(v), 10, 64)
+		case int64:
+			millis = v
+		}
+		if millis > 0 {
+			result[unique[i]] = time.UnixMilli(millis)
+		}
+	}
+	return result, nil
+}
+
 func (c *Coordinator) BlockRoute(ctx context.Context, key string, until time.Time) error {
 	if c == nil {
 		return nil

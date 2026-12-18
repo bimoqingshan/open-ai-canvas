@@ -36,7 +36,7 @@ func RegisterAdminStorageRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		stats, err := svc.AdminStorageStats(user)
+		stats, err := svc.AdminStorageStatsContext(c.Request.Context(), user)
 		if err != nil {
 			failService(c, err)
 			return
@@ -59,7 +59,7 @@ func RegisterAdminStorageRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if userQuery == "" {
 			userQuery = c.Query("userId")
 		}
-		result, err := svc.AdminResourcePage(user, service.AdminResourceQuery{
+		result, err := svc.AdminResourcePageContext(c.Request.Context(), user, service.AdminResourceQuery{
 			Keyword: c.Query("keyword"), Kind: c.Query("kind"), Status: c.Query("status"),
 			Provider: c.Query("provider"), UserQuery: userQuery, Page: page, Limit: limit,
 		})

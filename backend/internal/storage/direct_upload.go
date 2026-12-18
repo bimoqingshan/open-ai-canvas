@@ -213,13 +213,12 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 	}, nil
 }
 
-func CompleteDirectS3Upload(ctx context.Context, setting Settings, objectKey string, uploadID string, expectedPartCount int, parts []DirectS3CompletedPart) (string, error) {
-	setting = NormalizeSettings(setting)
-	if uploadID == "" {
-		return "", errors.New("分片上传 ID 无效")
+func ValidateDirectS3CompleteParts(uploadID string, expectedPartCount int, parts []DirectS3CompletedPart) ([]*awss3.CompletedPart, error) {
+	if strings.TrimSpace(uploadID) == "" {
+		return nil, errors.New("分片上传 ID 无效")
 	}
 	if expectedPartCount <= 0 || len(parts) != expectedPartCount {
-		return "", fmt.Errorf("分片数量不完整：期望 %d 片，实际收到 %d 片", expectedPartCount, len(parts))
+		return nil, fmt.Errorf("分片数量不完整：期望 %d 片，实际收到 %d 片", expectedPartCount, len(parts))
 	}
 	sorted := make([]DirectS3CompletedPart, len(parts))
 	copy(sorted, parts)
@@ -227,16 +226,25 @@ func CompleteDirectS3Upload(ctx context.Context, setting Settings, objectKey str
 	completedParts := make([]*awss3.CompletedPart, len(sorted))
 	for i, part := range sorted {
 		if part.PartNumber != i+1 {
-			return "", fmt.Errorf("缺少第 %d 个分片", i+1)
+			return nil, fmt.Errorf("缺少第 %d 个分片", i+1)
 		}
 		etag := strings.TrimSpace(part.ETag)
 		if etag == "" {
-			return "", fmt.Errorf("第 %d 个分片缺少 ETag", part.PartNumber)
+			return nil, fmt.Errorf("第 %d 个分片缺少 ETag", part.PartNumber)
 		}
 		completedParts[i] = &awss3.CompletedPart{
 			PartNumber: aws.Int64(int64(part.PartNumber)),
 			ETag:       aws.String(etag),
 		}
+	}
+	return completedParts, nil
+}
+
+func CompleteDirectS3Upload(ctx context.Context, setting Settings, objectKey string, uploadID string, expectedPartCount int, parts []DirectS3CompletedPart) (string, error) {
+	setting = NormalizeSettings(setting)
+	completedParts, err := ValidateDirectS3CompleteParts(uploadID, expectedPartCount, parts)
+	if err != nil {
+		return "", err
 	}
 	client, err := NewS3Client(setting, transferTimeout(setting))
 	if err != nil {

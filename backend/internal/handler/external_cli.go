@@ -57,26 +57,30 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 	downloads := group.Group("/download")
 	downloads.GET("/cli.mjs", func(c *gin.Context) {
 		origin := requestOrigin(c)
-		c.Header("Cache-Control", "no-cache")
+		addVaryHeader(c, "Host")
+		c.Header("Cache-Control", "private, no-store")
 		c.Header("Content-Disposition", `attachment; filename="linghua.mjs"`)
 		c.Data(http.StatusOK, "text/javascript; charset=utf-8", renderExternalCLIScript(origin))
 	})
 	downloads.GET("/install.sh", func(c *gin.Context) {
 		origin := requestOrigin(c)
 		brand := externalBrandName(svc)
-		c.Header("Cache-Control", "no-cache")
+		addVaryHeader(c, "Host")
+		c.Header("Cache-Control", "private, no-store")
 		c.Data(http.StatusOK, "text/x-shellscript; charset=utf-8", []byte(renderExternalInstallSh(origin, brand)))
 	})
 	downloads.GET("/install.ps1", func(c *gin.Context) {
 		origin := requestOrigin(c)
 		brand := externalBrandName(svc)
-		c.Header("Cache-Control", "no-cache")
+		addVaryHeader(c, "Host")
+		c.Header("Cache-Control", "private, no-store")
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(renderExternalInstallPs1(origin, brand)))
 	})
 	downloads.GET("/skill.md", func(c *gin.Context) {
 		origin := requestOrigin(c)
 		brand := externalBrandName(svc)
-		c.Header("Cache-Control", "no-cache")
+		addVaryHeader(c, "Host")
+		c.Header("Cache-Control", "private, no-store")
 		if c.Query("download") == "1" {
 			c.Header("Content-Disposition", `attachment; filename="SKILL.md"`)
 		}
@@ -85,7 +89,8 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 	downloads.GET("/api.md", func(c *gin.Context) {
 		origin := requestOrigin(c)
 		brand := externalBrandName(svc)
-		c.Header("Cache-Control", "no-cache")
+		addVaryHeader(c, "Host")
+		c.Header("Cache-Control", "private, no-store")
 		c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(renderExternalAPIReference(origin, brand)))
 	})
 	downloads.GET("/skill-bundle.zip", func(c *gin.Context) {
@@ -96,7 +101,8 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failInternal(c, http.StatusInternalServerError, err)
 			return
 		}
-		c.Header("Cache-Control", "no-cache")
+		addVaryHeader(c, "Host")
+		c.Header("Cache-Control", "private, no-store")
 		c.Header("Content-Disposition", `attachment; filename="linghua-tv-skill.zip"`)
 		c.Data(http.StatusOK, "application/zip", payload)
 	})

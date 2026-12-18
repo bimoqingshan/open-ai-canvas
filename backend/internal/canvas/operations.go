@@ -58,9 +58,11 @@ func CanvasOperationsDigest(req CanvasOperationsRequest) string {
 // unrelated fields without replacing an entire node.
 func DiffCanvasDocuments(before, after map[string]any) []CanvasOperation {
 	operations := make([]CanvasOperation, 0)
-	beforeNodes := indexedCanvasObjects(before["nodes"])
-	afterNodes := indexedCanvasObjects(after["nodes"])
-	for _, node := range orderedCanvasObjects(after["nodes"]) {
+	afterNodesList := orderedCanvasObjects(after["nodes"])
+	beforeNodesList := orderedCanvasObjects(before["nodes"])
+	beforeNodes := indexCanvasObjects(beforeNodesList)
+	afterNodes := indexCanvasObjects(afterNodesList)
+	for _, node := range afterNodesList {
 		id := canvasString(node["id"])
 		previous, exists := beforeNodes[id]
 		if !exists {
@@ -72,15 +74,17 @@ func DiffCanvasDocuments(before, after map[string]any) []CanvasOperation {
 			operations = append(operations, CanvasOperation{Type: "patch_node", ID: id, Patch: patch, Before: previousValues})
 		}
 	}
-	for _, node := range orderedCanvasObjects(before["nodes"]) {
+	for _, node := range beforeNodesList {
 		id := canvasString(node["id"])
 		if _, exists := afterNodes[id]; !exists {
 			operations = append(operations, CanvasOperation{Type: "remove_node", ID: id, Expected: jsonRawValue(node)})
 		}
 	}
-	beforeEdges := indexedCanvasObjects(before["connections"])
-	afterEdges := indexedCanvasObjects(after["connections"])
-	for _, edge := range orderedCanvasObjects(after["connections"]) {
+	afterEdgesList := orderedCanvasObjects(after["connections"])
+	beforeEdgesList := orderedCanvasObjects(before["connections"])
+	beforeEdges := indexCanvasObjects(beforeEdgesList)
+	afterEdges := indexCanvasObjects(afterEdgesList)
+	for _, edge := range afterEdgesList {
 		id := canvasString(edge["id"])
 		if previous, exists := beforeEdges[id]; !exists {
 			operations = append(operations, CanvasOperation{Type: "create_connection", Connection: jsonRawValue(edge)})
@@ -88,7 +92,7 @@ func DiffCanvasDocuments(before, after map[string]any) []CanvasOperation {
 			operations = append(operations, CanvasOperation{Type: "update_connection", ID: id, Connection: jsonRawValue(edge), Expected: jsonRawValue(previous)})
 		}
 	}
-	for _, edge := range orderedCanvasObjects(before["connections"]) {
+	for _, edge := range beforeEdgesList {
 		id := canvasString(edge["id"])
 		if _, exists := afterEdges[id]; !exists {
 			operations = append(operations, CanvasOperation{Type: "remove_connection", ID: id, Expected: jsonRawValue(edge)})
@@ -103,6 +107,9 @@ func DiffCanvasDocuments(before, after map[string]any) []CanvasOperation {
 }
 
 func orderedCanvasObjects(value any) []map[string]any {
+	if direct, ok := value.([]map[string]any); ok {
+		return direct
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil
@@ -114,14 +121,44 @@ func orderedCanvasObjects(value any) []map[string]any {
 	return values
 }
 
-func indexedCanvasObjects(value any) map[string]map[string]any {
-	result := map[string]map[string]any{}
-	for _, item := range orderedCanvasObjects(value) {
+func unmarshalCanvasObjects(raw json.RawMessage) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var values []map[string]any
+	if json.Unmarshal(raw, &values) != nil {
+		return nil
+	}
+	return values
+}
+
+func indexCanvasObjects(items []map[string]any) map[string]map[string]any {
+	result := make(map[string]map[string]any, len(items))
+	for _, item := range items {
 		if id := canvasString(item["id"]); id != "" {
 			result[id] = item
 		}
 	}
 	return result
+}
+
+func indexCanvasObjectPositions(items []map[string]any) map[string]int {
+	result := make(map[string]int, len(items))
+	for i, item := range items {
+		if id := canvasString(item["id"]); id != "" {
+			result[id] = i
+		}
+	}
+	return result
+}
+
+func removeCanvasObjectPosition(positions map[string]int, removedID string, removedIndex int) {
+	delete(positions, removedID)
+	for id, idx := range positions {
+		if idx > removedIndex {
+			positions[id] = idx - 1
+		}
+	}
 }
 
 func canvasString(value any) string {
@@ -380,8 +417,28 @@ func withoutCanvasBookkeeping(object map[string]any) map[string]any {
 }
 
 func applyCanvasOperations(payload map[string]json.RawMessage, operations []CanvasOperation) error {
-	nodes := orderedCanvasObjects(rawJSON(payload["nodes"]))
-	connections := orderedCanvasObjects(rawJSON(payload["connections"]))
+	nodes := unmarshalCanvasObjects(payload["nodes"])
+	connections := unmarshalCanvasObjects(payload["connections"])
+	nodePos := indexCanvasObjectPositions(nodes)
+	connPos := indexCanvasObjectPositions(connections)
+	lookupNode := func(id string) int {
+		if id == "" {
+			return -1
+		}
+		if idx, ok := nodePos[id]; ok {
+			return idx
+		}
+		return -1
+	}
+	lookupConn := func(id string) int {
+		if id == "" {
+			return -1
+		}
+		if idx, ok := connPos[id]; ok {
+			return idx
+		}
+		return -1
+	}
 	for _, op := range operations {
 		switch op.Type {
 		case "create_node":
@@ -390,13 +447,14 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 				return fmt.Errorf("节点操作缺少有效节点")
 			}
 			id := canvasString(node["id"])
-			if index := indexOfCanvasObject(nodes, id); index >= 0 {
+			if index := lookupNode(id); index >= 0 {
 				// 同一节点已按相同内容存在（重放或另一端已提交同一结果）时幂等通过，不覆盖任何内容。
 				if canvasObjectExpectedMatches(nodes[index], op.Node) {
 					continue
 				}
 				return canvasOperationConflict("节点 %q 已存在，显式新增不能覆盖已有节点", id)
 			}
+			nodePos[id] = len(nodes)
 			nodes = append(nodes, node)
 		case "patch_node":
 			if strings.TrimSpace(op.ID) == "" {
@@ -405,7 +463,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			if len(op.Patch) == 0 || len(op.Before) == 0 {
 				return fmt.Errorf("节点补丁缺少字段基线")
 			}
-			index := indexOfCanvasObject(nodes, op.ID)
+			index := lookupNode(op.ID)
 			if index < 0 {
 				return canvasObjectMissing(op.ID)
 			}
@@ -462,7 +520,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			if len(op.Expected) == 0 {
 				return fmt.Errorf("删除节点缺少对象基线")
 			}
-			index := indexOfCanvasObject(nodes, op.ID)
+			index := lookupNode(op.ID)
 			if index < 0 {
 				continue
 			}
@@ -470,6 +528,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 				return canvasOperationConflict("节点 %q 已被其他写入修改，拒绝删除", op.ID)
 			}
 			nodes = append(nodes[:index], nodes[index+1:]...)
+			removeCanvasObjectPosition(nodePos, op.ID, index)
 			next := connections[:0]
 			for _, edge := range connections {
 				if canvasString(edge["fromNodeId"]) != op.ID && canvasString(edge["toNodeId"]) != op.ID {
@@ -477,6 +536,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 				}
 			}
 			connections = next
+			connPos = indexCanvasObjectPositions(connections)
 		case "create_connection":
 			var edge map[string]any
 			if err := json.Unmarshal(op.Connection, &edge); err != nil || canvasString(edge["id"]) == "" {
@@ -484,16 +544,17 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			}
 			fromID := canvasString(edge["fromNodeId"])
 			toID := canvasString(edge["toNodeId"])
-			if fromID == "" || toID == "" || indexOfCanvasObject(nodes, fromID) < 0 || indexOfCanvasObject(nodes, toID) < 0 {
+			if fromID == "" || toID == "" || lookupNode(fromID) < 0 || lookupNode(toID) < 0 {
 				return fmt.Errorf("连线端点节点不存在")
 			}
 			id := canvasString(edge["id"])
-			if index := indexOfCanvasObject(connections, id); index >= 0 {
+			if index := lookupConn(id); index >= 0 {
 				if canvasObjectExpectedMatches(connections[index], op.Connection) {
 					continue
 				}
 				return canvasOperationConflict("连线 %q 已存在，显式新增不能覆盖已有连线", id)
 			}
+			connPos[id] = len(connections)
 			connections = append(connections, edge)
 		case "update_connection":
 			var edge map[string]any
@@ -508,10 +569,10 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			}
 			fromID := canvasString(edge["fromNodeId"])
 			toID := canvasString(edge["toNodeId"])
-			if fromID == "" || toID == "" || indexOfCanvasObject(nodes, fromID) < 0 || indexOfCanvasObject(nodes, toID) < 0 {
+			if fromID == "" || toID == "" || lookupNode(fromID) < 0 || lookupNode(toID) < 0 {
 				return fmt.Errorf("连线端点节点不存在")
 			}
-			index := indexOfCanvasObject(connections, op.ID)
+			index := lookupConn(op.ID)
 			if index < 0 {
 				return canvasObjectMissing("连线 " + op.ID)
 			}
@@ -526,7 +587,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			if len(op.Expected) == 0 {
 				return fmt.Errorf("删除连线缺少对象基线")
 			}
-			index := indexOfCanvasObject(connections, op.ID)
+			index := lookupConn(op.ID)
 			if index < 0 {
 				continue
 			}
@@ -534,6 +595,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 				return canvasOperationConflict("连线 %q 已被其他写入修改，拒绝删除", op.ID)
 			}
 			connections = append(connections[:index], connections[index+1:]...)
+			removeCanvasObjectPosition(connPos, op.ID, index)
 		case "set_field":
 			if !allowedCanvasOperationField(op.Field) {
 				return fmt.Errorf("不支持的画布字段操作: 字段 %q", op.Field)

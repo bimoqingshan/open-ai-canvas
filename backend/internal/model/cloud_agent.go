@@ -17,16 +17,17 @@ type CloudAgentExecution struct {
 	Journal           []CloudAgentEventRecord   `gorm:"foreignKey:RunID;references:ID" json:"-"`
 	Transcript        []CloudAgentMessageRecord `gorm:"foreignKey:RunID;references:ID" json:"-"`
 	// Control fields remain writable even when the transcript cannot be decoded or saved.
-	CanvasID         string `gorm:"size:80"`
-	ActiveTaskID     string `gorm:"size:80"`
-	MediaTaskID      string `gorm:"size:80"`
-	CleanupPending   bool   `gorm:"not null;default:false;index"`
-	HistoryCompacted bool   `gorm:"not null;default:false;index"`
-	CompactedAt      *time.Time
-	FailureMessage   string `gorm:"size:1000"`
-	StateJSON        string `gorm:"type:text"`
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	CanvasID                 string `gorm:"size:80"`
+	ActiveTaskID             string `gorm:"size:80"`
+	MediaTaskID              string `gorm:"size:80"`
+	PageObservationExpiresAt *time.Time
+	CleanupPending           bool `gorm:"not null;default:false;index"`
+	HistoryCompacted         bool `gorm:"not null;default:false;index"`
+	CompactedAt              *time.Time
+	FailureMessage           string `gorm:"size:1000"`
+	StateJSON                string `gorm:"type:text"`
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
 }
 
 // CloudAgentHistoryArchive stores the cold copy of a terminal run. The payload

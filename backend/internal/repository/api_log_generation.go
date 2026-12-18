@@ -2,6 +2,7 @@ package repository
 
 import (
 	"encoding/json"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -59,28 +60,43 @@ func (r *Repository) apiCallLogResourceReferences(userIDs []string, resourceIDs 
 	} else if len(userIDs) > 1 {
 		query = query.Where("user_id IN ?", userIDs)
 	}
-	err := query.FindInBatches(&logs, 100, func(_ *gorm.DB, _ int) error {
-		for _, log := range logs {
-			var snapshot struct {
-				Version    int `json:"version"`
-				References []struct {
-					ResourceID string `json:"resourceId"`
-				} `json:"references"`
-			}
-			if len(log.GenerationContentJSON) > 256<<10 || json.Unmarshal([]byte(log.GenerationContentJSON), &snapshot) != nil || snapshot.Version != 1 {
-				continue
-			}
-			seen := map[string]bool{}
-			for _, ref := range snapshot.References {
-				if candidates[ref.ResourceID] && !seen[ref.ResourceID] {
-					result = append(result, ResourceDirectReference{Kind: APICallLogResourceReferenceKind, ID: log.ID, Title: "视频请求原始媒体", ResourceID: ref.ResourceID})
-					seen[ref.ResourceID] = true
+	for start := 0; start < len(resourceIDs); start += 25 {
+		end := min(start+25, len(resourceIDs))
+		batchIDs := resourceIDs[start:end]
+		likeQuery := query.Session(&gorm.Session{})
+		clauses := make([]string, 0, len(batchIDs))
+		args := make([]any, 0, len(batchIDs))
+		for _, id := range batchIDs {
+			clauses = append(clauses, `generation_content_json LIKE ? ESCAPE '\'`)
+			args = append(args, likeContainsPattern(id))
+		}
+		likeQuery = likeQuery.Where("("+strings.Join(clauses, " OR ")+")", args...)
+		logs = nil
+		if err := likeQuery.FindInBatches(&logs, 100, func(_ *gorm.DB, _ int) error {
+			for _, log := range logs {
+				var snapshot struct {
+					Version    int `json:"version"`
+					References []struct {
+						ResourceID string `json:"resourceId"`
+					} `json:"references"`
+				}
+				if len(log.GenerationContentJSON) > 256<<10 || json.Unmarshal([]byte(log.GenerationContentJSON), &snapshot) != nil || snapshot.Version != 1 {
+					continue
+				}
+				seen := map[string]bool{}
+				for _, ref := range snapshot.References {
+					if candidates[ref.ResourceID] && !seen[ref.ResourceID] {
+						result = append(result, ResourceDirectReference{Kind: APICallLogResourceReferenceKind, ID: log.ID, Title: "视频请求原始媒体", ResourceID: ref.ResourceID})
+						seen[ref.ResourceID] = true
+					}
 				}
 			}
+			return nil
+		}).Error; err != nil {
+			return nil, err
 		}
-		return nil
-	}).Error
-	return result, err
+	}
+	return result, nil
 }
 
 func (r *Repository) HasArkPrivateAssetResourceBinding(userID, resourceID, arkAssetID string) (bool, error) {

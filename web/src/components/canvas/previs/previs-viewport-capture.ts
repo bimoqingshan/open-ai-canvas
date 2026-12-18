@@ -44,8 +44,10 @@ export function createPrevisDepthMaterial(near: number, far: number) {
 /** 截图、录制、第二屏共用一个镜头渲染出口，不改变编辑视口尺寸或活动相机。 */
 export function createPrevisShotSurface(source: PrevisCaptureSource, options: PrevisCaptureOptions = {}) {
     const canvas = document.createElement("canvas");
+    const scratchCanvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("浏览器无法创建捕捉画布");
+    const scratchCtx = scratchCanvas.getContext("2d");
+    if (!ctx || !scratchCtx) throw new Error("浏览器无法创建捕捉画布");
     const camera = new PerspectiveCamera();
     const target = new WebGLRenderTarget(2, 2);
     // 颜色先保留 HDR 线性值，再做显示转换；数据 pass 始终写无色彩转换的独立字节目标。
@@ -55,8 +57,8 @@ export function createPrevisShotSurface(source: PrevisCaptureSource, options: Pr
     const depth = createPrevisDepthMaterial(options.depthNear ?? 0, options.depthFar ?? 30);
     const normal = new MeshNormalMaterial();
     const wire = new MeshBasicMaterial({ color: "#ffffff", wireframe: true });
-    let pixels = new Uint8Array(16);
     let image = new ImageData(2, 2);
+    let pixels = new Uint8Array(image.data.buffer);
     let disposed = false;
     // 自适应画幅取会话开始时的视口比例并冻结：录制或监看期间调整窗口不能改变输出尺寸。
     let viewportAspect: number | undefined;
@@ -76,10 +78,12 @@ export function createPrevisShotSurface(source: PrevisCaptureSource, options: Pr
             if (canvas.width !== width || canvas.height !== height) {
                 canvas.width = width;
                 canvas.height = height;
+                scratchCanvas.width = width;
+                scratchCanvas.height = height;
                 target.setSize(width, height);
                 colorTarget.setSize(width, height);
-                pixels = new Uint8Array(width * height * 4);
                 image = new ImageData(width, height);
+                pixels = new Uint8Array(image.data.buffer);
             }
             camera.position.set(...framing.position);
             camera.up.set(...framing.up);
@@ -131,17 +135,19 @@ export function createPrevisShotSurface(source: PrevisCaptureSource, options: Pr
                 gl.render(scene, camera);
                 if (!dataPass) output.render(gl, target, colorTarget, 0, false);
                 gl.readRenderTargetPixels(target, 0, 0, width, height, pixels);
+                scratchCtx.putImageData(image, 0, 0);
                 if (flatBackground !== null) {
-                    const rgb = [(flatBackground >> 16) & 255, (flatBackground >> 8) & 255, flatBackground & 255];
-                    for (let i = 0; i < pixels.length; i += 4) {
-                        const alpha = pixels[i + 3] / 255;
-                        if (alpha === 1) continue;
-                        for (let channel = 0; channel < 3; channel++) pixels[i + channel] = Math.round(pixels[i + channel] * alpha + rgb[channel] * (1 - alpha));
-                        pixels[i + 3] = 255;
-                    }
+                    ctx.fillStyle = `#${flatBackground.toString(16).padStart(6, "0")}`;
+                    ctx.fillRect(0, 0, width, height);
+                } else {
+                    ctx.clearRect(0, 0, width, height);
                 }
-                for (let y = 0; y < height; y++) image.data.set(pixels.subarray((height - y - 1) * width * 4, (height - y) * width * 4), y * width * 4);
-                ctx.putImageData(image, 0, 0);
+                // 使用 2D 画布硬件加速垂直翻转并合成纯色背景，避免逐像素 CPU 混合和逐行拷贝。
+                ctx.save();
+                ctx.translate(0, height);
+                ctx.scale(1, -1);
+                ctx.drawImage(scratchCanvas, 0, 0);
+                ctx.restore();
             } finally {
                 restoreClay?.();
                 scene.overrideMaterial = previousMaterial;

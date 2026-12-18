@@ -36,7 +36,7 @@ func (r *Repository) UpdateUserLoginTime(userID string, now time.Time) error {
 
 func (r *Repository) UserByAccount(account string) (*model.User, error) {
 	var user model.User
-	if err := r.db.Where("lower(username) = lower(?) OR lower(email) = lower(?)", account, account).First(&user).Error; err != nil {
+	if err := r.db.Where("lower(username) = lower(?) OR (email <> '' AND lower(email) = lower(?))", account, account).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil

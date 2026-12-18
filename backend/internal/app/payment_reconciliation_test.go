@@ -70,7 +70,8 @@ func TestPaymentReconciliationResumesAndCreditsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Service{repo: repository.New(db), paymentRegistry: registry, dataDir: t.TempDir()}
+	s := &Service{repo: repository.New(db), dataDir: t.TempDir()}
+	s.paymentRegistry.Store(registry)
 	ctx := context.Background()
 	first, err := s.runPaymentReconciliation(ctx, nil, order.ProviderID, date)
 	if err == nil || first == nil || first.Status != model.PaymentReconciliationFailed || first.BillImportedAt == nil || first.ErrorItems != 2 {

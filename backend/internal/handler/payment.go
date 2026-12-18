@@ -160,7 +160,13 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		c.Redirect(http.StatusFound, target)
+		trimmedTarget := strings.TrimSpace(target)
+		parsedTarget, parseErr := url.Parse(trimmedTarget)
+		if trimmedTarget == "" || strings.ContainsAny(trimmedTarget, "\r\n\x00") || parseErr != nil || (parsedTarget.Scheme != "https" && parsedTarget.Scheme != "http") || parsedTarget.Hostname() == "" || parsedTarget.User != nil {
+			fail(c, http.StatusBadGateway, errors.New("支付跳转地址无效"))
+			return
+		}
+		c.Redirect(http.StatusFound, trimmedTarget)
 	})
 	r.POST("/payments/orders/:id/checkout/refresh", func(c *gin.Context) {
 		user, err := currentUser(c, svc)

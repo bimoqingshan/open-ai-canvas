@@ -53,8 +53,12 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (!userId || adminWorkspace) return;
         let active = true;
+        let lastRefreshedAt = Date.now();
         const refresh = async () => {
             if (document.visibilityState !== "visible") return;
+            const now = Date.now();
+            if (now - lastRefreshedAt < 30_000) return;
+            lastRefreshedAt = now;
             try {
                 const { features } = await getFeatureAvailability();
                 if (active && useUserStore.getState().user?.id === userId) useUserStore.getState().setFeatures(features);

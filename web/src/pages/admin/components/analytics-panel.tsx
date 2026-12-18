@@ -45,6 +45,8 @@ export default function AnalyticsPanel({ users, channels }: Props) {
     const requestSequence = useRef(0);
     const [userOptions, setUserOptions] = useState(users);
     const [searchingUsers, setSearchingUsers] = useState(false);
+    const userSearchTimerRef = useRef<number | null>(null);
+    const userSearchAbortRef = useRef<AbortController | null>(null);
     const [modelPage, setModelPage] = useState(1);
     const [userPage, setUserPage] = useState(1);
     const [failurePage, setFailurePage] = useState(1);
@@ -108,16 +110,30 @@ export default function AnalyticsPanel({ users, channels }: Props) {
         setUserOptions(users);
     }, [users]);
 
-    const searchUsers = async (keyword: string) => {
-        setSearchingUsers(true);
-        try {
-            const result = await listAdminUsers({ keyword: keyword.trim() || undefined, page: 1, pageSize: 50 });
-            setUserOptions(result.users);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "搜索用户失败");
-        } finally {
-            setSearchingUsers(false);
-        }
+    useEffect(() => {
+        return () => {
+            if (userSearchTimerRef.current !== null) window.clearTimeout(userSearchTimerRef.current);
+            userSearchAbortRef.current?.abort();
+        };
+    }, []);
+
+    const searchUsers = (keyword: string) => {
+        if (userSearchTimerRef.current !== null) window.clearTimeout(userSearchTimerRef.current);
+        userSearchAbortRef.current?.abort();
+        userSearchTimerRef.current = window.setTimeout(async () => {
+            const controller = new AbortController();
+            userSearchAbortRef.current = controller;
+            setSearchingUsers(true);
+            try {
+                const result = await listAdminUsers({ keyword: keyword.trim() || undefined, page: 1, pageSize: 50 }, { signal: controller.signal });
+                if (!controller.signal.aborted) setUserOptions(result.users);
+            } catch (error) {
+                if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) return;
+                message.error(error instanceof Error ? error.message : "搜索用户失败");
+            } finally {
+                if (userSearchAbortRef.current === controller) setSearchingUsers(false);
+            }
+        }, 250);
     };
 
     const modelOptions = useMemo(() => {
@@ -255,7 +271,7 @@ export default function AnalyticsPanel({ users, channels }: Props) {
                             options={userOptions.map((user) => ({ label: user.displayName || user.username, value: user.id }))}
                             filterOption={false}
                             loading={searchingUsers}
-                            onSearch={(value) => void searchUsers(value)}
+                            onSearch={(value) => searchUsers(value)}
                         />
                         <FilterSelect label="模型" value={model} onChange={setModel} options={modelOptions} width={210} />
                         <FilterSelect label="渠道" value={channelId} onChange={setChannelId} options={channels.map((channel) => ({ label: channel.name, value: channel.id }))} />

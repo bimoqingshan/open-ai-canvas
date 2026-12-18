@@ -633,8 +633,8 @@ export async function logout() {
 
 export type AdminListParams = { keyword?: string; status?: string; role?: string; group?: string; page?: number; pageSize?: number };
 
-export function listAdminUsers(params: AdminListParams = {}) {
-    return http.get<{ users: AdminUser[]; total: number; page: number; pageSize: number }>("/admin/users", { params });
+export function listAdminUsers(params: AdminListParams = {}, options?: { signal?: AbortSignal }) {
+    return http.get<{ users: AdminUser[]; total: number; page: number; pageSize: number }>("/admin/users", { params, signal: options?.signal });
 }
 
 export function createAdminUser(input: { username: string; displayName: string; email?: string; password: string; role: LocalUser["role"]; status: LocalUser["status"]; userGroup?: string }) {

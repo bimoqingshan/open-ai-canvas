@@ -31,11 +31,12 @@ func (s *Service) AdminAPICallLogsContext(ctx context.Context, actor *model.User
 		return nil, BadAuthRequest("请求明细类型无效")
 	}
 	filter := normalizeAnalyticsFilter(query.AnalyticsQuery)
-	logs, total, err := s.repo.WithContext(ctx).QueryAPICallLogs(repository.APICallLogFilter{AnalyticsFilter: filter, RecordType: query.RecordType, Keyword: query.Keyword, Status: query.Status, Page: query.Page, Limit: query.Limit})
+	repo := s.repo.WithContext(ctx)
+	logs, total, err := repo.QueryAPICallLogs(repository.APICallLogFilter{AnalyticsFilter: filter, RecordType: query.RecordType, Keyword: query.Keyword, Status: query.Status, Page: query.Page, Limit: query.Limit})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.decorateAPICallLogs(logs); err != nil {
+	if err := s.decorateAPICallLogsWithRepo(repo, logs); err != nil {
 		return nil, err
 	}
 	for index := range logs {
@@ -54,7 +55,11 @@ func (s *Service) AdminAPICallLogsContext(ctx context.Context, actor *model.User
 }
 
 func (s *Service) decorateAPICallLogs(logs []model.ApiCallLog) error {
-	if err := s.decorateAPICallLogSummaries(logs); err != nil {
+	return s.decorateAPICallLogsWithRepo(s.repo, logs)
+}
+
+func (s *Service) decorateAPICallLogsWithRepo(repo *repository.Repository, logs []model.ApiCallLog) error {
+	if err := s.decorateAPICallLogSummariesWithRepo(repo, logs); err != nil {
 		return err
 	}
 	logsByTask := make(map[string][]int)
@@ -63,7 +68,7 @@ func (s *Service) decorateAPICallLogs(logs []model.ApiCallLog) error {
 			logsByTask[log.TaskID] = append(logsByTask[log.TaskID], index)
 		}
 	}
-	tasks, err := s.repo.APICallLogTasks(slices.Collect(maps.Keys(logsByTask)))
+	tasks, err := repo.APICallLogTasks(slices.Collect(maps.Keys(logsByTask)))
 	if err != nil {
 		return err
 	}
@@ -90,7 +95,7 @@ func (s *Service) decorateAPICallLogs(logs []model.ApiCallLog) error {
 			}
 		}
 	}
-	resources, err := s.repo.ResourcesByIDs(slices.Collect(maps.Keys(logsByResource)))
+	resources, err := repo.ResourcesByIDs(slices.Collect(maps.Keys(logsByResource)))
 	if err != nil {
 		return err
 	}
@@ -109,8 +114,12 @@ func (s *Service) decorateAPICallLogs(logs []model.ApiCallLog) error {
 }
 
 func (s *Service) decorateAPICallLogSummaries(logs []model.ApiCallLog) error {
+	return s.decorateAPICallLogSummariesWithRepo(s.repo, logs)
+}
+
+func (s *Service) decorateAPICallLogSummariesWithRepo(repo *repository.Repository, logs []model.ApiCallLog) error {
 	// 历史日志允许读取逻辑删除渠道的名称，但不读取或返回渠道密钥。
-	channels, err := s.repo.HistoricalSystemChannelReferences()
+	channels, err := repo.HistoricalSystemChannelReferences()
 	if err != nil {
 		return err
 	}
@@ -128,7 +137,7 @@ func (s *Service) decorateAPICallLogSummaries(logs []model.ApiCallLog) error {
 			}
 		}
 	}
-	users, err := s.repo.AnalyticsUsersByIDs(userIDs)
+	users, err := repo.AnalyticsUsersByIDs(userIDs)
 	if err != nil {
 		return err
 	}
@@ -146,7 +155,7 @@ func (s *Service) decorateAPICallLogSummaries(logs []model.ApiCallLog) error {
 			}
 		}
 	}
-	billingOrderByID, err := s.repo.BillingOrdersByIDs(billingOrderIDs)
+	billingOrderByID, err := repo.BillingOrdersByIDs(billingOrderIDs)
 	if err != nil {
 		return err
 	}
@@ -258,6 +267,10 @@ func (s *Service) AdminAPICallLog(actor *model.User, id string) (*model.ApiCallL
 }
 
 func (s *Service) AdminAPICallLogsCSV(actor *model.User, query APICallLogQuery) ([]byte, error) {
+	return s.AdminAPICallLogsCSVContext(context.Background(), actor, query)
+}
+
+func (s *Service) AdminAPICallLogsCSVContext(ctx context.Context, actor *model.User, query APICallLogQuery) ([]byte, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -272,11 +285,12 @@ func (s *Service) AdminAPICallLogsCSV(actor *model.User, query APICallLogQuery) 
 	if len(ids) > 200 {
 		return nil, BadAuthRequest("单次最多导出 200 条已选请求明细")
 	}
-	logs, err := s.repo.ExportAPICallLogs(repository.APICallLogFilter{AnalyticsFilter: filter, RecordType: query.RecordType, Keyword: query.Keyword, Status: query.Status, IDs: ids}, 10_000)
+	repo := s.repo.WithContext(ctx)
+	logs, err := repo.ExportAPICallLogs(repository.APICallLogFilter{AnalyticsFilter: filter, RecordType: query.RecordType, Keyword: query.Keyword, Status: query.Status, IDs: ids}, 10_000)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.decorateAPICallLogSummaries(logs); err != nil {
+	if err := s.decorateAPICallLogSummariesWithRepo(repo, logs); err != nil {
 		return nil, err
 	}
 	var buffer bytes.Buffer

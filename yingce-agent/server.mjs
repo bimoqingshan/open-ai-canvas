@@ -403,7 +403,26 @@ export async function createAgentServer(options = {}) {
         heartbeatTimer.unref?.();
         // Forward stderr via a data listener rather than pipe() so >10 concurrent sessions
         // do not attach listeners to process.stderr and trigger MaxListenersExceededWarning.
-        onStderrData = chunk => { process.stderr.write(chunk); };
+        const maxStderrBytes = 2 * 1024 * 1024;
+        let stderrBytes = 0;
+        let stderrTruncated = false;
+        onStderrData = chunk => {
+          if (stderrTruncated) return;
+          const remaining = maxStderrBytes - stderrBytes;
+          if (remaining <= 0) {
+            stderrTruncated = true;
+            return;
+          }
+          if (chunk.length > remaining) {
+            process.stderr.write(chunk.subarray(0, remaining));
+            process.stderr.write("\n[yingce-agent] stderr truncated after 2 MiB\n");
+            stderrBytes = maxStderrBytes;
+            stderrTruncated = true;
+            return;
+          }
+          stderrBytes += chunk.length;
+          process.stderr.write(chunk);
+        };
         child.stderr.on("data", onStderrData);
         const payload = body;
         body = null;
@@ -468,6 +487,9 @@ export async function createAgentServer(options = {}) {
       if (request.method === "PUT" && request.url === "/v1/limit") {
         if (sendContinue && !response.destroyed) response.writeContinue();
         const body = JSON.parse((await readBody(request, 1024, bodyTimeout, controller.signal)).toString("utf8"));
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new AdmissionError(400, "request body must be a JSON object");
+        }
         const next = positiveInt(body.maxSessions, 0, 64);
         if (!next) throw new AdmissionError(400, "maxSessions must be an integer from 1 to 64");
         gate.setLimit(Math.min(next, sessionCap));
@@ -477,6 +499,13 @@ export async function createAgentServer(options = {}) {
         return;
       }
       if (request.method !== "POST" || request.url !== "/v1/runs") throw new AdmissionError(404, "not found");
+      const rawContentLength = request.headers["content-length"];
+      if (rawContentLength !== undefined) {
+        const parsedLength = Number(rawContentLength);
+        if (!Number.isFinite(parsedLength) || parsedLength < 0 || parsedLength > 32 * 1024 * 1024) {
+          throw new AdmissionError(413, "request body exceeded limit");
+        }
+      }
       // 仅在获取并发槽位后再响应 100 Continue 接收大请求体，避免排队期间接收缓冲打满触发 uv_read_stop 掩盖客户端断连。
       release = await gate.acquire(controller.signal);
       if (sendContinue && !response.destroyed) response.writeContinue();
@@ -514,6 +543,16 @@ export async function createAgentServer(options = {}) {
     gate.close();
     directories.close();
     const serverClosed = new Promise(resolve => server.close(resolve));
+    if (cleanups.size > 0) {
+      const drainWindowMs = Math.min(Math.max(killGrace * 2, 100), 5000);
+      await Promise.race([
+        Promise.allSettled([...cleanups]),
+        new Promise(resolve => {
+          const timer = setTimeout(resolve, drainWindowMs);
+          timer.unref?.();
+        }),
+      ]);
+    }
     for (const controller of requests) controller.abort();
     server.closeAllConnections();
     await Promise.allSettled([...cleanups]);
@@ -529,9 +568,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(`YINGCE_AGENT_READY ${service.server.address().port}`);
     });
     for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => {
-      service.close().then(() => { process.exitCode = 0; }, error => {
+      service.close().then(() => { process.exit(0); }, error => {
         console.error("Agent shutdown failed", error);
-        process.exitCode = 1;
+        process.exit(1);
       });
     });
   } catch (error) {

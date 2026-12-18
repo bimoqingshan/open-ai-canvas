@@ -32,6 +32,7 @@ func (s *Service) ensureFailedProviderAttemptLogged(task model.Task, taskErr err
 	metadata := providerAnalyticsContext{
 		UserID:            task.UserID,
 		TaskID:            task.ID,
+		LeaseOwner:        task.LeaseOwner,
 		TraceID:           task.TraceID,
 		RequestID:         task.RequestID,
 		BillingOrderID:    task.BillingOrderID,
@@ -102,7 +103,7 @@ func (s *Service) ensureFailedProviderAttemptLogged(task model.Task, taskErr err
 			callLog.GenerationContentJSON = encodeGenerationSnapshot(s.generationSnapshot(task.UserID, newID(), input))
 		}
 	}
-	if err := s.LogAPICall(callLog); err != nil {
+	if err := s.logAPICallWithLeaseOwner(callLog, metadata.LeaseOwner); err != nil {
 		log.Printf("provider attempt log write failed: task_id=%s error=%v", task.ID, err)
 	}
 }

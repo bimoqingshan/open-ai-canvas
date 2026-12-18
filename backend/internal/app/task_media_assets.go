@@ -102,20 +102,54 @@ func (s *Service) registerRecoveredMediaAssets(task model.Task) error {
 	if err != nil {
 		return err
 	}
-	for index, item := range checkpoint.Items {
-		registered := false
-		for _, representation := range representations {
-			if representation.ResourceID == item.ResourceID && representation.AssetVersionID != "" {
-				registered = true
-				break
-			}
+	registeredResources := make(map[string]struct{}, len(representations))
+	for _, representation := range representations {
+		if representation.AssetVersionID != "" {
+			registeredResources[representation.ResourceID] = struct{}{}
 		}
-		if registered {
+	}
+	pendingResourceIDs := make([]string, 0, len(checkpoint.Items))
+	pendingAssetIDs := make([]string, 0, len(checkpoint.Items))
+	for index, item := range checkpoint.Items {
+		if _, registered := registeredResources[item.ResourceID]; registered {
 			continue
 		}
-		resource, err := s.repo.ResourceForUser(task.UserID, item.ResourceID)
-		if err != nil {
-			return err
+		pendingResourceIDs = append(pendingResourceIDs, item.ResourceID)
+		pendingAssetIDs = append(pendingAssetIDs, generationMediaAssetID(task.ID, index))
+	}
+	if len(pendingResourceIDs) == 0 {
+		return nil
+	}
+	resourcesList, err := s.repo.ResourcesForUserIDs(task.UserID, pendingResourceIDs)
+	if err != nil {
+		return err
+	}
+	resourceByID := make(map[string]model.Resource, len(resourcesList))
+	for _, res := range resourcesList {
+		resourceByID[res.ID] = res
+	}
+	existingAssetsList, err := s.repo.AssetsForUserIDs(task.UserID, pendingAssetIDs)
+	if err != nil {
+		return err
+	}
+	existingAssetIDs := make(map[string]struct{}, len(existingAssetsList))
+	for _, a := range existingAssetsList {
+		existingAssetIDs[a.ID] = struct{}{}
+	}
+	usage, err := s.cachedStructuredStorageUsage(s.repo, task.UserID, 0, policy.Resource)
+	if err != nil {
+		return err
+	}
+	var addedCount int64
+	var addedBytes int64
+	upsertedAny := false
+	for index, item := range checkpoint.Items {
+		if _, registered := registeredResources[item.ResourceID]; registered {
+			continue
+		}
+		resource, ok := resourceByID[item.ResourceID]
+		if !ok {
+			return gorm.ErrRecordNotFound
 		}
 		if resource.Status != model.ResourceStatusReady {
 			return errors.New("作品文件尚未保存完成")
@@ -123,10 +157,8 @@ func (s *Service) registerRecoveredMediaAssets(task model.Task) error {
 		effectKey := fmt.Sprintf("materialize:%s:%d", task.ID, index)
 		assetID := generationMediaAssetID(task.ID, index)
 		// Preserve existing user edits on replay; the deterministic key is unique.
-		if _, err := s.repo.AssetForUser(task.UserID, assetID); err == nil {
+		if _, exists := existingAssetIDs[assetID]; exists {
 			continue
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
 		}
 		now := time.Now()
 		url := resourceFileURL(resource.ID)
@@ -145,23 +177,27 @@ func (s *Service) registerRecoveredMediaAssets(task model.Task) error {
 		if err != nil {
 			return err
 		}
-		usage, err := s.repo.UserStorageUsage(task.UserID)
-		if err != nil {
-			return err
-		}
-		if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(payload)), policy.Resource); err != nil {
+		projectedUsage := usage
+		projectedUsage.AssetCount += addedCount
+		projectedUsage.AssetBytes += addedBytes
+		if err := validateStructuredStorageQuotaWithPolicy(projectedUsage, "asset", true, int64(len(payload)), policy.Resource); err != nil {
 			return err
 		}
 		asset := &model.Asset{ID: assetID, UserID: task.UserID, Kind: checkpoint.Mode, Category: model.AssetCategoryMaterial, Status: model.AssetVersionStatusConfirmed, Title: title, PayloadJSON: string(payload), CreatedAt: now, UpdatedAt: now}
 		if err := s.repo.UpsertAsset(asset); err != nil {
 			return err
 		}
-		s.storageUsageCache.invalidate(task.UserID)
+		upsertedAny = true
+		addedCount++
+		addedBytes += int64(len(payload))
 		if projectID != "" {
 			if err := s.linkAssetToProject(asset, projectID, now); err != nil {
 				return err
 			}
 		}
+	}
+	if upsertedAny {
+		s.storageUsageCache.invalidate(task.UserID)
 	}
 	return nil
 }

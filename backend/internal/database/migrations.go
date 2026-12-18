@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 138
+const CurrentSchemaVersion int64 = 140
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -597,6 +597,8 @@ var upstreamSchemaMigrations = []migration{
 	{version: 136, name: "index_hygiene_and_hot_queries", checksum: "sha256:index-hygiene-hot-queries-v136-20261217", apply: migrateIndexHygieneInTx, applyPreTx: migrateIndexHygieneConcurrent},
 	{version: 137, name: "hot_polling_and_streaming_indexes", checksum: "sha256:hot-polling-and-streaming-indexes-v137-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateHotPollingIndexesConcurrent},
 	{version: 138, name: "payment_order_and_resource_provider_indexes", checksum: "sha256:payment-order-resource-provider-indexes-v138-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migratePaymentAndResourceIndexesConcurrent},
+	{version: 139, name: "cloud_agent_page_observation_expiry", checksum: "sha256:cloud-agent-page-observation-expiry-v139-20261218", apply: migrateV139CloudAgentPageObservationInTx},
+	{version: 140, name: "query_performance_indexes", checksum: "sha256:query-performance-indexes-v140-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV140IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -659,6 +661,37 @@ func migratePaymentAndResourceIndexesConcurrent(db *gorm.DB) error {
 	}
 	if hasAllColumns(db, &model.Resource{}, "provider") {
 		specs = append(specs, concurrentIndexSpec{&model.Resource{}, "idx_resources_provider", "ON resources (provider)"})
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, specs)
+}
+
+func migrateV139CloudAgentPageObservationInTx(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable(&model.CloudAgentExecution{}) {
+		return nil
+	}
+	if !tx.Migrator().HasColumn(&model.CloudAgentExecution{}, "PageObservationExpiresAt") {
+		if err := tx.Migrator().AddColumn(&model.CloudAgentExecution{}, "PageObservationExpiresAt"); err != nil {
+			return err
+		}
+	}
+	return tx.Exec(`UPDATE cloud_agent_executions
+		SET page_observation_expires_at = updated_at
+		WHERE status = 'waiting_user' AND page_observation_expires_at IS NULL AND state_json LIKE '%pendingPageObservation%'`).Error
+}
+
+func migrateV140IndexesConcurrent(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.User{}, "username") {
+		specs = append(specs, concurrentIndexSpec{&model.User{}, "idx_users_username_lower", "ON users (lower(username))"})
+	}
+	if hasAllColumns(db, &model.CloudAgentExecution{}, "status", "page_observation_expires_at") {
+		specs = append(specs, concurrentIndexSpec{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_page_obs", "ON cloud_agent_executions (page_observation_expires_at) WHERE status = 'waiting_user' AND page_observation_expires_at IS NOT NULL"})
+	}
+	if hasAllColumns(db, &model.UserSkillState{}, "skill_id", "added") {
+		specs = append(specs, concurrentIndexSpec{&model.UserSkillState{}, "idx_user_skill_states_skill_added", "ON user_skill_states (skill_id, added)"})
 	}
 	if len(specs) == 0 {
 		return nil

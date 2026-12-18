@@ -61,7 +61,8 @@ func (r *Repository) DiscoverCanvasesPage(page int, pageSize int, filter Discove
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	err := query.Order(discoverOrderClause(filter.Sort, publishedOnly)).
+	err := query.Omit("SnapshotPayloadJSON", "SnapshotResourceIDsJSON").
+		Order(discoverOrderClause(filter.Sort, publishedOnly)).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&items).Error
@@ -78,6 +79,14 @@ func (r *Repository) DiscoverCanvasCategories(publishedOnly bool) ([]UserAssetFa
 func (r *Repository) DiscoverCanvasByID(id string) (*model.DiscoverCanvas, error) {
 	var item model.DiscoverCanvas
 	if err := r.db.Where("id = ? AND deleted_at IS NULL", strings.TrimSpace(id)).First(&item).Error; err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (r *Repository) DiscoverCanvasResourceManifest(id string) (*model.DiscoverCanvas, error) {
+	var item model.DiscoverCanvas
+	if err := r.db.Omit("SnapshotPayloadJSON").Where("id = ? AND deleted_at IS NULL", strings.TrimSpace(id)).First(&item).Error; err != nil {
 		return nil, err
 	}
 	return &item, nil
@@ -139,21 +148,24 @@ func (r *Repository) ToggleDiscoverCanvasLike(discoverID string, userID string, 
 	var likeCount int64
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var item model.DiscoverCanvas
-		if err := tx.Where("id = ? AND status = ? AND deleted_at IS NULL", discoverID, model.DiscoverCanvasStatusPublished).First(&item).Error; err != nil {
+		if err := tx.Select("id").Where("id = ? AND status = ? AND deleted_at IS NULL", discoverID, model.DiscoverCanvasStatusPublished).First(&item).Error; err != nil {
 			return err
 		}
 		var existing model.DiscoverCanvasLike
 		findErr := tx.Where("discover_id = ? AND user_id = ?", discoverID, userID).First(&existing).Error
 		switch {
 		case findErr == nil:
-			if err := tx.Delete(&existing).Error; err != nil {
-				return err
+			del := tx.Where("discover_id = ? AND user_id = ?", discoverID, userID).Delete(&model.DiscoverCanvasLike{})
+			if del.Error != nil {
+				return del.Error
 			}
 			liked = false
-			if err := tx.Model(&model.DiscoverCanvas{}).
-				Where("id = ?", discoverID).
-				UpdateColumn("like_count", gorm.Expr("CASE WHEN like_count > 0 THEN like_count - 1 ELSE 0 END")).Error; err != nil {
-				return err
+			if del.RowsAffected > 0 {
+				if err := tx.Model(&model.DiscoverCanvas{}).
+					Where("id = ?", discoverID).
+					UpdateColumn("like_count", gorm.Expr("CASE WHEN like_count > 0 THEN like_count - 1 ELSE 0 END")).Error; err != nil {
+					return err
+				}
 			}
 		case errors.Is(findErr, gorm.ErrRecordNotFound):
 			like := &model.DiscoverCanvasLike{

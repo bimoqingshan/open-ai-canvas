@@ -149,12 +149,15 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 		return
 	}
 	if allowBinary && (strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/") || mediaType == "application/octet-stream") {
-		body, err := readLimitedRelayBody(resp.Body, responseLimit)
-		if err != nil {
+		if resp.ContentLength > responseLimit {
 			fail(c, http.StatusBadGateway, errors.New(userFacingRelayError(svc, errors.New("自定义渠道上游返回了过大的媒体文件"))))
 			return
 		}
-		c.Data(resp.StatusCode, mediaType, body)
+		c.Header("Content-Type", mediaType)
+		c.Status(resp.StatusCode)
+		if _, err := io.Copy(c.Writer, io.LimitReader(resp.Body, responseLimit)); err != nil {
+			_ = err
+		}
 		return
 	}
 	if mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {

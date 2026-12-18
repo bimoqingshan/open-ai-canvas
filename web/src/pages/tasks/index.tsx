@@ -13,7 +13,7 @@ import { currentLocale, translate } from "@/i18n";
 
 import { MediaPreview } from "@/components/media-preview";
 import { PageHeader, PaginationBar, WorkspacePage } from "@/components/layout/workspace-page";
-import { WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
+import { WorkspaceErrorState, WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
 import { CONTENT_MODERATION_ERROR_CODE, isContentModerationError } from "@/lib/generation-error";
 import { formatTaskKind, operationOptions } from "@/lib/generation-task-display";
 import { buildVideoOperationPrompt } from "@/lib/prompts";
@@ -89,6 +89,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     const { view: viewPreferenceKey, group: groupPreferenceKey } = preferenceKeys();
     const [domainProjects, setDomainProjects] = useState<ProjectSummary[]>([]);
     const [loading, setLoading] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [actingId, setActingId] = useState("");
     const [createOpen, setCreateOpen] = useState(false);
     const [creating, setCreating] = useState(false);
@@ -115,6 +116,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     const [tasks, setTasks] = useState<GenerationTask[]>([]);
     const syncedCanvasTaskIdsRef = useRef(new Set<string>());
     const tasksRef = useRef<GenerationTask[]>([]);
+    const tasksInFlightRef = useRef(false);
+    const detailAbortRef = useRef<AbortController | null>(null);
     const canvasById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
     const domainProjectNameById = useMemo(() => new Map(domainProjects.map((item) => [item.project.id, item.project.name])), [domainProjects]);
     const projectOptions = useMemo(
@@ -260,16 +263,22 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
 
     const loadTasks = useCallback(
         async (showLoading = false) => {
+            if (tasksInFlightRef.current) return undefined;
+            tasksInFlightRef.current = true;
             if (showLoading) setLoading(true);
             try {
-                const next = await listGenerationTasks();
+                const next = await listGenerationTasks(200);
+                setLoadError(null);
                 setTasks((current) => reconcileTaskSummaries(current, next));
                 void syncCompletedCanvasTasks(next);
                 return next;
             } catch (error) {
-                if (showLoading) message.error(error instanceof Error ? error.message : t("library.tasks.page.loadFailed"));
+                const msg = error instanceof Error ? error.message : t("library.tasks.page.loadFailed");
+                setLoadError(msg);
+                if (showLoading) message.error(msg);
                 return undefined;
             } finally {
+                tasksInFlightRef.current = false;
                 if (showLoading) setLoading(false);
             }
         },
@@ -278,23 +287,32 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
 
     const openTaskDetail = useCallback(
         async (task: GenerationTask) => {
+            detailAbortRef.current?.abort();
+            const controller = new AbortController();
+            detailAbortRef.current = controller;
             setDetailTask(task);
             setTaskLogs([]);
             setDetailLoading(true);
             setLogsLoading(true);
             try {
-                const [detail, logs] = await Promise.all([queryGenerationTask(task.id), listTaskLogs(task.id)]);
+                const [detail, logs] = await Promise.all([queryGenerationTask(task.id, { signal: controller.signal }), listTaskLogs(task.id, { signal: controller.signal })]);
+                if (controller.signal.aborted) return;
                 setDetailTask(detail);
                 setTaskLogs(logs);
             } catch (error) {
+                if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) return;
                 message.error(error instanceof Error ? error.message : t("library.tasks.page.detailLoadFailed"));
             } finally {
-                setDetailLoading(false);
-                setLogsLoading(false);
+                if (detailAbortRef.current === controller) {
+                    setDetailLoading(false);
+                    setLogsLoading(false);
+                }
             }
         },
         [message, t],
     );
+
+    useEffect(() => () => detailAbortRef.current?.abort(), []);
 
     useEffect(() => {
         tasksRef.current = tasks;
@@ -522,6 +540,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                 <div className="collection-content task-center-content">
                     {loading && !tasks.length ? (
                         <TaskCenterSkeleton viewMode={viewMode} label={t("library.tasks.page.loading")} />
+                    ) : loadError && !tasks.length ? (
+                        <WorkspaceErrorState compact description={loadError} onRetry={() => void loadTasks(true)} />
                     ) : visibleTasks.length ? (
                         viewMode === "grid" ? (
                             <div className="task-center-grid">{visibleTasks.map(renderTaskGridCard)}</div>
@@ -590,7 +610,10 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                 canvasName={detailContext ? (detailContext.projectName ? `${detailContext.canvasName} · ${detailContext.projectName}` : detailContext.canvasName) : ""}
                 modelName={detailTask ? formatModelName(effectiveConfig, detailTask) : ""}
                 creditsEnabled={creditsEnabled}
-                onClose={() => setDetailTask(null)}
+                onClose={() => {
+                    detailAbortRef.current?.abort();
+                    setDetailTask(null);
+                }}
                 onRetry={(task) => void runAction(task.id)}
                 onQueryProvider={(task) => void queryProviderTask(task)}
                 onExportDiagnostics={(task) => navigate(`/settings?section=diagnostics&taskId=${encodeURIComponent(task.id)}${task.projectId ? `&projectId=${encodeURIComponent(task.projectId)}` : ""}`)}

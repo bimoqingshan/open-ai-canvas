@@ -16,6 +16,8 @@ import { rebaseCanvasProjects, type CanvasStorageDocument } from "@/lib/canvas/c
 import { useCanvasHistoryStore } from "@/stores/canvas/use-canvas-history-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { createModelChannel, defaultConfig } from "@/stores/use-config-store";
+import { bootstrapAppearance } from "@/services/appearance-bootstrap";
+import { DEFAULT_PUBLIC_APPEARANCE, useAppearanceStore } from "@/stores/use-appearance-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 const originalFetch = globalThis.fetch;
@@ -373,5 +375,23 @@ describe("Wave 3 frontend audit regressions", () => {
         expect(result.document.storageRevision).toBe(6);
         expect(result.document.state.projects[0]?.nodes.map((n) => n.id)).toEqual(["n2"]);
         expect(result.document.tombstones.nodes.p1?.n1).toBe(6);
+    });
+});
+
+describe("Wave 4 frontend audit regressions", () => {
+    test("bootstrapAppearance preserves existing store appearance when fetch fails", async () => {
+        const previous = useAppearanceStore.getState().appearance;
+        useAppearanceStore.setState({
+            appearance: { ...DEFAULT_PUBLIC_APPEARANCE, brandName: "Custom Brand", brandSlug: "custom-brand" },
+        });
+        try {
+            const result = await bootstrapAppearance(async () => {
+                throw new Error("network unavailable");
+            });
+            expect(result.brandName).toBe("Custom Brand");
+            expect(useAppearanceStore.getState().appearance.brandName).toBe("Custom Brand");
+        } finally {
+            useAppearanceStore.setState({ appearance: previous });
+        }
     });
 });

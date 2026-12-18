@@ -21,7 +21,11 @@ const eagleDefaultBaseURL = "http://127.0.0.1:41595"
 var eagleHTTPClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &http.Client{Timeout: 2 * time.Minute, Transport: transport}
+	return &http.Client{
+		Timeout:       2 * time.Minute,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }()
 
 type EagleFolder struct {

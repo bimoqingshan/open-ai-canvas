@@ -439,8 +439,21 @@ func (r *Repository) ActiveCloudAgentHeadersAfter(after string, limit int) ([]mo
 		limit = 50
 	}
 	err := r.db.Select("id", "user_id", "status", "revision", "media_task_id", "cleanup_pending", "updated_at").
-		Where("(status IN ('running', 'queued', 'waiting_user') OR cleanup_pending = true) AND id > ?", after).
+		Where("(status IN ('running', 'queued') OR cleanup_pending = true) AND id > ?", after).
 		Order("id").Limit(limit).Find(&runs).Error
+	return runs, err
+}
+
+// ExpiredPageObservationCloudAgentHeaders lists waiting_user runs whose browser
+// observation deadline has elapsed, avoiding periodic N+1 scans of idle chats.
+func (r *Repository) ExpiredPageObservationCloudAgentHeaders(now time.Time, limit int) ([]model.CloudAgentExecution, error) {
+	var runs []model.CloudAgentExecution
+	if limit < 1 || limit > 100 {
+		limit = 50
+	}
+	err := r.db.Select("id", "user_id", "status", "revision", "media_task_id", "cleanup_pending", "updated_at").
+		Where("status = ? AND page_observation_expires_at IS NOT NULL AND page_observation_expires_at <= ?", "waiting_user", now).
+		Order("page_observation_expires_at ASC, id ASC").Limit(limit).Find(&runs).Error
 	return runs, err
 }
 

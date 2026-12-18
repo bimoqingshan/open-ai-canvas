@@ -81,7 +81,7 @@ func (s *Service) updateWorkflowProviderState(ctx context.Context, requestID str
 	if !ok || metadata.TaskID == "" {
 		return nil
 	}
-	applied, err := s.repo.UpdateTaskProviderStateIfRunning(metadata.TaskID, "", requestID, stage, nextPollAt)
+	applied, err := s.repo.UpdateTaskProviderStateIfRunning(metadata.TaskID, metadata.LeaseOwner, requestID, stage, nextPollAt)
 	if err != nil {
 		return err
 	}
@@ -206,6 +206,9 @@ func (s *Service) runRunningHubWorkflow(ctx context.Context, input canvasGenerat
 		return nil, errors.New("RunningHub 未返回 taskId")
 	}
 	if err := s.recordWorkflowProviderRequest(ctx, taskID, "submitted", nil); err != nil {
+		if errors.Is(err, repository.ErrTaskStateConflict) {
+			return nil, err
+		}
 		// 上游已经接受请求；继续轮询可在后续状态写入恢复后保住结果和 taskId。
 		metadata, _ := ctx.Value(providerAnalyticsKey{}).(providerAnalyticsContext)
 		_ = s.log(metadata.UserID, metadata.TaskID, "error", "RunningHub 请求状态保存失败", taskID+"："+err.Error())

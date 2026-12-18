@@ -535,12 +535,12 @@ func (r *Repository) filteredAPICallLogQuery(filter APICallLogFilter) *gorm.DB {
 		query = visibleAPICallLogQuery(query).Where("COALESCE(api_call_logs.request_kind, '') NOT IN ?", []string{"download", "upload", "local_save", "local_fallback", "offload", "register"})
 	}
 	if value := strings.TrimSpace(filter.Keyword); value != "" {
-		pattern := "%" + strings.ToLower(value) + "%"
+		pattern := likeContainsPattern(strings.ToLower(value))
 		query = query.
 			Joins("LEFT JOIN users ON users.id = api_call_logs.user_id").
 			Joins("LEFT JOIN model_channels ON model_channels.id = api_call_logs.channel_id").
 			Where(
-				"lower(api_call_logs.user_id) LIKE ? OR lower(users.username) LIKE ? OR lower(users.display_name) LIKE ? OR lower(api_call_logs.channel_id) LIKE ? OR lower(model_channels.name) LIKE ? OR lower(api_call_logs.model) LIKE ? OR lower(api_call_logs.path) LIKE ? OR lower(api_call_logs.provider_request_id) LIKE ? OR lower(api_call_logs.error_code) LIKE ? OR lower(api_call_logs.error) LIKE ?",
+				`lower(api_call_logs.user_id) LIKE ? ESCAPE '\' OR lower(users.username) LIKE ? ESCAPE '\' OR lower(users.display_name) LIKE ? ESCAPE '\' OR lower(api_call_logs.channel_id) LIKE ? ESCAPE '\' OR lower(model_channels.name) LIKE ? ESCAPE '\' OR lower(api_call_logs.model) LIKE ? ESCAPE '\' OR lower(api_call_logs.path) LIKE ? ESCAPE '\' OR lower(api_call_logs.provider_request_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.error_code) LIKE ? ESCAPE '\' OR lower(api_call_logs.error) LIKE ? ESCAPE '\'`,
 				pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
 			)
 	}
@@ -550,13 +550,41 @@ func (r *Repository) filteredAPICallLogQuery(filter APICallLogFilter) *gorm.DB {
 	return query
 }
 
+func uniqueNonEmptyIDs(ids []string) []string {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	return unique
+}
+
 func (r *Repository) APICallLogTasks(ids []string) ([]model.Task, error) {
 	if len(ids) == 0 {
 		return []model.Task{}, nil
 	}
-	var tasks []model.Task
-	err := r.db.Select("id", "user_id", "type", "status", "result_json", "media_stage").Where("id IN ?", ids).Find(&tasks).Error
-	return tasks, err
+	unique := uniqueNonEmptyIDs(ids)
+	if len(unique) == 0 {
+		return []model.Task{}, nil
+	}
+	const chunkSize = 500
+	tasks := make([]model.Task, 0, len(unique))
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		var chunk []model.Task
+		if err := r.db.Select("id", "user_id", "type", "status", "result_json", "media_stage").Where("id IN ?", unique[start:end]).Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, chunk...)
+	}
+	return tasks, nil
 }
 
 func (r *Repository) LatestProviderRequestIDForTask(taskID string) (string, error) {
@@ -573,26 +601,31 @@ func (r *Repository) LatestProviderRequestIDForTask(taskID string) (string, erro
 // hydrates IDs recorded in API logs so the UI can hide cancellation after the
 // upstream request has been accepted even when the task row was not updated yet.
 func (r *Repository) LatestProviderRequestIDsForTasks(taskIDs []string) (map[string]string, error) {
-	result := make(map[string]string, len(taskIDs))
-	if len(taskIDs) == 0 {
+	unique := uniqueNonEmptyIDs(taskIDs)
+	result := make(map[string]string, len(unique))
+	if len(unique) == 0 {
 		return result, nil
 	}
-	var logs []model.ApiCallLog
-	err := r.db.Select("task_id", "provider_request_id", "created_at").
-		Where("task_id IN ? AND request_kind = 'create' AND provider_request_id <> ''", taskIDs).
-		Order("created_at desc").
-		Find(&logs).Error
-	if err != nil {
-		return nil, err
-	}
-	for _, log := range logs {
-		taskID := strings.TrimSpace(log.TaskID)
-		providerRequestID := strings.TrimSpace(log.ProviderRequestID)
-		if taskID == "" || providerRequestID == "" {
-			continue
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		var logs []model.ApiCallLog
+		err := r.db.Select("task_id", "provider_request_id", "created_at").
+			Where("task_id IN ? AND request_kind = 'create' AND provider_request_id <> ''", unique[start:end]).
+			Order("created_at desc").
+			Find(&logs).Error
+		if err != nil {
+			return nil, err
 		}
-		if _, exists := result[taskID]; !exists {
-			result[taskID] = providerRequestID
+		for _, log := range logs {
+			taskID := strings.TrimSpace(log.TaskID)
+			providerRequestID := strings.TrimSpace(log.ProviderRequestID)
+			if taskID == "" || providerRequestID == "" {
+				continue
+			}
+			if _, exists := result[taskID]; !exists {
+				result[taskID] = providerRequestID
+			}
 		}
 	}
 	return result, nil

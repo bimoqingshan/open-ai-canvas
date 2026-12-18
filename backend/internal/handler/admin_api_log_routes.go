@@ -183,7 +183,7 @@ func registerAdminAPILogRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if value := strings.TrimSpace(c.Query("ids")); value != "" {
 			selectedIDs = strings.Split(value, ",")
 		}
-		data, err := svc.AdminAPICallLogsCSV(user, service.APICallLogQuery{AnalyticsQuery: analyticsQuery(c), RecordType: c.Query("recordType"), Keyword: c.Query("keyword"), Status: c.Query("status"), IDs: selectedIDs})
+		data, err := svc.AdminAPICallLogsCSVContext(c.Request.Context(), user, service.APICallLogQuery{AnalyticsQuery: analyticsQuery(c), RecordType: c.Query("recordType"), Keyword: c.Query("keyword"), Status: c.Query("status"), IDs: selectedIDs})
 		if err != nil {
 			failService(c, err)
 			return

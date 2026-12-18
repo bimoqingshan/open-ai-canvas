@@ -120,24 +120,6 @@ export function startupChunks(): Plugin {
                             includeDependenciesRecursively: false,
                         },
                         {
-                            name: "canvas-route-shared",
-                            // 合并画布编辑器与其他顶层懒加载路由共同使用的 src JS 模块，
-                            // 防止这些小模块被合并进 project 入口导致 canvas-editor-shared ↔ project 环状依赖。
-                            test: (id) =>
-                                isSrcJsId(id) &&
-                                canvasProjectModules.has(id) &&
-                                otherRouteModules.has(id) &&
-                                !/[\\/]src[\\/]pages[\\/]canvas[\\/]project\.tsx$/.test(id) &&
-                                !studioHomeModules.has(id) &&
-                                !userLayoutModules.has(id) &&
-                                !startupModules.has(id) &&
-                                !entryModules.has(id) &&
-                                !welcomeModules.has(id),
-                            priority: 2.1,
-                            minSize: 0,
-                            includeDependenciesRecursively: false,
-                        },
-                        {
                             name: "canvas-editor-shared",
                             // 合并仅被画布编辑器（/canvas/:id 与 /shared/:id 及编辑器内弹窗）使用的 src 模块（含 CSS init thunk），
                             // 排除画布入口文件本身及被其他顶层懒路由引用的模块，避免 chunk 循环依赖与跨路由膨胀。

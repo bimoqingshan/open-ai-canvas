@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"log"
 	"sort"
 	"strings"
@@ -159,9 +160,14 @@ func (b *boundedDurationSampler) add(ms int64) {
 }
 
 func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*AnalyticsOverview, error) {
+	return s.AdminAnalyticsContext(context.Background(), actor, query)
+}
+
+func (s *Service) AdminAnalyticsContext(ctx context.Context, actor *model.User, query AnalyticsQuery) (*AnalyticsOverview, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
+	repo := s.repo.WithContext(ctx)
 	filter := normalizeAnalyticsFilter(query)
 	activityFilter := filter
 	rollingFrom := filter.To.AddDate(0, 0, -30)
@@ -269,7 +275,10 @@ func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*Anal
 	if widerRolling && creationFiltered {
 		logScanFilter = activityFilter
 	}
-	if err := s.repo.ScanAnalyticsAPICallLogs(logScanFilter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
+	if err := repo.ScanAnalyticsAPICallLogs(logScanFilter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for _, entry := range batch {
 			inWindow := !entry.CreatedAt.Before(filter.From)
 			if filter.ChannelID != "" && entry.TaskID != "" {
@@ -368,7 +377,10 @@ func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*Anal
 		return nil, err
 	}
 
-	if err := s.repo.ScanAnalyticsTasks(activityFilter, analyticsScanBatchSize, func(batch []model.Task) error {
+	if err := repo.ScanAnalyticsTasks(activityFilter, analyticsScanBatchSize, func(batch []model.Task) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for _, task := range batch {
 			inWindow := !task.CreatedAt.Before(filter.From)
 			if filter.ChannelID != "" {
@@ -418,7 +430,7 @@ func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*Anal
 		return nil, err
 	}
 
-	activities, err := s.repo.AnalyticsActivities(activityFilter)
+	activities, err := repo.AnalyticsActivities(activityFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +464,7 @@ func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*Anal
 	for userID := range knownUserIDs {
 		userIDs = append(userIDs, userID)
 	}
-	users, err := s.repo.AnalyticsUsersByIDs(userIDs)
+	users, err := repo.AnalyticsUsersByIDs(userIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -460,11 +472,11 @@ func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*Anal
 	for _, user := range users {
 		names[user.ID] = firstNonEmpty(user.DisplayName, user.Username)
 	}
-	totalBalance, err := s.repo.TotalCreditBalance()
+	totalBalance, err := repo.TotalCreditBalance()
 	if err != nil {
 		return nil, err
 	}
-	queued, err := s.repo.CurrentQueuedTaskCount()
+	queued, err := repo.CurrentQueuedTaskCount()
 	if err != nil {
 		return nil, err
 	}
@@ -546,8 +558,11 @@ func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*Anal
 		}
 		records := make(map[string]analyticsFinancialRecord, len(orderIDs))
 		for start := 0; start < len(orderIDs); start += analyticsBillingChunkLen {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			end := min(start+analyticsBillingChunkLen, len(orderIDs))
-			orders, err := s.repo.BillingOrdersByIDs(orderIDs[start:end])
+			orders, err := repo.BillingOrdersByIDs(orderIDs[start:end])
 			if err != nil {
 				return nil, err
 			}

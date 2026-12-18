@@ -79,8 +79,8 @@ func userAssetFilteredQuery(query *gorm.DB, filter UserAssetPageFilter, includeS
 	}
 	if includeSearch {
 		if value := strings.ToLower(strings.TrimSpace(filter.Query)); value != "" {
-			pattern := "%" + value + "%"
-			query = query.Where("LOWER(title) LIKE ? OR LOWER(payload_json) LIKE ?", pattern, pattern)
+			pattern := likeContainsPattern(value)
+			query = query.Where(`(LOWER(title) LIKE ? ESCAPE '\' OR LOWER(payload_json) LIKE ? ESCAPE '\')`, pattern, pattern)
 		}
 	}
 	return query
@@ -168,14 +168,21 @@ func (r *Repository) DeleteAssetFolder(userID string, folderID string) error {
 }
 
 func moveUserAssetsToFolder(tx *gorm.DB, userID string, assetIDs []string, folderID string) error {
-	if len(assetIDs) == 0 {
+	unique := uniqueNonEmptyIDs(assetIDs)
+	if len(unique) == 0 {
 		return nil
 	}
-	var assets []model.Asset
-	if err := tx.Where("user_id = ? AND id IN ?", userID, assetIDs).Find(&assets).Error; err != nil {
-		return err
+	const chunkSize = 500
+	assets := make([]model.Asset, 0, len(unique))
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		var chunk []model.Asset
+		if err := tx.Where("user_id = ? AND id IN ?", userID, unique[start:end]).Find(&chunk).Error; err != nil {
+			return err
+		}
+		assets = append(assets, chunk...)
 	}
-	if len(assets) != len(assetIDs) {
+	if len(assets) != len(unique) {
 		return gorm.ErrRecordNotFound
 	}
 	now := time.Now().UTC()

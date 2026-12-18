@@ -1197,9 +1197,15 @@ func TestMigrateSchemaV137AddsHotPollingAndStreamingIndexes(t *testing.T) {
 		{&model.PaymentOrder{}, "idx_payment_orders_user_created_id"},
 		{&model.PaymentOrder{}, "idx_payment_orders_user_status_product_created"},
 		{&model.Resource{}, "idx_resources_provider"},
+		{&model.User{}, "idx_users_username_lower"},
+		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_page_obs"},
+		{&model.UserSkillState{}, "idx_user_skill_states_skill_added"},
 	} {
 		if !db.Migrator().HasIndex(spec.entity, spec.index) {
 			t.Fatalf("expected index %s to exist after migration", spec.index)
 		}
+	}
+	if !db.Migrator().HasColumn(&model.CloudAgentExecution{}, "PageObservationExpiresAt") {
+		t.Fatal("expected page_observation_expires_at column on cloud_agent_executions")
 	}
 }

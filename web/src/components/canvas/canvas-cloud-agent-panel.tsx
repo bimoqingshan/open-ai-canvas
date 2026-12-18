@@ -1389,17 +1389,24 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         // 将高频 assistant_delta / reasoning_delta 按渲染帧合并，避免每秒数十次全量消息重渲染。
         let pendingDeltas: Array<Parameters<typeof applyAgentEvent>[0]> = [];
         let deltaRafId: number | null = null;
+        let deltaFallbackTimer: number | null = null;
         const cancelNavigationPolls = new Set<() => void>();
         const flushPendingDeltas = () => {
             if (deltaRafId !== null) {
                 window.cancelAnimationFrame(deltaRafId);
                 deltaRafId = null;
             }
+            if (deltaFallbackTimer !== null) {
+                window.clearTimeout(deltaFallbackTimer);
+                deltaFallbackTimer = null;
+            }
             if (!pendingDeltas.length) return;
             const batch = pendingDeltas;
             pendingDeltas = [];
+            let committedSeq = lastSeqRef.current;
             const coalesced: Array<Parameters<typeof applyAgentEvent>[0]> = [];
             for (const item of batch) {
+                if (item.seq > committedSeq) committedSeq = item.seq;
                 const previous = coalesced.at(-1);
                 const prevPayload = previous?.payload as Record<string, unknown> | undefined;
                 const itemPayload = item.payload as Record<string, unknown> | undefined;
@@ -1417,34 +1424,54 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 }
                 coalesced.push(item);
             }
+            if (committedSeq > lastSeqRef.current) {
+                lastSeqRef.current = committedSeq;
+                replayCursorRef.current = { runId: run.id, seq: committedSeq };
+            }
             for (const deltaEvent of coalesced) {
                 applyAgentEvent(deltaEvent, setMessages, setRun, setApproval);
             }
         };
+        let highestSeenSeq = lastSeqRef.current;
         const unsubscribeEvents = subscribeAgentEvents(
             run.id,
             (event) => {
                 if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
                 // Only persisted agent events participate in the replay cursor.
                 // Snapshot-derived UI events intentionally use seq=0.
+                const isDelta = event.type === "assistant_delta" || event.type === "reasoning_delta";
                 if (event.seq > 0) {
-                    if (event.seq <= lastSeqRef.current) return;
-                    if (event.seq > lastSeqRef.current + 1) canvasSyncRef.current?.reconcile();
-                    lastSeqRef.current = event.seq;
-                    replayCursorRef.current = { runId: run.id, seq: event.seq };
+                    const watermark = Math.max(highestSeenSeq, lastSeqRef.current);
+                    if (event.seq <= watermark) return;
+                    if (event.seq > watermark + 1) canvasSyncRef.current?.reconcile();
+                    highestSeenSeq = event.seq;
+                    if (!isDelta) {
+                        lastSeqRef.current = event.seq;
+                        replayCursorRef.current = { runId: run.id, seq: event.seq };
+                    }
                 }
-                if (event.type === "assistant_delta" || event.type === "reasoning_delta") {
+                if (isDelta) {
                     pendingDeltas.push(event);
-                    if (deltaRafId === null) {
-                        deltaRafId = window.requestAnimationFrame(() => {
-                            deltaRafId = null;
-                            if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) {
-                                pendingDeltas = [];
-                                return;
-                            }
-                            setMessages((current) => (current.some((item) => item.id === `stream-error-${run.id}`) ? current.filter((item) => item.id !== `stream-error-${run.id}`) : current));
-                            flushPendingDeltas();
-                        });
+                    const runFlush = () => {
+                        deltaRafId = null;
+                        deltaFallbackTimer = null;
+                        if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) {
+                            pendingDeltas = [];
+                            return;
+                        }
+                        setMessages((current) => (current.some((item) => item.id === `stream-error-${run.id}`) ? current.filter((item) => item.id !== `stream-error-${run.id}`) : current));
+                        flushPendingDeltas();
+                    };
+                    if (document.hidden) {
+                        if (deltaFallbackTimer === null && deltaRafId === null) {
+                            deltaFallbackTimer = window.setTimeout(runFlush, 50);
+                        }
+                    } else if (deltaRafId === null) {
+                        if (deltaFallbackTimer !== null) {
+                            window.clearTimeout(deltaFallbackTimer);
+                            deltaFallbackTimer = null;
+                        }
+                        deltaRafId = window.requestAnimationFrame(runFlush);
                     }
                     return;
                 }
@@ -1621,8 +1648,19 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             },
         );
         return () => {
-            if (deltaRafId !== null) window.cancelAnimationFrame(deltaRafId);
-            pendingDeltas = [];
+            if (deltaRafId !== null) {
+                window.cancelAnimationFrame(deltaRafId);
+                deltaRafId = null;
+            }
+            if (deltaFallbackTimer !== null) {
+                window.clearTimeout(deltaFallbackTimer);
+                deltaFallbackTimer = null;
+            }
+            if (pendingDeltas.length && accountIsCurrent() && currentScope.current === conversationScope && cloudRunTransitionRef.current === run.id) {
+                flushPendingDeltas();
+            } else {
+                pendingDeltas = [];
+            }
             for (const cancel of cancelNavigationPolls) cancel();
             cancelNavigationPolls.clear();
             unsubscribeEvents();
@@ -2552,7 +2590,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     };
     const deleteConversation = async (id: string) => {
         if (!canSwitchConversation() || cloudDeletingId || (id === activeConversationId && pendingSubmission.current)) return;
-        const target = conversations.find((item) => item.id === id);
+        const target = conversationSnapshots.current.find((item) => item.id === id) ?? conversations.find((item) => item.id === id);
         if (!target) return;
         const serverId = cloudAgentConversationServerId(target);
         if (serverId && !target.cloudMissing) {
@@ -2563,16 +2601,22 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 if (accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "云端对话删除失败");
                 return;
             } finally {
-                setCloudDeletingId("");
+                if (accountIsCurrent()) setCloudDeletingId("");
             }
         }
-        const next = conversations.filter((item) => item.id !== id);
-        setConversations(next);
-        if (id === activeConversationId) newConversation();
+        if (!accountIsCurrent()) return;
         await Promise.allSettled([clearCloudAgentPendingSubmission(id, accountScope), clearCloudAgentOutbox(id, accountScope)]);
+        if (!accountIsCurrent()) return;
+        const currentActiveId = currentScope.current || activeConversationId;
+        const next = conversationSnapshots.current.filter((item) => item.id !== id);
+        setConversations(next);
+        if (id === currentActiveId) {
+            newConversation();
+            return;
+        }
         cancelConversationAutosave();
         try {
-            await saveCloudAgentConversations(id === activeConversationId ? null : activeConversationId, next, accountScope);
+            await saveCloudAgentConversations(currentActiveId, next, accountScope);
         } catch (cause) {
             if (accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "对话历史保存失败");
         }
@@ -2686,8 +2730,11 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             return;
         }
         if (payloads.length > room) void appMessage.warning(`每条消息最多 ${AGENT_ATTACHMENT_MAX} 个附件，只添加了前 ${room} 个`);
+        const capturedCanvasId = canvasId;
         try {
-            appendInsertedNodes(await insertAgentAssets(payloads.slice(0, room)));
+            const inserted = await insertAgentAssets(payloads.slice(0, room));
+            if (!accountIsCurrent() || cloudLiveState.current.canvasId !== capturedCanvasId) return;
+            appendInsertedNodes(inserted);
         } catch {
             // 画布已经提示了失败原因。
         }
@@ -2701,8 +2748,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             void appMessage.warning(`每条消息最多 ${AGENT_ATTACHMENT_MAX} 个附件`);
             return;
         }
+        const capturedCanvasId = canvasId;
         const asset = useAssetStore.getState().assets.find((item) => item.id === assetId);
         const nodeId = await insertAgentImageAsset(assetId);
+        if (!accountIsCurrent() || cloudLiveState.current.canvasId !== capturedCanvasId) return;
         if (!nodeId) {
             void appMessage.warning("素材不存在或已不可用");
             return;

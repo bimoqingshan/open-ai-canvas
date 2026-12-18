@@ -61,10 +61,11 @@ func TestMembershipPaidLifecycle(t *testing.T) {
 	defer gateway.Close()
 	provider := paymentplugins.NewEpayProvider(gateway.Client())
 	desc := provider.Descriptor()
-	s.paymentRegistry, err = payment.NewRegistry(provider)
+	reg, err := payment.NewRegistry(provider)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.paymentRegistry.Store(reg)
 	s.pluginRuntime = &pluginRuntime{plugins: map[string]pluginRecord{desc.PluginID: {Metadata: protocol.Metadata{ID: desc.PluginID, Version: desc.PluginVersion}, Status: "enabled", Source: PluginOriginOfficial}}}
 	config, err := json.Marshal(payment.Config{"pid": "local", "key": "test", "gateway": gateway.URL, "publicBaseUrl": "https://example.invalid", "submitMode": "submit", "payTypes": "alipay"})
 	if err != nil {

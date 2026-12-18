@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/payment"
 	"yingce/backend/internal/protocol"
 )
 
@@ -401,13 +402,20 @@ func (s *Service) ensurePaymentPluginCanBeRemoved(id string) error {
 	return nil
 }
 
+func (s *Service) currentPaymentRegistry() *payment.Registry {
+	if s == nil {
+		return nil
+	}
+	return s.paymentRegistry.Load()
+}
+
 func (s *Service) refreshPaymentRegistry() {
 	if s.pluginRuntime == nil {
 		return
 	}
 	if registry := s.pluginRuntime.paymentRegistrySnapshot(); registry != nil {
 		s.registrationMu.Lock()
-		s.paymentRegistry = registry
+		s.paymentRegistry.Store(registry)
 		s.registrationMu.Unlock()
 	}
 }

@@ -187,9 +187,9 @@ func (r *Repository) UserCanvasProjectsPage(userID string, page int, pageSize in
 	if sort == "name" {
 		order = "title asc, id asc"
 	} else if sort == "nodes" {
-		order = "COALESCE(json_array_length(payload_json, '$.nodes'), 0) desc, id asc"
+		order = "CASE WHEN payload_json IS NOT NULL AND payload_json <> '' AND json_valid(payload_json) AND json_type(payload_json, '$.nodes') = 'array' THEN json_array_length(payload_json, '$.nodes') ELSE 0 END desc, id asc"
 		if r.db.Dialector.Name() == "postgres" {
-			order = "COALESCE(jsonb_array_length(payload_json::jsonb->'nodes'), 0) desc, id asc"
+			order = "CASE WHEN payload_json IS NOT NULL AND payload_json <> '' AND jsonb_typeof(payload_json::jsonb->'nodes') = 'array' THEN jsonb_array_length(payload_json::jsonb->'nodes') ELSE 0 END desc, id asc"
 		}
 	}
 	err := query.Order(order).Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error

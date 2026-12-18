@@ -372,9 +372,9 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	resp, err := client.Do(req)
 	if err != nil {
 		err = providerConnectionError(err)
-		if runtimeService != nil && !cacheManagementRequest {
+		if runtimeService != nil && !cacheManagementRequest && !errors.Is(err, context.Canceled) {
 			cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
-			_ = runtimeService.RecordChannelResult(cbCtx, channelID, !errors.Is(err, context.Canceled))
+			_ = runtimeService.RecordChannelResult(cbCtx, channelID, true)
 			cbCancel()
 		}
 		recordProviderRequest(req, startedAt, 0, nil, err)
@@ -523,9 +523,9 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		err = providerConnectionError(err)
-		if runtimeService != nil && !cacheManagementRequest {
+		if runtimeService != nil && !cacheManagementRequest && !errors.Is(err, context.Canceled) {
 			cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
-			_ = runtimeService.RecordChannelResult(cbCtx, channelID, !errors.Is(err, context.Canceled))
+			_ = runtimeService.RecordChannelResult(cbCtx, channelID, true)
 			cbCancel()
 		}
 		recordProviderRequest(req, startedAt, 0, nil, err)
@@ -724,7 +724,7 @@ func recordProviderRequest(req *http.Request, startedAt time.Time, statusCode in
 		}
 	}
 	callLog.Error = withUserVisibleLogError(requestErr, callLog.Error)
-	if err := metadata.Service.LogAPICall(callLog); err != nil {
+	if err := metadata.Service.logAPICallWithLeaseOwner(callLog, metadata.LeaseOwner); err != nil {
 		if !channelSlotFailure && metadata.Billing != nil {
 			if uncertainErr := metadata.Billing.MarkBillingUncertain(metadata.BillingOrderID, "上游调用日志写入失败，费用状态待核对"); uncertainErr != nil {
 				// 这里无法把日志落库错误返回给已完成的 HTTP 请求，只能把计费边界失败写入进程日志，交给待核对审计继续处理。

@@ -106,6 +106,8 @@ func runEcommercePlanningBatches(ctx context.Context, input canvasGenerationInpu
 	outline := ecommerceDetailOutline(input.Metadata, draft.Count)
 	plans := make([]model.EcommercePlan, len(ranges))
 	errs := make([]error, len(ranges))
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	started := time.Now()
 	var wg sync.WaitGroup
 	for index, span := range ranges {
@@ -118,11 +120,11 @@ func runEcommercePlanningBatches(ctx context.Context, input canvasGenerationInpu
 			batch.StreamText, batch.OnTextDelta, batch.OnReasoningDelta = false, nil, nil
 			want := span[1] - span[0] + 1
 			for attempt := 0; attempt < 2; attempt++ {
-				if ctx.Err() != nil {
-					errs[index] = ctx.Err()
+				if batchCtx.Err() != nil {
+					errs[index] = batchCtx.Err()
 					return
 				}
-				result, err := runTextTask(ctx, batch)
+				result, err := runTextTask(batchCtx, batch)
 				if err == nil {
 					var plan model.EcommercePlan
 					err = ecommerceParseJSON(stringValue(result["text"]), &plan)
@@ -141,15 +143,18 @@ func runEcommercePlanningBatches(ctx context.Context, input canvasGenerationInpu
 				errs[index] = err
 				slog.Warn("ecommerce planning batch failed", "batch", index+1, "attempt", attempt+1, "error", err)
 			}
+			cancel()
 		}()
 	}
 	wg.Wait()
 	for index, err := range errs {
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
-			}
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			return nil, BadAuthRequest(fmt.Sprintf("第 %d–%d 张的策划未完成：%v，请重新策划", ranges[index][0], ranges[index][1], err))
+		}
+	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
 		}
 	}
 	merged := plans[0]

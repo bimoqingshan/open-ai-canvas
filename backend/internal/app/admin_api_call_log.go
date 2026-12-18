@@ -12,6 +12,10 @@ import (
 )
 
 func (s *Service) LogAPICall(log model.ApiCallLog) error {
+	return s.logAPICallWithLeaseOwner(log, "")
+}
+
+func (s *Service) logAPICallWithLeaseOwner(log model.ApiCallLog, leaseOwner string) error {
 	if log.ID == "" {
 		log.ID = newID()
 	}
@@ -52,7 +56,7 @@ func (s *Service) LogAPICall(log model.ApiCallLog) error {
 			next := time.Now().Add(delay)
 			nextPollAt = &next
 		}
-		applied, err := s.repo.UpdateTaskProviderStateIfRunning(log.TaskID, "", acceptedID, stage, nextPollAt)
+		applied, err := s.repo.UpdateTaskProviderStateIfRunning(log.TaskID, leaseOwner, acceptedID, stage, nextPollAt)
 		if err != nil {
 			// 请求日志本身仍需保留；任务状态可由后续任务收尾或恢复流程
 			// 重建，不能让一次状态写失败掩盖真实的上游调用。

@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { authPageURL, clearReferralCode, readReferralCode, safeAuthNext } from "@/lib/auth-entry";
 import { markGuideOnboardingPending } from "@/lib/tutorials/guide-onboarding";
-import { applyUserSession } from "@/lib/user-session";
 import { getAuthSession, invalidateAuthSessionCache, type AuthSettings } from "@/services/api/auth";
 import { cancelWechatRegistration, completeWechatRegistration, getWechatRegistration, type WechatRegistrationInfo } from "@/services/api/wechat";
 import { emptyVerification, registrationVerificationRequired, verificationMethods, type VerificationMethod } from "@/services/api/verification";
@@ -76,6 +75,7 @@ export function WechatRegistrationForm({ settings, settingsFailed, onReloadSetti
         invalidateAuthSessionCache();
         const session = await getAuthSession();
         if (!account.userId || session.user?.id !== account.userId || session.user.status !== "active") throw new Error(t("auth.login.sessionUnavailable"));
+        const { applyUserSession } = await import("@/lib/user-session");
         await applyUserSession(session);
         navigate(account.next, { replace: true });
     };

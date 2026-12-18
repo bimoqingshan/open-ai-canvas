@@ -113,7 +113,7 @@ func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
 				return
 			}
 			ct := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
-			if ct == "" || strings.HasPrefix(ct, "application/json") {
+			if !strings.HasPrefix(ct, "multipart/form-data") && !strings.HasPrefix(ct, "application/octet-stream") {
 				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultLimit)
 			}
 		}
@@ -171,7 +171,7 @@ func AdminRouteGuard(svc *service.Service) gin.HandlerFunc {
 		switch c.Request.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			ct := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
-			if ct == "" || strings.HasPrefix(ct, "application/json") {
+			if !strings.HasPrefix(ct, "multipart/form-data") && !strings.HasPrefix(ct, "application/octet-stream") {
 				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultAdminJSONBodyLimit)
 			}
 		}

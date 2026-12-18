@@ -239,8 +239,8 @@ func paymentCSVTime(value *time.Time) string {
 }
 
 func (s *Service) paymentProviderDisplayName(id string) string {
-	if s.paymentRegistry != nil {
-		if provider, ok := s.paymentRegistry.Get(id); ok {
+	if registry := s.currentPaymentRegistry(); registry != nil {
+		if provider, ok := registry.Get(id); ok {
 			return provider.Descriptor().Name
 		}
 	}

@@ -78,18 +78,28 @@ func (r *Repository) SaveCanvasWithSnapshot(project *model.CanvasProject, snapsh
 		for _, resource := range owned {
 			ownedIDs[resource.ID] = true
 		}
+		nonOwned := make([]string, 0, len(candidates))
+		seenNonOwned := make(map[string]struct{}, len(candidates))
 		for _, id := range candidates {
 			if ownedIDs[id] {
 				continue
 			}
-			if retained[id] {
+			if _, dup := seenNonOwned[id]; dup {
 				continue
 			}
-			allowed, err := repo.RetainedCanvasOfficialResource(project.UserID, project.ID, id)
+			seenNonOwned[id] = struct{}{}
+			nonOwned = append(nonOwned, id)
+		}
+		if len(nonOwned) > 0 {
+			batchRetained, err := repo.RetainedCanvasOfficialResourceIDs(project.UserID, project.ID, nonOwned)
 			if err != nil {
 				return err
 			}
-			retained[id] = allowed
+			for id, ok := range batchRetained {
+				if ok {
+					retained[id] = true
+				}
+			}
 		}
 		if err := repo.UpsertCanvasProject(&next); err != nil {
 			return err
@@ -122,6 +132,7 @@ func (r *Repository) SaveCanvasWithSnapshot(project *model.CanvasProject, snapsh
 			for _, resource := range resources {
 				found[resource.ID] = struct{}{}
 			}
+			unresolved := make([]string, 0)
 			for _, id := range requiredIDs {
 				if _, exists := found[id]; exists {
 					continue
@@ -130,12 +141,17 @@ func (r *Repository) SaveCanvasWithSnapshot(project *model.CanvasProject, snapsh
 					found[id] = struct{}{}
 					continue
 				}
-				published, err := repo.PublishedOfficialResource(id)
+				unresolved = append(unresolved, id)
+			}
+			if len(unresolved) > 0 {
+				publishedMap, err := repo.PublishedOfficialResourceIDs(unresolved)
 				if err != nil {
 					return err
 				}
-				if published {
-					found[id] = struct{}{}
+				for id, ok := range publishedMap {
+					if ok {
+						found[id] = struct{}{}
+					}
 				}
 			}
 			missingIDs := make([]string, 0)

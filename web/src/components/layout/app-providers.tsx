@@ -172,8 +172,13 @@ export function AppProviders({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         if (isolateDevRepro) return;
+        let lastRefreshedAt = Date.now();
         const refresh = () => {
-            if (document.visibilityState === "visible") void refreshPublicAppearance();
+            if (document.visibilityState !== "visible") return;
+            const now = Date.now();
+            if (now - lastRefreshedAt < 30_000) return;
+            lastRefreshedAt = now;
+            void refreshPublicAppearance();
         };
         window.addEventListener("focus", refresh);
         document.addEventListener("visibilitychange", refresh);

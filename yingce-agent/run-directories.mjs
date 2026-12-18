@@ -1,10 +1,44 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 const markerName = ".yingce-run.json";
+
+async function makeTreeWritable(target) {
+  let info;
+  try {
+    info = await lstat(target);
+  } catch {
+    return;
+  }
+  if (info.isSymbolicLink()) return;
+  if (info.isDirectory()) {
+    await chmod(target, 0o700).catch(() => {});
+    const entries = await readdir(target, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      await makeTreeWritable(join(target, entry.name));
+    }
+    return;
+  }
+  if (info.isFile()) {
+    await chmod(target, 0o600).catch(() => {});
+  }
+}
+
+async function forceRemoveDir(target) {
+  try {
+    await rm(target, { recursive: true, force: true });
+  } catch (error) {
+    if (error?.code === "EACCES" || error?.code === "EPERM") {
+      await makeTreeWritable(target);
+      await rm(target, { recursive: true, force: true });
+      return;
+    }
+    throw error;
+  }
+}
 
 function processAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true;
@@ -61,8 +95,8 @@ export class RunDirectories {
         await rename(join(path, `${markerName}.tmp`), join(path, markerName));
       },
       cleanup: async () => {
+        await forceRemoveDir(path);
         this.active.delete(path);
-        await rm(path, { recursive: true, force: true });
       },
     };
   }
@@ -87,19 +121,20 @@ export class RunDirectories {
         if (!markerInfo.isFile() || markerInfo.size > 1024 || (markerInfo.mode & 0o077)) continue;
         const marker = JSON.parse(await handle.readFile("utf8"));
         if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt)) continue;
-        // 重启后若存在上一实例留下的标记且已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
+        // 重启后或来源外部已退出进程留下的目录若已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
         const fromPreviousInstance = typeof marker.instanceId === "string" && marker.instanceId !== this.instanceId;
-        if (!fromPreviousInstance && now - marker.createdAt < this.orphanTTL) continue;
+        const deadExternalParent = Number.isSafeInteger(marker.parentPID) && marker.parentPID > 0 && marker.parentPID !== process.pid && !processAlive(marker.parentPID);
+        if (!fromPreviousInstance && !deadExternalParent && now - marker.createdAt < this.orphanTTL) continue;
         if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
         if (marker.childPID && processAlive(marker.childPID)) continue;
-        if (!this.active.has(path)) await rm(path, { recursive: true, force: true });
+        if (!this.active.has(path)) await forceRemoveDir(path);
       } catch (error) {
         if (error.code === "ENOENT" || error instanceof SyntaxError) {
           // 进程在 mkdtemp 与写入标记之间崩溃时可能残留无标记/残缺标记目录，超期后按目录 mtime 兜底回收。
           try {
             const dirInfo = await lstat(path);
             if (dirInfo.isDirectory() && !dirInfo.isSymbolicLink() && (!process.getuid || dirInfo.uid === process.getuid()) && now - dirInfo.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
-              await rm(path, { recursive: true, force: true });
+              await forceRemoveDir(path);
             }
           } catch {}
         } else if (error.code !== "ELOOP") {

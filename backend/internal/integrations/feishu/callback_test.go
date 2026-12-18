@@ -110,3 +110,23 @@ func TestParseCallbackTimestampFreshness(t *testing.T) {
 		t.Fatal("expected stale X-Lark-Request-Timestamp without EncryptKey to be rejected")
 	}
 }
+
+func TestParseCallbackRejectsSignedReplay(t *testing.T) {
+	body := []byte(`{"type":"url_verification","token":"verify","challenge":"ok"}`)
+	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	nonce := "replay-nonce-1"
+	key := "replay-encrypt-key"
+	h := sha256.Sum256([]byte(stamp + nonce + key + string(body)))
+	headers := http.Header{}
+	headers.Set("X-Lark-Request-Timestamp", stamp)
+	headers.Set("X-Lark-Request-Nonce", nonce)
+	headers.Set("X-Lark-Signature", hex.EncodeToString(h[:]))
+
+	res, err := ParseCallback(body, headers, Config{VerificationToken: "verify", EncryptKey: key})
+	if err != nil || res.Challenge != "ok" {
+		t.Fatalf("first signed callback failed: res=%+v err=%v", res, err)
+	}
+	if _, err := ParseCallback(body, headers, Config{VerificationToken: "verify", EncryptKey: key}); err == nil || !strings.Contains(err.Error(), "重放") {
+		t.Fatalf("replayed signed callback = %v, want replay rejection", err)
+	}
+}

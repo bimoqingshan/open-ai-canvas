@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -30,7 +32,7 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 	s.runWorkerLoop(func(ctx context.Context) {
 		s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func() {
 			s.backfillTaskResourceReferences(ctx)
-			s.drainResourceDeletionJobs(32)
+			s.drainResourceDeletionJobsContext(ctx, 32)
 			s.cleanupExpiredTeamAssetPublications()
 		})
 		s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func() {
@@ -39,8 +41,8 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 		s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func() {
 			s.cleanupCanvasTransferSessions()
 			s.cleanupStaleAnnouncementImageDrafts()
-			s.cleanupExpiredArchivedAssets()
-			s.cleanupDetachedResources()
+			s.cleanupExpiredArchivedAssetsContext(ctx)
+			s.cleanupDetachedResourcesContext(ctx)
 		})
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
@@ -53,7 +55,7 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 			case <-ticker.C:
 				s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func() {
 					s.backfillTaskResourceReferences(ctx)
-					s.drainResourceDeletionJobs(32)
+					s.drainResourceDeletionJobsContext(ctx, 32)
 					s.cleanupExpiredTeamAssetPublications()
 				})
 				if time.Since(lastDirectUploadCleanup) >= 5*time.Minute {
@@ -66,8 +68,8 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 					s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func() {
 						s.cleanupCanvasTransferSessions()
 						s.cleanupStaleAnnouncementImageDrafts()
-						s.cleanupExpiredArchivedAssets()
-						s.cleanupDetachedResources()
+						s.cleanupExpiredArchivedAssetsContext(ctx)
+						s.cleanupDetachedResourcesContext(ctx)
 					})
 					lastPeriodicCleanup = time.Now()
 				}
@@ -89,6 +91,13 @@ func (s *Service) backfillTaskResourceReferences(ctx context.Context) {
 }
 
 func (s *Service) cleanupDetachedResources() {
+	s.cleanupDetachedResourcesContext(context.Background())
+}
+
+func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	now := time.Now()
 	const batchLimit = 500
 	incomplete, err := s.repo.ResourceCleanupIncompleteCandidates(now.Add(-incompleteResourceRetention), batchLimit)
@@ -145,6 +154,10 @@ func (s *Service) cleanupDetachedResources() {
 	}
 	allUsersSucceeded := true
 	for userID, resources := range byUser {
+		if ctx.Err() != nil {
+			allUsersSucceeded = false
+			break
+		}
 		if err := s.cleanupDetachedUserResourcesWithGlobalProtected(userID, resources, globalProtected); err != nil {
 			allUsersSucceeded = false
 			log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
@@ -276,12 +289,19 @@ func (s *Service) cleanupDetachedUserResourcesWithGlobalProtected(userID string,
 	}
 	slog.Info("detached resource cleanup", "removed", len(detached), "user", userID)
 	if len(deletionJobs) > 0 {
-		s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(deletionJobs)) })
+		s.runWorkerTask(func() { s.drainResourceDeletionJobsContext(context.Background(), len(deletionJobs)) })
 	}
 	return nil
 }
 
 func (s *Service) cleanupExpiredArchivedAssets() {
+	s.cleanupExpiredArchivedAssetsContext(context.Background())
+}
+
+func (s *Service) cleanupExpiredArchivedAssetsContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return
@@ -291,13 +311,16 @@ func (s *Service) cleanupExpiredArchivedAssets() {
 		return
 	}
 	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour)
-	expired, err := s.repo.FindExpiredArchivedAssets(cutoff, 100)
+	expired, err := s.repo.WithContext(ctx).FindExpiredArchivedAssets(cutoff, 100)
 	if err != nil {
 		log.Printf("expired archived assets query failed: %v", err)
 		return
 	}
 	deleted := 0
 	for _, asset := range expired {
+		if ctx.Err() != nil {
+			break
+		}
 		// 自动清理与用户手动删除走同一条强校验路径：先检查业务引用，
 		// 再以事务 + Outbox 删除资源记录和物理对象，不能从 repository 旁路。
 		if err := s.DeleteUserAsset(asset.UserID, asset.ID); err != nil {
@@ -312,38 +335,61 @@ func (s *Service) cleanupExpiredArchivedAssets() {
 }
 
 func (s *Service) drainResourceDeletionJobs(limit int) {
-	owner := s.workerID
-	if owner == "" {
-		owner = newID()
-	} else {
-		owner = owner + ":" + newID()
+	s.drainResourceDeletionJobsContext(context.Background(), limit)
+}
+
+func (s *Service) drainResourceDeletionJobsContext(ctx context.Context, limit int) {
+	if limit <= 0 || ctx.Err() != nil {
+		return
 	}
-	for index := 0; index < limit; index++ {
-		job, err := s.repo.ClaimNextResourceDeletionJob(owner, resourceDeletionLease)
-		if err != nil {
-			log.Printf("resource deletion worker claim failed: %v", err)
-			return
-		}
-		if job == nil {
-			return
-		}
-		resource := &model.Resource{
-			ID: job.ResourceID, UserID: job.UserID, Provider: job.Provider,
-			ObjectID: job.ObjectID,
-			Endpoint: job.Endpoint, Bucket: job.Bucket, StorageSettingID: job.StorageSettingID,
-			ObjectKey: job.ObjectKey,
-		}
-		if err := s.deleteStoredResourceObject(job.UserID, resource); err != nil {
-			delay := resourceDeletionRetryDelay(job.Attempts)
-			if retryErr := s.repo.RetryResourceDeletionJob(job.ID, owner, err.Error(), time.Now().Add(delay)); retryErr != nil {
-				log.Printf("resource deletion worker retry update failed for %s: %v", job.ID, retryErr)
+	drainCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	baseOwner := s.workerID
+	if baseOwner == "" {
+		baseOwner = newID()
+	}
+	workers := min(4, limit)
+	var claimed atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			owner := baseOwner + ":" + newID()
+			for drainCtx.Err() == nil {
+				if int(claimed.Add(1)) > limit {
+					return
+				}
+				job, err := s.repo.WithContext(drainCtx).ClaimNextResourceDeletionJob(owner, resourceDeletionLease)
+				if err != nil {
+					if drainCtx.Err() == nil {
+						log.Printf("resource deletion worker claim failed: %v", err)
+					}
+					return
+				}
+				if job == nil {
+					return
+				}
+				resource := &model.Resource{
+					ID: job.ResourceID, UserID: job.UserID, Provider: job.Provider,
+					ObjectID: job.ObjectID,
+					Endpoint: job.Endpoint, Bucket: job.Bucket, StorageSettingID: job.StorageSettingID,
+					ObjectKey: job.ObjectKey,
+				}
+				if err := s.deleteStoredResourceObject(job.UserID, resource); err != nil {
+					delay := resourceDeletionRetryDelay(job.Attempts)
+					if retryErr := s.repo.RetryResourceDeletionJob(job.ID, owner, err.Error(), time.Now().Add(delay)); retryErr != nil {
+						log.Printf("resource deletion worker retry update failed for %s: %v", job.ID, retryErr)
+					}
+					continue
+				}
+				if err := s.repo.CompleteResourceDeletionJob(job.ID, owner); err != nil {
+					log.Printf("resource deletion worker completion failed for %s: %v", job.ID, err)
+				}
 			}
-			continue
-		}
-		if err := s.repo.CompleteResourceDeletionJob(job.ID, owner); err != nil {
-			log.Printf("resource deletion worker completion failed for %s: %v", job.ID, err)
-		}
+		}()
 	}
+	wg.Wait()
 }
 
 func resourceDeletionRetryDelay(attempts int) time.Duration {

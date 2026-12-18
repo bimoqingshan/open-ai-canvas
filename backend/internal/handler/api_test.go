@@ -95,3 +95,31 @@ func TestRegisterCanvasAPIExposesOpenAPIAndProjects(t *testing.T) {
 		t.Fatalf("skills presets status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestRequestOriginPrefersPublicBaseURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.GET("/origin", func(c *gin.Context) {
+		ok(c, gin.H{"origin": requestOrigin(c)})
+	})
+
+	t.Setenv("CANVAS_PUBLIC_BASE_URL", "https://trusted.example.com/subpath")
+	req := httptest.NewRequest(http.MethodGet, "/origin", nil)
+	req.Host = "evil.attacker.invalid"
+	req.Header.Set("X-Forwarded-Proto", "http")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"https://trusted.example.com"`) {
+		t.Fatalf("requestOrigin ignored CANVAS_PUBLIC_BASE_URL: %s", rec.Body.String())
+	}
+
+	t.Setenv("CANVAS_PUBLIC_BASE_URL", "")
+	req2 := httptest.NewRequest(http.MethodGet, "/origin", nil)
+	req2.Host = "studio.example.com"
+	req2.Header.Set("X-Forwarded-Proto", "https")
+	rec2 := httptest.NewRecorder()
+	engine.ServeHTTP(rec2, req2)
+	if !strings.Contains(rec2.Body.String(), `"https://studio.example.com"`) {
+		t.Fatalf("requestOrigin fallback mismatch: %s", rec2.Body.String())
+	}
+}

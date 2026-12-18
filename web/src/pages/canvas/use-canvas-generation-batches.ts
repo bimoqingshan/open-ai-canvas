@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { App } from "antd";
 import { nanoid } from "nanoid";
 
@@ -120,8 +120,12 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
         [assets, connectionsRef, message, nodesRef, projectId, setNodes],
     );
 
+    const hasGenerationBatches = useMemo(() => nodes.some((node) => Boolean(node.metadata?.generationBatches?.length)), [nodes]);
+
     const reconcileBatches = useCallback(() => {
+        if (!nodesRef.current.some((node) => Boolean(node.metadata?.generationBatches?.length))) return;
         setNodes((current) => {
+            if (!current.some((node) => Boolean(node.metadata?.generationBatches?.length))) return current;
             const nodeById = new Map(current.map((node) => [node.id, node]));
             let changed = false;
             const nextNodes = current.map((sourceNode) => {
@@ -174,7 +178,7 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
             });
             return changed ? nextNodes : current;
         });
-    }, [projectId, setNodes]);
+    }, [nodesRef, projectId, setNodes]);
 
     // 仅查询当前画布的活跃任务来安排批次，跨画布并发仍由后端创建任务时原子校验。
     const scheduleWaitingItems = useCallback(async () => {
@@ -362,19 +366,27 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
     );
 
     useEffect(() => {
-        if (!projectLoaded) return;
-        reconcileBatches();
-    }, [nodes, projectLoaded, reconcileBatches]);
+        const controllers = controllersRef.current;
+        return () => {
+            controllers.forEach((controller) => controller.abort());
+            controllers.clear();
+        };
+    }, [projectId]);
 
     useEffect(() => {
-        if (!projectLoaded) return;
+        if (!projectLoaded || !hasGenerationBatches) return;
+        reconcileBatches();
+    }, [hasGenerationBatches, nodes, projectLoaded, reconcileBatches]);
+
+    useEffect(() => {
+        if (!projectLoaded || !hasGenerationBatches) return;
         void scheduleWaitingItems();
         const timer = window.setInterval(() => {
             reconcileBatches();
             void scheduleWaitingItems();
         }, SCHEDULER_INTERVAL_MS);
         return () => window.clearInterval(timer);
-    }, [projectLoaded, reconcileBatches, scheduleWaitingItems]);
+    }, [hasGenerationBatches, projectLoaded, reconcileBatches, scheduleWaitingItems]);
 
     return {
         enqueueGenerationBatch,

@@ -731,20 +731,26 @@ func (r *Repository) DramaShot(projectID string, id string) (*model.DramaShot, e
 }
 
 func (r *Repository) CreateDramaTake(take *model.DramaTake) error {
-	if take.TaskID != "" {
-		var count int64
-		query := r.db.Model(&model.DramaTake{}).Where("task_id = ? AND owner_id = ? AND kind = ?", take.TaskID, take.OwnerID, take.Kind)
-		if take.Kind == "video" {
-			query = query.Where("resource_id = ? AND COALESCE(content_duration_ms, 0) = ?", take.ResourceID, take.ContentDurationMs)
-		}
-		if err := query.Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return nil
-		}
-	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" && take.ProjectID != "" {
+			var lockProd model.DramaProduction
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("project_id = ?", take.ProjectID).First(&lockProd).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if take.TaskID != "" {
+			var count int64
+			query := tx.Model(&model.DramaTake{}).Where("task_id = ? AND owner_id = ? AND kind = ?", take.TaskID, take.OwnerID, take.Kind)
+			if take.Kind == "video" {
+				query = query.Where("resource_id = ? AND COALESCE(content_duration_ms, 0) = ?", take.ResourceID, take.ContentDurationMs)
+			}
+			if err := query.Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return nil
+			}
+		}
 		var current int
 		if err := tx.Model(&model.DramaTake{}).Where("owner_id = ? AND kind = ?", take.OwnerID, take.Kind).Select("COALESCE(MAX(version), 0)").Scan(&current).Error; err != nil {
 			return err
@@ -1580,18 +1586,17 @@ func (r *Repository) RequestDramaSegmentWork(projectID, episodeID string, indexe
 }
 
 func (r *Repository) RetryDramaResultJobs(projectID, jobKind string, skipScriptEpisodes []string) error {
-	paidTasks := r.db.Model(&model.Task{}).Select("id").Where("status = ?", model.TaskStatusSucceeded)
-	jobs := r.db.Model(&model.DramaJob{}).Where("project_id = ? AND status = ? AND task_id IN (?)", projectID, model.DramaJobFailed, paidTasks)
+	jobs := r.db.Model(&model.DramaJob{}).
+		Where("project_id = ? AND status = ?", projectID, model.DramaJobFailed).
+		Where("EXISTS (SELECT 1 FROM tasks t WHERE t.id = drama_jobs.task_id AND t.status = ?)", model.TaskStatusSucceeded)
 	if len(skipScriptEpisodes) > 0 {
 		jobs = jobs.Where("(kind <> ? OR episode_id NOT IN ?)", model.DramaJobScript, skipScriptEpisodes)
 	}
 	switch jobKind {
 	case model.DramaJobCastImage:
-		casts := r.db.Model(&model.DramaCast{}).Select("id").Where("project_id = ? AND image_status = ?", projectID, model.DramaMediaFailed)
-		jobs = jobs.Where("kind = ? AND cast_id IN (?)", jobKind, casts)
+		jobs = jobs.Where("kind = ? AND EXISTS (SELECT 1 FROM drama_casts c WHERE c.id = drama_jobs.cast_id AND c.project_id = ? AND c.image_status = ?)", jobKind, projectID, model.DramaMediaFailed)
 	case model.DramaJobSegmentVideo:
-		segments := r.db.Model(&model.DramaSegment{}).Select("id").Where("project_id = ? AND video_status = ?", projectID, model.DramaMediaFailed)
-		jobs = jobs.Where("kind = ? AND shot_id IN (?)", jobKind, segments)
+		jobs = jobs.Where("kind = ? AND EXISTS (SELECT 1 FROM drama_segments s WHERE s.id = drama_jobs.shot_id AND s.project_id = ? AND s.video_status = ?)", jobKind, projectID, model.DramaMediaFailed)
 	default:
 		jobs = jobs.Where("(kind <> ? OR COALESCE(payload_json, '') NOT LIKE ?)", model.DramaJobScript, `%"timingFailed":true%`)
 	}

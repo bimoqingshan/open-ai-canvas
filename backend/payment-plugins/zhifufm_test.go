@@ -95,3 +95,15 @@ func TestZhiFuFMProviderCreateOrderAndVerifyNotification(t *testing.T) {
 		t.Fatalf("QueryOrder err = %v, want ProviderError zhifufm_query_unsupported", queryErr)
 	}
 }
+
+func TestValidateCheckoutRedirectURLRejectsUnsafeTargets(t *testing.T) {
+	for _, bad := range []string{"", "javascript:alert(1)", "data:text/html,hi", "https://user:pass@pay.example.com/ok", "https://pay.example.com/ok\r\nX-Injected: 1", "/relative"} {
+		if _, err := validateCheckoutRedirectURL(bad); err == nil {
+			t.Fatalf("validateCheckoutRedirectURL(%q) succeeded, want error", bad)
+		}
+	}
+	got, err := validateCheckoutRedirectURL(" https://pay.example.com/checkout?id=1 ")
+	if err != nil || got != "https://pay.example.com/checkout?id=1" {
+		t.Fatalf("validateCheckoutRedirectURL valid = %q, %v", got, err)
+	}
+}

@@ -1,7 +1,7 @@
 import { Button, Popover, Progress, Segmented, Spin } from "antd";
 import { CheckCircle2, Clock3 } from "lucide-react";
 import { QueueIcon } from "@/components/ui/ecommerce-icons";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { parseBackendGenerationResult } from "@/services/api/generation-task";
 import { listEcommerceProjectPage, projectPlan, type EcommerceProject } from "@/services/api/ecommerce";
 import { resolveResourceVariantUrl } from "@/services/api/resources";
@@ -29,18 +29,31 @@ export function EcommerceTaskQueue({ onView, activeCount = 0 }: { onView: (proje
     const [rows, setRows] = useState<QueueRow[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
+    const mountedRef = useRef(true);
+    const inFlightRef = useRef(false);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
     const refresh = useCallback(async () => {
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
         if (open) setLoading(true);
         try {
             const [page, tasks] = await Promise.all([listEcommerceProjectPage(1, 50), listGenerationTasks(100)]);
+            if (!mountedRef.current) return;
             const byId = new Map(tasks.map((task) => [task.id, task]));
             const next = page.projects.flatMap((project) => (projectPlan(project)?.images || []).map((image, index) => ({ project, imageId: image.id, index, task: image.taskId ? byId.get(image.taskId) : undefined })));
             setRows(next.slice(0, 100));
             setError("");
         } catch (cause) {
+            if (!mountedRef.current) return;
             if (open) setError(cause instanceof Error ? cause.message : String(cause));
         } finally {
-            setLoading(false);
+            inFlightRef.current = false;
+            if (mountedRef.current) setLoading(false);
         }
     }, [open]);
     const active = rows.filter((row) => row.task && !["succeeded", "failed", "cancelled"].includes(row.task.status));
@@ -118,29 +131,30 @@ export function EcommerceTaskQueue({ onView, activeCount = 0 }: { onView: (proje
                         {error ? (
                             <p role="alert">{error}</p>
                         ) : visible.length ? (
-                            visible.map((row) => (
-                                <div className="commerce-queue-row" key={`${row.project.id}:${row.imageId}`}>
-                                    <div className="commerce-queue-thumb">
-                                        {taskThumbnail(row.task) ? <img src={taskThumbnail(row.task)} alt="" loading="lazy" decoding="async" /> : finished(row.task) ? <CheckCircle2 size={19} /> : <Clock3 size={18} />}
+                            visible.map((row) => {
+                                const thumb = taskThumbnail(row.task);
+                                return (
+                                    <div className="commerce-queue-row" key={`${row.project.id}:${row.imageId}`}>
+                                        <div className="commerce-queue-thumb">{thumb ? <img src={thumb} alt="" loading="lazy" decoding="async" /> : finished(row.task) ? <CheckCircle2 size={19} /> : <Clock3 size={18} />}</div>
+                                        <div className="commerce-queue-detail">
+                                            <strong>
+                                                {row.project.name || "电商项目"} · 第 {row.index + 1} 张
+                                            </strong>
+                                            <span>{finished(row.task) ? "图片生成成功" : row.task?.stage || (row.task?.status === "queued" ? "排队中" : "生成中")}</span>
+                                            {!finished(row.task) ? <Progress percent={Math.max(0, Math.min(100, Math.round(row.task?.progress || 0)))} size="small" showInfo={false} /> : null}
+                                        </div>
+                                        <Button
+                                            size="small"
+                                            onClick={() => {
+                                                setOpen(false);
+                                                onView(row.project, row.imageId);
+                                            }}
+                                        >
+                                            查看
+                                        </Button>
                                     </div>
-                                    <div className="commerce-queue-detail">
-                                        <strong>
-                                            {row.project.name || "电商项目"} · 第 {row.index + 1} 张
-                                        </strong>
-                                        <span>{finished(row.task) ? "图片生成成功" : row.task?.stage || (row.task?.status === "queued" ? "排队中" : "生成中")}</span>
-                                        {!finished(row.task) ? <Progress percent={Math.max(0, Math.min(100, Math.round(row.task?.progress || 0)))} size="small" showInfo={false} /> : null}
-                                    </div>
-                                    <Button
-                                        size="small"
-                                        onClick={() => {
-                                            setOpen(false);
-                                            onView(row.project, row.imageId);
-                                        }}
-                                    >
-                                        查看
-                                    </Button>
-                                </div>
-                            ))
+                                );
+                            })
                         ) : (
                             <div className="commerce-queue-empty">{loading ? <Spin size="small" /> : tab === "active" ? "目前没有进行中的图片" : "暂无已完成图片"}</div>
                         )}

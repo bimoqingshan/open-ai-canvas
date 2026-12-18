@@ -58,17 +58,24 @@ func (s *Service) agentMemoryRecallWork(userID, excludeRunID, query string, limi
 	if err != nil {
 		return nil, err
 	}
-	items := make([]agentMemoryWorkRecall, 0, limit)
-	seen := map[string]bool{}
+	uniqueRows := make([]model.CloudAgentExecution, 0, len(rows))
+	seenConversations := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		conversationID := firstNonEmpty(row.ConversationID, row.ID)
-		if seen[conversationID] {
+		if seenConversations[conversationID] {
 			continue
 		}
-		records, err := s.repo.CloudAgentEventRecordsBefore(userID, row.ID, row.EventCount+1, agentMemoryRecallJournalLimit)
-		if err != nil {
-			return nil, err
-		}
+		seenConversations[conversationID] = true
+		uniqueRows = append(uniqueRows, row)
+	}
+	eventsByRun, err := s.repo.CloudAgentRecentEventsForRuns(userID, uniqueRows, agentMemoryRecallJournalLimit)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]agentMemoryWorkRecall, 0, limit)
+	for _, row := range uniqueRows {
+		conversationID := firstNonEmpty(row.ConversationID, row.ID)
+		records := eventsByRun[row.ID]
 		item := agentMemoryWorkRecall{
 			RunID: row.ID, ConversationID: conversationID, CanvasID: row.CanvasID,
 			Title: agentMemoryRecallText(row.Title, 100), CompletedAt: row.UpdatedAt,
@@ -88,7 +95,6 @@ func (s *Service) agentMemoryRecallWork(userID, excludeRunID, query string, limi
 			continue
 		}
 		items = append(items, item)
-		seen[conversationID] = true
 		if len(items) == limit {
 			break
 		}

@@ -355,11 +355,12 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     }, [kind, selectedModel, settingsReady, videoProfile]);
 
     // ---------- 报价：按拆分后的每个任务分别报价再求和 ----------
+    const hasPrompt = Boolean(prompt.trim());
     const quoteRequirementsFor = useCallback(
         (outputs: number) => ({
             capability,
             input: {
-                textCount: prompt.trim() ? 1 : 0,
+                textCount: hasPrompt ? 1 : 0,
                 imageCount: references.filter((reference) => reference.kind === "image").length,
                 referenceImageCount: references.filter((reference) => reference.kind === "image" && reference.role !== "first_frame" && reference.role !== "last_frame").length,
                 videoCount: references.filter((reference) => reference.kind === "video").length,
@@ -370,7 +371,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                 ? { imageSize: ratio, options: { size: ratio, quality, ...(imageProfile?.resolution.supported ? { imageResolution } : {}), count: outputs } }
                 : { videoSeconds: seconds, options: { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality } }),
         }),
-        [capability, imageProfile, imageResolution, kind, prompt, quality, ratio, references, seconds, videoQuality],
+        [capability, hasPrompt, imageProfile, imageResolution, kind, quality, ratio, references, seconds, videoQuality],
     );
     const pickerRequirements = useMemo(() => quoteRequirementsFor(plan[0] || 1), [plan, quoteRequirementsFor]);
     const estimateKey = JSON.stringify([composerConfig.model, pickerRequirements, plan, composerConfig.videoGenerateAudio, composerConfig.videoWatermark, composerConfig.imageParameters, config.channels]);
@@ -415,7 +416,9 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                 if (controller.signal.aborted) return;
                 setEstimate({ credits: localTotal, estimated: false, tone: localTotal === null ? "unavailable" : "local" });
             });
-        return () => controller.abort();
+        return () => {
+            controller.abort();
+        };
     }, [capability, composerConfig, config, creditsEnabled, kind, plan, quoteRequirementsFor, seconds, selectedModel, estimateKey]);
 
     // ---------- 任务列表轮询 ----------
@@ -439,6 +442,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     const hasActiveWorkRef = useRef(hasActiveWork);
     hasActiveWorkRef.current = hasActiveWork;
     const pollKickRef = useRef<() => void>(() => undefined);
+    const pollInFlightRef = useRef(false);
     useEffect(() => {
         let stopped = false;
         let timer = 0;
@@ -447,8 +451,14 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             timer = window.setTimeout(() => void poll(), delay);
         };
         const poll = async () => {
-            await loadTasks();
-            if (!stopped) schedule(hasActiveWorkRef.current ? 4000 : 30000);
+            if (pollInFlightRef.current) return;
+            pollInFlightRef.current = true;
+            try {
+                await loadTasks();
+            } finally {
+                pollInFlightRef.current = false;
+                if (!stopped) schedule(hasActiveWorkRef.current ? 4000 : 30000);
+            }
         };
         pollKickRef.current = () => {
             if (!stopped) schedule(600);

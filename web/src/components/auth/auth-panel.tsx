@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { lazy, Suspense, useId } from "react";
+import { Skeleton } from "antd";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 
@@ -9,8 +10,9 @@ import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useThemePack } from "@/themes/use-theme-pack";
 import { AuthLoginForm } from "./auth-login-form";
 import { AuthRecoveryForm } from "./auth-recovery-form";
-import { WechatRegistrationForm } from "./wechat-registration-form";
 import "./auth-panel.css";
+
+const WechatRegistrationForm = lazy(() => import("./wechat-registration-form").then((module) => ({ default: module.WechatRegistrationForm })));
 
 export type AuthPanelProps = {
     view: AuthView;
@@ -44,7 +46,9 @@ export function AuthPanel({ view, onViewChange, next, onAuthenticated, variant }
             </header>
             <div key={view} className="auth-panel-body">
                 {wechatRegistration ? (
-                    <WechatRegistrationForm settings={settings} settingsFailed={failed} onReloadSettings={() => void reload()} next={next} />
+                    <Suspense fallback={<Skeleton active paragraph={{ rows: 3 }} />}>
+                        <WechatRegistrationForm settings={settings} settingsFailed={failed} onReloadSettings={() => void reload()} next={next} />
+                    </Suspense>
                 ) : view !== "recovery" ? (
                     <AuthLoginForm {...formProps} settingsFailed={failed} onReloadSettings={() => void reload()} />
                 ) : (

@@ -74,26 +74,39 @@ func (s *Service) storeJimengImportMedia(ctx context.Context, userID, canvasProj
 		if entry.Error != "" {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			loopErr = err
+			break
+		}
+		if time.Now().After(deadline) {
+			items[index].Deferred = true
+			continue
+		}
 		// 限流与时间预算在入队前判定：超出的素材原样退回，由客户端稍后继续。
 		allowed, allowErr := s.AllowRequest(ctx, limiterKey, policy.Request.ResourceImportPerMinute, window)
 		if allowErr != nil {
 			loopErr = allowErr
 			break
 		}
-		if !allowed || time.Now().After(deadline) {
+		if !allowed {
 			items[index].Deferred = true
-			if !allowed {
-				seconds := int((s.RequestRetryAfter(ctx, limiterKey, window) + time.Second - 1) / time.Second)
-				result.RetryAfterSeconds = max(result.RetryAfterSeconds, seconds)
-			}
+			seconds := int((s.RequestRetryAfter(ctx, limiterKey, window) + time.Second - 1) / time.Second)
+			result.RetryAfterSeconds = max(result.RetryAfterSeconds, seconds)
 			continue
 		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			loopErr = ctx.Err()
+		}
+		if loopErr != nil {
+			break
+		}
 		wait.Add(1)
-		slots <- struct{}{}
 		go func(item *JimengImportMediaItem, media JimengMedia) {
 			defer wait.Done()
 			defer func() { <-slots }()
-			item.Resource, item.Error, item.Retryable = s.downloadJimengMedia(userID, req.ProjectID, media)
+			item.Resource, item.Error, item.Retryable = s.downloadJimengMedia(ctx, userID, req.ProjectID, media)
 		}(&items[index], *entry.Media)
 	}
 	// 已入队的下载必须收尾后才能返回，避免请求结束后仍有协程写存储。
@@ -104,8 +117,8 @@ func (s *Service) storeJimengImportMedia(ctx context.Context, userID, canvasProj
 	return result, nil
 }
 
-func (s *Service) downloadJimengMedia(userID, projectID string, media JimengMedia) (*model.Resource, string, bool) {
-	resource, err := s.ImportResourceURL(userID, media.URL, media.Kind, media.Width, media.Height, media.DurationMs, "jimeng-media:"+projectID+":"+media.ResourceID)
+func (s *Service) downloadJimengMedia(ctx context.Context, userID, projectID string, media JimengMedia) (*model.Resource, string, bool) {
+	resource, err := s.ImportResourceURLContext(ctx, userID, media.URL, media.Kind, media.Width, media.Height, media.DurationMs, "jimeng-media:"+projectID+":"+media.ResourceID)
 	if err != nil {
 		message, retryable := jimengMediaError(err)
 		return nil, message, retryable

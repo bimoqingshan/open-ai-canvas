@@ -148,6 +148,11 @@ func (p *ZhiFuFMProvider) CreateOrder(ctx context.Context, config Config, reques
 		return Checkout{}, &ProviderError{Code: "zhifufm_order_create_failed", Message: fmt.Sprintf("支付FM创建订单失败: %s", msg)}
 	}
 
+	validatedURL, err := validateCheckoutRedirectURL(res.Data.PayURL)
+	if err != nil {
+		return Checkout{}, &ProviderError{Code: "zhifufm_invalid_pay_url", Message: err.Error()}
+	}
+
 	mode := zhifuFMCheckoutMode(config)
 	expiresAt := request.ExpiresAt
 	if expiresAt.IsZero() {
@@ -156,9 +161,21 @@ func (p *ZhiFuFMProvider) CreateOrder(ctx context.Context, config Config, reques
 
 	return Checkout{
 		Mode:      mode,
-		Value:     res.Data.PayURL,
+		Value:     validatedURL,
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+func validateCheckoutRedirectURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", errors.New("支付网关返回了无效的跳转地址")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+		return "", errors.New("支付网关返回了无效的跳转地址")
+	}
+	return trimmed, nil
 }
 
 func (p *ZhiFuFMProvider) QueryOrder(ctx context.Context, config Config, request QueryRequest) (Result, error) {

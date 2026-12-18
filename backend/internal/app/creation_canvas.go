@@ -170,7 +170,7 @@ func (s *Service) CreateRunCanvas(userID, id string, req CreationRequest) (map[s
 		if err != nil {
 			return err
 		}
-		usage, err := repo.UserStorageUsage(userID)
+		usage, err := repo.UserStructuredStorageUsage(userID)
 		if err != nil {
 			return err
 		}
@@ -239,7 +239,7 @@ func (s *Service) CommitCreationCanvas(userID, id string, req CreationRequest) (
 		if err != nil {
 			return err
 		}
-		usage, err := repo.UserStorageUsage(userID)
+		usage, err := repo.UserStructuredStorageUsage(userID)
 		if err != nil {
 			return err
 		}

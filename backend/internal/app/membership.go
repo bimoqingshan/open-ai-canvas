@@ -8,6 +8,8 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+
+	"gorm.io/gorm"
 )
 
 var membershipCards = map[string]struct {
@@ -89,9 +91,12 @@ func (s *Service) effectiveMembershipGroup(user *model.User, now time.Time) (*re
 	if user.MembershipUntil != nil && now.Before(*user.MembershipUntil) {
 		period, err := s.repo.ActiveMembershipPeriod(user.ID, now)
 		if err != nil {
-			return nil, nil, err
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, err
+			}
+		} else {
+			code, end = period.MembershipGroup, period.MembershipEndsAt
 		}
-		code, end = period.MembershipGroup, period.MembershipEndsAt
 	}
 	group, err := s.resolvedUserGroup(code)
 	return group, end, err

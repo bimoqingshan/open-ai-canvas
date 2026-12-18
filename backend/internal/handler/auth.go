@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -572,10 +573,27 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		status = model.ApiCallStatusFailed
 	}
 	streamed := isSystemProxyEventStream(resp)
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	binaryStreamed := !streamed && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices &&
+		(strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "image/") || mediaType == "application/octet-stream" || (strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
+	if binaryStreamed && resp.ContentLength > responseLimit {
+		markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
+		fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
+		return
+	}
 	var responseBody []byte
 	var readErr error
 	if streamed {
 		responseBody, readErr = streamSystemProxyResponse(c, resp, responseLimit)
+	} else if binaryStreamed {
+		copySystemProxyResponseHeaders(c, resp)
+		c.Status(resp.StatusCode)
+		var written int64
+		written, readErr = io.Copy(c.Writer, io.LimitReader(resp.Body, responseLimit+1))
+		if readErr == nil && written > responseLimit {
+			readErr = errSystemProxyResponseTooLarge
+		}
+		streamed = true
 	} else {
 		responseBody, readErr = io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
 	}

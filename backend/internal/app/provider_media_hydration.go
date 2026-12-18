@@ -6,17 +6,28 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"yingce/backend/internal/model"
 )
 
 func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationInput, policy providerMediaHydrationPolicy) error {
+	return s.hydrateGenerationMediaContext(context.Background(), userID, input, policy)
+}
+
+func (s *Service) hydrateGenerationMediaContext(ctx context.Context, userID string, input *canvasGenerationInput, policy providerMediaHydrationPolicy) error {
+	type hydrationWork struct {
+		media  *providerMedia
+		policy providerMediaHydrationPolicy
+	}
+	var work []hydrationWork
 	groups := [][]providerMedia{input.ReferenceImages, input.ReferenceVideos, input.ReferenceAudios}
 	for groupIndex, group := range groups {
 		mediaPolicy := policy
@@ -43,18 +54,58 @@ func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationI
 			}
 		}
 		for index := range group {
-			if err := s.hydrateProviderMedia(userID, &group[index], mediaPolicy); err != nil {
-				return err
-			}
+			work = append(work, hydrationWork{media: &group[index], policy: mediaPolicy})
 		}
 	}
 	if input.Mask != nil {
-		return s.hydrateProviderMedia(userID, input.Mask, policy)
+		work = append(work, hydrationWork{media: input.Mask, policy: policy})
 	}
-	return nil
+	if len(work) == 0 {
+		return nil
+	}
+	if len(work) == 1 {
+		return s.hydrateProviderMediaContext(ctx, userID, work[0].media, work[0].policy)
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	const maxHydrationWorkers = 4
+	sem := make(chan struct{}, min(maxHydrationWorkers, len(work)))
+	var wg sync.WaitGroup
+	var errOnce sync.Once
+	var firstErr error
+	for _, item := range work {
+		if workCtx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(item hydrationWork) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-workCtx.Done():
+				return
+			}
+			if err := s.hydrateProviderMediaContext(workCtx, userID, item.media, item.policy); err != nil {
+				errOnce.Do(func() {
+					firstErr = err
+					cancel()
+				})
+			}
+		}(item)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return workCtx.Err()
 }
 
 func (s *Service) hydrateProviderMedia(userID string, media *providerMedia, policy providerMediaHydrationPolicy) error {
+	return s.hydrateProviderMediaContext(context.Background(), userID, media, policy)
+}
+
+func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string, media *providerMedia, policy providerMediaHydrationPolicy) error {
 	if !strings.HasPrefix(media.StorageKey, "resource:") {
 		if policy.explicitTransport == "url" {
 			value := strings.TrimSpace(media.URL)
@@ -126,7 +177,7 @@ func (s *Service) hydrateProviderMedia(userID string, media *providerMedia, poli
 	if !policy.imageOnly && !policy.forceBase64 && strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {
 		return nil
 	}
-	stream, err := s.openResourceRange(resource.UserID, resource, "")
+	stream, err := s.openResourceRangeContext(ctx, resource.UserID, resource, "")
 	if err != nil {
 		return fmt.Errorf("读取任务参考资源失败：%w", err)
 	}

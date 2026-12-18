@@ -289,16 +289,23 @@ async function loadConfirmedCanvasBaselines() {
     }
 }
 
-async function persistConfirmedCanvasBaselines(changedIds?: readonly string[]) {
-    const storage = localForageStorageForScope(getActiveUserScope());
+async function persistConfirmedCanvasBaselines(changedIds?: readonly string[], expectedEpoch = sessionEpoch, expectedScope = getActiveUserScope()) {
+    if (expectedEpoch !== sessionEpoch || expectedScope !== getActiveUserScope()) return;
+    const storage = localForageStorageForScope(expectedScope);
     const idsToPersist = changedIds ? [...new Set(changedIds)] : [...acknowledgedProjects.keys()];
+    const allAcknowledgedIds = [...acknowledgedProjects.keys()];
+    const entries = idsToPersist.map((id) => {
+        const project = acknowledgedProjects.get(id);
+        return { id, serialized: project ? JSON.stringify(project) : null };
+    });
     await Promise.all(
-        idsToPersist.map((id) => {
-            const project = acknowledgedProjects.get(id);
-            return project ? storage.setItem(confirmedCanvasBaselineItemKey(id), JSON.stringify(project)) : storage.removeItem(confirmedCanvasBaselineItemKey(id));
+        entries.map(({ id, serialized }) => {
+            if (expectedEpoch !== sessionEpoch || expectedScope !== getActiveUserScope()) return Promise.resolve();
+            return serialized !== null ? storage.setItem(confirmedCanvasBaselineItemKey(id), serialized) : storage.removeItem(confirmedCanvasBaselineItemKey(id));
         }),
     );
-    await storage.setItem(confirmedCanvasBaselineKey, JSON.stringify({ v: 2, ids: [...acknowledgedProjects.keys()] }));
+    if (expectedEpoch !== sessionEpoch || expectedScope !== getActiveUserScope()) return;
+    await storage.setItem(confirmedCanvasBaselineKey, JSON.stringify({ v: 2, ids: allAcknowledgedIds }));
 }
 
 async function rebaseCanvasEditsWithRichText(baseline: CanvasProject | undefined, remote: CanvasProject, local: CanvasProject) {
@@ -474,7 +481,9 @@ export async function loadCanvasProjectForEditing(id: string, options: { onLoad?
             acknowledgedProjects.set(id, { ...remote, remoteContentHash: hash });
             verifiedProjects.add(id);
             await flushCanvasStorePersistence();
-            await persistConfirmedCanvasBaselines([id]);
+            if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+            await persistConfirmedCanvasBaselines([id], epoch, scope);
+            if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
             useSyncProgressStore.getState().setProjectProgress(id, { phase: "pending", cloudRevision: remote.revision, pendingChanges: 1, message: "保留本地未确认操作，等待自动重放" });
             scheduleRemoteUserDataSync();
             return merged;
@@ -490,7 +499,9 @@ export async function loadCanvasProjectForEditing(id: string, options: { onLoad?
             useCanvasStore.setState((state) => ({ projects: local ? state.projects.map((item) => (item.id === id ? project : item)) : [...state.projects, project] }));
         });
         await flushCanvasStorePersistence();
-        await persistConfirmedCanvasBaselines([id]);
+        if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+        await persistConfirmedCanvasBaselines([id], epoch, scope);
+        if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
         const pending = pendingCanvasMutations.has(id) || !sameCanvasContent(remote, project);
         useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", cloudRevision: project.revision, pendingChanges: pending ? 1 : 0, message: pending ? "云端更新已合并，保留本地未确认操作" : "已确认云端画布基线" });
         if (pending) scheduleRemoteUserDataSync();
@@ -576,6 +587,7 @@ export async function refreshCanvasAfterAgent(id: string, source: "sync" | "agen
             if (current) await preserveAgentConflict(current);
             throw error;
         }
+        const refreshScope = getActiveUserScope();
         acknowledgedProjects.set(id, { ...project, viewport: projected.viewport, remoteContentHash: hash });
         verifiedProjects.add(id);
         withAutoSyncSuppressed(() => {
@@ -584,7 +596,9 @@ export async function refreshCanvasAfterAgent(id: string, source: "sync" | "agen
             }));
         });
         await flushCanvasStorePersistence();
-        await persistConfirmedCanvasBaselines([id]);
+        if (epoch !== sessionEpoch || getActiveUserScope() !== refreshScope) throw new Error("账号已切换");
+        await persistConfirmedCanvasBaselines([id], epoch, refreshScope);
+        if (epoch !== sessionEpoch || getActiveUserScope() !== refreshScope) throw new Error("账号已切换");
         const pending = !sameCanvasContent(project, projected);
         useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", message: pending ? "Agent 结果已合并，本地修改等待保存" : "已同步 Agent 画布结果" });
         if (pending) scheduleRemoteUserDataSync();
@@ -627,13 +641,15 @@ export async function applyAgentCanvasPatches(id: string, patches: AgentCanvasPa
         if (!sameCanvasContent(projected, current)) {
             for (const listener of agentCanvasListeners) listener(projected, current);
         }
+        const patchScope = getActiveUserScope();
         acknowledgedProjects.set(id, remote);
         verifiedProjects.add(id);
         if (projected === current) return current;
         withAutoSyncSuppressed(() => {
             useCanvasStore.setState((state) => ({ projects: state.projects.map((project) => (project.id === id ? projected : project)) }));
         });
-        await persistConfirmedCanvasBaselines([id]);
+        await persistConfirmedCanvasBaselines([id], epoch, patchScope);
+        if (epoch !== sessionEpoch || getActiveUserScope() !== patchScope) throw new Error("账号已切换");
         // Zustand persistence already coalesces store writes behind a short timer.
         // Agent output can arrive in bursts; waiting here would serialize every
         // patch batch behind a full-canvas IndexedDB write and compete with paint.
@@ -1915,9 +1931,26 @@ async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, 
         for (const source of dirtyAssets) {
             const baseline = acknowledgedAssets.get(source.id);
             if (!baseline || verifiedAssets.has(source.id)) continue;
-            const prefetched = prefetchedRemoteAssets?.get(source.id);
-            const asset = prefetched ?? (await getRemoteAsset(source.id)).asset;
+            let asset: Asset | null;
+            if (prefetchedRemoteAssets?.has(source.id)) {
+                asset = prefetchedRemoteAssets.get(source.id) ?? null;
+            } else {
+                try {
+                    asset = (await getRemoteAsset(source.id)).asset;
+                } catch (error) {
+                    requireCurrentSession();
+                    if (error instanceof ApiError && error.status === 404) {
+                        asset = null;
+                    } else {
+                        throw error;
+                    }
+                }
+            }
             requireCurrentSession();
+            if (asset === null) {
+                verifiedAssets.add(source.id);
+                continue;
+            }
             if (Date.parse(asset.updatedAt) !== Date.parse(baseline.updatedAt)) throw assetRemoteVersionConflict();
             verifiedAssets.add(source.id);
         }

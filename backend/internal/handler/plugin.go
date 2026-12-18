@@ -218,7 +218,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 
 	pluginRoutes.GET("/eagle/library", func(c *gin.Context) {
-		if _, allowed := requireEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
+		if _, allowed := requireAdminEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
 			return
 		}
 		library, err := svc.EagleLibrary(c.Query("baseUrl"))
@@ -230,7 +230,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"library": library})
 	})
 	pluginRoutes.GET("/eagle/items", func(c *gin.Context) {
-		if _, allowed := requireEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
+		if _, allowed := requireAdminEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
 			return
 		}
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
@@ -243,7 +243,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"items": items})
 	})
 	pluginRoutes.GET("/eagle/items/:itemId/file", func(c *gin.Context) {
-		if _, allowed := requireEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
+		if _, allowed := requireAdminEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
 			return
 		}
 		file, err := svc.OpenEagleItemFile(c.Query("baseUrl"), c.Param("itemId"))
@@ -266,7 +266,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.DataFromReader(http.StatusOK, file.Size, file.MimeType, file.Body, nil)
 	})
 	pluginRoutes.GET("/eagle/items/:itemId/thumbnail", func(c *gin.Context) {
-		if _, allowed := requireEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
+		if _, allowed := requireAdminEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
 			return
 		}
 		file, err := svc.OpenEagleItemThumbnail(c.Query("baseUrl"), c.Param("itemId"))
@@ -280,7 +280,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.DataFromReader(http.StatusOK, file.Size, file.MimeType, file.Body, nil)
 	})
 	pluginRoutes.POST("/eagle/items", func(c *gin.Context) {
-		if _, allowed := requireEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
+		if _, allowed := requireAdminEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 160<<20)
@@ -297,7 +297,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"item": item})
 	})
 	pluginRoutes.POST("/eagle/folders", func(c *gin.Context) {
-		if _, allowed := requireEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
+		if _, allowed := requireAdminEnabledPlugin(c, svc, service.PluginEagleAssetConnector); !allowed {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
@@ -364,6 +364,18 @@ func requireEnabledPlugin(c *gin.Context, svc *service.Service, pluginID string)
 		err = svc.RequirePluginForUser(user.ID, pluginID)
 	}
 	if err != nil {
+		failService(c, err)
+		return nil, false
+	}
+	return user, true
+}
+
+func requireAdminEnabledPlugin(c *gin.Context, svc *service.Service, pluginID string) (*model.User, bool) {
+	user, allowed := requireEnabledPlugin(c, svc, pluginID)
+	if !allowed {
+		return nil, false
+	}
+	if err := svc.RequireAdmin(user); err != nil {
 		failService(c, err)
 		return nil, false
 	}

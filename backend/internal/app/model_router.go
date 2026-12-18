@@ -240,10 +240,9 @@ func (s *Service) resolveLogicalModel(access *userGroupAccess, logicalModelID st
 }
 
 func (s *Service) eligibleLogicalRoutes(access *userGroupAccess, routes []cachedLogicalRoute, intent ModelRequestIntent, tried map[string]bool, requirePriceTier bool) []cachedLogicalRoute {
-	eligible := make([]cachedLogicalRoute, 0, len(routes))
-	maxPriority := math.MinInt
+	candidates := make([]cachedLogicalRoute, 0, len(routes))
 	for _, route := range routes {
-		if !route.Route.Enabled || route.Route.Weight <= 0 || tried[route.Route.ID] || s.logicalRouteBlocked(route) {
+		if !route.Route.Enabled || route.Route.Weight <= 0 || tried[route.Route.ID] {
 			continue
 		}
 		if access != nil && !access.allowsChannel(route.ChannelModel.ChannelID) {
@@ -253,6 +252,18 @@ func (s *Service) eligibleLogicalRoutes(access *userGroupAccess, routes []cached
 			continue
 		}
 		if requirePriceTier && channelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil {
+			continue
+		}
+		candidates = append(candidates, route)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	blockedKeys := s.blockedRouteHealthKeys(candidates)
+	eligible := make([]cachedLogicalRoute, 0, len(candidates))
+	maxPriority := math.MinInt
+	for _, route := range candidates {
+		if routeBlockedInSet(route, blockedKeys) {
 			continue
 		}
 		if route.Route.Priority > maxPriority {
@@ -528,41 +539,75 @@ func matchSKUSelector(tier map[string]string, requested map[string]string) (bool
 	return true, score
 }
 
-func (s *Service) logicalRouteBlocked(route cachedLogicalRoute) bool {
-	now := time.Now()
-	keys := []string{"channel:" + route.ChannelModel.ChannelID, "channel-model:" + route.ChannelModel.ID, "route:" + route.Route.ID}
-	// 这里会删除过期项，必须使用写锁；不要改成 RLock。
-	s.routeHealthMu.Lock()
-	for _, key := range keys {
-		until, exists := s.routeHealthBlocked[key]
-		if !exists {
-			continue
-		}
-		if !until.After(now) {
-			delete(s.routeHealthBlocked, key)
-			continue
-		}
-		s.routeHealthMu.Unlock()
-		return true
+func routeHealthKeys(route cachedLogicalRoute) [3]string {
+	return [3]string{
+		"channel:" + route.ChannelModel.ChannelID,
+		"channel-model:" + route.ChannelModel.ID,
+		"route:" + route.Route.ID,
 	}
-	s.routeHealthMu.Unlock()
+}
 
-	if s.coordinator == nil || !s.coordinator.HasRedis() {
+func routeBlockedInSet(route cachedLogicalRoute, blocked map[string]bool) bool {
+	if len(blocked) == 0 {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	for _, key := range keys {
-		until, err := s.coordinator.RouteBlockedUntil(ctx, key)
-		if err != nil {
-			log.Printf("logical route distributed health check failed key=%s: %v", key, err)
-			return false
-		}
-		if until.After(now) {
+	for _, key := range routeHealthKeys(route) {
+		if blocked[key] {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Service) blockedRouteHealthKeys(routes []cachedLogicalRoute) map[string]bool {
+	if len(routes) == 0 {
+		return nil
+	}
+	now := time.Now()
+	blocked := make(map[string]bool)
+	missing := make([]string, 0, len(routes)*3)
+	seen := make(map[string]struct{}, len(routes)*3)
+
+	// 这里会删除过期项，必须使用写锁；不要改成 RLock。
+	s.routeHealthMu.Lock()
+	for _, route := range routes {
+		for _, key := range routeHealthKeys(route) {
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			if until, exists := s.routeHealthBlocked[key]; exists {
+				if until.After(now) {
+					blocked[key] = true
+					continue
+				}
+				delete(s.routeHealthBlocked, key)
+			}
+			missing = append(missing, key)
+		}
+	}
+	s.routeHealthMu.Unlock()
+
+	if len(missing) == 0 || s.coordinator == nil || !s.coordinator.HasRedis() {
+		return blocked
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	remoteBlocked, err := s.coordinator.RouteBlockedUntilBatch(ctx, missing)
+	if err != nil {
+		log.Printf("logical route distributed batch health check failed: %v", err)
+		return blocked
+	}
+	for key, until := range remoteBlocked {
+		if until.After(now) {
+			blocked[key] = true
+		}
+	}
+	return blocked
+}
+
+func (s *Service) logicalRouteBlocked(route cachedLogicalRoute) bool {
+	return routeBlockedInSet(route, s.blockedRouteHealthKeys([]cachedLogicalRoute{route}))
 }
 
 func mergeIntentDefaults(options map[string]any, defaults map[string]any) map[string]any {
@@ -613,10 +658,11 @@ func weightedRoute(routes []cachedLogicalRoute) cachedLogicalRoute {
 
 func (s *Service) sortedRouteDiagnostics(routes []cachedLogicalRoute, intent ModelRequestIntent) []RouteSimulationCandidate {
 	result := make([]RouteSimulationCandidate, 0, len(routes))
+	blockedKeys := s.blockedRouteHealthKeys(routes)
 	poolPriority := math.MinInt
 	for _, route := range routes {
 		match := MatchCapability(route.CapabilitySpec, intent)
-		blocked := s.logicalRouteBlocked(route)
+		blocked := routeBlockedInSet(route, blockedKeys)
 		if route.Route.Enabled && route.Route.Weight > 0 && match.Matched && !blocked && route.Route.Priority > poolPriority {
 			poolPriority = route.Route.Priority
 		}

@@ -17,7 +17,7 @@ func RegisterAdminAnalyticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		result, err := svc.AdminAnalytics(user, analyticsQuery(c))
+		result, err := svc.AdminAnalyticsContext(c.Request.Context(), user, analyticsQuery(c))
 		if err != nil {
 			failService(c, err)
 			return
@@ -30,7 +30,7 @@ func RegisterAdminAnalyticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		result, err := svc.AdminAnalytics(user, analyticsQuery(c))
+		result, err := svc.AdminAnalyticsContext(c.Request.Context(), user, analyticsQuery(c))
 		if err != nil {
 			failService(c, err)
 			return
@@ -43,7 +43,7 @@ func RegisterAdminAnalyticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		result, err := svc.AdminAnalytics(user, analyticsQuery(c))
+		result, err := svc.AdminAnalyticsContext(c.Request.Context(), user, analyticsQuery(c))
 		if err != nil {
 			failService(c, err)
 			return

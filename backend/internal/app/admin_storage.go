@@ -59,6 +59,10 @@ type AdminStorageStats struct {
 }
 
 func (s *Service) AdminResourcePage(actor *model.User, query AdminResourceQuery) (*AdminResourcePage, error) {
+	return s.AdminResourcePageContext(context.Background(), actor, query)
+}
+
+func (s *Service) AdminResourcePageContext(ctx context.Context, actor *model.User, query AdminResourceQuery) (*AdminResourcePage, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -66,7 +70,8 @@ func (s *Service) AdminResourcePage(actor *model.User, query AdminResourceQuery)
 	if err != nil {
 		return nil, err
 	}
-	resources, total, err := s.repo.AdminResources(filter)
+	repo := s.repo.WithContext(ctx)
+	resources, total, err := repo.AdminResources(filter)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +84,7 @@ func (s *Service) AdminResourcePage(actor *model.User, query AdminResourceQuery)
 		seen[resource.UserID] = struct{}{}
 		userIDs = append(userIDs, resource.UserID)
 	}
-	users, err := s.repo.UsersByIDs(userIDs)
+	users, err := repo.UsersByIDs(userIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +105,10 @@ func (s *Service) AdminResourcePage(actor *model.User, query AdminResourceQuery)
 const adminStorageStatsCacheTTL = 30 * time.Second
 
 func (s *Service) AdminStorageStats(actor *model.User) (*AdminStorageStats, error) {
+	return s.AdminStorageStatsContext(context.Background(), actor)
+}
+
+func (s *Service) AdminStorageStatsContext(ctx context.Context, actor *model.User) (*AdminStorageStats, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -109,19 +118,12 @@ func (s *Service) AdminStorageStats(actor *model.User) (*AdminStorageStats, erro
 		cached := *s.adminStorageStatsCache
 		return &cached, nil
 	}
-	summary, err := s.repo.ResourceStorageSummary()
+	repo := s.repo.WithContext(ctx)
+	summary, byKind, byProvider, err := repo.ResourceStorageBreakdown()
 	if err != nil {
 		return nil, err
 	}
-	byKind, err := s.repo.ResourceKindStats()
-	if err != nil {
-		return nil, err
-	}
-	byProvider, err := s.repo.ResourceProviderStats()
-	if err != nil {
-		return nil, err
-	}
-	offload, err := s.repo.ResourceOffloadSummary()
+	offload, err := repo.ResourceOffloadSummary()
 	if err != nil {
 		return nil, err
 	}

@@ -25,15 +25,34 @@ func (s *Service) PublicLogicalModels(access *userGroupAccess, intent *ModelRequ
 	if err != nil {
 		return nil, err
 	}
-	result := make([]PublicLogicalModel, 0, len(snapshot.Ordered))
+	visibleModels := make([]cachedLogicalModel, 0, len(snapshot.Ordered))
+	allRoutes := make([]cachedLogicalRoute, 0, len(snapshot.Ordered)*2)
 	for _, id := range snapshot.Ordered {
 		cached, visible, groupErr := s.groupLogicalModel(policy, access, snapshot.Models[id])
 		if groupErr != nil || !visible {
 			continue
 		}
+		visibleModels = append(visibleModels, cached)
+		for _, route := range cached.Routes {
+			if route.Route.Enabled && route.Route.Weight > 0 {
+				allRoutes = append(allRoutes, route)
+			}
+		}
+	}
+	blockedKeys := s.blockedRouteHealthKeys(allRoutes)
+	result := make([]PublicLogicalModel, 0, len(visibleModels))
+	for _, cached := range visibleModels {
 		structuralSpecs := availableCachedRouteSpecs(cached.Routes)
 		coverageValid := logicalModelCapabilityCovered(cached.ProductSpec, structuralSpecs)
-		available := coverageValid && hasHealthyCachedRoute(s, cached.Routes)
+		available := false
+		if coverageValid {
+			for _, route := range cached.Routes {
+				if route.Route.Enabled && route.Route.Weight > 0 && !routeBlockedInSet(route, blockedKeys) {
+					available = true
+					break
+				}
+			}
+		}
 		if intent != nil {
 			resolvedIntent := *intent
 			resolvedIntent.Options = mergeIntentDefaults(intent.Options, cached.Defaults)
@@ -45,7 +64,7 @@ func (s *Service) PublicLogicalModels(access *userGroupAccess, intent *ModelRequ
 			if coverageValid {
 				for _, route := range cached.Routes {
 					priceCompatible := cached.Model.PricePolicy != "channel" || channelModelHasCompatiblePriceTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec)
-					if route.Route.Enabled && route.Route.Weight > 0 && !s.logicalRouteBlocked(route) && MatchCapability(route.CapabilitySpec, resolvedIntent).Matched && priceCompatible {
+					if route.Route.Enabled && route.Route.Weight > 0 && !routeBlockedInSet(route, blockedKeys) && MatchCapability(route.CapabilitySpec, resolvedIntent).Matched && priceCompatible {
 						available = true
 						break
 					}

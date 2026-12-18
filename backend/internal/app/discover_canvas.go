@@ -390,7 +390,7 @@ func (s *Service) GetPublicDiscoverCanvas(userID string, id string) (PublicDisco
 }
 
 func (s *Service) PrepareDiscoverCanvasResourceDelivery(discoverID string, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
-	row, err := s.repo.DiscoverCanvasByID(discoverID)
+	row, err := s.repo.DiscoverCanvasResourceManifest(discoverID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, NotFound("发现画布资源不存在")

@@ -82,7 +82,7 @@ const CanvasProjectPage = workspaceRoutePages.canvasProject;
 const SharedCanvasPage = preloadableLazy(() => import("@/pages/canvas/shared"));
 const ArkPortraitResultPage = preloadableLazy(() => import("@/pages/ark-portrait-result"));
 const CreatePage = workspaceRoutePages.create;
-const StudioHomePage = preloadableLazy(() => import("@/pages/studio-home"));
+const StudioHomePage = workspaceRoutePages.studioHome;
 const InspirationHallPage = preloadableLazy<{ onUse: (item: import("@/lib/inspirations/catalog").CreationInspiration) => void }>(() => import("@/pages/inspirations"));
 const TvShowPage = preloadableLazy<object>(() => import("@/pages/community/community-pages").then((module) => ({ default: module.TvShowPage })));
 const CommunityWorkDetailPage = preloadableLazy<object>(() => import("@/pages/community/community-pages").then((module) => ({ default: module.CommunityWorkDetailPage })));

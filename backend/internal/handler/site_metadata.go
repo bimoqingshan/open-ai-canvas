@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"yingce/backend/internal/service"
@@ -50,6 +51,11 @@ func RegisterSiteMetadataRoutes(r *gin.Engine, svc *service.Service) {
 }
 
 func requestOrigin(c *gin.Context) string {
+	if rawPublic := strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL")); rawPublic != "" {
+		if parsed, err := url.Parse(rawPublic); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.User == nil && isSafeOriginHost(parsed.Host) {
+			return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
+		}
+	}
 	scheme := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
 	if scheme != "http" && scheme != "https" {
 		if c.Request.TLS != nil {

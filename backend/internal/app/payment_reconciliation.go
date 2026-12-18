@@ -46,7 +46,7 @@ func (s *Service) RunPaymentReconciliation(ctx context.Context, actor *model.Use
 }
 
 func (s *Service) runPaymentReconciliation(ctx context.Context, actor *model.User, providerID, billDateValue string) (*model.PaymentReconciliationRun, error) {
-	provider, ok := s.paymentRegistry.Get(providerID)
+	provider, ok := s.currentPaymentRegistry().Get(providerID)
 	if !ok {
 		return nil, BadAuthRequest("未知支付渠道")
 	}
@@ -382,7 +382,7 @@ func (s *Service) maybeRunDailyPaymentReconciliation(ctx context.Context) {
 	}
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, paymentBillLocation)
 	yesterday := today.AddDate(0, 0, -1)
-	for _, descriptor := range s.paymentRegistry.Descriptors() {
+	for _, descriptor := range s.currentPaymentRegistry().Descriptors() {
 		firstConfig, err := s.repo.WithContext(ctx).FirstPaymentProviderConfig(descriptor.ID)
 		if err != nil {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {

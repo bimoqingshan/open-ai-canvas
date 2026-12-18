@@ -79,10 +79,11 @@ func TestPaymentCloseRPCRequiresConfirmedOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.paymentRegistry, err = payment.NewRegistry(provider)
+			reg, err := payment.NewRegistry(provider)
 			if err != nil {
 				t.Fatal(err)
 			}
+			s.paymentRegistry.Store(reg)
 			_, err = s.AdminClosePaymentOrder(context.Background(), &model.User{ID: "admin", Role: model.UserRoleAdmin}, order.ID)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("close error = %v, want error %v", err, tc.wantErr)

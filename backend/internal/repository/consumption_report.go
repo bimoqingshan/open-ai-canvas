@@ -3,6 +3,8 @@ package repository
 import (
 	"time"
 
+	"gorm.io/gorm/clause"
+
 	"yingce/backend/internal/model"
 )
 
@@ -57,17 +59,17 @@ func (r *Repository) UserNotificationSetting(userID string) (*model.UserNotifica
 
 func (r *Repository) SaveConsumptionReportSubscription(userID string, enabled bool) (*model.UserNotificationSetting, error) {
 	now := time.Now()
-	setting, err := r.UserNotificationSetting(userID)
-	if err != nil {
+	setting := model.UserNotificationSetting{
+		UserID:                   userID,
+		ConsumptionReportEnabled: enabled,
+		CreatedAt:                now,
+		UpdatedAt:                now,
+	}
+	if err := r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}},
+		DoUpdates: clause.Assignments(map[string]any{"consumption_report_enabled": enabled, "updated_at": now}),
+	}).Create(&setting).Error; err != nil {
 		return nil, err
 	}
-	setting.ConsumptionReportEnabled = enabled
-	setting.UpdatedAt = now
-	if setting.CreatedAt.IsZero() {
-		setting.CreatedAt = now
-	}
-	if err := r.db.Save(setting).Error; err != nil {
-		return nil, err
-	}
-	return setting, nil
+	return r.UserNotificationSetting(userID)
 }

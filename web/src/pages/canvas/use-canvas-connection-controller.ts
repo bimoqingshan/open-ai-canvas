@@ -212,6 +212,9 @@ export function useCanvasConnectionController({
         [updateConnectionReplaceHover],
     );
 
+    const projectIdRef = useRef(projectId);
+    projectIdRef.current = projectId;
+
     const closeConnectionCreateMenu = useCallback(() => {
         pendingConnectionCreateRef.current = null;
         setPendingConnectionCreate(null);
@@ -226,15 +229,16 @@ export function useCanvasConnectionController({
     const previewBatchConnection = useCallback(
         (sourceNodeIds: string[], targetNodeId: string | null, targetHandleId: string | undefined, targetAnchorRatio: number | undefined, mouseWorld: Position) => {
             const plan = targetNodeId ? planBatchConnections({ sourceNodeIds, targetNodeId, targetHandleId, targetAnchorRatio, nodes: nodesRef.current, connections: connectionsRef.current, config }) : null;
+            const nodeById = nodeByIdRef?.current;
             const eligibleSourceCount = sourceNodeIds.filter((id) => {
-                const node = nodesRef.current.find((item) => item.id === id);
+                const node = nodeById ? nodeById.get(id) : nodesRef.current.find((item) => item.id === id);
                 return Boolean(node && !batchSourceRestriction(node));
             }).length;
             const status = !targetNodeId || !plan ? "idle" : plan.connections.length === eligibleSourceCount ? "valid" : plan.connections.length ? "partial" : "invalid";
             updateBatchConnectionPreview({ sourceNodeIds, targetNodeId, targetHandleId, targetAnchorRatio, mouseWorld, status });
             return plan;
         },
-        [config, connectionsRef, nodesRef, updateBatchConnectionPreview],
+        [config, connectionsRef, nodeByIdRef, nodesRef, updateBatchConnectionPreview],
     );
 
     const commitBatchConnection = useCallback(
@@ -462,12 +466,16 @@ export function useCanvasConnectionController({
                 closeConnectionCreateMenu();
                 setConnecting(null);
                 try {
-                    const saved = await createCanvasDrawingFromImage(projectId, newNode.metadata.drawingId, defaultDrawingEngine, {
+                    const startedProjectId = projectId;
+                    const saved = await createCanvasDrawingFromImage(startedProjectId, newNode.metadata.drawingId, defaultDrawingEngine, {
                         url: sourceUrl,
                         storageKey: drawingSourceNode.metadata?.storageKey,
                         name: drawingSourceNode.title || translate("canvasPage.connection.sourceImage"),
                         mimeType: drawingSourceNode.metadata?.mimeType,
                     });
+                    if (projectIdRef.current !== startedProjectId || !nodesRef.current.some((item) => item.id === pending.connection.nodeId)) {
+                        return;
+                    }
                     newNode.title = translate("canvasPage.connection.drawingTitle", { title: drawingSourceNode.title || translate("canvasPage.common.image") });
                     newNode.metadata = {
                         ...newNode.metadata,

@@ -9,7 +9,7 @@ import { reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
 import { canvasTaskBindingStatus, isInterruptedCanvasPreparation, markCanvasTaskRecoveryUnconfirmed, resetGenerationTaskMetadata, restoreVideoDraftAfterUpgradeFailure } from "@/lib/canvas/canvas-task-state";
 import { applyCanvasGenerationTaskNodeEffect, CanvasGenerationDurableAckError, isCanvasGenerationDurableAckError } from "@/services/canvas-generation-consumer";
 import { consumeGenerationTaskNode, ensureCanvasNodeAsset, isGenerationOutputAssetDeletedError, retryCanvasAssetSyncAfterRateLimit, subscribeCanvasProjectAssetLinkFailures } from "@/services/project-asset-sync";
-import { listGenerationTasks, listTaskLogs, queryGenerationTask, recoverMissingVideoResult, subscribeGenerationTasks, type GenerationTask, type TaskLog } from "@/services/api/task-center";
+import { listGenerationTasks, listTaskLogs, queryGenerationTask, recoverMissingVideoResult, subscribeGenerationTasks, type GenerationTask, type GenerationTaskSubscriptionOptions, type TaskLog } from "@/services/api/task-center";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { cinematicStoryboardColumns, storyboardRowsFromTask } from "@/lib/canvas/canvas-project-domain";
@@ -41,8 +41,13 @@ const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_SUCCESS = "success" as const;
 const NODE_STATUS_ERROR = "error" as const;
 
-export function subscribeCanvasGenerationRecoveryTasks(ids: readonly string[], listener: (task: GenerationTask) => void, subscribe: (ids: readonly string[], listener: (task: GenerationTask) => void) => () => void = subscribeGenerationTasks) {
-    return subscribe(Array.from(new Set(ids)), listener);
+export function subscribeCanvasGenerationRecoveryTasks(
+    ids: readonly string[],
+    listener: (task: GenerationTask) => void,
+    subscribe: (ids: readonly string[], listener: (task: GenerationTask) => void, options?: GenerationTaskSubscriptionOptions) => () => void = subscribeGenerationTasks,
+    options?: GenerationTaskSubscriptionOptions,
+) {
+    return subscribe(Array.from(new Set(ids)), listener, options);
 }
 
 export type CanvasGenerationRecoveryContext = {
@@ -87,6 +92,9 @@ export function createCanvasGenerationRecoveryCoordinator() {
             active?.controller.abort();
             active = undefined;
             await transitionTail;
+        },
+        activeController() {
+            return active?.controller;
         },
     };
 }
@@ -219,6 +227,7 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
     const generationRequestsRef = useRef(new Map<string, CanvasGenerationRequest>());
     const recoveringTaskIdsRef = useRef(new Set<string>());
     const autoSavedTaskIdsRef = useRef(new Set<string>());
+    const autoSaveFailedRef = useRef(new Map<string, { attempts: number; nextRetryAt: number; warned?: boolean }>());
     const consumerControllerRef = useRef(new AbortController());
     const recoveryCoordinatorRef = useRef<ReturnType<typeof createCanvasGenerationRecoveryCoordinator> | null>(null);
     if (!recoveryCoordinatorRef.current) recoveryCoordinatorRef.current = createCanvasGenerationRecoveryCoordinator();
@@ -425,6 +434,12 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                     cleanup();
                     reject(new DOMException("Aborted", "AbortError"));
                 };
+                const onError = (error: unknown) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(error instanceof Error ? error : new Error("生成任务观察失败"));
+                };
                 const onTask = (task: GenerationTask) => {
                     if (settled) return;
                     onUpdate?.(task);
@@ -435,7 +450,7 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                 };
                 if (signal.aborted) return onAbort();
                 signal.addEventListener("abort", onAbort, { once: true });
-                unsubscribe = subscribeCanvasGenerationRecoveryTasks([taskId], onTask);
+                unsubscribe = subscribeCanvasGenerationRecoveryTasks([taskId], onTask, subscribeGenerationTasks, { onError });
                 if (settled) unsubscribe();
             }),
         [],
@@ -599,23 +614,25 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
     );
 
     useEffect(() => {
+        autoSaveFailedRef.current.clear();
         const coordinator = recoveryCoordinatorRef.current!;
         if (!projectLoaded) {
             void coordinator.abortAndDrain();
             return;
         }
-        void coordinator
-            .switchProject(projectId, async (context) => {
-                recoveringTaskIdsRef.current.clear();
-                consumerControllerRef.current = context.controller;
-                await runGenerationConsumer(context.signal, async (signal) => recoverInterruptedGenerationTasks(context.projectId, signal, () => !signal.aborted && context.isCurrentProject()));
-            })
-            .catch((error) => {
-                if (error instanceof Error && error.name === "AbortError") return;
-                message.warning({ key: `canvas-task-recovery:${projectId}`, content: translate("canvasPage.taskRecovery.recoveryUnavailableCanvas"), duration: 6 });
-            });
+        const recoveryPromise = coordinator.switchProject(projectId, async (context) => {
+            recoveringTaskIdsRef.current.clear();
+            await runGenerationConsumer(context.signal, async (signal) => recoverInterruptedGenerationTasks(context.projectId, signal, () => !signal.aborted && context.isCurrentProject()));
+        });
+        consumerControllerRef.current = coordinator.activeController() ?? new AbortController();
+        void recoveryPromise.catch((error) => {
+            if (error instanceof Error && error.name === "AbortError") return;
+            message.warning({ key: `canvas-task-recovery:${projectId}`, content: translate("canvasPage.taskRecovery.recoveryUnavailableCanvas"), duration: 6 });
+        });
         return () => {
             void coordinator.abortAndDrain();
+            generationRequestsRef.current.forEach((request) => request.controller.abort());
+            generationRequestsRef.current.clear();
         };
     }, [message, projectId, projectLoaded, recoverInterruptedGenerationTasks]);
 
@@ -631,27 +648,39 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
 
     useEffect(() => {
         if (!projectLoaded) return;
+        const now = Date.now();
         nodes.forEach((node) => {
             const taskId = node.metadata?.taskId;
             if (!taskId || !node.metadata?.content || node.metadata.status !== NODE_STATUS_SUCCESS || (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio)) return;
             const saveKey = `${taskId}:${node.id}:${domainProjectId || "personal"}${node.metadata.imageLayerGroup ? `:${node.metadata.storageKey}` : ""}`;
             if (autoSavedTaskIdsRef.current.has(saveKey)) return;
+            const failed = autoSaveFailedRef.current.get(saveKey);
+            if (failed && (failed.attempts >= 3 || now < failed.nextRetryAt)) return;
             autoSavedTaskIdsRef.current.add(saveKey);
             void runGenerationConsumer(consumerControllerRef.current.signal, async (signal) => {
                 await saveGeneratedAsset(node, taskId, signal);
-            }).catch((error) => {
-                autoSavedTaskIdsRef.current.delete(saveKey);
-                if (error instanceof Error && error.name === "AbortError") return;
-                const detail = error instanceof Error ? error.message : translate("canvasPage.common.unknownError");
-                const content = hasRemoteUserDataSyncSession()
-                    ? translate(domainProjectId ? "canvasPage.taskRecovery.keptProjectSyncFailed" : "canvasPage.taskRecovery.keptAssetSyncFailed", { error: detail })
-                    : translate("canvasPage.taskRecovery.keptLocalSignIn");
-                message.warning({
-                    key: `canvas-asset-sync:${projectId}`,
-                    content,
-                    duration: 4,
+            })
+                .then(() => {
+                    autoSaveFailedRef.current.delete(saveKey);
+                })
+                .catch((error) => {
+                    autoSavedTaskIdsRef.current.delete(saveKey);
+                    if (error instanceof Error && error.name === "AbortError") return;
+                    const previous = autoSaveFailedRef.current.get(saveKey);
+                    const attempts = (previous?.attempts ?? 0) + 1;
+                    const nextRetryAt = Date.now() + Math.min(60_000, 5_000 * 2 ** (attempts - 1));
+                    autoSaveFailedRef.current.set(saveKey, { attempts, nextRetryAt, warned: true });
+                    if (previous?.warned) return;
+                    const detail = error instanceof Error ? error.message : translate("canvasPage.common.unknownError");
+                    const content = hasRemoteUserDataSyncSession()
+                        ? translate(domainProjectId ? "canvasPage.taskRecovery.keptProjectSyncFailed" : "canvasPage.taskRecovery.keptAssetSyncFailed", { error: detail })
+                        : translate("canvasPage.taskRecovery.keptLocalSignIn");
+                    message.warning({
+                        key: `canvas-asset-sync:${projectId}`,
+                        content,
+                        duration: 4,
+                    });
                 });
-            });
         });
     }, [domainProjectId, message, nodes, projectId, projectLoaded, saveGeneratedAsset]);
 

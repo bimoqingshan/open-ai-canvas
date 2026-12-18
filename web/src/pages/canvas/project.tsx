@@ -1072,17 +1072,25 @@ function CanvasViewportPage() {
         (removedIds: Set<string>, nextNodes: CanvasNodeData[], removedNodes: CanvasNodeData[]) => {
             const clearDeletedId = (current: string | null) => (current && removedIds.has(current) ? null : current);
             setHoveredNodeId(clearDeletedId);
+            setArkPrivateAssetUploadNodeId(clearDeletedId);
             setDialogNodeId(clearDeletedId);
+            setVideoDraftFinalNodeId(clearDeletedId);
             setTextEditorNodeId(clearDeletedId);
             setCharacterReferenceNodeId(clearDeletedId);
             setDrawingNodeId(clearDeletedId);
             setInfoNodeId(clearDeletedId);
+            setMediaVersionNodeId(clearDeletedId);
+            setPanoramaConfigNodeId(clearDeletedId);
             setFrameDialogNodeId(clearDeletedId);
             setSegmentDialogNodeId(clearDeletedId);
             setVideoProcessingDialog((current) => (current && removedIds.has(current.nodeId) ? null : current));
             setCropNodeId(clearDeletedId);
             setRegionEditNodeId(clearDeletedId);
+            setImageEditNodeId(clearDeletedId);
+            setLayerDecompositionNodeId(clearDeletedId);
+            setTextEditNodeId(clearDeletedId);
             setAnnotationNodeId(clearDeletedId);
+            setAnnotationEditNodeId(clearDeletedId);
             setUpscaleNodeId(clearDeletedId);
             setAngleNodeId(clearDeletedId);
             setLightingNodeId(clearDeletedId);
@@ -1093,6 +1101,7 @@ function CanvasViewportPage() {
             setScriptEditorNodeId(clearDeletedId);
             setArtCritiqueNodeId(clearDeletedId);
             setPrevisNodeId(clearDeletedId);
+            setStoryboardAssetTarget((current) => (current && removedIds.has(current.nodeId) ? null : current));
             setScriptScrollTopById((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedIds.has(id))));
             setContextMenu((current) => (current?.type === "node" && removedIds.has(current.nodeId) ? null : current));
             const removedDrawingIds = removedNodes.flatMap((node) => (node.type === CanvasNodeType.Drawing && node.metadata?.drawingId ? [node.metadata.drawingId] : []));
@@ -1106,14 +1115,19 @@ function CanvasViewportPage() {
             message,
             projectId,
             setAngleNodeId,
+            setAnnotationEditNodeId,
             setAnnotationNodeId,
             setArtCritiqueNodeId,
             setCropNodeId,
             setEmotionNodeId,
             setFrameDialogNodeId,
+            setImageEditNodeId,
+            setLayerDecompositionNodeId,
             setLightingNodeId,
+            setPanoramaConfigNodeId,
             setRegionEditNodeId,
             setSegmentDialogNodeId,
+            setTextEditNodeId,
             setVideoProcessingDialog,
             setUpscaleNodeId,
             setRunningNodeId,

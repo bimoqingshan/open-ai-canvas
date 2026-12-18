@@ -540,7 +540,8 @@ func (s *Service) shouldDeferProviderTask(task model.Task, decryptedInput string
 	if input.Mode != "image" && !strings.HasPrefix(task.Type, "canvas_image") {
 		return false
 	}
-	return installed && adapter.Metadata().Poll != "" || !resolved.pinned && (isVolcengineJiMengProtocol(resolved.InterfaceType) || isRunningHubInterface(resolved.InterfaceType))
+	canResume := installed && adapter.Metadata().Poll != "" || !resolved.pinned && (isVolcengineJiMengProtocol(resolved.InterfaceType) || isRunningHubInterface(resolved.InterfaceType))
+	return canResume && !providerTaskWaitExpired(task, time.Now())
 }
 
 func providerTaskWaitExpired(task model.Task, now time.Time) bool {

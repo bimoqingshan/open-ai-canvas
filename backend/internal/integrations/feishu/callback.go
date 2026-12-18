@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -26,9 +27,19 @@ const (
 	maxCallbackBytes         = 1 << 20
 	maxFeedbackRunes         = 10000
 	maxCallbackTimestampSkew = 5 * time.Minute
+	callbackReplayTTL        = 10 * time.Minute
+	callbackReplayMaxEntries = 4096
 )
 
-var callbackNow = time.Now
+var (
+	callbackNow   = time.Now
+	callbackNonce = struct {
+		mu      sync.Mutex
+		entries map[string]time.Time
+	}{
+		entries: make(map[string]time.Time),
+	}
+)
 
 // Config contains the credentials required by a Feishu app. Secrets should be
 // loaded by the app layer from encrypted settings; this package never persists
@@ -154,6 +165,9 @@ func ParseCallback(body []byte, headers http.Header, cfg Config) (CallbackResult
 		if !verifySignature(body, headers, cfg.EncryptKey) {
 			return CallbackResult{}, errors.New("飞书回调签名无效")
 		}
+		if !recordCallbackSignature(headers, callbackNow()) {
+			return CallbackResult{}, errors.New("飞书回调签名重放，已拒绝")
+		}
 	} else if rawTimestamp := strings.TrimSpace(headers.Get("X-Lark-Request-Timestamp")); rawTimestamp != "" {
 		if !validateTimestampFreshness(rawTimestamp, callbackNow()) {
 			return CallbackResult{}, errors.New("飞书回调时间戳无效或已过期")
@@ -240,6 +254,31 @@ func verifySignature(body []byte, headers http.Header, encryptKey string) bool {
 	_, _ = h.Write(body)
 	computed := hex.EncodeToString(h.Sum(nil))
 	return hmac.Equal([]byte(strings.ToLower(provided)), []byte(computed))
+}
+
+func recordCallbackSignature(headers http.Header, now time.Time) bool {
+	timestamp := strings.TrimSpace(headers.Get("X-Lark-Request-Timestamp"))
+	nonce := strings.TrimSpace(headers.Get("X-Lark-Request-Nonce"))
+	sig := strings.ToLower(strings.TrimSpace(headers.Get("X-Lark-Signature")))
+	key := timestamp + "\x00" + nonce + "\x00" + sig
+
+	callbackNonce.mu.Lock()
+	defer callbackNonce.mu.Unlock()
+	if exp, exists := callbackNonce.entries[key]; exists && now.Before(exp) {
+		return false
+	}
+	if len(callbackNonce.entries) >= callbackReplayMaxEntries {
+		for k, exp := range callbackNonce.entries {
+			if !now.Before(exp) {
+				delete(callbackNonce.entries, k)
+			}
+		}
+		if len(callbackNonce.entries) >= callbackReplayMaxEntries {
+			clear(callbackNonce.entries)
+		}
+	}
+	callbackNonce.entries[key] = now.Add(callbackReplayTTL)
+	return true
 }
 
 func validateTimestampFreshness(raw string, now time.Time) bool {

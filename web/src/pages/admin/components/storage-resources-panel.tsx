@@ -33,6 +33,7 @@ export default function StorageResourcesPanel() {
     const [stats, setStats] = useState<AdminStorageStats | null>(null);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
     const [previewing, setPreviewing] = useState<AdminStorageResource | null>(null);
     const [downloadingId, setDownloadingId] = useState("");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -66,6 +67,7 @@ export default function StorageResourcesPanel() {
         const sequence = ++requestSequence.current;
         const controller = new AbortController();
         setLoading(true);
+        setLoadError("");
         void listAdminResources(
             {
                 keyword: debouncedKeyword || undefined,
@@ -83,11 +85,16 @@ export default function StorageResourcesPanel() {
                 if (sequence !== requestSequence.current) return;
                 setResources(result.items);
                 setTotal(result.total);
+                setLoadError("");
                 if (result.total > 0 && result.items.length === 0 && page > 1) updateUrl({ page: 1 }, true);
             })
             .catch((error) => {
                 if (error instanceof DOMException && error.name === "AbortError") return;
-                if (sequence === requestSequence.current) message.error(error instanceof Error ? error.message : "读取资源列表失败");
+                if (sequence === requestSequence.current) {
+                    const text = error instanceof Error ? error.message : "读取资源列表失败";
+                    setLoadError(text);
+                    message.error(text);
+                }
             })
             .finally(() => sequence === requestSequence.current && setLoading(false));
         return () => controller.abort();
@@ -190,6 +197,19 @@ export default function StorageResourcesPanel() {
                 <AdminStatTile label="存储分布" value={stats ? formatBytes(stats.remoteBytes) : "--"} detail={stats ? `本地 ${formatBytes(stats.localBytes)} · 远端` : undefined} />
             </div>
             {stats?.offload && (stats.offload.pending > 0 || stats.offload.failed > 0) ? <OffloadAlert offload={stats.offload} /> : null}
+            {loadError ? (
+                <Alert
+                    type="error"
+                    showIcon
+                    title="读取资源列表失败"
+                    description={loadError}
+                    action={
+                        <Button size="small" onClick={() => setRefreshKey((value) => value + 1)}>
+                            重试
+                        </Button>
+                    }
+                />
+            ) : null}
             <AdminDataTable
                 toolbar={
                     <div className="admin-storage-resource-filters">
@@ -203,7 +223,15 @@ export default function StorageResourcesPanel() {
                             placeholder="资源 ID 或对象路径"
                             onValueChange={(value) => updateUrl({ filter: value, page: 1 }, true)}
                         />
-                        <AdminSearchInput aria-label="按用户名、昵称、邮箱或用户 ID 筛选" autoComplete="off" allowClear className="w-64" value={userQuery} placeholder="用户名 / 昵称 / 邮箱 / 用户 ID" onValueChange={(value) => updateUrl({ user: value, userId: "", page: 1 }, true)} />
+                        <AdminSearchInput
+                            aria-label="按用户名、昵称、邮箱或用户 ID 筛选"
+                            autoComplete="off"
+                            allowClear
+                            className="w-64"
+                            value={userQuery}
+                            placeholder="用户名 / 昵称 / 邮箱 / 用户 ID"
+                            onValueChange={(value) => updateUrl({ user: value, userId: "", page: 1 }, true)}
+                        />
                         <Select aria-label="筛选资源类型" className="w-32" value={kind} onChange={(value) => updateUrl({ kind: value, page: 1 })} options={kindOptions} />
                         <Select aria-label="筛选资源状态" className="w-32" value={status} onChange={(value) => updateUrl({ status: value, page: 1 })} options={statusOptions} />
                         <Select aria-label="筛选存储类型" className="w-36" value={provider} onChange={(value) => updateUrl({ provider: value, page: 1 })} options={providerOptions} />

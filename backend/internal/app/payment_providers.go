@@ -23,11 +23,11 @@ import (
 )
 
 func (s *Service) PaymentNotificationResponse(providerID string, success bool) (int, string, string) {
-	return PaymentNotificationResponseForWithRegistry(s.paymentRegistry, providerID, success, http.StatusInternalServerError)
+	return PaymentNotificationResponseForWithRegistry(s.currentPaymentRegistry(), providerID, success, http.StatusInternalServerError)
 }
 
 func (s *Service) PaymentNotificationFailureResponse(providerID string, status int) (int, string, string) {
-	return PaymentNotificationResponseForWithRegistry(s.paymentRegistry, providerID, false, status)
+	return PaymentNotificationResponseForWithRegistry(s.currentPaymentRegistry(), providerID, false, status)
 }
 
 func PaymentNotificationResponseFor(providerID string, success bool, failureStatus int) (int, string, string) {
@@ -67,7 +67,7 @@ func (s *Service) PaymentProviders(actor *model.User) ([]PaymentProviderView, er
 		return nil, Unauthorized("请先登录")
 	}
 	items := make([]PaymentProviderView, 0)
-	for _, descriptor := range s.paymentRegistry.Descriptors() {
+	for _, descriptor := range s.currentPaymentRegistry().Descriptors() {
 		view, config, err := s.paymentProviderView(descriptor)
 		if err != nil {
 			return nil, err
@@ -190,7 +190,7 @@ func (s *Service) AdminPaymentProviders(actor *model.User) ([]AdminPaymentProvid
 		return nil, err
 	}
 	items := make([]AdminPaymentProviderView, 0)
-	for _, descriptor := range s.paymentRegistry.Descriptors() {
+	for _, descriptor := range s.currentPaymentRegistry().Descriptors() {
 		base, config, err := s.paymentProviderView(descriptor)
 		if err != nil {
 			return nil, err
@@ -223,7 +223,7 @@ func (s *Service) UpdatePaymentProviderConfig(actor *model.User, providerID stri
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
-	provider, ok := s.paymentRegistry.Get(providerID)
+	provider, ok := s.currentPaymentRegistry().Get(providerID)
 	if !ok {
 		return nil, BadAuthRequest("未知支付渠道")
 	}

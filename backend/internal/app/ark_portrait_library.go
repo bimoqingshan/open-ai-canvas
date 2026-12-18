@@ -124,7 +124,7 @@ func (s *Service) createArkLibraryAsset(userID string, libraryAssetID string, re
 	}
 	unlock := s.lockUserStorage(userID)
 	defer unlock()
-	usage, err := s.repo.UserStorageUsage(userID)
+	usage, err := s.cachedStructuredStorageUsage(s.repo, userID, int64(len(payload)), policy.Resource)
 	if err != nil {
 		return err
 	}

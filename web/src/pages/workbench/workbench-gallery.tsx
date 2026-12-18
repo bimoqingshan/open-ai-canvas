@@ -126,25 +126,40 @@ function OutputTile({ batch, tile, kind, actions }: { batch: GalleryBatch; tile:
     const { output } = tile;
     const [failed, setFailed] = useState(false);
     const [playing, setPlaying] = useState(false);
+    const [visible, setVisible] = useState(false);
+    const [hovering, setHovering] = useState(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
+    const tileRef = useOnceVisible<HTMLDivElement>(() => setVisible(true));
     const reportSize = (width: number, height: number) => {
         if (width > 0 && height > 0 && !batch.ratio) actions.measure(batch.key, width / height);
     };
+    const teardownVideo = () => {
+        const video = videoRef.current;
+        if (!video) return;
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        setPlaying(false);
+    };
+    useEffect(() => () => teardownVideo(), []);
     const preview =
         output.kind === "video" ? (
             output.thumbUrl ? (
                 <>
                     <img src={output.thumbUrl} alt="" loading="lazy" onLoad={(event) => reportSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} onError={() => setFailed(true)} />
-                    <video ref={videoRef} className={cn("wb-tile-hover-video", playing && "is-playing")} src={output.url} muted loop playsInline preload="none" onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} />
+                    {hovering ? (
+                        <video ref={videoRef} className={cn("wb-tile-hover-video", playing && "is-playing")} src={output.url} muted loop playsInline autoPlay preload="auto" onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} />
+                    ) : null}
                 </>
-            ) : (
+            ) : visible ? (
                 <video ref={videoRef} src={output.url} muted loop playsInline preload="metadata" onLoadedMetadata={(event) => reportSize(event.currentTarget.videoWidth, event.currentTarget.videoHeight)} onError={() => setFailed(true)} />
-            )
+            ) : null
         ) : (
             <img src={output.thumbUrl || output.url} alt={batch.prompt.slice(0, 40) || "生成结果"} loading="lazy" onLoad={(event) => reportSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} onError={() => setFailed(true)} />
         );
     return (
         <div
+            ref={tileRef}
             className={cn("wb-tile is-output", output.kind === "video" && "is-video")}
             role="button"
             tabIndex={0}
@@ -158,12 +173,22 @@ function OutputTile({ batch, tile, kind, actions }: { batch: GalleryBatch; tile:
                 }
             }}
             onMouseEnter={() => {
+                if (output.kind !== "video" || prefersReducedMotion()) return;
+                if (output.thumbUrl) {
+                    setHovering(true);
+                    return;
+                }
                 const video = videoRef.current;
-                if (!video || prefersReducedMotion()) return;
+                if (!video) return;
                 video.preload = "auto";
                 void video.play().catch(() => undefined);
             }}
             onMouseLeave={() => {
+                if (output.thumbUrl) {
+                    teardownVideo();
+                    setHovering(false);
+                    return;
+                }
                 const video = videoRef.current;
                 if (!video) return;
                 video.pause();

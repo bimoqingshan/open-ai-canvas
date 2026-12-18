@@ -730,15 +730,15 @@ func (s *Service) RefreshCreationSubmission(userID, id string, req CreationReque
 }
 
 func (s *Service) validateCreationStorage(repo *repository.Repository, userID string, creating bool, delta int64) error {
-	usage, err := repo.UserStorageUsage(userID)
-	if err != nil {
-		return err
-	}
 	_, bytes, err := repo.CreationStorageUsage(userID)
 	if err != nil {
 		return err
 	}
 	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return err
+	}
+	usage, err := s.cachedStructuredStorageUsageTx(repo, userID, bytes+delta, policy.Resource)
 	if err != nil {
 		return err
 	}

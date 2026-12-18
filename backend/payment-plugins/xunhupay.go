@@ -113,6 +113,10 @@ func (p *XunHuPayProvider) CreateOrder(ctx context.Context, config Config, reque
 		}
 		return Checkout{}, errors.New("虎皮椒下单未返回支付二维码")
 	}
+	validatedValue, err := validateCheckoutRedirectURL(value)
+	if err != nil {
+		return Checkout{}, err
+	}
 	expiresAt := request.ExpiresAt
 	if mode == "qr_code" {
 		qrExpires := p.now().Add(xunhupayQRLifetime)
@@ -120,7 +124,7 @@ func (p *XunHuPayProvider) CreateOrder(ctx context.Context, config Config, reque
 			expiresAt = qrExpires
 		}
 	}
-	return Checkout{Mode: mode, Value: value, ExpiresAt: expiresAt}, nil
+	return Checkout{Mode: mode, Value: validatedValue, ExpiresAt: expiresAt}, nil
 }
 
 func (p *XunHuPayProvider) QueryOrder(ctx context.Context, config Config, request QueryRequest) (Result, error) {

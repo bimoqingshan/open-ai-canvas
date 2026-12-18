@@ -914,24 +914,34 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
         let cancelled = false;
         const controller = new AbortController();
         let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+        let retryCount = 0;
+        const maxThumbnailRetries = 15;
         const thumbnailDeadline = Date.now() + 60_000;
+        const computeRetryDelayMs = (access: { refreshAt?: string; issuedAt?: string }) => {
+            const refreshAt = access.refreshAt ? Date.parse(access.refreshAt) : Number.NaN;
+            const issuedAt = access.issuedAt ? Date.parse(access.issuedAt) : Number.NaN;
+            if (!Number.isFinite(refreshAt)) return null;
+            const rawDelay = Number.isFinite(issuedAt) ? refreshAt - issuedAt : refreshAt - Date.now();
+            return Math.max(25, Math.min(15_000, rawDelay));
+        };
         setResolved((previous) => (previous.identity === identity ? { ...previous, url: previous.url || localUrl, loading: true, failed: false } : { identity, url: localUrl, loading: true }));
         const load = async (refresh = false) => {
             try {
                 const access = sharedImagePath ? await getPublicCanvasThumbnailAccess(sharedImagePath, controller.signal) : await getResourceAccess(storageKey, "display", variant, "", refresh ? { forceRefresh: true } : undefined);
                 if (cancelled) return;
-                const refreshAt = Date.parse(access.refreshAt);
+                const delayMs = computeRetryDelayMs(access);
                 const thumbnailPending = access.fallbackReason === "thumbnail_processing" || access.fallbackReason === "thumbnail_queue_full";
-                if (waitForThumbnail && thumbnailPending && Number.isFinite(refreshAt) && refreshAt < thumbnailDeadline) {
+                if (waitForThumbnail && thumbnailPending && delayMs !== null && Date.now() < thumbnailDeadline && retryCount < maxThumbnailRetries) {
+                    retryCount += 1;
                     // 浏览大照片时等小图就绪，避免每个节点在等待期间先解码一遍原片。
-                    refreshTimer = setTimeout(() => void load(true), Math.max(0, refreshAt - Date.now()));
+                    refreshTimer = setTimeout(() => void load(true), delayMs);
                     return;
                 }
                 const url = sharedPreviewUrl || (localUrl && access.actualVariant === "original" ? localUrl : resolveResourceAccessURL(access.url));
                 setResolved({ identity, url, loading: false, isThumbnail: Boolean(sharedPreviewUrl) || access.actualVariant === "thumbnail", originalWidth: access.originalWidth, originalHeight: access.originalHeight });
                 // 首次访问会按需触发旧资源的缩略图生成，按服务端给出的刷新时间接手当前预览。
-                if (!waitForThumbnail && !refresh && access.fallbackReason === "thumbnail_processing" && Number.isFinite(refreshAt)) {
-                    refreshTimer = setTimeout(() => void load(true), Math.max(0, refreshAt - Date.now()));
+                if (!waitForThumbnail && !refresh && access.fallbackReason === "thumbnail_processing" && delayMs !== null) {
+                    refreshTimer = setTimeout(() => void load(true), delayMs);
                 }
             } catch {
                 if (cancelled) return;

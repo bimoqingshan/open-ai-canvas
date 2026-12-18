@@ -497,6 +497,26 @@ func (s *Service) recoverCloudAgentPiRunners() {
 		}
 	}
 
+	if expiredHeaders, expErr := s.repo.ExpiredPageObservationCloudAgentHeaders(time.Now(), 50); expErr != nil {
+		log.Printf("[Agent] expired page observation scan failed: %v", expErr)
+	} else {
+		for _, header := range expiredHeaders {
+			run, fullErr := s.repo.CloudAgent(header.UserID, header.ID)
+			if fullErr != nil {
+				if !errors.Is(fullErr, gorm.ErrRecordNotFound) {
+					log.Printf("[Agent] recovery load expired waiting_user run=%s failed: %v", header.ID, fullErr)
+				}
+				continue
+			}
+			fullState, fullDecodeErr := cloudAgentDecode(run)
+			if fullDecodeErr == nil && cloudAgentPageObservationExpired(run, &fullState, time.Now()) {
+				if expireErr := s.expireCloudAgentPageObservation(run, &fullState); expireErr != nil && !errors.Is(expireErr, repository.ErrCreationConflict) {
+					log.Printf("[Agent] page observation timeout run=%s: %v", run.ID, expireErr)
+				}
+			}
+		}
+	}
+
 	cursor := ""
 	for {
 		headers, err := s.repo.ActiveCloudAgentHeadersAfter(cursor, 50)
@@ -507,41 +527,6 @@ func (s *Service) recoverCloudAgentPiRunners() {
 
 		for _, header := range headers {
 			cursor = header.ID
-			if header.Status == "waiting_user" {
-				// 仅读取轻量 state_json 的 PendingPageObservation 判断页面观察是否超时，
-				// 避免对缺 journal/transcript 的局部行调用 cloudAgentDecode 触发 v2 Events 校验失败。
-				stateRow, loadErr := s.repo.CloudAgentStateRow(header.UserID, header.ID)
-				if loadErr != nil {
-					if !errors.Is(loadErr, gorm.ErrRecordNotFound) {
-						log.Printf("[Agent] recovery load waiting_user run=%s failed: %v", header.ID, loadErr)
-					}
-					continue
-				}
-				var stateHeader struct {
-					PendingPageObservation *cloudAgentPageObservation `json:"pendingPageObservation"`
-				}
-				if decodeErr := json.Unmarshal([]byte(stateRow.StateJSON), &stateHeader); decodeErr != nil {
-					log.Printf("[Agent] recovery decode waiting_user state_json run=%s failed: %v", header.ID, decodeErr)
-					continue
-				}
-				stateProbe := cloudAgentRuntime{PendingPageObservation: stateHeader.PendingPageObservation}
-				if cloudAgentPageObservationExpired(stateRow, &stateProbe, time.Now()) {
-					run, fullErr := s.repo.CloudAgent(header.UserID, header.ID)
-					if fullErr != nil {
-						if !errors.Is(fullErr, gorm.ErrRecordNotFound) {
-							log.Printf("[Agent] recovery load expired waiting_user run=%s failed: %v", header.ID, fullErr)
-						}
-						continue
-					}
-					fullState, fullDecodeErr := cloudAgentDecode(run)
-					if fullDecodeErr == nil && cloudAgentPageObservationExpired(run, &fullState, time.Now()) {
-						if expireErr := s.expireCloudAgentPageObservation(run, &fullState); expireErr != nil && !errors.Is(expireErr, repository.ErrCreationConflict) {
-							log.Printf("[Agent] page observation timeout run=%s: %v", run.ID, expireErr)
-						}
-					}
-				}
-				continue
-			}
 			if cloudAgentRunTerminal(header.Status) {
 				// Cleanup is resumable after HTTP cancellation times out or a worker
 				// exits. The terminal branch never starts a model/session again.

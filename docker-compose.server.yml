@@ -29,13 +29,13 @@ services:
     image: redis:7.4-alpine
     environment:
       CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
-      CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}
+      CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-volatile-ttl}
       CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
     command:
       - sh
       - -c
       - |
-        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"
+        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-volatile-ttl}"
         if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
           set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
         fi
@@ -88,6 +88,50 @@ services:
       postgres:
         condition: service_healthy
 
+  yingce-agent:
+    init: true
+    container_name: open-ai-canvas-yingce-agent
+    image: open-ai-canvas-yingce-agent:server
+    build:
+      context: .
+      dockerfile: yingce-agent/Dockerfile
+    environment:
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置 YINGCE_AGENT_TOKEN}
+      MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-8}
+      YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-8}
+      NODE_MAX_OLD_SPACE_SIZE: ${YINGCE_AGENT_NODE_MEMORY_MB:-512}
+      YINGCE_AGENT_MAX_QUEUE: ${YINGCE_AGENT_MAX_QUEUE:-64}
+      YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
+      YINGCE_AGENT_BODY_TIMEOUT_SECONDS: ${YINGCE_AGENT_BODY_TIMEOUT_SECONDS:-30}
+      YINGCE_AGENT_KILL_GRACE_SECONDS: ${YINGCE_AGENT_KILL_GRACE_SECONDS:-5}
+      YINGCE_AGENT_ORPHAN_TTL_SECONDS: ${YINGCE_AGENT_ORPHAN_TTL_SECONDS:-86400}
+      YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
+      YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS: ${YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS:-backend}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=${YINGCE_AGENT_TMPFS_SIZE:-512m},mode=1777
+    mem_limit: ${YINGCE_AGENT_MEMORY_LIMIT:-4g}
+    cpus: ${YINGCE_AGENT_CPUS:-2}
+    pids_limit: ${YINGCE_AGENT_PIDS_LIMIT:-256}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - agent-net
+    restart: unless-stopped
+    stop_grace_period: ${YINGCE_AGENT_STOP_GRACE_PERIOD:-30s}
+
   backend:
     init: true
     container_name: open-ai-canvas-backend
@@ -113,6 +157,9 @@ services:
       CANVAS_CORS_ORIGINS: ${CANVAS_CORS_ORIGINS:-}
       CANVAS_PUBLIC_BASE_URL: ${CANVAS_PUBLIC_BASE_URL:-}
       CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
+      YINGCE_AGENT_URL: http://yingce-agent:8081
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置 YINGCE_AGENT_TOKEN}
+      YINGCE_AGENT_BRIDGE_HOST: backend
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}
       CANVAS_LOG_FORMAT: ${CANVAS_LOG_FORMAT:-text}
       GIN_MODE: release
@@ -132,6 +179,7 @@ services:
         max-file: "3"
     networks:
       - internal
+      - agent-net
       - edge
     depends_on:
       postgres:
@@ -140,6 +188,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      yingce-agent:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health/ready >/dev/null || exit 1"]
       interval: 5s
@@ -182,6 +232,8 @@ services:
 
 networks:
   internal:
+    internal: true
+  agent-net:
     internal: true
   edge:
 

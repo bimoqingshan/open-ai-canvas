@@ -195,7 +195,7 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 			return nil, err
 		}
 	}
-	provider, ok := s.paymentRegistry.Get(providerID)
+	provider, ok := s.currentPaymentRegistry().Get(providerID)
 	if !ok {
 		return nil, BadAuthRequest("未知支付渠道")
 	}
@@ -463,7 +463,7 @@ func (s *Service) ClosePaymentOrder(ctx context.Context, actor *model.User, id s
 }
 
 func (s *Service) AcceptPaymentNotification(ctx context.Context, providerID, configID string, headers http.Header, rawBody []byte) error {
-	provider, ok := s.paymentRegistry.Get(providerID)
+	provider, ok := s.currentPaymentRegistry().Get(providerID)
 	if !ok {
 		return BadAuthRequest("未知支付通知渠道")
 	}
@@ -678,7 +678,7 @@ func (s *Service) paymentRuntimeForOrder(order *model.PaymentOrder) (payment.Pro
 	if order == nil {
 		return nil, nil, nil, errors.New("支付订单不存在")
 	}
-	provider, ok := s.paymentRegistry.Get(order.ProviderID)
+	provider, ok := s.currentPaymentRegistry().Get(order.ProviderID)
 	if !ok {
 		return nil, nil, nil, errors.New("支付宿主适配器不存在")
 	}

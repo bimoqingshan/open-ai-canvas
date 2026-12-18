@@ -712,11 +712,46 @@ func canvasProjectFromJSONWithValidationDetail(userID string, raw json.RawMessag
 }
 
 func ValidateSyncedPayload(raw json.RawMessage, label string) error {
+	if !bytesContainsASCIIFold(raw, "data:") && !bytes.Contains(raw, []byte(`\u`)) {
+		return nil
+	}
 	var payload interface{}
 	if err := json.Unmarshal(raw, &payload); err == nil && ContainsInlineMediaDataURL(payload) {
 		return kernel.BadAuthRequest(label + "数据包含内嵌媒体，请先上传到资源存储")
 	}
 	return nil
+}
+
+func bytesContainsASCIIFold(haystack []byte, lowerNeedle string) bool {
+	if len(lowerNeedle) == 0 || len(haystack) < len(lowerNeedle) {
+		return false
+	}
+	firstLower := lowerNeedle[0]
+	firstUpper := firstLower
+	if firstLower >= 'a' && firstLower <= 'z' {
+		firstUpper = firstLower - 'a' + 'A'
+	}
+	limit := len(haystack) - len(lowerNeedle)
+	for i := 0; i <= limit; i++ {
+		if haystack[i] != firstLower && haystack[i] != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(lowerNeedle); j++ {
+			b := haystack[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 // 同步数据只禁止作为字段值存在的媒体 Data URL；提示词和上游错误文案可能合法提到相同字符串。

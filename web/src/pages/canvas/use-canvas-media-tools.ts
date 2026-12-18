@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { App } from "antd";
 import { nanoid } from "nanoid";
+import { getActiveUserScope } from "@/lib/user-scope";
 
 import type { CanvasImageCropRect } from "@/components/canvas/canvas-node-crop-dialog";
 import type { CanvasImageRegionEditPayload } from "@/components/canvas/canvas-node-region-edit-dialog";
@@ -144,6 +145,10 @@ export function useCanvasMediaTools({
     const { message } = App.useApp();
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const currentProjectSessionKey = `${getActiveUserScope()}:${projectId}`;
+    const projectSessionRef = useRef(currentProjectSessionKey);
+    projectSessionRef.current = currentProjectSessionKey;
+    const isSameProjectSession = useCallback((sessionKey: string) => projectSessionRef.current === sessionKey, []);
     const extractingVideoFramesNodeIdRef = useRef<string | null>(null);
     const layerSubmissionIds = useRef(new Set<string>());
     const [activeLayerGroupIds, setActiveLayerGroupIds] = useState<ReadonlySet<string>>(new Set());
@@ -268,12 +273,16 @@ export function useCanvasMediaTools({
     const cropImageNode = useCallback(
         async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
             if (!node.metadata?.content) return;
+            const sessionKey = projectSessionRef.current;
             let releaseSource = () => {};
             try {
                 const source = await resolveProcessableImageSource(node);
                 releaseSource = source.release;
+                if (!isSameProjectSession(sessionKey)) return;
                 const cropped = await cropDataUrl(source.url, crop);
+                if (!isSameProjectSession(sessionKey)) return;
                 const image = await uploadImage(cropped);
+                if (!isSameProjectSession(sessionKey)) return;
                 const size = fitImageNodeSize(image.width, image.height);
                 const childId = nanoid();
                 const child: CanvasNodeData = {
@@ -292,17 +301,20 @@ export function useCanvasMediaTools({
                 setCropNodeId(null);
                 await persistMediaNodes([child]);
             } catch (error) {
+                if (!isSameProjectSession(sessionKey)) return;
                 message.error(error instanceof Error ? translate("canvasPage.mediaTools.cropFailedWithReason", { error: error.message }) : translate("canvasPage.mediaTools.cropFailed"));
             } finally {
                 releaseSource();
             }
         },
-        [message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedNodeIds],
+        [isSameProjectSession, message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedNodeIds],
     );
 
     async function saveImageCollage(sources: readonly CanvasNodeData[], blob: Blob, size: PixelSize) {
+        const sessionKey = projectSessionRef.current;
         const title = translate("canvasPage.imageCollage.title");
         const image = await uploadImage(new File([blob], `${title}.png`, { type: "image/png" }), undefined, size);
+        if (!isSameProjectSession(sessionKey)) return;
         const nodeSize = fitImageNodeSize(image.width, image.height);
         const position = findAvailableGenerationGroupPosition(nodesRef.current, { x: Math.max(...sources.map((node) => node.position.x + node.width)) + 96, y: Math.min(...sources.map((node) => node.position.y)) }, nodeSize);
         const child: CanvasNodeData = {
@@ -325,7 +337,9 @@ export function useCanvasMediaTools({
 
     const saveAnnotatedImageNode = useCallback(
         async (node: CanvasNodeData, dataUrl: string) => {
+            const sessionKey = projectSessionRef.current;
             const image = await uploadImage(dataUrl);
+            if (!isSameProjectSession(sessionKey)) return;
             const size = fitImageNodeSize(image.width, image.height);
             const childId = nanoid();
             const child: CanvasNodeData = {
@@ -344,9 +358,9 @@ export function useCanvasMediaTools({
             setDialogNodeId(null);
             setAnnotationNodeId(null);
             await persistMediaNodes([child]);
-            message.success(translate("canvasPage.mediaTools.annotationSaved"));
+            if (isSameProjectSession(sessionKey)) message.success(translate("canvasPage.mediaTools.annotationSaved"));
         },
-        [message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
+        [isSameProjectSession, message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
     );
 
     const openVideoFrameExtractor = useCallback(
@@ -371,6 +385,7 @@ export function useCanvasMediaTools({
         async (node: CanvasNodeData, params: CanvasVideoFrameParams): Promise<CanvasNodeData[]> => {
             const content = node.metadata?.content;
             if (!content || extractingVideoFramesNodeIdRef.current || !params.timesMs.length) return [];
+            const sessionKey = projectSessionRef.current;
             const progress = startUploadStatus(translate("canvasPage.mediaTools.extractFramesTitle"), translate("canvasPage.mediaTools.readingVideo"), params.timesMs.length + 2);
             extractingVideoFramesNodeIdRef.current = node.id;
             setExtractingVideoFramesNodeId(node.id);
@@ -384,12 +399,24 @@ export function useCanvasMediaTools({
                           return null;
                       })
                     : null;
+                if (!isSameProjectSession(sessionKey)) {
+                    progress.done("已切换画布");
+                    return [];
+                }
                 if (resourceId && !storedBlob) throw new Error("历史版本关联的视频资源不可用，无法提取画面");
                 progress.update(translate("canvasPage.mediaTools.drawingFrames"), 2);
                 const captured = await captureVideoFrames(storedBlob || content, params.timesMs);
+                if (!isSameProjectSession(sessionKey)) {
+                    progress.done("已切换画布");
+                    return [];
+                }
                 const uploadedFrames = [];
                 const uploadFailures: string[] = [];
                 for (let index = 0; index < captured.frames.length; index += 1) {
+                    if (!isSameProjectSession(sessionKey)) {
+                        progress.done("已切换画布");
+                        return [];
+                    }
                     const frame = captured.frames[index];
                     try {
                         progress.update(translate("canvasPage.mediaTools.savingFrame", { current: index + 1, total: captured.frames.length }), index + 3);
@@ -397,6 +424,10 @@ export function useCanvasMediaTools({
                     } catch (error) {
                         uploadFailures.push(error instanceof Error ? error.message : translate("canvasPage.mediaTools.frameUploadFailed"));
                     }
+                }
+                if (!isSameProjectSession(sessionKey)) {
+                    progress.done("已切换画布");
+                    return [];
                 }
                 const frameNodes = buildVideoFrameNodes(node, uploadedFrames);
                 if (!frameNodes.length) throw new Error(uploadFailures[0] || translate("canvasPage.mediaTools.frameSaveFailed"));
@@ -412,11 +443,13 @@ export function useCanvasMediaTools({
                 setSelectedNodeIds(selection);
                 setSelectedConnectionId(null);
                 await persistMediaNodes(frameNodes);
+                if (!isSameProjectSession(sessionKey)) return [];
                 const failedCount = captured.failures.length + uploadFailures.length;
                 progress.done(failedCount ? translate("canvasPage.mediaTools.framesExtractedPartial", { count: frameNodes.length, failed: failedCount }) : translate("canvasPage.mediaTools.framesExtracted", { count: frameNodes.length }));
                 if (failedCount) message.warning(translate("canvasPage.mediaTools.framesPartialFailed", { count: failedCount }));
                 return frameNodes;
             } catch (error) {
+                if (!isSameProjectSession(sessionKey)) return [];
                 const details = error instanceof Error ? error.message : translate("canvasPage.mediaTools.frameExtractFailed");
                 progress.fail(details);
                 message.error(details);
@@ -426,7 +459,7 @@ export function useCanvasMediaTools({
                 setExtractingVideoFramesNodeId(null);
             }
         },
-        [connectionsRef, message, nodesRef, persistMediaNodes, selectedNodeIdsRef, setConnections, setNodes, setSelectedConnectionId, setSelectedNodeIds, startUploadStatus],
+        [connectionsRef, isSameProjectSession, message, nodesRef, persistMediaNodes, selectedNodeIdsRef, setConnections, setNodes, setSelectedConnectionId, setSelectedNodeIds, startUploadStatus],
     );
 
     const extractAudioFromVideo = useCallback(
@@ -466,6 +499,7 @@ export function useCanvasMediaTools({
     // 从视频片段提取声音：FFmpeg 提取 MP3 → 上传为音频资源 → 创建音频节点 → 写入素材库/项目资产。
     const runExtractVideoAudio = useCallback(
         async (node: CanvasNodeData, params: CanvasVideoSegmentParams) => {
+            const sessionKey = projectSessionRef.current;
             const progress = startUploadStatus(translate("canvasPage.mediaTools.extractAudioTitle"), translate("canvasPage.mediaTools.loadingFfmpeg"), 4);
             try {
                 const mp3 = await extractVideoAudio({ url: node.metadata?.content, storageKey: node.metadata?.storageKey }, { startMs: params.startMs, endMs: params.endMs }, node.metadata?.durationMs, (status) => {
@@ -474,8 +508,16 @@ export function useCanvasMediaTools({
                         status.phase === "encoding" ? 3 : 2,
                     );
                 });
+                if (!isSameProjectSession(sessionKey)) {
+                    progress.done("已切换画布");
+                    return;
+                }
                 progress.update(translate("canvasPage.mediaTools.uploadingAudio"), 4);
                 const uploaded = await uploadMediaFile(mp3, "audio");
+                if (!isSameProjectSession(sessionKey)) {
+                    progress.done("已切换画布");
+                    return;
+                }
                 const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
                 const audioNode = createCanvasNode(
                     CanvasNodeType.Audio,
@@ -490,6 +532,7 @@ export function useCanvasMediaTools({
                 setSelectedConnectionId(null);
                 try {
                     const result = await ensureCanvasNodeAsset({ canvasId: projectId, domainProjectId, node: audioNode, source: "canvas-manual" });
+                    if (!isSameProjectSession(sessionKey)) return;
                     setNodes((current) => current.map((item) => (item.id === audioNodeId ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item)));
                     progress.done(
                         result.syncPending
@@ -501,15 +544,16 @@ export function useCanvasMediaTools({
                               : translate("canvasPage.mediaTools.audioExtracted"),
                     );
                 } catch (assetError) {
-                    progress.done(translate("canvasPage.mediaTools.audioAssetWriteFailed", { error: assetError instanceof Error ? assetError.message : translate("canvasPage.common.unknownError") }));
+                    if (isSameProjectSession(sessionKey)) progress.done(translate("canvasPage.mediaTools.audioAssetWriteFailed", { error: assetError instanceof Error ? assetError.message : translate("canvasPage.common.unknownError") }));
                 }
             } catch (error) {
+                if (!isSameProjectSession(sessionKey)) return;
                 const details = error instanceof Error ? error.message : translate("canvasPage.mediaTools.audioExtractFailed");
                 progress.fail(details);
                 message.error(details);
             }
         },
-        [domainProjectId, message, projectId, setConnections, setSelectedConnectionId, setSelectedNodeIds, setNodes, startUploadStatus],
+        [domainProjectId, isSameProjectSession, message, projectId, setConnections, setSelectedConnectionId, setSelectedNodeIds, setNodes, startUploadStatus],
     );
 
     // 仅准备一个生成参考范围及其待生成节点，不承载手工多段剪辑。
@@ -529,6 +573,7 @@ export function useCanvasMediaTools({
                     return;
                 }
             }
+            const sessionKey = projectSessionRef.current;
             const progress = startUploadStatus(translate("canvasPage.mediaTools.clipVideoTitle"), translate("canvasPage.mediaTools.loadingFfmpeg"), segments.length * 4);
             try {
                 const prepared: Array<{ segmentNode: CanvasNodeData; targetNode?: CanvasNodeData }> = [];
@@ -538,6 +583,10 @@ export function useCanvasMediaTools({
                 const baseY = node.position.y;
                 const effectivePrompt = (params.prompt || "保持画面主体与镜头，重新生成这一段视频").trim();
                 for (let index = 0; index < segments.length; index += 1) {
+                    if (!isSameProjectSession(sessionKey)) {
+                        progress.done("已切换画布");
+                        return;
+                    }
                     const segment = segments[index];
                     try {
                         const sourceNode = segment.sourceNodeId ? nodesRef.current.find((item) => item.id === segment.sourceNodeId) : undefined;
@@ -557,8 +606,16 @@ export function useCanvasMediaTools({
                                 status.phase === "encoding" ? index * 4 + 3 : index * 4 + 2,
                             );
                         });
+                        if (!isSameProjectSession(sessionKey)) {
+                            progress.done("已切换画布");
+                            return;
+                        }
                         progress.update(translate("canvasPage.mediaTools.uploadingClipStep", { current: index + 1, total: segments.length }), index * 4 + 3);
                         const uploaded = await uploadMediaFile(mp4, "video");
+                        if (!isSameProjectSession(sessionKey)) {
+                            progress.done("已切换画布");
+                            return;
+                        }
                         const size = fitNodeSize(uploaded.width || 1280, uploaded.height || 720, VIDEO_NODE_MAX_SIZE.width, VIDEO_NODE_MAX_SIZE.height);
                         const segmentId = nanoid();
                         const segmentNode: CanvasNodeData = {
@@ -587,6 +644,10 @@ export function useCanvasMediaTools({
                         failedSegments.push(segmentError instanceof Error ? segmentError.message : translate("canvasPage.mediaTools.clipFailed"));
                     }
                 }
+                if (!isSameProjectSession(sessionKey)) {
+                    progress.done("已切换画布");
+                    return;
+                }
                 if (!prepared.length) throw new Error(failedSegments[0] || translate("canvasPage.mediaTools.clipFailed"));
                 const segmentNodes = prepared.map((item) => item.segmentNode);
                 const targetNodes = prepared.flatMap((item) => (item.targetNode ? [item.targetNode] : []));
@@ -607,17 +668,22 @@ export function useCanvasMediaTools({
                 progress.done(translate(targetNodes.length ? "canvasPage.mediaTools.clipsCreatedWithTargets" : "canvasPage.mediaTools.clipsCreated", { done: prepared.length, total: segments.length }));
                 segmentNodes.forEach((segmentNode) => {
                     void ensureCanvasNodeAsset({ canvasId: projectId, domainProjectId, node: segmentNode, source: "canvas-manual" })
-                        .then((result) => setNodes((current) => current.map((item) => (item.id === segmentNode.id ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item))))
-                        .catch((assetError) => message.warning(translate("canvasPage.mediaTools.clipAssetWriteFailed", { error: assetError instanceof Error ? assetError.message : translate("canvasPage.common.unknownError") })));
+                        .then((result) => {
+                            if (isSameProjectSession(sessionKey)) setNodes((current) => current.map((item) => (item.id === segmentNode.id ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item)));
+                        })
+                        .catch((assetError) => {
+                            if (isSameProjectSession(sessionKey)) message.warning(translate("canvasPage.mediaTools.clipAssetWriteFailed", { error: assetError instanceof Error ? assetError.message : translate("canvasPage.common.unknownError") }));
+                        });
                 });
                 if (failedSegments.length) message.warning(translate("canvasPage.mediaTools.clipsPartialFailed", { failed: failedSegments.length, done: prepared.length }));
             } catch (error) {
+                if (!isSameProjectSession(sessionKey)) return;
                 const details = error instanceof Error ? error.message : translate("canvasPage.mediaTools.clipFailed");
                 progress.fail(details);
                 message.error(details);
             }
         },
-        [connectionsRef, domainProjectId, effectiveConfig, message, nodesRef, projectId, selectedNodeIdsRef, setConnections, setSelectedConnectionId, setSelectedNodeIds, setNodes, startUploadStatus],
+        [connectionsRef, domainProjectId, effectiveConfig, isSameProjectSession, message, nodesRef, projectId, selectedNodeIdsRef, setConnections, setSelectedConnectionId, setSelectedNodeIds, setNodes, startUploadStatus],
     );
 
     const handleSegmentConfirm = useCallback(
@@ -691,7 +757,9 @@ export function useCanvasMediaTools({
 
     const addPanoramaCaptureNode = useCallback(
         async (node: CanvasNodeData, dataUrl: string, title: string) => {
+            const sessionKey = projectSessionRef.current;
             const image = await uploadImage(dataUrl);
+            if (!isSameProjectSession(sessionKey)) return;
             const size = fitImageNodeSize(image.width || 720, image.height || 405);
             // 已有导出时按列错开，避免多张截图叠在同一位置。
             const outputCount = connectionsRef.current.filter((connection) => connection.fromNodeId === node.id).length;
@@ -707,25 +775,29 @@ export function useCanvasMediaTools({
             setNodes((current) => [...current, childNode]);
             setConnections((current) => [...current, { id: nanoid(), fromNodeId: node.id, toNodeId: childNode.id }]);
             await persistMediaNodes([childNode]);
-            message.success(translate("canvasPage.mediaTools.exported", { title }));
+            if (isSameProjectSession(sessionKey)) message.success(translate("canvasPage.mediaTools.exported", { title }));
         },
-        [connectionsRef, message, persistMediaNodes, setConnections, setNodes],
+        [connectionsRef, isSameProjectSession, message, persistMediaNodes, setConnections, setNodes],
     );
 
     const splitImageNode = useCallback(
         async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
             if (!node.metadata?.content || !isValidGridSplit(params)) return;
+            const sessionKey = projectSessionRef.current;
             let releaseSource = () => {};
             try {
                 const source = await resolveProcessableImageSource(node);
                 releaseSource = source.release;
+                if (!isSameProjectSession(sessionKey)) return;
                 const pieces = await splitDataUrl(source.url, params);
+                if (!isSameProjectSession(sessionKey)) return;
                 const sizedPieces = await Promise.all(
                     pieces.map(async (piece) => {
                         const image = await uploadImage(piece.dataUrl);
                         return { piece, image, size: fitImageNodeSize(image.width, image.height) };
                     }),
                 );
+                if (!isSameProjectSession(sessionKey)) return;
                 const positions = layoutGridSplitCells(
                     { x: node.position.x + node.width + 96, y: node.position.y },
                     sizedPieces.map(({ piece, size }) => ({ row: piece.row, column: piece.column, width: size.width, height: size.height })),
@@ -748,14 +820,14 @@ export function useCanvasMediaTools({
                 setSelectedConnectionId(null);
                 setDialogNodeId(null);
                 await persistMediaNodes(childNodes);
-                message.success(translate("canvasPage.mediaTools.splitDone", { count: childNodes.length }));
+                if (isSameProjectSession(sessionKey)) message.success(translate("canvasPage.mediaTools.splitDone", { count: childNodes.length }));
             } catch (error) {
-                message.error(error instanceof Error ? translate("canvasPage.mediaTools.splitFailedWithReason", { error: error.message }) : translate("canvasPage.mediaTools.splitFailed"));
+                if (isSameProjectSession(sessionKey)) message.error(error instanceof Error ? translate("canvasPage.mediaTools.splitFailedWithReason", { error: error.message }) : translate("canvasPage.mediaTools.splitFailed"));
             } finally {
                 releaseSource();
             }
         },
-        [message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
+        [isSameProjectSession, message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
     );
 
     const regionEditImageNode = useCallback(
@@ -893,18 +965,19 @@ export function useCanvasMediaTools({
                     }),
                 );
                 if (controller.signal.aborted) {
+                    const cancelled = cancelIncompleteImageBatch(rootId, childIds, nodesRef.current, []);
+                    const removed = cancelled.removedIds.length ? new Set(cancelled.removedIds) : null;
                     setNodes((current) => {
-                        const cancelled = cancelIncompleteImageBatch(rootId, childIds, current, []);
-                        if (cancelled.removedIds.length) {
-                            const removed = new Set(cancelled.removedIds);
-                            setConnections((connections) => connections.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)));
-                        }
-                        return cancelled.nodes.map((item) => {
+                        const nextCancelled = cancelIncompleteImageBatch(rootId, childIds, current, []);
+                        return nextCancelled.nodes.map((item) => {
                             if (item.id !== rootId) return item;
                             if (item.metadata?.content) return item;
                             return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined } };
                         });
                     });
+                    if (removed) {
+                        setConnections((connections) => connections.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)));
+                    }
                     return;
                 }
                 const targets = nodesRef.current.filter((item) => targetIds.includes(item.id) && item.metadata?.taskId === taskIds.get(item.id) && (requestedCount === 1 || item.metadata?.batchRootId === rootId));
@@ -923,7 +996,8 @@ export function useCanvasMediaTools({
                 );
             } finally {
                 if (requestedCount > 1) finishGenerationRequest(rootId, controller);
-                setRunningNodeId(null);
+                const clearedIds = new Set([rootId, ...targetIds]);
+                setRunningNodeId((current) => (current && clearedIds.has(current) ? null : current));
             }
         },
         [
@@ -1004,7 +1078,7 @@ export function useCanvasMediaTools({
                 }
             } finally {
                 finishGenerationRequest(childId, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === childId ? null : current));
             }
         },
         [
@@ -1166,7 +1240,7 @@ export function useCanvasMediaTools({
                 }
             } finally {
                 finishGenerationRequest(childId, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === childId ? null : current));
             }
         },
         [
@@ -1822,7 +1896,7 @@ export function useCanvasMediaTools({
                 setNodes((current) => current.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: details } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === childId ? null : current));
             }
         },
         [
@@ -1998,7 +2072,7 @@ export function useCanvasMediaTools({
                 setNodes((current) => current.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: details } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === childId ? null : current));
             }
         },
         [
@@ -2098,7 +2172,7 @@ export function useCanvasMediaTools({
                 }
             } finally {
                 finishGenerationRequest(childId, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === childId ? null : current));
             }
         },
         [applyGenerationTaskResult, bindGenerationTask, effectiveConfig, finishGenerationRequest, message, projectId, setConnections, setNodes, setRunningNodeId, setSelectedConnectionId, setSelectedNodeIds, startGenerationRequest],

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"sort"
 	"strings"
 
 	"gorm.io/gorm"
@@ -51,7 +52,11 @@ func (r *Repository) AdminResources(filter AdminResourceFilter) ([]model.Resourc
 		query = query.Where("status = ?", filter.Status)
 	}
 	if filter.Provider != "" {
-		query = query.Where(resourceProviderExpression()+" = ?", filter.Provider)
+		if filter.Provider == "local" {
+			query = query.Where("(provider = '' OR provider = 'local' OR provider IS NULL)")
+		} else {
+			query = query.Where("provider = ?", filter.Provider)
+		}
 	}
 	if filter.UserQuery != "" {
 		pattern := likeContainsPattern(strings.ToLower(filter.UserQuery))
@@ -88,6 +93,98 @@ func (r *Repository) UsersByIDs(ids []string) (map[string]model.User, error) {
 		result[user.ID] = user
 	}
 	return result, nil
+}
+
+func (r *Repository) ResourceStorageBreakdown() (ResourceStorageSummary, []ResourceKindStat, []ResourceProviderStat, error) {
+	var summary ResourceStorageSummary
+	var logicalRows []struct {
+		Kind         string `gorm:"column:kind"`
+		Provider     string `gorm:"column:provider"`
+		Count        int64  `gorm:"column:count"`
+		ReadyCount   int64  `gorm:"column:ready_count"`
+		LogicalBytes int64  `gorm:"column:logical_bytes"`
+	}
+	providerExpr := resourceProviderExpression()
+	if err := r.db.Model(&model.Resource{}).
+		Select("kind, " + providerExpr + " AS provider, COUNT(*) AS count, COALESCE(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END), 0) AS ready_count, COALESCE(SUM(size), 0) AS logical_bytes").
+		Group("kind, " + providerExpr).
+		Scan(&logicalRows).Error; err != nil {
+		return summary, nil, nil, err
+	}
+
+	dedupQuery := r.resourcePhysicalRows().
+		Select("kind, "+providerExpr+" AS provider, MAX(size) AS size").
+		Where("status = ?", model.ResourceStatusReady).
+		Group("kind, " + providerExpr + ", endpoint, bucket, object_key")
+	var physicalRows []struct {
+		Kind     string `gorm:"column:kind"`
+		Provider string `gorm:"column:provider"`
+		Bytes    int64  `gorm:"column:bytes"`
+	}
+	if err := r.db.Table("(?) AS physical_resources", dedupQuery).
+		Select("kind, provider, COALESCE(SUM(size), 0) AS bytes").
+		Group("kind, provider").
+		Scan(&physicalRows).Error; err != nil {
+		return summary, nil, nil, err
+	}
+
+	kindMap := map[string]*ResourceKindStat{}
+	providerMap := map[string]*ResourceProviderStat{}
+	for _, row := range logicalRows {
+		summary.ResourceCount += row.Count
+		summary.ReadyCount += row.ReadyCount
+		summary.LogicalBytes += row.LogicalBytes
+		ks := kindMap[row.Kind]
+		if ks == nil {
+			ks = &ResourceKindStat{Kind: row.Kind}
+			kindMap[row.Kind] = ks
+		}
+		ks.Count += row.Count
+		ks.LogicalBytes += row.LogicalBytes
+
+		ps := providerMap[row.Provider]
+		if ps == nil {
+			ps = &ResourceProviderStat{Provider: row.Provider}
+			providerMap[row.Provider] = ps
+		}
+		ps.Count += row.Count
+		ps.LogicalBytes += row.LogicalBytes
+	}
+	for _, row := range physicalRows {
+		summary.PhysicalBytes += row.Bytes
+		if row.Provider == "local" {
+			summary.LocalBytes += row.Bytes
+		}
+		if ks := kindMap[row.Kind]; ks != nil {
+			ks.PhysicalBytes += row.Bytes
+		}
+		if ps := providerMap[row.Provider]; ps != nil {
+			ps.PhysicalBytes += row.Bytes
+		}
+	}
+	summary.RemoteBytes = summary.PhysicalBytes - summary.LocalBytes
+
+	byKind := make([]ResourceKindStat, 0, len(kindMap))
+	for _, item := range kindMap {
+		byKind = append(byKind, *item)
+	}
+	sort.Slice(byKind, func(i, j int) bool {
+		if byKind[i].LogicalBytes == byKind[j].LogicalBytes {
+			return byKind[i].Kind < byKind[j].Kind
+		}
+		return byKind[i].LogicalBytes > byKind[j].LogicalBytes
+	})
+	byProvider := make([]ResourceProviderStat, 0, len(providerMap))
+	for _, item := range providerMap {
+		byProvider = append(byProvider, *item)
+	}
+	sort.Slice(byProvider, func(i, j int) bool {
+		if byProvider[i].LogicalBytes == byProvider[j].LogicalBytes {
+			return byProvider[i].Provider < byProvider[j].Provider
+		}
+		return byProvider[i].LogicalBytes > byProvider[j].LogicalBytes
+	})
+	return summary, byKind, byProvider, nil
 }
 
 func (r *Repository) ResourceStorageSummary() (ResourceStorageSummary, error) {

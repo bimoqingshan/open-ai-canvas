@@ -1106,7 +1106,7 @@ func saveCloudAgentDocument(repo *repository.Repository, project *model.CanvasPr
 	if err != nil {
 		return err
 	}
-	usage, err := repo.UserStorageUsage(project.UserID)
+	usage, err := repo.UserStructuredStorageUsage(project.UserID)
 	if err != nil {
 		return err
 	}

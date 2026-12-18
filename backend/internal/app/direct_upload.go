@@ -458,14 +458,23 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 
 	var etag string
 	if input.Multipart {
+		if _, valErr := storage.ValidateDirectS3CompleteParts(input.S3UploadID, input.ExpectedPartCount, input.Parts); valErr != nil {
+			return nil, BadAuthRequest(valErr.Error())
+		}
 		completedETag, compErr := storage.CompleteDirectS3Upload(ctx, setting, input.ObjectKey, input.S3UploadID, input.ExpectedPartCount, input.Parts)
 		if compErr != nil {
-			if abortErr := s.AbortDirectS3Upload(context.WithoutCancel(ctx), userID, input.StorageSettingID, input.Provider, input.Endpoint, input.Bucket, input.ObjectKey, input.S3UploadID); abortErr == nil {
-				clearSession = true
+			// 若服务端/网络超时前 S3 已经完成合并，HeadS3Object 会命中已定型对象；此时绝不能回滚删除对象。
+			if _, headETagOnErr, headErr := storage.HeadS3Object(context.WithoutCancel(ctx), setting, input.ObjectKey); headErr == nil {
+				etag = headETagOnErr
+			} else {
+				if storage.IsNoSuchUploadError(compErr) {
+					clearSession = true
+				}
+				return nil, &resourceObjectWriteError{provider: input.Provider, err: compErr}
 			}
-			return nil, &resourceObjectWriteError{provider: input.Provider, err: compErr}
+		} else {
+			etag = completedETag
 		}
-		etag = completedETag
 		// 分片一经合并完成，立即清空持久化会话中的 multipart/upload_id，避免后续校验或入库失败后
 		// 过期清理任务仅调 AbortMultipartUpload 而遗漏已定型的孤儿对象。
 		if markErr := s.repo.MarkDirectUploadSessionFinalized(reservationID); markErr != nil {

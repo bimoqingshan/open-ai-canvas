@@ -14,6 +14,7 @@ import (
 	"log"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
@@ -533,6 +534,16 @@ func cloudAgentSave(run *model.CloudAgentExecution, state *cloudAgentRuntime) er
 	}
 	run.CanvasID, run.ActiveTaskID, run.MediaTaskID = state.Request.CanvasID, state.ActiveTaskID, state.MediaTaskID
 	run.ParentID = state.ParentID
+	if run.Status == "waiting_user" && state.PendingPageObservation != nil {
+		requestedAt := state.PendingPageObservation.RequestedAt
+		if requestedAt.IsZero() {
+			requestedAt = time.Now()
+		}
+		expiresAt := requestedAt.Add(cloudAgentPageObservationTimeout)
+		run.PageObservationExpiresAt = &expiresAt
+	} else {
+		run.PageObservationExpiresAt = nil
+	}
 	if run.Title == "" {
 		run.Title = truncateRunes(state.Request.Prompt, 80)
 	}

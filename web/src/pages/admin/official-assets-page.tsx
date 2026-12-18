@@ -9,7 +9,7 @@
 // 文件本身不经本页直接传给官方素材接口：先走现有 `uploadResourceFile`
 // （`@/services/api/resources`，分片/直传两条路径）拿到 Resource ID，
 // 再调创建/编辑接口；`resourceId` 也可手动填写已上传资源的 ID。
-import { App, Button, Form, Input, InputNumber, Modal, Progress } from "antd";
+import { Alert, App, Button, Form, Input, InputNumber, Modal, Progress } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { AudioLines, Box, CloudUpload, Eye, Image as ImageIcon, Pencil, RefreshCw, Search, Trash2, Video } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -98,6 +98,7 @@ export default function AdminOfficialAssetsPage() {
     const [items, setItems] = useState<OfficialAsset[]>([]);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
     const [savingId, setSavingId] = useState("");
     const [search, setSearch] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -123,6 +124,7 @@ export default function AdminOfficialAssetsPage() {
     const reload = async () => {
         const seq = ++reloadSeqRef.current;
         setLoading(true);
+        setLoadError("");
         try {
             const result = await fetchAdminOfficialAssets({
                 page,
@@ -135,9 +137,12 @@ export default function AdminOfficialAssetsPage() {
             if (seq !== reloadSeqRef.current) return;
             setItems(result.items);
             setTotal(result.total);
+            setLoadError("");
         } catch (error) {
             if (seq !== reloadSeqRef.current) return;
-            message.error(error instanceof Error ? error.message : "读取官方素材失败");
+            const text = error instanceof Error ? error.message : "读取官方素材失败";
+            setLoadError(text);
+            message.error(text);
         } finally {
             if (seq === reloadSeqRef.current) setLoading(false);
         }
@@ -255,8 +260,8 @@ export default function AdminOfficialAssetsPage() {
                 message.success("官方素材已创建为草稿，请发布后用户才可见");
             }
             setFormOpen(false);
-            setPage(1);
-            await reload();
+            if (page !== 1) setPage(1);
+            else await reload();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
         } finally {
@@ -464,6 +469,20 @@ export default function AdminOfficialAssetsPage() {
                 </>
             }
         >
+            {loadError ? (
+                <Alert
+                    className="mb-4"
+                    type="error"
+                    showIcon
+                    title="读取官方素材失败"
+                    description={loadError}
+                    action={
+                        <Button size="small" onClick={() => void reload()}>
+                            重试
+                        </Button>
+                    }
+                />
+            ) : null}
             <AdminDataTable
                 toolbar={
                     <Input

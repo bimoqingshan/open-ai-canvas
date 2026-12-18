@@ -20,28 +20,41 @@ function allowedValue(value: string | null, allowed: string[], fallback: string)
     return value && allowed.includes(value) ? value : fallback;
 }
 
-export function useTableUrlState(defaultPageSize = 20) {
-    const [searchParams, setSearchParams] = useSearchParams();
-    const state = useMemo<TableUrlState>(() => ({
+function parseTableUrlState(searchParams: URLSearchParams, defaultPageSize: number): TableUrlState {
+    return {
         filter: searchParams.get("filter") || "",
         role: allowedValue(searchParams.get("role"), ["all", "admin", "user"], "all"),
         status: allowedValue(searchParams.get("status"), ["all", "active", "disabled"], "all"),
         group: /^[a-z0-9][a-z0-9_-]{0,39}$/.test(searchParams.get("group") || "") ? searchParams.get("group")! : "all",
         page: positiveInteger(searchParams.get("page"), 1),
         pageSize: [20, 50, 100].includes(positiveInteger(searchParams.get("pageSize"), defaultPageSize)) ? positiveInteger(searchParams.get("pageSize"), defaultPageSize) : defaultPageSize,
-    }), [defaultPageSize, searchParams]);
+    };
+}
 
-    const update = useCallback((patch: Partial<TableUrlState>, replace = false) => {
-        const next = new URLSearchParams(searchParams);
-        const merged = { ...state, ...patch };
-        const defaults: TableUrlState = { filter: "", role: "all", status: "all", group: "all", page: 1, pageSize: defaultPageSize };
-        (Object.keys(defaults) as Array<keyof TableUrlState>).forEach((key) => {
-            const value = merged[key];
-            if (value === defaults[key]) next.delete(key);
-            else next.set(key, String(value));
-        });
-        setSearchParams(next, { replace });
-    }, [defaultPageSize, searchParams, setSearchParams, state]);
+export function useTableUrlState(defaultPageSize = 20) {
+    const [searchParams, setSearchParams] = useSearchParams();
+    const state = useMemo<TableUrlState>(() => parseTableUrlState(searchParams, defaultPageSize), [defaultPageSize, searchParams]);
+
+    const update = useCallback(
+        (patch: Partial<TableUrlState>, replace = false) => {
+            setSearchParams(
+                (prev) => {
+                    const next = new URLSearchParams(prev);
+                    const current = parseTableUrlState(prev, defaultPageSize);
+                    const merged = { ...current, ...patch };
+                    const defaults: TableUrlState = { filter: "", role: "all", status: "all", group: "all", page: 1, pageSize: defaultPageSize };
+                    (Object.keys(defaults) as Array<keyof TableUrlState>).forEach((key) => {
+                        const value = merged[key];
+                        if (value === defaults[key]) next.delete(key);
+                        else next.set(key, String(value));
+                    });
+                    return next;
+                },
+                { replace },
+            );
+        },
+        [defaultPageSize, setSearchParams],
+    );
 
     return { state, update };
 }

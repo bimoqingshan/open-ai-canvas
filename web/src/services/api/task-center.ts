@@ -299,26 +299,40 @@ type GenerationTaskSubscriptionDependencies = {
     waitTask(id: string, options?: { signal?: AbortSignal; initialTask?: GenerationTask; onTaskUpdate?: (task: GenerationTask) => void }): Promise<GenerationTask>;
 };
 
+export type GenerationTaskSubscriptionOptions = {
+    onError?: (error: unknown, taskId: string) => void;
+};
+
 export function createGenerationTaskSubscriptionService(dependencies: GenerationTaskSubscriptionDependencies) {
+    type Subscriber = {
+        listener: (task: GenerationTask) => void;
+        onError?: (error: unknown, taskId: string) => void;
+    };
     type Entry = {
-        listeners: Set<(task: GenerationTask) => void>;
+        subscribers: Set<Subscriber>;
         latest?: GenerationTask;
         observation?: Promise<void>;
         controller?: AbortController;
         retry?: ReturnType<typeof setTimeout>;
         failures: number;
         fatal: boolean;
+        fatalError?: unknown;
         scope: string;
     };
     const entries = new Map<string, Entry>();
     const publish = (entry: Entry, task: GenerationTask) => {
-        if (entry.scope !== getActiveUserScope() || !entry.listeners.size) return;
+        if (entry.scope !== getActiveUserScope() || !entry.subscribers.size) return;
         entry.latest = task;
-        for (const listener of entry.listeners) listener(task);
+        for (const subscriber of entry.subscribers) subscriber.listener(task);
+    };
+    const notifyError = (id: string, entry: Entry, error: unknown) => {
+        if (entry.scope !== getActiveUserScope() || !entry.subscribers.size) return;
+        for (const subscriber of entry.subscribers) subscriber.onError?.(error, id);
     };
     const observe = (id: string, entry: Entry) => {
-        if (entry.fatal || entry.observation || !entry.listeners.size || entry.scope !== getActiveUserScope()) return;
+        if (entry.fatal || entry.observation || !entry.subscribers.size || entry.scope !== getActiveUserScope()) return;
         if (entry.latest && ["succeeded", "failed", "cancelled"].includes(entry.latest.status)) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
         if (entry.retry) clearTimeout(entry.retry);
         entry.retry = undefined;
         const controller = new AbortController();
@@ -326,6 +340,7 @@ export function createGenerationTaskSubscriptionService(dependencies: Generation
         entry.observation = (async () => {
             const initial = await dependencies.queryTask(id, { signal: controller.signal });
             if (controller.signal.aborted) return;
+            entry.failures = 0;
             publish(entry, initial);
             if (initial.status === "succeeded" || initial.status === "failed" || initial.status === "cancelled") return;
             const terminal = await dependencies.waitTask(id, {
@@ -342,56 +357,73 @@ export function createGenerationTaskSubscriptionService(dependencies: Generation
                 if (controller.signal.aborted) return;
                 if (error instanceof TaskTextStreamFatalError || (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404))) {
                     entry.fatal = true;
+                    entry.fatalError = error;
                     console.warn("生成任务观察遇到不可恢复错误，停止重试", { taskId: id, error });
+                    notifyError(id, entry, error);
+                    return;
+                }
+                entry.failures += 1;
+                if (entry.failures >= 12) {
+                    entry.fatal = true;
+                    entry.fatalError = error;
+                    console.warn("生成任务观察连续失败次数过多，停止重试", { taskId: id, error });
+                    notifyError(id, entry, error);
                     return;
                 }
                 console.warn("生成任务观察中断，将重连原任务", { taskId: id, error });
             })
             .finally(() => {
                 entry.observation = undefined;
-                if (entry.fatal || controller.signal.aborted || !entry.listeners.size || entry.scope !== getActiveUserScope()) return;
+                if (entry.fatal || controller.signal.aborted || !entry.subscribers.size || entry.scope !== getActiveUserScope()) return;
                 if (entry.latest && ["succeeded", "failed", "cancelled"].includes(entry.latest.status)) return;
-                const delayMs = Math.min(30_000, 2_000 * 2 ** Math.min(entry.failures++, 4));
+                if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+                if (typeof document !== "undefined" && document.hidden) return;
+                const delayMs = Math.min(30_000, 2_000 * 2 ** Math.min(Math.max(0, entry.failures - 1), 4));
                 entry.retry = setTimeout(() => observe(id, entry), delayMs);
             });
     };
     const reconnect = () => {
+        if (typeof document !== "undefined" && document.hidden) return;
         for (const [id, entry] of entries) observe(id, entry);
     };
     let listening = false;
     return {
-        subscribe(ids: readonly string[], listener: (task: GenerationTask) => void) {
+        subscribe(ids: readonly string[], listener: (task: GenerationTask) => void, options?: GenerationTaskSubscriptionOptions) {
             if (!listening && typeof window !== "undefined") {
                 window.addEventListener("online", reconnect);
+                if (typeof document !== "undefined") document.addEventListener("visibilitychange", reconnect);
                 listening = true;
             }
             const uniqueIds = [...new Set(ids)];
-            const ownedEntries = new Map<string, Entry>();
+            const ownedEntries = new Map<string, { entry: Entry; subscriber: Subscriber }>();
             for (const id of uniqueIds) {
                 const old = entries.get(id);
                 if (old && old.scope !== getActiveUserScope()) {
                     old.controller?.abort();
                     if (old.retry) clearTimeout(old.retry);
-                    old.listeners.clear();
+                    old.subscribers.clear();
                     entries.delete(id);
                 }
-                const entry = entries.get(id) ?? { listeners: new Set<(task: GenerationTask) => void>(), failures: 0, fatal: false, scope: getActiveUserScope() };
+                const entry = entries.get(id) ?? { subscribers: new Set<Subscriber>(), failures: 0, fatal: false, scope: getActiveUserScope() };
                 entries.set(id, entry);
-                ownedEntries.set(id, entry);
-                entry.listeners.add(listener);
+                const subscriber: Subscriber = { listener, onError: options?.onError };
+                ownedEntries.set(id, { entry, subscriber });
+                entry.subscribers.add(subscriber);
                 if (entry.latest) listener(entry.latest);
-                observe(id, entry);
+                if (entry.fatal) options?.onError?.(entry.fatalError ?? new Error("生成任务观察失败"), id);
+                else observe(id, entry);
             }
             return () => {
-                for (const [id, entry] of ownedEntries) {
-                    entry.listeners.delete(listener);
-                    if (entry.listeners.size) continue;
+                for (const [id, { entry, subscriber }] of ownedEntries) {
+                    entry.subscribers.delete(subscriber);
+                    if (entry.subscribers.size) continue;
                     entry.controller?.abort();
                     if (entry.retry) clearTimeout(entry.retry);
                     if (entries.get(id) === entry) entries.delete(id);
                 }
                 if (!entries.size && listening) {
                     window.removeEventListener("online", reconnect);
+                    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", reconnect);
                     listening = false;
                 }
             };
@@ -404,8 +436,8 @@ const generationTaskSubscriptionService = createGenerationTaskSubscriptionServic
     waitTask: (id, options) => waitForGenerationTask(id, options),
 });
 
-export function subscribeGenerationTasks(ids: readonly string[], listener: (task: GenerationTask) => void) {
-    return generationTaskSubscriptionService.subscribe(ids, listener);
+export function subscribeGenerationTasks(ids: readonly string[], listener: (task: GenerationTask) => void, options?: GenerationTaskSubscriptionOptions) {
+    return generationTaskSubscriptionService.subscribe(ids, listener, options);
 }
 
 export function appendTaskTextDelta(id: string, content: string) {
@@ -470,8 +502,8 @@ export function deleteGenerationTask(id: string) {
     return http.delete<void>(`/tasks/${encodeURIComponent(id)}`);
 }
 
-export async function listTaskLogs(id: string) {
-    const raw = await http.get<Array<{ level?: unknown; message?: unknown; payload?: unknown; createdAt?: unknown }>>(`/tasks/${encodeURIComponent(id)}/logs`);
+export async function listTaskLogs(id: string, options?: { signal?: AbortSignal }) {
+    const raw = await http.get<Array<{ level?: unknown; message?: unknown; payload?: unknown; createdAt?: unknown }>>(`/tasks/${encodeURIComponent(id)}/logs`, { signal: options?.signal });
     return raw.map((log, index) => projectBackendSafeTaskLog(id, log, index));
 }
 

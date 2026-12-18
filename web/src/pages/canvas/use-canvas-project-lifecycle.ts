@@ -421,11 +421,12 @@ export function useCanvasProjectLifecycle({
                         backgroundMode: backgroundModeRef.current,
                         showImageInfo: showImageInfoRef.current,
                     });
+                    const targetScopeKey = `${getActiveUserScope()}:${currentProjectTarget.id}`;
                     if (currentPrevious && !isCanvasRichTextMergerLoaded() && needsCanvasRichTextRebase(currentPrevious, currentProjectTarget, buildEditor())) {
                         try {
                             await ensureCanvasRichTextMergerLoaded();
                         } catch (error) {
-                            if (mountedRef.current && loadedProjectIdRef.current === currentProjectTarget.id && remoteSyncSeqRef.current === seq) {
+                            if (mountedRef.current && loadedProjectIdRef.current === targetScopeKey && remoteSyncSeqRef.current === seq) {
                                 pendingRemoteSyncRef.current = {
                                     project: pendingRemoteSyncRef.current?.project ?? currentProjectTarget,
                                     previous: currentPrevious ?? pendingRemoteSyncRef.current?.previous,
@@ -433,7 +434,7 @@ export function useCanvasProjectLifecycle({
                             }
                             throw error;
                         }
-                        if (!mountedRef.current || loadedProjectIdRef.current !== currentProjectTarget.id || remoteSyncSeqRef.current !== seq) return;
+                        if (!mountedRef.current || loadedProjectIdRef.current !== targetScopeKey || remoteSyncSeqRef.current !== seq) return;
                     }
                     if (historyPausedRef.current) {
                         pendingRemoteSyncRef.current = {

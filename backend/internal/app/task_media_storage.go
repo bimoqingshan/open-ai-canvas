@@ -439,8 +439,9 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 		}
 	}()
 	writeObject := s.taskMediaObjectWriter(ctx, task, path, &fallbackCause)
+	stored := false
 	if existing == nil {
-		resource, _, err = s.storeResourceWithWriter(task.UserID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, info.Size(), width, height, durationMs, file, mediaUploadKey(task.ID, index), false, writeObject)
+		resource, stored, err = s.storeResourceWithWriter(task.UserID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, info.Size(), width, height, durationMs, file, mediaUploadKey(task.ID, index), false, writeObject)
 	} else {
 		// Reuse the same object key after a failed upload; no orphan per retry.
 		resource = existing
@@ -457,6 +458,16 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 		if err == nil {
 			resource.Status, resource.Error, resource.UpdatedAt = model.ResourceStatusReady, "", time.Now()
 			err = s.saveResourceWithinStorageLimit(resource, "")
+			if err != nil {
+				cleanupErr := s.deleteStoredResourceObject(task.UserID, resource)
+				resource.Status, resource.Error, resource.UpdatedAt = model.ResourceStatusFailed, err.Error(), time.Now()
+				if saveErr := s.repo.SaveResource(resource); saveErr != nil {
+					err = errors.Join(err, saveErr)
+				}
+				if cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
+			}
 		} else {
 			// 保留最近一次的存储错误，管理员排查时不必只看首次失败原因。
 			resource.Status, resource.Error, resource.UpdatedAt = model.ResourceStatusFailed, err.Error(), time.Now()
@@ -467,6 +478,9 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if existing == nil && !stored {
+		return resource, fallbackCause, nil
 	}
 	s.commitUserUploadQuota(task.UserID, info.Size())
 	committed = true

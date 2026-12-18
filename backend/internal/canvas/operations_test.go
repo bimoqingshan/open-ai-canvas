@@ -818,3 +818,48 @@ func TestApplyCanvasOperationsRejectsUncoveredPatchFieldsAndEmptySegments(t *tes
 		t.Fatal("expected patch_node with empty path segment to be rejected")
 	}
 }
+
+func TestValidateSyncedPayloadFastPathAndEscapedDataURLs(t *testing.T) {
+	if err := ValidateSyncedPayload(json.RawMessage(`{"title":"ok","nodes":[{"id":"n1","metadata":{"prompt":"plain text"}}]}`), "画布"); err != nil {
+		t.Fatalf("plain payload failed: %v", err)
+	}
+	if err := ValidateSyncedPayload(json.RawMessage(`{"nodes":[{"id":"n1","metadata":{"content":"DATA:IMAGE/PNG;BASE64,AAAA"}}]}`), "画布"); err == nil {
+		t.Fatal("uppercase data URL was not rejected")
+	}
+	if err := ValidateSyncedPayload(json.RawMessage(`{"nodes":[{"id":"n1","metadata":{"content":"\u0064ata:image/png;base64,AAAA"}}]}`), "画布"); err == nil {
+		t.Fatal("unicode-escaped data URL was not rejected")
+	}
+}
+
+func TestApplyCanvasOperationsIndexedCreatesPatchesAndRemoves(t *testing.T) {
+	svc := newCanvasOperationTestService(t)
+	if err := svc.repo.Create(&model.CanvasProject{
+		ID:          "canvas-idx",
+		UserID:      "user",
+		Revision:    1,
+		PayloadJSON: `{"nodes":[{"id":"n1","type":"text","metadata":{"title":"t1"}},{"id":"n2","type":"text","metadata":{"title":"t2"}},{"id":"n3","type":"text","metadata":{"title":"t3"}}],"connections":[{"id":"c1","fromNodeId":"n1","toNodeId":"n2"},{"id":"c2","fromNodeId":"n2","toNodeId":"n3"}]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := CanvasOperationsRequest{
+		MutationID: "idx-batch",
+		Operations: []CanvasOperation{
+			{Type: "remove_node", ID: "n1", Expected: json.RawMessage(`{"id":"n1","type":"text","metadata":{"title":"t1"}}`)},
+			{Type: "patch_node", ID: "n3", Patch: map[string]json.RawMessage{"metadata.title": json.RawMessage(`"updated-t3"`)}, Before: map[string]json.RawMessage{"metadata.title": json.RawMessage(`"t3"`)}},
+			{Type: "create_node", Node: json.RawMessage(`{"id":"n4","type":"text","metadata":{"title":"t4"}}`)},
+			{Type: "create_connection", Connection: json.RawMessage(`{"id":"c3","fromNodeId":"n3","toNodeId":"n4"}`)},
+			{Type: "remove_connection", ID: "c2", Expected: json.RawMessage(`{"id":"c2","fromNodeId":"n2","toNodeId":"n3"}`)},
+		},
+	}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas-idx", req); err != nil {
+		t.Fatalf("indexed operations batch failed: %v", err)
+	}
+	stored, err := svc.UserCanvasProject("user", "canvas-idx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(stored)
+	if strings.Contains(text, `"n1"`) || !strings.Contains(text, `"updated-t3"`) || !strings.Contains(text, `"n4"`) || !strings.Contains(text, `"c3"`) || strings.Contains(text, `"c2"`) {
+		t.Fatalf("unexpected document after indexed operations: %s", text)
+	}
+}

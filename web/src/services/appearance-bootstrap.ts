@@ -40,5 +40,14 @@ export async function resolvePublicAppearance(fetchAppearance: (signal: AbortSig
 }
 
 export async function bootstrapAppearance(fetchAppearance?: (signal: AbortSignal) => Promise<PublicAppearance>) {
-    return commitPublicAppearance(await resolvePublicAppearance(fetchAppearance));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), APPEARANCE_BOOTSTRAP_TIMEOUT_MS);
+    try {
+        const resolved = await (fetchAppearance ?? fetchPublicAppearance)(controller.signal);
+        return commitPublicAppearance(resolved);
+    } catch {
+        return useAppearanceStore.getState().appearance;
+    } finally {
+        clearTimeout(timer);
+    }
 }
