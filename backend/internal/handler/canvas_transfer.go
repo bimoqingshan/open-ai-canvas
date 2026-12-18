@@ -70,7 +70,7 @@ func registerCanvasTransferRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Header("Content-Disposition", `attachment; filename="canvas.zip"`)
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("X-Accel-Buffering", "no")
-		if err := svc.WriteCanvasTransferExport(user.ID, c.Param("id"), c.Writer, c.Param("teamId")); err != nil && !c.Writer.Written() {
+		if err := svc.WriteCanvasTransferExportContext(c.Request.Context(), user.ID, c.Param("id"), c.Writer, c.Param("teamId")); err != nil && !c.Writer.Written() {
 			c.Header("Content-Disposition", "")
 			c.Header("Content-Type", "")
 			failService(c, err)

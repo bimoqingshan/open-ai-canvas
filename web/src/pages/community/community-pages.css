@@ -130,6 +130,12 @@ button.community-page__state {
     gap: 14px;
 }
 
+.community-page .community-works-grid > .community-work-card {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 220px;
+    overflow-clip-margin: 24px;
+}
+
 .community-detail {
     width: min(100%, 1000px);
     margin-inline: auto;

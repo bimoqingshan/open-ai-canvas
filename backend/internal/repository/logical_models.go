@@ -528,7 +528,7 @@ func (r *Repository) requireActiveLogicalModelForTask(tx *gorm.DB, task *model.T
 		task.LogicalModelRevisionID,
 	)
 	if r.Dialect() == "postgres" {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
 	}
 	if err := query.First(&item).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

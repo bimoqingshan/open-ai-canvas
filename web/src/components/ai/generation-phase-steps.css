@@ -1,0 +1,101 @@
+@layer utilities {
+    .generation-phase-steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .generation-phase-steps > li {
+        display: flex;
+        min-width: 0;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .generation-phase-steps-track {
+        position: relative;
+        display: block;
+        width: 100%;
+        height: 3px;
+        overflow: hidden;
+        border-radius: var(--r-full);
+        background: var(--gen-steps-track);
+    }
+
+    .generation-phase-steps-fill {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        border-radius: inherit;
+        background: var(--gen-steps-accent);
+        transform: translateX(-101%);
+    }
+
+    .generation-phase-steps > li[data-state="done"] .generation-phase-steps-fill {
+        transform: none;
+        animation: generation-phase-complete var(--motion-dur-slow-calc) var(--motion-ease-out) both;
+    }
+
+    .generation-phase-steps > li[data-state="active"] .generation-phase-steps-fill:not([data-determinate]) {
+        width: 48%;
+        animation: generation-phase-flow 1.5s var(--motion-ease-in-out) infinite;
+    }
+
+    .generation-phase-steps-fill[data-determinate] {
+        transition: transform var(--motion-dur-slow-calc) var(--motion-ease-out);
+    }
+
+    .generation-phase-steps-label {
+        max-width: 100%;
+        overflow: hidden;
+        color: var(--gen-steps-muted);
+        font-size: var(--fs-label);
+        line-height: 1;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        transition: color var(--motion-dur-base-calc) var(--motion-ease-out);
+    }
+
+    .generation-phase-steps > li[data-state="active"] .generation-phase-steps-label {
+        color: var(--gen-steps-ink);
+        font-weight: 500;
+    }
+
+    .generation-phase-steps > li[data-state="done"] .generation-phase-steps-label {
+        color: color-mix(in srgb, var(--gen-steps-ink) 72%, transparent);
+    }
+
+    @keyframes generation-phase-flow {
+        0% {
+            transform: translateX(-105%);
+        }
+        100% {
+            transform: translateX(215%);
+        }
+    }
+
+    @keyframes generation-phase-complete {
+        from {
+            transform: translateX(-101%);
+        }
+        to {
+            transform: none;
+        }
+    }
+
+    .no-motion .generation-phase-steps-fill {
+        animation: none;
+    }
+
+    .no-motion .generation-phase-steps > li[data-state="active"] .generation-phase-steps-fill:not([data-determinate]) {
+        width: 100%;
+        opacity: 0.45;
+        transform: none;
+    }
+}

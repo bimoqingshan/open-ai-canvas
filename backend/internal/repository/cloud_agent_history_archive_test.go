@@ -189,3 +189,29 @@ func TestDeleteCloudAgentConversationRejectsActiveAndCrossUser(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompactCloudAgentRunIdempotentNoDoubleDecrement(t *testing.T) {
+	repo, _ := agentLifecycleRepositories(t, "sqlite")
+	if err := repo.EnsureCloudAgent(&model.CloudAgentExecution{ID: "run-1", UserID: "user", ConversationID: "conv-1", Status: "completed", Revision: 1, StateJSON: `{"ok":true}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.EnsureCloudAgent(&model.CloudAgentExecution{ID: "run-2", UserID: "user", ConversationID: "conv-2", Status: "completed", Revision: 1, StateJSON: `{"keep":true}`}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := repo.AgentStoredBytes("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freed1, err := repo.CompactCloudAgentRun("user", "run-1")
+	if err != nil || freed1 <= 0 {
+		t.Fatalf("first compact freed=%d err=%v", freed1, err)
+	}
+	freed2, err := repo.CompactCloudAgentRun("user", "run-1")
+	if err != nil || freed2 != 0 {
+		t.Fatalf("second compact freed=%d err=%v, want 0", freed2, err)
+	}
+	after, err := repo.AgentStoredBytes("user")
+	if err != nil || after != before-freed1 {
+		t.Fatalf("stored bytes after=%d want=%d err=%v", after, before-freed1, err)
+	}
+}

@@ -101,12 +101,16 @@ if test "$skip_publish" -eq 0; then
             src="$release_dir/$relative"
             dst="$html_dir/$relative"
             if test -f "$dst" && cmp -s "$src" "$dst"; then
-                touch "$dst"
+                case "$relative" in
+                    assets/*) touch "$dst" ;;
+                esac
             else
                 mkdir -p "$stage/$(dirname "$relative")" "$html_dir/$(dirname "$relative")"
                 cp "$src" "$stage/$relative"
                 mv -f "$stage/$relative" "$dst"
-                touch "$dst"
+                case "$relative" in
+                    assets/*) touch "$dst" ;;
+                esac
             fi
             case "$relative" in
                 *.gz) ;;

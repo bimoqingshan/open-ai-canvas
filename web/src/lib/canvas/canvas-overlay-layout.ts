@@ -34,34 +34,63 @@ export function canvasOverlayBounds(size: Size, insets: Partial<CanvasOverlayBou
     return { left: Math.min(Math.max(12, insets.left ?? 12), right), top: Math.min(Math.max(12, insets.top ?? 12), bottom), right, bottom };
 }
 
+type SharedOverlayBoundsEntry = {
+    latest: CanvasOverlayBounds;
+    listeners: Set<(bounds: CanvasOverlayBounds) => void>;
+    dispose: () => void;
+};
+
+const sharedOverlayBoundsObservers = new WeakMap<HTMLElement, SharedOverlayBoundsEntry>();
+
 /** Measure screen-space chrome only when its size changes, never on canvas pan frames. */
 export function observeCanvasOverlayBounds(container: HTMLElement, onChange: (bounds: CanvasOverlayBounds) => void) {
-    const root = container.closest("main") || container;
-    const left = [...root.querySelectorAll<HTMLElement>(".canvas-workspace-shell, .canvas-project-sidebar")];
-    const top = [...root.querySelectorAll<HTMLElement>(".canvas-topbar")];
-    const bottom = [...root.querySelectorAll<HTMLElement>(".canvas-floating-dock, .canvas-workspace-zoom-controls")];
-    const measure = () => {
-        const rect = container.getBoundingClientRect();
-        const visibleRects = (elements: HTMLElement[]) =>
-            elements.map((element) => element.getBoundingClientRect()).filter((item) => item.width > 0 && item.height > 0 && item.right > rect.left && item.left < rect.right && item.bottom > rect.top && item.top < rect.bottom);
-        onChange(
-            canvasOverlayBounds(rect, {
+    let entry = sharedOverlayBoundsObservers.get(container);
+    if (!entry) {
+        const root = container.closest("main") || container;
+        const left = [...root.querySelectorAll<HTMLElement>(".canvas-workspace-shell, .canvas-project-sidebar")];
+        const top = [...root.querySelectorAll<HTMLElement>(".canvas-topbar")];
+        const bottom = [...root.querySelectorAll<HTMLElement>(".canvas-floating-dock, .canvas-workspace-zoom-controls")];
+        const listeners = new Set<(bounds: CanvasOverlayBounds) => void>();
+        const compute = (): CanvasOverlayBounds => {
+            const rect = container.getBoundingClientRect();
+            const visibleRects = (elements: HTMLElement[]) =>
+                elements.map((element) => element.getBoundingClientRect()).filter((item) => item.width > 0 && item.height > 0 && item.right > rect.left && item.left < rect.right && item.bottom > rect.top && item.top < rect.bottom);
+            return canvasOverlayBounds(rect, {
                 left: Math.max(12, ...visibleRects(left).map((item) => item.right - rect.left + 12)),
                 top: Math.max(12, ...visibleRects(top).map((item) => item.bottom - rect.top + 12)),
                 bottom: Math.min(rect.height - 12, ...visibleRects(bottom).map((item) => item.top - rect.top - 12)),
-            }),
-        );
-    };
-    const resizeObserver = new ResizeObserver(measure);
-    for (const element of new Set([container, root, ...left, ...top, ...bottom])) resizeObserver.observe(element);
-    const stateObserver = new MutationObserver(measure);
-    stateObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
-    window.addEventListener("resize", measure);
-    measure();
+            });
+        };
+        let latest = compute();
+        const notify = () => {
+            const next = compute();
+            if (next.left === latest.left && next.top === latest.top && next.right === latest.right && next.bottom === latest.bottom) return;
+            latest = next;
+            entry!.latest = next;
+            for (const listener of listeners) listener(next);
+        };
+        const resizeObserver = new ResizeObserver(notify);
+        for (const element of new Set([container, root, ...left, ...top, ...bottom])) resizeObserver.observe(element);
+        const stateObserver = new MutationObserver(notify);
+        stateObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
+        window.addEventListener("resize", notify);
+        entry = {
+            latest,
+            listeners,
+            dispose: () => {
+                resizeObserver.disconnect();
+                stateObserver.disconnect();
+                window.removeEventListener("resize", notify);
+                sharedOverlayBoundsObservers.delete(container);
+            },
+        };
+        sharedOverlayBoundsObservers.set(container, entry);
+    }
+    entry.listeners.add(onChange);
+    onChange(entry.latest);
     return () => {
-        resizeObserver.disconnect();
-        stateObserver.disconnect();
-        window.removeEventListener("resize", measure);
+        entry!.listeners.delete(onChange);
+        if (entry!.listeners.size === 0) entry!.dispose();
     };
 }
 

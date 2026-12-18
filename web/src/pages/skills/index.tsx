@@ -1,3 +1,4 @@
+import "@/styles/features/skills-pages.css";
 import { CollectionToolbar } from "@/components/layout/collection-toolbar";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { App, Button, Dropdown, Input } from "antd";

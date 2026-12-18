@@ -146,7 +146,11 @@ func (r *Repository) SystemSettingOptional(key string) (*model.SystemSetting, er
 }
 
 func (r *Repository) SaveSystemSetting(setting *model.SystemSetting) error {
-	return r.db.Save(setting).Error
+	if err := r.db.Save(setting).Error; err != nil {
+		return err
+	}
+	invalidateAgentHistoryQuotaCache()
+	return nil
 }
 
 func (r *Repository) SystemSettingsWithPrefix(prefix string, limit int) ([]model.SystemSetting, error) {
@@ -173,14 +177,18 @@ func (r *Repository) SystemSettingsByKeys(keys []string) (map[string]*model.Syst
 }
 
 func (r *Repository) SaveSystemSettings(settings ...*model.SystemSetting) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	if err := r.db.Transaction(func(tx *gorm.DB) error {
 		for _, setting := range settings {
 			if err := tx.Save(setting).Error; err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	invalidateAgentHistoryQuotaCache()
+	return nil
 }
 
 func (r *Repository) ArkPrivateAssetBinding(resourceID string, projectName string) (*model.ArkPrivateAssetBinding, error) {
@@ -221,5 +229,9 @@ func (r *Repository) ReclaimStaleArkPrivateAssetBinding(id string, staleBefore t
 }
 
 func (r *Repository) DeleteSystemSetting(key string) error {
-	return r.db.Delete(&model.SystemSetting{}, "key = ?", key).Error
+	if err := r.db.Delete(&model.SystemSetting{}, "key = ?", key).Error; err != nil {
+		return err
+	}
+	invalidateAgentHistoryQuotaCache()
+	return nil
 }

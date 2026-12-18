@@ -68,7 +68,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if !enforceRateLimit(c, "public-community-media:"+c.ClientIP(), 300, time.Minute) {
 			return
 		}
-		delivery, err := svc.PreparePublicCommunityMedia(c.Param("id"), c.Param("kind"), c.GetHeader("Range"), resourceAccessOptions(c))
+		delivery, err := svc.PreparePublicCommunityMediaContext(c.Request.Context(), c.Param("id"), c.Param("kind"), c.GetHeader("Range"), resourceAccessOptions(c))
 		if err != nil {
 			failService(c, err)
 			return
@@ -83,7 +83,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		delivery, err := svc.PrepareAdminCommunityMedia(user, c.Param("id"), c.Param("kind"), c.GetHeader("Range"), resourceAccessOptions(c))
+		delivery, err := svc.PrepareAdminCommunityMediaContext(c.Request.Context(), user, c.Param("id"), c.Param("kind"), c.GetHeader("Range"), resourceAccessOptions(c))
 		if err != nil {
 			failService(c, err)
 			return
@@ -101,7 +101,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 
 	r.GET("/public/linghua/community/challenges/:id/poster", func(c *gin.Context) {
-		delivery, err := svc.PreparePublicCreatorChallengePoster(c.Param("id"), c.GetHeader("Range"), resourceAccessOptions(c))
+		delivery, err := svc.PreparePublicCreatorChallengePosterContext(c.Request.Context(), c.Param("id"), c.GetHeader("Range"), resourceAccessOptions(c))
 		if err != nil {
 			failService(c, err)
 			return

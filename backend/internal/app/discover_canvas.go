@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -392,6 +393,13 @@ func (s *Service) GetPublicDiscoverCanvas(userID string, id string) (PublicDisco
 }
 
 func (s *Service) PrepareDiscoverCanvasResourceDelivery(discoverID string, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.PrepareDiscoverCanvasResourceDeliveryContext(context.Background(), discoverID, resourceID, options, rangeHeader)
+}
+
+func (s *Service) PrepareDiscoverCanvasResourceDeliveryContext(ctx context.Context, discoverID string, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	row, err := s.repo.DiscoverCanvasResourceManifest(discoverID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -402,10 +410,17 @@ func (s *Service) PrepareDiscoverCanvasResourceDelivery(discoverID string, resou
 	if row.Status != model.DiscoverCanvasStatusPublished {
 		return nil, NotFound("发现画布资源不存在")
 	}
-	return s.deliverDiscoverCanvasResource(row, resourceID, options, rangeHeader)
+	return s.deliverDiscoverCanvasResource(ctx, row, resourceID, options, rangeHeader)
 }
 
 func (s *Service) PrepareAdminDiscoverCanvasResourceDelivery(actor *model.User, discoverID string, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.PrepareAdminDiscoverCanvasResourceDeliveryContext(context.Background(), actor, discoverID, resourceID, options, rangeHeader)
+}
+
+func (s *Service) PrepareAdminDiscoverCanvasResourceDeliveryContext(ctx context.Context, actor *model.User, discoverID string, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -416,10 +431,10 @@ func (s *Service) PrepareAdminDiscoverCanvasResourceDelivery(actor *model.User, 
 		}
 		return nil, err
 	}
-	return s.deliverDiscoverCanvasResource(row, resourceID, options, rangeHeader)
+	return s.deliverDiscoverCanvasResource(ctx, row, resourceID, options, rangeHeader)
 }
 
-func (s *Service) deliverDiscoverCanvasResource(row *model.DiscoverCanvas, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+func (s *Service) deliverDiscoverCanvasResource(ctx context.Context, row *model.DiscoverCanvas, resourceID string, options assets.AccessOptions, rangeHeader string) (*ResourceDelivery, error) {
 	options, err := assets.NormalizeAccessOptions(options, false)
 	if err != nil {
 		return nil, err
@@ -446,7 +461,7 @@ func (s *Service) deliverDiscoverCanvasResource(row *model.DiscoverCanvas, resou
 	if resource.Status != model.ResourceStatusReady {
 		return nil, NotFound("发现画布资源尚未就绪")
 	}
-	return s.prepareResourceDelivery(resource.UserID, resource, options, rangeHeader)
+	return s.prepareResourceDeliveryContext(ctx, resource.UserID, resource, options, rangeHeader)
 }
 
 func (s *Service) discoverSnapshotResource(row *model.DiscoverCanvas, resourceID string) (*model.Resource, error) {

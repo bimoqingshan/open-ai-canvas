@@ -1,3 +1,5 @@
+import { ensureI18nAreas } from "@/i18n";
+import { i18nAreasForPath } from "@/i18n/route-areas";
 import { preloadableLazy } from "@/lib/preloadable-lazy";
 
 // 用户端页面统一在这里声明：路由渲染和导航意图预取用同一个组件实例，
@@ -50,6 +52,8 @@ function warmShell() {
 }
 
 export function preloadWorkspaceRoute(pathnameOrSlug: string) {
+    const areas = i18nAreasForPath(pathnameOrSlug.startsWith("/") ? pathnameOrSlug : `/${pathnameOrSlug}`);
+    if (areas.length > 0) void ensureI18nAreas(areas).catch(() => undefined);
     const rawSegments = pathnameOrSlug.split(/[?#]/, 1)[0].split("/").filter(Boolean);
     const isTeamRoute = rawSegments[0] === "teams" && rawSegments.length >= 2;
     const segments = isTeamRoute ? rawSegments.slice(2) : rawSegments;

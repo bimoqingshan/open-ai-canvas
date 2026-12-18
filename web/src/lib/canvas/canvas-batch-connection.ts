@@ -169,6 +169,22 @@ export function batchConnectionRejectReason({
  * 保持选择顺序，背板子节点按画布顺序紧随其后，重复的节点只保留一次。
  */
 export function expandBatchSourceNodeIds(selectedNodeIds: Iterable<string>, nodes: CanvasNodeData[]) {
+    const selected = Array.isArray(selectedNodeIds) ? selectedNodeIds : [...selectedNodeIds];
+    if (!selected.length) return [];
+    const nodeById = new Map(nodes.map((item) => [item.id, item]));
+    let childrenByParentId: Map<string, CanvasNodeData[]> | null = null;
+    const getChildren = (frameId: string) => {
+        if (!childrenByParentId) {
+            childrenByParentId = new Map();
+            for (const item of nodes) {
+                if (!item.parentId) continue;
+                const list = childrenByParentId.get(item.parentId);
+                if (list) list.push(item);
+                else childrenByParentId.set(item.parentId, [item]);
+            }
+        }
+        return childrenByParentId.get(frameId) || [];
+    };
     const result: string[] = [];
     const seen = new Set<string>();
     const push = (node: CanvasNodeData | undefined) => {
@@ -176,9 +192,9 @@ export function expandBatchSourceNodeIds(selectedNodeIds: Iterable<string>, node
         seen.add(node.id);
         result.push(node.id);
     };
-    for (const id of selectedNodeIds) {
-        const node = nodes.find((item) => item.id === id);
-        if (node?.type === CanvasNodeType.Frame) nodes.filter((item) => item.parentId === node.id).forEach(push);
+    for (const id of selected) {
+        const node = nodeById.get(id);
+        if (node?.type === CanvasNodeType.Frame) getChildren(node.id).forEach(push);
         else push(node);
     }
     return result;

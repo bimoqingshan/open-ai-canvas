@@ -101,6 +101,30 @@ function useOnceVisible<T extends Element>(onVisible: () => void) {
     return ref;
 }
 
+function useViewportVisibility<T extends Element>(enabled: boolean, onChange: (visible: boolean) => void) {
+    const ref = useRef<T | null>(null);
+    const callback = useRef(onChange);
+    callback.current = onChange;
+    useEffect(() => {
+        if (!enabled) return;
+        const element = ref.current;
+        if (!element) return;
+        if (typeof IntersectionObserver === "undefined") {
+            callback.current(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                callback.current(entries.some((entry) => entry.isIntersecting));
+            },
+            { rootMargin: "480px 0px" },
+        );
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [enabled]);
+    return ref;
+}
+
 const prefersReducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 function TileAction({ label, icon, onClick, primary }: { label: string; icon: ReactNode; onClick: () => void; primary?: boolean }) {
@@ -129,10 +153,6 @@ function OutputTile({ batch, tile, kind, actions }: { batch: GalleryBatch; tile:
     const [visible, setVisible] = useState(false);
     const [hovering, setHovering] = useState(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
-    const tileRef = useOnceVisible<HTMLDivElement>(() => setVisible(true));
-    const reportSize = (width: number, height: number) => {
-        if (width > 0 && height > 0 && !batch.ratio) actions.measure(batch.key, width / height);
-    };
     const teardownVideo = () => {
         const video = videoRef.current;
         if (!video) return;
@@ -140,6 +160,16 @@ function OutputTile({ batch, tile, kind, actions }: { batch: GalleryBatch; tile:
         video.removeAttribute("src");
         video.load();
         setPlaying(false);
+    };
+    const tileRef = useViewportVisibility<HTMLDivElement>(output.kind === "video", (nextVisible) => {
+        if (!nextVisible) {
+            teardownVideo();
+            setHovering(false);
+        }
+        setVisible(nextVisible);
+    });
+    const reportSize = (width: number, height: number) => {
+        if (width > 0 && height > 0 && !batch.ratio) actions.measure(batch.key, width / height);
     };
     useEffect(() => () => teardownVideo(), []);
     const preview =

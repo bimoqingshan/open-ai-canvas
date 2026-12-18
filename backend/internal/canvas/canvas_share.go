@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -152,6 +153,13 @@ func (s *Service) OpenSharedCanvasResourceRange(token string, resourceID string,
 }
 
 func (s *Service) PrepareSharedCanvasResourceDelivery(token string, resourceID string, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error) {
+	return s.PrepareSharedCanvasResourceDeliveryContext(context.Background(), token, resourceID, options, rangeHeader)
+}
+
+func (s *Service) PrepareSharedCanvasResourceDeliveryContext(ctx context.Context, token string, resourceID string, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	options, err := assets.NormalizeAccessOptions(options, false)
 	if err != nil {
 		return nil, err
@@ -166,7 +174,7 @@ func (s *Service) PrepareSharedCanvasResourceDelivery(token string, resourceID s
 	if share.ExpiresAt != nil {
 		options.ExpiresAt = *share.ExpiresAt
 	}
-	return s.host.PrepareResourceDelivery(userID, resource, options, rangeHeader)
+	return s.host.PrepareResourceDeliveryContext(ctx, userID, resource, options, rangeHeader)
 }
 
 const (

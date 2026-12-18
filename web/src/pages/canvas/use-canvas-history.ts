@@ -1,5 +1,5 @@
 import { canonicalize } from "json-canonicalize";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 import type { CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -43,6 +43,8 @@ type CanvasHistoryPatch = {
 };
 
 type UseCanvasHistoryOptions = CanvasHistorySnapshot & {
+    nodesRef?: MutableRefObject<CanvasNodeData[]>;
+    connectionsRef?: MutableRefObject<CanvasConnection[]>;
     onApplyNodeHistory?: (before: CanvasNodeData[], after: CanvasNodeData[]) => void;
     onRetainNodeHistory?: (nodeIds: ReadonlySet<string>) => void;
     projectLoaded: boolean;
@@ -59,6 +61,8 @@ type UseCanvasHistoryOptions = CanvasHistorySnapshot & {
 };
 
 export function useCanvasHistory({
+    nodesRef,
+    connectionsRef,
     onApplyNodeHistory,
     onRetainNodeHistory,
     projectLoaded,
@@ -101,6 +105,15 @@ export function useCanvasHistory({
     const createHistorySnapshot = useCallback(
         (): CanvasHistorySnapshot => ({ nodes, connections, chatSessions, activeChatId, canvasAppearance, backgroundMode, showImageInfo }),
         [activeChatId, backgroundMode, canvasAppearance, chatSessions, connections, nodes, showImageInfo],
+    );
+
+    const getLiveSnapshot = useCallback(
+        (): CanvasHistorySnapshot => ({
+            ...latestSnapshotRef.current,
+            nodes: nodesRef?.current ?? latestSnapshotRef.current.nodes,
+            connections: connectionsRef?.current ?? latestSnapshotRef.current.connections,
+        }),
+        [connectionsRef, nodesRef],
     );
 
     const clearCommitTimer = useCallback(() => {
@@ -165,7 +178,7 @@ export function useCanvasHistory({
     const undoCanvas = useCallback(() => {
         if (historyCommitTimerRef.current) {
             clearCommitTimer();
-            const pendingCurrent = createHistorySnapshot();
+            const pendingCurrent = getLiveSnapshot();
             const pendingLast = lastHistoryRef.current;
             if (pendingLast && !snapshotsShareReferences(pendingLast, pendingCurrent)) {
                 const pendingPatch = createCanvasHistoryPatch(pendingLast, pendingCurrent);
@@ -181,7 +194,7 @@ export function useCanvasHistory({
         if (!patch || !current) return;
         historyRef.current.future.push(patch);
         applyHistorySnapshot(applyCanvasHistoryPatch(current, patch, "before"));
-    }, [applyHistorySnapshot, clearCommitTimer, createHistorySnapshot]);
+    }, [applyHistorySnapshot, clearCommitTimer, getLiveSnapshot]);
 
     const redoCanvas = useCallback(() => {
         // 仍有未落栈的新编辑（180ms 防抖内）时，重做栈已失效，不能覆盖刚做的新修改。
@@ -260,7 +273,7 @@ export function useCanvasHistory({
 
     const commitHistoryNow = useCallback(() => {
         clearCommitTimer();
-        const current = latestSnapshotRef.current;
+        const current = getLiveSnapshot();
         const last = lastHistoryRef.current;
         if (!last) {
             lastHistoryRef.current = current;
@@ -273,7 +286,7 @@ export function useCanvasHistory({
         historyRef.current.future = [];
         retainNodeHistory();
         setHistoryState({ canUndo: true, canRedo: false });
-    }, [clearCommitTimer, retainNodeHistory]);
+    }, [clearCommitTimer, getLiveSnapshot, retainNodeHistory]);
 
     const pauseHistory = useCallback(() => {
         historyPausedRef.current = true;
@@ -286,6 +299,7 @@ export function useCanvasHistory({
     }, [commitHistoryNow]);
     const syncRemoteHistory = useCallback(
         (nextNodes: CanvasNodeData[], nextConnections: CanvasConnection[], extra?: Partial<Omit<CanvasHistorySnapshot, "nodes" | "connections">>) => {
+            if (historyPausedRef.current) return;
             if (historyCommitTimerRef.current) {
                 clearCommitTimer();
                 const pendingCurrent = latestSnapshotRef.current;

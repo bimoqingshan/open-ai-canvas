@@ -232,7 +232,7 @@ func (r *Repository) compactOldestCloudAgentHistoryLocked(userID string, before 
 	return freed, nil
 }
 
-func (r *Repository) compactOldestCloudAgentHistoryGlobalLocked(before time.Time, required int64) (int64, error) {
+func (r *Repository) compactOldestCloudAgentHistoryGlobalLocked(callerUserID string, before time.Time, required int64) (int64, error) {
 	if required <= 0 {
 		return 0, nil
 	}
@@ -243,6 +243,15 @@ func (r *Repository) compactOldestCloudAgentHistoryGlobalLocked(before time.Time
 	}
 	var freed int64
 	for _, run := range runs {
+		if r.Dialect() == "postgres" && run.UserID != callerUserID {
+			var locked bool
+			if err := r.db.Raw("SELECT pg_try_advisory_xact_lock(hashtext(?)::bigint)", "agent-storage:"+run.UserID).Scan(&locked).Error; err != nil {
+				return freed, err
+			}
+			if !locked {
+				continue
+			}
+		}
 		if err := r.ensureAgentStorageUsage(run.UserID); err != nil {
 			return freed, err
 		}
@@ -280,7 +289,18 @@ func (r *Repository) compactCloudAgentRunLocked(userID, runID string) (int64, er
 		return 0, err
 	}
 	if archiveExists > 0 {
-		return 0, r.db.Model(&model.CloudAgentExecution{}).Where("id = ? AND user_id = ?", runID, userID).Updates(map[string]any{"history_compacted": true, "compacted_at": time.Now()}).Error
+		return 0, r.db.Model(&model.CloudAgentExecution{}).Where("id = ? AND user_id = ? AND history_compacted = false", runID, userID).Updates(map[string]any{"history_compacted": true, "compacted_at": time.Now()}).Error
+	}
+
+	claimed := r.db.Model(&model.CloudAgentExecution{}).
+		Where("id = ? AND user_id = ? AND history_compacted = false AND cleanup_pending = false AND status IN ?",
+			runID, userID, []string{"completed", "failed", "cancelled", "rejected"}).
+		Updates(map[string]any{"history_compacted": true, "compacted_at": time.Now(), "state_json": ""})
+	if claimed.Error != nil {
+		return 0, claimed.Error
+	}
+	if claimed.RowsAffected == 0 {
+		return 0, nil
 	}
 
 	var session model.CloudAgentPiSession
@@ -329,9 +349,6 @@ func (r *Repository) compactCloudAgentRunLocked(userID, runID string) (int64, er
 	if err := r.db.Where("run_id = ? AND user_id = ?", runID, userID).Delete(&model.CloudAgentCanvasMutation{}).Error; err != nil {
 		return 0, err
 	}
-	if err := r.db.Model(&model.CloudAgentExecution{}).Where("id = ? AND user_id = ?", runID, userID).Updates(map[string]any{"history_compacted": true, "compacted_at": time.Now(), "state_json": ""}).Error; err != nil {
-		return 0, err
-	}
 	return cloudAgentArchivePayloadBytes(payload), nil
 }
 
@@ -347,6 +364,7 @@ func (r *Repository) decrementAgentStoredBytesLocked(userID string, amount int64
 	if result.RowsAffected != 1 {
 		return fmt.Errorf("Agent storage accounting is inconsistent")
 	}
+	invalidateAgentGlobalStorageCache(r.db)
 	return nil
 }
 

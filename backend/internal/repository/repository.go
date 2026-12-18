@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -54,8 +55,53 @@ type UserStorageUsage struct {
 	MCPLimitBytes   int64 `json:"mcpLimitBytes"`
 }
 
+var registeredAgentQuotaCallbacks sync.Map
+
 func New(db *gorm.DB) *Repository {
-	return &Repository{db: db}
+	r := &Repository{db: db}
+	r.registerAgentQuotaCallbacks()
+	return r
+}
+
+func (r *Repository) registerAgentQuotaCallbacks() {
+	if r == nil || r.db == nil {
+		return
+	}
+	cb := r.db.Callback()
+	if cb == nil {
+		return
+	}
+	if _, loaded := registeredAgentQuotaCallbacks.LoadOrStore(cb, struct{}{}); loaded {
+		return
+	}
+	notify := func(tx *gorm.DB) {
+		if tx == nil || tx.Statement == nil {
+			return
+		}
+		if tx.Statement.Table == "system_settings" || (tx.Statement.Schema != nil && tx.Statement.Schema.Table == "system_settings") {
+			invalidateAgentHistoryQuotaCache()
+		}
+	}
+	notifyRaw := func(tx *gorm.DB) {
+		if tx == nil || tx.Statement == nil {
+			return
+		}
+		if isRawWriteToSystemSettings(tx.Statement.SQL.String()) {
+			invalidateAgentHistoryQuotaCache()
+		}
+	}
+	if cb.Create().Get("yingce:agent_history_quota_create") == nil {
+		_ = cb.Create().After("gorm:create").Register("yingce:agent_history_quota_create", notify)
+	}
+	if cb.Update().Get("yingce:agent_history_quota_update") == nil {
+		_ = cb.Update().After("gorm:update").Register("yingce:agent_history_quota_update", notify)
+	}
+	if cb.Delete().Get("yingce:agent_history_quota_delete") == nil {
+		_ = cb.Delete().After("gorm:delete").Register("yingce:agent_history_quota_delete", notify)
+	}
+	if cb.Raw().Get("yingce:agent_history_quota_raw") == nil {
+		_ = cb.Raw().After("gorm:raw").Register("yingce:agent_history_quota_raw", notifyRaw)
+	}
 }
 
 func isRawWriteToSystemSettings(sql string) bool {

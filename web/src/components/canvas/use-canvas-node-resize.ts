@@ -56,14 +56,21 @@ export function useCanvasNodeResize(node: CanvasNodeData, scale: number, minimum
             pendingSize = null;
             latest.current(node.id, next.width, next.height, next.position);
         };
+        let stopped = false;
         const stop = () => {
+            if (stopped) return;
+            stopped = true;
             if (rafId !== null) {
                 cancelAnimationFrame(rafId);
                 rafId = null;
             }
             pendingSize = null;
             listeners.abort();
-            if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer);
+            try {
+                if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer);
+            } catch {
+                // ignore detached synthetic pointer
+            }
             dispose.current = null;
             latestLifecycle.current?.onResizeEnd?.();
         };
@@ -76,7 +83,11 @@ export function useCanvasNodeResize(node: CanvasNodeData, scale: number, minimum
             }
         };
         latestLifecycle.current?.onResizeStart?.();
-        target.setPointerCapture(pointer);
+        try {
+            target.setPointerCapture(pointer);
+        } catch {
+            // ignore synthetic pointer without active capture
+        }
         target.addEventListener("pointermove", move, { signal: listeners.signal });
         target.addEventListener(
             "pointerup",

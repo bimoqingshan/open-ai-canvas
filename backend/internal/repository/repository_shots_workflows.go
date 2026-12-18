@@ -33,9 +33,31 @@ func (r *Repository) SaveShot(shot *model.Shot, create bool) error {
 	}).Error
 }
 
+func lockShotTx(tx *gorm.DB, shotID string) error {
+	if shotID == "" {
+		return nil
+	}
+	switch tx.Dialector.Name() {
+	case "postgres":
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "shot:"+shotID).Error; err != nil {
+			return err
+		}
+		var ids []string
+		return tx.Model(&model.Shot{}).Select("id").Where("id = ?", shotID).
+			Clauses(clause.Locking{Strength: "UPDATE"}).Find(&ids).Error
+	case "sqlite":
+		return tx.Exec("UPDATE shots SET position = position WHERE 1 = 0").Error
+	default:
+		return nil
+	}
+}
+
 // SaveShotWithRevision 原子保存镜头当前值、新版本和下游失效状态。
 func (r *Repository) SaveShotWithRevision(shot *model.Shot, revision *model.ShotRevision, create bool) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockShotTx(tx, shot.ID); err != nil {
+			return err
+		}
 		if create {
 			if err := tx.Create(shot).Error; err != nil {
 				return err
@@ -209,6 +231,9 @@ func (r *Repository) ProjectShotArtifacts(projectID string) ([]model.ShotArtifac
 
 func (r *Repository) CreateShotArtifact(artifact *model.ShotArtifact) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockShotTx(tx, artifact.ShotID); err != nil {
+			return err
+		}
 		var currentVersion int
 		if err := tx.Model(&model.ShotArtifact{}).Where("shot_id = ? AND type = ?", artifact.ShotID, artifact.Type).Select("COALESCE(MAX(version), 0)").Scan(&currentVersion).Error; err != nil {
 			return err
@@ -564,6 +589,9 @@ func (r *Repository) RegisterWorkflowTaskOutput(step *model.WorkflowStepInstance
 			}
 		}
 		if artifact != nil {
+			if err := lockShotTx(tx, artifact.ShotID); err != nil {
+				return err
+			}
 			var existing model.ShotArtifact
 			if err := tx.Where("task_id = ? AND shot_id = ? AND type = ?", artifact.TaskID, artifact.ShotID, artifact.Type).First(&existing).Error; err == nil {
 				artifact = nil

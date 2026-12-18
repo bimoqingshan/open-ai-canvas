@@ -46,7 +46,7 @@ import { hasCreationReferenceDrop, readCreationReferenceDrop, type CreationRefer
 import { creationAttachmentKind, type CreationAttachment, type CreationMode } from "./creation-assets";
 import { countOptions, modeLabels, qualityOptions, resolutionOptions, type CreationShotRailEntry } from "./creation-types";
 import { creationMessageNeedsResultSync } from "./creation-conversations";
-import "@/styles/features/creation-workspace.css";
+import "@/styles/features/creation-composer.css";
 import "./creation-product.css";
 import "./creation-scrollbars.css";
 import { CreationAttachmentThumbnail, CreationMediaPreviewModal } from "./creation-attachment-preview";

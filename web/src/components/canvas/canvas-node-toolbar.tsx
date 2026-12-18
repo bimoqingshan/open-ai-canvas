@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { App, Button, Input, Modal, Tag } from "antd";
+import "@/components/ui/aceternity/floating-dock.css";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
 import type { MenuProps } from "antd";
@@ -184,27 +185,39 @@ export function CanvasNodeToolbar({
         setLayoutLevel(0);
     }, [node?.id, workspaceMode]);
 
+    const latestNodeRef = useRef(node);
+    const latestViewportRef = useRef(viewport);
+    const layoutLevelRef = useRef(layoutLevel);
+    const repositionRef = useRef<(() => void) | null>(null);
+    const remeasureRef = useRef<(() => void) | null>(null);
+    latestNodeRef.current = node;
+    latestViewportRef.current = viewport;
+    layoutLevelRef.current = layoutLevel;
+
     useLayoutEffect(() => {
         const container = containerRef.current;
-        if (!node || !container) {
+        const currentNode = latestNodeRef.current;
+        if (!currentNode || !container) {
             setAnchor(null);
             return;
         }
-        const element = container.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(node.id)}"]`);
+        const element = container.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(currentNode.id)}"]`);
         if (!element) {
             setAnchor(null);
             return;
         }
         let disposed = false;
         let queued = false;
-        let liveViewport = viewport;
+        let liveViewport = latestViewportRef.current;
         let liveDragOffset: Position | null = null;
         let availableBounds = canvasOverlayBounds(container.getBoundingClientRect());
         let toolbarWidth = toolbarRef.current?.offsetWidth || 0;
         const update = () => {
+            const activeNode = latestNodeRef.current;
+            if (!activeNode) return;
             // 视口预览帧已经修改了世界层 transform；直接用节点世界坐标计算，
             // 避免随后读取 getBoundingClientRect() 强制同步布局。
-            const visualNode = resizeMotion?.resolveNode(node) || node;
+            const visualNode = resizeMotion?.resolveNode(activeNode) || activeNode;
             const anchor = canvasNodeToolbarAnchor(visualNode, liveViewport, availableBounds, toolbarWidth, liveDragOffset);
             if (toolbarRef.current) {
                 toolbarRef.current.style.transform = `translate3d(${anchor.left}px, ${anchor.top}px, 0)`;
@@ -225,13 +238,16 @@ export function CanvasNodeToolbar({
             toolbarWidth = toolbarRef.current?.offsetWidth || 0;
             const availableWidth = Math.max(0, availableBounds.right - availableBounds.left);
             const dock = toolbarRef.current?.firstElementChild as HTMLElement | null;
+            const level = layoutLevelRef.current;
             if (dock) {
-                measuredToolbarWidths.current[layoutLevel] = dock.scrollWidth;
-                setLayoutLevel(canvasToolbarLayoutLevel(availableWidth, measuredToolbarWidths.current, layoutLevel));
+                measuredToolbarWidths.current[level] = dock.scrollWidth;
+                setLayoutLevel(canvasToolbarLayoutLevel(availableWidth, measuredToolbarWidths.current, level));
             }
             setContainerWidth(availableWidth);
             scheduleUpdate();
         };
+        repositionRef.current = () => scheduleUpdate(latestViewportRef.current);
+        remeasureRef.current = measure;
         measure();
         const resizeObserver = new ResizeObserver(measure);
         resizeObserver.observe(element);
@@ -242,14 +258,16 @@ export function CanvasNodeToolbar({
             measure();
         });
         const unsubscribeViewport = subscribeCanvasGraphicsViewportPreview(container, scheduleUpdate);
-        const unsubscribeResize = resizeMotion?.subscribeNode(node.id, () => scheduleUpdate());
+        const unsubscribeResize = resizeMotion?.subscribeNode(currentNode.id, () => scheduleUpdate());
         const unsubscribeDrag = subscribeCanvasNodeDragPreview(container, (preview) => {
-            liveDragOffset = preview?.nodeIds.has(node.id) ? { x: preview.x, y: preview.y } : null;
+            liveDragOffset = preview?.nodeIds.has(currentNode.id) ? { x: preview.x, y: preview.y } : null;
             scheduleUpdate();
         });
         window.addEventListener("resize", measure);
         return () => {
             disposed = true;
+            repositionRef.current = null;
+            remeasureRef.current = null;
             resizeObserver.disconnect();
             stopBounds();
             unsubscribeViewport();
@@ -257,7 +275,15 @@ export function CanvasNodeToolbar({
             unsubscribeDrag();
             window.removeEventListener("resize", measure);
         };
-    }, [anchor === null, containerRef, layoutLevel, node, resizeMotion, viewport.k, viewport.x, viewport.y]);
+    }, [anchor === null, containerRef, node?.id, resizeMotion]);
+
+    useLayoutEffect(() => {
+        repositionRef.current?.();
+    }, [node?.height, node?.position.x, node?.position.y, node?.width, viewport.k, viewport.x, viewport.y]);
+
+    useLayoutEffect(() => {
+        remeasureRef.current?.();
+    }, [layoutLevel]);
 
     if (!node || !anchor) return null;
 

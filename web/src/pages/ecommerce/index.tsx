@@ -336,19 +336,47 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     // Archived rounds are loaded a page at a time; the active plan never carries them.
     const roundsModeRef = useRef(false);
     const historyRoundsRef = useRef<EcommerceRound[]>([]);
+    const historySeqRef = useRef(0);
+    const historyAbortRef = useRef<AbortController | null>(null);
+    const historyLoadingRef = useRef(false);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [historyHasMore, setHistoryHasMore] = useState(false);
-    const loadHistoryPage = useCallback(async (projectId: string, before = 0) => {
+    useEffect(
+        () => () => {
+            historySeqRef.current += 1;
+            historyAbortRef.current?.abort();
+            historyAbortRef.current = null;
+        },
+        [],
+    );
+    const loadHistoryPage = useCallback(async (projectId: string, before = 0, externalSignal?: AbortSignal) => {
+        if (externalSignal?.aborted) return null;
+        historyAbortRef.current?.abort();
+        const controller = new AbortController();
+        historyAbortRef.current = controller;
+        const onExternalAbort = () => controller.abort();
+        externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+        const seq = ++historySeqRef.current;
+        historyLoadingRef.current = true;
         setHistoryLoading(true);
         try {
-            const page = await listEcommerceRounds(projectId, { limit: 10, ...(before ? { before } : {}) });
+            const page = await listEcommerceRounds(projectId, { limit: 10, ...(before ? { before } : {}), signal: controller.signal });
+            if (seq !== historySeqRef.current || controller.signal.aborted) return null;
             const known = before ? historyRoundsRef.current : [];
             const seen = new Set(known.map((round) => round.id));
             historyRoundsRef.current = [...known, ...page.rounds.filter((round) => !seen.has(round.id))];
             setHistoryHasMore(page.hasMore);
             return page;
+        } catch (cause) {
+            if (seq !== historySeqRef.current || controller.signal.aborted) return null;
+            throw cause;
         } finally {
-            setHistoryLoading(false);
+            externalSignal?.removeEventListener("abort", onExternalAbort);
+            if (historyAbortRef.current === controller) historyAbortRef.current = null;
+            if (seq === historySeqRef.current) {
+                historyLoadingRef.current = false;
+                setHistoryLoading(false);
+            }
         }
     }, []);
     const ensureRoundTarget = useCallback(
@@ -367,6 +395,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             let before = historyRoundsRef.current[historyRoundsRef.current.length - 1]?.ordinal || 0;
             for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
                 const page = await loadHistoryPage(projectId, before);
+                if (!page) return null;
                 const found = find();
                 if (found) return found;
                 if (!page.hasMore || !page.rounds.length) break;
@@ -381,17 +410,18 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     };
     const loadMoreHistory = useCallback(async () => {
         const projectId = projectRef.current?.id;
-        if (!projectId || historyLoading) return;
+        if (!projectId || historyLoadingRef.current) return;
         const last = historyRoundsRef.current[historyRoundsRef.current.length - 1];
         if (!last) return;
         try {
-            await loadHistoryPage(projectId, last.ordinal);
+            const page = await loadHistoryPage(projectId, last.ordinal);
+            if (!page || projectRef.current?.id !== projectId) return;
             const previousImages = [...historyRoundsRef.current].reverse().flatMap((round) => round.plan?.images || []);
             setPlan((current) => (current ? { ...current, previousImages: previousImages.length ? previousImages : undefined } : current));
         } catch (cause) {
             message.error(errorText(cause));
         }
-    }, [historyLoading, loadHistoryPage, message]);
+    }, [loadHistoryPage, message]);
     const [tasks, setTasks] = useState<Record<string, GenerationTask>>({});
     const [qualityIssues, setQualityIssues] = useState<Record<string, string[]>>({});
     const inspectedAssets = useRef(new Set<string>());
@@ -565,6 +595,9 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     useEffect(() => {
         if (hydrated.current && (requestedProjectId === projectRef.current?.id || (!requestedProjectId && newWorkspaceId === sessionRef.current.id))) return;
         let cancelled = false;
+        const restoreController = new AbortController();
+        historySeqRef.current += 1;
+        historyAbortRef.current?.abort();
         hydrated.current = false;
         setRestoring(true);
         setBusy(false);
@@ -596,6 +629,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 setEcommerceActiveProject(scope, null);
                 setCacheError(compatibleCache ? "原项目已不存在，本机未提交的商品资料已保留为新草稿" : "原项目已不存在，已为你打开新草稿");
             }
+            if (cancelled || restoreController.signal.aborted || getActiveUserScope() !== scope) return;
             roundsModeRef.current = false;
             historyRoundsRef.current = [];
             setHistoryHasMore(false);
@@ -622,16 +656,16 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                         roundsMode = false;
                     }
                 }
-                if (roundsMode) {
+                if (roundsMode && !cancelled && !restoreController.signal.aborted) {
                     try {
-                        await loadHistoryPage(saved.id, 0);
+                        await loadHistoryPage(saved.id, 0, restoreController.signal);
                     } catch {
                         /* History stays retryable through "加载更多" / refresh. */
                     }
                 }
             }
+            if (cancelled || restoreController.signal.aborted || getActiveUserScope() !== scope) return;
             roundsModeRef.current = roundsMode;
-            if (cancelled || getActiveUserScope() !== scope) return;
             if (saved) {
                 owner.adopt(saved);
                 saved = owner.project;
@@ -797,10 +831,6 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             // to send in round mode even to an older server.
             const rounds = roundsModeRef.current || Boolean(owner.project?.activeRoundId) || (!owner.project && !hasHistory);
             const saved = await owner.save(nextDraft, nextPlan, rounds ? { historyMode: "rounds", advanceRound: Boolean(options?.advanceRound), activeRoundId: owner.project?.activeRoundId } : undefined);
-            if (saved.activeRoundId) roundsModeRef.current = true;
-            if (rounds && options?.advanceRound && saved.id) {
-                void loadHistoryPage(saved.id, 0).catch(() => undefined);
-            }
             const cached = peekEcommerceWorkspaceMeta(scope);
             if (cached?.sessionId === owner.id || isCurrent(owner)) {
                 setEcommerceActiveProject(scope, saved.id);
@@ -813,6 +843,10 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 });
             }
             if (!isCurrent(owner)) return saved;
+            if (saved.activeRoundId) roundsModeRef.current = true;
+            if (rounds && options?.advanceRound && saved.id) {
+                void loadHistoryPage(saved.id, 0).catch(() => undefined);
+            }
             projectRef.current = saved;
             setProject(saved);
             const nextParams = new URLSearchParams({ project: saved.id });

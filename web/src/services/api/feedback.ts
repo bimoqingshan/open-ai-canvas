@@ -71,7 +71,7 @@ export async function uploadFeedbackAttachment(file: File): Promise<FeedbackAtta
     return http.post<FeedbackAttachment>("/feedbacks/attachments", formData);
 }
 
-export async function getAdminFeedbacks(filter: AdminFeedbackFilter = {}): Promise<FeedbackListResult> {
+export async function getAdminFeedbacks(filter: AdminFeedbackFilter = {}, options?: { signal?: AbortSignal }): Promise<FeedbackListResult> {
     const params = compactApiParams({
         type: filter.type && filter.type !== "all" ? filter.type : undefined,
         status: filter.status && filter.status !== "all" ? filter.status : undefined,
@@ -82,7 +82,7 @@ export async function getAdminFeedbacks(filter: AdminFeedbackFilter = {}): Promi
     });
     const queryStr = serializeApiParams(params).toString();
     const url = queryStr ? `/admin/feedbacks?${queryStr}` : "/admin/feedbacks";
-    return http.get<FeedbackListResult>(url);
+    return options?.signal ? http.get<FeedbackListResult>(url, { signal: options.signal }) : http.get<FeedbackListResult>(url);
 }
 
 export async function updateAdminFeedback(id: string, payload: { status?: FeedbackStatus; adminReply?: string; archived?: boolean }): Promise<FeedbackItem> {

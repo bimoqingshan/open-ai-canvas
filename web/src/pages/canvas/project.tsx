@@ -304,6 +304,7 @@ function CanvasViewportPage() {
     const nodesRef = useRef<CanvasNodeData[]>([]);
     const [nodes, setNodesState] = useState<CanvasNodeData[]>([]);
     const setNodes = useMemo(() => createCanvasStateWriter(nodesRef, setNodesState, stampCanvasNodeChanges), []);
+    const setNodesRaw = useMemo(() => createCanvasStateWriter(nodesRef, setNodesState), []);
     const [nodeStackOrder, setNodeStackOrder] = useState<CanvasNodeStackOrder>([]);
     const bringNodeToFront = useCallback((nodeId: string) => {
         setNodeStackOrder((current) => bringCanvasNodeToFront(current, nodeId));
@@ -478,6 +479,8 @@ function CanvasViewportPage() {
         [canvasStorageScope, projectId],
     );
     const { getHistoryCleanupContext, historyPausedRef, historyState, pauseHistory, redoCanvas, resetHistory, resumeHistory, syncRemoteHistory, undoCanvas, commitHistoryNow } = useCanvasHistory({
+        nodesRef,
+        connectionsRef,
         onApplyNodeHistory: applyTransferHistory,
         onRetainNodeHistory: applyTransferHistory.retain,
         projectLoaded,
@@ -488,7 +491,7 @@ function CanvasViewportPage() {
         canvasAppearance,
         backgroundMode,
         showImageInfo,
-        setNodes,
+        setNodes: setNodesRaw,
         setConnections,
         setChatSessions,
         setActiveChatId,
@@ -507,7 +510,7 @@ function CanvasViewportPage() {
         [cleanupAssetImages, getHistoryCleanupContext],
     );
 
-    const { loadError, retryLoad, addedSkills, agentFocus, clearCanvasFiles, createAndOpenProject, currentProject, deleteCurrentProject, flushPendingRemoteSync, renameCurrentProject, saveCanvasProject, persistLocalEdits, updateProject } =
+    const { loadError, retryLoad, addedSkills, agentFocus, clearCanvasFiles, createAndOpenProject, currentProject, deleteCurrentProject, renameCurrentProject, saveCanvasProject, persistLocalEdits, syncPendingEdits, updateProject } =
         useCanvasProjectLifecycle({
             projectId,
             projectLoaded,
@@ -1386,6 +1389,16 @@ function CanvasViewportPage() {
         setVideoDraftFinalNodeId(null);
     }, []);
 
+    const handleDragGestureEnd = useCallback(() => {
+        commitHistoryNow();
+        syncPendingEdits();
+    }, [commitHistoryNow, syncPendingEdits]);
+
+    const handleNodeResizeEnd = useCallback(() => {
+        resumeHistory();
+        syncPendingEdits();
+    }, [resumeHistory, syncPendingEdits]);
+
     const { cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } = useCanvasSelectionController({
         containerRef,
         nodesRef,
@@ -1402,7 +1415,7 @@ function CanvasViewportPage() {
         onNodeBringToFront: handleNodeBringToFront,
         onNodeClick: handleSelectedNodeClick,
         onNodeDragEnd: handleNodeDragEnd,
-        onDragGestureEnd: flushPendingRemoteSync,
+        onDragGestureEnd: handleDragGestureEnd,
         onBatchConnectionTarget: handleBatchConnectionTargetClick,
         onLinkedFolderDrop: archiveNodesToLinkedFolder,
         onDeselect: handleCanvasDeselect,
@@ -3426,7 +3439,7 @@ function CanvasViewportPage() {
                                                             onConnectStart={handleConnectStart}
                                                             onNodeResize={handleNodeResize}
                                                             onNodeResizeStart={pauseHistory}
-                                                            onNodeResizeEnd={resumeHistory}
+                                                            onNodeResizeEnd={handleNodeResizeEnd}
                                                             onToggleFrame={handleFrameToggle}
                                                             onFolderStyleChange={handleFolderStyleChange}
                                                             onFolderThemeChange={handleFolderThemeChange}

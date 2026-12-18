@@ -99,3 +99,58 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 		}
 	}
 }
+
+func streamSystemProxyBinaryWithService(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64) error {
+	if svc != nil && svc.IsDraining() {
+		return errSystemProxyDraining
+	}
+	copySystemProxyResponseHeaders(c, resp)
+	c.Status(resp.StatusCode)
+
+	if svc != nil {
+		done := make(chan struct{})
+		drainCh := svc.DrainSignal()
+		go func() {
+			select {
+			case <-done:
+			case <-drainCh:
+				_ = resp.Body.Close()
+			}
+		}()
+		defer close(done)
+	}
+
+	buffer := make([]byte, 32<<10)
+	remaining := responseLimit
+	for {
+		if svc != nil && svc.IsDraining() {
+			return errSystemProxyDraining
+		}
+		readLimit := int64(len(buffer))
+		if remaining < readLimit {
+			readLimit = remaining + 1
+		}
+		if readLimit < 1 {
+			readLimit = 1
+		}
+		read, readErr := resp.Body.Read(buffer[:int(readLimit)])
+		if read > 0 {
+			if int64(read) > remaining {
+				return errSystemProxyResponseTooLarge
+			}
+			if _, writeErr := c.Writer.Write(buffer[:read]); writeErr != nil {
+				return writeErr
+			}
+			remaining -= int64(read)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			if svc != nil && svc.IsDraining() {
+				return errSystemProxyDraining
+			}
+			return readErr
+		}
+	}
+}

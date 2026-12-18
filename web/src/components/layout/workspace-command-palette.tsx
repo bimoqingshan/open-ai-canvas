@@ -38,7 +38,7 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
             ...(features.shortDramaEnabled ? [toolEntry("projects", "/projects")] : []),
             toolEntry("canvas", "/canvas"),
             ...(features.taskCenterEnabled ? [toolEntry("tasks", "/tasks")] : []),
-            toolEntry("assets", "/assets"),
+            ...(features.assetsEnabled ? [toolEntry("assets", "/assets")] : []),
             ...(canUseSkills ? [toolEntry("skills", "/skills")] : []),
             ...(features.creditsEnabled ? [{ ...toolEntry("wallet"), run: () => openWorkspaceWallet() }] : []),
             toolEntry("settings", "/settings"),
@@ -74,7 +74,7 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
 
     useEffect(() => {
         setHighlight(0);
-    }, [filtered.length, open]);
+    }, [query, filtered.length, open]);
 
     useEffect(() => {
         if (!open) return;

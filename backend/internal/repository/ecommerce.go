@@ -551,19 +551,27 @@ func (r *Repository) EcommerceRoundCoverTaskIDsBatch(userID string, projectIDs [
 	if strings.TrimSpace(userID) == "" || len(projectIDs) == 0 || maxPerProject <= 0 {
 		return result, nil
 	}
-	var rounds []model.EcommerceRound
-	if err := r.db.Select("project_id", "ordinal", "plan_json").
-		Where("user_id = ? AND project_id IN ?", userID, projectIDs).
-		Order("project_id asc, ordinal desc").
-		Find(&rounds).Error; err != nil {
+	type coverRound struct {
+		ProjectID string
+		Ordinal   int
+		PlanJSON  string
+	}
+	var rounds []coverRound
+	if err := r.db.Raw(`
+		WITH ranked AS (
+			SELECT project_id, ordinal, plan_json,
+			       ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY ordinal DESC, id DESC) AS rn
+			FROM ecommerce_rounds
+			WHERE user_id = ? AND project_id IN ?
+		)
+		SELECT project_id, ordinal, plan_json
+		FROM ranked
+		WHERE rn <= 4
+		ORDER BY project_id ASC, ordinal DESC
+	`, userID, projectIDs).Scan(&rounds).Error; err != nil {
 		return nil, err
 	}
-	seenRounds := make(map[string]int, len(projectIDs))
 	for _, round := range rounds {
-		if seenRounds[round.ProjectID] >= 4 {
-			continue
-		}
-		seenRounds[round.ProjectID]++
 		ids := result[round.ProjectID]
 		if len(ids) >= maxPerProject {
 			continue

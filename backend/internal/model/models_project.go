@@ -1,11 +1,14 @@
 package model
 
 import (
+	"encoding/json"
 	"html"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gorm.io/gorm"
 )
 
 var projectUnitHTMLTagPattern = regexp.MustCompile(`<[^>]+>`)
@@ -393,14 +396,84 @@ type ProductionTaskLink struct {
 }
 
 type CanvasProject struct {
-	ID          string    `json:"id" gorm:"primaryKey;size:80"`
-	UserID      string    `json:"userId" gorm:"index;size:36;index:idx_canvas_projects_user_updated,priority:1;index:idx_canvas_projects_user_project_updated,priority:1"`
-	ProjectID   string    `json:"projectId,omitempty" gorm:"index;size:36;index:idx_canvas_projects_user_project_updated,priority:2"`
-	Title       string    `json:"title" gorm:"size:240"`
-	PayloadJSON string    `json:"payloadJson" gorm:"type:text"`
-	Revision    int64     `json:"revision" gorm:"not null;default:1"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt" gorm:"index:idx_canvas_projects_user_updated,priority:2;index:idx_canvas_projects_user_project_updated,priority:3"`
+	ID               string    `json:"id" gorm:"primaryKey;size:80"`
+	UserID           string    `json:"userId" gorm:"index;size:36;index:idx_canvas_projects_user_updated,priority:1;index:idx_canvas_projects_user_project_updated,priority:1"`
+	ProjectID        string    `json:"projectId,omitempty" gorm:"index;size:36;index:idx_canvas_projects_user_project_updated,priority:2"`
+	Title            string    `json:"title" gorm:"size:240"`
+	PayloadJSON      string    `json:"payloadJson" gorm:"type:text"`
+	NodeCount        int       `json:"nodeCount" gorm:"not null;default:0"`
+	PreviewNodesJSON string    `json:"previewNodesJson" gorm:"type:text"`
+	Revision         int64     `json:"revision" gorm:"not null;default:1"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt" gorm:"index:idx_canvas_projects_user_updated,priority:2;index:idx_canvas_projects_user_project_updated,priority:3"`
+}
+
+func (c *CanvasProject) BeforeCreate(*gorm.DB) error {
+	if c.PreviewNodesJSON == "" {
+		c.NodeCount, c.PreviewNodesJSON = ComputeCanvasProjectSummary(c.PayloadJSON)
+	}
+	return nil
+}
+
+func ComputeCanvasProjectSummary(payloadJSON string) (int, string) {
+	if strings.TrimSpace(payloadJSON) == "" {
+		return 0, "[]"
+	}
+	var document struct {
+		Nodes []struct {
+			ID       string  `json:"id"`
+			Type     string  `json:"type"`
+			Title    string  `json:"title"`
+			Width    float64 `json:"width"`
+			Height   float64 `json:"height"`
+			Metadata struct {
+				StorageKey string `json:"storageKey"`
+			} `json:"metadata"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal([]byte(payloadJSON), &document); err != nil {
+		return 0, "[]"
+	}
+	preview := make([]map[string]any, 0, 4)
+	for _, node := range document.Nodes {
+		if len(preview) == 4 {
+			break
+		}
+		if node.Type != "image" && node.Type != "video" {
+			continue
+		}
+		item := map[string]any{
+			"position": map[string]int{"x": 0, "y": 0},
+			"id":       truncateSummaryRunes(node.ID, 256),
+			"type":     node.Type,
+			"title":    truncateSummaryRunes(node.Title, 256),
+		}
+		if node.Width != 0 {
+			item["width"] = node.Width
+		}
+		if node.Height != 0 {
+			item["height"] = node.Height
+		}
+		metadata := map[string]any{}
+		if len(node.Metadata.StorageKey) > 0 && len(node.Metadata.StorageKey) <= 512 {
+			metadata["storageKey"] = node.Metadata.StorageKey
+		}
+		item["metadata"] = metadata
+		preview = append(preview, item)
+	}
+	encoded, err := json.Marshal(preview)
+	if err != nil {
+		return len(document.Nodes), "[]"
+	}
+	return len(document.Nodes), string(encoded)
+}
+
+func truncateSummaryRunes(value string, maxRunes int) string {
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes])
 }
 
 type CanvasShare struct {

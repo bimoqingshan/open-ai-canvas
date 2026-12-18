@@ -23,6 +23,7 @@ import (
 	"yingce/backend/internal/database"
 	"yingce/backend/internal/ecommerceagent"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
 )
 
@@ -31,11 +32,12 @@ func mockEcommerceAgentService(t *testing.T) (*Service, *gorm.DB) {
 	t.Setenv("AI_MODE", "mock")
 	t.Setenv("TEXT_API_KEY", "")
 	t.Setenv("IMAGE_API_KEY", "")
+	t.Setenv("REDIS_URL", "")
 	db, err := gorm.Open(sqlite.Dialector{DriverName: "sqlite", DSN: "file:" + newID() + "?mode=memory&cache=shared"}, &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&model.SystemSetting{}, &model.ModelChannel{}, &model.ChannelModel{}, &model.Resource{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.BillingOrder{}, &model.EcommerceProject{}, &model.EcommerceAgentAnalysis{}, &model.EcommerceAgentRun{}, &model.EcommerceAgentPage{}, &model.EcommerceAgentCanvasVersion{}, &model.User{}, &model.UserGroup{}, &model.UserGroupChannel{}, &model.EcommerceKnowledgeSource{}, &model.EcommerceKnowledgeEntry{}); err != nil {
+	if err = db.AutoMigrate(&model.SystemSetting{}, &model.ModelChannel{}, &model.ChannelModel{}, &model.Resource{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.BillingOrder{}, &model.EcommerceProject{}, &model.EcommerceAgentAnalysis{}, &model.EcommerceAgentRun{}, &model.EcommerceAgentPage{}, &model.EcommerceAgentCanvasVersion{}, &model.User{}, &model.UserGroup{}, &model.UserGroupChannel{}, &model.EcommerceKnowledgeSource{}, &model.EcommerceKnowledgeEntry{}, &model.ApiCallLog{}, &model.ModelPricing{}, &model.Task{}, &model.TaskLog{}, &model.Result{}, &model.TaskTextDelta{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Create(&model.User{ID: "owner", Username: "owner"}).Error; err != nil {
@@ -47,7 +49,12 @@ func mockEcommerceAgentService(t *testing.T) (*Service, *gorm.DB) {
 	if err := db.Create(&model.SystemSetting{Key: featureAvailabilitySettingKey, ValueJSON: `{"ecommerceEnabled":true,"imageWorkbenchEnabled":true}`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	return &Service{repo: repository.New(db), dataDir: t.TempDir(), activeCancels: make(map[string]context.CancelFunc)}, db
+	repo := repository.New(db)
+	coord, err := platform.NewCoordinator(repo.Dialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Service{repo: repo, coordinator: coord, dataDir: t.TempDir(), activeCancels: make(map[string]context.CancelFunc)}, db
 }
 
 func TestEcommerceAgentVisionFailureFallsBackWithoutCaching(t *testing.T) {
@@ -402,5 +409,86 @@ func TestEcommerceAgentLiveCreditFloorAndDailyQuota(t *testing.T) {
 	}
 	if err := svc.enforceEcommerceAgentDailyQuota(context.Background(), "quota-user", "analyze", 2); err == nil {
 		t.Fatal("expected 3rd call beyond daily quota to be rejected")
+	}
+}
+
+func TestEcommerceAgentProviderCallsAttachAnalyticsAndProxy(t *testing.T) {
+	svc, db := mockEcommerceAgentService(t)
+	t.Setenv("AI_MODE", "live")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]string{"content": `{"category":"耳机"}`}}}})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/images/edits") {
+			pixel := image.NewRGBA(image.Rect(0, 0, 1, 1))
+			pixel.Set(0, 0, color.RGBA{R: 255, A: 255})
+			var buf bytes.Buffer
+			_ = png.Encode(&buf, pixel)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"b64_json": base64.StdEncoding.EncodeToString(buf.Bytes())}}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	var proxyHits int
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		http.Error(w, "proxy reached", http.StatusBadGateway)
+	}))
+	defer proxySrv.Close()
+
+	textCh := model.ModelChannel{ID: "ec-text-ch", Scope: model.ChannelScopeSystem, Enabled: true, Name: "EC Text", BaseURL: upstream.URL + "/v1", APIKey: "fixture-key", APIFormat: "openai"}
+	textModel := model.ChannelModel{ID: "ec-text-m", ChannelID: textCh.ID, ModelKey: "gpt-4o-mini", ProviderModelKey: "gpt-4o-mini", Capability: "text", Protocol: model.ChannelInterfaceChatCompletion, Enabled: true, PriceConfigured: true}
+	profile := DefaultModelCapabilityConfigForModel(string(textModel.Protocol), textModel.ModelKey)
+	profile.Text.References.MaxImages = 1
+	textModel.CapabilityConfigJSON = mustEncodeModelCapabilityConfig(t, profile)
+	imgCh := model.ModelChannel{ID: "ec-img-ch", Scope: model.ChannelScopeSystem, Enabled: true, Name: "EC Img", BaseURL: upstream.URL + "/v1", APIKey: "fixture-key", APIFormat: "openai", ProxyURL: proxySrv.URL}
+	if err := db.Create(&textCh).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.SaveChannelModel(&textModel); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&imgCh).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.SaveSystemSetting(&model.SystemSetting{Key: ecommerceAgentSettingKey, ValueJSON: `{"channelModelId":"ec-text-m","channelId":"ec-text-ch","modelKey":"gpt-4o-mini"}`}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := svc.ecommerceConfiguredText("owner", ecommerceConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Category string `json:"category"`
+	}
+	if err := svc.ecommerceChatJSON(context.Background(), cfg, "ec-text-task", "system", "describe", nil, &out); err != nil || out.Category != "耳机" {
+		t.Fatalf("ecommerceChatJSON err=%v out=%+v", err, out)
+	}
+
+	var logs []model.ApiCallLog
+	if err := db.Where("user_id = ? AND channel_id = ?", "owner", textCh.ID).Find(&logs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].Capability != "text" || logs[0].TaskID != "ec-text-task" {
+		t.Fatalf("expected text ApiCallLog with analytics metadata, got %+v", logs)
+	}
+
+	cfg.ImageModel = "gpt-image-1"
+	cfg.ImageProvider = &providerConfig{ChannelID: imgCh.ID, BaseURL: upstream.URL + "/v1", APIKey: "fixture-key", APIFormat: "openai", Model: "gpt-image-1"}
+	_, _, imgErr := svc.ecommerceImage(context.Background(), cfg, "ec-img-task", "product", "1:1", "image/png", []byte("png"), 100)
+	if imgErr == nil || proxyHits == 0 {
+		t.Fatalf("expected image request to route via channel ProxyURL (proxyHits=%d, err=%v)", proxyHits, imgErr)
+	}
+	if err := db.Where("user_id = ? AND channel_id = ?", "owner", imgCh.ID).Find(&logs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].Capability != "image" || logs[0].TaskID != "ec-img-task" {
+		t.Fatalf("expected image ApiCallLog with analytics metadata, got %+v", logs)
 	}
 }

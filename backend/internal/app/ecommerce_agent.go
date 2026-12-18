@@ -508,6 +508,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		return nil, err
 	}
 	cfg := ecommerceConfig()
+	cfg.UserID = userID
 	cfg, err = s.ecommerceConfiguredText(userID, cfg)
 	if err != nil {
 		return nil, err
@@ -717,7 +718,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			if cfg.Mode == "mock" {
 				page.URL = ecommerceagent.MockImage(page, analysis.Brief.Category)
 			} else {
-				data, upstreamURL, e := ecommerceImage(workCtx, cfg, runID, page.Prompt, page.AspectRatio, mime, reference, unit)
+				data, upstreamURL, e := s.ecommerceImage(workCtx, cfg, runID, page.Prompt, page.AspectRatio, mime, reference, unit)
 				if e == nil {
 					page.URL, resourceID, e = s.ecommerceAgentGeneratedURL(workCtx, userID, data, upstreamURL, page.AspectRatio)
 				}

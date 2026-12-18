@@ -143,7 +143,7 @@ export function useCanvasProjectLifecycle({
     backgroundModeRef.current = backgroundMode;
     showImageInfoRef.current = showImageInfo;
     const syncRemoteHistoryRef = useRef(syncRemoteHistory);
-    const pendingRemoteSyncRef = useRef<{ project: CanvasProject; previous: CanvasProject | undefined } | null>(null);
+    const pendingRemoteSyncRef = useRef<{ project: CanvasProject; previous: CanvasProject | undefined; agentRefresh?: boolean } | null>(null);
     const syncingRemoteTokenRef = useRef(0);
     const remoteSyncRunSeqRef = useRef(0);
     const remoteSyncSeqRef = useRef(0);
@@ -385,12 +385,13 @@ export function useCanvasProjectLifecycle({
     // 富文本合并器仅在存在富文本节点（line 159-161）或同步真正触发富文本变基时按需加载，避免无富文本画布同步拉取 356KB TipTap。
 
     const applySyncedRemoteProject = useCallback(
-        async (project: CanvasProject, previous?: CanvasProject) => {
+        async (project: CanvasProject, previous?: CanvasProject, options?: { agentRefresh?: boolean }) => {
             if (!projectLoaded || project.id !== projectId) return;
             if (syncingRemoteTokenRef.current !== 0) {
                 pendingRemoteSyncRef.current = {
                     project,
                     previous: pendingRemoteSyncRef.current?.previous ?? previous,
+                    agentRefresh: Boolean(pendingRemoteSyncRef.current?.agentRefresh || options?.agentRefresh),
                 };
                 return;
             }
@@ -399,6 +400,7 @@ export function useCanvasProjectLifecycle({
             try {
                 let currentProjectTarget = project;
                 let currentPrevious = previous;
+                let currentAgentRefresh = Boolean(options?.agentRefresh);
                 while (true) {
                     const seq = ++remoteSyncSeqRef.current;
                     const fallbackTheme = useCanvasThemeStore.getState().theme;
@@ -430,6 +432,7 @@ export function useCanvasProjectLifecycle({
                                 pendingRemoteSyncRef.current = {
                                     project: pendingRemoteSyncRef.current?.project ?? currentProjectTarget,
                                     previous: currentPrevious ?? pendingRemoteSyncRef.current?.previous,
+                                    agentRefresh: Boolean(pendingRemoteSyncRef.current?.agentRefresh || currentAgentRefresh),
                                 };
                             }
                             throw error;
@@ -440,6 +443,7 @@ export function useCanvasProjectLifecycle({
                         pendingRemoteSyncRef.current = {
                             project: pendingRemoteSyncRef.current?.project ?? currentProjectTarget,
                             previous: currentPrevious ?? pendingRemoteSyncRef.current?.previous,
+                            agentRefresh: Boolean(pendingRemoteSyncRef.current?.agentRefresh || currentAgentRefresh),
                         };
                         return;
                     }
@@ -458,6 +462,14 @@ export function useCanvasProjectLifecycle({
                         backgroundMode: merged.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
                         showImageInfo: merged.showImageInfo || false,
                     };
+                    if (currentAgentRefresh) {
+                        const knownNodeIds = new Set(nodesRef.current.map((node) => node.id));
+                        const knownConnectionIds = new Set(connectionsRef.current.map((connection) => connection.id));
+                        markAgentCanvasEntrance(
+                            snapshot.nodes.filter((node) => !knownNodeIds.has(node.id)).map((node) => node.id),
+                            snapshot.connections.filter((connection) => !knownConnectionIds.has(connection.id)).map((connection) => connection.id),
+                        );
+                    }
                     nodesRef.current = snapshot.nodes;
                     connectionsRef.current = snapshot.connections;
                     chatSessionsRef.current = snapshot.chatSessions;
@@ -484,9 +496,18 @@ export function useCanvasProjectLifecycle({
                     setBackgroundMode(snapshot.backgroundMode);
                     setShowImageInfo(snapshot.showImageInfo);
                     setLoadError("");
+                    if (currentAgentRefresh) {
+                        const focus = agentCanvasFocusTargets(currentPrevious, currentProjectTarget);
+                        if (focus) {
+                            const liveById = new Map(snapshot.nodes.map((node) => [node.id, node]));
+                            const focusNodes = focus.nodes.map((node) => liveById.get(node.id)).filter((node): node is CanvasNodeData => Boolean(node));
+                            if (focusNodes.length) setAgentFocus({ projectId: currentProjectTarget.id, focus: { ...focus, nodes: focusNodes } });
+                        }
+                    }
                     if (!nextPending) break;
                     currentProjectTarget = nextPending.project;
                     currentPrevious = nextPending.previous;
+                    currentAgentRefresh = Boolean(nextPending.agentRefresh);
                 }
             } finally {
                 if (syncingRemoteTokenRef.current === runToken) syncingRemoteTokenRef.current = 0;
@@ -500,7 +521,7 @@ export function useCanvasProjectLifecycle({
         const pending = pendingRemoteSyncRef.current;
         if (!pending) return;
         pendingRemoteSyncRef.current = null;
-        void applySyncedRemoteProject(pending.project, pending.previous).catch((error) => console.warn("同步远端画布失败", error));
+        void applySyncedRemoteProject(pending.project, pending.previous, { agentRefresh: pending.agentRefresh }).catch((error) => console.warn("同步远端画布失败", error));
     }, [applySyncedRemoteProject, historyPausedRef]);
 
     useEffect(() => {
@@ -513,15 +534,16 @@ export function useCanvasProjectLifecycle({
         () =>
             subscribeAgentCanvasRefresh((project, previous, source) => {
                 if (!projectLoaded || project.id !== projectId) return;
+                if (historyPausedRef.current) {
+                    // 拖拽/框选/缩放等历史暂停期间暂存远端同步或 Agent 刷新（保留最早基线），松手后再与本地编辑 rebase。
+                    pendingRemoteSyncRef.current = {
+                        project,
+                        previous: pendingRemoteSyncRef.current?.previous ?? previous,
+                        agentRefresh: Boolean(pendingRemoteSyncRef.current?.agentRefresh || source !== "sync"),
+                    };
+                    return;
+                }
                 if (source === "sync") {
-                    if (historyPausedRef.current) {
-                        // 拖拽/框选等历史暂停期间暂存远端同步（保留最早基线），不提前推进 observedContentRef，松手后再与本地编辑 rebase。
-                        pendingRemoteSyncRef.current = {
-                            project,
-                            previous: pendingRemoteSyncRef.current?.previous ?? previous,
-                        };
-                        return;
-                    }
                     void applySyncedRemoteProject(project, previous).catch((error) => console.warn("同步远端画布失败", error));
                     return;
                 }
@@ -613,21 +635,43 @@ export function useCanvasProjectLifecycle({
         };
     }, [isDraft, projectId, projectLoaded, sessionHydrated, userId]);
 
-    useEffect(() => {
+    const syncPendingEdits = useCallback(() => {
         if (!projectLoaded || historyPausedRef.current) return;
         if (pendingRemoteSyncRef.current) {
             flushPendingRemoteSync();
             return;
         }
-        const snapshot = { nodes: persistentNodes, connections, chatSessions, activeChatId, canvasAppearance, backgroundMode, showImageInfo };
+        const durableNodes = canvasPersistentNodes(nodesRef.current, persistentNodesRef.current);
+        persistentNodesRef.current = durableNodes;
+        const snapshot = {
+            nodes: durableNodes,
+            connections: connectionsRef.current,
+            chatSessions: chatSessionsRef.current,
+            activeChatId: activeChatIdRef.current,
+            canvasAppearance: canvasAppearanceRef.current,
+            backgroundMode: backgroundModeRef.current,
+            showImageInfo: showImageInfoRef.current,
+        };
         if (!observedContentRef.current || sameCanvasHistorySnapshot(observedContentRef.current, snapshot)) return;
         observedContentRef.current = snapshot;
-        const patch = { nodes: persistentNodes, connections, chatSessions, activeChatId, appearance: canvasAppearance, backgroundMode, showImageInfo };
+        const patch = {
+            nodes: durableNodes,
+            connections: snapshot.connections,
+            chatSessions: snapshot.chatSessions,
+            activeChatId: snapshot.activeChatId,
+            appearance: snapshot.canvasAppearance,
+            backgroundMode: snapshot.backgroundMode,
+            showImageInfo: snapshot.showImageInfo,
+        };
         const stored = useCanvasStore.getState().projects.find((project) => project.id === projectId);
         // 远端结果投影到编辑器不是一次本地编辑，避免改写时间戳并触发反向保存。
         if (stored && sameCanvasPatch(stored, patch)) return;
         updateProject(projectId, patch);
-    }, [activeChatId, backgroundMode, canvasAppearance, chatSessions, connections, flushPendingRemoteSync, historyPausedRef, persistentNodes, projectId, projectLoaded, showImageInfo, updateProject]);
+    }, [activeChatIdRef, chatSessionsRef, connectionsRef, flushPendingRemoteSync, historyPausedRef, nodesRef, projectId, projectLoaded, updateProject]);
+
+    useEffect(() => {
+        syncPendingEdits();
+    }, [activeChatId, backgroundMode, canvasAppearance, chatSessions, connections, persistentNodes, projectLoaded, showImageInfo, syncPendingEdits]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -765,6 +809,7 @@ export function useCanvasProjectLifecycle({
         saveCanvasProject,
         persistLocalEdits,
         flushPendingRemoteSync,
+        syncPendingEdits,
         updateProject,
     };
 }

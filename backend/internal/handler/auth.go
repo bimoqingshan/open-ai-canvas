@@ -314,6 +314,14 @@ func RegisterSystemProxyRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodDelete:
+		default:
+			if err := svc.RequireStorageWritable(user.ID); err != nil {
+				failService(c, err)
+				return
+			}
+		}
 		channel, err := svc.SystemChannel(c.Param("channelId"))
 		if err != nil {
 			fail(c, http.StatusNotFound, errors.New("系统渠道不存在或已停用"))
@@ -337,6 +345,14 @@ func SystemProxyNoRouteHandler(svc *service.Service) gin.HandlerFunc {
 		if err != nil {
 			failService(c, err)
 			return
+		}
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodDelete:
+		default:
+			if err := svc.RequireStorageWritable(user.ID); err != nil {
+				failService(c, err)
+				return
+			}
 		}
 		channel, err := svc.SystemChannel(channelID)
 		if err != nil {
@@ -644,13 +660,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if streamed {
 		responseBody, readErr = streamSystemProxyResponseWithService(c, svc, resp, responseLimit)
 	} else if binaryStreamed {
-		copySystemProxyResponseHeaders(c, resp)
-		c.Status(resp.StatusCode)
-		var written int64
-		written, readErr = io.Copy(c.Writer, io.LimitReader(resp.Body, responseLimit+1))
-		if readErr == nil && written > responseLimit {
-			readErr = errSystemProxyResponseTooLarge
-		}
+		readErr = streamSystemProxyBinaryWithService(c, svc, resp, responseLimit)
 		streamed = true
 	} else {
 		responseBody, readErr = io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
@@ -664,8 +674,8 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		}
 		markSystemProxyBillingUncertain(svc, billingOrderID, billingNote)
 		logAttempt(responseBody)
-		// SSE 响应头已经发送，流中断后只能关闭连接；非流式响应仍返回结构化错误。
-		if !streamed {
+		// SSE/二进制响应头已经发送时只能关闭连接；尚未写入响应头（如提前进入 drain）仍返回结构化错误。
+		if !c.Writer.Written() {
 			fail(c, http.StatusBadGateway, errors.New("系统渠道响应读取失败"))
 		}
 		return
@@ -809,7 +819,7 @@ func passwordResetRateLimitSubject(value string) string {
 }
 
 func setSessionCookie(c *gin.Context, value string, maxAge int) {
-	secure := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+	secure := RequestIsHTTPS(c)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     service.SessionCookieName,
 		Value:    value,
@@ -824,7 +834,7 @@ func setSessionCookie(c *gin.Context, value string, maxAge int) {
 const linuxdoStateCookie = "yingce-linuxdo-oauth-state"
 
 func setLinuxDOStateCookie(c *gin.Context, value string, maxAge int) {
-	secure := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+	secure := RequestIsHTTPS(c)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     linuxdoStateCookie,
 		Value:    value,
@@ -837,7 +847,7 @@ func setLinuxDOStateCookie(c *gin.Context, value string, maxAge int) {
 }
 
 func clearSessionCookie(c *gin.Context) {
-	secure := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+	secure := RequestIsHTTPS(c)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     service.SessionCookieName,
 		Value:    "",

@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 142
+const CurrentSchemaVersion int64 = 143
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -601,6 +601,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 140, name: "query_performance_indexes", checksum: "sha256:query-performance-indexes-v140-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV140IndexesConcurrent},
 	{version: 141, name: "query_performance_indexes_v2", checksum: "sha256:query-performance-indexes-v2-v141-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV141IndexesConcurrent},
 	{version: 142, name: "query_performance_indexes_v3_and_ledger_account_backfill", checksum: "sha256:query-performance-indexes-v3-ledger-account-backfill-v142-20261218", apply: migrateV142InTx, applyPreTx: migrateV142IndexesConcurrent},
+	{version: 143, name: "canvas_project_summary_and_shot_artifact_selected_index", checksum: "sha256:canvas-project-summary-and-shot-artifact-selected-v143-20261218", apply: migrateV143InTx, applyPreTx: migrateV143IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -747,6 +748,108 @@ func migrateV142IndexesConcurrent(db *gorm.DB) error {
 	return ensureConcurrentIndexes(db, specs)
 }
 
+func migrateV143InTx(tx *gorm.DB) error {
+	baseTx := tx.Session(&gorm.Session{NewDB: true})
+	if !baseTx.Migrator().HasTable(&model.CanvasProject{}) {
+		return nil
+	}
+	for _, field := range []struct {
+		col   string
+		field string
+	}{
+		{"node_count", "NodeCount"},
+		{"preview_nodes_json", "PreviewNodesJSON"},
+	} {
+		if !baseTx.Migrator().HasColumn(&model.CanvasProject{}, field.col) {
+			if err := baseTx.Migrator().AddColumn(&model.CanvasProject{}, field.field); err != nil {
+				return err
+			}
+		}
+	}
+	const batchSize = 100
+	lastID := ""
+	for {
+		var rows []struct {
+			ID          string
+			PayloadJSON string
+		}
+		if err := baseTx.Session(&gorm.Session{NewDB: true}).
+			Model(&model.CanvasProject{}).
+			Select("id", "payload_json").
+			Where("id > ? AND COALESCE(preview_nodes_json, '') = ''", lastID).
+			Order("id ASC").
+			Limit(batchSize).
+			Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			nodeCount, previewJSON := model.ComputeCanvasProjectSummary(row.PayloadJSON)
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).
+				Model(&model.CanvasProject{}).
+				Where("id = ?", row.ID).
+				Updates(map[string]any{"node_count": nodeCount, "preview_nodes_json": previewJSON}).Error; err != nil {
+				return err
+			}
+			lastID = row.ID
+		}
+		if len(rows) < batchSize {
+			break
+		}
+	}
+	return nil
+}
+
+func migrateV143IndexesConcurrent(db *gorm.DB) error {
+	baseDB := db.Session(&gorm.Session{NewDB: true})
+	if baseDB.Migrator().HasTable(&model.ShotArtifact{}) && hasAllColumns(baseDB, &model.ShotArtifact{}, "shot_id", "type", "selected", "version", "updated_at", "id") {
+		var dupGroups []struct {
+			ShotID string
+			Type   string
+		}
+		if err := baseDB.Session(&gorm.Session{NewDB: true}).
+			Model(&model.ShotArtifact{}).
+			Select("shot_id, type").
+			Where("selected = ?", true).
+			Group("shot_id, type").
+			Having("COUNT(*) > 1").
+			Scan(&dupGroups).Error; err != nil {
+			return err
+		}
+		for _, group := range dupGroups {
+			var artifacts []model.ShotArtifact
+			if err := baseDB.Session(&gorm.Session{NewDB: true}).
+				Select("id").
+				Where("shot_id = ? AND type = ? AND selected = ?", group.ShotID, group.Type, true).
+				Order("updated_at DESC, version DESC, id DESC").
+				Find(&artifacts).Error; err != nil {
+				return err
+			}
+			if len(artifacts) <= 1 {
+				continue
+			}
+			staleIDs := make([]string, 0, len(artifacts)-1)
+			for _, item := range artifacts[1:] {
+				staleIDs = append(staleIDs, item.ID)
+			}
+			if err := baseDB.Session(&gorm.Session{NewDB: true}).
+				Model(&model.ShotArtifact{}).
+				Where("id IN ?", staleIDs).
+				Update("selected", false).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if !hasAllColumns(baseDB, &model.ShotArtifact{}, "shot_id", "type", "selected") {
+		return nil
+	}
+	return ensureConcurrentIndexesWithUnique(baseDB, []concurrentIndexSpec{
+		{&model.ShotArtifact{}, "idx_shot_artifacts_selected_unique", "ON shot_artifacts (shot_id, type) WHERE selected = true"},
+	}, true)
+}
+
 type concurrentIndexSpec struct {
 	entity any
 	name   string
@@ -754,14 +857,25 @@ type concurrentIndexSpec struct {
 }
 
 func ensureConcurrentIndexes(db *gorm.DB, specs []concurrentIndexSpec) error {
+	return ensureConcurrentIndexesWithUnique(db, specs, false)
+}
+
+func ensureConcurrentIndexesWithUnique(db *gorm.DB, specs []concurrentIndexSpec, unique bool) error {
 	isPostgres := db.Dialector.Name() == "postgres"
-	prefix := "CREATE INDEX IF NOT EXISTS "
-	if isPostgres {
-		prefix = "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
-	}
 	for _, spec := range specs {
 		if !db.Migrator().HasTable(spec.entity) {
 			continue
+		}
+		prefix := "CREATE INDEX IF NOT EXISTS "
+		if unique {
+			prefix = "CREATE UNIQUE INDEX IF NOT EXISTS "
+		}
+		if isPostgres {
+			if unique {
+				prefix = "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "
+			} else {
+				prefix = "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+			}
 		}
 		if isPostgres {
 			var validRows []bool

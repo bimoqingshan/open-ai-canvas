@@ -412,17 +412,34 @@ export function buildAssetMentionReferences(assets: Asset[]): CanvasResourceRefe
     });
 }
 
+export function buildCanvasGlobalResourceLabelMap(nodes: CanvasNodeData[]): ReadonlyMap<string, string> {
+    const nextLabel = createCanvasReferenceLabeler();
+    const labels = new Map<string, string>();
+    for (const node of nodes) {
+        const kind = resourceKind(node);
+        if (!kind) continue;
+        labels.set(node.id, nextLabel(node.type === CanvasNodeType.Drawing ? "drawing" : kind));
+    }
+    return labels;
+}
+
 export function buildCanvasResourceReferences(
     nodes: CanvasNodeData[],
     connections: CanvasConnection[],
     contextNodeId?: string | null,
     targetNodes?: CanvasNodeData[],
     resolveInput: (nodeId: string, includeSelf?: boolean) => CanvasNodeData[] = buildCanvasResourceInputResolver(nodes, connections),
+    globalLabelByNodeId?: ReadonlyMap<string, string>,
 ) {
     const contextNodes = contextNodeId ? resolveInput(contextNodeId, true) : [];
-    const sourceNodes = targetNodes ? uniqueCanvasNodes([...targetNodes, ...contextNodes]) : nodes;
-    const globalReferences = labelResourceNodes(sourceNodes.filter(isResourceNode), false);
     const activeByNodeId = new Map(labelResourceNodes(contextNodes, true).map((reference) => [reference.nodeId, reference]));
+    if (targetNodes) {
+        const labels = globalLabelByNodeId ?? buildCanvasGlobalResourceLabelMap(nodes);
+        const sourceNodes = uniqueCanvasNodes([...targetNodes, ...contextNodes]);
+        const globalReferences = labelResourceNodes(sourceNodes.filter(isResourceNode), false, { precomputedLabels: labels });
+        return globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
+    }
+    const globalReferences = labelResourceNodes(nodes, false, globalLabelByNodeId ? { precomputedLabels: globalLabelByNodeId } : undefined);
     return globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
 }
 
@@ -597,12 +614,14 @@ export function reorderCanvasResourceConnections(targetNodeId: string, orderedNo
     return next;
 }
 
-function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
-    const nextLabel = createCanvasReferenceLabeler();
+function labelResourceNodes(nodes: CanvasNodeData[], active: boolean, options?: { precomputedLabels?: ReadonlyMap<string, string> }) {
+    const precomputed = options?.precomputedLabels;
+    const nextLabel = precomputed ? null : createCanvasReferenceLabeler();
     return nodes.flatMap((node): CanvasResourceReference[] => {
         const kind = resourceKind(node);
         if (!kind) return [];
-        const label = nextLabel(node.type === CanvasNodeType.Drawing ? "drawing" : kind);
+        const label = precomputed ? precomputed.get(node.id) : nextLabel!(node.type === CanvasNodeType.Drawing ? "drawing" : kind);
+        if (!label) return [];
         return [
             {
                 id: node.id,

@@ -15,7 +15,11 @@ import (
 	"yingce/backend/internal/repository"
 )
 
-const providerTaskRecoveryLeaseDuration = 10 * time.Minute
+const (
+	providerTaskRecoveryLeaseDuration = 10 * time.Minute
+	maxAdminBatchRecoveryIDs          = 100
+	adminBatchRecoveryWorkers         = 4
+)
 
 type ProviderTaskQueryResult struct {
 	Task           *model.Task `json:"task"`
@@ -156,7 +160,7 @@ func (s *Service) AdminRecoverVideoByURL(ctx context.Context, actor *model.User,
 	if err != nil {
 		return nil, err
 	}
-	tempPath, mimeType, _, err := downloadRemoteResourceToTempFileInDir(s.mediaStagingDir(), parsed.String(), megabytes(policy.Resource.GeneratedFileMB)+1)
+	tempPath, _, mimeType, _, err := downloadRemoteResourceToTempFileWithContext(ctx, s.mediaStagingDir(), parsed.String(), megabytes(policy.Resource.GeneratedFileMB)+1)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +172,7 @@ func (s *Service) AdminRecoverVideoByURL(ctx context.Context, actor *model.User,
 		return nil, capErr
 	}
 	resultPayload := map[string]interface{}{"mode": "video", "video": map[string]interface{}{generatedMediaTempFileKey: newStagedGeneratedMediaFile(tempPath), "mimeType": mimeType}}
-	resultPayload, err = s.persistGeneratedMediaResult(task.UserID, resultPayload)
+	resultPayload, err = s.persistGeneratedMediaResultContext(ctx, task.UserID, resultPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -203,53 +207,88 @@ func (s *Service) AdminRecoverVideoByURL(ctx context.Context, actor *model.User,
 }
 
 func (s *Service) AdminBatchQueryFailedVideoTasks(ctx context.Context, actor *model.User, logIDs []string) (*ProviderTaskRecoveryBatchResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
 	ids := uniqueNonEmpty(logIDs)
+	if len(ids) > maxAdminBatchRecoveryIDs {
+		return nil, BadAuthRequest(fmt.Sprintf("单次批量查询最多支持 %d 条记录", maxAdminBatchRecoveryIDs))
+	}
 	result := &ProviderTaskRecoveryBatchResult{Items: make([]ProviderTaskRecoveryItem, len(ids))}
-	sem := make(chan struct{}, 4)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	type recoveryJob struct {
+		index int
+		id    string
+	}
+	jobs := make(chan recoveryJob)
 	var wg sync.WaitGroup
 	var scheduled sync.Map
-	for index, id := range ids {
-		index, id := index, id
+	workerCount := min(adminBatchRecoveryWorkers, len(ids))
+	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			item := ProviderTaskRecoveryItem{LogID: id}
-			log, logErr := s.repo.APICallLog(id)
-			if logErr != nil {
-				item.Error = logErr.Error()
-				_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", id, "批量查询视频任务失败", map[string]any{"apiCallLogId": id, "outcome": "failed", "error": item.Error})
-				result.Items[index] = item
-				return
-			}
-			if log.Capability != "video" {
-				item.Error = "跳过：不是视频请求明细"
-				_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", id, "批量查询跳过非视频请求", map[string]any{"apiCallLogId": id, "outcome": "skipped", "error": item.Error})
-				result.Items[index] = item
-				return
-			}
-			if log.TaskID != "" {
-				key := [3]string{log.UserID, log.TaskID, log.ProviderRequestID}
-				if _, duplicate := scheduled.LoadOrStore(key, true); duplicate {
-					item.Error = "跳过：同一视频任务已在本批查询"
-					_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", id, "批量查询跳过重复的视频任务", map[string]any{"apiCallLogId": id, "taskId": log.TaskID, "outcome": "skipped"})
-					result.Items[index] = item
-					return
+			for job := range jobs {
+				if err := ctx.Err(); err != nil {
+					result.Items[job.index] = ProviderTaskRecoveryItem{LogID: job.id, Error: err.Error()}
+					continue
 				}
+				item := ProviderTaskRecoveryItem{LogID: job.id}
+				log, logErr := s.repo.APICallLog(job.id)
+				if logErr != nil {
+					item.Error = logErr.Error()
+					_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询视频任务失败", map[string]any{"apiCallLogId": job.id, "outcome": "failed", "error": item.Error})
+					result.Items[job.index] = item
+					continue
+				}
+				if log.Capability != "video" {
+					item.Error = "跳过：不是视频请求明细"
+					_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询跳过非视频请求", map[string]any{"apiCallLogId": job.id, "outcome": "skipped", "error": item.Error})
+					result.Items[job.index] = item
+					continue
+				}
+				if log.TaskID != "" {
+					key := [3]string{log.UserID, log.TaskID, log.ProviderRequestID}
+					if _, duplicate := scheduled.LoadOrStore(key, true); duplicate {
+						item.Error = "跳过：同一视频任务已在本批查询"
+						_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询跳过重复的视频任务", map[string]any{"apiCallLogId": job.id, "taskId": log.TaskID, "outcome": "skipped"})
+						result.Items[job.index] = item
+						continue
+					}
+				}
+				queryResult, queryErr := s.AdminQueryFailedVideoTask(ctx, actor, job.id, "")
+				if queryErr != nil {
+					item.Error = queryErr.Error()
+				} else {
+					item.Recovered, item.ProviderStatus = queryResult.Recovered, queryResult.ProviderStatus
+				}
+				result.Items[job.index] = item
 			}
-			queryResult, queryErr := s.AdminQueryFailedVideoTask(ctx, actor, id, "")
-			if queryErr != nil {
-				item.Error = queryErr.Error()
-			} else {
-				item.Recovered, item.ProviderStatus = queryResult.Recovered, queryResult.ProviderStatus
-			}
-			result.Items[index] = item
 		}()
 	}
+	for index, id := range ids {
+		if err := ctx.Err(); err != nil {
+			for rem := index; rem < len(ids); rem++ {
+				result.Items[rem] = ProviderTaskRecoveryItem{LogID: ids[rem], Error: err.Error()}
+			}
+			break
+		}
+		select {
+		case jobs <- recoveryJob{index: index, id: id}:
+		case <-ctx.Done():
+			for rem := index; rem < len(ids); rem++ {
+				result.Items[rem] = ProviderTaskRecoveryItem{LogID: ids[rem], Error: ctx.Err().Error()}
+			}
+			goto doneDispatch
+		}
+	}
+doneDispatch:
+	close(jobs)
 	wg.Wait()
 	for _, item := range result.Items {
 		if strings.HasPrefix(item.Error, "跳过：") {
@@ -435,7 +474,7 @@ func (s *Service) queryFailedVideoTask(ctx context.Context, task *model.Task, cl
 	if capErr := s.requireStoredFileCapacityForTask(task.UserID, task.Type, policy); capErr != nil {
 		return nil, capErr
 	}
-	result, err = s.persistGeneratedMediaResult(task.UserID, result)
+	result, err = s.persistGeneratedMediaResultContext(recoveryCtx, task.UserID, result)
 	if err != nil {
 		_ = s.log(task.UserID, task.ID, "error", "人工查询已取得视频，但结果保存失败", err.Error())
 		return nil, err

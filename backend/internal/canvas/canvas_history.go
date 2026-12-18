@@ -22,34 +22,52 @@ const canvasHistoryInterval = 5 * time.Minute
 
 // 浏览器、云端 Agent 和创作任务共用此入口；外层事务仍负责任务和画布的一致性。
 func SaveDocumentWithHistory(repo *repository.Repository, before *model.CanvasProject, after *model.CanvasProject, reason string) error {
-	snapshot, resourceIDs, err := buildCanvasSnapshot(before, *after, reason)
-	if err != nil {
-		return err
-	}
 	refs := map[string]struct{}{}
 	if err := assets.CollectOwnedDocumentReferences(after.PayloadJSON, refs); err != nil {
 		return err
 	}
-	if len(resourceIDs) > 0 {
-		resources, err := repo.ResourcesForUserIDs(after.UserID, resourceIDs)
-		if err != nil {
-			return err
-		}
-		ready := make(map[string]struct{}, len(resources))
-		for _, resource := range resources {
-			if resource.Status == model.ResourceStatusReady {
-				ready[resource.ID] = struct{}{}
-			}
-		}
-		retained := resourceIDs[:0]
-		for _, id := range resourceIDs {
-			if _, exists := ready[id]; exists {
-				retained = append(retained, id)
-			}
-		}
-		resourceIDs = retained
-	}
-	return repo.SaveCanvasWithSnapshot(after, snapshot, resourceIDs, assets.SortedIDs(refs), after.UpdatedAt.Add(-canvasHistoryInterval), canvasHistoryLimit, reason == "before_restore" || reason == "before_resource_repair")
+	force := reason == "before_restore" || reason == "before_resource_repair"
+	return repo.SaveCanvasWithSnapshotWithOptions(
+		after,
+		nil,
+		nil,
+		assets.SortedIDs(refs),
+		after.UpdatedAt.Add(-canvasHistoryInterval),
+		canvasHistoryLimit,
+		force,
+		repository.SaveCanvasSnapshotOptions{
+			BuildSnapshot: func(lockedBefore *model.CanvasProject) (*model.CanvasSnapshot, []string, error) {
+				targetBefore := lockedBefore
+				if targetBefore == nil {
+					targetBefore = before
+				}
+				snapshot, resourceIDs, err := buildCanvasSnapshot(targetBefore, *after, reason)
+				if err != nil || snapshot == nil {
+					return nil, nil, err
+				}
+				if len(resourceIDs) > 0 {
+					resources, err := repo.ResourcesForUserIDs(after.UserID, resourceIDs)
+					if err != nil {
+						return nil, nil, err
+					}
+					ready := make(map[string]struct{}, len(resources))
+					for _, resource := range resources {
+						if resource.Status == model.ResourceStatusReady {
+							ready[resource.ID] = struct{}{}
+						}
+					}
+					retained := resourceIDs[:0]
+					for _, id := range resourceIDs {
+						if _, exists := ready[id]; exists {
+							retained = append(retained, id)
+						}
+					}
+					resourceIDs = retained
+				}
+				return snapshot, resourceIDs, nil
+			},
+		},
+	)
 }
 
 // Explicit repair keeps the damaged preimage for audit/undo, but only protects
@@ -132,11 +150,7 @@ func (s *Service) RestoreCanvasHistory(userID string, canvasID, snapshotID strin
 	return s.upsertUserCanvasProjectWithHistory(userID, raw, "before_restore")
 }
 
-func canvasHistoryContent(project model.CanvasProject) ([]byte, error) {
-	raw, err := canvasProjectPayload(project)
-	if err != nil {
-		return nil, err
-	}
+func canvasHistoryContentFromRaw(raw []byte) ([]byte, error) {
 	var payload map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -149,11 +163,23 @@ func canvasHistoryContent(project model.CanvasProject) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
+func canvasHistoryContent(project model.CanvasProject) ([]byte, error) {
+	raw, err := canvasProjectPayload(project)
+	if err != nil {
+		return nil, err
+	}
+	return canvasHistoryContentFromRaw(raw)
+}
+
 func buildCanvasSnapshot(before *model.CanvasProject, after model.CanvasProject, reason string) (*model.CanvasSnapshot, []string, error) {
 	if before == nil {
 		return nil, nil, nil
 	}
-	oldContent, err := canvasHistoryContent(*before)
+	raw, err := canvasProjectPayload(*before)
+	if err != nil {
+		return nil, nil, err
+	}
+	oldContent, err := canvasHistoryContentFromRaw(raw)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,10 +189,6 @@ func buildCanvasSnapshot(before *model.CanvasProject, after model.CanvasProject,
 	}
 	if reason != "before_restore" && bytes.Equal(oldContent, newContent) {
 		return nil, nil, nil
-	}
-	raw, err := canvasProjectPayload(*before)
-	if err != nil {
-		return nil, nil, err
 	}
 	var counts struct {
 		Nodes       []json.RawMessage

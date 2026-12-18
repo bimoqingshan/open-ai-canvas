@@ -252,3 +252,44 @@
         max-height: 84dvh;
     }
 }
+
+@layer utilities {
+    .canvas-style-picker-modal .ant-modal-container,
+    .canvas-style-detail-modal .ant-modal-container,
+    .style-profile-editor-modal .ant-modal-container,
+    .style-asset-binding-modal .ant-modal-container {
+        overflow: hidden;
+        border: var(--stroke-1) solid var(--border) !important;
+        border-radius: var(--r-2xl) !important;
+        padding: 0 !important;
+        background: transparent !important;
+    }
+
+    .canvas-style-picker-modal .ant-modal-body,
+    .canvas-style-detail-modal .ant-modal-body,
+    .style-profile-editor-modal .ant-modal-body,
+    .style-asset-binding-modal .ant-modal-body {
+        padding: 0 !important;
+    }
+
+    .canvas-style-picker-modal .ant-modal-close,
+    .canvas-style-detail-modal .ant-modal-close,
+    .style-profile-editor-modal .ant-modal-close,
+    .style-asset-binding-modal .ant-modal-close {
+        top: var(--space-4);
+        right: var(--space-4);
+        width: var(--space-8);
+        height: var(--space-8);
+        border-radius: var(--r-md);
+        color: var(--cn-text);
+        background: color-mix(in srgb, var(--cn-spatial-elevated) 72%, transparent);
+        backdrop-filter: blur(var(--space-2));
+    }
+
+    .canvas-style-picker-modal .ant-modal-close:hover,
+    .canvas-style-detail-modal .ant-modal-close:hover,
+    .style-profile-editor-modal .ant-modal-close:hover,
+    .style-asset-binding-modal .ant-modal-close:hover {
+        background: color-mix(in srgb, var(--foreground) 10%, var(--cn-spatial-elevated));
+    }
+}

@@ -83,3 +83,23 @@ func TestSystemProxyEventStreamEnforcesResponseLimit(t *testing.T) {
 		t.Fatalf("captured = %q, response = %q", captured, response.Body.String())
 	}
 }
+
+func TestSystemProxyBinaryStreamEnforcesResponseLimitWithoutOverflowByte(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/ai/system/channel/videos", nil)
+	upstream := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"video/mp4"}},
+		Body:       io.NopCloser(strings.NewReader("1234567890")),
+	}
+
+	err := streamSystemProxyBinaryWithService(context, nil, upstream, 4)
+	if !errors.Is(err, errSystemProxyResponseTooLarge) {
+		t.Fatalf("error = %v, want errSystemProxyResponseTooLarge", err)
+	}
+	if response.Body.Len() > 4 {
+		t.Fatalf("wrote %d bytes (> limit 4): %q", response.Body.Len(), response.Body.String())
+	}
+}

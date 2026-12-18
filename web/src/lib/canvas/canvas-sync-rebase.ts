@@ -44,7 +44,12 @@ export function needsCanvasRichTextRebase(baseline: CanvasProject | undefined, r
     return false;
 }
 
-const equal = (a: unknown, b: unknown) => canonicalize(a) === canonicalize(b);
+const equal = (a: unknown, b: unknown) => {
+    if (Object.is(a, b)) return true;
+    if (typeof a === "number" && typeof b === "number") return a === b;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+    return canonicalize(a) === canonicalize(b);
+};
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const identified = (items: unknown[]): items is { id: string }[] => items.every((item) => record(item) && typeof item.id === "string");
 
@@ -53,6 +58,7 @@ const identified = (items: unknown[]): items is { id: string }[] => items.every(
 // Absence in an unverified cache is never interpreted as a deletion.
 function rebaseValue(before: unknown, remote: unknown, local: unknown, verified: boolean): unknown {
     if (verified && equal(before, local)) return remote;
+    if (verified && Object.is(before, remote)) return local;
     if (equal(remote, local)) return remote;
     if (record(remote) && record(local)) {
         const base = record(before) ? before : {};
@@ -96,6 +102,7 @@ export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remo
         const incoming = remoteNodes.get(node.id);
         if (!incoming) return node;
         const edited = localNodes.get(node.id);
+        if ((baseline && Object.is(old, edited)) || Object.is(incoming, edited)) return node;
         if (baseline && edited) {
             const text = (before: unknown, other: unknown, current: unknown) => (typeof other === "string" && typeof current === "string" && (before === undefined || typeof before === "string") ? mergeCanvasText(before || "", other, current) : current);
             const metadata = { ...node.metadata };

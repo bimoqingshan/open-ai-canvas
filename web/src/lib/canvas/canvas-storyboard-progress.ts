@@ -32,6 +32,7 @@ export type CanvasStoryboardPipelineProgress = {
 export type StoryboardPipelineIndex = {
     nodeById?: ReadonlyMap<string, CanvasNodeData>;
     incomingConnectionsByNodeId?: ReadonlyMap<string, CanvasConnection[]>;
+    finalVideoNodes?: readonly CanvasNodeData[];
 };
 
 export function deriveStoryboardPipelineProgress(scriptNode: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[], index?: StoryboardPipelineIndex): CanvasStoryboardPipelineProgress {
@@ -52,7 +53,8 @@ export function deriveStoryboardPipelineProgress(scriptNode: CanvasNodeData, nod
     const videoNodes = pipelineRows.flatMap((item) => (item.videoNode ? [item.videoNode] : []));
     const videoNodeIds = new Set(videoNodes.map((node) => node.id));
     const incomingMap = index?.incomingConnectionsByNodeId;
-    const linkedFinalNodes = nodes.filter((node) => {
+    const finalCandidates = index?.finalVideoNodes ?? nodes;
+    const linkedFinalNodes = finalCandidates.filter((node) => {
         if (node.type !== CanvasNodeType.Video || node.metadata?.workflowKind !== "final") return false;
         const incoming = incomingMap ? incomingMap.get(node.id) : connections;
         if (!incoming?.length) return false;

@@ -264,6 +264,79 @@ function readBody(request, limit, timeout, signal) {
   });
 }
 
+function streamBodyToChild(request, stdin, limit, timeout, signal) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let settled = false;
+    let pausedForBackpressure = false;
+    const finish = error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onRequestError);
+      request.off("aborted", onAbort);
+      stdin.off("drain", onStdinDrain);
+      stdin.off("error", onStdinError);
+      stdin.off("close", onStdinClose);
+      signal.removeEventListener("abort", onAbort);
+      request.pause();
+      if (error) reject(error);
+      else resolve();
+    };
+    const onStdinDrain = () => {
+      if (settled || !pausedForBackpressure) return;
+      pausedForBackpressure = false;
+      request.resume();
+    };
+    const onStdinError = error => {
+      // Child closing stdin early after writing runtime_error should surface child stdout/exit, not fail the upload.
+      if (error?.code === "EPIPE" || error?.code === "ERR_STREAM_DESTROYED") {
+        finish(null);
+        return;
+      }
+      finish(error);
+    };
+    const onStdinClose = () => {
+      finish(null);
+    };
+    const onData = chunk => {
+      size += chunk.length;
+      if (size > limit) {
+        finish(new AdmissionError(413, "Agent request body too large"));
+        return;
+      }
+      if (!stdin.destroyed && stdin.writable) {
+        if (!stdin.write(chunk)) {
+          pausedForBackpressure = true;
+          request.pause();
+        }
+      }
+    };
+    const onEnd = () => {
+      if (!stdin.destroyed && stdin.writable) stdin.end();
+      finish(null);
+    };
+    const onRequestError = error => finish(error);
+    const onAbort = () => finish(new AdmissionError(499, "Agent request cancelled"));
+    const timer = setTimeout(() => finish(new AdmissionError(408, "Agent request body timed out")), timeout);
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    stdin.on("drain", onStdinDrain);
+    stdin.on("error", onStdinError);
+    stdin.once("close", onStdinClose);
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("error", onRequestError);
+    request.once("aborted", onAbort);
+    request.resume();
+  });
+}
+
 function sendError(response, error) {
   if (response.destroyed || response.writableEnded) return;
   if (response.headersSent) {
@@ -306,7 +379,7 @@ export async function createAgentServer(options = {}) {
     return actual.length === expected.length && timingSafeEqual(actual, expected);
   };
 
-  async function execute(body, response, signal) {
+  async function execute(input, response, signal) {
     const directory = await directories.create();
     let child;
     let killTimer;
@@ -337,14 +410,16 @@ export async function createAgentServer(options = {}) {
     };
     try {
       if (signal.aborted) throw new AdmissionError(499, "Agent request cancelled");
+      const env = {
+        PATH: process.env.PATH || "", NODE_ENV: "production", PI_OFFLINE: "1",
+        YINGCE_AGENT_RUN_DIR: directory.path,
+        HOME: directory.path, TMPDIR: directory.path,
+      };
+      if (input.bridgeURL) env.YINGCE_AGENT_BRIDGE_URL = input.bridgeURL;
       child = spawn(process.execPath, [`--max-old-space-size=${memoryMB}`, runtimePath], {
         cwd: dirname(runtimePath),
         detached: true,
-        env: {
-          PATH: process.env.PATH || "", NODE_ENV: "production", PI_OFFLINE: "1",
-          YINGCE_AGENT_RUN_DIR: directory.path,
-          HOME: directory.path, TMPDIR: directory.path,
-        },
+        env,
         stdio: ["pipe", "pipe", "pipe"],
       });
       let heartbeatTimer;
@@ -426,11 +501,32 @@ export async function createAgentServer(options = {}) {
           await exited;
           throw new AdmissionError(499, "Agent request cancelled");
         }
-        if (!response.destroyed) {
+        let responseHeadersSent = false;
+        const pendingStdoutLines = [];
+        const ensureHeadersSent = () => {
+          if (responseHeadersSent || response.destroyed) return;
+          responseHeadersSent = true;
           response.writeHead(200, { "content-type": "application/x-ndjson" });
           response.flushHeaders();
+          while (pendingStdoutLines.length > 0) {
+            const pending = pendingStdoutLines.shift();
+            if (!response.destroyed && !response.writableEnded) {
+              try {
+                response.write(`${pending}\n`);
+              } catch {
+                // Ignore socket write failure; close listener triggers cleanup.
+              }
+            }
+          }
+        };
+        if (!input.stream) {
+          ensureHeadersSent();
         }
         const writeNDJSONLine = line => {
+          if (!responseHeadersSent) {
+            pendingStdoutLines.push(line);
+            return true;
+          }
           if (response.destroyed || response.writableEnded) return true;
           try {
             return response.write(`${line}\n`);
@@ -507,10 +603,23 @@ export async function createAgentServer(options = {}) {
           process.stderr.write(chunk);
         };
         child.stderr.on("data", onStderrData);
-        const payload = body;
-        body = null;
-        child.stdin.end(payload);
+        if (input.stream) {
+          if (input.sendContinue && !response.destroyed) response.writeContinue();
+          try {
+            await streamBodyToChild(input.stream, child.stdin, 32 * 1024 * 1024, bodyTimeout, signal);
+          } catch (error) {
+            stop();
+            await exited;
+            throw error;
+          }
+          ensureHeadersSent();
+        } else {
+          const payload = input.body;
+          input.body = null;
+          child.stdin.end(payload);
+        }
         const result = await exited;
+        ensureHeadersSent();
         if (stdoutLineBuffer.trim()) {
           const trailing = stdoutLineBuffer.trim();
           recordRuntimeErrorFromLine(trailing);
@@ -582,6 +691,15 @@ export async function createAgentServer(options = {}) {
         return;
       }
       if (request.method !== "POST" || request.url !== "/v1/runs") throw new AdmissionError(404, "not found");
+      const rawBridgeHeader = request.headers["x-yingce-bridge-url"];
+      let headerBridgeURL;
+      if (rawBridgeHeader !== undefined) {
+        if (Array.isArray(rawBridgeHeader)) {
+          throw new AdmissionError(400, "duplicate X-Yingce-Bridge-URL header");
+        }
+        validateBridgeURL(rawBridgeHeader, allowedBridgeHosts);
+        headerBridgeURL = rawBridgeHeader;
+      }
       const rawContentLength = request.headers["content-length"];
       if (rawContentLength !== undefined) {
         const parsedLength = Number(rawContentLength);
@@ -591,11 +709,16 @@ export async function createAgentServer(options = {}) {
       }
       // 仅在获取并发槽位后再响应 100 Continue 接收大请求体，避免排队期间接收缓冲打满触发 uv_read_stop 掩盖客户端断连。
       release = await gate.acquire(controller.signal);
-      if (sendContinue && !response.destroyed) response.writeContinue();
-      let body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
-      validateRunRequestBody(body, allowedBridgeHosts);
-      const execution = execute(body, response, controller.signal);
-      body = null;
+      let execution;
+      if (headerBridgeURL) {
+        execution = execute({ stream: request, bridgeURL: headerBridgeURL, sendContinue }, response, controller.signal);
+      } else {
+        if (sendContinue && !response.destroyed) response.writeContinue();
+        let body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
+        validateRunRequestBody(body, allowedBridgeHosts);
+        execution = execute({ body }, response, controller.signal);
+        body = null;
+      }
       cleanups.add(execution);
       try { await execution; } finally { cleanups.delete(execution); }
     } catch (error) {
@@ -616,8 +739,8 @@ export async function createAgentServer(options = {}) {
   });
   // Reading an admitted body has its own deadline; queued bodies remain paused.
   server.requestTimeout = 0;
-  server.headersTimeout = 10000;
-  server.keepAliveTimeout = 5000;
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
   server.maxConnections = 1200;
   server.timeout = 0;
 
@@ -630,7 +753,7 @@ export async function createAgentServer(options = {}) {
       const rawDrainSeconds = process.env.YINGCE_AGENT_DRAIN_TIMEOUT_SECONDS;
       const drainWindowMs = options.drainTimeoutMs ?? (
         rawDrainSeconds !== undefined && rawDrainSeconds !== ""
-          ? positiveInt(rawDrainSeconds, 15, 300) * 1000
+          ? positiveInt(rawDrainSeconds, 15, 600) * 1000
           : Math.min(Math.max(killGrace * 2, 100), 5000)
       );
       await Promise.race([

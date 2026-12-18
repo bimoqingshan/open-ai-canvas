@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ type Host interface {
 	DecryptSecret(value string) (string, error)
 	OpenResourceRange(userID string, resource *model.Resource, rangeHeader string) (*assets.ResourceStream, error)
 	PrepareResourceDelivery(userID string, resource *model.Resource, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error)
+	PrepareResourceDeliveryContext(ctx context.Context, userID string, resource *model.Resource, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error)
 	WithStorageLock(userID string, fn func() error) error
 	StructuredQuota(userID, kind string, creating bool, deltaBytes int64) error
 	CanvasQuotaCheck(userID string) (func(*repository.Repository, bool, int64) error, func(countDelta, bytesDelta int64), error)
@@ -34,6 +36,9 @@ func (nopHost) OpenResourceRange(string, *model.Resource, string) (*assets.Resou
 	return nil, nil
 }
 func (nopHost) PrepareResourceDelivery(string, *model.Resource, assets.AccessOptions, string) (*assets.ResourceDelivery, error) {
+	return nil, nil
+}
+func (nopHost) PrepareResourceDeliveryContext(context.Context, string, *model.Resource, assets.AccessOptions, string) (*assets.ResourceDelivery, error) {
 	return nil, nil
 }
 func (nopHost) WithStorageLock(_ string, fn func() error) error {

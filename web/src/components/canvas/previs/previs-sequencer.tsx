@@ -82,6 +82,20 @@ export function PrevisSequencer({
     const [timelineScale, setTimelineScale] = useState(1);
     const [selectedKey, setSelectedKey] = useState<TrackKey | null>(null);
     const [selectedClip, setSelectedClip] = useState<ClipTarget | null>(null);
+    const resizeCleanupRef = useRef<(() => void) | null>(null);
+    const onHeightChangeRef = useRef(onHeightChange);
+    onHeightChangeRef.current = onHeightChange;
+
+    useEffect(
+        () => () => {
+            resizeCleanupRef.current?.();
+        },
+        [],
+    );
+
+    useEffect(() => {
+        if (!visible) resizeCleanupRef.current?.();
+    }, [visible]);
     const duration = Math.max(0.5, shot.duration);
     const fps = shot.fps || 24;
     const rootRef = useRef<HTMLDivElement>(null);
@@ -115,16 +129,41 @@ export function PrevisSequencer({
     };
 
     const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0) return;
         event.preventDefault();
+        resizeCleanupRef.current?.();
+        const pointerId = event.pointerId;
         const startY = event.clientY;
         const startHeight = height;
-        const move = (moveEvent: PointerEvent) => onHeightChange(startHeight + startY - moveEvent.clientY);
+        const controller = new AbortController();
         const stop = () => {
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", stop);
+            controller.abort();
+            if (resizeCleanupRef.current === stop) resizeCleanupRef.current = null;
         };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", stop, { once: true });
+        resizeCleanupRef.current = stop;
+        window.addEventListener(
+            "pointermove",
+            (moveEvent) => {
+                if (moveEvent.pointerId !== pointerId) return;
+                onHeightChangeRef.current(startHeight + startY - moveEvent.clientY);
+            },
+            { signal: controller.signal },
+        );
+        window.addEventListener(
+            "pointerup",
+            (upEvent) => {
+                if (upEvent.pointerId === pointerId) stop();
+            },
+            { signal: controller.signal },
+        );
+        window.addEventListener(
+            "pointercancel",
+            (cancelEvent) => {
+                if (cancelEvent.pointerId === pointerId) stop();
+            },
+            { signal: controller.signal },
+        );
+        window.addEventListener("blur", stop, { signal: controller.signal });
     };
 
     // 摄影机关键帧只在摄影机行提供删除入口；Camera Cut 是概览轨，保持只读。

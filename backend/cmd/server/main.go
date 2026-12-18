@@ -135,7 +135,7 @@ func run(ctx context.Context) error {
 		slog.Info("storage migration completed", "tasks", summary.Tasks, "assets", summary.Assets, "projects", summary.Projects, "backup", summary.Backup)
 	}
 	r := gin.New()
-	if err := configureTrustedProxies(r); err != nil {
+	if err := handler.ConfigureTrustedProxies(r); err != nil {
 		return err
 	}
 	// 访问日志：成功的查询类请求只在 debug 级别输出，避免轮询和列表查询把日志打爆。
@@ -466,7 +466,7 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		return false, false
 	}
 	requestHost := c.Request.Host
-	trustedProxy := isTrustedForwardedPeer(c)
+	trustedProxy := handler.IsTrustedForwardedPeer(c)
 	if trustedProxy {
 		if forwardedHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); forwardedHost != "" {
 			requestHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
@@ -474,8 +474,7 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 	}
 	if strings.EqualFold(parsed.Host, strings.TrimSpace(requestHost)) {
 		// 若当前请求通过 HTTPS 或可信反代声明为 HTTPS，则拒绝降级的明文 http 同域来源。
-		isHTTPS := c.Request.TLS != nil || (trustedProxy && strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https"))
-		if isHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
+		if handler.RequestIsHTTPS(c) && !strings.EqualFold(parsed.Scheme, "https") {
 			return false, false
 		}
 		return true, true
@@ -498,115 +497,4 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		return true, true
 	}
 	return false, false
-}
-
-type trustedProxyRules struct {
-	raw      string
-	disabled bool
-	nets     []*net.IPNet
-	ips      []net.IP
-}
-
-var (
-	trustedProxyCacheMu sync.RWMutex
-	trustedProxyCache   trustedProxyRules
-	trustedProxyInit    bool
-)
-
-func parseTrustedProxyRules(raw string) trustedProxyRules {
-	rules := trustedProxyRules{raw: raw}
-	if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
-		rules.disabled = true
-		return rules
-	}
-	var cidrs []string
-	if raw == "" {
-		cidrs = []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
-	} else {
-		for _, part := range strings.Split(raw, ",") {
-			if value := strings.TrimSpace(part); value != "" {
-				cidrs = append(cidrs, value)
-			}
-		}
-	}
-	for _, entry := range cidrs {
-		if _, network, err := net.ParseCIDR(entry); err == nil {
-			rules.nets = append(rules.nets, network)
-			continue
-		}
-		if single := net.ParseIP(entry); single != nil {
-			rules.ips = append(rules.ips, single)
-		}
-	}
-	return rules
-}
-
-func currentTrustedProxyRules() trustedProxyRules {
-	raw := strings.TrimSpace(os.Getenv("CANVAS_TRUSTED_PROXIES"))
-	trustedProxyCacheMu.RLock()
-	if trustedProxyInit && trustedProxyCache.raw == raw {
-		cached := trustedProxyCache
-		trustedProxyCacheMu.RUnlock()
-		return cached
-	}
-	trustedProxyCacheMu.RUnlock()
-
-	parsed := parseTrustedProxyRules(raw)
-	trustedProxyCacheMu.Lock()
-	trustedProxyCache = parsed
-	trustedProxyInit = true
-	trustedProxyCacheMu.Unlock()
-	return parsed
-}
-
-func isTrustedForwardedPeer(c *gin.Context) bool {
-	if c == nil || c.Request == nil {
-		return false
-	}
-	remoteHost := strings.TrimSpace(c.Request.RemoteAddr)
-	if host, _, err := net.SplitHostPort(remoteHost); err == nil {
-		remoteHost = host
-	}
-	ip := net.ParseIP(strings.TrimSpace(remoteHost))
-	if ip == nil {
-		return false
-	}
-	rules := currentTrustedProxyRules()
-	if rules.disabled {
-		return false
-	}
-	for _, network := range rules.nets {
-		if network.Contains(ip) {
-			return true
-		}
-	}
-	for _, single := range rules.ips {
-		if single.Equal(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-func configureTrustedProxies(r *gin.Engine) error {
-	raw := strings.TrimSpace(os.Getenv("CANVAS_TRUSTED_PROXIES"))
-	if raw == "" {
-		return r.SetTrustedProxies([]string{
-			"127.0.0.1/32",
-			"::1/128",
-			"10.0.0.0/8",
-			"172.16.0.0/12",
-			"192.168.0.0/16",
-		})
-	}
-	if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
-		return r.SetTrustedProxies(nil)
-	}
-	var proxies []string
-	for _, part := range strings.Split(raw, ",") {
-		if value := strings.TrimSpace(part); value != "" {
-			proxies = append(proxies, value)
-		}
-	}
-	return r.SetTrustedProxies(proxies)
 }

@@ -334,7 +334,7 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			return nil, "", err
 		}
 		responseLimit = megabytes(policy.Resource.GeneratedFileMB)
-		if !cacheManagementRequest {
+		if !cacheManagementRequest && coordinator != nil {
 			open, err := coordinator.CircuitOpen(req.Context(), channelID)
 			if err != nil {
 				err = fmt.Errorf("读取渠道熔断状态失败：%w", err)
@@ -485,7 +485,7 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 			return "", 0, "", err
 		}
 		responseLimit = megabytes(policy.Resource.GeneratedFileMB)
-		if !cacheManagementRequest {
+		if !cacheManagementRequest && coordinator != nil {
 			open, err := coordinator.CircuitOpen(req.Context(), channelID)
 			if err != nil {
 				err = fmt.Errorf("读取渠道熔断状态失败：%w", err)

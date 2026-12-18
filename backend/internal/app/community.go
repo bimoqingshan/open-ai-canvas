@@ -615,6 +615,13 @@ func (s *Service) MyCommunityWorks(actor *model.User) ([]MyCommunityWork, error)
 }
 
 func (s *Service) PreparePublicCommunityMedia(workID, kind, rangeHeader string, options ResourceAccessOptions) (*ResourceDelivery, error) {
+	return s.PreparePublicCommunityMediaContext(context.Background(), workID, kind, rangeHeader, options)
+}
+
+func (s *Service) PreparePublicCommunityMediaContext(ctx context.Context, workID, kind, rangeHeader string, options ResourceAccessOptions) (*ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	work, err := s.repo.CommunityWork(strings.TrimSpace(workID))
 	if err != nil || work.Status != model.CommunityWorkApproved {
 		return nil, NotFound("社区作品不存在")
@@ -628,7 +635,7 @@ func (s *Service) PreparePublicCommunityMedia(workID, kind, rangeHeader string, 
 	default:
 		return nil, NotFound("社区作品资源不存在")
 	}
-	return s.PrepareResourceDelivery(work.UserID, resourceID, options, rangeHeader)
+	return s.PrepareResourceDeliveryContext(ctx, work.UserID, resourceID, options, rangeHeader)
 }
 
 func (s *Service) PublicCommunityCreatorAvatar(workID string) ([]byte, error) {
@@ -660,6 +667,13 @@ func (s *Service) PublicCommunityCreatorAvatar(workID string) ([]byte, error) {
 }
 
 func (s *Service) PrepareAdminCommunityMedia(actor *model.User, workID, kind, rangeHeader string, options ResourceAccessOptions) (*ResourceDelivery, error) {
+	return s.PrepareAdminCommunityMediaContext(context.Background(), actor, workID, kind, rangeHeader, options)
+}
+
+func (s *Service) PrepareAdminCommunityMediaContext(ctx context.Context, actor *model.User, workID, kind, rangeHeader string, options ResourceAccessOptions) (*ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -676,7 +690,7 @@ func (s *Service) PrepareAdminCommunityMedia(actor *model.User, workID, kind, ra
 	default:
 		return nil, NotFound("社区作品资源不存在")
 	}
-	return s.PrepareResourceDeliveryAsAdmin(actor, resourceID, options, rangeHeader)
+	return s.PrepareResourceDeliveryAsAdminContext(ctx, actor, resourceID, options, rangeHeader)
 }
 
 func (s *Service) AdminCommunityWorkPage(actor *model.User, status, categoryID, keyword string, page, limit int) (*AdminCommunityWorkPage, error) {
@@ -814,6 +828,13 @@ func (s *Service) SaveCreatorChallenge(actor *model.User, req CreatorChallengeRe
 }
 
 func (s *Service) PreparePublicCreatorChallengePoster(challengeID, rangeHeader string, options ResourceAccessOptions) (*ResourceDelivery, error) {
+	return s.PreparePublicCreatorChallengePosterContext(context.Background(), challengeID, rangeHeader, options)
+}
+
+func (s *Service) PreparePublicCreatorChallengePosterContext(ctx context.Context, challengeID, rangeHeader string, options ResourceAccessOptions) (*ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	challenge, err := s.repo.CreatorChallenge(strings.TrimSpace(challengeID))
 	if err != nil {
 		return nil, NotFound("活动不存在")
@@ -826,7 +847,7 @@ func (s *Service) PreparePublicCreatorChallengePoster(challengeID, rangeHeader s
 		return nil, NotFound("活动主视觉不存在")
 	}
 	options = ResourceAccessOptions{Purpose: "display", Variant: options.Variant}
-	return s.prepareResourceDelivery(resource.UserID, resource, options, rangeHeader)
+	return s.prepareResourceDeliveryContext(ctx, resource.UserID, resource, options, rangeHeader)
 }
 
 func (s *Service) AdminCreatorChallengeList(actor *model.User) ([]CreatorChallengeView, error) {

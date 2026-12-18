@@ -229,12 +229,19 @@ type GenerationTaskListDependencies = {
 };
 
 const defaultGenerationTaskListDependencies: GenerationTaskListDependencies = {
-    listBackendPage: async (page, signal) => ({
-        tasks: await http.get<GenerationTask[]>("/tasks", {
-            params: { pageSize: Math.min(page.limit, 100), projectId: page.projectId, activeOnly: page.activeOnly || undefined },
+    listBackendPage: async (page, signal) => {
+        const raw = await http.get<GenerationTask[] | GenerationTaskPage<GenerationTask>>("/tasks", {
+            params: {
+                pageSize: Math.min(page.limit, 100),
+                projectId: page.projectId,
+                activeOnly: page.activeOnly || undefined,
+                cursor: page.cursor || undefined,
+                paginated: true,
+            },
             signal,
-        }),
-    }),
+        });
+        return Array.isArray(raw) ? { tasks: raw } : { tasks: raw.tasks ?? [], nextCursor: raw.nextCursor };
+    },
 };
 
 export async function listGenerationTasks(limit = 30, options?: { projectId?: string; activeOnly?: boolean }, dependencies: GenerationTaskListDependencies = defaultGenerationTaskListDependencies, signal?: AbortSignal) {
@@ -271,12 +278,21 @@ export async function listGenerationTasks(limit = 30, options?: { projectId?: st
 async function collectGenerationTaskPages<T>(readPage: (request: GenerationTaskPageRequest, signal?: AbortSignal) => Promise<GenerationTaskPage<T>>, baseRequest: GenerationTaskPageRequest, limit: number, signal?: AbortSignal) {
     const items: T[] = [];
     const seenCursors = new Set<string>();
+    const seenIds = new Set<string>();
     let cursor: string | undefined;
     do {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const response = await readPage({ ...baseRequest, ...(cursor ? { cursor } : {}) }, signal);
+        const pageLimit = Math.min(baseRequest.limit, limit - items.length);
+        const response = await readPage({ ...baseRequest, limit: pageLimit, ...(cursor ? { cursor } : {}) }, signal);
         const page = Array.isArray(response) ? { tasks: response as T[] } : response;
-        items.push(...page.tasks);
+        for (const item of page.tasks) {
+            const id = typeof (item as { id?: unknown })?.id === "string" ? (item as { id: string }).id : "";
+            if (id) {
+                if (seenIds.has(id)) continue;
+                seenIds.add(id);
+            }
+            items.push(item);
+        }
         if (!page.nextCursor || seenCursors.has(page.nextCursor)) break;
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;

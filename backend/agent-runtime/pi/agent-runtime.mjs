@@ -133,7 +133,14 @@ async function run() {
   if (!request.bridgeURL || !request.bridgeToken || !request.model?.id) {
     throw new Error("Agent runtime is missing its bridge, session, or model configuration");
   }
-  validateBridgeURL(request.bridgeURL);
+  const parsedBridgeURL = validateBridgeURL(request.bridgeURL);
+  const expectedBridgeURL = process.env.YINGCE_AGENT_BRIDGE_URL;
+  if (expectedBridgeURL) {
+    const parsedExpectedBridgeURL = validateBridgeURL(expectedBridgeURL);
+    if (parsedBridgeURL.href !== parsedExpectedBridgeURL.href) {
+      throw new Error("Agent runtime bridgeURL does not match X-Yingce-Bridge-URL header");
+    }
+  }
   const runAbortController = new AbortController();
 
   // 父进程拥有目录生命周期，SIGKILL/OOM 后也能回收。路径只来自受控环境，

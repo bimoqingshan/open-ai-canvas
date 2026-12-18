@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -193,6 +194,13 @@ func (s *Service) CreateCanvasTransferExport(userID string, req CanvasTransferEx
 }
 
 func (s *Service) WriteCanvasTransferExport(userID, id string, writer io.Writer, teamID ...string) error {
+	return s.WriteCanvasTransferExportContext(context.Background(), userID, id, writer, teamID...)
+}
+
+func (s *Service) WriteCanvasTransferExportContext(ctx context.Context, userID, id string, writer io.Writer, teamID ...string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	scope, err := s.canvasTransferScope(userID, teamID)
 	if err != nil {
 		return err
@@ -216,14 +224,14 @@ func (s *Service) WriteCanvasTransferExport(userID, id string, writer io.Writer,
 	if json.Unmarshal([]byte(record.SnapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(record.ResourcesJSON), &resources) != nil {
 		return fmt.Errorf("导出快照损坏")
 	}
-	return canvastransfer.WritePortable(writer, snapshot, func(file canvastransfer.File) (io.ReadCloser, error) {
+	return canvastransfer.WritePortableContext(ctx, writer, snapshot, func(file canvastransfer.File) (io.ReadCloser, error) {
 		stored, ok := resources[file.ID]
 		if !ok {
 			return nil, NotFound("导出文件不存在")
 		}
 		resource := stored.Resource
 		resource.StorageSettingID = stored.StorageSettingID
-		stream, err := s.openResourceRange(userID, &resource, "")
+		stream, err := s.openResourceRangeContext(ctx, userID, &resource, "")
 		if err != nil {
 			return nil, err
 		}

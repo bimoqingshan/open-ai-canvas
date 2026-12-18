@@ -51,11 +51,30 @@ func (r *Repository) CanvasSnapshot(userID, canvasID, id string) (*model.CanvasS
 	return &item, err
 }
 
+type SaveCanvasSnapshotOptions struct {
+	SkipCanonicalize bool
+	KnownBefore      *model.CanvasProject
+	BuildSnapshot    func(before *model.CanvasProject) (*model.CanvasSnapshot, []string, error)
+}
+
 // The successful CAS takes the canvas row lock before inspecting the history.
 // Snapshot creation, reference protection and retention commit with the content.
 func (r *Repository) SaveCanvasWithSnapshot(project *model.CanvasProject, snapshot *model.CanvasSnapshot, resourceIDs, currentResourceIDs []string, cutoff time.Time, limit int, force bool) error {
+	return r.SaveCanvasWithSnapshotWithOptions(project, snapshot, resourceIDs, currentResourceIDs, cutoff, limit, force, SaveCanvasSnapshotOptions{})
+}
+
+func (r *Repository) SaveCanvasWithSnapshotWithOptions(project *model.CanvasProject, snapshot *model.CanvasSnapshot, resourceIDs, currentResourceIDs []string, cutoff time.Time, limit int, force bool, opts SaveCanvasSnapshotOptions) error {
 	next := *project
-	if snapshot != nil {
+	if !opts.SkipCanonicalize {
+		canonical, changed, err := canvasdoc.Canonicalize([]byte(next.PayloadJSON))
+		if err != nil {
+			return err
+		}
+		if changed {
+			next.PayloadJSON = string(canonical)
+		}
+	}
+	if snapshot != nil && !opts.SkipCanonicalize {
 		canonical, changed, err := canvasdoc.Canonicalize([]byte(snapshot.PayloadJSON))
 		if err != nil {
 			return err
@@ -68,50 +87,102 @@ func (r *Repository) SaveCanvasWithSnapshot(project *model.CanvasProject, snapsh
 	}
 	err := r.Transaction(func(repo *Repository) error {
 		tx := repo.db
-		retained := make(map[string]bool)
-		candidates := append(slices.Clone(currentResourceIDs), resourceIDs...)
-		owned, err := repo.ResourcesForUserIDs(project.UserID, candidates)
-		if err != nil {
-			return err
-		}
-		ownedIDs := make(map[string]bool, len(owned))
-		for _, resource := range owned {
-			ownedIDs[resource.ID] = true
-		}
-		nonOwned := make([]string, 0, len(candidates))
-		seenNonOwned := make(map[string]struct{}, len(candidates))
-		for _, id := range candidates {
-			if ownedIDs[id] {
-				continue
-			}
-			if _, dup := seenNonOwned[id]; dup {
-				continue
-			}
-			seenNonOwned[id] = struct{}{}
-			nonOwned = append(nonOwned, id)
-		}
-		if len(nonOwned) > 0 {
-			batchRetained, err := repo.RetainedCanvasOfficialResourceIDs(project.UserID, project.ID, nonOwned)
-			if err != nil {
+		var before *model.CanvasProject
+		if next.Revision > 0 {
+			if err := repo.LockCanvasMutation(next.UserID, next.ID); err != nil {
 				return err
 			}
-			for id, ok := range batchRetained {
-				if ok {
-					retained[id] = true
+			before = opts.KnownBefore
+			if before == nil {
+				var err error
+				before, err = repo.CanvasProjectForUser(next.UserID, next.ID)
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrCanvasRevisionConflict
+				}
+				if err != nil {
+					return err
 				}
 			}
-		}
-		if err := repo.UpsertCanvasProject(&next); err != nil {
-			return err
 		}
 		capture := false
 		if snapshot != nil {
 			var last model.CanvasSnapshot
-			err := tx.Select("id", "revision", "created_at").Where("canvas_id = ?", project.ID).Order("revision DESC").First(&last).Error
+			err := tx.Select("id", "revision", "created_at").Where("canvas_id = ?", next.ID).Order("revision DESC").First(&last).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 			capture = err != nil || (last.Revision != snapshot.Revision && (force || !last.CreatedAt.After(cutoff)))
+		} else if opts.BuildSnapshot != nil && before != nil {
+			var last model.CanvasSnapshot
+			err := tx.Select("id", "revision", "created_at").Where("canvas_id = ?", next.ID).Order("revision DESC").First(&last).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err != nil || (last.Revision != before.Revision && (force || !last.CreatedAt.After(cutoff))) {
+				built, builtResourceIDs, buildErr := opts.BuildSnapshot(before)
+				if buildErr != nil {
+					return buildErr
+				}
+				if built != nil {
+					if !opts.SkipCanonicalize {
+						canonical, changed, canErr := canvasdoc.Canonicalize([]byte(built.PayloadJSON))
+						if canErr != nil {
+							return canErr
+						}
+						if changed {
+							built.PayloadJSON, built.PayloadBytes = string(canonical), len(canonical)
+						}
+					}
+					snapshot = built
+					resourceIDs = builtResourceIDs
+					capture = true
+				}
+			}
+		}
+		candidates := slices.Clone(currentResourceIDs)
+		if capture {
+			candidates = append(candidates, resourceIDs...)
+		}
+		retained := make(map[string]bool)
+		if len(candidates) > 0 {
+			owned, err := repo.ResourcesForUserIDs(next.UserID, candidates)
+			if err != nil {
+				return err
+			}
+			ownedIDs := make(map[string]bool, len(owned))
+			for _, resource := range owned {
+				ownedIDs[resource.ID] = true
+			}
+			nonOwned := make([]string, 0, len(candidates))
+			seenNonOwned := make(map[string]struct{}, len(candidates))
+			for _, id := range candidates {
+				if ownedIDs[id] {
+					continue
+				}
+				if _, dup := seenNonOwned[id]; dup {
+					continue
+				}
+				seenNonOwned[id] = struct{}{}
+				nonOwned = append(nonOwned, id)
+			}
+			if len(nonOwned) > 0 && before != nil {
+				batchRetained, err := repo.RetainedCanvasOfficialResourceIDsFromPayload(before.PayloadJSON, nonOwned)
+				if err != nil {
+					return err
+				}
+				for id, ok := range batchRetained {
+					if ok {
+						retained[id] = true
+					}
+				}
+			}
+		}
+		if err := repo.UpsertCanvasProjectWithOptions(&next, UpsertCanvasProjectOptions{
+			SkipCanonicalize: true,
+			KnownBefore:      before,
+			SkipLock:         next.Revision > 0,
+		}); err != nil {
+			return err
 		}
 		requiredIDs := append([]string{}, currentResourceIDs...)
 		if capture {
@@ -123,7 +194,7 @@ func (r *Repository) SaveCanvasWithSnapshot(project *model.CanvasProject, snapsh
 			var resources []model.Resource
 			query := tx.Select("id").Where("id IN ? AND user_id = ? AND status = ?", requiredIDs, project.UserID, model.ResourceStatusReady).Order("id")
 			if r.Dialect() == "postgres" {
-				query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+				query = query.Clauses(clause.Locking{Strength: "SHARE"})
 			}
 			if err := query.Find(&resources).Error; err != nil {
 				return err

@@ -998,9 +998,17 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		total := int64(0)
 		for i := 0; i < session.ChunkCount; i++ {
-			part, openErr := os.Open(session.chunkPath(i))
+			if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+				_ = merged.Close()
+				dropChunkSession(id)
+				failService(c, ctxErr)
+				return
+			}
+			chunkPath := session.chunkPath(i)
+			part, openErr := os.Open(chunkPath)
 			if openErr != nil {
 				_ = merged.Close()
+				dropChunkSession(id)
 				failService(c, openErr)
 				return
 			}
@@ -1008,12 +1016,15 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			_ = part.Close()
 			if copyErr != nil {
 				_ = merged.Close()
+				dropChunkSession(id)
 				failService(c, copyErr)
 				return
 			}
+			_ = os.Remove(chunkPath)
 			total += n
 		}
 		if closeErr := merged.Close(); closeErr != nil {
+			dropChunkSession(id)
 			failService(c, closeErr)
 			return
 		}
@@ -1024,11 +1035,12 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		fh, err := os.Open(mergedPath)
 		if err != nil {
+			dropChunkSession(id)
 			failService(c, err)
 			return
 		}
 		defer fh.Close()
-		resource, svcErr := svc.UploadReservedResourceFileWithPurpose(ownerKey, session.ID, session.Purpose, session.FileName, session.Size, session.Kind, session.Width, session.Height, session.DurationMs, fh, session.IdempotencyKey)
+		resource, svcErr := svc.UploadReservedResourceFileWithPurposeContext(c.Request.Context(), ownerKey, session.ID, session.Purpose, session.FileName, session.Size, session.Kind, session.Width, session.Height, session.DurationMs, fh, session.IdempotencyKey)
 		// 无论成败都结束会话：失败时前端会整传重试，不需要保留残片。
 		dropChunkSession(id)
 		if svcErr != nil {

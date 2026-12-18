@@ -1,5 +1,6 @@
 import { GENERATION_PHASE_STEPS } from "@/lib/generation-task-display";
 import { progressFillStyle } from "@/lib/progress-fill";
+import "./generation-phase-steps.css";
 
 /**
  * 排队 → 生成 → 保存 三段进度。画布节点与首页创作卡片共用；颜色由外层容器通过

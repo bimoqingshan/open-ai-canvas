@@ -4,6 +4,7 @@ import { ChevronDown, Grid3x3, Ratio } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
+import "@/components/ui/aceternity/floating-dock.css";
 import { getNineGridMenuItems } from "./canvas-image-toolbar-tools";
 import { TOOL_ICON_MAP } from "./canvas-mention-chips";
 import { CanvasToolMenuOption, CanvasToolMenuSurface } from "./canvas-tool-menu";

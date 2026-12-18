@@ -13,6 +13,11 @@ FROM --platform=$BUILDPLATFORM oven/bun:1.3.9 AS web-build
 WORKDIR /app/web
 COPY web/package.json web/bun.lock ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --cache-dir=/root/.bun/install/cache
+COPY web/inspiration-content.lock.json ./
+COPY web/bootstrap ./bootstrap
+COPY web/scripts/inspiration-content.mjs ./scripts/inspiration-content.mjs
+RUN bun scripts/inspiration-content.mjs prepare --package /opt/canvas-inspiration-content/inspiration-content-v1.zip \
+    && cd /opt/canvas-inspiration-content && sha256sum inspiration-content-v1.zip > SHA256SUMS
 COPY VERSION /app/VERSION
 COPY CHANGELOG.md /app/CHANGELOG.md
 COPY README.md /app/README.md
@@ -26,14 +31,13 @@ ARG VITE_TLDRAW_LICENSE_KEY
 ARG BUILD_VERSION
 ARG BUILD_COMMIT=unknown
 ARG BUILD_TIME=unknown
-ENV VITE_TLDRAW_LICENSE_KEY=${VITE_TLDRAW_LICENSE_KEY}
-ENV CANVAS_BUILD_VERSION=${BUILD_VERSION}
-ENV CANVAS_BUILD_COMMIT=${BUILD_COMMIT}
-ENV CANVAS_BUILD_TIME=${BUILD_TIME}
 # 生产镜像只构建云端工作台前端；Agent Runtime 在后端 Worker 中运行。
-RUN CANVAS_PACKAGED_INSPIRATIONS=1 bun --bun ./node_modules/vite/bin/vite.js build
-RUN bun scripts/inspiration-content.mjs prepare --package /opt/canvas-inspiration-content/inspiration-content-v1.zip \
-    && cd /opt/canvas-inspiration-content && sha256sum inspiration-content-v1.zip > SHA256SUMS
+RUN CANVAS_PACKAGED_INSPIRATIONS=1 \
+    VITE_TLDRAW_LICENSE_KEY="${VITE_TLDRAW_LICENSE_KEY}" \
+    CANVAS_BUILD_VERSION="${BUILD_VERSION}" \
+    CANVAS_BUILD_COMMIT="${BUILD_COMMIT}" \
+    CANVAS_BUILD_TIME="${BUILD_TIME}" \
+    bun --bun ./node_modules/vite/bin/vite.js build
 
 # 运行镜像：nginx 托管静态前端，并在 Compose 中把 /api 转发到后端服务。
 FROM nginx:1.27-alpine

@@ -1,0 +1,158 @@
+@layer utilities {
+    .aceternity-floating-dock {
+        isolation: isolate;
+        transform-origin: bottom center;
+        box-shadow:
+            0 1px 2px color-mix(in srgb, rgba(15, 23, 42, 0.18) 50%, transparent),
+            0 24px 72px rgba(15, 23, 42, 0.18);
+    }
+
+    .aceternity-dock-command {
+        border-color: transparent;
+        background: transparent;
+        color: inherit;
+        box-shadow: none;
+        transition:
+            background-color var(--motion-instant) ease-out,
+            color var(--motion-instant) ease-out;
+    }
+
+    .aceternity-dock-command > span:first-child svg {
+        width: 100%;
+        height: 100%;
+        stroke-width: 1.8;
+    }
+
+    .aceternity-dock-command:hover:not(:disabled) {
+        background: var(--dock-command-hover);
+    }
+
+    .aceternity-dock-command.is-active {
+        background: var(--dock-command-active);
+        color: var(--dock-command-active-text);
+    }
+
+    .aceternity-dock-command.is-active > span:first-child,
+    .aceternity-dock-command.is-active > span:first-child svg {
+        color: var(--dock-command-active-text);
+        stroke: currentColor;
+        opacity: 1;
+    }
+
+    .aceternity-dock-command.is-danger {
+        color: var(--dock-command-danger);
+    }
+
+    .aceternity-dock-danger-group {
+        background: transparent;
+    }
+
+    .aceternity-dock-command:focus-visible {
+        box-shadow:
+            0 0 0 2px var(--dock-command-bg),
+            0 0 0 4px var(--dock-command-active);
+    }
+
+    .aceternity-dock-command:disabled {
+        cursor: not-allowed;
+        opacity: 0.3;
+        box-shadow: none;
+    }
+
+    .aceternity-dock-command-badge {
+        background: var(--dock-command-active);
+        color: var(--dock-command-active-text);
+    }
+
+    .aceternity-dock-separator {
+        background: color-mix(in srgb, currentColor 13%, transparent);
+    }
+
+    .canvas-node-toolbar-dock .aceternity-dock-command:not(.is-active):not(.is-danger) {
+        color: color-mix(in srgb, currentColor 84%, transparent);
+    }
+
+    .canvas-node-toolbar-dock .aceternity-dock-command:not(.is-active):not(.is-danger):is(:hover, [aria-expanded="true"]) {
+        color: inherit;
+    }
+
+    .canvas-node-toolbar-dock .aceternity-dock-command[aria-expanded="true"] {
+        background: var(--dock-command-hover);
+    }
+
+    .aceternity-dock-command:hover .canvas-node-toolbar-chevron {
+        opacity: 0.8;
+    }
+
+    .aceternity-dock-command[aria-expanded="true"] .canvas-node-toolbar-chevron {
+        opacity: 1;
+        transform: rotate(180deg);
+    }
+
+    .aceternity-dock-switch {
+        background: var(--dock-switch-track);
+    }
+
+    .aceternity-dock-switch-thumb {
+        background: var(--dock-switch-thumb);
+        box-shadow: var(--dock-switch-thumb-shadow, none);
+    }
+
+    .aceternity-dock-switch-option {
+        color: inherit;
+        opacity: 0.62;
+        background: transparent;
+        transition:
+            opacity var(--motion-instant) ease-out,
+            color var(--motion-instant) ease-out;
+    }
+
+    .aceternity-dock-switch-option:hover:not([aria-checked="true"]) {
+        opacity: 0.9;
+    }
+
+    .aceternity-dock-switch-option[aria-checked="true"] {
+        color: var(--dock-switch-thumb-text);
+        opacity: 1;
+    }
+
+    .aceternity-dock-switch.is-labeled .aceternity-dock-switch-option {
+        min-width: 0;
+    }
+
+    .aceternity-dock-switch-option > span svg {
+        width: 100%;
+        height: 100%;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8px;
+    }
+
+    .aceternity-dock-switch-option:focus-visible {
+        box-shadow: 0 0 0 2px var(--dock-command-active);
+    }
+
+    .aceternity-dock-tooltip {
+        border-color: var(--dock-tooltip-border);
+        background: var(--dock-tooltip-bg);
+        color: inherit;
+    }
+
+    .aceternity-floating-panel {
+        transform-origin: bottom center;
+        box-shadow: var(--elevation-overlay);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .aceternity-dock-command,
+        .aceternity-floating-panel {
+            transform: none !important;
+            transition-duration: 0.01ms !important;
+        }
+    }
+
+    html[data-theme-switching="true"] :where(.canvas-node-shell, .aceternity-comet-card, .aceternity-floating-panel, .canvas-connection-comet, .canvas-connection-draft) {
+        animation: none !important;
+        transition: none !important;
+    }
+}

@@ -283,25 +283,43 @@ func (r *Repository) CanvasProjectForUser(userID string, id string) (*model.Canv
 	return &project, nil
 }
 
+type UpsertCanvasProjectOptions struct {
+	SkipCanonicalize bool
+	KnownBefore      *model.CanvasProject
+	SkipLock         bool
+}
+
 func (r *Repository) UpsertCanvasProject(project *model.CanvasProject) error {
-	canonical, changed, err := canvasdoc.Canonicalize([]byte(project.PayloadJSON))
-	if err != nil {
-		return err
-	}
-	if changed {
-		project.PayloadJSON = string(canonical)
+	return r.UpsertCanvasProjectWithOptions(project, UpsertCanvasProjectOptions{})
+}
+
+func (r *Repository) UpsertCanvasProjectWithOptions(project *model.CanvasProject, opts UpsertCanvasProjectOptions) error {
+	if !opts.SkipCanonicalize {
+		canonical, changed, err := canvasdoc.Canonicalize([]byte(project.PayloadJSON))
+		if err != nil {
+			return err
+		}
+		if changed {
+			project.PayloadJSON = string(canonical)
+		}
 	}
 	return r.Transaction(func(tx *Repository) error {
 		if project.Revision > 0 {
-			if err := tx.LockCanvasMutation(project.UserID, project.ID); err != nil {
-				return err
+			if !opts.SkipLock {
+				if err := tx.LockCanvasMutation(project.UserID, project.ID); err != nil {
+					return err
+				}
 			}
-			before, err := tx.CanvasProjectForUser(project.UserID, project.ID)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrCanvasRevisionConflict
-			}
-			if err != nil {
-				return err
+			before := opts.KnownBefore
+			if before == nil {
+				var err error
+				before, err = tx.CanvasProjectForUser(project.UserID, project.ID)
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrCanvasRevisionConflict
+				}
+				if err != nil {
+					return err
+				}
 			}
 			if err := tx.checkCanvasEditLeases(before, project); err != nil {
 				return err
@@ -316,6 +334,9 @@ func (r *Repository) upsertCanvasProject(project *model.CanvasProject) error {
 	if expected < 0 {
 		return ErrCanvasRevisionConflict
 	}
+	nodeCount, previewJSON := model.ComputeCanvasProjectSummary(project.PayloadJSON)
+	project.NodeCount = nodeCount
+	project.PreviewNodesJSON = previewJSON
 	if expected == 0 {
 		created := *project
 		created.Revision = 1
@@ -334,7 +355,7 @@ func (r *Repository) upsertCanvasProject(project *model.CanvasProject) error {
 	// A missing row is a conflict, never an invitation to recreate a deleted canvas.
 	result := r.db.Model(&model.CanvasProject{}).
 		Where("id = ? AND user_id = ? AND revision = ?", project.ID, project.UserID, expected).
-		Updates(map[string]any{"project_id": project.ProjectID, "title": project.Title, "payload_json": project.PayloadJSON, "updated_at": project.UpdatedAt, "revision": expected + 1})
+		Updates(map[string]any{"project_id": project.ProjectID, "title": project.Title, "payload_json": project.PayloadJSON, "node_count": nodeCount, "preview_nodes_json": previewJSON, "updated_at": project.UpdatedAt, "revision": expected + 1})
 	if result.Error != nil {
 		return result.Error
 	}

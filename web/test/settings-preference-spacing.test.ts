@@ -18,7 +18,7 @@ test("settings page drops the page header copy and audio preference blocks", () 
 });
 
 test("wallet tabs and preference blocks keep a visible gap from neighboring surfaces", () => {
-    const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+    const css = readFileSync(resolve(import.meta.dir, "../src/styles/features/settings-page.css"), "utf8");
     const walletCss = readFileSync(resolve(import.meta.dir, "../src/styles/features/workspace-wallet-modal.css"), "utf8");
     // 钱包页面在受限宽度内居中，标签栏与内容区各自管理垂直间距。
     const rule = (source: string, selector: string) => source.split(`${selector} {`)[1]?.split("}")[0] ?? "";

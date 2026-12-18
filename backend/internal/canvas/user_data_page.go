@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"yingce/backend/internal/kernel"
+	"yingce/backend/internal/model"
 )
 
 func (s *Service) UserAssetsByIDs(userID string, ids []string) ([]json.RawMessage, error) {
@@ -75,59 +76,28 @@ func (s *Service) UserCanvasProjectsPage(userID string, page int, pageSize int, 
 	}
 	result := CanvasLibraryPage{Projects: make([]CanvasLibrarySummary, 0, len(projects)), Page: page, PageSize: pageSize, Total: total, HasMore: int64(page)*int64(pageSize) < total}
 	for _, project := range projects {
-		var document struct {
-			Nodes []struct {
-				ID       string  `json:"id"`
-				Type     string  `json:"type"`
-				Title    string  `json:"title"`
-				Width    float64 `json:"width"`
-				Height   float64 `json:"height"`
-				Metadata struct {
-					StorageKey string `json:"storageKey"`
-				} `json:"metadata"`
-			} `json:"nodes"`
-		}
-		if err := json.Unmarshal([]byte(project.PayloadJSON), &document); err != nil {
-			log.Printf("canvas page skip corrupted payload id=%s user=%s: %v", project.ID, userID, err)
-			result.Projects = append(result.Projects, CanvasLibrarySummary{ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: 0, PreviewNodes: []map[string]any{}})
+		if project.PreviewNodesJSON != "" {
+			preview := make([]map[string]any, 0, 4)
+			if err := json.Unmarshal([]byte(project.PreviewNodesJSON), &preview); err != nil {
+				log.Printf("canvas page skip corrupted preview summary id=%s user=%s: %v", project.ID, userID, err)
+				preview = []map[string]any{}
+			}
+			result.Projects = append(result.Projects, CanvasLibrarySummary{
+				ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision,
+				CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: project.NodeCount, PreviewNodes: preview,
+			})
 			continue
 		}
+		nodeCount, previewJSON := model.ComputeCanvasProjectSummary(project.PayloadJSON)
 		preview := make([]map[string]any, 0, 4)
-		for _, node := range document.Nodes {
-			if len(preview) == 4 {
-				break
-			}
-			if node.Type != "image" && node.Type != "video" {
-				continue
-			}
-			item := map[string]any{
-				"position": map[string]int{"x": 0, "y": 0},
-				"id":       truncateCanvasPageLabel(node.ID, 256),
-				"type":     node.Type,
-				"title":    truncateCanvasPageLabel(node.Title, 256),
-			}
-			if node.Width != 0 {
-				item["width"] = node.Width
-			}
-			if node.Height != 0 {
-				item["height"] = node.Height
-			}
-			metadata := map[string]any{}
-			if len(node.Metadata.StorageKey) > 0 && len(node.Metadata.StorageKey) <= 512 {
-				metadata["storageKey"] = node.Metadata.StorageKey
-			}
-			item["metadata"] = metadata
-			preview = append(preview, item)
+		if err := json.Unmarshal([]byte(previewJSON), &preview); err != nil {
+			log.Printf("canvas page skip corrupted payload id=%s user=%s: %v", project.ID, userID, err)
+			preview = []map[string]any{}
 		}
-		result.Projects = append(result.Projects, CanvasLibrarySummary{ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: len(document.Nodes), PreviewNodes: preview})
+		result.Projects = append(result.Projects, CanvasLibrarySummary{
+			ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision,
+			CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: nodeCount, PreviewNodes: preview,
+		})
 	}
 	return result, nil
-}
-
-func truncateCanvasPageLabel(value string, maxRunes int) string {
-	runes := []rune(value)
-	if len(runes) <= maxRunes {
-		return value
-	}
-	return string(runes[:maxRunes])
 }

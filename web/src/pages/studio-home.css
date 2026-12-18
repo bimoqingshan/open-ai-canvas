@@ -857,6 +857,12 @@
     gap: 14px;
 }
 
+.home-inspiration-grid > .community-work-card {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 220px;
+    overflow-clip-margin: 24px;
+}
+
 .home-inspiration-card {
     min-width: 0;
     overflow: hidden;

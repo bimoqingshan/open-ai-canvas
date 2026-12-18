@@ -81,6 +81,16 @@ func (r *Repository) UpdateTopupProduct(id string, build func(existing *model.To
 
 func (r *Repository) CreatePaymentProviderConfig(config *model.PaymentProviderConfig) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		switch tx.Dialector.Name() {
+		case "postgres":
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "payment-provider-config:"+config.ProviderID).Error; err != nil {
+				return err
+			}
+		case "sqlite":
+			if err := tx.Exec("UPDATE payment_provider_configs SET version = version WHERE 1 = 0").Error; err != nil {
+				return err
+			}
+		}
 		var latest struct{ Version int64 }
 		if err := tx.Model(&model.PaymentProviderConfig{}).Select("COALESCE(MAX(version), 0) AS version").Where("provider_id = ?", config.ProviderID).Scan(&latest).Error; err != nil {
 			return err

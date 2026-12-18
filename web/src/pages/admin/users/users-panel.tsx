@@ -57,13 +57,25 @@ export default function UsersPanel({ onUserChanged }: { onUserChanged?: (user: L
     const nextUserId = detailIndex >= 0 && detailIndex < users.length - 1 ? users[detailIndex + 1]?.id : undefined;
 
     useEffect(() => {
-        window.localStorage.setItem(columnStorageKey, JSON.stringify([...visibleColumns]));
+        try {
+            window.localStorage.setItem(columnStorageKey, JSON.stringify([...visibleColumns]));
+        } catch {
+            // ignore storage quota/security errors
+        }
     }, [visibleColumns]);
 
     useEffect(() => {
+        let cancelled = false;
         void listAdminUserGroups()
-            .then((result) => setGroups(result.groups))
-            .catch((error) => message.error(error instanceof Error ? error.message : "读取用户分组失败"));
+            .then((result) => {
+                if (!cancelled) setGroups(result.groups);
+            })
+            .catch((error) => {
+                if (!cancelled) message.error(error instanceof Error ? error.message : "读取用户分组失败");
+            });
+        return () => {
+            cancelled = true;
+        };
     }, [message]);
 
     useEffect(() => {

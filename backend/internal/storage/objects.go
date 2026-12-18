@@ -110,15 +110,22 @@ type ObjectStream struct {
 }
 
 func GetOSSObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	return GetOSSObjectRangeContext(context.Background(), setting, objectKey, rangeHeader)
+}
+
+func GetOSSObjectRangeContext(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	setting = NormalizeSettings(setting)
 	// This compatibility entry point is also used by older callers that only
 	// know CDNBaseURL. The application delivery policy uses GetOriginObjectRange
 	// for an explicit private-proxy fallback, so a missing CDN auth mode never
 	// turns that fallback into an accidental CDN request.
 	if setting.CDNBaseURL != "" && (setting.Delivery.CDNAuthMode == "" || CDNEnabled(setting)) {
-		return getCDNObjectRange(setting, objectKey, rangeHeader)
+		return getCDNObjectRange(ctx, setting, objectKey, rangeHeader)
 	}
-	return GetOriginObjectRange(setting, objectKey, rangeHeader)
+	return GetOriginObjectRangeContext(ctx, setting, objectKey, rangeHeader)
 }
 
 func GetOriginObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
@@ -139,7 +146,10 @@ func GetOriginObjectRangeContext(ctx context.Context, setting Settings, objectKe
 	return getAliyunOSSObjectRange(ctx, setting, objectKey, rangeHeader)
 }
 
-func getCDNObjectRange(setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+func getCDNObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var (
 		urlValue string
 		err      error
@@ -152,7 +162,7 @@ func getCDNObjectRange(setting Settings, objectKey string, rangeHeader string) (
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, urlValue, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlValue, nil)
 	if err != nil {
 		return nil, err
 	}

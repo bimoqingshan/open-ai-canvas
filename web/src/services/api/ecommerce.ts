@@ -270,12 +270,12 @@ export function saveEcommerceProject(project: EcommerceProject, draft: Ecommerce
 export function convertEcommerceProjectRounds(id: string, revision: number) {
     return http.post<{ project: EcommerceProject; conversion: EcommerceRoundConversion }>(`/ecommerce/projects/${encodeURIComponent(id)}/rounds-convert`, { revision });
 }
-export function listEcommerceRounds(id: string, options?: { limit?: number; before?: number }) {
+export function listEcommerceRounds(id: string, options?: { limit?: number; before?: number; signal?: AbortSignal }) {
     const params = new URLSearchParams();
     if (options?.limit) params.set("limit", String(options.limit));
     if (options?.before) params.set("before", String(options.before));
     const query = params.toString();
-    return http.get<EcommerceRoundPage>(`/ecommerce/projects/${encodeURIComponent(id)}/rounds${query ? `?${query}` : ""}`);
+    return http.get<EcommerceRoundPage>(`/ecommerce/projects/${encodeURIComponent(id)}/rounds${query ? `?${query}` : ""}`, options?.signal ? { signal: options.signal } : undefined);
 }
 export function patchEcommerceRoundImage(projectId: string, roundId: string, imageId: string, update: { version: number; image?: EcommercePlanImage; remove?: boolean }) {
     return http.patch<EcommerceRound>(`/ecommerce/projects/${encodeURIComponent(projectId)}/rounds/${encodeURIComponent(roundId)}/images/${encodeURIComponent(imageId)}`, update);

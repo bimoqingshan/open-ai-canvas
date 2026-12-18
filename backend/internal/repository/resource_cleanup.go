@@ -104,11 +104,10 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 	sort.Strings(userIDs)
 	for _, userID := range userIDs {
 		idsForUser := userResourceIDs[userID]
-		patterns := uniqueReferenceDocPatterns(idsForUser, false)
-		if len(patterns) == 0 {
+		if len(idsForUser) == 0 {
 			continue
 		}
-		matched, err := checkUserDocumentDeleteReferences(tx, userID, idsForUser, patterns)
+		matched, err := checkUserDocumentDeleteReferences(tx, userID, idsForUser)
 		if err != nil {
 			return err
 		}
@@ -145,33 +144,31 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 		if !hasTableCached(tx, check.model) {
 			continue
 		}
-		var count int64
-		if err := tx.Model(check.model).Where(check.query, resourceIDs).Count(&count).Error; err != nil {
+		matched, err := hasAnyMatchingRow(tx.Model(check.model).Where(check.query, resourceIDs))
+		if err != nil {
 			return err
 		}
-		if count > 0 {
+		if matched {
 			return stillReferencedErr
 		}
 	}
 	if hasTableCached(tx, &model.WorkbenchTool{}) {
-		var toolCount int64
-		if err := tx.Model(&model.WorkbenchTool{}).
-			Where("(icon_resource_id IN ? OR cover_resource_id IN ?) AND enabled = ?", resourceIDs, resourceIDs, true).
-			Count(&toolCount).Error; err != nil {
+		matched, err := hasAnyMatchingRow(tx.Model(&model.WorkbenchTool{}).
+			Where("(icon_resource_id IN ? OR cover_resource_id IN ?) AND enabled = ?", resourceIDs, resourceIDs, true))
+		if err != nil {
 			return err
 		}
-		if toolCount > 0 {
+		if matched {
 			return stillReferencedErr
 		}
 	}
 	if hasTableCached(tx, &model.CloudAgentResourceLease{}) {
-		var leaseCount int64
-		if err := tx.Model(&model.CloudAgentResourceLease{}).
-			Where("resource_id IN ? AND expires_at > ?", resourceIDs, time.Now()).
-			Count(&leaseCount).Error; err != nil {
+		matched, err := hasAnyMatchingRow(tx.Model(&model.CloudAgentResourceLease{}).
+			Where("resource_id IN ? AND expires_at > ?", resourceIDs, time.Now()))
+		if err != nil {
 			return err
 		}
-		if leaseCount > 0 {
+		if matched {
 			return stillReferencedErr
 		}
 	}
@@ -220,98 +217,76 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 	return nil
 }
 
-func documentMatchesAnyDeleteReference(doc string, resourceIDs []string) bool {
-	if doc == "" {
-		return false
+func hasAnyMatchingRow(query *gorm.DB) (bool, error) {
+	var hit int
+	if err := query.Select("1").Limit(1).Scan(&hit).Error; err != nil {
+		return false, err
 	}
-	for _, id := range resourceIDs {
-		bareStorageKey := "resource:" + id
-		storageKey := bareStorageKey + `"`
-		fileURL := "/api/resources/" + id + "/"
-		teamFileURL := "/workspace/resources/" + id + "/"
-		if doc == bareStorageKey || strings.Contains(doc, storageKey) || strings.Contains(doc, fileURL) || strings.Contains(doc, teamFileURL) {
-			return true
-		}
-	}
-	return false
+	return hit == 1, nil
 }
 
-func checkUserDocumentDeleteReferences(tx *gorm.DB, userID string, resourceIDs []string, patterns []string) (bool, error) {
-	hasMatch := func(docs []string) bool {
-		for _, doc := range docs {
-			if documentMatchesAnyDeleteReference(doc, resourceIDs) {
-				return true
-			}
-		}
-		return false
+func whereDocumentDeleteIDsMatch(dialect, col string, ids []string) (string, []any) {
+	strposExpr := "instr(" + col + ", ?) > 0"
+	if dialect == "postgres" {
+		strposExpr = "strpos(" + col + ", ?) > 0"
 	}
-	var errMatched = errors.New("matched")
-	err := forEachPatternChunk(patterns, func(chunk []string) error {
-		cond, args := whereColumnsLikePatterns([]string{"payload_json"}, chunk)
-		var assetDocs []string
-		if err := tx.Model(&model.Asset{}).Where("user_id = ?", userID).Where(cond, args...).Pluck("payload_json", &assetDocs).Error; err != nil {
-			return err
+	clauses := make([]string, 0, len(ids))
+	args := make([]any, 0, len(ids)*4)
+	perIDClause := "(" + col + " = ? OR " + strposExpr + " OR " + strposExpr + " OR " + strposExpr + ")"
+	for _, id := range ids {
+		bareKey := "resource:" + id
+		clauses = append(clauses, perIDClause)
+		args = append(args, bareKey, bareKey+`"`, "/api/resources/"+id+"/", "/workspace/resources/"+id+"/")
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")", args
+}
+
+func checkUserDocumentDeleteReferences(tx *gorm.DB, userID string, resourceIDs []string) (bool, error) {
+	const chunkSize = 16
+	dialect := tx.Dialector.Name()
+	for start := 0; start < len(resourceIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(resourceIDs) {
+			end = len(resourceIDs)
 		}
-		if hasMatch(assetDocs) {
-			return errMatched
+		chunk := resourceIDs[start:end]
+
+		cond, args := whereDocumentDeleteIDsMatch(dialect, "payload_json", chunk)
+		if matched, err := hasAnyMatchingRow(tx.Model(&model.Asset{}).Where("user_id = ?", userID).Where(cond, args...)); err != nil || matched {
+			return matched, err
 		}
-		var canvasDocs []string
-		if err := tx.Model(&model.CanvasProject{}).Where("user_id = ?", userID).Where(cond, args...).Pluck("payload_json", &canvasDocs).Error; err != nil {
-			return err
-		}
-		if hasMatch(canvasDocs) {
-			return errMatched
+		if matched, err := hasAnyMatchingRow(tx.Model(&model.CanvasProject{}).Where("user_id = ?", userID).Where(cond, args...)); err != nil || matched {
+			return matched, err
 		}
 		if hasTableCached(tx, &model.UserFeedback{}) {
-			fbCond, fbArgs := whereColumnsLikePatterns([]string{"attachments"}, chunk)
-			var fbDocs []string
-			if err := tx.Model(&model.UserFeedback{}).Where("user_id = ? AND attachments <> ? AND attachments <> ?", userID, "", "[]").Where(fbCond, fbArgs...).Pluck("attachments", &fbDocs).Error; err != nil {
-				return err
-			}
-			if hasMatch(fbDocs) {
-				return errMatched
+			fbCond, fbArgs := whereDocumentDeleteIDsMatch(dialect, "attachments", chunk)
+			if matched, err := hasAnyMatchingRow(tx.Model(&model.UserFeedback{}).Where("user_id = ? AND attachments <> ? AND attachments <> ?", userID, "", "[]").Where(fbCond, fbArgs...)); err != nil || matched {
+				return matched, err
 			}
 		}
 		if hasTableCached(tx, &model.EcommerceAgentRun{}) {
-			runCond, runArgs := whereColumnsLikePatterns([]string{"CAST(canvas_json AS TEXT)"}, chunk)
-			var runDocs []string
-			if err := tx.Model(&model.EcommerceAgentRun{}).Where("user_id = ?", userID).Where(runCond, runArgs...).Pluck("CAST(canvas_json AS TEXT)", &runDocs).Error; err != nil {
-				return err
-			}
-			if hasMatch(runDocs) {
-				return errMatched
+			runCond, runArgs := whereDocumentDeleteIDsMatch(dialect, "CAST(canvas_json AS TEXT)", chunk)
+			if matched, err := hasAnyMatchingRow(tx.Model(&model.EcommerceAgentRun{}).Where("user_id = ?", userID).Where(runCond, runArgs...)); err != nil || matched {
+				return matched, err
 			}
 		}
 		if hasTableCached(tx, &model.EcommerceAgentPage{}) && hasTableCached(tx, &model.EcommerceAgentRun{}) {
-			pageCond, pageArgs := whereColumnsLikePatterns([]string{"ecommerce_agent_pages.url"}, chunk)
-			var pageURLs []string
-			if err := tx.Table("ecommerce_agent_pages").
+			pageCond, pageArgs := whereDocumentDeleteIDsMatch(dialect, "ecommerce_agent_pages.url", chunk)
+			if matched, err := hasAnyMatchingRow(tx.Table("ecommerce_agent_pages").
 				Joins("JOIN ecommerce_agent_runs ON ecommerce_agent_runs.id = ecommerce_agent_pages.run_id").
 				Where("ecommerce_agent_runs.user_id = ? AND ecommerce_agent_pages.url <> ?", userID, "").
-				Where(pageCond, pageArgs...).
-				Pluck("ecommerce_agent_pages.url", &pageURLs).Error; err != nil {
-				return err
-			}
-			if hasMatch(pageURLs) {
-				return errMatched
+				Where(pageCond, pageArgs...)); err != nil || matched {
+				return matched, err
 			}
 		}
 		if hasTableCached(tx, &model.EcommerceAgentCanvasVersion{}) {
-			verCond, verArgs := whereColumnsLikePatterns([]string{"CAST(canvas_json AS TEXT)"}, chunk)
-			var verDocs []string
-			if err := tx.Model(&model.EcommerceAgentCanvasVersion{}).Where("user_id = ?", userID).Where(verCond, verArgs...).Pluck("CAST(canvas_json AS TEXT)", &verDocs).Error; err != nil {
-				return err
-			}
-			if hasMatch(verDocs) {
-				return errMatched
+			verCond, verArgs := whereDocumentDeleteIDsMatch(dialect, "CAST(canvas_json AS TEXT)", chunk)
+			if matched, err := hasAnyMatchingRow(tx.Model(&model.EcommerceAgentCanvasVersion{}).Where("user_id = ?", userID).Where(verCond, verArgs...)); err != nil || matched {
+				return matched, err
 			}
 		}
-		return nil
-	})
-	if errors.Is(err, errMatched) {
-		return true, nil
 	}
-	return false, err
+	return false, nil
 }
 
 // affected owners' indexed project_id values whenever drama/project ownership
@@ -379,46 +354,42 @@ func requireNoDramaDeleteResourceReferences(tx *gorm.DB, userIDs []string, resou
 				end := min(start+projectChunkSize, len(projectIDs))
 				chunk := projectIDs[start:end]
 				if hasTableCached(tx, &model.DramaCast{}) {
-					var count int64
-					if err := tx.Model(&model.DramaCast{}).
-						Where("project_id IN ? AND (image_resource_id IN ? OR voice_sample_resource_id IN ?)", chunk, resourceIDs, resourceIDs).
-						Count(&count).Error; err != nil {
+					matched, err := hasAnyMatchingRow(tx.Model(&model.DramaCast{}).
+						Where("project_id IN ? AND (image_resource_id IN ? OR voice_sample_resource_id IN ?)", chunk, resourceIDs, resourceIDs))
+					if err != nil {
 						return err
 					}
-					if count > 0 {
+					if matched {
 						return stillReferencedErr
 					}
 				}
 				if hasTableCached(tx, &model.DramaSegment{}) {
-					var count int64
-					if err := tx.Model(&model.DramaSegment{}).
-						Where("project_id IN ? AND (video_resource_id IN ? OR tail_frame_resource_id IN ?)", chunk, resourceIDs, resourceIDs).
-						Count(&count).Error; err != nil {
+					matched, err := hasAnyMatchingRow(tx.Model(&model.DramaSegment{}).
+						Where("project_id IN ? AND (video_resource_id IN ? OR tail_frame_resource_id IN ?)", chunk, resourceIDs, resourceIDs))
+					if err != nil {
 						return err
 					}
-					if count > 0 {
+					if matched {
 						return stillReferencedErr
 					}
 				}
 				if hasTableCached(tx, &model.DramaEpisode{}) {
-					var count int64
-					if err := tx.Model(&model.DramaEpisode{}).
-						Where("project_id IN ? AND final_resource_id IN ?", chunk, resourceIDs).
-						Count(&count).Error; err != nil {
+					matched, err := hasAnyMatchingRow(tx.Model(&model.DramaEpisode{}).
+						Where("project_id IN ? AND final_resource_id IN ?", chunk, resourceIDs))
+					if err != nil {
 						return err
 					}
-					if count > 0 {
+					if matched {
 						return stillReferencedErr
 					}
 				}
 				if hasTableCached(tx, &model.DramaTake{}) {
-					var count int64
-					if err := tx.Model(&model.DramaTake{}).
-						Where("project_id IN ? AND resource_id IN ?", chunk, resourceIDs).
-						Count(&count).Error; err != nil {
+					matched, err := hasAnyMatchingRow(tx.Model(&model.DramaTake{}).
+						Where("project_id IN ? AND resource_id IN ?", chunk, resourceIDs))
+					if err != nil {
 						return err
 					}
-					if count > 0 {
+					if matched {
 						return stillReferencedErr
 					}
 				}
@@ -441,11 +412,11 @@ func requireNoDramaDeleteResourceReferences(tx *gorm.DB, userIDs []string, resou
 		if !hasTableCached(tx, check.model) {
 			continue
 		}
-		var count int64
-		if err := tx.Model(check.model).Where(check.query, resourceIDs).Count(&count).Error; err != nil {
+		matched, err := hasAnyMatchingRow(tx.Model(check.model).Where(check.query, resourceIDs))
+		if err != nil {
 			return err
 		}
-		if count > 0 {
+		if matched {
 			return stillReferencedErr
 		}
 	}

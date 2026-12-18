@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 )
@@ -103,7 +105,10 @@ func (r *Repository) ensureAgentStorageUsage(userID string) error {
 	if err != nil {
 		return err
 	}
-	return r.db.Create(&model.AgentStorageUsage{UserID: userID, StoredBytes: used, UpdatedAt: time.Now()}).Error
+	return r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}},
+		DoNothing: true,
+	}).Create(&model.AgentStorageUsage{UserID: userID, StoredBytes: used, UpdatedAt: time.Now()}).Error
 }
 
 func (r *Repository) changeAgentStoredBytes(userID string, delta int64) error {
@@ -149,24 +154,91 @@ func (r *Repository) changeAgentStoredBytes(userID string, delta int64) error {
 				return result.Error
 			}
 			if result.RowsAffected == 1 {
-				return r.enforceGlobalAgentStorageLimit(globalLimit)
+				return r.enforceGlobalAgentStorageLimit(userID, delta, globalLimit)
 			}
 		}
 		return &kernel.AppError{Status: kernel.CodeForbidden, Code: kernel.CodeQuotaExceeded, Reason: kernel.ReasonAgentHistoryCapacityExceeded,
 			Message: fmt.Sprintf("本次写入将超过账号 Agent 历史的 %d MiB 上限。请联系管理员调高 Agent 历史额度或清理历史；购买文件空间不会增加此额度。", limit>>20)}
 	}
 	if delta > 0 {
-		return r.enforceGlobalAgentStorageLimit(globalLimit)
+		return r.enforceGlobalAgentStorageLimit(userID, delta, globalLimit)
 	}
 	return nil
 }
 
-func (r *Repository) enforceGlobalAgentStorageLimit(globalLimit int64) error {
+const (
+	agentHistoryQuotaCacheTTL   = 2 * time.Second
+	agentGlobalStorageCacheTTL  = 10 * time.Second
+	agentGlobalCacheMinLimit    = 16 << 20
+	agentGlobalCacheSafePercent = 85
+	maxAgentQuotaCacheEntries   = 256
+)
+
+type cachedAgentHistoryQuota struct {
+	quota     model.AgentHistoryQuota
+	expiresAt time.Time
+}
+
+type cachedAgentGlobalStorage struct {
+	total     int64
+	expiresAt time.Time
+}
+
+var (
+	agentHistoryQuotaCacheMu sync.Mutex
+	agentHistoryQuotaCache   = map[gorm.ConnPool]cachedAgentHistoryQuota{}
+
+	agentGlobalStorageCacheMu sync.Mutex
+	agentGlobalStorageCache   = map[gorm.ConnPool]cachedAgentGlobalStorage{}
+)
+
+func invalidateAgentHistoryQuotaCache() {
+	agentHistoryQuotaCacheMu.Lock()
+	clear(agentHistoryQuotaCache)
+	agentHistoryQuotaCacheMu.Unlock()
+}
+
+func invalidateAgentGlobalStorageCache(db *gorm.DB) {
+	if db == nil || db.Config == nil || db.Config.ConnPool == nil {
+		return
+	}
+	agentGlobalStorageCacheMu.Lock()
+	delete(agentGlobalStorageCache, db.Config.ConnPool)
+	agentGlobalStorageCacheMu.Unlock()
+}
+
+func (r *Repository) enforceGlobalAgentStorageLimit(callerUserID string, delta int64, globalLimit int64) error {
+	var pool gorm.ConnPool
+	if r.db != nil && r.db.Config != nil {
+		pool = r.db.Config.ConnPool
+	}
+	if pool != nil && globalLimit >= agentGlobalCacheMinLimit && delta > 0 && delta < globalLimit/10 {
+		now := time.Now()
+		agentGlobalStorageCacheMu.Lock()
+		if cached, ok := agentGlobalStorageCache[pool]; ok && now.Before(cached.expiresAt) {
+			if (cached.total+delta)*100 < globalLimit*agentGlobalCacheSafePercent {
+				cached.total += delta
+				agentGlobalStorageCache[pool] = cached
+				agentGlobalStorageCacheMu.Unlock()
+				return nil
+			}
+		}
+		agentGlobalStorageCacheMu.Unlock()
+	}
+
 	var total int64
 	if err := r.db.Model(&model.AgentStorageUsage{}).Select("COALESCE(SUM(stored_bytes), 0)").Scan(&total).Error; err != nil {
 		return err
 	}
 	if total <= globalLimit {
+		if pool != nil {
+			agentGlobalStorageCacheMu.Lock()
+			if len(agentGlobalStorageCache) >= maxAgentQuotaCacheEntries {
+				clear(agentGlobalStorageCache)
+			}
+			agentGlobalStorageCache[pool] = cachedAgentGlobalStorage{total: total, expiresAt: time.Now().Add(agentGlobalStorageCacheTTL)}
+			agentGlobalStorageCacheMu.Unlock()
+		}
 		return nil
 	}
 	if r.Dialect() == "postgres" {
@@ -185,13 +257,19 @@ func (r *Repository) enforceGlobalAgentStorageLimit(globalLimit int64) error {
 			return nil
 		}
 	}
-	if _, err := r.compactOldestCloudAgentHistoryGlobalLocked(time.Now().Add(-time.Minute), total-globalLimit); err != nil {
+	if _, err := r.compactOldestCloudAgentHistoryGlobalLocked(callerUserID, time.Now().Add(-time.Minute), total-globalLimit); err != nil {
 		return err
 	}
+	invalidateAgentGlobalStorageCache(r.db)
 	if err := r.db.Model(&model.AgentStorageUsage{}).Select("COALESCE(SUM(stored_bytes), 0)").Scan(&total).Error; err != nil {
 		return err
 	}
 	if total <= globalLimit {
+		if pool != nil {
+			agentGlobalStorageCacheMu.Lock()
+			agentGlobalStorageCache[pool] = cachedAgentGlobalStorage{total: total, expiresAt: time.Now().Add(agentGlobalStorageCacheTTL)}
+			agentGlobalStorageCacheMu.Unlock()
+		}
 		return nil
 	}
 	return &kernel.AppError{Status: kernel.CodeForbidden, Code: kernel.CodeQuotaExceeded, Reason: kernel.ReasonAgentHistoryCapacityExceeded,
@@ -207,13 +285,36 @@ func (r *Repository) agentHistoryGlobalLimitBytes() (int64, error) {
 }
 
 func (r *Repository) storedAgentHistoryQuota() (model.AgentHistoryQuota, error) {
+	var pool gorm.ConnPool
+	if r != nil && r.db != nil && r.db.Config != nil {
+		pool = r.db.Config.ConnPool
+	}
+	if pool != nil {
+		now := time.Now()
+		agentHistoryQuotaCacheMu.Lock()
+		if cached, ok := agentHistoryQuotaCache[pool]; ok && now.Before(cached.expiresAt) {
+			agentHistoryQuotaCacheMu.Unlock()
+			return cached.quota, nil
+		}
+		agentHistoryQuotaCacheMu.Unlock()
+	}
 	policy := struct{ Resource model.AgentHistoryQuota }{Resource: model.AgentHistoryQuota{AgentHistoryMB: model.DefaultAgentHistoryMB}}
 	setting, err := r.SystemSettingOptional(model.RuntimePolicySettingKey)
-	if err != nil || setting == nil {
+	if err != nil {
 		return policy.Resource, err
 	}
-	if err := json.Unmarshal([]byte(setting.ValueJSON), &policy); err != nil {
-		return model.AgentHistoryQuota{}, fmt.Errorf("读取 Agent 历史额度失败: %w", err)
+	if setting != nil {
+		if err := json.Unmarshal([]byte(setting.ValueJSON), &policy); err != nil {
+			return model.AgentHistoryQuota{}, fmt.Errorf("读取 Agent 历史额度失败: %w", err)
+		}
+	}
+	if pool != nil {
+		agentHistoryQuotaCacheMu.Lock()
+		if len(agentHistoryQuotaCache) >= maxAgentQuotaCacheEntries {
+			clear(agentHistoryQuotaCache)
+		}
+		agentHistoryQuotaCache[pool] = cachedAgentHistoryQuota{quota: policy.Resource, expiresAt: time.Now().Add(agentHistoryQuotaCacheTTL)}
+		agentHistoryQuotaCacheMu.Unlock()
 	}
 	return policy.Resource, nil
 }

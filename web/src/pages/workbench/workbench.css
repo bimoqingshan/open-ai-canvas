@@ -1168,6 +1168,8 @@
     padding: var(--space-4);
     border-radius: var(--r-2xl);
     background: var(--wb-panel);
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 320px;
 }
 .wb-batch.is-skeleton {
     gap: var(--space-3);

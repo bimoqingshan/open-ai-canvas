@@ -582,3 +582,35 @@ func TestConvertedSavePayloadStaysBoundedWithHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestEcommerceRoundCoverTaskIDsBatchLimitsToFourRoundsPerProject(t *testing.T) {
+	db := ecommerceRoundsTestDB(t)
+	repo := New(db)
+	for roundIdx := 1; roundIdx <= 6; roundIdx++ {
+		plan := model.EcommercePlan{Images: []model.EcommercePlanTask{ecommerceRoundsTestImage(fmt.Sprintf("p1-img-%d", roundIdx), fmt.Sprintf("p1-task-%d", roundIdx), "")}}
+		raw, _ := json.Marshal(plan)
+		if err := db.Create(&model.EcommerceRound{ID: fmt.Sprintf("p1-r-%d", roundIdx), ProjectID: "proj-1", UserID: "user-1", Ordinal: roundIdx, DedupKey: fmt.Sprintf("dedup-%d", roundIdx), PlanJSON: string(raw)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherPlan, _ := json.Marshal(model.EcommercePlan{Images: []model.EcommercePlanTask{ecommerceRoundsTestImage("p2-img-1", "p2-task-1", "")}})
+	if err := db.Create(&model.EcommerceRound{ID: "p2-r-1", ProjectID: "proj-2", UserID: "other-user", Ordinal: 1, PlanJSON: string(otherPlan)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.EcommerceRoundCoverTaskIDsBatch("user-1", []string{"proj-1", "proj-2"}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"p1-task-6", "p1-task-5", "p1-task-4", "p1-task-3"}
+	if len(got["proj-1"]) != len(want) {
+		t.Fatalf("proj-1 cover tasks = %v, want %v", got["proj-1"], want)
+	}
+	for i := range want {
+		if got["proj-1"][i] != want[i] {
+			t.Fatalf("proj-1 cover tasks = %v, want %v", got["proj-1"], want)
+		}
+	}
+	if len(got["proj-2"]) != 0 {
+		t.Fatalf("other user project leaked: %v", got["proj-2"])
+	}
+}

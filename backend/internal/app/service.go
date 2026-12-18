@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"yingce/backend/internal/auth"
 	agentruntime "yingce/backend/internal/agent/runtime"
+	"yingce/backend/internal/auth"
 	"yingce/backend/internal/canvas"
 	"yingce/backend/internal/inspirations"
 	"yingce/backend/internal/kernel"
@@ -196,6 +197,41 @@ type TaskListOptions struct {
 	ProjectID     string
 	ActiveOnly    bool
 	WorkbenchKind string
+	Cursor        string
+}
+
+type TaskSummaryPage struct {
+	Tasks      []TaskSummary `json:"tasks"`
+	NextCursor string        `json:"nextCursor,omitempty"`
+}
+
+type taskPageCursor struct {
+	CreatedAt time.Time `json:"createdAt"`
+	ID        string    `json:"id"`
+}
+
+func decodeTaskPageCursor(raw string) (*taskPageCursor, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if len(trimmed) > 512 {
+		return nil, BadAuthRequest("任务分页游标无效")
+	}
+	data, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, BadAuthRequest("任务分页游标无效")
+	}
+	var cursor taskPageCursor
+	if json.Unmarshal(data, &cursor) != nil || cursor.CreatedAt.IsZero() || strings.TrimSpace(cursor.ID) == "" {
+		return nil, BadAuthRequest("任务分页游标无效")
+	}
+	return &cursor, nil
+}
+
+func encodeTaskPageCursor(task model.Task) string {
+	data, _ := json.Marshal(taskPageCursor{CreatedAt: task.CreatedAt, ID: task.ID})
+	return base64.RawURLEncoding.EncodeToString(data)
 }
 
 func (s *Service) DataDir() string {
@@ -393,6 +429,40 @@ func (s *Service) TasksWithOptions(userID string, options TaskListOptions) ([]Ta
 	if err != nil {
 		return nil, err
 	}
+	return s.hydrateTaskSummaries(userID, tasks)
+}
+
+func (s *Service) TasksPageWithOptions(userID string, options TaskListOptions) (*TaskSummaryPage, error) {
+	cursor, err := decodeTaskPageCursor(options.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	var beforeCreatedAt *time.Time
+	beforeID := ""
+	if cursor != nil {
+		t := cursor.CreatedAt
+		beforeCreatedAt = &t
+		beforeID = cursor.ID
+	}
+	tasks, hasMore, err := s.repo.TasksPage(userID, options.Limit, options.ProjectID, options.ActiveOnly, options.WorkbenchKind, beforeCreatedAt, beforeID)
+	if err != nil {
+		return nil, err
+	}
+	summaries, err := s.hydrateTaskSummaries(userID, tasks)
+	if err != nil {
+		return nil, err
+	}
+	if summaries == nil {
+		summaries = []TaskSummary{}
+	}
+	nextCursor := ""
+	if hasMore && len(tasks) > 0 {
+		nextCursor = encodeTaskPageCursor(tasks[len(tasks)-1])
+	}
+	return &TaskSummaryPage{Tasks: summaries, NextCursor: nextCursor}, nil
+}
+
+func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]TaskSummary, error) {
 	orders, err := s.repo.BillingOrdersByTaskIDs(userID, taskBillingTaskIDs(tasks))
 	if err != nil {
 		return nil, err

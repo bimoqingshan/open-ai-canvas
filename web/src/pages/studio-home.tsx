@@ -15,7 +15,7 @@ import { StudioFeaturedSkills } from "@/components/home/studio-project-grid";
 import { StudioHeroBanner } from "@/components/home/studio-hero-banner";
 import { HomeCreationComposer } from "@/components/home/home-creation-composer";
 import { queueHomeCreation, type HomeCreationDraft } from "@/pages/create/creation-home-launch";
-import { CreationRecentCanvases } from "@/pages/create/creation-recent-canvases";
+const CreationRecentCanvases = lazy(() => import("@/pages/create/creation-recent-canvases").then((module) => ({ default: module.CreationRecentCanvases })));
 import { getCommunityWorks, type PublicCommunityWork } from "@/services/api/community";
 import { getPublicHomeCarousel } from "@/services/api/home-carousel";
 import { DEFAULT_HOME_CAROUSEL } from "@/lib/home-carousel";
@@ -23,7 +23,7 @@ import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { getActiveUserScope } from "@/lib/user-scope";
-import "@/styles/features/creation-workspace.css";
+import "@/styles/features/creation-composer.css";
 import "@/pages/studio-home.css";
 
 const PROMPT_FLOW_PATHS = [
@@ -259,7 +259,11 @@ export default function StudioHomePage() {
                     <h2 id="home-prompt-title">{t("create.home.promptTitle")}</h2>
                     <IsolatedHomeCreationComposer onStart={startCreation} />
                     <StudioFeaturedSkills />
-                    {userId ? <CreationRecentCanvases onRequireLogin={() => openAuth()} /> : null}
+                    {userId ? (
+                        <Suspense fallback={null}>
+                            <CreationRecentCanvases onRequireLogin={() => openAuth()} />
+                        </Suspense>
+                    ) : null}
                 </section>
 
                 <StudioHeroBanner brandName={brandName} config={homeCarousel} />

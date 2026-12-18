@@ -38,13 +38,7 @@ export function startupChunks(): Plugin {
                 const info = this.getModuleInfo(id);
                 if (!info?.dynamicImporters?.length) continue;
                 const isCrossRouteCanvasComponent = /[\\/]src[\\/]components[\\/]canvas[\\/](?:canvas-cloud-agent-panel|canvas-prompt-optimizer-drawer)\.tsx$/.test(id);
-                if (
-                    !isCrossRouteCanvasComponent &&
-                    /[\\/]src[\\/](?:pages[\\/]canvas[\\/]|components[\\/]canvas[\\/]|layouts[\\/]user-layout\.tsx$|application\.tsx$|welcome-application\.tsx$)/.test(
-                        id,
-                    )
-                )
-                    continue;
+                if (!isCrossRouteCanvasComponent && /[\\/]src[\\/](?:pages[\\/]canvas[\\/]|components[\\/]canvas[\\/]|layouts[\\/]user-layout\.tsx$|application\.tsx$|welcome-application\.tsx$)/.test(id)) continue;
                 visit(id, otherRouteModules);
             }
         },
@@ -58,11 +52,8 @@ export function startupChunks(): Plugin {
                         ...(splitting.groups || []),
                         {
                             name: "vendor-antd-core",
-                            // 收拢启动图谱中静态依赖的 AntD 基础包（排除 /welcome 与 vendor-antd-heavy），避免首屏下载 17 个碎片 chunk。
-                            test: (id) =>
-                                startupModules.has(id) &&
-                                !welcomeModules.has(id) &&
-                                /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/.test(id),
+                            // 收拢启动与 `/` 首屏静态依赖的 AntD 基础包（排除 /welcome 与 vendor-antd-heavy），避免首屏下载碎片 chunk。
+                            test: (id) => (startupModules.has(id) || userLayoutModules.has(id) || studioHomeModules.has(id)) && !welcomeModules.has(id) && /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/.test(id),
                             priority: 12,
                             minSize: 0,
                             includeDependenciesRecursively: false,
@@ -88,12 +79,7 @@ export function startupChunks(): Plugin {
                         {
                             name: "workspace-shell",
                             // 合并所有工作区路由必经的 UserLayout 共享 src JS 模块（排除启动与欢迎页集合）。
-                            test: (id) =>
-                                isSrcJsId(id) &&
-                                userLayoutModules.has(id) &&
-                                !startupModules.has(id) &&
-                                !entryModules.has(id) &&
-                                !welcomeModules.has(id),
+                            test: (id) => isSrcJsId(id) && userLayoutModules.has(id) && !startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
                             priority: 3,
                             minSize: 0,
                             includeDependenciesRecursively: false,
@@ -102,14 +88,7 @@ export function startupChunks(): Plugin {
                             name: "workspace-common",
                             // 合并首页与画布编辑器共同静态依赖的 src JS 模块（如模型选择器、图片预览、资源缓存），
                             // 两条核心路径均 100% 使用，零额外字节，消除 25+ 个 < 5 KB 微碎片。
-                            test: (id) =>
-                                isSrcJsId(id) &&
-                                studioHomeModules.has(id) &&
-                                canvasProjectModules.has(id) &&
-                                !userLayoutModules.has(id) &&
-                                !startupModules.has(id) &&
-                                !entryModules.has(id) &&
-                                !welcomeModules.has(id),
+                            test: (id) => isSrcJsId(id) && studioHomeModules.has(id) && canvasProjectModules.has(id) && !userLayoutModules.has(id) && !startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
                             priority: 2.8,
                             minSize: 0,
                             includeDependenciesRecursively: false,
@@ -118,14 +97,7 @@ export function startupChunks(): Plugin {
                             name: "home-shared",
                             // 合并仅被首页（及复用其 composer 的创作页）静态依赖的 src JS 模块，
                             // 排除画布编辑页共享模块，避免 /canvas/:id 反向拉入首页独有代码。
-                            test: (id) =>
-                                isSrcJsId(id) &&
-                                studioHomeModules.has(id) &&
-                                !canvasProjectModules.has(id) &&
-                                !userLayoutModules.has(id) &&
-                                !startupModules.has(id) &&
-                                !entryModules.has(id) &&
-                                !welcomeModules.has(id),
+                            test: (id) => isSrcJsId(id) && studioHomeModules.has(id) && !canvasProjectModules.has(id) && !userLayoutModules.has(id) && !startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
                             priority: 2.5,
                             minSize: 0,
                             includeDependenciesRecursively: false,

@@ -91,6 +91,10 @@ func (s *Service) UploadReservedResourceFile(userID, reservationID, fileName str
 }
 
 func (s *Service) UploadReservedResourceFileWithPurpose(userID, reservationID, purpose, fileName string, size int64, kind string, width, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
+	return s.UploadReservedResourceFileWithPurposeContext(context.Background(), userID, reservationID, purpose, fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+}
+
+func (s *Service) UploadReservedResourceFileWithPurposeContext(ctx context.Context, userID, reservationID, purpose, fileName string, size int64, kind string, width, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
 	if reservationID == "" {
 		return nil, BadAuthRequest("上传会话不存在")
 	}
@@ -99,14 +103,24 @@ func (s *Service) UploadReservedResourceFileWithPurpose(userID, reservationID, p
 			log.Printf("release upload session failed: %v", err)
 		}
 	}()
-	return s.uploadResourceFileWithPurpose(userID, reservationID, purpose, fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+	return s.uploadResourceFileWithPurposeContext(ctx, userID, reservationID, purpose, fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
 }
 
 func (s *Service) uploadResourceFile(userID, reservationID, fileName string, size int64, kind string, width int, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
-	return s.uploadResourceFileWithPurpose(userID, reservationID, "", fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+	return s.uploadResourceFileWithPurposeContext(context.Background(), userID, reservationID, "", fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
 }
 
 func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, fileName string, size int64, kind string, width int, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
+	return s.uploadResourceFileWithPurposeContext(context.Background(), userID, reservationID, purpose, fileName, size, kind, width, height, durationMs, file, uploadIdentity...)
+}
+
+func (s *Service) uploadResourceFileWithPurposeContext(ctx context.Context, userID, reservationID, purpose, fileName string, size int64, kind string, width int, height int, durationMs int64, file io.ReadSeeker, uploadIdentity ...string) (*model.Resource, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if file == nil || size <= 0 {
 		return nil, BadAuthRequest("请选择要上传的文件")
 	}
@@ -127,7 +141,7 @@ func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, 
 		if kind != "video" {
 			return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
 		}
-		probed, ok := probeLocalCommunityVideoDurationMs(file, size)
+		probed, ok := probeLocalCommunityVideoDurationMsContext(ctx, file, size)
 		if !ok {
 			return nil, BadAuthRequest("无法核实社区作品视频时长，请使用标准 MP4 格式重新上传")
 		}
@@ -145,17 +159,17 @@ func (s *Service) uploadResourceFileWithPurpose(userID, reservationID, purpose, 
 				return nil, err
 			}
 		}
-		return s.retryStoredResourceWithPurpose(userID, existing, purpose, kind, mimeType, size, durationMs, file)
+		return s.retryStoredResourceWithPurposeContext(ctx, userID, existing, purpose, kind, mimeType, size, durationMs, file)
 	}
 	if reservationID != "" {
-		resource, _, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, reservationID)
+		resource, _, err := s.storeResourceContext(ctx, userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, reservationID)
 		return resource, err
 	}
 	day, err := s.reserveChunkedUploadQuota(userID, size)
 	if err != nil {
 		return nil, err
 	}
-	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false)
+	resource, stored, err := s.storeResourceContext(ctx, userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false)
 	if err != nil {
 		s.releaseUserUploadQuota(userID, day, size)
 	} else if stored {
@@ -344,7 +358,11 @@ func resourceUploadInProgress() *AppError {
 }
 
 func (s *Service) OpenResource(userID string, id string) (*model.Resource, io.ReadCloser, error) {
-	stream, err := s.OpenResourceRange(userID, id, "")
+	return s.OpenResourceContext(context.Background(), userID, id)
+}
+
+func (s *Service) OpenResourceContext(ctx context.Context, userID string, id string) (*model.Resource, io.ReadCloser, error) {
+	stream, err := s.OpenResourceRangeContext(ctx, userID, id, "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -566,6 +584,13 @@ func (s *Service) retryStoredResource(userID string, resource *model.Resource, k
 }
 
 func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.Resource, purpose string, kind string, mimeType string, size int64, durationMs int64, body io.Reader) (*model.Resource, error) {
+	return s.retryStoredResourceWithPurposeContext(context.Background(), userID, resource, purpose, kind, mimeType, size, durationMs, body)
+}
+
+func (s *Service) retryStoredResourceWithPurposeContext(ctx context.Context, userID string, resource *model.Resource, purpose string, kind string, mimeType string, size int64, durationMs int64, body io.Reader) (*model.Resource, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if resource == nil {
 		return nil, errors.New("资源不存在")
 	}
@@ -607,7 +632,7 @@ func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.
 		return nil, err
 	}
 	var etag string
-	etag, err = s.storeResourceObject(resource, "", body)
+	etag, err = s.storeResourceObjectContext(ctx, resource, "", body)
 	resource.UpdatedAt = time.Now()
 	if err != nil {
 		s.releaseRetryUploadQuota(userID, day, size)
@@ -649,13 +674,20 @@ func (s *Service) retryStoredResourceWithPurpose(userID string, resource *model.
 }
 
 func probeLocalCommunityVideoDurationMs(file io.ReadSeeker, size int64) (int64, bool) {
+	return probeLocalCommunityVideoDurationMsContext(context.Background(), file, size)
+}
+
+func probeLocalCommunityVideoDurationMsContext(ctx context.Context, file io.ReadSeeker, size int64) (int64, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if ra, ok := file.(io.ReaderAt); ok {
 		if durationMs, parsed := probeMP4DurationMs(ra, size); parsed {
 			return durationMs, true
 		}
 	}
 	if osFile, ok := file.(*os.File); ok && mediaProbeAvailable() {
-		if info, err := probeMediaFile(context.Background(), osFile.Name()); err == nil && info.DurationMs > 0 {
+		if info, err := probeMediaFile(ctx, osFile.Name()); err == nil && info.DurationMs > 0 {
 			return info.DurationMs, true
 		}
 	}

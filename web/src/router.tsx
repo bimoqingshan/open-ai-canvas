@@ -1,5 +1,8 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createBrowserRouter, Navigate, Outlet, redirectDocument, useLocation, useNavigate, type RouteObject } from "react-router";
+import { ensureI18nAreas, hasI18nAreasLoaded } from "@/i18n";
+import { i18nAreasForPath } from "@/i18n/route-areas";
+import { useLocaleStore } from "@/stores/use-locale-store";
 import { lazyAdminPage } from "@/pages/admin/admin-page-loader";
 
 import { AuthDialogHost } from "@/components/auth/auth-dialog-host";
@@ -111,12 +114,51 @@ const TeamWorkspacePage = preloadableLazy<object>(() => import("@/pages/teams").
 const TeamMembersPage = preloadableLazy<object>(() => import("@/pages/teams/members").then((module) => ({ default: module.TeamMembersPane })));
 const TeamWalletPage = preloadableLazy<object>(() => import("@/pages/teams/wallet").then((module) => ({ default: module.TeamWalletPane })));
 
+function RouteI18nAreasGate({ fallback, children }: { fallback: ReactNode; children: ReactNode }) {
+    const { pathname } = useLocation();
+    const locale = useLocaleStore((state) => state.locale);
+    const areas = i18nAreasForPath(pathname);
+    const loadedNow = hasI18nAreasLoaded(areas, locale);
+    const [, setVersion] = useState(0);
+
+    if (!loadedNow && areas.length > 0) {
+        void ensureI18nAreas(areas, locale);
+    }
+
+    useEffect(() => {
+        if (hasI18nAreasLoaded(areas, locale)) return;
+        let active = true;
+        void ensureI18nAreas(areas, locale).then(
+            () => {
+                if (active) setVersion((v) => v + 1);
+            },
+            () => {
+                if (active) setVersion((v) => v + 1);
+            },
+        );
+        return () => {
+            active = false;
+        };
+    }, [areas, locale]);
+
+    return loadedNow ? <>{children}</> : <>{fallback}</>;
+}
+
 function deferred(element: ReactNode, fallback: ReactNode = <WorkspaceRouteLoader />) {
-    return <Suspense fallback={fallback}>{element}</Suspense>;
+    return (
+        <Suspense fallback={fallback}>
+            <RouteI18nAreasGate fallback={fallback}>{element}</RouteI18nAreasGate>
+        </Suspense>
+    );
 }
 
 function fullScreenDeferred(element: ReactNode) {
-    return <Suspense fallback={<FullScreenLoader label="正在打开创作空间" detail="准备当前页面" />}>{element}</Suspense>;
+    const fallback = <FullScreenLoader label="正在打开创作空间" detail="准备当前页面" />;
+    return (
+        <Suspense fallback={fallback}>
+            <RouteI18nAreasGate fallback={fallback}>{element}</RouteI18nAreasGate>
+        </Suspense>
+    );
 }
 
 function AuthenticatedWorkspaceLayout() {

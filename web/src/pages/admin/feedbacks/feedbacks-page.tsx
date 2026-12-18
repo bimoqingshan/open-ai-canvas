@@ -35,9 +35,14 @@ export default function AdminFeedbacksPage() {
     const [keyword, setKeyword] = useState<string>("");
     const [debouncedKeyword, setDebouncedKeyword] = useState<string>("");
     useEffect(() => {
-        const timer = window.setTimeout(() => setDebouncedKeyword(keyword.trim()), 250);
+        const next = keyword.trim();
+        if (next === debouncedKeyword) return;
+        const timer = window.setTimeout(() => {
+            setDebouncedKeyword(next);
+            setPage(1);
+        }, 250);
         return () => window.clearTimeout(timer);
-    }, [keyword]);
+    }, [keyword, debouncedKeyword]);
 
     // Detail drawer
     const [drawerOpen, setDrawerOpen] = useState(false);
@@ -49,33 +54,62 @@ export default function AdminFeedbacksPage() {
     // Video preview modal
     const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
 
+    const mountedRef = useRef(true);
     const loadSeqRef = useRef(0);
+    const loadAbortRef = useRef<AbortController | null>(null);
+    const savingRef = useRef(false);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            loadSeqRef.current += 1;
+            loadAbortRef.current?.abort();
+            loadAbortRef.current = null;
+        };
+    }, []);
     const loadData = useCallback(async () => {
+        loadAbortRef.current?.abort();
+        const controller = new AbortController();
+        loadAbortRef.current = controller;
         const seq = ++loadSeqRef.current;
         setLoading(true);
         try {
-            const res = await getAdminFeedbacks({
-                type: typeFilter,
-                status: statusFilter,
-                archived: archivedTab === "all" ? "all" : archivedTab === "archived",
-                keyword: debouncedKeyword || undefined,
-                page,
-                limit,
-            });
-            if (seq !== loadSeqRef.current) return;
+            const res = await getAdminFeedbacks(
+                {
+                    type: typeFilter,
+                    status: statusFilter,
+                    archived: archivedTab === "all" ? "all" : archivedTab === "archived",
+                    keyword: debouncedKeyword || undefined,
+                    page,
+                    limit,
+                },
+                { signal: controller.signal },
+            );
+            if (seq !== loadSeqRef.current || controller.signal.aborted || !mountedRef.current) return;
             setList(res.list);
             setTotal(res.total);
         } catch (error) {
-            if (seq !== loadSeqRef.current) return;
+            if (seq !== loadSeqRef.current || controller.signal.aborted || !mountedRef.current) return;
             message.error(error instanceof Error ? error.message : "获取反馈列表失败");
         } finally {
-            if (seq === loadSeqRef.current) setLoading(false);
+            if (loadAbortRef.current === controller) loadAbortRef.current = null;
+            if (seq === loadSeqRef.current && mountedRef.current) setLoading(false);
         }
     }, [typeFilter, statusFilter, archivedTab, debouncedKeyword, page, limit, message]);
 
     useEffect(() => {
         void loadData();
     }, [loadData]);
+
+    const handleSearch = () => {
+        const next = keyword.trim();
+        if (next !== debouncedKeyword || page !== 1) {
+            setDebouncedKeyword(next);
+            setPage(1);
+            return;
+        }
+        void loadData();
+    };
 
     const handleOpenDetail = (item: FeedbackItem) => {
         setSelectedItem(item);
@@ -85,21 +119,25 @@ export default function AdminFeedbacksPage() {
     };
 
     const handleSaveReply = async () => {
-        if (!selectedItem) return;
+        if (!selectedItem || savingRef.current) return;
+        const targetId = selectedItem.id;
+        savingRef.current = true;
         setSaving(true);
         try {
-            const updated = await updateAdminFeedback(selectedItem.id, {
+            const updated = await updateAdminFeedback(targetId, {
                 status: statusChange,
                 adminReply: replyText.trim(),
             });
+            if (!mountedRef.current) return;
             message.success("已更新反馈状态与答复内容");
-            setSelectedItem(updated);
+            setSelectedItem((current) => (current?.id === updated.id ? updated : current));
             // Refresh list in place
             setList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "更新失败");
+            if (mountedRef.current) message.error(error instanceof Error ? error.message : "更新失败");
         } finally {
-            setSaving(false);
+            savingRef.current = false;
+            if (mountedRef.current) setSaving(false);
         }
     };
 
@@ -229,10 +267,7 @@ export default function AdminFeedbacksPage() {
                             prefix={<Search className="size-3.5 text-muted-foreground mr-1" />}
                             value={keyword}
                             onChange={(e) => setKeyword(e.target.value)}
-                            onPressEnter={() => {
-                                setPage(1);
-                                void loadData();
-                            }}
+                            onPressEnter={handleSearch}
                             allowClear
                             className="w-56 h-8 text-xs"
                         />
@@ -266,14 +301,7 @@ export default function AdminFeedbacksPage() {
                                 { label: "已关闭", value: "closed" },
                             ]}
                         />
-                        <Button
-                            size="small"
-                            type="primary"
-                            onClick={() => {
-                                setPage(1);
-                                void loadData();
-                            }}
-                        >
+                        <Button size="small" type="primary" onClick={handleSearch}>
                             查询
                         </Button>
                     </div>
@@ -301,7 +329,7 @@ export default function AdminFeedbacksPage() {
                             showSizeChanger: true,
                             pageSizeOptions: ["15", "30", "50"],
                             onChange: (p, l) => {
-                                setPage(p);
+                                setPage(l !== limit ? 1 : p);
                                 setLimit(l);
                             },
                         },

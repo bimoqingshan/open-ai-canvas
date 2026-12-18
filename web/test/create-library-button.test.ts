@@ -83,7 +83,7 @@ describe("creation library button", () => {
 
     test("参考内容层叠轨道支持折叠、展开和 Reorder 排序", () => {
         const source = readCreateWorkspaceSource();
-        const styles = readFileSync(resolve(import.meta.dir, "../src/styles/features/creation-workspace.css"), "utf8");
+        const styles = readFileSync(resolve(import.meta.dir, "../src/styles/features/creation-composer.css"), "utf8");
 
         expect(source).toContain('import { Reorder, motion, useReducedMotion } from "motion/react"');
         expect(source).toContain("<Reorder.Group");

@@ -159,33 +159,59 @@ func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLarg
 	api.POST("/linghua/cli/canvases", readBodyErr)
 	api.POST("/auth/profile/avatar", readBodyErr)
 	api.POST("/feedbacks/attachments", readBodyErr)
+	api.POST("/projects/:id/units/import", readBodyErr)
+	api.PUT("/assets/:id", readBodyErr)
+	api.POST("/plugins", readBodyErr)
+	api.POST("/plugins/eagle/items", readBodyErr)
+	api.PUT("/plugins/:id/activation", readBodyErr)
+	api.POST("/plugins/:id/enable", readBodyErr)
+	api.POST("/plugins/:id/disable", readBodyErr)
+	api.DELETE("/assets/:id", readBodyErr)
 
 	oversized := bytes.Repeat([]byte("a"), 128)
-	for _, ct := range []string{"application/json", "application/octet-stream", "multipart/form-data; boundary=xyz"} {
-		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(oversized))
-		req.Header.Set("Content-Type", ct)
-		rec := httptest.NewRecorder()
-		engine.ServeHTTP(rec, req)
-		if rec.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("POST /api/auth/login with Content-Type=%q got status=%d, want 413", ct, rec.Code)
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/auth/login"},
+		{http.MethodPut, "/api/plugins/sample/activation"},
+		{http.MethodPost, "/api/plugins/sample/enable"},
+		{http.MethodPost, "/api/plugins/sample/disable"},
+		{http.MethodDelete, "/api/assets/sample"},
+	} {
+		for _, ct := range []string{"application/json", "application/octet-stream", "multipart/form-data; boundary=xyz"} {
+			req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader(oversized))
+			req.Header.Set("Content-Type", ct)
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("%s %s with Content-Type=%q got status=%d, want 413", tc.method, tc.path, ct, rec.Code)
+			}
 		}
 	}
 
-	for _, path := range []string{
-		"/api/diagnostics/preview",
-		"/api/linghua/mcp",
-		"/api/linghua/cli/dramas",
-		"/api/linghua/cli/generate",
-		"/api/linghua/cli/canvases",
-		"/api/auth/profile/avatar",
-		"/api/feedbacks/attachments",
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/diagnostics/preview"},
+		{http.MethodPost, "/api/linghua/mcp"},
+		{http.MethodPost, "/api/linghua/cli/dramas"},
+		{http.MethodPost, "/api/linghua/cli/generate"},
+		{http.MethodPost, "/api/linghua/cli/canvases"},
+		{http.MethodPost, "/api/auth/profile/avatar"},
+		{http.MethodPost, "/api/feedbacks/attachments"},
+		{http.MethodPost, "/api/projects/p1/units/import"},
+		{http.MethodPut, "/api/assets/a1"},
+		{http.MethodPost, "/api/plugins"},
+		{http.MethodPost, "/api/plugins/eagle/items"},
 	} {
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(oversized))
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader(oversized))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("POST %s got status=%d, want 200 (route should manage its own larger limit)", path, rec.Code)
+			t.Fatalf("%s %s got status=%d, want 200 (route should manage its own larger limit)", tc.method, tc.path, rec.Code)
 		}
 	}
 

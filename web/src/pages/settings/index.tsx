@@ -25,6 +25,7 @@ import { ArkAssetsPane } from "./ark-assets-pane";
 import { PreferencesPane } from "./preferences-pane";
 import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/api/ark-portraits";
 import type { UserOSSSetting } from "@/services/api/resources";
+import "@/styles/features/settings-page.css";
 import "./settings-page.css";
 
 import { configSectionGroups, configSections, isConfigSection, settingsConfigSections, type ConfigSection, type ConfigSectionGroup, type ConfigSectionKey } from "./config-sections";

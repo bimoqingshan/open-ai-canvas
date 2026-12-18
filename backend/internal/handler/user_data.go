@@ -250,7 +250,7 @@ func registerAccountResourceExtras(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"sync": result})
 	})
 	publicResourceHandler := func(c *gin.Context) {
-		delivery, err := svc.PreparePublicResourceDelivery(c.Param("id"), c.Query("expires"), c.Query("signature"), resourceAccessOptions(c), c.GetHeader("Range"))
+		delivery, err := svc.PreparePublicResourceDeliveryContext(c.Request.Context(), c.Param("id"), c.Query("expires"), c.Query("signature"), resourceAccessOptions(c), c.GetHeader("Range"))
 		if err != nil {
 			failService(c, err)
 			return

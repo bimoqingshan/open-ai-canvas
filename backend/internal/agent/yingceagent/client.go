@@ -65,6 +65,7 @@ func Inspect(ctx context.Context, endpoint string) (Status, error) {
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&status); err != nil {
 		return Status{}, err
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	return status, nil
 }
 
@@ -98,6 +99,7 @@ func SetLimit(ctx context.Context, endpoint, serviceToken string, limit int) err
 		detail, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
 		return fmt.Errorf("yingce-agent limit returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(detail)))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	return nil
 }
 
@@ -149,6 +151,9 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	httpRequest.Header.Set("Authorization", "Bearer "+serviceToken)
 	httpRequest.Header.Set("Content-Type", "application/json")
 	httpRequest.Header.Set("Expect", "100-continue")
+	if bridgeURL := strings.TrimSpace(request.BridgeURL); bridgeURL != "" {
+		httpRequest.Header.Set("X-Yingce-Bridge-URL", bridgeURL)
+	}
 	response, err := remoteClient.Do(httpRequest)
 	if err != nil {
 		return fmt.Errorf("call yingce-agent: %w", err)
@@ -225,7 +230,7 @@ var remoteClient = &http.Client{
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   64,
-		IdleConnTimeout:       90 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: remoteExpectContinueTimeout(),
 		ResponseHeaderTimeout: 10 * time.Minute,

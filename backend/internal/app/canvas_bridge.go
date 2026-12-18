@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -55,6 +56,10 @@ func (h canvasHost) OpenResourceRange(userID string, resource *model.Resource, r
 }
 
 func (h canvasHost) PrepareResourceDelivery(userID string, resource *model.Resource, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error) {
+	return h.PrepareResourceDeliveryContext(context.Background(), userID, resource, options, rangeHeader)
+}
+
+func (h canvasHost) PrepareResourceDeliveryContext(ctx context.Context, userID string, resource *model.Resource, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error) {
 	if h.svc == nil {
 		return nil, nil
 	}
@@ -62,7 +67,7 @@ func (h canvasHost) PrepareResourceDelivery(userID string, resource *model.Resou
 	if err != nil {
 		return nil, err
 	}
-	return h.svc.prepareResourceDelivery(userID, resource, options, rangeHeader)
+	return h.svc.prepareResourceDeliveryContext(ctx, userID, resource, options, rangeHeader)
 }
 
 func (h canvasHost) WithStorageLock(userID string, fn func() error) error {
@@ -220,6 +225,10 @@ func (s *Service) OpenSharedCanvasResourceRange(token string, resourceID string,
 
 func (s *Service) PrepareSharedCanvasResourceDelivery(token string, resourceID string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
 	return s.canvasDomain().PrepareSharedCanvasResourceDelivery(token, resourceID, options, rangeHeader)
+}
+
+func (s *Service) PrepareSharedCanvasResourceDeliveryContext(ctx context.Context, token string, resourceID string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.canvasDomain().PrepareSharedCanvasResourceDeliveryContext(ctx, token, resourceID, options, rangeHeader)
 }
 
 func (s *Service) validateCanvasMediaAssets(userID string, raw json.RawMessage) error {

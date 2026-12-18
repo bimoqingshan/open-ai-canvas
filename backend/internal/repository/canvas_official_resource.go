@@ -166,11 +166,21 @@ func (r *Repository) RetainedCanvasOfficialResourceIDs(userID, canvasID string, 
 	if err != nil {
 		return nil, err
 	}
+	return r.RetainedCanvasOfficialResourceIDsFromPayload(canvas.PayloadJSON, ids)
+}
+
+// RetainedCanvasOfficialResourceIDsFromPayload checks unpublished official asset
+// retention against an already-loaded canvas payload without re-reading CanvasProject.
+func (r *Repository) RetainedCanvasOfficialResourceIDsFromPayload(payloadJSON string, ids []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(ids))
+	if strings.TrimSpace(payloadJSON) == "" || len(ids) == 0 {
+		return result, nil
+	}
 	wantSet := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		wantSet[id] = struct{}{}
 	}
-	referenced := assets.DocumentReferencedIDs(canvas.PayloadJSON, wantSet)
+	referenced := assets.DocumentReferencedIDs(payloadJSON, wantSet)
 	if len(referenced) == 0 {
 		return result, nil
 	}

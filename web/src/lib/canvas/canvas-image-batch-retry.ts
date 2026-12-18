@@ -84,9 +84,7 @@ export function cancelIncompleteImageBatch(rootId: string, childIds: string[], n
             }
             return { ...node, metadata };
         });
-    const remainingIds = new Set(
-        nextNodes.find((node) => node.id === rootId)?.metadata?.batchChildIds || [],
-    );
+    const remainingIds = new Set(nextNodes.find((node) => node.id === rootId)?.metadata?.batchChildIds || []);
     const detached = nextNodes.map((node) => {
         if (!childIdSet.has(node.id) || node.metadata?.batchRootId !== rootId || remainingIds.has(node.id)) return node;
         const metadata = { ...node.metadata };
@@ -104,9 +102,7 @@ export function failedImageBatchChildren(root: CanvasNodeData, nodes: CanvasNode
     if (root.metadata?.experimentalLayerPlan) return [];
     if (root.type !== CanvasNodeType.Image || !root.metadata?.isBatchRoot) return [];
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
-    return (root.metadata.batchChildIds || [])
-        .map((id) => nodeById.get(id))
-        .filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Image && node.metadata?.batchRootId === root.id && node.metadata.status === "error"));
+    return (root.metadata.batchChildIds || []).map((id) => nodeById.get(id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Image && node.metadata?.batchRootId === root.id && node.metadata.status === "error"));
 }
 
 export function markImageBatchRetrying(rootId: string, childIds: string[], nodes: CanvasNodeData[]): CanvasNodeData[] {
@@ -143,13 +139,11 @@ export function restoreUnsubmittedImageBatchChild(current: CanvasNodeData, origi
     };
 }
 
-export function reconcileImageBatchRoot(root: CanvasNodeData, nodes: CanvasNodeData[]) {
+export function reconcileImageBatchRoot(root: CanvasNodeData, nodes: CanvasNodeData[], prebuiltNodeById?: ReadonlyMap<string, CanvasNodeData>) {
     if (root.metadata?.imageLayerGroup || root.metadata?.experimentalLayerPlan) return root;
     if (root.type !== CanvasNodeType.Image || !root.metadata?.isBatchRoot) return root;
-    const nodeById = new Map(nodes.map((node) => [node.id, node]));
-    const children = (root.metadata.batchChildIds || [])
-        .map((id) => nodeById.get(id))
-        .filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Image && node.metadata?.batchRootId === root.id));
+    const nodeById = prebuiltNodeById ?? new Map(nodes.map((node) => [node.id, node]));
+    const children = (root.metadata.batchChildIds || []).map((id) => nodeById.get(id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Image && node.metadata?.batchRootId === root.id));
     if (!children.length) {
         const metadata: CanvasNodeMetadata = resetGenerationTaskMetadata(root.metadata, root.metadata?.status);
         delete metadata.batchChildIds;
@@ -205,4 +199,18 @@ export function reconcileImageBatchRoot(root: CanvasNodeData, nodes: CanvasNodeD
     }
 
     return { ...root, metadata };
+}
+
+export function reconcileImageBatchRoots(nodes: CanvasNodeData[]): CanvasNodeData[] {
+    let nodeById: Map<string, CanvasNodeData> | undefined;
+    let changed = false;
+    const nextNodes = nodes.map((node) => {
+        if (node.metadata?.imageLayerGroup || node.metadata?.experimentalLayerPlan) return node;
+        if (node.type !== CanvasNodeType.Image || !node.metadata?.isBatchRoot) return node;
+        nodeById ??= new Map(nodes.map((item) => [item.id, item]));
+        const next = reconcileImageBatchRoot(node, nodes, nodeById);
+        if (next !== node) changed = true;
+        return next;
+    });
+    return changed ? nextNodes : nodes;
 }

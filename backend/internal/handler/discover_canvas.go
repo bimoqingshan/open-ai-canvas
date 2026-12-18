@@ -55,7 +55,8 @@ func RegisterDiscoverCanvasRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		opts := resourceAccessOptions(c)
-		delivery, err := svc.PrepareDiscoverCanvasResourceDelivery(
+		delivery, err := svc.PrepareDiscoverCanvasResourceDeliveryContext(
+			c.Request.Context(),
 			strings.TrimSpace(c.Param("id")),
 			strings.TrimSpace(c.Param("resourceId")),
 			opts,
@@ -186,7 +187,8 @@ func RegisterDiscoverCanvasRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		opts := resourceAccessOptions(c)
-		delivery, err := svc.PrepareAdminDiscoverCanvasResourceDelivery(
+		delivery, err := svc.PrepareAdminDiscoverCanvasResourceDeliveryContext(
+			c.Request.Context(),
 			user,
 			strings.TrimSpace(c.Param("id")),
 			strings.TrimSpace(c.Param("resourceId")),

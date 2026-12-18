@@ -5,6 +5,7 @@ import { Tooltip } from "@/components/ui/base/tooltip/tooltip";
 import { translate } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { aceternityMotion } from "@/lib/aceternity-motion";
+import "./floating-dock.css";
 
 export type FloatingDockCommand = {
     kind?: "command";

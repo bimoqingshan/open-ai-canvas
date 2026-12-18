@@ -345,6 +345,13 @@ func (s *Service) signedResourceAccessURL(resource *model.Resource, variant asse
 }
 
 func (s *Service) PreparePublicResourceDelivery(id, expires, signature string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.PreparePublicResourceDeliveryContext(context.Background(), id, expires, signature, options, rangeHeader)
+}
+
+func (s *Service) PreparePublicResourceDeliveryContext(ctx context.Context, id, expires, signature string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	options, err := assets.NormalizeAccessOptions(options, false)
 	if err != nil {
 		return nil, err
@@ -367,5 +374,5 @@ func (s *Service) PreparePublicResourceDelivery(id, expires, signature string, o
 	}
 	seconds, _ := strconv.ParseInt(expires, 10, 64)
 	options.ExpiresAt = time.Unix(seconds, 0)
-	return s.prepareResourceDelivery(resource.UserID, resource, options, rangeHeader)
+	return s.prepareResourceDeliveryContext(ctx, resource.UserID, resource, options, rangeHeader)
 }

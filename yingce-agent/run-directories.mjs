@@ -127,20 +127,21 @@ export class RunDirectories {
         if (!markerInfo.isFile() || markerInfo.size > 1024 || (markerInfo.mode & 0o077)) continue;
         const marker = JSON.parse(await handle.readFile("utf8"));
         if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt)) continue;
-        // 重启后或来源外部已退出进程留下的目录若已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
+        // 重启后或本实例已结束但清理失败的残留目录若已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
         const fromPreviousInstance = typeof marker.instanceId === "string" && marker.instanceId !== this.instanceId;
+        const sameInstanceInactive = marker.instanceId === this.instanceId;
         const deadExternalParent = Number.isSafeInteger(marker.parentPID) && marker.parentPID > 0 && marker.parentPID !== process.pid && !processAlive(marker.parentPID);
-        if (!fromPreviousInstance && !deadExternalParent && now - marker.createdAt < this.orphanTTL) continue;
+        if (!fromPreviousInstance && !sameInstanceInactive && !deadExternalParent && now - marker.createdAt < this.orphanTTL) continue;
         if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
         if (marker.childPID && processAlive(marker.childPID)) continue;
-        if (!this.active.has(path)) await forceRemoveDir(path);
+        if (!this.active.has(path)) await this.removeDir(path);
       } catch (error) {
         if (error.code === "ENOENT" || error instanceof SyntaxError) {
           // 进程在 mkdtemp 与写入标记之间崩溃时可能残留无标记/残缺标记目录，超期后按目录 mtime 兜底回收。
           try {
             const dirInfo = await lstat(path);
             if (dirInfo.isDirectory() && !dirInfo.isSymbolicLink() && (!process.getuid || dirInfo.uid === process.getuid()) && now - dirInfo.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
-              await forceRemoveDir(path);
+              await this.removeDir(path);
             }
           } catch {}
         } else if (error.code !== "ELOOP") {

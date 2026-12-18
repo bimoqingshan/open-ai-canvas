@@ -116,16 +116,27 @@ func registerTaskReadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
-		tasks, err := svc.TasksWithOptions(ownerKey, service.TaskListOptions{
+		cursor := strings.TrimSpace(c.Query("cursor"))
+		_, hasCursor := c.GetQuery("cursor")
+		paginated := c.Query("paginated") == "true" || c.Query("paginated") == "1" || hasCursor
+		page, err := svc.TasksPageWithOptions(ownerKey, service.TaskListOptions{
 			Limit:      pageSize,
 			ProjectID:  c.Query("projectId"),
 			ActiveOnly: c.Query("activeOnly") == "true",
+			Cursor:     cursor,
 		})
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		ok(c, tasks)
+		if page.NextCursor != "" {
+			c.Header("X-Next-Cursor", page.NextCursor)
+		}
+		if paginated {
+			ok(c, page)
+			return
+		}
+		ok(c, page.Tasks)
 	})
 	r.GET("/tasks/:id", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)

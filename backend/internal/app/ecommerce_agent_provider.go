@@ -23,6 +23,7 @@ import (
 )
 
 type ecommerceProviderConfig struct {
+	UserID                             string
 	Mode                               string
 	TextBaseURL, TextKey, TextModel    string
 	ImageBaseURL, ImageKey, ImageModel string
@@ -134,6 +135,7 @@ func (s *Service) ecommerceVisionText(userID string, cfg ecommerceProviderConfig
 }
 
 func (s *Service) ecommerceConfiguredTextFor(userID string, cfg ecommerceProviderConfig, ref EcommerceAgentModelRef, stage string) (ecommerceProviderConfig, error) {
+	cfg.UserID = userID
 	channelID, modelKey := ref.ChannelID, ref.ModelKey
 	access, err := s.userGroupAccess(userID)
 	if err != nil {
@@ -250,6 +252,29 @@ func ecommerceRequestWithProtocol(ctx context.Context, endpoint, key string, tim
 	return nil, 0, last
 }
 
+func (s *Service) withEcommerceProviderAnalytics(ctx context.Context, userID, taskID, capability string, provider providerConfig) context.Context {
+	if s == nil {
+		return ctx
+	}
+	channelID := firstNonEmpty(provider.ChannelID, systemChannelIDFromBaseURL(provider.BaseURL))
+	proxyURL := ""
+	if channelID != "" && s.repo != nil {
+		if ch, err := s.repo.SystemChannel(channelID); err == nil {
+			proxyURL = ch.ProxyURL
+		}
+	}
+	metadata := providerAnalyticsContext{
+		Service:    s,
+		UserID:     strings.TrimSpace(userID),
+		TaskID:     strings.TrimSpace(taskID),
+		Capability: normalizeCapability(capability),
+		ChannelID:  channelID,
+		ProxyURL:   proxyURL,
+		Model:      firstNonEmpty(provider.ChannelModelKey, provider.Model),
+	}
+	return context.WithValue(ctx, providerAnalyticsKey{}, metadata)
+}
+
 func (s *Service) ecommerceChatJSON(ctx context.Context, cfg ecommerceProviderConfig, taskID, system, prompt string, images []string, out any) error {
 	images = ecommerceVisionImages(cfg, images)
 	if cfg.TextProvider != nil {
@@ -257,6 +282,7 @@ func (s *Service) ecommerceChatJSON(ctx context.Context, cfg ecommerceProviderCo
 		defer cancel()
 		provider := *cfg.TextProvider
 		provider.SystemPrompt = system
+		callCtx = s.withEcommerceProviderAnalytics(callCtx, cfg.UserID, taskID, "text", provider)
 		input := canvasGenerationInput{Mode: "text", Prompt: prompt, Config: provider, TextOptions: canvasTextOptions{ThinkingLevel: cfg.TextThinkingLevel}}
 		for _, imageURL := range images {
 			input.ReferenceImages = append(input.ReferenceImages, providerMedia{DataURL: imageURL})
@@ -375,6 +401,10 @@ func (s *Service) ecommerceChatJSON(ctx context.Context, cfg ecommerceProviderCo
 }
 
 func ecommerceImage(ctx context.Context, cfg ecommerceProviderConfig, taskID, prompt, ratio, mime string, reference []byte, estimatedCostMicrocredits int64) ([]byte, string, error) {
+	return (*Service)(nil).ecommerceImage(ctx, cfg, taskID, prompt, ratio, mime, reference, estimatedCostMicrocredits)
+}
+
+func (s *Service) ecommerceImage(ctx context.Context, cfg ecommerceProviderConfig, taskID, prompt, ratio, mime string, reference []byte, estimatedCostMicrocredits int64) ([]byte, string, error) {
 	size, err := ecommerceImageSize(cfg, ratio)
 	if err != nil {
 		return nil, "", err
@@ -422,6 +452,7 @@ func ecommerceImage(ctx context.Context, cfg ecommerceProviderConfig, taskID, pr
 		provider.Model = cfg.ImageModel
 		callCtx, cancel := context.WithTimeout(ctx, cfg.ImageTimeout)
 		defer cancel()
+		callCtx = s.withEcommerceProviderAnalytics(callCtx, cfg.UserID, taskID, "image", provider)
 		err = postForm(callCtx, provider, "/images/edits", writer.FormDataContentType(), bytes.NewReader(body.Bytes()), &response)
 	} else {
 		data, _, err = ecommerceRequest(ctx, cfg.ImageBaseURL+"/images/edits", cfg.ImageKey, cfg.ImageTimeout, body.Bytes(), writer.FormDataContentType(), 1)

@@ -376,3 +376,27 @@ func TestAdminRecoverVideoByURLBlocksMediaDeliveryWhenBillingRestoreFails(t *tes
 		t.Fatalf("order status = %v, want uncertain", storedOrder.Status)
 	}
 }
+
+func TestAdminBatchQueryFailedVideoTasksCapsIDsAndHonorsCancel(t *testing.T) {
+	svc := &Service{}
+	admin := &model.User{ID: "admin-1", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	tooMany := make([]string, maxAdminBatchRecoveryIDs+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("log-%d", i)
+	}
+	if _, err := svc.AdminBatchQueryFailedVideoTasks(context.Background(), admin, tooMany); err == nil {
+		t.Fatal("expected error for batch size > maxAdminBatchRecoveryIDs")
+	}
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := svc.AdminBatchQueryFailedVideoTasks(cancelledCtx, admin, []string{"log-a", "log-b"})
+	if err != nil {
+		t.Fatalf("unexpected error on cancelled batch: %v", err)
+	}
+	for _, item := range res.Items {
+		if !strings.Contains(item.Error, "canceled") {
+			t.Fatalf("expected context canceled error on %+v", item)
+		}
+	}
+}

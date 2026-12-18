@@ -58,6 +58,7 @@ import {
 } from "@/services/api/skills";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 
+import "@/styles/features/skills-pages.css";
 import "./skill-workbench.css";
 
 type Tab = { path: string; preview: boolean };

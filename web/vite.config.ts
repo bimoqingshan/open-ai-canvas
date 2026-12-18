@@ -99,10 +99,8 @@ export default defineConfig({
                         },
                         {
                             name: "vendor-antd",
-                            test: /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/,
+                            test: (id) => /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/.test(id) && !/(?:antd(?:[\\/](?:es|lib))?|dayjs)[\\/]locale[\\/]/.test(id),
                             priority: 10,
-                            entriesAware: true,
-                            entriesAwareMergeThreshold: 128 * 1024,
                         },
                     ],
                 },

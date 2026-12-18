@@ -37,20 +37,26 @@ func (r *Repository) syncTaskResourceReferences(task *model.Task, protect bool) 
 	}
 	if protect && len(resourceIDs) > 0 && r.Dialect() == "postgres" {
 		// Some task sources validate media in the worker. Protect the resources
-		// visible at admission while preserving the behavior for absent locators.
-		var visible []string
-		if err := r.db.Model(&model.Resource{}).Where("id IN ?", assets.SortedIDs(resourceIDs)).Pluck("id", &visible).Error; err != nil {
+		// visible at admission via FOR SHARE while preserving behavior for absent locators.
+		sortedIDs := assets.SortedIDs(resourceIDs)
+		var counts struct {
+			Visible int64
+			Locked  int64
+		}
+		if err := r.db.Raw(`
+			WITH visible AS MATERIALIZED (
+				SELECT id FROM resources WHERE id IN ?
+			),
+			locked AS (
+				SELECT id FROM resources WHERE id IN (SELECT id FROM visible) ORDER BY id FOR SHARE
+			)
+			SELECT (SELECT COUNT(*) FROM visible) AS visible,
+			       (SELECT COUNT(*) FROM locked) AS locked
+		`, sortedIDs).Scan(&counts).Error; err != nil {
 			return err
 		}
-		if len(visible) > 0 {
-			var locked []string
-			if err := r.db.Model(&model.Resource{}).Where("id IN ?", visible).Order("id").
-				Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &locked).Error; err != nil {
-				return err
-			}
-			if len(locked) != len(visible) {
-				return ErrResourceCleanupSetChanged
-			}
+		if counts.Locked != counts.Visible {
+			return ErrResourceCleanupSetChanged
 		}
 	}
 	if err := r.db.Where("task_id = ?", task.ID).Delete(&model.TaskResourceReference{}).Error; err != nil {

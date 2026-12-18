@@ -112,7 +112,7 @@ func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
 				return
 			}
 			route := strings.TrimPrefix(fullPath, "/api")
-			if strings.HasPrefix(route, "/admin/") || isLargeBodyHandlerRoute(route) {
+			if strings.HasPrefix(route, "/admin/") || isLargeBodyHandlerRoute(c.Request.Method, route) {
 				c.Next()
 				return
 			}
@@ -122,13 +122,19 @@ func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
 	}
 }
 
-func isLargeBodyHandlerRoute(route string) bool {
+func isLargeBodyHandlerRoute(method string, route string) bool {
+	switch {
+	case method == http.MethodPost && route == "/plugins",
+		method == http.MethodPost && route == "/plugins/eagle/items",
+		method == http.MethodPost && route == "/projects/:id/units/import",
+		method == http.MethodPut && route == "/assets/:id":
+		return true
+	}
 	for _, prefix := range []string{
 		"/resources",
 		"/teams/",
 		"/canvas-projects",
 		"/canvas-transfer",
-		"/plugins",
 		"/ai/",
 		"/tasks",
 		"/agent",

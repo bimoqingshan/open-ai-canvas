@@ -467,7 +467,11 @@ function AdminNavigation({ collapsed }: { collapsed: boolean }) {
     }, [currentGroupKey]);
 
     useEffect(() => {
-        window.localStorage.setItem(expandedGroupsStorageKey, JSON.stringify([...expandedGroups]));
+        try {
+            window.localStorage.setItem(expandedGroupsStorageKey, JSON.stringify([...expandedGroups]));
+        } catch {
+            // ignore storage quota/security errors
+        }
     }, [expandedGroups]);
 
     const toggleGroup = (key: string) =>

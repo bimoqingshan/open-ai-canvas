@@ -584,6 +584,16 @@ func (r *Repository) TasksWithWorkbenchKind(userID string, limit int, projectID 
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
+	tasks, _, err := r.TasksPage(userID, limit, projectID, activeOnly, workbenchKind, nil, "")
+	return tasks, err
+}
+
+func (r *Repository) TasksPage(userID string, limit int, projectID string, activeOnly bool, workbenchKind string, beforeCreatedAt *time.Time, beforeID string) ([]model.Task, bool, error) {
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 100 {
+		limit = 100
+	}
 	baseQuery := func() *gorm.DB {
 		q := r.db.Select("id", "project_id", "type", "workbench_kind", "status", "stage", "media_stage", "media_recovery_json", "progress", "prompt", "operation", "provider", "model", "input_json", "result_json", "error", "billing_order_id", "provider_request_id", "provider_cancel_status", "provider_cancel_error", "provider_cancel_attempts", "provider_cancel_requested_at", "provider_cancelled_at", "provider_cancel_next_check_at", "attempts", "started_at", "completed_at", "created_at", "updated_at", "agent_run_id", "generation_id", "approval_id", "authorized_charge_microcredits", "execution_diagnostic_json", "cancellation_source", "cancellation_actor_id", "cancellation_requested_at").
 			Where("user_id = ?", userID)
@@ -593,20 +603,30 @@ func (r *Repository) TasksWithWorkbenchKind(userID string, limit int, projectID 
 		if activeOnly {
 			q = q.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
 		}
+		if beforeCreatedAt != nil && beforeID != "" {
+			q = q.Where("(created_at < ? OR (created_at = ? AND id < ?))", *beforeCreatedAt, *beforeCreatedAt, beforeID)
+		}
 		return q
 	}
 	if workbenchKind == "" {
 		var tasks []model.Task
-		err := baseQuery().Order("created_at desc").Limit(limit).Find(&tasks).Error
-		return tasks, err
+		err := baseQuery().Order("created_at desc, id desc").Limit(limit + 1).Find(&tasks).Error
+		if err != nil {
+			return nil, false, err
+		}
+		hasMore := len(tasks) > limit
+		if hasMore {
+			tasks = tasks[:limit]
+		}
+		return tasks, hasMore, nil
 	}
 
 	taskType := "canvas_" + workbenchKind
 	var modern []model.Task
 	if err := baseQuery().
 		Where("workbench_kind = ? AND type = ?", workbenchKind, taskType).
-		Order("created_at desc").Limit(limit).Find(&modern).Error; err != nil {
-		return nil, err
+		Order("created_at desc, id desc").Limit(limit + 1).Find(&modern).Error; err != nil {
+		return nil, false, err
 	}
 
 	// Legacy workbench tasks created before the workbench_kind column existed
@@ -622,19 +642,26 @@ func (r *Repository) TasksWithWorkbenchKind(userID string, limit int, projectID 
 	if activeOnly {
 		legacyMetaQuery = legacyMetaQuery.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
 	}
-	if len(modern) >= limit {
-		legacyMetaQuery = legacyMetaQuery.Where("created_at >= ?", modern[len(modern)-1].CreatedAt)
+	if beforeCreatedAt != nil && beforeID != "" {
+		legacyMetaQuery = legacyMetaQuery.Where("(created_at < ? OR (created_at = ? AND id < ?))", *beforeCreatedAt, *beforeCreatedAt, beforeID)
+	}
+	if len(modern) > limit {
+		legacyMetaQuery = legacyMetaQuery.Where("created_at >= ?", modern[limit-1].CreatedAt)
 	}
 	var legacyCandidates []struct {
 		ID        string
 		InputJSON string
 		CreatedAt time.Time
 	}
-	if err := legacyMetaQuery.Order("created_at desc").Limit(limit * 4).Scan(&legacyCandidates).Error; err != nil {
-		return nil, err
+	if err := legacyMetaQuery.Order("created_at desc, id desc").Limit((limit + 1) * 4).Scan(&legacyCandidates).Error; err != nil {
+		return nil, false, err
 	}
 	if len(legacyCandidates) == 0 {
-		return modern, nil
+		hasMore := len(modern) > limit
+		if hasMore {
+			modern = modern[:limit]
+		}
+		return modern, hasMore, nil
 	}
 	matchedIDs := make([]string, 0, len(legacyCandidates))
 	for _, candidate := range legacyCandidates {
@@ -643,22 +670,30 @@ func (r *Repository) TasksWithWorkbenchKind(userID string, limit int, projectID 
 		}
 	}
 	if len(matchedIDs) == 0 {
-		return modern, nil
+		hasMore := len(modern) > limit
+		if hasMore {
+			modern = modern[:limit]
+		}
+		return modern, hasMore, nil
 	}
 	var matchedLegacy []model.Task
 	if err := baseQuery().Where("id IN ?", matchedIDs).Find(&matchedLegacy).Error; err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	merged := make([]model.Task, 0, len(modern)+len(matchedLegacy))
 	merged = append(merged, modern...)
 	merged = append(merged, matchedLegacy...)
 	sort.SliceStable(merged, func(i, j int) bool {
-		return merged[i].CreatedAt.After(merged[j].CreatedAt)
+		if !merged[i].CreatedAt.Equal(merged[j].CreatedAt) {
+			return merged[i].CreatedAt.After(merged[j].CreatedAt)
+		}
+		return merged[i].ID > merged[j].ID
 	})
-	if len(merged) > limit {
+	hasMore := len(merged) > limit
+	if hasMore {
 		merged = merged[:limit]
 	}
-	return merged, nil
+	return merged, hasMore, nil
 }
 
 func matchesLegacyWorkbenchTaskInput(inputJSON, workbenchKind string) bool {

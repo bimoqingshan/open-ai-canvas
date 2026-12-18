@@ -1,0 +1,352 @@
+@layer utilities {
+    .settings-library-frame {
+        overflow: hidden;
+        border-radius: 0;
+        border: 0;
+        background: transparent;
+        padding: 0;
+    }
+
+    .settings-page .settings-topbar {
+        display: flex;
+        min-height: 40px;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 0 16px;
+        background: transparent;
+    }
+
+    .settings-nav-panel {
+        background: color-mix(in srgb, var(--foreground) 1.5%, transparent);
+    }
+
+    .settings-nav-item {
+        position: relative;
+    }
+
+    .settings-nav-item.is-active {
+        background: var(--workspace-accent-soft);
+        color: var(--foreground);
+    }
+
+    .settings-pane-root {
+        min-height: 100%;
+    }
+
+    .settings-pane {
+        min-width: 0;
+    }
+
+    .settings-section {
+        min-width: 0;
+    }
+
+    .settings-channel {
+        border: 0;
+        border-radius: var(--r-lg);
+        background: var(--library-surface);
+        transition: background-color var(--motion-state) ease-out;
+    }
+
+    .settings-channel:hover,
+    .settings-channel:focus-within {
+        background: var(--library-surface-hover);
+    }
+
+    .settings-channel-status {
+        display: inline-flex;
+        min-width: 0;
+        align-items: center;
+        gap: var(--space-2);
+        color: color-mix(in srgb, var(--foreground) 52%, transparent);
+    }
+
+    .settings-channel-status i {
+        width: var(--space-2);
+        height: var(--space-2);
+        flex: 0 0 auto;
+        border-radius: var(--r-full);
+        background: currentColor;
+    }
+
+    .settings-channel-status.is-ready {
+        color: color-mix(in srgb, var(--palette-status-success) 74%, var(--foreground));
+    }
+
+    .settings-channel-status.is-warning {
+        color: color-mix(in srgb, var(--palette-status-warning) 78%, var(--foreground));
+    }
+
+    .settings-preference-block + .settings-preference-block {
+        margin-top: var(--space-5);
+    }
+
+    .settings-preference-heading {
+        margin-bottom: var(--space-5);
+    }
+
+    .settings-preference-heading h3 {
+        margin: 0;
+        color: color-mix(in srgb, var(--foreground) 62%, transparent);
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .settings-preference-heading p {
+        margin: 8px 0 0;
+        color: color-mix(in srgb, var(--foreground) 52%, transparent);
+        font-size: var(--fs-caption);
+        line-height: 1.6;
+    }
+
+    .settings-pane-header {
+        display: flex;
+        min-width: 0;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 8px 16px;
+        margin-bottom: 20px;
+    }
+
+    .settings-pane-header h2 {
+        margin: 0;
+        font-size: var(--fs-body-lg);
+        font-weight: 600;
+        letter-spacing: 0;
+    }
+
+    .settings-pane-header p {
+        margin: 4px 0 0;
+        color: color-mix(in srgb, var(--foreground) 48%, transparent);
+        font-size: var(--fs-caption);
+        line-height: 1.6;
+    }
+
+    .settings-field-group-label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 4px 0 2px;
+        color: color-mix(in srgb, var(--foreground) 42%, transparent);
+        font-size: var(--fs-tiny);
+        font-weight: 500;
+        letter-spacing: 0.02em;
+    }
+
+    .settings-channel-list {
+        padding-top: 2px;
+    }
+
+    .model-default-option {
+        min-height: var(--settings-model-option-min-height);
+        background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+        color: var(--foreground);
+    }
+
+    .model-default-option:hover {
+        background: color-mix(in srgb, var(--foreground) 5%, transparent);
+    }
+
+    .model-default-option.is-selected {
+        background: var(--workspace-accent-soft);
+    }
+
+    .model-default-option-icon {
+        background: color-mix(in srgb, var(--foreground) 5%, transparent);
+    }
+
+    .model-default-option.is-selected .model-default-option-icon {
+        background: color-mix(in srgb, var(--workspace-surface-strong) 72%, transparent);
+    }
+
+    .model-default-option-scope {
+        color: color-mix(in srgb, var(--foreground) 48%, transparent);
+        font-size: var(--fs-micro);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .model-default-option-check {
+        background: color-mix(in srgb, var(--foreground) 7%, transparent);
+    }
+
+    .model-default-option-check.is-selected {
+        background: var(--control-check-bg);
+        color: var(--control-check-fg);
+    }
+
+    .settings-page :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-input-number, .ant-picker) {
+        min-height: 34px;
+        border-radius: var(--r-md) !important;
+    }
+
+    .settings-page :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector) {
+        border-color: color-mix(in srgb, var(--foreground) 14%, transparent) !important;
+        background: color-mix(in srgb, var(--foreground) 2.5%, transparent) !important;
+        box-shadow: none !important;
+    }
+
+    .settings-page :where(.ant-input:hover, .ant-input-affix-wrapper:hover, .ant-select-selector:hover) {
+        border-color: color-mix(in srgb, var(--foreground) 24%, transparent) !important;
+    }
+
+    .settings-page :where(.ant-input:focus, .ant-input-affix-wrapper-focused, .ant-select-focused .ant-select-selector) {
+        border-color: color-mix(in srgb, var(--workspace-accent) 46%, transparent) !important;
+        box-shadow: none !important;
+    }
+
+    .settings-page .ant-btn {
+        border-radius: var(--r-md);
+    }
+
+    .workflow-entry-actions-field .ant-form-item-control-input {
+        min-height: 34px;
+    }
+
+    .workflow-entry-actions {
+        display: flex;
+        min-width: 0;
+        min-height: 34px;
+        align-items: center;
+        gap: var(--space-2);
+    }
+
+    .workflow-entry-actions .ant-btn {
+        white-space: nowrap;
+    }
+
+    .settings-page .ant-form-item-explain-error,
+    .settings-page .ant-form-item-explain-warning {
+        border-radius: var(--r-sm);
+        padding: 4px 8px;
+        font-size: var(--fs-tiny);
+    }
+}
+
+.app-user-workspace.settings-page {
+    background: var(--user-page-bg);
+}
+
+.app-user-workspace.settings-page .settings-topbar {
+    display: block;
+    min-height: 0;
+    padding: 16px 32px 0;
+    color: var(--user-ink);
+}
+
+.app-user-workspace.settings-page .settings-library-frame {
+    width: min(1680px, calc(100% - 64px));
+    margin: 20px auto 32px;
+    border: 1px solid var(--user-border);
+    border-radius: 16px;
+    background: var(--user-surface);
+    box-shadow:
+        0 1px 2px color-mix(in srgb, rgba(25, 25, 30, 0.035) 50%, transparent),
+        0 8px 24px rgba(25, 25, 30, 0.035);
+}
+
+.app-user-workspace.settings-page .settings-nav-panel {
+    border-right: 1px solid var(--user-border);
+    background: var(--user-surface-muted);
+}
+
+.app-user-workspace.settings-page .settings-nav-item {
+    margin: 4px 8px;
+    border-radius: 8px;
+    color: #6b6b73;
+}
+
+.app-user-workspace.settings-page .settings-nav-item.is-active {
+    background: #ecebff;
+    color: #5148c2;
+}
+
+.app-user-workspace.settings-page .settings-content {
+    background: var(--user-surface);
+}
+
+.app-user-workspace.settings-page .settings-pane-header h2 {
+    color: var(--user-ink);
+}
+
+.app-user-workspace.settings-page .settings-pane-header p,
+.app-user-workspace.settings-page .settings-field-group-label {
+    color: var(--user-ink-muted);
+}
+
+.app-user-workspace.settings-page .settings-channel,
+.app-user-workspace.settings-page .settings-preference-block {
+    border: 1px solid var(--user-border);
+    border-radius: 12px;
+    background: var(--user-surface);
+}
+
+.app-user-workspace.settings-page .settings-preference-block {
+    padding: 20px 20px 12px;
+}
+
+.app-user-workspace.settings-page .settings-preference-heading h3 {
+    color: var(--user-ink-muted);
+}
+
+.app-user-workspace.settings-page .settings-preference-heading p {
+    color: var(--user-ink-muted);
+}
+
+@media (max-width: 720px) {
+    .app-user-workspace.settings-page .settings-library-frame {
+        width: calc(100% - 24px);
+        margin-bottom: 16px;
+    }
+    .app-user-workspace.settings-page .settings-topbar {
+        padding-inline: 16px;
+    }
+    .app-user-workspace.settings-page .settings-nav-panel {
+        border-right: 0;
+        border-bottom: 1px solid var(--user-border);
+    }
+}
+
+.app-user-workspace .settings-library-frame {
+    color: var(--user-ink) !important;
+}
+
+.app-user-workspace .settings-library-frame {
+    border-color: var(--user-border) !important;
+    background: var(--user-surface) !important;
+    box-shadow: var(--user-shadow-card) !important;
+}
+
+.dark .app-user-workspace .settings-library-frame {
+    background: var(--user-surface) !important;
+}
+
+.app-user-workspace .settings-page,
+.app-user-workspace .settings-page .settings-content {
+    color: var(--user-ink) !important;
+}
+
+.app-user-workspace .settings-library-frame,
+.app-user-workspace .settings-nav-panel,
+.app-user-workspace .settings-channel,
+.app-user-workspace .settings-preference-block {
+    background: var(--user-surface) !important;
+    border-color: var(--user-border) !important;
+    color: var(--user-ink) !important;
+    box-shadow: var(--user-shadow-card) !important;
+}
+
+.app-user-workspace .settings-nav-item {
+    color: var(--user-ink-muted) !important;
+}
+
+.app-user-workspace .settings-nav-item.is-active {
+    background: var(--user-accent-soft) !important;
+    color: var(--user-accent) !important;
+}
+
+.app-user-workspace .settings-page,
+.app-user-workspace .settings-page .settings-content {
+    background: var(--user-page-bg) !important;
+}

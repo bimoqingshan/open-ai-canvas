@@ -3,7 +3,7 @@ import { App } from "antd";
 import { useTranslation } from "react-i18next";
 
 import type { AssetLibraryPickerItem } from "@/components/assets/asset-library-picker-modal";
-import { useExternalAssetSources } from "@/hooks/use-external-asset-sources";
+import { ensureI18nAreas } from "@/i18n";
 import { imageParameterRequest, normalizeImageParameters } from "@/lib/image-parameters";
 import { modelCapabilityConfigFor, normalizeImageValue, normalizeVideoValue } from "@/lib/model-capabilities";
 import { modelGroupReferenceLimits, resolveCompatibleModel, type ModelRequirements } from "@/lib/model-selection";
@@ -25,7 +25,10 @@ import type { HomeCreationDraft } from "@/pages/create/creation-home-launch";
 import { CreationComposer, CreationModeDropdown, creationAssetCategoryLabels } from "@/pages/create/creation-workspace";
 import type { CanvasAudioSettingKey } from "@/components/canvas/canvas-audio-settings-popover";
 
-const AssetLibraryPickerModal = lazy(() => import("@/components/assets/asset-library-picker-modal").then((module) => ({ default: module.AssetLibraryPickerModal })));
+const HomeAssetPickerModal = lazy(async () => {
+    await ensureI18nAreas(["library"]);
+    return import("./home-asset-picker-modal");
+});
 
 const TEXT_STREAMING_PREF_KEY = "creation.composer.text-streaming";
 const TEXT_THINKING_PREF_KEY = "creation.composer.text-thinking";
@@ -117,7 +120,6 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     const [libraryOpen, setLibraryOpen] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [selectedItems, setSelectedItems] = useState<AssetLibraryPickerItem[]>([]);
-    const externalAssets = useExternalAssetSources(libraryOpen);
 
     useEffect(() => {
         if (preferencesHydrated && !modeWasChanged.current && preferences.mode) setMode(preferences.mode);
@@ -192,16 +194,8 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         if (!promptOptimizerEnabled || !promptOptimizerInstallation || !promptOptimizerPlugin.createPromptOptimizer) return null;
         return promptOptimizerPlugin.createPromptOptimizer(createPluginHostContext(promptOptimizerPlugin, promptOptimizerInstallation, config));
     }, [config, promptOptimizerEnabled, promptOptimizerInstallation]);
-    const externalItems = useMemo<AssetLibraryPickerItem[]>(
-        () =>
-            externalAssets.items.map((item) => ({
-                ...item,
-                disabledReason: creationLibraryDisabledReason(mode, item.external?.item.kind, pickerVideoLimits),
-            })),
-        [externalAssets.items, mode, pickerVideoLimits],
-    );
     const kindLabels = { image: t("create.composer.image"), video: t("create.composer.video"), audio: t("create.composer.audio") };
-    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => [...pickerItemsForAssets(assets, mode, pickerVideoLimits, kindLabels), ...externalItems], [assets, externalItems, kindLabels, mode, pickerVideoLimits]);
+    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => pickerItemsForAssets(assets, mode, pickerVideoLimits, kindLabels), [assets, kindLabels, mode, pickerVideoLimits]);
     const selectableLibraryItems = useMemo(() => {
         const itemsById = new Map([...libraryItems, ...selectedItems].map((item) => [item.id, item]));
         return selectedIds.flatMap((id) => {
@@ -255,6 +249,7 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     }, [canUseSkills]);
 
     const loadAddedSkills = () => {
+        void ensureI18nAreas(["canvasB"]).catch(() => undefined);
         const access = captureSkillLibraryAccess();
         if (!access || addedSkillsRequestedRef.current) return;
         addedSkillsRequestedRef.current = true;
@@ -489,21 +484,16 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
             </div>
             {libraryOpen ? (
                 <Suspense fallback={null}>
-                    <AssetLibraryPickerModal
-                        remoteLibrary
-                        acceptRemoteItems
-                        remoteItemDisabledReason={(asset) => creationLibraryDisabledReason(mode, asset.kind, pickerVideoLimits)}
+                    <HomeAssetPickerModal
                         open={libraryOpen}
-                        items={libraryItems}
-                        categoryLabels={{ ...homeAssetCategoryLabels, ...externalAssets.categoryLabels }}
-                        folders={externalAssets.folders}
+                        mode={mode}
+                        pickerVideoLimits={pickerVideoLimits}
+                        localItems={libraryItems}
+                        categoryLabels={homeAssetCategoryLabels}
                         initialSelectedIds={selectedIds}
-                        upload={{
-                            accept: creationUploadAccept(mode),
-                            description: mode === "image" ? t("create.composer.uploadImageHint") : t("create.composer.uploadMediaHint"),
-                            onUpload: (files) => uploadLibraryAssets(Array.from(files)),
-                            external: { accept: "image/*", description: t("create.composer.uploadEagleHint"), onUpload: (files, folderId) => externalAssets.uploadExternalFiles(files, folderId) },
-                        }}
+                        uploadAccept={creationUploadAccept(mode)}
+                        uploadDescription={mode === "image" ? t("create.composer.uploadImageHint") : t("create.composer.uploadMediaHint")}
+                        onUploadLocal={(files) => uploadLibraryAssets(Array.from(files))}
                         onClose={() => setLibraryOpen(false)}
                         onConfirm={handleLibrarySelect}
                     />

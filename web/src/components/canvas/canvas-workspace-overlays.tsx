@@ -34,41 +34,67 @@ export function CanvasSelectionToolbar({
     const theme = canvasThemes[useActiveTheme()];
     const reducedMotion = useReducedMotion();
     const toolbarRef = useRef<HTMLDivElement>(null);
+    const boundsRef = useRef(bounds);
+    const committedViewportRef = useRef(viewport);
+    const syncPositionRef = useRef<(() => void) | null>(null);
+    const needsMeasureRef = useRef(true);
+    boundsRef.current = bounds;
+    committedViewportRef.current = viewport;
+
     useLayoutEffect(() => {
         const container = containerRef.current;
         const toolbar = toolbarRef.current;
         if (!container || !toolbar) return;
         const measure = () => ({ width: container.clientWidth, height: container.clientHeight, toolbarWidth: toolbar.offsetWidth || 320, toolbarHeight: toolbar.offsetHeight || 38 });
         let dimensions = measure();
-        let liveViewport = viewport;
+        needsMeasureRef.current = dimensions.width === 0 || dimensions.height === 0;
+        let liveViewport = committedViewportRef.current;
         const update = (nextViewport: ViewportTransform) => {
             liveViewport = nextViewport;
+            const currentBounds = boundsRef.current;
             const { x, y, k } = nextViewport;
             const { width, height, toolbarWidth, toolbarHeight } = dimensions;
             const halfWidth = Math.min(toolbarWidth / 2, Math.max(0, width / 2 - 12));
-            const center = x + (bounds.left + bounds.width / 2) * k;
+            const center = x + (currentBounds.left + currentBounds.width / 2) * k;
             const left = clamp(center, 12 + halfWidth, width - 12 - halfWidth);
-            const padding = (12 * k) / viewport.k;
-            const boundsTop = y + bounds.top * k - padding;
-            const boundsBottom = y + (bounds.top + bounds.height) * k + padding;
+            const padding = (12 * k) / committedViewportRef.current.k;
+            const boundsTop = y + currentBounds.top * k - padding;
+            const boundsBottom = y + (currentBounds.top + currentBounds.height) * k + padding;
             const above = boundsTop - toolbarHeight - 8 >= 68;
             const top = above ? boundsTop - 8 : Math.min(boundsBottom + 8, height - toolbarHeight - 12);
             toolbar.style.transform = `translate3d(${left}px, ${top}px, 0) translate(-50%, ${above ? "-100%" : "0"})`;
             toolbar.style.transformOrigin = above ? "bottom center" : "top center";
         };
+        syncPositionRef.current = () => {
+            if (needsMeasureRef.current) {
+                dimensions = measure();
+                needsMeasureRef.current = dimensions.width === 0 || dimensions.height === 0;
+            }
+            update(committedViewportRef.current);
+        };
         const resizeObserver = new ResizeObserver(() => {
             dimensions = measure();
+            needsMeasureRef.current = dimensions.width === 0 || dimensions.height === 0;
             update(liveViewport);
         });
         resizeObserver.observe(container);
         resizeObserver.observe(toolbar);
-        update(viewport);
+        update(committedViewportRef.current);
         const unsubscribeViewport = subscribeCanvasGraphicsViewportPreview(container, update);
         return () => {
+            syncPositionRef.current = null;
             resizeObserver.disconnect();
             unsubscribeViewport();
         };
-    }, [bounds.left, bounds.top, bounds.width, bounds.height, containerRef, viewport]);
+    }, [containerRef]);
+
+    useLayoutEffect(() => {
+        if (needsMeasureRef.current) syncPositionRef.current?.();
+    });
+
+    useLayoutEffect(() => {
+        syncPositionRef.current?.();
+    }, [bounds.left, bounds.top, bounds.width, bounds.height, viewport.k, viewport.x, viewport.y]);
 
     return (
         <div
@@ -122,21 +148,33 @@ export function CanvasNodePanelOverlay({
     const zIndex = "var(--z-node-overlay)";
     const initialWidth = resolveNodePanelWidth(node, viewport, panelWidth);
     const initialPosition = getNodePanelPosition(node, viewport, { width: containerRef.current?.clientWidth || 0, height: containerRef.current?.clientHeight || 0 }, initialWidth, dragOffset);
+    const nodeRef = useRef(node);
+    const viewportRef = useRef(viewport);
+    const panelWidthRef = useRef(panelWidth);
+    const panelHeightRef = useRef(panelHeight);
+    const dragOffsetRef = useRef(dragOffset);
+    const syncPositionRef = useRef<(() => void) | null>(null);
+    nodeRef.current = node;
+    viewportRef.current = viewport;
+    panelWidthRef.current = panelWidth;
+    panelHeightRef.current = panelHeight;
+    dragOffsetRef.current = dragOffset;
 
     useLayoutEffect(() => {
         const container = containerRef.current;
         const panel = panelRef.current;
         if (!container || !panel) return;
-        let liveViewport = viewport;
-        let liveDragOffset = dragOffset;
+        let liveViewport = viewportRef.current;
+        let liveDragOffset = dragOffsetRef.current;
         const measureViewportSize = () => ({ width: container.clientWidth, height: container.clientHeight });
         let viewportSize = measureViewportSize();
         let availableBounds = canvasOverlayBounds(viewportSize);
-        let measuredHeight = panel.scrollHeight || panelHeight;
+        let measuredHeight = panel.scrollHeight || panelHeightRef.current;
         const update = (nextViewport: ViewportTransform) => {
             liveViewport = nextViewport;
-            const visualNode = resizeMotion?.resolveNode(node) || node;
-            const nextWidth = Math.min(resolveNodePanelWidth(visualNode, nextViewport, panelWidth), Math.max(0, availableBounds.right - availableBounds.left));
+            const currentNode = nodeRef.current;
+            const visualNode = resizeMotion?.resolveNode(currentNode) || currentNode;
+            const nextWidth = Math.min(resolveNodePanelWidth(visualNode, nextViewport, panelWidthRef.current), Math.max(0, availableBounds.right - availableBounds.left));
             const availableHeight = Math.max(0, availableBounds.bottom - availableBounds.top);
             const width = `${nextWidth}px`;
             if (panel.style.width !== width) panel.style.width = width;
@@ -145,8 +183,12 @@ export function CanvasNodePanelOverlay({
             panel.style.transform = `translate3d(${position.left}px, ${position.top}px, 0)`;
             updateCanvasNodePanelBounds(container, panel, { left: position.left, top: position.top, right: position.left + nextWidth, bottom: position.top + Math.min(measuredHeight, availableHeight) });
         };
+        syncPositionRef.current = () => {
+            liveDragOffset = dragOffsetRef.current;
+            update(viewportRef.current);
+        };
         const resizeObserver = new ResizeObserver(() => {
-            measuredHeight = panel.scrollHeight || panelHeight;
+            measuredHeight = panel.scrollHeight || panelHeightRef.current;
             update(liveViewport);
         });
         resizeObserver.observe(panel);
@@ -163,6 +205,7 @@ export function CanvasNodePanelOverlay({
             update(liveViewport);
         });
         return () => {
+            syncPositionRef.current = null;
             resizeObserver.disconnect();
             stopBounds();
             unsubscribeViewport();
@@ -170,7 +213,11 @@ export function CanvasNodePanelOverlay({
             unsubscribeDrag();
             updateCanvasNodePanelBounds(container, panel, null);
         };
-    }, [containerRef, dragOffset?.x, dragOffset?.y, isDragging, node.height, node.id, node.position.x, node.position.y, node.width, panelHeight, panelWidth, resizeMotion, viewport]);
+    }, [containerRef, node.id, resizeMotion]);
+
+    useLayoutEffect(() => {
+        syncPositionRef.current?.();
+    }, [dragOffset?.x, dragOffset?.y, isDragging, node.height, node.position.x, node.position.y, node.width, panelHeight, panelWidth, viewport.k, viewport.x, viewport.y]);
 
     return (
         <div

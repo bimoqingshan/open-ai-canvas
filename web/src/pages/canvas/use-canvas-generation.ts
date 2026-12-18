@@ -5,7 +5,7 @@ import { App } from "antd";
 
 import { applyGenerationTaskResultToNodes, generationTaskCanReloadResource, generationTaskNodeId, generationTaskOutputsApplied, shouldRecoverCanvasImageOutputs } from "@/lib/canvas/canvas-generation-task-sync";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
-import { reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
+import { reconcileImageBatchRoots } from "@/lib/canvas/canvas-image-batch-retry";
 import { canvasTaskBindingStatus, isInterruptedCanvasPreparation, markCanvasTaskRecoveryUnconfirmed, resetGenerationTaskMetadata, restoreVideoDraftAfterUpgradeFailure } from "@/lib/canvas/canvas-task-state";
 import { applyCanvasGenerationTaskNodeEffect, CanvasGenerationDurableAckError, isCanvasGenerationDurableAckError } from "@/services/canvas-generation-consumer";
 import { consumeGenerationTaskNode, ensureCanvasNodeAsset, isGenerationOutputAssetDeletedError, retryCanvasAssetSyncAfterRateLimit, subscribeCanvasProjectAssetLinkFailures } from "@/services/project-asset-sync";
@@ -559,13 +559,7 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                 }),
             );
             if (!isCurrentProject()) return;
-            setNodes((current) =>
-                isCurrentProject()
-                    ? current.map((node) => {
-                          return reconcileImageBatchRoot(node, current);
-                      })
-                    : current,
-            );
+            setNodes((current) => (isCurrentProject() ? reconcileImageBatchRoots(current) : current));
         },
         [applyGenerationTaskResult, bindGenerationTask, message, nodesRef, observeSubscribedGenerationTask, setNodes],
     );

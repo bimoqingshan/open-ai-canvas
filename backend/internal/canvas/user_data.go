@@ -445,7 +445,11 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 			if err := quota(tx, creating, deltaBytes); err != nil {
 				return err
 			}
-			if err := tx.UpsertCanvasProject(&project); err != nil {
+			if err := tx.UpsertCanvasProjectWithOptions(&project, repository.UpsertCanvasProjectOptions{
+				SkipCanonicalize: true,
+				KnownBefore:      existing,
+				SkipLock:         true,
+			}); err != nil {
 				return err
 			}
 			result = UserDataSummary{

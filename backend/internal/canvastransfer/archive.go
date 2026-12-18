@@ -2,6 +2,7 @@ package canvastransfer
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,11 +19,21 @@ func SafePath(name string) bool {
 
 // WritePortable 逐个流式写入原文件，清单最后写入；读取失败的截断包缺少有效清单，不能导入。
 func WritePortable(output io.Writer, snapshot Snapshot, open func(File) (io.ReadCloser, error)) error {
+	return WritePortableContext(context.Background(), output, snapshot, open)
+}
+
+func WritePortableContext(ctx context.Context, output io.Writer, snapshot Snapshot, open func(File) (io.ReadCloser, error)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ValidateSnapshot(snapshot); err != nil {
 		return err
 	}
 	archive := zip.NewWriter(output)
 	for index, file := range snapshot.Files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		reader, err := open(file)
 		if err != nil {
 			return err

@@ -210,12 +210,15 @@ export function WorkspaceWalletModal({
         void payment.showOrder(pendingPaymentOrderId);
     }, [open, pendingPaymentOrderId]);
 
+    const redeemingRef = useRef(false);
     const redeem = async () => {
+        if (redeemingRef.current) return;
         const normalized = code.trim().toLowerCase();
         if (normalized.length !== 32) {
             message.error(t("account.wallet.redeemCodeInvalid"));
             return;
         }
+        redeemingRef.current = true;
         setRedeeming(true);
         try {
             await redeemCredits(normalized);
@@ -226,6 +229,7 @@ export function WorkspaceWalletModal({
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("account.wallet.redeemFailed"));
         } finally {
+            redeemingRef.current = false;
             setRedeeming(false);
         }
     };
@@ -428,8 +432,8 @@ export function WorkspaceWalletModal({
                         <strong>{user?.displayName || user?.username || t("account.wallet.redeemTitle")}</strong>
                     </div>
                     <div className="workspace-wallet-redeem-form">
-                        <Input size="large" value={code} maxLength={32} placeholder={t("account.wallet.redeemPlaceholder")} onChange={(event) => setCode(event.target.value.replace(/\s/g, ""))} onPressEnter={() => void redeem()} />
-                        <Button type="primary" size="large" loading={redeeming} disabled={code.trim().length !== 32} onClick={() => void redeem()}>
+                        <Input size="large" value={code} maxLength={32} disabled={redeeming} placeholder={t("account.wallet.redeemPlaceholder")} onChange={(event) => setCode(event.target.value.replace(/\s/g, ""))} onPressEnter={() => void redeem()} />
+                        <Button type="primary" size="large" loading={redeeming} disabled={redeeming || code.trim().length !== 32} onClick={() => void redeem()}>
                             {t("account.wallet.redeemSubmit")}
                         </Button>
                     </div>

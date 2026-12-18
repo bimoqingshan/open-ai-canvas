@@ -11,7 +11,7 @@ import { batchCellAnchor, type BatchScroll } from "@/lib/canvas/canvas-batch-ref
 import { canvasNodeMentionToken, canvasResourceMentionToken, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { batchReferenceHandleY } from "@/lib/canvas/canvas-batch-table";
-import { reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
+import { reconcileImageBatchRoots } from "@/lib/canvas/canvas-image-batch-retry";
 import { scopedLocalStorage } from "@/lib/user-scope";
 import type { GenerationTask } from "@/services/api/task-center";
 import { synchronizeGenerationSpec } from "@/lib/canvas/generation-contract";
@@ -771,7 +771,7 @@ export function removeCanvasNodes(nodes: CanvasNodeData[], requestedIds: Set<str
             };
         return primaryNode ? applyBatchPrimaryImage(batchRoot, primaryNode) : batchRoot;
     });
-    const nextNodes = cleanedNodes.map((node) => reconcileImageBatchRoot(node, cleanedNodes));
+    const nextNodes = reconcileImageBatchRoots(cleanedNodes);
     return { removedIds, nodes: nextNodes };
 }
 

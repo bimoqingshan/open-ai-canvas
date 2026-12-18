@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { RunDirectories } from "./run-directories.mjs";
-import { parseAllowedBridgeHosts, validateBridgeURL } from "./server.mjs";
+import { createAgentServer, parseAllowedBridgeHosts, validateBridgeURL } from "./server.mjs";
 
 test("validateBridgeURL blocks full RFC4291 fe80::/10 link-local and Alibaba IMDS under CIDR allowlist", () => {
   const allowAllV4V6 = parseAllowedBridgeHosts(["100.64.0.0/10", "fe80::/10", "169.254.0.0/16"]);
@@ -39,6 +40,103 @@ test("RunDirectories.cleanup removes directory from active set even when removeD
     assert.equal(dirs.active.has(entry.path), false);
     assert.equal(logged.length, 1);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("X-Yingce-Bridge-URL streams stdin, enforces allowlist, preserves fallback, and rejects oversized streams with 413", async () => {
+  const root = await mkdtemp(join(tmpdir(), "yingce-server-stream-"));
+  const runtimePath = join(root, "mock-runtime.mjs");
+  await writeFile(
+    runtimePath,
+    `
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const raw = Buffer.concat(chunks).toString("utf8");
+process.stdout.write(JSON.stringify({ event: "done", envBridge: process.env.YINGCE_AGENT_BRIDGE_URL || "", bodyLen: raw.length }) + "\\n");
+`,
+  );
+  const token = "t".repeat(32);
+  const agent = await createAgentServer({
+    token,
+    runtimePath,
+    tempRoot: join(root, "runs"),
+    allowedBridgeHosts: "backend,127.0.0.1",
+    bodyTimeout: 5000,
+  });
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    // 1. Streaming path with X-Yingce-Bridge-URL header
+    const streamedRes = await fetch(`http://127.0.0.1:${port}/v1/runs`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "x-yingce-bridge-url": "http://backend:8080/bridge",
+      },
+      body: JSON.stringify({ bridgeURL: "http://backend:8080/bridge", hello: "world" }),
+    });
+    assert.equal(streamedRes.status, 200);
+    const streamedEvent = JSON.parse((await streamedRes.text()).trim());
+    assert.equal(streamedEvent.event, "done");
+    assert.equal(streamedEvent.envBridge, "http://backend:8080/bridge");
+    assert.ok(streamedEvent.bodyLen > 0);
+
+    // 2. Disallowed X-Yingce-Bridge-URL rejected before spawning
+    const blockedRes = await fetch(`http://127.0.0.1:${port}/v1/runs`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "x-yingce-bridge-url": "http://169.254.169.254/latest/meta-data",
+      },
+      body: JSON.stringify({ bridgeURL: "http://169.254.169.254/latest/meta-data" }),
+    });
+    assert.equal(blockedRes.status, 400);
+
+    // 3. Headerless fallback validates JSON body and runs cleanly
+    const fallbackRes = await fetch(`http://127.0.0.1:${port}/v1/runs`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ bridgeURL: "http://backend:8080/bridge", fallback: true }),
+    });
+    assert.equal(fallbackRes.status, 200);
+    const fallbackEvent = JSON.parse((await fallbackRes.text()).trim());
+    assert.equal(fallbackEvent.event, "done");
+    assert.equal(fallbackEvent.envBridge, "");
+
+    // 4. Chunked streaming body exceeding 32 MiB fails cleanly with 413
+    const oversizedStatus = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-yingce-bridge-url": "http://backend:8080/bridge",
+          },
+        },
+        res => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode));
+        },
+      );
+      req.on("error", () => {});
+      const chunk = Buffer.alloc(1024 * 1024, "a");
+      for (let i = 0; i < 33; i++) req.write(chunk);
+      req.end();
+      setTimeout(() => reject(new Error("timed out waiting for 413")), 5000).unref();
+    });
+    assert.equal(oversizedStatus, 413);
+  } finally {
+    await agent.close();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -136,4 +136,14 @@ func TestAdminPluginMultipartUpload(t *testing.T) {
 	custom := strings.ReplaceAll(manifest, "upload-fixture", "uploaded-request")
 	upload(t, uploadTestPackage(t, custom), http.StatusOK, "")
 	upload(t, uploadTestPackage(t, custom+"\n"), http.StatusConflict, "conflict")
+
+	oversizedActivation := `{"enabled":true,"padding":"` + strings.Repeat("a", 5<<10) + `"}`
+	req := httptest.NewRequest(http.MethodPut, "/api/plugins/upload-fixture/activation", strings.NewReader(oversizedActivation))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "plugin-session.test-token"})
+	out := httptest.NewRecorder()
+	router.ServeHTTP(out, req)
+	if out.Code != http.StatusBadRequest {
+		t.Fatalf("oversized activation body status = %d, want 400", out.Code)
+	}
 }

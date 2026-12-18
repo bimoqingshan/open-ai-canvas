@@ -1000,3 +1000,7 @@ Schema 32 为 `channel_models` 新增 `tags`（TEXT、NOT NULL、默认 `'[]'`�
 版本 139 `cloud_agent_page_observation_expiry` 在 `cloud_agent_executions` 新增可空的 `page_observation_expires_at` 索引列（并回填已有页面观测记录与等待中的状态），替代对非 `waiting_user` 执行记录加载大 JSON 状态再在内存中判定页面观测过期的清理扫描。
 
 版本 140 `query_performance_indexes` 在事务外使用并发方式补齐三组高频查询与清理索引：`users` 的 `LOWER(username)` 表达式索引（加速不区分大小写的账号登录查找）、`cloud_agent_executions` 的 `(status, page_observation_expires_at)` 部分索引（过滤过期页面观测记录）、以及 `user_skill_states` 的 `(skill_id, added)` 覆盖索引。
+
+## 画布列表摘要列与产物唯一选中索引（Schema 143）
+
+版本 143 `canvas_project_summary_and_shot_artifact_selected_index` 在 `canvas_projects` 新增 `node_count` 与 `preview_nodes_json` 摘要列（按批回填存量画布，并在写入与 GORM `BeforeCreate` 自动维护），画布列表分页查询直接读取摘要列与 `node_count` 排序而无需拉取或解析整份 `payload_json`；同时在清理历史重复选中状态后为 `shot_artifacts (shot_id, type) WHERE selected = true` 建立部分唯一索引 `idx_shot_artifacts_selected_unique`。
