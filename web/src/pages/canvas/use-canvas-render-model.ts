@@ -189,6 +189,7 @@ export function useCanvasRenderModel({
     }, [layoutNodes]);
     const renderedNodeIdsRef = useRef<Set<string>>(new Set());
     const forcedRenderNodeIds = useMemo(() => new Set([...selectedNodeIds, ...(dragPreview?.nodeIds || [])]), [dragPreview, selectedNodeIds]);
+    const candidateNodesRef = useRef<CanvasNodeData[]>([]);
     const candidateNodes = useMemo(() => {
         const frames: CanvasNodeData[] = [];
         const regular: CanvasNodeData[] = [];
@@ -203,13 +204,25 @@ export function useCanvasRenderModel({
         }).forEach((node) => {
             (isFrameNode(node) ? frames : regular).push(node);
         });
-        return [...frames, ...regular];
+        const next = [...frames, ...regular];
+        const prev = candidateNodesRef.current;
+        if (prev.length === next.length && next.every((node, index) => node === prev[index])) {
+            return prev;
+        }
+        candidateNodesRef.current = next;
+        return next;
     }, [forcedRenderNodeIds, nodeById, nodeSpatialIndex, renderBounds, renderHiddenNodeIds, viewport.k]);
+    const immediateRenderNodeIdsRef = useRef<Set<string>>(new Set());
     const immediateRenderNodeIds = useMemo(() => {
         const ids = new Set(forcedRenderNodeIds);
         candidateNodes.forEach((node) => {
             if (ids.has(node.id) || intersectsCanvasBounds(canvasNodeBounds(node), renderBounds.view)) ids.add(node.id);
         });
+        const prev = immediateRenderNodeIdsRef.current;
+        if (prev.size === ids.size && [...ids].every((id) => prev.has(id))) {
+            return prev;
+        }
+        immediateRenderNodeIdsRef.current = ids;
         return ids;
     }, [candidateNodes, forcedRenderNodeIds, renderBounds.view]);
     // 屏外缓冲节点的分帧挂载放在世界层内部（useCanvasProgressiveNodeMount）。

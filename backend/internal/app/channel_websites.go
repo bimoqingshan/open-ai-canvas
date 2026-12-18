@@ -113,8 +113,8 @@ func (s *Service) SaveAdminChannelWebsite(actor *model.User, id string, req Chan
 			return nil, BadAuthRequest("缺少网站版本，请刷新后重试")
 		}
 	}
-	if previous == nil || baseURL != previous.BaseURL {
-		if _, err := ValidateOutboundURL(baseURL); err != nil {
+	if previous == nil || baseURL != previous.BaseURL || proxy != previous.ProxyURL {
+		if _, err := ValidateOutboundURLWithProxy(baseURL, proxy); err != nil {
 			return nil, err
 		}
 	}

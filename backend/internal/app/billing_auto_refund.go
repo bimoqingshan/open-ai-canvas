@@ -181,6 +181,20 @@ func (s *Service) autoRefundReviewBilling(ctx context.Context) int {
 		slog.Warn("billing auto refund query failed", "error", err)
 		return 0
 	}
+	scan.cursor = cursor
+	cursorChanged := false
+	defer func() {
+		if !cursorChanged || s.coordinator == nil || !s.coordinator.HasRedis() {
+			return
+		}
+		persistCtx, cancelPersist := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelPersist()
+		if scan.cursor == nil {
+			_ = s.coordinator.SetValue(persistCtx, "maintenance:billing-auto-refund-cursor", "", 24*time.Hour)
+		} else if encoded, marshalErr := json.Marshal(scan.cursor); marshalErr == nil {
+			_ = s.coordinator.SetValue(persistCtx, "maintenance:billing-auto-refund-cursor", string(encoded), 24*time.Hour)
+		}
+	}()
 	refunded := 0
 	for _, order := range orders {
 		if ctx.Err() != nil {
@@ -205,16 +219,11 @@ func (s *Service) autoRefundReviewBilling(ctx context.Context) int {
 		}
 		// 失败和冷却条目也推进游标，不能让它们长期挡住下一页。
 		scan.cursor = &repository.BillingAutoRefundCursor{CreatedAt: order.CreatedAt, ID: order.ID}
+		cursorChanged = true
 	}
-	if len(orders) < billingAutoRefundBatch {
+	if len(orders) < billingAutoRefundBatch && scan.cursor != nil {
 		scan.cursor = nil
-	}
-	if s.coordinator != nil && s.coordinator.HasRedis() {
-		if scan.cursor == nil {
-			_ = s.coordinator.SetValue(ctx, "maintenance:billing-auto-refund-cursor", "", 24*time.Hour)
-		} else if encoded, marshalErr := json.Marshal(scan.cursor); marshalErr == nil {
-			_ = s.coordinator.SetValue(ctx, "maintenance:billing-auto-refund-cursor", string(encoded), 24*time.Hour)
-		}
+		cursorChanged = true
 	}
 	return refunded
 }

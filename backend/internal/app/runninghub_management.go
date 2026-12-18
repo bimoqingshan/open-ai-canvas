@@ -131,7 +131,7 @@ func runningHubManagementConfig(req RunningHubWorkflowFetchRequest) (providerCon
 	if config.BaseURL == "" {
 		config.BaseURL = "https://www.runninghub.cn"
 	}
-	if _, err := ValidateOutboundURL(runningHubRootURL(config.BaseURL)); err != nil {
+	if _, err := ValidateCustomRelayURL(runningHubRootURL(config.BaseURL)); err != nil {
 		return config, err
 	}
 	if runningHubAPIKey(config) == "" {

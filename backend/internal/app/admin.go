@@ -176,11 +176,19 @@ func (s *Service) channelFromRequest(req ChannelRequest, channel model.ModelChan
 	if baseURL == "" {
 		return channel, BadAuthRequest("请填写 Base URL")
 	}
+	proxyURL := ""
+	if req.ProxyURL != nil {
+		proxyURL = strings.TrimSpace(*req.ProxyURL)
+	}
+	if _, err := ValidateProxyURL(proxyURL); err != nil {
+		return channel, err
+	}
 	// 启用/停用或只修改价格、模型等配置时，不应要求上游域名当前可解析。
-	// 只有 Base URL 实际变化时才做出站地址校验。
+	// 只有 Base URL 或代理实际变化时才做出站地址校验。
 	connectionChanged := model.CanonicalWebsiteURL(baseURL) != model.CanonicalWebsiteURL(channel.BaseURL)
-	if connectionChanged {
-		if _, err := ValidateOutboundURL(baseURL); err != nil {
+	proxyChanged := proxyURL != strings.TrimSpace(channel.ProxyURL)
+	if connectionChanged || proxyChanged {
+		if _, err := ValidateOutboundURLWithProxy(baseURL, proxyURL); err != nil {
 			return channel, err
 		}
 	}
@@ -226,13 +234,6 @@ func (s *Service) channelFromRequest(req ChannelRequest, channel model.ModelChan
 	}
 	channel.ModelsJSON = string(modelsJSON)
 	channel.HeadersJSON = headersJSON
-	proxyURL := ""
-	if req.ProxyURL != nil {
-		proxyURL = strings.TrimSpace(*req.ProxyURL)
-	}
-	if _, err := ValidateProxyURL(proxyURL); err != nil {
-		return channel, err
-	}
 	channel.ProxyURL = proxyURL
 	if req.Enabled != nil {
 		channel.Enabled = *req.Enabled

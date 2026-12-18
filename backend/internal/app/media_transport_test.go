@@ -173,3 +173,24 @@ func TestReferenceTransportIndependentKindsAndNoPaidFallback(t *testing.T) {
 		t.Fatal("default protocol was restricted")
 	}
 }
+
+func TestReferenceTransportRejectsOversizedNonImageBase64BeforeRead(t *testing.T) {
+	s := newResourceTestService(t)
+	oversized := model.Resource{
+		ID:        "oversized-video",
+		UserID:    "synthetic-owner",
+		Kind:      "video",
+		Status:    model.ResourceStatusReady,
+		ObjectKey: "nonexistent-file-must-not-open",
+		MimeType:  "video/mp4",
+		Size:      33 << 20,
+	}
+	if err := s.repo.Create(&oversized); err != nil {
+		t.Fatal(err)
+	}
+	media := providerMedia{StorageKey: "resource:" + oversized.ID}
+	err := s.hydrateProviderMedia("synthetic-owner", &media, providerMediaHydrationPolicy{forceBase64: true})
+	if err == nil || !strings.Contains(err.Error(), "超过读取上限") {
+		t.Fatalf("expected size limit error before opening resource stream, got %v", err)
+	}
+}

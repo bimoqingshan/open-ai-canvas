@@ -3,6 +3,8 @@ package app
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -107,4 +109,22 @@ func readDiagnosticTestZIP(t *testing.T, data []byte) map[string]string {
 		files[file.Name] = string(content)
 	}
 	return files
+}
+
+func TestBuildDiagnosticZIPFailsFastOnByteCap(t *testing.T) {
+	events := make([]diagnosticClientEventRecord, 20)
+	for i := range events {
+		events[i] = diagnosticClientEventRecord{
+			ID:      fmt.Sprintf("ev-%d", i),
+			Message: strings.Repeat("abcdefghijklmnopqrstuvwxyz0123456789", 4),
+		}
+	}
+	collection := &diagnosticCollection{
+		Window:       diagnosticWindow{From: time.Now().Add(-time.Hour), To: time.Now()},
+		ClientEvents: events,
+	}
+	_, err := buildDiagnosticZIPWithLimit("Brand", "DIAG_1", diagnosticManifest{SchemaVersion: 1, BundleID: "DIAG_1"}, collection, 256)
+	if !errors.Is(err, errDiagnosticBundleTooLarge) {
+		t.Fatalf("expected errDiagnosticBundleTooLarge, got %v", err)
+	}
 }

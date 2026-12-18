@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -646,3 +647,42 @@ func newChannelModelTestService(t *testing.T) (*Service, *gorm.DB) {
 }
 
 func intPtr(value int) *int { return &value }
+
+func TestChannelFromRequestValidatesOutboundURLWithProxy(t *testing.T) {
+	previousResolver := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("dns transport disabled in direct validation test")
+	}}
+	t.Cleanup(func() { net.DefaultResolver = previousResolver })
+
+	proxyURL := "http://1.2.3.4:8080"
+	emptyProxy := ""
+
+	// Proxied channels defer upstream host resolution to the proxy while still validating proxy URL syntax.
+	ch, err := channelFromRequest(ChannelRequest{
+		Name:     "代理渠道",
+		BaseURL:  "https://proxied-only.invalid/v1",
+		ProxyURL: &proxyURL,
+	}, model.ModelChannel{})
+	if err != nil {
+		t.Fatalf("expected proxied channel with non-local unresolvable host to succeed, got %v", err)
+	}
+	if ch.ProxyURL != proxyURL {
+		t.Fatalf("ProxyURL = %q, want %q", ch.ProxyURL, proxyURL)
+	}
+
+	// Clearing ProxyURL triggers direct outbound validation even when BaseURL itself is unchanged.
+	if _, err := channelFromRequest(ChannelRequest{
+		Name:     "代理渠道",
+		BaseURL:  "https://proxied-only.invalid/v1",
+		ProxyURL: &emptyProxy,
+	}, ch); err == nil {
+		t.Fatal("expected removing ProxyURL to trigger direct outbound validation and reject .invalid host")
+	}
+
+	// Passing nil ProxyURL via mergeChannelRequest keeps existing proxy without re-resolving dead host.
+	merged := mergeChannelRequest(ChannelRequest{Enabled: boolPtr(false)}, ch)
+	if _, err := channelFromRequest(merged, ch); err != nil {
+		t.Fatalf("expected unchanged proxy update to preserve dead host without DNS resolution, got %v", err)
+	}
+}

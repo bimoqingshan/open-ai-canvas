@@ -3,7 +3,7 @@ import { modelCapabilityConfigFor, videoDraftCapabilityFor, videoProfileForOpera
 import { InputNumber } from "antd";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUp, ChevronDown, ChevronUp, FileText, ImagePlus, Layers3, LayoutList, LoaderCircle, Maximize2, Music2, Video, X, PenLine, SquareMousePointer } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
@@ -44,7 +44,7 @@ import { CanvasChooseImageStylePicker } from "./canvas-choose-image-style-picker
 import { CanvasChooseEffectPicker } from "./canvas-choose-effect-picker";
 import { CanvasChooseMotionPicker } from "./canvas-choose-motion-picker";
 import { CanvasPortraitTexturePopover } from "./canvas-portrait-texture-popover";
-import { CanvasPromptOptimizerDrawer } from "./canvas-prompt-optimizer-drawer";
+const CanvasPromptOptimizerDrawer = lazy(() => import("./canvas-prompt-optimizer-drawer").then((m) => ({ default: m.CanvasPromptOptimizerDrawer })));
 import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoReferenceMode, type CanvasWorkspaceMode } from "@/types/canvas";
 import {
     applyToolMention,
@@ -958,61 +958,69 @@ export function CanvasNodePromptPanel({
         );
     };
 
-    return (
-        <CanvasPromptOptimizerDrawer
-            open={promptOptimizerOpen}
-            prompt={prompt}
-            generationMode={mode === "image" || mode === "video" ? mode : "image"}
-            targetModel={modelOptionName(config.model) || config.model}
-            targetProtocol={priceChannel.modelCosts?.find((item) => item.model === modelOptionName(config.model))?.protocol || priceChannel.interfaceType}
-            config={globalConfig}
-            optimizerModel={globalConfig.textModel}
-            references={activeReferences}
-            provider={promptOptimizerProvider}
-            onClose={() => setPromptOptimizerOpen(false)}
-            onApply={(nextPrompt) => updatePrompt(nextPrompt)}
-        >
-            <div className="canvas-node-composer" style={composerTokens} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
-                {renderComposerHeader(false)}
+    const composer = (
+        <div className="canvas-node-composer" style={composerTokens} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
+            {renderComposerHeader(false)}
 
-                {renderPromptEditor(false)}
+            {renderPromptEditor(false)}
 
-                {renderComposerControls(false)}
+            {renderComposerControls(false)}
 
-                <AppModal
-                    flush
-                    className="canvas-prompt-editor-modal"
-                    open={expandedPromptOpen}
-                    title={null}
-                    footer={null}
-                    centered
-                    width={expandedModalSize ? expandedModalSize.width : PROMPT_EDITOR_MODAL_WIDTH}
-                    style={{ maxWidth: `calc(100vw - ${PROMPT_EDITOR_VIEWPORT_MARGIN}px)` }}
-                    onCancel={() => {
-                        setExpandedPresetOpen(false);
-                        setExpandedNineGridOpen(false);
-                        setExpandedPromptOpen(false);
-                    }}
-                    styles={{
-                        container: { borderRadius: "var(--canvas-composer-radius)", background: theme.node.panel, boxShadow: theme.node.shadow },
-                        body: { minHeight: 0 },
-                    }}
+            <AppModal
+                flush
+                className="canvas-prompt-editor-modal"
+                open={expandedPromptOpen}
+                title={null}
+                footer={null}
+                centered
+                width={expandedModalSize ? expandedModalSize.width : PROMPT_EDITOR_MODAL_WIDTH}
+                style={{ maxWidth: `calc(100vw - ${PROMPT_EDITOR_VIEWPORT_MARGIN}px)` }}
+                onCancel={() => {
+                    setExpandedPresetOpen(false);
+                    setExpandedNineGridOpen(false);
+                    setExpandedPromptOpen(false);
+                }}
+                styles={{
+                    container: { borderRadius: "var(--canvas-composer-radius)", background: theme.node.panel, boxShadow: theme.node.shadow },
+                    body: { minHeight: 0 },
+                }}
+            >
+                <div
+                    ref={expandedModalRef}
+                    className="relative flex min-h-0 flex-col"
+                    style={{ ...composerTokens, color: theme.node.text, maxHeight: `calc(100dvh - ${PROMPT_EDITOR_VIEWPORT_MARGIN}px)`, ...(expandedModalSize ? { height: expandedModalSize.height } : null) }}
                 >
-                    <div
-                        ref={expandedModalRef}
-                        className="relative flex min-h-0 flex-col"
-                        style={{ ...composerTokens, color: theme.node.text, maxHeight: `calc(100dvh - ${PROMPT_EDITOR_VIEWPORT_MARGIN}px)`, ...(expandedModalSize ? { height: expandedModalSize.height } : null) }}
-                    >
-                        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
-                            <div className="shrink-0 pr-8">{renderComposerHeader(true)}</div>
-                            {renderPromptEditor(true, Boolean(expandedModalSize))}
-                            <div className="shrink-0">{renderComposerControls(true)}</div>
-                        </div>
-                        <PromptModalResizeHandle size={expandedModalSize} measure={measureExpandedModalSize} onResize={setExpandedModalSize} accent={theme.node.muted} />
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+                        <div className="shrink-0 pr-8">{renderComposerHeader(true)}</div>
+                        {renderPromptEditor(true, Boolean(expandedModalSize))}
+                        <div className="shrink-0">{renderComposerControls(true)}</div>
                     </div>
-                </AppModal>
-            </div>
-        </CanvasPromptOptimizerDrawer>
+                    <PromptModalResizeHandle size={expandedModalSize} measure={measureExpandedModalSize} onResize={setExpandedModalSize} accent={theme.node.muted} />
+                </div>
+            </AppModal>
+        </div>
+    );
+
+    if (!promptOptimizerOpen) return composer;
+
+    return (
+        <Suspense fallback={composer}>
+            <CanvasPromptOptimizerDrawer
+                open={promptOptimizerOpen}
+                prompt={prompt}
+                generationMode={mode === "image" || mode === "video" ? mode : "image"}
+                targetModel={modelOptionName(config.model) || config.model}
+                targetProtocol={priceChannel.modelCosts?.find((item) => item.model === modelOptionName(config.model))?.protocol || priceChannel.interfaceType}
+                config={globalConfig}
+                optimizerModel={globalConfig.textModel}
+                references={activeReferences}
+                provider={promptOptimizerProvider}
+                onClose={() => setPromptOptimizerOpen(false)}
+                onApply={(nextPrompt) => updatePrompt(nextPrompt)}
+            >
+                {composer}
+            </CanvasPromptOptimizerDrawer>
+        </Suspense>
     );
 }
 

@@ -45,7 +45,7 @@ func validateWorkflowProviderConfig(mode string, config providerConfig) error {
 		if runningHubAPIKey(config) == "" {
 			return errors.New("RunningHub 工作流缺少积分 API Key")
 		}
-		if _, err := ValidateOutboundURL(runningHubRootURL(config.BaseURL)); err != nil {
+		if _, err := ValidateCustomRelayURL(runningHubRootURL(config.BaseURL)); err != nil {
 			return err
 		}
 		if strings.TrimSpace(config.WorkflowID) == "" && strings.TrimSpace(config.WebappID) == "" && strings.TrimSpace(config.Model) == "" {
@@ -294,7 +294,7 @@ func (s *Service) uploadRunningHubMedia(ctx context.Context, root string, config
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(withProviderRequestKind(ctx, "upload"), http.MethodPost, root+"/task/openapi/upload", body)
+	req, err := http.NewRequestWithContext(withStrictUserRelay(withProviderRequestKind(ctx, "upload")), http.MethodPost, root+"/task/openapi/upload", body)
 	if err != nil {
 		return "", err
 	}

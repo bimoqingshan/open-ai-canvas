@@ -33,10 +33,10 @@ func copySystemProxyResponseHeaders(c *gin.Context, resp *http.Response) {
 }
 
 func streamSystemProxyResponse(c *gin.Context, resp *http.Response, responseLimit int64) ([]byte, error) {
-	return streamSystemProxyResponseWithService(c, nil, resp, responseLimit)
+	return streamSystemProxyResponseWithService(c, nil, resp, responseLimit, true)
 }
 
-func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64) ([]byte, error) {
+func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64, captureFullBody bool) ([]byte, error) {
 	if svc != nil && svc.IsDraining() {
 		return nil, errSystemProxyDraining
 	}
@@ -62,11 +62,21 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 	}
 
 	var captured bytes.Buffer
+	var collector *service.SSEAuditCollector
+	if !captureFullBody {
+		collector = service.NewSSEAuditCollector()
+	}
+	auditResult := func() []byte {
+		if collector != nil {
+			return collector.AuditBody()
+		}
+		return captured.Bytes()
+	}
 	buffer := make([]byte, 32<<10)
 	remaining := responseLimit
 	for {
 		if svc != nil && svc.IsDraining() {
-			return captured.Bytes(), errSystemProxyDraining
+			return auditResult(), errSystemProxyDraining
 		}
 		readLimit := int64(len(buffer))
 		if remaining < readLimit {
@@ -78,24 +88,28 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 		read, readErr := resp.Body.Read(buffer[:int(readLimit)])
 		if read > 0 {
 			if int64(read) > remaining {
-				return captured.Bytes(), errSystemProxyResponseTooLarge
+				return auditResult(), errSystemProxyResponseTooLarge
 			}
 			chunk := buffer[:read]
-			_, _ = captured.Write(chunk)
+			if collector != nil {
+				collector.Feed(chunk)
+			} else {
+				_, _ = captured.Write(chunk)
+			}
 			if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
-				return captured.Bytes(), writeErr
+				return auditResult(), writeErr
 			}
 			c.Writer.Flush()
 			remaining -= int64(read)
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
-				return captured.Bytes(), nil
+				return auditResult(), nil
 			}
 			if svc != nil && svc.IsDraining() {
-				return captured.Bytes(), errSystemProxyDraining
+				return auditResult(), errSystemProxyDraining
 			}
-			return captured.Bytes(), readErr
+			return auditResult(), readErr
 		}
 	}
 }

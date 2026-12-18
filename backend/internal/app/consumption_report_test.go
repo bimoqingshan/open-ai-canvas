@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -124,5 +125,47 @@ func TestNotificationSubscriptionDefaultsOffAndRequiresEmail(t *testing.T) {
 	settings, err = svc.UpdateUserNotificationSettings(withEmail, false)
 	if err != nil || settings.ConsumptionReportEnabled {
 		t.Fatalf("unsubscribe = %+v, %v", settings, err)
+	}
+}
+
+func TestConsumptionReportCatchUpWindowAndPaginatedDailyReport(t *testing.T) {
+	svc, db, mails := newConsumptionReportTestService(t)
+	loc := time.FixedZone("CST", 8*3600)
+	yesterday := time.Date(2026, 11, 6, 0, 0, 0, 0, loc)
+	user := &model.User{ID: "catchup-user", Username: "catchup", Email: "catchup@example.com", Status: model.UserStatusActive}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.repo.SaveConsumptionReportSubscription(user.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Seed orders and >500 ledger rows to span multiple keyset pages cleanly.
+	if err := db.Create(&model.BillingOrder{ID: "o-bulk", UserID: user.ID, IdempotencyKey: "bulk", Capability: "image", Model: "GPT Image"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]model.CreditLedgerEntry, 0, 505)
+	for i := 0; i < 505; i++ {
+		entries = append(entries, model.CreditLedgerEntry{
+			ID:                 fmt.Sprintf("bulk-%03d", i),
+			UserID:             user.ID,
+			Type:               model.CreditLedgerConsume,
+			AmountMicrocredits: -10_000,
+			BillingOrderID:     "o-bulk",
+			Model:              "GPT Image",
+			CreatedAt:          yesterday.Add(10 * time.Hour),
+		})
+	}
+	if err := db.CreateInBatches(&entries, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 00:05 CST next day falls in catch-up window for yesterday's report, sending once.
+	catchUpAt := yesterday.Add(24*time.Hour + 5*time.Minute)
+	svc.runConsumptionReports(t.Context(), catchUpAt)
+	svc.runConsumptionReports(t.Context(), catchUpAt.Add(time.Minute))
+	if len(*mails) != 1 {
+		t.Fatalf("expected 1 catch-up mail, got %d", len(*mails))
+	}
+	if !strings.Contains((*mails)[0].subject, "11 月 6 日") {
+		t.Fatalf("expected catch-up mail for yesterday (11-06), got subject %q", (*mails)[0].subject)
 	}
 }

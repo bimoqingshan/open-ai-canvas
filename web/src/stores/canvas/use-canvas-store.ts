@@ -338,6 +338,15 @@ if (typeof window !== "undefined") {
 
 const writtenCanvasJournalTokens = new Map<string, number>();
 const lastSerializedCanvasDocSizes = new Map<string, number>();
+const lastCommittedCanvasDocs = new Map<string, { raw: string; doc: CanvasStorageDocument }>();
+
+function pruneJournalTokens(tokens: Record<string, number> | undefined, writerId: string, token: number): Record<string, number> {
+    const merged: Record<string, number> = { ...(tokens || {}), [writerId]: token };
+    const entries = Object.entries(merged);
+    if (entries.length <= 32) return merged;
+    entries.sort((left, right) => right[1] - left[1]);
+    return Object.fromEntries(entries.slice(0, 32));
+}
 
 function clearCanvasPersistenceJournal(scope: string, token: number, writerId = canvasJournalWriterId) {
     try {
@@ -546,19 +555,27 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const queued = queuedCanvasPersists.get(scope);
         if (!queued) return committed;
 
-        const durable = parseCanvasStorageDocument(await storage.getItem(queued.name), queued.baseProjects);
+        const rawDurable = await storage.getItem(queued.name);
+        const cachedDurable = rawDurable ? lastCommittedCanvasDocs.get(scope) : undefined;
+        const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.raw === rawDurable && cachedDurable.doc.storageRevision === queued.baseRevision);
+        const durable =
+            rawDurable !== null && cachedDurable?.raw === rawDurable
+                ? cachedDurable.doc
+                : parseCanvasStorageDocument(rawDurable, queued.baseProjects);
         const rebased = rebaseCanvasProjects({
             document: durable,
             baseProjects: queued.baseProjects,
             localProjects: queued.state.projects,
             baseRevision: queued.baseRevision,
+            skipThreeWayMerge: canSkipThreeWayMerge,
         });
         await preserveLocalRebaseConflicts(scope, queued.state.projects, rebased.conflicts);
         const savedAt = new Date().toISOString();
-        const savedDocument = { ...rebased.document, savedAt, journalTokens: { ...durable.journalTokens, [canvasJournalWriterId]: queued.token } };
+        const savedDocument = { ...rebased.document, savedAt, journalTokens: pruneJournalTokens(durable.journalTokens, canvasJournalWriterId, queued.token) };
         const serializedDocument = serializeCanvasStorageDocument(savedDocument);
         lastSerializedCanvasDocSizes.set(scope, serializedDocument.length);
         await storage.setItem(queued.name, serializedDocument);
+        lastCommittedCanvasDocs.set(scope, { raw: serializedDocument, doc: savedDocument });
         committed = savedDocument;
         if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
             clearCanvasJournalTimer(scope);
@@ -878,6 +895,9 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         const scope = getActiveUserScope();
         const storage = localForageStorageForScope(scope);
         const value = await storage.getItem(name);
+        if (typeof value === "string") {
+            lastSerializedCanvasDocSizes.set(scope, value.length);
+        }
         let document = parseCanvasStorageDocument(value);
         document = await recoverCanvasPersistenceJournal(scope, name, document);
         if (!value && !document.state.projects.length) {
@@ -973,6 +993,7 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
         clearCanvasJournalTimer(scope);
         pendingCanvasJournals.delete(scope);
         lastSerializedCanvasDocSizes.delete(scope);
+        lastCommittedCanvasDocs.delete(scope);
         clearCanvasSaveTimer(scope);
         canvasMemoryStates.delete(scope);
         observedCanvasPersists.delete(scope);
@@ -987,6 +1008,7 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
     for (const key of [...canvasJournalTimers.keys()]) clearCanvasJournalTimer(key);
     pendingCanvasJournals.clear();
     lastSerializedCanvasDocSizes.clear();
+    lastCommittedCanvasDocs.clear();
     for (const key of [...canvasSaveTimers.keys()]) clearCanvasSaveTimer(key);
     canvasMemoryStates.clear();
     observedCanvasPersists.clear();

@@ -32,9 +32,11 @@ export function CanvasGestureRenderWindow({
     filterConnections: (entries: CanvasDisplayConnection[]) => CanvasDisplayConnection[];
     children: (nodes: CanvasNodeData[], connections: CanvasDisplayConnection[]) => ReactNode;
 }) {
-    const [snapshot, setSnapshot] = useState<{ query: Query; viewport: ViewportTransform; preview: Preview } | null>(null);
+    const [snapshot, setSnapshot] = useState<{ viewport: ViewportTransform; preview: Preview } | null>(null);
     const latest = useRef<ViewportTransform | null>(null);
-    const preview = snapshot?.query === query && snapshot.viewport === viewport ? snapshot.preview : EMPTY;
+    const queryRef = useRef(query);
+    queryRef.current = query;
+    const preview = snapshot?.viewport === viewport ? snapshot.preview : EMPTY;
     useLayoutEffect(() => {
         const container = containerRef.current;
         if (!container) return;
@@ -49,7 +51,7 @@ export function CanvasGestureRenderWindow({
             let result = previous;
             if (view.left < covered.left || view.top < covered.top || view.right > covered.right || view.bottom > covered.bottom) {
                 covered = screenBounds(next, size, padding);
-                const { nodes, connections } = query(covered);
+                const { nodes, connections } = queryRef.current(covered);
                 const retained = new Set(nodes);
                 const mounted = previous.nodes.filter((node) => retained.has(node));
                 const mountedNodes = new Set(mounted);
@@ -76,7 +78,7 @@ export function CanvasGestureRenderWindow({
             )
                 return;
             previous = result;
-            setSnapshot({ query, viewport, preview: result });
+            setSnapshot({ viewport, preview: result });
         };
         const stopPreview = subscribeCanvasGraphicsViewportPreview(container, update);
         if (latest.current) update(latest.current);
@@ -96,7 +98,7 @@ export function CanvasGestureRenderWindow({
             stopPreview();
             stopGesture();
         };
-    }, [containerRef, query, size, viewport]);
+    }, [containerRef, size, viewport]);
     const visibleConnections = useMemo(() => filterConnections(preview.connections.length ? [...connections, ...preview.connections] : connections), [connections, filterConnections, preview.connections]);
     return children(preview.nodes, visibleConnections);
 }

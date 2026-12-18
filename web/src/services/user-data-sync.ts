@@ -47,6 +47,7 @@ type RemoteUserDataPhase = "inactive" | "hydrating" | "ready" | "failed";
 let remoteUserDataPhase: RemoteUserDataPhase = "inactive";
 let syncTimer: number | null = null;
 let syncPromise: Promise<void> | null = null;
+let activeSyncCount = 0;
 let syncQueued = false;
 let autoSyncQueued = false;
 let syncRetryAttempt = 0;
@@ -1461,9 +1462,11 @@ async function performRemoteUserDataSave(input?: string | readonly string[], ret
     const operation = withRemoteUserDataSyncExclusive(async () => {
         requireRemoteUserDataBaseline();
         if (epoch !== sessionEpoch) throw new Error("账号已切换，已停止旧会话保存");
+        if (projectId === undefined) autoSyncQueued = false;
         await drainRemoteUserDataChanges({ projectId, retry });
     });
     syncPromise = operation;
+    activeSyncCount += 1;
     let syncFailed = false;
     let syncError: unknown;
     try {
@@ -1476,14 +1479,20 @@ async function performRemoteUserDataSave(input?: string | readonly string[], ret
         syncFailed = true;
         syncError = error;
     } finally {
+        activeSyncCount = Math.max(0, activeSyncCount - 1);
         if (syncPromise === operation) {
             syncPromise = null;
-            if (epoch === sessionEpoch && !syncFailed && (autoSyncQueued || syncQueued)) scheduleRemoteUserDataSync();
         }
     }
     if (syncFailed) {
         if (epoch === sessionEpoch) scheduleRemoteUserDataRetry(syncError);
+        if (activeSyncCount === 0 && epoch === sessionEpoch && (autoSyncQueued || syncQueued) && !isRetryableRemoteSyncError(syncError)) {
+            scheduleRemoteUserDataSync();
+        }
         throw syncError;
+    }
+    if (activeSyncCount === 0 && epoch === sessionEpoch && (autoSyncQueued || syncQueued)) {
+        scheduleRemoteUserDataSync();
     }
 }
 

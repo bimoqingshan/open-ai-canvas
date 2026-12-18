@@ -1160,22 +1160,103 @@ func (r *Repository) UpdateDramaCastFields(id string, fields map[string]any) err
 		if err != nil {
 			return err
 		}
-		seen := map[string]bool{}
+		type epSegKey struct {
+			episodeID    string
+			segmentIndex int
+		}
+		seen := make(map[epSegKey]struct{}, len(shots))
+		episodeIDs := make([]string, 0, len(shots))
+		minSegByEpisode := make(map[string]int, len(shots))
 		for _, shot := range shots {
-			key := shot.EpisodeID + ":" + fmt.Sprint(shot.SegmentIndex)
-			if seen[key] {
+			key := epSegKey{episodeID: shot.EpisodeID, segmentIndex: shot.SegmentIndex}
+			if _, ok := seen[key]; ok {
 				continue
 			}
-			seen[key] = true
-			var seg model.DramaSegment
-			if err := tx.Where("episode_id = ? AND segment_index = ?", shot.EpisodeID, shot.SegmentIndex).First(&seg).Error; err != nil {
-				return err
+			seen[key] = struct{}{}
+			if prev, exists := minSegByEpisode[shot.EpisodeID]; !exists {
+				episodeIDs = append(episodeIDs, shot.EpisodeID)
+				minSegByEpisode[shot.EpisodeID] = shot.SegmentIndex
+			} else if shot.SegmentIndex < prev {
+				minSegByEpisode[shot.EpisodeID] = shot.SegmentIndex
 			}
-			if err := invalidateDramaSegment(tx, seg, map[string]any{"prompt_status": promptStatusAfterInputChange(seg.PromptStatus), "video_prompt_override": ""}, true); err != nil {
+		}
+		if len(seen) == 0 {
+			return nil
+		}
+		var allSegments []model.DramaSegment
+		if err := tx.Where("episode_id IN ?", episodeIDs).Find(&allSegments).Error; err != nil {
+			return err
+		}
+		byPair := make(map[epSegKey]model.DramaSegment, len(allSegments))
+		for _, seg := range allSegments {
+			byPair[epSegKey{episodeID: seg.EpisodeID, segmentIndex: seg.SegmentIndex}] = seg
+		}
+		matchedByPrompt := make(map[string][]string, 3)
+		matchedSegIDs := make([]string, 0, len(seen))
+		for pair := range seen {
+			seg, ok := byPair[pair]
+			if !ok {
+				return gorm.ErrRecordNotFound
+			}
+			matchedSegIDs = append(matchedSegIDs, seg.ID)
+			nextPrompt := promptStatusAfterInputChange(seg.PromptStatus)
+			matchedByPrompt[nextPrompt] = append(matchedByPrompt[nextPrompt], seg.ID)
+		}
+
+		var production model.DramaProduction
+		if err := tx.Select("settings_json", "status").Where("project_id = ?", cast.ProjectID).First(&production).Error; err != nil {
+			return err
+		}
+		var settings struct {
+			VideoContinuity string `json:"videoContinuity"`
+		}
+		if strings.TrimSpace(production.SettingsJSON) != "" {
+			if err := json.Unmarshal([]byte(production.SettingsJSON), &settings); err != nil {
 				return err
 			}
 		}
-		return nil
+		parallelContinuity := settings.VideoContinuity == "parallel"
+		replanSiblings := !parallelContinuity && production.Status != model.DramaStatusPaused
+		now := time.Now()
+		if !parallelContinuity {
+			for epID, minIdx := range minSegByEpisode {
+				if err := tx.Model(&model.DramaSegment{}).Where("episode_id = ? AND segment_index > ?", epID, minIdx).
+					Updates(map[string]any{
+						"video_status":  gorm.Expr("CASE WHEN video_status IN ? THEN ? ELSE video_status END", []string{"ready", "running"}, "stale"),
+						"prompt_status": gorm.Expr("CASE WHEN prompt_status = ? THEN '' ELSE prompt_status END", model.DramaMediaRunning),
+						"revision":      gorm.Expr("revision + 1"),
+						"updated_at":    now,
+					}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for nextPrompt, segIDs := range matchedByPrompt {
+			if err := tx.Model(&model.DramaSegment{}).Where("id IN ?", segIDs).Updates(map[string]any{
+				"prompt_status":         nextPrompt,
+				"video_prompt_override": "",
+				"video_status":          gorm.Expr("CASE WHEN video_status <> '' THEN ? ELSE video_status END", model.DramaMediaStale),
+				"revision":              gorm.Expr("revision + 1"),
+				"updated_at":            now,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&model.DramaEpisode{}).Where("id IN ?", episodeIDs).Updates(map[string]any{
+			"final_stale": true,
+			"error":       "",
+			"stage":       model.DramaEpisodePrompts,
+			"approved":    false,
+			"revision":    gorm.Expr("revision + 1"),
+			"updated_at":  now,
+		}).Error; err != nil {
+			return err
+		}
+		jobs := tx.Model(&model.DramaJob{}).Where("episode_id IN ? AND status = ? AND kind IN ?", episodeIDs, "queued", []string{"segment_prompt", "segment_video", model.DramaJobRender, model.DramaJobCompose})
+		if !replanSiblings {
+			jobs = jobs.Where("shot_id IN ? OR kind IN ?", matchedSegIDs, []string{model.DramaJobRender, model.DramaJobCompose})
+		}
+		return jobs.Updates(map[string]any{"status": "canceled", "updated_at": now}).Error
 	})
 }
 

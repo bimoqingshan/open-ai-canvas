@@ -22,10 +22,10 @@ import { CanvasVideoPreviewImage } from "./canvas-video-preview-image";
 import { CanvasFileUploadContent } from "./canvas-file-upload-content";
 
 const MarkdownTextPreview = lazy(() => import("./canvas-markdown-text-preview").then((module) => ({ default: module.MarkdownTextPreview })));
-import { ColorGradeNodeContent } from "./nodes/color-grade-node";
-import { PanoramaNodeContent } from "./nodes/panorama-node";
-import { ArtCritiqueNodeContent } from "./nodes/ai-art-critique-node";
-import { MediaConversionNodeContent } from "./nodes/media-conversion-node";
+const ColorGradeNodeContent = lazy(() => import("./nodes/color-grade-node").then((m) => ({ default: m.ColorGradeNodeContent })));
+const PanoramaNodeContent = lazy(() => import("./nodes/panorama-node").then((m) => ({ default: m.PanoramaNodeContent })));
+const ArtCritiqueNodeContent = lazy(() => import("./nodes/ai-art-critique-node").then((m) => ({ default: m.ArtCritiqueNodeContent })));
+const MediaConversionNodeContent = lazy(() => import("./nodes/media-conversion-node").then((m) => ({ default: m.MediaConversionNodeContent })));
 import { MEDIA_CONVERSION_NODE_TYPE } from "@/lib/media-conversion/contracts";
 import { AudioNodeContent, EmptyImageContent, ImageNodeContent, VideoNodeContent } from "./canvas-node-media-content";
 import { ErrorContent, LoadingContent, UnknownNodeContent } from "./canvas-node-status-content";
@@ -97,8 +97,20 @@ export function CanvasNodeContent(props: CanvasNodeContentProps) {
     if (props.renderLOD === "preview") return <CanvasNodePreviewContent node={props.node} theme={props.theme} viewportScale={props.viewportScale} />;
     const hasCustomContent = canvasNodeUsesCustomContent(props.node, props.isEditingContent);
     if (hasCustomContent && props.renderNodeContent) return props.renderNodeContent(props.node);
-    if (props.node.type === ART_CRITIQUE_NODE_TYPE) return <ArtCritiqueNodeContent node={props.node} />;
-    if (props.node.type === MEDIA_CONVERSION_NODE_TYPE) return <MediaConversionNodeContent node={props.node} theme={props.theme} />;
+    if (props.node.type === ART_CRITIQUE_NODE_TYPE) {
+        return (
+            <Suspense fallback={<CanvasNodeShellContent node={props.node} theme={props.theme} />}>
+                <ArtCritiqueNodeContent node={props.node} />
+            </Suspense>
+        );
+    }
+    if (props.node.type === MEDIA_CONVERSION_NODE_TYPE) {
+        return (
+            <Suspense fallback={<CanvasNodeShellContent node={props.node} theme={props.theme} />}>
+                <MediaConversionNodeContent node={props.node} theme={props.theme} />
+            </Suspense>
+        );
+    }
     if (props.isBatchRoot) return <ImageNodeContent {...props} />;
     if (props.node.metadata?.status === "loading") return <LoadingContent node={props.node} theme={props.theme} onOpenTaskDetails={props.onOpenTaskDetails} />;
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} onReloadResource={props.onReloadResource} onOpenTaskDetails={props.onOpenTaskDetails} />;
@@ -196,8 +208,16 @@ const nodeContentRenderers: Partial<Record<string, (props: CanvasNodeContentProp
     [CanvasNodeType.Audio]: AudioNodeContent,
     [CanvasNodeType.Drawing]: DrawingContent,
     [CanvasNodeType.Frame]: UnknownNodeContent,
-    [CanvasNodeType.Panorama]: PanoramaNodeContent,
-    [CanvasNodeType.ColorGrade]: ColorGradeNodeContent,
+    [CanvasNodeType.Panorama]: (props) => (
+        <Suspense fallback={<CanvasNodeShellContent node={props.node} theme={props.theme} />}>
+            <PanoramaNodeContent {...props} />
+        </Suspense>
+    ),
+    [CanvasNodeType.ColorGrade]: (props) => (
+        <Suspense fallback={<CanvasNodeShellContent node={props.node} theme={props.theme} />}>
+            <ColorGradeNodeContent {...props} />
+        </Suspense>
+    ),
 };
 
 function DrawingContent({ node, theme, drawingProjectId }: CanvasNodeContentProps) {

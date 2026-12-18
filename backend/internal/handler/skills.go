@@ -25,6 +25,7 @@ func RegisterSkillRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.SkillPackageUploadMaxBytes)
+		defer cleanupMultipartForm(c)
 		file, err := c.FormFile("file")
 		if err != nil {
 			failService(c, service.BadAuthRequest("请选择 Markdown 或 ZIP 技能文件"))

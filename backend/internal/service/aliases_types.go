@@ -14,6 +14,7 @@ const (
 
 type (
 	SaveEcommerceProjectRequest            = app.SaveEcommerceProjectRequest
+	SSEAuditCollector                      = app.SSEAuditCollector
 	EcommerceCreativeDirectionsRequest     = app.EcommerceCreativeDirectionsRequest
 	EcommerceStyleChoice                   = app.EcommerceStyleChoice
 	EcommerceAgentSetting                  = app.EcommerceAgentSetting

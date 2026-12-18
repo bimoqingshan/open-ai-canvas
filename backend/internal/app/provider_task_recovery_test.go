@@ -200,7 +200,7 @@ func TestSettleRecoveredBillingIsIdempotent(t *testing.T) {
 }
 
 func TestDownloadRemoteResourceEnforcesVideoImportBounds(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	t.Setenv("HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("ALL_PROXY", "")

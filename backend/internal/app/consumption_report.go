@@ -91,14 +91,27 @@ func (s *Service) startConsumptionReportWorker() {
 	})
 }
 
-// runConsumptionReports 只在东八区 23:59 这一分钟内工作；多实例用协调器租约互斥，
-// 每个用户再用 last_consumption_report_date 条件更新保证当天最多一封。
-func (s *Service) runConsumptionReports(ctx context.Context, now time.Time) {
+// consumptionReportTargetDate 判断是否处于日报触发窗口：
+// 东八区 23:59 发送当日日报；若部署或故障错过 23:59，则次日 00:00-00:29 补发昨日日报（由 ClaimConsumptionReport 保证每人每天最多一封）。
+func consumptionReportTargetDate(now time.Time) (time.Time, bool) {
 	local := now.In(consumptionReportLocation)
-	if local.Hour() != consumptionReportHour || local.Minute() != consumptionReportMinute {
+	if local.Hour() == consumptionReportHour && local.Minute() >= consumptionReportMinute {
+		return local, true
+	}
+	if local.Hour() == 0 && local.Minute() < 30 {
+		return local.AddDate(0, 0, -1), true
+	}
+	return time.Time{}, false
+}
+
+// runConsumptionReports 在东八区 23:59 及次日 00:00-00:29 补发窗口内工作；
+// 多实例用协调器租约互斥，每个用户再用 last_consumption_report_date 条件更新保证当天最多一封。
+func (s *Service) runConsumptionReports(ctx context.Context, now time.Time) {
+	target, ok := consumptionReportTargetDate(now)
+	if !ok {
 		return
 	}
-	date := local.Format("2006-01-02")
+	date := target.Format("2006-01-02")
 	release, acquired, err := s.coordinator.Acquire(ctx, "consumption-report:"+date, 1, consumptionReportLockTTL)
 	if err != nil || !acquired {
 		if err != nil && ctx.Err() == nil {
@@ -107,7 +120,7 @@ func (s *Service) runConsumptionReports(ctx context.Context, now time.Time) {
 		return
 	}
 	defer release()
-	sent, failed := s.sendConsumptionReports(ctx, local)
+	sent, failed := s.sendConsumptionReports(ctx, target)
 	if sent > 0 || failed > 0 {
 		slog.Info("consumption reports delivered", "date", date, "sent", sent, "failed", failed)
 	}
@@ -174,7 +187,7 @@ var weekdayLabels = []string{"星期日", "星期一", "星期二", "星期三",
 
 func (s *Service) buildConsumptionReport(user model.User, dayStart time.Time) (*emailtpl.ConsumptionReport, error) {
 	weekStart := dayStart.AddDate(0, 0, -6)
-	rows, err := s.repo.ConsumptionLedger(user.ID, weekStart, dayStart.Add(24*time.Hour))
+	priorTotals, err := s.repo.ConsumptionDailyNetTotals(user.ID, weekStart)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +198,7 @@ func (s *Service) buildConsumptionReport(user model.User, dayStart time.Time) (*
 		WeekdayName: weekdayLabels[dayStart.Weekday()],
 	}
 	daily := make([]int64, 7)
+	copy(daily[:6], priorTotals[:])
 	capabilities := map[string]*emailtpl.Slice{}
 	models := map[string]*emailtpl.Slice{}
 	type orderTotal struct {
@@ -194,38 +208,46 @@ func (s *Service) buildConsumptionReport(user model.User, dayStart time.Time) (*
 		at         time.Time
 	}
 	orders := map[string]*orderTotal{}
-	for _, row := range rows {
-		at := row.CreatedAt.In(consumptionReportLocation)
-		dayIndex := int(at.Sub(weekStart) / (24 * time.Hour))
-		if dayIndex < 0 || dayIndex > 6 {
-			continue
+	dayEnd := dayStart.Add(24 * time.Hour)
+	const ledgerPageSize = 500
+	for offset := 0; ; {
+		rows, err := s.repo.ConsumptionLedgerPage(user.ID, dayStart, dayEnd, offset, ledgerPageSize)
+		if err != nil {
+			return nil, err
 		}
-		net := -row.AmountMicrocredits // consume 为负数，refund 为正数
-		daily[dayIndex] += net
-		if dayIndex != 6 {
-			continue
+		if len(rows) == 0 {
+			break
 		}
-		label := capabilityLabels[row.Capability]
-		if label == "" {
-			label = firstNonEmpty(row.Scene, "其他")
+		for _, row := range rows {
+			at := row.CreatedAt.In(consumptionReportLocation)
+			net := -row.AmountMicrocredits // consume 为负数，refund 为正数
+			daily[6] += net
+			label := capabilityLabels[row.Capability]
+			if label == "" {
+				label = firstNonEmpty(row.Scene, "其他")
+			}
+			modelName := firstNonEmpty(strings.TrimSpace(row.Model), "未命名模型")
+			if row.Type == model.CreditLedgerRefund {
+				report.RefundMicro += row.AmountMicrocredits
+			} else {
+				charge := -row.AmountMicrocredits
+				report.ConsumeMicro += charge
+				report.Hourly[at.Hour()] += charge
+				addSlice(capabilities, label, charge, 1)
+				addSlice(models, modelName, charge, 1)
+			}
+			key := firstNonEmpty(row.BillingOrderID, fmt.Sprintf("ledger-%s", firstNonEmpty(row.ID, fmt.Sprint(at.UnixNano()))))
+			item := orders[key]
+			if item == nil {
+				item = &orderTotal{model: modelName, capability: label, at: at}
+				orders[key] = item
+			}
+			item.micro += net
 		}
-		modelName := firstNonEmpty(strings.TrimSpace(row.Model), "未命名模型")
-		if row.Type == model.CreditLedgerRefund {
-			report.RefundMicro += row.AmountMicrocredits
-		} else {
-			charge := -row.AmountMicrocredits
-			report.ConsumeMicro += charge
-			report.Hourly[at.Hour()] += charge
-			addSlice(capabilities, label, charge, 1)
-			addSlice(models, modelName, charge, 1)
+		if len(rows) < ledgerPageSize {
+			break
 		}
-		key := firstNonEmpty(row.BillingOrderID, fmt.Sprintf("ledger-%d", at.UnixNano()))
-		item := orders[key]
-		if item == nil {
-			item = &orderTotal{model: modelName, capability: label, at: at}
-			orders[key] = item
-		}
-		item.micro += net
+		offset += len(rows)
 	}
 	report.TotalMicro = report.ConsumeMicro - report.RefundMicro
 	report.PreviousDayMicro = daily[5]

@@ -191,3 +191,48 @@ func TestBillingPoolsIsolateCapabilitiesAndAllowAgent(t *testing.T) {
 		t.Fatalf("after mixed settle acc=%+v, want image=0 general=90 reserved=0", acc)
 	}
 }
+
+func TestCreditAccountReturnsExistingNonZeroBalanceOnCreateConflict(t *testing.T) {
+	repo := setupBillingPoolTestRepo(t)
+	userID := "concurrent-credit-user"
+	seedRedeemCodeWithCapability(t, repo, "batch-conflict", "code-conflict", "hash-conflict", model.RedeemCapabilityAll, 500)
+	if _, err := repo.RedeemCode(userID, "hash-conflict", "127.0.0.1"); err != nil {
+		t.Fatalf("RedeemCode() error = %v", err)
+	}
+	// Simulate CreditAccount encountering an already-inserted row during concurrent creation:
+	// First() sees row here, and direct OnConflict DoNothing must re-fetch if RowsAffected == 0.
+	acc, err := repo.CreditAccount(userID)
+	if err != nil {
+		t.Fatalf("CreditAccount() error = %v", err)
+	}
+	if acc.AvailableMicrocredits != 500 {
+		t.Fatalf("AvailableMicrocredits = %d, want 500", acc.AvailableMicrocredits)
+	}
+	// Also test the exact conflict branch using a raw DB hook that creates the row between First and Create.
+	const raceUser = "race-credit-user"
+	hookName := "inject_credit_account_race"
+	var injected bool
+	if err := repo.db.Callback().Create().Before("gorm:create").Register(hookName, func(tx *gorm.DB) {
+		if injected || tx.Statement.Table != "credit_accounts" {
+			return
+		}
+		injected = true
+		_ = tx.Session(&gorm.Session{NewDB: true}).Create(&model.CreditAccount{
+			ID:                    model.PersonalCreditAccountID(raceUser),
+			Kind:                  model.CreditAccountPersonal,
+			UserID:                raceUser,
+			AvailableMicrocredits: 888,
+		}).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.db.Callback().Create().Remove(hookName) })
+
+	raceAcc, err := repo.CreditAccount(raceUser)
+	if err != nil {
+		t.Fatalf("CreditAccount() during insert conflict error = %v", err)
+	}
+	if raceAcc.AvailableMicrocredits != 888 {
+		t.Fatalf("AvailableMicrocredits on conflict = %d, want 888 (must not return stale zero struct)", raceAcc.AvailableMicrocredits)
+	}
+}

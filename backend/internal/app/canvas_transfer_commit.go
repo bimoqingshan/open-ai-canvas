@@ -287,6 +287,7 @@ func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string
 		record.ResultJSON = savedResult
 		record.IdentityJSON = "{}"
 		record.SnapshotJSON = compact
+		record.SummaryJSON = model.ComputeCanvasTransferImportSummary(compact)
 		record.ResourcesJSON = "{}"
 		record.Error = ""
 		record.ErrorReason = ""

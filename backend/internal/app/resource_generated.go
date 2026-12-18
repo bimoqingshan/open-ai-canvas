@@ -21,8 +21,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"yingce/backend/internal/outbound"
 )
 
 // generatedMediaTempFileKey is an internal result marker produced by streaming
@@ -525,7 +523,7 @@ func downloadRemoteResource(rawURL string, maxBytes int64) (remoteResourcePayloa
 	if err != nil {
 		return remoteResourcePayload{}, err
 	}
-	client := outbound.OutboundDirectHTTPClient(3 * time.Minute)
+	client := UserMediaHTTPClient(3 * time.Minute)
 	req, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return remoteResourcePayload{}, err
@@ -591,7 +589,7 @@ func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string
 	if err != nil {
 		return "", "", "", 0, err
 	}
-	client := outbound.OutboundDirectHTTPClient(10 * time.Minute)
+	client := UserMediaHTTPClient(10 * time.Minute)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return "", "", "", 0, err
@@ -688,7 +686,7 @@ func openRemoteResource(rawURL string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	// 流式读取大资源不套用 90s 整请求超时，由专用流式 Transport 的 30s ResponseHeaderTimeout 控制建连/首包超时。
-	client := outbound.OutboundDirectStreamingHTTPClient()
+	client := UserMediaStreamingHTTPClient()
 	resp, err := client.Get(parsed.String())
 	if err != nil {
 		return nil, err
@@ -701,7 +699,7 @@ func openRemoteResource(rawURL string) (io.ReadCloser, error) {
 }
 
 func validateRemoteResourceURL(rawURL string) (*url.URL, error) {
-	return ValidateOutboundURL(rawURL)
+	return ValidateUserMediaURL(rawURL)
 }
 
 func extensionFromMimeType(mimeType string) string {

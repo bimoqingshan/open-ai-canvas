@@ -195,7 +195,7 @@ func TestChannelCatalogUsesProxyAndCompletePagination(t *testing.T) {
 		}
 	}))
 	defer proxy.Close()
-	items, err := svc.FetchChannelModels(context.Background(), admin, ChannelModelsRequest{BaseURL: "http://127.0.0.1:1/v1", APIKey: "fixture", ProxyURL: proxy.URL})
+	items, err := svc.FetchChannelModels(context.Background(), admin, ChannelModelsRequest{BaseURL: "http://127.0.0.1:1/v1", APIKey: "fixture", ProxyURL: proxy.URL, AllowAdminOutbound: true})
 	if err != nil || strings.Join(items, ",") != "a,b" || requests != 2 {
 		t.Fatalf("proxy/pagination: %#v %v %d", items, err, requests)
 	}
@@ -214,7 +214,7 @@ func TestChannelCatalogProxyDoesNotRequireLocalTargetDNS(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"id":"proxied-model"}],"has_more":false}`))
 	}))
 	defer proxy.Close()
-	items, err := svc.FetchChannelModels(context.Background(), admin, ChannelModelsRequest{BaseURL: "http://unresolvable.invalid/v1", APIKey: "fixture", ProxyURL: proxy.URL})
+	items, err := svc.FetchChannelModels(context.Background(), admin, ChannelModelsRequest{BaseURL: "http://unresolvable.invalid/v1", APIKey: "fixture", ProxyURL: proxy.URL, AllowAdminOutbound: true})
 	if err != nil || strings.Join(items, ",") != "proxied-model" {
 		t.Fatalf("proxy catalog with unavailable local DNS: %#v %v", items, err)
 	}
@@ -312,5 +312,39 @@ func TestChannelProtocolSelectionOnlyExplicitChangesAndSiteScope(t *testing.T) {
 	if err != nil || suggestion.Source != "none" {
 		data, _ := json.Marshal(suggestion)
 		t.Fatalf("cross site leak: %s %v", data, err)
+	}
+}
+
+func TestUserSuppliedURLsIgnoreGlobalAllowPrivateUpstreams(t *testing.T) {
+	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "")
+	svc, _ := newChannelModelTestService(t)
+	user := &model.User{ID: "user-1", Role: model.UserRoleUser}
+
+	if _, err := runningHubManagementConfig(RunningHubWorkflowFetchRequest{
+		BaseURL: "http://127.0.0.1:8080",
+		APIKey:  "key",
+	}); err == nil {
+		t.Fatal("expected runningHubManagementConfig to reject private URL when CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS is empty")
+	}
+
+	if _, err := svc.resolveProviderConfig(providerConfig{
+		BaseURL:       "http://127.0.0.1:8080/v1",
+		APIKey:        "key",
+		Model:         "gpt-image-1",
+		InterfaceType: string(model.ChannelInterfaceOpenAIImage),
+	}, nil); err == nil {
+		t.Fatal("expected resolveProviderConfig (custom channel) to reject private URL when CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS is empty")
+	}
+
+	if _, err := svc.FetchChannelModelCatalog(context.Background(), user, ChannelModelsRequest{
+		BaseURL: "http://127.0.0.1:8080/v1",
+		APIKey:  "key",
+	}); err == nil {
+		t.Fatal("expected FetchChannelModelCatalog (user custom channel) to reject private URL when CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS is empty")
+	}
+
+	if _, err := validateRemoteResourceURL("http://127.0.0.1:8080/file.png"); err == nil {
+		t.Fatal("expected validateRemoteResourceURL to reject private URL when CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS is empty")
 	}
 }

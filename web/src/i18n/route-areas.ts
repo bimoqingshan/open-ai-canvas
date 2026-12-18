@@ -5,7 +5,8 @@ const CANVAS_AREAS: readonly LazyI18nArea[] = ["canvasPage", "canvasA", "canvasB
 const PROJECT_AREAS: readonly LazyI18nArea[] = ["drama", "library", "canvasPage", "canvasA", "canvasB", "canvasC"];
 const SETTINGS_AREAS: readonly LazyI18nArea[] = ["library", "personalAppearance", "personalAvatar"];
 const ECOMMERCE_AREAS: readonly LazyI18nArea[] = ["ecommerce", "library"];
-const CREATE_AREAS: readonly LazyI18nArea[] = ["library", "canvasB"];
+const HOME_AREAS: readonly LazyI18nArea[] = ["create"];
+const CREATE_AREAS: readonly LazyI18nArea[] = ["create", "library", "canvasB"];
 const LIBRARY_AREAS: readonly LazyI18nArea[] = ["library"];
 const ADMIN_AREAS: readonly LazyI18nArea[] = ["library", "ecommerce", "drama"];
 const NO_EXTRA_AREAS: readonly LazyI18nArea[] = [];
@@ -18,6 +19,7 @@ export function i18nAreasForPath(pathname: string): readonly LazyI18nArea[] {
     if (clean === "/admin" || clean.startsWith("/admin/")) return ADMIN_AREAS;
 
     const normalized = workspacePagePath(clean);
+    if (normalized === "/" || normalized === "/welcome") return HOME_AREAS;
     if (normalized === "/canvas" || normalized.startsWith("/canvas/")) return CANVAS_AREAS;
     if (normalized === "/projects" || normalized.startsWith("/projects/")) return PROJECT_AREAS;
     if (normalized === "/settings" || normalized.startsWith("/settings/")) return SETTINGS_AREAS;

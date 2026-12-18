@@ -716,9 +716,13 @@ func matchesLegacyWorkbenchTaskInput(inputJSON, workbenchKind string) bool {
 // 不设分页，供项目详情读取时修复浏览器中断造成的历史断点。
 func (r *Repository) SuccessfulWorkflowTasksForProject(userID string, projectID string) ([]model.Task, error) {
 	var tasks []model.Task
-	err := r.db.Where("user_id = ? AND project_id = ? AND status = ?", userID, projectID, model.TaskStatusSucceeded).
+	err := r.db.Select("id", "user_id", "project_id", "type", "status", "prompt", "input_json", "result_json", "completed_at", "created_at").
+		Where("user_id = ? AND project_id = ? AND status = ?", userID, projectID, model.TaskStatusSucceeded).
+		Where("input_json LIKE ?", "%\"workflowStepId\"%").
 		Where("NOT EXISTS (SELECT 1 FROM workflow_step_tasks wst WHERE wst.task_id = tasks.id)").
-		Order("completed_at asc, created_at asc").Find(&tasks).Error
+		Order("completed_at asc, created_at asc").
+		Limit(100).
+		Find(&tasks).Error
 	return tasks, err
 }
 

@@ -407,7 +407,52 @@ function mergeProject(base: CanvasProject | undefined, local: CanvasProject, dur
     return merged;
 }
 
-export function rebaseCanvasProjects(input: { document: CanvasStorageDocument; baseProjects: CanvasProject[]; localProjects: CanvasProject[]; baseRevision: number }) {
+const TOMBSTONE_RETENTION_WINDOW = 200;
+
+function syncFastPathEntityTombstones<T extends { id: string }>(base: T[], local: T[], tombstones: Record<string, number>, nextRevision: number) {
+    if (base === local) return;
+    const localIds = new Set(local.map((item) => item.id));
+    for (const item of base) {
+        if (!localIds.has(item.id)) tombstones[item.id] = nextRevision;
+    }
+    for (const item of local) {
+        delete tombstones[item.id];
+    }
+}
+
+function pruneTombstoneRecord(record: Record<string, number>, minRetainedRevision: number) {
+    let remaining = 0;
+    for (const [id, rev] of Object.entries(record)) {
+        if (rev < minRetainedRevision) delete record[id];
+        else remaining += 1;
+    }
+    return remaining;
+}
+
+function pruneCanvasStorageTombstones(tombstones: CanvasStorageTombstones, minRetainedRevision: number) {
+    if (minRetainedRevision <= 0) return;
+    pruneTombstoneRecord(tombstones.projects, minRetainedRevision);
+    for (const [projectId, entries] of Object.entries(tombstones.nodes)) {
+        if (pruneTombstoneRecord(entries, minRetainedRevision) === 0) delete tombstones.nodes[projectId];
+    }
+    for (const [projectId, entries] of Object.entries(tombstones.connections)) {
+        if (pruneTombstoneRecord(entries, minRetainedRevision) === 0) delete tombstones.connections[projectId];
+    }
+    for (const [projectId, entries] of Object.entries(tombstones.sessions)) {
+        if (pruneTombstoneRecord(entries, minRetainedRevision) === 0) delete tombstones.sessions[projectId];
+    }
+    for (const [projectId, sessions] of Object.entries(tombstones.messages)) {
+        let projectRemaining = 0;
+        for (const [sessionId, entries] of Object.entries(sessions)) {
+            const count = pruneTombstoneRecord(entries, minRetainedRevision);
+            if (count === 0) delete sessions[sessionId];
+            else projectRemaining += count;
+        }
+        if (projectRemaining === 0) delete tombstones.messages[projectId];
+    }
+}
+
+export function rebaseCanvasProjects(input: { document: CanvasStorageDocument; baseProjects: CanvasProject[]; localProjects: CanvasProject[]; baseRevision: number; skipThreeWayMerge?: boolean }) {
     const document: CanvasStorageDocument = {
         ...input.document,
         state: { projects: input.document.state.projects },
@@ -416,17 +461,55 @@ export function rebaseCanvasProjects(input: { document: CanvasStorageDocument; b
     };
     const nextRevision = document.storageRevision + 1;
     const conflicts: CanvasStorageConflict[] = [];
-    document.state.projects = mergeEntities<CanvasProject>({
-        base: input.baseProjects,
-        local: input.localProjects,
-        durable: document.state.projects,
-        tombstones: document.tombstones.projects,
-        baseRevision: input.baseRevision,
-        nextRevision,
-        merge: (base, local, durable) => mergeProject(base, local, durable, document, input.baseRevision, nextRevision, conflicts),
-        conflict: (id) => ({ kind: "project", id }),
-        conflicts,
-    });
+
+    if (input.skipThreeWayMerge && document.storageRevision === input.baseRevision) {
+        // 无并发写入者修改存储版本时跳过 O(N) 递归 deepEqual，仅按 ID 增量维护删除墓碑。
+        syncFastPathEntityTombstones(input.baseProjects, input.localProjects, document.tombstones.projects, nextRevision);
+        const baseProjectsById = new Map(input.baseProjects.map((project) => [project.id, project]));
+        for (const localProject of input.localProjects) {
+            const baseProject = baseProjectsById.get(localProject.id);
+            if (!baseProject) {
+                delete document.tombstones.nodes[localProject.id];
+                delete document.tombstones.connections[localProject.id];
+                delete document.tombstones.sessions[localProject.id];
+                delete document.tombstones.messages[localProject.id];
+                continue;
+            }
+            if (Object.is(baseProject, localProject)) continue;
+            syncFastPathEntityTombstones(baseProject.nodes, localProject.nodes, nestedTombstones(document.tombstones.nodes, localProject.id), nextRevision);
+            syncFastPathEntityTombstones(baseProject.connections, localProject.connections, nestedTombstones(document.tombstones.connections, localProject.id), nextRevision);
+            syncFastPathEntityTombstones(baseProject.chatSessions, localProject.chatSessions, nestedTombstones(document.tombstones.sessions, localProject.id), nextRevision);
+            const baseSessionsById = new Map(baseProject.chatSessions.map((session) => [session.id, session]));
+            for (const localSession of localProject.chatSessions) {
+                const baseSession = baseSessionsById.get(localSession.id);
+                if (!baseSession) {
+                    if (document.tombstones.messages[localProject.id]) delete document.tombstones.messages[localProject.id][localSession.id];
+                    continue;
+                }
+                if (Object.is(baseSession, localSession)) continue;
+                syncFastPathEntityTombstones(
+                    baseSession.messages,
+                    localSession.messages,
+                    nestedMessageTombstones(document.tombstones.messages, localProject.id, localSession.id),
+                    nextRevision,
+                );
+            }
+        }
+        document.state.projects = input.localProjects;
+    } else {
+        document.state.projects = mergeEntities<CanvasProject>({
+            base: input.baseProjects,
+            local: input.localProjects,
+            durable: document.state.projects,
+            tombstones: document.tombstones.projects,
+            baseRevision: input.baseRevision,
+            nextRevision,
+            merge: (base, local, durable) => mergeProject(base, local, durable, document, input.baseRevision, nextRevision, conflicts),
+            conflict: (id) => ({ kind: "project", id }),
+            conflicts,
+        });
+    }
     document.storageRevision = nextRevision;
+    pruneCanvasStorageTombstones(document.tombstones, nextRevision - TOMBSTONE_RETENTION_WINDOW);
     return { document, conflicts };
 }

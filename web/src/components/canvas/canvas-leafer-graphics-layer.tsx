@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { memo, useLayoutEffect, useRef, type RefObject } from "react";
 import { Group, Leafer, Path, Rect } from "leafer-ui";
 
 import { canvasConnectionPath } from "@/components/canvas/canvas-connections";
@@ -47,6 +47,7 @@ type UnderlayScene = LeaferScene & {
     connectionIdsByNodeId: Map<string, Set<string>>;
     dragPreview: CanvasNodeDragPreview | null;
     dragPreviewConnectionIds: Set<string>;
+    fadeRafIds: Set<number>;
 };
 
 type ConnectionSceneEntry = {
@@ -65,7 +66,7 @@ type OverlayScene = LeaferScene & {
     dragPreview: CanvasNodeDragPreview | null;
 };
 
-export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps) {
+export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps) {
     const resizeMotion = useCanvasNodeResizeMotion();
     const underlayHostRef = useRef<HTMLDivElement>(null);
     const overlayHostRef = useRef<HTMLDivElement>(null);
@@ -90,10 +91,20 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
         underlayRef.current = underlay;
         overlayRef.current = overlay;
 
+        let lastWidth = 0;
+        let lastHeight = 0;
+        let lastPixelRatio = 0;
         const resize = () => {
             const rect = container.getBoundingClientRect();
-            containerSizeRef.current = { width: Math.max(1, rect.width), height: Math.max(1, rect.height) };
-            const size = { ...containerSizeRef.current, pixelRatio: canvasPixelRatio() };
+            const width = Math.max(1, rect.width);
+            const height = Math.max(1, rect.height);
+            const pixelRatio = canvasPixelRatio();
+            if (width === lastWidth && height === lastHeight && pixelRatio === lastPixelRatio) return;
+            lastWidth = width;
+            lastHeight = height;
+            lastPixelRatio = pixelRatio;
+            containerSizeRef.current = { width, height };
+            const size = { width, height, pixelRatio };
             underlay.leafer.resize(size);
             overlay.leafer.resize(size);
             syncViewport(rasterViewportRef.current, size.width, size.height, underlay, overlay, propsRef.current);
@@ -144,6 +155,8 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
         resize();
 
         return () => {
+            for (const rafId of underlay.fadeRafIds) cancelAnimationFrame(rafId);
+            underlay.fadeRafIds.clear();
             unsubscribe();
             unsubscribeSelection();
             unsubscribeNodeDrag();
@@ -203,7 +216,7 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
             <CanvasConnectionDrafts {...props} />
         </>
     );
-}
+});
 
 function createUnderlayScene(host: HTMLDivElement, resizeMotion: CanvasNodeResizeMotion | null): UnderlayScene {
     const leafer = new Leafer({ view: host, width: 1, height: 1, pixelRatio: canvasPixelRatio(), fill: "transparent", hittable: false, smooth: true });
@@ -211,7 +224,7 @@ function createUnderlayScene(host: HTMLDivElement, resizeMotion: CanvasNodeResiz
     const connections = new Group({ hittable: false });
     world.add(connections);
     leafer.add(world);
-    return { leafer, world, host, resizeMotion, connections, connectionEntries: new Map(), connectionIdsByNodeId: new Map(), dragPreview: null, dragPreviewConnectionIds: new Set() };
+    return { leafer, world, host, resizeMotion, connections, connectionEntries: new Map(), connectionIdsByNodeId: new Map(), dragPreview: null, dragPreviewConnectionIds: new Set(), fadeRafIds: new Set() };
 }
 
 function createOverlayScene(host: HTMLDivElement): OverlayScene {
@@ -230,17 +243,23 @@ function createOverlayScene(host: HTMLDivElement): OverlayScene {
 const AGENT_CONNECTION_FADE_MS = 360;
 
 /** Agent 刚建的连线在两端节点入场后淡入；之后的路径同步会照常写回常规透明度。 */
-function fadeInAgentConnection(path: Path, delay: number) {
+function fadeInAgentConnection(scene: UnderlayScene, path: Path, delay: number) {
     const target = typeof path.opacity === "number" ? path.opacity : 0.8;
     path.opacity = 0;
     const start = performance.now() + delay;
+    let rafId = 0;
     const step = (time: number) => {
+        scene.fadeRafIds.delete(rafId);
         if (!path.parent) return;
         const progress = Math.min(1, Math.max(0, (time - start) / AGENT_CONNECTION_FADE_MS));
         path.opacity = target * progress;
-        if (progress < 1) requestAnimationFrame(step);
+        if (progress < 1) {
+            rafId = requestAnimationFrame(step);
+            scene.fadeRafIds.add(rafId);
+        }
     };
-    requestAnimationFrame(step);
+    rafId = requestAnimationFrame(step);
+    scene.fadeRafIds.add(rafId);
 }
 
 function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLayerProps) {
@@ -271,7 +290,7 @@ function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLay
             syncConnectionPath(entry, props, scene.dragPreview, previewIds);
             entry.signature = signature;
         }
-        if (entranceDelay !== null && !prefersReducedMotion()) fadeInAgentConnection(entry.path, entranceDelay);
+        if (entranceDelay !== null && !prefersReducedMotion()) fadeInAgentConnection(scene, entry.path, entranceDelay);
         for (const nodeId of [from.id, to.id]) {
             const connectionIds = scene.connectionIdsByNodeId.get(nodeId) || new Set<string>();
             connectionIds.add(connection.id);

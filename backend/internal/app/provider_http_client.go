@@ -236,7 +236,42 @@ func sameProviderOrigin(baseURL string, rawURL string) bool {
 	return strings.EqualFold(base.Scheme, target.Scheme) && strings.EqualFold(base.Host, target.Host)
 }
 
-func providerRequestClient(timeout time.Duration, proxyURL, requestKind string) *http.Client {
+type strictUserRelayKey struct{}
+
+func withStrictUserRelay(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, strictUserRelayKey{}, true)
+}
+
+func strictUserRelayFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	strict, _ := ctx.Value(strictUserRelayKey{}).(bool)
+	return strict
+}
+
+func providerRequestClient(timeout time.Duration, proxyURL, requestKind string, strictUserRelay bool) *http.Client {
+	if strictUserRelay && strings.TrimSpace(proxyURL) == "" {
+		if requestKind == "download" {
+			client := UserMediaHTTPClient(timeout)
+			validateRedirect := client.CheckRedirect
+			client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+				if next.URL.Scheme != "https" {
+					return errors.New("结果下载仅允许 HTTPS 重定向")
+				}
+				if !sameProviderOrigin(via[0].URL.String(), next.URL.String()) {
+					next.Header = make(http.Header)
+					ApplyDefaultOutboundHeaders(next)
+				}
+				return validateRedirect(next, via)
+			}
+			return client
+		}
+		return CustomRelayHTTPClient(timeout)
+	}
 	client := OutboundHTTPClientWithProxy(timeout, proxyURL)
 	validateRedirect := client.CheckRedirect
 	if requestKind == "download" && validateRedirect != nil {
@@ -363,12 +398,26 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			defer release()
 		}
 	}
-	if _, err := ValidateOutboundURLWithProxy(req.URL.String(), channelProxyURL); err != nil {
+	strictUserRelay := strictUserRelayFromContext(req.Context())
+	if _, hasAnalytics := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); hasAnalytics && channelID == "" && strings.TrimSpace(channelProxyURL) == "" {
+		strictUserRelay = true
+	}
+	if strictUserRelay && strings.TrimSpace(channelProxyURL) == "" {
+		if requestKind == "download" {
+			if _, err := ValidateUserMediaURL(req.URL.String()); err != nil {
+				recordProviderRequest(req, startedAt, 0, nil, err)
+				return nil, "", err
+			}
+		} else if _, err := ValidateCustomRelayURL(req.URL.String()); err != nil {
+			recordProviderRequest(req, startedAt, 0, nil, err)
+			return nil, "", err
+		}
+	} else if _, err := ValidateOutboundURLWithProxy(req.URL.String(), channelProxyURL); err != nil {
 		recordProviderRequest(req, startedAt, 0, nil, err)
 		return nil, "", err
 	}
 	ApplyDefaultOutboundHeaders(req)
-	client := providerRequestClient(requestTimeout, channelProxyURL, requestKind)
+	client := providerRequestClient(requestTimeout, channelProxyURL, requestKind, strictUserRelay)
 	resp, err := client.Do(req)
 	if err != nil {
 		err = providerConnectionError(err)
@@ -391,26 +440,34 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	}
 	mimeType := resp.Header.Get("Content-Type")
 	isEventStream := strings.Contains(strings.ToLower(mimeType), "event-stream")
+	var sseCollector *SSEAuditCollector
+	if onChunk != nil && isEventStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		sseCollector = NewSSEAuditCollector()
+	}
 	var buffered bytes.Buffer
 	var totalBytes int64
 	var streamErr error
 	reader := io.LimitReader(resp.Body, responseLimit+1)
 	chunk := make([]byte, 32<<10)
+	auditBody := func() []byte {
+		if sseCollector != nil {
+			return sseCollector.AuditBody()
+		}
+		return buffered.Bytes()
+	}
 	for {
 		readCount, readErr := reader.Read(chunk)
 		if readCount > 0 {
 			totalBytes += int64(readCount)
 			if totalBytes > responseLimit {
 				err = fmt.Errorf("上游响应超过 %s 限制", formatStorageLimit(responseLimit))
-				recordProviderRequest(req, startedAt, resp.StatusCode, buffered.Bytes(), err)
+				recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), err)
 				return nil, "", err
 			}
-			// 流式 SSE 且由 onChunk 实时消费时，审计日志最多只会读取 maxProviderPayloadDecodeBytes，
-			// 截留缓冲上限避免长流将数十/数百 MB 全量驻留堆内存。
-			if onChunk != nil && isEventStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				if remainingLog := maxProviderPayloadDecodeBytes - buffered.Len(); remainingLog > 0 {
-					_, _ = buffered.Write(chunk[:min(readCount, remainingLog)])
-				}
+			// 流式 SSE 且由 onChunk 实时消费时增量提取首帧、尾帧和 usage 元信息帧，
+			// 避免长流堆积内存或因头部 4 MiB 截断丢失末尾计费用量。
+			if sseCollector != nil {
+				sseCollector.Feed(chunk[:readCount])
 			} else {
 				_, _ = buffered.Write(chunk[:readCount])
 			}
@@ -428,7 +485,7 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 				_ = runtimeService.RecordChannelResult(cbCtx, channelID, true)
 				cbCancel()
 			}
-			recordProviderRequest(req, startedAt, resp.StatusCode, buffered.Bytes(), readErr)
+			recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), readErr)
 			return nil, "", readErr
 		}
 	}
@@ -448,10 +505,10 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	}
 	if streamErr != nil {
 		// Keep the real HTTP status and the final usage frame in the audit log.
-		recordProviderRequest(req, startedAt, resp.StatusCode, data, streamErr)
+		recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), streamErr)
 		return nil, "", streamErr
 	}
-	recordProviderRequest(req, startedAt, resp.StatusCode, data, nil)
+	recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), nil)
 	if runtimeService != nil && !cacheManagementRequest {
 		_ = runtimeService.RecordChannelResult(req.Context(), channelID, false)
 	}
@@ -514,12 +571,26 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 			defer release()
 		}
 	}
-	if _, err := ValidateOutboundURLWithProxy(req.URL.String(), channelProxyURL); err != nil {
+	strictUserRelay := strictUserRelayFromContext(req.Context())
+	if _, hasAnalytics := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); hasAnalytics && channelID == "" && strings.TrimSpace(channelProxyURL) == "" {
+		strictUserRelay = true
+	}
+	if strictUserRelay && strings.TrimSpace(channelProxyURL) == "" {
+		if requestKind == "download" {
+			if _, err := ValidateUserMediaURL(req.URL.String()); err != nil {
+				recordProviderRequest(req, startedAt, 0, nil, err)
+				return "", 0, "", err
+			}
+		} else if _, err := ValidateCustomRelayURL(req.URL.String()); err != nil {
+			recordProviderRequest(req, startedAt, 0, nil, err)
+			return "", 0, "", err
+		}
+	} else if _, err := ValidateOutboundURLWithProxy(req.URL.String(), channelProxyURL); err != nil {
 		recordProviderRequest(req, startedAt, 0, nil, err)
 		return "", 0, "", err
 	}
 	ApplyDefaultOutboundHeaders(req)
-	client := providerRequestClient(requestTimeout, channelProxyURL, requestKind)
+	client := providerRequestClient(requestTimeout, channelProxyURL, requestKind, strictUserRelay)
 	resp, err := client.Do(req)
 	if err != nil {
 		err = providerConnectionError(err)

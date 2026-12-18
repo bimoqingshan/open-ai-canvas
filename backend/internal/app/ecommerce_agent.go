@@ -654,7 +654,9 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			case <-heartbeatTicker.C:
 				s.touchEcommerceRunLease(workCtx, userID, runID)
 			case <-pollTicker.C:
-				cancelRequested, pollErr := s.repo.EcommerceAgentRunCancelRequested(userID, runID)
+				pollCtx, cancelPoll := context.WithTimeout(workCtx, 5*time.Second)
+				cancelRequested, pollErr := s.repo.WithContext(pollCtx).EcommerceAgentRunCancelRequested(userID, runID)
+				cancelPoll()
 				if pollErr == nil && cancelRequested {
 					cancel()
 					return
@@ -981,7 +983,9 @@ func (s *Service) ensureEcommerceLiveCredits(userID string, minRequiredMicrocred
 }
 
 func (s *Service) touchEcommerceRunLease(ctx context.Context, userID, runID string) {
-	_ = s.repo.TouchEcommerceAgentRun(userID, runID)
+	dbCtx, cancelDB := context.WithTimeout(ctx, 5*time.Second)
+	_ = s.repo.WithContext(dbCtx).TouchEcommerceAgentRun(userID, runID)
+	cancelDB()
 	if s.coordinator != nil && s.coordinator.HasRedis() {
 		leaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		_ = s.coordinator.Redis().Set(leaseCtx, ecommerceRunLeaseKey(runID), s.workerID, ecommerceRunLeaseTTL).Err()

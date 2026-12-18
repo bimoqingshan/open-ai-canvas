@@ -117,6 +117,10 @@ function withDramaMedia(node: CanvasNodeData, resourceId: string, assetId: strin
     return recordReplacedMediaVersion(node, next, "generate");
 }
 
+function isTerminalDramaAccessError(error: unknown) {
+    return error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404);
+}
+
 export function useCanvasDrama(input: UseCanvasDramaInput) {
     const { canvasId, dramaId, projectLoaded, nodes, nodesRef, connectionsRef, setNodes, setConnections, searchParams, setSearchParams } = input;
     const { message } = App.useApp();
@@ -126,10 +130,10 @@ export function useCanvasDrama(input: UseCanvasDramaInput) {
         queryKey: dramaKeys.summary(dramaId),
         queryFn: ({ signal }) => getDrama(dramaId, signal),
         enabled: Boolean(dramaId),
-        // 关联的不是自动制作短剧（404）或无权访问时不重试，画布按普通关联画布处理。
-        retry: (count, error) => !(error instanceof ApiError && (error.status === 404 || error.status === 403)) && count < 2,
-        refetchInterval: (query) => (dramaIsWorking(query.state.data) ? 4_000 : 60_000),
-        refetchOnWindowFocus: true,
+        // 关联的不是自动制作短剧（404）或无权访问时不重试也不继续定时/聚焦轮询，画布按普通关联画布处理。
+        retry: (count, error) => !isTerminalDramaAccessError(error) && count < 2,
+        refetchInterval: (query) => (isTerminalDramaAccessError(query.state.error) ? false : dramaIsWorking(query.state.data) ? 4_000 : 60_000),
+        refetchOnWindowFocus: (query) => !isTerminalDramaAccessError(query.state.error),
     });
     const summary = dramaId ? summaryQuery.data : undefined;
     const active = Boolean(summary);

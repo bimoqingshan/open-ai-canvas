@@ -148,6 +148,10 @@ export default function TeamsPage({ embedded = false, onNavigate }: { embedded?:
     );
 }
 
+function isTerminalTeamError(error: unknown) {
+    return error instanceof ApiError && [401, 403, 404].includes(error.status || 0);
+}
+
 export function TeamWorkspacePage() {
     const { teamId = "" } = useParams();
     const userId = useUserStore((state) => state.user?.id) || "";
@@ -155,9 +159,10 @@ export function TeamWorkspacePage() {
     const teamQuery = useQuery({
         queryKey: [...teamKeys.space(userId, teamId), "detail"],
         queryFn: ({ signal }) => getTeam(teamId, signal),
+        enabled: Boolean(userId && teamId),
         staleTime: 10_000,
-        refetchOnWindowFocus: true,
-        refetchInterval: 30_000,
+        refetchOnWindowFocus: (query) => !isTerminalTeamError(query.state.error),
+        refetchInterval: (query) => (isTerminalTeamError(query.state.error) ? false : 30_000),
         retry: false,
     });
     useEffect(() => {

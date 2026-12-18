@@ -549,7 +549,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if encodedQuery := query.Encode(); encodedQuery != "" {
 		target += "?" + encodedQuery
 	}
-	validatedTarget, err := svc.ValidateChannelOutboundURL(target)
+	validatedTarget, err := svc.ValidateChannelOutboundURL(target, channel.ProxyURL)
 	if err != nil {
 		failService(c, err)
 		return
@@ -658,7 +658,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	var responseBody []byte
 	var readErr error
 	if streamed {
-		responseBody, readErr = streamSystemProxyResponseWithService(c, svc, resp, responseLimit)
+		responseBody, readErr = streamSystemProxyResponseWithService(c, svc, resp, responseLimit, capability == "image")
 	} else if binaryStreamed {
 		readErr = streamSystemProxyBinaryWithService(c, svc, resp, responseLimit)
 		streamed = true

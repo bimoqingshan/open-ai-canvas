@@ -74,25 +74,47 @@ function scheduleUnauthorizedSessionRevalidate(snapshot: ReturnType<typeof captu
                 signal: snapshot.signal,
             });
             assertCurrentUserSession(snapshot);
+            if (explicitLogoutInProgress) return;
             const payload = response.data;
-            const user = payload?.code === 0 && payload.data && typeof payload.data === "object" ? (payload.data as { user?: unknown }).user : null;
+            const hasValidEnvelope = Boolean(
+                payload &&
+                    typeof payload === "object" &&
+                    !Array.isArray(payload) &&
+                    payload.code === 0 &&
+                    payload.data &&
+                    typeof payload.data === "object" &&
+                    !Array.isArray(payload.data),
+            );
+            if (!hasValidEnvelope) return;
+            const data = payload.data as Record<string, unknown>;
+            const user = data.user && typeof data.user === "object" && !Array.isArray(data.user) ? (data.user as { id?: unknown }) : null;
             if (!user) {
                 const [{ applyUserSession }, { useUserStore }, { invalidateAuthSessionCache }] = await Promise.all([import("@/lib/user-session"), import("@/stores/use-user-store"), import("@/services/api/auth")]);
                 assertCurrentUserSession(snapshot);
-                invalidateAuthSessionCache();
+                if (explicitLogoutInProgress) return;
                 if (useUserStore.getState().user?.id === snapshot.userId) {
-                    const fallback = payload?.code === 0 && payload.data && typeof payload.data === "object" ? payload.data : {};
-                    await applyUserSession({ ...(fallback as Record<string, unknown>), user: null } as Parameters<typeof applyUserSession>[0], snapshot);
+                    invalidateAuthSessionCache();
+                    await applyUserSession({ ...data, user: null } as Parameters<typeof applyUserSession>[0], snapshot);
+                }
+            } else if (typeof user.id === "string" && user.id.trim() !== "" && user.id !== snapshot.userId) {
+                const [{ applyUserSession }, { useUserStore }, { invalidateAuthSessionCache }] = await Promise.all([import("@/lib/user-session"), import("@/stores/use-user-store"), import("@/services/api/auth")]);
+                assertCurrentUserSession(snapshot);
+                if (explicitLogoutInProgress) return;
+                if (useUserStore.getState().user?.id === snapshot.userId) {
+                    invalidateAuthSessionCache();
+                    await applyUserSession(data as Parameters<typeof applyUserSession>[0], snapshot);
                 }
             }
         } catch (error) {
             if (axios.isAxiosError(error) && error.response?.status === 401) {
                 try {
                     assertCurrentUserSession(snapshot);
+                    if (explicitLogoutInProgress) return;
                     const [{ applyUserSession }, { useUserStore }, { invalidateAuthSessionCache }] = await Promise.all([import("@/lib/user-session"), import("@/stores/use-user-store"), import("@/services/api/auth")]);
                     assertCurrentUserSession(snapshot);
-                    invalidateAuthSessionCache();
+                    if (explicitLogoutInProgress) return;
                     if (useUserStore.getState().user?.id === snapshot.userId) {
+                        invalidateAuthSessionCache();
                         await applyUserSession({ user: null } as Parameters<typeof applyUserSession>[0], snapshot);
                     }
                 } catch {

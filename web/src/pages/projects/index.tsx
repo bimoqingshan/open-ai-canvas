@@ -1,10 +1,11 @@
 import "@/styles/features/drama-projects.css";
 import "@/styles/features/projects-pages.css";
-import { useDeferredValue, useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Dropdown } from "antd";
 import { ArrowUpRight, BookOpenText, ClipboardPaste, Clapperboard, ExternalLink, FileUp, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { agentCommandRef } from "@/lib/agent-page-controls";
 import { Link, useNavigate } from "react-router";
 
@@ -40,8 +41,7 @@ export default function DramaListPage() {
     const [status, setStatus] = useState<DramaStatus | "all">("all");
     const [dragging, setDragging] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
-    const search = useDeferredValue(keyword.trim());
-    useEffect(() => setPage(1), [search, status, pageSize]);
+    const search = useDebouncedValue(keyword.trim(), 250);
 
     const query = useQuery({
         queryKey: ["dramas", { page, pageSize, search, status }],
@@ -58,6 +58,11 @@ export default function DramaListPage() {
         onError: (error) => message.error(error instanceof Error ? error.message : "删除失败"),
     });
     const data = query.data;
+    useEffect(() => {
+        if (query.isPlaceholderData || !data) return;
+        const maxPage = Math.max(1, Math.ceil(data.total / pageSize));
+        setPage((current) => Math.min(current, maxPage));
+    }, [query.isPlaceholderData, data?.total, pageSize]);
     const counts = data?.statusCounts || {};
     const total = counts.all ?? 0;
     const filtered = Boolean(search || status !== "all");
@@ -126,17 +131,36 @@ export default function DramaListPage() {
                             label="短剧浏览工具"
                             active={filtered}
                             onReset={() => {
+                                setPage(1);
                                 setKeyword("");
                                 setStatus("all");
                             }}
                         >
-                            <ListSearchInput value={keyword} placeholder="搜索作品名" aria-label="搜索作品名" onValueChange={setKeyword} />
+                            <ListSearchInput
+                                value={keyword}
+                                placeholder="搜索作品名"
+                                aria-label="搜索作品名"
+                                onValueChange={(next) => {
+                                    setPage(1);
+                                    setKeyword(next);
+                                }}
+                            />
                             <div className="drama-library-status" role="radiogroup" aria-label="按状态筛选">
                                 {STATUS_FILTERS.map((item) => {
                                     const count = item.value === "all" ? total : counts[item.value] || 0;
                                     if (item.value !== "all" && !count && status !== item.value) return null;
                                     return (
-                                        <button key={item.value} type="button" role="radio" aria-checked={status === item.value} className={`drama-library-status-item is-${item.value}`} onClick={() => setStatus(item.value)}>
+                                        <button
+                                            key={item.value}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={status === item.value}
+                                            className={`drama-library-status-item is-${item.value}`}
+                                            onClick={() => {
+                                                setPage(1);
+                                                setStatus(item.value);
+                                            }}
+                                        >
                                             {item.value !== "all" ? <span className="drama-dot" /> : null}
                                             {item.label}
                                             <b>{count}</b>
@@ -164,7 +188,7 @@ export default function DramaListPage() {
                             itemLabel="部"
                             pageSizeOptions={PAGE_SIZES}
                             onChange={(next, size) => {
-                                setPage(next);
+                                setPage(size !== pageSize ? 1 : next);
                                 setPageSize(size);
                             }}
                         />
@@ -175,6 +199,7 @@ export default function DramaListPage() {
                         query={keyword}
                         description="换一个作品名，或清除状态筛选。"
                         onClear={() => {
+                            setPage(1);
                             setKeyword("");
                             setStatus("all");
                         }}

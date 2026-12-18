@@ -42,6 +42,7 @@ import { agentSubmissionErrorTitle } from "@/lib/canvas/agent-error-presentation
 import { ApiError } from "@/services/api/request";
 import { CanvasSyncPendingError, waitForCanvasSync } from "@/lib/canvas/sync-recovery";
 import {
+    AgentStreamError,
     cancelAgentRun,
     deleteAgentConversation,
     getAgentCapabilities,
@@ -366,6 +367,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const [activeConversationId, setActiveConversationId] = useState(() => nanoid());
     const selectedHistory = conversations.find((item) => item.id === activeConversationId);
     const cloudMissing = selectedHistory?.cloudMissing === true;
+    const [streamFatalErrorRunId, setStreamFatalErrorRunId] = useState<string | null>(null);
+    useEffect(() => {
+        setStreamFatalErrorRunId(null);
+    }, [run?.id]);
     const [historyHydrated, setHistoryHydrated] = useState(false);
     const [pendingHydrated, setPendingHydrated] = useState(false);
     const [historyRestoreAttempt, setHistoryRestoreAttempt] = useState(0);
@@ -1640,6 +1645,9 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                     if (!accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
                     flushPendingDeltas();
                     canvasSyncRef.current?.reconcile();
+                    if (cause instanceof AgentStreamError && cause.status >= 400 && cause.status < 500 && ![408, 429].includes(cause.status)) {
+                        setStreamFatalErrorRunId(run.id);
+                    }
                     setMessages((current) => appendAgentError(current, `stream-error-${run.id}`, cause, "Agent 事件流已断开"));
                     // The observation channel failed, not the durable run. Keep
                     // identity and approval so reconnect/cancel/continue remain available.
@@ -1668,7 +1676,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     }, [run?.id, connectionEpoch, accountScope, conversationScope, cloudMissing]);
 
     useEffect(() => {
-        if (!run?.id || cloudMissing || connectionStatus !== "disconnected") return;
+        if (!run?.id || cloudMissing || streamFatalErrorRunId === run.id || connectionStatus !== "disconnected") return;
         let queued = false;
         const reconnect = () => {
             if (queued || !accountIsCurrent() || currentScope.current !== conversationScope || cloudRunTransitionRef.current !== run.id) return;
@@ -1686,7 +1694,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             window.removeEventListener("focus", wake);
             document.removeEventListener("visibilitychange", wake);
         };
-    }, [run?.id, connectionStatus, conversationScope, accountScope, cloudMissing]);
+    }, [run?.id, connectionStatus, conversationScope, accountScope, cloudMissing, streamFatalErrorRunId]);
 
     // ---- 本机发送队列：读写、入队、插话 ----
     const updateOutbox = (conversationId: string, updater: (current: AgentOutbox) => AgentOutbox) => {
@@ -3281,7 +3289,13 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                         <div role="status" className="flex items-center justify-between gap-2 px-5 py-2 text-xs" style={{ color: theme.node.muted }}>
                                             <span>{connectionStatus === "disconnected" ? "连接已断开，服务端任务可能仍在执行；运行记录已保留" : "正在连接并校准运行状态…"}</span>
                                             {connectionStatus === "disconnected" ? (
-                                                <Button size="small" onClick={() => setConnectionEpoch((value) => value + 1)}>
+                                                <Button
+                                                    size="small"
+                                                    onClick={() => {
+                                                        setStreamFatalErrorRunId(null);
+                                                        setConnectionEpoch((value) => value + 1);
+                                                    }}
+                                                >
                                                     重新连接
                                                 </Button>
                                             ) : null}

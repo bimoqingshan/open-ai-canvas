@@ -259,8 +259,9 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 		}
 		owner := s.workerID
 		if owner == "" {
-			owner = newID()
+			owner = "worker"
 		}
+		owner += ":" + newID()
 		claimed, err := s.repo.ClaimPlaybackTranscodeWithLease(resource.ID, owner, playbackLeaseTTL)
 		if err != nil || !claimed {
 			<-playbackTranscodePending
@@ -326,6 +327,27 @@ func (s *Service) closePlaybackTranscodes() {
 }
 
 func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob context.CancelFunc, userID, resourceID, src, owner string) {
+	renewCtx, stopRenew := context.WithCancel(ctx)
+	defer stopRenew()
+	if owner != "" {
+		// 排队等待并发槽位期间也持续续约，防止高负载下排队超时导致租约过期被其他实例抢占。
+		go func() {
+			ticker := time.NewTicker(playbackLeaseRenewEvery)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-renewCtx.Done():
+					return
+				case <-ticker.C:
+					if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
+						// 租约已失去归属时立刻终止排队/本地转码，避免覆盖接管实例的结果。
+						cancelJob()
+						return
+					}
+				}
+			}
+		}()
+	}
 	select {
 	case playbackTranscodeSlots <- struct{}{}:
 		defer func() { <-playbackTranscodeSlots }()
@@ -337,26 +359,6 @@ func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob con
 		if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
 			return
 		}
-	}
-	renewCtx, stopRenew := context.WithCancel(ctx)
-	defer stopRenew()
-	if owner != "" {
-		go func() {
-			ticker := time.NewTicker(playbackLeaseRenewEvery)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-renewCtx.Done():
-					return
-				case <-ticker.C:
-					if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
-						// 租约已失去归属时立刻终止本地转码，避免覆盖接管实例的结果。
-						cancelJob()
-						return
-					}
-				}
-			}
-		}()
 	}
 	s.runPlaybackTranscode(ctx, userID, resourceID, src, owner)
 }
@@ -389,30 +391,55 @@ func (s *Service) runPlaybackTranscode(ctx context.Context, userID string, resou
 	objectKey := ""
 	var errText string
 	dst := filepath.Join(s.dataDir, playbackDirName, resourceID+".mp4")
-	createdDst := false
+	var tmpDst string
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp && tmpDst != "" {
+			_ = os.Remove(tmpDst)
+		}
+	}()
 	// 副本已存在且为 H.264（上次转码完成但回写随进程崩溃丢失）：直接置 ready 不重转。
 	if probeVideoCodec(dst) == videoCodecH264 {
 		status = model.PlaybackStatusReady
 		objectKey = resourceID + ".mp4"
-	} else if err := runH264Transcode(ctx, src, dst); err != nil {
-		if ctx.Err() != nil {
-			// 服务优雅停机或租约丢失取消时主动释放本实例租约，让其他实例或下次重启立即恢复。
-			_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
+	} else {
+		var err error
+		tmpDst, err = runH264Transcode(ctx, src, dst)
+		if err != nil {
+			if ctx.Err() != nil {
+				// 服务优雅停机或租约丢失取消时主动释放本实例租约，让其他实例或下次重启立即恢复。
+				_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
+				return
+			}
+			errText = clipText(err.Error(), 1000)
+		} else {
+			status = model.PlaybackStatusReady
+			objectKey = resourceID + ".mp4"
+		}
+	}
+	if ctx.Err() != nil {
+		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
+		return
+	}
+	if owner != "" {
+		if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
+			log.Printf("playback transcode persist skipped: resource=%s lease lost before rename", resourceID)
 			return
 		}
-		errText = clipText(err.Error(), 1000)
-	} else {
-		createdDst = true
-		status = model.PlaybackStatusReady
-		objectKey = resourceID + ".mp4"
 	}
 	res, err := s.repo.ResourceForUser(userID, resourceID)
 	if err != nil || res == nil {
-		if createdDst {
-			_ = os.Remove(dst)
-		}
 		log.Printf("playback transcode persist skipped: resource=%s user=%s lookup_error=%v", resourceID, userID, err)
 		return
+	}
+	if tmpDst != "" {
+		if err := os.Rename(tmpDst, dst); err != nil {
+			status = model.PlaybackStatusFailed
+			objectKey = ""
+			errText = clipText(fmt.Sprintf("保存转码播放副本失败：%v", err), 1000)
+		} else {
+			cleanupTmp = false
+		}
 	}
 	res.PlaybackStatus = status
 	res.PlaybackObjectKey = objectKey
@@ -453,16 +480,21 @@ func persistPlaybackResourceOwned(saver ownedResourcePersister, resource *model.
 }
 
 // runH264Transcode 用 ffmpeg 将任意输入转为 H.264/AAC mp4（faststart、yuv420p、偶数尺寸），
-// 写入临时文件后再原子替换目标路径，避免异常中止遗留半截 mp4 被误判就绪。
-func runH264Transcode(ctx context.Context, src string, dst string) error {
+// 写入临时文件并由调用方在租约校验后原子替换目标路径，避免异常中止或失租覆盖。
+func runH264Transcode(ctx context.Context, src string, dst string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return err
+		return "", err
 	}
 	tmpDst := dst + ".tmp." + newID()
-	defer func() { _ = os.Remove(tmpDst) }()
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = os.Remove(tmpDst)
+		}
+	}()
 
 	tCtx, cancel := context.WithTimeout(ctx, playbackTranscodeTimeout)
 	defer cancel()
@@ -479,18 +511,16 @@ func runH264Transcode(ctx context.Context, src string, dst string) error {
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if errors.Is(tCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("ffmpeg 转码超时（超过 %v）", playbackTranscodeTimeout)
+			return "", fmt.Errorf("ffmpeg 转码超时（超过 %v）", playbackTranscodeTimeout)
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("ffmpeg 转码失败：%s", clipText(msg, 800))
+		return "", fmt.Errorf("ffmpeg 转码失败：%s", clipText(msg, 800))
 	}
-	if err := os.Rename(tmpDst, dst); err != nil {
-		return fmt.Errorf("保存转码播放副本失败：%w", err)
-	}
-	return nil
+	keepTmp = true
+	return tmpDst, nil
 }
 
 func clipText(s string, max int) string {
@@ -538,6 +568,7 @@ func (s *Service) BackfillPlaybackTranscodesContext(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	cleanupStalePlaybackTempFiles(filepath.Join(s.dataDir, playbackDirName), time.Hour)
 	// 上次进程可能崩溃在转码中途（状态卡 processing），先重置为待判定。
 	_ = s.repo.ResetStuckPlaybackTranscodes()
 	var prevFirstID string
@@ -573,5 +604,23 @@ func (s *Service) BackfillPlaybackTranscodesContext(ctx context.Context) {
 			}
 			s.maybeStartPlaybackTranscode(&legacy[i])
 		}
+	}
+}
+
+func cleanupStalePlaybackTempFiles(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.Contains(entry.Name(), ".tmp.") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, entry.Name()))
 	}
 }

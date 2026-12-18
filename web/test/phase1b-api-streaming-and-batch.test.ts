@@ -105,6 +105,64 @@ describe("Phase 1B: Team workspace batch & agent SSE header", () => {
         expect(createdInputs.map((i) => (i.input?.metadata as Record<string, unknown>)?.retryOf)).toEqual(["task-a", "task-b"]);
         expect(createdInputs.map((i) => (i.input?.metadata as Record<string, unknown>)?.attemptGroupId)).toEqual(["group-1", "group-1"]);
     });
+
+    test("runBackendGenerationTaskBatch preserves batchIndex=0 when backend omits zero index and tasks resolve out of order", async () => {
+        const updates: GenerationTask[] = [];
+        const channel = createModelChannel({
+            id: "ch",
+            name: "Ch",
+            baseUrl: "https://relay.example/v1",
+            apiKey: "key",
+            models: ["img"],
+            modelCosts: [{ model: "img", capability: "image", billingMode: "fixed_request", unitPriceMicrocredits: 0 }],
+        });
+        const config: AiConfig = { ...defaultConfig, channels: [channel], model: "ch::img", imageModel: "ch::img" };
+        await runBackendGenerationTaskBatch(
+            {
+                mode: "image",
+                prompt: "draw",
+                config,
+                count: 2,
+                onTaskUpdate: (task) => updates.push(task),
+            },
+            {
+                createId: () => "id",
+                createTask: async (input) => {
+                    const idx = Number((input.input?.metadata as Record<string, unknown>)?.batchIndex ?? 0);
+                    if (idx === 0) {
+                        await new Promise((resolve) => setTimeout(resolve, 25));
+                        // Simulate Go json:"batchIndex,omitempty" omitting batchIndex === 0.
+                        return {
+                            id: "task-0",
+                            type: "canvas_image",
+                            status: "succeeded",
+                            prompt: "draw",
+                            attempts: 1,
+                            clientContext: { batchCount: 2 },
+                            resultJson: JSON.stringify({ images: [{ dataUrl: "https://cdn.example/0.png" }] }),
+                            createdAt: "2026-01-01",
+                            updatedAt: "2026-01-01",
+                        };
+                    }
+                    return {
+                        id: "task-1",
+                        type: "canvas_image",
+                        status: "succeeded",
+                        prompt: "draw",
+                        attempts: 1,
+                        clientContext: { batchIndex: 1, batchCount: 2 },
+                        resultJson: JSON.stringify({ images: [{ dataUrl: "https://cdn.example/1.png" }] }),
+                        createdAt: "2026-01-01",
+                        updatedAt: "2026-01-01",
+                    };
+                },
+                waitTask: async (_id, opts) => opts!.initialTask!,
+            },
+        );
+        const byId = new Map(updates.map((task) => [task.id, task.clientContext?.batchIndex]));
+        expect(byId.get("task-0")).toBe(0);
+        expect(byId.get("task-1")).toBe(1);
+    });
 });
 
 describe("Phase 1B: Task text SSE recovery, retryable HTTP errors & stalled read timeout", () => {

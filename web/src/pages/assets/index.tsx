@@ -688,8 +688,11 @@ export default function AssetsPage() {
             for (const id of assetIds) updateAsset(id, { status });
             await flushAssetStorePersistence();
             locallyUpdated = true;
-            await saveRemoteUserDataNow([]);
             setSelectedIds((current) => current.filter((id) => !assetIds.includes(id)));
+            if (selectionAnchor.current && assetIds.includes(selectionAnchor.current)) {
+                selectionAnchor.current = undefined;
+            }
+            await saveRemoteUserDataNow([]);
             setArchivingAsset(null);
             setBatchArchiveOpen(false);
             message.success(t(archiving ? "library.assets.status.archived" : "library.assets.status.restored", { count: assetIds.length }));
@@ -717,8 +720,13 @@ export default function AssetsPage() {
                 const batch = ids.slice(offset, offset + pageSize);
                 await deleteAssetsWithRemoteSync(batch);
                 deletedCount += batch.length;
+                setSelectedIds((current) => current.filter((id) => !batch.includes(id)));
+                if (selectionAnchor.current && batch.includes(selectionAnchor.current)) {
+                    selectionAnchor.current = undefined;
+                }
             }
             setSelectedIds([]);
+            selectionAnchor.current = undefined;
             message.success(t("library.assets.trash.emptied", { count: deletedCount }));
             void invalidateAssetLibrary();
         } catch (error) {
@@ -732,9 +740,14 @@ export default function AssetsPage() {
 
     const confirmDelete = async () => {
         if (!deletingAsset || batchWorking) return;
+        const deletedId = deletingAsset.id;
         setBatchWorking(true);
         try {
-            await deleteAssetWithRemoteSync(deletingAsset.id);
+            await deleteAssetWithRemoteSync(deletedId);
+            setSelectedIds((current) => current.filter((id) => id !== deletedId));
+            if (selectionAnchor.current === deletedId) {
+                selectionAnchor.current = undefined;
+            }
             message.success(t("library.assets.deleted"));
             setDeletingAsset(null);
             void invalidateAssetLibrary();

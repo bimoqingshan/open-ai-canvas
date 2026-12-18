@@ -156,7 +156,7 @@ func TestProtocolRequestURLCanResolveSameOriginRootPath(t *testing.T) {
 }
 
 func TestRunVideoTaskUsesDeclarativeAgnesJSONProtocol(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	center, err := newPluginRuntime(t.TempDir())
 	if err != nil {
 		t.Fatalf("newPluginRuntime() error = %v", err)
@@ -233,7 +233,7 @@ func TestRunVideoTaskUsesDeclarativeAgnesJSONProtocol(t *testing.T) {
 }
 
 func TestRunVideoTaskDownloadsAuthenticatedDeclarativeResult(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	center, err := newPluginRuntime(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -558,7 +558,7 @@ func TestCanonicalAgentBodiesPreserveAssistantToolCalls(t *testing.T) {
 }
 
 func TestRunAgentToolTaskOmitsToolChoiceBeforeThinkingRequest(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	forcedChoices := []interface{}{
 		"required",
 		map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "canvas_get_state"}},
@@ -600,7 +600,7 @@ func TestRunAgentToolTaskOmitsToolChoiceBeforeThinkingRequest(t *testing.T) {
 }
 
 func TestRunAgentToolTaskOmitsExplicitAutomaticToolChoice(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -624,7 +624,7 @@ func TestRunAgentToolTaskOmitsExplicitAutomaticToolChoice(t *testing.T) {
 }
 
 func TestRunDeclarativeAgentTaskOmitsToolChoiceBeforeThinkingRequest(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -672,7 +672,7 @@ func TestRunDeclarativeAgentTaskOmitsToolChoiceBeforeThinkingRequest(t *testing.
 }
 
 func TestRunAgentToolTaskFallsBackToolChoiceForImplicitThinking(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	var choices []interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]interface{}
@@ -714,7 +714,7 @@ func TestRunAgentToolTaskFallsBackToolChoiceForImplicitThinking(t *testing.T) {
 }
 
 func TestPostStreamingTextSetsStreamHeaders(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Accept"); got != "text/event-stream" {
 			t.Errorf("Accept = %q", got)
@@ -1248,7 +1248,7 @@ func TestVolcengineArkImageBodyUpscalesPresetBelowMinimumPixels(t *testing.T) {
 }
 
 func TestVolcengineArkImageDataURLsDownloadsRemoteResult(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	imageBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
@@ -1293,7 +1293,7 @@ func TestVolcengineArkImageRejectsMaskBeforeRequest(t *testing.T) {
 }
 
 func TestRunGeminiImageTaskUsesInlineDataAndImageConfig(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1beta/models/gemini-test:generateContent" {
 			t.Errorf("path = %q, want /v1beta/models/gemini-test:generateContent", r.URL.Path)
@@ -1377,7 +1377,7 @@ func TestRunGeminiImageTaskRejectsInvalidReferenceBeforeRequest(t *testing.T) {
 }
 
 func TestRunImageTaskOmitsAutomaticQualityAndSize(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -1408,7 +1408,7 @@ func TestRunImageTaskOmitsAutomaticQualityAndSize(t *testing.T) {
 }
 
 func TestRunOpenAIImageTaskUsesMultipartEditContract(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/images/edits" {
 			t.Errorf("path = %q, want /v1/images/edits", r.URL.Path)
@@ -1461,7 +1461,7 @@ func TestRunOpenAIImageTaskUsesMultipartEditContract(t *testing.T) {
 }
 
 func TestRunGrokImageTaskUsesJSONEditContract(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	// response_format 开关（#692）：支持时请求 b64_json，关闭时回落 url。
 	for _, tc := range []struct {
 		name           string
@@ -1638,7 +1638,7 @@ func TestNormalizePixelSizeConvertsCanvasAspectRatios(t *testing.T) {
 }
 
 func TestDoBinaryRejectsOversizedProviderResponse(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(maxProviderResponseBytes+1, 10))
 		w.WriteHeader(http.StatusOK)
@@ -1876,7 +1876,7 @@ func TestSeedanceVideosBodyKeepsProjectAssetsAsReferenceImages(t *testing.T) {
 }
 
 func TestRunVideoTaskUsesNewAPIForAnyVideoModel(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
@@ -1920,7 +1920,7 @@ func TestRunVideoTaskUsesNewAPIForAnyVideoModel(t *testing.T) {
 }
 
 func TestRunVideoTaskRetriesTransientPollFailureWithoutRecreating(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	createCalls := 0
 	pollCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1960,7 +1960,7 @@ func TestRunVideoTaskRetriesTransientPollFailureWithoutRecreating(t *testing.T) 
 }
 
 func TestRunVideoTaskRetriesDownloadWithoutRepolling(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	pollCalls := 0
 	downloadCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2014,7 +2014,7 @@ func TestRunVideoTaskSendsOnlyDeclaredResolutionName(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+			allowLoopbackProviderTest(t)
 			var got string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
@@ -2057,7 +2057,7 @@ func TestRunVideoTaskSendsOnlyDeclaredResolutionName(t *testing.T) {
 }
 
 func TestRunVideoTaskUsesNestedURLBeforeResultURL(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2101,7 +2101,7 @@ func TestRunVideoTaskUsesNestedURLBeforeResultURL(t *testing.T) {
 }
 
 func TestRunVideoTaskUsesJSONForGrokVideo(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/videos":
@@ -2150,7 +2150,7 @@ func TestRunVideoTaskUsesJSONForGrokVideo(t *testing.T) {
 }
 
 func TestRunVideoTaskUsesXAIVideoGenerationEndpoint(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2218,7 +2218,7 @@ func TestRunVideoTaskUsesXAIVideoGenerationEndpoint(t *testing.T) {
 }
 
 func TestRunVideoTaskXAIVideoNestedVideoURL(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	var paths []string
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2460,7 +2460,7 @@ func TestPrepareArkPrivateAssetReferencesSkipsImageMode(t *testing.T) {
 }
 
 func TestVolcengineArkVideoProtocolUsesContentTaskAndDownloadsResult(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2521,7 +2521,7 @@ func TestVolcengineArkVideoProtocolUsesContentTaskAndDownloadsResult(t *testing.
 }
 
 func TestNewAPIChannel1VideoBodyMapsFramesAndReferences(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 
@@ -2707,7 +2707,7 @@ func TestNewAPIChannel1VideoPluginKeepsInlineDataURL(t *testing.T) {
 }
 
 func TestRunNewAPIChannel1VideoTaskDownloadsSucceededObject(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2756,7 +2756,7 @@ func TestRunNewAPIChannel1VideoTaskDownloadsSucceededObject(t *testing.T) {
 }
 
 func TestRunNewAPIChannel2VideoTaskDownloadsTemporaryResult(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2828,7 +2828,7 @@ func TestRunNewAPIChannel2VideoTaskDownloadsTemporaryResult(t *testing.T) {
 }
 
 func TestRunNewAPIChannel2VideoTaskResumesOriginalProviderTaskWithoutAnotherPost(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 2)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2884,7 +2884,7 @@ func TestRunNewAPIChannel2VideoTaskReturnsTypedDeadlineWhenPollingWindowEnds(t *
 }
 
 func TestRunGeminiVeoVideoTaskUsesLongRunningOperation(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3079,7 +3079,7 @@ func TestEquivalentStyleProfileJSONIgnoresObjectKeyOrder(t *testing.T) {
 }
 
 func TestRunNovitaVideoTaskDownloadsSucceededVideo(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3131,7 +3131,7 @@ func TestRunNovitaVideoTaskDownloadsSucceededVideo(t *testing.T) {
 }
 
 func TestRunNovitaVideoTaskReturnsFailureReason(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v3/video/create":
@@ -3156,7 +3156,7 @@ func TestRunNovitaVideoTaskReturnsFailureReason(t *testing.T) {
 }
 
 func TestRunMiniMaxVideoTaskCreatesPollsAndDownloads(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	paths := make([]string, 0, 3)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3238,7 +3238,7 @@ func TestRunMiniMaxVideoTaskSendsOfficial2KResolution(t *testing.T) {
 }
 
 func TestRunMiniMaxVideoTaskUsesExplicitReferenceRoles(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -3287,7 +3287,7 @@ func TestRunMiniMaxVideoTaskUsesExplicitReferenceRoles(t *testing.T) {
 }
 
 func TestRunMiniMaxVideoTaskReturnsFailureReason(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v2/video_generation":

@@ -93,7 +93,7 @@ func (s *Service) ReadAdminChannelCatalog(ctx context.Context, actor *model.User
 		return nil, err
 	}
 	started := time.Now().UTC()
-	models, err := s.FetchChannelModels(ctx, actor, ChannelModelsRequest{BaseURL: channel.BaseURL, APIKey: channel.APIKey, APIFormat: channel.APIFormat, ProxyURL: channel.ProxyURL, Headers: headers})
+	models, err := s.FetchChannelModels(ctx, actor, ChannelModelsRequest{BaseURL: channel.BaseURL, APIKey: channel.APIKey, APIFormat: channel.APIFormat, ProxyURL: channel.ProxyURL, AllowAdminOutbound: true, Headers: headers})
 	if err != nil {
 		return nil, err
 	}

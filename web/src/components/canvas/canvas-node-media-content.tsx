@@ -1036,7 +1036,7 @@ export function BatchPreviewImage({ node }: { node: CanvasNodeData }) {
     const { url } = useNodeResourceUrl(node, nearViewport, "thumbnail");
     return (
         <div ref={ref} className="h-full w-full overflow-hidden rounded-[inherit]">
-            {url ? <img src={url} alt={`子图预览：${node.title}`} className="h-full w-full object-contain" draggable={false} /> : null}
+            {url ? <img src={url} alt={`子图预览：${node.title}`} className="h-full w-full object-contain" loading="lazy" decoding="async" draggable={false} /> : null}
         </div>
     );
 }

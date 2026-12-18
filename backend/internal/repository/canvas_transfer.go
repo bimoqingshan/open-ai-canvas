@@ -71,7 +71,7 @@ func (r *Repository) CanvasTransferImportByRequest(userID, requestID string) (*m
 
 func (r *Repository) CanvasTransferImports(userID string) ([]model.CanvasTransferImport, error) {
 	var records []model.CanvasTransferImport
-	err := r.db.Where("user_id = ? AND expires_at > ?", userID, time.Now()).Order("created_at DESC").Limit(30).Find(&records).Error
+	err := r.db.Omit("snapshot_json", "identity_json").Where("user_id = ? AND expires_at > ?", userID, time.Now()).Order("created_at DESC").Limit(30).Find(&records).Error
 	return records, err
 }
 
@@ -100,7 +100,12 @@ func (r *Repository) DisableCanvasTransferExport(userID, id string) error {
 			projects = append(projects, map[string]any{"id": project["id"], "title": project["title"]})
 		}
 		compact, _ := json.Marshal(map[string]any{"projects": projects, "assets": []any{}, "files": []any{}})
-		if err := tx.Model(record).Updates(map[string]any{"snapshot_json": string(compact), "resources_json": "{}"}).Error; err != nil {
+		compactJSON := string(compact)
+		if err := tx.Model(record).Updates(map[string]any{
+			"snapshot_json":  compactJSON,
+			"resources_json": "{}",
+			"summary_json":   model.ComputeCanvasTransferExportSummary(compactJSON),
+		}).Error; err != nil {
 			return err
 		}
 		if hasTableCached(tx, &model.ResourceObjectPin{}) {
@@ -137,7 +142,7 @@ func (r *Repository) TransferVoiceBindingsByVersionIDs(ids []string) ([]model.Ch
 }
 
 func (r *Repository) UpdateCanvasTransferImport(record *model.CanvasTransferImport) error {
-	return r.db.Model(&model.CanvasTransferImport{}).Where("id = ? AND user_id = ?", record.ID, record.UserID).Updates(map[string]any{"status": record.Status, "snapshot_json": record.SnapshotJSON, "resources_json": record.ResourcesJSON, "identity_json": record.IdentityJSON, "result_json": record.ResultJSON, "error": record.Error, "error_reason": record.ErrorReason, "target_json": record.TargetJSON, "updated_at": time.Now()}).Error
+	return r.db.Model(&model.CanvasTransferImport{}).Where("id = ? AND user_id = ?", record.ID, record.UserID).Updates(map[string]any{"status": record.Status, "snapshot_json": record.SnapshotJSON, "resources_json": record.ResourcesJSON, "identity_json": record.IdentityJSON, "result_json": record.ResultJSON, "summary_json": record.SummaryJSON, "error": record.Error, "error_reason": record.ErrorReason, "target_json": record.TargetJSON, "updated_at": time.Now()}).Error
 }
 
 func (r *Repository) TransferImportsForExport(exportID string) (int64, error) {
@@ -157,7 +162,7 @@ func (r *Repository) WithCanvasTransferStorageLock(userID string, fn func(*Repos
 
 func (r *Repository) CanvasTransferExports(userID string) ([]model.CanvasTransferExport, error) {
 	var records []model.CanvasTransferExport
-	err := r.db.Where("user_id = ? AND expires_at > ?", userID, time.Now()).Order("created_at DESC").Limit(30).Find(&records).Error
+	err := r.db.Omit("snapshot_json", "resources_json", "claim_hash").Where("user_id = ? AND expires_at > ?", userID, time.Now()).Order("created_at DESC").Limit(30).Find(&records).Error
 	return records, err
 }
 

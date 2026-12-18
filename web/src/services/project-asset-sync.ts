@@ -410,7 +410,11 @@ async function storedGenerationImage(result: NonNullable<BackendGenerationResult
     const blob = await loadOrStoreGenerationArtifact({
         effectKey: storageKey,
         read: (key) => getImageBlob(key),
-        materialize: async () => (await fetch(result.dataUrl, { signal })).blob(),
+        materialize: async () => {
+            const response = await fetch(result.dataUrl, { signal });
+            if (!response.ok) throw new Error(`图片结果下载失败（HTTP ${response.status}）`);
+            return response.blob();
+        },
         write: async (key, artifact) => {
             await setImageBlob(key, artifact);
         },
@@ -437,7 +441,11 @@ async function storedGenerationMedia(dataUrl: string, effectKey: string, mediaTy
     const blob = await loadOrStoreGenerationArtifact({
         effectKey: storageKey,
         read: (key) => getMediaBlob(key),
-        materialize: async () => (await fetch(dataUrl, { signal })).blob(),
+        materialize: async () => {
+            const response = await fetch(dataUrl, { signal });
+            if (!response.ok) throw new Error(`${mediaType === "video" ? "视频" : "音频"}结果下载失败（HTTP ${response.status}）`);
+            return response.blob();
+        },
         write: async (key, artifact) => {
             await setMediaBlob(key, artifact);
         },

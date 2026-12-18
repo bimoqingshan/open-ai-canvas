@@ -43,7 +43,7 @@ func TestProviderResultDownloadRedirects(t *testing.T) {
 		}
 	}))
 	defer origin.Close()
-	client := providerRequestClient(5*time.Second, "", "download")
+	client := providerRequestClient(5*time.Second, "", "download", false)
 	transport := client.Transport.(*http.Transport).Clone()
 	transport.TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	client.Transport = transport

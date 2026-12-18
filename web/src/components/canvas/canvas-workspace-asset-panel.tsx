@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { App, Button, Modal } from "antd";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { FileText, Images, Plus, RefreshCw } from "lucide-react";
@@ -11,7 +11,7 @@ import { fetchOfficialAssetReference, fetchOfficialAssets, type OfficialAsset } 
 import { resolveMediaUrl } from "@/services/file-storage";
 import { resourceFileUrl } from "@/services/api/resources";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
-import { CanvasCharacterReferenceModal } from "./canvas-character-reference-modal";
+const CanvasCharacterReferenceModal = lazy(() => import("./canvas-character-reference-modal").then((m) => ({ default: m.CanvasCharacterReferenceModal })));
 import { useUserStore } from "@/stores/use-user-store";
 import type { Asset } from "@/stores/use-asset-store";
 import { assetPickerItemsToInsertPayloads, officialAssetToInsertPayload, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
@@ -60,7 +60,13 @@ function OfficialAssetPreview({ asset, onClose }: { asset: OfficialAsset | null;
                   },
               }
             : null;
-    if (characterNode) return <CanvasCharacterReferenceModal node={characterNode} open onClose={onClose} />;
+    if (characterNode) {
+        return (
+            <Suspense fallback={null}>
+                <CanvasCharacterReferenceModal node={characterNode} open onClose={onClose} />
+            </Suspense>
+        );
+    }
     return (
         <Modal open={Boolean(asset)} title={asset?.title || "素材预览"} footer={null} onCancel={onClose} destroyOnHidden>
             {asset && loading ? <p role="status">正在加载素材…</p> : null}

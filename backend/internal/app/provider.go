@@ -392,7 +392,7 @@ func (s *Service) resolveProviderConfig(config providerConfig, task *model.Task)
 		channelID = systemChannelIDFromBaseURL(config.BaseURL)
 	}
 	if channelID == "" {
-		if _, err := ValidateOutboundURL(config.BaseURL); err != nil {
+		if _, err := ValidateCustomRelayURL(config.BaseURL); err != nil {
 			return providerConfig{}, err
 		}
 		headers, err := NormalizeOutboundHeaders(config.Headers)

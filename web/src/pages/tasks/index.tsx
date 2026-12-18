@@ -18,6 +18,7 @@ import { WorkspaceErrorState, WorkspaceNoResultsState, WorkspaceState } from "@/
 import { CONTENT_MODERATION_ERROR_CODE, isContentModerationError } from "@/lib/generation-error";
 import { formatTaskKind, operationOptions } from "@/lib/generation-task-display";
 import { buildVideoOperationPrompt } from "@/lib/prompts";
+import { ApiError } from "@/services/api/request";
 import { backendProviderConfig, logicalModelIDForConfig } from "@/services/api/generation-task";
 
 import {
@@ -141,6 +142,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     const syncedCanvasTaskIdsRef = useRef(new Set<string>());
     const tasksRef = useRef<GenerationTask[]>([]);
     const tasksInFlightRef = useRef(false);
+    const taskPollStateRef = useRef({ consecutiveErrors: 0, terminalAuthError: false });
     const detailAbortRef = useRef<AbortController | null>(null);
     const canvasById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
     const domainProjectNameById = useMemo(() => new Map(domainProjects.map((item) => [item.project.id, item.project.name])), [domainProjects]);
@@ -304,12 +306,16 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             try {
                 const next = await listGenerationTasks(200, undefined, undefined, signal);
                 if (signal?.aborted) return undefined;
+                taskPollStateRef.current.consecutiveErrors = 0;
+                taskPollStateRef.current.terminalAuthError = false;
                 setLoadError(null);
                 setTasks((current) => reconcileTaskSummaries(current, next));
                 void syncCompletedCanvasTasks(next);
                 return next;
             } catch (error) {
                 if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) return undefined;
+                taskPollStateRef.current.consecutiveErrors += 1;
+                taskPollStateRef.current.terminalAuthError = error instanceof ApiError && (error.status === 401 || error.status === 403);
                 const msg = error instanceof Error ? error.message : t("library.tasks.page.loadFailed");
                 setLoadError(msg);
                 if (showLoading) message.error(msg);
@@ -363,10 +369,12 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         const controller = new AbortController();
 
         const schedule = (items: GenerationTask[]) => {
-            if (stopped) return;
             window.clearTimeout(timer);
+            if (stopped || document.hidden || taskPollStateRef.current.terminalAuthError) return;
+            const { consecutiveErrors } = taskPollStateRef.current;
             const hasActiveTasks = items.some((task) => task.status === "queued" || task.status === "running");
-            timer = window.setTimeout(() => void poll(false), document.hidden ? 60_000 : hasActiveTasks ? 10_000 : 60_000);
+            const delayMs = consecutiveErrors > 0 ? Math.min(60_000, 10_000 * 2 ** Math.min(consecutiveErrors - 1, 3)) : hasActiveTasks ? 10_000 : 60_000;
+            timer = window.setTimeout(() => void poll(false), delayMs);
         };
 
         const poll = async (initial = false) => {
@@ -393,8 +401,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         };
 
         const handleVisibility = () => {
-            if (document.hidden) return;
             window.clearTimeout(timer);
+            if (document.hidden || taskPollStateRef.current.terminalAuthError) return;
             void poll(false);
         };
         void poll(true);

@@ -113,3 +113,30 @@ test("a generation target deleted while the task was running still reports a del
 
     expect(result.conflicts).toContainEqual({ kind: "node", id: "image", projectId: "canvas" });
 });
+
+test("rebase fast path records node deletion tombstones when baseRevision matches storageRevision and prunes ancient tombstones", () => {
+    const n1 = { ...node({}), id: "n1" };
+    const n2 = { ...node({}), id: "n2" };
+    const baseProj = { ...project(n1), nodes: [n1, n2] };
+    const localProj = { ...baseProj, nodes: [n1] };
+    const document = parseCanvasStorageDocument(null, [baseProj]);
+    document.storageRevision = 250;
+    document.tombstones.projects["old-proj"] = 10;
+    document.tombstones.nodes.canvas = { "old-node": 20, "recent-node": 240 };
+
+    const result = rebaseCanvasProjects({
+        document,
+        baseProjects: [baseProj],
+        localProjects: [localProj],
+        baseRevision: 250,
+        skipThreeWayMerge: true,
+    });
+
+    expect(result.conflicts).toEqual([]);
+    expect(result.document.storageRevision).toBe(251);
+    expect(result.document.state.projects[0].nodes.map((n) => n.id)).toEqual(["n1"]);
+    expect(result.document.tombstones.nodes.canvas.n2).toBe(251);
+    expect(result.document.tombstones.nodes.canvas["recent-node"]).toBe(240);
+    expect(result.document.tombstones.nodes.canvas["old-node"]).toBeUndefined();
+    expect(result.document.tombstones.projects["old-proj"]).toBeUndefined();
+});

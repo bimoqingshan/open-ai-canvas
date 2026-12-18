@@ -469,7 +469,7 @@ func (r *Repository) ClaimPlaybackTranscodeWithLease(id, owner string, ttl time.
 		claimed := false
 		err := r.db.Transaction(func(tx *gorm.DB) error {
 			result := tx.Model(&model.ResourceObject{}).
-				Where("id = ? AND status = ? AND (playback_status IS NULL OR playback_status IN ? OR (playback_status = ? AND playback_lease_expires_at IS NOT NULL AND playback_lease_expires_at <= ?))",
+				Where("id = ? AND status = ? AND (playback_status IS NULL OR playback_status IN ? OR (playback_status = ? AND (playback_lease_expires_at IS NULL OR playback_lease_expires_at <= ?)))",
 					resource.ObjectID, "ready", []string{"", model.PlaybackStatusNone}, model.PlaybackStatusProcessing, now).
 				Updates(map[string]any{
 					"playback_status":           model.PlaybackStatusProcessing,
@@ -493,7 +493,7 @@ func (r *Repository) ClaimPlaybackTranscodeWithLease(id, owner string, ttl time.
 		return claimed, err
 	}
 	res := r.db.Model(&model.Resource{}).
-		Where("id = ? AND (playback_status = ? OR playback_status IS NULL OR playback_status = ? OR (playback_status = ? AND playback_lease_expires_at IS NOT NULL AND playback_lease_expires_at <= ?))",
+		Where("id = ? AND (playback_status = ? OR playback_status IS NULL OR playback_status = ? OR (playback_status = ? AND (playback_lease_expires_at IS NULL OR playback_lease_expires_at <= ?)))",
 			id, "", model.PlaybackStatusNone, model.PlaybackStatusProcessing, now).
 		Updates(map[string]any{
 			"playback_status":           model.PlaybackStatusProcessing,
@@ -514,62 +514,67 @@ func (r *Repository) RenewPlaybackTranscodeLease(id, owner string, ttl time.Dura
 	if ttl <= 0 {
 		ttl = 20 * time.Minute
 	}
-	expiresAt := time.Now().Add(ttl)
-	resource, err := r.Resource(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrResourceObjectUnavailable
+	now := time.Now()
+	expiresAt := now.Add(ttl)
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var resource model.Resource
+		if err := tx.First(&resource, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrResourceObjectUnavailable
+			}
+			return err
 		}
-		return err
-	}
-	if resource.ObjectID != "" && hasTableCached(r.db, &model.ResourceObject{}) {
-		objRes := r.db.Model(&model.ResourceObject{}).
-			Where("id = ? AND playback_status = ? AND playback_lease_owner = ?", resource.ObjectID, model.PlaybackStatusProcessing, owner).
+		if resource.ObjectID != "" && hasTableCached(tx, &model.ResourceObject{}) {
+			objRes := tx.Model(&model.ResourceObject{}).
+				Where("id = ? AND playback_status = ? AND playback_lease_owner = ? AND playback_lease_expires_at > ?", resource.ObjectID, model.PlaybackStatusProcessing, owner, now).
+				Update("playback_lease_expires_at", expiresAt)
+			if objRes.Error != nil {
+				return objRes.Error
+			}
+			if objRes.RowsAffected == 0 {
+				return ErrResourceObjectUnavailable
+			}
+		}
+		res := tx.Model(&model.Resource{}).
+			Where("id = ? AND playback_status = ? AND playback_lease_owner = ? AND playback_lease_expires_at > ?", id, model.PlaybackStatusProcessing, owner, now).
 			Update("playback_lease_expires_at", expiresAt)
-		if objRes.Error != nil {
-			return objRes.Error
+		if res.Error != nil {
+			return res.Error
 		}
-		if objRes.RowsAffected == 0 {
+		if res.RowsAffected == 0 {
 			return ErrResourceObjectUnavailable
 		}
-	}
-	res := r.db.Model(&model.Resource{}).
-		Where("id = ? AND playback_status = ? AND playback_lease_owner = ?", id, model.PlaybackStatusProcessing, owner).
-		Update("playback_lease_expires_at", expiresAt)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrResourceObjectUnavailable
-	}
-	return nil
+		return nil
+	})
 }
 
 func (r *Repository) ReleasePlaybackTranscodeLease(id, owner string) error {
 	if id == "" {
 		return nil
 	}
-	resource, err := r.Resource(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var resource model.Resource
+		if err := tx.First(&resource, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
 		}
-		return err
-	}
-	var objErr error
-	if resource.ObjectID != "" && hasTableCached(r.db, &model.ResourceObject{}) {
-		q := r.db.Model(&model.ResourceObject{}).Where("id = ? AND playback_status = ?", resource.ObjectID, model.PlaybackStatusProcessing)
+		if resource.ObjectID != "" && hasTableCached(tx, &model.ResourceObject{}) {
+			q := tx.Model(&model.ResourceObject{}).Where("id = ? AND playback_status = ?", resource.ObjectID, model.PlaybackStatusProcessing)
+			if owner != "" {
+				q = q.Where("playback_lease_owner = ?", owner)
+			}
+			if err := q.Updates(map[string]any{"playback_status": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error; err != nil {
+				return err
+			}
+		}
+		q := tx.Model(&model.Resource{}).Where("id = ? AND playback_status = ?", id, model.PlaybackStatusProcessing)
 		if owner != "" {
 			q = q.Where("playback_lease_owner = ?", owner)
 		}
-		objErr = q.Updates(map[string]any{"playback_status": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error
-	}
-	q := r.db.Model(&model.Resource{}).Where("id = ? AND playback_status = ?", id, model.PlaybackStatusProcessing)
-	if owner != "" {
-		q = q.Where("playback_lease_owner = ?", owner)
-	}
-	resErr := q.Updates(map[string]any{"playback_status": "", "playback_error": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error
-	return errors.Join(objErr, resErr)
+		return q.Updates(map[string]any{"playback_status": "", "playback_error": "", "playback_lease_owner": "", "playback_lease_expires_at": nil}).Error
+	})
 }
 
 // ResetStuckPlaybackTranscodes 仅回收无租约或租约已过期的 processing 转码记录，

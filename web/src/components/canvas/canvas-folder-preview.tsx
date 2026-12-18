@@ -4,6 +4,7 @@ import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
 import { useTranslation } from "react-i18next";
 import { FileAudio, FileText, MoreHorizontal, Pencil, Plus, SlidersHorizontal, Video, Blocks } from "lucide-react";
 
+import { CachedResourceImage } from "@/components/cached-resource-image";
 import { CanvasVideoPreviewImage } from "@/components/canvas/canvas-video-preview-image";
 import { CANVAS_FOLDER_THEME_OPTIONS, resolveCanvasFolderTheme, resolveCanvasFolderThemeCover } from "@/lib/canvas/canvas-folder-theme";
 import type { CanvasFolderStyle, CanvasFolderTheme, CanvasNodeData } from "@/types/canvas";
@@ -194,16 +195,16 @@ function canPreviewFolderNode(node: CanvasNodeData) {
 }
 
 function FolderThemeMedia({ source }: { source: string }) {
-    return <img src={source} alt="" loading="eager" decoding="async" draggable={false} />;
+    return <img src={source} alt="" loading="lazy" decoding="async" draggable={false} />;
 }
 
 function FolderNodeMedia({ node }: { node?: CanvasNodeData }) {
-    if (node?.type === CanvasNodeType.Image && node.metadata?.content) {
-        return <img src={node.metadata.content} alt="" loading="lazy" decoding="async" draggable={false} />;
+    if (node?.type === CanvasNodeType.Image && (node.metadata?.storageKey || node.metadata?.content)) {
+        return <CachedResourceImage storageKey={node.metadata.storageKey} src={node.metadata.previewContent || node.metadata.content} variant="thumbnail" alt="" lazy decoding="async" draggable={false} fallback={<FileText className="canvas-folder-file-icon" />} />;
     }
     if (node?.type === CanvasNodeType.Video) return <CanvasVideoPreviewImage node={node} alt="" loading="lazy" decoding="async" draggable={false} fallback={<Video className="canvas-folder-file-icon" />} />;
-    if (node?.type === CanvasNodeType.Drawing && (node.metadata?.drawingPreviewUrl || node.metadata?.content)) {
-        return <img src={node.metadata.drawingPreviewUrl || node.metadata.content} alt="" loading="lazy" decoding="async" draggable={false} />;
+    if (node?.type === CanvasNodeType.Drawing && (node.metadata?.drawingPreviewUrl || node.metadata?.storageKey || node.metadata?.content)) {
+        return <CachedResourceImage storageKey={node.metadata.drawingPreviewUrl ? undefined : node.metadata.storageKey} src={node.metadata.drawingPreviewUrl || node.metadata.content} variant="thumbnail" alt="" lazy decoding="async" draggable={false} fallback={<FileText className="canvas-folder-file-icon" />} />;
     }
     if (node?.type === CanvasNodeType.Audio) return <FileAudio className="canvas-folder-file-icon" />;
     if (node?.type === CanvasNodeType.Skill) return <Blocks className="canvas-folder-file-icon" />;
@@ -215,8 +216,16 @@ function FolderNodeMedia({ node }: { node?: CanvasNodeData }) {
     return <span className="canvas-folder-file-sheet" />;
 }
 
+let cachedFolderDateLocale = "";
+let cachedFolderDateFormatter: Intl.DateTimeFormat | null = null;
+
 function formatFolderDate(value?: string) {
     const date = value ? new Date(value) : new Date();
     if (Number.isNaN(date.getTime())) return translate("canvasB.folderPreview.justCreated");
-    return new Intl.DateTimeFormat(currentLocale(), { month: "short", day: "numeric" }).format(date);
+    const locale = currentLocale();
+    if (!cachedFolderDateFormatter || cachedFolderDateLocale !== locale) {
+        cachedFolderDateLocale = locale;
+        cachedFolderDateFormatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
+    }
+    return cachedFolderDateFormatter.format(date);
 }

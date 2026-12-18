@@ -10,7 +10,10 @@ import (
 
 	"errors"
 
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 // stsdBox 构造仅含 first-sample-entry fourcc 的最小 stsd box（置于 moov 切片内）。
@@ -210,5 +213,108 @@ func TestBoxBodiesRejectsExtendedSizeOverflowWithoutPanic(t *testing.T) {
 	payload32 := append(append([]byte{}, prefix...), oversized32...)
 	if got := boxBodies(payload32, "stsd"); len(got) != 0 {
 		t.Fatalf("oversized 32-bit box returned %v, want empty", got)
+	}
+}
+
+func TestRenewPlaybackTranscodeLeaseRejectsExpiredLease(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&model.ResourceObject{}, &model.Resource{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.New(db)
+
+	if err := db.Create(&model.ResourceObject{
+		ID:     "obj-1",
+		Status: "ready",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Resource{
+		ID:       "res-1",
+		UserID:   "user-1",
+		ObjectID: "obj-1",
+		Kind:     "video",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	claimed, err := repo.ClaimPlaybackTranscodeWithLease("res-1", "worker-1:token-1", 5*time.Minute)
+	if err != nil || !claimed {
+		t.Fatalf("expected initial claim to succeed, got claimed=%v err=%v", claimed, err)
+	}
+
+	// Expire the lease in DB without changing owner.
+	expiredAt := time.Now().Add(-time.Minute)
+	if err := db.Model(&model.ResourceObject{}).Where("id = ?", "obj-1").Update("playback_lease_expires_at", expiredAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Resource{}).Where("id = ?", "res-1").Update("playback_lease_expires_at", expiredAt).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.RenewPlaybackTranscodeLease("res-1", "worker-1:token-1", 10*time.Minute); !errors.Is(err, repository.ErrResourceObjectUnavailable) {
+		t.Fatalf("expected ErrResourceObjectUnavailable when renewing expired lease, got %v", err)
+	}
+	var currentObj model.ResourceObject
+	if err := db.First(&currentObj, "id = ?", "obj-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if currentObj.PlaybackLeaseExpiresAt == nil || !currentObj.PlaybackLeaseExpiresAt.Before(time.Now()) {
+		t.Fatalf("expected expired lease not to be extended, got %v", currentObj.PlaybackLeaseExpiresAt)
+	}
+
+	// A second worker can now reclaim the expired lease.
+	reclaimed, err := repo.ClaimPlaybackTranscodeWithLease("res-1", "worker-2:token-2", 5*time.Minute)
+	if err != nil || !reclaimed {
+		t.Fatalf("expected second worker to reclaim expired lease, got reclaimed=%v err=%v", reclaimed, err)
+	}
+
+	// Processing rows with NULL playback_lease_expires_at can also be reclaimed.
+	if err := db.Model(&model.ResourceObject{}).Where("id = ?", "obj-1").Update("playback_lease_expires_at", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	reclaimedNull, err := repo.ClaimPlaybackTranscodeWithLease("res-1", "worker-3:token-3", 5*time.Minute)
+	if err != nil || !reclaimedNull {
+		t.Fatalf("expected claim to reclaim NULL lease expiry, got reclaimed=%v err=%v", reclaimedNull, err)
+	}
+}
+
+func TestCleanupStalePlaybackTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	oldTmp := filepath.Join(dir, "foo.mp4.tmp.old")
+	freshTmp := filepath.Join(dir, "bar.mp4.tmp.new")
+	finalFile := filepath.Join(dir, "baz.mp4")
+
+	for _, p := range []string{oldTmp, freshTmp, finalFile} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	twoHoursAgo := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(oldTmp, twoHoursAgo, twoHoursAgo); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(finalFile, twoHoursAgo, twoHoursAgo); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanupStalePlaybackTempFiles(dir, time.Hour)
+
+	if _, err := os.Stat(oldTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected old tmp file %s to be removed, err=%v", oldTmp, err)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("expected fresh tmp file %s to remain, err=%v", freshTmp, err)
+	}
+	if _, err := os.Stat(finalFile); err != nil {
+		t.Fatalf("expected final mp4 %s to remain, err=%v", finalFile, err)
 	}
 }

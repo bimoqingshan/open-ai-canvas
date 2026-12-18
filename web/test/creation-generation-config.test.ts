@@ -139,3 +139,8 @@ for (const protocol of ["newapi", "openai-video", "newapi-channel-2", "volcengin
         });
     }
 }
+
+test("创作偏好归一化保留 audio 模式白名单", () => {
+    expect(normalizeCreationComposerPreferences({ mode: "audio" }).mode).toBe("audio");
+    expect(normalizeCreationComposerPreferences({ mode: "unknown" }).mode).toBeUndefined();
+});

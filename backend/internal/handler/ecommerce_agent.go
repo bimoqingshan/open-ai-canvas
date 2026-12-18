@@ -318,6 +318,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				case <-ticker.C:
 					if !stream.WriteHeartbeat() {
+						cancelStream()
 						return
 					}
 				}

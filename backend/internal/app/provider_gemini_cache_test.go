@@ -64,7 +64,7 @@ func TestProviderRequestIsBillable(t *testing.T) {
 }
 
 func TestPrepareOfficialGeminiAgentCacheCreatesAndReusesStablePrefix(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	var mu sync.Mutex
 	cacheCreates := 0
 	modelRequests := 0

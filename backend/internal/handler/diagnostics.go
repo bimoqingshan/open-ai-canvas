@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -14,6 +15,9 @@ func RegisterDiagnosticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 		user, err := currentUser(c, svc)
 		if err != nil {
 			failService(c, err)
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "diagnostics-preview:"+user.ID, 10, time.Minute) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
@@ -36,6 +40,9 @@ func RegisterDiagnosticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "diagnostics-export:"+user.ID, 5, time.Minute) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
 		var req service.DiagnosticExportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -48,6 +55,7 @@ func RegisterDiagnosticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		c.Header("Cache-Control", "private, no-store")
+		c.Header("X-Accel-Buffering", "no")
 		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", bundle.FileName))
 		c.Header("X-Diagnostic-Bundle-ID", bundle.BundleID)
 		c.Header("X-Diagnostic-Schema-Version", "1")

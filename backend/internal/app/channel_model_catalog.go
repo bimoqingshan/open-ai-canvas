@@ -13,11 +13,12 @@ import (
 )
 
 type ChannelModelsRequest struct {
-	ProxyURL  string           `json:"-"`
-	BaseURL   string           `json:"baseUrl"`
-	APIKey    string           `json:"apiKey"`
-	APIFormat string           `json:"apiFormat"`
-	Headers   []OutboundHeader `json:"headers"`
+	ProxyURL           string           `json:"-"`
+	AllowAdminOutbound bool             `json:"-"`
+	BaseURL            string           `json:"baseUrl"`
+	APIKey             string           `json:"apiKey"`
+	APIFormat          string           `json:"apiFormat"`
+	Headers            []OutboundHeader `json:"headers"`
 }
 
 type channelModelsPayload struct {
@@ -143,10 +144,20 @@ func (s *Service) FetchChannelModelCatalog(ctx context.Context, actor *model.Use
 		}
 		target = baseURL + "/models"
 	}
-	if _, err := ValidateOutboundURLWithProxy(target, input.ProxyURL); err != nil {
-		return nil, err
+	if input.AllowAdminOutbound {
+		if _, err := ValidateOutboundURLWithProxy(target, input.ProxyURL); err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, providerProxyURLKey{}, input.ProxyURL)
+	} else {
+		if strings.TrimSpace(input.ProxyURL) != "" {
+			return nil, BadAuthRequest("自定义渠道不支持配置代理地址")
+		}
+		if _, err := ValidateCustomRelayURL(target); err != nil {
+			return nil, err
+		}
+		ctx = withStrictUserRelay(ctx)
 	}
-	ctx = context.WithValue(ctx, providerProxyURLKey{}, input.ProxyURL)
 	var payload channelModelsPayload
 	allItems := []channelModelItem{}
 	pageURL := target

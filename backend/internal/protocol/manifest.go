@@ -765,8 +765,40 @@ func setMapPath(target map[string]any, path string, value any) {
 }
 
 func isRelativePath(path string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(path))
-	return err == nil && parsed.Path != "" && strings.HasPrefix(parsed.Path, "/") && !strings.HasPrefix(parsed.Path, "//") && parsed.Host == "" && parsed.User == nil && parsed.Scheme == ""
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || trimmed != path {
+		return false
+	}
+	if strings.ContainsAny(trimmed, "\\?#") || strings.Contains(trimmed, "//") {
+		return false
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c") {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Path == "" || !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
+		return false
+	}
+	if parsed.Host != "" || parsed.User != nil || parsed.Scheme != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	for _, segment := range strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+		if decoded, decErr := url.PathUnescape(segment); decErr == nil {
+			if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "\\?#") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validManifestIdentifier(value string) bool {

@@ -1,10 +1,14 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,5 +135,105 @@ func TestAdminStorageRejectsNonAdminAndInvalidFilters(t *testing.T) {
 	}
 	if _, err := svc.AdminStorageStats(user); err == nil {
 		t.Fatal("expected non-admin stats to be rejected")
+	}
+}
+
+func TestAdminStorageStatsCacheDeepCopyAndSingleflight(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&model.User{}, &model.Resource{}, &model.ResourceOffloadJob{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := &model.User{ID: "admin", Username: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	pendingAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	if err := db.Create(admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Resource{ID: "res-1", UserID: "admin", Kind: "image", Status: model.ResourceStatusReady, Provider: "local", Size: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ResourceOffloadJob{ID: "job-1", ResourceID: "res-1", UserID: "admin", Status: "pending", CreatedAt: pendingAt, UpdatedAt: pendingAt}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(repository.New(db), t.TempDir())
+	stats1, err := svc.AdminStorageStatsContext(context.Background(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats1.ByKind) == 0 || stats1.Offload.OldestPending == nil {
+		t.Fatalf("unexpected initial stats: %+v", stats1)
+	}
+	origKind := stats1.ByKind[0].Kind
+	origTime := *stats1.Offload.OldestPending
+	stats1.ByKind[0].Kind = "mutated"
+	*stats1.Offload.OldestPending = origTime.Add(24 * time.Hour)
+
+	stats2, err := svc.AdminStorageStatsContext(context.Background(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats2.ByKind[0].Kind != origKind {
+		t.Fatalf("cached ByKind mutated: got %q want %q", stats2.ByKind[0].Kind, origKind)
+	}
+	if stats2.Offload.OldestPending == nil || !stats2.Offload.OldestPending.Equal(origTime) {
+		t.Fatalf("cached OldestPending mutated: got %v want %v", stats2.Offload.OldestPending, origTime)
+	}
+
+	// Reset cache and verify concurrent cold-cache callers coalesce via singleflight while canceled caller returns context.Canceled cleanly.
+	svc.adminStorageStatsMu.Lock()
+	svc.adminStorageStatsCache = nil
+	svc.adminStorageStatsAt = time.Time{}
+	svc.adminStorageStatsMu.Unlock()
+
+	var queryCount atomic.Int32
+	if err := db.Callback().Query().After("gorm:query").Register("admin_stats_sf_count", func(tx *gorm.DB) {
+		if tx.Statement.Table == "resources" || tx.Statement.Table == "resource_offload_jobs" {
+			queryCount.Add(1)
+			time.Sleep(15 * time.Millisecond)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove("admin_stats_sf_count") })
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.AdminStorageStatsContext(canceledCtx, admin); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-canceled ctx, got %v", err)
+	}
+
+	const waiters = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, waiters)
+	for i := 0; i < waiters; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, callErr := svc.AdminStorageStatsContext(context.Background(), admin)
+			if callErr != nil {
+				errs <- callErr
+				return
+			}
+			if res.ResourceCount != 1 {
+				errs <- errors.New("unexpected resource count")
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for callErr := range errs {
+		t.Fatal(callErr)
+	}
+	// ResourceStorageBreakdown + ResourceOffloadSummary should execute once for all concurrent callers.
+	if got := queryCount.Load(); got > 5 {
+		t.Fatalf("expected singleflight coalescing (~4 queries), got %d", got)
 	}
 }

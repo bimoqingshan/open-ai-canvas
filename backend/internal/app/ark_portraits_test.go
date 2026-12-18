@@ -117,7 +117,7 @@ func testPNG(t *testing.T, width, height int) []byte {
 
 func arkPortraitTestService(t *testing.T, mutate ...func(*arkPrivateAssetSettingValue)) (*Service, *gorm.DB, *fakeArkPortraitControlPlane) {
 	t.Helper()
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	t.Setenv("CANVAS_PUBLIC_BASE_URL", "https://canvas.example.test")
 	s, db, _, _ := creationTestService(t)
 	fake := &fakeArkPortraitControlPlane{assetStatus: "Processing"}

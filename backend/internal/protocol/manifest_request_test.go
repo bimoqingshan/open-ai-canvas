@@ -106,3 +106,86 @@ func TestManifestRequestClaudeWireByBaseURLFallback(t *testing.T) {
 		t.Fatalf("fallback claude wire image block type = %v, want image", image["type"])
 	}
 }
+
+func TestManifestRequestRejectsPathTraversalAndQueryInjection(t *testing.T) {
+	createOp := ManifestOperation{
+		Method: "POST",
+		Path:   "/v1/models/{{model}}/generate",
+	}
+	pollOp := ManifestOperation{
+		Method: "GET",
+		Path:   "/v1/tasks/{{taskId}}/{{request.providerOptions.custom.statusPath}}",
+	}
+
+	// Valid multi-segment and colon model IDs remain supported.
+	validReq := GenerationRequest{
+		Capability: CapabilityImage,
+		Model:      "openai/gpt-image:v1",
+		Prompt:     "test",
+	}
+	spec, err := buildManifestOperation(createOp, ManifestAuth{}, validReq, "")
+	if err != nil {
+		t.Fatalf("valid model rejected: %v", err)
+	}
+	if spec.Path != "/v1/models/openai/gpt-image:v1/generate" {
+		t.Fatalf("unexpected path = %q", spec.Path)
+	}
+
+	// Reject traversal, query/fragment injection, backslashes, and encoded traversal.
+	for _, badModel := range []string{
+		"../../admin/billing",
+		"foo/../bar",
+		"../secret",
+		"gpt-4?admin=1",
+		"gpt-4#frag",
+		`foo\bar`,
+		"%2e%2e/secret",
+		"/leading-slash",
+	} {
+		req := validReq
+		req.Model = badModel
+		if _, err := buildManifestOperation(createOp, ManifestAuth{}, req, ""); err == nil {
+			t.Fatalf("expected error for unsafe model %q", badModel)
+		}
+	}
+
+	// Second-order template syntax in model is escaped rather than evaluated.
+	templateReq := validReq
+	templateReq.Model = "foo/{{request.prompt}}"
+	templateSpec, err := buildManifestOperation(createOp, ManifestAuth{}, templateReq, "")
+	if err != nil {
+		t.Fatalf("template literal model rejected unexpectedly: %v", err)
+	}
+	if strings.Contains(templateSpec.Path, validReq.Prompt) || templateSpec.Path != "/v1/models/foo/%7B%7Brequest.prompt%7D%7D/generate" {
+		t.Fatalf("second-order template injection occurred: %q", templateSpec.Path)
+	}
+
+	// Reject traversal in taskId and interpolated providerOptions.
+	if _, err := buildManifestOperation(pollOp, ManifestAuth{}, validReq, ".."); err == nil {
+		t.Fatal("expected error for taskId '..'")
+	}
+	badOptReq := validReq
+	badOptReq.ProviderOptions = map[string]map[string]any{
+		"custom": {
+			"statusPath": "../../admin/keys",
+		},
+	}
+	if _, err := buildManifestOperation(pollOp, ManifestAuth{}, badOptReq, "task-1"); err == nil {
+		t.Fatal("expected error for interpolated statusPath traversal")
+	}
+
+	// Valid multi-segment statusPath remains supported.
+	okOptReq := validReq
+	okOptReq.ProviderOptions = map[string]map[string]any{
+		"custom": {
+			"statusPath": "fal-ai/flux/requests/abc/status",
+		},
+	}
+	pollSpec, err := buildManifestOperation(pollOp, ManifestAuth{}, okOptReq, "task-1")
+	if err != nil {
+		t.Fatalf("valid multi-segment statusPath rejected: %v", err)
+	}
+	if pollSpec.Path != "/v1/tasks/task-1/fal-ai/flux/requests/abc/status" {
+		t.Fatalf("unexpected poll path = %q", pollSpec.Path)
+	}
+}

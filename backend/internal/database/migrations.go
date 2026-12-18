@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 143
+const CurrentSchemaVersion int64 = 144
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -602,6 +602,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 141, name: "query_performance_indexes_v2", checksum: "sha256:query-performance-indexes-v2-v141-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV141IndexesConcurrent},
 	{version: 142, name: "query_performance_indexes_v3_and_ledger_account_backfill", checksum: "sha256:query-performance-indexes-v3-ledger-account-backfill-v142-20261218", apply: migrateV142InTx, applyPreTx: migrateV142IndexesConcurrent},
 	{version: 143, name: "canvas_project_summary_and_shot_artifact_selected_index", checksum: "sha256:canvas-project-summary-and-shot-artifact-selected-v143-20261218", apply: migrateV143InTx, applyPreTx: migrateV143IndexesConcurrent},
+	{version: 144, name: "canvas_transfer_summary_json", checksum: "sha256:canvas-transfer-summary-json-v144-20261218", apply: migrateV144InTx},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -848,6 +849,95 @@ func migrateV143IndexesConcurrent(db *gorm.DB) error {
 	return ensureConcurrentIndexesWithUnique(baseDB, []concurrentIndexSpec{
 		{&model.ShotArtifact{}, "idx_shot_artifacts_selected_unique", "ON shot_artifacts (shot_id, type) WHERE selected = true"},
 	}, true)
+}
+
+func migrateV144InTx(tx *gorm.DB) error {
+	baseTx := tx.Session(&gorm.Session{NewDB: true})
+	const batchSize = 100
+
+	if baseTx.Migrator().HasTable(&model.CanvasTransferExport{}) {
+		if !baseTx.Migrator().HasColumn(&model.CanvasTransferExport{}, "summary_json") {
+			if err := baseTx.Migrator().AddColumn(&model.CanvasTransferExport{}, "SummaryJSON"); err != nil {
+				return err
+			}
+		}
+		lastID := ""
+		for {
+			var rows []struct {
+				ID           string
+				SnapshotJSON string
+			}
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).
+				Model(&model.CanvasTransferExport{}).
+				Select("id", "snapshot_json").
+				Where("id > ? AND COALESCE(summary_json, '') = '' AND COALESCE(snapshot_json, '') != ''", lastID).
+				Order("id ASC").
+				Limit(batchSize).
+				Scan(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				if summary := model.ComputeCanvasTransferExportSummary(row.SnapshotJSON); summary != "" {
+					if err := baseTx.Session(&gorm.Session{NewDB: true}).
+						Model(&model.CanvasTransferExport{}).
+						Where("id = ?", row.ID).
+						Update("summary_json", summary).Error; err != nil {
+						return err
+					}
+				}
+				lastID = row.ID
+			}
+			if len(rows) < batchSize {
+				break
+			}
+		}
+	}
+
+	if baseTx.Migrator().HasTable(&model.CanvasTransferImport{}) {
+		if !baseTx.Migrator().HasColumn(&model.CanvasTransferImport{}, "summary_json") {
+			if err := baseTx.Migrator().AddColumn(&model.CanvasTransferImport{}, "SummaryJSON"); err != nil {
+				return err
+			}
+		}
+		lastID := ""
+		for {
+			var rows []struct {
+				ID           string
+				SnapshotJSON string
+			}
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).
+				Model(&model.CanvasTransferImport{}).
+				Select("id", "snapshot_json").
+				Where("id > ? AND COALESCE(summary_json, '') = '' AND COALESCE(snapshot_json, '') != ''", lastID).
+				Order("id ASC").
+				Limit(batchSize).
+				Scan(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				if summary := model.ComputeCanvasTransferImportSummary(row.SnapshotJSON); summary != "" {
+					if err := baseTx.Session(&gorm.Session{NewDB: true}).
+						Model(&model.CanvasTransferImport{}).
+						Where("id = ?", row.ID).
+						Update("summary_json", summary).Error; err != nil {
+						return err
+					}
+				}
+				lastID = row.ID
+			}
+			if len(rows) < batchSize {
+				break
+			}
+		}
+	}
+
+	return nil
 }
 
 type concurrentIndexSpec struct {

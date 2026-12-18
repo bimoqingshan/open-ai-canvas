@@ -44,6 +44,7 @@ var (
 	outboundDirectTransport          = newOutboundTransport(resolveOutboundHost, false)
 	outboundDirectStreamingTransport = newOutboundStreamingTransport(resolveOutboundHost, false)
 	customRelayTransport             = newOutboundTransport(resolveCustomRelayHost, false)
+	customRelayStreamingTransport    = newOutboundStreamingTransport(resolveCustomRelayHost, false)
 	proxyTransportMu                 sync.Mutex
 	envProxyMu                       sync.RWMutex
 	cachedEnvProxyKey                string
@@ -187,7 +188,43 @@ func ValidateCustomRelayURL(rawURL string) (*url.URL, error) {
 	if parsed.Fragment != "" {
 		return nil, BadAuthRequest("自定义渠道地址不允许包含片段")
 	}
-	if err := validateCustomRelayHost(parsed.Hostname()); err != nil {
+	host := normalizeOutboundHost(parsed.Hostname())
+	if !AllowedPrivateUpstreamHost(host) && isSuspiciousNonCanonicalIPLiteral(host) {
+		return nil, BadAuthRequest("不允许访问非标准格式 IP 或带区域标识的地址")
+	}
+	if err := validateCustomRelayHost(host); err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+// ValidateUserMediaURL 对用户提交的远程媒体下载/导入 URL 执行严格 SSRF 校验：
+// 忽略全局 CANVAS_ALLOW_PRIVATE_UPSTREAMS 开关、禁用 URL 凭据与片段、拒绝非标准 IP 和保留网段，
+// 仅放行 CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS 精确配置的主机。
+func ValidateUserMediaURL(rawURL string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if len(trimmed) > 4096 {
+		return nil, BadAuthRequest("外部媒体地址过长")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Hostname() == "" || !parsed.IsAbs() {
+		return nil, BadAuthRequest("外部媒体地址无效")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return nil, BadAuthRequest("外部媒体地址只支持 http/https")
+	}
+	if parsed.User != nil {
+		return nil, BadAuthRequest("外部媒体地址不允许包含认证信息")
+	}
+	if parsed.Fragment != "" {
+		return nil, BadAuthRequest("外部媒体地址不允许包含片段")
+	}
+	host := normalizeOutboundHost(parsed.Hostname())
+	if !AllowedPrivateUpstreamHost(host) && isSuspiciousNonCanonicalIPLiteral(host) {
+		return nil, BadAuthRequest("不允许访问非标准格式 IP 或带区域标识的地址")
+	}
+	if err := validateCustomRelayHost(host); err != nil {
 		return nil, err
 	}
 	return parsed, nil
@@ -341,6 +378,38 @@ func CustomRelayHTTPClient(timeout time.Duration) *http.Client {
 		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("自定义渠道中转不允许重定向")
+		},
+	}
+}
+
+// UserMediaHTTPClient 禁用环境变量代理且严格校验每一跳重定向，用于用户触发的远程媒体下载/导入。
+func UserMediaHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: customRelayTransport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxOutboundRedirects {
+				return errors.New("外部服务重定向次数过多")
+			}
+			stripSensitiveRedirectHeaders(req, via)
+			_, err := ValidateUserMediaURL(req.URL.String())
+			return err
+		},
+	}
+}
+
+// UserMediaStreamingHTTPClient 用于用户触发的大媒体流式读取，禁用环境变量代理并保留 30s 首包响应超时。
+func UserMediaStreamingHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: customRelayStreamingTransport,
+		Timeout:   0,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxOutboundRedirects {
+				return errors.New("外部服务重定向次数过多")
+			}
+			stripSensitiveRedirectHeaders(req, via)
+			_, err := ValidateUserMediaURL(req.URL.String())
+			return err
 		},
 	}
 }

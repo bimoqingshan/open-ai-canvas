@@ -31,6 +31,11 @@ func ValidateCustomRelayURL(rawURL string) (*url.URL, error) {
 	return parsed, mapOutboundError(err)
 }
 
+func ValidateUserMediaURL(rawURL string) (*url.URL, error) {
+	parsed, err := outbound.ValidateUserMediaURL(rawURL)
+	return parsed, mapOutboundError(err)
+}
+
 func ValidateProxyURL(rawURL string) (*url.URL, error) {
 	parsed, err := outbound.ValidateProxyURL(rawURL)
 	return parsed, mapOutboundError(err)
@@ -74,6 +79,14 @@ func DecodeRelayOutboundHeaders(encoded string) ([]OutboundHeader, error) {
 
 func CustomRelayHTTPClient(timeout time.Duration) *http.Client {
 	return outbound.CustomRelayHTTPClient(timeout)
+}
+
+func UserMediaHTTPClient(timeout time.Duration) *http.Client {
+	return outbound.UserMediaHTTPClient(timeout)
+}
+
+func UserMediaStreamingHTTPClient() *http.Client {
+	return outbound.UserMediaStreamingHTTPClient()
 }
 
 func ValidateOutboundHost(host string) error {

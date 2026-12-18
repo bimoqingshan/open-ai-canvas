@@ -282,10 +282,17 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
     }
 
     if (mode === "audio") {
-        if (!result.audio?.dataUrl) throw new Error("后端任务没有返回音频");
-        const audio = result.audio.storageKey
-            ? { url: await resolveMediaUrl(result.audio.storageKey, result.audio.dataUrl), storageKey: result.audio.storageKey, durationMs: result.audio.durationMs, bytes: result.audio.bytes || 0, mimeType: result.audio.mimeType || "audio/mpeg" }
-            : await storeGeneratedAudio(await (await fetch(result.audio.dataUrl)).blob(), result.audio.format || "mp3");
+        if (!result.audio?.storageKey && !result.audio?.dataUrl) throw new Error("后端任务没有返回音频");
+        let audio: Awaited<ReturnType<typeof storeGeneratedAudio>>;
+        if (result.audio.storageKey) {
+            const url = await resolveMediaUrl(result.audio.storageKey, result.audio.dataUrl || "");
+            if (!url) throw new Error("后端任务没有返回音频");
+            audio = { url, storageKey: result.audio.storageKey, durationMs: result.audio.durationMs, bytes: result.audio.bytes || 0, mimeType: result.audio.mimeType || "audio/mpeg" };
+        } else {
+            const response = await fetch(result.audio.dataUrl);
+            if (!response.ok) throw new Error(`音频下载失败（HTTP ${response.status}）`);
+            audio = await storeGeneratedAudio(await response.blob(), result.audio.format || "mp3");
+        }
         return { ...node, type: CanvasNodeType.Audio, metadata: applyGeneratedMediaResultMetadata(node, audioMetadata(audio), { prompt, ...completedTaskMetadata(task) }, task.model) };
     }
 

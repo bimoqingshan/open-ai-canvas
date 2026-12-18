@@ -1246,6 +1246,16 @@ export default function CreatePage() {
             boundTaskIds.add(task.id);
             activeGenerationTaskIdsRef.current.add(task.id);
             boundTasks.set(task.id, task);
+            const claimedTaskIds = new Set(boundTaskIdsByBatchIndex.values());
+            const orderedTaskIds =
+                boundTaskIdsByBatchIndex.size > 0
+                    ? [
+                          ...Array.from(boundTaskIdsByBatchIndex.entries())
+                              .sort(([a], [b]) => a - b)
+                              .map(([, id]) => id),
+                          ...Array.from(boundTaskIds).filter((id) => !claimedTaskIds.has(id)),
+                      ]
+                    : Array.from(boundTaskIds);
             void updateOriginAssistant((item) => ({
                 ...item,
                 generationStage: task.stage,
@@ -1255,7 +1265,7 @@ export default function CreatePage() {
                 syncInterrupted: undefined,
                 generationOperation: task.operation,
                 generationErrorCode: task.errorCode,
-                taskIds: Array.from(new Set([...(item.taskIds || []), task.id])),
+                taskIds: Array.from(new Set([...orderedTaskIds, ...(item.taskIds || [])])),
                 clientOperationId: task.clientOperationId,
                 retryOf: task.retryOf,
                 attemptGroupId: task.attemptGroupId,
@@ -1364,13 +1374,15 @@ export default function CreatePage() {
                     }),
                 );
                 if (requestLifecycle.signal.aborted) throw new DOMException("Aborted", "AbortError");
-                const boundTaskIdList = Array.from(boundTaskIds);
+                const claimedTaskIds = new Set(boundTaskIdsByBatchIndex.values());
+                const unclaimedTaskIds = Array.from(boundTaskIds).filter((id) => !claimedTaskIds.has(id));
+                let unclaimedCursor = 0;
                 const generatedTasks = settled.flatMap((entry, batchIndex) => {
                     if (entry.status !== "fulfilled") return [];
                     return [
                         {
                             result: entry.value,
-                            taskId: boundTaskIdsByBatchIndex.get(batchIndex) || boundTaskIdList[batchIndex],
+                            taskId: boundTaskIdsByBatchIndex.get(batchIndex) || unclaimedTaskIds[unclaimedCursor++],
                             batchIndex,
                         },
                     ];
@@ -1446,7 +1458,7 @@ export default function CreatePage() {
                         ...retryContext,
                     }),
                 );
-                if (!result.audio?.dataUrl) throw new Error(t("create.page.noAudioResult"));
+                if (!result.audio?.storageKey && !result.audio?.dataUrl) throw new Error(t("create.page.noAudioResult"));
                 const taskId = Array.from(boundTaskIds)[0];
                 if (!taskId) throw new Error(t("create.page.missingTaskId"));
                 const task = completedCreationGenerationTask(runtime, { taskId, task: boundTasks.get(taskId), mode: "audio", prompt: expandedPrompt, result, conversationId: activeConversation.id, messageId: assistantMessage.id });
@@ -1484,7 +1496,7 @@ export default function CreatePage() {
                         ...retryContext,
                     }),
                 );
-                if (!result.video?.dataUrl) throw new Error(t("create.page.noVideoResult"));
+                if (!result.video?.storageKey && !result.video?.dataUrl) throw new Error(t("create.page.noVideoResult"));
                 const taskId = Array.from(boundTaskIds)[0];
                 if (!taskId) throw new Error(t("create.page.missingTaskId"));
                 const task = completedCreationGenerationTask(runtime, { taskId, task: boundTasks.get(taskId), mode: "video", prompt: expandedPrompt, result, conversationId: activeConversation.id, messageId: assistantMessage.id });

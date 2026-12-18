@@ -1,11 +1,10 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Switch } from "@/components/ui/base/switch";
 import { Palette, Info, Settings2 } from "lucide-react";
 
 import { FloatingDock } from "@/components/ui/aceternity/floating-dock";
 import { SpotlightSurface } from "@/components/ui/aceternity/spotlight-surface";
-import { CanvasAppearanceControls } from "@/components/canvas/canvas-appearance-controls";
 import { useCanvasOverlayLayer } from "@/components/canvas/canvas-overlay-layer";
 import { CanvasCreateMenu, type CanvasCreateCommand } from "@/components/canvas/canvas-create-menu";
 import { useCanvasCreateCommands } from "@/components/canvas/use-canvas-create-commands";
@@ -21,6 +20,8 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import type { CanvasNodeTypeId, CanvasToolMode, CanvasWorkspaceMode } from "@/types/canvas";
 import "./canvas-toolbar.css";
 import "./canvas-bottom-toolbar.css";
+
+const CanvasAppearanceControls = lazy(() => import("@/components/canvas/canvas-appearance-controls").then((m) => ({ default: m.CanvasAppearanceControls })));
 
 export function CanvasToolbar({
     selectedCount,
@@ -315,15 +316,17 @@ export function CanvasToolbar({
                             onWheel={(event) => event.stopPropagation()}
                         >
                             <PanelHeading icon={<Palette className="size-4" />} title={t("canvasC.toolbar.appearance")} subtitle={t("canvasC.toolbar.appearanceSubtitle")} theme={theme} />
-                            <CanvasAppearanceControls
-                                appearance={appearance}
-                                backgroundMode={backgroundMode}
-                                colorTheme={colorTheme}
-                                theme={theme}
-                                onAppearanceChange={onAppearanceChange}
-                                onSaveAppearanceDefault={onSaveAppearanceDefault}
-                                onBackgroundModeChange={onBackgroundModeChange}
-                            />
+                            <Suspense fallback={null}>
+                                <CanvasAppearanceControls
+                                    appearance={appearance}
+                                    backgroundMode={backgroundMode}
+                                    colorTheme={colorTheme}
+                                    theme={theme}
+                                    onAppearanceChange={onAppearanceChange}
+                                    onSaveAppearanceDefault={onSaveAppearanceDefault}
+                                    onBackgroundModeChange={onBackgroundModeChange}
+                                />
+                            </Suspense>
                             <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--dock-item-radius-labeled)] border px-2 py-2" style={{ background: theme.spatial.surface, borderColor: theme.toolbar.border }}>
                                 <span className="inline-flex min-w-0 items-center gap-2 text-[var(--fs-caption)] font-semibold">
                                     <Info className="size-3" />

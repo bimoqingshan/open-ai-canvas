@@ -583,11 +583,28 @@ export function collectUpstreamVideoNodes(nodeId: string, nodes: CanvasNodeData[
  * 该节点的直接上游素材节点（按连线取 fromNodeId，只保留构成素材的）。
  * 扩展节点经 CanvasNodeGraphContext 复用它，不要另写一份取上游的逻辑。
  */
-export function getContextResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    return connections
-        .filter((connection) => connection.toNodeId === nodeId)
-        .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
-        .filter((node): node is CanvasNodeData => Boolean(node && isResourceNode(node)));
+export function getContextResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], nodeById?: ReadonlyMap<string, CanvasNodeData>) {
+    const incoming = connections.filter((connection) => connection.toNodeId === nodeId);
+    if (incoming.length === 0) return [];
+    let lookup = nodeById;
+    if (!lookup) {
+        if (incoming.length === 1) {
+            const single = nodes.find((node) => node.id === incoming[0].fromNodeId);
+            return single && isResourceNode(single) ? [single] : [];
+        }
+        const neededIds = new Set(incoming.map((connection) => connection.fromNodeId));
+        const map = new Map<string, CanvasNodeData>();
+        for (const node of nodes) {
+            if (neededIds.has(node.id)) map.set(node.id, node);
+        }
+        lookup = map;
+    }
+    const result: CanvasNodeData[] = [];
+    for (const connection of incoming) {
+        const node = lookup.get(connection.fromNodeId);
+        if (node && isResourceNode(node)) result.push(node);
+    }
+    return result;
 }
 
 /**

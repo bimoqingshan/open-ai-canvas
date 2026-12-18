@@ -29,6 +29,8 @@ import (
 	"yingce/backend/internal/sms"
 	"yingce/backend/internal/tools"
 	"yingce/backend/internal/workbench"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type Service struct {
@@ -151,6 +153,7 @@ type Service struct {
 	navigationMenuCache        []model.NavigationMenuItem
 	navigationMenuCachedAt     time.Time
 	adminStorageStatsMu        sync.Mutex
+	adminStorageStatsGroup     singleflight.Group
 	adminStorageStatsCache     *AdminStorageStats
 	adminStorageStatsAt        time.Time
 	adminModelHealthMu         sync.RWMutex

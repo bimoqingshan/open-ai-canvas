@@ -17,7 +17,7 @@ const MAX_SAMPLE_BYTES = 20 * 1024 * 1024;
 const MAX_RECORD_SECONDS = 30;
 const AUDIO_ACCEPT = "audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/aac,audio/flac,audio/ogg,audio/webm,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.webm";
 
-async function generateAndBindCastVoice(projectId: string, cast: DramaCast, config: ReturnType<typeof useConfigStore.getState>["config"], audioModel: string, restyleSegments: boolean, voiceInstructions = cast.voiceInstructions) {
+async function generateAndBindCastVoice(projectId: string, cast: DramaCast, config: ReturnType<typeof useConfigStore.getState>["config"], audioModel: string, restyleSegments: boolean, voiceInstructions = cast.voiceInstructions, signal?: AbortSignal) {
     const instructions = voiceInstructions.trim();
     if (!instructions) throw new Error("请先填写角色声线描述");
     const selectedAudioModel = audioModel.trim();
@@ -26,15 +26,19 @@ async function generateAndBindCastVoice(projectId: string, cast: DramaCast, conf
         mode: "audio",
         prompt: `请用符合以下角色声线的方式说：你好，我是${cast.name}。角色声线：${instructions}`,
         config: { ...config, model: selectedAudioModel, audioModel: selectedAudioModel, audioInstructions: instructions },
+        signal,
         metadata: { source: "drama-cast-voice" },
     });
     const generated = result.audio || result.audios?.[0];
     if (!generated) throw new Error("音频模型未返回音频结果");
     let resourceId = generated.storageKey ? resourceIdFromStorageKey(generated.storageKey) : "";
     if (!resourceId && generated.dataUrl) {
-        const blob = await (await fetch(generated.dataUrl)).blob();
+        const response = await fetch(generated.dataUrl, { signal });
+        if (!response.ok) throw new Error(`音频下载失败（HTTP ${response.status}）`);
+        const blob = await response.blob();
         resourceId = resourceIdFromStorageKey((await uploadMediaFile(blob, "audio")).storageKey);
     }
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (!resourceId) throw new Error("生成音色后未找到音频资源");
     return setDramaCastVoice(projectId, cast.id, { sampleResourceId: resourceId, voiceName: `${cast.name}·生成音色`, restyleSegments });
 }
@@ -74,8 +78,12 @@ function useSamplePlayer(resourceId: string) {
             const access = await getResourceAccess(resourceStorageKey(resourceId), "display", "playback");
             if (version !== requestRef.current) return;
             audio.src = resolveResourceAccessURL(access.url);
-            audio.onended = () => setPlaying(false);
+            audio.onended = () => {
+                if (version !== requestRef.current) return;
+                setPlaying(false);
+            };
             audio.onerror = () => {
+                if (version !== requestRef.current) return;
                 setPlaying(false);
                 message.error("声音样本播放失败，请重试");
             };
@@ -257,6 +265,16 @@ export function CastBatchVoiceDialog({ projectId, casts, restyle, onClose, onCha
     const [running, setRunning] = useState(false);
     const [completed, setCompleted] = useState(0);
     const [failures, setFailures] = useState<Array<{ name: string; message: string }>>([]);
+    const abortRef = useRef<AbortController | null>(null);
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            abortRef.current?.abort();
+            abortRef.current = null;
+        };
+    }, []);
     const toggle = (id: string, checked: boolean) => setSelected((current) => (checked ? [...new Set([...current, id])] : current.filter((value) => value !== id)));
     const start = async () => {
         if (!selected.length) {
@@ -267,23 +285,41 @@ export function CastBatchVoiceDialog({ projectId, casts, restyle, onClose, onCha
             message.warning("请先选择音频模型");
             return;
         }
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
         setRunning(true);
         setCompleted(0);
         setFailures([]);
+        let succeededCount = 0;
+        let failedCount = 0;
         for (const id of selected) {
+            if (controller.signal.aborted || !mountedRef.current) break;
             const cast = candidates.find((item) => item.id === id);
             if (!cast) continue;
             try {
-                await generateAndBindCastVoice(projectId, cast, config, audioModel, restyle);
+                await generateAndBindCastVoice(projectId, cast, config, audioModel, restyle, cast.voiceInstructions, controller.signal);
+                if (controller.signal.aborted || !mountedRef.current) break;
+                succeededCount++;
             } catch (error) {
+                if (controller.signal.aborted || !mountedRef.current) break;
+                failedCount++;
                 setFailures((current) => [...current, { name: cast.name, message: error instanceof Error ? error.message : "生成失败" }]);
             } finally {
-                setCompleted((current) => current + 1);
+                if (mountedRef.current && !controller.signal.aborted) setCompleted((current) => current + 1);
             }
         }
+        if (abortRef.current === controller) abortRef.current = null;
+        if (!mountedRef.current || controller.signal.aborted) return;
         setRunning(false);
-        onChanged();
-        message.success("批量音色生成完成");
+        if (succeededCount > 0) onChanged();
+        if (failedCount === 0 && succeededCount > 0) {
+            message.success("批量音色生成完成");
+        } else if (succeededCount > 0 && failedCount > 0) {
+            message.warning(`已完成 ${succeededCount} 个，${failedCount} 个失败`);
+        } else if (failedCount > 0) {
+            message.error("批量音色生成失败");
+        }
     };
     return (
         <Modal

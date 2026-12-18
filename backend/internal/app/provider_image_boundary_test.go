@@ -46,7 +46,7 @@ func TestProviderConnectionErrorPreservesCause(t *testing.T) {
 }
 
 func TestImageSubmissionEOFIsNotAutomaticallyReplayed(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++

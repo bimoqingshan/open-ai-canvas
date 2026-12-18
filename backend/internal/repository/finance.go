@@ -72,8 +72,14 @@ func (r *Repository) CreditAccount(userID string) (*model.CreditAccount, error) 
 		return nil, err
 	}
 	account = model.CreditAccount{UserID: userID}
-	if err := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&account).Error; err != nil {
-		return nil, err
+	res := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&account)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		if err := r.db.First(&account, "user_id = ?", userID).Error; err != nil {
+			return nil, err
+		}
 	}
 	return &account, nil
 }

@@ -784,8 +784,29 @@ func (s *Service) stepCloudAgentMediaBatch(ctx context.Context, userID, runID st
 	if batch == nil {
 		return true, nil
 	}
+	submittedIDs := make([]string, 0, len(batch.Items))
+	for _, item := range batch.Items {
+		if item.Status == cloudAgentMediaBatchItemSubmitted && item.taskID() != "" {
+			submittedIDs = append(submittedIDs, item.taskID())
+		}
+	}
+	tasksByID, err := s.repo.TasksForUserByIDs(userID, submittedIDs)
+	if err != nil {
+		return false, err
+	}
 	for index, item := range batch.Items {
 		if item.Status != cloudAgentMediaBatchItemSubmitted {
+			continue
+		}
+		summary, exists := tasksByID[item.taskID()]
+		if !exists {
+			err = s.settleCloudAgentMediaBatchItem(run, &state, index, nil)
+			if agentStorageCapacityError(err) && cloudAgentRunTerminal(run.Status) {
+				return s.finishCloudAgentMediaBatchAtCapacity(ctx, run)
+			}
+			return false, err
+		}
+		if !cloudAgentTaskTerminal(summary.Status) {
 			continue
 		}
 		task, err := s.repo.TaskForUser(userID, item.taskID())

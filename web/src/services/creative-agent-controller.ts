@@ -45,6 +45,7 @@ type ControllerOptions = {
     waitTask?: typeof waitForGenerationTask;
     queryTask?: typeof queryGenerationTask;
     ensureAsset?: typeof ensureCanvasNodeAsset;
+    heartbeatIntervalMs?: number;
 };
 
 // 单一浏览器执行器；运行事实和费用批准以服务端记录为准，页面只提供就绪的画布适配器。
@@ -144,38 +145,50 @@ export class CreativeAgentController {
         this.hasControl = true;
         this.startHeartbeat();
     }
+    private stopHeartbeat() {
+        if (this.heartbeat) {
+            clearInterval(this.heartbeat);
+            this.heartbeat = undefined;
+        }
+    }
     private startHeartbeat() {
         if (this.heartbeat) return;
-        this.heartbeat = setInterval(() => {
-            if (this.disposed || !this.run) return;
+        const intervalMs = this.options.heartbeatIntervalMs && this.options.heartbeatIntervalMs > 0 ? this.options.heartbeatIntervalMs : 15_000;
+        const timer = setInterval(() => {
+            if (this.disposed || !this.run || this.heartbeat !== timer) return;
             if (!this.hasControl) {
-                if (!this.busy)
+                if (!this.busy && (typeof document === "undefined" || !document.hidden))
                     void this.ensureControl()
                         .then(() => {
+                            if (this.disposed || this.heartbeat !== timer) return;
                             this.error = undefined;
                             this.emit();
                         })
                         .catch((error) => {
-                            if (this.disposed) return;
+                            if (this.disposed || this.heartbeat !== timer) return;
                             this.error = generationErrorMessage(error);
                             this.emit();
                         });
                 return;
             }
-            if (this.abort.signal.aborted) return;
+            const signal = this.abort.signal;
+            if (signal.aborted) return;
             void this.api
-                .heartbeat(this.run.id, this.guard(), this.abort.signal)
+                .heartbeat(this.run.id, this.guard(), signal)
                 .then((result) => {
-                    if (!this.disposed && this.run) this.run = { ...this.run, leaseExpiresAt: result.leaseExpiresAt };
+                    if (!this.disposed && this.heartbeat === timer && !signal.aborted && this.run) {
+                        this.run = { ...this.run, leaseExpiresAt: result.leaseExpiresAt };
+                    }
                 })
                 .catch(() => {
-                    if (this.disposed) return;
+                    if (this.disposed || this.heartbeat !== timer || signal.aborted) return;
                     this.hasControl = false;
                     this.abort.abort();
                     this.error = "连接暂时中断，正在恢复。已有作品会保留。";
                     this.emit();
                 });
-        }, 15_000);
+        }, intervalMs);
+        this.heartbeat = timer;
     }
     private restoring?: Promise<void>;
     private async ensureControl(takeOver = false): Promise<void> {
@@ -220,13 +233,14 @@ export class CreativeAgentController {
     dispose() {
         this.disposed = true;
         this.abort.abort();
-        if (this.heartbeat) clearInterval(this.heartbeat);
+        this.stopHeartbeat();
         if (this.hasControl && this.run) void this.api.release(this.run.id, { executionEpoch: this.run.executionEpoch, owner: this.owner }).catch(() => undefined);
         this.hasControl = false;
     }
     async pause() {
         if (!this.hasControl || !this.run) return;
         const guard = this.guard();
+        this.stopHeartbeat();
         this.abort.abort();
         this.state = { ...this.state, error: "已暂停后续操作。已提交的生成任务仍可在任务中心继续运行。" };
         try {
@@ -236,7 +250,7 @@ export class CreativeAgentController {
                 await this.api.release(this.run.id, guard);
             } finally {
                 this.hasControl = false;
-                this.startHeartbeat();
+                this.stopHeartbeat();
                 this.emit();
             }
         }
@@ -578,6 +592,7 @@ export class CreativeAgentController {
             await this.save("waiting_canvas");
             if (this.options.canvas()?.canvasId === linked.canvasId) await this.applyProposal();
             else {
+                this.stopHeartbeat();
                 await this.api.release(this.run.id, this.guard());
                 this.hasControl = false;
                 this.options.onOpenCanvas(linked.canvasId, this.run.id);
@@ -793,6 +808,7 @@ export class CreativeAgentController {
                 this.run = linked.run;
                 if (this.options.canvas()?.canvasId !== linked.canvasId) {
                     await this.save("waiting_canvas");
+                    this.stopHeartbeat();
                     await this.api.release(this.run.id, this.guard());
                     this.hasControl = false;
                     this.options.onOpenCanvas(linked.canvasId, this.run.id);

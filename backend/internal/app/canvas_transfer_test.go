@@ -454,3 +454,86 @@ func TestCanvasTransferBatchesSelectedAssetVersions(t *testing.T) {
 		t.Fatalf("选中版本的个人音色未拦截：%v", err)
 	}
 }
+
+func TestCanvasTransferListUsesSummaryWithoutLoadingHeavySnapshots(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	db.Logger = logger.Default.LogMode(logger.Silent)
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	project := model.CanvasProject{
+		ID:          "summary-canvas",
+		UserID:      "alice",
+		Title:       "分镜画布",
+		PayloadJSON: transferJSON(canvastransfer.Document{"id": "summary-canvas", "title": "分镜画布", "nodes": []any{}, "connections": []any{}}),
+	}
+	if err := db.Create(&project).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	exported, err := svc.CreateCanvasTransferExport("alice", CanvasTransferExportRequest{CanvasIDs: []string{project.ID}, Mode: "portable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exportRow model.CanvasTransferExport
+	if err := db.First(&exportRow, "id = ?", exported.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if exportRow.SummaryJSON == "" {
+		t.Fatal("expected SummaryJSON to be populated on export create")
+	}
+
+	// Prepare an import from the exported snapshot.
+	var snap canvastransfer.Snapshot
+	if err := json.Unmarshal([]byte(exportRow.SnapshotJSON), &snap); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := svc.PrepareCanvasTransferImport("bob", CanvasTransferImportRequest{
+		RequestID: "summary-import-1",
+		Manifest:  canvastransfer.Manifest{Format: canvastransfer.Format, SchemaVersion: canvastransfer.SchemaVersion, Mode: "portable", Snapshot: &snap},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Clear SnapshotJSON in DB on both rows to prove list queries read SummaryJSON without SnapshotJSON.
+	if err := db.Model(&model.CanvasTransferExport{}).Where("id = ?", exported.ID).Update("snapshot_json", "{").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.CanvasTransferImport{}).Where("id = ?", prepared.ID).Update("snapshot_json", "{").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	exports, err := svc.CanvasTransferExports("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exports) != 1 || exports[0].ProjectCount != 1 || exports[0].Title != "分镜画布" {
+		t.Fatalf("unexpected export summary list: %+v", exports)
+	}
+
+	imports, err := svc.CanvasTransferImportList("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imports) != 1 || imports[0].ProjectCount != 1 {
+		t.Fatalf("unexpected import summary list: %+v", imports)
+	}
+
+	// Also verify repository Omit leaves SnapshotJSON empty in returned slices.
+	rawExports, err := svc.repo.CanvasTransferExports("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawExports[0].SnapshotJSON != "" || rawExports[0].ResourcesJSON != "" || rawExports[0].ClaimHash != "" {
+		t.Fatalf("expected heavy export columns omitted, got %+v", rawExports[0])
+	}
+	rawImports, err := svc.repo.CanvasTransferImports("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawImports[0].SnapshotJSON != "" || rawImports[0].IdentityJSON != "" {
+		t.Fatalf("expected heavy import columns omitted, got %+v", rawImports[0])
+	}
+}

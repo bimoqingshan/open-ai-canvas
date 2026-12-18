@@ -59,13 +59,10 @@ func renderManifestOperation(operation ManifestOperation, auth ManifestAuth, req
 	if err != nil {
 		return RequestSpec{}, fmt.Errorf("evaluate request path: %w", err)
 	}
-	path := strings.ReplaceAll(manifestString(evaluatedPath), "{{taskId}}", url.PathEscape(taskID))
-	// Model identifiers from async aggregators commonly contain path segments
-	// (for example openai/gpt-image/edit). Escape each segment while preserving
-	// the provider's intentional slash separators in the manifest path.
-	escapedModel := strings.ReplaceAll(url.PathEscape(request.Model), "%2F", "/")
-	path = strings.ReplaceAll(path, "{{model}}", escapedModel)
-	path = interpolateManifestString(path, env)
+	path, err := interpolateManifestRequestPath(manifestString(evaluatedPath), request.Model, taskID, env)
+	if err != nil {
+		return RequestSpec{}, err
+	}
 	if !isRelativePath(path) {
 		return RequestSpec{}, fmt.Errorf("evaluated request path must be relative: %q", path)
 	}
@@ -91,6 +88,131 @@ func renderManifestOperation(operation ManifestOperation, auth ManifestAuth, req
 	}
 	contentType := defaultValue(manifestString(evaluatedContentType), "application/json")
 	return RequestSpec{Method: strings.ToUpper(operation.Method), Path: path, OriginPath: operation.OriginPath, ContentType: contentType, Headers: headers, Query: query, Body: body, Files: files, Auth: auth}, nil
+}
+
+func interpolateManifestRequestPath(rawPath string, model string, taskID string, env map[string]any) (string, error) {
+	var builder strings.Builder
+	cursor := 0
+	for cursor < len(rawPath) {
+		startRel := strings.Index(rawPath[cursor:], "{{")
+		if startRel < 0 {
+			break
+		}
+		start := cursor + startRel
+		endRel := strings.Index(rawPath[start+2:], "}}")
+		if endRel < 0 {
+			break
+		}
+		end := start + 2 + endRel
+		if builder.Cap() == 0 {
+			builder.Grow(len(rawPath))
+		}
+		builder.WriteString(rawPath[cursor:start])
+		key := strings.TrimSpace(rawPath[start+2 : end])
+		switch key {
+		case "taskId":
+			escaped, err := escapeManifestTaskID(taskID)
+			if err != nil {
+				return "", err
+			}
+			builder.WriteString(escaped)
+		case "model":
+			escaped, err := escapeManifestModelPath(model)
+			if err != nil {
+				return "", err
+			}
+			builder.WriteString(escaped)
+		default:
+			escaped, err := escapeManifestInterpolatedPath(manifestString(manifestPathValue(env, key)))
+			if err != nil {
+				return "", err
+			}
+			builder.WriteString(escaped)
+		}
+		cursor = end + 2
+	}
+	if cursor == 0 {
+		return rawPath, nil
+	}
+	builder.WriteString(rawPath[cursor:])
+	return builder.String(), nil
+}
+
+func hasUnsafePathToken(raw string) bool {
+	if strings.ContainsAny(raw, "\\?#") {
+		return true
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c")
+}
+
+func escapeManifestTaskID(taskID string) (string, error) {
+	if hasUnsafePathToken(taskID) || taskID == "." || taskID == ".." {
+		return "", fmt.Errorf("invalid taskId path segment: %q", taskID)
+	}
+	if decoded, err := url.PathUnescape(taskID); err == nil {
+		if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "\\?#") {
+			return "", fmt.Errorf("invalid taskId path segment: %q", taskID)
+		}
+	}
+	return url.PathEscape(taskID), nil
+}
+
+func escapeManifestModelPath(model string) (string, error) {
+	if model == "" || hasUnsafePathToken(model) || strings.HasPrefix(model, "/") || strings.HasSuffix(model, "/") || strings.Contains(model, "//") || strings.Contains(strings.ToLower(model), "%2f") {
+		return "", fmt.Errorf("invalid model path: %q", model)
+	}
+	segments := strings.Split(model, "/")
+	escaped := make([]string, len(segments))
+	for i, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid model path segment: %q", model)
+		}
+		if decoded, err := url.PathUnescape(seg); err == nil {
+			if decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#") {
+				return "", fmt.Errorf("invalid model path segment: %q", model)
+			}
+		}
+		escaped[i] = url.PathEscape(seg)
+	}
+	return strings.Join(escaped, "/"), nil
+}
+
+func escapeManifestInterpolatedPath(value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	if hasUnsafePathToken(value) || strings.Contains(value, "//") || strings.Contains(strings.ToLower(value), "%2f") {
+		return "", fmt.Errorf("invalid interpolated path value: %q", value)
+	}
+	leadingSlash := strings.HasPrefix(value, "/")
+	trimmed := strings.TrimPrefix(value, "/")
+	if trimmed == "" {
+		return "/", nil
+	}
+	segments := strings.Split(trimmed, "/")
+	escaped := make([]string, len(segments))
+	for i, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid interpolated path segment: %q", value)
+		}
+		if decoded, err := url.PathUnescape(seg); err == nil {
+			if decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#") {
+				return "", fmt.Errorf("invalid interpolated path segment: %q", value)
+			}
+		}
+		escaped[i] = url.PathEscape(seg)
+	}
+	joined := strings.Join(escaped, "/")
+	if leadingSlash {
+		return "/" + joined, nil
+	}
+	return joined, nil
 }
 
 func evaluateManifestStringMap(values map[string]any, env map[string]any) (map[string]string, error) {

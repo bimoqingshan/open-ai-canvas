@@ -4,17 +4,15 @@ import { initReactI18next } from "react-i18next";
 import { useLocaleStore } from "@/stores/use-locale-store";
 import { DEFAULT_LOCALE, type AppLocale } from "./locales";
 import { zhCN } from "./messages/zh-CN";
-import { zhCN as createZhCN } from "./messages/areas/create/zh-CN";
 import { zhCN as accountZhCN } from "./messages/areas/account/zh-CN";
 import { membershipMessages } from "./membership-messages";
 
-export type LazyI18nArea = "library" | "canvasPage" | "canvasA" | "canvasB" | "canvasC" | "drama" | "ecommerce" | "personalAppearance" | "personalAvatar";
+export type LazyI18nArea = "create" | "library" | "canvasPage" | "canvasA" | "canvasB" | "canvasC" | "drama" | "ecommerce" | "personalAppearance" | "personalAvatar";
 
 function buildCoreZhCNBundle() {
     return {
         ...zhCN,
         membership: membershipMessages["zh-CN"],
-        create: createZhCN,
         account: accountZhCN,
     };
 }
@@ -27,6 +25,21 @@ const pendingAreaLoads = new Map<string, Promise<void>>();
 
 async function loadAreaBundle(area: LazyI18nArea, locale: AppLocale): Promise<Record<string, unknown>> {
     switch (area) {
+        case "create":
+            switch (locale) {
+                case "zh-CN":
+                    return (await import("./messages/areas/create/zh-CN")).zhCN;
+                case "en-US":
+                    return (await import("./messages/areas/create/en-US")).enUS;
+                case "fr-FR":
+                    return (await import("./messages/areas/create/fr-FR")).frFR;
+                case "de-DE":
+                    return (await import("./messages/areas/create/de-DE")).deDE;
+                case "ja-JP":
+                    return (await import("./messages/areas/create/ja-JP")).jaJP;
+                case "ko-KR":
+                    return (await import("./messages/areas/create/ko-KR")).koKR;
+            }
         case "library":
             switch (locale) {
                 case "zh-CN":
@@ -179,24 +192,24 @@ export async function ensureI18nAreas(areas: readonly LazyI18nArea[], locale: Ap
 async function loadNonDefaultLocaleBundle(locale: Exclude<AppLocale, "zh-CN">) {
     switch (locale) {
         case "en-US": {
-            const [core, create, account] = await Promise.all([import("./messages/en-US"), import("./messages/areas/create/en-US"), import("./messages/areas/account/en-US")]);
-            return { ...core.enUS, create: create.enUS, account: account.enUS };
+            const [core, account] = await Promise.all([import("./messages/en-US"), import("./messages/areas/account/en-US")]);
+            return { ...core.enUS, account: account.enUS };
         }
         case "fr-FR": {
-            const [core, create, account] = await Promise.all([import("./messages/fr-FR"), import("./messages/areas/create/fr-FR"), import("./messages/areas/account/fr-FR")]);
-            return { ...core.frFR, create: create.frFR, account: account.frFR };
+            const [core, account] = await Promise.all([import("./messages/fr-FR"), import("./messages/areas/account/fr-FR")]);
+            return { ...core.frFR, account: account.frFR };
         }
         case "de-DE": {
-            const [core, create, account] = await Promise.all([import("./messages/de-DE"), import("./messages/areas/create/de-DE"), import("./messages/areas/account/de-DE")]);
-            return { ...core.deDE, create: create.deDE, account: account.deDE };
+            const [core, account] = await Promise.all([import("./messages/de-DE"), import("./messages/areas/account/de-DE")]);
+            return { ...core.deDE, account: account.deDE };
         }
         case "ja-JP": {
-            const [core, create, account] = await Promise.all([import("./messages/ja-JP"), import("./messages/areas/create/ja-JP"), import("./messages/areas/account/ja-JP")]);
-            return { ...core.jaJP, create: create.jaJP, account: account.jaJP };
+            const [core, account] = await Promise.all([import("./messages/ja-JP"), import("./messages/areas/account/ja-JP")]);
+            return { ...core.jaJP, account: account.jaJP };
         }
         case "ko-KR": {
-            const [core, create, account] = await Promise.all([import("./messages/ko-KR"), import("./messages/areas/create/ko-KR"), import("./messages/areas/account/ko-KR")]);
-            return { ...core.koKR, create: create.koKR, account: account.koKR };
+            const [core, account] = await Promise.all([import("./messages/ko-KR"), import("./messages/areas/account/ko-KR")]);
+            return { ...core.koKR, account: account.koKR };
         }
     }
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -236,6 +237,9 @@ func (s *Service) ExportDiagnosticBundle(userID string, req DiagnosticExportRequ
 	brandName, brandSlug := s.appearanceIdentity()
 	data, err := buildDiagnosticZIP(brandName, bundleID, manifest, collection)
 	if err != nil {
+		if errors.Is(err, errDiagnosticBundleTooLarge) {
+			return nil, BadAuthRequest("诊断包超过 10 MB，请缩短时间范围后重试")
+		}
 		return nil, err
 	}
 	if len(data) > diagnosticMaxBundleBytes {
@@ -373,57 +377,88 @@ func sanitizeDiagnosticAPICall(log model.ApiCallLog) diagnosticAPICallRecord {
 	}
 }
 
+var errDiagnosticBundleTooLarge = errors.New("diagnostic bundle exceeds limit")
+
+type diagnosticLimitedWriter struct {
+	dst       io.Writer
+	remaining int64
+	exceeded  bool
+}
+
+func (w *diagnosticLimitedWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		w.exceeded = true
+		return 0, errDiagnosticBundleTooLarge
+	}
+	n, err := w.dst.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
+
 func buildDiagnosticZIP(brandName string, bundleID string, manifest diagnosticManifest, collection *diagnosticCollection) ([]byte, error) {
+	return buildDiagnosticZIPWithLimit(brandName, bundleID, manifest, collection, diagnosticMaxBundleBytes)
+}
+
+func buildDiagnosticZIPWithLimit(brandName string, bundleID string, manifest diagnosticManifest, collection *diagnosticCollection, maxBytes int64) ([]byte, error) {
 	var buffer bytes.Buffer
-	archive := zip.NewWriter(&buffer)
+	limited := &diagnosticLimitedWriter{dst: &buffer, remaining: maxBytes}
+	archive := zip.NewWriter(limited)
+	wrapWriteErr := func(err error) error {
+		if limited.exceeded || errors.Is(err, errDiagnosticBundleTooLarge) {
+			return errDiagnosticBundleTooLarge
+		}
+		return err
+	}
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	if err := writeDiagnosticZipFile(archive, "manifest.json", append(manifestData, byte(10))); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	newline := string(rune(10))
 	readme := fmt.Sprintf("%s 用户诊断包%s%s诊断编号：%s%s时间范围：%s 至 %s%s%s该文件由用户主动导出，仅包含有限时间范围内的脱敏诊断摘要。%s", brandName, newline, newline, bundleID, newline, collection.Window.From.Format(time.RFC3339), collection.Window.To.Format(time.RFC3339), newline, newline, newline)
 	if err := writeDiagnosticZipFile(archive, "README.txt", []byte(readme)); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	if err := writeDiagnosticJSONL(archive, "client/events.jsonl", collection.ClientEvents); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	if err := writeDiagnosticJSONL(archive, "backend/tasks.jsonl", collection.Tasks); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	if err := writeDiagnosticJSONL(archive, "backend/task-logs.jsonl", collection.TaskLogs); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	if err := writeDiagnosticJSONL(archive, "backend/upstream-calls.jsonl", collection.APICalls); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	runtimeData, err := json.MarshalIndent(collection.Runtime, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	if err := writeDiagnosticZipFile(archive, "context/runtime.json", append(runtimeData, byte(10))); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	if err := archive.Close(); err != nil {
-		return nil, err
+		return nil, wrapWriteErr(err)
 	}
 	return buffer.Bytes(), nil
 }
 
 func writeDiagnosticJSONL[T any](archive *zip.Writer, name string, records []T) error {
-	var data bytes.Buffer
+	file, err := archive.Create(name)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(file)
+	enc.SetEscapeHTML(false)
 	for _, record := range records {
-		encoded, err := json.Marshal(record)
-		if err != nil {
+		if err := enc.Encode(record); err != nil {
 			return err
 		}
-		data.Write(encoded)
-		data.WriteByte(10)
 	}
-	return writeDiagnosticZipFile(archive, name, data.Bytes())
+	return nil
 }
 
 func writeDiagnosticZipFile(archive *zip.Writer, name string, data []byte) error {

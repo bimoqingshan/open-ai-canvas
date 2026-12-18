@@ -162,7 +162,8 @@ func (s *Service) CreateCanvasTransferExport(userID string, req CanvasTransferEx
 		return result, err
 	}
 	now := time.Now().UTC()
-	record := model.CanvasTransferExport{ID: newID(), UserID: userID, Mode: req.Mode, ClaimHash: transferDigest(claim), SnapshotJSON: transferJSON(snapshot), ResourcesJSON: transferJSON(resources), Enabled: true, ExpiresAt: now.Add(30 * 24 * time.Hour), CreatedAt: now}
+	snapshotJSON := transferJSON(snapshot)
+	record := model.CanvasTransferExport{ID: newID(), UserID: userID, Mode: req.Mode, ClaimHash: transferDigest(claim), SnapshotJSON: snapshotJSON, ResourcesJSON: transferJSON(resources), SummaryJSON: model.ComputeCanvasTransferExportSummary(snapshotJSON), Enabled: true, ExpiresAt: now.Add(30 * 24 * time.Hour), CreatedAt: now}
 	err = scope.storageWrite(s.repo, func(tx *repository.Repository) error {
 		if err := validateTransferMetadataLimit(tx, userID, int64(len(record.SnapshotJSON)+len(record.ResourcesJSON))); err != nil {
 			return err
@@ -259,8 +260,33 @@ func (s *Service) CanvasTransferExports(userID string, teamID ...string) ([]Canv
 	}
 	result := []CanvasTransferExportResponse{}
 	for _, record := range records {
+		if record.SummaryJSON != "" {
+			var summary model.CanvasTransferExportSummary
+			if err := json.Unmarshal([]byte(record.SummaryJSON), &summary); err == nil {
+				result = append(result, CanvasTransferExportResponse{
+					ID:           record.ID,
+					Mode:         record.Mode,
+					ExpiresAt:    record.ExpiresAt,
+					Enabled:      record.Enabled,
+					Title:        summary.Title,
+					ProjectCount: summary.ProjectCount,
+					AssetCount:   summary.AssetCount,
+					FileCount:    summary.FileCount,
+					Bytes:        summary.Bytes,
+				})
+				continue
+			}
+		}
+		snapshotJSON := record.SnapshotJSON
+		if snapshotJSON == "" {
+			full, loadErr := s.repo.CanvasTransferExport(record.ID, false)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			snapshotJSON = full.SnapshotJSON
+		}
 		var snapshot canvastransfer.Snapshot
-		if err := json.Unmarshal([]byte(record.SnapshotJSON), &snapshot); err != nil {
+		if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
 			return nil, err
 		}
 		item := CanvasTransferExportResponse{ID: record.ID, Mode: record.Mode, ExpiresAt: record.ExpiresAt, Enabled: record.Enabled, ProjectCount: len(snapshot.Projects), AssetCount: len(snapshot.Assets), FileCount: len(snapshot.Files)}

@@ -38,18 +38,42 @@ type CanvasTransferImportStatus struct {
 }
 
 func transferState(record *model.CanvasTransferImport) (CanvasTransferImportStatus, error) {
-	var snapshot canvastransfer.Snapshot
 	var completed map[string]string
 	var target canvastransfer.Target
-	if json.Unmarshal([]byte(record.SnapshotJSON), &snapshot) != nil || json.Unmarshal([]byte(record.ResourcesJSON), &completed) != nil || json.Unmarshal([]byte(record.TargetJSON), &target) != nil {
+	if json.Unmarshal([]byte(record.ResourcesJSON), &completed) != nil || json.Unmarshal([]byte(record.TargetJSON), &target) != nil {
 		return CanvasTransferImportStatus{}, errors.New("导入会话损坏")
 	}
-	result := CanvasTransferImportStatus{ID: record.ID, Mode: record.Mode, Status: record.Status, ExpiresAt: record.ExpiresAt, Files: snapshot.Files, CompletedFiles: []string{}, ProjectCount: len(snapshot.Projects), AssetCount: len(snapshot.Assets), Target: target, Error: record.Error, Reason: record.ErrorReason}
+	var files []canvastransfer.File
+	var projectCount, assetCount int
+	var summaryLoaded bool
+	if record.SummaryJSON != "" {
+		var summary struct {
+			ProjectCount int                   `json:"projectCount"`
+			AssetCount   int                   `json:"assetCount"`
+			Files        []canvastransfer.File `json:"files"`
+		}
+		if json.Unmarshal([]byte(record.SummaryJSON), &summary) == nil {
+			projectCount = summary.ProjectCount
+			assetCount = summary.AssetCount
+			files = summary.Files
+			summaryLoaded = true
+		}
+	}
+	if !summaryLoaded {
+		var snapshot canvastransfer.Snapshot
+		if json.Unmarshal([]byte(record.SnapshotJSON), &snapshot) != nil {
+			return CanvasTransferImportStatus{}, errors.New("导入会话损坏")
+		}
+		files = snapshot.Files
+		projectCount = len(snapshot.Projects)
+		assetCount = len(snapshot.Assets)
+	}
+	result := CanvasTransferImportStatus{ID: record.ID, Mode: record.Mode, Status: record.Status, ExpiresAt: record.ExpiresAt, Files: files, CompletedFiles: []string{}, ProjectCount: projectCount, AssetCount: assetCount, Target: target, Error: record.Error, Reason: record.ErrorReason}
 	for id := range completed {
 		result.CompletedFiles = append(result.CompletedFiles, id)
 	}
 	if record.Mode == "internal" || record.Status == "succeeded" {
-		for _, file := range snapshot.Files {
+		for _, file := range files {
 			result.CompletedFiles = append(result.CompletedFiles, file.ID)
 		}
 	}
@@ -147,7 +171,8 @@ func (s *Service) PrepareCanvasTransferImport(userID string, req CanvasTransferI
 	}
 	now := time.Now().UTC()
 	ids := canvastransfer.NewIdentityMap(snapshot, newID)
-	record := model.CanvasTransferImport{ID: newID(), UserID: userID, RequestID: req.RequestID, Digest: digest, ExportID: exportID, Mode: req.Manifest.Mode, Status: "prepared", SnapshotJSON: transferJSON(snapshot), IdentityJSON: transferJSON(ids), ResourcesJSON: "{}", TargetJSON: transferJSON(req.Target), ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now}
+	snapshotJSON := transferJSON(snapshot)
+	record := model.CanvasTransferImport{ID: newID(), UserID: userID, RequestID: req.RequestID, Digest: digest, ExportID: exportID, Mode: req.Manifest.Mode, Status: "prepared", SnapshotJSON: snapshotJSON, IdentityJSON: transferJSON(ids), ResourcesJSON: "{}", TargetJSON: transferJSON(req.Target), SummaryJSON: model.ComputeCanvasTransferImportSummary(snapshotJSON), ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return result, err
@@ -178,13 +203,15 @@ func (s *Service) PrepareCanvasTransferImport(userID string, req CanvasTransferI
 			if !source.Enabled || !source.ExpiresAt.After(now) {
 				return transferError(410, "transfer_expired", "导出包已关闭或过期")
 			}
+			pins := make([]model.ResourceObjectPin, 0, len(resources))
 			for id, resource := range resources {
 				if resource.ObjectID == "" {
 					return transferError(409, "transfer_dependency_unavailable", "文件未受平台托管")
 				}
-				if err := tx.PinResourceObject(&model.ResourceObjectPin{ID: record.ID + ":" + id, ObjectID: resource.ObjectID, OwnerID: userID, ExpiresAt: record.ExpiresAt}); err != nil {
-					return err
-				}
+				pins = append(pins, model.ResourceObjectPin{ID: record.ID + ":" + id, ObjectID: resource.ObjectID, OwnerID: userID, ExpiresAt: record.ExpiresAt})
+			}
+			if err := tx.PinResourceObjects(pins); err != nil {
+				return err
 			}
 			used, err := tx.UserStoredFileBytes(userID)
 			if err != nil {
@@ -230,7 +257,13 @@ func (s *Service) CanvasTransferImportList(userID string, teamID ...string) ([]C
 	}
 	result := []CanvasTransferImportStatus{}
 	for index := range records {
-		value, err := transferState(&records[index])
+		row := records[index]
+		if row.SummaryJSON == "" && row.SnapshotJSON == "" {
+			if full, loadErr := s.repo.CanvasTransferImport(userID, row.ID, false); loadErr == nil {
+				row = *full
+			}
+		}
+		value, err := transferState(&row)
 		if err != nil {
 			return nil, err
 		}
@@ -337,7 +370,9 @@ func (s *Service) CancelCanvasTransferImport(userID, id string, teamID ...string
 		record.Status = "cancelled"
 		var snapshot canvastransfer.Snapshot
 		_ = json.Unmarshal([]byte(record.SnapshotJSON), &snapshot)
-		record.SnapshotJSON = transferJSON(compactTransferSnapshot(snapshot))
+		compact := transferJSON(compactTransferSnapshot(snapshot))
+		record.SnapshotJSON = compact
+		record.SummaryJSON = model.ComputeCanvasTransferImportSummary(compact)
 		record.IdentityJSON = "{}"
 		pins := []string{}
 		for _, file := range snapshot.Files {

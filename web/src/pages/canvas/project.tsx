@@ -658,9 +658,10 @@ function CanvasViewportPage() {
         const assets = characterCardsQuery.data.characters.map((item) => ({ ...item.asset, character: item.character })) as ProjectAsset[];
         setNodes((current) => refreshCanvasCharacterReferenceNodes(current, assets));
     }, [characterCardsQuery.data, projectLoaded, setNodes]);
+    const renderNodeByIdRef = useRef<Map<string, CanvasNodeData>>(new Map());
     const canvasContext = useMemo(() => summarizeCanvasContext(nodes, selectedNodeIds, linkedProjectQuery.data?.units), [linkedProjectQuery.data?.units, nodes, selectedNodeIds]);
     // 通过 ref 读取最新节点与连线，保持 Context 引用稳定，避免每次节点移动/编辑击穿所有节点的 React.memo。
-    const nodeGraphContext = useMemo<CanvasNodeGraphContextValue>(() => ({ getUpstreamNodes: (nodeId: string) => getContextResourceNodes(nodeId, nodesRef.current, connectionsRef.current) }), [connectionsRef, nodesRef]);
+    const nodeGraphContext = useMemo<CanvasNodeGraphContextValue>(() => ({ getUpstreamNodes: (nodeId: string) => getContextResourceNodes(nodeId, nodesRef.current, connectionsRef.current, renderNodeByIdRef.current) }), [connectionsRef, nodesRef]);
 
     const { applyGenerationTaskResult, bindGenerationTask, finishGenerationRequest, openNodeTaskDetails, resyncGenerationTaskNode, runningNodeId, setRunningNodeId, setTaskDetail, startGenerationRequest, taskDetail, taskDetailLoading, taskDetailLogs } =
         useCanvasGeneration({
@@ -1251,7 +1252,6 @@ function CanvasViewportPage() {
         [connectionsRef, createFileNode, handleReplaceNodeReference, message, nodesRef, replaceNodeMedia],
     );
 
-    const renderNodeByIdRef = useRef<Map<string, CanvasNodeData>>(new Map());
     const renderHiddenNodeIdsRef = useRef<Set<string>>(new Set());
     const renderNodeSpatialIndexRef = useRef<CanvasSpatialIndex<string>>({ query: () => [] });
 
@@ -1668,12 +1668,14 @@ function CanvasViewportPage() {
         [activeNodeId, batchScrollById, effectiveHoveredNodeId, hideNodeConnections, selectedConnectionId, selectedNodeIds],
     );
     useEffect(() => {
+        if (!mentionReferencesByNodeId.size) return;
         setNodes((current) => {
             let changed = false;
             const next = current.map((node) => {
-                const references = mentionReferencesByNodeId.get(node.id);
                 const savedPrompt = node.metadata?.composerContent ?? node.metadata?.prompt;
-                if (!references?.length || !savedPrompt?.includes("@[node:")) return node;
+                if (!savedPrompt?.includes("@[node:")) return node;
+                const references = mentionReferencesByNodeId.get(node.id);
+                if (!references?.length) return node;
                 const normalizedPrompt = normalizeCanvasNodeMentionTokens(savedPrompt, references);
                 if (normalizedPrompt === savedPrompt) return node;
                 changed = true;

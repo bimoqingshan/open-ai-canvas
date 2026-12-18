@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/service"
@@ -29,6 +30,12 @@ func RegisterRunningHubRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
+		}
+		if base := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/"); base != "" && !strings.EqualFold(base, "https://www.runninghub.cn") {
+			if err := svc.RequireFeature(service.FeatureCustomChannels); err != nil {
+				failService(c, err)
+				return
+			}
 		}
 		var result map[string]any
 		if app {

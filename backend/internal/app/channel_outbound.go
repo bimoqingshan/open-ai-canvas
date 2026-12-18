@@ -8,8 +8,12 @@ import (
 
 // ValidateChannelOutboundURL keeps all provider channels on the server-side
 // outbound policy. Local desktop endpoints are intentionally unsupported.
-func (s *Service) ValidateChannelOutboundURL(rawURL string) (*url.URL, error) {
-	return ValidateOutboundURL(rawURL)
+func (s *Service) ValidateChannelOutboundURL(rawURL string, proxyURL ...string) (*url.URL, error) {
+	proxy := ""
+	if len(proxyURL) > 0 {
+		proxy = proxyURL[0]
+	}
+	return ValidateOutboundURLWithProxy(rawURL, proxy)
 }
 
 // OutboundHTTPClientForChannel 返回渠道专用的出站 HTTP 客户端。

@@ -212,7 +212,7 @@ func (s *Service) VerifyProviderCatalogKey(ctx context.Context, actor *model.Use
 	if apiKey == "" {
 		return nil, BadAuthRequest("请填写 API Key")
 	}
-	models, err := s.FetchChannelModels(ctx, actor, ChannelModelsRequest{BaseURL: provider.Connection.BaseURL, APIKey: apiKey, APIFormat: "openai"})
+	models, err := s.FetchChannelModels(ctx, actor, ChannelModelsRequest{BaseURL: provider.Connection.BaseURL, APIKey: apiKey, APIFormat: "openai", AllowAdminOutbound: true})
 	if err != nil {
 		return nil, err
 	}

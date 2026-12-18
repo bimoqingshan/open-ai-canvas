@@ -447,13 +447,13 @@ func (s *Service) ImportProjectUnits(userID string, projectID string, req Import
 	if len(req.Units) == 0 || len(req.Units) > 2500 {
 		return nil, BadAuthRequest("一次导入的章节数量必须在 1 到 2500 之间")
 	}
-	existing, err := s.repo.ProjectUnits(projectID)
+	existingCount, err := s.repo.ProjectUnitCount(projectID)
 	if err != nil {
 		return nil, err
 	}
 	units := make([]model.ProjectUnit, 0, len(req.Units))
 	for index, input := range req.Units {
-		unit, unitErr := newProjectUnit(projectID, input, len(existing)+index)
+		unit, unitErr := newProjectUnit(projectID, input, int(existingCount)+index)
 		if unitErr != nil {
 			return nil, unitErr
 		}
@@ -469,16 +469,16 @@ func (s *Service) ReorderProjectUnits(userID string, projectID string, req Reord
 	if _, err := s.repo.ProjectForUser(userID, projectID); err != nil {
 		return err
 	}
-	units, err := s.repo.ProjectUnits(projectID)
+	existingIDs, err := s.repo.ProjectUnitIDs(projectID)
 	if err != nil {
 		return err
 	}
-	if len(req.UnitIDs) != len(units) {
+	if len(req.UnitIDs) != len(existingIDs) {
 		return BadAuthRequest("章节排序列表不完整")
 	}
-	existing := make(map[string]struct{}, len(units))
-	for _, unit := range units {
-		existing[unit.ID] = struct{}{}
+	existing := make(map[string]struct{}, len(existingIDs))
+	for _, id := range existingIDs {
+		existing[id] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(req.UnitIDs))
 	normalizedIDs := make([]string, 0, len(req.UnitIDs))

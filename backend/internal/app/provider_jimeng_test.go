@@ -10,7 +10,7 @@ import (
 )
 
 func TestVolcengineJiMengImageTaskUsesSignedAsyncProtocol(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("Authorization"), "Credential=AKID/") {
 			t.Fatalf("Authorization = %q", r.Header.Get("Authorization"))

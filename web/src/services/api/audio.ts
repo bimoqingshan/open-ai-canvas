@@ -179,7 +179,9 @@ async function downloadAsyncAudio(config: AiConfig, taskId: string, state: Recor
     const resultUrl = asyncAudioResultUrl(state);
     let blob: Blob;
     if (resultUrl.startsWith("data:audio/")) {
-        blob = await (await fetch(resultUrl, { signal: options?.signal })).blob();
+        const response = await fetch(resultUrl, { signal: options?.signal });
+        if (!response.ok) throw new Error(`音频数据读取失败（HTTP ${response.status}）`);
+        blob = await response.blob();
     } else if (/^https?:\/\//i.test(resultUrl)) {
         blob = await audioTransport(config).getExternalBlob(resultUrl, undefined, options);
     } else {

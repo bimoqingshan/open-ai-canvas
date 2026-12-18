@@ -23,7 +23,7 @@ func (s *Service) runningHubJSON(ctx context.Context, config providerConfig, end
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
+	req, err := http.NewRequestWithContext(withStrictUserRelay(ctx), http.MethodPost, endpoint, bytes.NewReader(encoded))
 	if err != nil {
 		return err
 	}

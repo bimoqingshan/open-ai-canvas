@@ -1,7 +1,5 @@
-import { CanvasWorkspaceAssetPanel } from "./canvas-workspace-asset-panel";
-import { CanvasWorkspaceHistoryPanel } from "./canvas-workspace-history-panel";
 import type { InsertAssetPayload } from "./asset-picker-modal";
-import { useDeferredValue, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useDeferredValue, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Button } from "antd";
 import { PanelLeftClose, PanelLeftOpen, Layers3, Images, ListChecks, History, X } from "lucide-react";
 import { searchCanvasNodes } from "@/lib/canvas/canvas-node-search";
@@ -12,9 +10,12 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 import type { GenerationTask } from "@/services/api/task-center";
 import { useCanvasWorkspaceTasks } from "@/pages/canvas/use-canvas-workspace-tasks";
-import { CanvasWorkspaceNodeListPanel } from "./canvas-workspace-node-list-panel";
-import { CanvasWorkspaceTaskPanel } from "./canvas-workspace-task-panel";
 import "./canvas-workspace-panel.css";
+
+const CanvasWorkspaceAssetPanel = lazy(() => import("./canvas-workspace-asset-panel").then((m) => ({ default: m.CanvasWorkspaceAssetPanel })));
+const CanvasWorkspaceHistoryPanel = lazy(() => import("./canvas-workspace-history-panel").then((m) => ({ default: m.CanvasWorkspaceHistoryPanel })));
+const CanvasWorkspaceNodeListPanel = lazy(() => import("./canvas-workspace-node-list-panel").then((m) => ({ default: m.CanvasWorkspaceNodeListPanel })));
+const CanvasWorkspaceTaskPanel = lazy(() => import("./canvas-workspace-task-panel").then((m) => ({ default: m.CanvasWorkspaceTaskPanel })));
 
 export function CanvasWorkspacePanel({
     heading,
@@ -78,8 +79,16 @@ export function CanvasWorkspacePanel({
             <button className="canvas-workspace-close" type="button" aria-label="关闭工作区" onClick={closePanel}>
                 <X className="size-4" />
             </button>
-            {activeTab === "nodes" && <CanvasWorkspaceNodeListPanel nodes={nodes} config={config} results={results} query={query} deferredQuery={deferredQuery} selectedNodeIds={selectedNodeIds} onQueryChange={setQuery} onFocus={onFocus} />}
-            {activeTab === "assets" && <CanvasWorkspaceAssetPanel onInsert={onInsertAssets} onManage={onAssets} onProjectAssets={onProjectAssets} />}
+            {activeTab === "nodes" && (
+                <Suspense fallback={null}>
+                    <CanvasWorkspaceNodeListPanel nodes={nodes} config={config} results={results} query={query} deferredQuery={deferredQuery} selectedNodeIds={selectedNodeIds} onQueryChange={setQuery} onFocus={onFocus} />
+                </Suspense>
+            )}
+            {activeTab === "assets" && (
+                <Suspense fallback={null}>
+                    <CanvasWorkspaceAssetPanel onInsert={onInsertAssets} onManage={onAssets} onProjectAssets={onProjectAssets} />
+                </Suspense>
+            )}
             {(activeTab === "tasks" || history) && (
                 <>
                     {tasks.error ? (
@@ -89,14 +98,18 @@ export function CanvasWorkspacePanel({
                     ) : tasks.loading ? (
                         <p className="p-4">正在加载任务…</p>
                     ) : history ? (
-                        <CanvasWorkspaceHistoryPanel tasks={tasks.allTasks} refreshing={tasks.refreshing} onRefresh={() => void tasks.refetch()} onCancelTask={onCancelTask} />
+                        <Suspense fallback={null}>
+                            <CanvasWorkspaceHistoryPanel tasks={tasks.allTasks} refreshing={tasks.refreshing} onRefresh={() => void tasks.refetch()} onCancelTask={onCancelTask} />
+                        </Suspense>
                     ) : (
-                        <CanvasWorkspaceTaskPanel
-                            tasks={history ? tasks.allTasks : tasks.tasks.filter((t) => t.status === "queued" || t.status === "running")}
-                            refreshing={tasks.refreshing}
-                            onRefresh={() => void tasks.refetch()}
-                            onCancelTask={onCancelTask}
-                        />
+                        <Suspense fallback={null}>
+                            <CanvasWorkspaceTaskPanel
+                                tasks={history ? tasks.allTasks : tasks.tasks.filter((t) => t.status === "queued" || t.status === "running")}
+                                refreshing={tasks.refreshing}
+                                onRefresh={() => void tasks.refetch()}
+                                onCancelTask={onCancelTask}
+                            />
+                        </Suspense>
                     )}
                 </>
             )}

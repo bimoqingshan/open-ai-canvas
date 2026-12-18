@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -187,6 +188,18 @@ func (r *Repository) ProjectUnitSummaries(projectID string) ([]model.ProjectUnit
 	return units, err
 }
 
+func (r *Repository) ProjectUnitCount(projectID string) (int64, error) {
+	var count int64
+	err := r.db.Model(&model.ProjectUnit{}).Where("project_id = ?", projectID).Count(&count).Error
+	return count, err
+}
+
+func (r *Repository) ProjectUnitIDs(projectID string) ([]string, error) {
+	var ids []string
+	err := r.db.Model(&model.ProjectUnit{}).Where("project_id = ?", projectID).Order("position asc, created_at asc").Pluck("id", &ids).Error
+	return ids, err
+}
+
 func (r *Repository) ProjectAssetCount(projectID string) (int64, error) {
 	var count int64
 	err := r.db.Model(&model.ProjectAssetLink{}).Where("project_id = ?", projectID).Count(&count).Error
@@ -274,12 +287,28 @@ func (r *Repository) ImportProjectUnits(projectID string, units []model.ProjectU
 func (r *Repository) ReorderProjectUnits(projectID string, unitIDs []string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
-		for position, unitID := range unitIDs {
-			result := tx.Model(&model.ProjectUnit{}).Where("id = ? AND project_id = ?", unitID, projectID).Updates(map[string]any{"position": position, "updated_at": now})
+		const batchSize = 200
+		for start := 0; start < len(unitIDs); start += batchSize {
+			end := min(start+batchSize, len(unitIDs))
+			chunk := unitIDs[start:end]
+			var caseSQL strings.Builder
+			caseArgs := make([]any, 0, len(chunk)*2)
+			caseSQL.WriteString("CASE id")
+			for offset, unitID := range chunk {
+				caseSQL.WriteString(" WHEN ? THEN ?")
+				caseArgs = append(caseArgs, unitID, start+offset)
+			}
+			caseSQL.WriteString(" END")
+			result := tx.Model(&model.ProjectUnit{}).
+				Where("project_id = ? AND id IN ?", projectID, chunk).
+				Updates(map[string]any{
+					"position":   gorm.Expr(caseSQL.String(), caseArgs...),
+					"updated_at": now,
+				})
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected != 1 {
+			if result.RowsAffected != int64(len(chunk)) {
 				return gorm.ErrRecordNotFound
 			}
 		}

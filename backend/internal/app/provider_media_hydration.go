@@ -18,6 +18,8 @@ import (
 	"yingce/backend/internal/model"
 )
 
+const maxInlineBase64ReferenceBytes int64 = 32 << 20
+
 func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationInput, policy providerMediaHydrationPolicy) error {
 	return s.hydrateGenerationMediaContext(context.Background(), userID, input, policy)
 }
@@ -177,25 +179,30 @@ func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string
 	if !policy.imageOnly && !policy.forceBase64 && strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {
 		return nil
 	}
+	runtimePolicy, err := s.RuntimePolicy()
+	if err != nil {
+		return err
+	}
+	resourceLimit := megabytes(runtimePolicy.Resource.ResourceUploadMB)
+	if policy.imageOnly {
+		// 看图的模型上限在压缩之后才核：读取口径只受解码内存硬顶约束，
+		// 否则超过模型上限的原图会在读完之前就被截断，压缩根本没机会执行。
+		resourceLimit = min(resourceLimit, textModelImageCompressionMaxInput)
+	} else {
+		resourceLimit = min(resourceLimit, maxInlineBase64ReferenceBytes)
+		if policy.maxBytes > 0 {
+			resourceLimit = min(resourceLimit, policy.maxBytes)
+		}
+	}
+	if resource.Size > resourceLimit {
+		return fmt.Errorf("任务参考资源超过读取上限 %d 字节", resourceLimit)
+	}
 	stream, err := s.openResourceRangeContext(ctx, resource.UserID, resource, "")
 	if err != nil {
 		return fmt.Errorf("读取任务参考资源失败：%w", err)
 	}
 	body := stream.Body
 	defer body.Close()
-	runtimePolicy, err := s.RuntimePolicy()
-	if err != nil {
-		return err
-	}
-	resourceLimit := megabytes(runtimePolicy.Resource.ResourceUploadMB)
-	if !policy.imageOnly && policy.maxBytes > 0 {
-		resourceLimit = min(resourceLimit, policy.maxBytes)
-	}
-	if policy.imageOnly {
-		// 看图的模型上限在压缩之后才核：读取口径只受解码内存硬顶约束，
-		// 否则超过模型上限的原图会在读完之前就被截断，压缩根本没机会执行。
-		resourceLimit = min(resourceLimit, textModelImageCompressionMaxInput)
-	}
 	data, err := io.ReadAll(io.LimitReader(body, resourceLimit+1))
 	if err != nil {
 		return err

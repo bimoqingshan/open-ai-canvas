@@ -175,3 +175,74 @@ func TestBillingAutoRefundCancelledScanDoesNotAdvance(t *testing.T) {
 		t.Fatalf("cancelled scan refunded=%d cursor=%+v", got, svc.billingAutoRefund.cursor)
 	}
 }
+
+func TestBillingAutoRefundPreservesCursorProgressWhenCancelledMidBatch(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(&model.SystemSetting{}, &model.Task{}, &model.BillingOrder{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.New(db)
+	svc := &Service{repo: repo}
+	if err := db.Create(&model.SystemSetting{Key: billingAutoRefundSettingKey, ValueJSON: `{"enabled":true}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: "user-1", ReservedMicrocredits: 300}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	for i := 0; i < 3; i++ {
+		if err := db.Create(&model.Task{
+			ID:             fmt.Sprintf("task-%d", i),
+			UserID:         "user-1",
+			Status:         model.TaskStatusFailed,
+			BillingOrderID: fmt.Sprintf("order-%d", i),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&model.BillingOrder{
+			ID:                 fmt.Sprintf("order-%d", i),
+			UserID:             "user-1",
+			TaskID:             fmt.Sprintf("task-%d", i),
+			IdempotencyKey:     fmt.Sprintf("idem-%d", i),
+			Capability:         "image",
+			Status:             model.BillingStatusReserved,
+			AmountMicrocredits: 100,
+			CreatedAt:          now.Add(-time.Hour - time.Duration(i)*time.Minute),
+			UpdatedAt:          now.Add(-time.Hour - time.Duration(i)*time.Minute),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Cancel parent context when the second order begins processing so the first order's refund & cursor commit cleanly.
+	ctx, cancel := context.WithCancel(t.Context())
+	var order0Refunded bool
+	updateHook := "mark_first_order_refunded"
+	if err := db.Callback().Update().After("gorm:update").Register(updateHook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "billing_orders" && tx.RowsAffected > 0 {
+			order0Refunded = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(updateHook) })
+
+	queryHook := "cancel_on_second_order"
+	if err := db.Callback().Query().Before("gorm:query").Register(queryHook, func(tx *gorm.DB) {
+		if order0Refunded && tx.Statement.Table == "billing_orders" {
+			cancel()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(queryHook) })
+
+	refunded := svc.autoRefundReviewBilling(ctx)
+	if refunded != 1 {
+		t.Fatalf("refunded = %d, want 1", refunded)
+	}
+	if svc.billingAutoRefund.cursor == nil || svc.billingAutoRefund.cursor.ID != "order-0" {
+		t.Fatalf("expected cursor to advance to order-0 and persist on mid-batch cancel, got %+v", svc.billingAutoRefund.cursor)
+	}
+}

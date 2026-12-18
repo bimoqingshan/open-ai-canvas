@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { CloudOutlined } from "@ant-design/icons";
-import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { Cloud, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useSyncProgressStore } from "@/stores/use-sync-progress-store";
 import "./canvas-sync-status.css";
 
@@ -34,7 +33,7 @@ export function CanvasSyncStatus({ projectId, onFocusNode }: { projectId: string
     const label = saving ? progress?.message || t("canvasPage.syncStatus.syncing") : progress?.phase === "done" ? t("canvasPage.syncStatus.synced") : t("canvasPage.syncStatus.notSynced");
     return (
         <span className={`canvas-sync-status-trigger canvas-sync-status-trigger--${tone} inline-flex size-8 shrink-0 items-center justify-center rounded-full`} role="status" aria-label={label} title={label}>
-            {saving ? <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" /> : <CloudOutlined className="size-5" />}
+            {saving ? <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" /> : <Cloud className="size-4" />}
         </span>
     );
 }

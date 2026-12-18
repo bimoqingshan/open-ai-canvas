@@ -226,3 +226,43 @@ func TestEnsureChatCompletionStreamUsageRequest(t *testing.T) {
 		t.Fatalf("stream_options = %#v", options)
 	}
 }
+
+func TestSSEAuditCollectorRetainsUsageBeyondFourMiB(t *testing.T) {
+	fillerText := strings.Repeat("token ", 64)
+	chunkFrame := `data: {"id":"chatcmpl-big","choices":[{"delta":{"content":"` + fillerText + ` usage mention"}}]}` + "\n\n"
+	repeatCount := (5 << 20) / len(chunkFrame)
+
+	t.Run("openai chat stream over 5MB", func(t *testing.T) {
+		collector := NewSSEAuditCollector()
+		for range repeatCount {
+			collector.Feed([]byte(chunkFrame))
+		}
+		collector.Feed([]byte(`data: {"id":"chatcmpl-big","choices":[],"usage":{"prompt_tokens":123,"completion_tokens":456}}` + "\n\ndata: [DONE]\n\n"))
+
+		audit := collector.AuditBody()
+		if len(audit) >= maxProviderPayloadDecodeBytes {
+			t.Fatalf("audit body len = %d, want compact < %d", len(audit), maxProviderPayloadDecodeBytes)
+		}
+		log := &model.ApiCallLog{Capability: "text", Path: "/v1/chat/completions"}
+		(&Service{}).EnrichAPICallLog(log, audit)
+		if !log.UsageAvailable || log.InputTokens != 123 || log.OutputTokens != 456 || log.ProviderRequestID != "chatcmpl-big" {
+			t.Fatalf("EnrichAPICallLog() = %#v", log)
+		}
+	})
+
+	t.Run("anthropic stream over 5MB", func(t *testing.T) {
+		collector := NewSSEAuditCollector()
+		collector.Feed([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-big\",\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":50,\"output_tokens\":1}}}\n\n"))
+		anthropicDelta := `event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"` + fillerText + `"}}` + "\n\n"
+		for range (5 << 20) / len(anthropicDelta) {
+			collector.Feed([]byte(anthropicDelta))
+		}
+		collector.Feed([]byte("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":77}}\n\n"))
+
+		log := &model.ApiCallLog{Capability: "text", Path: "/v1/messages"}
+		(&Service{}).EnrichAPICallLog(log, collector.AuditBody())
+		if !log.UsageAvailable || log.InputTokens != 350 || log.OutputTokens != 77 || log.CachedTokens != 50 || log.CacheWriteTokens != 200 {
+			t.Fatalf("EnrichAPICallLog() = %#v", log)
+		}
+	})
+}

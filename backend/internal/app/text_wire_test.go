@@ -124,7 +124,7 @@ func TestDeclarativeTextThinkingFollowsDeclaredWire(t *testing.T) {
 }
 
 func TestDeclarativeAgentWireFollowsDeclaredAgentPath(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	var body map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body = nil

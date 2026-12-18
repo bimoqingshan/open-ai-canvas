@@ -356,6 +356,49 @@ describe("创作控制器恢复", () => {
             h.controller.dispose();
         }
     });
+    test("暂停后不会在后台自动重抢租约，主动恢复接管后恢复心跳", async () => {
+        let claims = 0;
+        let heartbeats = 0;
+        const h = harness(initialCreativeState(), "idle");
+        const controller = new CreativeAgentController({
+            config: () => ({ ...defaultConfig }),
+            canvas: () => undefined,
+            onChange: () => {},
+            onOpenCanvas: () => {},
+            heartbeatIntervalMs: 20,
+            api: {
+                ...creationRuns,
+                get: async () => ({ run: { id: "run", userId: "u", status: "paused", executionEpoch: 1, executionOwner: "", leaseExpiresAt: "", revision: 1, state: initialCreativeState() as unknown as Record<string, unknown> } as never, submissions: [], messages: [] }),
+                claim: async () => {
+                    claims++;
+                    return { id: "run", userId: "u", status: "paused", executionEpoch: claims, executionOwner: "me", leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), revision: 1 } as never;
+                },
+                heartbeat: async () => {
+                    heartbeats++;
+                    return { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() } as never;
+                },
+                save: async (_id, input) => ({ id: "run", userId: "u", status: input.status || "paused", executionEpoch: claims, executionOwner: "me", revision: (input.revision || 1) + 1 } as never),
+                release: async () => ({} as never),
+            },
+        });
+        try {
+            await controller.load("run");
+            expect(claims).toBe(1);
+            await controller.pause();
+            const claimsAfterPause = claims;
+            const heartbeatsAfterPause = heartbeats;
+            await new Promise((resolve) => setTimeout(resolve, 75));
+            expect(claims).toBe(claimsAfterPause);
+            expect(heartbeats).toBe(heartbeatsAfterPause);
+            await controller.takeControl();
+            expect(claims).toBe(claimsAfterPause + 1);
+            await new Promise((resolve) => setTimeout(resolve, 35));
+            expect(heartbeats).toBeGreaterThan(heartbeatsAfterPause);
+        } finally {
+            controller.dispose();
+            h.controller.dispose();
+        }
+    });
 });
 
 test("普通用户保留已选技能，读取正文后交给规划任务", async () => {

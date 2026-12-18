@@ -291,7 +291,12 @@ func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, 
 			proxyURL = ch.ProxyURL
 		}
 	}
-	if _, err = ValidateOutboundURLWithProxy(url, proxyURL); err != nil {
+	strictUserRelay := strictUserRelayFromContext(ctx) || (strings.TrimSpace(config.ChannelID) == "" && strings.TrimSpace(proxyURL) == "")
+	if strictUserRelay && strings.TrimSpace(proxyURL) == "" {
+		if _, err = ValidateUserMediaURL(url); err != nil {
+			return "", "", err
+		}
+	} else if _, err = ValidateOutboundURLWithProxy(url, proxyURL); err != nil {
 		return "", "", err
 	}
 	if sameProviderOrigin(config.BaseURL, url) {
@@ -300,7 +305,7 @@ func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, 
 	}
 	ApplyDefaultOutboundHeaders(req)
 	// 客户端总时限与上下文一致；真正决定何时放弃的是停滞看门狗。
-	response, err := providerRequestClient(mediaDownloadMaxDuration, proxyURL, "download").Do(req)
+	response, err := providerRequestClient(mediaDownloadMaxDuration, proxyURL, "download", strictUserRelay).Do(req)
 	if err != nil {
 		return "", "", mediaDownloadError(downloadCtx, err)
 	}

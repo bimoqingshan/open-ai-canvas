@@ -28,7 +28,7 @@ func TestArkPrivateAssetUsesRegionalArkControlPlane(t *testing.T) {
 }
 
 func TestCallArkPrivateAssetAPISignsAndUsesAssetContract(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
 			t.Errorf("method = %s, want POST", request.Method)
@@ -72,7 +72,7 @@ func TestCallArkPrivateAssetAPISignsAndUsesAssetContract(t *testing.T) {
 }
 
 func TestCallArkPrivateAssetAPIUsesIDForGetAsset(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		var body map[string]interface{}
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
@@ -222,7 +222,7 @@ func TestShouldRetryArkPrivateAssetBinding(t *testing.T) {
 }
 
 func TestCallArkPrivateAssetAPIPassesThroughUpstreamHTTPErrors(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	allowLoopbackProviderTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)

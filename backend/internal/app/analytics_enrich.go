@@ -225,7 +225,99 @@ func videoCompletionTokens(payload map[string]any, arkProtocol bool) (int64, boo
 	return tokens, true
 }
 
-const maxProviderPayloadDecodeBytes = 4 << 20
+const (
+	maxProviderPayloadDecodeBytes = 4 << 20
+	maxSSEAuditPreviewBytes       = 128 << 10
+	maxSSEAuditFrameBytes         = 256 << 10
+	maxSSEAuditTailFrames         = 16
+)
+
+// SSEAuditCollector 在 SSE 流式传输期间增量提取首帧、尾帧和携带 usage/status/error 的元数据帧，
+// 避免长流在内存里全量堆积或因头部 4 MiB 截断丢失末尾计费用量。
+type SSEAuditCollector struct {
+	decoder        eventstream.Decoder
+	preview        bytes.Buffer
+	firstFrame     string
+	tailMetaFrames []string
+	lastFrame      string
+}
+
+func NewSSEAuditCollector() *SSEAuditCollector {
+	return &SSEAuditCollector{}
+}
+
+func (c *SSEAuditCollector) Feed(chunk []byte) {
+	if c == nil || len(chunk) == 0 {
+		return
+	}
+	if remaining := maxSSEAuditPreviewBytes - c.preview.Len(); remaining > 0 {
+		_, _ = c.preview.Write(chunk[:min(len(chunk), remaining)])
+	}
+	c.decoder.Feed(chunk, func(_, raw string) {
+		frame := strings.TrimSpace(raw)
+		if frame == "" || frame == "[DONE]" || len(frame) > maxSSEAuditFrameBytes {
+			return
+		}
+		if c.firstFrame == "" {
+			c.firstFrame = frame
+		}
+		c.lastFrame = frame
+		if isAuditRelevantSSEData(frame) {
+			c.tailMetaFrames = append(c.tailMetaFrames, frame)
+			if len(c.tailMetaFrames) > maxSSEAuditTailFrames {
+				c.tailMetaFrames = c.tailMetaFrames[len(c.tailMetaFrames)-maxSSEAuditTailFrames:]
+			}
+		}
+	})
+}
+
+func (c *SSEAuditCollector) PreviewBody() []byte {
+	if c == nil {
+		return nil
+	}
+	return c.preview.Bytes()
+}
+
+func (c *SSEAuditCollector) AuditBody() []byte {
+	if c == nil {
+		return nil
+	}
+	var out bytes.Buffer
+	seen := make(map[string]struct{}, maxSSEAuditTailFrames+2)
+	writeFrame := func(frame string) {
+		if frame == "" {
+			return
+		}
+		if _, ok := seen[frame]; ok {
+			return
+		}
+		seen[frame] = struct{}{}
+		out.WriteString("data: ")
+		out.WriteString(frame)
+		out.WriteString("\n\n")
+	}
+	writeFrame(c.firstFrame)
+	for _, frame := range c.tailMetaFrames {
+		writeFrame(frame)
+	}
+	writeFrame(c.lastFrame)
+	if out.Len() == 0 {
+		return c.preview.Bytes()
+	}
+	return out.Bytes()
+}
+
+func isAuditRelevantSSEData(data string) bool {
+	return strings.Contains(data, `"usage"`) ||
+		strings.Contains(data, `"usageMetadata"`) ||
+		strings.Contains(data, `"message_start"`) ||
+		strings.Contains(data, `"message_delta"`) ||
+		strings.Contains(data, `"response.completed"`) ||
+		strings.Contains(data, `"response.failed"`) ||
+		strings.Contains(data, `"error"`) ||
+		strings.Contains(data, `"failed"`) ||
+		strings.Contains(data, `"status"`)
+}
 
 func looksLikeBinaryMediaPayload(data []byte) bool {
 	if len(data) == 0 {
@@ -246,14 +338,28 @@ func providerResponsePayloads(responseBody []byte) []map[string]any {
 		return []map[string]any{payload}
 	}
 
-	// 流式文本的用量只出现在最后一个 SSE data 事件中，不能把整段响应当作 JSON。
-	result := make([]map[string]any, 0)
+	// 收集 SSE data 帧后只对元信息相关帧做 JSON 解码，避免长文本流中上千个 delta 帧触发大量 map 分配。
+	rawFrames := make([]string, 0, 32)
 	var decoder eventstream.Decoder
 	decoder.Feed(responseBody, func(_, raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" && trimmed != "[DONE]" {
+			rawFrames = append(rawFrames, trimmed)
+		}
+	})
+	if len(rawFrames) == 0 {
+		return nil
+	}
+	result := make([]map[string]any, 0, min(len(rawFrames), 32))
+	decodeAll := len(rawFrames) <= 32
+	for idx, raw := range rawFrames {
+		if !decodeAll && idx != 0 && idx != len(rawFrames)-1 && !isAuditRelevantSSEData(raw) {
+			continue
+		}
 		if event, ok := decodeProviderResponsePayload([]byte(raw)); ok {
 			result = append(result, event)
 		}
-	})
+	}
 	return result
 }
 

@@ -26,23 +26,40 @@ type UploadState = { resource: RemoteResource | null; name: string; preview: str
 
 const emptyUpload: UploadState = { resource: null, name: "", preview: "", progress: 0, uploading: false };
 
-function videoDuration(file: File) {
+function videoDuration(file: File, signal?: AbortSignal) {
     return new Promise<number>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+        }
         const video = document.createElement("video");
         const objectUrl = URL.createObjectURL(file);
+        let settled = false;
         const cleanup = () => {
+            signal?.removeEventListener("abort", onAbort);
             URL.revokeObjectURL(objectUrl);
             video.removeAttribute("src");
             video.load();
         };
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new DOMException("Aborted", "AbortError"));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
         video.preload = "metadata";
         video.onloadedmetadata = () => {
+            if (settled) return;
+            settled = true;
             const duration = video.duration;
             cleanup();
             if (!Number.isFinite(duration) || duration <= 0) reject(new Error("无法读取视频时长"));
             else resolve(Math.floor(duration * 1000));
         };
         video.onerror = () => {
+            if (settled) return;
+            settled = true;
             cleanup();
             reject(new Error("视频无法读取，请更换文件"));
         };
@@ -78,9 +95,23 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
     projectOptionsRef.current = projectOptions;
     const uploadControllersRef = useRef<{ video: AbortController | null; image: AbortController | null }>({ video: null, image: null });
     const uploadSeqRef = useRef({ video: 0, image: 0 });
+    const previewUrlsRef = useRef<{ video: string; image: string }>({ video: "", image: "" });
     const prevOpenRef = useRef(false);
     const submittingRef = useRef(false);
     const mountedRef = useRef(true);
+
+    const replacePreviewUrl = (kind: "video" | "image", nextUrl: string) => {
+        const prevUrl = previewUrlsRef.current[kind];
+        if (prevUrl && prevUrl !== nextUrl) {
+            URL.revokeObjectURL(prevUrl);
+        }
+        previewUrlsRef.current[kind] = nextUrl;
+    };
+
+    const revokeAllPreviewUrls = () => {
+        replacePreviewUrl("video", "");
+        replacePreviewUrl("image", "");
+    };
 
     useEffect(() => {
         mountedRef.current = true;
@@ -104,6 +135,11 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         if (!open) {
             prevOpenRef.current = false;
             abortAllUploads();
+            uploadSeqRef.current.video += 1;
+            uploadSeqRef.current.image += 1;
+            revokeAllPreviewUrls();
+            setVideo(emptyUpload);
+            setCover(emptyUpload);
             return;
         }
         if (prevOpenRef.current) return;
@@ -120,6 +156,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         setTrackId(undefined);
         setPublicCanvas(false);
         setTermsAccepted(false);
+        revokeAllPreviewUrls();
         setVideo(emptyUpload);
         setCover(emptyUpload);
         setMyWorks(null);
@@ -150,20 +187,12 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         };
     }, [message, open]);
 
-    useEffect(() => () => abortAllUploads(), []);
-
     useEffect(
         () => () => {
-            if (video.preview) URL.revokeObjectURL(video.preview);
+            abortAllUploads();
+            revokeAllPreviewUrls();
         },
-        [video.preview],
-    );
-
-    useEffect(
-        () => () => {
-            if (cover.preview) URL.revokeObjectURL(cover.preview);
-        },
-        [cover.preview],
+        [],
     );
 
     const upload = async (file: File, kind: "video" | "image") => {
@@ -186,10 +215,15 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
         const seq = ++uploadSeqRef.current[kind];
         const setState = kind === "video" ? setVideo : setCover;
         const localPreview = URL.createObjectURL(file);
+        replacePreviewUrl(kind, localPreview);
         setState({ resource: null, name: file.name, preview: localPreview, progress: 0, uploading: true });
         try {
-            const durationMs = kind === "video" ? await videoDuration(file) : undefined;
-            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq) return;
+            const durationMs = kind === "video" ? await videoDuration(file, controller.signal) : undefined;
+            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq || !mountedRef.current) {
+                if (previewUrlsRef.current[kind] === localPreview) replacePreviewUrl(kind, "");
+                else URL.revokeObjectURL(localPreview);
+                return;
+            }
             if (kind === "video" && (durationMs ?? 0) < 30_000) throw new Error("视频时长不能少于 30 秒");
             const resource = await uploadResourceFile(
                 file,
@@ -201,18 +235,22 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                     ...(kind === "video" ? { purpose: "community_work_video" as const, canvasProjectId: boundProjectId } : {}),
                 },
                 (uploaded, total) => {
-                    if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq) return;
+                    if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq || !mountedRef.current) return;
                     setState((current) => ({ ...current, progress: total ? Math.round((uploaded / total) * 100) : 0 }));
                 },
             );
-            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq) return;
-            setState({ resource, name: file.name, preview: localPreview, progress: 100, uploading: false });
-        } catch (error) {
-            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq || (error instanceof DOMException && error.name === "AbortError")) {
-                URL.revokeObjectURL(localPreview);
+            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq || !mountedRef.current) {
+                if (previewUrlsRef.current[kind] === localPreview) replacePreviewUrl(kind, "");
+                else URL.revokeObjectURL(localPreview);
                 return;
             }
-            URL.revokeObjectURL(localPreview);
+            setState({ resource, name: file.name, preview: localPreview, progress: 100, uploading: false });
+        } catch (error) {
+            if (previewUrlsRef.current[kind] === localPreview) replacePreviewUrl(kind, "");
+            else URL.revokeObjectURL(localPreview);
+            if (controller.signal.aborted || uploadSeqRef.current[kind] !== seq || !mountedRef.current || (error instanceof DOMException && error.name === "AbortError")) {
+                return;
+            }
             setState(emptyUpload);
             message.error(error instanceof Error ? error.message : "文件上传失败");
         } finally {

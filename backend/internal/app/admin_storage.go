@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,7 +103,24 @@ func (s *Service) AdminResourcePageContext(ctx context.Context, actor *model.Use
 	return &AdminResourcePage{Items: items, Total: total, Page: page, Limit: limit}, nil
 }
 
-const adminStorageStatsCacheTTL = 30 * time.Second
+const (
+	adminStorageStatsCacheTTL     = 30 * time.Second
+	adminStorageStatsQueryTimeout = 30 * time.Second
+)
+
+func cloneAdminStorageStats(src *AdminStorageStats) *AdminStorageStats {
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	dst.ByKind = slices.Clone(src.ByKind)
+	dst.ByProvider = slices.Clone(src.ByProvider)
+	if src.Offload.OldestPending != nil {
+		oldest := *src.Offload.OldestPending
+		dst.Offload.OldestPending = &oldest
+	}
+	return &dst
+}
 
 func (s *Service) AdminStorageStats(actor *model.User) (*AdminStorageStats, error) {
 	return s.AdminStorageStatsContext(context.Background(), actor)
@@ -112,26 +130,57 @@ func (s *Service) AdminStorageStatsContext(ctx context.Context, actor *model.Use
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.adminStorageStatsMu.Lock()
-	defer s.adminStorageStatsMu.Unlock()
 	if s.adminStorageStatsCache != nil && time.Since(s.adminStorageStatsAt) < adminStorageStatsCacheTTL {
-		cached := *s.adminStorageStatsCache
-		return &cached, nil
+		cached := cloneAdminStorageStats(s.adminStorageStatsCache)
+		s.adminStorageStatsMu.Unlock()
+		return cached, nil
 	}
-	repo := s.repo.WithContext(ctx)
-	summary, byKind, byProvider, err := repo.ResourceStorageBreakdown()
-	if err != nil {
-		return nil, err
+	s.adminStorageStatsMu.Unlock()
+
+	ch := s.adminStorageStatsGroup.DoChan("admin_storage_stats", func() (any, error) {
+		s.adminStorageStatsMu.Lock()
+		if s.adminStorageStatsCache != nil && time.Since(s.adminStorageStatsAt) < adminStorageStatsCacheTTL {
+			cached := cloneAdminStorageStats(s.adminStorageStatsCache)
+			s.adminStorageStatsMu.Unlock()
+			return cached, nil
+		}
+		s.adminStorageStatsMu.Unlock()
+
+		queryCtx, cancel := context.WithTimeout(context.Background(), adminStorageStatsQueryTimeout)
+		defer cancel()
+		repo := s.repo.WithContext(queryCtx)
+		summary, byKind, byProvider, err := repo.ResourceStorageBreakdown()
+		if err != nil {
+			return nil, err
+		}
+		offload, err := repo.ResourceOffloadSummary()
+		if err != nil {
+			return nil, err
+		}
+		stats := &AdminStorageStats{ResourceStorageSummary: summary, ByKind: byKind, ByProvider: byProvider, Offload: offload}
+		s.adminStorageStatsMu.Lock()
+		s.adminStorageStatsCache = cloneAdminStorageStats(stats)
+		s.adminStorageStatsAt = time.Now()
+		s.adminStorageStatsMu.Unlock()
+		return stats, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return cloneAdminStorageStats(res.Val.(*AdminStorageStats)), nil
 	}
-	offload, err := repo.ResourceOffloadSummary()
-	if err != nil {
-		return nil, err
-	}
-	stats := &AdminStorageStats{ResourceStorageSummary: summary, ByKind: byKind, ByProvider: byProvider, Offload: offload}
-	copyStats := *stats
-	s.adminStorageStatsCache = &copyStats
-	s.adminStorageStatsAt = time.Now()
-	return stats, nil
 }
 
 func (s *Service) OpenResourceRangeAsAdmin(actor *model.User, id string, rangeHeader string) (*ResourceStream, error) {

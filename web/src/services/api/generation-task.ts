@@ -209,6 +209,22 @@ export async function runBackendGenerationTaskBatch(options: BackendGenerationTa
                   }
                 : {}),
             metadata: { ...options.metadata, batchIndex, batchCount: count },
+            onTaskUpdate: options.onTaskUpdate
+                ? (task) => {
+                      const normalizedTask: GenerationTask =
+                          typeof task.clientContext?.batchIndex === "number" && typeof task.clientContext?.batchCount === "number"
+                              ? task
+                              : {
+                                    ...task,
+                                    clientContext: {
+                                        ...task.clientContext,
+                                        batchIndex: typeof task.clientContext?.batchIndex === "number" ? task.clientContext.batchIndex : batchIndex,
+                                        batchCount: typeof task.clientContext?.batchCount === "number" ? task.clientContext.batchCount : count,
+                                    },
+                                };
+                      options.onTaskUpdate?.(normalizedTask);
+                  }
+                : undefined,
         };
     });
     const teamBatchOptions = count > 1 && dependencies.createTask === createGenerationTask ? await confirmTeamGenerationTaskBatch(backendGenerationTaskInput(batchItems[0], prepared), count, options.signal) : undefined;
@@ -395,11 +411,13 @@ async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAud
     if (media.storageKey) blob = await getMediaBlob(media.storageKey);
     if (!blob && (url.startsWith("blob:") || url.startsWith("data:"))) blob = await fetchLocalMediaBlob(url, signal);
     if (!blob) throw new Error("参考媒体尚未保存，请重新上传后再生成");
+    throwIfAborted(signal);
     try {
         const kind: "video" | "audio" | "file" = blob.type.startsWith("video/") ? "video" : blob.type.startsWith("audio/") ? "audio" : "file";
-        const resource = await uploadResourceFile(blob, kind, { fileName: media.name, width: "width" in media ? media.width : undefined, height: "height" in media ? media.height : undefined, durationMs: media.durationMs });
+        const resource = await uploadResourceFile(blob, kind, { fileName: media.name, width: "width" in media ? media.width : undefined, height: "height" in media ? media.height : undefined, durationMs: media.durationMs, signal });
         return backendMediaReference(media, { storageKey: resourceStorageKey(resource.id), type: resource.mimeType || media.type || blob.type });
     } catch (error) {
+        if (isGenerationTaskCancelled(error, signal)) throw error;
         throw new Error(error instanceof Error ? `参考媒体上传失败：${error.message}` : "参考媒体上传失败");
     }
 }
@@ -411,10 +429,12 @@ async function prepareBackendImageReference(image: ReferenceImage, preferArkAsse
     if (/^https?:\/\//i.test(sourceUrl)) return backendImageReference(image, { url: sourceUrl });
     const blob = image.storageKey ? await getImageBlob(image.storageKey) : sourceUrl ? await fetchLocalMediaBlob(sourceUrl, signal) : null;
     if (!blob) throw new Error("参考图片尚未保存，请重新上传后再生成");
+    throwIfAborted(signal);
     try {
-        const resource = await uploadResourceFile(blob, "image", { fileName: image.name });
+        const resource = await uploadResourceFile(blob, "image", { fileName: image.name, signal });
         return backendImageReference(image, { storageKey: resourceStorageKey(resource.id), type: resource.mimeType || image.type || blob.type });
     } catch (error) {
+        if (isGenerationTaskCancelled(error, signal)) throw error;
         throw new Error(error instanceof Error ? `参考图片上传失败：${error.message}` : "参考图片上传失败");
     }
 }

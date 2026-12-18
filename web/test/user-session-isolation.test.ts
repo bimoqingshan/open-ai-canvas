@@ -5,6 +5,7 @@ import { assertCurrentUserSession, captureUserSession, getActiveUserScope, isUse
 import { apiClient, http } from "../src/services/api/request";
 import { getAuthSession, invalidateAuthSessionCache } from "../src/services/api/auth";
 import { subscribeAgentEvents } from "../src/services/api/agent";
+import { useUserStore } from "../src/stores/use-user-store";
 
 const scopeKey = "yingce:active-user-scope";
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -210,5 +211,64 @@ describe("account identity across browser tabs", () => {
         expect(cancelled).toBe(true);
         expect(calls).toBe(1);
         expect(received).toEqual([]);
+    });
+
+    test("401 revalidation preserves session on non-zero /auth/session envelope, logs out on null user, and switches on different user", async () => {
+        const originalAdapter = apiClient.defaults.adapter;
+        const make401 = (config: AxiosRequestConfig) =>
+            Object.assign(new Error("Unauthorized"), {
+                isAxiosError: true,
+                config,
+                response: { config, status: 401, statusText: "Unauthorized", data: { code: 40100, data: null, msg: "unauthorized" }, headers: {} },
+            });
+
+        try {
+            // Case 1: /auth/session returns HTTP 200 with non-zero business code -> must NOT log out.
+            useUserStore.setState({ hydrated: true, user: { id: "user-a", username: "a", displayName: "A", role: "user", status: "active" } });
+            apiClient.defaults.adapter = async (config) => {
+                if (config.url === "/auth/session") {
+                    return { config, data: { code: 50000, data: null, msg: "db error" }, status: 200, statusText: "OK", headers: {} };
+                }
+                throw make401(config);
+            };
+            await expect(http.get("/projects")).rejects.toMatchObject({ status: 401 });
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            expect(useUserStore.getState().user?.id).toBe("user-a");
+
+            // Case 2: /auth/session returns HTTP 200 with { code: 0, data: { user: { id: "user-b" } } } -> reconciles to user-b.
+            apiClient.defaults.adapter = async (config) => {
+                if (config.url === "/auth/session") {
+                    return {
+                        config,
+                        data: { code: 0, data: { user: { id: "user-b", username: "b", displayName: "B", role: "user", status: "active" } }, msg: "ok" },
+                        status: 200,
+                        statusText: "OK",
+                        headers: {},
+                    };
+                }
+                if (config.url === "/projects") throw make401(config);
+                return { config, data: { code: 0, data: [], msg: "ok" }, status: 200, statusText: "OK", headers: {} };
+            };
+            await expect(http.get("/projects")).rejects.toMatchObject({ status: 401 });
+            for (let i = 0; i < 40 && useUserStore.getState().user?.id !== "user-b"; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            expect(useUserStore.getState().user?.id).toBe("user-b");
+
+            // Case 3: /auth/session returns HTTP 200 with { code: 0, data: { user: null } } -> logs out.
+            apiClient.defaults.adapter = async (config) => {
+                if (config.url === "/auth/session") {
+                    return { config, data: { code: 0, data: { user: null }, msg: "ok" }, status: 200, statusText: "OK", headers: {} };
+                }
+                throw make401(config);
+            };
+            await expect(http.get("/projects")).rejects.toMatchObject({ status: 401 });
+            for (let i = 0; i < 40 && useUserStore.getState().user !== null; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            expect(useUserStore.getState().user).toBeNull();
+        } finally {
+            apiClient.defaults.adapter = originalAdapter;
+        }
     });
 });

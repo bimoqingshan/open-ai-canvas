@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"yingce/backend/internal/model"
+	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -101,5 +105,40 @@ func TestSystemProxyBinaryStreamEnforcesResponseLimitWithoutOverflowByte(t *test
 	}
 	if response.Body.Len() > 4 {
 		t.Fatalf("wrote %d bytes (> limit 4): %q", response.Body.Len(), response.Body.String())
+	}
+}
+
+func TestSystemProxyEventStreamCompactsNonImageAuditBodyAndRetainsUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var body bytes.Buffer
+	filler := `data: {"id":"chatcmpl-proxy","choices":[{"delta":{"content":"` + strings.Repeat("x", 512) + `"}}]}
+
+`
+	for body.Len() < 5<<20 {
+		body.WriteString(filler)
+	}
+	body.WriteString(`data: {"id":"chatcmpl-proxy","choices":[],"usage":{"prompt_tokens":321,"completion_tokens":654}}` + "\n\n")
+	body.WriteString("data: [DONE]\n\n")
+
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/ai/system/channel/chat/completions", nil)
+	upstream := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(&body),
+	}
+
+	auditBody, err := streamSystemProxyResponseWithService(context, nil, upstream, 16<<20, false)
+	if err != nil {
+		t.Fatalf("streamSystemProxyResponseWithService() error = %v", err)
+	}
+	if len(auditBody) >= 1<<20 {
+		t.Fatalf("auditBody len = %d, want compact < 1 MiB", len(auditBody))
+	}
+	log := &model.ApiCallLog{Capability: "text", Path: "/v1/chat/completions"}
+	(&service.Service{}).EnrichAPICallLog(log, auditBody)
+	if !log.UsageAvailable || log.InputTokens != 321 || log.OutputTokens != 654 || log.ProviderRequestID != "chatcmpl-proxy" {
+		t.Fatalf("EnrichAPICallLog() = %#v", log)
 	}
 }

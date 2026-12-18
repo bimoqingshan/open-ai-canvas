@@ -147,11 +147,11 @@ func registerCanvasTransferRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit+(1<<20))
+		defer cleanupMultipartForm(c)
 		if err := c.Request.ParseMultipartForm(8 << 20); err != nil {
 			failService(c, service.BadAuthRequest("上传文件无效或超过限制"))
 			return
 		}
-		defer c.Request.MultipartForm.RemoveAll()
 		file, err := c.FormFile("file")
 		if err != nil {
 			failService(c, service.BadAuthRequest("请选择媒体文件"))
