@@ -16,7 +16,7 @@ function AssetPeek({ resource, name, children }: { resource?: string; name: stri
             placement="left"
             content={
                 <figure className="drama-sdx-prefix-preview">
-                    <CachedResourceImage storageKey={`resource:${resource}`} alt={name} eager />
+                    <CachedResourceImage variant="thumbnail" storageKey={`resource:${resource}`} alt={name} eager />
                     <figcaption>{name}</figcaption>
                 </figure>
             }

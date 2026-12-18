@@ -56,6 +56,18 @@ func (s *Service) UserAssetsPage(userID string, page int, pageSize int, filter U
 	if err != nil {
 		return UserAssetPage{}, err
 	}
+	charAssetIDs := make([]string, 0)
+	charVersionIDs := make([]string, 0)
+	for _, asset := range assets {
+		if asset.Kind == "entity" && asset.Category == model.AssetCategoryCharacter && asset.PrimaryVersionID != "" {
+			charAssetIDs = append(charAssetIDs, asset.ID)
+			charVersionIDs = append(charVersionIDs, asset.PrimaryVersionID)
+		}
+	}
+	var charCards map[string]CharacterCardSummary
+	if len(charAssetIDs) > 0 {
+		charCards = s.batchCharacterCards(userID, charAssetIDs, charVersionIDs)
+	}
 	rawAssets := make([]json.RawMessage, 0, len(assets))
 	for _, asset := range assets {
 		payload := clientAssetListPayload(asset)
@@ -63,7 +75,11 @@ func (s *Service) UserAssetsPage(userID string, page int, pageSize int, filter U
 			continue
 		}
 		if asset.Kind == "entity" && asset.Category == model.AssetCategoryCharacter {
-			payload = s.characterAssetListPayload(userID, asset, payload)
+			if card, ok := charCards[asset.PrimaryVersionID]; ok {
+				payload = marshalCharacterAssetListPayload(card, payload)
+			} else {
+				payload = s.characterAssetListPayload(userID, asset, payload)
+			}
 		}
 		rawAssets = append(rawAssets, payload)
 	}
@@ -77,6 +93,66 @@ func (s *Service) UserAssetsPage(userID string, page int, pageSize int, filter U
 	}, nil
 }
 
+func (s *Service) batchCharacterCards(userID string, assetIDs []string, versionIDs []string) map[string]CharacterCardSummary {
+	versions, err := s.repo.AssetVersionsForAssets(assetIDs)
+	if err != nil {
+		return nil
+	}
+	versionByID := make(map[string]model.AssetVersion, len(versions))
+	for _, version := range versions {
+		versionByID[version.ID] = version
+	}
+	reps, err := s.repo.AssetRepresentationsByVersionIDs(versionIDs)
+	if err != nil {
+		return nil
+	}
+	repsByVersion := make(map[string][]model.AssetRepresentation, len(versionIDs))
+	for _, rep := range reps {
+		repsByVersion[rep.AssetVersionID] = append(repsByVersion[rep.AssetVersionID], rep)
+	}
+	bindingsByVersion, err := s.repo.CharacterVoiceBindingsByVersionIDs(versionIDs)
+	if err != nil {
+		return nil
+	}
+	profileIDs := make([]string, 0, len(bindingsByVersion))
+	for _, binding := range bindingsByVersion {
+		if binding.VoiceProfileID != "" {
+			profileIDs = append(profileIDs, binding.VoiceProfileID)
+		}
+	}
+	var profilesByID map[string]model.VoiceProfile
+	if len(profileIDs) > 0 {
+		profilesByID, err = s.repo.VoiceProfilesByIDs(userID, profileIDs)
+		if err != nil {
+			return nil
+		}
+	}
+	cards := make(map[string]CharacterCardSummary, len(versionIDs))
+	for _, versionID := range versionIDs {
+		version, ok := versionByID[versionID]
+		if !ok {
+			continue
+		}
+		var bindingPtr *model.CharacterVoiceBinding
+		if binding, hasBinding := bindingsByVersion[versionID]; hasBinding {
+			bindingCopy := binding
+			bindingPtr = &bindingCopy
+		}
+		var profilePtr *model.VoiceProfile
+		if bindingPtr != nil && bindingPtr.VoiceProfileID != "" {
+			if profile, hasProfile := profilesByID[bindingPtr.VoiceProfileID]; hasProfile {
+				profileCopy := profile
+				profilePtr = &profileCopy
+			}
+		}
+		card, cardErr := buildCharacterCardSummary(&version, repsByVersion[versionID], bindingPtr, profilePtr)
+		if cardErr == nil {
+			cards[versionID] = card
+		}
+	}
+	return cards
+}
+
 // characterAssetListPayload 给素材库里的角色卡补上当前版本的形象与声音。
 // 角色资产的 payload 只存设定，形象/声音在版本表里；不补的话列表卡片和档案只能显示空图标。
 // 只下发 resource: 存储键，展示时由前端换取授权地址，不经后端中转字节。
@@ -85,6 +161,10 @@ func (s *Service) characterAssetListPayload(userID string, asset model.Asset, ra
 	if err != nil {
 		return raw
 	}
+	return marshalCharacterAssetListPayload(card, raw)
+}
+
+func marshalCharacterAssetListPayload(card CharacterCardSummary, raw json.RawMessage) json.RawMessage {
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
 		return raw

@@ -68,8 +68,45 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 	if readErr == nil && len(objectIDs) > 0 {
 		preloadedObjects, objectReadErr = s.repo.ResourceObjectsByIDs(objectIDs)
 	}
+	preloadedResolvedResources := make(map[string]struct{})
+	if readErr == nil {
+		missingSet := make(map[string]struct{}, len(ids))
+		missingIDs := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if byID[id] != nil {
+				continue
+			}
+			if _, seen := missingSet[id]; !seen {
+				missingSet[id] = struct{}{}
+				missingIDs = append(missingIDs, id)
+			}
+		}
+		if len(missingIDs) > 0 {
+			if publishedOfficial, pubErr := s.repo.PublishedOfficialResourceIDs(missingIDs); pubErr == nil {
+				officialIDs := make([]string, 0, len(publishedOfficial))
+				for _, id := range missingIDs {
+					if publishedOfficial[id] {
+						officialIDs = append(officialIDs, id)
+					}
+				}
+				if len(officialIDs) > 0 {
+					if resolvedOfficial, offErr := s.repo.ResolvedResourcesByIDs(officialIDs); offErr == nil {
+						for id, res := range resolvedOfficial {
+							if res != nil {
+								byID[id] = res
+								preloadedResolvedResources[id] = struct{}{}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	resolveObject := func(resource *model.Resource) error {
 		if resource == nil || resource.ObjectID == "" {
+			return nil
+		}
+		if _, alreadyResolved := preloadedResolvedResources[resource.ID]; alreadyResolved {
 			return nil
 		}
 		if _, wasPreloaded := preloadedObjectIDs[resource.ObjectID]; wasPreloaded {

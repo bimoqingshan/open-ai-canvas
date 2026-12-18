@@ -160,6 +160,7 @@ func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLarg
 	api.POST("/auth/profile/avatar", readBodyErr)
 	api.POST("/feedbacks/attachments", readBodyErr)
 	api.POST("/projects/:id/units/import", readBodyErr)
+	api.POST("/creation-runs/:id/canvas-commit", readBodyErr)
 	api.PUT("/assets/:id", readBodyErr)
 	api.POST("/plugins", readBodyErr)
 	api.POST("/plugins/eagle/items", readBodyErr)
@@ -202,6 +203,7 @@ func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLarg
 		{http.MethodPost, "/api/auth/profile/avatar"},
 		{http.MethodPost, "/api/feedbacks/attachments"},
 		{http.MethodPost, "/api/projects/p1/units/import"},
+		{http.MethodPost, "/api/creation-runs/run-1/canvas-commit"},
 		{http.MethodPut, "/api/assets/a1"},
 		{http.MethodPost, "/api/plugins"},
 		{http.MethodPost, "/api/plugins/eagle/items"},

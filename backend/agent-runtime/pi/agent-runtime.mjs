@@ -142,6 +142,12 @@ async function run() {
     }
   }
   const runAbortController = new AbortController();
+  const combineAbortSignals = (...signals) => {
+    const active = signals.filter(Boolean);
+    if (active.length === 0) return undefined;
+    if (active.length === 1) return active[0];
+    return AbortSignal.any(active);
+  };
   let activeSession = null;
   const onTerminationSignal = (signalName) => {
     runAbortController.abort(new Error(`Agent runtime terminated by ${signalName}`));
@@ -243,7 +249,7 @@ async function run() {
             })),
             thinkingLevel: options?.reasoning ?? "off",
             contextUsage: session.getContextUsage(),
-          }, options?.signal);
+          }, combineAbortSignals(runAbortController.signal, options?.signal));
           if (result.pause === true && result.reason === "awaiting_approval") {
             pausedForApproval = true;
             emit("approval_wait", { reason: result.reason });
@@ -327,7 +333,7 @@ async function run() {
         callId: toolCallId,
         name: tool.name,
         arguments: params,
-      }, signal);
+      }, combineAbortSignals(runAbortController.signal, signal));
       if (result.pause) {
         pausedForApproval = true;
         emit("approval_wait", { approvalId: result.approvalId, toolName: tool.name, callId: toolCallId });
@@ -419,7 +425,10 @@ async function run() {
   // 只启用平台声明的工具，不使用 SDK 默认工具
   const platformToolNames = tools.map(t => t.name);
   sessionConfig.tools = platformToolNames;
-  
+
+  if (runAbortController.signal.aborted) {
+    throw runAbortController.signal.reason || new Error("Agent runtime aborted");
+  }
   ({ session } = await createAgentSession(sessionConfig));
   activeSession = session;
   if (runAbortController.signal.aborted) {
@@ -710,6 +719,9 @@ async function run() {
   });
 
   try {
+    if (runAbortController.signal.aborted) {
+      throw runAbortController.signal.reason || new Error("Agent runtime aborted");
+    }
     try {
       await session.prompt(request.prompt);
     } catch (error) {

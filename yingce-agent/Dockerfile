@@ -3,8 +3,8 @@
 FROM node:22.19-alpine
 
 RUN apk add --no-cache ca-certificates wget \
-    && addgroup -S app \
-    && adduser -S app -G app
+    && addgroup -S -g 10001 app \
+    && adduser -S -u 10001 -G app app
 
 WORKDIR /app
 COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json /app/agent-runtime/

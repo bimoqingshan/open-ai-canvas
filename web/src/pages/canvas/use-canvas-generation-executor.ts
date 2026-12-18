@@ -198,6 +198,12 @@ export function useCanvasGenerationExecutor({
                         const contextPrompt = editingTextNode ? buildTextRewritePrompt(sourceTextContent, prompt) : generationPrompt;
                         // 批量快照已在入队时解析过引用；其余路径先补齐提示词引用的素材，再用最新列表解析。
                         const contextAssets = options?.inputSnapshot ? (assets ?? useAssetStore.getState().assets) : await loadPromptMentionedAssets(contextPrompt);
+                        if (preparationController.signal.aborted) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
+                            setRunningNodeId(null);
+                            return;
+                        }
                         const baseContext = resolveCanvasBatchInputContext(options?.inputSnapshot, () => buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, contextPrompt, contextAssets, promptOnly));
                         const requirements = generationModelRequirements(mode, baseContext, sourceNode, generationConfig, true);
                         generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, requirements, false, referenceImageSize);
@@ -205,11 +211,23 @@ export function useCanvasGenerationExecutor({
                         if (compatibilityError) throw new Error(translate("canvasPage.generation.modelIncompatible", { error: compatibilityError }));
                         const referenceLimits = usesWorkflowProvider ? undefined : modelGroupReferenceLimits(effectiveConfig, generationConfig.model, mode, requirements);
                         rawGenerationContext = await hydrateNodeGenerationContext(baseContext, projectId, domainProjectId, mode, mode === "video" && Boolean(referenceLimits?.maxAudios), !promptOnly, referenceLimits, false);
+                        if (preparationController.signal.aborted) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
+                            setRunningNodeId(null);
+                            return;
+                        }
                         const hydratedRequirements = generationModelRequirements(mode, rawGenerationContext, sourceNode, generationConfig);
                         generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, hydratedRequirements, false, referenceImageSize);
                         const hydratedCompatibilityError = usesWorkflowProvider ? "" : modelCompatibilityError(generationConfig, generationConfig.model, hydratedRequirements);
                         if (hydratedCompatibilityError) throw new Error(translate("canvasPage.generation.modelIncompatible", { error: hydratedCompatibilityError }));
                     } catch (error) {
+                        if (preparationController.signal.aborted) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
+                            setRunningNodeId(null);
+                            return;
+                        }
                         const errorDetails = generationErrorMessage(error);
                         message.error(errorDetails);
                         resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
@@ -222,8 +240,20 @@ export function useCanvasGenerationExecutor({
                     try {
                         skillExecution = await skillRuntime.prepare({ profile: "canvas", prompt: rawGenerationContext.prompt, skills: addedSkills });
                     } catch (error) {
+                        if (preparationController.signal.aborted) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
+                            setRunningNodeId(null);
+                            return;
+                        }
                         message.error(error instanceof Error ? error.message : translate("canvasPage.generation.skillContextFailed"));
                         resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
+                        finishGenerationRequest(nodeId, preparationController);
+                        setRunningNodeId(null);
+                        return;
+                    }
+                    if (preparationController.signal.aborted) {
+                        resetUnsubmittedNode();
                         finishGenerationRequest(nodeId, preparationController);
                         setRunningNodeId(null);
                         return;

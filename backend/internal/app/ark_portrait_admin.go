@@ -405,6 +405,8 @@ func (s *Service) AdminCreateArkPortraitAsset(ctx context.Context, actor *model.
 	if err != nil {
 		return nil, err
 	}
+	unlock := s.lockUserStorage("ark-group:" + group.ID)
+	defer unlock()
 	resource, err := s.arkUploadableResource(actor.ID, group, setting, input.ResourceID)
 	if err != nil {
 		return nil, err

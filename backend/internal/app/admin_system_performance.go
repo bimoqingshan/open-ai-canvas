@@ -22,7 +22,11 @@ import (
 
 var systemProcessStartedAt = time.Now()
 
-const systemPerformanceTimeout = 3 * time.Second
+const (
+	systemPerformanceTimeout = 3 * time.Second
+	adminSysPerfCacheTTL     = 10 * time.Second
+	adminRedisScanMaxBatches = 500
+)
 
 type AdminSystemPerformance struct {
 	CollectedAt time.Time                       `json:"collectedAt"`
@@ -154,29 +158,67 @@ var runtimeCacheDefinitions = []runtimeCacheDefinition{
 	{id: "routeHealth", label: "线路临时禁用", pattern: "canvas:logical-route-health:*"},
 }
 
+func (s *Service) invalidateAdminSystemPerformanceCache() {
+	s.adminSysPerfMu.Lock()
+	s.adminSysPerfCache = nil
+	s.adminSysPerfAt = time.Time{}
+	s.adminSysPerfMu.Unlock()
+}
+
 func (s *Service) AdminSystemPerformance(ctx context.Context, actor *model.User) (*AdminSystemPerformance, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, systemPerformanceTimeout)
-	defer cancel()
-
-	hostname, _ := os.Hostname()
-	load, loadAvailable := platformLoadAverage()
-	memory := collectSystemMemory()
-	disk := collectSystemDisk(s.dataDir)
-	databaseStats, databaseErr := s.repo.DatabaseRuntimeStats(ctx)
-	redisStats := s.collectRedisPerformance(ctx)
-	agents := s.collectAgentServices(ctx)
-	status := "healthy"
-	if databaseErr != nil || !databaseStats.Connected || !disk.Available || !disk.Writable || s.ValidateRuntime() != nil || (redisStats.Configured && !redisStats.Connected) || agentServicesDegraded(agents) {
-		status = "degraded"
+	now := time.Now()
+	s.adminSysPerfMu.RLock()
+	cached := s.adminSysPerfCache
+	cachedAt := s.adminSysPerfAt
+	s.adminSysPerfMu.RUnlock()
+	if cached != nil && now.Sub(cachedAt) < adminSysPerfCacheTTL {
+		copyVal := *cached
+		return &copyVal, nil
 	}
-	return &AdminSystemPerformance{
-		CollectedAt: time.Now(), Status: status,
-		Host:   SystemPerformanceHost{Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUCores: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), ProcessID: os.Getpid(), UptimeSeconds: int64(time.Since(systemProcessStartedAt).Seconds()), Goroutines: runtime.NumGoroutine(), ActiveWorkerTasks: s.ActiveWorkerTasks(), LoadAverage: load, LoadAverageAvailable: loadAvailable},
-		Memory: memory, Disk: disk, Database: databaseStats, Redis: redisStats, Agents: agents, Build: buildinfo.Current(),
-	}, nil
+
+	value, err, _ := s.adminSysPerfGroup.Do("perf", func() (any, error) {
+		now := time.Now()
+		s.adminSysPerfMu.RLock()
+		cached := s.adminSysPerfCache
+		cachedAt := s.adminSysPerfAt
+		s.adminSysPerfMu.RUnlock()
+		if cached != nil && now.Sub(cachedAt) < adminSysPerfCacheTTL {
+			return cached, nil
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, systemPerformanceTimeout)
+		defer cancel()
+
+		hostname, _ := os.Hostname()
+		load, loadAvailable := platformLoadAverage()
+		memory := collectSystemMemory()
+		disk := collectSystemDisk(s.dataDir)
+		databaseStats, databaseErr := s.repo.DatabaseRuntimeStats(ctx)
+		redisStats := s.collectRedisPerformance(ctx)
+		agents := s.collectAgentServices(ctx)
+		status := "healthy"
+		if databaseErr != nil || !databaseStats.Connected || !disk.Available || !disk.Writable || s.ValidateRuntime() != nil || (redisStats.Configured && !redisStats.Connected) || agentServicesDegraded(agents) {
+			status = "degraded"
+		}
+		snapshot := &AdminSystemPerformance{
+			CollectedAt: time.Now(), Status: status,
+			Host:   SystemPerformanceHost{Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUCores: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), ProcessID: os.Getpid(), UptimeSeconds: int64(time.Since(systemProcessStartedAt).Seconds()), Goroutines: runtime.NumGoroutine(), ActiveWorkerTasks: s.ActiveWorkerTasks(), LoadAverage: load, LoadAverageAvailable: loadAvailable},
+			Memory: memory, Disk: disk, Database: databaseStats, Redis: redisStats, Agents: agents, Build: buildinfo.Current(),
+		}
+		s.adminSysPerfMu.Lock()
+		s.adminSysPerfCache = snapshot
+		s.adminSysPerfAt = time.Now()
+		s.adminSysPerfMu.Unlock()
+		return snapshot, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	copyVal := *(value.(*AdminSystemPerformance))
+	return &copyVal, nil
 }
 
 type AgentSessionLimitRequest struct {
@@ -201,6 +243,7 @@ func (s *Service) UpdateAgentSessionLimit(ctx context.Context, actor *model.User
 	if err := s.applyAgentSessionLimit(ctx, maxSessions); err != nil {
 		return nil, err
 	}
+	s.invalidateAdminSystemPerformanceCache()
 	agents := s.collectAgentServices(ctx)
 	if len(agents) == 0 {
 		return nil, fmt.Errorf("Agent 服务状态不可用")
@@ -328,9 +371,9 @@ func (s *Service) collectRedisPerformance(ctx context.Context) SystemPerformance
 	}
 	pool := s.coordinator.Redis().PoolStats()
 	result.Pool = SystemPerformanceRedisPool{Hits: pool.Hits, Misses: pool.Misses, Timeouts: pool.Timeouts, TotalConnections: pool.TotalConns, IdleConnections: pool.IdleConns, StaleConnections: pool.StaleConns, PendingRequests: pool.PendingRequests}
+	counts, _ := scanRedisRuntimeCacheCounts(ctx, s.coordinator.Redis())
 	for _, definition := range runtimeCacheDefinitions {
-		count, _ := scanRedisKeyCount(ctx, s.coordinator.Redis(), definition.pattern)
-		result.CacheGroups = append(result.CacheGroups, SystemPerformanceCacheGroup{ID: definition.id, Label: definition.label, Keys: count, Clearable: true})
+		result.CacheGroups = append(result.CacheGroups, SystemPerformanceCacheGroup{ID: definition.id, Label: definition.label, Keys: counts[definition.id], Clearable: true})
 	}
 	return result
 }
@@ -381,6 +424,8 @@ func (s *Service) ClearAdminRuntimeCache(ctx context.Context, actor *model.User,
 	s.routeCatalogRefreshError = nil
 	s.routeCatalogMu.Unlock()
 	s.routeCatalogRefreshMu.Unlock()
+	s.invalidateSystemCatalog()
+	s.invalidateAdminSystemPerformanceCache()
 	if err := s.appendAdminAudit(actor, "system.runtime_cache.clear", "system", "runtime-cache", "清理安全运行时缓存", map[string]any{"deletedKeys": result.DeletedKeys, "memoryEntries": result.MemoryEntries}); err != nil {
 		return nil, err
 	}
@@ -407,20 +452,32 @@ func redisInfoInt(values map[string]string, key string) int64 {
 	return value
 }
 
-func scanRedisKeyCount(ctx context.Context, client *redis.Client, pattern string) (int64, error) {
+func scanRedisRuntimeCacheCounts(ctx context.Context, client *redis.Client) (map[string]int64, error) {
+	counts := make(map[string]int64, len(runtimeCacheDefinitions))
 	var cursor uint64
-	var total int64
-	for {
-		keys, next, err := client.Scan(ctx, cursor, pattern, 200).Result()
+	for batch := 0; batch < adminRedisScanMaxBatches; batch++ {
+		keys, next, err := client.Scan(ctx, cursor, "canvas:*", 200).Result()
 		if err != nil {
-			return total, err
+			return counts, err
 		}
-		total += int64(len(keys))
+		for _, key := range keys {
+			switch {
+			case strings.HasPrefix(key, "canvas:rate:"):
+				counts["rateLimits"]++
+			case strings.HasPrefix(key, "canvas:circuit:failures:"):
+				counts["circuitFailures"]++
+			case strings.HasPrefix(key, "canvas:circuit:open:"):
+				counts["circuitOpen"]++
+			case strings.HasPrefix(key, "canvas:logical-route-health:"):
+				counts["routeHealth"]++
+			}
+		}
 		cursor = next
 		if cursor == 0 {
-			return total, nil
+			return counts, nil
 		}
 	}
+	return counts, nil
 }
 
 func deleteRedisKeysByPattern(ctx context.Context, client *redis.Client, pattern string) (int64, error) {

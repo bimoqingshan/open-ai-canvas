@@ -61,7 +61,7 @@ type Service struct {
 	agentSchedulerCursor     string
 	agentConflictStreak      map[string]int
 	activeStorageTests       map[string]bool
-	characterTaskMu          sync.Mutex
+	characterTaskMu          keyedMutex
 	activeCancels            map[string]context.CancelFunc
 	activeCancelTokens       map[string]uint64
 	activeCancelSeq          uint64
@@ -144,6 +144,13 @@ type Service struct {
 	modelAvailabilityRefreshMu sync.Mutex
 	modelAvailabilityCache     map[publicModelAvailabilityKey]*PublicModelAvailability
 	modelAvailabilityAt        time.Time
+	systemCatalogMu            sync.RWMutex
+	systemCatalogGroup         singleflight.Group
+	systemCatalogCache         *systemModelCatalogSnapshot
+	adminSysPerfMu             sync.RWMutex
+	adminSysPerfGroup          singleflight.Group
+	adminSysPerfCache          *AdminSystemPerformance
+	adminSysPerfAt             time.Time
 	academyConfigMu            sync.RWMutex
 	academyConfigCache         *AcademyConfig
 	academyConfigCachedAt      time.Time

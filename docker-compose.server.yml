@@ -2,6 +2,10 @@ services:
   postgres:
     container_name: open-ai-canvas-postgres
     image: postgres:17-alpine
+    command:
+      - postgres
+      - -c
+      - max_connections=${CANVAS_POSTGRES_MAX_CONNECTIONS:-200}
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-open_ai_canvas}
       POSTGRES_USER: ${POSTGRES_USER:-open_ai_canvas}
@@ -33,13 +37,13 @@ services:
     image: redis:7.4-alpine
     environment:
       CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
-      CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-volatile-ttl}
+      CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}
       CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
     command:
       - sh
       - -c
       - |
-        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-volatile-ttl}"
+        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"
         if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
           set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
         fi
@@ -184,8 +188,8 @@ services:
       CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE: ${CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE:-}
       CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
       YINGCE_AGENT_URL: http://yingce-agent:8081
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置 YINGCE_AGENT_TOKEN}
-      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-backend}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请先配置 YINGCE_AGENT_TOKEN}
+      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-auto}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
       YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}

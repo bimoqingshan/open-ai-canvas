@@ -15,7 +15,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const readySchemaCacheTTL = 30 * time.Second
+const (
+	readySchemaCacheTTL = 30 * time.Second
+	readyRedisCacheTTL  = 3 * time.Second
+)
 
 type systemStatus struct {
 	db              *gorm.DB
@@ -26,6 +29,10 @@ type systemStatus struct {
 	cachedSchema    database.SchemaStatus
 	cachedSchemaAt  time.Time
 	hasCachedSchema bool
+	redisMu         sync.Mutex
+	cachedRedisOK   bool
+	cachedRedisAt   time.Time
+	hasCachedRedis  bool
 }
 
 type systemStatusSnapshot struct {
@@ -40,9 +47,10 @@ type systemStatusSnapshot struct {
 }
 
 type systemStatusChecks struct {
-	Database bool `json:"database"`
-	Runtime  bool `json:"runtime"`
-	Schema   bool `json:"schema"`
+	Database bool  `json:"database"`
+	Runtime  bool  `json:"runtime"`
+	Schema   bool  `json:"schema"`
+	Redis    *bool `json:"redis,omitempty"`
 }
 
 func newSystemStatus(db *gorm.DB, svc *service.Service) *systemStatus {
@@ -68,6 +76,10 @@ func (s *systemStatus) snapshot(ctx context.Context) systemStatusSnapshot {
 	if s.service != nil {
 		snapshot.ActiveWorkerTasks = s.service.ActiveWorkerTasks()
 		snapshot.Checks.Runtime = s.service.ValidateRuntime() == nil
+		if configured, redisOK := s.checkRedisHealth(ctx); configured {
+			okCopy := redisOK
+			snapshot.Checks.Redis = &okCopy
+		}
 	}
 	if s.db != nil {
 		snapshot.Checks.Database = s.db.WithContext(ctx).Exec("SELECT 1").Error == nil
@@ -78,7 +90,8 @@ func (s *systemStatus) snapshot(ctx context.Context) systemStatusSnapshot {
 			}
 		}
 	}
-	snapshot.Ready = snapshot.Started && !snapshot.Draining && snapshot.Checks.Database && snapshot.Checks.Runtime && snapshot.Checks.Schema
+	redisReady := snapshot.Checks.Redis == nil || *snapshot.Checks.Redis
+	snapshot.Ready = snapshot.Started && !snapshot.Draining && snapshot.Checks.Database && snapshot.Checks.Runtime && snapshot.Checks.Schema && redisReady
 	switch {
 	case snapshot.Draining:
 		snapshot.Status = "draining"
@@ -114,6 +127,32 @@ func (s *systemStatus) readSchemaStatus(ctx context.Context) (database.SchemaSta
 		s.schemaMu.Unlock()
 	}
 	return schema, nil
+}
+
+func (s *systemStatus) checkRedisHealth(ctx context.Context) (configured bool, ok bool) {
+	if s.service == nil {
+		return false, true
+	}
+	now := time.Now()
+	s.redisMu.Lock()
+	if s.hasCachedRedis && s.cachedRedisOK && now.Sub(s.cachedRedisAt) < readyRedisCacheTTL {
+		s.redisMu.Unlock()
+		return true, true
+	}
+	s.redisMu.Unlock()
+
+	configured, ok = s.service.RedisHealthCheck(ctx)
+	if !configured {
+		return false, true
+	}
+	if ok {
+		s.redisMu.Lock()
+		s.cachedRedisOK = true
+		s.cachedRedisAt = time.Now()
+		s.hasCachedRedis = true
+		s.redisMu.Unlock()
+	}
+	return true, ok
 }
 
 func registerSystemStatusRoutes(api *gin.RouterGroup, status *systemStatus) {

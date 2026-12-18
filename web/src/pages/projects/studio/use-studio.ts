@@ -21,6 +21,7 @@ export function useDramaSummary(projectId: string) {
             const queuedRewrite = data?.jobCounts.queued && data.episodes.some((episode) => episode.rewriteReviewRequired && (episode.stage === "script" || episode.stage === "prompts"));
             return dramaIsWorking(data) || queuedRewrite ? 3_000 : false;
         },
+        refetchIntervalInBackground: false,
         refetchOnWindowFocus: true,
     });
 }
@@ -44,7 +45,9 @@ export function useDramaEpisode(projectId: string, episode: DramaEpisodeRow | un
         queryFn: ({ signal }) => getDramaEpisode(projectId, episodeId, signal),
         enabled: Boolean(projectId && episodeId),
         placeholderData: (previous) => (previous?.episode.id === episodeId ? previous : undefined),
+        staleTime: 2_000,
         refetchInterval: ({ state: { data } }) => episodePollInterval(data, active),
+        refetchIntervalInBackground: false,
     });
     const progressKey = episode
         ? `${episode.revision}:${episode.updatedAt}:${episode.stage}:${episode.mediaReleased ? 1 : 0}:${episode.stats.segments}:${episode.stats.promptReady}:${episode.stats.videoReady}:${episode.stats.videoGenerated}:${episode.stats.failed}`

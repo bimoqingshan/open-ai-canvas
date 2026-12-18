@@ -53,7 +53,7 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
     const remoteResource = Boolean(resourceId);
     const localImageResource = Boolean(storageKey && storageKey.startsWith("image:"));
     const scope = getActiveUserScope();
-    const identity = `${scope}:${resourceId || storageKey || src}`;
+    const identity = `${scope}:${variant}:${resourceId || storageKey || src}`;
     const targetRef = useRef<HTMLSpanElement>(null);
     const retryControllerRef = useRef<AbortController | null>(null);
     const [nearViewport, setNearViewport] = useState(eager || (!remoteResource && !lazy));

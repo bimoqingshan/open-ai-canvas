@@ -51,12 +51,15 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 	var unlock func()
 	var resources []model.Resource
 	for {
-		lockKeys := make([]string, 0, len(lockedUsers)+2)
-		lockKeys = append(lockKeys, storageLockKeyAnnouncement, storageLockKeyAppearance)
+		lockSpecs := make([]storageLockSpec, 0, len(lockedUsers)+2)
+		lockSpecs = append(lockSpecs,
+			storageLockSpec{key: storageLockKeyAnnouncement, shared: true},
+			storageLockSpec{key: storageLockKeyAppearance, shared: true},
+		)
 		for userID := range lockedUsers {
-			lockKeys = append(lockKeys, storageLockUserKey(userID))
+			lockSpecs = append(lockSpecs, storageLockSpec{key: storageLockUserKey(userID)})
 		}
-		unlock = s.lockStorageKeys(lockKeys...)
+		unlock = s.lockStorageSpecs(lockSpecs...)
 		resources, err = s.repo.AdminResourcesByIDs(resourceIDs)
 		if err != nil {
 			unlock()

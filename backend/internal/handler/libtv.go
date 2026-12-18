@@ -1,14 +1,31 @@
 package handler
 
 import (
+	"crypto/subtle"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+const libTVStateCookie = "yingce-libtv-oauth-state"
+
+func setLibTVStateCookie(c *gin.Context, value string, maxAge int) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     libTVStateCookie,
+		Value:    value,
+		Path:     "/api/admin/settings/libtv/oauth",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   RequestIsHTTPS(c),
+	})
+}
 
 func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/admin/settings/libtv", func(c *gin.Context) {
@@ -80,15 +97,27 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if parsed, parseErr := url.Parse(result.AuthorizeURL); parseErr == nil {
+			if state := strings.TrimSpace(parsed.Query().Get("state")); state != "" {
+				setLibTVStateCookie(c, state, 600)
+			}
+		}
 		ok(c, result)
 	})
 	r.GET("/admin/settings/libtv/oauth/callback", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		c.Header("Referrer-Policy", "no-referrer")
-		if !enforceRateLimit(c, "libtv-oauth-callback:"+c.ClientIP(), 30, time.Minute) {
+		if !enforceServiceRateLimit(c, svc, "libtv-oauth-callback:"+c.ClientIP(), 30, time.Minute) {
 			return
 		}
-		page, status, err := svc.CompleteLibTVOAuthCallback(c.Query("code"), c.Query("state"), c.Query("error"), c.Query("error_description"))
+		state := strings.TrimSpace(c.Query("state"))
+		cookie, cookieErr := c.Request.Cookie(libTVStateCookie)
+		if cookieErr != nil || state == "" || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
+			failService(c, kernel.BadAuthRequest("LibTV 授权状态与当前浏览器不匹配，请重新发起连接"))
+			return
+		}
+		setLibTVStateCookie(c, "", -1)
+		page, status, err := svc.CompleteLibTVOAuthCallback(c.Query("code"), state, c.Query("error"), c.Query("error_description"))
 		if err != nil {
 			failService(c, err)
 			return

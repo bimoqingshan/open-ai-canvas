@@ -96,7 +96,7 @@ export function ReferenceUploader({
                         classNames={{ root: "commerce-reference-preview-popover" }}
                         content={
                             <figure className="commerce-reference-preview">
-                                <CachedResourceImage storageKey={resourceStorageKey(ref.resourceId)} alt={ref.name || "商品参考图预览"} decoding="async" />
+                                <CachedResourceImage variant="thumbnail" storageKey={resourceStorageKey(ref.resourceId)} alt={ref.name || "商品参考图预览"} decoding="async" />
                                 <figcaption>{ref.name || `商品参考图 ${index + 1}`}</figcaption>
                             </figure>
                         }

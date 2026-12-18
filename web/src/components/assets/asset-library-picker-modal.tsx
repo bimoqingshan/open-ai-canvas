@@ -1000,7 +1000,7 @@ function OfficialPickerCard({ item, importing, onImport, projectId }: { item: Of
     return (
         <AssetLibraryCard className="asset-picker-card relative">
             <div className="assets-cover asset-picker-card-media">
-                <CachedResourceImage eager storageKey={item.coverStorageKey} alt={item.title} decoding="async" fallback={<div className="assets-cover-fallback">{item.mediaType === "video" ? <Video /> : <ImageIcon />}</div>} />
+                <CachedResourceImage variant="thumbnail" storageKey={item.coverStorageKey} alt={item.title} decoding="async" fallback={<div className="assets-cover-fallback">{item.mediaType === "video" ? <Video /> : <ImageIcon />}</div>} />
                 <span className="assets-cover-vignette" aria-hidden="true" />
                 <span className="assets-cover-badges">
                     <span className="assets-cover-badge is-kind">官方{item.mediaType === "video" ? "视频" : "图片"}</span>
@@ -1047,14 +1047,14 @@ function PickerCard({ item, categoryLabel, selected, onToggle }: { item: AssetLi
             <button type="button" className="asset-picker-card-action" onClick={onToggle} disabled={disabled} aria-pressed={selected} title={item.disabledReason || item.title}>
                 <span className="asset-picker-card-media" data-state={mediaState}>
                     {item.officialAsset ? (
-                        <CachedResourceImage eager storageKey={item.officialAsset.coverStorageKey} alt={item.title} fallback={fallback} loadingFallback={null} onLoad={markLoaded} onError={markFailed} />
+                        <CachedResourceImage variant="thumbnail" storageKey={item.officialAsset.coverStorageKey} alt={item.title} fallback={fallback} loadingFallback={null} onLoad={markLoaded} onError={markFailed} />
                     ) : item.asset?.kind === "entity" ? (
                         <CharacterAssetCover asset={item.asset} />
                     ) : item.asset?.kind === "audio" && !hasImage ? (
                         <AudioWaveArt seed={item.asset.id} />
                     ) : hasImage ? (
                         <CachedResourceImage
-                            eager
+                            variant="thumbnail"
                             storageKey={item.imageStorageKey}
                             src={item.imageUrl}
                             alt={item.title}
@@ -1112,7 +1112,7 @@ function PickerThumb({ item }: { item: AssetLibraryPickerItem }) {
     const storageKey = item.imageStorageKey || (asset?.kind === "image" ? asset.data.storageKey : asset?.kind === "entity" ? asset.data.coverStorageKey : undefined);
     const fallback = <span className="asset-picker-tray-fallback">{kindIcon(item)}</span>;
     if (!src && !storageKey) return fallback;
-    return <CachedResourceImage storageKey={storageKey} src={src} alt="" loading="lazy" decoding="async" draggable={false} fallback={fallback} loadingFallback={null} />;
+    return <CachedResourceImage variant="thumbnail" storageKey={storageKey} src={src} alt="" loading="lazy" decoding="async" draggable={false} fallback={fallback} loadingFallback={null} />;
 }
 
 function renderPickerFolders(folders: AssetLibraryPickerFolder[], items: AssetLibraryPickerItem[], selectedId: string, onSelect: (folderId: string) => void, parentId = "", depth = 0, visited: ReadonlySet<string> = new Set()): ReactNode {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"log/slog"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 const resourceDeletionLease = 2 * time.Minute
@@ -201,6 +203,10 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 			break
 		}
 		if err := s.cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx, userID, resources, globalProtected); err != nil {
+			if errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+				log.Printf("detached resource cleanup skipped referenced batch for user %s: %v", userID, err)
+				continue
+			}
 			allUsersSucceeded = false
 			log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
 		}

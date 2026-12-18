@@ -496,7 +496,7 @@ func (s *Service) queryFailedVideoTask(ctx context.Context, task *model.Task, cl
 		if err != nil {
 			return nil, err
 		}
-		if order.UserID != task.UserID || order.TaskID != task.ID {
+		if !billingOrderMatchesTaskOwner(task, order) {
 			return nil, BadAuthRequest("任务与计费订单归属不一致")
 		}
 	}

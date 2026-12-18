@@ -640,6 +640,10 @@ export async function createAgentServer(options = {}) {
             await exited;
             throw error;
           }
+          if (childError) {
+            await exited;
+            throw new AdmissionError(502, childError.message);
+          }
           ensureHeadersSent();
         } else {
           const payload = input.body;
@@ -647,6 +651,7 @@ export async function createAgentServer(options = {}) {
           child.stdin.end(payload);
         }
         const result = await exited;
+        if (childError) throw responseHeadersSent ? childError : new AdmissionError(502, childError.message);
         ensureHeadersSent();
         if (stdoutLineBuffer.trim()) {
           const trailing = stdoutLineBuffer.trim();
@@ -671,11 +676,13 @@ export async function createAgentServer(options = {}) {
       if (child) {
         if (onStderrData) child.stderr.off("data", onStderrData);
       }
-      if (child && child.pid && exited && !exitSettled) {
-        child.stdout.resume();
-        child.stderr.resume();
+      if (child?.pid) {
         killProcessGroup("SIGKILL");
-        await exited;
+        if (exited && !exitSettled) {
+          child.stdout.resume();
+          child.stderr.resume();
+          await exited;
+        }
       }
       clearTimeout(killTimer);
       child?.stdin.destroy();

@@ -658,3 +658,44 @@ func TestPurgeUserAssetBlocksSiteWideAnnouncementAndRemainingAssetInTx(t *testin
 		t.Fatalf("expected ErrResourceCleanupStillReferenced for remaining asset in tx, got %v", err)
 	}
 }
+
+func TestDetachedCleanupPreservesCrossAdminAnnouncementImageAndAdvancesCursor(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	past := time.Now().Add(-48 * time.Hour)
+	resAnn := model.Resource{
+		ID: "res-cross-ann", UserID: "admin-b", Provider: "local",
+		ObjectKey: "cross-ann.png", Status: model.ResourceStatusReady,
+		CreatedAt: past, UpdatedAt: past,
+	}
+	ann := model.Announcement{
+		ID: "ann-cross-1", Title: "跨管理员公告", CreatedBy: "admin-a", ImageResourceID: resAnn.ID,
+	}
+	resOrphan := model.Resource{
+		ID: "res-orphan-after-ann", UserID: "user-c", Provider: "local",
+		ObjectKey: "orphan.png", Status: model.ResourceStatusReady,
+		CreatedAt: past.Add(time.Minute), UpdatedAt: past.Add(time.Minute),
+	}
+	for _, rec := range []any{&resAnn, &ann, &resOrphan} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	detached, err := svc.findDetachedCandidates("admin-b", []model.Resource{resAnn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detached) != 0 {
+		t.Fatalf("cross-admin announcement image misclassified as detached: %+v", detached)
+	}
+
+	svc.cleanupDetachedResourcesContext(t.Context())
+
+	var count int64
+	if err := db.Model(&model.Resource{}).Where("id = ?", resAnn.ID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("announcement image deleted or missing: count=%d err=%v", count, err)
+	}
+	if err := db.Model(&model.Resource{}).Where("id = ?", resOrphan.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("orphan resource was not cleaned up: count=%d err=%v", count, err)
+	}
+}

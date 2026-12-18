@@ -473,13 +473,6 @@ func (s *Service) createArkPortraitSession(ctx context.Context, actor *model.Use
 		return nil, err
 	}
 	now := time.Now()
-	recent, err := s.repo.CountRecentArkPortraitSessions(actor.ID, now.Add(-time.Hour))
-	if err != nil {
-		return nil, err
-	}
-	if recent >= maxArkPortraitSessionsPerHour {
-		return nil, RateLimited("真人认证发起过于频繁，请一小时后再试")
-	}
 	var order *model.BillingOrder
 	session := &model.ArkPortraitSession{
 		ID: newID(), UserID: actor.ID, Scope: scope, State: randomToken(), Name: name, Description: description,
@@ -489,32 +482,49 @@ func (s *Service) createArkPortraitSession(ctx context.Context, actor *model.Use
 	if !arkPortraitStatePattern.MatchString(session.State) {
 		return nil, errors.New("生成真人认证凭据失败")
 	}
-	if scope == arkGroupScopeUser {
-		groups, err := s.repo.CountArkPortraitUserGroups(actor.ID, arkGroupKindReal)
+	// 先在每用户互斥锁内完成频控、组数上限检查与会话/冻结落库，防止并发突破 RealGroupLimit。
+	if err := func() error {
+		if scope == arkGroupScopeUser {
+			unlock := s.lockUserStorage(actor.ID)
+			defer unlock()
+		}
+		recent, err := s.repo.CountRecentArkPortraitSessions(actor.ID, now.Add(-time.Hour))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		sessions, err := s.repo.CountActiveArkPortraitUserSessions(actor.ID, now)
-		if err != nil {
-			return nil, err
+		if recent >= maxArkPortraitSessionsPerHour {
+			return RateLimited("真人认证发起过于频繁，请一小时后再试")
 		}
-		if groups+sessions >= int64(setting.RealGroupLimit) {
-			return nil, BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个真人素材组（含认证中的会话）", setting.RealGroupLimit))
+		if scope == arkGroupScopeUser {
+			groups, err := s.repo.CountArkPortraitUserGroups(actor.ID, arkGroupKindReal)
+			if err != nil {
+				return err
+			}
+			sessions, err := s.repo.CountActiveArkPortraitUserSessions(actor.ID, now)
+			if err != nil {
+				return err
+			}
+			if groups+sessions >= int64(setting.RealGroupLimit) {
+				return BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个真人素材组（含认证中的会话）", setting.RealGroupLimit))
+			}
+			price, err := s.arkGroupCharge(setting, arkGroupKindReal)
+			if err != nil {
+				return err
+			}
+			if price > 0 {
+				order = arkGroupBillingOrder(actor.ID, "session:"+session.ID, arkGroupKindReal, price)
+				session.BillingOrderID = order.ID
+			}
 		}
-		price, err := s.arkGroupCharge(setting, arkGroupKindReal)
-		if err != nil {
-			return nil, err
+		// 先登记会话并冻结费用，再调用方舟；方舟失败时退回冻结积分并把会话标记失败。
+		if err := s.repo.CreateArkPortraitSessionWithReservation(session, order); err != nil {
+			if errors.Is(err, repository.ErrInsufficientCredits) && order != nil {
+				return insufficientArkCredits(order.AmountMicrocredits)
+			}
+			return err
 		}
-		if price > 0 {
-			order = arkGroupBillingOrder(actor.ID, "session:"+session.ID, arkGroupKindReal, price)
-			session.BillingOrderID = order.ID
-		}
-	}
-	// 先登记会话并冻结费用，再调用方舟；方舟失败时退回冻结积分并把会话标记失败。
-	if err := s.repo.CreateArkPortraitSessionWithReservation(session, order); err != nil {
-		if errors.Is(err, repository.ErrInsufficientCredits) && order != nil {
-			return nil, insufficientArkCredits(order.AmountMicrocredits)
-		}
+		return nil
+	}(); err != nil {
 		return nil, err
 	}
 	fail := func(message string, cause error) (*ArkPortraitSessionView, error) {
@@ -724,8 +734,19 @@ func (s *Service) validateArkPortraitReferences(userID string, input *canvasGene
 		return nil
 	}
 	rows, err := s.repo.ArkPortraitAssetAccessRows(ids)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return err
+	}
+	privateBindings, err := s.repo.ArkPrivateAssetBindingsByArkAssetIDs(ids)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 && len(privateBindings) == 0 {
+		return nil
+	}
+	privateByAsset := make(map[string][]model.ArkPrivateAssetBinding, len(privateBindings))
+	for _, binding := range privateBindings {
+		privateByAsset[binding.ArkAssetID] = append(privateByAsset[binding.ArkAssetID], binding)
 	}
 	platformGroupIDs := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -744,7 +765,8 @@ func (s *Service) validateArkPortraitReferences(userID string, input *canvasGene
 	now := time.Now()
 	for _, id := range ids {
 		candidates := rowsByAsset[id]
-		if len(candidates) == 0 {
+		bindings := privateByAsset[id]
+		if len(candidates) == 0 && len(bindings) == 0 {
 			continue
 		}
 		allowed, expired := false, false
@@ -759,6 +781,14 @@ func (s *Service) validateArkPortraitReferences(userID string, input *canvasGene
 				continue
 			}
 			allowed = true
+		}
+		if !allowed {
+			for _, binding := range bindings {
+				if binding.UserID == userID {
+					allowed = true
+					break
+				}
+			}
 		}
 		if allowed {
 			continue

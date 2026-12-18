@@ -118,6 +118,27 @@ const assetOperations = new Set<Promise<unknown>>();
 const assetOperationScopes = new Map<Promise<unknown>, string>();
 const generationAssetFailures = new Map<string, unknown>();
 const generationAssetDefaults = new Map<string, Map<string, Asset>>();
+const MAX_GENERATION_ASSET_DEFAULTS_PER_SCOPE = 200;
+const validatedAssetObjects = new WeakSet<Asset>();
+
+function parseAssetRecordCached(asset: Asset): Asset {
+    if (validatedAssetObjects.has(asset)) return asset;
+    const parsed = parseAssetRecord(asset);
+    validatedAssetObjects.add(parsed);
+    return parsed;
+}
+
+function recordGenerationAssetDefault(scope: string, id: string, asset: Asset) {
+    const defaults = generationAssetDefaults.get(scope) ?? new Map<string, Asset>();
+    if (defaults.has(id)) defaults.delete(id);
+    defaults.set(id, structuredClone(asset));
+    while (defaults.size > MAX_GENERATION_ASSET_DEFAULTS_PER_SCOPE) {
+        const oldestKey = defaults.keys().next().value;
+        if (oldestKey === undefined) break;
+        defaults.delete(oldestKey);
+    }
+    generationAssetDefaults.set(scope, defaults);
+}
 
 function clearAssetPersistTimer(scope: string) {
     const timer = assetPersistTimers.get(scope);
@@ -264,7 +285,7 @@ function scheduleQueuedAssetPersist(scope: string) {
 
 function persistAssetState(name: string, value: StorageValue<AssetStore>) {
     const scope = getActiveUserScope();
-    const nextAssets = value.state.assets.map(parseAssetRecord);
+    const nextAssets = value.state.assets.map(parseAssetRecordCached);
     const queued = queuedAssetPersists.get(scope);
     const observed = observedAssetPersists.get(scope);
     const baseAssets = assetMemoryStates.get(scope)?.assets ?? observed?.assets ?? [];
@@ -434,7 +455,7 @@ export const useAssetStore = create<AssetStore>()(
             addAsset: (asset) => {
                 const now = new Date().toISOString();
                 const id = nanoid();
-                set((state) => ({ assets: [parseAssetRecord({ ...asset, id, createdAt: now, updatedAt: now }), ...state.assets] }));
+                set((state) => ({ assets: [parseAssetRecordCached(parseAssetRecord({ ...asset, id, createdAt: now, updatedAt: now }) as Asset), ...state.assets] }));
                 return id;
             },
             addGenerationAsset: (effectKey, asset, signal) => {
@@ -452,16 +473,16 @@ export const useAssetStore = create<AssetStore>()(
                             assetId: id,
                             createAsset: () => {
                                 const now = new Date().toISOString();
-                                const created = parseAssetRecord({
-                                    ...asset,
-                                    id,
-                                    createdAt: now,
-                                    updatedAt: now,
-                                    metadata: { ...asset.metadata, generationEffectKey: effectKey },
-                                });
-                                const defaults = generationAssetDefaults.get(scope) ?? new Map<string, Asset>();
-                                defaults.set(id, structuredClone(created));
-                                generationAssetDefaults.set(scope, defaults);
+                                const created = parseAssetRecordCached(
+                                    parseAssetRecord({
+                                        ...asset,
+                                        id,
+                                        createdAt: now,
+                                        updatedAt: now,
+                                        metadata: { ...asset.metadata, generationEffectKey: effectKey },
+                                    }) as Asset,
+                                );
+                                recordGenerationAssetDefault(scope, id, created);
                                 return created;
                             },
                             updateAssets: (updater) => {
@@ -522,7 +543,7 @@ export const useAssetStore = create<AssetStore>()(
             },
             updateAsset: (id, patch) =>
                 set((state) => ({
-                    assets: state.assets.map((asset) => (asset.id === id ? parseAssetRecord({ ...asset, ...patch, updatedAt: new Date().toISOString() }) : asset)),
+                    assets: state.assets.map((asset) => (asset.id === id ? parseAssetRecordCached(parseAssetRecord({ ...asset, ...patch, updatedAt: new Date().toISOString() }) as Asset) : asset)),
                 })),
             removeAsset: async (id) => get().removeAssets([id]),
             removeAssets: async (ids) => {
@@ -544,7 +565,7 @@ export const useAssetStore = create<AssetStore>()(
                 if (!hasLocalMedia) return;
                 await get().cleanupImages({ assets: remainingAssets });
             },
-            replaceAssets: (assets) => set({ assets: assets.map(parseAssetRecord) }),
+            replaceAssets: (assets) => set({ assets: assets.map(parseAssetRecordCached) }),
             cleanupImages: async (extra) => {
                 const scope = getActiveUserScope();
                 const frozenExtraImageKeys = collectImageStorageKeys(extra);

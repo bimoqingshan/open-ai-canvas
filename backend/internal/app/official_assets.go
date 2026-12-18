@@ -255,8 +255,10 @@ func validateOfficialAssetPageFilter(filter OfficialAssetPageFilter, admin bool)
 		Query:     strings.TrimSpace(filter.Query),
 		Status:    strings.TrimSpace(filter.Status),
 	}
-	if out.MediaType != "" && out.MediaType != model.OfficialAssetMediaTypeImage && out.MediaType != model.OfficialAssetMediaTypeVideo {
-		return out, BadAuthRequest("官方素材类型只支持图片或视频")
+	if out.MediaType != "" {
+		if err := validateOfficialAssetMediaType(out.MediaType); err != nil {
+			return out, err
+		}
 	}
 	if out.Category != "" {
 		switch model.AssetCategory(out.Category) {
@@ -439,16 +441,20 @@ func buildImportedAsset(userID string, official model.OfficialAsset, resource *m
 	return asset, version, representation, nil
 }
 
-// importResultForExistingAsset 幂等命中时返回已导入的资产。
-func (s *Service) importResultForExistingAsset(userID string, record *model.OfficialAssetImport) (OfficialAssetImportResult, error) {
+// importResultForExistingAssetOrCleanup 幂等命中时返回已导入的资产；
+// 若目标资产已被用户删除，则顺手清理失效的导入索引记录并允许重新导入。
+func (s *Service) importResultForExistingAssetOrCleanup(userID string, record *model.OfficialAssetImport) (OfficialAssetImportResult, bool, error) {
 	asset, err := s.repo.AssetForUser(userID, record.AssetID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return OfficialAssetImportResult{}, NotFound("已导入的素材不存在，请重新导入")
+			if delErr := s.repo.DeleteOfficialAssetImport(record.ID); delErr != nil {
+				return OfficialAssetImportResult{}, false, delErr
+			}
+			return OfficialAssetImportResult{}, false, nil
 		}
-		return OfficialAssetImportResult{}, err
+		return OfficialAssetImportResult{}, false, err
 	}
-	return OfficialAssetImportResult{Asset: json.RawMessage(asset.PayloadJSON), AlreadyImported: true}, nil
+	return OfficialAssetImportResult{Asset: json.RawMessage(asset.PayloadJSON), AlreadyImported: true}, true, nil
 }
 
 // ImportOfficialAssetToLibrary 把一份已发布官方素材导入当前用户的个人素材库。
@@ -465,8 +471,14 @@ func (s *Service) ImportOfficialAssetToLibrary(userID string, officialAssetID st
 	if err != nil {
 		return OfficialAssetImportResult{}, err
 	}
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	if record, err := s.repo.ImportRecord(model.OfficialAssetImportScopeLibrary, userID, official.ID); err == nil {
-		return s.importResultForExistingAsset(userID, record)
+		if result, found, existingErr := s.importResultForExistingAssetOrCleanup(userID, record); existingErr != nil {
+			return OfficialAssetImportResult{}, existingErr
+		} else if found {
+			return result, nil
+		}
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return OfficialAssetImportResult{}, err
 	}
@@ -484,6 +496,17 @@ func (s *Service) ImportOfficialAssetToLibrary(userID string, officialAssetID st
 	if err != nil {
 		return OfficialAssetImportResult{}, err
 	}
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return OfficialAssetImportResult{}, err
+	}
+	usage, err := s.cachedStructuredStorageUsage(s.repo, userID, int64(len(asset.PayloadJSON)), policy.Resource)
+	if err != nil {
+		return OfficialAssetImportResult{}, err
+	}
+	if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(asset.PayloadJSON)), policy.Resource); err != nil {
+		return OfficialAssetImportResult{}, err
+	}
 	record := &model.OfficialAssetImport{
 		ID: newID(), OfficialAssetID: official.ID,
 		Scope: model.OfficialAssetImportScopeLibrary, OwnerID: userID,
@@ -492,10 +515,15 @@ func (s *Service) ImportOfficialAssetToLibrary(userID string, officialAssetID st
 	if err := s.repo.CreateImportedLibraryAsset(asset, version, representation, record); err != nil {
 		// 并发重复导入：唯一索引冲突说明先到者已写完导入记录，重查后返回它。
 		if existing, readErr := s.repo.ImportRecord(model.OfficialAssetImportScopeLibrary, userID, official.ID); readErr == nil {
-			return s.importResultForExistingAsset(userID, existing)
+			if result, found, existingErr := s.importResultForExistingAssetOrCleanup(userID, existing); existingErr != nil {
+				return OfficialAssetImportResult{}, existingErr
+			} else if found {
+				return result, nil
+			}
 		}
 		return OfficialAssetImportResult{}, err
 	}
+	s.storageUsageCache.invalidate(userID)
 	return OfficialAssetImportResult{Asset: json.RawMessage(asset.PayloadJSON), AlreadyImported: false}, nil
 }
 
@@ -523,8 +551,14 @@ func (s *Service) ImportOfficialAssetToProject(userID string, projectID string, 
 	if err != nil {
 		return OfficialAssetImportResult{}, err
 	}
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	if record, err := s.repo.ImportRecord(model.OfficialAssetImportScopeProject, projectID, official.ID); err == nil {
-		return s.importResultForExistingAsset(userID, record)
+		if result, found, existingErr := s.importResultForExistingAssetOrCleanup(userID, record); existingErr != nil {
+			return OfficialAssetImportResult{}, existingErr
+		} else if found {
+			return result, nil
+		}
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return OfficialAssetImportResult{}, err
 	}
@@ -540,6 +574,17 @@ func (s *Service) ImportOfficialAssetToProject(userID string, projectID string, 
 	}
 	asset, version, representation, err := buildImportedAsset(userID, *official, resource)
 	if err != nil {
+		return OfficialAssetImportResult{}, err
+	}
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return OfficialAssetImportResult{}, err
+	}
+	usage, err := s.cachedStructuredStorageUsage(s.repo, userID, int64(len(asset.PayloadJSON)), policy.Resource)
+	if err != nil {
+		return OfficialAssetImportResult{}, err
+	}
+	if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(asset.PayloadJSON)), policy.Resource); err != nil {
 		return OfficialAssetImportResult{}, err
 	}
 	folderID, err := s.resolveProjectAssetFolderID(projectID, nil)
@@ -564,10 +609,15 @@ func (s *Service) ImportOfficialAssetToProject(userID string, projectID string, 
 	// 同一个事务内提交（见 repository.ImportOfficialAssetToProject）。
 	if _, err := s.repo.ImportOfficialAssetToProject(asset, version, representation, link, record); err != nil {
 		if existing, readErr := s.repo.ImportRecord(model.OfficialAssetImportScopeProject, projectID, official.ID); readErr == nil {
-			return s.importResultForExistingAsset(userID, existing)
+			if result, found, existingErr := s.importResultForExistingAssetOrCleanup(userID, existing); existingErr != nil {
+				return OfficialAssetImportResult{}, existingErr
+			} else if found {
+				return result, nil
+			}
 		}
 		return OfficialAssetImportResult{}, err
 	}
+	s.storageUsageCache.invalidate(userID)
 	return OfficialAssetImportResult{Asset: json.RawMessage(asset.PayloadJSON), AlreadyImported: false}, nil
 }
 

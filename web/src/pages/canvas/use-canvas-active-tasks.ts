@@ -11,8 +11,8 @@ export function useCanvasActiveTasks(projectId: string, enabled: boolean) {
         // 多取一页再过滤，避免 Agent 排在前面时把真正的画布生成任务挤掉。
         queryFn: ({ signal }) => listGenerationTasks(30, { projectId, activeOnly: true }, undefined, signal).then((tasks) => tasks.filter((task) => !isInternalAgentTask(task)).slice(0, 5)),
         enabled: enabled && Boolean(projectId),
-        // Shared task observers provide live updates. Lists only discover missed/new tasks.
-        refetchInterval: 10_000,
+        // Shared task observers provide live updates; stop periodic polling when idle.
+        refetchInterval: (query) => (query.state.data?.some((task) => task.status === "queued" || task.status === "running") ? 10_000 : false),
         refetchIntervalInBackground: false,
         refetchOnWindowFocus: true,
     });
@@ -27,7 +27,7 @@ export function useCanvasActiveTasks(projectId: string, enabled: boolean) {
                 const previous = current.find((item) => item.id === task.id);
                 if (!previous || previous.updatedAt > task.updatedAt) return current;
                 if (task.status !== "queued" && task.status !== "running") return current.filter((item) => item.id !== task.id);
-                return current.map((item) => item.id === task.id ? task : item);
+                return current.map((item) => (item.id === task.id ? task : item));
             });
         });
     }, [enabled, projectId, queryClient, taskIds]);

@@ -125,9 +125,19 @@ export class RunDirectories {
         if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && info.uid !== process.getuid())) continue;
         handle = await open(join(path, markerName), constants.O_RDONLY | constants.O_NOFOLLOW);
         const markerInfo = await handle.stat();
-        if (!markerInfo.isFile() || markerInfo.size > 1024 || (markerInfo.mode & 0o077)) continue;
+        if (!markerInfo.isFile() || markerInfo.size > 1024 || (markerInfo.mode & 0o077)) {
+          if (now - info.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
+            await this.removeDir(path);
+          }
+          continue;
+        }
         const marker = JSON.parse(await handle.readFile("utf8"));
-        if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt)) continue;
+        if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt)) {
+          if (now - info.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
+            await this.removeDir(path);
+          }
+          continue;
+        }
         // 重启后或本实例已结束但清理失败的残留目录若已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
         const fromPreviousInstance = typeof marker.instanceId === "string" && marker.instanceId !== this.instanceId;
         const sameInstanceInactive = marker.instanceId === this.instanceId;

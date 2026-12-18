@@ -127,6 +127,7 @@ export function useCanvasProjectLifecycle({
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [agentFocus, setAgentFocus] = useState<{ projectId: string; focus: AgentCanvasFocus } | null>(null);
     const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingEditSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const observedContentRef = useRef<CanvasHistorySnapshot | null>(null);
     const persistentNodesRef = useRef<CanvasNodeData[]>([]);
@@ -595,6 +596,8 @@ export function useCanvasProjectLifecycle({
         let ticking = false;
         const tick = async () => {
             if (ticking || scope !== getActiveUserScope() || navigator.onLine === false) return;
+            if (typeof document !== "undefined" && document.hidden) return;
+            if (!canvasEditLeases.hasOwned(projectId)) return;
             ticking = true;
             try {
                 await canvasEditLeases.tick(projectId);
@@ -605,6 +608,10 @@ export function useCanvasProjectLifecycle({
         const leaseTimer = setInterval(() => {
             void tick();
         }, 2000);
+        const onVisibilityChange = () => {
+            if (typeof document !== "undefined" && !document.hidden) void tick();
+        };
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
         void tick();
         const stop = startCanvasSyncPolling(
             async (signal) => {
@@ -632,10 +639,15 @@ export function useCanvasProjectLifecycle({
         return () => {
             stop();
             clearInterval(leaseTimer);
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
         };
     }, [isDraft, projectId, projectLoaded, sessionHydrated, userId]);
 
     const syncPendingEdits = useCallback(() => {
+        if (pendingEditSyncTimerRef.current) {
+            clearTimeout(pendingEditSyncTimerRef.current);
+            pendingEditSyncTimerRef.current = null;
+        }
         if (!projectLoaded || historyPausedRef.current) return;
         if (pendingRemoteSyncRef.current) {
             flushPendingRemoteSync();
@@ -670,8 +682,37 @@ export function useCanvasProjectLifecycle({
     }, [activeChatIdRef, chatSessionsRef, connectionsRef, flushPendingRemoteSync, historyPausedRef, nodesRef, projectId, projectLoaded, updateProject]);
 
     useEffect(() => {
-        syncPendingEdits();
-    }, [activeChatId, backgroundMode, canvasAppearance, chatSessions, connections, persistentNodes, projectLoaded, showImageInfo, syncPendingEdits]);
+        if (!projectLoaded || historyPausedRef.current) return;
+        if (pendingEditSyncTimerRef.current) clearTimeout(pendingEditSyncTimerRef.current);
+        pendingEditSyncTimerRef.current = setTimeout(() => {
+            pendingEditSyncTimerRef.current = null;
+            syncPendingEdits();
+        }, 350);
+        return () => {
+            if (pendingEditSyncTimerRef.current) {
+                clearTimeout(pendingEditSyncTimerRef.current);
+                pendingEditSyncTimerRef.current = null;
+            }
+        };
+    }, [activeChatId, backgroundMode, canvasAppearance, chatSessions, connections, historyPausedRef, persistentNodes, projectLoaded, showImageInfo, syncPendingEdits]);
+
+    useEffect(() => {
+        if (!projectLoaded) return;
+        const flushNow = () => {
+            if (pendingEditSyncTimerRef.current) syncPendingEdits();
+        };
+        const onVisibility = () => {
+            if (document.visibilityState === "hidden") flushNow();
+        };
+        window.addEventListener("pagehide", flushNow);
+        window.addEventListener("blur", flushNow);
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            window.removeEventListener("pagehide", flushNow);
+            window.removeEventListener("blur", flushNow);
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
+    }, [projectLoaded, syncPendingEdits]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -688,10 +729,11 @@ export function useCanvasProjectLifecycle({
     useEffect(
         () => () => {
             if (!projectLoaded) return;
+            if (pendingEditSyncTimerRef.current) syncPendingEdits();
             if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
             updateProject(projectId, { viewport: viewportRef.current });
         },
-        [projectId, projectLoaded, updateProject, viewportRef],
+        [projectId, projectLoaded, syncPendingEdits, updateProject, viewportRef],
     );
 
     const createAndOpenProject = useCallback(() => {

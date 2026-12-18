@@ -87,13 +87,22 @@ func TestArkGroupOrderRefundUncertainAlreadyRefundedAndSettleConflict(t *testing
 }
 
 func TestAutoRefundSkipsRequestedProviderCancellation(t *testing.T) {
-	repo := openRegressionRepo(t, &model.Task{}, &model.BillingOrder{}, &model.CreditAccount{}, &model.CreditLedgerEntry{})
+	repo := openRegressionRepo(t, &model.Task{}, &model.BillingOrder{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.ApiCallLog{})
 
 	oldTime := time.Now().Add(-2 * time.Hour)
 	for _, value := range []any{
-		&model.CreditAccount{UserID: "user-1", ReservedMicrocredits: 200},
+		&model.CreditAccount{UserID: "user-1", ReservedMicrocredits: 1000},
 		&model.Task{ID: "task-cancel-req", UserID: "user-1", Status: model.TaskStatusFailed, BillingOrderID: "order-cancel-req", ProviderCancelStatus: model.ProviderCancelStatusRequested},
 		&model.BillingOrder{ID: "order-cancel-req", UserID: "user-1", TaskID: "task-cancel-req", IdempotencyKey: "k-cancel-req", Status: model.BillingStatusRunning, AmountMicrocredits: 200, UpdatedAt: oldTime},
+		&model.Task{ID: "task-cancel-uncertain", UserID: "user-1", Status: model.TaskStatusCancelled, BillingOrderID: "order-cancel-uncertain", ProviderCancelStatus: model.ProviderCancelStatusUncertain},
+		&model.BillingOrder{ID: "order-cancel-uncertain", UserID: "user-1", TaskID: "task-cancel-uncertain", IdempotencyKey: "k-cancel-uncertain", Status: model.BillingStatusReserved, AmountMicrocredits: 200, UpdatedAt: oldTime},
+		&model.Task{ID: "task-cancel-billing-uncertain", UserID: "user-1", Status: model.TaskStatusCancelled, BillingOrderID: "order-cancel-billing-uncertain"},
+		&model.BillingOrder{ID: "order-cancel-billing-uncertain", UserID: "user-1", TaskID: "task-cancel-billing-uncertain", IdempotencyKey: "k-cancel-billing-uncertain", Status: model.BillingStatusUncertain, AmountMicrocredits: 200, UpdatedAt: oldTime},
+		&model.Task{ID: "task-has-result", UserID: "user-1", Status: model.TaskStatusFailed, BillingOrderID: "order-has-result", ResultJSON: `{"url":"https://example.com/a.png"}`},
+		&model.BillingOrder{ID: "order-has-result", UserID: "user-1", TaskID: "task-has-result", IdempotencyKey: "k-has-result", Status: model.BillingStatusUncertain, AmountMicrocredits: 200, UpdatedAt: oldTime},
+		&model.Task{ID: "task-has-billable-call", UserID: "user-1", Status: model.TaskStatusFailed, BillingOrderID: "order-has-billable-call"},
+		&model.BillingOrder{ID: "order-has-billable-call", UserID: "user-1", TaskID: "task-has-billable-call", IdempotencyKey: "k-has-billable-call", Status: model.BillingStatusUncertain, AmountMicrocredits: 200, UpdatedAt: oldTime},
+		&model.ApiCallLog{ID: "log-billable-1", UserID: "user-1", TaskID: "task-has-billable-call", BillingOrderID: "order-has-billable-call", Billable: true, Status: model.ApiCallStatusSucceeded},
 	} {
 		if err := repo.db.Create(value).Error; err != nil {
 			t.Fatal(err)
@@ -105,15 +114,23 @@ func TestAutoRefundSkipsRequestedProviderCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(orders) != 0 {
-		t.Fatalf("AutoRefundableBillingOrders returned %d orders, want 0 while provider_cancel_status=requested", len(orders))
+		t.Fatalf("AutoRefundableBillingOrders returned %d orders, want 0", len(orders))
 	}
 
-	refunded, err := repo.AutoRefundBillingOrder("order-cancel-req", "auto-refund")
-	if err != nil {
-		t.Fatalf("AutoRefundBillingOrder err = %v", err)
-	}
-	if refunded {
-		t.Fatal("AutoRefundBillingOrder refunded order while provider_cancel_status=requested")
+	for _, orderID := range []string{
+		"order-cancel-req",
+		"order-cancel-uncertain",
+		"order-cancel-billing-uncertain",
+		"order-has-result",
+		"order-has-billable-call",
+	} {
+		refunded, err := repo.AutoRefundBillingOrder(orderID, "auto-refund")
+		if err != nil {
+			t.Fatalf("AutoRefundBillingOrder(%s) err = %v", orderID, err)
+		}
+		if refunded {
+			t.Fatalf("AutoRefundBillingOrder(%s) refunded unsafe order", orderID)
+		}
 	}
 }
 

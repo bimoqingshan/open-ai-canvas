@@ -338,7 +338,20 @@ if (typeof window !== "undefined") {
 
 const writtenCanvasJournalTokens = new Map<string, number>();
 const lastSerializedCanvasDocSizes = new Map<string, number>();
-const lastCommittedCanvasDocs = new Map<string, { raw: string; doc: CanvasStorageDocument }>();
+const lastCommittedCanvasDocs = new Map<string, { digest: string; doc: CanvasStorageDocument }>();
+
+function canvasRawDigest(raw: string): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        h1 ^= code;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= code + ((i & 0xff) << 1);
+        h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return `${raw.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
 
 function pruneJournalTokens(tokens: Record<string, number> | undefined, writerId: string, token: number): Record<string, number> {
     const merged: Record<string, number> = { ...(tokens || {}), [writerId]: token };
@@ -556,12 +569,10 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         if (!queued) return committed;
 
         const rawDurable = await storage.getItem(queued.name);
+        const rawDigest = rawDurable !== null ? canvasRawDigest(rawDurable) : "";
         const cachedDurable = rawDurable ? lastCommittedCanvasDocs.get(scope) : undefined;
-        const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.raw === rawDurable && cachedDurable.doc.storageRevision === queued.baseRevision);
-        const durable =
-            rawDurable !== null && cachedDurable?.raw === rawDurable
-                ? cachedDurable.doc
-                : parseCanvasStorageDocument(rawDurable, queued.baseProjects);
+        const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.digest === rawDigest && cachedDurable.doc.storageRevision === queued.baseRevision);
+        const durable = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(rawDurable, queued.baseProjects);
         const rebased = rebaseCanvasProjects({
             document: durable,
             baseProjects: queued.baseProjects,
@@ -575,7 +586,7 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const serializedDocument = serializeCanvasStorageDocument(savedDocument);
         lastSerializedCanvasDocSizes.set(scope, serializedDocument.length);
         await storage.setItem(queued.name, serializedDocument);
-        lastCommittedCanvasDocs.set(scope, { raw: serializedDocument, doc: savedDocument });
+        lastCommittedCanvasDocs.set(scope, { digest: canvasRawDigest(serializedDocument), doc: savedDocument });
         committed = savedDocument;
         if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
             clearCanvasJournalTimer(scope);

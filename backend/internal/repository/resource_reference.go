@@ -1016,7 +1016,7 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 	}
 
 	var announcements []model.Announcement
-	if err := r.db.Where("created_by = ? AND image_resource_id IN ?", userID, resourceIDs).Find(&announcements).Error; err != nil {
+	if err := r.db.Where("image_resource_id IN ?", resourceIDs).Find(&announcements).Error; err != nil {
 		return snapshot, err
 	}
 	for _, announcement := range announcements {
@@ -1328,6 +1328,11 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 		}
 		if err := tx.Where("asset_version_id IN (?)", versionIDs).Delete(&model.AssetRepresentation{}).Error; err != nil {
 			return err
+		}
+		if hasTableCached(tx, &model.OfficialAssetImport{}) {
+			if err := tx.Where("asset_id IN ?", assetIDs).Delete(&model.OfficialAssetImport{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("asset_id IN ?", assetIDs).Delete(&model.ProjectAssetLink{}).Error; err != nil {
 			return err

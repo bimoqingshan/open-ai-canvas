@@ -247,7 +247,9 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         />
     );
 
-    const renderTaskGridCard = (task: GenerationTask) => <TaskGridCard key={task.id} task={task} effectiveConfig={effectiveConfig} actingId={actingIds.has(task.id) ? task.id : ""} onOpen={() => void openTaskDetail(task)} onRetry={() => void runAction(task.id)} />;
+    const renderTaskGridCard = (task: GenerationTask) => (
+        <TaskGridCard key={task.id} task={task} effectiveConfig={effectiveConfig} actingId={actingIds.has(task.id) ? task.id : ""} onOpen={() => void openTaskDetail(task)} onRetry={() => void runAction(task.id)} />
+    );
 
     useEffect(() => {
         if (!shortDramaEnabled) {
@@ -373,7 +375,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             if (stopped || document.hidden || taskPollStateRef.current.terminalAuthError) return;
             const { consecutiveErrors } = taskPollStateRef.current;
             const hasActiveTasks = items.some((task) => task.status === "queued" || task.status === "running");
-            const delayMs = consecutiveErrors > 0 ? Math.min(60_000, 10_000 * 2 ** Math.min(consecutiveErrors - 1, 3)) : hasActiveTasks ? 10_000 : 60_000;
+            if (!hasActiveTasks && consecutiveErrors === 0) return;
+            const delayMs = consecutiveErrors > 0 ? Math.min(60_000, 10_000 * 2 ** Math.min(consecutiveErrors - 1, 3)) : 10_000;
             timer = window.setTimeout(() => void poll(false), delayMs);
         };
 
@@ -475,7 +478,9 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                         message.error(t("library.tasks.page.videoModelMissing"));
                         return;
                     }
+                    const selectedVideoConfig = { ...effectiveConfig, model: videoModel };
                     const requestConfig = resolveModelRequestConfig(effectiveConfig, videoModel);
+                    const logicalModelId = values.operation === "compare_versions" ? undefined : logicalModelIDForConfig(selectedVideoConfig);
                     const task = await createGenerationTask({
                         projectId: values.projectId,
                         type: `video_${values.operation}`,
@@ -483,12 +488,12 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                         prompt: values.prompt,
                         provider: values.operation === "compare_versions" ? "internal-agent" : "openai-compatible",
                         model: values.operation === "compare_versions" ? "version-router" : requestConfig.model,
-                        ...(values.operation !== "compare_versions" && logicalModelIDForConfig(requestConfig) ? { logicalModelId: logicalModelIDForConfig(requestConfig) } : {}),
+                        ...(logicalModelId ? { logicalModelId } : {}),
                         input: {
                             source: "tasks-page",
                             mode: values.operation === "compare_versions" ? "workflow" : "video",
                             prompt: buildVideoOperationPrompt(values.operation, values.prompt, operationOptions.find((item) => item.value === values.operation)?.label || "其他视频操作"),
-                            config: values.operation === "compare_versions" ? undefined : backendProviderConfig(requestConfig),
+                            config: values.operation === "compare_versions" ? undefined : backendProviderConfig(requestConfig, "video"),
                             metadata: { videoEditOperation: values.operation },
                         },
                     });
@@ -766,6 +771,16 @@ function reconcileTaskSummaries(current: GenerationTask[], next: GenerationTask[
         const previous = currentById.get(task.id);
         if (
             previous?.updatedAt === task.updatedAt &&
+            previous.status === task.status &&
+            previous.progress === task.progress &&
+            previous.stage === task.stage &&
+            previous.mediaStage === task.mediaStage &&
+            previous.resultState === task.resultState &&
+            previous.error === task.error &&
+            previous.errorCode === task.errorCode &&
+            previous.resultJson === task.resultJson &&
+            previous.providerCancelStatus === task.providerCancelStatus &&
+            previous.canRecoverMedia === task.canRecoverMedia &&
             previous.previewUrl === task.previewUrl &&
             previous.previewPosterUrl === task.previewPosterUrl &&
             previous.billing?.status === task.billing?.status &&

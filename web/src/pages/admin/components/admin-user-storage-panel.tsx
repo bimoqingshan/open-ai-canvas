@@ -1,5 +1,5 @@
 import { App, Button, Form, Input, InputNumber, Progress, Skeleton } from "antd";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { accountStorageMeter, accountStorageStateMessage, formatStorageCapacity, formatStorageDate, formatStorageDuration } from "@/lib/account-storage-usage";
 import { getAdminUserStorage, grantAdminUserStorage, revokeAdminStorageGrant, storageGrantActive, type AdminUserStorage, type UserStorageGrant } from "@/services/api/storage-grants";
@@ -15,22 +15,42 @@ export function AdminUserStoragePanel({ userId }: { userId: string }) {
     const [data, setData] = useState<AdminUserStorage | null>(null);
     const [loading, setLoading] = useState(false);
     const [granting, setGranting] = useState(false);
+    const loadSeqRef = useRef(0);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            loadSeqRef.current += 1;
+        };
+    }, []);
 
     const load = async () => {
+        const seq = ++loadSeqRef.current;
         setLoading(true);
         try {
-            setData(await getAdminUserStorage(userId));
+            const next = await getAdminUserStorage(userId);
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
+            setData(next);
         } catch (error) {
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
             message.error(error instanceof Error ? error.message : "读取存储空间失败");
         } finally {
-            setLoading(false);
+            if (mountedRef.current && seq === loadSeqRef.current) {
+                setLoading(false);
+            }
         }
     };
 
     useEffect(() => {
+        loadSeqRef.current += 1;
         setData(null);
         form.setFieldsValue({ storageGB: 10, durationDays: 30, note: "" });
         void load();
+        return () => {
+            loadSeqRef.current += 1;
+        };
     }, [userId]);
 
     const grant = async () => {

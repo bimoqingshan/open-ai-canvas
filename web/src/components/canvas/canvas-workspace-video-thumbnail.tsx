@@ -11,6 +11,28 @@ export function CanvasWorkspaceVideoThumbnail({ cover, coverStorageKey, videoSto
     return <CachedResourceImage src={cover} storageKey={coverStorageKey} variant="thumbnail" alt="" className="h-full w-full object-cover" loadingFallback={<Video className="size-4 text-muted-foreground" />} fallback={fallback} />;
 }
 
+const thumbnailCallbacks = new WeakMap<Element, (visible: boolean) => void>();
+let sharedThumbnailObserver: IntersectionObserver | null = null;
+
+function observeVideoThumbnailVisibility(element: Element, onChange: (visible: boolean) => void) {
+    if (!sharedThumbnailObserver) {
+        sharedThumbnailObserver = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    thumbnailCallbacks.get(entry.target)?.(entry.isIntersecting);
+                }
+            },
+            { rootMargin: "80px" },
+        );
+    }
+    thumbnailCallbacks.set(element, onChange);
+    sharedThumbnailObserver.observe(element);
+    return () => {
+        thumbnailCallbacks.delete(element);
+        sharedThumbnailObserver?.unobserve(element);
+    };
+}
+
 function VideoFrame({ storageKey, url }: { storageKey?: string; url?: string }) {
     const target = useRef<HTMLSpanElement>(null);
     const [visible, setVisible] = useState(false);
@@ -22,9 +44,7 @@ function VideoFrame({ storageKey, url }: { storageKey?: string; url?: string }) 
             setVisible(true);
             return;
         }
-        const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: "80px" });
-        observer.observe(element);
-        return () => observer.disconnect();
+        return observeVideoThumbnailVisibility(element, setVisible);
     }, []);
     useEffect(() => {
         setSrc("");

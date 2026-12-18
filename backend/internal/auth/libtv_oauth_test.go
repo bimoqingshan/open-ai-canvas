@@ -562,3 +562,34 @@ func TestLibTVAccessTokenPreservesCredentialsOnTransientErrorAndAdoptsReplicaRef
 		t.Fatalf("expected permanent revocation to clear credentials, got %#v", val)
 	}
 }
+
+func TestLibTVOAuthCallbackRejectsRevokedAdminInitiator(t *testing.T) {
+	fake := newLibTVFakeServer()
+	server := fake.start(t)
+	svc, db, admin := newLibTVTestService(t, server)
+	t.Setenv("CANVAS_PUBLIC_BASE_URL", "http://127.0.0.1:3080")
+
+	result, err := svc.StartLibTVOAuth(admin, LibTVConnectStartRequest{Origin: "http://127.0.0.1:3080"})
+	if err != nil {
+		t.Fatalf("StartLibTVOAuth() error = %v", err)
+	}
+	parsed, err := url.Parse(result.AuthorizeURL)
+	if err != nil {
+		t.Fatalf("parse authorizeUrl: %v", err)
+	}
+	state := parsed.Query().Get("state")
+	if state == "" {
+		t.Fatal("missing state in authorizeUrl")
+	}
+
+	if err := db.Model(&model.User{}).Where("id = ?", admin.ID).Update("role", model.UserRoleUser).Error; err != nil {
+		t.Fatalf("demote admin: %v", err)
+	}
+	_, status, cbErr := svc.CompleteLibTVOAuthCallback("auth-code", state, "", "")
+	if cbErr != nil {
+		t.Fatalf("CompleteLibTVOAuthCallback() unexpected err = %v", cbErr)
+	}
+	if status != http.StatusForbidden {
+		t.Fatalf("CompleteLibTVOAuthCallback() status = %d, want 403", status)
+	}
+}

@@ -442,8 +442,8 @@ func (s *Service) finalizeCharacterTurnaroundTask(task model.Task, result map[st
 		return false, errors.New("三视图任务没有返回已持久化的图片资源")
 	}
 
-	s.characterTaskMu.Lock()
-	defer s.characterTaskMu.Unlock()
+	unlock := s.characterTaskMu.Lock(projectID + ":" + assetID)
+	defer unlock()
 	bound, err := s.characterTurnaroundTaskBound(task.ID)
 	if err != nil || bound {
 		return false, err
@@ -716,12 +716,26 @@ func (s *Service) characterCard(userID string, asset *model.Asset) (CharacterCar
 }
 
 func (s *Service) characterCardVersion(userID string, version *model.AssetVersion) (CharacterCardSummary, error) {
-	definition := map[string]any{}
-	if err := json.Unmarshal([]byte(version.DefinitionJSON), &definition); err != nil {
-		return CharacterCardSummary{}, err
-	}
 	stored, err := s.repo.AssetRepresentations(version.ID)
 	if err != nil {
+		return CharacterCardSummary{}, err
+	}
+	var profilePtr *model.VoiceProfile
+	binding, bindingErr := s.repo.CharacterVoiceBinding(version.ID)
+	if bindingErr == nil && binding != nil {
+		profile, profileErr := s.repo.VoiceProfileForUser(userID, binding.VoiceProfileID)
+		if profileErr == nil && profile != nil {
+			profilePtr = profile
+		}
+	} else if !errors.Is(bindingErr, gorm.ErrRecordNotFound) {
+		return CharacterCardSummary{}, bindingErr
+	}
+	return buildCharacterCardSummary(version, stored, binding, profilePtr)
+}
+
+func buildCharacterCardSummary(version *model.AssetVersion, stored []model.AssetRepresentation, binding *model.CharacterVoiceBinding, profile *model.VoiceProfile) (CharacterCardSummary, error) {
+	definition := map[string]any{}
+	if err := json.Unmarshal([]byte(version.DefinitionJSON), &definition); err != nil {
 		return CharacterCardSummary{}, err
 	}
 	representations := make([]CharacterRepresentationSummary, 0, len(stored))
@@ -739,17 +753,13 @@ func (s *Service) characterCardVersion(userID string, version *model.AssetVersio
 	}
 	var voice *CharacterVoiceSummary
 	voiceStatus := "missing"
-	binding, bindingErr := s.repo.CharacterVoiceBinding(version.ID)
-	if bindingErr == nil && binding != nil {
-		profile, profileErr := s.repo.VoiceProfileForUser(userID, binding.VoiceProfileID)
-		if profileErr == nil && profile != nil && profile.Status == "active" {
+	if binding != nil {
+		if profile != nil && profile.Status == "active" {
 			voice = &CharacterVoiceSummary{Profile: voiceProfileSummary(*profile), Instructions: binding.Instructions}
 			voiceStatus = "ready"
 		} else {
 			voiceStatus = "unavailable"
 		}
-	} else if !errors.Is(bindingErr, gorm.ErrRecordNotFound) {
-		return CharacterCardSummary{}, bindingErr
 	}
 	return CharacterCardSummary{VersionID: version.ID, Version: version.Version, Definition: definition, Representations: representations, Voice: voice, VisualStatus: visualStatus, VoiceStatus: voiceStatus}, nil
 }

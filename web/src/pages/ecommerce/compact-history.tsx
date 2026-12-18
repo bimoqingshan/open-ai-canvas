@@ -138,7 +138,7 @@ export function CompactEcommerceHistory({
                                     <button type="button" className="commerce-compact-history-open" disabled={disabled} onClick={() => onOpen(project)} aria-label={`打开项目：${title}`}>
                                         <span className="commerce-compact-history-cover">
                                             {cover ? (
-                                                <CachedResourceImage storageKey={resourceStorageKey(cover.resourceId)} alt="" loading="lazy" decoding="async" fallback={<Images size={18} />} loadingFallback={<Images size={18} />} />
+                                                <CachedResourceImage variant="thumbnail" storageKey={resourceStorageKey(cover.resourceId)} alt="" loading="lazy" decoding="async" fallback={<Images size={18} />} loadingFallback={<Images size={18} />} />
                                             ) : (
                                                 <Images size={18} />
                                             )}

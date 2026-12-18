@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Switch } from "@/components/ui/base/switch";
 import { Palette, Info, Settings2 } from "lucide-react";
 
@@ -23,7 +23,7 @@ import "./canvas-bottom-toolbar.css";
 
 const CanvasAppearanceControls = lazy(() => import("@/components/canvas/canvas-appearance-controls").then((m) => ({ default: m.CanvasAppearanceControls })));
 
-export function CanvasToolbar({
+export const CanvasToolbar = memo(function CanvasToolbar({
     selectedCount,
     workspaceMode,
     canvasTool,
@@ -342,7 +342,7 @@ export function CanvasToolbar({
             <ToolbarSettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} toolbar="main" />
         </div>
     );
-}
+});
 
 function AddNodeMenu({ position, vertical, theme, commands }: { position: { x: number | string; y: number }; vertical: boolean; theme: CanvasTheme; commands: CanvasCreateCommand[] }) {
     return (

@@ -668,6 +668,7 @@ func TestCloudAgentModelListFiltersActualReferences(t *testing.T) {
 	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, config)).Error; err != nil {
 		t.Fatal(err)
 	}
+	s.invalidateRouteCatalog()
 	intent, err := s.cloudAgentModelIntent("user", "agent-canvas", `{"mode":"video","referenceNodeIds":["hero","cat"]}`)
 	if err != nil {
 		t.Fatal(err)

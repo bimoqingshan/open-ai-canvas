@@ -444,3 +444,21 @@ func TestAdminRecoverVideoByURLDoesNotSettleBillingWhenQuotaRejected(t *testing.
 		t.Fatalf("task status = %v, want failed", storedTask.Status)
 	}
 }
+
+func TestBillingOrderMatchesTaskOwnerForTeamTasks(t *testing.T) {
+	teamTask := &model.Task{ID: "task-team-1", UserID: model.TeamContentKey("team-1")}
+	teamOrder := &model.BillingOrder{ID: "ord-1", TaskID: "task-team-1", TeamID: "team-1", UserID: "member-1"}
+	wrongTeamOrder := &model.BillingOrder{ID: "ord-2", TaskID: "task-team-1", TeamID: "team-2", UserID: "member-1"}
+	personalTask := &model.Task{ID: "task-user-1", UserID: "user-1"}
+	personalOrder := &model.BillingOrder{ID: "ord-3", TaskID: "task-user-1", UserID: "user-1"}
+
+	if !billingOrderMatchesTaskOwner(teamTask, teamOrder) {
+		t.Fatal("expected team task to match team member billing order")
+	}
+	if billingOrderMatchesTaskOwner(teamTask, wrongTeamOrder) {
+		t.Fatal("expected mismatched team ID to be rejected")
+	}
+	if !billingOrderMatchesTaskOwner(personalTask, personalOrder) {
+		t.Fatal("expected personal task to match personal order")
+	}
+}

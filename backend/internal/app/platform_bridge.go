@@ -94,6 +94,26 @@ func (s *Service) RuntimePolicy() (RuntimePolicySetting, error) {
 	return s.platformDomain().RuntimePolicy()
 }
 
+// RedisHealthCheck reports whether Redis coordination is configured and
+// currently answers Ping within a short timeout.
+func (s *Service) RedisHealthCheck(ctx context.Context) (configured bool, ok bool) {
+	if s == nil {
+		return false, true
+	}
+	s.workerRuntimeMu.Lock()
+	coord := s.coordinator
+	if coord == nil && s.platform != nil {
+		coord = s.platform.Coordinator
+	}
+	s.workerRuntimeMu.Unlock()
+	if coord == nil || !coord.HasRedis() {
+		return false, true
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return true, coord.Redis().Ping(pingCtx).Err() == nil
+}
+
 func (s *Service) runtimeConcurrencySetting() (RuntimeTaskPolicy, error) {
 	return s.platformDomain().RuntimeConcurrencySetting()
 }

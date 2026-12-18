@@ -24,7 +24,7 @@ export function normalizeVideoFrameTimes(timesMs: number[], durationMs: number) 
     return Array.from(new Set(timesMs.filter(Number.isFinite).map((timeMs) => Math.min(lastFrameMs, Math.max(0, Math.round(timeMs)))))).sort((left, right) => left - right);
 }
 
-export async function captureVideoFrames(source: Blob | string, timesMs: number[], maxWidth?: number): Promise<VideoFrameCaptureResult> {
+export async function captureVideoFrames(source: Blob | string, timesMs: number[], maxWidth?: number, options?: { mimeType?: "image/png" | "image/jpeg"; quality?: number }): Promise<VideoFrameCaptureResult> {
     const blob = await readVideoBlob(source);
     const objectUrl = URL.createObjectURL(blob);
     const video = document.createElement("video");
@@ -58,7 +58,7 @@ export async function captureVideoFrames(source: Blob | string, timesMs: number[
                     await seeked;
                 }
                 context.drawImage(video, 0, 0, canvas.width, canvas.height);
-                frames.push({ timeMs, blob: await canvasToPngBlob(canvas), width: canvas.width, height: canvas.height });
+                frames.push({ timeMs, blob: await canvasToFrameBlob(canvas, options?.mimeType, options?.quality), width: canvas.width, height: canvas.height });
             } catch (error) {
                 failures.push({ timeMs, error: error instanceof Error ? error.message : "画面提取失败" });
             }
@@ -114,6 +114,6 @@ function waitForVideoEvent(video: HTMLVideoElement, eventName: "loadeddata" | "s
     });
 }
 
-function canvasToPngBlob(canvas: HTMLCanvasElement) {
-    return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("画面图片编码失败"))), "image/png"));
+function canvasToFrameBlob(canvas: HTMLCanvasElement, mimeType: "image/png" | "image/jpeg" = "image/png", quality = 0.85) {
+    return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("画面图片编码失败"))), mimeType, mimeType === "image/jpeg" ? quality : undefined));
 }

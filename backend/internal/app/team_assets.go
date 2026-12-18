@@ -218,6 +218,13 @@ func (s *Service) publishTeamAsset(ctx context.Context, actorID, teamID, sourceI
 			cleanupErr := s.deleteStoredResourceObject(ownerKey, target)
 			if cleanupErr == nil {
 				cleanupErr = s.repo.DeleteResource(ownerKey, target.ID)
+			} else {
+				jobs := resourceDeletionJobs(ownerKey, map[string]*model.Resource{target.ID: target})
+				if jobErr := s.repo.DeleteResourceAndEnqueueDeletionJobs(ownerKey, target.ID, jobs); jobErr == nil {
+					s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(jobs)) })
+				} else {
+					cleanupErr = errors.Join(cleanupErr, jobErr)
+				}
 			}
 			err = errors.Join(err, cleanupErr)
 		}
@@ -236,7 +243,7 @@ func (s *Service) copyPublishedResource(ctx context.Context, ownerKey string, so
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resource, _, err := s.storeResource(ownerKey, source.Kind, "", source.MimeType, source.Size, source.Width, source.Height, source.DurationMs, &publicationReader{io.LimitedReader{R: body, N: source.Size}}, nil, true)
+	resource, _, err := s.storeResource(ownerKey, source.Kind, "", source.MimeType, source.Size, source.Width, source.Height, source.DurationMs, &publicationReader{io.LimitedReader{R: body, N: source.Size}}, nil, false)
 	return resource, err
 }
 

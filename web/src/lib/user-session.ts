@@ -123,6 +123,8 @@ export function suspendUserSession() {
     clearCanvasColorGradeCache();
     clearCanvasImageLoaderCaches();
     clearAudioSampleRateProbeCache();
+    clearCanvasVideoHydrationCache();
+    clearProjectAssetSyncRuntimeCaches();
     clearEcommerceSessionCachesSync();
     withCanvasStorePersistenceSuppressed(() =>
         withAssetStorePersistenceSuppressed(() =>

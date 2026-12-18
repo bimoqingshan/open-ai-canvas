@@ -264,3 +264,28 @@ func TestArkPrivateAssetUpstreamDetail(t *testing.T) {
 		t.Fatalf("empty upstream error detail = %q", got)
 	}
 }
+
+func TestValidateArkPortraitReferencesBlocksCrossUserPrivateAssetBinding(t *testing.T) {
+	svc, db := newMediaRecoveryTestService(t)
+	binding := model.ArkPrivateAssetBinding{
+		ID:          "bind-1",
+		UserID:      "owner-user",
+		ResourceID:  "res-1",
+		ProjectName: "default",
+		ArkAssetID:  "ark-private-123",
+		Status:      arkPrivateAssetStatusLive,
+	}
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	input := &canvasGenerationInput{
+		ReferenceImages: []providerMedia{{URL: "asset://ark-private-123"}},
+	}
+	if err := svc.validateArkPortraitReferences("owner-user", input); err != nil {
+		t.Fatalf("owner should be allowed to reference own private Ark asset, got %v", err)
+	}
+	if err := svc.validateArkPortraitReferences("other-user", input); err == nil {
+		t.Fatal("other user must be forbidden from referencing another user's private Ark asset")
+	}
+}

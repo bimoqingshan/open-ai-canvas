@@ -264,7 +264,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const canvasId = useGlobalAgentStore((state) => state.canvas?.canvasId ?? "");
     const cloudHistoryCanvasId = useGlobalAgentStore((state) => (state.canvas?.hasCloudRevision ? state.canvas.canvasId : undefined));
     const domainProjectId = useGlobalAgentStore((state) => state.canvas?.domainProjectId);
-    const nodeCount = useGlobalAgentStore((state) => state.canvas?.nodeCount ?? 0);
+    const nodeCount = useGlobalAgentStore((state) => (state.open ? (state.canvas?.nodeCount ?? 0) : 0));
     const references = useGlobalAgentStore((state) => (state.open ? (state.canvas?.references ?? EMPTY_REFERENCES) : EMPTY_REFERENCES));
     const canvasPrefillRequest = useGlobalAgentStore((state) => state.canvas?.prefillRequest ?? null);
     const pageContext = useGlobalAgentStore((state) => (state.canvas ? undefined : state.page?.context));
@@ -272,8 +272,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const launcherHost = useGlobalAgentStore((state) => !state.canvas && state.page?.launcherHost);
     const globalPrefillRequest = useGlobalAgentStore((state) => state.prefillRequest);
     const clearGlobalPrefill = useGlobalAgentStore((state) => state.clearPrefill);
-    const onFocusNode = useGlobalAgentStore((state) => state.canvas?.onFocusNode);
-    const insertAgentMarkdown = useGlobalAgentStore((state) => state.canvas?.insertAgentMarkdown);
+    const onFocusNode = useGlobalAgentStore((state) => (state.open ? state.canvas?.onFocusNode : undefined));
+    const insertAgentMarkdown = useGlobalAgentStore((state) => (state.open ? state.canvas?.insertAgentMarkdown : undefined));
     const open = useGlobalAgentStore((state) => state.open);
     const panelElementRef = useRef<HTMLElement>(null);
     useEffect(() => {
@@ -412,19 +412,19 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const presetApplyingRef = useRef<string | null>(null);
     // 连接器条默认展示，关闭后本次会话内不再显示。
     // ---- 输入框附件、选区与长文本（P0-2）----
-    const selectionCount = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.selectedNodeIds.length : 0));
-    const insertAgentFiles = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentFiles : undefined));
-    const insertAgentText = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentText : undefined));
-    const insertAgentAssets = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentAssets : undefined));
-    const insertAgentImageAsset = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentImageAsset : undefined));
-    const discardAgentNodes = useGlobalAgentStore((state) => state.canvas?.discardAgentNodes);
+    const selectionCount = useGlobalAgentStore((state) => (state.open && canvasId && state.canvas?.canvasId === canvasId ? state.canvas.selectedNodeIds.length : 0));
+    const insertAgentFiles = useGlobalAgentStore((state) => (state.open && canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentFiles : undefined));
+    const insertAgentText = useGlobalAgentStore((state) => (state.open && canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentText : undefined));
+    const insertAgentAssets = useGlobalAgentStore((state) => (state.open && canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentAssets : undefined));
+    const insertAgentImageAsset = useGlobalAgentStore((state) => (state.open && canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentImageAsset : undefined));
+    const discardAgentNodes = useGlobalAgentStore((state) => (state.open ? state.canvas?.discardAgentNodes : undefined));
     const [draftAttachments, setDraftAttachments] = useState<AgentDraftAttachment[]>([]);
     const draftAttachmentsRef = useRef(draftAttachments);
     draftAttachmentsRef.current = draftAttachments;
     const seenAttachmentNodesRef = useRef(new Set<string>());
     const attachmentIdsCsv = draftAttachments.map((item) => item.nodeId).join(",");
     // 只订阅附件节点的上传状态签名：画布拖动、编辑不会让面板重渲染。
-    const attachmentStatusKey = useGlobalAgentStore((state) => agentAttachmentStatusKey(state.canvas?.canvasNodes, attachmentIdsCsv));
+    const attachmentStatusKey = useGlobalAgentStore((state) => (state.open ? agentAttachmentStatusKey(state.canvas?.canvasNodes, attachmentIdsCsv) : ""));
     const attachmentStates = useMemo(() => parseAgentAttachmentStatus(attachmentStatusKey), [attachmentStatusKey]);
     const [selectionExcluded, setSelectionExcluded] = useState(false);
     const [longTextOffer, setLongTextOffer] = useState<{ text: string } | null>(null);
@@ -555,7 +555,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const [reasoningMode, setReasoningMode] = useAgentReasoningPreference(userId, selectedModel, thinking);
     const browsingSkills = canUseSkills && open && (skillsOpen || view === "settings");
     const choosingSceneSkill = canUseSkills && open && skillsOpen;
-    const needsInstalledSkills = browsingSkills || (canUseSkills && open && (selectedSkillIds.length > 0 || agentSkillLookupPattern.test(prompt)));
+    const needsInstalledSkills = open && (browsingSkills || (canUseSkills && (selectedSkillIds.length > 0 || agentSkillLookupPattern.test(prompt))));
     const installedSkills = useMemo(() => (canUseSkills ? skills.filter((skill) => skill.isAdded) : []), [skills, canUseSkills]);
     // 消息和输入框共用的引用表：每次渲染都新建会让全部消息重新解析 Markdown。
     const conversationReferences = useMemo(() => [...references.filter((reference) => canUseSkills || reference.kind !== "skill"), ...buildSkillMentionReferences(installedSkills)], [references, installedSkills, canUseSkills]);

@@ -235,7 +235,7 @@ export async function requestStreamingClaude(config: AiConfig, body: Record<stri
                     const delta = payload.delta as Record<string, unknown> | undefined;
                     if (delta?.type === "text_delta" && typeof delta.text === "string") {
                         text += delta.text;
-                        onDelta?.(delta.text);
+                        onDelta?.(text);
                     }
                     if (delta?.type === "input_json_delta") {
                         const targetIndex = typeof payload.index === "number" && Number.isFinite(payload.index) ? payload.index : blockIndex;

@@ -689,6 +689,14 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
         lastTask = await queryGenerationTask(id, { signal: externalSignal });
         options.onTaskUpdate?.(lastTask);
     }
+    if (lastTask.status === "succeeded") {
+        window.dispatchEvent(new CustomEvent("wallet:updated"));
+        return lastTask;
+    }
+    if (lastTask.status === "failed" || lastTask.status === "cancelled") {
+        window.dispatchEvent(new CustomEvent("wallet:updated"));
+        throw terminalTaskError(lastTask);
+    }
     // Agent subscriptions replay from cursor 0; an existing draft must not be
     // prepended to the same persisted deltas when reopening a conversation.
     let fullText = options.textEventsSource === "agent" ? "" : lastTask?.textDraft || "";
@@ -835,8 +843,33 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
         }
         const remainingMs = timeoutMs - (Date.now() - startedAt);
         if (remainingMs <= 0) break;
-        const backoffMs = Math.min(remainingMs, Math.min(15_000, intervalMs * 2 ** Math.min(retryAttempt, 4)));
-        retryAttempt += 1;
+        const nextRetryAttempt = retryAttempt + 1;
+        if (nextRetryAttempt >= 3) {
+            try {
+                const latest = await queryGenerationTask(id, { signal: externalSignal });
+                assertCurrentUserSession(session);
+                lastTask = latest;
+                options.onTaskUpdate?.(latest);
+                if (latest.status === "succeeded") {
+                    window.dispatchEvent(new CustomEvent("wallet:updated"));
+                    return latest;
+                }
+                if (latest.status === "failed" || latest.status === "cancelled") {
+                    window.dispatchEvent(new CustomEvent("wallet:updated"));
+                    throw terminalTaskError(latest);
+                }
+            } catch (pollError) {
+                if (externalSignal.aborted) throw new DOMException("Aborted", "AbortError");
+                if (pollError instanceof GenerationTaskTerminalError) throw pollError;
+                if (pollError instanceof ApiError && (pollError.status === 401 || pollError.status === 403 || pollError.status === 404)) {
+                    throw pollError;
+                }
+            }
+        }
+        const remainingAfterPollMs = timeoutMs - (Date.now() - startedAt);
+        if (remainingAfterPollMs <= 0) break;
+        const backoffMs = Math.min(remainingAfterPollMs, Math.min(15_000, intervalMs * 2 ** Math.min(retryAttempt, 4)));
+        retryAttempt = nextRetryAttempt;
         await delay(backoffMs, externalSignal);
     }
     throw new Error(lastStreamError instanceof Error ? `任务文本流同步失败：${lastStreamError.message}` : "任务执行超时，请稍后重试");

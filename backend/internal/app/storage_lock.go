@@ -13,18 +13,24 @@ const (
 )
 
 type keyedMutexEntry struct {
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	refs int
 }
 
-// keyedMutex provides deadlock-free per-key mutual exclusion with automatic
-// entry cleanup once no goroutines hold or wait on a key.
+type storageLockSpec struct {
+	key    string
+	shared bool
+}
+
+// keyedMutex provides deadlock-free per-key mutual exclusion (with optional
+// shared read locks) and automatic entry cleanup once no goroutines hold or
+// wait on a key.
 type keyedMutex struct {
 	mu      sync.Mutex
 	entries map[string]*keyedMutexEntry
 }
 
-func (k *keyedMutex) acquire(key string) *keyedMutexEntry {
+func (k *keyedMutex) acquire(key string, shared bool) *keyedMutexEntry {
 	k.mu.Lock()
 	if k.entries == nil {
 		k.entries = make(map[string]*keyedMutexEntry)
@@ -36,12 +42,20 @@ func (k *keyedMutex) acquire(key string) *keyedMutexEntry {
 	}
 	entry.refs++
 	k.mu.Unlock()
-	entry.mu.Lock()
+	if shared {
+		entry.mu.RLock()
+	} else {
+		entry.mu.Lock()
+	}
 	return entry
 }
 
-func (k *keyedMutex) release(key string, entry *keyedMutexEntry) {
-	entry.mu.Unlock()
+func (k *keyedMutex) release(key string, entry *keyedMutexEntry, shared bool) {
+	if shared {
+		entry.mu.RUnlock()
+	} else {
+		entry.mu.Unlock()
+	}
 	k.mu.Lock()
 	entry.refs--
 	if entry.refs == 0 {
@@ -51,11 +65,21 @@ func (k *keyedMutex) release(key string, entry *keyedMutexEntry) {
 }
 
 func (k *keyedMutex) Lock(key string) func() {
-	entry := k.acquire(key)
+	entry := k.acquire(key, false)
 	var released atomic.Bool
 	return func() {
 		if released.CompareAndSwap(false, true) {
-			k.release(key, entry)
+			k.release(key, entry, false)
+		}
+	}
+}
+
+func (k *keyedMutex) RLock(key string) func() {
+	entry := k.acquire(key, true)
+	var released atomic.Bool
+	return func() {
+		if released.CompareAndSwap(false, true) {
+			k.release(key, entry, true)
 		}
 	}
 }
@@ -69,18 +93,45 @@ func (k *keyedMutex) LockKeys(keys ...string) func() {
 	if len(keys) == 1 {
 		return k.Lock(keys[0])
 	}
-	sorted := make([]string, len(keys))
-	copy(sorted, keys)
-	sort.Strings(sorted)
+	specs := make([]storageLockSpec, len(keys))
+	for i, key := range keys {
+		specs[i] = storageLockSpec{key: key}
+	}
+	return k.LockSpecs(specs...)
+}
+
+// LockSpecs deduplicates and sorts lock requests lexicographically before
+// acquiring them. If the same key is requested as both shared and exclusive,
+// it upgrades to exclusive.
+func (k *keyedMutex) LockSpecs(specs ...storageLockSpec) func() {
+	if len(specs) == 0 {
+		return func() {}
+	}
+	if len(specs) == 1 {
+		if specs[0].shared {
+			return k.RLock(specs[0].key)
+		}
+		return k.Lock(specs[0].key)
+	}
+	sorted := make([]storageLockSpec, len(specs))
+	copy(sorted, specs)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].key != sorted[j].key {
+			return sorted[i].key < sorted[j].key
+		}
+		return !sorted[i].shared && sorted[j].shared
+	})
 	unique := sorted[:0]
-	for _, key := range sorted {
-		if len(unique) == 0 || unique[len(unique)-1] != key {
-			unique = append(unique, key)
+	for _, spec := range sorted {
+		if len(unique) == 0 || unique[len(unique)-1].key != spec.key {
+			unique = append(unique, spec)
+		} else if !spec.shared {
+			unique[len(unique)-1].shared = false
 		}
 	}
 	entries := make([]*keyedMutexEntry, len(unique))
-	for i, key := range unique {
-		entries[i] = k.acquire(key)
+	for i, spec := range unique {
+		entries[i] = k.acquire(spec.key, spec.shared)
 	}
 	var released atomic.Bool
 	return func() {
@@ -88,7 +139,7 @@ func (k *keyedMutex) LockKeys(keys ...string) func() {
 			return
 		}
 		for i := len(unique) - 1; i >= 0; i-- {
-			k.release(unique[i], entries[i])
+			k.release(unique[i].key, entries[i], unique[i].shared)
 		}
 	}
 }
@@ -107,4 +158,8 @@ func (s *Service) lockUserStorage(userID string) func() {
 
 func (s *Service) lockStorageKeys(keys ...string) func() {
 	return s.storageMu.LockKeys(keys...)
+}
+
+func (s *Service) lockStorageSpecs(specs ...storageLockSpec) func() {
+	return s.storageMu.LockSpecs(specs...)
 }

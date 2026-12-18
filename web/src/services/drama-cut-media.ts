@@ -3,11 +3,66 @@ import { getResourceAccess, resolveResourceAccessURL } from "@/services/api/reso
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
 import { probeMediaDurationMs } from "@/lib/media-metadata";
 import { captureVideoFrames } from "@/lib/canvas/canvas-video-frame";
-import { computeWaveformPeaks } from "@/lib/canvas/canvas-audio-waveform";
+import { computeWaveformPeaks, decodeAudioBufferWithSharedContext } from "@/lib/canvas/canvas-audio-waveform";
 import type { CutAsset, EpisodeCut } from "@/lib/drama/episode-cut";
 
 const drafts = localforage.createInstance({ name: "yingce", storeName: "episode_cuts" });
 const media = localforage.createInstance({ name: "yingce", storeName: "episode_cut_files" });
+
+const CUT_MEDIA_LRU_INDEX_KEY = "__yingce_cut_media_lru__";
+const MAX_CUT_MEDIA_ENTRIES = 20;
+const MAX_CUT_MEDIA_BYTES = 200 * 1024 * 1024;
+const MAX_CUT_WAVEFORM_DECODE_BYTES = 64 * 1024 * 1024;
+
+type CutMediaLruEntry = { key: string; bytes: number; accessedAt: number };
+
+let lruUpdateChain: Promise<void> = Promise.resolve();
+
+function estimateCutMediaBytes(value: unknown): number {
+    if (value instanceof Blob) return value.size;
+    if (Array.isArray(value)) {
+        let total = 0;
+        for (const item of value) {
+            if (item && typeof item === "object" && "blob" in item && (item as { blob?: unknown }).blob instanceof Blob) {
+                total += (item as { blob: Blob }).blob.size;
+            } else {
+                total += 16;
+            }
+        }
+        return total;
+    }
+    return 1024;
+}
+
+function recordCutMediaUsage(cacheKey: string, bytes: number): Promise<void> {
+    const task = lruUpdateChain
+        .then(async () => {
+            const existing = (await media.getItem<CutMediaLruEntry[]>(CUT_MEDIA_LRU_INDEX_KEY)) || [];
+            const now = Date.now();
+            const filtered = existing.filter((entry) => entry.key !== cacheKey);
+            filtered.push({ key: cacheKey, bytes: Math.max(0, bytes), accessedAt: now });
+            let totalBytes = filtered.reduce((sum, entry) => sum + entry.bytes, 0);
+            const evicted: string[] = [];
+            while (filtered.length > MAX_CUT_MEDIA_ENTRIES || totalBytes > MAX_CUT_MEDIA_BYTES) {
+                const oldest = filtered.shift();
+                if (!oldest) break;
+                totalBytes -= oldest.bytes;
+                evicted.push(oldest.key);
+            }
+            await media.setItem(CUT_MEDIA_LRU_INDEX_KEY, filtered);
+            for (const key of evicted) {
+                await media.removeItem(key).catch(() => undefined);
+            }
+        })
+        .catch(() => undefined);
+    lruUpdateChain = task;
+    return task;
+}
+
+async function putCutMediaItem(cacheKey: string, value: unknown) {
+    await media.setItem(cacheKey, value);
+    await recordCutMediaUsage(cacheKey, estimateCutMediaBytes(value));
+}
 
 const pendingWrites = new Map<string, Promise<EpisodeCut>>();
 export async function readCutDraft(key: string) {
@@ -31,7 +86,7 @@ export async function importCutFile(file: File, key: string): Promise<CutAsset> 
     const durationMs = await probeMediaDurationMs(file);
     if (!durationMs) throw new Error(`无法读取「${file.name}」的时长`);
     const id = crypto.randomUUID();
-    await media.setItem(`${key}:${id}`, file);
+    await putCutMediaItem(`${key}:${id}`, file);
     return { id, origin: "file", name: file.name, durationMs };
 }
 
@@ -49,12 +104,15 @@ export function cutWaveform(asset: CutAsset, key: string) {
     if (pending) return pending;
     const job = (async () => {
         const cached = await media.getItem<number[]>(cacheKey);
-        if (cached) return cached;
+        if (cached) {
+            void recordCutMediaUsage(cacheKey, estimateCutMediaBytes(cached));
+            return cached;
+        }
         const blob = await cutAssetBlob(asset, key);
-        const decoder = new OfflineAudioContext(1, 1, 12000);
-        const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
+        if (blob.size > MAX_CUT_WAVEFORM_DECODE_BYTES) return [];
+        const audio = await decodeAudioBufferWithSharedContext(await blob.arrayBuffer());
         const peaks = computeWaveformPeaks(audio, 256);
-        await media.setItem(cacheKey, peaks);
+        await putCutMediaItem(cacheKey, peaks);
         return peaks;
     })().finally(() => waveformJobs.delete(cacheKey));
     waveformJobs.set(cacheKey, job);
@@ -66,15 +124,19 @@ export function cutLocalThumbnails(asset: CutAsset, key: string) {
     if (pending) return pending;
     const job = (async () => {
         const cached = await media.getItem<{ timeMs: number; blob: Blob }[]>(cacheKey);
-        if (cached) return cached;
+        if (cached) {
+            void recordCutMediaUsage(cacheKey, estimateCutMediaBytes(cached));
+            return cached;
+        }
         const source = await cutAssetBlob(asset, key);
         const { frames } = await captureVideoFrames(
             source,
             [0, 0.25, 0.5, 0.75].map((part) => part * asset.durationMs),
             144,
+            { mimeType: "image/jpeg", quality: 0.78 },
         );
         const result = frames.map(({ timeMs, blob }) => ({ timeMs, blob }));
-        await media.setItem(cacheKey, result);
+        await putCutMediaItem(cacheKey, result);
         return result;
     })().finally(() => thumbnailJobs.delete(cacheKey));
     thumbnailJobs.set(cacheKey, job);

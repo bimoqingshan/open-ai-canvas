@@ -580,18 +580,30 @@ function normalizeSelectedModel(value: string, channels: ModelChannel[], options
     return model && options.includes(model) ? model : options[0] || "";
 }
 
+let effectiveConfigCache: { config: AiConfig; customChannelsEnabled: boolean; teamId: string; result: AiConfig } | null = null;
+
 export function useEffectiveConfig() {
     const config = useConfigStore((state) => state.config);
     const customChannelsEnabled = useUserStore((state) => state.features.customChannelsEnabled);
     return useMemo(() => {
-        if (!workspaceTeamId) return effectiveConfigForCustomChannels(config, customChannelsEnabled);
-        const channels = config.channels
-            .filter((channel) => channel.scope === "system")
-            .map((channel) => ({
-                ...channel,
-                models: channel.models.filter((name) => channel.modelCosts?.some((cost) => cost.model === name && cost.available !== false && cost.capability === "text" && (cost.billingMode === "fixed_request" || cost.billingMode === "token"))),
-            }));
-        return normalizeConfigSnapshot({ config: { ...config, taskWorkflowProvider: "model", channels } }).config;
+        const teamId = workspaceTeamId || "";
+        if (effectiveConfigCache && effectiveConfigCache.config === config && effectiveConfigCache.customChannelsEnabled === customChannelsEnabled && effectiveConfigCache.teamId === teamId) {
+            return effectiveConfigCache.result;
+        }
+        let result: AiConfig;
+        if (!teamId) {
+            result = effectiveConfigForCustomChannels(config, customChannelsEnabled);
+        } else {
+            const channels = config.channels
+                .filter((channel) => channel.scope === "system")
+                .map((channel) => ({
+                    ...channel,
+                    models: channel.models.filter((name) => channel.modelCosts?.some((cost) => cost.model === name && cost.available !== false && cost.capability === "text" && (cost.billingMode === "fixed_request" || cost.billingMode === "token"))),
+                }));
+            result = normalizeConfigSnapshot({ config: { ...config, taskWorkflowProvider: "model", channels } }).config;
+        }
+        effectiveConfigCache = { config, customChannelsEnabled, teamId, result };
+        return result;
     }, [config, customChannelsEnabled]);
 }
 
@@ -778,11 +790,41 @@ export function isSystemProxyBaseUrl(baseUrl: string) {
 
 export function systemProxyChannelId(baseUrl: string) {
     const value = baseUrl.trim();
-    const lowerValue = value.toLowerCase();
+    if (!value) return "";
+    const backendBaseUrl = String(import.meta.env.VITE_CANVAS_BACKEND_URL || "/api")
+        .trim()
+        .replace(/\/+$/, "");
+
+    let pathCandidate = "";
+    if (value.startsWith("/")) {
+        pathCandidate = value;
+    } else if (/^https?:\/\//i.test(value)) {
+        try {
+            const parsed = new URL(value);
+            if (/^https?:\/\//i.test(backendBaseUrl)) {
+                const backendUrl = new URL(backendBaseUrl);
+                if (parsed.origin !== backendUrl.origin) return "";
+                const backendPath = backendUrl.pathname.replace(/\/+$/, "");
+                if (!parsed.pathname.startsWith(`${backendPath}/`)) return "";
+                pathCandidate = `/api${parsed.pathname.slice(backendPath.length)}${parsed.search}${parsed.hash}`;
+            } else {
+                const currentOrigin = typeof window !== "undefined" ? window.location?.origin || "" : "";
+                if (!currentOrigin || parsed.origin !== currentOrigin) return "";
+                const apiPrefix = backendBaseUrl.startsWith("/") ? backendBaseUrl : "/api";
+                if (!parsed.pathname.startsWith(`${apiPrefix}/`)) return "";
+                pathCandidate = `/api${parsed.pathname.slice(apiPrefix.length)}${parsed.search}${parsed.hash}`;
+            }
+        } catch {
+            return "";
+        }
+    } else {
+        return "";
+    }
+
+    const lowerCandidate = pathCandidate.toLowerCase();
     for (const marker of ["/api/ai/system/", "/api/"]) {
-        const index = lowerValue.lastIndexOf(marker);
-        if (index < 0) continue;
-        const remainder = value.slice(index + marker.length);
+        if (!lowerCandidate.startsWith(marker)) continue;
+        const remainder = pathCandidate.slice(marker.length);
         if (/[/?#]/.test(remainder)) continue;
         const channelId = remainder.trim();
         if (channelId && !channelId.includes("\\") && !["v1", "v1beta", "v2", "v3", "plan", "ai"].includes(channelId.toLowerCase())) return channelId;

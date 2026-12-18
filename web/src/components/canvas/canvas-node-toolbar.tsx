@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { App, Button, Input, Modal, Tag } from "antd";
 import "@/components/ui/aceternity/floating-dock.css";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
@@ -105,7 +105,7 @@ type ToolbarTool = {
     disabled?: boolean;
 };
 
-export function CanvasNodeToolbar({
+export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
     node,
     viewport,
     containerRef,
@@ -486,7 +486,7 @@ export function CanvasNodeToolbar({
             </div>
         </div>
     );
-}
+});
 
 function NodeDockToolButton({ tool, iconOnly = false }: { tool: ToolbarTool; iconOnly?: boolean }) {
     return (

@@ -107,7 +107,9 @@ export function ProjectAssetAudit({ projectId, episodes, cast, activeEpisodeId, 
         queryKey: dramaKeys.episode(projectId, episodeId),
         queryFn: ({ signal }) => getDramaEpisode(projectId, episodeId, signal),
         enabled: Boolean(projectId && episodeId),
+        staleTime: 2_000,
         refetchInterval: selected && ["script", "prompts", "video", "render"].includes(selected.stage) ? 4_000 : false,
+        refetchIntervalInBackground: false,
     });
     const detail = query.data?.episode.id === episodeId ? query.data : undefined;
     const usage = useMemo(() => (detail ? buildDramaAssetUsage(detail, cast) : undefined), [detail, cast]);

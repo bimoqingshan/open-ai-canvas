@@ -119,6 +119,12 @@ var linghuaSchemaMigrations = []migration{
 		}
 		return nil
 	}},
+	{version: 12, name: "linghua_community_team_index", checksum: "sha256:linghua-community-team-index-v12-20261218", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&model.CommunityWork{}) {
+			return nil
+		}
+		return tx.Exec("CREATE INDEX IF NOT EXISTS idx_linghua_community_works_team_created ON linghua_community_works (team_id, created_at DESC, id DESC)").Error
+	}},
 }
 
 // linghuaSchemaMigrationLockID 与主迁移锁和 backup/postgres.go 的 pg_dump 锁保持一致，

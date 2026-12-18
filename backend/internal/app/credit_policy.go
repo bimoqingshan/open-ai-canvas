@@ -105,6 +105,7 @@ func (s *Service) UpdateCreditPolicy(actor *model.User, policy CreditPolicy) (Cr
 	if err := s.appendAdminAudit(actor, "credit_policy.update", "system_setting", creditPolicySettingKey, "更新积分策略", policy); err != nil {
 		return CreditPolicy{}, err
 	}
+	s.invalidateRouteCatalog()
 	return policy, nil
 }
 

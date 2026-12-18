@@ -127,6 +127,7 @@ func isLargeBodyHandlerRoute(method string, route string) bool {
 	case method == http.MethodPost && route == "/plugins",
 		method == http.MethodPost && route == "/plugins/eagle/items",
 		method == http.MethodPost && route == "/projects/:id/units/import",
+		method == http.MethodPost && route == "/creation-runs/:id/canvas-commit",
 		method == http.MethodPut && route == "/assets/:id":
 		return true
 	}

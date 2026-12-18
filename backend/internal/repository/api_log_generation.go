@@ -60,6 +60,15 @@ func (r *Repository) apiCallLogResourceReferences(userIDs []string, resourceIDs 
 	} else if len(userIDs) > 1 {
 		query = query.Where("user_id IN ?", userIDs)
 	}
+	if len(resourceIDs) > 25 || len(userIDs) == 1 {
+		var probe []model.ApiCallLog
+		if err := query.Session(&gorm.Session{}).Select("id").Limit(1).Find(&probe).Error; err != nil {
+			return nil, err
+		}
+		if len(probe) == 0 {
+			return result, nil
+		}
+	}
 	for start := 0; start < len(resourceIDs); start += 25 {
 		end := min(start+25, len(resourceIDs))
 		batchIDs := resourceIDs[start:end]

@@ -48,6 +48,8 @@ func (s *Service) CreateArkVirtualGroup(ctx context.Context, actor *model.User, 
 	if !setting.VirtualEnabled {
 		return nil, Forbidden("管理员尚未开放虚拟素材组")
 	}
+	unlock := s.lockUserStorage(actor.ID)
+	defer unlock()
 	count, err := s.repo.CountArkPortraitUserGroups(actor.ID, arkGroupKindVirtual)
 	if err != nil {
 		return nil, err
@@ -88,6 +90,9 @@ func (s *Service) CreateArkVirtualGroup(ctx context.Context, actor *model.User, 
 	group.GroupID = groupID
 	registered, err := s.repo.CreateArkPortraitGroupWithCharge(group, arkGroupSettleNote(arkGroupKindVirtual, input.Name))
 	if err != nil {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		_, _ = callArkPrivateAssetAPI(cleanupCtx, setting, "DeleteAssetGroup", map[string]interface{}{"Id": groupID, "ProjectName": setting.ProjectName})
+		cancelCleanup()
 		return refund("登记虚拟素材组失败，冻结积分已退回", err)
 	}
 	view := arkPortraitGroupView(*registered, setting, time.Now())
@@ -194,6 +199,8 @@ func (s *Service) CreateArkPortraitAsset(ctx context.Context, actor *model.User,
 	if err != nil {
 		return nil, err
 	}
+	unlock := s.lockUserStorage("ark-group:" + group.ID)
+	defer unlock()
 	resource, err := s.arkUploadableResource(actor.ID, group, setting, input.ResourceID)
 	if err != nil {
 		return nil, err

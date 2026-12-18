@@ -2044,6 +2044,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
     await Promise.all(
         Array.from({ length: assetConcurrency }, async () => {
             while (nextAssetIndex < dirtyAssets.length) {
+                if (epoch !== sessionEpoch) return;
                 const asset = dirtyAssets[nextAssetIndex++];
                 try {
                     await syncRemoteAssetBatch([asset], uploaded, prefetchedRemoteAssets);
@@ -2075,6 +2076,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             }
         }),
     );
+    requireCurrentSession();
     const dirtyProjectAssetIds = new Set<string>();
     for (const item of dirtyProjects) {
         collectAssetIds(item.source, dirtyProjectAssetIds);
@@ -2341,6 +2343,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
                     }
                     await reconcileCanvasLocalEdits(source.id, rejected);
                     reconciled = true;
+                    syncQueued = true;
                     continue;
                 } catch (recoveryError) {
                     error = recoveryError;

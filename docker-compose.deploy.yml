@@ -1,6 +1,10 @@
 services:
   postgres:
     image: postgres:17-alpine
+    command:
+      - postgres
+      - -c
+      - max_connections=${CANVAS_POSTGRES_MAX_CONNECTIONS:-200}
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-open_ai_canvas}
       POSTGRES_USER: ${POSTGRES_USER:-open_ai_canvas}
@@ -31,13 +35,13 @@ services:
     image: redis:7.4-alpine
     environment:
       CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
-      CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-volatile-ttl}
+      CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}
       CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
     command:
       - sh
       - -c
       - |
-        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-volatile-ttl}"
+        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"
         if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
           set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
         fi
@@ -92,7 +96,7 @@ services:
     # 让旧更新器也能完成本次升级；新版更新器在后续更新中会固定为镜像 digest。
     image: ${CANVAS_YINGCE_AGENT_IMAGE:-ghcr.io/ddcat-ai/open-ai-canvas-yingce-agent:${CANVAS_IMAGE_TAG:?请先配置 CANVAS_IMAGE_TAG}}
     environment:
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先配置 YINGCE_AGENT_TOKEN}}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先运行一键部署脚本生成更新令牌}}
       MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-8}
       YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-8}
       NODE_MAX_OLD_SPACE_SIZE: ${YINGCE_AGENT_NODE_MEMORY_MB:-512}
@@ -169,8 +173,8 @@ services:
       CANVAS_UPDATER_SOCKET: /run/open-ai-canvas-updater/updater.sock
       CANVAS_UPDATER_TOKEN: ${CANVAS_UPDATER_TOKEN:-}
       YINGCE_AGENT_URL: http://yingce-agent:8081
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先配置 YINGCE_AGENT_TOKEN}}
-      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-backend}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先运行一键部署脚本生成更新令牌}}
+      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-auto}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
       YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}

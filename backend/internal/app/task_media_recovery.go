@@ -459,7 +459,7 @@ func (s *Service) RecoverTaskMedia(userID, id string) (*model.Task, error) {
 		if err != nil {
 			return nil, err
 		}
-		if order.UserID != task.UserID || order.TaskID != task.ID {
+		if !billingOrderMatchesTaskOwner(task, order) {
 			return nil, BadAuthRequest("任务与计费订单归属不一致")
 		}
 		if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
@@ -559,7 +559,7 @@ func (s *Service) AdminRecoverTaskMedia(actor *model.User, logID string, refunde
 		if err != nil {
 			return nil, err
 		}
-		if order.UserID != task.UserID || order.TaskID != task.ID {
+		if !billingOrderMatchesTaskOwner(task, order) {
 			return nil, BadAuthRequest("任务与计费订单归属不一致")
 		}
 		billingStatus = string(order.Status)
@@ -684,4 +684,14 @@ func (s *Service) refundedMediaSettlement(task *model.Task) func() error {
 		}
 		return nil
 	}
+}
+
+func billingOrderMatchesTaskOwner(task *model.Task, order *model.BillingOrder) bool {
+	if task == nil || order == nil || order.TaskID != task.ID {
+		return false
+	}
+	if teamID, isTeam := model.TeamIDFromContentKey(task.UserID); isTeam {
+		return order.TeamID == teamID && strings.TrimSpace(order.UserID) != ""
+	}
+	return order.UserID == task.UserID
 }

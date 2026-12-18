@@ -51,6 +51,74 @@ func TestKeyedMutexAllowsDifferentKeysConcurrently(t *testing.T) {
 	}
 }
 
+func TestKeyedMutexSharedLocksAllowConcurrentUsersAndBlockExclusiveWriters(t *testing.T) {
+	var km keyedMutex
+	enteredA := make(chan struct{})
+	enteredB := make(chan struct{})
+	releaseReaders := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		unlock := km.LockSpecs(
+			storageLockSpec{key: storageLockKeyAnnouncement, shared: true},
+			storageLockSpec{key: storageLockKeyAppearance, shared: true},
+			storageLockSpec{key: "user:a"},
+		)
+		defer unlock()
+		close(enteredA)
+		<-releaseReaders
+	}()
+	go func() {
+		defer wg.Done()
+		unlock := km.LockSpecs(
+			storageLockSpec{key: storageLockKeyAnnouncement, shared: true},
+			storageLockSpec{key: storageLockKeyAppearance, shared: true},
+			storageLockSpec{key: "user:b"},
+		)
+		defer unlock()
+		close(enteredB)
+		<-releaseReaders
+	}()
+
+	select {
+	case <-enteredA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("user:a shared reader did not acquire lock")
+	}
+	select {
+	case <-enteredB:
+	case <-time.After(2 * time.Second):
+		t.Fatal("user:b shared reader was blocked by user:a")
+	}
+
+	writerEntered := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		unlock := km.LockSpecs(storageLockSpec{key: storageLockKeyAnnouncement}, storageLockSpec{key: "user:admin"})
+		defer unlock()
+		close(writerEntered)
+	}()
+
+	select {
+	case <-writerEntered:
+		t.Fatal("exclusive writer acquired announcement lock while shared readers held it")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseReaders)
+	wg.Wait()
+
+	select {
+	case <-writerEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("exclusive writer did not acquire lock after readers released")
+	}
+	<-writerDone
+}
+
 func TestKeyedMutexSerializesSameKeyAndDoubleUnlockSafe(t *testing.T) {
 	var km keyedMutex
 	var inFlight atomic.Int32

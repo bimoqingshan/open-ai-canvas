@@ -69,6 +69,7 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 		"idx_linghua_community_works_status_position",
 		"idx_linghua_community_works_challenge_feed",
 		"idx_linghua_community_works_user_created",
+		"idx_linghua_community_works_team_created",
 	} {
 		if !db.Migrator().HasIndex(&model.CommunityWork{}, indexName) {
 			t.Errorf("missing Linghua composite index %s", indexName)

@@ -523,7 +523,11 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		}
 	}
 	// 先校验生图所需积分余额，避免 0 积分账号在预扣之前免费消耗多模态视觉与推荐大模型调用。
-	if quote, quoteErr := s.QuoteEcommerceAgent(userID, req); quoteErr == nil && quote != nil {
+	quote, quoteErr := s.QuoteEcommerceAgent(userID, req)
+	if quoteErr != nil {
+		return nil, quoteErr
+	}
+	if quote != nil {
 		if total, ok := quote["totalMicrocredits"].(int64); ok && total > 0 {
 			if err = s.ensureEcommerceLiveCredits(userID, total); err != nil {
 				return nil, err
@@ -598,7 +602,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 	}
 	workCtx, cancel := context.WithTimeout(ctx, cfg.GenerateTimeout)
 	unregisterCancel := s.registerActiveTask(runID, cancel)
-	s.touchEcommerceRunLease(workCtx, userID, runID)
+	runLease, leaseErr := s.acquireEcommerceRunLease(workCtx, userID, runID)
 	type result struct {
 		page       ecommerceagent.Page
 		resourceID string
@@ -638,8 +642,11 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			_, _ = s.repo.FinishEcommerceAgentRun(userID, runID, status, code)
 		}
 		unregisterCancel()
-		s.releaseEcommerceRunLease(runID)
+		s.releaseEcommerceRunLease(runLease)
 	}()
+	if leaseErr != nil {
+		return nil, leaseErr
+	}
 	pollWG.Add(1)
 	go func() {
 		defer pollWG.Done()
@@ -652,7 +659,16 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			case <-workCtx.Done():
 				return
 			case <-heartbeatTicker.C:
-				s.touchEcommerceRunLease(workCtx, userID, runID)
+				s.touchEcommerceRunDB(workCtx, userID, runID)
+				if runLease != nil {
+					renewCtx, cancelRenew := context.WithTimeout(workCtx, 2*time.Second)
+					renewErr := runLease.Renew(renewCtx)
+					cancelRenew()
+					if renewErr != nil {
+						cancel()
+						return
+					}
+				}
 			case <-pollTicker.C:
 				pollCtx, cancelPoll := context.WithTimeout(workCtx, 5*time.Second)
 				cancelRequested, pollErr := s.repo.WithContext(pollCtx).EcommerceAgentRunCancelRequested(userID, runID)
@@ -937,8 +953,25 @@ const (
 	ecommerceAgentHelpWriteDailyLimit = 100
 )
 
-func ecommerceRunLeaseKey(runID string) string {
-	return "canvas:ecommerce:run:" + runID
+func ecommerceRunLeaseScope(runID string) string {
+	return "ecommerce:run:" + runID
+}
+
+func (s *Service) ecommerceRunCoordinator() *platform.Coordinator {
+	s.workerRuntimeMu.Lock()
+	coord := s.coordinator
+	if coord == nil && s.platform != nil {
+		coord = s.platform.Coordinator
+	}
+	if coord == nil {
+		coord = platform.NewCoordinatorWithRedis(nil, "")
+		s.coordinator = coord
+		if s.platform != nil {
+			s.platform.Coordinator = coord
+		}
+	}
+	s.workerRuntimeMu.Unlock()
+	return coord
 }
 
 func (s *Service) enforceEcommerceAgentDailyQuota(ctx context.Context, userID, action string, dailyLimit int) error {
@@ -982,35 +1015,48 @@ func (s *Service) ensureEcommerceLiveCredits(userID string, minRequiredMicrocred
 	return nil
 }
 
-func (s *Service) touchEcommerceRunLease(ctx context.Context, userID, runID string) {
+func (s *Service) touchEcommerceRunDB(ctx context.Context, userID, runID string) {
 	dbCtx, cancelDB := context.WithTimeout(ctx, 5*time.Second)
 	_ = s.repo.WithContext(dbCtx).TouchEcommerceAgentRun(userID, runID)
 	cancelDB()
-	if s.coordinator != nil && s.coordinator.HasRedis() {
-		leaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		_ = s.coordinator.Redis().Set(leaseCtx, ecommerceRunLeaseKey(runID), s.workerID, ecommerceRunLeaseTTL).Err()
-		cancel()
-	}
 }
 
-func (s *Service) releaseEcommerceRunLease(runID string) {
-	if s.coordinator != nil && s.coordinator.HasRedis() {
-		leaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.coordinator.Redis().Del(leaseCtx, ecommerceRunLeaseKey(runID)).Err()
-		cancel()
+func (s *Service) acquireEcommerceRunLease(ctx context.Context, userID, runID string) (*platform.SlotLease, error) {
+	s.touchEcommerceRunDB(ctx, userID, runID)
+	coord := s.ecommerceRunCoordinator()
+	if coord == nil {
+		return nil, nil
 	}
+	leaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	lease, acquired, err := coord.AcquireLease(leaseCtx, ecommerceRunLeaseScope(runID), 1, ecommerceRunLeaseTTL)
+	if err != nil {
+		return nil, ecommerceErr("UPSTREAM_ERROR", "请求协调服务暂时不可用")
+	}
+	if !acquired {
+		return nil, ecommerceErr("UPSTREAM_ERROR", "任务租约占用冲突，请重试")
+	}
+	return lease, nil
+}
+
+func (s *Service) releaseEcommerceRunLease(lease *platform.SlotLease) {
+	if lease == nil {
+		return
+	}
+	lease.Release()
 }
 
 func (s *Service) hasActiveEcommerceRunLease(ctx context.Context, runID string) bool {
 	if s.isActiveTaskID(runID) {
 		return true
 	}
-	if s.coordinator != nil && s.coordinator.HasRedis() {
+	coord := s.ecommerceRunCoordinator()
+	if coord != nil && coord.HasRedis() {
 		leaseCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		exists, err := s.coordinator.Redis().Exists(leaseCtx, ecommerceRunLeaseKey(runID)).Result()
+		active, err := coord.HasActiveSlot(leaseCtx, ecommerceRunLeaseScope(runID))
 		cancel()
 		// Redis 短暂故障时保守视为仍存活，避免多实例下误杀正在扣费生图的兄弟实例任务。
-		if err != nil || exists > 0 {
+		if err != nil || active {
 			return true
 		}
 	}

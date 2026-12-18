@@ -199,6 +199,18 @@ func (r *Repository) ArkPrivateAssetBinding(resourceID string, projectName strin
 	return &binding, nil
 }
 
+func (r *Repository) ArkPrivateAssetBindingsByArkAssetIDs(arkAssetIDs []string) ([]model.ArkPrivateAssetBinding, error) {
+	cleaned := uniqueNonEmptyIDs(arkAssetIDs)
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	var bindings []model.ArkPrivateAssetBinding
+	if err := r.db.Where("ark_asset_id IN ?", cleaned).Find(&bindings).Error; err != nil {
+		return nil, err
+	}
+	return bindings, nil
+}
+
 // CreateArkPrivateAssetBinding establishes a single uploader for a resource
 // and Ark Project. Other workers can wait for that binding instead of
 // importing the same image repeatedly.

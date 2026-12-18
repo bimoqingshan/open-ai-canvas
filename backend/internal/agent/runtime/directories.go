@@ -205,6 +205,9 @@ func removeOrphanRunDirectory(path string, now time.Time, ttl time.Duration) err
 		return err
 	}
 	if !markerInfo.Mode().IsRegular() || markerInfo.Mode().Perm()&0o077 != 0 || markerInfo.Size() > 1024 {
+		if now.Sub(info.ModTime()) >= ttl {
+			return removeDirectoryIfInactive(path)
+		}
 		return nil
 	}
 	raw, err := os.ReadFile(markerPath)

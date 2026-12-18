@@ -193,14 +193,20 @@ func (r *Repository) AutoRefundableBillingOrders(limit int, before *BillingAutoR
 }
 
 func autoRefundableBillingQuery(db *gorm.DB) *gorm.DB {
-	return db.Model(&model.BillingOrder{}).
+	query := db.Model(&model.BillingOrder{}).
 		Joins("JOIN tasks ON tasks.id = billing_orders.task_id").
 		Where("billing_orders.refunded_at IS NULL").
 		Where("billing_orders.status IN ? OR (billing_orders.status = ? AND billing_orders.updated_at < ?)",
 			[]model.BillingStatus{model.BillingStatusUncertain, model.BillingStatusReserved}, model.BillingStatusRunning, time.Now().Add(-40*time.Minute)).
 		Where("tasks.status IN ?", []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}).
-		Where("COALESCE(tasks.provider_cancel_status, '') <> ?", model.ProviderCancelStatusRequested).
+		Where("COALESCE(tasks.provider_cancel_status, '') NOT IN (?, ?)", model.ProviderCancelStatusRequested, model.ProviderCancelStatusUncertain).
+		Where("NOT (tasks.status = ? AND billing_orders.status = ?)", model.TaskStatusCancelled, model.BillingStatusUncertain).
+		Where("COALESCE(tasks.result_json, '') = '' AND COALESCE(tasks.text_draft, '') = ''").
 		Where("COALESCE(tasks.media_recovery_json, '') = '' AND COALESCE(tasks.execution_diagnostic_json, '') NOT LIKE ?", `%"code":"result_persistence_failed"%`)
+	if db.Migrator().HasTable(&model.ApiCallLog{}) {
+		query = query.Where("NOT EXISTS (SELECT 1 FROM api_call_logs WHERE api_call_logs.billing_order_id = billing_orders.id AND api_call_logs.billable = ? AND api_call_logs.status = ?)", true, model.ApiCallStatusSucceeded)
+	}
+	return query
 }
 
 func (r *Repository) AdminBillingOrders(status string, keyword string, limit int, offset int) ([]model.BillingOrder, int64, error) {
@@ -1000,19 +1006,40 @@ func (r *Repository) AutoRefundBillingOrder(id string, note string) (bool, error
 		if err := tx.Select("id", "task_id").First(&candidate, "id = ?", id).Error; err != nil {
 			return err
 		}
+		var task *model.Task
 		if candidate.TaskID != "" {
-			var task model.Task
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "provider_cancel_status").First(&task, "id = ?", candidate.TaskID).Error
+			var lockedTask model.Task
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("id", "status", "provider_cancel_status", "result_json", "text_draft").
+				First(&lockedTask, "id = ?", candidate.TaskID).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			if err == nil && task.ProviderCancelStatus == model.ProviderCancelStatusRequested {
-				return nil
+			if err == nil {
+				if lockedTask.ProviderCancelStatus == model.ProviderCancelStatusRequested ||
+					lockedTask.ProviderCancelStatus == model.ProviderCancelStatusUncertain ||
+					lockedTask.ResultJSON != "" ||
+					lockedTask.TextDraft != "" {
+					return nil
+				}
+				task = &lockedTask
 			}
 		}
 		var order model.BillingOrder
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", id).Error; err != nil {
 			return err
+		}
+		if task != nil && task.Status == model.TaskStatusCancelled && order.Status == model.BillingStatusUncertain {
+			return nil
+		}
+		if tx.Migrator().HasTable(&model.ApiCallLog{}) {
+			hasSuccessfulCall, err := New(tx).BillingOrderHasSuccessfulBillableCall(order.ID)
+			if err != nil {
+				return err
+			}
+			if hasSuccessfulCall {
+				return nil
+			}
 		}
 		var count int64
 		if err := autoRefundableBillingQuery(tx).Where("billing_orders.id = ?", id).Count(&count).Error; err != nil {

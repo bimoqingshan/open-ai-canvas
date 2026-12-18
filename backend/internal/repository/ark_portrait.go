@@ -225,6 +225,10 @@ func settleArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 		return err
 	}
 	account := settlement.Account
+	accountID := order.BillingAccountID
+	if accountID == "" {
+		accountID = account.ID
+	}
 	now := time.Now()
 	if err := updateBillingOrderState(tx, order, map[string]any{
 		"status": model.BillingStatusSettled, "actual_amount_microcredits": order.AmountMicrocredits, "image_actual_microcredits": settlement.Actual.Image, "video_actual_microcredits": settlement.Actual.Video, "settled_at": &now, "updated_at": now,
@@ -234,6 +238,9 @@ func settleArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 	return tx.Create(&model.CreditLedgerEntry{
 		ID:                         newRepositoryID(),
 		UserID:                     order.UserID,
+		AccountID:                  accountID,
+		TeamID:                     order.TeamID,
+		MembershipID:               order.MembershipID,
 		Type:                       model.CreditLedgerConsume,
 		AmountMicrocredits:         -order.AmountMicrocredits,
 		ReservedDeltaMicrocredits:  -settlement.OrderReserved.General,
@@ -272,6 +279,10 @@ func refundArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 		return err
 	}
 	refundTotal := released.total()
+	accountID := order.BillingAccountID
+	if accountID == "" {
+		accountID = account.ID
+	}
 	now := time.Now()
 	note = truncateArkNote(note)
 	result := tx.Model(&model.BillingOrder{}).Where("id = ? AND status = ? AND refunded_at IS NULL", order.ID, order.Status).Updates(map[string]any{
@@ -286,6 +297,9 @@ func refundArkGroupOrder(tx *gorm.DB, orderID string, note string) error {
 	return tx.Create(&model.CreditLedgerEntry{
 		ID:                         newRepositoryID(),
 		UserID:                     order.UserID,
+		AccountID:                  accountID,
+		TeamID:                     order.TeamID,
+		MembershipID:               order.MembershipID,
 		Type:                       model.CreditLedgerRefund,
 		AmountMicrocredits:         refundTotal,
 		AvailableDeltaMicrocredits: released.General,

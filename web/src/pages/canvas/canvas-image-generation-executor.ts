@@ -199,15 +199,24 @@ export async function executeImageGeneration(
         ...childNodes,
     ];
 
+    const scheduleProjectSync = (patch: { nodes?: CanvasNodeData[]; connections?: typeof canvasConnections }) => {
+        if (!projectId) return;
+        queueMicrotask(() => {
+            useCanvasStore.getState().updateProject(projectId, patch);
+        });
+    };
+
     setNodes(nextNodes);
+    let initialConnectionsSnapshot: typeof canvasConnections | undefined;
     setConnections((current) => {
         const removed = new Set(retired.removedIds);
         const nextConnections = [...current.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)), ...batchConnections];
-        if (projectId) {
-            useCanvasStore.getState().updateProject(projectId, { nodes: nextNodes, connections: nextConnections });
-        }
+        initialConnectionsSnapshot = nextConnections;
         return nextConnections;
     });
+    if (projectId && initialConnectionsSnapshot) {
+        scheduleProjectSync({ nodes: nextNodes, connections: initialConnectionsSnapshot });
+    }
     setSelectedNodeIds(new Set([nodeId]));
     setSelectedConnectionId(null);
     setDialogNodeId(nodeId);
@@ -249,7 +258,9 @@ export async function executeImageGeneration(
                         consumeTask: (task) => applyGenerationTaskResult(targetId, task),
                     },
                 );
+                if (controller.signal.aborted) return false;
                 if (targetId !== rootId) {
+                    let rootMergedNodes: CanvasNodeData[] | undefined;
                     setNodes((current) => {
                         const child = current.find((node) => node.id === targetId);
                         const root = current.find((node) => node.id === rootId);
@@ -285,24 +296,27 @@ export async function executeImageGeneration(
                                   }
                                 : node,
                         );
-                        if (projectId) useCanvasStore.getState().updateProject(projectId, { nodes: updated });
+                        rootMergedNodes = updated;
                         return updated;
                     });
+                    if (rootMergedNodes) scheduleProjectSync({ nodes: rootMergedNodes });
                 }
                 hasSuccess = true;
                 if (isConfigNode) setNodes((current) => current.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)));
                 return true;
             } catch (error) {
-                if (isGenerationCanceled(error)) return false;
+                if (isGenerationCanceled(error) || controller.signal.aborted) return false;
                 const failure = generationFailureMetadata(error, prompt);
                 if (!representativeFailure || failure.generationErrorCode === CONTENT_MODERATION_ERROR_CODE) representativeFailure = failure;
                 hasFailure = true;
                 failureCount += 1;
+                let failedNodes: CanvasNodeData[] | undefined;
                 setNodes((current) => {
                     const next = current.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, ...failure } } : node));
-                    if (projectId) useCanvasStore.getState().updateProject(projectId, { nodes: next });
+                    failedNodes = next;
                     return next;
                 });
+                if (failedNodes) scheduleProjectSync({ nodes: failedNodes });
                 return false;
             } finally {
                 finishGenerationRequest(targetId, controller);
@@ -322,6 +336,7 @@ export async function executeImageGeneration(
         return;
     }
     if (hasFailure) showError(hasSuccess ? translate("canvasPage.generation.someImagesFailed") : translate("canvasPage.generation.allImagesFailed"));
+    let finalNodes: CanvasNodeData[] | undefined;
     setNodes((current) => {
         const next = current.map((node) => {
             if (node.id === nodeId && isConfigNode) {
@@ -348,7 +363,8 @@ export async function executeImageGeneration(
             }
             return node;
         });
-        if (projectId) useCanvasStore.getState().updateProject(projectId, { nodes: next });
+        finalNodes = next;
         return next;
     });
+    if (finalNodes) scheduleProjectSync({ nodes: finalNodes });
 }

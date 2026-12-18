@@ -253,6 +253,21 @@ func (s *Service) finishLibTVOAuth(code, state string, actor *model.User) (*Publ
 	if actor != nil && pending.ActorID != "" && actor.ID != pending.ActorID {
 		return nil, kernel.Forbidden("请使用发起连接的管理员账号完成授权")
 	}
+	if pending.ActorID != "" {
+		initiator, userErr := s.repo.User(pending.ActorID)
+		if userErr != nil {
+			if errors.Is(userErr, gorm.ErrRecordNotFound) {
+				return nil, kernel.Forbidden("发起连接的管理员账号已失效，请重新发起授权")
+			}
+			return nil, userErr
+		}
+		if initiator.Status != model.UserStatusActive || initiator.Role != model.UserRoleAdmin {
+			return nil, kernel.Forbidden("发起连接的管理员账号已失效，请重新发起授权")
+		}
+		if adminErr := s.host.RequireAdmin(initiator); adminErr != nil {
+			return nil, adminErr
+		}
+	}
 	rt := s.libTVRuntime()
 	meta, err := rt.discoverOAuth()
 	if err != nil {
@@ -533,7 +548,7 @@ func (s *Service) libTVAccessToken(force bool) (string, error) {
 				latest.RefreshToken = ""
 				latest.Enabled = false
 				latest.ExpiresAt = time.Time{}
-				_, _ = s.persistLibTVSetting(latest.AccountID, latest)
+				_, _ = s.persistLibTVSetting("", latest)
 				return "", kernel.BadAuthRequest("LibTV 授权已失效，请重新连接账号")
 			}
 			return "", kernel.WrapAppError(http.StatusBadGateway, "暂时无法刷新 LibTV 授权，请稍后重试", exchangeErr)

@@ -36,6 +36,7 @@ import (
 
 type officialAssetTestEnv struct {
 	db          *gorm.DB
+	svc         *service.Service
 	router      *gin.Engine
 	adminCookie string
 	userCookie  string
@@ -109,7 +110,7 @@ func setupOfficialAssetTestEnv(t *testing.T) *officialAssetTestEnv {
 	router := gin.New()
 	RegisterOfficialAssetRoutes(router.Group("/api"), svc)
 	return &officialAssetTestEnv{
-		db: db, router: router,
+		db: db, svc: svc, router: router,
 		adminCookie: "admin-session.test-token",
 		userCookie:  "user-session.test-token",
 	}
@@ -250,10 +251,16 @@ func TestOfficialAssetsUserVisibility(t *testing.T) {
 		}
 	}
 
-	// 非法筛选值直接 400，不静默返回全量。
-	status, _ = env.call(t, http.MethodGet, "/api/official-assets?mediaType=audio", nil, env.userCookie)
+	// 非法筛选值直接 400，不静默返回全量；音频与角色卡属于合法筛选类型。
+	status, _ = env.call(t, http.MethodGet, "/api/official-assets?mediaType=unknown", nil, env.userCookie)
 	if status != http.StatusBadRequest {
 		t.Fatalf("invalid mediaType filter: want 400, got %d", status)
+	}
+	for _, validType := range []string{"audio", "entity"} {
+		status, _ = env.call(t, http.MethodGet, "/api/official-assets?mediaType="+validType, nil, env.userCookie)
+		if status != http.StatusOK {
+			t.Fatalf("valid mediaType=%s filter: want 200, got %d", validType, status)
+		}
 	}
 
 	// 关键词与标签筛选只在已发布范围内命中。
@@ -595,5 +602,97 @@ func TestUpdateOfficialAssetEnforcesAdminEarlyAndBoundsBodySize(t *testing.T) {
 	env.router.ServeHTTP(adminRec, adminReq)
 	if adminRec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("admin oversized PATCH status = %d, want 413", adminRec.Code)
+	}
+}
+
+func TestOfficialAssetImportCleansStaleRecordAndEnforcesQuota(t *testing.T) {
+	env := setupOfficialAssetTestEnv(t)
+	env.requireOfficialAssetPluginGate(t)
+
+	// 1. 首次导入 -> 删除用户资产 -> official_asset_imports 同步清理 -> 允许重新导入。
+	status, envelope := env.call(t, http.MethodPost, "/api/official-assets/oa-published-image/import", nil, env.userCookie)
+	if status != http.StatusOK {
+		t.Fatalf("first import: want 200, got %d (%s)", status, envelope.Msg)
+	}
+	var firstResult struct {
+		Asset struct {
+			ID string `json:"id"`
+		} `json:"asset"`
+		AlreadyImported bool `json:"alreadyImported"`
+	}
+	if err := json.Unmarshal(envelope.Data, &firstResult); err != nil {
+		t.Fatalf("decode first import: %v", err)
+	}
+	if firstResult.AlreadyImported || firstResult.Asset.ID == "" {
+		t.Fatalf("unexpected first import result: %+v", firstResult)
+	}
+	if err := env.svc.DeleteUserAsset("normal-user", firstResult.Asset.ID); err != nil {
+		t.Fatalf("delete imported asset: %v", err)
+	}
+	var remainingImports int64
+	if err := env.db.Model(&model.OfficialAssetImport{}).
+		Where("official_asset_id = ? AND owner_id = ?", "oa-published-image", "normal-user").
+		Count(&remainingImports).Error; err != nil {
+		t.Fatalf("count remaining imports: %v", err)
+	}
+	if remainingImports != 0 {
+		t.Fatalf("expected official_asset_imports to be cleaned on asset delete, remaining=%d", remainingImports)
+	}
+	status, envelope = env.call(t, http.MethodPost, "/api/official-assets/oa-published-image/import", nil, env.userCookie)
+	if status != http.StatusOK {
+		t.Fatalf("re-import after delete: want 200, got %d (%s)", status, envelope.Msg)
+	}
+	var reimportResult struct {
+		AlreadyImported bool `json:"alreadyImported"`
+	}
+	if err := json.Unmarshal(envelope.Data, &reimportResult); err != nil {
+		t.Fatalf("decode reimport: %v", err)
+	}
+	if reimportResult.AlreadyImported {
+		t.Fatalf("re-import after delete: expected alreadyImported=false")
+	}
+
+	// 2. 遗留悬空导入记录（对应 Asset 已被直接删除）也应自动清理并允许重新导入。
+	if err := env.db.Create(&model.OfficialAssetImport{
+		ID:              "stale-import-video",
+		OfficialAssetID: "oa-published-video",
+		Scope:           model.OfficialAssetImportScopeLibrary,
+		OwnerID:         "normal-user",
+		AssetID:         "missing-asset-id",
+		CreatedAt:       time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatalf("seed stale import record: %v", err)
+	}
+
+	// 3. 结构化存储资产数量达到上限（AssetCount = 1，normal-user 已有 1 条）时，导入应被配额拦截。
+	policy, err := env.svc.RuntimePolicy()
+	if err != nil {
+		t.Fatalf("load runtime policy: %v", err)
+	}
+	policy.Resource.AssetCount = 1
+	adminActor := &model.User{ID: "admin-user", Role: "admin", Status: model.UserStatusActive}
+	if _, err := env.svc.UpdateRuntimePolicySetting(adminActor, policy); err != nil {
+		t.Fatalf("update runtime policy: %v", err)
+	}
+	status, _ = env.call(t, http.MethodPost, "/api/official-assets/oa-published-video/import", nil, env.userCookie)
+	if status != http.StatusTooManyRequests && status != http.StatusForbidden && status != http.StatusBadRequest {
+		t.Fatalf("quota exceeded import: expected 4xx quota error, got %d", status)
+	}
+	var staleCount int64
+	if err := env.db.Model(&model.OfficialAssetImport{}).Where("id = ?", "stale-import-video").Count(&staleCount).Error; err != nil {
+		t.Fatalf("count stale import: %v", err)
+	}
+	if staleCount != 0 {
+		t.Fatalf("expected stale import record to be auto-cleaned, count=%d", staleCount)
+	}
+
+	// 放开配额后，原先有悬空记录的视频素材应可正常重新导入。
+	policy.Resource.AssetCount = 10
+	if _, err := env.svc.UpdateRuntimePolicySetting(adminActor, policy); err != nil {
+		t.Fatalf("restore runtime policy: %v", err)
+	}
+	status, envelope = env.call(t, http.MethodPost, "/api/official-assets/oa-published-video/import", nil, env.userCookie)
+	if status != http.StatusOK {
+		t.Fatalf("re-import video after stale cleanup: want 200, got %d (%s)", status, envelope.Msg)
 	}
 }

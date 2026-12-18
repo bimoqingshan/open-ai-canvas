@@ -470,12 +470,26 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if path == "" {
 		path = "/"
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, policy.Request.SystemRelayRequestMB<<20)
-	body, err := io.ReadAll(c.Request.Body)
+	requestLimit := policy.Request.SystemRelayRequestMB << 20
+	if c.Request.ContentLength > requestLimit {
+		fail(c, http.StatusBadRequest, &http.MaxBytesError{Limit: requestLimit})
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, requestLimit)
+	body, releaseReqBody, err := readRelayPayloadWithBudget(c.Request.Body, c.Request.ContentLength, requestLimit, nil)
 	if err != nil {
+		if errors.Is(err, errRelayMemoryBudgetExhausted) {
+			fail(c, http.StatusServiceUnavailable, errors.New("中继服务内存繁忙，请稍后重试"))
+			return
+		}
+		if errors.Is(err, errRelayPayloadTooLarge) {
+			fail(c, http.StatusBadRequest, &http.MaxBytesError{Limit: requestLimit})
+			return
+		}
 		fail(c, http.StatusBadRequest, err)
 		return
 	}
+	defer releaseReqBody()
 	if err := validateProxyMultipartParams(c.GetHeader("Content-Type"), body); err != nil {
 		fail(c, http.StatusBadRequest, err)
 		return
@@ -656,6 +670,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		return
 	}
 	var responseBody []byte
+	var releaseRespBody func()
 	var readErr error
 	if streamed {
 		responseBody, readErr = streamSystemProxyResponseWithService(c, svc, resp, responseLimit, capability == "image")
@@ -663,26 +678,37 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		readErr = streamSystemProxyBinaryWithService(c, svc, resp, responseLimit)
 		streamed = true
 	} else {
-		responseBody, readErr = io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+		responseBody, releaseRespBody, readErr = readRelayPayloadWithBudget(resp.Body, resp.ContentLength, responseLimit, nil)
+		if releaseRespBody != nil {
+			defer releaseRespBody()
+		}
 	}
 	if readErr != nil {
+		if errors.Is(readErr, errRelayPayloadTooLarge) {
+			markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
+			fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
+			return
+		}
 		status = model.ApiCallStatusFailed
 		errorText = readErr.Error()
 		billingNote := "系统渠道响应读取失败，费用状态待核对"
 		if errors.Is(readErr, errSystemProxyResponseTooLarge) {
 			billingNote = "上游已响应但流式响应体超过限制，费用状态待核对"
+		} else if errors.Is(readErr, errRelayMemoryBudgetExhausted) {
+			billingNote = "中继服务内存繁忙，响应被中止，费用状态待核对"
 		}
 		markSystemProxyBillingUncertain(svc, billingOrderID, billingNote)
 		logAttempt(responseBody)
+		if errors.Is(readErr, errRelayMemoryBudgetExhausted) {
+			if !c.Writer.Written() {
+				fail(c, http.StatusServiceUnavailable, errors.New("中继服务内存繁忙，请稍后重试"))
+			}
+			return
+		}
 		// SSE/二进制响应头已经发送时只能关闭连接；尚未写入响应头（如提前进入 drain）仍返回结构化错误。
 		if !c.Writer.Written() {
 			fail(c, http.StatusBadGateway, errors.New("系统渠道响应读取失败"))
 		}
-		return
-	}
-	if int64(len(responseBody)) > responseLimit {
-		markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
-		fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
 		return
 	}
 	logErr := logAttempt(responseBody)

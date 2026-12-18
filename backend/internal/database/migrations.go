@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 146
+const CurrentSchemaVersion int64 = 147
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -605,6 +605,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 144, name: "canvas_transfer_summary_json", checksum: "sha256:canvas-transfer-summary-json-v144-20261218", apply: migrateV144InTx},
 	{version: 145, name: "canvas_edge_count_and_legacy_backfills", checksum: "sha256:canvas-edge-count-and-legacy-backfills-v145-20261218", apply: migrateV145InTx},
 	{version: 146, name: "performance_hot_path_partial_indexes", checksum: "sha256:performance-hot-path-partial-indexes-v146-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV146IndexesConcurrent},
+	{version: 147, name: "tasks_user_project_status_index", checksum: "sha256:tasks-user-project-status-index-v147-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV147IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -1088,6 +1089,15 @@ func migrateV146IndexesConcurrent(db *gorm.DB) error {
 		return nil
 	}
 	return ensureConcurrentIndexes(db, specs)
+}
+
+func migrateV147IndexesConcurrent(db *gorm.DB) error {
+	if !hasAllColumns(db, &model.Task{}, "user_id", "project_id", "status") {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, []concurrentIndexSpec{
+		{&model.Task{}, "idx_tasks_user_project_status", "ON tasks (user_id, project_id, status)"},
+	})
 }
 
 type concurrentIndexSpec struct {

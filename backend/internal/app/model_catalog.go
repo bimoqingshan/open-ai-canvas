@@ -119,20 +119,153 @@ type PublicChannelModelPriceTier struct {
 	ReferenceVideoOutputTokenPriceCredits      string `json:"referenceVideoOutputPriceCredits,omitempty"`
 }
 
+const systemModelCatalogTTL = 30 * time.Second
+
+type cachedSystemChannelModel struct {
+	cm          model.ChannelModel
+	base        PublicChannelModel
+	sanitizeErr error
+}
+
+type cachedSystemChannel struct {
+	channel model.ModelChannel
+	models  []cachedSystemChannelModel
+}
+
+type systemModelCatalogSnapshot struct {
+	loadedAt       time.Time
+	catalogVersion int64
+	policy         CreditPolicy
+	groupOrder     []string
+	channels       []cachedSystemChannel
+}
+
+func (s *Service) invalidateSystemCatalog() {
+	s.systemCatalogMu.Lock()
+	s.systemCatalogCache = nil
+	s.systemCatalogMu.Unlock()
+}
+
+func (s *Service) loadSystemModelCatalogSnapshot() (*systemModelCatalogSnapshot, error) {
+	now := time.Now()
+	version := s.currentRouteCatalogVersion()
+	s.systemCatalogMu.RLock()
+	cached := s.systemCatalogCache
+	if cached != nil && now.Sub(cached.loadedAt) < systemModelCatalogTTL && cached.catalogVersion == version {
+		s.systemCatalogMu.RUnlock()
+		return cached, nil
+	}
+	s.systemCatalogMu.RUnlock()
+
+	value, err, _ := s.systemCatalogGroup.Do("catalog", func() (any, error) {
+		now := time.Now()
+		version := s.currentRouteCatalogVersion()
+		s.systemCatalogMu.RLock()
+		cached := s.systemCatalogCache
+		if cached != nil && now.Sub(cached.loadedAt) < systemModelCatalogTTL && cached.catalogVersion == version {
+			s.systemCatalogMu.RUnlock()
+			return cached, nil
+		}
+		s.systemCatalogMu.RUnlock()
+
+		policy, err := s.creditPolicy()
+		if err != nil {
+			return nil, err
+		}
+		channels, err := s.repo.SystemChannels(true)
+		if err != nil {
+			return nil, err
+		}
+		enabledChannels := make([]model.ModelChannel, 0, len(channels))
+		enabledIDs := make([]string, 0, len(channels))
+		for _, channel := range channels {
+			if !channel.Enabled {
+				continue
+			}
+			enabledChannels = append(enabledChannels, channel)
+			enabledIDs = append(enabledIDs, channel.ID)
+		}
+		modelsByChannel, err := s.repo.ChannelModelsByChannelIDs(enabledIDs, false)
+		if err != nil {
+			return nil, err
+		}
+		cachedChannels := make([]cachedSystemChannel, 0, len(enabledChannels))
+		for _, channel := range enabledChannels {
+			rawModels := modelsByChannel[channel.ID]
+			entries := make([]cachedSystemChannelModel, 0, len(rawModels))
+			for _, cm := range rawModels {
+				if !cm.Enabled {
+					continue
+				}
+				base, sanitizeErr := s.sanitizeChannelModel(&cm)
+				entries = append(entries, cachedSystemChannelModel{cm: cm, base: base, sanitizeErr: sanitizeErr})
+			}
+			cachedChannels = append(cachedChannels, cachedSystemChannel{channel: channel, models: entries})
+		}
+		groupOrder, _ := s.publicModelGroupOrder()
+		snapshot := &systemModelCatalogSnapshot{
+			loadedAt:       time.Now(),
+			catalogVersion: version,
+			policy:         policy,
+			groupOrder:     append([]string(nil), groupOrder...),
+			channels:       cachedChannels,
+		}
+		s.systemCatalogMu.Lock()
+		s.systemCatalogCache = snapshot
+		s.systemCatalogMu.Unlock()
+		return snapshot, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return value.(*systemModelCatalogSnapshot), nil
+}
+
+func clonePublicChannelModel(base PublicChannelModel) PublicChannelModel {
+	out := base
+	if len(base.Tags) > 0 {
+		out.Tags = append([]model.ChannelModelTag(nil), base.Tags...)
+	}
+	if len(base.PriceTiers) > 0 {
+		out.PriceTiers = make([]PublicChannelModelPriceTier, len(base.PriceTiers))
+		for i, tier := range base.PriceTiers {
+			out.PriceTiers[i] = tier
+			if len(tier.TokenPriceRules) > 0 {
+				rules := make([]model.TokenPriceRule, len(tier.TokenPriceRules))
+				for j, rule := range tier.TokenPriceRules {
+					rules[j] = rule
+					if len(rule.Weekdays) > 0 {
+						rules[j].Weekdays = append([]int(nil), rule.Weekdays...)
+					}
+				}
+				out.PriceTiers[i].TokenPriceRules = rules
+			}
+		}
+	}
+	return out
+}
+
 // ModelCatalog 的创作端目录始终来自系统渠道模型，不反查逻辑模型或路由。
 // 系统渠道目录只负责安全发布可解释的读模型；任务创建仍会用持久化能力与价格档再次强校验。
 // access 决定可见渠道和展示价格；价格档单价已按用户分组换算为实际扣费的微积分。
 func (s *Service) ModelCatalog(access *userGroupAccess, intent *ModelRequestIntent) (*ModelCatalogResponse, error) {
+	if access == nil {
+		return nil, Unauthorized("请先登录")
+	}
 	// 两个集合都初始化成非 nil 空切片：空目录要发 []，不能因为“没有模型”而丢掉字段。
 	response := &ModelCatalogResponse{Models: []PublicLogicalModel{}, Channels: []PublicChannelCatalog{}}
-	channels, err := s.publicSystemChannelCatalog(access, intent)
+	snapshot, err := s.loadSystemModelCatalogSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	channels, err := s.buildPublicSystemChannelCatalog(snapshot, access, intent)
 	if err != nil {
 		return nil, err
 	}
 	response.Source = ModelCatalogSourceSystem
 	response.Channels = append(response.Channels, channels...)
-	if order, orderErr := s.publicModelGroupOrder(); orderErr == nil && len(order) > 0 {
-		response.DisplayGroupOrder = order
+	if len(snapshot.groupOrder) > 0 {
+		response.DisplayGroupOrder = append([]string(nil), snapshot.groupOrder...)
 	}
 	if availability, availabilityErr := s.publicModelAvailability(response.Channels, time.Now().UTC()); availabilityErr != nil {
 		// Historical analytics are additive. A delayed or unavailable log store
@@ -150,38 +283,22 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 	if access == nil {
 		return nil, Unauthorized("请先登录")
 	}
-	policy, err := s.creditPolicy()
+	snapshot, err := s.loadSystemModelCatalogSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	channels, err := s.repo.SystemChannels(true)
-	if err != nil {
-		return nil, err
-	}
+	return s.buildPublicSystemChannelCatalog(snapshot, access, intent)
+}
 
-	allowedChannels := make([]model.ModelChannel, 0, len(channels))
-	allowedChannelIDs := make([]string, 0, len(channels))
-	for _, channel := range channels {
-		if !channel.Enabled || !access.allowsChannel(channel.ID) {
+func (s *Service) buildPublicSystemChannelCatalog(snapshot *systemModelCatalogSnapshot, access *userGroupAccess, intent *ModelRequestIntent) ([]PublicChannelCatalog, error) {
+	result := make([]PublicChannelCatalog, 0, len(snapshot.channels))
+	for _, entry := range snapshot.channels {
+		if !access.allowsChannel(entry.channel.ID) {
 			continue
 		}
-		allowedChannels = append(allowedChannels, channel)
-		allowedChannelIDs = append(allowedChannelIDs, channel.ID)
-	}
-	modelsByChannel, err := s.repo.ChannelModelsByChannelIDs(allowedChannelIDs, false)
-	if err != nil {
-		return nil, err
-	}
-
-	result := make([]PublicChannelCatalog, 0, len(allowedChannels))
-	for _, channel := range allowedChannels {
-		channelModels := modelsByChannel[channel.ID]
-
-		publicModels := make([]PublicChannelModel, 0, len(channelModels))
-		for _, cm := range channelModels {
-			if !cm.Enabled {
-				continue
-			}
+		publicModels := make([]PublicChannelModel, 0, len(entry.models))
+		for _, item := range entry.models {
+			cm := item.cm
 
 			// 目录是读路径：单个损坏模型应被隔离并记录诊断，不能拖垮其余可用模型；
 			// 同一记录进入任务创建写路径时会失败关闭，不会绕过能力合同。
@@ -198,13 +315,16 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 				}
 			}
 
-			publicModel, sanitizeErr := s.sanitizeChannelModel(&cm)
-			if sanitizeErr == nil {
-				sanitizeErr = s.applyGroupCatalogPricing(policy, access, &cm, &publicModel)
-			}
-			if sanitizeErr != nil {
+			if item.sanitizeErr != nil {
 				if logging.Every("catalog-omit:"+cm.ID, 10*time.Minute) {
-					slog.Warn("system channel model omitted from catalog", "id", cm.ID, "error", sanitizeErr)
+					slog.Warn("system channel model omitted from catalog", "id", cm.ID, "error", item.sanitizeErr)
+				}
+				continue
+			}
+			publicModel := clonePublicChannelModel(item.base)
+			if err := s.applyGroupCatalogPricing(snapshot.policy, access, &cm, &publicModel); err != nil {
+				if logging.Every("catalog-omit:"+cm.ID, 10*time.Minute) {
+					slog.Warn("system channel model omitted from catalog", "id", cm.ID, "error", err)
 				}
 				continue
 			}
@@ -215,10 +335,10 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 			// 系统渠道的真实名称属于内部部署信息（供应商、中转站、内部命名等），
 			// 不得通过普通用户可访问的创作目录泄漏。前端只依赖 ID 做分组，名称留空后由客户端统一展示为“系统模型”。
 			result = append(result, PublicChannelCatalog{
-				ID:          channel.ID,
+				ID:          entry.channel.ID,
 				Name:        "",
 				DisplayName: "",
-				SortOrder:   channel.SortOrder,
+				SortOrder:   entry.channel.SortOrder,
 				Models:      publicModels,
 			})
 		}

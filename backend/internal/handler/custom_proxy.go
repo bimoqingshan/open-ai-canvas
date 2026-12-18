@@ -84,16 +84,21 @@ func proxyCustomRelayRequestWithService(c *gin.Context, policy service.RuntimeRe
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, requestLimit)
-	body, err := io.ReadAll(c.Request.Body)
+	body, releaseReqBody, err := readRelayPayloadWithBudget(c.Request.Body, c.Request.ContentLength, requestLimit, nil)
 	if err != nil {
+		if errors.Is(err, errRelayMemoryBudgetExhausted) {
+			fail(c, http.StatusServiceUnavailable, errors.New("中继服务内存繁忙，请稍后重试"))
+			return
+		}
 		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
+		if errors.Is(err, errRelayPayloadTooLarge) || errors.As(err, &maxBytesError) {
 			fail(c, http.StatusRequestEntityTooLarge, errors.New("自定义渠道请求超过配置上限"))
 			return
 		}
 		fail(c, http.StatusBadRequest, errors.New("读取自定义渠道请求失败"))
 		return
 	}
+	defer releaseReqBody()
 	if c.Request.Method == http.MethodGet && len(body) != 0 {
 		fail(c, http.StatusBadRequest, errors.New("模型列表请求不允许携带请求体"))
 		return
@@ -181,8 +186,17 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 		return
 	}
 	limit := responseLimit
-	body, err := readLimitedRelayBody(resp.Body, limit)
-	if err != nil || !json.Valid(body) {
+	body, releaseRespBody, err := readRelayPayloadWithBudget(resp.Body, resp.ContentLength, limit, nil)
+	if err != nil {
+		if errors.Is(err, errRelayMemoryBudgetExhausted) {
+			fail(c, http.StatusServiceUnavailable, errors.New("中继服务内存繁忙，请稍后重试"))
+			return
+		}
+		fail(c, http.StatusBadGateway, errors.New(userFacingRelayError(svc, errors.New("自定义渠道上游返回无效或过大的 JSON"))))
+		return
+	}
+	defer releaseRespBody()
+	if !json.Valid(body) {
 		fail(c, http.StatusBadGateway, errors.New(userFacingRelayError(svc, errors.New("自定义渠道上游返回无效或过大的 JSON"))))
 		return
 	}

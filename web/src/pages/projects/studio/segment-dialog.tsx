@@ -831,7 +831,7 @@ export function SegmentPrompt({
                                     placement="bottom"
                                     content={
                                         <figure className="drama-sdx-prefix-preview">
-                                            <CachedResourceImage storageKey={`resource:${resourceId}`} alt={caption} eager draggable={false} />
+                                            <CachedResourceImage variant="thumbnail" storageKey={`resource:${resourceId}`} alt={caption} eager draggable={false} />
                                             <figcaption>{caption}</figcaption>
                                         </figure>
                                     }

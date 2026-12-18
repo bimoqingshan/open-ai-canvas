@@ -179,6 +179,15 @@ func (r *Repository) ImportRecord(scope string, ownerID string, officialAssetID 
 	return &record, nil
 }
 
+// DeleteOfficialAssetImport 删除失效的官方素材导入索引记录（例如原导入资产已被删除时）。
+func (r *Repository) DeleteOfficialAssetImport(id string) error {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return nil
+	}
+	return r.db.Delete(&model.OfficialAssetImport{}, "id = ?", trimmed).Error
+}
+
 // ImportedAssetIDs 批量查一批官方素材在某作用域/归属下的导入情况，
 // 返回 officialAssetID → assetID 的映射（未导入的不在映射里）。
 func (r *Repository) ImportedAssetIDs(scope string, ownerID string, officialAssetIDs []string) (map[string]string, error) {

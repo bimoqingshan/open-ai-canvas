@@ -185,6 +185,7 @@ export default function CreatePage() {
     const initialConversationSnapshot = userSessionHydrated ? readCreationConversationSnapshot<CreationConversation>(activeConversationScope) : null;
     const [conversations, setConversations] = useState<CreationConversation[]>(() => initialConversationSnapshot || []);
     const conversationsRef = useRef<CreationConversation[]>(initialConversationSnapshot || []);
+    const conversationsScopeRef = useRef<string | null>(initialConversationSnapshot ? activeConversationScope : null);
     const [activeId, setActiveId] = useState(() => initialConversationSnapshot?.[0]?.id || "");
     const activeIdRef = useRef(activeId);
     const [hydrated, setHydrated] = useState(() => Boolean(initialConversationSnapshot?.length));
@@ -494,6 +495,7 @@ export default function CreatePage() {
             remoteHistorySnapshots.current.add(next);
             lastSavedConversationsRef.current = next;
             conversationsRef.current = next;
+            conversationsScopeRef.current = scope;
             writeCreationConversationSnapshot(scope, next);
             setConversations(next);
             setActiveId((current) => (next.some((item) => item.id === current) ? current : next[0].id));
@@ -538,7 +540,7 @@ export default function CreatePage() {
                 window.clearTimeout(persistHistoryTimerRef.current);
                 persistHistoryTimerRef.current = null;
                 const latest = conversationsRef.current;
-                if (active() && latest.length && !remoteHistorySnapshots.current.has(latest) && lastSavedConversationsRef.current !== latest) {
+                if (active() && conversationsScopeRef.current === scope && latest.length && !remoteHistorySnapshots.current.has(latest) && lastSavedConversationsRef.current !== latest) {
                     lastSavedConversationsRef.current = latest;
                     void session.save(latest).catch(() => {});
                 }
@@ -604,6 +606,7 @@ export default function CreatePage() {
 
     useEffect(() => {
         conversationsRef.current = conversations;
+        conversationsScopeRef.current = conversationScope;
         if (!userSessionHydrated || !hydrated || !conversationStorageReady || conversationScope !== getActiveUserScope()) return;
         writeCreationConversationSnapshot(conversationScope, conversations);
         if (remoteHistorySnapshots.current.has(conversations) || lastSavedConversationsRef.current === conversations) return;

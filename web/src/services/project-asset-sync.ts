@@ -48,7 +48,13 @@ export type CanvasNodeAssetResult = {
     syncPending: boolean;
 };
 
-const pendingAssetSyncs = new Map<string, Promise<CanvasNodeAssetResult>>();
+type PendingAssetSyncEntry = {
+    promise: Promise<CanvasNodeAssetResult>;
+    controller: AbortController;
+    waiters: number;
+};
+
+const pendingAssetSyncs = new Map<string, PendingAssetSyncEntry>();
 const projectAssetLinkQueueKey = "yingce:pending-canvas-project-asset-links";
 const projectAssetLinkRetryDelays = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const projectAssetLinkQueues = new Map<string, ReturnType<typeof createCanvasProjectAssetLinkQueue>>();
@@ -57,6 +63,9 @@ const projectAssetLinkTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const projectAssetLinkFailureListeners = new Set<(failure: { domainProjectId: string; message: string }) => void>();
 
 export function clearProjectAssetSyncRuntimeCaches() {
+    for (const entry of pendingAssetSyncs.values()) {
+        entry.controller.abort();
+    }
     pendingAssetSyncs.clear();
     for (const timer of projectAssetLinkTimers.values()) {
         globalThis.clearTimeout(timer);
@@ -109,15 +118,64 @@ export async function retryCanvasAssetSyncAfterRateLimit<T>(operation: () => Pro
 }
 
 export function ensureCanvasNodeAsset(options: EnsureCanvasNodeAssetOptions) {
+    throwIfAborted(options.signal);
     const scope = getActiveUserScope();
     const taskIdentity = options.taskId || options.node.metadata?.taskId || options.node.metadata?.storageKey || options.node.id;
     const identity = options.node.metadata?.imageLayerGroup || options.node.metadata?.layerExtraction || options.node.metadata?.emotionEdit?.editRegion ? `${taskIdentity}:${options.node.metadata.storageKey || ""}` : taskIdentity;
     const key = [scope, options.domainProjectId || "personal", options.canvasId, options.node.id, identity].join(":");
-    const pending = pendingAssetSyncs.get(key);
-    if (pending) return pending;
-    const request = runGenerationConsumer(options.signal, (signal) => persistCanvasNodeAsset({ ...options, signal })).finally(() => pendingAssetSyncs.delete(key));
-    pendingAssetSyncs.set(key, request);
-    return request;
+    let entry = pendingAssetSyncs.get(key);
+    if (!entry) {
+        const controller = new AbortController();
+        const nextEntry: PendingAssetSyncEntry = {
+            controller,
+            waiters: 0,
+            promise: Promise.resolve({ assetId: "", created: false, linkedToProject: false, syncPending: false }),
+        };
+        nextEntry.promise = runGenerationConsumer(controller.signal, (signal) => persistCanvasNodeAsset({ ...options, signal })).finally(() => {
+            if (pendingAssetSyncs.get(key) === nextEntry) pendingAssetSyncs.delete(key);
+        });
+        pendingAssetSyncs.set(key, nextEntry);
+        entry = nextEntry;
+    }
+    entry.waiters += 1;
+    let activeWaiter = true;
+    const releaseWaiter = () => {
+        if (!activeWaiter) return false;
+        activeWaiter = false;
+        entry.waiters = Math.max(0, entry.waiters - 1);
+        return true;
+    };
+    const signal = options.signal;
+    if (!signal) {
+        return entry.promise.finally(() => {
+            releaseWaiter();
+        });
+    }
+    return new Promise<CanvasNodeAssetResult>((resolve, reject) => {
+        const onAbort = () => {
+            if (releaseWaiter() && entry.waiters === 0) {
+                entry.controller.abort();
+            }
+            reject(new DOMException("The operation was aborted", "AbortError"));
+        };
+        if (signal.aborted) {
+            onAbort();
+            return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        entry.promise.then(
+            (result) => {
+                signal.removeEventListener("abort", onAbort);
+                releaseWaiter();
+                resolve(result);
+            },
+            (error) => {
+                signal.removeEventListener("abort", onAbort);
+                releaseWaiter();
+                reject(error);
+            },
+        );
+    });
 }
 
 export function subscribeCanvasProjectAssetLinkFailures(listener: (failure: { domainProjectId: string; message: string }) => void) {
@@ -306,11 +364,13 @@ async function performCanvasProjectAssetLink(job: PendingCanvasProjectAssetLink,
     let linked = category && linkedAsset.category !== category ? (await updateProjectAssetCategory(job.domainProjectId, asset.id, category, signal)).asset : linkedAsset;
     if (job.folderId !== undefined && (linked.folderId || "") !== job.folderId) linked = (await moveProjectAsset(job.domainProjectId, asset.id, job.folderId, signal)).asset;
     ensureCurrentScope();
+    const latestAsset = useAssetStore.getState().assets.find((candidate) => candidate.id === job.assetId) ?? asset;
+    const latestLinkedProjectIds = Array.isArray(latestAsset.metadata?.projectIds) ? latestAsset.metadata.projectIds.filter((id): id is string => typeof id === "string") : linkedProjectIds;
     useAssetStore.getState().updateAsset(asset.id, {
         category: normalizeAssetCategory(linked.category),
         status: linked.status as AssetStatus,
         primaryVersionId: linked.primaryVersionId,
-        metadata: { ...asset.metadata, projectIds: [...new Set([...linkedProjectIds, job.domainProjectId])] },
+        metadata: { ...latestAsset.metadata, projectIds: [...new Set([...latestLinkedProjectIds, job.domainProjectId])] },
     });
     await saveRemoteUserDataNow([]);
     ensureCurrentScope();

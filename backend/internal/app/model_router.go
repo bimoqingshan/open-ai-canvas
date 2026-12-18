@@ -31,6 +31,7 @@ func (s *Service) invalidateRouteCatalog() {
 			log.Printf("logical model route catalog distributed invalidation failed: %v", err)
 		}
 	}
+	s.invalidateSystemCatalog()
 	s.initReadCaches()
 	s.routeVersionReadCache.Clear()
 }

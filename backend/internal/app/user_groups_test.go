@@ -116,6 +116,7 @@ func TestUserGroupChannelVisibilityDiscountAndCurrencyPricing(t *testing.T) {
 	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "cm").Update("price_currency", model.PriceCurrencyUSD).Error; err != nil {
 		t.Fatal(err)
 	}
+	s.invalidateRouteCatalog()
 	if amount, err := quote(); err != nil || amount != 280 {
 		t.Fatalf("usd quote = %d, %v; want 280", amount, err)
 	}

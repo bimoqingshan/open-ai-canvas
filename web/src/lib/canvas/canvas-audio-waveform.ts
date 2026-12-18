@@ -127,6 +127,15 @@ function getSharedDecodeAudioContext(): AudioContext {
     return sharedDecodeAudioContext;
 }
 
+export async function decodeAudioBufferWithSharedContext(arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
+    return runWithAudioDecodeSlot(async () => {
+        const ctx = getSharedDecodeAudioContext();
+        return await new Promise<AudioBuffer>((resolve, reject) => {
+            ctx.decodeAudioData(arrayBuffer, resolve, reject);
+        });
+    });
+}
+
 export function clearWaveformMemoryCache() {
     waveformMemoryCache.clear();
     cancelAudioContextIdleSuspend();

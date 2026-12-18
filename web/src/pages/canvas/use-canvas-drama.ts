@@ -132,7 +132,8 @@ export function useCanvasDrama(input: UseCanvasDramaInput) {
         enabled: Boolean(dramaId),
         // 关联的不是自动制作短剧（404）或无权访问时不重试也不继续定时/聚焦轮询，画布按普通关联画布处理。
         retry: (count, error) => !isTerminalDramaAccessError(error) && count < 2,
-        refetchInterval: (query) => (isTerminalDramaAccessError(query.state.error) ? false : dramaIsWorking(query.state.data) ? 4_000 : 60_000),
+        refetchInterval: (query) => (isTerminalDramaAccessError(query.state.error) ? false : dramaIsWorking(query.state.data) ? 4_000 : false),
+        refetchIntervalInBackground: false,
         refetchOnWindowFocus: (query) => !isTerminalDramaAccessError(query.state.error),
     });
     const summary = dramaId ? summaryQuery.data : undefined;
@@ -150,14 +151,20 @@ export function useCanvasDrama(input: UseCanvasDramaInput) {
         }
         return [...ids].sort().slice(0, REFERENCED_EPISODE_LIMIT).join(",");
     }, [dramaId, nodes]);
+    const episodeRowById = useMemo(() => new Map((summary?.episodes || []).map((episode) => [episode.id, episode])), [summary]);
     const episodeDetails = useQueries({
-        queries: (referencedEpisodeKey ? referencedEpisodeKey.split(",") : []).map((episodeId) => ({
-            queryKey: dramaKeys.episode(dramaId, episodeId),
-            queryFn: ({ signal }: { signal: AbortSignal }) => getDramaEpisode(dramaId, episodeId, signal),
-            enabled: active,
-            staleTime: 30_000,
-            refetchInterval: running ? 20_000 : (false as const),
-        })),
+        queries: (referencedEpisodeKey ? referencedEpisodeKey.split(",") : []).map((episodeId) => {
+            const episodeRow = episodeRowById.get(episodeId);
+            const episodeActive = Boolean(running && episodeRow && episodeRow.stage !== "done");
+            return {
+                queryKey: dramaKeys.episode(dramaId, episodeId),
+                queryFn: ({ signal }: { signal: AbortSignal }) => getDramaEpisode(dramaId, episodeId, signal),
+                enabled: active,
+                staleTime: episodeActive ? 15_000 : 60_000,
+                refetchInterval: episodeActive ? 20_000 : (false as const),
+                refetchIntervalInBackground: false,
+            };
+        }),
         combine: combineEpisodeDetails,
     });
 

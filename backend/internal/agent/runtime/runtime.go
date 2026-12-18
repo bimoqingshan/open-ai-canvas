@@ -167,6 +167,9 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 
 func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 	defer stdout.Close()
+	defer func() {
+		_ = killRuntimeProcessGroup(cmd)
+	}()
 	readDone := make(chan error, 1)
 	go func() {
 		readDone <- ReadOutput(stdout)

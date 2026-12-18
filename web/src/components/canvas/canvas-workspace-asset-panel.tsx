@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { App, Button, Modal } from "antd";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { FileText, Images, Plus, RefreshCw } from "lucide-react";
@@ -133,6 +134,14 @@ export function CanvasWorkspaceAssetPanel({ onInsert, onManage, onProjectAssets 
     });
     const assets = query.data?.pages.flatMap((page) => page.assets) ?? [];
     const officialAssets = officialQuery.data?.pages.flatMap((page) => page.items) ?? [];
+    const listScrollRef = useRef<HTMLDivElement>(null);
+    const activeItems = source === "official" ? officialAssets : assets;
+    const virtualizer = useVirtualizer({
+        count: activeItems.length,
+        getScrollElement: () => listScrollRef.current,
+        estimateSize: () => 60,
+        overscan: 6,
+    });
     const insert = async (asset: Asset) => {
         if (inserting) return;
         setInserting(asset.id);
@@ -204,7 +213,7 @@ export function CanvasWorkspaceAssetPanel({ onInsert, onManage, onProjectAssets 
                 </div>
                 <input className="w-full rounded-md border border-border bg-transparent px-2 py-2 text-sm" aria-label="搜索资产名称或标签" placeholder="搜索名称/标签" value={input} onChange={(event) => setInput(event.target.value)} />
             </div>
-            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+            <div ref={listScrollRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
                 {!userId ? (
                     <p className="p-3 text-sm">登录后查看资产。</p>
                 ) : (source === "official" ? officialQuery.isPending : query.isPending) ? (
@@ -217,76 +226,94 @@ export function CanvasWorkspaceAssetPanel({ onInsert, onManage, onProjectAssets 
                         资产读取失败，已加载的内容仍保留。<Button onClick={() => void (source === "official" ? officialQuery.refetch() : query.refetch())}>重试</Button>
                     </div>
                 ) : null}
-                {source === "official"
-                    ? officialAssets.map((asset) => {
-                          return (
-                              <div key={asset.id} className="group flex items-center gap-2 rounded-md p-2 hover:bg-surface-hover">
-                                  <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-label={`预览素材：${asset.title}`} onClick={() => setPreviewOfficialAsset(asset)}>
-                                      <span className="grid h-11 w-14 shrink-0 place-items-center overflow-hidden rounded-md border border-border">
-                                          {asset.mediaType === "video" ? (
-                                              <CanvasWorkspaceVideoThumbnail coverStorageKey={asset.coverStorageKey} videoStorageKey={asset.coverStorageKey} />
-                                          ) : (
-                                              <CachedResourceImage src={asset.coverStorageKey} storageKey={asset.coverStorageKey} alt="" className="h-full w-full object-cover" fallback={<FileText className="size-4 text-muted-foreground" />} />
-                                          )}
-                                      </span>
-                                      <span className="min-w-0 flex-1">
-                                          <span className="block truncate text-sm" title={asset.title}>
-                                              {asset.title}
-                                          </span>
-                                          <span className="block truncate text-xs text-muted-foreground">{{ video: "视频", audio: "音频", entity: "角色卡", image: "图片" }[asset.mediaType]} · 官方素材</span>
-                                      </span>
-                                  </button>
-                                  <Button
-                                      type="text"
-                                      size="small"
-                                      aria-label={`插入画布：${asset.title}`}
-                                      title="插入画布"
-                                      disabled={Boolean(inserting)}
-                                      loading={inserting === asset.id}
-                                      icon={<Plus className="size-4" />}
-                                      onClick={() => void insertOfficial(asset)}
-                                  />
-                              </div>
-                          );
-                      })
-                    : assets.map((asset) => {
-                          const insertable = ["image", "video", "audio", "text"].includes(asset.kind);
-                          const KindIcon = personalAssetIcon(asset.kind);
-                          const coverStorageKey = asset.kind === "entity" ? asset.data.coverStorageKey : asset.kind === "image" ? asset.data.storageKey : undefined;
-                          const cover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "") || coverStorageKey || "";
-                          return (
-                              <div key={asset.id} className="group flex items-center gap-2 rounded-md p-2 hover:bg-surface-hover">
-                                  <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-label={`预览素材：${asset.title}`} onClick={() => setPreviewAsset(asset)}>
-                                      <span className="grid h-11 w-14 shrink-0 place-items-center overflow-hidden rounded-md border border-border">
-                                          {asset.kind === "video" ? (
-                                              <CanvasWorkspaceVideoThumbnail cover={asset.coverUrl && asset.coverUrl !== asset.data.url ? asset.coverUrl : undefined} videoStorageKey={asset.data.storageKey} videoUrl={asset.data.url} />
-                                          ) : (
-                                              <CachedResourceImage src={cover} storageKey={coverStorageKey} alt="" className="h-full w-full object-cover" fallback={<KindIcon className="size-4 text-muted-foreground" />} />
-                                          )}
-                                      </span>
-                                      <span className="min-w-0 flex-1">
-                                          <span className="block truncate text-sm" title={asset.title}>
-                                              {asset.title}
-                                          </span>
-                                          <span className="block truncate text-xs text-muted-foreground">
-                                              {asset.kind === "entity" ? "角色卡" : resourceStorageLabel("storageKey" in asset.data ? asset.data.storageKey : undefined)}
-                                              {asset.tags?.length ? ` · ${asset.tags[0]}` : ""}
-                                          </span>
-                                      </span>
-                                  </button>
-                                  <Button
-                                      type="text"
-                                      size="small"
-                                      aria-label={`插入画布：${asset.title}`}
-                                      title={insertable ? "插入画布" : "此类型请在素材库中查看"}
-                                      disabled={!insertable || Boolean(inserting)}
-                                      loading={inserting === asset.id}
-                                      icon={<Plus className="size-4" />}
-                                      onClick={() => void insert(asset)}
-                                  />
-                              </div>
-                          );
-                      })}
+                {activeItems.length ? (
+                    <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+                        {virtualizer.getVirtualItems().map((virtualRow) => {
+                            if (source === "official") {
+                                const asset = officialAssets[virtualRow.index];
+                                if (!asset) return null;
+                                return (
+                                    <div key={asset.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className="absolute left-0 top-0 w-full" style={{ transform: `translateY(${virtualRow.start}px)` }}>
+                                        <div className="group flex items-center gap-2 rounded-md p-2 hover:bg-surface-hover">
+                                            <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-label={`预览素材：${asset.title}`} onClick={() => setPreviewOfficialAsset(asset)}>
+                                                <span className="grid h-11 w-14 shrink-0 place-items-center overflow-hidden rounded-md border border-border">
+                                                    {asset.mediaType === "video" ? (
+                                                        <CanvasWorkspaceVideoThumbnail coverStorageKey={asset.coverStorageKey} videoStorageKey={asset.coverStorageKey} />
+                                                    ) : (
+                                                        <CachedResourceImage
+                                                            src={asset.coverStorageKey}
+                                                            storageKey={asset.coverStorageKey}
+                                                            variant="thumbnail"
+                                                            alt=""
+                                                            className="h-full w-full object-cover"
+                                                            fallback={<FileText className="size-4 text-muted-foreground" />}
+                                                        />
+                                                    )}
+                                                </span>
+                                                <span className="min-w-0 flex-1">
+                                                    <span className="block truncate text-sm" title={asset.title}>
+                                                        {asset.title}
+                                                    </span>
+                                                    <span className="block truncate text-xs text-muted-foreground">{{ video: "视频", audio: "音频", entity: "角色卡", image: "图片" }[asset.mediaType]} · 官方素材</span>
+                                                </span>
+                                            </button>
+                                            <Button
+                                                type="text"
+                                                size="small"
+                                                aria-label={`插入画布：${asset.title}`}
+                                                title="插入画布"
+                                                disabled={Boolean(inserting)}
+                                                loading={inserting === asset.id}
+                                                icon={<Plus className="size-4" />}
+                                                onClick={() => void insertOfficial(asset)}
+                                            />
+                                        </div>
+                                    </div>
+                                );
+                            }
+                            const asset = assets[virtualRow.index];
+                            if (!asset) return null;
+                            const insertable = ["image", "video", "audio", "text"].includes(asset.kind);
+                            const KindIcon = personalAssetIcon(asset.kind);
+                            const coverStorageKey = asset.kind === "entity" ? asset.data.coverStorageKey : asset.kind === "image" ? asset.data.storageKey : undefined;
+                            const cover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "") || coverStorageKey || "";
+                            return (
+                                <div key={asset.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className="absolute left-0 top-0 w-full" style={{ transform: `translateY(${virtualRow.start}px)` }}>
+                                    <div className="group flex items-center gap-2 rounded-md p-2 hover:bg-surface-hover">
+                                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-label={`预览素材：${asset.title}`} onClick={() => setPreviewAsset(asset)}>
+                                            <span className="grid h-11 w-14 shrink-0 place-items-center overflow-hidden rounded-md border border-border">
+                                                {asset.kind === "video" ? (
+                                                    <CanvasWorkspaceVideoThumbnail cover={asset.coverUrl && asset.coverUrl !== asset.data.url ? asset.coverUrl : undefined} videoStorageKey={asset.data.storageKey} videoUrl={asset.data.url} />
+                                                ) : (
+                                                    <CachedResourceImage src={cover} storageKey={coverStorageKey} variant="thumbnail" alt="" className="h-full w-full object-cover" fallback={<KindIcon className="size-4 text-muted-foreground" />} />
+                                                )}
+                                            </span>
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block truncate text-sm" title={asset.title}>
+                                                    {asset.title}
+                                                </span>
+                                                <span className="block truncate text-xs text-muted-foreground">
+                                                    {asset.kind === "entity" ? "角色卡" : resourceStorageLabel("storageKey" in asset.data ? asset.data.storageKey : undefined)}
+                                                    {asset.tags?.length ? ` · ${asset.tags[0]}` : ""}
+                                                </span>
+                                            </span>
+                                        </button>
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            aria-label={`插入画布：${asset.title}`}
+                                            title={insertable ? "插入画布" : "此类型请在素材库中查看"}
+                                            disabled={!insertable || Boolean(inserting)}
+                                            loading={inserting === asset.id}
+                                            icon={<Plus className="size-4" />}
+                                            onClick={() => void insert(asset)}
+                                        />
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : null}
                 {(source === "official" ? officialQuery.isSuccess && !officialAssets.length : query.isSuccess && !assets.length) ? <WorkspaceState icon="canvas" compact title="没有匹配的资产" description="换个分类或搜索条件试试。" /> : null}
                 {(source === "official" ? officialQuery.hasNextPage : query.hasNextPage) ? (
                     <Button block loading={source === "official" ? officialQuery.isFetchingNextPage : query.isFetchingNextPage} onClick={() => void (source === "official" ? officialQuery.fetchNextPage() : query.fetchNextPage())}>

@@ -36,7 +36,11 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 			assetIDs = append(assetIDs, id)
 		}
 	}
-	unlock := s.lockStorageKeys(storageLockKeyAnnouncement, storageLockKeyAppearance, storageLockUserKey(userID))
+	unlock := s.lockStorageSpecs(
+		storageLockSpec{key: storageLockKeyAnnouncement, shared: true},
+		storageLockSpec{key: storageLockKeyAppearance, shared: true},
+		storageLockSpec{key: storageLockUserKey(userID)},
+	)
 	defer unlock()
 	defer s.storageUsageCache.invalidate(userID)
 
