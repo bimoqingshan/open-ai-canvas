@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -84,6 +85,14 @@ func TestVideoDepthAdmissionUsesOwnedSourceAndServerMeasurements(t *testing.T) {
 	if err := db.Create(&resources).Error; err != nil {
 		t.Fatal(err)
 	}
+	prevProbe := probeStoredResourceMediaFn
+	probeStoredResourceMediaFn = func(_ *Service, _ context.Context, resource *model.Resource) (mediaProbeInfo, error) {
+		if resource == nil || resource.DurationMs <= 0 {
+			return mediaProbeInfo{}, errors.New("unprobed")
+		}
+		return mediaProbeInfo{Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs}, nil
+	}
+	t.Cleanup(func() { probeStoredResourceMediaFn = prevProbe })
 	inputFor := func(key string) map[string]any {
 		return map[string]any{
 			"mode":              "video",

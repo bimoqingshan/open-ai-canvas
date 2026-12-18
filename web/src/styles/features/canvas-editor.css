@@ -700,6 +700,18 @@
         }
     }
 
+    @media (hover: none), (pointer: coarse) {
+        .canvas-node-shell[data-connection-tilt="true"] {
+            transform: none;
+            transition: none;
+            will-change: auto;
+        }
+
+        .canvas-node-shell::after {
+            display: none;
+        }
+    }
+
     .canvas-node-inline-action {
         border: 0;
         border-radius: var(--r-md);
@@ -2180,6 +2192,13 @@
 
     .canvas-connection-draft {
         animation: canvas-connection-flow 0.9s var(--motion-ease-linear) infinite;
+    }
+
+    @media (hover: none), (pointer: coarse) {
+        .canvas-connection-comet,
+        .canvas-connection-draft {
+            animation: none !important;
+        }
     }
 
     @keyframes canvas-panel-in {

@@ -120,6 +120,37 @@ func referenceVideoResourceID(media map[string]any) string {
 	return ""
 }
 
+// videoTokenEstimateWithReferenceMillis 使用服务端实测的参考视频总毫秒数重算视频 Token 公式。
+func videoTokenEstimateWithReferenceMillis(estimate *VideoTokenEstimate, referenceMillis int64, estimated bool) (*VideoTokenEstimate, error) {
+	if estimate == nil {
+		return nil, nil
+	}
+	if referenceMillis < 0 {
+		return nil, BadAuthRequest("参考视频总时长无效")
+	}
+	result := *estimate
+	pixels := result.OutputWidth * result.OutputHeight
+	if result.FramesPerSecond <= 0 || pixels <= 0 {
+		return &result, nil
+	}
+	if result.OutputSeconds > (math.MaxInt64-referenceMillis)/1000 {
+		return nil, BadAuthRequest("视频时长超出 Token 计算范围")
+	}
+	millis := result.OutputSeconds*1000 + referenceMillis
+	if millis > (math.MaxInt64-1_023_999)/(pixels*result.FramesPerSecond) {
+		return nil, BadAuthRequest("视频 Token 预估用量超出支持范围")
+	}
+	formulaTokens := (millis*pixels*result.FramesPerSecond + 1_023_999) / 1_024_000
+	if formulaTokens > (math.MaxInt64-99)/(100+result.ReservationMarginPercent) {
+		return nil, BadAuthRequest("视频 Token 预授权用量超出支持范围")
+	}
+	result.FormulaTokens = formulaTokens
+	result.ReservedTokens = (formulaTokens*(100+result.ReservationMarginPercent) + 99) / 100
+	result.ReferenceSeconds = float64(referenceMillis) / 1000
+	result.ReferenceDurationEstimated = estimated
+	return &result, nil
+}
+
 // videoTokenEstimateWithoutReferences 按“只计生成时长”的口径重算视频 Token 公式，
 // 用于关闭参考视频计费的模型。尺寸、帧率和余量与原估算一致。
 func videoTokenEstimateWithoutReferences(estimate *VideoTokenEstimate) *VideoTokenEstimate {

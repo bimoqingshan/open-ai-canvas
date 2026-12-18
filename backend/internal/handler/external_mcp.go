@@ -134,6 +134,11 @@ func RegisterExternalMCPRoutes(r *gin.RouterGroup, svc *service.Service) {
 				})
 				return
 			}
+			for i := 1; i < len(batch); i++ {
+				if !enforceRateLimit(c, "external-mcp:"+user.ID, 120, time.Minute) {
+					return
+				}
+			}
 			responses := make([]mcpRPCResponse, 0, len(batch))
 			for _, req := range batch {
 				if resp := handleMCPRequest(c, svc, user, token, req); resp != nil {

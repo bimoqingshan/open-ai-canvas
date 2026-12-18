@@ -75,7 +75,30 @@ WORKDIR /app/backend/agent-runtime/pi
 COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 
-FROM node:22.19-alpine
+FROM alpine:3.22 AS runtime-slim
+
+# ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
+RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client \
+    && addgroup -S app \
+    && adduser -S app -G app
+
+WORKDIR /app
+ENV GIN_MODE=release
+ENV CANVAS_BACKEND_ADDR=:8080
+ENV CANVAS_BACKEND_DATA_DIR=/data
+
+RUN mkdir -p /data && chown -R app:app /data
+COPY --from=backend-build /out/yingce-backend /usr/local/bin/yingce-backend
+COPY --from=backend-build /out/migrate-schema /usr/local/bin/migrate-schema
+COPY --from=backend-build /out/migrate-sqlite-postgres /usr/local/bin/migrate-sqlite-postgres
+COPY --from=payment-package-smoke /app/plugin-packages/*.yingce-plugin /app/plugin-packages/
+
+USER app
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8080/api/health/ready >/dev/null || exit 1
+CMD ["yingce-backend"]
+
+FROM node:22.19-alpine AS runtime-embedded
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
 RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client \

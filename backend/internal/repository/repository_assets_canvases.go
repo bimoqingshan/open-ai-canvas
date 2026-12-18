@@ -5,6 +5,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -107,13 +108,15 @@ func (r *Repository) CanvasSummaryMetaList(userID string) ([]CanvasSummaryMeta, 
 			END AS edge_count
 		FROM (
 			SELECT id, title, revision, updated_at,
-				CASE WHEN payload_json IS NOT NULL AND payload_json <> '' THEN payload_json::jsonb ELSE NULL END AS doc
+				CASE WHEN payload_json IS NOT NULL AND payload_json <> '' AND pg_input_is_valid(payload_json, 'jsonb') THEN payload_json::jsonb ELSE NULL END AS doc
 			FROM canvas_projects
 			WHERE user_id = ?
 		) AS canvases
 		ORDER BY updated_at DESC`
-		err := r.db.Raw(sql, userID).Scan(&rows).Error
-		return rows, err
+		if err := r.db.Raw(sql, userID).Scan(&rows).Error; err == nil {
+			return rows, nil
+		}
+		return r.canvasSummaryMetaListFallback(userID)
 	}
 	expr := `id, title, revision, updated_at,
 		CASE WHEN json_valid(payload_json) AND json_type(payload_json, '$.nodes') = 'array' THEN json_array_length(payload_json, '$.nodes') ELSE 0 END AS node_count,
@@ -122,11 +125,49 @@ func (r *Repository) CanvasSummaryMetaList(userID string) ([]CanvasSummaryMeta, 
 			WHEN json_valid(payload_json) AND json_type(payload_json, '$.edges') = 'array' THEN json_array_length(payload_json, '$.edges')
 			ELSE 0
 		END AS edge_count`
-	err := r.db.Model(&model.CanvasProject{}).
+	if err := r.db.Model(&model.CanvasProject{}).
 		Select(expr).
 		Where("user_id = ?", userID).
 		Order("updated_at desc").
-		Scan(&rows).Error
+		Scan(&rows).Error; err == nil {
+		return rows, nil
+	}
+	return r.canvasSummaryMetaListFallback(userID)
+}
+
+func (r *Repository) canvasSummaryMetaListFallback(userID string) ([]CanvasSummaryMeta, error) {
+	var rows []CanvasSummaryMeta
+	var batch []model.CanvasProject
+	err := r.db.Select("id, title, revision, updated_at, payload_json").
+		Where("user_id = ?", userID).
+		Order("updated_at desc, id asc").
+		FindInBatches(&batch, 50, func(_ *gorm.DB, _ int) error {
+			for _, project := range batch {
+				meta := CanvasSummaryMeta{
+					ID:        project.ID,
+					Title:     project.Title,
+					Revision:  project.Revision,
+					UpdatedAt: project.UpdatedAt,
+				}
+				if strings.TrimSpace(project.PayloadJSON) != "" {
+					var doc struct {
+						Nodes       []json.RawMessage `json:"nodes"`
+						Connections []json.RawMessage `json:"connections"`
+						Edges       []json.RawMessage `json:"edges"`
+					}
+					if json.Unmarshal([]byte(project.PayloadJSON), &doc) == nil {
+						meta.NodeCount = len(doc.Nodes)
+						if len(doc.Connections) > 0 {
+							meta.EdgeCount = len(doc.Connections)
+						} else {
+							meta.EdgeCount = len(doc.Edges)
+						}
+					}
+				}
+				rows = append(rows, meta)
+			}
+			return nil
+		}).Error
 	return rows, err
 }
 

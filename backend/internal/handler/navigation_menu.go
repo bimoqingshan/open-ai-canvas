@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -10,6 +11,9 @@ import (
 
 func RegisterNavigationMenuRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/public/linghua/navigation-menu", func(c *gin.Context) {
+		if !enforceRateLimit(c, "public-navigation-menu:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
 		items, err := svc.PublicNavigationMenu()
 		if err != nil {
 			failService(c, err)

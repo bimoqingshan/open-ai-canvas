@@ -121,12 +121,20 @@ func (r *Repository) WorkbenchToolAndPreset(toolID, presetID string, publishedOn
 }
 
 func (r *Repository) WorkbenchEnabledPresetsForTools(toolIDs []string) (map[string][]model.WorkbenchPreset, error) {
+	return r.WorkbenchPresetsForTools(toolIDs, true)
+}
+
+func (r *Repository) WorkbenchPresetsForTools(toolIDs []string, enabledOnly bool) (map[string][]model.WorkbenchPreset, error) {
 	result := make(map[string][]model.WorkbenchPreset, len(toolIDs))
 	if len(toolIDs) == 0 {
 		return result, nil
 	}
 	var presets []model.WorkbenchPreset
-	if err := r.db.Where("tool_id IN ? AND enabled = ?", toolIDs, true).Order("sort_order asc, name asc, id asc").Find(&presets).Error; err != nil {
+	query := r.db.Where("tool_id IN ?", toolIDs)
+	if enabledOnly {
+		query = query.Where("enabled = ?", true)
+	}
+	if err := query.Order("sort_order asc, name asc, id asc").Find(&presets).Error; err != nil {
 		return nil, err
 	}
 	for _, preset := range presets {

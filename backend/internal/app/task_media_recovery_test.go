@@ -611,3 +611,77 @@ func TestValidateLayeredImageResultSupportsStoredResourcesAndRejectsInvalidOnRes
 		t.Fatalf("expected non-retryable validation failure on resumeTaskMedia, got %v", resumeErr)
 	}
 }
+
+func TestMediaRecoveryRefundedChargeRefundsReReservedCreditsOnDownstreamFailure(t *testing.T) {
+	s, db := newMediaRecoveryTestService(t)
+	user := model.User{ID: "recover-refund-user", Username: "recover-refund-user", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{ID: model.PersonalCreditAccountID(user.ID), UserID: user.ID, Kind: model.CreditAccountPersonal, AvailableMicrocredits: 1_000_000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	order := model.BillingOrder{
+		ID: newID(), UserID: user.ID, BillingAccountID: model.PersonalCreditAccountID(user.ID),
+		TaskID: "t-recover-fail", IdempotencyKey: "k-recover-fail",
+		Capability: "image", BillingMode: "fixed_request", Status: model.BillingStatusRefunded,
+		AmountMicrocredits: 250_000, ReservedAmountMicrocredits: 250_000,
+		RefundedAmountMicrocredits: 250_000, RefundedAt: &now,
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	task := &model.Task{
+		ID: newID(), UserID: user.ID, Type: "canvas_image", Status: model.TaskStatusRunning,
+		InputJSON: `{"mode":"image","prompt":"test"}`, BillingOrderID: order.ID,
+		LeaseOwner: "worker-a", LeaseExpiresAt: &expires, RouteRun: 1, CreatedAt: time.Now(),
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	staged, err := s.stageInlineMedia(mediaTestPNG(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := &mediaCheckpoint{
+		Mode:            "image",
+		StartedAt:       time.Now(),
+		RefundedBilling: refundedBillingCharge,
+		Items:           []mediaCheckpointItem{{TempName: staged, MIMEType: "image/png"}},
+	}
+	if err := s.saveMediaCheckpoint(task, cp, "download"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.materializeTaskMedia(withProviderAnalytics(context.Background(), s, *task), task, providerConfig{}, cp)
+	if err != nil {
+		t.Fatalf("materializeTaskMedia() error = %v", err)
+	}
+	// 此时订单应处于 reserved 冻结态，尚未置 settled。
+	var midOrder model.BillingOrder
+	if err := db.First(&midOrder, "id = ?", order.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if midOrder.Status != model.BillingStatusReserved {
+		t.Fatalf("mid recovery order status = %s, want reserved", midOrder.Status)
+	}
+	// 模拟后续校验/落库永久失败：finishTaskMediaRecovery 应返回失败并退回已预留的积分，不能让用户被扣费。
+	if finishErr := s.finishTaskMediaRecovery(task, result, &mediaRecoveryError{stage: "register", retryable: false, cause: errors.New("layered validation failed")}); finishErr == nil {
+		t.Fatal("expected finishTaskMediaRecovery() to return persistence failure error")
+	}
+	var account model.CreditAccount
+	if err := db.First(&account, "user_id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if account.AvailableMicrocredits != 1_000_000 || account.ReservedMicrocredits != 0 {
+		t.Fatalf("credits not refunded after recovery failure: %#v", account)
+	}
+	var finalOrder model.BillingOrder
+	if err := db.First(&finalOrder, "id = ?", order.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if finalOrder.Status != model.BillingStatusUncertain || finalOrder.RefundedAt == nil {
+		t.Fatalf("final order = status:%s refundedAt:%v, want uncertain with RefundedAt preserved", finalOrder.Status, finalOrder.RefundedAt)
+	}
+}

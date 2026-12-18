@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -134,9 +135,33 @@ func mediaProbeTag(tags map[string]string, key string) string {
 	return ""
 }
 
+var probeStoredResourceMediaFn = (*Service).probeStoredResourceMediaImpl
+
+// StubStoredResourceMediaDurationForTest overrides stored-resource probing in cross-package tests.
+func StubStoredResourceMediaDurationForTest(t interface {
+	Helper()
+	Cleanup(func())
+}, durationMs int64) {
+	if !testing.Testing() {
+		panic("StubStoredResourceMediaDurationForTest is test-only")
+	}
+	t.Helper()
+	previous := probeStoredResourceMediaFn
+	probeStoredResourceMediaFn = func(_ *Service, _ context.Context, _ *model.Resource) (mediaProbeInfo, error) {
+		return mediaProbeInfo{DurationMs: durationMs}, nil
+	}
+	t.Cleanup(func() {
+		probeStoredResourceMediaFn = previous
+	})
+}
+
 // probeStoredResourceMedia 探测已保存资源：本地存储直接读文件；对象存储只下载文件头
 // （mediaProbeRemoteHeadBytes），并在读取卡住时由看门狗关闭读取流。
 func (s *Service) probeStoredResourceMedia(ctx context.Context, resource *model.Resource) (mediaProbeInfo, error) {
+	return probeStoredResourceMediaFn(s, ctx, resource)
+}
+
+func (s *Service) probeStoredResourceMediaImpl(ctx context.Context, resource *model.Resource) (mediaProbeInfo, error) {
 	if resource == nil || resource.Status != model.ResourceStatusReady || strings.TrimSpace(resource.ObjectKey) == "" {
 		return mediaProbeInfo{}, errors.New("资源未就绪")
 	}

@@ -83,9 +83,13 @@ func (s *Service) AdminSystemChannelPage(actor *model.User, query AdminListQuery
 	return &AdminChannelPage{Channels: result, Total: total, Page: page, Limit: limit}, nil
 }
 
+const maxAdminQueryPage = 100000
+
 func normalizeAdminPage(page int, limit int) (int, int) {
 	if page <= 0 {
 		page = 1
+	} else if page > maxAdminQueryPage {
+		page = maxAdminQueryPage
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 20

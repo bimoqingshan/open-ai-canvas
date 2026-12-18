@@ -86,7 +86,7 @@ services:
     # 让旧更新器也能完成本次升级；新版更新器在后续更新中会固定为镜像 digest。
     image: ${CANVAS_YINGCE_AGENT_IMAGE:-ghcr.io/ddcat-ai/open-ai-canvas-yingce-agent:${CANVAS_IMAGE_TAG:?请先配置 CANVAS_IMAGE_TAG}}
     environment:
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请先配置独立的 YINGCE_AGENT_TOKEN}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先配置 YINGCE_AGENT_TOKEN}}
       MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-8}
       YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-8}
       NODE_MAX_OLD_SPACE_SIZE: ${YINGCE_AGENT_NODE_MEMORY_MB:-512}
@@ -100,7 +100,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=${YINGCE_AGENT_TMPFS_SIZE:-512m},mode=1777
-    mem_limit: ${YINGCE_AGENT_MEMORY_LIMIT:-4g}
+    mem_limit: ${YINGCE_AGENT_MEMORY_LIMIT:-6g}
     cpus: ${YINGCE_AGENT_CPUS:-2}
     pids_limit: ${YINGCE_AGENT_PIDS_LIMIT:-256}
     cap_drop: [ALL]
@@ -161,7 +161,7 @@ services:
       CANVAS_UPDATER_SOCKET: /run/open-ai-canvas-updater/updater.sock
       CANVAS_UPDATER_TOKEN: ${CANVAS_UPDATER_TOKEN:-}
       YINGCE_AGENT_URL: http://yingce-agent:8081
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请先配置独立的 YINGCE_AGENT_TOKEN}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先配置 YINGCE_AGENT_TOKEN}}
       YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-auto}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
       YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
@@ -219,7 +219,7 @@ services:
     cpus: ${CANVAS_WEB_CPUS:-1}
     pids_limit: ${CANVAS_WEB_PIDS_LIMIT:-128}
     cap_drop: [ALL]
-    # 仅保留启动时将存量 root 属主 web-data 迁移至 nginx 并降权所需能力；su-exec 切至 nginx 后内核自动清空全部能力。
+    # 仅保留启动时修正 web-data 属主、su-exec 准备静态资源及 nginx master 降权派生 worker 所需能力。
     cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true

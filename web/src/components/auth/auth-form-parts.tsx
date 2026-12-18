@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { AppModal } from "@/components/ui/product/app-modal";
 import type { AuthSettings } from "@/services/api/auth";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
+import "@/styles/features/auth-agreement.css";
 
 export function LinuxDOIcon() {
     return (

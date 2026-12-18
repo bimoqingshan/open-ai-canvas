@@ -58,6 +58,7 @@ var (
 	ReasonForStatus                            = app.ReasonForStatus
 	SanitizeAPICallPayload                     = app.SanitizeAPICallPayload
 	StreamUsageOptionRejectedResponse          = app.StreamUsageOptionRejectedResponse
+	StubStoredResourceMediaDurationForTest     = app.StubStoredResourceMediaDurationForTest
 	SystemProxyChatCompletionPath              = app.SystemProxyChatCompletionPath
 	Unauthorized                               = app.Unauthorized
 	ValidateCapabilitySpec                     = app.ValidateCapabilitySpec

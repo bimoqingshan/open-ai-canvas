@@ -103,7 +103,8 @@ func (s *Service) tickDramaProductions(ctx context.Context) {
 		if err != nil || !acquired {
 			continue
 		}
-		tickCtx, cancelTick := context.WithTimeout(ctx, dramaLeaseTTL)
+		const dramaTickMaxDuration = 10 * time.Minute
+		tickCtx, cancelTick := context.WithTimeout(ctx, dramaTickMaxDuration)
 		stopRenew := make(chan struct{})
 		renewDone := make(chan struct{})
 		go func() {

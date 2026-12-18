@@ -118,6 +118,14 @@ func (s *Service) SelectEcommerceCreativeStyle(ctx context.Context, userID, reco
 		return s.SelectEcommerceCreativeDirection(userID, recommendationID, id)
 	}
 	if rewritten {
+		if cfg, cfgErr := s.ecommerceVisionText(userID, ecommerceConfig()); cfgErr == nil && cfg.validate() == nil && cfg.Mode == "live" {
+			if err := s.ensureEcommerceLiveCredits(userID, ecommerceLiveMinCredits); err != nil {
+				return nil, err
+			}
+			if err := s.enforceEcommerceAgentDailyQuota(ctx, userID, "custom-style", ecommerceAgentHelpWriteDailyLimit); err != nil {
+				return nil, err
+			}
+		}
 		var reference *ecommerceagent.Recommendation
 		if hint != nil {
 			copied := *hint

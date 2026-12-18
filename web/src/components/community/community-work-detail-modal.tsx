@@ -25,9 +25,13 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
     const [playRequest, setPlayRequest] = useState(0);
     const railRef = useRef<HTMLDivElement>(null);
     const shareTimerRef = useRef<number | null>(null);
+    const mountedRef = useRef(true);
+    const activeWorkIdRef = useRef<string | null>(work?.id ?? null);
+    activeWorkIdRef.current = work?.id ?? null;
+
     const relatedQuery = useQuery({
         queryKey: ["public-community-work-related", work?.categoryId || "all", work?.id],
-        queryFn: () => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }),
+        queryFn: ({ signal }) => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }, { signal }),
         enabled: Boolean(work),
         staleTime: 30_000,
     });
@@ -40,6 +44,14 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
     };
 
     useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            clearShareTimer();
+        };
+    }, []);
+
+    useEffect(() => {
         clearShareTimer();
         setShared(false);
         setPlayRequest(0);
@@ -50,15 +62,19 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
 
     const handleShare = async () => {
         if (!work) return;
+        const targetWorkId = work.id;
         const shareUrl = new URL(`/linghua/community/${encodeURIComponent(work.id)}`, window.location.origin).href;
         try {
             if (navigator.share) await navigator.share({ title: work.title, url: shareUrl });
             else await navigator.clipboard.writeText(shareUrl);
+            if (!mountedRef.current || activeWorkIdRef.current !== targetWorkId) return;
             setShared(true);
             clearShareTimer();
             shareTimerRef.current = window.setTimeout(() => {
                 shareTimerRef.current = null;
-                setShared(false);
+                if (mountedRef.current && activeWorkIdRef.current === targetWorkId) {
+                    setShared(false);
+                }
             }, 1800);
         } catch {
             // Sharing can be cancelled by the browser without affecting playback.

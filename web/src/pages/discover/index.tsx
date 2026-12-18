@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { App } from "antd";
 import { Copy, Heart, LayoutGrid } from "lucide-react";
 
@@ -24,6 +24,7 @@ const SORT_OPTIONS: { label: string; value: DiscoverSortKey }[] = [
 export function DiscoverHall() {
     const { message } = App.useApp();
     const { openAuth } = useAuthEntry();
+    const likingIdsRef = useRef(new Set<string>());
 
     const [pageData, setPageData] = useState<DiscoverCanvasPage | null>(null);
     const [loading, setLoading] = useState(true);
@@ -88,11 +89,24 @@ export function DiscoverHall() {
             openAuth({ preferDialog: true });
             return;
         }
+        if (likingIdsRef.current.has(item.id)) return;
+        likingIdsRef.current.add(item.id);
         try {
             const res = await toggleDiscoverCanvasLike(item.id);
-            updateItemInPage({ ...item, liked: res.liked, likeCount: res.likeCount });
+            setPageData((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          items: prev.items.map((current) =>
+                              current.id === item.id ? { ...current, liked: res.liked, likeCount: res.likeCount } : current,
+                          ),
+                      }
+                    : prev,
+            );
         } catch (error) {
             message.error(error instanceof Error ? error.message : "点赞失败");
+        } finally {
+            likingIdsRef.current.delete(item.id);
         }
     };
 

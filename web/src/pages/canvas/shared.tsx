@@ -268,16 +268,34 @@ export default function SharedCanvasPage() {
     }, [communityWorkId, loadedToken, message, queryClient, token, userId]);
 
     useEffect(() => {
-        const onMove = (event: MouseEvent | PointerEvent) => {
+        let rafId = 0;
+        let pendingOffset: { x: number; y: number } | null = null;
+        const flushOffset = () => {
+            rafId = 0;
+            if (pendingOffset && dragRef.current) {
+                setDragOffset(pendingOffset);
+                pendingOffset = null;
+            }
+        };
+        const cancelFrame = () => {
+            if (rafId) {
+                window.cancelAnimationFrame(rafId);
+                rafId = 0;
+            }
+            pendingOffset = null;
+        };
+        const onMove = (event: PointerEvent) => {
             const drag = dragRef.current;
             if (!drag) return;
             const next = { x: (event.clientX - drag.startX) / viewportRef.current.k, y: (event.clientY - drag.startY) / viewportRef.current.k };
             if (Math.abs(event.clientX - drag.startX) > 3 || Math.abs(event.clientY - drag.startY) > 3) drag.moved = true;
-            setDragOffset(next);
+            pendingOffset = next;
+            if (!rafId) rafId = window.requestAnimationFrame(flushOffset);
         };
-        const onUp = (event: MouseEvent | PointerEvent) => {
+        const onUp = (event: PointerEvent) => {
             const drag = dragRef.current;
             if (!drag) return;
+            cancelFrame();
             const offset = { x: (event.clientX - drag.startX) / viewportRef.current.k, y: (event.clientY - drag.startY) / viewportRef.current.k };
             if (drag.moved)
                 setNodes((current) =>
@@ -293,18 +311,16 @@ export default function SharedCanvasPage() {
         };
         const onCancel = () => {
             if (!dragRef.current) return;
+            cancelFrame();
             dragRef.current = null;
             setDragOffset(null);
             document.body.style.cursor = "default";
         };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
         window.addEventListener("pointercancel", onCancel);
         return () => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            cancelFrame();
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             window.removeEventListener("pointercancel", onCancel);

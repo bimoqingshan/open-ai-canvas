@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -99,6 +101,110 @@ func (r *Repository) SwitchResourceToObjectStorage(job *model.ResourceOffloadJob
 			"updated_at": time.Now(),
 		})
 	return result.RowsAffected == 1, result.Error
+}
+
+// CompleteResourceOffloadSwitch 在单事务内锁定资源行、将本地资源切到对象存储并同步把补传任务置为 done，
+// 确保读取最新的 playback_object_key，避免崩溃在两段事务之间造成状态分裂。
+func (r *Repository) CompleteResourceOffloadSwitch(job *model.ResourceOffloadJob, owner, etag string, deleteAfter time.Time) (bool, error) {
+	var switched bool
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var resource model.Resource
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&resource, "id = ?", job.ResourceID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if resource.UserID != job.UserID ||
+			resource.Status != model.ResourceStatusReady ||
+			resource.Provider != "local" ||
+			resource.ObjectKey != job.LocalObjectKey ||
+			strings.TrimSpace(resource.ObjectID) != "" ||
+			resource.PlaybackStatus == model.PlaybackStatusProcessing {
+			return nil
+		}
+		now := time.Now()
+		resUpdate := tx.Model(&model.Resource{}).
+			Where("id = ? AND user_id = ? AND provider = ? AND object_key = ? AND status = ?", job.ResourceID, job.UserID, "local", job.LocalObjectKey, model.ResourceStatusReady).
+			Where("COALESCE(object_id, '') = ''").
+			Updates(map[string]any{
+				"provider": job.TargetProvider, "endpoint": job.TargetEndpoint, "bucket": job.TargetBucket,
+				"storage_setting_id": job.TargetStorageSettingID, "object_key": job.TargetObjectKey, "e_tag": etag,
+				// 播放副本只服务本地资源；切到对象存储后与其他远端视频一致，按原片播放。
+				"playback_status": model.PlaybackStatusNone, "playback_object_key": "", "playback_error": "",
+				"thumbnail_status": "", "thumbnail_mime_type": "", "thumbnail_size": 0, "thumbnail_width": 0, "thumbnail_height": 0,
+				"updated_at": now,
+			})
+		if resUpdate.Error != nil {
+			return resUpdate.Error
+		}
+		if resUpdate.RowsAffected != 1 {
+			return nil
+		}
+		jobUpdate := tx.Model(&model.ResourceOffloadJob{}).
+			Where("id = ? AND lease_owner = ?", job.ID, owner).
+			Updates(map[string]any{
+				"status":             model.ResourceOffloadStatusDone,
+				"local_playback_key": resource.PlaybackObjectKey,
+				"local_delete_after": &deleteAfter,
+				"lease_owner":        "",
+				"lease_expires_at":   nil,
+				"last_error_code":    "",
+				"last_error":         "",
+				"updated_at":         now,
+			})
+		if jobUpdate.Error != nil {
+			return jobUpdate.Error
+		}
+		if jobUpdate.RowsAffected != 1 {
+			return errors.New("resource offload job lease lost")
+		}
+		switched = true
+		return nil
+	})
+	return switched, err
+}
+
+// HasActiveReferenceToStorageObject 检查远端对象存储路径是否仍被任何活跃资源、对象或历史快照引用。
+func (r *Repository) HasActiveReferenceToStorageObject(provider, endpoint, bucket, storageSettingID, objectKey string) (bool, error) {
+	objectKey = strings.TrimSpace(objectKey)
+	if objectKey == "" {
+		return false, nil
+	}
+	var count int64
+	if err := r.db.Model(&model.Resource{}).
+		Where("provider = ? AND endpoint = ? AND bucket = ? AND storage_setting_id = ? AND object_key = ? AND status <> ?",
+			provider, endpoint, bucket, storageSettingID, objectKey, model.ResourceStatusDeleted).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if hasTableCached(r.db, &model.ResourceObject{}) {
+		if err := r.db.Model(&model.ResourceObject{}).
+			Where("provider = ? AND endpoint = ? AND bucket = ? AND storage_setting_id = ? AND object_key = ? AND status <> ?",
+				provider, endpoint, bucket, storageSettingID, objectKey, "deleted").
+			Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	if hasTableCached(r.db, &model.CanvasSnapshotResource{}) {
+		if err := r.db.Table("canvas_snapshot_resources csr").
+			Joins("JOIN resources r ON r.id = csr.resource_id").
+			Where("r.provider = ? AND r.endpoint = ? AND r.bucket = ? AND r.storage_setting_id = ? AND r.object_key = ?",
+				provider, endpoint, bucket, storageSettingID, objectKey).
+			Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // LocalFallbackBytes 统计仍占用本地磁盘的兜底文件，用于限制兜底总量。

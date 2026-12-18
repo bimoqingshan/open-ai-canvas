@@ -306,6 +306,8 @@ func (s *Service) discoverSourceResource(project *model.CanvasProject, resourceI
 func (s *Service) ListPublicDiscoverCanvases(userID string, page int, pageSize int, filter DiscoverCanvasFilter) (DiscoverCanvasPage, error) {
 	if page <= 0 {
 		page = 1
+	} else if page > 100000 {
+		page = 100000
 	}
 	if pageSize <= 0 || pageSize > 60 {
 		pageSize = 20
@@ -348,7 +350,7 @@ func (s *Service) ListPublicDiscoverCanvases(userID string, page int, pageSize i
 		Page:       page,
 		PageSize:   pageSize,
 		Total:      total,
-		HasMore:    int64(page*pageSize) < total,
+		HasMore:    int64(page)*int64(pageSize) < total,
 	}, nil
 }
 
@@ -521,6 +523,8 @@ func (s *Service) AdminListDiscoverCanvases(actor *model.User, page int, pageSiz
 	}
 	if page <= 0 {
 		page = 1
+	} else if page > 100000 {
+		page = 100000
 	}
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
@@ -555,7 +559,7 @@ func (s *Service) AdminListDiscoverCanvases(actor *model.User, page int, pageSiz
 		Page:       page,
 		PageSize:   pageSize,
 		Total:      total,
-		HasMore:    int64(page*pageSize) < total,
+		HasMore:    int64(page)*int64(pageSize) < total,
 	}, nil
 }
 

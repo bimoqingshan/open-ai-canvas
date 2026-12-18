@@ -1,9 +1,7 @@
+import { canvasImageLoaderLimits } from "@/lib/canvas/canvas-device-profile";
 import { getActiveUserScope } from "@/lib/user-scope";
 
-const MAX_ACTIVE_IMAGE_PREPARATIONS = 4;
 const IMAGE_PREPARATION_TIMEOUT_MS = 60_000;
-const MAX_CACHED_IMAGES = 48;
-const MAX_CACHED_PIXELS = 16_000_000;
 const IMAGE_CACHE_TTL_MS = 60_000;
 
 type SharedPreparation = { controller: AbortController; promise: Promise<HTMLImageElement>; consumers: number };
@@ -53,9 +51,10 @@ export function prepareCanvasImage(src: string, signal: AbortSignal, timeoutMs =
         entry.promise = entry.promise
             .then((image) => {
                 if (controller.signal.aborted || scope !== getActiveUserScope() || preparations.get(src) !== entry) throw abortError();
+                const { maxCachedImages, maxCachedPixels } = canvasImageLoaderLimits();
                 const pixels = image.naturalWidth * image.naturalHeight;
-                if (pixels > 0 && pixels <= MAX_CACHED_PIXELS && !src.startsWith("blob:")) {
-                    while (preparedImages.size >= MAX_CACHED_IMAGES || preparedPixels + pixels > MAX_CACHED_PIXELS) {
+                if (pixels > 0 && pixels <= maxCachedPixels && !src.startsWith("blob:")) {
+                    while (preparedImages.size >= maxCachedImages || preparedPixels + pixels > maxCachedPixels) {
                         const oldest = preparedImages.keys().next().value;
                         if (oldest === undefined) break;
                         preparedPixels -= preparedImages.get(oldest)!.pixels;
@@ -170,11 +169,13 @@ function enqueueCanvasImage(src: string, signal: AbortSignal, timeoutMs: number)
 }
 
 export function canvasImagePreparationStats() {
-    return { active: activePreparations, queued: queue.length, limit: MAX_ACTIVE_IMAGE_PREPARATIONS };
+    const { maxActivePreparations } = canvasImageLoaderLimits();
+    return { active: activePreparations, queued: queue.length, limit: maxActivePreparations };
 }
 
 function pump() {
-    while (activePreparations < MAX_ACTIVE_IMAGE_PREPARATIONS && queue.length) {
+    const { maxActivePreparations } = canvasImageLoaderLimits();
+    while (activePreparations < maxActivePreparations && queue.length) {
         const job = queue.shift()!;
         if (job.settled || job.signal.aborted) {
             settle(job, undefined, abortError());

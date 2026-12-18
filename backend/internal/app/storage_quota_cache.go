@@ -190,10 +190,11 @@ func (c *userStorageUsageCache) invalidate(userID string) {
 func (s *Service) cachedTaskStorageUsage(repo *repository.Repository, userID string, incomingBytes int64, policy RuntimeResourcePolicy) (repository.UserStorageUsage, error) {
 	now := time.Now()
 	taskBytesLimit := gigabytes(policy.TaskDataGB)
-	if s != nil && policy.TaskCount >= 20 && policy.APICallLogCount >= 20 && taskBytesLimit > 0 && incomingBytes >= 0 && incomingBytes < taskBytesLimit/10 {
+	positiveBytes := max(incomingBytes, int64(0))
+	if s != nil && policy.TaskCount >= 20 && policy.APICallLogCount >= 20 && taskBytesLimit > 0 && positiveBytes < taskBytesLimit/10 {
 		if usage, ok := s.storageUsageCache.getTask(userID, now); ok {
 			safeCount := (usage.TaskCount+1)*100 < policy.TaskCount*85 && (usage.APICallCount+1)*100 < policy.APICallLogCount*85
-			safeBytes := (usage.TaskBytes+incomingBytes)*100 < taskBytesLimit*85
+			safeBytes := (usage.TaskBytes+positiveBytes)*100 < taskBytesLimit*85
 			if safeCount && safeBytes {
 				return usage, nil
 			}
@@ -210,35 +211,38 @@ func (s *Service) cachedTaskStorageUsage(repo *repository.Repository, userID str
 }
 
 func (s *Service) cachedStructuredStorageUsage(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy) (repository.UserStorageUsage, error) {
-	return s.cachedStructuredStorageUsageWithPopulate(repo, userID, deltaBytes, policy, true)
+	usage, _, err := s.cachedStructuredStorageUsageWithPopulate(repo, userID, deltaBytes, policy, true)
+	return usage, err
 }
 
 func (s *Service) cachedStructuredStorageUsageTx(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy) (repository.UserStorageUsage, error) {
+	usage, _, err := s.cachedStructuredStorageUsageWithPopulate(repo, userID, deltaBytes, policy, false)
+	return usage, err
+}
+
+func (s *Service) cachedStructuredStorageUsageTxWithMeta(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy) (repository.UserStorageUsage, bool, error) {
 	return s.cachedStructuredStorageUsageWithPopulate(repo, userID, deltaBytes, policy, false)
 }
 
-func (s *Service) cachedStructuredStorageUsageWithPopulate(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy, populateCache bool) (repository.UserStorageUsage, error) {
+func (s *Service) cachedStructuredStorageUsageWithPopulate(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy, populateCache bool) (repository.UserStorageUsage, bool, error) {
 	now := time.Now()
 	structuredLimit := megabytes(policy.StructuredDataMB)
-	positiveDelta := deltaBytes
-	if positiveDelta < 0 {
-		positiveDelta = 0
-	}
+	positiveDelta := max(deltaBytes, int64(0))
 	if s != nil && policy.AssetCount >= 20 && policy.CanvasCount >= 20 && policy.StructuredDataMB >= 10 && structuredLimit > 0 && positiveDelta < structuredLimit/10 {
 		if usage, ok := s.storageUsageCache.getStructured(userID, now); ok {
 			safeCount := (usage.AssetCount+1)*100 < policy.AssetCount*85 && (usage.CanvasCount+1)*100 < policy.CanvasCount*85
 			safeBytes := (structuredBytes(usage)+positiveDelta)*100 < structuredLimit*85
 			if safeCount && safeBytes {
-				return usage, nil
+				return usage, true, nil
 			}
 		}
 	}
 	usage, err := repo.UserStructuredStorageUsage(userID)
 	if err != nil {
-		return usage, err
+		return usage, false, err
 	}
 	if s != nil && populateCache {
 		s.storageUsageCache.setStructured(userID, usage, now)
 	}
-	return usage, nil
+	return usage, false, nil
 }

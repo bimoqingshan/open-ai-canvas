@@ -302,7 +302,7 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 		}
 		seenProofs[proof.NodeID] = true
 	}
-	quota, err := s.host.CanvasQuotaCheck(userID)
+	quota, onQuotaCommitted, err := s.host.CanvasQuotaCheck(userID)
 	if err != nil {
 		return UserDataSummary{}, err
 	}
@@ -473,7 +473,7 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 			return nil
 		})
 		if txErr == nil && committedMutation {
-			s.host.RecordStructuredStorageMutation(userID, "canvas", committedCountDelta, committedBytesDelta)
+			onQuotaCommitted(committedCountDelta, committedBytesDelta)
 		}
 		return txErr
 	})

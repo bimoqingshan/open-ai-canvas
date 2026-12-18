@@ -10,6 +10,7 @@ import { agentConnectionEntranceDelay, prefersReducedMotion } from "@/lib/canvas
 import { batchCellAnchor, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasSelectionPreview, type CanvasNodeDragPreview } from "@/lib/canvas/canvas-live-viewport";
 import { calculateCanvasPreviewTransform, sameCanvasViewport, shouldRebaseCanvasRaster } from "@/lib/canvas/canvas-leafer-viewport";
+import { canvasGraphicsPixelRatio } from "@/lib/canvas/canvas-device-profile";
 import { offsetSelectedNodeBounds } from "@/lib/canvas/canvas-selection";
 import { CANVAS_CONNECTION_STROKE_WIDTH, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasDisplayConnection, CanvasNodeData, ConnectionHandle, Position, SelectionBox, ViewportTransform } from "@/types/canvas";
@@ -476,5 +477,5 @@ function syncGuidePath(overlay: OverlayScene, viewport: ViewportTransform, width
 }
 
 function canvasPixelRatio() {
-    return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    return canvasGraphicsPixelRatio();
 }

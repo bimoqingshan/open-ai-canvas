@@ -28,8 +28,51 @@ type NavigationMenuItemInput struct {
 	ContactCards []model.NavigationContactCard `json:"contactCards"`
 }
 
+const navigationMenuCacheTTL = 30 * time.Second
+
+func cloneNavigationMenuItems(items []model.NavigationMenuItem) []model.NavigationMenuItem {
+	cloned := make([]model.NavigationMenuItem, len(items))
+	for i, item := range items {
+		cloned[i] = item
+		if len(item.ContactCards) > 0 {
+			cloned[i].ContactCards = append([]model.NavigationContactCard(nil), item.ContactCards...)
+		} else {
+			cloned[i].ContactCards = []model.NavigationContactCard{}
+		}
+	}
+	return cloned
+}
+
+func (s *Service) invalidateNavigationMenuCache() {
+	if s == nil {
+		return
+	}
+	s.navigationMenuMu.Lock()
+	s.navigationMenuCache = nil
+	s.navigationMenuCachedAt = time.Time{}
+	s.navigationMenuMu.Unlock()
+}
+
 func (s *Service) PublicNavigationMenu() ([]model.NavigationMenuItem, error) {
-	return s.repo.NavigationMenuItems(true)
+	now := time.Now()
+	s.navigationMenuMu.RLock()
+	if s.navigationMenuCache != nil && now.Sub(s.navigationMenuCachedAt) < navigationMenuCacheTTL {
+		cached := cloneNavigationMenuItems(s.navigationMenuCache)
+		s.navigationMenuMu.RUnlock()
+		return cached, nil
+	}
+	s.navigationMenuMu.RUnlock()
+
+	items, err := s.repo.NavigationMenuItems(true)
+	if err != nil {
+		return nil, err
+	}
+	copyItems := cloneNavigationMenuItems(items)
+	s.navigationMenuMu.Lock()
+	s.navigationMenuCache = copyItems
+	s.navigationMenuCachedAt = time.Now()
+	s.navigationMenuMu.Unlock()
+	return cloneNavigationMenuItems(items), nil
 }
 
 func (s *Service) AdminNavigationMenu(actor *model.User) ([]model.NavigationMenuItem, error) {
@@ -79,6 +122,7 @@ func (s *Service) SaveAdminNavigationMenu(actor *model.User, inputs []Navigation
 	if err := s.repo.SaveNavigationMenuItems(items); err != nil {
 		return nil, err
 	}
+	s.invalidateNavigationMenuCache()
 	return items, nil
 }
 
@@ -103,7 +147,11 @@ func (s *Service) DeleteAdminNavigationMenuItem(actor *model.User, id string) er
 			if item.BuiltIn {
 				return BadAuthRequest("内置菜单不能删除，可关闭全站显示")
 			}
-			return s.repo.DeleteNavigationMenuItem(id)
+			if err := s.repo.DeleteNavigationMenuItem(id); err != nil {
+				return err
+			}
+			s.invalidateNavigationMenuCache()
+			return nil
 		}
 	}
 	return BadAuthRequest("菜单不存在")

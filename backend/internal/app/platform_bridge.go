@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	agentruntime "yingce/backend/internal/agent/runtime"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
@@ -180,6 +181,7 @@ func (s *Service) CloseContext(ctx context.Context) error {
 	if err := s.StopCloudAgentRunners(ctx); err != nil {
 		errs = append(errs, err)
 	}
+	agentruntime.StopRunDirectorySweepers()
 	if err := waitCloseStep(ctx, s.closePlaybackTranscodes); err != nil {
 		errs = append(errs, err)
 	}

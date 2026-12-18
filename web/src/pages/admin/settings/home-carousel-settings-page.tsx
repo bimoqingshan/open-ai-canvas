@@ -27,7 +27,8 @@ export default function HomeCarouselSettingsPage() {
     const [loadError, setLoadError] = useState("");
     const requestVersion = useRef(0);
 
-    const dirty = Boolean(baseline) && JSON.stringify(draft) !== JSON.stringify(baseline);
+    const baselineJson = useMemo(() => (baseline ? JSON.stringify(baseline) : ""), [baseline]);
+    const dirty = useMemo(() => Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson, [baselineJson, draft]);
     const blocker = useBlocker(dirty && !saving);
     const selectedSlide = useMemo(() => draft.slides.find((slide) => slide.id === selectedId) || draft.slides[0] || null, [draft.slides, selectedId]);
 
@@ -126,10 +127,23 @@ export default function HomeCarouselSettingsPage() {
 
     const removeSlide = () => {
         if (!selectedSlide || draft.slides.length <= 1) return;
-        const currentIndex = draft.slides.findIndex((slide) => slide.id === selectedSlide.id);
-        const nextSlides = draft.slides.filter((slide) => slide.id !== selectedSlide.id);
-        updateDraft((current) => ({ ...current, slides: nextSlides }));
-        setSelectedId(nextSlides[Math.max(0, currentIndex - 1)]?.id || nextSlides[0]?.id || "");
+        const removedId = selectedSlide.id;
+        const currentIndex = draft.slides.findIndex((slide) => slide.id === removedId);
+        const nextSlides = draft.slides.filter((slide) => slide.id !== removedId);
+        const fallbackId = nextSlides[0]?.id;
+        updateDraft((current) => {
+            const primary = current.regionRefs.primary.filter((id) => id !== removedId);
+            return {
+                ...current,
+                slides: nextSlides,
+                regionRefs: {
+                    primary: primary.length > 0 ? primary : fallbackId ? [fallbackId] : [],
+                    banner: current.regionRefs.banner.filter((id) => id !== removedId),
+                    support: current.regionRefs.support.filter((id) => id !== removedId),
+                },
+            };
+        });
+        setSelectedId(nextSlides[Math.max(0, currentIndex - 1)]?.id || fallbackId || "");
     };
 
     const moveSelected = (direction: -1 | 1) => {

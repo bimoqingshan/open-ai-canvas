@@ -64,6 +64,8 @@ func encodeCloudAgentHistoryArchive(payload cloudAgentHistoryArchivePayload) ([]
 	return compressed.Bytes(), int64(len(raw)), nil
 }
 
+const maxCloudAgentArchiveRawBytes = 64 << 20
+
 func decodeCloudAgentHistoryArchive(archive *model.CloudAgentHistoryArchive) (cloudAgentHistoryArchivePayload, error) {
 	if archive == nil || len(archive.PayloadGZIP) == 0 {
 		return cloudAgentHistoryArchivePayload{}, errors.New("Agent 历史归档为空")
@@ -73,9 +75,12 @@ func decodeCloudAgentHistoryArchive(archive *model.CloudAgentHistoryArchive) (cl
 		return cloudAgentHistoryArchivePayload{}, fmt.Errorf("读取 Agent 历史归档失败: %w", err)
 	}
 	defer reader.Close()
-	raw, err := io.ReadAll(reader)
+	raw, err := io.ReadAll(io.LimitReader(reader, maxCloudAgentArchiveRawBytes+1))
 	if err != nil {
 		return cloudAgentHistoryArchivePayload{}, fmt.Errorf("读取 Agent 历史归档失败: %w", err)
+	}
+	if len(raw) > maxCloudAgentArchiveRawBytes {
+		return cloudAgentHistoryArchivePayload{}, errors.New("Agent 历史归档超过大小上限")
 	}
 	var header struct {
 		Version int `json:"version"`

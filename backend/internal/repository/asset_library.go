@@ -166,13 +166,9 @@ func (r *Repository) DeleteAssetFolder(userID string, folderID string) error {
 		if err := tx.First(&folder, "id = ? AND user_id = ?", folderID, userID).Error; err != nil {
 			return err
 		}
-		var assets []model.Asset
-		if err := tx.Where("user_id = ? AND folder_id = ?", userID, folderID).Find(&assets).Error; err != nil {
+		var ids []string
+		if err := tx.Model(&model.Asset{}).Where("user_id = ? AND folder_id = ?", userID, folderID).Pluck("id", &ids).Error; err != nil {
 			return err
-		}
-		ids := make([]string, len(assets))
-		for index := range assets {
-			ids[index] = assets[index].ID
 		}
 		if err := moveUserAssetsToFolder(tx, userID, ids, ""); err != nil {
 			return err
@@ -193,27 +189,30 @@ func moveUserAssetsToFolder(tx *gorm.DB, userID string, assetIDs []string, folde
 	if len(unique) == 0 {
 		return nil
 	}
-	const chunkSize = 500
-	assets := make([]model.Asset, 0, len(unique))
-	for start := 0; start < len(unique); start += chunkSize {
-		end := min(start+chunkSize, len(unique))
-		var chunk []model.Asset
-		if err := tx.Where("user_id = ? AND id IN ?", userID, unique[start:end]).Find(&chunk).Error; err != nil {
+	const queryChunkSize = 500
+	var matched int64
+	for start := 0; start < len(unique); start += queryChunkSize {
+		end := min(start+queryChunkSize, len(unique))
+		var count int64
+		if err := tx.Model(&model.Asset{}).Where("user_id = ? AND id IN ?", userID, unique[start:end]).Count(&count).Error; err != nil {
 			return err
 		}
-		assets = append(assets, chunk...)
+		matched += count
 	}
-	if len(assets) != len(unique) {
+	if int(matched) != len(unique) {
 		return gorm.ErrRecordNotFound
 	}
 	now := time.Now().UTC()
 	const updateBatchSize = 100
-	for start := 0; start < len(assets); start += updateBatchSize {
-		end := start + updateBatchSize
-		if end > len(assets) {
-			end = len(assets)
+	for start := 0; start < len(unique); start += updateBatchSize {
+		end := min(start+updateBatchSize, len(unique))
+		var batch []model.Asset
+		if err := tx.Select("id", "payload_json").Where("user_id = ? AND id IN ?", userID, unique[start:end]).Find(&batch).Error; err != nil {
+			return err
 		}
-		batch := assets[start:end]
+		if len(batch) != end-start {
+			return gorm.ErrRecordNotFound
+		}
 		var sqlBuilder strings.Builder
 		args := make([]any, 0, 2+len(batch)*3+1)
 		sqlBuilder.WriteString("UPDATE assets SET folder_id = ?, updated_at = ?, payload_json = CASE id")

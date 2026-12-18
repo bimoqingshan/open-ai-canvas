@@ -77,6 +77,9 @@ func RegisterDiscoverCanvasRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceRateLimit(c, "discover-like:"+user.ID, 60, time.Minute) {
+			return
+		}
 		liked, likeCount, err := svc.ToggleDiscoverCanvasLike(user.ID, strings.TrimSpace(c.Param("id")))
 		if err != nil {
 			failService(c, err)

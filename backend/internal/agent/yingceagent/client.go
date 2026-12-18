@@ -114,13 +114,17 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	if len(serviceToken) < 32 {
 		return fmt.Errorf("YINGCE_AGENT_TOKEN must contain at least 32 characters")
 	}
-	listenAddr := strings.TrimSpace(os.Getenv("YINGCE_AGENT_BRIDGE_LISTEN_ADDR"))
-	if listenAddr == "" {
-		listenAddr = "0.0.0.0:0"
-	}
 	advertiseHost, err := resolveBridgeHost(bridgeHost, endpoint)
 	if err != nil {
 		return err
+	}
+	listenAddr := strings.TrimSpace(os.Getenv("YINGCE_AGENT_BRIDGE_LISTEN_ADDR"))
+	if listenAddr == "" {
+		if ip := net.ParseIP(advertiseHost); ip != nil {
+			listenAddr = net.JoinHostPort(ip.String(), "0")
+		} else {
+			listenAddr = "0.0.0.0:0"
+		}
 	}
 	runCtx, cancelRun := context.WithTimeout(ctx, agentruntime.MaxAgentRunDuration()+time.Minute)
 	defer cancelRun()

@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 141
+const CurrentSchemaVersion int64 = 142
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -600,6 +600,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 139, name: "cloud_agent_page_observation_expiry", checksum: "sha256:cloud-agent-page-observation-expiry-v139-20261218", apply: migrateV139CloudAgentPageObservationInTx},
 	{version: 140, name: "query_performance_indexes", checksum: "sha256:query-performance-indexes-v140-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV140IndexesConcurrent},
 	{version: 141, name: "query_performance_indexes_v2", checksum: "sha256:query-performance-indexes-v2-v141-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV141IndexesConcurrent},
+	{version: 142, name: "query_performance_indexes_v3_and_ledger_account_backfill", checksum: "sha256:query-performance-indexes-v3-ledger-account-backfill-v142-20261218", apply: migrateV142InTx, applyPreTx: migrateV142IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -713,6 +714,32 @@ func migrateV141IndexesConcurrent(db *gorm.DB) error {
 	}
 	if hasAllColumns(db, &model.PaymentOrder{}, "user_id", "product_kind", "status", "membership_ends_at") {
 		specs = append(specs, concurrentIndexSpec{&model.PaymentOrder{}, "idx_payment_orders_user_kind_status_ends", "ON payment_orders (user_id, product_kind, status, membership_ends_at)"})
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, specs)
+}
+
+func migrateV142InTx(tx *gorm.DB) error {
+	if !hasAllColumns(tx, &model.CreditLedgerEntry{}, "account_id", "team_id", "membership_id", "user_id") {
+		return nil
+	}
+	return tx.Exec(`UPDATE credit_ledger_entries
+		SET account_id = 'personal:' || user_id
+		WHERE COALESCE(account_id, '') = ''
+		  AND COALESCE(team_id, '') = ''
+		  AND COALESCE(membership_id, '') = ''
+		  AND COALESCE(user_id, '') <> ''`).Error
+}
+
+func migrateV142IndexesConcurrent(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.CloudAgentCanvasMutation{}, "user_id", "canvas_id", "status", "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{&model.CloudAgentCanvasMutation{}, "idx_cloud_agent_canvas_mutations_user_canvas_status_created", "ON cloud_agent_canvas_mutations (user_id, canvas_id, status, created_at DESC, id DESC)"})
+	}
+	if hasAllColumns(db, &model.CloudAgentExecution{}, "user_id", "canvas_id", "history_compacted", "updated_at", "id") {
+		specs = append(specs, concurrentIndexSpec{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_user_canvas_compacted_updated", "ON cloud_agent_executions (user_id, canvas_id, history_compacted, updated_at DESC, id DESC)"})
 	}
 	if len(specs) == 0 {
 		return nil

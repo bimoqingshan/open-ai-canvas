@@ -57,12 +57,55 @@ func TestRestoreRefundedBillingOrderChargesFixedOrderOnce(t *testing.T) {
 	if account.AvailableMicrocredits != 6_000_000 || account.ReservedMicrocredits != 0 {
 		t.Fatalf("restored account = %#v", account)
 	}
-	var consumeCount int64
-	if err := db.Model(&model.CreditLedgerEntry{}).Where("billing_order_id = ? AND type = ?", "order-1", model.CreditLedgerConsume).Count(&consumeCount).Error; err != nil {
+	var ledger model.CreditLedgerEntry
+	if err := db.Where("billing_order_id = ? AND type = ?", "order-1", model.CreditLedgerConsume).First(&ledger).Error; err != nil {
 		t.Fatal(err)
 	}
-	if consumeCount != 1 {
-		t.Fatalf("consume ledger count = %d, want 1", consumeCount)
+	if ledger.AccountID != model.PersonalCreditAccountID("user-1") {
+		t.Fatalf("restore ledger account_id = %q, want %q", ledger.AccountID, model.PersonalCreditAccountID("user-1"))
+	}
+}
+
+func TestReReserveRefundedBillingOrderMovesAvailableToReserved(t *testing.T) {
+	repo, db := newRefundedBillingRecoveryRepository(t)
+	now := time.Now()
+	if err := db.Create(&model.CreditAccount{ID: model.PersonalCreditAccountID("user-1"), UserID: "user-1", Kind: model.CreditAccountPersonal, AvailableMicrocredits: 5_000_000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.BillingOrder{
+		ID: "order-r1", UserID: "user-1", BillingAccountID: model.PersonalCreditAccountID("user-1"),
+		IdempotencyKey: "task:task-r1", TaskID: "task-r1",
+		Model: "Wan 3.0", Capability: "video", BillingMode: "fixed_request", AmountMicrocredits: 2_000_000,
+		ReservedAmountMicrocredits: 2_000_000, RefundedAmountMicrocredits: 2_000_000,
+		Status: model.BillingStatusRefunded, RefundedAt: &now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReReserveRefundedBillingOrder("order-r1"); err != nil {
+		t.Fatalf("ReReserveRefundedBillingOrder() error = %v", err)
+	}
+	var order model.BillingOrder
+	if err := db.First(&order, "id = ?", "order-r1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if order.Status != model.BillingStatusReserved || order.ReservedAmountMicrocredits != 2_000_000 || order.RefundedAt != nil {
+		t.Fatalf("re-reserved order = %#v", order)
+	}
+	var account model.CreditAccount
+	if err := db.First(&account, "user_id = ?", "user-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if account.AvailableMicrocredits != 3_000_000 || account.ReservedMicrocredits != 2_000_000 {
+		t.Fatalf("re-reserved account = %#v", account)
+	}
+	if err := repo.RefundBillingOrder("order-r1", "rollback"); err != nil {
+		t.Fatalf("RefundBillingOrder() after re-reserve error = %v", err)
+	}
+	if err := db.First(&account, "user_id = ?", "user-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if account.AvailableMicrocredits != 5_000_000 || account.ReservedMicrocredits != 0 {
+		t.Fatalf("refunded after re-reserve account = %#v", account)
 	}
 }
 

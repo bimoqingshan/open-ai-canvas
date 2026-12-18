@@ -99,7 +99,22 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     const [domainProjects, setDomainProjects] = useState<ProjectSummary[]>([]);
     const [loading, setLoading] = useState(false);
     const [loadError, setLoadError] = useState<string | null>(null);
-    const [actingId, setActingId] = useState("");
+    const [actingIds, setActingIds] = useState<ReadonlySet<string>>(() => new Set());
+    const actingIdsRef = useRef<Set<string>>(new Set());
+    const addActingId = (id: string) => {
+        actingIdsRef.current.add(id);
+        setActingIds((current) => (current.has(id) ? current : new Set(current).add(id)));
+    };
+    const removeActingId = (id: string) => {
+        actingIdsRef.current.delete(id);
+        setActingIds((current) => {
+            if (!current.has(id)) return current;
+            const next = new Set(current);
+            next.delete(id);
+            return next;
+        });
+    };
+    const submittingTaskRef = useRef(false);
     const [createOpen, setCreateOpen] = useState(false);
     const [creating, setCreating] = useState(false);
     const statusFilter = taskStatusFilter(searchParams.get("status"));
@@ -223,14 +238,14 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             projectNameById={domainProjectNameById}
             effectiveConfig={effectiveConfig}
             creditsEnabled={creditsEnabled}
-            actingId={actingId}
+            actingId={actingIds.has(task.id) ? task.id : ""}
             onOpen={() => void openTaskDetail(task)}
             onRetry={() => void runAction(task.id)}
             onPreview={() => task.previewUrl && setMediaPreview({ url: task.previewUrl, kind: task.previewKind === "video" ? "video" : "image", title: task.prompt || formatTaskKind(task) })}
         />
     );
 
-    const renderTaskGridCard = (task: GenerationTask) => <TaskGridCard key={task.id} task={task} effectiveConfig={effectiveConfig} actingId={actingId} onOpen={() => void openTaskDetail(task)} onRetry={() => void runAction(task.id)} />;
+    const renderTaskGridCard = (task: GenerationTask) => <TaskGridCard key={task.id} task={task} effectiveConfig={effectiveConfig} actingId={actingIds.has(task.id) ? task.id : ""} onOpen={() => void openTaskDetail(task)} onRetry={() => void runAction(task.id)} />;
 
     useEffect(() => {
         if (!shortDramaEnabled) {
@@ -393,7 +408,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     }, [loadTasks]);
 
     const runAction = async (id: string, options?: { switchToActive?: boolean }): Promise<GenerationTask | undefined> => {
-        setActingId(id);
+        if (actingIdsRef.current.has(id)) return undefined;
+        addActingId(id);
         try {
             const currentTask = await queryGenerationTask(id);
             const savingMedia = Boolean(currentTask.mediaStage);
@@ -410,12 +426,13 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             message.error(error instanceof Error ? error.message : t("library.tasks.page.actionFailed"));
             return undefined;
         } finally {
-            setActingId("");
+            removeActingId(id);
         }
     };
 
     const queryProviderTask = async (task: GenerationTask) => {
-        setActingId(task.id);
+        if (actingIdsRef.current.has(task.id)) return;
+        addActingId(task.id);
         try {
             const result = await queryFailedVideoProviderTask(task.id);
             if (!result.recovered) {
@@ -433,48 +450,54 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.tasks.page.upstreamQueryFailed"));
         } finally {
-            setActingId("");
+            removeActingId(task.id);
         }
     };
 
     const submitTask = async () => {
-        const values = await form.validateFields();
-        setCreating(true);
+        if (submittingTaskRef.current) return;
+        submittingTaskRef.current = true;
         try {
-            {
-                const videoModel = values.model?.trim() || effectiveConfig.videoModel || effectiveConfig.model;
-                if (values.operation !== "compare_versions" && !isAiConfigReady(effectiveConfig, videoModel)) {
-                    message.error(t("library.tasks.page.videoModelMissing"));
-                    return;
+            const values = await form.validateFields();
+            setCreating(true);
+            try {
+                {
+                    const videoModel = values.model?.trim() || effectiveConfig.videoModel || effectiveConfig.model;
+                    if (values.operation !== "compare_versions" && !isAiConfigReady(effectiveConfig, videoModel)) {
+                        message.error(t("library.tasks.page.videoModelMissing"));
+                        return;
+                    }
+                    const requestConfig = resolveModelRequestConfig(effectiveConfig, videoModel);
+                    const task = await createGenerationTask({
+                        projectId: values.projectId,
+                        type: `video_${values.operation}`,
+                        operation: values.operation,
+                        prompt: values.prompt,
+                        provider: values.operation === "compare_versions" ? "internal-agent" : "openai-compatible",
+                        model: values.operation === "compare_versions" ? "version-router" : requestConfig.model,
+                        ...(values.operation !== "compare_versions" && logicalModelIDForConfig(requestConfig) ? { logicalModelId: logicalModelIDForConfig(requestConfig) } : {}),
+                        input: {
+                            source: "tasks-page",
+                            mode: values.operation === "compare_versions" ? "workflow" : "video",
+                            prompt: buildVideoOperationPrompt(values.operation, values.prompt, operationOptions.find((item) => item.value === values.operation)?.label || "其他视频操作"),
+                            config: values.operation === "compare_versions" ? undefined : backendProviderConfig(requestConfig),
+                            metadata: { videoEditOperation: values.operation },
+                        },
+                    });
+                    setTasks((items) => [task, ...items]);
                 }
-                const requestConfig = resolveModelRequestConfig(effectiveConfig, videoModel);
-                const task = await createGenerationTask({
-                    projectId: values.projectId,
-                    type: `video_${values.operation}`,
-                    operation: values.operation,
-                    prompt: values.prompt,
-                    provider: values.operation === "compare_versions" ? "internal-agent" : "openai-compatible",
-                    model: values.operation === "compare_versions" ? "version-router" : requestConfig.model,
-                    ...(values.operation !== "compare_versions" && logicalModelIDForConfig(requestConfig) ? { logicalModelId: logicalModelIDForConfig(requestConfig) } : {}),
-                    input: {
-                        source: "tasks-page",
-                        mode: values.operation === "compare_versions" ? "workflow" : "video",
-                        prompt: buildVideoOperationPrompt(values.operation, values.prompt, operationOptions.find((item) => item.value === values.operation)?.label || "其他视频操作"),
-                        config: values.operation === "compare_versions" ? undefined : backendProviderConfig(requestConfig),
-                        metadata: { videoEditOperation: values.operation },
-                    },
-                });
-                setTasks((items) => [task, ...items]);
+                setStatusFilter("active");
+                setPage(1);
+                setCreateOpen(false);
+                form.resetFields();
+                message.success(t("library.tasks.page.created"));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : t("library.tasks.page.createFailed"));
+            } finally {
+                setCreating(false);
             }
-            setStatusFilter("active");
-            setPage(1);
-            setCreateOpen(false);
-            form.resetFields();
-            message.success(t("library.tasks.page.created"));
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : t("library.tasks.page.createFailed"));
         } finally {
-            setCreating(false);
+            submittingTaskRef.current = false;
         }
     };
 
@@ -658,7 +681,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                 loading={detailLoading}
                 logs={taskLogs}
                 logsLoading={logsLoading}
-                actingId={actingId}
+                actingId={detailTask && actingIds.has(detailTask.id) ? detailTask.id : ""}
                 canvasName={detailContext ? (detailContext.projectName ? `${detailContext.canvasName} · ${detailContext.projectName}` : detailContext.canvasName) : ""}
                 modelName={detailTask ? formatModelName(effectiveConfig, detailTask) : ""}
                 creditsEnabled={creditsEnabled}
@@ -730,8 +753,8 @@ function TaskCenterSkeleton({ viewMode, label }: { viewMode: TaskViewMode; label
 function reconcileTaskSummaries(current: GenerationTask[], next: GenerationTask[]) {
     if (current.length === 0) return next;
     const currentById = new Map(current.map((task) => [task.id, task]));
-    let changed = false;
-    const reconciled = next.map((task) => {
+    let changed = current.length !== next.length;
+    const reconciled = next.map((task, index) => {
         const previous = currentById.get(task.id);
         if (
             previous?.updatedAt === task.updatedAt &&
@@ -741,8 +764,10 @@ function reconcileTaskSummaries(current: GenerationTask[], next: GenerationTask[
             previous.billing?.amountMicrocredits === task.billing?.amountMicrocredits &&
             previous.billing?.chargedMicrocredits === task.billing?.chargedMicrocredits &&
             previous.billing?.refundedMicrocredits === task.billing?.refundedMicrocredits
-        )
+        ) {
+            if (previous !== current[index]) changed = true;
             return previous;
+        }
         changed = true;
         return task;
     });

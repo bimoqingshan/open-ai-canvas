@@ -73,7 +73,7 @@ func (s *Service) UserAssetsPage(userID string, page int, pageSize int, filter U
 	}
 	return UserAssetPage{
 		Assets: rawAssets, KindCounts: assetFacetMap(kindRows), CategoryCounts: assetFacetMap(categoryRows), FolderCounts: assetFacetMap(folderRows),
-		Page: page, PageSize: pageSize, Total: total, HasMore: int64(page*pageSize) < total,
+		Page: page, PageSize: pageSize, Total: total, HasMore: int64(page)*int64(pageSize) < total,
 	}, nil
 }
 

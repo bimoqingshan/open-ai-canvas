@@ -1,7 +1,9 @@
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { ChevronDown, ChevronUp, Clock3, Coins, ListTodo, LoaderCircle, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+
+import { idleTaskTickerSubscribe, subscribeTaskTicker, taskTickerSnapshot } from "@/lib/canvas/task-ticker";
 
 import { formatCredits } from "@/constant/credits";
 import { taskBillingLabel } from "@/lib/generation-task-billing";
@@ -18,15 +20,9 @@ export function CanvasActiveTaskPanel({ tasks, align = "right", topInset = "var(
     const theme = canvasThemes[useActiveTheme()];
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const reducedMotion = useReducedMotion();
-    const [now, setNow] = useState(() => Date.now());
     const [open, setOpen] = useState(false);
     const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
-
-    useEffect(() => {
-        if (!tasks.length) return;
-        const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-        return () => window.clearInterval(timer);
-    }, [tasks.length]);
+    const now = useSyncExternalStore(open && tasks.length > 0 ? subscribeTaskTicker : idleTaskTickerSubscribe, taskTickerSnapshot);
 
     useEffect(() => {
         if (expandedTaskId && !tasks.some((task) => task.id === expandedTaskId)) setExpandedTaskId(null);

@@ -12,8 +12,8 @@ type CanvasDirectoryEntry struct {
 
 func (r *Repository) AgentCanvasDirectory(userID, search string, offset, limit int) ([]CanvasDirectoryEntry, int64, error) {
 	query := r.db.Model(&model.CanvasProject{}).Where("user_id = ?", userID)
-	if search != "" {
-		query = query.Where("lower(title) LIKE ?", "%"+strings.ToLower(search)+"%")
+	if search = strings.TrimSpace(search); search != "" {
+		query = query.Where("lower(title) LIKE ? ESCAPE '\\'", "%"+escapeLikeValue(strings.ToLower(search))+"%")
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {

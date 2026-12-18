@@ -19,7 +19,8 @@ import (
 // DeleteOSSObjectContext 只删除指定对象，供可取消的备份保留任务使用。
 func DeleteOSSObjectContext(ctx context.Context, setting Settings, objectKey string) error {
 	setting = NormalizeSettings(setting)
-	if strings.TrimSpace(objectKey) == "" {
+	objectKey = strings.TrimLeft(strings.TrimSpace(objectKey), "/")
+	if objectKey == "" {
 		return errors.New("对象路径为空")
 	}
 	ctx, cancel := context.WithTimeout(ctx, transferTimeout(setting))

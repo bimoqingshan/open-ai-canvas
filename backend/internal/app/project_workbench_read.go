@@ -388,12 +388,16 @@ func (s *Service) ProjectAssetsPage(userID string, projectID string, page int, p
 	for _, row := range folderRows {
 		folderCounts[row.Key] = row.Count
 	}
-	return ProjectAssetPage{Assets: summaries, CategoryCounts: categoryCounts, FolderCounts: folderCounts, Page: page, PageSize: pageSize, Total: total, HasMore: int64(page*pageSize) < total}, nil
+	return ProjectAssetPage{Assets: summaries, CategoryCounts: categoryCounts, FolderCounts: folderCounts, Page: page, PageSize: pageSize, Total: total, HasMore: int64(page)*int64(pageSize) < total}, nil
 }
+
+const maxProjectQueryPage = 100000
 
 func normalizeProjectPage(page int, pageSize int, maximum int) (int, int) {
 	if page < 1 {
 		page = 1
+	} else if page > maxProjectQueryPage {
+		page = maxProjectQueryPage
 	}
 	if pageSize < 1 {
 		pageSize = 40

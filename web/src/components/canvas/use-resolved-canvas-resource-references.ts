@@ -44,6 +44,10 @@ export function reportResourcePreviewFailure(url: string) {
     if (refreshed) previewFailureListeners.forEach((listener) => listener());
 }
 
+function isRawResourceFileUrl(url?: string): boolean {
+    return Boolean(url && /^\/api\/resources\/[^/]+\/file(?:[?#]|$)/.test(url));
+}
+
 export function useResolvedCanvasResourceReferences(references: CanvasResourceReference[], options?: { projectId?: string; resolvePreviews?: boolean }) {
     const projectId = options?.projectId;
     const resolvePreviews = options?.resolvePreviews ?? true;
@@ -100,7 +104,14 @@ export function useResolvedCanvasResourceReferences(references: CanvasResourceRe
                 : references.map((reference) => {
                       const identity = previewIdentity(reference, projectId);
                       const resolved = identity ? resolvedById[reference.id] : undefined;
-                      return resolved?.identity === identity && resolved.url !== reference.previewUrl ? { ...reference, previewUrl: resolved.url } : reference;
+                      if (resolved?.identity === identity) {
+                          return resolved.url !== reference.previewUrl ? { ...reference, previewUrl: resolved.url } : reference;
+                      }
+                      const storageKey = reference.kind === "video" ? reference.previewStorageKey : reference.storageKey;
+                      if (resourceIdFromStorageKey(storageKey) && isRawResourceFileUrl(reference.previewUrl)) {
+                          return { ...reference, previewUrl: "" };
+                      }
+                      return reference;
                   }),
         [projectId, references, resolvePreviews, resolvedById],
     );
@@ -129,10 +140,15 @@ function resolveReferencePreview(reference: CanvasResourceReference, identity: s
         expiresAt = Number.POSITIVE_INFINITY;
     } else {
         const storageKey = reference.kind === "video" ? reference.previewStorageKey : reference.storageKey;
-        resolving =
-            pendingForceRefresh.delete(identity) && resourceIdFromStorageKey(storageKey)
-                ? getResourceAccess(storageKey, "display", "original", "", { forceRefresh: true }).then((access) => resolveResourceAccessURL(access.url))
-                : resolveImageUrl(storageKey, "", { cacheMiss: true });
+        const forceRefresh = pendingForceRefresh.delete(identity);
+        if (resourceIdFromStorageKey(storageKey)) {
+            const refreshOptions = forceRefresh ? { forceRefresh: true } : undefined;
+            resolving = getResourceAccess(storageKey, "display", "thumbnail", "", refreshOptions)
+                .catch(() => getResourceAccess(storageKey, "display", "original", "", refreshOptions))
+                .then((access) => resolveResourceAccessURL(access.url));
+        } else {
+            resolving = resolveImageUrl(storageKey, "", { cacheMiss: true });
+        }
         expiresAt = Date.now() + STORAGE_PREVIEW_CACHE_MS;
     }
     const entry: CachedPreview = { promise: Promise.resolve(""), expiresAt };

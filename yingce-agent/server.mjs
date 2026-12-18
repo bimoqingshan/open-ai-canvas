@@ -359,7 +359,6 @@ export async function createAgentServer(options = {}) {
         if (onStdoutData) child.stdout.off("data", onStdoutData);
         if (onStdoutEnd) child.stdout.off("end", onStdoutEnd);
         stdoutLineBuffer = "";
-        child.stdout.unpipe(response);
         child.stdout.resume();
         child.stderr.resume();
         // Always signal the process group until 'close' settles—even if child.exitCode is
@@ -422,7 +421,11 @@ export async function createAgentServer(options = {}) {
       });
       try {
         if (child.pid) await directory.childStarted(child.pid);
-        if (signal.aborted) stop();
+        if (signal.aborted) {
+          stop();
+          await exited;
+          throw new AdmissionError(499, "Agent request cancelled");
+        }
         if (!response.destroyed) {
           response.writeHead(200, { "content-type": "application/x-ndjson" });
           response.flushHeaders();
@@ -624,7 +627,12 @@ export async function createAgentServer(options = {}) {
     directories.close();
     const serverClosed = new Promise(resolve => server.close(resolve));
     if (cleanups.size > 0) {
-      const drainWindowMs = Math.min(Math.max(killGrace * 2, 100), 5000);
+      const rawDrainSeconds = process.env.YINGCE_AGENT_DRAIN_TIMEOUT_SECONDS;
+      const drainWindowMs = options.drainTimeoutMs ?? (
+        rawDrainSeconds !== undefined && rawDrainSeconds !== ""
+          ? positiveInt(rawDrainSeconds, 15, 300) * 1000
+          : Math.min(Math.max(killGrace * 2, 100), 5000)
+      );
       await Promise.race([
         Promise.allSettled([...cleanups]),
         new Promise(resolve => {

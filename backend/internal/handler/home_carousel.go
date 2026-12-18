@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -10,6 +11,9 @@ import (
 
 func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 	publicLearningSquare := func(c *gin.Context) {
+		if !enforceRateLimit(c, "public-learning-square:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
 		config, err := svc.PublicLearningSquareConfig()
 		if err != nil {
 			failService(c, err)
@@ -55,6 +59,9 @@ func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"learningSquare": config})
 	})
 	r.GET("/public/linghua/home-carousel", func(c *gin.Context) {
+		if !enforceRateLimit(c, "public-home-carousel:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
 		config, err := svc.PublicHomeCarousel()
 		if err != nil {
 			failService(c, err)

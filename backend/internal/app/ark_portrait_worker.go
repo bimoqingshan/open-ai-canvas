@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"yingce/backend/internal/model"
 )
 
 const (
@@ -63,13 +65,21 @@ func (s *Service) refreshProcessingArkAssets(ctx context.Context) {
 		slog.Warn("ark portrait processing assets load failed", "error", err)
 		return
 	}
+	groupByID := make(map[string]*model.ArkPortraitGroup)
 	for index := range assets {
 		if ctx.Err() != nil {
 			return
 		}
 		asset := &assets[index]
-		group, err := s.repo.ArkPortraitGroup(asset.GroupID)
-		if err != nil || !arkPortraitGroupAvailable(*group, setting) {
+		group, cached := groupByID[asset.GroupID]
+		if !cached {
+			loaded, loadErr := s.repo.ArkPortraitGroup(asset.GroupID)
+			if loadErr == nil {
+				group = loaded
+			}
+			groupByID[asset.GroupID] = group
+		}
+		if group == nil || !arkPortraitGroupAvailable(*group, setting) {
 			_ = s.repo.TouchArkPortraitAsset(asset.ID)
 			continue
 		}

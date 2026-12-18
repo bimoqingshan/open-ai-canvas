@@ -4,6 +4,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      target: runtime-slim
       args:
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
 
@@ -18,6 +19,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      target: runtime-slim
       args:
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
 

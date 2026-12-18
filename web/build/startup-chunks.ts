@@ -57,6 +57,17 @@ export function startupChunks(): Plugin {
                     groups: [
                         ...(splitting.groups || []),
                         {
+                            name: "vendor-antd-core",
+                            // 收拢启动图谱中静态依赖的 AntD 基础包（排除 /welcome 与 vendor-antd-heavy），避免首屏下载 17 个碎片 chunk。
+                            test: (id) =>
+                                startupModules.has(id) &&
+                                !welcomeModules.has(id) &&
+                                /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/.test(id),
+                            priority: 12,
+                            minSize: 0,
+                            includeDependenciesRecursively: false,
+                        },
+                        {
                             name: "app-bootstrap",
                             // 排除与 /welcome 欢迎页共享的轻量模块，防止欢迎页反向拉入整包 app-bootstrap JS/CSS。
                             test: (id) => startupModules.has(id) && !entryModules.has(id) && !welcomeModules.has(id),
@@ -134,6 +145,23 @@ export function startupChunks(): Plugin {
                                 !entryModules.has(id) &&
                                 !welcomeModules.has(id),
                             priority: 2,
+                            minSize: 0,
+                            includeDependenciesRecursively: false,
+                        },
+                        {
+                            name: "canvas-shared-lib",
+                            // 合并被画布编辑器与其它懒路由共享的轻量 lib/services/stores/constant/types 模块，收敛画布首屏 <10 KB 微碎片。
+                            test: (id) =>
+                                isSrcJsId(id) &&
+                                canvasProjectModules.has(id) &&
+                                otherRouteModules.has(id) &&
+                                !studioHomeModules.has(id) &&
+                                !userLayoutModules.has(id) &&
+                                !startupModules.has(id) &&
+                                !entryModules.has(id) &&
+                                !welcomeModules.has(id) &&
+                                /[\\/]src[\\/](?:lib|services|stores|constant|types)[\\/]/.test(id),
+                            priority: 1.8,
                             minSize: 0,
                             includeDependenciesRecursively: false,
                         },

@@ -313,3 +313,28 @@ func TestTokenReferenceSnapshotSkipsEstimatedDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenReferenceBillingMeasuresDurationAndRejectsSpoofedDuration(t *testing.T) {
+	svc, db, channel, channelModel, _ := newVideoTokenQuoteFixture(t)
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", channelModel.ID).Update("reference_video_billing", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ChannelModelPriceTier{}).Where("channel_model_id = ?", channelModel.ID).Update("reference_video_output_token_price_microcredits", 32_000_000).Error; err != nil {
+		t.Fatal(err)
+	}
+	intent := ModelRequestIntent{Capability: "video", Inputs: map[string]int{"video": 1}, ReferenceVideoDurationsMs: []int64{1}, Options: map[string]any{"vquality": "720p", "size": "16:9", "videoSeconds": 5, "videoGenerateAudio": true}}
+	estimate := estimateTaskBillingTokens(quoteInput(intent, channelModel.ModelKey), "video")
+	estimate.ReferenceVideos.Measure = func() (int64, error) { return 10_000, nil }
+	order, err := svc.newBillingOrderWithPriceTier("quote-user", "task", "reference-token-measured", channel.ID, channelModel.ModelKey, "video", "test", 5, estimate, "", intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 5s output + 10s measured reference = 15s -> 720p 16:9 (1280*720*24*15/1024 = 324,000 formula tokens; +10% = 356,400 reserved tokens)
+	if order.ReferenceVideoMillis != 10_000 || order.VideoFormulaTokens != 324_000 || order.Quantity != 356_400 {
+		t.Fatalf("measured token order = millis:%d formula:%d qty:%d", order.ReferenceVideoMillis, order.VideoFormulaTokens, order.Quantity)
+	}
+	estimate.ReferenceVideos.Measure = func() (int64, error) { return 0, BadAuthRequest("第 1 个参考视频时长无法测量") }
+	if _, err := svc.newBillingOrderWithPriceTier("quote-user", "task", "reference-token-fail", channel.ID, channelModel.ModelKey, "video", "test", 5, estimate, "", intent); err == nil {
+		t.Fatal("expected unmeasured reference video in token mode to be rejected")
+	}
+}

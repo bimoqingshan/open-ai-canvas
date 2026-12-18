@@ -436,3 +436,32 @@ func chargeRestoredOrderPools(tx *gorm.DB, order model.BillingOrder, actualTotal
 	}
 	return updatedAccount, taken, err
 }
+
+func reReserveRestoredOrderPools(tx *gorm.DB, order model.BillingOrder, actualTotal int64) (model.CreditAccount, poolAllocation, error) {
+	var account model.CreditAccount
+	if err := billingAccountQuery(tx, order).Clauses(clause.Locking{Strength: "UPDATE"}).First(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return account, poolAllocation{}, errors.New("credit account does not exist")
+		}
+		return account, poolAllocation{}, err
+	}
+	taken, rem := allocateFromPools(account, billingPoolOrder(order), actualTotal)
+	if rem > 0 {
+		totalAllPools := max(account.AvailableMicrocredits, int64(0)) + max(account.ImageAvailableMicrocredits, int64(0)) + max(account.VideoAvailableMicrocredits, int64(0))
+		if order.TeamID == "" && totalAllPools >= actualTotal && (account.ImageAvailableMicrocredits > 0 || account.VideoAvailableMicrocredits > 0) {
+			return account, poolAllocation{}, &InsufficientPoolCreditsError{
+				Capability:       strings.ToLower(strings.TrimSpace(order.Capability)),
+				GeneralAvailable: account.AvailableMicrocredits,
+				ImageAvailable:   account.ImageAvailableMicrocredits,
+				VideoAvailable:   account.VideoAvailableMicrocredits,
+			}
+		}
+		return account, poolAllocation{}, ErrInsufficientCredits
+	}
+	availDelta := poolAllocation{General: -taken.General, Image: -taken.Image, Video: -taken.Video}
+	updatedAccount, err := applyAccountPoolDeltas(tx, order, availDelta, taken, true, false)
+	if errors.Is(err, ErrBillingStateConflict) {
+		return updatedAccount, poolAllocation{}, ErrInsufficientCredits
+	}
+	return updatedAccount, taken, err
+}

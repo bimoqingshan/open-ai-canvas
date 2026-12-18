@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -45,17 +46,36 @@ type runDirectory struct {
 }
 
 func ensureRunDirectorySweeper(root string) {
-	if _, loaded := startedRunSweeps.LoadOrStore(root, struct{}{}); loaded {
+	sweeperCtx, cancel := context.WithCancel(context.Background())
+	if _, loaded := startedRunSweeps.LoadOrStore(root, cancel); loaded {
+		cancel()
 		return
 	}
 	go func() {
+		defer cancel()
 		trySweepRunDirectories(root, time.Now())
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
-		for now := range ticker.C {
-			trySweepRunDirectories(root, now)
+		for {
+			select {
+			case <-sweeperCtx.Done():
+				return
+			case now := <-ticker.C:
+				trySweepRunDirectories(root, now)
+			}
 		}
 	}()
+}
+
+// StopRunDirectorySweepers stops active orphan run-directory sweepers on shutdown.
+func StopRunDirectorySweepers() {
+	startedRunSweeps.Range(func(key, value any) bool {
+		if cancel, ok := value.(context.CancelFunc); ok {
+			cancel()
+		}
+		startedRunSweeps.Delete(key)
+		return true
+	})
 }
 
 func trySweepRunDirectories(root string, now time.Time) {

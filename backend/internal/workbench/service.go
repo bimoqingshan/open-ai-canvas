@@ -173,13 +173,13 @@ func (s *Service) AdminTools(actor *model.User, kind string) ([]ToolView, error)
 	if err != nil {
 		return nil, err
 	}
+	presetsByTool, err := s.repo.WorkbenchPresetsForTools(toolIDs(tools), false)
+	if err != nil {
+		return nil, err
+	}
 	views := make([]ToolView, 0, len(tools))
 	for _, item := range tools {
-		presets, err := s.repo.WorkbenchPresets(item.ID, false)
-		if err != nil {
-			return nil, err
-		}
-		view := toolView(item, presets)
+		view := toolView(item, presetsByTool[item.ID])
 		view.IconURL, view.CoverURL = "", ""
 		views = append(views, view)
 	}

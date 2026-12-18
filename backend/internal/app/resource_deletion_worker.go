@@ -20,11 +20,41 @@ const detachedReadyResourceRetention = 24 * time.Hour
 
 func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl time.Duration, fn func()) {
 	if s.coordinator != nil && s.coordinator.HasRedis() {
-		release, acquired, err := s.coordinator.Acquire(ctx, "maintenance:"+scope, 1, ttl)
+		lease, acquired, err := s.coordinator.AcquireLease(ctx, "maintenance:"+scope, 1, ttl)
 		if err != nil || !acquired {
 			return
 		}
-		defer release()
+		defer lease.Release()
+		renewInterval := ttl / 3
+		if renewInterval < 5*time.Second {
+			renewInterval = 5 * time.Second
+		}
+		stopRenew := make(chan struct{})
+		renewDone := make(chan struct{})
+		go func() {
+			defer close(renewDone)
+			ticker := time.NewTicker(renewInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopRenew:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					renewCtx, cancelRenew := context.WithTimeout(ctx, 5*time.Second)
+					renewErr := lease.Renew(renewCtx)
+					cancelRenew()
+					if renewErr != nil && strings.Contains(renewErr.Error(), "已失效") {
+						return
+					}
+				}
+			}
+		}()
+		defer func() {
+			close(stopRenew)
+			<-renewDone
+		}()
 	}
 	fn()
 }
@@ -170,7 +200,7 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 			allUsersSucceeded = false
 			break
 		}
-		if err := s.cleanupDetachedUserResourcesWithGlobalProtected(userID, resources, globalProtected); err != nil {
+		if err := s.cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx, userID, resources, globalProtected); err != nil {
 			allUsersSucceeded = false
 			log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
 		}
@@ -269,10 +299,17 @@ func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candi
 }
 
 func (s *Service) cleanupDetachedUserResources(userID string, candidates []model.Resource) error {
-	return s.cleanupDetachedUserResourcesWithGlobalProtected(userID, candidates, nil)
+	return s.cleanupDetachedUserResourcesWithGlobalProtectedContext(context.Background(), userID, candidates, nil)
 }
 
 func (s *Service) cleanupDetachedUserResourcesWithGlobalProtected(userID string, candidates []model.Resource, preloadedGlobalProtected map[string]struct{}) error {
+	return s.cleanupDetachedUserResourcesWithGlobalProtectedContext(context.Background(), userID, candidates, preloadedGlobalProtected)
+}
+
+func (s *Service) cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx context.Context, userID string, candidates []model.Resource, preloadedGlobalProtected map[string]struct{}) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// 先在无锁状态下做一次全量引用预筛：绝大多数批次没有待删除孤儿资源，可直接返回，避免占用全局 storageMu。
 	preliminary, err := s.findDetachedCandidatesWithGlobalProtected(userID, candidates, preloadedGlobalProtected)
 	if err != nil || len(preliminary) == 0 {
@@ -309,7 +346,7 @@ func (s *Service) cleanupDetachedUserResourcesWithGlobalProtected(userID string,
 	}
 	slog.Info("detached resource cleanup", "removed", len(detached), "user", userID)
 	if len(deletionJobs) > 0 {
-		s.runWorkerTask(func() { s.drainResourceDeletionJobsContext(context.Background(), len(deletionJobs)) })
+		s.runWorkerTask(func() { s.drainResourceDeletionJobsContext(ctx, len(deletionJobs)) })
 	}
 	return nil
 }

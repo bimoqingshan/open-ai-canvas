@@ -750,3 +750,59 @@ func TestEcommerceDetailDirectionsPromptStaysShortAndPlatformRouted(t *testing.T
 		}
 	}
 }
+
+func TestEcommerceCreativeDirectionsAndCustomStyleRequireLiveCredits(t *testing.T) {
+	svc, db := mockEcommerceAgentService(t)
+	t.Setenv("AI_MODE", "live")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	if err := db.AutoMigrate(&model.EcommerceCreativeRecommendation{}, &model.EcommerceKnowledgeSource{}, &model.EcommerceKnowledgeEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.SystemSetting{}).Where("key = ?", featureAvailabilitySettingKey).
+		Update("value_json", `{"ecommerceEnabled":true,"imageWorkbenchEnabled":true,"creditsEnabled":true}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.CreditAccount{}).Where("user_id = ?", "owner").Update("available_microcredits", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	upstreamCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "{}"}}}})
+	}))
+	defer upstream.Close()
+	channel := model.ModelChannel{ID: "credit-channel", Scope: model.ChannelScopeSystem, Enabled: true, Name: "fixture", BaseURL: upstream.URL + "/v1", APIKey: "fixture-key", APIFormat: "openai"}
+	if err := db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	profile := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceChatCompletion), "fixture")
+	profile.Text.References.MaxImages = 1
+	if err := svc.repo.SaveChannelModel(&model.ChannelModel{ID: "credit-model", ChannelID: channel.ID, ModelKey: "fixture", Capability: "text", Protocol: model.ChannelInterfaceChatCompletion, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, profile), Enabled: true, PriceConfigured: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.SaveSystemSetting(&model.SystemSetting{Key: ecommerceAgentSettingKey, ValueJSON: `{"channelModelId":"credit-model","channelId":"credit-channel","modelKey":"fixture"}`}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := svc.CreateEcommerceProject("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.RecommendEcommerceCreativeDirectionsContext(context.Background(), "owner", EcommerceCreativeDirectionsRequest{ProjectID: project.ID, ProductName: "耳机", Platform: "taobao", ImageType: "main", Count: 3})
+	if err == nil || !strings.Contains(err.Error(), "积分不足") {
+		t.Fatalf("expected insufficient credits error, got %v", err)
+	}
+	rec := model.EcommerceCreativeRecommendation{
+		ID: "rec-credits-1", UserID: "owner", ProjectID: project.ID, ProductCategory: "耳机",
+		DirectionsJSON: `[{"id":"d1","name":"极简","summary":"s","strategy":{"brief":{"category":"耳机"},"direction":{"id":"d1","label":"极简","style":"极简风格","why":"fit","pages":3,"aspectRatio":"1:1"}}}]`,
+	}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SelectEcommerceCreativeStyle(context.Background(), "owner", rec.ID, EcommerceStyleChoice{DirectionID: "custom", Name: "我的风格", Description: "暖光木纹"})
+	if err == nil || !strings.Contains(err.Error(), "积分不足") {
+		t.Fatalf("expected custom style insufficient credits error, got %v", err)
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("upstream LLM called despite zero credits: %d", upstreamCalls)
+	}
+}

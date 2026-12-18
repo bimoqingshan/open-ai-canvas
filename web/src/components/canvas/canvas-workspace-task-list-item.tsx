@@ -1,8 +1,9 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, ChevronDown, ChevronUp, Clock3, Coins, LoaderCircle, MoreHorizontal, XCircle } from "lucide-react";
 import { Dropdown, type MenuProps } from "antd";
 
+import { idleTaskTickerSubscribe, subscribeTaskTicker, taskTickerSnapshot } from "@/lib/canvas/task-ticker";
 import { taskBillingLabel } from "@/lib/generation-task-billing";
 import { canCancelGenerationTask, formatTaskKind, generationTaskShowsProgress, generationTaskStageLabel, generationTaskStatusLabel } from "@/lib/generation-task-display";
 import type { GenerationTask } from "@/services/api/task-center";
@@ -14,13 +15,8 @@ export const TaskListItem = memo(function TaskListItem({ task, onCancelTask }: {
     const { t } = useTranslation();
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const [expanded, setExpanded] = useState(false);
-    const [now, setNow] = useState(() => Date.now());
-
-    useEffect(() => {
-        if (task.status !== "queued" && task.status !== "running") return;
-        const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-        return () => window.clearInterval(timer);
-    }, [task.status]);
+    const isActive = task.status === "queued" || task.status === "running";
+    const now = useSyncExternalStore(isActive ? subscribeTaskTicker : idleTaskTickerSubscribe, taskTickerSnapshot);
 
     const showsProgress = generationTaskShowsProgress(task);
     const progress = showsProgress && typeof task.progress === "number" ? Math.max(0, Math.min(100, Math.round(task.progress))) : undefined;
@@ -28,7 +24,6 @@ export const TaskListItem = memo(function TaskListItem({ task, onCancelTask }: {
     const elapsedMs = Math.max(0, (task.completedAt ? parseTime(task.completedAt) : now) - parseTime(startedAt));
     const durationLabel = t(task.status === "queued" ? "canvasC.taskItem.waited" : "canvasC.taskItem.running", { duration: formatDuration(elapsedMs) });
     const billingLabel = task.billing ? taskBillingLabel(task.billing) : "";
-    const isActive = task.status === "queued" || task.status === "running";
     const statusColor = task.status === "running" ? "var(--primary)" : task.status === "succeeded" ? "var(--success, #16a34a)" : task.status === "failed" ? "var(--danger, #dc2626)" : "color-mix(in srgb, var(--foreground) 40%, transparent)";
 
     const menuItems: MenuProps["items"] = [...(onCancelTask && canCancelGenerationTask(task) ? [{ key: "cancel", danger: true, icon: <XCircle className="size-3.5" />, label: t("canvasC.taskItem.cancel"), onClick: () => onCancelTask(task) }] : [])];

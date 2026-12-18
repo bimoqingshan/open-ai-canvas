@@ -433,6 +433,14 @@ func (s *Service) RecommendEcommerceCreativeDirectionsContext(ctx context.Contex
 		}
 	}
 	if !cached {
+		if cfg.Mode == "live" {
+			if err := s.ensureEcommerceLiveCredits(userID, ecommerceLiveMinCredits); err != nil {
+				return nil, err
+			}
+			if err := s.enforceEcommerceAgentDailyQuota(ctx, userID, "creative-directions", ecommerceAgentAnalyzeDailyLimit); err != nil {
+				return nil, err
+			}
+		}
 		// Resolve binary references only for a cache miss. A repeated analysis
 		// should return the stored, already-reviewed directions without reading
 		// every product file again.

@@ -120,23 +120,37 @@ func (r *Repository) LatestCloudAgentCanvasMutationForCanvas(userID, canvasID st
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return &mutation, err
 	}
-	var runs []model.CloudAgentExecution
-	if queryErr := r.db.Where("user_id = ? AND history_compacted = ?", userID, true).Order("updated_at DESC, id DESC").Find(&runs).Error; queryErr != nil {
-		return &mutation, queryErr
-	}
-	for _, run := range runs {
-		payload, archiveErr := r.cloudAgentHistoryArchive(userID, run.ID)
-		if cloudAgentHistoryArchiveUnavailable(archiveErr) {
-			continue
+	const pageSize = 50
+	for offset := 0; ; offset += pageSize {
+		var runs []model.CloudAgentExecution
+		if queryErr := r.db.Select("id").
+			Where("user_id = ? AND history_compacted = ? AND (canvas_id = ? OR canvas_id = '')", userID, true, canvasID).
+			Order("updated_at DESC, id DESC").
+			Limit(pageSize).
+			Offset(offset).
+			Find(&runs).Error; queryErr != nil {
+			return &mutation, queryErr
 		}
-		if archiveErr != nil {
-			return &mutation, archiveErr
+		if len(runs) == 0 {
+			break
 		}
-		for index := len(payload.Mutations) - 1; index >= 0; index-- {
-			candidate := payload.Mutations[index].model()
-			if candidate.CanvasID == canvasID && (candidate.Status == "applied" || candidate.Status == "not_undoable") {
-				return &candidate, nil
+		for _, run := range runs {
+			payload, archiveErr := r.cloudAgentHistoryArchive(userID, run.ID)
+			if cloudAgentHistoryArchiveUnavailable(archiveErr) {
+				continue
 			}
+			if archiveErr != nil {
+				return &mutation, archiveErr
+			}
+			for index := len(payload.Mutations) - 1; index >= 0; index-- {
+				candidate := payload.Mutations[index].model()
+				if candidate.CanvasID == canvasID && (candidate.Status == "applied" || candidate.Status == "not_undoable") {
+					return &candidate, nil
+				}
+			}
+		}
+		if len(runs) < pageSize {
+			break
 		}
 	}
 	return &mutation, err

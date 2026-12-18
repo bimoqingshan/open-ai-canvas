@@ -205,7 +205,9 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
     const inspect = () => {
         watchdog = undefined;
         if (stopped || !socket || isOfflineOrHidden()) return;
-        if (socket.readyState === 1 && now() - lastMessage > 45000) socket.close();
+        if ((socket.readyState === 0 && now() - lastMessage > 20000) || (socket.readyState === 1 && now() - lastMessage > 45000)) {
+            socket.close();
+        }
         let expired = false;
         for (const [id, entry] of peers)
             if (id !== state.selfId && now() - entry.seenAt > 45000) {

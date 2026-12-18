@@ -821,9 +821,16 @@ func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID st
 		if chargeCapped {
 			consumeNote += "；已按本轮 Agent 硬上限结算"
 		}
+		accountID := order.BillingAccountID
+		if accountID == "" && order.TeamID == "" && order.MembershipID == "" {
+			accountID = model.PersonalCreditAccountID(order.UserID)
+		}
 		return tx.Create(&model.CreditLedgerEntry{
 			ID:                         newRepositoryID(),
 			UserID:                     order.UserID,
+			AccountID:                  accountID,
+			TeamID:                     order.TeamID,
+			MembershipID:               order.MembershipID,
 			Type:                       model.CreditLedgerConsume,
 			AmountMicrocredits:         -actual,
 			AvailableDeltaMicrocredits: -taken.General,
@@ -834,6 +841,115 @@ func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID st
 			ChannelID:                  order.ChannelID,
 			Scene:                      order.Scene,
 			Note:                       consumeNote,
+		}).Error
+	})
+}
+
+// ReReserveRefundedBillingOrder 将已退款订单在恢复交付前重新转为 reserved 冻结态，
+// 使下游落库成功后再正式结算、失败时可干净退回，避免先置 settled 后无法进入核对队列。
+func (r *Repository) ReReserveRefundedBillingOrder(id string) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockSQLiteBillingWrite(tx); err != nil {
+			return err
+		}
+		var order model.BillingOrder
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if order.Status == model.BillingStatusReserved || order.Status == model.BillingStatusSettled {
+			return nil
+		}
+		if order.Status != model.BillingStatusRefunded && !(order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
+			return ErrBillingStateConflict
+		}
+		if order.TeamID != "" {
+			return errors.New("团队订单已退款，恢复作品不能自动重新扣款，请人工核对")
+		}
+		if order.BillingMode != "token" {
+			if err := validateBillingChargeLimit(order, order.AmountMicrocredits); err != nil {
+				return err
+			}
+		}
+
+		actual := order.AmountMicrocredits
+		if order.BillingMode == imagebilling.Mode {
+			var err error
+			actual, err = imagebilling.Amount(order.ImagePricing, order.ImageUsage, order.MultiplierBasisPoints)
+			if err != nil {
+				return err
+			}
+			if actual > order.AmountMicrocredits || billingChargeLimitApplies(order) && actual > order.ChargeLimitMicrocredits {
+				return errors.New("图片实际费用超过原授权上限，需人工核对")
+			}
+		}
+		if order.BillingMode == "token" {
+			if zeroPricedTokenOrder(order) {
+				actual = 0
+			} else {
+				usage, _, err := tokenSettlementUsage(tx, order)
+				if err != nil {
+					return err
+				}
+				actual, _, err = tokenUsageAmount(order, usage)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if billingChargeLimitApplies(order) && actual > order.ChargeLimitMicrocredits {
+			actual = order.ChargeLimitMicrocredits
+		}
+		if actual < 0 {
+			return errors.New("invalid restored billing amount")
+		}
+
+		account, taken, err := reReserveRestoredOrderPools(tx, order, actual)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		orderUpdates := map[string]any{
+			"status":                       model.BillingStatusReserved,
+			"reserved_amount_microcredits": actual,
+			"image_reserved_microcredits":  taken.Image,
+			"video_reserved_microcredits":  taken.Video,
+			"refunded_at":                  nil,
+			"error":                        "",
+			"updated_at":                   now,
+		}
+		if actual == 0 {
+			orderUpdates["amount_microcredits"] = int64(0)
+		}
+		orderUpdate := tx.Model(&model.BillingOrder{}).
+			Where("id = ? AND status = ?", order.ID, order.Status).
+			Updates(orderUpdates)
+		if orderUpdate.Error != nil {
+			return orderUpdate.Error
+		}
+		if orderUpdate.RowsAffected != 1 {
+			return ErrBillingStateConflict
+		}
+
+		accountID := order.BillingAccountID
+		if accountID == "" && order.TeamID == "" && order.MembershipID == "" {
+			accountID = model.PersonalCreditAccountID(order.UserID)
+		}
+		return tx.Create(&model.CreditLedgerEntry{
+			ID:                         newRepositoryID(),
+			UserID:                     order.UserID,
+			AccountID:                  accountID,
+			TeamID:                     order.TeamID,
+			MembershipID:               order.MembershipID,
+			Type:                       model.CreditLedgerReserve,
+			AvailableDeltaMicrocredits: -taken.General,
+			ReservedDeltaMicrocredits:  taken.General,
+			AvailableAfterMicrocredits: account.AvailableMicrocredits,
+			ReservedAfterMicrocredits:  account.ReservedMicrocredits,
+			BillingOrderID:             order.ID,
+			Model:                      order.Model,
+			ChannelID:                  order.ChannelID,
+			Scene:                      order.Scene,
+			Note:                       "恢复已退款作品，重新预留积分",
 		}).Error
 	})
 }

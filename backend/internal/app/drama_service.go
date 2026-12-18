@@ -694,11 +694,15 @@ func (s *Service) DramaJobDetail(userID string, projectID string, jobID string) 
 	if err != nil {
 		return DramaJobDetail{}, err
 	}
+	tasksByID, err := s.repo.TasksForUserDramaDetailByIDs(userID, taskIDs)
+	if err != nil {
+		return DramaJobDetail{}, err
+	}
 	// 最新一次排在最前，用户打开详情首先看到的是当前状态。
 	for index := len(attempts) - 1; index >= 0; index-- {
 		view := DramaJobAttemptView{DramaJobAttempt: attempts[index]}
 		if view.TaskID != "" {
-			if task, taskErr := s.repo.TaskForUser(userID, view.TaskID); taskErr == nil {
+			if task, ok := tasksByID[view.TaskID]; ok && task != nil {
 				view.Task = dramaJobTaskView(task, labels)
 				if snapshot, ok := taskProgress[task.ID]; ok {
 					view.Task.Progress = snapshot.Progress

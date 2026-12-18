@@ -64,7 +64,8 @@ export default function AcademySettingsPage() {
     const [loadError, setLoadError] = useState("");
     const requestVersion = useRef(0);
 
-    const dirty = Boolean(baseline) && JSON.stringify(draft) !== JSON.stringify(baseline);
+    const baselineJson = useMemo(() => (baseline ? JSON.stringify(baseline) : ""), [baseline]);
+    const dirty = useMemo(() => Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson, [baselineJson, draft]);
     const blocker = useBlocker(dirty && !saving);
     const selectedTab = useMemo(() => draft.tabs.find((tab) => tab.id === selectedTabId) || draft.tabs[0], [draft.tabs, selectedTabId]);
     const selectedCourse = useMemo(() => selectedTab?.courses.find((course) => course.id === selectedCourseId) || selectedTab?.courses[0], [selectedTab, selectedCourseId]);

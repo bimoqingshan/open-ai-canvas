@@ -26,6 +26,7 @@ func TestAgentHistoryUpgradeFrom109(t *testing.T) {
 		`DELETE FROM schema_migrations WHERE version >= 110`,
 		`DROP TABLE cloud_agent_history_archives`,
 		`DROP INDEX idx_cloud_agent_executions_history_compacted`,
+		`DROP INDEX IF EXISTS idx_cloud_agent_executions_user_canvas_compacted_updated`,
 		`ALTER TABLE cloud_agent_executions DROP COLUMN history_compacted`,
 		`ALTER TABLE cloud_agent_executions DROP COLUMN compacted_at`,
 	} {

@@ -8,7 +8,9 @@ import "./canvas-image-state.css";
 import "./canvas-video-preview-play.css";
 import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useCanvasNodeActions } from "./canvas-node-action-context";
+import { effectiveCanvasImageDpr } from "@/lib/canvas/canvas-device-profile";
 import { CANVAS_MEDIA_THUMBNAIL_EDGE, canvasImagePreviewVariant, canvasNodeVideoPreviewReference, canvasUsesBoundedImagePreview } from "@/lib/canvas/canvas-media-preview";
+import { canvasImageObserverRootMargin } from "@/lib/canvas/canvas-render-budget";
 import { createDefaultSubtitleStyle } from "@/types/timeline";
 import { CanvasVideoPreviewImage } from "./canvas-video-preview-image";
 import { CanvasSubtitleOverlay } from "./canvas-subtitle-overlay";
@@ -574,7 +576,7 @@ export function ImageContent({
 }: Pick<CanvasNodeContentProps, "renderLOD" | "viewportScale" | "node" | "theme" | "isBatchRoot" | "batchCount" | "batchPreviewNodes" | "batchExpanded" | "batchOpening" | "batchRecovering" | "onToggleBatch">) {
     const imageContainerRef = useRef<HTMLDivElement>(null);
     const nearViewport = useNearViewport(imageContainerRef, renderLOD !== "shell");
-    const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : canvasImagePreviewVariant(node, viewportScale, globalThis.devicePixelRatio);
+    const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : canvasImagePreviewVariant(node, viewportScale, effectiveCanvasImageDpr());
     const { url, loading, failed: accessFailed, originalWidth, originalHeight, isThumbnail } = useNodeResourceUrl(node, nearViewport, resourceVariant);
     const originalSize = {
         width: originalWidth || (isThumbnail ? node.metadata?.naturalWidth : undefined),
@@ -716,6 +718,25 @@ export function RetainedCanvasImage({
     const retryCount = retry.identity === identity ? retry.count : 0;
 
     useEffect(() => {
+        if (rasterized) return;
+        const canvas = previewCanvasRef.current;
+        if (canvas && (canvas.width !== 0 || canvas.height !== 0)) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
+    }, [rasterized]);
+
+    useEffect(() => {
+        return () => {
+            const canvas = previewCanvasRef.current;
+            if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+        };
+    }, []);
+
+    useEffect(() => {
         const controller = new AbortController();
         const target = currentRef.current;
         const resourceKey = target.storageKey?.startsWith("resource:") ? target.storageKey : "";
@@ -820,6 +841,8 @@ export function RetainedCanvasImage({
             {boundedPreview || rasterized ? (
                 <canvas
                     ref={previewCanvasRef}
+                    width={0}
+                    height={0}
                     role="img"
                     aria-label={alt || undefined}
                     aria-hidden={!rasterized}
@@ -981,7 +1004,7 @@ function getSharedNearViewportObserver(): IntersectionObserver | null {
                     }
                 }
             },
-            { rootMargin: "600px" },
+            { rootMargin: canvasImageObserverRootMargin() },
         );
     }
     return sharedNearViewportObserver;

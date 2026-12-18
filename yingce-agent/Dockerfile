@@ -16,4 +16,4 @@ ENV NODE_ENV=production
 USER app
 EXPOSE 8081
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8081/healthz >/dev/null || exit 1
-CMD ["node", "server.mjs"]
+CMD ["node", "--max-old-space-size=384", "server.mjs"]

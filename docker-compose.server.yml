@@ -111,7 +111,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=${YINGCE_AGENT_TMPFS_SIZE:-512m},mode=1777
-    mem_limit: ${YINGCE_AGENT_MEMORY_LIMIT:-4g}
+    mem_limit: ${YINGCE_AGENT_MEMORY_LIMIT:-6g}
     cpus: ${YINGCE_AGENT_CPUS:-2}
     pids_limit: ${YINGCE_AGENT_PIDS_LIMIT:-256}
     cap_drop: [ALL]
@@ -187,7 +187,7 @@ services:
       # 默认使用命名卷继承镜像内非 root app 属主；若覆盖为宿主机 bind mount 需先 chown 给容器 app UID/GID。
       - ${CANVAS_DATA_PATH:-backend-data}:/data
       # 只读挂载前端产物：首页 HTML 由后端按「站点及外观」渲染后返回。
-      - canvas-web-data:/srv/web:ro
+      - ${CANVAS_WEB_DATA_PATH:-canvas-web-data}:/srv/web:ro
     mem_limit: ${CANVAS_BACKEND_MEMORY_LIMIT:-4g}
     cpus: ${CANVAS_BACKEND_CPUS:-2}
     pids_limit: ${CANVAS_BACKEND_PIDS_LIMIT:-256}
@@ -245,7 +245,7 @@ services:
         max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
         max-file: "3"
     volumes:
-      - canvas-web-data:/usr/share/nginx/html
+      - ${CANVAS_WEB_DATA_PATH:-canvas-web-data}:/usr/share/nginx/html
     networks:
       - edge
     depends_on:

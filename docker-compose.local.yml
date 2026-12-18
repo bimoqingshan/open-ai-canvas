@@ -25,11 +25,23 @@ services:
       CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}
       CANVAS_LOG_FORMAT: ${CANVAS_LOG_FORMAT:-text}
+      CANVAS_TRUSTED_PROXY_CIDRS: ${CANVAS_TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       GIN_MODE: release
     volumes:
       - backend-data:/data
       # 只读挂载前端产物：首页 HTML 由后端按「站点及外观」渲染后返回。
       - web-data:/srv/web:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CANVAS_LOG_MAX_SIZE:-50m}
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health/ready >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
     restart: unless-stopped
     init: true
     stop_grace_period: ${CANVAS_SHUTDOWN_TIMEOUT:-10m}
@@ -49,6 +61,11 @@ services:
       - "3000:3000"
     volumes:
       - web-data:/usr/share/nginx/html
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CANVAS_LOG_MAX_SIZE:-50m}
+        max-file: "5"
     depends_on:
       backend:
         condition: service_healthy

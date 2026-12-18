@@ -50,13 +50,18 @@ func parsePositiveQueryInt(value string, fallback int) (int, error) {
 	return parsed, nil
 }
 
+const maxQueryPage = 100000
+
 // parsePaginationQuery 统一解析列表分页参数。
-// 缺省值由具体接口声明；显式传入非正整数属于请求错误，不能悄悄变成服务层默认值，
+// 缺省值由具体接口声明；显式传入非正整数或过大页码属于请求错误，不能悄悄变成服务层默认值，
 // 否则客户端的协议问题会被掩盖，分页行为也会随服务层实现变化。
 func parsePaginationQuery(c *gin.Context, fallbackPageSize int) (int, int, error) {
 	page, err := parsePositiveQueryInt(c.Query("page"), 1)
 	if err != nil {
 		return 0, 0, fmt.Errorf("page: %w", err)
+	}
+	if page > maxQueryPage {
+		return 0, 0, fmt.Errorf("page: exceeds maximum allowed page %d", maxQueryPage)
 	}
 	pageSize, err := parsePositiveQueryInt(c.Query("pageSize"), fallbackPageSize)
 	if err != nil {

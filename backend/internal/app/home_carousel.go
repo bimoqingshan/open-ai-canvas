@@ -46,14 +46,34 @@ func (s *Service) PublicHomeCarousel() (HomeCarouselConfig, error) {
 	if err != nil {
 		return HomeCarouselConfig{}, err
 	}
-	active := config.Slides[:0]
+	active := make([]HomeCarouselSlide, 0, len(config.Slides))
+	activeIDs := make(map[string]bool, len(config.Slides))
 	for _, slide := range config.Slides {
 		if slide.Enabled {
 			active = append(active, slide)
+			activeIDs[slide.ID] = true
 		}
 	}
 	config.Slides = active
+	config.RegionRefs = HomeCarouselRegionRefs{
+		Primary: filterActiveSlideRefs(config.RegionRefs.Primary, activeIDs),
+		Banner:  filterActiveSlideRefs(config.RegionRefs.Banner, activeIDs),
+		Support: filterActiveSlideRefs(config.RegionRefs.Support, activeIDs),
+	}
 	return config, nil
+}
+
+func filterActiveSlideRefs(refs []string, activeIDs map[string]bool) []string {
+	if len(refs) == 0 {
+		return []string{}
+	}
+	filtered := make([]string, 0, len(refs))
+	for _, id := range refs {
+		if activeIDs[id] {
+			filtered = append(filtered, id)
+		}
+	}
+	return filtered
 }
 
 func (s *Service) AdminHomeCarousel(actor *model.User) (HomeCarouselConfig, error) {
@@ -111,22 +131,58 @@ func (s *Service) UpdateAdminHomeCarousel(actor *model.User, config HomeCarousel
 	if err := s.repo.SaveHomeCarouselSetting(setting); err != nil {
 		return HomeCarouselConfig{}, err
 	}
+	s.invalidateHomeCarouselConfigCache()
 	return config, nil
 }
 
+const homeCarouselCacheTTL = 30 * time.Second
+
+func cloneHomeCarouselConfig(config HomeCarouselConfig) HomeCarouselConfig {
+	slides := make([]HomeCarouselSlide, len(config.Slides))
+	copy(slides, config.Slides)
+	config.Slides = slides
+	config.RegionRefs.Primary = append([]string(nil), config.RegionRefs.Primary...)
+	config.RegionRefs.Banner = append([]string(nil), config.RegionRefs.Banner...)
+	config.RegionRefs.Support = append([]string(nil), config.RegionRefs.Support...)
+	return config
+}
+
+func (s *Service) invalidateHomeCarouselConfigCache() {
+	if s == nil {
+		return
+	}
+	s.homeCarouselMu.Lock()
+	s.homeCarouselCache = nil
+	s.homeCarouselCachedAt = time.Time{}
+	s.homeCarouselMu.Unlock()
+}
+
 func (s *Service) homeCarouselConfig() (HomeCarouselConfig, error) {
+	now := time.Now()
+	s.homeCarouselMu.RLock()
+	if s.homeCarouselCache != nil && now.Sub(s.homeCarouselCachedAt) < homeCarouselCacheTTL {
+		cached := cloneHomeCarouselConfig(*s.homeCarouselCache)
+		s.homeCarouselMu.RUnlock()
+		return cached, nil
+	}
+	s.homeCarouselMu.RUnlock()
+
 	setting, err := s.repo.HomeCarouselSetting()
+	var config HomeCarouselConfig
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return HomeCarouselConfig{}, err
 		}
-		return defaultHomeCarouselConfig(), nil
-	}
-	var config HomeCarouselConfig
-	if err := json.Unmarshal([]byte(setting.ConfigJSON), &config); err != nil {
+		config = defaultHomeCarouselConfig()
+	} else if err := json.Unmarshal([]byte(setting.ConfigJSON), &config); err != nil {
 		return HomeCarouselConfig{}, err
 	}
-	return config, nil
+	copyVal := cloneHomeCarouselConfig(config)
+	s.homeCarouselMu.Lock()
+	s.homeCarouselCache = &copyVal
+	s.homeCarouselCachedAt = time.Now()
+	s.homeCarouselMu.Unlock()
+	return cloneHomeCarouselConfig(config), nil
 }
 
 func defaultHomeCarouselConfig() HomeCarouselConfig {
@@ -201,7 +257,23 @@ func (s *Service) UpdateAdminLearningSquareConfig(actor *model.User, config Lear
 	if err := s.repo.SaveLearningSquareSetting(setting); err != nil {
 		return LearningSquareConfig{}, err
 	}
+	s.invalidateLearningSquareConfigCache()
 	return config, nil
+}
+
+func cloneLearningSquareConfig(config LearningSquareConfig) LearningSquareConfig {
+	config.VisibleSources = append([]string(nil), config.VisibleSources...)
+	return config
+}
+
+func (s *Service) invalidateLearningSquareConfigCache() {
+	if s == nil {
+		return
+	}
+	s.learningSquareMu.Lock()
+	s.learningSquareCache = nil
+	s.learningSquareCachedAt = time.Time{}
+	s.learningSquareMu.Unlock()
 }
 
 func isSafeCarouselURL(raw string) bool {
@@ -220,16 +292,29 @@ func isSafeCarouselURL(raw string) bool {
 }
 
 func (s *Service) learningSquareConfig() (LearningSquareConfig, error) {
+	now := time.Now()
+	s.learningSquareMu.RLock()
+	if s.learningSquareCache != nil && now.Sub(s.learningSquareCachedAt) < homeCarouselCacheTTL {
+		cached := cloneLearningSquareConfig(*s.learningSquareCache)
+		s.learningSquareMu.RUnlock()
+		return cached, nil
+	}
+	s.learningSquareMu.RUnlock()
+
 	setting, err := s.repo.LearningSquareSetting()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return defaultLearningSquareConfig(), nil
-		}
-		return LearningSquareConfig{}, err
-	}
 	var config LearningSquareConfig
-	if err := json.Unmarshal([]byte(setting.ConfigJSON), &config); err != nil {
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return LearningSquareConfig{}, err
+		}
+		config = defaultLearningSquareConfig()
+	} else if err := json.Unmarshal([]byte(setting.ConfigJSON), &config); err != nil {
 		return LearningSquareConfig{}, err
 	}
-	return config, nil
+	copyVal := cloneLearningSquareConfig(config)
+	s.learningSquareMu.Lock()
+	s.learningSquareCache = &copyVal
+	s.learningSquareCachedAt = time.Now()
+	s.learningSquareMu.Unlock()
+	return cloneLearningSquareConfig(config), nil
 }

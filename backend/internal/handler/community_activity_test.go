@@ -48,6 +48,7 @@ func TestCommunityActivityRoutes(t *testing.T) {
 	}
 	svc := service.New(repository.New(db), dir)
 	t.Cleanup(func() { _ = svc.Close() })
+	service.StubStoredResourceMediaDurationForTest(t, 30_000)
 	previousRuntime := runtimeService
 	ConfigureRuntime(svc)
 	t.Cleanup(func() { ConfigureRuntime(previousRuntime) })

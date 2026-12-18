@@ -137,8 +137,8 @@ export function getCreatorChallenges() {
     return http.get<{ challenges: CreatorChallenge[] }>("/public/linghua/community/challenges", { session: "public" });
 }
 
-export function getCommunityWorkOptions() {
-    return http.get<{ challenges: CreatorChallenge[] }>("/linghua/community/work-options");
+export function getCommunityWorkOptions(options: { signal?: AbortSignal } = {}) {
+    return http.get<{ challenges: CreatorChallenge[] }>("/linghua/community/work-options", { signal: options.signal });
 }
 
 export function submitCommunityWork(payload: CommunityWorkSubmission) {
@@ -149,9 +149,9 @@ export function getMyCommunityWorks(signal?: AbortSignal) {
     return http.get<{ works: CommunityWorkRecord[] }>("/linghua/community/my-works", { signal });
 }
 
-export function getAdminCommunityWorks(params: { status?: string; categoryId?: string; keyword?: string; page?: number; pageSize?: number }) {
+export function getAdminCommunityWorks(params: { status?: string; categoryId?: string; keyword?: string; page?: number; pageSize?: number }, options: { signal?: AbortSignal } = {}) {
     const query = serializeApiParams(compactApiParams(params));
-    return http.get<{ works: AdminCommunityWork[]; total: number; page: number; pageSize: number }>(`/admin/linghua/community/works?${query.toString()}`);
+    return http.get<{ works: AdminCommunityWork[]; total: number; page: number; pageSize: number }>(`/admin/linghua/community/works?${query.toString()}`, { signal: options.signal });
 }
 
 export function getAdminCommunityCategories() {

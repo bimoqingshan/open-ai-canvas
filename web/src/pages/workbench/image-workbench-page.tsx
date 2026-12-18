@@ -175,7 +175,15 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         referencesRef.current = next;
         setReferencesState(next);
     }, []);
-    useEffect(() => () => referencesRef.current.forEach(revokeReferencePreview), []);
+    const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+    useEffect(
+        () => () => {
+            uploadControllersRef.current.forEach((controller) => controller.abort());
+            uploadControllersRef.current.clear();
+            referencesRef.current.forEach(revokeReferencePreview);
+        },
+        [],
+    );
     const fileRef = useRef<HTMLInputElement>(null);
     const [uploadSlotKey, setUploadSlotKey] = useState<string | undefined>();
     const [assetPicker, setAssetPicker] = useState<{ slotKey?: string } | null>(null);
@@ -374,7 +382,11 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         [capability, hasPrompt, imageProfile, imageResolution, kind, quality, ratio, references, seconds, videoQuality],
     );
     const pickerRequirements = useMemo(() => quoteRequirementsFor(plan[0] || 1), [plan, quoteRequirementsFor]);
-    const estimateKey = JSON.stringify([composerConfig.model, pickerRequirements, plan, composerConfig.videoGenerateAudio, composerConfig.videoWatermark, composerConfig.imageParameters, config.channels]);
+    const selectedChannel = useMemo(() => resolveModelChannel(config, selectedModel), [config, selectedModel]);
+    const estimateKey = useMemo(
+        () => JSON.stringify([composerConfig.model, pickerRequirements, plan, composerConfig.videoGenerateAudio, composerConfig.videoWatermark, composerConfig.imageParameters, selectedChannel?.id, selectedChannel?.models]),
+        [composerConfig.imageParameters, composerConfig.model, composerConfig.videoGenerateAudio, composerConfig.videoWatermark, pickerRequirements, plan, selectedChannel?.id, selectedChannel?.models],
+    );
     const estimate = estimateState.key === estimateKey ? estimateState : { credits: null, estimated: false, tone: "loading" as const };
 
     useEffect(() => {
@@ -423,45 +435,64 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
 
     // ---------- 任务列表轮询 ----------
     const loadFailedRef = useRef(false);
-    const loadTasks = useCallback(async () => {
-        try {
-            const result = await listWorkbenchTasks(kind, 100);
-            loadFailedRef.current = false;
-            setTasks(result);
-            return result;
-        } catch (error) {
-            if (!loadFailedRef.current) message.error(errorMessage(error, "作品列表加载失败"));
-            loadFailedRef.current = true;
-            return null;
-        } finally {
-            setTasksLoading(false);
-        }
-    }, [kind, message]);
+    const loadTasks = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                const result = await listWorkbenchTasks(kind, 100, false, signal);
+                if (signal?.aborted) return null;
+                loadFailedRef.current = false;
+                setTasks(result);
+                return result;
+            } catch (error) {
+                if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) return null;
+                if (!loadFailedRef.current) message.error(errorMessage(error, "作品列表加载失败"));
+                loadFailedRef.current = true;
+                return null;
+            } finally {
+                if (!signal?.aborted) setTasksLoading(false);
+            }
+        },
+        [kind, message],
+    );
     const taskIds = useMemo(() => new Set(tasks.map((task) => task.id)), [tasks]);
     const hasActiveWork = tasks.some(isActiveWorkbenchTask) || localBatches.some((batch) => batch.submitting || Object.values(batch.receipts).some((receipt) => !taskIds.has(receipt.id) && isActiveWorkbenchTask(receipt)));
     const hasActiveWorkRef = useRef(hasActiveWork);
     hasActiveWorkRef.current = hasActiveWork;
     const pollKickRef = useRef<() => void>(() => undefined);
-    const pollInFlightRef = useRef(false);
     useEffect(() => {
         let stopped = false;
+        let running = false;
+        let pendingRefresh = false;
         let timer = 0;
+        const controller = new AbortController();
         const schedule = (delay: number) => {
             window.clearTimeout(timer);
+            if (stopped || document.hidden) return;
             timer = window.setTimeout(() => void poll(), delay);
         };
         const poll = async () => {
-            if (pollInFlightRef.current) return;
-            pollInFlightRef.current = true;
+            if (stopped) return;
+            if (running) {
+                pendingRefresh = true;
+                return;
+            }
+            running = true;
             try {
-                await loadTasks();
+                await loadTasks(controller.signal);
             } finally {
-                pollInFlightRef.current = false;
-                if (!stopped) schedule(hasActiveWorkRef.current ? 4000 : 30000);
+                running = false;
+                if (!stopped) {
+                    if (pendingRefresh) {
+                        pendingRefresh = false;
+                        schedule(0);
+                    } else if (!document.hidden) {
+                        schedule(hasActiveWorkRef.current ? 4000 : 30000);
+                    }
+                }
             }
         };
         pollKickRef.current = () => {
-            if (!stopped) schedule(600);
+            if (!stopped && !document.hidden) schedule(600);
         };
         void poll();
         const onVisible = () => {
@@ -470,6 +501,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         document.addEventListener("visibilitychange", onVisible);
         return () => {
             stopped = true;
+            controller.abort();
             window.clearTimeout(timer);
             document.removeEventListener("visibilitychange", onVisible);
         };
@@ -479,13 +511,26 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     }, [hasActiveWork]);
 
     // ---------- 任务详情：列表只有首张预览，可见批次再按需取详情 ----------
+    const detailAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => {
+        const controller = new AbortController();
+        detailAbortRef.current = controller;
+        return () => {
+            controller.abort();
+            detailAbortRef.current = null;
+            detailQueueRef.current = [];
+        };
+    }, []);
     const pumpDetails = useCallback(() => {
+        const signal = detailAbortRef.current?.signal;
+        if (!signal || signal.aborted) return;
         while (detailActiveRef.current < DETAIL_CONCURRENCY && detailQueueRef.current.length) {
             const { id, version } = detailQueueRef.current.shift()!;
             detailActiveRef.current += 1;
             detailInflightRef.current.add(id);
-            queryGenerationTask(id)
+            queryGenerationTask(id, { signal })
                 .then((task) => {
+                    if (signal.aborted) return;
                     detailFailedRef.current.delete(id);
                     setDetails((current) => ({ ...current, [id]: task }));
                     setDetailErrors((current) => {
@@ -496,14 +541,15 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                     });
                 })
                 // 失败时记下当时的任务版本：同一版本不再重复请求，任务更新后再取；画廊不再为它保留加载占位。
-                .catch(() => {
+                .catch((error) => {
+                    if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
                     detailFailedRef.current.set(id, version);
                     setDetailErrors((current) => (current.has(id) ? current : new Set(current).add(id)));
                 })
                 .finally(() => {
                     detailActiveRef.current -= 1;
                     detailInflightRef.current.delete(id);
-                    pumpDetails();
+                    if (!signal.aborted) pumpDetails();
                 });
         }
     }, []);
@@ -517,13 +563,6 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             pumpDetails();
         },
         [pumpDetails],
-    );
-    useEffect(
-        () => () => {
-            // 离开页面后不再继续排队读取详情。
-            detailQueueRef.current = [];
-        },
-        [],
     );
 
     const receiptTasks = useMemo(() => localBatches.flatMap((batch) => Object.values(batch.receipts)).filter((receipt) => !taskIds.has(receipt.id)), [localBatches, taskIds]);
@@ -830,13 +869,20 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         await Promise.all(
             accepted.map(async ({ reference, file }) => {
                 if (!file) return;
+                const controller = new AbortController();
+                uploadControllersRef.current.set(reference.id, controller);
                 try {
-                    const resource = await uploadResourceFile(file, reference.kind, { fileName: file.name }, (uploaded, total) => {
+                    const resource = await uploadResourceFile(file, reference.kind, { fileName: file.name, signal: controller.signal }, (uploaded, total) => {
+                        if (controller.signal.aborted) return;
                         setReferences((current) => current.map((item) => (item.id === reference.id ? { ...item, progress: total ? (uploaded / total) * 100 : 0 } : item)));
                     });
+                    if (controller.signal.aborted) return;
                     setReferences((current) => current.map((item) => (item.id === reference.id ? { ...item, resourceId: resource.id, uploading: false, progress: 100 } : item)));
                 } catch (error) {
+                    if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
                     setReferences((current) => current.map((item) => (item.id === reference.id ? { ...item, uploading: false, error: errorMessage(error, "上传失败") } : item)));
+                } finally {
+                    uploadControllersRef.current.delete(reference.id);
                 }
             }),
         );
@@ -851,11 +897,15 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     };
 
     const removeReference = (reference: WorkbenchReference) => {
+        uploadControllersRef.current.get(reference.id)?.abort();
+        uploadControllersRef.current.delete(reference.id);
         revokeReferencePreview(reference);
         setReferences((current) => current.filter((item) => item.id !== reference.id));
     };
 
     const clearReferences = () => {
+        uploadControllersRef.current.forEach((controller) => controller.abort());
+        uploadControllersRef.current.clear();
         referencesRef.current.forEach(revokeReferencePreview);
         setReferences([]);
     };

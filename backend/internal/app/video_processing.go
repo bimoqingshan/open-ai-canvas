@@ -6,6 +6,7 @@ package app
 //   - 按秒计费时按源时长预扣，结算时改用实际输出时长（与音频一致）。
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,10 +87,12 @@ func (s *Service) prepareVideoProcessingTask(userID string, input map[string]any
 	if mime := strings.ToLower(strings.TrimSpace(resource.MimeType)); mime != "" && !strings.HasPrefix(mime, "video/") {
 		return nil, BadAuthRequest("源资源不是视频")
 	}
-	durationMs := resource.DurationMs
-	if durationMs <= 0 {
+	// 不信任上传时客户端声明的 durationMs / width / height，必须按服务端探测结果为准。
+	probed, probeErr := s.probeStoredResourceMedia(context.Background(), resource)
+	if probeErr != nil || probed.DurationMs <= 0 {
 		return nil, BadAuthRequest("无法读取源视频时长，请重新上传后再试")
 	}
+	durationMs := probed.DurationMs
 	maxSeconds := videoProcessingMaxSourceSeconds(profile)
 	if durationMs > int64(maxSeconds)*1000 {
 		return nil, BadAuthRequest(fmt.Sprintf("源视频时长超过 %d 秒上限，请先截取片段后再处理", maxSeconds))
@@ -97,7 +100,7 @@ func (s *Service) prepareVideoProcessingTask(userID string, input map[string]any
 	isDepth := profile.DefaultOperation == VideoProcessingOperationDepth
 	// 深度接口只公布了 2K 上限，未定义像素边界；交由上游校验，不能套用增强的 1080p 限制。
 	if !isDepth {
-		if err := validateVideoProcessingSourceSize(resource.Width, resource.Height); err != nil {
+		if err := validateVideoProcessingSourceSize(probed.Width, probed.Height); err != nil {
 			return nil, err
 		}
 	}
@@ -151,7 +154,7 @@ func (s *Service) prepareVideoProcessingTask(userID string, input map[string]any
 		}
 	}
 	source["durationMs"] = durationMs
-	source["width"], source["height"] = resource.Width, resource.Height
+	source["width"], source["height"] = probed.Width, probed.Height
 
 	prompt := strings.TrimSpace(metadataInfo.Name)
 	if prompt == "" {

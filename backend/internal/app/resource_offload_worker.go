@@ -209,22 +209,32 @@ func (s *Service) processResourceOffloadJob(ctx context.Context, job *model.Reso
 		s.logResourceOffload(job, resource, started, err)
 		return
 	}
-	switched, err := s.repo.SwitchResourceToObjectStorage(job, etag)
+	deleteAfter := time.Now().Add(resourceOffloadLocalRetention)
+	switched, err := s.repo.CompleteResourceOffloadSwitch(job, owner, etag, deleteAfter)
 	if err != nil {
 		s.retryResourceOffload(job, owner, "switch_failed", err.Error())
 		return
 	}
 	if !switched {
 		latest, readErr := s.repo.Resource(job.ResourceID)
+		if readErr != nil && !errors.Is(readErr, gorm.ErrRecordNotFound) {
+			s.retryResourceOffload(job, owner, "switch_check_failed", readErr.Error())
+			return
+		}
+		if readErr == nil && latest != nil &&
+			latest.UserID == job.UserID &&
+			latest.Status == model.ResourceStatusReady &&
+			latest.Provider == "local" &&
+			latest.ObjectKey == job.LocalObjectKey &&
+			(latest.ObjectID != "" || latest.PlaybackStatus == model.PlaybackStatusProcessing) {
+			s.retryResourceOffload(job, owner, job.LastErrorCode, "等待资源冲突或播放副本转码完成后重试")
+			return
+		}
 		if readErr != nil {
 			latest = nil
 		}
 		s.cancelResourceOffload(job, owner, latest, "上传完成时资源已变化")
 		return
-	}
-	deleteAfter := time.Now().Add(resourceOffloadLocalRetention)
-	if err := s.repo.FinishResourceOffloadJob(job.ID, owner, model.ResourceOffloadStatusDone, map[string]any{"local_playback_key": resource.PlaybackObjectKey, "local_delete_after": &deleteAfter, "last_error_code": "", "last_error": ""}); err != nil {
-		slog.Warn("resource offload finish failed", "jobId", job.ID, "error", err)
 	}
 	if err := s.repo.ExpediteResourceOffloadJobs(job.TargetProvider, job.TargetEndpoint, job.TargetBucket, time.Now()); err != nil {
 		slog.Warn("resource offload expedite failed", "error", err)
@@ -233,7 +243,7 @@ func (s *Service) processResourceOffloadJob(ctx context.Context, job *model.Reso
 }
 
 // cancelResourceOffload 结束不再需要的补传。只要资源已删除或不再引用本次补传的目标对象，
-// 就删除可能已上传的孤儿远端对象；资源行仍精确引用该目标对象时绝不删除它。
+// 且对象存储路径不再被其他活跃资源/对象/快照引用，才删除可能已上传的孤儿远端对象。
 func (s *Service) cancelResourceOffload(job *model.ResourceOffloadJob, owner string, resource *model.Resource, reason string) {
 	pointsToJobTarget := resource != nil &&
 		resource.Status != model.ResourceStatusDeleted &&
@@ -243,10 +253,17 @@ func (s *Service) cancelResourceOffload(job *model.ResourceOffloadJob, owner str
 		resource.StorageSettingID == job.TargetStorageSettingID &&
 		resource.ObjectKey == job.TargetObjectKey
 	if !pointsToJobTarget {
-		target := &model.Resource{ID: job.ResourceID, UserID: job.UserID, Provider: job.TargetProvider, Endpoint: job.TargetEndpoint, Bucket: job.TargetBucket, StorageSettingID: job.TargetStorageSettingID, ObjectKey: job.TargetObjectKey}
-		if setting, err := s.ossSettingForResource(job.UserID, target); err == nil {
-			if err := deleteOSSObject(s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey); err != nil {
-				slog.Warn("resource offload target cleanup failed", "jobId", job.ID, "error", err)
+		referenced, refErr := s.repo.HasActiveReferenceToStorageObject(job.TargetProvider, job.TargetEndpoint, job.TargetBucket, job.TargetStorageSettingID, job.TargetObjectKey)
+		if refErr != nil {
+			s.retryResourceOffload(job, owner, "reference_check_failed", refErr.Error())
+			return
+		}
+		if !referenced {
+			target := &model.Resource{ID: job.ResourceID, UserID: job.UserID, Provider: job.TargetProvider, Endpoint: job.TargetEndpoint, Bucket: job.TargetBucket, StorageSettingID: job.TargetStorageSettingID, ObjectKey: job.TargetObjectKey}
+			if setting, err := s.ossSettingForResource(job.UserID, target); err == nil {
+				if err := deleteOSSObject(s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey); err != nil {
+					slog.Warn("resource offload target cleanup failed", "jobId", job.ID, "error", err)
+				}
 			}
 		}
 	}

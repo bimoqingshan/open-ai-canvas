@@ -260,7 +260,7 @@ func (s *Service) UpdateAcademyConfig(actor *model.User, value AcademyConfig) (*
 		return nil, err
 	}
 	if len(encoded) > academyMaxConfigBytes {
-		return nil, errors.New("学院配置不能超过 512 KB")
+		return nil, BadAuthRequest("学院配置不能超过 512 KB")
 	}
 	_, err = s.repo.AcademySetting()
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -356,94 +356,94 @@ func normalizeAcademyConfig(value AcademyConfig) AcademyConfig {
 
 func validateAcademyConfig(value AcademyConfig) error {
 	if utf8.RuneCountInString(value.Title) == 0 || utf8.RuneCountInString(value.Title) > 60 {
-		return errors.New("学院标题必须为 1–60 个字符")
+		return BadAuthRequest("学院标题必须为 1–60 个字符")
 	}
 	if len(value.Tabs) == 0 || len(value.Tabs) > academyMaxTabs {
-		return fmt.Errorf("学院分类数量必须在 1–%d 之间", academyMaxTabs)
+		return BadAuthRequest(fmt.Sprintf("学院分类数量必须在 1–%d 之间", academyMaxTabs))
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	if len(encoded) > academyMaxConfigBytes {
-		return errors.New("学院配置不能超过 512 KB")
+		return BadAuthRequest("学院配置不能超过 512 KB")
 	}
 	tabIDs := make(map[string]struct{}, len(value.Tabs))
 	courseIDs := make(map[string]struct{})
 	totalCourses := 0
 	for tabIndex, tab := range value.Tabs {
 		if !academyIDPattern.MatchString(tab.ID) {
-			return fmt.Errorf("第 %d 个分类 ID 格式无效", tabIndex+1)
+			return BadAuthRequest(fmt.Sprintf("第 %d 个分类 ID 格式无效", tabIndex+1))
 		}
 		if _, exists := tabIDs[tab.ID]; exists {
-			return fmt.Errorf("分类 ID %q 重复", tab.ID)
+			return BadAuthRequest(fmt.Sprintf("分类 ID %q 重复", tab.ID))
 		}
 		tabIDs[tab.ID] = struct{}{}
 		if tab.Label == "" || utf8.RuneCountInString(tab.Label) > 40 {
-			return fmt.Errorf("第 %d 个分类名称必须为 1–40 个字符", tabIndex+1)
+			return BadAuthRequest(fmt.Sprintf("第 %d 个分类名称必须为 1–40 个字符", tabIndex+1))
 		}
 		totalCourses += len(tab.Courses)
 		for courseIndex, course := range tab.Courses {
 			position := fmt.Sprintf("分类「%s」第 %d 个课程", tab.Label, courseIndex+1)
 			if !academyIDPattern.MatchString(course.ID) {
-				return fmt.Errorf("%s ID 格式无效", position)
+				return BadAuthRequest(fmt.Sprintf("%s ID 格式无效", position))
 			}
 			if _, exists := courseIDs[course.ID]; exists {
-				return fmt.Errorf("课程 ID %q 重复", course.ID)
+				return BadAuthRequest(fmt.Sprintf("课程 ID %q 重复", course.ID))
 			}
 			courseIDs[course.ID] = struct{}{}
 			if course.Title == "" || utf8.RuneCountInString(course.Title) > 100 {
-				return fmt.Errorf("%s 标题必须为 1–100 个字符", position)
+				return BadAuthRequest(fmt.Sprintf("%s 标题必须为 1–100 个字符", position))
 			}
 			if utf8.RuneCountInString(course.DetailTitle) > 120 {
-				return fmt.Errorf("%s 详情页标题不能超过 120 个字符", position)
+				return BadAuthRequest(fmt.Sprintf("%s 详情页标题不能超过 120 个字符", position))
 			}
 			if course.Summary == "" || utf8.RuneCountInString(course.Summary) > 500 {
-				return fmt.Errorf("%s 简介必须为 1–500 个字符", position)
+				return BadAuthRequest(fmt.Sprintf("%s 简介必须为 1–500 个字符", position))
 			}
 			if course.FeatureSummary == "" || utf8.RuneCountInString(course.FeatureSummary) > 500 {
-				return fmt.Errorf("%s 涉及功能必须为 1–500 个字符", position)
+				return BadAuthRequest(fmt.Sprintf("%s 涉及功能必须为 1–500 个字符", position))
 			}
 			if len(course.CoverURL) > 2048 || !validAcademyURL(course.CoverURL, true) {
-				return fmt.Errorf("%s 封面只允许站内路径或 HTTPS 地址", position)
+				return BadAuthRequest(fmt.Sprintf("%s 封面只允许站内路径或 HTTPS 地址", position))
 			}
 			if utf8.RuneCountInString(course.ReadingDuration) > 40 || utf8.RuneCountInString(course.Intro) > 4000 || utf8.RuneCountInString(course.CTALabel) > 80 {
-				return fmt.Errorf("%s 的时长、导语或按钮文案过长", position)
+				return BadAuthRequest(fmt.Sprintf("%s 的时长、导语或按钮文案过长", position))
 			}
 			if course.CTAURL != "" && (len(course.CTAURL) > 2048 || !validAcademyURL(course.CTAURL, false)) {
-				return fmt.Errorf("%s 跳转地址只允许站内路径或 HTTPS 地址", position)
+				return BadAuthRequest(fmt.Sprintf("%s 跳转地址只允许站内路径或 HTTPS 地址", position))
 			}
 			if len(course.Tags) > 12 {
-				return fmt.Errorf("%s 标签不能超过 12 个", position)
+				return BadAuthRequest(fmt.Sprintf("%s 标签不能超过 12 个", position))
 			}
 			for _, tag := range course.Tags {
 				if tag == "" || utf8.RuneCountInString(tag) > 40 {
-					return fmt.Errorf("%s 的标签必须为 1–40 个字符", position)
+					return BadAuthRequest(fmt.Sprintf("%s 的标签必须为 1–40 个字符", position))
 				}
 			}
 			if len(course.Sections) == 0 || len(course.Sections) > academyMaxSections {
-				return fmt.Errorf("%s 章节数量必须在 1–%d 之间", position, academyMaxSections)
+				return BadAuthRequest(fmt.Sprintf("%s 章节数量必须在 1–%d 之间", position, academyMaxSections))
 			}
 			sectionIDs := make(map[string]struct{}, len(course.Sections))
 			for sectionIndex, section := range course.Sections {
 				if !academyIDPattern.MatchString(section.ID) || section.Title == "" || utf8.RuneCountInString(section.Title) > 100 {
-					return fmt.Errorf("%s 第 %d 个章节标题或 ID 无效", position, sectionIndex+1)
+					return BadAuthRequest(fmt.Sprintf("%s 第 %d 个章节标题或 ID 无效", position, sectionIndex+1))
 				}
 				if _, exists := sectionIDs[section.ID]; exists {
-					return fmt.Errorf("%s 章节 ID %q 重复", position, section.ID)
+					return BadAuthRequest(fmt.Sprintf("%s 章节 ID %q 重复", position, section.ID))
 				}
 				sectionIDs[section.ID] = struct{}{}
 				if len(section.Content) > academyMaxMarkdown {
-					return fmt.Errorf("%s 第 %d 个章节正文不能超过 32 KB", position, sectionIndex+1)
+					return BadAuthRequest(fmt.Sprintf("%s 第 %d 个章节正文不能超过 32 KB", position, sectionIndex+1))
 				}
 				if err := validateAcademyMarkdownLinks(section.Content); err != nil {
-					return fmt.Errorf("%s 第 %d 个章节: %w", position, sectionIndex+1, err)
+					return BadAuthRequest(fmt.Sprintf("%s 第 %d 个章节: %s", position, sectionIndex+1, err.Error()))
 				}
 			}
 		}
 	}
 	if totalCourses > academyMaxCourses {
-		return fmt.Errorf("学院课程不能超过 %d 个", academyMaxCourses)
+		return BadAuthRequest(fmt.Sprintf("学院课程不能超过 %d 个", academyMaxCourses))
 	}
 	return nil
 }

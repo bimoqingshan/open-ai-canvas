@@ -609,7 +609,7 @@ func (s *Service) newLogicalModelBillingOrder(userID string, resourceOwnerID str
 	groupBPS := pricing.MultiplierBPS
 	quantity := int64(1)
 	intent := ModelRequestIntentFromTaskInput(input, task.Type, task.Operation)
-	tokenEstimate := estimateTaskBillingTokens(input, capability)
+	tokenEstimate := s.estimateTaskBilling(resourceOwnerID, input, capability)
 	amount := int64(0)
 	switch logicalModel.BillingMode {
 	case imagebilling.Mode:
@@ -641,6 +641,20 @@ func (s *Service) newLogicalModelBillingOrder(userID string, resourceOwnerID str
 		}
 		if capability == "video" && (logicalModel.InputPriceMicrocredits != 0 || logicalModel.CachedPriceMicrocredits != 0 || logicalModel.CacheWritePriceMicrocredits != 0) {
 			return nil, BadAuthRequest("视频 Token 仅按视频用量定价，请将输入与缓存价格设为 0")
+		}
+		if capability == "video" && tokenEstimate.ReferenceVideos.Count > 0 && tokenEstimate.ReferenceVideos.Measure != nil {
+			measuredMillis, measureErr := tokenEstimate.ReferenceVideos.Measure()
+			if measureErr != nil {
+				return nil, measureErr
+			}
+			updatedVideo, calcErr := videoTokenEstimateWithReferenceMillis(tokenEstimate.Video, measuredMillis, false)
+			if calcErr != nil {
+				return nil, calcErr
+			}
+			if updatedVideo != nil {
+				tokenEstimate.Video = updatedVideo
+				tokenEstimate.OutputTokens = updatedVideo.ReservedTokens
+			}
 		}
 		tokenPricing := &model.ChannelModel{InputTokenPriceMicrocredits: logicalModel.InputPriceMicrocredits, OutputTokenPriceMicrocredits: logicalModel.OutputPriceMicrocredits, CachedTokenPriceMicrocredits: logicalModel.CachedPriceMicrocredits, CacheWriteTokenPriceMicrocredits: logicalModel.CacheWritePriceMicrocredits}
 		amount, err = tokenEstimateAmount(tokenPricing, tokenEstimate, groupBPS)
@@ -875,6 +889,29 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 		}
 		if capability == "video" && (tier.InputTokenPriceMicrocredits != 0 || tier.CachedTokenPriceMicrocredits != 0 || tier.CacheWriteTokenPriceMicrocredits != 0) {
 			return nil, BadAuthRequest("视频 Token 仅按视频用量定价，请将输入与缓存价格设为 0")
+		}
+		if capability == "video" && referenceBilled && references.Count > 0 && references.Measure != nil {
+			measuredMillis, measureErr := references.Measure()
+			if measureErr != nil {
+				return nil, measureErr
+			}
+			referenceMillis = measuredMillis
+			updatedVideo, calcErr := videoTokenEstimateWithReferenceMillis(tokenEstimate.Video, measuredMillis, false)
+			if calcErr != nil {
+				return nil, calcErr
+			}
+			if updatedVideo != nil {
+				tokenEstimate.Video = updatedVideo
+				tokenEstimate.OutputTokens = updatedVideo.ReservedTokens
+			}
+			updatedCostVideo, calcErr := videoTokenEstimateWithReferenceMillis(costEstimate.Video, measuredMillis, false)
+			if calcErr != nil {
+				return nil, calcErr
+			}
+			if updatedCostVideo != nil {
+				costEstimate.Video = updatedCostVideo
+				costEstimate.OutputTokens = updatedCostVideo.ReservedTokens
+			}
 		}
 		quantity = tokenEstimate.InputTokens + tokenEstimate.OutputTokens
 	default:

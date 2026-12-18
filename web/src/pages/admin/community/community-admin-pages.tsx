@@ -75,7 +75,10 @@ export function AdminCommunityWorksPage() {
     const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
     const [bulkCategoryId, setBulkCategoryId] = useState<string>();
     const [categoryEditor, setCategoryEditor] = useState<{ id?: string; name: string; description: string; sortOrder: number; enabled: boolean } | null>(null);
-    const query = useQuery({ queryKey: ["admin-community-works", status, categoryFilter, debouncedKeyword, page], queryFn: () => getAdminCommunityWorks({ status, categoryId: categoryFilter, keyword: debouncedKeyword || undefined, page, pageSize: 20 }) });
+    const query = useQuery({
+        queryKey: ["admin-community-works", status, categoryFilter, debouncedKeyword, page],
+        queryFn: ({ signal }) => getAdminCommunityWorks({ status, categoryId: categoryFilter, keyword: debouncedKeyword || undefined, page, pageSize: 20 }, { signal }),
+    });
     const categoryQuery = useQuery({ queryKey: ["admin-community-categories"], queryFn: getAdminCommunityCategories });
 
     useEffect(() => {
@@ -97,6 +100,7 @@ export function AdminCommunityWorksPage() {
             setSelected(null);
             setReviewNote("");
             await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
+            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "审核操作失败");
         } finally {
@@ -114,6 +118,7 @@ export function AdminCommunityWorksPage() {
             setBulkCategoryId(undefined);
             await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
             await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
+            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "更新作品分类失败");
         } finally {
@@ -128,6 +133,7 @@ export function AdminCommunityWorksPage() {
             const result = await reorderCommunityWork({ workId: work.id, categoryId: categoryFilter, direction });
             if (!result.moved) message.info("作品已在分类顺序边界");
             await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
+            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
             await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "调整作品顺序失败");
@@ -157,6 +163,7 @@ export function AdminCommunityWorksPage() {
             render: (_, work) => (
                 <Select
                     size="small"
+                    disabled={saving}
                     value={work.categoryId || undefined}
                     placeholder="未分类"
                     options={(categoryQuery.data?.categories || []).map((item) => ({ value: item.id, label: item.name, disabled: !item.enabled }))}
@@ -298,7 +305,6 @@ export function AdminCommunityWorksPage() {
                         pageSizeOptions={[20]}
                         onChange={(next) => {
                             setPage(next);
-                            setSelectedRowKeys([]);
                         }}
                     />
                 }
@@ -377,6 +383,7 @@ export function AdminCommunityWorksPage() {
                         setCategoryEditor(null);
                         await queryClient.invalidateQueries({ queryKey: ["admin-community-categories"] });
                         await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
+            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
                     } catch (error) {
                         message.error(error instanceof Error ? error.message : "保存作品分类失败");
                     } finally {

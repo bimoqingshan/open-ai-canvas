@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"time"
 
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/canvas"
@@ -76,21 +77,41 @@ func (h canvasHost) WithStorageLock(userID string, fn func() error) error {
 	return fn()
 }
 
-func (h canvasHost) CanvasQuotaCheck(userID string) (func(*repository.Repository, bool, int64) error, error) {
+func (h canvasHost) CanvasQuotaCheck(userID string) (func(*repository.Repository, bool, int64) error, func(countDelta, bytesDelta int64), error) {
 	if h.svc == nil {
-		return func(*repository.Repository, bool, int64) error { return nil }, nil
+		return func(*repository.Repository, bool, int64) error { return nil }, func(int64, int64) {}, nil
 	}
 	policy, err := h.svc.RuntimePolicy()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(repo *repository.Repository, creating bool, deltaBytes int64) error {
-		usage, err := h.svc.cachedStructuredStorageUsageTx(repo, userID, deltaBytes, policy.Resource)
+	var scannedUsage repository.UserStorageUsage
+	var scannedAt time.Time
+	var wasCacheMiss bool
+	check := func(repo *repository.Repository, creating bool, deltaBytes int64) error {
+		usage, cacheHit, err := h.svc.cachedStructuredStorageUsageTxWithMeta(repo, userID, deltaBytes, policy.Resource)
 		if err != nil {
 			return err
 		}
+		if !cacheHit {
+			scannedUsage = usage
+			scannedAt = time.Now()
+			wasCacheMiss = true
+		} else {
+			wasCacheMiss = false
+		}
 		return validateStructuredStorageQuotaWithPolicy(usage, "canvas", creating, deltaBytes, policy.Resource)
-	}, nil
+	}
+	onCommitted := func(countDelta, bytesDelta int64) {
+		if wasCacheMiss {
+			scannedUsage.CanvasCount = max(scannedUsage.CanvasCount+countDelta, int64(0))
+			scannedUsage.CanvasBytes = max(scannedUsage.CanvasBytes+bytesDelta, int64(0))
+			h.svc.storageUsageCache.setStructured(userID, scannedUsage, scannedAt)
+			return
+		}
+		h.svc.storageUsageCache.bumpStructured(userID, "canvas", countDelta, bytesDelta)
+	}
+	return check, onCommitted, nil
 }
 
 func (h canvasHost) StructuredQuota(userID, kind string, creating bool, deltaBytes int64) error {

@@ -51,10 +51,11 @@ function processAlive(pid) {
 }
 
 export class RunDirectories {
-  constructor({ root = process.env.YINGCE_AGENT_TEMP_DIR || join(tmpdir(), "yingce-agent-runs"), orphanTTL = 24 * 60 * 60 * 1000, onError = console.error } = {}) {
+  constructor({ root = process.env.YINGCE_AGENT_TEMP_DIR || join(tmpdir(), "yingce-agent-runs"), orphanTTL = 24 * 60 * 60 * 1000, onError = console.error, removeDir = forceRemoveDir } = {}) {
     this.root = root;
     this.orphanTTL = orphanTTL;
     this.onError = onError;
+    this.removeDir = removeDir;
     this.instanceId = randomUUID();
     this.active = new Set();
     this.sweeping = null;
@@ -95,8 +96,13 @@ export class RunDirectories {
         await rename(join(path, `${markerName}.tmp`), join(path, markerName));
       },
       cleanup: async () => {
-        await forceRemoveDir(path);
-        this.active.delete(path);
+        try {
+          await this.removeDir(path);
+        } catch (error) {
+          this.onError("Agent run directory cleanup failed", error);
+        } finally {
+          this.active.delete(path);
+        }
       },
     };
   }

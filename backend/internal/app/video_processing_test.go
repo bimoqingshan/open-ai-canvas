@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"testing"
 
 	"yingce/backend/internal/model"
@@ -108,5 +109,72 @@ func TestEnhanceOperationKeepsOwnPriceSelector(t *testing.T) {
 	ordinary := skuSelectorForIntent(ModelRequestIntent{Capability: "video", Operation: "reference_to_video", Inputs: map[string]int{"video": 1}})
 	if ordinary["operation"] != "video_to_video" {
 		t.Fatalf("ordinary video reference selector = %#v", ordinary)
+	}
+}
+
+func TestVideoProcessingIgnoresSpoofedClientDurationAndDimensions(t *testing.T) {
+	profile := DefaultModelCapabilityConfigForModel(VolcengineMediaKitEnhanceVideoProtocol, "enhance-alias")
+	s, db, channel, cm := createSystemChannelSelectionFixture(t, "video", model.ChannelInterfaceType(VolcengineMediaKitEnhanceVideoProtocol), profile, []model.ChannelModelPriceTier{
+		newSelectionPriceTier("enhance", `{"operation":"enhance","vquality":"1080p","fpsBand":"le30"}`, "1080p", "per_second"),
+	})
+	if err := db.AutoMigrate(&model.Resource{}); err != nil {
+		t.Fatal(err)
+	}
+	center, err := newPluginRuntime(s.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.pluginRuntime = center
+	if _, err := center.setEnabled("volcengine-mediakit", true); err != nil {
+		t.Fatal(err)
+	}
+	owner := testGroupUserID(s)
+	// 客户端上传时伪报为 1 秒、720p；后端实测为 45 秒、1080p。
+	if err := db.Create(&model.Resource{
+		ID: "spoofed-dur", UserID: owner, Status: "ready", MimeType: "video/mp4",
+		Width: 720, Height: 1280, DurationMs: 1000,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Resource{
+		ID: "spoofed-4k", UserID: owner, Status: "ready", MimeType: "video/mp4",
+		Width: 720, Height: 1280, DurationMs: 5000,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	prevProbe := probeStoredResourceMediaFn
+	probeStoredResourceMediaFn = func(_ *Service, _ context.Context, resource *model.Resource) (mediaProbeInfo, error) {
+		switch resource.ID {
+		case "spoofed-dur":
+			return mediaProbeInfo{Width: 1080, Height: 1920, DurationMs: 45_200}, nil
+		case "spoofed-4k":
+			return mediaProbeInfo{Width: 3840, Height: 2160, DurationMs: 5_000}, nil
+		default:
+			return mediaProbeInfo{}, nil
+		}
+	}
+	t.Cleanup(func() { probeStoredResourceMediaFn = prevProbe })
+
+	makeInput := func(resID string) map[string]any {
+		return map[string]any{
+			"mode":            "video",
+			"config":          map[string]any{"channelId": channel.ID, "model": cm.ModelKey, "videoSeconds": "1", "vquality": "1080p"},
+			"referenceVideos": []any{map[string]any{"storageKey": "resource:" + resID, "durationMs": 1000}},
+		}
+	}
+	input := makeInput("spoofed-dur")
+	if _, err := s.prepareVideoProcessingTask(owner, input); err != nil {
+		t.Fatalf("prepareVideoProcessingTask() error = %v", err)
+	}
+	config := input["config"].(map[string]any)
+	if config["videoSeconds"] != "46" {
+		t.Fatalf("videoSeconds = %v, want 46 from probed duration", config["videoSeconds"])
+	}
+	src := input["referenceVideos"].([]any)[0].(map[string]any)
+	if src["durationMs"] != int64(45_200) || src["width"] != 1080 || src["height"] != 1920 {
+		t.Fatalf("source metadata not overwritten by probe: %#v", src)
+	}
+	if _, err := s.prepareVideoProcessingTask(owner, makeInput("spoofed-4k")); err == nil {
+		t.Fatal("expected spoofed 4K source video to be rejected by probed dimensions")
 	}
 }

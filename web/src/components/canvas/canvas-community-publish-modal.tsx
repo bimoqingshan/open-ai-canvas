@@ -79,6 +79,15 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
     const uploadControllersRef = useRef<{ video: AbortController | null; image: AbortController | null }>({ video: null, image: null });
     const uploadSeqRef = useRef({ video: 0, image: 0 });
     const prevOpenRef = useRef(false);
+    const submittingRef = useRef(false);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     const abortAllUploads = () => {
         uploadControllersRef.current.video?.abort();
@@ -118,26 +127,26 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
 
     useEffect(() => {
         if (!open) return;
-        let cancelled = false;
-        getCommunityWorkOptions()
+        const controller = new AbortController();
+        getCommunityWorkOptions({ signal: controller.signal })
             .then((result) => {
-                if (!cancelled) setChallenges(result.challenges);
+                if (!controller.signal.aborted) setChallenges(result.challenges);
             })
             .catch((error) => {
-                if (!cancelled) message.error(error instanceof Error ? error.message : "读取创作者挑战赛失败");
+                if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : "读取创作者挑战赛失败");
             });
-        getMyCommunityWorks()
+        getMyCommunityWorks(controller.signal)
             .then((result) => {
-                if (!cancelled) setMyWorks(result.works);
+                if (!controller.signal.aborted) setMyWorks(result.works);
             })
             .catch((error) => {
-                if (!cancelled) {
+                if (!controller.signal.aborted) {
                     setMyWorks([]);
                     message.error(error instanceof Error ? error.message : "读取投稿状态失败");
                 }
             });
         return () => {
-            cancelled = true;
+            controller.abort();
         };
     }, [message, open]);
 
@@ -231,6 +240,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
     };
 
     const publish = async () => {
+        if (submittingRef.current) return;
         if (!boundProjectId) {
             message.warning("请选择要绑定的画布项目");
             return;
@@ -243,6 +253,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
             message.warning("请填写必填信息并同意发布协议");
             return;
         }
+        submittingRef.current = true;
         setSubmitError("");
         setSubmitting(true);
         let savingCanvas = true;
@@ -263,15 +274,18 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                 publicCanvas,
                 termsAccepted,
             });
+            if (!mountedRef.current) return;
             setMyWorks((current) => [{ ...result.work, canvasProjectId: boundProjectId }, ...(current || []).filter((work) => work.id !== result.work.id)]);
             void queryClient.invalidateQueries({ queryKey: myCommunityWorksKey(userId) });
             message.success("作品已提交，审核通过后将在社区展示");
             onClose();
         } catch (error) {
+            if (!mountedRef.current) return;
             const reason = error instanceof Error ? error.message : "请稍后重试";
             setSubmitError(savingCanvas ? `画布保存失败，作品尚未提交。${reason}` : `提交作品失败。${reason}`);
         } finally {
-            setSubmitting(false);
+            submittingRef.current = false;
+            if (mountedRef.current) setSubmitting(false);
         }
     };
 
@@ -280,7 +294,19 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
 
     return (
         <>
-            <AppModal rootClassName="canvas-community-publish-modal" open={open} centered width="min(900px, calc(100vw - 24px))" title="发布社区作品" onCancel={onClose} footer={null}>
+            <AppModal
+                rootClassName="canvas-community-publish-modal"
+                open={open}
+                centered
+                width="min(900px, calc(100vw - 24px))"
+                title="发布社区作品"
+                closable={!submitting}
+                maskClosable={!submitting}
+                onCancel={() => {
+                    if (!submitting) onClose();
+                }}
+                footer={null}
+            >
                 {existingSubmission === undefined ? (
                     <div className="community-publish-status" role="status">
                         <LoaderCircle className="animate-spin" aria-hidden="true" />
@@ -433,7 +459,9 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                                     </div>
                                 )}
                                 <div className="community-publish-actions">
-                                    <Button onClick={onClose}>取消</Button>
+                                    <Button disabled={submitting} onClick={onClose}>
+                                        取消
+                                    </Button>
                                     <Button type="primary" icon={<Upload className="size-4" />} loading={submitting} disabled={!termsAccepted || !video.resource || !cover.resource} onClick={() => void publish()}>
                                         发布并提交审核
                                     </Button>

@@ -17,7 +17,7 @@ type Host interface {
 	PrepareResourceDelivery(userID string, resource *model.Resource, options assets.AccessOptions, rangeHeader string) (*assets.ResourceDelivery, error)
 	WithStorageLock(userID string, fn func() error) error
 	StructuredQuota(userID, kind string, creating bool, deltaBytes int64) error
-	CanvasQuotaCheck(userID string) (func(*repository.Repository, bool, int64) error, error)
+	CanvasQuotaCheck(userID string) (func(*repository.Repository, bool, int64) error, func(countDelta, bytesDelta int64), error)
 	StructuredReplacementQuota(userID, kind string, count int, bytes int64) error
 	RecordStructuredStorageMutation(userID, kind string, countDelta, bytesDelta int64)
 	InvalidateStorageUsage(userID string)
@@ -42,8 +42,8 @@ func (nopHost) WithStorageLock(_ string, fn func() error) error {
 	}
 	return fn()
 }
-func (nopHost) CanvasQuotaCheck(string) (func(*repository.Repository, bool, int64) error, error) {
-	return func(*repository.Repository, bool, int64) error { return nil }, nil
+func (nopHost) CanvasQuotaCheck(string) (func(*repository.Repository, bool, int64) error, func(int64, int64), error) {
+	return func(*repository.Repository, bool, int64) error { return nil }, func(int64, int64) {}, nil
 }
 func (nopHost) StructuredQuota(string, string, bool, int64) error            { return nil }
 func (nopHost) StructuredReplacementQuota(string, string, int, int64) error  { return nil }

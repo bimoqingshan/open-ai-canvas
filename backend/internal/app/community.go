@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -211,7 +212,11 @@ func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmis
 		return nil, err
 	}
 	video, err := s.repo.ResourceForUser(actor.ID, strings.TrimSpace(req.VideoResourceID))
-	if err != nil || video.Status != model.ResourceStatusReady || video.Kind != "video" || video.DurationMs < 30_000 {
+	if err != nil || video.Status != model.ResourceStatusReady || video.Kind != "video" {
+		return nil, BadAuthRequest("请上传已完成且时长不少于 30 秒的视频")
+	}
+	measuredVideo, probeErr := s.probeStoredResourceMedia(context.Background(), video)
+	if probeErr != nil || measuredVideo.DurationMs < 30_000 {
 		return nil, BadAuthRequest("请上传已完成且时长不少于 30 秒的视频")
 	}
 	cover, err := s.repo.ResourceForUser(actor.ID, strings.TrimSpace(req.CoverResourceID))
@@ -447,11 +452,7 @@ func (s *Service) SaveCommunityCategory(actor *model.User, req CommunityCategory
 		category.CreatedAt = time.Now().UTC()
 	}
 	category.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveCommunityCategory(category); err != nil {
-		return nil, err
-	}
-	// 分类改名后同步冗余标题，公开接口不需要额外 join。
-	if err := s.repo.UpdateCommunityCategoryTitle(category.ID, category.Name); err != nil {
+	if err := s.repo.SaveCommunityCategoryAndSyncTitle(category); err != nil {
 		return nil, err
 	}
 	view := communityCategoryView(*category)

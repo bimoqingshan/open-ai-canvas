@@ -250,6 +250,12 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-creative:directions:"+user.ID, 12, time.Minute) {
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-creative:directions:daily:"+user.ID, 60, 24*time.Hour) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.EcommerceCreativeDirectionsRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -258,7 +264,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		response, err := svc.RecommendEcommerceCreativeDirectionsContext(c.Request.Context(), user.ID, req)
 		if err != nil {
-			failService(c, err)
+			ecommerceAgentFailure(c, err)
 			return
 		}
 		ok(c, response)
@@ -269,6 +275,12 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-creative:style:"+user.ID, 12, time.Minute) {
+			return
+		}
+		if !enforceServiceRateLimit(c, svc, "ecommerce-creative:style:daily:"+user.ID, 60, 24*time.Hour) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 		var req service.EcommerceStyleChoice
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -277,7 +289,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		selection, err := svc.SelectEcommerceCreativeStyle(c.Request.Context(), user.ID, c.Param("id"), req)
 		if err != nil {
-			failService(c, err)
+			ecommerceAgentFailure(c, err)
 			return
 		}
 		ok(c, selection)

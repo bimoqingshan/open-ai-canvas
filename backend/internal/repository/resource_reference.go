@@ -548,23 +548,64 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 		return snapshot, err
 	}
 	if team && len(excludingAssetIDs) != 0 {
-		var snapshots []model.CanvasSnapshot
-		if err := r.db.Select("id, title, payload_json").Where("user_id = ? AND payload_json LIKE ?", userID, `%"assetId"%`).Find(&snapshots).Error; err != nil {
+		seenSnapshots := make(map[string]struct{})
+		if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+			var snapshots []model.CanvasSnapshot
+			query := r.db.Select("id", "title", "payload_json").Where("user_id = ?", userID)
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"payload_json"}, chunk)
+				query = query.Where(cond, args...)
+			}
+			if err := query.Find(&snapshots).Error; err != nil {
+				return err
+			}
+			for _, row := range snapshots {
+				if _, dup := seenSnapshots[row.ID]; dup {
+					continue
+				}
+				seenSnapshots[row.ID] = struct{}{}
+				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "画布历史", ID: row.ID, Title: row.Title, PrimaryJSON: row.PayloadJSON})
+			}
+			return nil
+		}); err != nil {
 			return snapshot, err
 		}
-		for _, row := range snapshots {
-			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "画布历史", ID: row.ID, Title: row.Title, PrimaryJSON: row.PayloadJSON})
-		}
-		var messages []ResourceReferenceDocument
-		err := r.db.Table("creation_conversation_messages AS m").Select("m.conversation_id AS id, c.title, m.payload_json AS primary_json").
-			Joins("JOIN creation_conversations AS c ON c.user_id = m.user_id AND c.id = m.conversation_id").
-			Where("m.user_id = ? AND c.deleted = ? AND m.deleted = ? AND m.payload_json LIKE ?", userID, false, false, `%"assetId"%`).Scan(&messages).Error
-		if err != nil {
+
+		seenMessages := make(map[string]struct{})
+		if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+			msgQuery := r.db.Table("creation_conversation_messages AS m").
+				Select("m.id, m.conversation_id AS conv_id, c.title, m.payload_json AS primary_json").
+				Joins("JOIN creation_conversations AS c ON c.user_id = m.user_id AND c.id = m.conversation_id").
+				Where("m.user_id = ? AND c.deleted = ? AND m.deleted = ?", userID, false, false)
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"m.payload_json"}, chunk)
+				msgQuery = msgQuery.Where(cond, args...)
+			}
+			type convMessageRow struct {
+				ID          string
+				ConvID      string
+				Title       string
+				PrimaryJSON string
+			}
+			var rows []convMessageRow
+			if err := msgQuery.Scan(&rows).Error; err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if _, dup := seenMessages[row.ID]; dup {
+					continue
+				}
+				seenMessages[row.ID] = struct{}{}
+				snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{
+					Kind:        "创作对话",
+					ID:          row.ConvID,
+					Title:       row.Title,
+					PrimaryJSON: row.PrimaryJSON,
+				})
+			}
+			return nil
+		}); err != nil {
 			return snapshot, err
-		}
-		for _, message := range messages {
-			message.Kind = "创作对话"
-			snapshot.Documents = append(snapshot.Documents, message)
 		}
 	}
 

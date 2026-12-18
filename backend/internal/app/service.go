@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"yingce/backend/internal/auth"
+	agentruntime "yingce/backend/internal/agent/runtime"
 	"yingce/backend/internal/canvas"
 	"yingce/backend/internal/inspirations"
 	"yingce/backend/internal/kernel"
@@ -139,6 +140,15 @@ type Service struct {
 	academyConfigMu            sync.RWMutex
 	academyConfigCache         *AcademyConfig
 	academyConfigCachedAt      time.Time
+	homeCarouselMu             sync.RWMutex
+	homeCarouselCache          *HomeCarouselConfig
+	homeCarouselCachedAt       time.Time
+	learningSquareMu           sync.RWMutex
+	learningSquareCache        *LearningSquareConfig
+	learningSquareCachedAt     time.Time
+	navigationMenuMu           sync.RWMutex
+	navigationMenuCache        []model.NavigationMenuItem
+	navigationMenuCachedAt     time.Time
 	adminStorageStatsMu        sync.Mutex
 	adminStorageStatsCache     *AdminStorageStats
 	adminStorageStatsAt        time.Time
@@ -341,7 +351,11 @@ func (s *Service) BeginDrain() { s.backgroundWorkers().BeginDrain() }
 
 func (s *Service) DrainSignal() <-chan struct{} { return s.backgroundWorkers().DrainSignal() }
 
-func (s *Service) StopWorker(ctx context.Context) error { return s.backgroundWorkers().Stop(ctx) }
+func (s *Service) StopWorker(ctx context.Context) error {
+	err := s.backgroundWorkers().Stop(ctx)
+	agentruntime.StopRunDirectorySweepers()
+	return err
+}
 
 func (s *Service) IsDraining() bool { return s.backgroundWorkers().IsDraining() }
 

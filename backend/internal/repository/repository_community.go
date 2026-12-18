@@ -268,6 +268,17 @@ func (r *Repository) SaveCommunityCategory(category *model.CommunityCategory) er
 	return r.db.Save(category).Error
 }
 
+func (r *Repository) SaveCommunityCategoryAndSyncTitle(category *model.CommunityCategory) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(category).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.CommunityWork{}).
+			Where("category_id = ? AND category_title <> ?", category.ID, category.Name).
+			Update("category_title", category.Name).Error
+	})
+}
+
 func (r *Repository) AssignCommunityWorksCategory(workIDs []string, category *model.CommunityCategory) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if len(workIDs) == 0 {

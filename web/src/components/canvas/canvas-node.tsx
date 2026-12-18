@@ -37,6 +37,7 @@ import { CanvasImageLayerControls } from "./canvas-image-layer-controls";
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { canvasConnectionTilt } from "@/lib/canvas/canvas-connection-tilt";
+import { effectiveCanvasImageDpr, isMobileCanvasEnvironment } from "@/lib/canvas/canvas-device-profile";
 import { CANVAS_SCREEN_CONTROL_SCALE, registerCanvasScreenControl } from "@/lib/canvas/canvas-live-viewport";
 import { storyboardMinNodeHeight } from "@/lib/canvas/canvas-storyboard-layout";
 import { currentMediaVersion, hasMediaVersionHistory } from "@/lib/canvas/canvas-media-versions";
@@ -245,7 +246,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         if (next !== data.title) onTitleChange?.(data.id, next);
     };
 
-    const connectionTilt = isConnectionTarget && !disableMediaEffects && !dragOffset ? canvasConnectionTilt(data, connectionApproach) : undefined;
+    const connectionTilt = isConnectionTarget && !disableMediaEffects && !dragOffset && !isMobileCanvasEnvironment() ? canvasConnectionTilt(data, connectionApproach) : undefined;
     useCanvasConnectionTilt(nodeRef, shellRef, connectionTilt);
     // 只在挂载时读一次：Agent 刚建的节点带着错开的延迟入场，之后的重渲染不再重放。
     const [entranceDelay] = useState(() => agentNodeEntranceDelay(data.id));
@@ -518,10 +519,10 @@ function areCanvasNodeScalesEquivalent(previous: CanvasNodeProps, next: CanvasNo
     if (previous.isSelected || next.isSelected) return false;
     if (previous.scale < NODE_EXTERNAL_HEADER_MIN_SCALE !== next.scale < NODE_EXTERNAL_HEADER_MIN_SCALE) return false;
     if (next.data.type === CanvasNodeType.Image) {
-        const dpr = globalThis.devicePixelRatio || 1;
+        const dpr = effectiveCanvasImageDpr();
         if (canvasImagePreviewVariant(next.data, previous.scale, dpr) !== canvasImagePreviewVariant(next.data, next.scale, dpr)) return false;
     } else if (next.data.type === CanvasNodeType.Video) {
-        const dpr = globalThis.devicePixelRatio || 1;
+        const dpr = effectiveCanvasImageDpr();
         if (canvasMediaPreviewVariant(next.data, previous.scale, dpr) !== canvasMediaPreviewVariant(next.data, next.scale, dpr)) return false;
     }
     if (next.renderLOD === "preview" && Math.round(previous.scale * 10) !== Math.round(next.scale * 10)) return false;

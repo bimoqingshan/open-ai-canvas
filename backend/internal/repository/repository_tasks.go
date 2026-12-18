@@ -538,6 +538,44 @@ func (r *Repository) TasksForUserByIDs(userID string, taskIDs []string) (map[str
 	return result, nil
 }
 
+// TasksForUserDramaDetailByIDs 批量读取短剧任务详情所需字段，避免 N+1 查询及读取无关的 text_draft / media_recovery_json 大字段。
+func (r *Repository) TasksForUserDramaDetailByIDs(userID string, taskIDs []string) (map[string]*model.Task, error) {
+	result := make(map[string]*model.Task, len(taskIDs))
+	if strings.TrimSpace(userID) == "" || len(taskIDs) == 0 {
+		return result, nil
+	}
+	unique := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+	for start := 0; start < len(unique); start += 200 {
+		end := min(start+200, len(unique))
+		var rows []model.Task
+		if err := r.db.Select("id", "user_id", "logical_model_id", "type", "status", "stage", "operation", "model", "prompt", "input_json", "result_json", "error", "media_stage", "started_at", "completed_at", "created_at").
+			Where("user_id = ? AND id IN ?", userID, unique[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for index := range rows {
+			row := rows[index]
+			result[row.ID] = &row
+		}
+	}
+	return result, nil
+}
+
 func (r *Repository) Tasks(userID string, limit int, projectID string, activeOnly bool) ([]model.Task, error) {
 	return r.TasksWithWorkbenchKind(userID, limit, projectID, activeOnly, "")
 }

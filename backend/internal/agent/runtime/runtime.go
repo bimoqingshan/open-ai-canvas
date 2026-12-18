@@ -291,6 +291,10 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 		Token: token,
 		Close: func() {
 			closeOnce.Do(func() {
+				handlersMu.Lock()
+				bridgeClosing = true
+				handlersMu.Unlock()
+
 				bridgeCancel()
 				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), bridgeCloseGrace)
 				err := server.Shutdown(shutdownCtx)
@@ -298,9 +302,6 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 				if err != nil {
 					_ = server.Close()
 				}
-				handlersMu.Lock()
-				bridgeClosing = true
-				handlersMu.Unlock()
 
 				handlersDone := make(chan struct{})
 				go func() {
