@@ -48,6 +48,7 @@ export const DEFAULT_API_TIMEOUT_MS = 60_000;
 export const apiClient = axios.create({ baseURL: apiBaseURL, withCredentials: true, timeout: DEFAULT_API_TIMEOUT_MS });
 
 let unauthorizedRevalidatePromise: Promise<void> | undefined;
+let unauthorizedRevalidateVersion: number | undefined;
 let explicitLogoutInProgress = false;
 
 export function setExplicitLogoutInProgress(active: boolean) {
@@ -62,8 +63,11 @@ function shouldRevalidateSessionOn401(url?: string, mode?: "public") {
 }
 
 function scheduleUnauthorizedSessionRevalidate(snapshot: ReturnType<typeof captureUserSession>) {
-    if (!snapshot.userId || snapshot.userId === GUEST_SCOPE || explicitLogoutInProgress || unauthorizedRevalidatePromise) return;
-    unauthorizedRevalidatePromise = (async () => {
+    if (!snapshot.userId || snapshot.userId === GUEST_SCOPE || explicitLogoutInProgress) return;
+    if (unauthorizedRevalidatePromise && unauthorizedRevalidateVersion === snapshot.version) return;
+    unauthorizedRevalidateVersion = snapshot.version;
+    let promise!: Promise<void>;
+    promise = (async () => {
         try {
             const response = await apiClient.get<BackendEnvelope<Record<string, unknown>>>("/auth/session", {
                 timeout: 10_000,
@@ -96,9 +100,13 @@ function scheduleUnauthorizedSessionRevalidate(snapshot: ReturnType<typeof captu
                 }
             }
         } finally {
-            unauthorizedRevalidatePromise = undefined;
+            if (unauthorizedRevalidatePromise === promise) {
+                unauthorizedRevalidatePromise = undefined;
+                unauthorizedRevalidateVersion = undefined;
+            }
         }
     })();
+    unauthorizedRevalidatePromise = promise;
 }
 
 /**

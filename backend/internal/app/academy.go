@@ -147,8 +147,44 @@ func academySeedCourses(seeds []academyCourseSeed) []AcademyCourse {
 	return courses
 }
 
+const (
+	academyConfigCacheTTL = 30 * time.Second
+)
+
+func (s *Service) invalidateAcademyConfigCache() {
+	if s == nil {
+		return
+	}
+	s.academyConfigMu.Lock()
+	s.academyConfigCache = nil
+	s.academyConfigCachedAt = time.Time{}
+	s.academyConfigMu.Unlock()
+}
+
+func (s *Service) academyConfigCached() (AcademyConfig, error) {
+	now := time.Now()
+	s.academyConfigMu.RLock()
+	if s.academyConfigCache != nil && now.Sub(s.academyConfigCachedAt) < academyConfigCacheTTL {
+		cached := *s.academyConfigCache
+		s.academyConfigMu.RUnlock()
+		return cached, nil
+	}
+	s.academyConfigMu.RUnlock()
+
+	value, err := s.academyConfigReadOnly()
+	if err != nil {
+		return AcademyConfig{}, err
+	}
+	s.academyConfigMu.Lock()
+	copyVal := value
+	s.academyConfigCache = &copyVal
+	s.academyConfigCachedAt = time.Now()
+	s.academyConfigMu.Unlock()
+	return value, nil
+}
+
 func (s *Service) PublicAcademyConfig() (*AcademyConfig, error) {
-	value, err := s.academyConfig()
+	value, err := s.academyConfigCached()
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +212,7 @@ func (s *Service) PublicAcademyConfig() (*AcademyConfig, error) {
 }
 
 func (s *Service) PublicAcademyCourse(courseID string) (*AcademyCourse, string, error) {
-	value, err := s.academyConfig()
+	value, err := s.academyConfigCached()
 	if err != nil {
 		return nil, "", err
 	}
@@ -235,6 +271,7 @@ func (s *Service) UpdateAcademyConfig(actor *model.User, value AcademyConfig) (*
 	if err := s.repo.SaveAcademySetting(setting); err != nil {
 		return nil, err
 	}
+	s.invalidateAcademyConfigCache()
 	if err := s.appendAdminAudit(actor, "linghua.academy.update", "linghua_academy_setting", setting.ID, "更新学习广场内容", map[string]any{
 		"before": academyAuditSummary(before),
 		"after":  academyAuditSummary(value),
@@ -245,6 +282,17 @@ func (s *Service) UpdateAcademyConfig(actor *model.User, value AcademyConfig) (*
 }
 
 func (s *Service) academyConfig() (AcademyConfig, error) {
+	value, err := s.academyConfigReadOnly()
+	if err != nil {
+		return AcademyConfig{}, err
+	}
+	if err := validateAcademyConfig(value); err != nil {
+		return AcademyConfig{}, err
+	}
+	return value, nil
+}
+
+func (s *Service) academyConfigReadOnly() (AcademyConfig, error) {
 	setting, err := s.repo.AcademySetting()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return defaultAcademyConfig(), nil
@@ -259,11 +307,7 @@ func (s *Service) academyConfig() (AcademyConfig, error) {
 	if err := json.Unmarshal([]byte(setting.ConfigJSON), &value); err != nil {
 		return AcademyConfig{}, fmt.Errorf("学院配置格式无效: %w", err)
 	}
-	value = normalizeAcademyConfig(value)
-	if err := validateAcademyConfig(value); err != nil {
-		return AcademyConfig{}, err
-	}
-	return value, nil
+	return normalizeAcademyConfig(value), nil
 }
 
 func normalizeAcademyConfig(value AcademyConfig) AcademyConfig {

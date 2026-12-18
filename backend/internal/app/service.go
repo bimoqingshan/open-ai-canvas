@@ -133,6 +133,12 @@ type Service struct {
 	modelAvailabilityRefreshMu sync.Mutex
 	modelAvailabilityCache     map[publicModelAvailabilityKey]*PublicModelAvailability
 	modelAvailabilityAt        time.Time
+	academyConfigMu            sync.RWMutex
+	academyConfigCache         *AcademyConfig
+	academyConfigCachedAt      time.Time
+	adminStorageStatsMu        sync.Mutex
+	adminStorageStatsCache     *AdminStorageStats
+	adminStorageStatsAt        time.Time
 	adminModelHealthMu         sync.RWMutex
 	adminModelHealthRefreshMu  sync.Mutex
 	adminModelHealthCache      *AdminChannelModelHealthReport
@@ -243,6 +249,7 @@ func (s *Service) StartWorker() {
 	s.startConsumptionReportWorker()
 	s.startFeishuFeedbackWorker()
 	s.startDatabaseBackupWorker()
+	s.startAgentMemoryCompactScheduler()
 	s.runWorkerTask(s.syncAgentSessionLimit)
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(3 * time.Second)

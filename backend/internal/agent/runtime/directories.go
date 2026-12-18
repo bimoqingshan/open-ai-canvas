@@ -19,6 +19,8 @@ const runDirectoryMarker = ".yingce-run.json"
 
 var runDirectoryName = regexp.MustCompile(`^run-[A-Za-z0-9]+$`)
 var activeRunDirectories sync.Map
+var startedRunSweeps sync.Map
+var runSweepMu sync.Mutex
 var runtimeInstanceID = newRuntimeInstanceID()
 
 func newRuntimeInstanceID() string {
@@ -40,7 +42,30 @@ type runDirectoryOwner struct {
 type runDirectory struct {
 	path  string
 	owner runDirectoryOwner
-	stop  chan struct{}
+}
+
+func ensureRunDirectorySweeper(root string) {
+	if _, loaded := startedRunSweeps.LoadOrStore(root, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		trySweepRunDirectories(root, time.Now())
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for now := range ticker.C {
+			trySweepRunDirectories(root, now)
+		}
+	}()
+}
+
+func trySweepRunDirectories(root string, now time.Time) {
+	if !runSweepMu.TryLock() {
+		return
+	}
+	defer runSweepMu.Unlock()
+	if err := sweepRunDirectoriesLocked(root, now); err != nil {
+		slog.Warn("Agent orphan cleanup failed", "error", err)
+	}
 }
 
 func createRunDirectory() (*runDirectory, error) {
@@ -65,34 +90,18 @@ func createRunDirectory() (*runDirectory, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := sweepRunDirectories(root, time.Now()); err != nil {
-		slog.Warn("Agent orphan cleanup failed", "error", err)
-	}
+	ensureRunDirectorySweeper(root)
 	path, err := os.MkdirTemp(root, "run-")
 	if err != nil {
 		return nil, err
 	}
 	activeRunDirectories.Store(path, struct{}{})
-	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, InstanceID: runtimeInstanceID, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}, stop: make(chan struct{})}
+	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, InstanceID: runtimeInstanceID, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}}
 	if err := directory.writeOwner(); err != nil {
 		activeRunDirectories.Delete(path)
 		_ = os.RemoveAll(path)
 		return nil, err
 	}
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case now := <-ticker.C:
-				if err := sweepRunDirectories(root, now); err != nil {
-					slog.Warn("Agent orphan cleanup failed", "error", err)
-				}
-			case <-directory.stop:
-				return
-			}
-		}
-	}()
 	return directory, nil
 }
 
@@ -120,7 +129,6 @@ func (d *runDirectory) childStarted(pid int) error {
 }
 
 func (d *runDirectory) cleanup() {
-	close(d.stop)
 	activeRunDirectories.Delete(d.path)
 	if err := os.RemoveAll(d.path); err != nil {
 		slog.Error("Agent run directory cleanup failed", "error", err)
@@ -128,6 +136,12 @@ func (d *runDirectory) cleanup() {
 }
 
 func sweepRunDirectories(root string, now time.Time) error {
+	runSweepMu.Lock()
+	defer runSweepMu.Unlock()
+	return sweepRunDirectoriesLocked(root, now)
+}
+
+func sweepRunDirectoriesLocked(root string, now time.Time) error {
 	// macOS 的 /var 等祖先可能是别名；活跃登记与扫描必须使用同一规范路径。
 	canonicalRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {

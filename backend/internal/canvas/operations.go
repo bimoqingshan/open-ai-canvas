@@ -181,9 +181,22 @@ func diffCanvasObject(before, after map[string]any, prefix string) (map[string]j
 	return patch, previous
 }
 
-func setCanvasPath(target map[string]any, path string, raw json.RawMessage) error {
+func validCanvasPathParts(path string) ([]string, bool) {
 	parts := strings.Split(path, ".")
-	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+	if len(parts) == 0 {
+		return nil, false
+	}
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			return nil, false
+		}
+	}
+	return parts, true
+}
+
+func setCanvasPath(target map[string]any, path string, raw json.RawMessage) error {
+	parts, valid := validCanvasPathParts(path)
+	if !valid {
 		return errors.New("节点字段路径无效")
 	}
 	current := target
@@ -208,6 +221,23 @@ func setCanvasPath(target map[string]any, path string, raw json.RawMessage) erro
 	return nil
 }
 
+func canvasPatchPathCoveredByBefore(before map[string]json.RawMessage, path string) bool {
+	if _, bookkeeping := canvasNodeBookkeepingFields[path]; bookkeeping {
+		return true
+	}
+	if _, ok := before[path]; ok {
+		return true
+	}
+	for idx := len(path) - 1; idx > 0; idx-- {
+		if path[idx] == '.' {
+			if _, ok := before[path[:idx]]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // canvasNodeBookkeepingFields 是节点顶层的写入簿记字段，补丁按后写覆盖，不参与冲突基线校验。
 var canvasNodeBookkeepingFields = map[string]struct{}{"updatedAt": {}}
 
@@ -220,8 +250,8 @@ func canvasObjectMissing(id string) error {
 }
 
 func canvasPathValue(target map[string]any, path string) (any, bool) {
-	parts := strings.Split(path, ".")
-	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+	parts, valid := validCanvasPathParts(path)
+	if !valid {
 		return nil, false
 	}
 	var current any = target
@@ -407,6 +437,9 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			for key := range op.Patch {
 				if key == "id" {
 					return fmt.Errorf("节点 ID 不可修改")
+				}
+				if !canvasPatchPathCoveredByBefore(op.Before, key) {
+					return fmt.Errorf("节点补丁字段 %q 缺少基线", key)
 				}
 				keys = append(keys, key)
 			}

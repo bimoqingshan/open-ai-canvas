@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -12,7 +13,8 @@ import (
 const (
 	dramaTailConcurrency = 4
 	// dramaTailLeaseTTL 覆盖一次抽取的最长耗时：下载 3 分钟、ffmpeg 1 分钟、上传与写库。
-	dramaTailLeaseTTL = 8 * time.Minute
+	dramaTailLeaseTTL   = 8 * time.Minute
+	dramaTailFailureTTL = 10 * time.Minute
 	// dramaTailFailureLimit 是本进程暂存的失败结果上限；正常情况下下一轮调度就会取走。
 	dramaTailFailureLimit = 256
 )
@@ -55,13 +57,18 @@ func (s *Service) startDramaTail(resourceID string, work func() error) bool {
 		}
 		w.mu.Lock()
 		delete(w.running, resourceID)
-		if workErr != nil {
+		if workErr != nil && (s.coordinator == nil || !s.coordinator.HasRedis()) {
 			if len(w.failed) >= dramaTailFailureLimit {
 				w.failed = map[string]error{}
 			}
 			w.failed[resourceID] = workErr
 		}
 		w.mu.Unlock()
+		if workErr != nil && s.coordinator != nil && s.coordinator.HasRedis() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = s.coordinator.Redis().Set(ctx, "drama-tail-fail:"+resourceID, workErr.Error(), dramaTailFailureTTL).Err()
+			cancel()
+		}
 		// 别的实例正在抽同一段时不唤醒，避免调度与租约竞争空转；按常规轮询再看。
 		if done {
 			s.wakeDramaScheduler()
@@ -90,6 +97,14 @@ func (s *Service) acquireDramaTailLease(resourceID string) (func(), bool) {
 
 // takeDramaTailFailure 取出并清除该视频最近一次后台抽取的失败原因；没有失败时返回 nil。
 func (s *Service) takeDramaTailFailure(resourceID string) error {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		msg, err := s.coordinator.Redis().GetDel(ctx, "drama-tail-fail:"+resourceID).Result()
+		cancel()
+		if err == nil && msg != "" {
+			return errors.New(msg)
+		}
+	}
 	w := &s.dramaTails
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -8656,11 +8656,6 @@ html[data-theme-switching="true"] :where(.canvas-node-shell, .aceternity-comet-c
     transition: none;
 }
 
-.app-user-workspace .app-workspace-sidebar.is-collapsed {
-    width: var(--workspace-reference-collapsed) !important;
-    flex-basis: var(--workspace-reference-collapsed) !important;
-}
-
 .app-user-workspace .app-workspace-sidebar-scroll-area {
     padding: var(--space-4) var(--space-3) var(--space-3) !important;
     gap: var(--space-4) !important;

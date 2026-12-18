@@ -85,7 +85,7 @@ func (h canvasHost) CanvasQuotaCheck(userID string) (func(*repository.Repository
 		return nil, err
 	}
 	return func(repo *repository.Repository, creating bool, deltaBytes int64) error {
-		usage, err := h.svc.cachedStructuredStorageUsage(repo, userID, deltaBytes, policy.Resource)
+		usage, err := h.svc.cachedStructuredStorageUsageTx(repo, userID, deltaBytes, policy.Resource)
 		if err != nil {
 			return err
 		}
@@ -142,16 +142,18 @@ func (h canvasHost) DeleteUserAssetWithResources(userID, assetID string, purge b
 	if h.svc == nil {
 		return nil
 	}
+	err := h.svc.deleteUserAssetWithResources(userID, assetID, purge)
 	h.svc.storageUsageCache.invalidate(userID)
-	return h.svc.deleteUserAssetWithResources(userID, assetID, purge)
+	return err
 }
 
 func (h canvasHost) PurgeUserAssetsWithResources(userID string, assetIDs []string) error {
 	if h.svc == nil {
 		return nil
 	}
+	err := h.svc.deleteUserAssetsWithResources(userID, assetIDs, true)
 	h.svc.storageUsageCache.invalidate(userID)
-	return h.svc.deleteUserAssetsWithResources(userID, assetIDs, true)
+	return err
 }
 
 func (h canvasHost) RecordActivity(userID, event string, count int) {

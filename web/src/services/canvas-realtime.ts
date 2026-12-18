@@ -28,9 +28,12 @@ export function subscribeCanvasRealtime(canvasId: string, listener: (state: Canv
             if (clients.get(key) === entry) clients.delete(key);
         }
     });
+    let closed = false;
     return () => {
+        if (closed) return;
+        closed = true;
         unsubscribe();
-        if (--entry!.consumers === 0) {
+        if (--entry!.consumers <= 0) {
             entry!.client.close();
             if (clients.get(key) === entry) clients.delete(key);
         }

@@ -83,6 +83,11 @@ export default defineConfig({
                             entriesAware: true,
                         },
                         {
+                            name: "vendor-leafer",
+                            test: /node_modules[\\/]@?leafer[^\\/]*[\\/]/,
+                            priority: 16,
+                        },
+                        {
                             // 将重型管理台/编辑态 AntD 子包独立拆出：
                             // 1) 排除 locale（避免 antd/locale/zh_CN 把 heavy chunk 反向拖进首屏）；
                             // 2) 不含 form（Input/Select/Switch/Modal 等基础控件依赖 antd/es/form/context，留在 vendor-antd 可斩断 vendor-antd → vendor-antd-heavy 静态边）。
@@ -96,8 +101,6 @@ export default defineConfig({
                             name: "vendor-antd",
                             test: /node_modules[\\/](?:antd|@ant-design|@rc-component|rc-[^\\/]+|dayjs)[\\/]/,
                             priority: 10,
-                            entriesAware: true,
-                            entriesAwareMergeThreshold: 16 * 1024,
                         },
                     ],
                 },

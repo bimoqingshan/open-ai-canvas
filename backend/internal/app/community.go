@@ -184,7 +184,7 @@ func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmis
 	if teamID != "" {
 		return nil, BadAuthRequest("当前版本暂不支持发布团队画布")
 	}
-	if _, err := s.repo.CanvasProjectForUser(actor.ID, projectID); err != nil {
+	if _, err := s.repo.CanvasProjectMetadataForUser(actor.ID, projectID); err != nil {
 		return nil, NotFound("画布不存在或无权访问")
 	}
 	if !req.TermsAccepted {

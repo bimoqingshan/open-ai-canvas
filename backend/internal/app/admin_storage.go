@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -96,9 +97,17 @@ func (s *Service) AdminResourcePage(actor *model.User, query AdminResourceQuery)
 	return &AdminResourcePage{Items: items, Total: total, Page: page, Limit: limit}, nil
 }
 
+const adminStorageStatsCacheTTL = 30 * time.Second
+
 func (s *Service) AdminStorageStats(actor *model.User) (*AdminStorageStats, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
+	}
+	s.adminStorageStatsMu.Lock()
+	defer s.adminStorageStatsMu.Unlock()
+	if s.adminStorageStatsCache != nil && time.Since(s.adminStorageStatsAt) < adminStorageStatsCacheTTL {
+		cached := *s.adminStorageStatsCache
+		return &cached, nil
 	}
 	summary, err := s.repo.ResourceStorageSummary()
 	if err != nil {
@@ -116,7 +125,11 @@ func (s *Service) AdminStorageStats(actor *model.User) (*AdminStorageStats, erro
 	if err != nil {
 		return nil, err
 	}
-	return &AdminStorageStats{ResourceStorageSummary: summary, ByKind: byKind, ByProvider: byProvider, Offload: offload}, nil
+	stats := &AdminStorageStats{ResourceStorageSummary: summary, ByKind: byKind, ByProvider: byProvider, Offload: offload}
+	copyStats := *stats
+	s.adminStorageStatsCache = &copyStats
+	s.adminStorageStatsAt = time.Now()
+	return stats, nil
 }
 
 func (s *Service) OpenResourceRangeAsAdmin(actor *model.User, id string, rangeHeader string) (*ResourceStream, error) {
@@ -135,6 +148,10 @@ func (s *Service) OpenResourceRangeAsAdmin(actor *model.User, id string, rangeHe
 }
 
 func (s *Service) PrepareResourceDeliveryAsAdmin(actor *model.User, id string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.PrepareResourceDeliveryAsAdminContext(context.Background(), actor, id, options, rangeHeader)
+}
+
+func (s *Service) PrepareResourceDeliveryAsAdminContext(ctx context.Context, actor *model.User, id string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -150,7 +167,7 @@ func (s *Service) PrepareResourceDeliveryAsAdmin(actor *model.User, id string, o
 	if err != nil {
 		return nil, err
 	}
-	return s.prepareResourceDelivery(resource.UserID, resource, options, rangeHeader)
+	return s.prepareResourceDeliveryContext(ctx, resource.UserID, resource, options, rangeHeader)
 }
 
 func normalizeAdminResourceQuery(query AdminResourceQuery) (repository.AdminResourceFilter, int, int, error) {

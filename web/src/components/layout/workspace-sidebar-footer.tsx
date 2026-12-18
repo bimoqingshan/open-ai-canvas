@@ -1,7 +1,7 @@
-import { App, Popover } from "antd";
+import { Popover } from "antd";
 import { Switch } from "@/components/ui/base/switch";
 import { ChevronRight, LogIn, LogOut, Moon, ShieldCheck, Sun } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { AuthLoginLink } from "@/components/auth/auth-login-link";
@@ -10,10 +10,9 @@ import { IdentityProviderBadge } from "@/components/layout/identity-provider-bad
 import { UserAvatar } from "@/components/layout/user-avatar";
 import { UserGroupBadge } from "@/components/layout/user-group-badge";
 import { SystemAnnouncementCenter } from "@/components/layout/system-announcement-center";
-import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { useWalletBalance } from "@/hooks/use-wallet-balance";
+import { useWorkspaceLogout } from "@/hooks/use-workspace-logout";
 import { cn } from "@/lib/utils";
-import { logout } from "@/services/api/auth";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore, type LocalUser } from "@/stores/use-user-store";
 import { useTranslation } from "react-i18next";
@@ -32,24 +31,19 @@ export function WorkspaceSidebarFooter({ expandedClassName, collapsedClassName, 
     const user = useUserStore((state) => state.user);
     const hydrated = useUserStore((state) => state.hydrated);
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
-    const { showLoginAfterSignOut } = useAuthEntry();
-    const { message } = App.useApp();
+    const { handleLogout, loggingOut } = useWorkspaceLogout();
     const [menuOpen, setMenuOpen] = useState(false);
     const { t } = useTranslation();
     const { availableMicrocredits } = useWalletBalance(user?.id, creditsEnabled);
     const balance = availableMicrocredits === null ? "--" : (availableMicrocredits / 1_000_000).toLocaleString(currentLocale(), { maximumFractionDigits: 2 });
 
-    const handleLogout = async () => {
-        try {
-            await logout();
-            const { applyUserSession } = await import("@/lib/user-session");
-            await applyUserSession({ user: null });
-            setMenuOpen(false);
-            message.success(t("account.layout.footerMenu.loggedOut"));
-            showLoginAfterSignOut();
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : t("account.layout.footerMenu.logoutFailed"));
-        }
+    useEffect(() => {
+        setMenuOpen(false);
+    }, [user?.id]);
+
+    const onLogout = async () => {
+        await handleLogout();
+        setMenuOpen(false);
     };
 
     if (!hydrated) return <div className="h-24 animate-pulse rounded-md bg-foreground/[.035]" />;
@@ -105,7 +99,12 @@ export function WorkspaceSidebarFooter({ expandedClassName, collapsedClassName, 
                                 <span className="ml-2 flex-1 text-xs text-foreground/65">{t("shell.darkMode")}</span>
                                 <Switch size="sm" checked={theme === "dark"} onChange={(checked) => setTheme(checked ? "dark" : "light")} aria-label={t("shell.darkMode")} />
                             </div>
-                            <button type="button" className="flex h-9 w-full items-center gap-2 rounded px-2 text-xs text-foreground/55 hover:bg-surface-hover hover:text-foreground" onClick={() => void handleLogout()}>
+                            <button
+                                type="button"
+                                disabled={loggingOut}
+                                className="flex h-9 w-full items-center gap-2 rounded px-2 text-xs text-foreground/55 hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                                onClick={() => void onLogout()}
+                            >
                                 <LogOut className="size-3.5" />
                                 {t("shell.account.logout")}
                             </button>

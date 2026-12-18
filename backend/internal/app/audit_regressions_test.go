@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -174,5 +175,63 @@ func TestCancelledMediaBatchWithInFlightTasksSkipsCheckpoint(t *testing.T) {
 	}
 	if refreshed.Revision != 1 {
 		t.Fatalf("Revision incremented to %d; expected no redundant checkpoint writes", refreshed.Revision)
+	}
+}
+
+func TestDeleteAssetsAndResourcesProtectsLinghuaAndDiscoverInTx(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(
+		&model.Asset{},
+		&model.AssetVersion{},
+		&model.AssetRepresentation{},
+		&model.ShotAssetReference{},
+		&model.CharacterVoiceBinding{},
+		&model.ProjectAssetLink{},
+		&model.ProjectAssetCandidate{},
+		&model.Resource{},
+		&model.ResourceDeletionJob{},
+		&model.ArkPrivateAssetBinding{},
+		&model.CanvasSnapshotResource{},
+		&model.OfficialAssetRecommendation{},
+		&model.OfficialAsset{},
+		&model.DiscoverCanvas{},
+		&model.CommunityWork{},
+		&model.CreatorChallenge{},
+		&model.ApiCallLog{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.New(db)
+	if err := db.Create(&model.Resource{ID: "res-comm", UserID: "u1", Kind: "video", Status: model.ResourceStatusReady}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Resource{ID: "res-cov", UserID: "u1", Kind: "image", Status: model.ResourceStatusReady}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Asset{ID: "asset-comm", UserID: "u1", Kind: "video", Title: "w", PayloadJSON: `{"data":{"storageKey":"resource:res-comm"}}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CommunityWork{ID: "work-1", UserID: "u1", Title: "w", CategoryID: "short", VideoResourceID: "res-comm", CoverResourceID: "res-cov", Status: "pending"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	err := repo.DeleteAssetsAndResources("u1", []string{"asset-comm"}, []string{"res-comm"}, nil, true)
+	if err != repository.ErrLinghuaResourceReferenced {
+		t.Fatalf("DeleteAssetsAndResources err = %v, want ErrLinghuaResourceReferenced", err)
+	}
+}
+
+func TestCachedStructuredStorageUsageTxDoesNotPopulateSharedCache(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(&model.Asset{}, &model.CanvasProject{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db)}
+	policy := RuntimeResourcePolicy{AssetCount: 100, CanvasCount: 100, StructuredDataMB: 100}
+	if _, err := svc.cachedStructuredStorageUsageTx(svc.repo, "u-tx", 0, policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := svc.storageUsageCache.getStructured("u-tx", time.Now()); cached {
+		t.Fatal("cachedStructuredStorageUsageTx unexpectedly populated shared cache")
 	}
 }

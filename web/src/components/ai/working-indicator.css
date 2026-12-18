@@ -1,0 +1,22 @@
+@keyframes working-dots-wave {
+    0% {
+        opacity: 1;
+    }
+    32%,
+    100% {
+        opacity: var(--wd-min-opacity, 0.14);
+    }
+}
+
+.working-dot-animated {
+    animation-name: working-dots-wave;
+    animation-timing-function: ease-out;
+    animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .working-dot-animated {
+        animation: none;
+        opacity: var(--wd-min-opacity, 0.14);
+    }
+}

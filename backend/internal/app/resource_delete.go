@@ -115,7 +115,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		}
 	}
 	if len(ownedIDs) > 0 || team {
-		retained, retainedErr := s.repo.OfficialRecommendationResourceIDs()
+		retained, retainedErr := s.repo.OfficialRecommendationResourceIDs(ownedIDs...)
 		if retainedErr != nil {
 			return retainedErr
 		}
@@ -124,7 +124,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 				return BadAuthRequest("素材正在被官方素材库或待审核推荐引用，暂不能删除")
 			}
 		}
-		discoverRetained, discoverErr := s.repo.DiscoverProtectedResourceIDs()
+		discoverRetained, discoverErr := s.repo.DiscoverProtectedResourceIDs(ownedIDs...)
 		if discoverErr != nil {
 			return discoverErr
 		}
@@ -146,7 +146,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		var snapshotErr error
 		if deleteReferencedResources {
 			// 彻底删除只需要知道哪些资源仍被「其他素材」复用（这些资源要保留），不扫描任务和画布。
-			snapshot, snapshotErr = s.repo.OtherAssetResourceReferences(userID, assetIDs)
+			snapshot, snapshotErr = s.repo.OtherAssetResourceReferences(userID, assetIDs, ownedIDs...)
 			if snapshotErr == nil {
 				// 短剧表直接持有的媒体同样保留：素材记录只是它在素材库里的入口。
 				var dramaReferences []repository.ResourceDirectReference
@@ -271,6 +271,15 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	if err := s.repo.DeleteAssetsAndResources(userID, assetIDs, ownedIDs, deletionJobs, deleteReferencedResources); err != nil {
 		if errors.Is(err, repository.ErrOfficialResourceReferenced) {
 			return BadAuthRequest("素材正在被官方素材库或待审核推荐引用，暂不能删除")
+		}
+		if errors.Is(err, repository.ErrDiscoverResourceReferenced) {
+			return BadAuthRequest("素材正在被发现广场画布引用，暂不能删除")
+		}
+		if errors.Is(err, repository.ErrLinghuaResourceReferenced) {
+			return BadAuthRequest("素材正在被社区作品或活动海报引用，暂不能删除")
+		}
+		if errors.Is(err, repository.ErrAdminResourceStillReferenced) {
+			return BadAuthRequest("素材仍被上游调用日志引用，暂不能删除")
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return NotFound("素材不存在或无权删除")

@@ -267,8 +267,18 @@ export async function createAgentServer(options = {}) {
         },
         stdio: ["pipe", "pipe", "pipe"],
       });
+      let heartbeatTimer;
+      const maxStdoutLineBytes = 4 * 1024 * 1024;
+      let stdoutLineBuffer = "";
+      let onStdoutData;
+      let onStdoutEnd;
+      let onResponseDrain;
       const stop = () => {
         // A disconnected slow client must not leave stdout paused and delay close/cleanup.
+        if (onResponseDrain) response.off("drain", onResponseDrain);
+        if (onStdoutData) child.stdout.off("data", onStdoutData);
+        if (onStdoutEnd) child.stdout.off("end", onStdoutEnd);
+        stdoutLineBuffer = "";
         child.stdout.unpipe(response);
         child.stdout.resume();
         child.stderr.resume();
@@ -320,11 +330,6 @@ export async function createAgentServer(options = {}) {
         childError ||= error;
         stop();
       });
-      let heartbeatTimer;
-      let stdoutLineBuffer = "";
-      let onStdoutData;
-      let onStdoutEnd;
-      let onResponseDrain;
       try {
         if (child.pid) await directory.childStarted(child.pid);
         if (signal.aborted) stop();
@@ -349,11 +354,26 @@ export async function createAgentServer(options = {}) {
           sawRuntimeError ||= scanText.includes('"runtime_error"') || scanText.includes('"bridge_error"');
           outputTail = scanText.slice(-32);
           stdoutLineBuffer += text;
+          if (Buffer.byteLength(stdoutLineBuffer, "utf8") > maxStdoutLineBytes && !stdoutLineBuffer.includes("\n")) {
+            childError ||= new Error("Agent runtime stdout line exceeded limit");
+            stop();
+            return;
+          }
           const lines = stdoutLineBuffer.split("\n");
           stdoutLineBuffer = lines.pop() ?? "";
+          if (Buffer.byteLength(stdoutLineBuffer, "utf8") > maxStdoutLineBytes) {
+            childError ||= new Error("Agent runtime stdout line exceeded limit");
+            stop();
+            return;
+          }
           let canContinue = true;
           for (const line of lines) {
             if (!line) continue;
+            if (Buffer.byteLength(line, "utf8") > maxStdoutLineBytes) {
+              childError ||= new Error("Agent runtime stdout line exceeded limit");
+              stop();
+              return;
+            }
             if (!writeNDJSONLine(line)) canContinue = false;
           }
           if (!canContinue) child.stdout.pause();

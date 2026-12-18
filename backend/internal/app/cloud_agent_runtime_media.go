@@ -415,11 +415,6 @@ func (s *Service) advanceCloudAgentMedia(run *model.CloudAgentExecution, state *
 }
 
 func (s *Service) DecideCloudAgentApproval(userID, id, approvalID, decision, reason string, mediaSettings ...*CloudAgentMediaSettings) error {
-	// Resource leases are a protection mechanism only. Expiry cleanup is safe to
-	// run on the control-plane path and never changes the approval decision.
-	if err := s.repo.ReleaseExpiredCloudAgentResourceLeases(time.Now().UTC()); err != nil {
-		return err
-	}
 	var settings *CloudAgentMediaSettings
 	if len(mediaSettings) > 1 {
 		return BadAuthRequest("只能提交一组生成参数")
@@ -915,6 +910,7 @@ func (s *Service) CancelCloudAgent(ctx context.Context, userID, id string) error
 	// Publish cancellation before interrupting the process. A dying runner must
 	// observe the durable terminal state rather than mark this user stop failed.
 	s.stopCloudAgentPi(id)
+	s.publishCloudAgentCancel(id)
 	latest, err := s.repo.CloudAgent(userID, id)
 	if err != nil {
 		return err

@@ -243,6 +243,13 @@ func (s *Service) startAgentMemoryCompactScheduler() {
 }
 
 func (s *Service) dispatchDueAgentMemoryCompacts() {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		release, acquired, err := s.coordinator.Acquire(context.Background(), "agent-memory-compact:tick", 1, cloudAgentMemoryCompactTick)
+		if err != nil || !acquired {
+			return
+		}
+		defer release()
+	}
 	now := time.Now()
 	if _, err := s.repo.ExpirePendingAgentLessons("", now.Add(-cloudAgentPendingLessonTTL), now, 500); err != nil {
 		log.Printf("agent memory pending cleanup: %v", err)

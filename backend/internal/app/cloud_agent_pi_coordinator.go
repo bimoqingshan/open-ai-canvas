@@ -107,7 +107,30 @@ func (s *Service) hasAnyActiveCloudAgentLease(ctx context.Context, runID, mediaT
 	return false
 }
 
+func cloudAgentCancelChannel(runID string) string {
+	return "canvas:cloud-agent:cancel:" + runID
+}
+
+func (s *Service) publishCloudAgentCancel(runID string) {
+	if s == nil || runID == "" {
+		return
+	}
+	coord := s.cloudAgentLeaseCoordinator()
+	if coord == nil || !coord.HasRedis() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), runtimeCoordinationTimeout)
+	defer cancel()
+	if err := coord.Redis().Publish(ctx, cloudAgentCancelChannel(runID), "cancel").Err(); err != nil {
+		log.Printf("[Agent] publish cancel signal failed run=%s: %v", runID, err)
+	}
+}
+
 func startCloudAgentRunLeaseHeartbeat(ctx context.Context, runID string, lease *platform.SlotLease, ttl, interval time.Duration, onLost func()) func() {
+	return startCloudAgentRunLeaseHeartbeatWithCheck(ctx, runID, lease, ttl, interval, onLost, nil)
+}
+
+func startCloudAgentRunLeaseHeartbeatWithCheck(ctx context.Context, runID string, lease *platform.SlotLease, ttl, interval time.Duration, onLost func(), onCheckCancelled func() bool) func() {
 	if lease == nil || interval <= 0 {
 		return func() {}
 	}
@@ -127,6 +150,9 @@ func startCloudAgentRunLeaseHeartbeat(ctx context.Context, runID string, lease *
 			case <-heartbeatCtx.Done():
 				return
 			case <-ticker.C:
+				if onCheckCancelled != nil && onCheckCancelled() {
+					return
+				}
 				renewCtx, cancelRenew := context.WithTimeout(heartbeatCtx, runtimeCoordinationTimeout)
 				err := lease.Renew(renewCtx)
 				cancelRenew()
@@ -457,9 +483,18 @@ func (s *Service) isCloudAgentRunTrackedInMemory(runID, mediaTaskID string) bool
 	return false
 }
 
+var lastExpiredResourceLeaseSweepUnix atomic.Int64
+
 func (s *Service) recoverCloudAgentPiRunners() {
 	if s == nil || s.repo == nil {
 		return
+	}
+	now := time.Now().UTC()
+	last := lastExpiredResourceLeaseSweepUnix.Load()
+	if now.Unix()-last >= 60 && lastExpiredResourceLeaseSweepUnix.CompareAndSwap(last, now.Unix()) {
+		if err := s.repo.ReleaseExpiredCloudAgentResourceLeases(now); err != nil {
+			log.Printf("[Agent] expired resource lease cleanup failed: %v", err)
+		}
 	}
 
 	cursor := ""
@@ -511,6 +546,11 @@ func (s *Service) recoverCloudAgentPiRunners() {
 				// Cleanup is resumable after HTTP cancellation times out or a worker
 				// exits. The terminal branch never starts a model/session again.
 				if header.CleanupPending && !s.isCloudAgentRunTrackedInMemory(header.ID, header.MediaTaskID) && !s.hasAnyActiveCloudAgentLease(context.Background(), header.ID, header.MediaTaskID) {
+					if header.MediaTaskID != "" {
+						if status, statusErr := s.repo.TaskStatus(header.MediaTaskID); statusErr == nil && (status == model.TaskStatusQueued || status == model.TaskStatusRunning) {
+							continue
+						}
+					}
 					s.startCloudAgentPi(header.UserID, header.ID)
 				}
 				continue
@@ -578,11 +618,40 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 	}
 	sessionCtx, cancelSession := context.WithCancel(ctx)
 	defer cancelSession()
+	if coord := s.cloudAgentLeaseCoordinator(); coord != nil && coord.HasRedis() {
+		pubsub := coord.Redis().Subscribe(sessionCtx, cloudAgentCancelChannel(runID))
+		go func() {
+			defer func() { _ = pubsub.Close() }()
+			ch := pubsub.Channel()
+			for {
+				select {
+				case <-sessionCtx.Done():
+					return
+				case _, ok := <-ch:
+					if !ok {
+						return
+					}
+					cancelSession()
+					return
+				}
+			}
+		}()
+	}
 	var leaseLost atomic.Bool
 	if lease != nil {
-		stopHeartbeat := startCloudAgentRunLeaseHeartbeat(sessionCtx, runID, lease, cloudAgentRunLeaseTTL, cloudAgentRunLeaseRenewInterval, func() {
+		stopHeartbeat := startCloudAgentRunLeaseHeartbeatWithCheck(sessionCtx, runID, lease, cloudAgentRunLeaseTTL, cloudAgentRunLeaseRenewInterval, func() {
 			leaseLost.Store(true)
 			cancelSession()
+		}, func() bool {
+			if s.repo == nil {
+				return false
+			}
+			status, statusErr := s.repo.CloudAgentStatus(runID)
+			if statusErr == nil && cloudAgentRunTerminal(status) {
+				cancelSession()
+				return true
+			}
+			return false
 		})
 		defer func() {
 			stopHeartbeat()

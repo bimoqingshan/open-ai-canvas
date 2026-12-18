@@ -1,12 +1,16 @@
 package repository
 
 import (
+	"errors"
+
 	"yingce/backend/internal/emailidentity"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
 )
+
+var ErrBootstrapAdminExists = errors.New("bootstrap admin already exists")
 
 // CheckEmailAvailable compares legacy rows without rewriting their login address.
 func (r *Repository) CheckEmailAvailable(email, ownID string) error {
@@ -45,8 +49,34 @@ func lockRegistrationEmail(tx *gorm.DB, email string) error {
 	return gorm.ErrInvalidData
 }
 
+func lockAdminBootstrap(tx *gorm.DB, user *model.User) error {
+	if user == nil || user.Role != model.UserRoleAdmin {
+		return nil
+	}
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "bootstrap-first-admin").Error; err != nil {
+			return err
+		}
+	} else if tx.Dialector.Name() == "sqlite" {
+		if err := tx.Exec("UPDATE users SET updated_at = updated_at WHERE 1 = 0").Error; err != nil {
+			return err
+		}
+	}
+	var count int64
+	if err := tx.Model(&model.User{}).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return ErrBootstrapAdminExists
+	}
+	return nil
+}
+
 func (r *Repository) CreateRegisteredUser(user *model.User) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAdminBootstrap(tx, user); err != nil {
+			return err
+		}
 		if err := lockRegistrationEmail(tx, user.Email); err != nil {
 			return err
 		}

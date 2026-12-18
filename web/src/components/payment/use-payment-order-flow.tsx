@@ -150,11 +150,13 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
         };
     }, [open, order?.id, order?.status, order?.expiresAt]);
 
+    const orderActive = Boolean(open && order && ["created", "pending", "closing"].includes(order.status));
     useEffect(() => {
-        if (!open) return;
+        if (!orderActive) return;
+        setClock(Date.now());
         const interval = window.setInterval(() => setClock(Date.now()), 1_000);
         return () => window.clearInterval(interval);
-    }, [open]);
+    }, [orderActive]);
 
     /** 切换商品或支付方式后必须换新的幂等键，否则后端会拒绝“同键不同单”。 */
     const resetIdempotency = () => {

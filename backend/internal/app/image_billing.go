@@ -15,6 +15,7 @@ import (
 	"mime/multipart"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "golang.org/x/image/webp"
 
@@ -716,6 +717,23 @@ func (s *Service) RecordProxyImageBillingUsage(log model.ApiCallLog, responseBod
 		}
 	}
 	result.Usage = usage
-	ctx := context.WithValue(context.Background(), providerAnalyticsKey{}, providerAnalyticsContext{Service: s, BillingOrderID: order.ID})
-	return recordProtocolImageUsage(ctx, canvasGenerationInput{Mode: "image"}, protocol.GenerationRequest{Images: make([]protocol.MediaReference, order.ImageInputImages)}, result)
+	var cfg providerConfig
+	if order.ChannelID != "" {
+		if ch, chErr := s.SystemChannel(order.ChannelID); chErr == nil && ch != nil {
+			cfg.ChannelID = ch.ID
+			cfg.BaseURL = ch.BaseURL
+			cfg.APIKey = ch.APIKey
+			cfg.SecretKey = ch.SecretKey
+			if hdrs, hdrErr := ParseOutboundHeadersJSON(ch.HeadersJSON); hdrErr == nil {
+				cfg.Headers = hdrs
+			}
+			if transport, tErr := s.channelMediaTransport(ch.ID); tErr == nil && transport != nil {
+				cfg.mediaTransport = *transport
+			}
+		}
+	}
+	baseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ctx := context.WithValue(baseCtx, providerAnalyticsKey{}, providerAnalyticsContext{Service: s, BillingOrderID: order.ID})
+	return recordProtocolImageUsage(ctx, canvasGenerationInput{Mode: "image", Config: cfg}, protocol.GenerationRequest{Images: make([]protocol.MediaReference, order.ImageInputImages)}, result)
 }

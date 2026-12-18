@@ -48,6 +48,7 @@ export function batchCellAnchor(node: CanvasNodeData, handle: string | undefined
 
 /** Column inputs update references in place, never reconstruct user/AI task rows. */
 export function syncBatchColumnReferences(nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    if (!nodes.some((node) => node.metadata?.batchTable && !node.metadata?.locked)) return nodes;
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const incoming = new Map<string, CanvasConnection[]>();
     for (const edge of connections) {
@@ -115,14 +116,31 @@ export function filterBatchCellConnections<T extends { connection: CanvasConnect
 
 /** Row references are the source of truth. Preserve existing edge IDs when the binding is unchanged. */
 export function reconcileBatchCellConnections(nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const byId = new Map(nodes.map((node) => [node.id, node]));
     const managed = new Set(nodes.filter((node) => node.metadata?.batchTable?.referenceMode === "cells").map((node) => node.id));
-    const existing = new Map(connections.filter((connection) => parseBatchCellHandle(connection.toHandleId)).map((connection) => [`${connection.toNodeId}|${connection.toHandleId}|${connection.fromNodeId}`, connection]));
-    const next = connections.filter((connection) => !parseBatchCellHandle(connection.toHandleId) || !managed.has(connection.toNodeId));
+    if (managed.size === 0) return connections;
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const incomingByTargetId = new Map<string, CanvasConnection[]>();
+    const existing = new Map<string, CanvasConnection>();
+    const next: CanvasConnection[] = [];
+    for (const connection of connections) {
+        if (managed.has(connection.toNodeId)) {
+            const list = incomingByTargetId.get(connection.toNodeId);
+            if (list) list.push(connection);
+            else incomingByTargetId.set(connection.toNodeId, [connection]);
+        }
+        const isCellEdge = Boolean(parseBatchCellHandle(connection.toHandleId));
+        if (isCellEdge) {
+            existing.set(`${connection.toNodeId}|${connection.toHandleId}|${connection.fromNodeId}`, connection);
+        }
+        if (!isCellEdge || !managed.has(connection.toNodeId)) {
+            next.push(connection);
+        }
+    }
     for (const id of managed) {
-        const table = byId.get(id)!.metadata!.batchTable!;
+        const node = byId.get(id)!;
+        const table = node.metadata!.batchTable!;
         const columns = batchReferenceColumns(table);
-        const inputs = batchInputColumns(byId.get(id)!, connections);
+        const inputs = batchInputColumns(node, incomingByTargetId.get(id) || []);
         table.rows.forEach((row, rowIndex) =>
             columns.forEach((column, index) => {
                 const sourceId = row.inputNodeIds[index];

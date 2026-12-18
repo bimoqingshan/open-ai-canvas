@@ -58,7 +58,7 @@ type UseCanvasGenerationRetryOptions = {
     projectId: string;
     domainProjectId?: string;
     addedSkills: Skill[];
-    assets: Asset[];
+    assets?: Asset[];
     nodesRef: { current: CanvasNodeData[] };
     connectionsRef: { current: CanvasConnection[] };
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
@@ -77,7 +77,7 @@ export function useCanvasGenerationRetry({
     projectId,
     domainProjectId,
     addedSkills,
-    assets,
+    assets: _assets,
     nodesRef,
     connectionsRef,
     setNodes,
@@ -720,7 +720,7 @@ export function useCanvasGenerationRetry({
                 setRunningNodeId(null);
             }
         },
-        [addedSkills, applyGenerationTaskResult, assets, bindGenerationTask, connectionsRef, domainProjectId, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, nodesRef, projectId, setNodes, setRunningNodeId, startGenerationRequest],
+        [addedSkills, applyGenerationTaskResult, bindGenerationTask, connectionsRef, domainProjectId, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, nodesRef, projectId, setNodes, setRunningNodeId, startGenerationRequest],
     );
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -8,16 +8,17 @@ import { Link, useParams } from "react-router";
 
 import { CommunityCreatorAvatar } from "@/components/community/community-creator-avatar";
 import { CommunityCategoryTabs } from "@/components/community/community-category-tabs";
-import { CommunityCanvasPreviewModal } from "@/components/community/community-canvas-preview-modal";
 import { CommunityPublishButton } from "@/components/community/community-publish-button";
 import { CommunityWorkCard } from "@/components/community/community-work-card";
 import { CommunityWorkLikeButton } from "@/components/community/community-work-like-button";
 import { getCommunityWork, getCommunityWorks, getCreatorChallenges, getMyCommunityWorks, myCommunityWorksKey, type CreatorChallenge } from "@/services/api/community";
-import { CommunityVideoPlayer } from "@/components/community-video-player";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useUserStore } from "@/stores/use-user-store";
 import { safeCommunityCanvasProcessUrl } from "./community-canvas-url";
 import "./community-pages.css";
+
+const CommunityCanvasPreviewModal = lazy(() => import("@/components/community/community-canvas-preview-modal").then((module) => ({ default: module.CommunityCanvasPreviewModal })));
+const CommunityVideoPlayer = lazy(() => import("@/components/community-video-player").then((module) => ({ default: module.CommunityVideoPlayer })));
 
 type PublicWork = NonNullable<Awaited<ReturnType<typeof getCommunityWorks>>["works"]>[number];
 
@@ -105,7 +106,7 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
                             <div className="community-work-skeleton" key={index} />
                         ))}
                     </div>
-                ) : query.isError ? (
+                ) : query.isError && !visibleWorks.length ? (
                     <button type="button" className="community-page__state" onClick={() => void query.refetch()}>
                         加载失败，点击重试
                     </button>
@@ -116,7 +117,13 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
                                 <CommunityWorkCard key={work.id} work={work} basePath={basePath} onViewProcess={setCanvasWork} />
                             ))}
                         </div>
-                        {query.hasNextPage ? (
+                        {query.isFetchNextPageError ? (
+                            <div style={{ display: "flex", justifyContent: "center", marginTop: "24px" }}>
+                                <button type="button" className="community-page__header-link" onClick={() => void query.fetchNextPage()}>
+                                    加载更多失败，点击重试
+                                </button>
+                            </div>
+                        ) : query.hasNextPage ? (
                             <div style={{ display: "flex", justifyContent: "center", marginTop: "24px" }}>
                                 <button type="button" className="community-page__header-link" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
                                     {query.isFetchingNextPage ? "正在加载更多…" : "加载更多作品"}
@@ -128,7 +135,11 @@ function CommunityWorksListing({ title, eyebrow, description, basePath }: { titl
                     <p className="community-page__state">当前分类暂时没有已审核通过的作品</p>
                 )}
             </div>
-            <CommunityCanvasPreviewModal work={canvasWork} onClose={() => setCanvasWork(null)} />
+            {canvasWork ? (
+                <Suspense fallback={null}>
+                    <CommunityCanvasPreviewModal work={canvasWork} onClose={() => setCanvasWork(null)} />
+                </Suspense>
+            ) : null}
         </main>
     );
 }
@@ -148,6 +159,9 @@ export function CommunityWorkDetailPage() {
     const [playRequest, setPlayRequest] = useState(0);
     const railRef = useRef<HTMLDivElement>(null);
     const shareTimerRef = useRef<number | undefined>(undefined);
+    const mountedRef = useRef(true);
+    const activeWorkIdRef = useRef(id);
+    activeWorkIdRef.current = id;
     useEffect(() => {
         setPlayRequest(0);
         setShared(false);
@@ -156,23 +170,26 @@ export function CommunityWorkDetailPage() {
             shareTimerRef.current = undefined;
         }
     }, [id]);
-    useEffect(
-        () => () => {
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
             if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current);
-        },
-        [],
-    );
+        };
+    }, []);
     const handleShare = async () => {
         if (!work) return;
+        const targetWorkId = id;
         const shareUrl = window.location.href;
         try {
             if (navigator.share) await navigator.share({ title: work.title, url: shareUrl });
             else await navigator.clipboard.writeText(shareUrl);
+            if (!mountedRef.current || activeWorkIdRef.current !== targetWorkId) return;
             setShared(true);
             if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current);
             shareTimerRef.current = window.setTimeout(() => {
                 shareTimerRef.current = undefined;
-                setShared(false);
+                if (mountedRef.current && activeWorkIdRef.current === targetWorkId) setShared(false);
             }, 1800);
         } catch {
             // Sharing can be cancelled by the browser without affecting playback.
@@ -217,7 +234,9 @@ export function CommunityWorkDetailPage() {
 
                 <section className="community-detail__showcase" aria-label="作品放映">
                     <div id="community-video" className="community-detail__stage">
-                        <CommunityVideoPlayer key={work.id} src={work.videoUrl} poster={work.coverUrl} sources={work.videoSources} title={work.title} playRequest={playRequest} />
+                        <Suspense fallback={null}>
+                            <CommunityVideoPlayer key={work.id} src={work.videoUrl} poster={work.coverUrl} sources={work.videoSources} title={work.title} playRequest={playRequest} />
+                        </Suspense>
                     </div>
                     <nav className="community-detail__action-bar" aria-label="作品操作">
                         <button type="button" className="community-detail__watch" onClick={() => setPlayRequest((value) => value + 1)}>

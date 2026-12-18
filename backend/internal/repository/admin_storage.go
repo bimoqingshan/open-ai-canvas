@@ -54,17 +54,17 @@ func (r *Repository) AdminResources(filter AdminResourceFilter) ([]model.Resourc
 		query = query.Where(resourceProviderExpression()+" = ?", filter.Provider)
 	}
 	if filter.UserQuery != "" {
-		pattern := "%" + strings.ToLower(filter.UserQuery) + "%"
+		pattern := likeContainsPattern(strings.ToLower(filter.UserQuery))
 		matchingUsers := r.db.Model(&model.User{}).Select("id").Where(
-			"lower(id) LIKE ? OR lower(username) LIKE ? OR lower(display_name) LIKE ? OR lower(email) LIKE ?",
+			`lower(id) LIKE ? ESCAPE '\' OR lower(username) LIKE ? ESCAPE '\' OR lower(display_name) LIKE ? ESCAPE '\' OR lower(email) LIKE ? ESCAPE '\'`,
 			pattern, pattern, pattern, pattern,
 		)
 		// 保留对已删除用户资源的 ID 搜索，同时支持按现存用户的账号信息筛选。
-		query = query.Where("(lower(user_id) LIKE ? OR user_id IN (?))", pattern, matchingUsers)
+		query = query.Where(`(lower(user_id) LIKE ? ESCAPE '\' OR user_id IN (?))`, pattern, matchingUsers)
 	}
 	if filter.Keyword != "" {
-		pattern := "%" + strings.ToLower(filter.Keyword) + "%"
-		query = query.Where("lower(id) LIKE ? OR lower(object_key) LIKE ?", pattern, pattern)
+		pattern := likeContainsPattern(strings.ToLower(filter.Keyword))
+		query = query.Where(`lower(id) LIKE ? ESCAPE '\' OR lower(object_key) LIKE ? ESCAPE '\'`, pattern, pattern)
 	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

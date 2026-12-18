@@ -990,7 +990,13 @@ func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, in
 	output := filepath.Join(dir, "tail.png")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	args := []string{"-hide_banner", "-loglevel", "error"}
+	select {
+	case ffmpegProcessSlots <- struct{}{}:
+		defer func() { <-ffmpegProcessSlots }()
+	case <-ctx.Done():
+		return "", fmt.Errorf("抽取尾帧失败：等待渲染资源超时")
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-threads", "2"}
 	if contentDurationMs > 0 {
 		end := strconv.FormatFloat(float64(contentDurationMs)/1000, 'f', 3, 64)
 		filter := "trim=end=" + end + ",tpad=stop_mode=clone:stop=-1,trim=start=" + end

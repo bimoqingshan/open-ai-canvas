@@ -174,3 +174,82 @@ test("syncRemoteHistory flushes pending debounced local edit into past instead o
         await h.cleanup();
     }
 });
+
+test("undo preserves redo stack when applyCanvasAppearance returns a normalized clone", async () => {
+    const { normalizeCanvasAppearance } = await import("@/lib/canvas/canvas-appearance");
+    const nodeA = makeNode("node-a", "A");
+    const nodeB = makeNode("node-b", "B");
+    let nodes = [nodeA];
+    const emptyConnections: CanvasConnection[] = [];
+    const emptyChatSessions: CanvasHistorySnapshot["chatSessions"] = [];
+    let canvasAppearance = canvasAppearanceForTheme("light");
+    let history!: ReturnType<typeof useCanvasHistory>;
+    const noop = () => {};
+    function AppearanceHarness() {
+        history = useCanvasHistory({
+            nodes,
+            connections: emptyConnections,
+            chatSessions: emptyChatSessions,
+            activeChatId: null,
+            canvasAppearance,
+            backgroundMode: "dots",
+            showImageInfo: false,
+            projectLoaded: true,
+            setNodes: (next) => {
+                nodes = typeof next === "function" ? next(nodes) : next;
+            },
+            setConnections: noop,
+            setChatSessions: noop,
+            setActiveChatId: noop,
+            applyCanvasAppearance: (next) => {
+                const normalized = normalizeCanvasAppearance(next, "light");
+                canvasAppearance = normalized;
+                return normalized;
+            },
+            setBackgroundMode: noop,
+            setShowImageInfo: noop,
+            setSelectedNodeIds: noop,
+            setSelectedConnectionId: noop,
+            setContextMenu: noop,
+        });
+        return null;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const render = async () => {
+        await act(async () => {
+            root.render(<AppearanceHarness />);
+        });
+    };
+    try {
+        await render();
+        await act(async () => history.resetHistory({ nodes, connections: emptyConnections, chatSessions: emptyChatSessions, activeChatId: null, canvasAppearance, backgroundMode: "dots", showImageInfo: false }));
+        nodes = [nodeA, nodeB];
+        await render();
+        await act(async () => history.commitHistoryNow());
+        await render();
+
+        await act(async () => {
+            history.undoCanvas();
+        });
+        await render();
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 220));
+        });
+        await render();
+
+        expect(nodes.map((item) => item.id)).toEqual(["node-a"]);
+        expect(history.historyState.canRedo).toBe(true);
+        expect(history.historyState.canUndo).toBe(false);
+
+        await act(async () => {
+            history.redoCanvas();
+        });
+        await render();
+        expect(nodes.map((item) => item.id)).toEqual(["node-a", "node-b"]);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

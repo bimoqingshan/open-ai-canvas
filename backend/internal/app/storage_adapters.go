@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"time"
 
 	"yingce/backend/internal/storage"
@@ -27,14 +28,17 @@ func (s *Service) storageSettingWithRuntimePolicy(setting ossSettingValue) ossSe
 }
 
 var (
-	putOSSObject                = storage.PutOSSObject
-	putOSSObjectContext         = storage.PutOSSObjectContext
-	classifyStorageError        = storage.ClassifyError
-	getOSSObjectRange           = storage.GetOSSObjectRange
-	getAliyunOSSObjectRange     = storage.GetAliyunOSSObjectRange
-	signedOSSObjectURL          = storage.SignedOSSObjectURL
-	signedOriginObjectURL       = storage.SignedOriginObjectURL
-	getOriginOSSObjectRange     = storage.GetOriginObjectRange
+	putOSSObject                   = storage.PutOSSObject
+	putOSSObjectContext            = storage.PutOSSObjectContext
+	classifyStorageError           = storage.ClassifyError
+	getOSSObjectRange              = storage.GetOSSObjectRange
+	getAliyunOSSObjectRange        = storage.GetAliyunOSSObjectRange
+	signedOSSObjectURL             = storage.SignedOSSObjectURL
+	signedOriginObjectURL          = storage.SignedOriginObjectURL
+	getOriginOSSObjectRange        = storage.GetOriginObjectRange
+	getOriginOSSObjectRangeContext = func(ctx context.Context, setting ossSettingValue, objectKey string, rangeHeader string) (*ossObjectStream, error) {
+		return storage.GetOriginObjectRangeContext(ctx, setting, objectKey, rangeHeader)
+	}
 	signedAliyunOSSObjectURL    = storage.SignedAliyunOSSObjectURL
 	putCOSObject                = storage.PutCOSObject
 	putQiniuObject              = storage.PutQiniuObject

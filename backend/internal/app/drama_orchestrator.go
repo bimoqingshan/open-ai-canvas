@@ -98,16 +98,44 @@ func (s *Service) tickDramaProductions(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		release, acquired, err := s.coordinator.Acquire(ctx, "drama:"+productions[i].ProjectID, 1, dramaLeaseTTL)
+		projectID := productions[i].ProjectID
+		lease, acquired, err := s.coordinator.AcquireLease(ctx, "drama:"+projectID, 1, dramaLeaseTTL)
 		if err != nil || !acquired {
 			continue
 		}
-		if err := s.tickDrama(&productions[i]); err != nil {
-			slog.Warn("drama tick failed", "project", productions[i].ProjectID, "error", err)
+		tickCtx, cancelTick := context.WithTimeout(ctx, dramaLeaseTTL)
+		stopRenew := make(chan struct{})
+		renewDone := make(chan struct{})
+		go func() {
+			defer close(renewDone)
+			ticker := time.NewTicker(dramaLeaseTTL / 3)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopRenew:
+					return
+				case <-tickCtx.Done():
+					return
+				case <-ticker.C:
+					renewCtx, cancelRenew := context.WithTimeout(tickCtx, 5*time.Second)
+					renewErr := lease.Renew(renewCtx)
+					cancelRenew()
+					if renewErr != nil && strings.Contains(renewErr.Error(), "已失效") {
+						cancelTick()
+						return
+					}
+				}
+			}
+		}()
+		if err := s.tickDramaWithContext(tickCtx, &productions[i]); err != nil {
+			slog.Warn("drama tick failed", "project", projectID, "error", err)
 			// 出错时推进 updated_at，让坏数据或缺失项目排到队尾，防止占满调度上限饿死其他项目。
-			_ = s.repo.TouchDramaProduction(productions[i].ProjectID)
+			_ = s.repo.TouchDramaProduction(projectID)
 		}
-		release()
+		close(stopRenew)
+		<-renewDone
+		cancelTick()
+		lease.Release()
 	}
 }
 
@@ -137,6 +165,13 @@ func dramaJobKey(kind, episodeID, shotID, castID string) string {
 }
 
 func (s *Service) tickDrama(productionRow *model.DramaProduction) error {
+	return s.tickDramaWithContext(context.Background(), productionRow)
+}
+
+func (s *Service) tickDramaWithContext(ctx context.Context, productionRow *model.DramaProduction) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	fresh, err := s.repo.DramaProduction(productionRow.ProjectID)
 	if err != nil {
 		return err
@@ -151,8 +186,14 @@ func (s *Service) tickDrama(productionRow *model.DramaProduction) error {
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	status := productionRow.Status
 	if err := run.syncJobs(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	allowGeneration := run.production.Status == model.DramaStatusRunning
@@ -165,6 +206,9 @@ func (s *Service) tickDrama(productionRow *model.DramaProduction) error {
 		}
 		now := time.Now()
 		run.production.LastTickAt = &now
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := s.repo.CreateDramaJobs(run.newJobs); err != nil {
 		return err

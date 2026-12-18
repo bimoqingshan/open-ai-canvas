@@ -13,15 +13,7 @@ var ErrOfficialResourceReferenced = errors.New("resource is referenced by offici
 
 // OfficialRecommendationResourceIDs returns resources retained by pending or
 // published character snapshots. Malformed snapshots must fail closed.
-func (r *Repository) OfficialRecommendationResourceIDs() (map[string]struct{}, error) {
-	var recommendations []model.OfficialAssetRecommendation
-	if err := r.db.Select("snapshot_json").Where("status IN ? AND snapshot_json <> ?", []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}, "").Find(&recommendations).Error; err != nil {
-		return nil, err
-	}
-	var official []model.OfficialAsset
-	if err := r.db.Select("resource_id", "character_snapshot_json").Where("deleted_at IS NULL").Find(&official).Error; err != nil {
-		return nil, err
-	}
+func (r *Repository) OfficialRecommendationResourceIDs(resourceIDs ...string) (map[string]struct{}, error) {
 	result := map[string]struct{}{}
 	add := func(raw string) error {
 		if strings.TrimSpace(raw) == "" {
@@ -58,16 +50,57 @@ func (r *Repository) OfficialRecommendationResourceIDs() (map[string]struct{}, e
 		}
 		return nil
 	}
-	for _, item := range recommendations {
-		if err := add(item.SnapshotJSON); err != nil {
+	loadChunk := func(chunk []string) error {
+		var recommendations []model.OfficialAssetRecommendation
+		recQuery := r.db.Select("snapshot_json").Where("status IN ? AND snapshot_json <> ?", []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}, "")
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"snapshot_json"}, chunk)
+			recQuery = recQuery.Where(cond, args...)
+		}
+		if err := recQuery.Find(&recommendations).Error; err != nil {
+			return err
+		}
+		var official []model.OfficialAsset
+		officialQuery := r.db.Select("resource_id", "character_snapshot_json").Where("deleted_at IS NULL")
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"character_snapshot_json"}, chunk)
+			officialQuery = officialQuery.Where("resource_id IN ? OR "+cond, append([]any{chunk}, args...)...)
+		}
+		if err := officialQuery.Find(&official).Error; err != nil {
+			return err
+		}
+		for _, item := range recommendations {
+			if err := add(item.SnapshotJSON); err != nil {
+				return err
+			}
+		}
+		for _, item := range official {
+			if item.ResourceID != "" {
+				result[item.ResourceID] = struct{}{}
+			}
+			if err := add(item.CharacterSnapshotJSON); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	patterns := uniqueReferenceDocPatterns(resourceIDs, false)
+	if len(resourceIDs) > 0 && len(patterns) == 0 {
+		return result, nil
+	}
+	if len(patterns) == 0 {
+		if err := loadChunk(nil); err != nil {
 			return nil, err
 		}
+		return result, nil
 	}
-	for _, item := range official {
-		if item.ResourceID != "" {
-			result[item.ResourceID] = struct{}{}
+	const chunkSize = 32
+	for start := 0; start < len(patterns); start += chunkSize {
+		end := start + chunkSize
+		if end > len(patterns) {
+			end = len(patterns)
 		}
-		if err := add(item.CharacterSnapshotJSON); err != nil {
+		if err := loadChunk(patterns[start:end]); err != nil {
 			return nil, err
 		}
 	}

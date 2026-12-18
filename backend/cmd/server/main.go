@@ -449,12 +449,15 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		return false, false
 	}
 	requestHost := c.Request.Host
-	if forwardedHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); forwardedHost != "" {
-		requestHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
+	trustedProxy := isTrustedForwardedPeer(c)
+	if trustedProxy {
+		if forwardedHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); forwardedHost != "" {
+			requestHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
+		}
 	}
 	if strings.EqualFold(parsed.Host, strings.TrimSpace(requestHost)) {
-		// 若当前请求通过 HTTPS 或反代声明为 HTTPS，则拒绝降级的明文 http 同域来源。
-		isHTTPS := c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+		// 若当前请求通过 HTTPS 或可信反代声明为 HTTPS，则拒绝降级的明文 http 同域来源。
+		isHTTPS := c.Request.TLS != nil || (trustedProxy && strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https"))
 		if isHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
 			return false, false
 		}
@@ -478,6 +481,45 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		return true, true
 	}
 	return false, false
+}
+
+func isTrustedForwardedPeer(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	remoteHost := strings.TrimSpace(c.Request.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteHost); err == nil {
+		remoteHost = host
+	}
+	ip := net.ParseIP(strings.TrimSpace(remoteHost))
+	if ip == nil {
+		return false
+	}
+	raw := strings.TrimSpace(os.Getenv("CANVAS_TRUSTED_PROXIES"))
+	var cidrs []string
+	if raw == "" {
+		cidrs = []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+	} else if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
+		return false
+	} else {
+		for _, part := range strings.Split(raw, ",") {
+			if value := strings.TrimSpace(part); value != "" {
+				cidrs = append(cidrs, value)
+			}
+		}
+	}
+	for _, entry := range cidrs {
+		if _, network, err := net.ParseCIDR(entry); err == nil {
+			if network.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if single := net.ParseIP(entry); single != nil && single.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func configureTrustedProxies(r *gin.Engine) error {

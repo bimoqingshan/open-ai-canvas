@@ -29,6 +29,7 @@ services:
       # 只读挂载前端产物：首页 HTML 由后端按「站点及外观」渲染后返回。
       - web-data:/srv/web:ro
     restart: unless-stopped
+    init: true
     stop_grace_period: ${CANVAS_SHUTDOWN_TIMEOUT:-10m}
 
   web:

@@ -182,23 +182,51 @@ func (r *Repository) ToggleDiscoverCanvasLike(discoverID string, userID string, 
 	return liked, likeCount, err
 }
 
-func (r *Repository) DiscoverProtectedResourceIDs() (map[string]struct{}, error) {
+func (r *Repository) DiscoverProtectedResourceIDs(resourceIDs ...string) (map[string]struct{}, error) {
 	if !hasTableCached(r.db, &model.DiscoverCanvas{}) {
 		return map[string]struct{}{}, nil
 	}
-	var rows []model.DiscoverCanvas
-	if err := r.db.Select("cover_resource_id", "snapshot_resource_ids_json").Where("deleted_at IS NULL").Find(&rows).Error; err != nil {
-		return nil, err
-	}
 	ids := make(map[string]struct{})
-	for _, row := range rows {
-		if id := strings.TrimSpace(row.CoverResourceID); id != "" {
-			ids[id] = struct{}{}
+	loadRows := func(chunk []string) error {
+		var rows []model.DiscoverCanvas
+		query := r.db.Select("cover_resource_id", "snapshot_resource_ids_json").Where("deleted_at IS NULL")
+		if len(chunk) > 0 {
+			cond, args := whereColumnsLikePatterns([]string{"snapshot_resource_ids_json"}, chunk)
+			query = query.Where("cover_resource_id IN ? OR "+cond, append([]any{chunk}, args...)...)
 		}
-		for _, id := range model.DecodeDiscoverStringSlice(row.SnapshotResourceIDsJSON) {
-			if id != "" {
+		if err := query.Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if id := strings.TrimSpace(row.CoverResourceID); id != "" {
 				ids[id] = struct{}{}
 			}
+			for _, id := range model.DecodeDiscoverStringSlice(row.SnapshotResourceIDsJSON) {
+				if id != "" {
+					ids[id] = struct{}{}
+				}
+			}
+		}
+		return nil
+	}
+	patterns := uniqueReferenceDocPatterns(resourceIDs, false)
+	if len(resourceIDs) > 0 && len(patterns) == 0 {
+		return ids, nil
+	}
+	if len(patterns) == 0 {
+		if err := loadRows(nil); err != nil {
+			return nil, err
+		}
+		return ids, nil
+	}
+	const chunkSize = 32
+	for start := 0; start < len(patterns); start += chunkSize {
+		end := start + chunkSize
+		if end > len(patterns) {
+			end = len(patterns)
+		}
+		if err := loadRows(patterns[start:end]); err != nil {
+			return nil, err
 		}
 	}
 	return ids, nil

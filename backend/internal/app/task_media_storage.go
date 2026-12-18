@@ -118,12 +118,15 @@ func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
 			}
 			info, err := entry.Info()
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
 				mediaStagingMu.Unlock()
 				return nil, err
 			}
 			age := time.Since(info.ModTime())
 			if age > mediaStagingRetainedTTL {
-				if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+				if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 					mediaStagingMu.Unlock()
 					return nil, err
 				}
@@ -135,7 +138,7 @@ func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
 					continue
 				}
 				if !referenced(entry.Name()) {
-					if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+					if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 						mediaStagingMu.Unlock()
 						return nil, err
 					}
@@ -156,6 +159,9 @@ func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
 					}
 					info, err := entry.Info()
 					if err != nil {
+						if errors.Is(err, os.ErrNotExist) {
+							continue
+						}
 						mediaStagingMu.Unlock()
 						return nil, err
 					}

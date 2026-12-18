@@ -5,6 +5,7 @@ const batchLimit = 500;
 export type CanvasMutationBatchState = {
     request: CanvasOperationsRequest;
     remainingOperations?: CanvasOperation[];
+    createdCanvas?: boolean;
 };
 type MutationResponse = { project: RemoteUserDataSummary & { revision: number; cleanLinearWrite?: boolean }; mutationId: string };
 
@@ -19,19 +20,33 @@ export async function submitCanvasMutationBatches(
     },
 ) {
     deps.assertSession();
+    const initialRequest = state.request;
+    const initialRemaining = state.remainingOperations;
+    const initialCreatedCanvas = state.createdCanvas;
     if (state.request.operations.length > batchLimit) {
         state.remainingOperations = [...state.request.operations.slice(batchLimit), ...(state.remainingOperations || [])];
         state.request = { ...state.request, operations: state.request.operations.slice(0, batchLimit) };
     }
-    for (;;) {
+    try {
         await deps.persist();
+    } catch (error) {
+        state.request = initialRequest;
+        state.remainingOperations = initialRemaining;
+        state.createdCanvas = initialCreatedCanvas;
+        throw error;
+    }
+    for (;;) {
         deps.assertSession();
+        const batchHadCreate = state.request.operations.some((op) => op.type === "create_canvas");
         const response = await deps.send(state.request);
         deps.assertSession();
         if (!Number.isSafeInteger(response.project.revision)) throw new Error("服务端未返回有效画布版本");
         if (!state.remainingOperations?.length) return response;
-        // If this checkpoint fails, the persisted previous batch can be replayed
-        // with its receipt. No later batch is sent before its journal is durable.
+        const prevRequest = state.request;
+        const prevRemaining = state.remainingOperations;
+        const prevCreatedCanvas = state.createdCanvas;
+        // If this checkpoint fails, restore previous in-memory state so memory matches
+        // the last persisted journal and can safely replay with its receipt.
         state.request = {
             ...state.request,
             mutationId: deps.newId(),
@@ -39,5 +54,14 @@ export async function submitCanvasMutationBatches(
             operations: state.remainingOperations.slice(0, batchLimit),
         };
         state.remainingOperations = state.remainingOperations.slice(batchLimit);
+        if (batchHadCreate) state.createdCanvas = true;
+        try {
+            await deps.persist();
+        } catch (error) {
+            state.request = prevRequest;
+            state.remainingOperations = prevRemaining;
+            state.createdCanvas = prevCreatedCanvas;
+            throw error;
+        }
     }
 }

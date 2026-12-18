@@ -168,18 +168,23 @@ function buildRawNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], 
  */
 export function findPendingMediaConversionInput(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const nodesById = new Map(nodes.map((node) => [node.id, node]));
-    const queue = connections.filter((connection) => connection.toNodeId === nodeId).map((connection) => connection.fromNodeId);
+    const incomingByTargetId = new Map<string, CanvasConnection[]>();
+    for (const connection of connections) {
+        const list = incomingByTargetId.get(connection.toNodeId);
+        if (list) list.push(connection);
+        else incomingByTargetId.set(connection.toNodeId, [connection]);
+    }
+    const queue = (incomingByTargetId.get(nodeId) || []).map((connection) => connection.fromNodeId);
     const visited = new Set<string>();
-    while (queue.length) {
-        const sourceId = queue.shift()!;
+    for (let head = 0; head < queue.length; head += 1) {
+        const sourceId = queue[head]!;
         if (visited.has(sourceId)) continue;
         visited.add(sourceId);
         const source = nodesById.get(sourceId);
         if (!source) continue;
         if (source.type === CanvasNodeType.MediaConversion) {
             const state = source.metadata?.mediaConversion;
-            const sourceInputs = connections
-                .filter((connection) => connection.toNodeId === source.id)
+            const sourceInputs = (incomingByTargetId.get(source.id) || [])
                 .map((connection) => nodesById.get(connection.fromNodeId))
                 .filter((input): input is CanvasNodeData => Boolean(input && (input.type === CanvasNodeType.Image || input.type === CanvasNodeType.Video)));
             const sourceInput = sourceInputs[0];
@@ -187,7 +192,10 @@ export function findPendingMediaConversionInput(nodeId: string, nodes: CanvasNod
                 state?.status === "completed" && Boolean(state.resultStorageKey) && sourceInputs.length === 1 && Boolean(sourceInput) && state.sourceNodeId === sourceInput?.id && state.sourceFingerprint === mediaConversionSourceFingerprint(sourceInput!);
             if (!ready) return source;
         }
-        connections.filter((connection) => connection.toNodeId === sourceId).forEach((connection) => queue.push(connection.fromNodeId));
+        const upstream = incomingByTargetId.get(sourceId);
+        if (upstream) {
+            for (const connection of upstream) queue.push(connection.fromNodeId);
+        }
     }
     return null;
 }
@@ -348,8 +356,9 @@ function hasMentionBoundary(value: string, index: number) {
     return !char || !/[0-9]/.test(char);
 }
 
-export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
-    return buildGenerationInputs(getGenerationResourceNodes(nodeId, nodes, connections), nodes, connections);
+export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], resolveInput?: (targetNodeId: string, includeSelf?: boolean) => CanvasNodeData[]): NodeGenerationInput[] {
+    const resourceNodes = resolveInput ? resolveInput(nodeId) : getGenerationResourceNodes(nodeId, nodes, connections);
+    return buildGenerationInputs(resourceNodes, nodes, connections);
 }
 
 function buildNodeMentionGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {

@@ -125,6 +125,9 @@ export function useCanvasProjectLifecycle({
     const canvasAppearanceRef = useRef(canvasAppearance);
     const backgroundModeRef = useRef(backgroundMode);
     const showImageInfoRef = useRef(showImageInfo);
+    canvasAppearanceRef.current = canvasAppearance;
+    backgroundModeRef.current = backgroundMode;
+    showImageInfoRef.current = showImageInfo;
     const syncRemoteHistoryRef = useRef(syncRemoteHistory);
     const pendingRemoteSyncRef = useRef<{ project: CanvasProject; previous: CanvasProject | undefined } | null>(null);
     const syncingRemoteTokenRef = useRef(0);
@@ -143,14 +146,25 @@ export function useCanvasProjectLifecycle({
     syncRemoteHistoryRef.current = syncRemoteHistory;
 
     useEffect(() => {
-        if (!hydrated || !sessionHydrated) return;
+        const activeScope = getActiveUserScope();
+        const projectScopeKey = `${activeScope}:${projectId}`;
+        if (!hydrated || !sessionHydrated) {
+            loadedProjectIdRef.current = null;
+            editorReadyRef.current = false;
+            observedContentRef.current = null;
+            pendingRemoteSyncRef.current = null;
+            syncingRemoteTokenRef.current = 0;
+            remoteSyncSeqRef.current += 1;
+            setProjectLoaded(false);
+            return;
+        }
         let cancelled = false;
-        if (loadedProjectIdRef.current !== projectId) {
+        if (loadedProjectIdRef.current !== projectScopeKey) {
             editorReadyRef.current = false;
             pendingRemoteSyncRef.current = null;
             syncingRemoteTokenRef.current = 0;
             remoteSyncSeqRef.current += 1;
-            loadedProjectIdRef.current = projectId;
+            loadedProjectIdRef.current = projectScopeKey;
         }
         // Keep load intent on the refs until this attempt finishes. React Strict
         // Mode remounts the effect; consuming the flags here would turn "load
@@ -336,7 +350,7 @@ export function useCanvasProjectLifecycle({
         return () => {
             cancelled = true;
         };
-    }, [hydrated, sessionHydrated, loadAttempt, message, navigate, openProject, projectId, resetHistory, setActiveChatId, setBackgroundMode, setCanvasAppearance, setChatSessions, setConnections, setNodes, setShowImageInfo, setViewport]);
+    }, [hydrated, sessionHydrated, userId, loadAttempt, message, navigate, openProject, projectId, resetHistory, setActiveChatId, setBackgroundMode, setCanvasAppearance, setChatSessions, setConnections, setNodes, setShowImageInfo, setViewport]);
 
     useEffect(() => {
         setAddedSkills([]);
@@ -658,24 +672,38 @@ export function useCanvasProjectLifecycle({
     const persistLocalEdits = useCallback(
         async (options: { flush?: boolean } = {}) => {
             const durableNodes = canvasPersistentNodes(nodesRef.current, observedContentRef.current?.nodes);
-            const snapshot = { nodes: durableNodes, connections: connectionsRef.current, chatSessions, activeChatId, canvasAppearance, backgroundMode, showImageInfo };
+            const liveChatSessions = chatSessionsRef.current;
+            const liveActiveChatId = activeChatIdRef.current;
+            const liveAppearance = canvasAppearanceRef.current;
+            const liveBackgroundMode = backgroundModeRef.current;
+            const liveShowImageInfo = showImageInfoRef.current;
+            const snapshot = {
+                nodes: durableNodes,
+                connections: connectionsRef.current,
+                chatSessions: liveChatSessions,
+                activeChatId: liveActiveChatId,
+                canvasAppearance: liveAppearance,
+                backgroundMode: liveBackgroundMode,
+                showImageInfo: liveShowImageInfo,
+            };
             if (observedContentRef.current && !sameCanvasHistorySnapshot(observedContentRef.current, snapshot)) {
                 updateProject(projectId, {
                     nodes: durableNodes,
                     connections: connectionsRef.current,
-                    chatSessions,
-                    activeChatId,
-                    appearance: canvasAppearance,
-                    backgroundMode,
-                    showImageInfo,
+                    chatSessions: liveChatSessions,
+                    activeChatId: liveActiveChatId,
+                    appearance: liveAppearance,
+                    backgroundMode: liveBackgroundMode,
+                    showImageInfo: liveShowImageInfo,
                     viewport: viewportRef.current,
                 });
                 observedContentRef.current = snapshot;
+            } else {
+                updateProject(projectId, { viewport: viewportRef.current });
             }
-            updateProject(projectId, { viewport: viewportRef.current });
             if (options.flush !== false) await waitForCanvasSync(flushCanvasStorePersistence());
         },
-        [activeChatId, backgroundMode, canvasAppearance, chatSessions, connectionsRef, nodesRef, projectId, showImageInfo, updateProject, viewportRef],
+        [activeChatIdRef, chatSessionsRef, connectionsRef, nodesRef, projectId, updateProject, viewportRef],
     );
 
     const saveCanvasProject = useCallback(

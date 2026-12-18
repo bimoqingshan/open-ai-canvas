@@ -38,18 +38,22 @@ func tailRunes(s string, max int) string {
 // ffprobe 探测音轨 → ffmpeg concat 合成 → 产物写入资源存储。
 // 渲染是本地重编码，不经模型路由与计费；失败一律落明确终态。
 func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx context.Context) error {
+	return w.processTimelineRenderWithLease(task, ctx, nil)
+}
+
+func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task, ctx context.Context, leaseLost <-chan error) error {
 	s := w.service
 	ffmpegBin, err := renderFfmpegBinary()
 	if err != nil {
-		return w.failTimelineTask(task, "合成环境不可用", err.Error())
+		return w.finishTimelineError(task, ctx, leaseLost, "合成环境不可用", err.Error())
 	}
 	var input timelineRenderInput
 	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil {
-		return w.failTimelineTask(task, "合成输入无效", "任务缺少有效的时间线快照")
+		return w.finishTimelineError(task, ctx, leaseLost, "合成输入无效", "任务缺少有效的时间线快照")
 	}
 	plan := buildRenderPlan(input.Timeline)
 	if !plan.HasMedia {
-		return w.failTimelineTask(task, "合成输入无效", "时间线没有可渲染的媒体片段")
+		return w.finishTimelineError(task, ctx, leaseLost, "合成输入无效", "时间线没有可渲染的媒体片段")
 	}
 
 	if err := w.progress(task, "准备媒体…", 10); err != nil {
@@ -60,7 +64,7 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 		defer cleanup()
 	}
 	if err != nil {
-		return w.failTimelineTask(task, "准备合成素材失败", "准备合成素材失败："+renderFailureReason(err))
+		return w.finishTimelineError(task, ctx, leaseLost, "准备合成素材失败", "准备合成素材失败："+renderFailureReason(err))
 	}
 	plan.PropagateID = task.ID
 	for _, seg := range plan.Segments {
@@ -69,14 +73,14 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 		}
 		hasAudio, probeErr := probeHasAudioStream(ctx, seg.Source.Path)
 		if probeErr != nil {
-			return w.failTimelineTask(task, "检测素材音轨失败", "检测素材音轨失败："+renderFailureReason(probeErr))
+			return w.finishTimelineError(task, ctx, leaseLost, "检测素材音轨失败", "检测素材音轨失败："+renderFailureReason(probeErr))
 		}
 		seg.Source.HasAudio = hasAudio
 	}
 
 	args := buildRenderFFmpegArgs(plan, filepath.Join(workDir, "render-output.mp4"))
 	if len(args) == 0 {
-		return w.failTimelineTask(task, "渲染失败", "无法生成渲染命令")
+		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", "无法生成渲染命令")
 	}
 	if err := w.progress(task, "正在渲染…", 30); err != nil {
 		return err
@@ -85,7 +89,7 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 	case ffmpegProcessSlots <- struct{}{}:
 		defer func() { <-ffmpegProcessSlots }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", "等待渲染资源超时或任务已结束")
 	}
 	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-threads", "2"}, args...)...)
 	hideCommandWindow(cmd)
@@ -93,7 +97,7 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 	output, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		detail := tailRunes(strings.TrimSpace(string(output)), 400)
-		return w.failTimelineTask(task, "渲染失败", fmt.Sprintf("ffmpeg 渲染失败：%s", detail))
+		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", fmt.Sprintf("ffmpeg 渲染失败：%s", detail))
 	}
 
 	if err := w.progress(task, "写入资源…", 85); err != nil {
@@ -102,22 +106,22 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 	renderedPath := filepath.Join(workDir, "render-output.mp4")
 	file, err := os.Open(renderedPath)
 	if err != nil {
-		return w.failTimelineTask(task, "读取成片失败", "视频已合成，但读取成片失败："+renderFailureReason(err))
+		return w.finishTimelineError(task, ctx, leaseLost, "读取成片失败", "视频已合成，但读取成片失败："+renderFailureReason(err))
 	}
 	defer file.Close()
 	stat, err := file.Stat()
 	if err != nil {
-		return w.failTimelineTask(task, "检查成片失败", "视频已合成，但检查成片文件失败："+renderFailureReason(err))
+		return w.finishTimelineError(task, ctx, leaseLost, "检查成片失败", "视频已合成，但检查成片文件失败："+renderFailureReason(err))
 	}
 	if stat.Size() == 0 {
-		return w.failTimelineTask(task, "合成产物为空", "合成输出文件为空，请重试合成")
+		return w.finishTimelineError(task, ctx, leaseLost, "合成产物为空", "合成输出文件为空，请重试合成")
 	}
 	durationMs := planDurationMs(plan)
 	fileName := fmt.Sprintf("timeline-render-%s.mp4", time.Now().Format("20060102-150405"))
 	outWidth, outHeight := plan.size()
 	resource, _, err := s.storeResource(task.UserID, "media", fileName, "video/mp4", stat.Size(), outWidth, outHeight, durationMs, file, nil, false)
 	if err != nil || resource == nil {
-		return w.failTimelineTask(task, "保存成片失败", renderSaveFailureMessage(err))
+		return w.finishTimelineError(task, ctx, leaseLost, "保存成片失败", renderSaveFailureMessage(err))
 	}
 
 	result := timelineRenderOutput{
@@ -136,7 +140,10 @@ func (w *taskWorkerCoordinator) processTimelineRender(task *model.Task, ctx cont
 	}
 	payload, err := json.Marshal(result)
 	if err != nil {
-		return w.failTimelineTask(task, "登记成片结果失败", "成片已保存，但登记结果失败，请联系管理员检查任务记录")
+		return w.finishTimelineError(task, ctx, leaseLost, "登记成片结果失败", "成片已保存，但登记结果失败，请联系管理员检查任务记录")
+	}
+	if err := w.checkTimelineStillActive(task, leaseLost); err != nil {
+		return err
 	}
 	task.Status = model.TaskStatusSucceeded
 	task.Stage = "渲染完成"
@@ -256,6 +263,10 @@ func materializeRenderSources(ctx context.Context, s *Service, userID string, pl
 		segments = append(segments, &plan.AudioOverlays[i])
 	}
 	for _, seg := range segments {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return "", nil, err
+		}
 		resourceID, ok := mediaResourceID(seg.Clip)
 		if !ok {
 			// 无可用媒体引用时渲染为黑场段，保证时间轴连续。
@@ -280,7 +291,7 @@ func materializeRenderSources(ctx context.Context, s *Service, userID string, pl
 				cleanup()
 				return "", nil, fmt.Errorf("写入临时媒体失败: %w", err)
 			}
-			if _, err := io.Copy(file, reader); err != nil {
+			if err := copyResourceWithContext(ctx, file, reader); err != nil {
 				file.Close()
 				reader.Close()
 				cleanup()

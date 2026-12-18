@@ -780,3 +780,41 @@ func TestApplyCanvasOperationsRebindsDeletedAssetWhenResourceIsShared(t *testing
 		t.Fatalf("available media task state was reset: %#v", metadata)
 	}
 }
+
+func TestApplyCanvasOperationsRejectsUncoveredPatchFieldsAndEmptySegments(t *testing.T) {
+	svc := newCanvasOperationTestService(t)
+	if err := svc.repo.Create(&model.CanvasProject{
+		ID:          "canvas",
+		UserID:      "user",
+		Revision:    1,
+		PayloadJSON: `{"nodes":[{"id":"node","type":"text","metadata":{"title":"原标题","prompt":"旧提示词"}}],"connections":[]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	uncovered := CanvasOperationsRequest{
+		MutationID: "uncovered-patch",
+		Operations: []CanvasOperation{{
+			Type:   "patch_node",
+			ID:     "node",
+			Patch:  map[string]json.RawMessage{"metadata.title": json.RawMessage(`"新标题"`)},
+			Before: map[string]json.RawMessage{"updatedAt": json.RawMessage(`"2026-01-01T00:00:00Z"`)},
+		}},
+	}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", uncovered); err == nil {
+		t.Fatal("expected patch_node with uncovered field to be rejected")
+	}
+
+	emptySeg := CanvasOperationsRequest{
+		MutationID: "empty-segment-patch",
+		Operations: []CanvasOperation{{
+			Type:   "patch_node",
+			ID:     "node",
+			Patch:  map[string]json.RawMessage{"metadata..title": json.RawMessage(`"新标题"`)},
+			Before: map[string]json.RawMessage{"metadata..title": json.RawMessage(`null`)},
+		}},
+	}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", emptySeg); err == nil {
+		t.Fatal("expected patch_node with empty path segment to be rejected")
+	}
+}

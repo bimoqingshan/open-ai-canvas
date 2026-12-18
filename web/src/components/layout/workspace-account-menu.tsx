@@ -26,6 +26,12 @@ export function WorkspaceAccountMenu() {
     const { t } = useTranslation();
 
     useEffect(() => {
+        setMenuOpen(false);
+        setManagementOpen(false);
+        setManagementSection("profile");
+    }, [user?.id]);
+
+    useEffect(() => {
         if (!user) return;
         const onOpen = (event: Event) => {
             const detail = (event as CustomEvent<WorkspaceAccountManagementOpenDetail>).detail;
@@ -75,7 +81,7 @@ export function WorkspaceAccountMenu() {
             </Popover>
             {managementOpen ? (
                 <Suspense fallback={null}>
-                    <WorkspaceAccountManagementDialog open={managementOpen} initialSection={managementSection} onClose={() => setManagementOpen(false)} onWallet={() => openWorkspaceWallet()} />
+                    <WorkspaceAccountManagementDialog key={user.id} open={managementOpen} initialSection={managementSection} onClose={() => setManagementOpen(false)} onWallet={() => openWorkspaceWallet()} />
                 </Suspense>
             ) : null}
         </>

@@ -537,8 +537,14 @@ func (s *Service) executeCloudAgentRuntimeTool(ctx context.Context, userID, runI
 		if state.MediaTaskID == "" {
 			return nil, fmt.Errorf("tool %s produced no result", call.Function.Name)
 		}
-		if _, err := s.waitCloudAgentTask(ctx, state.MediaTaskID); err != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
+		if _, err := s.waitCloudAgentTask(ctx, state.MediaTaskID); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var modelErr agentModelFailureError
+			if !errors.As(err, &modelErr) {
+				return nil, err
+			}
 		}
 		if err := s.settleCloudAgentMedia(userID, runID); err != nil {
 			return nil, err

@@ -166,6 +166,7 @@ type PendingResourceAccess = {
     key: string;
     scope: string;
     generation: number;
+    refreshEpoch: number;
     payload: ResourceAccessRequestPayload;
     waiters: Array<{ resolve: (value: ResourceAccess) => void; reject: (reason?: unknown) => void }>;
 };
@@ -173,6 +174,7 @@ const accessCache = new Map<string, CachedResourceAccess>();
 const accessRequests = new Map<string, Promise<ResourceAccess>>();
 const nonForcedAccessRequests = new Map<string, Promise<ResourceAccess>>();
 const pendingResourceAccess = new Map<string, PendingResourceAccess>();
+const accessRefreshEpochs = new Map<string, number>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
 
 const persistedAccessIndexByScope = new Map<string, string[]>();
@@ -319,6 +321,7 @@ export function clearResourceAccessCache() {
     const abortError = new DOMException("资源访问请求已因账号切换失效", "AbortError");
     pendingResourceAccess.forEach((entry) => entry.waiters.forEach((waiter) => waiter.reject(abortError)));
     pendingResourceAccess.clear();
+    accessRefreshEpochs.clear();
     accessCache.clear();
     accessRequests.clear();
     nonForcedAccessRequests.clear();
@@ -480,6 +483,12 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
     if (!matchesExpectedUser(expectedUserId, initialSession)) throw new DOMException("账号已切换", "AbortError");
     let directPreferred = true;
     let fallbackFromUploadId: string | undefined;
+    const abortPendingFallback = async () => {
+        if (!fallbackFromUploadId) return;
+        const idToAbort = fallbackFromUploadId;
+        fallbackFromUploadId = undefined;
+        await abortUploadSession(idToAbort, meta);
+    };
     for (let attempt = 0; attempt < CHUNK_UPLOAD_RETRIES; attempt++) {
         try {
             const result = await runUploadSession(file, name, kind, meta, directPreferred, onProgress, fallbackFromUploadId, () => {
@@ -489,18 +498,18 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
             return result;
         } catch (error) {
             if (error instanceof DOMException && error.name === "AbortError") {
-                if (fallbackFromUploadId) await abortUploadSession(fallbackFromUploadId, meta);
+                await abortPendingFallback();
                 throw error;
             }
             if (meta?.signal?.aborted) {
-                if (fallbackFromUploadId) await abortUploadSession(fallbackFromUploadId, meta);
+                await abortPendingFallback();
                 throw error;
             }
             try {
                 assertCurrentUserSession(initialSession);
                 if (!matchesExpectedUser(expectedUserId, captureUserSession())) throw error;
             } catch {
-                if (fallbackFromUploadId) await abortUploadSession(fallbackFromUploadId, meta);
+                await abortPendingFallback();
                 throw error;
             }
             if (error instanceof DirectUploadFallbackError && directPreferred) {
@@ -511,15 +520,15 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
                 attempt -= 1;
                 continue;
             }
-            if (fallbackFromUploadId) {
-                await abortUploadSession(fallbackFromUploadId, meta);
-                fallbackFromUploadId = undefined;
+            const nonRetryableApi = error instanceof ApiError && error.status !== undefined && !error.retryable;
+            const nonRetryableDirect = error instanceof DirectUploadHTTPError && error.status >= 400 && error.status < 500 && error.status !== 403 && error.status !== 408 && error.status !== 429;
+            if (nonRetryableApi || nonRetryableDirect || attempt === CHUNK_UPLOAD_RETRIES - 1) {
+                await abortPendingFallback();
+                throw error;
             }
-            if (error instanceof ApiError && error.status !== undefined && !error.retryable) throw error;
-            if (error instanceof DirectUploadHTTPError && error.status >= 400 && error.status < 500 && error.status !== 403 && error.status !== 408 && error.status !== 429) throw error;
-            if (attempt === CHUNK_UPLOAD_RETRIES - 1) throw error;
         }
     }
+    await abortPendingFallback();
     throw new Error("上传失败");
 }
 
@@ -907,16 +916,19 @@ function enqueueResourceAccess(entry: Omit<PendingResourceAccess, "waiters">) {
 }
 
 async function completeResourceAccessBatchEntry(entry: PendingResourceAccess, item: ResourceAccessBatchItem | undefined) {
-    if (entry.generation !== accessGeneration || entry.scope !== getActiveUserScope()) throw resourceAccessAbortError();
+    const isSuperseded = () => entry.generation !== accessGeneration || entry.scope !== getActiveUserScope() || entry.refreshEpoch !== (accessRefreshEpochs.get(entry.key) ?? 0);
+    if (isSuperseded()) throw resourceAccessAbortError();
     if (!item?.access?.url) throw new Error(item?.error?.msg || "后端未返回资源访问地址");
     const value = item.access;
     const cachedEntry = { value, expiresAt: resourceAccessCacheExpiry(value) } satisfies CachedResourceAccess;
-    if (cachedEntry.expiresAt > Date.now()) {
+    if (cachedEntry.expiresAt > Date.now() && !isSuperseded()) {
         setBoundedMapEntry(accessCache, entry.key, cachedEntry, MAX_ACCESS_CACHE_ENTRIES);
         if (entry.payload.purpose === "display") await persistDisplayAccess(entry.scope, entry.payload.resourceId, entry.payload.variant, cachedEntry);
     }
-    if (entry.generation !== accessGeneration || entry.scope !== getActiveUserScope()) {
-        accessCache.delete(entry.key);
+    if (isSuperseded()) {
+        if ((accessRefreshEpochs.get(entry.key) ?? 0) === entry.refreshEpoch) {
+            accessCache.delete(entry.key);
+        }
         throw resourceAccessAbortError();
     }
     return value;
@@ -971,10 +983,12 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
     const key = `${scope}:${id}:${purpose}:${variant}:${downloadName}`;
     const forceRefresh = fetchOptions.forceRefresh === true;
     if (forceRefresh) {
-        accessCache.delete(key);
-        nonForcedAccessRequests.delete(key);
         const inFlightRefresh = accessRequests.get(key);
         if (inFlightRefresh) return inFlightRefresh;
+        const refreshEpoch = (accessRefreshEpochs.get(key) ?? 0) + 1;
+        accessRefreshEpochs.set(key, refreshEpoch);
+        accessCache.delete(key);
+        nonForcedAccessRequests.delete(key);
         let promise!: Promise<ResourceAccess>;
         promise = (async () => {
             try {
@@ -989,6 +1003,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                     key,
                     scope,
                     generation,
+                    refreshEpoch,
                     payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
                 });
             } catch (error) {
@@ -1008,6 +1023,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
     if (pendingRefresh) return pendingRefresh;
     const pending = nonForcedAccessRequests.get(key);
     if (pending) return pending;
+    const refreshEpoch = accessRefreshEpochs.get(key) ?? 0;
     let promise!: Promise<ResourceAccess>;
     promise = (async () => {
         try {
@@ -1015,7 +1031,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
             if (purpose === "display") {
                 const persisted = await readPersistedDisplayAccess(scope, id, variant);
                 assertResourceRequestCurrent(generation, scope);
-                if (nonForcedAccessRequests.get(key) !== promise) {
+                if (nonForcedAccessRequests.get(key) !== promise || (accessRefreshEpochs.get(key) ?? 0) !== refreshEpoch) {
                     const latest = accessRequests.get(key);
                     if (latest) return await latest;
                     const refreshed = accessCache.get(key);
@@ -1029,6 +1045,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                 key,
                 scope,
                 generation,
+                refreshEpoch,
                 payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
             });
         } catch (error) {

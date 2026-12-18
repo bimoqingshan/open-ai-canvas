@@ -200,3 +200,47 @@ func TestRealtimeHubCloseCancelsActiveSessionsAndRejectsNewOpens(t *testing.T) {
 		t.Fatal("expected hub.Open after Close to fail")
 	}
 }
+
+func TestRealtimeDeliverEnvelopeTargetsOnlyJoiningPeer(t *testing.T) {
+	hub := NewRealtimeHub(nil)
+	defer hub.Close()
+	a, _, err := hub.Open(context.Background(), "user", "canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, _, err := hub.Open(context.Background(), "user", "canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	// Drain initial local join notifications.
+	for _, s := range []*RealtimeSession{a, b} {
+		for len(s.Events) > 0 {
+			<-s.Events
+		}
+	}
+
+	remotePeer := CanvasPresence{ID: "remote-peer-1", Number: 3, UpdatedAt: time.Now().UnixMilli()}
+	hub.deliverEnvelope(a.room, realtimeEnvelope{
+		RealtimeEvent: RealtimeEvent{Type: "peers_snapshot"},
+		Source:        "remote-hub",
+		TargetPeerID:  b.ID(),
+		Peers:         []CanvasPresence{remotePeer},
+	})
+
+	select {
+	case ev := <-b.Events:
+		if ev.Type != "peer" || ev.Peer == nil || ev.Peer.ID != remotePeer.ID {
+			t.Fatalf("unexpected event for target peer: %#v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("target peer did not receive unrolled peer snapshot")
+	}
+
+	select {
+	case ev := <-a.Events:
+		t.Fatalf("non-target peer unexpectedly received targeted snapshot event: %#v", ev)
+	default:
+	}
+}

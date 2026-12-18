@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -510,7 +511,7 @@ func (s *Service) CurrentUser(cookieValue string) (*model.User, error) {
 		}
 		return nil, err
 	}
-	if session.TokenHash != HashToken(token) {
+	if !hmac.Equal([]byte(session.TokenHash), []byte(HashToken(token))) {
 		return nil, kernel.Unauthorized("登录状态已失效")
 	}
 	if time.Now().After(session.ExpiresAt) {

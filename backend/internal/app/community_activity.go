@@ -77,14 +77,23 @@ func (s *Service) MyCommunityActivity(actor *model.User, history bool, page, pag
 	if err != nil {
 		return nil, err
 	}
-	result := &CommunityActivityPage{Works: make([]CommunityActivityItem, 0, min(len(rows), pageSize)), HasMore: len(rows) > pageSize}
-	for _, row := range rows[:min(len(rows), pageSize)] {
+	pageRows := rows[:min(len(rows), pageSize)]
+	var canvasURLs map[string]string
+	if history && len(pageRows) > 0 {
+		works := make([]model.CommunityWork, len(pageRows))
+		for i, row := range pageRows {
+			works[i] = row.CommunityWork
+		}
+		canvasURLs, err = s.publicCommunityCanvasURLs(works)
+		if err != nil {
+			return nil, err
+		}
+	}
+	result := &CommunityActivityPage{Works: make([]CommunityActivityItem, 0, len(pageRows)), HasMore: len(rows) > pageSize}
+	for _, row := range pageRows {
 		item := CommunityActivityItem{ID: row.ID, Title: row.Title, Creator: row.CreatorName, OccurredAt: row.OccurredAt}
 		if history {
-			item.CanvasURL, err = s.publicCommunityCanvasURL(row.CommunityWork)
-			if err != nil {
-				return nil, err
-			}
+			item.CanvasURL = canvasURLs[row.ID]
 			if item.CanvasURL == "" {
 				continue
 			}

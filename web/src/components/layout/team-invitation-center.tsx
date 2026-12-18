@@ -20,6 +20,7 @@ function useTeamInvitations(userId: string, enabled: boolean) {
         refetchOnWindowFocus: true,
         retry: false,
         refetchInterval: 60_000,
+        refetchIntervalInBackground: false,
     });
 }
 
@@ -53,6 +54,10 @@ export function TeamInvitationCenter() {
     const { message } = App.useApp();
     const invitations = useTeamInvitations(userId, true);
     useEffect(() => {
+        setOpen(false);
+        setAcceptedTeam(undefined);
+    }, [userId]);
+    useEffect(() => {
         if (!(invitations.error instanceof ApiError) || invitations.error.reason !== "team_feature_disabled") return;
         const session = useUserStore.getState();
         if (session.user?.id === userId) session.setFeatures({ ...session.features, teamsEnabled: false });
@@ -65,8 +70,10 @@ export function TeamInvitationCenter() {
     const respond = useMutation({
         mutationFn: ({ id, action }: { id: string; action: "accept" | "reject" }) => respondTeamInvitation(id, action),
         onSuccess: async (invitation) => {
+            if (useUserStore.getState().user?.id !== userId) return;
             if (invitation.status === "accepted") setAcceptedTeam(invitation.teamId);
             await queryClient.invalidateQueries({ queryKey: teamKeys.all(userId) });
+            if (useUserStore.getState().user?.id !== userId) return;
             message.success(invitation.status === "accepted" ? "已加入团队" : "邀请已处理");
         },
         onError: (error) => message.error(error.message),

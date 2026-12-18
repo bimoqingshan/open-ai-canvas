@@ -1,7 +1,9 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -120,6 +122,29 @@ func (s *Service) broadcastAgentEvent(userID, runID, kind string, payload map[st
 	for attempt := 0; attempt < 8; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		}
+		handled, err := s.repo.AppendCloudAgentStreamEventByRunID(userID, runID, func(resolvedRunID string, seq int) (string, error) {
+			raw, marshalErr := json.Marshal(CloudAgentEvent{
+				EventID:   fmt.Sprintf("%s:%d", resolvedRunID, seq),
+				RunID:     resolvedRunID,
+				Seq:       seq,
+				Type:      kind,
+				Payload:   payload,
+				CreatedAt: time.Now(),
+			})
+			if marshalErr != nil {
+				return "", marshalErr
+			}
+			return string(raw), nil
+		})
+		if err == nil && handled {
+			return nil
+		}
+		if errors.Is(err, repository.ErrCreationConflict) {
+			continue
+		}
+		if err != nil {
+			return err
 		}
 		run, err := s.repo.CloudAgent(userID, runID)
 		if err != nil {

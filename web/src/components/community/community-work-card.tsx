@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ImageOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -10,7 +10,7 @@ import "./community-work-card.css";
 
 type PublicWork = PublicCommunityWork;
 
-export function CommunityWorkCard({ work, basePath = "/linghua/community", onOpen, onViewProcess }: { work: PublicWork; basePath?: string; onOpen?: (work: PublicWork) => void; onViewProcess?: (work: PublicWork) => void }) {
+export const CommunityWorkCard = memo(function CommunityWorkCard({ work, basePath = "/linghua/community", onOpen, onViewProcess }: { work: PublicWork; basePath?: string; onOpen?: (work: PublicWork) => void; onViewProcess?: (work: PublicWork) => void }) {
     const { t } = useTranslation();
     const videoRef = useRef<HTMLVideoElement>(null);
     const [hovered, setHovered] = useState(false);
@@ -18,17 +18,24 @@ export function CommunityWorkCard({ work, basePath = "/linghua/community", onOpe
 
     useEffect(() => setCoverFailed(false), [work.coverUrl]);
 
+    useEffect(() => {
+        if (!hovered || !work.videoUrl) return;
+        const video = videoRef.current;
+        if (!video) return;
+        void video.play().catch(() => setHovered(false));
+        return () => {
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+        };
+    }, [hovered, work.videoUrl]);
+
     const showPreview = () => {
-        setHovered(true);
-        void videoRef.current?.play().catch(() => setHovered(false));
+        if (work.videoUrl) setHovered(true);
     };
 
     const hidePreview = () => {
         setHovered(false);
-        if (videoRef.current) {
-            videoRef.current.pause();
-            videoRef.current.currentTime = 0;
-        }
     };
 
     const cardContent = (
@@ -41,7 +48,7 @@ export function CommunityWorkCard({ work, basePath = "/linghua/community", onOpe
                     </div>
                 ) : null}
                 <img className={coverFailed ? "is-failed" : undefined} src={work.coverUrl} alt="" loading="lazy" draggable={false} onError={() => setCoverFailed(true)} />
-                <video ref={videoRef} src={work.videoUrl} muted loop playsInline preload="none" aria-hidden="true" draggable={false} controlsList="nodownload" onError={() => setHovered(false)} />
+                {hovered && work.videoUrl ? <video ref={videoRef} src={work.videoUrl} muted loop playsInline autoPlay preload="none" aria-hidden="true" draggable={false} controlsList="nodownload" onError={() => setHovered(false)} /> : null}
                 <div className="community-work-card__cover-shade" />
             </div>
             <div className="community-work-card__body">
@@ -76,4 +83,4 @@ export function CommunityWorkCard({ work, basePath = "/linghua/community", onOpe
             ) : null}
         </article>
     );
-}
+});

@@ -1,11 +1,12 @@
-import { getPublicAppearance, type PublicAppearance } from "@/services/api/appearance";
+import { fetchPublicAppearance } from "@/services/api/public-appearance";
+import type { PublicAppearance } from "@/services/api/appearance";
 import { commitPublicAppearance, DEFAULT_PUBLIC_APPEARANCE, useAppearanceStore } from "@/stores/use-appearance-store";
 
 const APPEARANCE_BOOTSTRAP_TIMEOUT_MS = 4_000;
 let refreshing: Promise<PublicAppearance | undefined> | undefined;
 
 // A failed refresh must keep the last saved identity rather than restore defaults.
-export function refreshPublicAppearance(fetchAppearance: (signal: AbortSignal) => Promise<PublicAppearance> = getPublicAppearance) {
+export function refreshPublicAppearance(fetchAppearance: (signal: AbortSignal) => Promise<PublicAppearance> = fetchPublicAppearance) {
     if (refreshing) return refreshing;
     refreshing = (async () => {
         const previous = useAppearanceStore.getState().appearance;
@@ -26,7 +27,7 @@ export function refreshPublicAppearance(fetchAppearance: (signal: AbortSignal) =
     return refreshing;
 }
 
-export async function resolvePublicAppearance(fetchAppearance: (signal: AbortSignal) => Promise<PublicAppearance> = getPublicAppearance) {
+export async function resolvePublicAppearance(fetchAppearance: (signal: AbortSignal) => Promise<PublicAppearance> = fetchPublicAppearance) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), APPEARANCE_BOOTSTRAP_TIMEOUT_MS);
     try {

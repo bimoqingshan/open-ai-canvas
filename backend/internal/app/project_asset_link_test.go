@@ -21,12 +21,14 @@ func newProjectAssetLinkTestService(t *testing.T) (*Service, *gorm.DB) {
 		&model.Project{},
 		&model.ProjectAssetLink{},
 		&model.ProjectAssetFolder{},
+		&model.CanvasProject{},
 		&model.Asset{},
 		&model.AssetVersion{},
 		&model.AssetRepresentation{},
 		&model.Resource{},
 		&model.Shot{},
 		&model.ShotAssetReference{},
+		&model.SystemSetting{},
 	); err != nil {
 		t.Fatal(err)
 	}

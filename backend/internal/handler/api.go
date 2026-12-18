@@ -14,6 +14,7 @@ import (
 // RegisterCanvasAPI 注册当前公开 HTTP API。main 把它挂在 /api。前后端一起发布，不做路径版本前缀。
 func RegisterCanvasAPI(api *gin.RouterGroup, svc *service.Service) {
 	// 必须先于所有业务路由挂载；Gin 只把中间件应用到之后注册的路由。
+	api.Use(DefaultRequestBodyLimitMiddleware(2 << 20))
 	api.Use(StorageReadOnlyGuard(svc))
 	api.Use(AdminRouteGuard(svc))
 	RegisterOpenAPIRoutes(api)
@@ -93,7 +94,57 @@ func RegisterOpenAPIRoutes(api *gin.RouterGroup) {
 	})
 }
 
+const defaultJSONBodyLimit = 2 << 20
 const defaultAdminJSONBodyLimit = 16 << 20
+
+// DefaultRequestBodyLimitMiddleware caps JSON/empty-content-type request bodies
+// on standard endpoints unless the route uses multipart uploads or explicitly
+// configures a larger payload cap.
+func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
+	if defaultLimit <= 0 {
+		defaultLimit = defaultJSONBodyLimit
+	}
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			route := strings.TrimPrefix(c.FullPath(), "/api")
+			if strings.HasPrefix(route, "/admin/") || isLargeBodyHandlerRoute(route) {
+				c.Next()
+				return
+			}
+			ct := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
+			if ct == "" || strings.HasPrefix(ct, "application/json") {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultLimit)
+			}
+		}
+		c.Next()
+	}
+}
+
+func isLargeBodyHandlerRoute(route string) bool {
+	for _, prefix := range []string{
+		"/resources",
+		"/teams/",
+		"/canvas-projects",
+		"/canvas-transfer",
+		"/plugins",
+		"/ai/",
+		"/tasks",
+		"/agent",
+		"/workbench",
+		"/dramas",
+		"/ecommerce",
+		"/pose-library",
+		"/appearance",
+		"/skills",
+		"/style-profiles",
+	} {
+		if strings.HasPrefix(route, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // AdminRouteGuard enforces administrator authentication before any /admin/* handler
 // decodes a request body (except the unauthenticated LibTV OAuth callback), and

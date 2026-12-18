@@ -44,7 +44,7 @@ import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections, readCanvasHideNodeConnections } from "@/lib/canvas/canvas-connection-visibility";
 import { summarizeCanvasContext } from "@/lib/canvas/canvas-context-summary";
 import { refreshCanvasCharacterReferenceNodes } from "@/lib/canvas/canvas-character-reference";
-import { flushAssetStorePersistence, useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
+import { flushAssetStorePersistence, useAssetStore, type Asset, type ImageAsset } from "@/stores/use-asset-store";
 import { flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
 import { useCanvasThemeStore, useCanvasThemeScope } from "@/stores/canvas/use-canvas-theme-store";
@@ -87,7 +87,7 @@ import { normalizeStoryboardAssetBindings } from "@/lib/canvas/canvas-storyboard
 import { normalizeAssetCategory } from "@/lib/asset-category";
 import { CanvasBatchTableNodeContent } from "@/components/canvas/canvas-batch-table-node";
 import { promoteLegacyBatchTableSize } from "@/lib/canvas/canvas-batch-table";
-import { filterBatchCellConnections, reconcileBatchCellConnections, syncBatchColumnReferences, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
+import { filterBatchCellConnections, parseBatchCellHandle, reconcileBatchCellConnections, syncBatchColumnReferences, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
 import { useCanvasBatchReferences } from "./use-canvas-batch-references";
 import { useCanvasImageRotation } from "./use-canvas-image-rotation";
 import { useCanvasAudioStem } from "./use-canvas-audio-stem";
@@ -209,6 +209,9 @@ import {
 import { ART_CRITIQUE_NODE_TYPE } from "@/lib/art-critique/contracts";
 import { copyImageToSystemClipboard } from "./canvas-clipboard";
 
+const EMPTY_ASSETS: Asset[] = [];
+const EMPTY_CONNECTIONS: CanvasConnection[] = [];
+
 const CanvasPrevisWorkbench = lazy(() => import("@/components/canvas/previs/canvas-previs-workbench").then((module) => ({ default: module.CanvasPrevisWorkbench })));
 const CanvasDrawingEditorModal = lazy(() => import("@/components/canvas/canvas-drawing-editor-modal").then((module) => ({ default: module.CanvasDrawingEditorModal })));
 const CanvasTextEditorModal = lazy(() => import("@/components/canvas/canvas-text-editor-modal").then((module) => ({ default: module.CanvasTextEditorModal })));
@@ -285,7 +288,8 @@ function CanvasViewportPage() {
     const assetHandoffRef = useRef("");
 
     const effectiveConfig = useEffectiveConfig();
-    const assets = useAssetStore((state) => state.assets);
+    const handoffMode = searchParams.get("mode") === "handoff";
+    const handoffAssets = useAssetStore((state) => (handoffMode ? state.assets : EMPTY_ASSETS));
     const assetsHydrated = useAssetStore((state) => state.hydrated);
     const cleanupAssetImages = useAssetStore((state) => state.cleanupImages);
     const colorTheme = useCanvasThemeStore((state) => state.theme);
@@ -332,10 +336,15 @@ function CanvasViewportPage() {
     const [projectLoaded, setProjectLoaded] = useState(false);
     useLayoutEffect(() => {
         if (!projectLoaded) return;
-        const nextNodes = syncBatchColumnReferences(nodesRef.current, connectionsRef.current);
-        const nextConnections = reconcileBatchCellConnections(nextNodes, connectionsRef.current);
-        if (nextNodes !== nodesRef.current) setNodes(nextNodes);
-        if (nextConnections !== connectionsRef.current) setConnections(nextConnections);
+        const currentNodes = nodesRef.current;
+        const currentConnections = connectionsRef.current;
+        if (!currentNodes.some((node) => node.metadata?.batchTable) && !currentConnections.some((connection) => parseBatchCellHandle(connection.toHandleId))) {
+            return;
+        }
+        const nextNodes = syncBatchColumnReferences(currentNodes, currentConnections);
+        const nextConnections = reconcileBatchCellConnections(nextNodes, currentConnections);
+        if (nextNodes !== currentNodes) setNodes(nextNodes);
+        if (nextConnections !== currentConnections) setConnections(nextConnections);
     }, [projectLoaded, nodes, connections, setNodes, setConnections]);
     const workspaceMode: CanvasWorkspaceMode = "professional";
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -434,13 +443,14 @@ function CanvasViewportPage() {
 
     const resolvedCanvasAppearance = useMemo(() => resolveCanvasAppearance(canvasAppearance, colorTheme), [canvasAppearance, colorTheme]);
     const applyCanvasAppearance = useCallback(
-        (next: CanvasAppearance) => {
+        (next: CanvasAppearance): CanvasAppearance => {
             const fallback = canvasAppearanceBaseTheme(next, colorTheme);
             const normalized = normalizeCanvasAppearance(next, fallback);
             const nextTheme = canvasAppearanceBaseTheme(normalized, fallback);
             setCanvasAppearance(normalized);
             setTheme(nextTheme);
             if (nextTheme !== colorTheme) setWorkspaceTheme(nextTheme);
+            return normalized;
         },
         [colorTheme, setTheme, setWorkspaceTheme],
     );
@@ -930,12 +940,12 @@ function CanvasViewportPage() {
 
     useEffect(() => {
         if (!projectLoaded || !assetsHydrated || searchParams.get("mode") !== "handoff") return;
-        const attempt = canvasAssetHandoffAttempt(assets, searchParams);
+        const attempt = canvasAssetHandoffAttempt(handoffAssets, searchParams);
         const { assetIds, payloads } = attempt;
         if (!assetIds.length) return;
         const assetReadiness = assetIds
             .map((assetId) => {
-                const asset = assets.find((candidate) => candidate.id === assetId);
+                const asset = handoffAssets.find((candidate) => candidate.id === assetId);
                 return `${assetId}:${asset?.kind || "missing"}`;
             })
             .join("|");
@@ -962,7 +972,7 @@ function CanvasViewportPage() {
         void insertion.then(persistHandoff).catch(() => {
             assetHandoffRef.current = "";
         });
-    }, [assets, assetsHydrated, handleProjectAssetsInsert, message, nodesRef, projectId, projectLoaded, searchParams, setSearchParams, updateProject]);
+    }, [assetsHydrated, handoffAssets, handoffMode, handleProjectAssetsInsert, message, nodesRef, projectId, projectLoaded, searchParams, setSearchParams, updateProject]);
 
     const {
         angleNodeId,
@@ -1482,9 +1492,12 @@ function CanvasViewportPage() {
         [nodesRef, openProjectAssets, toggleFrameCollapsed],
     );
 
+    const hasLinkedFolderAssets = useMemo(() => Boolean(linkedProjectQuery.data?.assets?.some((asset) => Boolean(asset.folderId))), [linkedProjectQuery.data?.assets]);
+    const folderAssets = useAssetStore((state) => (hasLinkedFolderAssets ? state.assets : EMPTY_ASSETS));
     const linkedFolderPreviewNodesById = useMemo(() => {
+        if (!hasLinkedFolderAssets) return new Map<string, CanvasNodeData[]>();
         const result = new Map<string, CanvasNodeData[]>();
-        const localById = new Map(assets.map((asset) => [asset.id, asset]));
+        const localById = new Map(folderAssets.map((asset) => [asset.id, asset]));
         for (const asset of linkedProjectQuery.data?.assets || []) {
             if (!asset.folderId) continue;
             const local = localById.get(asset.id);
@@ -1509,7 +1522,7 @@ function CanvasViewportPage() {
             result.set(asset.folderId, current);
         }
         return result;
-    }, [assets, linkedProjectQuery.data?.assets]);
+    }, [folderAssets, hasLinkedFolderAssets, linkedProjectQuery.data?.assets]);
 
     useEffect(() => {
         const folders = linkedProjectQuery.data?.assetFolders;
@@ -1563,6 +1576,7 @@ function CanvasViewportPage() {
         selectedNodeBounds,
         selectedVideoNodes,
         skillMentionReferences,
+        storyboardPipelineByNodeId,
         superResolveNode,
         toolbarNode,
         upscaleNode,
@@ -2198,7 +2212,6 @@ function CanvasViewportPage() {
         projectId,
         domainProjectId: currentProject?.projectId,
         addedSkills,
-        assets,
         nodesRef,
         connectionsRef,
         setNodes,
@@ -2222,7 +2235,6 @@ function CanvasViewportPage() {
         nodes,
         nodesRef,
         connectionsRef,
-        assets,
         setNodes,
         handleGenerateNode,
     });
@@ -2243,7 +2255,6 @@ function CanvasViewportPage() {
         reorderReferenceColumns: reorderBatchReferenceColumns,
         updateRow: updateBatchRow,
     } = useCanvasBatchTable({
-        assets,
         nodesRef,
         connectionsRef,
         setNodes,
@@ -2351,7 +2362,6 @@ function CanvasViewportPage() {
         projectId,
         domainProjectId: currentProject?.projectId,
         addedSkills,
-        assets,
         nodesRef,
         connectionsRef,
         setNodes,
@@ -2584,6 +2594,8 @@ function CanvasViewportPage() {
         ],
     );
 
+    const hasBatchTable = useMemo(() => nodes.some((node) => node.type === CanvasNodeType.BatchTable), [nodes]);
+    const batchTableConnections = hasBatchTable ? connections : EMPTY_CONNECTIONS;
     const renderCanvasNodeContent = useCallback(
         (contentNode: CanvasNodeData) => {
             if (contentNode.metadata?.workflowKind === "character" && (contentNode.metadata.characterAssetId || contentNode.metadata.officialAssetId)) {
@@ -2600,7 +2612,7 @@ function CanvasViewportPage() {
                     <CanvasBatchTableNodeContent
                         node={contentNode}
                         nodes={nodesRef.current}
-                        connections={connections}
+                        connections={batchTableConnections}
                         batch={visibleGenerationBatch(contentNode)}
                         theme={theme}
                         onPatchTable={(patch) => patchBatchTable(contentNode.id, patch)}
@@ -2629,7 +2641,7 @@ function CanvasViewportPage() {
                 );
             }
             if (contentNode.type === CanvasNodeType.Script) {
-                const pipeline = deriveStoryboardPipelineProgress(contentNode, nodesRef.current, connectionsRef.current);
+                const pipeline = storyboardPipelineByNodeId.get(contentNode.id) || deriveStoryboardPipelineProgress(contentNode, nodesRef.current, connectionsRef.current);
                 return (
                     <CanvasScriptNodeContent
                         node={contentNode}
@@ -2703,8 +2715,8 @@ function CanvasViewportPage() {
             addBatchReferenceColumn,
             addBatchRow,
             addScriptRow,
+            batchTableConnections,
             configInputsById,
-            connections,
             createAndGenerateScriptVideos,
             createScriptActionBoards,
             createStoryboardFromBatchTable,
@@ -2734,6 +2746,7 @@ function CanvasViewportPage() {
             retryFailedBatchItems,
             runningNodeId,
             stopRemainingBatchItems,
+            storyboardPipelineByNodeId,
             theme,
             updateBatchRow,
             updateScriptRow,

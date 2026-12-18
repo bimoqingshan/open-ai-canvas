@@ -255,8 +255,14 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 			state.ActiveTaskID = ""
 		}
 		if state.MediaTaskID != "" {
-			if _, waitErr := s.waitCloudAgentTask(ctx, state.MediaTaskID); waitErr != nil && ctx.Err() != nil {
-				return nil, false, ctx.Err()
+			if _, waitErr := s.waitCloudAgentTask(ctx, state.MediaTaskID); waitErr != nil {
+				if ctx.Err() != nil {
+					return nil, false, ctx.Err()
+				}
+				var modelErr agentModelFailureError
+				if !errors.As(waitErr, &modelErr) {
+					return nil, false, waitErr
+				}
 			}
 			if err := s.settleCloudAgentMedia(userID, runID); err != nil {
 				return nil, false, err

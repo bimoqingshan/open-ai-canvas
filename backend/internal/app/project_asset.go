@@ -114,11 +114,24 @@ func (s *Service) LinkProjectAsset(userID string, projectID string, req LinkProj
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return ProjectAssetSummary{}, err
 	}
+	creatingAsset := false
 	if asset == nil {
+		creatingAsset = true
 		// 媒体导入只落 resources 表；首次链接时按资源元数据合成资产记录，
 		// 避免“资源存在但无资产记录”导致导入永远失败。
 		asset, err = s.assetFromUploadedResource(userID, assetID, req.Title, source)
 		if err != nil {
+			return ProjectAssetSummary{}, err
+		}
+		policy, policyErr := s.RuntimePolicy()
+		if policyErr != nil {
+			return ProjectAssetSummary{}, policyErr
+		}
+		usage, usageErr := s.cachedStructuredStorageUsage(s.repo, userID, int64(len(asset.PayloadJSON)), policy.Resource)
+		if usageErr != nil {
+			return ProjectAssetSummary{}, usageErr
+		}
+		if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(asset.PayloadJSON)), policy.Resource); err != nil {
 			return ProjectAssetSummary{}, err
 		}
 	}
@@ -165,6 +178,9 @@ func (s *Service) LinkProjectAsset(userID string, projectID string, req LinkProj
 	created, err := s.repo.LinkProjectAsset(asset, initialVersion, &link)
 	if err != nil {
 		return ProjectAssetSummary{}, err
+	}
+	if created && creatingAsset {
+		s.storageUsageCache.invalidate(userID)
 	}
 	if !created {
 		current, currentErr := s.repo.AssetForUser(userID, asset.ID)
@@ -421,6 +437,7 @@ func (s *Service) ConfirmProjectAssetCandidate(userID string, projectID string, 
 		if saveErr := s.repo.ConfirmProjectCharacterCandidate(candidate, &nextAsset, &nextVersion, representations, voice); saveErr != nil {
 			return ProjectAssetSummary{}, saveErr
 		}
+		s.storageUsageCache.invalidate(userID)
 		return s.projectAssetSummary(userID, projectID, &nextAsset)
 	}
 	createAsset := assetID == ""
@@ -456,6 +473,17 @@ func (s *Service) ConfirmProjectAssetCandidate(userID string, projectID string, 
 		}
 		asset = model.Asset{ID: assetID, UserID: userID, Kind: kind, Category: candidate.Category, Status: model.AssetVersionStatusConfirmed, PrimaryVersionID: versionID, Title: candidate.Name, PayloadJSON: string(payload), CreatedAt: now, UpdatedAt: now}
 		version = model.AssetVersion{ID: versionID, AssetID: assetID, Version: 1, Status: model.AssetVersionStatusConfirmed, DefinitionJSON: candidate.DetailsJSON, CreatedAt: now, UpdatedAt: now}
+		policy, policyErr := s.RuntimePolicy()
+		if policyErr != nil {
+			return ProjectAssetSummary{}, policyErr
+		}
+		usage, usageErr := s.cachedStructuredStorageUsage(s.repo, userID, int64(len(asset.PayloadJSON)), policy.Resource)
+		if usageErr != nil {
+			return ProjectAssetSummary{}, usageErr
+		}
+		if err := validateStructuredStorageQuotaWithPolicy(usage, "asset", true, int64(len(asset.PayloadJSON)), policy.Resource); err != nil {
+			return ProjectAssetSummary{}, err
+		}
 	} else {
 		existing, assetErr := s.repo.AssetForUser(userID, assetID)
 		if assetErr != nil {
@@ -477,6 +505,9 @@ func (s *Service) ConfirmProjectAssetCandidate(userID string, projectID string, 
 	link := model.ProjectAssetLink{ID: newID(), ProjectID: projectID, AssetID: assetID, FolderID: folderID, Position: position, CreatedAt: now}
 	if err := s.repo.ConfirmProjectAssetCandidate(candidate, &asset, &version, &link, createAsset); err != nil {
 		return ProjectAssetSummary{}, err
+	}
+	if createAsset {
+		s.storageUsageCache.invalidate(userID)
 	}
 	return s.projectAssetSummary(userID, projectID, &asset)
 }

@@ -5,6 +5,7 @@ import { isFrameNode } from "@/lib/canvas/canvas-frame";
 import { sameNodeSemanticData } from "@/lib/canvas/canvas-project-domain";
 import { canvasNodeRenderBudget, canvasNodeRenderPadding, CANVAS_MAX_RENDERED_CONNECTIONS } from "@/lib/canvas/canvas-render-budget";
 import { buildCanvasNodeMentionReferenceMap, buildCanvasResourceInputResolver, buildCanvasResourceReferences, buildToolMentionReference, parseToolMentionTokens, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { deriveStoryboardPipelineProgress, type CanvasStoryboardPipelineProgress } from "@/lib/canvas/canvas-storyboard-progress";
 import { reuseCanvasReferenceListMap, reuseCanvasReferenceMap } from "@/lib/canvas/canvas-reference-stability";
 import { buildSkillMentionReferences } from "@/lib/canvas/canvas-skill-mentions";
 import { buildCanvasConnectionIndex, type CanvasIndexedConnection } from "@/lib/canvas/canvas-connection-index";
@@ -320,6 +321,7 @@ export function useCanvasRenderModel({
         };
     }, [displayConnections, connectionSpatialIndex, nodeSpatialIndex, nodeById, immediateRenderNodeIds, renderHiddenNodeIds]);
 
+    const resourceInputResolver = useMemo(() => buildCanvasResourceInputResolver(semanticNodes, connections), [connections, semanticNodes]);
     const configInputsById = useMemo(() => {
         const map = new Map<string, NodeGenerationInput[]>();
         const configNodeIds = new Set<string>();
@@ -330,14 +332,22 @@ export function useCanvasRenderModel({
             if (nodeById.get(nodeId)?.type === CanvasNodeType.Config) configNodeIds.add(nodeId);
         });
         if (dialogNodeId && nodeById.get(dialogNodeId)?.type === CanvasNodeType.Config) configNodeIds.add(dialogNodeId);
-        configNodeIds.forEach((nodeId) => map.set(nodeId, buildNodeGenerationInputs(nodeId, semanticNodes, connections)));
+        configNodeIds.forEach((nodeId) => map.set(nodeId, buildNodeGenerationInputs(nodeId, semanticNodes, connections, resourceInputResolver)));
         return map;
-    }, [connections, dialogNodeId, nodeById, selectedNodeIds, semanticNodes, candidateNodes]);
+    }, [candidateNodes, connections, dialogNodeId, nodeById, resourceInputResolver, selectedNodeIds, semanticNodes]);
+    const storyboardPipelineByNodeId = useMemo(() => {
+        const map = new Map<string, CanvasStoryboardPipelineProgress>();
+        for (const node of semanticNodes) {
+            if (node.type === CanvasNodeType.Script) {
+                map.set(node.id, deriveStoryboardPipelineProgress(node, semanticNodes, connections));
+            }
+        }
+        return map;
+    }, [connections, semanticNodes]);
     const activePrevisNode = useMemo(() => semanticNodes.find((node) => node.id === previsNodeId) || null, [previsNodeId, semanticNodes]);
     const activeStylePresetId = useMemo(() => semanticNodes.find((node) => node.metadata?.workflowKind === "styleboard")?.metadata?.stylePresetId, [semanticNodes]);
     const activeScriptNode = useMemo(() => semanticNodes.find((node) => node.id === scriptEditorNodeId && node.type === CanvasNodeType.Script) || null, [scriptEditorNodeId, semanticNodes]);
     const activePrevisScene = useMemo(() => previsScenes?.find((scene) => scene.id === activePrevisNode?.metadata?.previsSceneId) || null, [activePrevisNode?.metadata?.previsSceneId, previsScenes]);
-    const resourceInputResolver = useMemo(() => buildCanvasResourceInputResolver(semanticNodes, connections), [connections, semanticNodes]);
     const resourceReferenceTargetNodes = useMemo(() => {
         const targetNodes = [...candidateNodes];
         const activeId = dialogNodeId || activeNodeId;
@@ -426,6 +436,7 @@ export function useCanvasRenderModel({
         semanticNodes,
         skillMentionReferences,
         splitNode,
+        storyboardPipelineByNodeId,
         superResolveNode,
         toolbarNode,
         upscaleNode,

@@ -1,6 +1,6 @@
 import { Bot, Command, Home, Search, X } from "lucide-react";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { useNavigate } from "react-router";
 
 import { navigationTools } from "@/constant/navigation-tools";
@@ -53,20 +53,23 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
         return entries.filter((entry) => entry.title.toLowerCase().includes(keyword));
     }, [entries, query]);
 
-    const activateEntry = (entry: PaletteEntry) => {
-        onClose();
-        if (entry.run) {
-            entry.run();
-            return;
-        }
-        if (entry.to) navigate(entry.to);
-    };
+    const activateEntry = useCallback(
+        (entry: PaletteEntry) => {
+            onClose();
+            if (entry.run) {
+                entry.run();
+                return;
+            }
+            if (entry.to) navigate(entry.to);
+        },
+        [navigate, onClose],
+    );
 
     useEffect(() => {
-        if (open) {
-            setQuery("");
-            window.setTimeout(() => inputRef.current?.focus(), 20);
-        }
+        if (!open) return;
+        setQuery("");
+        const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+        return () => window.clearTimeout(timer);
     }, [open]);
 
     useEffect(() => {

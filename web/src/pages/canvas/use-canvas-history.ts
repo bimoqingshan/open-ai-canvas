@@ -1,3 +1,4 @@
+import { canonicalize } from "json-canonicalize";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 import type { CanvasAppearance } from "@/lib/canvas/canvas-appearance";
@@ -49,7 +50,7 @@ type UseCanvasHistoryOptions = CanvasHistorySnapshot & {
     setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
     setChatSessions: Dispatch<SetStateAction<CanvasAssistantSession[]>>;
     setActiveChatId: Dispatch<SetStateAction<string | null>>;
-    applyCanvasAppearance: (appearance: CanvasAppearance) => void;
+    applyCanvasAppearance: (appearance: CanvasAppearance) => CanvasAppearance | void;
     setBackgroundMode: Dispatch<SetStateAction<CanvasBackgroundMode>>;
     setShowImageInfo: Dispatch<SetStateAction<boolean>>;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
@@ -139,12 +140,12 @@ export function useCanvasHistory({
             clearCommitTimer();
             onApplyNodeHistory?.(lastHistoryRef.current?.nodes || [], snapshot.nodes);
             applyingHistoryRef.current = true;
-            lastHistoryRef.current = snapshot;
+            const appliedAppearance = applyCanvasAppearance(snapshot.canvasAppearance) ?? snapshot.canvasAppearance;
+            lastHistoryRef.current = appliedAppearance === snapshot.canvasAppearance ? snapshot : { ...snapshot, canvasAppearance: appliedAppearance };
             setNodes(snapshot.nodes);
             setConnections(snapshot.connections);
             setChatSessions(snapshot.chatSessions);
             setActiveChatId(snapshot.activeChatId);
-            applyCanvasAppearance(snapshot.canvasAppearance);
             setBackgroundMode(snapshot.backgroundMode);
             setShowImageInfo(snapshot.showImageInfo);
             setSelectedNodeIds(new Set());
@@ -316,13 +317,18 @@ export function useCanvasHistory({
     return { getHistoryCleanupContext, historyPausedRef, historyState, pauseHistory, redoCanvas, resetHistory, resumeHistory, syncRemoteHistory, undoCanvas, commitHistoryNow };
 }
 
+function sameCanvasAppearance(before: CanvasAppearance, after: CanvasAppearance) {
+    if (before === after) return true;
+    return canonicalize(before) === canonicalize(after);
+}
+
 function snapshotsShareReferences(before: CanvasHistorySnapshot, after: CanvasHistorySnapshot) {
     return (
         before.nodes === after.nodes &&
         before.connections === after.connections &&
         before.chatSessions === after.chatSessions &&
         before.activeChatId === after.activeChatId &&
-        before.canvasAppearance === after.canvasAppearance &&
+        sameCanvasAppearance(before.canvasAppearance, after.canvasAppearance) &&
         before.backgroundMode === after.backgroundMode &&
         before.showImageInfo === after.showImageInfo
     );
@@ -334,7 +340,7 @@ function createCanvasHistoryPatch(before: CanvasHistorySnapshot, after: CanvasHi
     patch.connections = createEntityPatch(before.connections, after.connections);
     patch.chatSessions = createEntityPatch(before.chatSessions, after.chatSessions);
     if (before.activeChatId !== after.activeChatId) patch.activeChatId = { before: before.activeChatId, after: after.activeChatId };
-    if (before.canvasAppearance !== after.canvasAppearance) patch.canvasAppearance = { before: before.canvasAppearance, after: after.canvasAppearance };
+    if (!sameCanvasAppearance(before.canvasAppearance, after.canvasAppearance)) patch.canvasAppearance = { before: before.canvasAppearance, after: after.canvasAppearance };
     if (before.backgroundMode !== after.backgroundMode) patch.backgroundMode = { before: before.backgroundMode, after: after.backgroundMode };
     if (before.showImageInfo !== after.showImageInfo) patch.showImageInfo = { before: before.showImageInfo, after: after.showImageInfo };
     return Object.values(patch).some(Boolean) ? patch : null;

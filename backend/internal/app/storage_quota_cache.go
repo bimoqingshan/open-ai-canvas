@@ -210,6 +210,14 @@ func (s *Service) cachedTaskStorageUsage(repo *repository.Repository, userID str
 }
 
 func (s *Service) cachedStructuredStorageUsage(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy) (repository.UserStorageUsage, error) {
+	return s.cachedStructuredStorageUsageWithPopulate(repo, userID, deltaBytes, policy, true)
+}
+
+func (s *Service) cachedStructuredStorageUsageTx(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy) (repository.UserStorageUsage, error) {
+	return s.cachedStructuredStorageUsageWithPopulate(repo, userID, deltaBytes, policy, false)
+}
+
+func (s *Service) cachedStructuredStorageUsageWithPopulate(repo *repository.Repository, userID string, deltaBytes int64, policy RuntimeResourcePolicy, populateCache bool) (repository.UserStorageUsage, error) {
 	now := time.Now()
 	structuredLimit := megabytes(policy.StructuredDataMB)
 	positiveDelta := deltaBytes
@@ -229,7 +237,7 @@ func (s *Service) cachedStructuredStorageUsage(repo *repository.Repository, user
 	if err != nil {
 		return usage, err
 	}
-	if s != nil {
+	if s != nil && populateCache {
 		s.storageUsageCache.setStructured(userID, usage, now)
 	}
 	return usage, nil

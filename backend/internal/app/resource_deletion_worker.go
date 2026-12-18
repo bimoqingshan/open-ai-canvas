@@ -122,8 +122,12 @@ func (s *Service) cleanupDetachedResources() {
 	for _, resource := range candidates {
 		byUser[resource.UserID] = append(byUser[resource.UserID], resource)
 	}
+	candidateIDs := make([]string, 0, len(candidates))
+	for _, resource := range candidates {
+		candidateIDs = append(candidateIDs, resource.ID)
+	}
 	globalProtected := map[string]struct{}{}
-	if retained, err := s.repo.OfficialRecommendationResourceIDs(); err != nil {
+	if retained, err := s.repo.OfficialRecommendationResourceIDs(candidateIDs...); err != nil {
 		log.Printf("detached resource cleanup skipped: official recommendations lookup failed: %v", err)
 		return
 	} else {
@@ -131,7 +135,7 @@ func (s *Service) cleanupDetachedResources() {
 			globalProtected[resourceID] = struct{}{}
 		}
 	}
-	if discoverRetained, err := s.repo.DiscoverProtectedResourceIDs(); err != nil {
+	if discoverRetained, err := s.repo.DiscoverProtectedResourceIDs(candidateIDs...); err != nil {
 		log.Printf("detached resource cleanup skipped: discover protected lookup failed: %v", err)
 		return
 	} else {
@@ -183,14 +187,14 @@ func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candi
 			}
 		}
 	} else {
-		retained, err := s.repo.OfficialRecommendationResourceIDs()
+		retained, err := s.repo.OfficialRecommendationResourceIDs(resourceIDs...)
 		if err != nil {
 			return nil, err
 		}
 		for resourceID := range retained {
 			referenced[resourceID] = struct{}{}
 		}
-		discoverRetained, err := s.repo.DiscoverProtectedResourceIDs()
+		discoverRetained, err := s.repo.DiscoverProtectedResourceIDs(resourceIDs...)
 		if err != nil {
 			return nil, err
 		}

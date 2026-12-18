@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -64,7 +65,7 @@ func (s *Service) UndoCloudAgentCanvas(userID, runID, stepID, expectedSnapshotHa
 		if run.HistoryCompacted {
 			return nil, BadAuthRequest("该 Agent 运行历史已归档，无法执行撤销，请在整理历史前完成撤销")
 		}
-		if s.hasActiveCloudAgentApprovalFollowUp(run.ID) {
+		if s.hasActiveCloudAgentApprovalFollowUp(run.ID) || s.isCloudAgentRunTrackedInMemory(run.ID, run.MediaTaskID) || s.hasAnyActiveCloudAgentLease(context.Background(), run.ID, run.MediaTaskID) {
 			return nil, creationConflict("Agent 正在执行中，请先停止或等待暂停后再撤销画布变更")
 		}
 		result := map[string]any{"accepted": false}
@@ -72,7 +73,7 @@ func (s *Service) UndoCloudAgentCanvas(userID, runID, stepID, expectedSnapshotHa
 			unlock := s.lockUserStorage(userID)
 			defer unlock()
 			return s.repo.MutateCloudAgent(userID, runID, run.Revision, func(current *model.CloudAgentExecution, repo *repository.Repository) error {
-				if s.hasActiveCloudAgentApprovalFollowUp(current.ID) {
+				if s.hasActiveCloudAgentApprovalFollowUp(current.ID) || s.isCloudAgentRunTrackedInMemory(current.ID, current.MediaTaskID) || s.hasAnyActiveCloudAgentLease(context.Background(), current.ID, current.MediaTaskID) {
 					return creationConflict("Agent 正在执行中，请先停止或等待暂停后再撤销画布变更")
 				}
 				mutation, err := repo.LatestCloudAgentCanvasMutation(userID, runID)

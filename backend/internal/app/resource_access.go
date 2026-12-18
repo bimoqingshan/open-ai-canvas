@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -212,6 +213,10 @@ func (s *Service) resolveResourceAccessWithDeps(resource *model.Resource, option
 }
 
 func (s *Service) PrepareResourceDelivery(userID, id string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.PrepareResourceDeliveryContext(context.Background(), userID, id, options, rangeHeader)
+}
+
+func (s *Service) PrepareResourceDeliveryContext(ctx context.Context, userID, id string, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
 	options, err := assets.NormalizeAccessOptions(options, false)
 	if err != nil {
 		return nil, err
@@ -223,10 +228,14 @@ func (s *Service) PrepareResourceDelivery(userID, id string, options ResourceAcc
 	if err != nil {
 		return nil, err
 	}
-	return s.prepareResourceDelivery(userID, resource, options, rangeHeader)
+	return s.prepareResourceDeliveryContext(ctx, userID, resource, options, rangeHeader)
 }
 
 func (s *Service) prepareResourceDelivery(userID string, resource *model.Resource, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
+	return s.prepareResourceDeliveryContext(context.Background(), userID, resource, options, rangeHeader)
+}
+
+func (s *Service) prepareResourceDeliveryContext(ctx context.Context, userID string, resource *model.Resource, options ResourceAccessOptions, rangeHeader string) (*ResourceDelivery, error) {
 	if resource == nil {
 		return nil, Forbidden("资源不可访问")
 	}
@@ -258,7 +267,7 @@ func (s *Service) prepareResourceDelivery(userID string, resource *model.Resourc
 			}
 			delivery.Stream = &ResourceStream{Resource: &thumbnail, Body: io.NopCloser(http.NoBody), ETag: thumbnail.ETag, StatusCode: http.StatusOK, ContentLength: thumbnail.Size, AcceptRanges: "bytes"}
 		} else {
-			delivery.Stream, err = s.openResourceRange(resource.UserID, &thumbnail, rangeHeader)
+			delivery.Stream, err = s.openResourceRangeContext(ctx, resource.UserID, &thumbnail, rangeHeader)
 		}
 	default:
 		if options.HeadOnly && normalizedResourceProvider(resource.Provider) != "local" {
@@ -267,7 +276,7 @@ func (s *Service) prepareResourceDelivery(userID string, resource *model.Resourc
 			}
 			delivery.Stream = &ResourceStream{Resource: resource, Body: io.NopCloser(http.NoBody), ETag: resource.ETag, StatusCode: http.StatusOK, ContentLength: resource.Size, AcceptRanges: "bytes"}
 		} else {
-			delivery.Stream, err = s.openResourceRange(resource.UserID, resource, rangeHeader)
+			delivery.Stream, err = s.openResourceRangeContext(ctx, resource.UserID, resource, rangeHeader)
 		}
 	}
 	if err != nil {

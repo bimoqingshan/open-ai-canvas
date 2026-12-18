@@ -186,10 +186,6 @@ export default function AssetsPage() {
     const [imageFile, setImageFile] = useState<File | null>(null);
     const [imageUploading, setImageUploading] = useState(false);
     const [imageUploadProgress, setImageUploadProgress] = useState<{ phase: "uploading" | "confirming"; percent?: number } | null>(null);
-    const coverUrl = Form.useWatch("coverUrl", form) || "";
-    const title = Form.useWatch("title", form) || "";
-    const tags = Form.useWatch("tags", form) || [];
-    const content = Form.useWatch("content", form) || "";
     const debouncedKeyword = useDebouncedValue(keyword.trim(), 250);
 
     const foldersQuery = useQuery({
@@ -1237,45 +1233,7 @@ export default function AssetsPage() {
                             </Form.Item>
                         )}
                     </Form>
-                    <div className="lg:pl-4">
-                        <Typography.Text strong className="text-xs">
-                            {t("library.assets.form.preview")}
-                        </Typography.Text>
-                        <div className="mt-2 overflow-hidden rounded-md bg-stone-100 dark:bg-stone-900">
-                            {coverUrl || imageDraft?.dataUrl ? (
-                                <div className={`asset-preview-uploading ${imageUploading ? "is-uploading" : ""}`}>
-                                    <img src={coverUrl || imageDraft?.dataUrl} alt="" loading="lazy" decoding="async" className="aspect-[4/3] w-full object-cover" />
-                                    {imageUploading && imageUploadProgress ? (
-                                        <div className="asset-preview-uploading-panel">
-                                            <div className="asset-preview-uploading-copy">
-                                                <span>{imageUploadProgress.phase === "confirming" ? t("library.assets.form.confirming") : t("library.assets.form.uploadingCloud")}</span>
-                                                {typeof imageUploadProgress.percent === "number" ? <strong>{imageUploadProgress.percent}%</strong> : null}
-                                            </div>
-                                            <Progress percent={imageUploadProgress.percent} showInfo={false} size="small" status="active" />
-                                        </div>
-                                    ) : null}
-                                </div>
-                            ) : (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm text-stone-500 dark:bg-stone-900">{content || t("library.assets.form.noCover")}</div>
-                            )}
-                            <div className="bg-background p-3">
-                                <Typography.Text strong ellipsis className="block">
-                                    {title || t("library.picker.untitled")}
-                                </Typography.Text>
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                    {tags.length ? (
-                                        tags.map((tag) => (
-                                            <Tag key={tag} className="m-0">
-                                                {tag}
-                                            </Tag>
-                                        ))
-                                    ) : (
-                                        <Tag className="m-0">{t("library.assets.form.noTags")}</Tag>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <AssetFormLivePreview form={form} imageDraft={imageDraft} imageUploading={imageUploading} imageUploadProgress={imageUploadProgress} />
                 </div>
                 <input
                     ref={coverInputRef}
@@ -1513,5 +1471,64 @@ const MemoAssetCardItem = memo(function MemoAssetCardItem({
             onRecommend={canRecommend ? onRecommend : undefined}
             arkProgress={arkProgress}
         />
+    );
+});
+
+const AssetFormLivePreview = memo(function AssetFormLivePreview({
+    form,
+    imageDraft,
+    imageUploading,
+    imageUploadProgress,
+}: {
+    form: ReturnType<typeof Form.useForm<AssetFormValues>>[0];
+    imageDraft: ImageDraft;
+    imageUploading: boolean;
+    imageUploadProgress: { phase: "uploading" | "confirming"; percent?: number } | null;
+}) {
+    const { t } = useTranslation();
+    const coverUrl = Form.useWatch("coverUrl", form) || "";
+    const title = Form.useWatch("title", form) || "";
+    const tags = Form.useWatch("tags", form) || [];
+    const content = Form.useWatch("content", form) || "";
+    return (
+        <div className="lg:pl-4">
+            <Typography.Text strong className="text-xs">
+                {t("library.assets.form.preview")}
+            </Typography.Text>
+            <div className="mt-2 overflow-hidden rounded-md bg-stone-100 dark:bg-stone-900">
+                {coverUrl || imageDraft?.dataUrl ? (
+                    <div className={`asset-preview-uploading ${imageUploading ? "is-uploading" : ""}`}>
+                        <img src={coverUrl || imageDraft?.dataUrl} alt="" loading="lazy" decoding="async" className="aspect-[4/3] w-full object-cover" />
+                        {imageUploading && imageUploadProgress ? (
+                            <div className="asset-preview-uploading-panel">
+                                <div className="asset-preview-uploading-copy">
+                                    <span>{imageUploadProgress.phase === "confirming" ? t("library.assets.form.confirming") : t("library.assets.form.uploadingCloud")}</span>
+                                    {typeof imageUploadProgress.percent === "number" ? <strong>{imageUploadProgress.percent}%</strong> : null}
+                                </div>
+                                <Progress percent={imageUploadProgress.percent} showInfo={false} size="small" status="active" />
+                            </div>
+                        ) : null}
+                    </div>
+                ) : (
+                    <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm text-stone-500 dark:bg-stone-900">{content || t("library.assets.form.noCover")}</div>
+                )}
+                <div className="bg-background p-3">
+                    <Typography.Text strong ellipsis className="block">
+                        {title || t("library.picker.untitled")}
+                    </Typography.Text>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                        {tags.length ? (
+                            tags.map((tag) => (
+                                <Tag key={tag} className="m-0">
+                                    {tag}
+                                </Tag>
+                            ))
+                        ) : (
+                            <Tag className="m-0">{t("library.assets.form.noTags")}</Tag>
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
     );
 });

@@ -22,33 +22,61 @@ type timelineTranscriptionInput struct {
 	Language   string `json:"language"`
 }
 
-const whisperLangEnv = "CANVAS_WHISPER_BASE_URL"
+const (
+	whisperLangEnv        = "CANVAS_WHISPER_BASE_URL"
+	maxTimelineMediaBytes = 2 << 30
+)
 
-// processTimelineTranscription 执行时间线字幕转写：
+func copyResourceWithContext(ctx context.Context, dst io.Writer, src io.ReadCloser) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = src.Close()
+	})
+	defer stop()
+	n, err := io.Copy(dst, io.LimitReader(src, maxTimelineMediaBytes+1))
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+	if n > maxTimelineMediaBytes {
+		return fmt.Errorf("媒体文件超过 %dMB 处理上限", maxTimelineMediaBytes>>20)
+	}
+	return nil
+}
+
+func (w *taskWorkerCoordinator) processTimelineTranscription(task *model.Task, ctx context.Context) error {
+	return w.processTimelineTranscriptionWithLease(task, ctx, nil)
+}
+
+// processTimelineTranscriptionWithLease 执行时间线字幕转写：
 // 读取资源 -> 本地 ffmpeg 预处理为 16k 单声道 wav -> 本地 whisper.cpp 识别 ->
 // 结果写回任务（segments + srt）。任何失败都落到任务终态并携带用户可读原因。
-func (w *taskWorkerCoordinator) processTimelineTranscription(task *model.Task, ctx context.Context) error {
+func (w *taskWorkerCoordinator) processTimelineTranscriptionWithLease(task *model.Task, ctx context.Context, leaseLost <-chan error) error {
 	s := w.service
 	baseURL := strings.TrimSpace(os.Getenv(whisperLangEnv))
 	if baseURL == "" {
-		return w.failTimelineTask(task, "转写失败", "未配置本地转写服务：请设置 CANVAS_WHISPER_BASE_URL 指向 whisper.cpp 服务")
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", "未配置本地转写服务：请设置 CANVAS_WHISPER_BASE_URL 指向 whisper.cpp 服务")
 	}
 	var input timelineTranscriptionInput
 	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil || strings.TrimSpace(input.ResourceID) == "" {
-		return w.failTimelineTask(task, "转写失败", "任务缺少有效的资源引用")
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", "任务缺少有效的资源引用")
 	}
 	if err := s.RequireFeature(FeatureTimelineTranscription); err != nil {
-		return w.failTimelineTask(task, "转写失败", "字幕转写暂未开放")
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", "字幕转写暂未开放")
 	}
 	s.logInfo(task.UserID, task.ID, "时间线转写任务开始", "")
 
 	resource, reader, err := s.OpenResource(task.UserID, input.ResourceID)
 	if err != nil || reader == nil {
-		return w.failTimelineTask(task, "转写失败", "无法读取待转写媒体，可能已被删除")
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", "无法读取待转写媒体，可能已被删除")
 	}
 	defer reader.Close()
 	if resource == nil || !isTranscribableMime(resource.MimeType) {
-		return w.failTimelineTask(task, "转写失败", "仅支持音视频文件转写")
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", "仅支持音视频文件转写")
 	}
 
 	if err := w.progress(task, "等待转写服务", 15); err != nil {
@@ -59,7 +87,7 @@ func (w *taskWorkerCoordinator) processTimelineTranscription(task *model.Task, c
 		defer cleanup()
 	}
 	if err != nil {
-		return w.failTimelineTask(task, "转写失败", err.Error())
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", err.Error())
 	}
 	if err := w.progress(task, "正在转写…", 40); err != nil {
 		return err
@@ -68,7 +96,7 @@ func (w *taskWorkerCoordinator) processTimelineTranscription(task *model.Task, c
 	client := newWhisperClient(baseURL)
 	segments, language, err := client.transcribe(ctx, wavPath, input.Language)
 	if err != nil {
-		return w.failTimelineTask(task, "转写失败", err.Error())
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", err.Error())
 	}
 	if err := w.progress(task, "整理字幕…", 80); err != nil {
 		return err
@@ -81,7 +109,10 @@ func (w *taskWorkerCoordinator) processTimelineTranscription(task *model.Task, c
 	}
 	payload, err := json.Marshal(result)
 	if err != nil {
-		return w.failTimelineTask(task, "转写失败", "转写结果序列化失败")
+		return w.finishTimelineError(task, ctx, leaseLost, "转写失败", "转写结果序列化失败")
+	}
+	if err := w.checkTimelineStillActive(task, leaseLost); err != nil {
+		return err
 	}
 	task.Status = model.TaskStatusSucceeded
 	task.Stage = "转写完成"
@@ -95,6 +126,32 @@ func (w *taskWorkerCoordinator) processTimelineTranscription(task *model.Task, c
 	}
 	s.logInfo(task.UserID, task.ID, fmt.Sprintf("时间线转写完成，段落 %d", len(segments)), "")
 	return nil
+}
+
+func (w *taskWorkerCoordinator) checkTimelineStillActive(task *model.Task, leaseLost <-chan error) error {
+	if leaseLost != nil {
+		select {
+		case err := <-leaseLost:
+			return err
+		default:
+		}
+	}
+	if latest, err := w.service.repo.Task(task.ID); err == nil && latest.Status == model.TaskStatusCancelled {
+		return w.service.terminalCoordinator().handleAlreadyCancelled(*latest)
+	}
+	return nil
+}
+
+func (w *taskWorkerCoordinator) finishTimelineError(task *model.Task, ctx context.Context, leaseLost <-chan error, stage string, message string) error {
+	if err := w.checkTimelineStillActive(task, leaseLost); err != nil {
+		return err
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		if latest, err := w.service.repo.Task(task.ID); err == nil && latest.Status == model.TaskStatusCancelled {
+			return w.service.terminalCoordinator().handleAlreadyCancelled(*latest)
+		}
+	}
+	return w.failTimelineTask(task, stage, message)
 }
 
 func (w *taskWorkerCoordinator) failTimelineTask(task *model.Task, stage string, message string) error {
@@ -127,7 +184,7 @@ func isTranscribableMime(mime string) bool {
 
 // prepareWhisperWav 将媒体流经本地 ffmpeg 转为 whisper.cpp 期望的
 // 16k 单声道 PCM wav；返回临时文件路径与清理函数。
-func prepareWhisperWav(ctx context.Context, reader io.Reader, mime string) (string, func(), error) {
+func prepareWhisperWav(ctx context.Context, reader io.ReadCloser, mime string) (string, func(), error) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		return "", nil, fmt.Errorf("音频预处理依赖未安装（需要 ffmpeg）")
 	}
@@ -142,7 +199,7 @@ func prepareWhisperWav(ctx context.Context, reader io.Reader, mime string) (stri
 		cleanup()
 		return "", nil, fmt.Errorf("写入待转写媒体失败: %w", err)
 	}
-	if _, err := io.Copy(inFile, reader); err != nil {
+	if err := copyResourceWithContext(ctx, inFile, reader); err != nil {
 		inFile.Close()
 		cleanup()
 		return "", nil, fmt.Errorf("读取待转写媒体失败: %w", err)

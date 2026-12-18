@@ -223,6 +223,7 @@ func (s *Service) publishTeamAsset(ctx context.Context, actorID, teamID, sourceI
 		}
 		return nil, publication.ID, errors.Join(err, s.repo.FailTeamAssetPublication(publication.ID, "发布失败"))
 	}
+	s.storageUsageCache.invalidate(ownerKey)
 	return &PublishedAsset{assetID, versionID}, publication.ID, nil
 }
 

@@ -230,6 +230,15 @@ func (r *Repository) hydrateCloudAgentWithOptions(run *model.CloudAgentExecution
 // 以乐观锁推进 revision/event_count 并追加单条流式事件。若运行不存在或未处于活动态返回 handled=true；
 // 若仍是旧版检查点或已归档则返回 handled=false，由调用方回退通用变更路径。
 func (r *Repository) AppendCloudAgentStreamEvent(userID, taskID string, buildEventJSON func(runID string, seq int) (string, error)) (bool, error) {
+	return r.appendCloudAgentStreamEvent(userID, "", taskID, buildEventJSON)
+}
+
+// AppendCloudAgentStreamEventByRunID 按 runID 在不载入 Transcript 与历史 Journal 的前提下追加单条流式事件。
+func (r *Repository) AppendCloudAgentStreamEventByRunID(userID, runID string, buildEventJSON func(runID string, seq int) (string, error)) (bool, error) {
+	return r.appendCloudAgentStreamEvent(userID, runID, "", buildEventJSON)
+}
+
+func (r *Repository) appendCloudAgentStreamEvent(userID, targetRunID, taskID string, buildEventJSON func(runID string, seq int) (string, error)) (bool, error) {
 	handled := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		repo := New(tx)
@@ -237,9 +246,13 @@ func (r *Repository) AppendCloudAgentStreamEvent(userID, taskID string, buildEve
 			return err
 		}
 		var run model.CloudAgentExecution
-		if err := tx.Select("id", "user_id", "status", "revision", "checkpoint_version", "history_compacted", "event_count", "active_task_id").
-			Where("user_id = ? AND active_task_id = ? AND active_task_id <> '' AND status IN ('running', 'queued')", userID, taskID).
-			First(&run).Error; err != nil {
+		query := tx.Select("id", "user_id", "status", "revision", "checkpoint_version", "history_compacted", "event_count", "active_task_id")
+		if targetRunID != "" {
+			query = query.Where("user_id = ? AND id = ? AND status IN ('running', 'queued')", userID, targetRunID)
+		} else {
+			query = query.Where("user_id = ? AND active_task_id = ? AND active_task_id <> '' AND status IN ('running', 'queued')", userID, taskID)
+		}
+		if err := query.First(&run).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				handled = true
 				return nil
@@ -258,13 +271,17 @@ func (r *Repository) AppendCloudAgentStreamEvent(userID, taskID string, buildEve
 			return err
 		}
 		now := time.Now()
-		res := tx.Model(&model.CloudAgentExecution{}).
-			Where("id = ? AND user_id = ? AND revision = ? AND active_task_id = ? AND status IN ?", run.ID, userID, run.Revision, taskID, []string{"running", "queued"}).
-			Updates(map[string]any{
-				"revision":    gorm.Expr("revision + 1"),
-				"event_count": gorm.Expr("event_count + 1"),
-				"updated_at":  now,
-			})
+		updateQuery := tx.Model(&model.CloudAgentExecution{})
+		if targetRunID != "" {
+			updateQuery = updateQuery.Where("id = ? AND user_id = ? AND revision = ? AND status IN ?", run.ID, userID, run.Revision, []string{"running", "queued"})
+		} else {
+			updateQuery = updateQuery.Where("id = ? AND user_id = ? AND revision = ? AND active_task_id = ? AND status IN ?", run.ID, userID, run.Revision, taskID, []string{"running", "queued"})
+		}
+		res := updateQuery.Updates(map[string]any{
+			"revision":    gorm.Expr("revision + 1"),
+			"event_count": gorm.Expr("event_count + 1"),
+			"updated_at":  now,
+		})
 		if res.Error != nil {
 			return res.Error
 		}
@@ -393,6 +410,14 @@ func (r *Repository) CloudAgentRoots() ([]model.Task, error) {
 	var tasks []model.Task
 	err := r.db.Where("operation = ? AND agent_execution_ready = false AND id NOT IN (SELECT id FROM cloud_agent_executions)", "cloud_agent").Order("created_at").Limit(50).Find(&tasks).Error
 	return tasks, err
+}
+
+// CloudAgentStatus reads only the execution status column for lightweight
+// cancellation checks across distributed worker instances.
+func (r *Repository) CloudAgentStatus(id string) (string, error) {
+	var status string
+	err := r.db.Model(&model.CloudAgentExecution{}).Select("status").Where("id = ?", id).Scan(&status).Error
+	return status, err
 }
 
 // CloudAgentStateRow reads only the execution state header without starting a

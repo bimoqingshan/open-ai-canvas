@@ -330,7 +330,7 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		delivery, err := svc.PrepareResourceDelivery(user.ID, c.Param("id"), resourceAccessOptions(c), c.GetHeader("Range"))
+		delivery, err := svc.PrepareResourceDeliveryContext(c.Request.Context(), user.ID, c.Param("id"), resourceAccessOptions(c), c.GetHeader("Range"))
 		if err != nil {
 			failService(c, err)
 			return

@@ -221,7 +221,7 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 	if len(linghuaProtected) > 0 {
 		return stillReferencedErr
 	}
-	discoverProtected, err := txRepo.DiscoverProtectedResourceIDs()
+	discoverProtected, err := txRepo.DiscoverProtectedResourceIDs(resourceIDs...)
 	if err != nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 		}
 	}
 	if hasTableCached(tx, &model.OfficialAssetRecommendation{}) && hasTableCached(tx, &model.OfficialAsset{}) {
-		officialProtected, err := txRepo.OfficialRecommendationResourceIDs()
+		officialProtected, err := txRepo.OfficialRecommendationResourceIDs(resourceIDs...)
 		if err != nil {
 			return err
 		}

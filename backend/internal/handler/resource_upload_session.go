@@ -740,13 +740,21 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		id := c.Param("id")
 		session := takeChunkSession(id)
-		if session == nil || session.UserID != ownerKey {
-			if session == nil {
-				if abortErr := svc.AbortAndClearPersistedDirectS3Upload(c.Request.Context(), ownerKey, id); abortErr != nil {
-					log.Printf("abort persisted direct upload session failed: id=%s err=%v", id, abortErr)
-				}
+		if session == nil {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+			defer cancel()
+			if abortErr := svc.AbortAndClearPersistedDirectS3Upload(abortCtx, ownerKey, id); abortErr != nil {
+				log.Printf("abort persisted direct upload session failed: id=%s err=%v", id, abortErr)
+				failService(c, abortErr)
+				return
 			}
-			_ = svc.ReleaseChunkUploadSession(ownerKey, id)
+			if releaseErr := svc.ReleaseChunkUploadSession(ownerKey, id); releaseErr != nil {
+				log.Printf("release upload session failed: id=%s err=%v", id, releaseErr)
+			}
+			ok(c, gin.H{"aborted": true})
+			return
+		}
+		if session.UserID != ownerKey {
 			ok(c, gin.H{"aborted": true})
 			return
 		}

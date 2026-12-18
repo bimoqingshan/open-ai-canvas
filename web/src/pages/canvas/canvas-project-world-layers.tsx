@@ -299,7 +299,16 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                 ),
             )}
 
-            {!props.referencePickStates && !props.isNodeDragging ? <BatchConnectionTails {...props} /> : null}
+            {!props.referencePickStates && !props.isNodeDragging ? (
+                <BatchConnectionTails
+                    displayConnections={props.displayConnections}
+                    nodeById={props.nodeById}
+                    batchScrollById={props.batchScrollById}
+                    scriptScrollTopById={props.scriptScrollTopById}
+                    selectedConnectionId={props.selectedConnectionId}
+                    relatedConnectionIds={props.relatedConnectionIds}
+                />
+            ) : null}
 
             {!props.referencePickStates && props.selectedNodeBounds && !props.selectionBox ? (
                 <div
@@ -322,8 +331,10 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
     );
 });
 
+type BatchConnectionTailsProps = Pick<CanvasProjectWorldLayersProps, "displayConnections" | "nodeById" | "batchScrollById" | "scriptScrollTopById" | "selectedConnectionId" | "relatedConnectionIds">;
+
 /** 表内终段覆盖节点底色，但不接收鼠标，避免细线阻挡格子与提示词。 */
-const BatchConnectionTails = memo(function BatchConnectionTails(props: CanvasProjectWorldLayersProps) {
+const BatchConnectionTails = memo(function BatchConnectionTails(props: BatchConnectionTailsProps) {
     const groups = new Map<string, CanvasDisplayConnection[]>();
     for (const item of props.displayConnections) {
         if (!parseBatchCellHandle(item.connection.toHandleId)) continue;

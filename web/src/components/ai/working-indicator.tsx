@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { motion, useReducedMotion } from "motion/react";
+
+import "./working-indicator.css";
 
 /**
  * WorkingDots: diagonal wave dot-matrix "busy" indicator.
@@ -16,7 +18,7 @@ export function WorkingDots({
     gap = 2,
     tickMs = 90,
     minOpacity = 0.14,
-    trail = 0.32,
+    trail: _trail = 0.32,
     className,
 }: {
     cols?: number;
@@ -29,15 +31,10 @@ export function WorkingDots({
     className?: string;
 }) {
     const reducedMotion = useReducedMotion();
-    const [phase, setPhase] = useState(0);
-    useEffect(() => {
-        if (reducedMotion) return;
-        const timer = window.setInterval(() => setPhase((value) => (value + 1 / 8) % 1), tickMs);
-        return () => window.clearInterval(timer);
-    }, [reducedMotion, tickMs]);
     const count = cols * rows;
+    const cycleMs = Math.max(1, tickMs) * 8;
     return (
-        <span aria-hidden className={`grid shrink-0 ${className ?? ""}`} style={{ gridTemplateColumns: `repeat(${cols}, ${dotSize}px)`, gap }}>
+        <span aria-hidden className={`grid shrink-0 ${className ?? ""}`} style={{ gridTemplateColumns: `repeat(${cols}, ${dotSize}px)`, gap, "--wd-min-opacity": minOpacity } as CSSProperties}>
             {Array.from({ length: count }, (_, index) => {
                 const col = index % cols;
                 const row = Math.floor(index / cols);
@@ -47,10 +44,19 @@ export function WorkingDots({
                 const n = Math.max(cols, rows);
                 const normalized = (col / Math.max(1, cols - 1) + row / Math.max(1, rows - 1)) / 2;
                 const scalar = normalized * (n / (n + 1));
-                const behind = (phase - scalar + 1) % 1;
-                const lit = Math.max(0, 1 - behind / trail) ** 1.5;
-                const opacity = minOpacity + (1 - minOpacity) * lit;
-                return <span key={index} className="rounded-[4px] bg-current" style={{ width: dotSize, height: dotSize, opacity }} />;
+                return (
+                    <span
+                        key={index}
+                        className={`rounded-[4px] bg-current${reducedMotion ? "" : " working-dot-animated"}`}
+                        style={{
+                            width: dotSize,
+                            height: dotSize,
+                            opacity: reducedMotion ? minOpacity : undefined,
+                            animationDuration: reducedMotion ? undefined : `${cycleMs}ms`,
+                            animationDelay: reducedMotion ? undefined : `${-(scalar * cycleMs)}ms`,
+                        }}
+                    />
+                );
             })}
         </span>
     );

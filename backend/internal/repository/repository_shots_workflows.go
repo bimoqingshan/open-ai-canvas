@@ -442,6 +442,21 @@ func (r *Repository) WorkflowSteps(instanceID string) ([]model.WorkflowStepInsta
 	return steps, err
 }
 
+func (r *Repository) WorkflowStepsByInstanceIDs(instanceIDs []string) (map[string][]model.WorkflowStepInstance, error) {
+	grouped := make(map[string][]model.WorkflowStepInstance, len(instanceIDs))
+	if len(instanceIDs) == 0 {
+		return grouped, nil
+	}
+	var steps []model.WorkflowStepInstance
+	if err := r.db.Where("workflow_instance_id IN ?", instanceIDs).Order("position asc").Find(&steps).Error; err != nil {
+		return nil, err
+	}
+	for _, step := range steps {
+		grouped[step.WorkflowInstanceID] = append(grouped[step.WorkflowInstanceID], step)
+	}
+	return grouped, nil
+}
+
 func (r *Repository) NextWorkflowStep(instanceID string, position int) (*model.WorkflowStepInstance, error) {
 	var step model.WorkflowStepInstance
 	if err := r.db.Where("workflow_instance_id = ? AND position > ?", instanceID, position).Order("position asc").First(&step).Error; err != nil {

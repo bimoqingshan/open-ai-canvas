@@ -2,6 +2,7 @@ package repository
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,11 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+)
+
+var (
+	ErrDiscoverResourceReferenced = errors.New("resource is referenced by discover canvas")
+	ErrLinghuaResourceReferenced  = errors.New("resource is referenced by community or activity")
 )
 
 // ResourceReferenceDocument 是资源删除校验使用的只读业务文档快照。
@@ -68,30 +74,99 @@ func (r *Repository) AssetsResourceRecords(assetIDs []string) ([]model.AssetVers
 }
 
 // OtherAssetResourceReferences 只查询整批删除范围之外的素材，不扫描任务和画布。
-func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetIDs []string) (ResourceReferenceSnapshot, error) {
+// 传入待删资源 ID 时在 SQL 层以 LIKE 预筛与列投影缩小扫描范围，避免把用户全部资产 JSON 拉进内存。
+func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetIDs []string, resourceIDs ...string) (ResourceReferenceSnapshot, error) {
 	snapshot := ResourceReferenceSnapshot{}
-	var assets []model.Asset
-	if err := r.db.Where("user_id = ? AND id NOT IN ?", userID, excludedAssetIDs).Find(&assets).Error; err != nil {
-		return snapshot, err
-	}
-	ids := make([]string, 0, len(assets))
-	for _, asset := range assets {
-		ids = append(ids, asset.ID)
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: asset.ID, PrimaryJSON: asset.PayloadJSON})
-	}
-	if len(ids) == 0 {
+	patterns := uniqueReferenceDocPatterns(resourceIDs, false)
+	if len(resourceIDs) > 0 && len(patterns) == 0 {
 		return snapshot, nil
 	}
-	versions, representations, err := r.AssetsResourceRecords(ids)
-	if err != nil {
-		return snapshot, err
+	if len(patterns) == 0 {
+		var assets []model.Asset
+		if err := r.db.Select("id", "payload_json").Where("user_id = ? AND id NOT IN ?", userID, excludedAssetIDs).Find(&assets).Error; err != nil {
+			return snapshot, err
+		}
+		ids := make([]string, 0, len(assets))
+		for _, asset := range assets {
+			ids = append(ids, asset.ID)
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: asset.ID, PrimaryJSON: asset.PayloadJSON})
+		}
+		if len(ids) == 0 {
+			return snapshot, nil
+		}
+		versions, representations, err := r.AssetsResourceRecords(ids)
+		if err != nil {
+			return snapshot, err
+		}
+		for _, version := range versions {
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: version.ID, PrimaryJSON: version.DefinitionJSON})
+		}
+		for _, representation := range representations {
+			snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "素材", ID: representation.ID, ResourceID: representation.ResourceID})
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: representation.ID, PrimaryJSON: representation.MetadataJSON})
+		}
+		return snapshot, nil
 	}
-	for _, version := range versions {
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: version.ID, PrimaryJSON: version.DefinitionJSON})
-	}
-	for _, representation := range representations {
-		snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "素材", ID: representation.ID, ResourceID: representation.ResourceID})
-		snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: representation.ID, PrimaryJSON: representation.MetadataJSON})
+
+	seenAssets := make(map[string]struct{})
+	seenVersions := make(map[string]struct{})
+	seenReps := make(map[string]struct{})
+	const chunkSize = 32
+	for start := 0; start < len(patterns); start += chunkSize {
+		end := start + chunkSize
+		if end > len(patterns) {
+			end = len(patterns)
+		}
+		chunk := patterns[start:end]
+
+		var assets []model.Asset
+		cond, args := whereColumnsLikePatterns([]string{"payload_json"}, chunk)
+		if err := r.db.Select("id", "payload_json").Where("user_id = ? AND id NOT IN ? AND "+cond, append([]any{userID, excludedAssetIDs}, args...)...).Find(&assets).Error; err != nil {
+			return snapshot, err
+		}
+		for _, asset := range assets {
+			if _, ok := seenAssets[asset.ID]; ok {
+				continue
+			}
+			seenAssets[asset.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: asset.ID, PrimaryJSON: asset.PayloadJSON})
+		}
+
+		var versions []model.AssetVersion
+		vCond, vArgs := whereColumnsLikePatterns([]string{"asset_versions.definition_json"}, chunk)
+		if err := r.db.Table("asset_versions").
+			Select("asset_versions.id", "asset_versions.definition_json").
+			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
+			Where("assets.user_id = ? AND assets.id NOT IN ? AND "+vCond, append([]any{userID, excludedAssetIDs}, vArgs...)...).
+			Find(&versions).Error; err != nil {
+			return snapshot, err
+		}
+		for _, version := range versions {
+			if _, ok := seenVersions[version.ID]; ok {
+				continue
+			}
+			seenVersions[version.ID] = struct{}{}
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: version.ID, PrimaryJSON: version.DefinitionJSON})
+		}
+
+		var reps []model.AssetRepresentation
+		rCond, rArgs := whereColumnsLikePatterns([]string{"asset_representations.metadata_json"}, chunk)
+		if err := r.db.Table("asset_representations").
+			Select("asset_representations.id", "asset_representations.resource_id", "asset_representations.metadata_json").
+			Joins("JOIN asset_versions ON asset_versions.id = asset_representations.asset_version_id").
+			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
+			Where("assets.user_id = ? AND assets.id NOT IN ? AND (asset_representations.resource_id IN ? OR "+rCond+")", append([]any{userID, excludedAssetIDs, chunk}, rArgs...)...).
+			Find(&reps).Error; err != nil {
+			return snapshot, err
+		}
+		for _, rep := range reps {
+			if _, ok := seenReps[rep.ID]; ok {
+				continue
+			}
+			seenReps[rep.ID] = struct{}{}
+			snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "素材", ID: rep.ID, ResourceID: rep.ResourceID})
+			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: rep.ID, PrimaryJSON: rep.MetadataJSON})
+		}
 	}
 	return snapshot, nil
 }
@@ -1099,7 +1174,16 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 		if len(assetIDs) == 0 || len(ownedAssets) != len(assetIDs) {
 			return gorm.ErrRecordNotFound
 		}
-		retained, err := New(tx).OfficialRecommendationResourceIDs()
+		if len(resourceIDs) > 0 && r.Dialect() == "postgres" {
+			// 与社区作品创建（validateCommunityWorkMedia）等同样按 ID 升序加行锁，
+			// 在检查官方/发现/社区保护引用前串行化资源状态，消除 TOCTOU 竞态。
+			var resources []model.Resource
+			if err := tx.Select("id").Where("id IN ?", resourceIDs).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&resources).Error; err != nil {
+				return err
+			}
+		}
+		txRepo := New(tx)
+		retained, err := txRepo.OfficialRecommendationResourceIDs(resourceIDs...)
 		if err != nil {
 			return err
 		}
@@ -1108,26 +1192,37 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 				return ErrOfficialResourceReferenced
 			}
 		}
+		discoverRetained, err := txRepo.DiscoverProtectedResourceIDs(resourceIDs...)
+		if err != nil {
+			return err
+		}
+		for _, resourceID := range resourceIDs {
+			if _, exists := discoverRetained[resourceID]; exists {
+				return ErrDiscoverResourceReferenced
+			}
+		}
+		linghuaRetained, err := txRepo.ProtectedLinghuaResourceIDs(resourceIDs)
+		if err != nil {
+			return err
+		}
+		for _, resourceID := range resourceIDs {
+			if _, exists := linghuaRetained[resourceID]; exists {
+				return ErrLinghuaResourceReferenced
+			}
+		}
 		if deleteReferencedResources {
 			// 彻底删除：移除被删资源的画布历史索引，让删除 worker 可以释放物理对象；
 			// 历史快照正文保留，恢复该版本时由画布断链修复处理失效媒体。
 			if len(resourceIDs) > 0 {
-				// 与历史快照写入串行化，避免清除索引后又插入外键引用。
-				if r.Dialect() == "postgres" {
-					var resources []model.Resource
-					if err := tx.Select("id").Where("id IN ?", resourceIDs).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&resources).Error; err != nil {
-						return err
-					}
-				}
 				if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.CanvasSnapshotResource{}).Error; err != nil {
 					return err
 				}
 			}
 		} else {
-			if err := New(tx).RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
+			if err := txRepo.RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
 				return err
 			}
-			references, err := New(tx).taskResourceReferences(userID, resourceIDs)
+			references, err := txRepo.taskResourceReferences(userID, resourceIDs)
 			if err != nil {
 				return err
 			}

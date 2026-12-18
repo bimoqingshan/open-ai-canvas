@@ -217,9 +217,9 @@ func (r *Repository) AdminBillingOrders(status string, keyword string, limit int
 		query = query.Where("billing_orders.status = ?", status)
 	}
 	if value := strings.TrimSpace(keyword); value != "" {
-		pattern := "%" + strings.ToLower(value) + "%"
+		pattern := likeContainsPattern(strings.ToLower(value))
 		query = query.Joins("LEFT JOIN users ON users.id = billing_orders.user_id").Where(
-			"lower(billing_orders.model) LIKE ? OR lower(billing_orders.scene) LIKE ? OR lower(billing_orders.provider_request_id) LIKE ? OR lower(users.username) LIKE ? OR lower(users.display_name) LIKE ?",
+			`lower(billing_orders.model) LIKE ? ESCAPE '\' OR lower(billing_orders.scene) LIKE ? ESCAPE '\' OR lower(billing_orders.provider_request_id) LIKE ? ESCAPE '\' OR lower(users.username) LIKE ? ESCAPE '\' OR lower(users.display_name) LIKE ? ESCAPE '\'`,
 			pattern, pattern, pattern, pattern, pattern,
 		)
 	}
@@ -273,7 +273,8 @@ func billingUsage(db *gorm.DB, orderID string) (*BillingUsage, error) {
 	var log model.ApiCallLog
 	// 异步视频的真实 usage 由非计费的轮询请求返回；订单本身已经限定了归属，
 	// 结算应读取同订单最新的成功 usage，而不是只看创建请求。
-	err := db.Where("billing_order_id = ? AND status = ? AND usage_available = ?", orderID, model.ApiCallStatusSucceeded, true).
+	err := db.Select("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens").
+		Where("billing_order_id = ? AND status = ? AND usage_available = ?", orderID, model.ApiCallStatusSucceeded, true).
 		Order("created_at desc").First(&log).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrBillingUsageUnavailable
@@ -509,7 +510,7 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 				"actual_amount_microcredits": actual, "uncapped_amount_microcredits": uncappedActual, "refunded_amount_microcredits": refund,
 				"image_actual_microcredits": settlement.Actual.Image, "video_actual_microcredits": settlement.Actual.Video,
 				"cost_quantity": costQuantity,
-				"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens, "cached_tokens": usage.CachedTokens, "cache_write_tokens": usage.CacheWriteTokens,
+				"input_tokens":  usage.InputTokens, "output_tokens": usage.OutputTokens, "cached_tokens": usage.CachedTokens, "cache_write_tokens": usage.CacheWriteTokens,
 				"usage_available": usageSource == billingUsageSourceProvider, "usage_source": usageSource, "token_price_rule": priceRule}
 			if providerRequestID != "" {
 				updates["provider_request_id"] = providerRequestID

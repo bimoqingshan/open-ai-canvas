@@ -538,16 +538,26 @@ export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData
 
 /** 收集节点自身及其上游链路中的视频节点，用于时间线片段导入定位真正的视频源。 */
 export function collectUpstreamVideoNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): CanvasNodeData[] {
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const incomingByTargetId = new Map<string, CanvasConnection[]>();
+    for (const connection of connections) {
+        const list = incomingByTargetId.get(connection.toNodeId);
+        if (list) list.push(connection);
+        else incomingByTargetId.set(connection.toNodeId, [connection]);
+    }
     const queue = [nodeId];
     const visited = new Set<string>();
     const result: CanvasNodeData[] = [];
-    while (queue.length) {
-        const currentId = queue.shift()!;
+    for (let head = 0; head < queue.length; head += 1) {
+        const currentId = queue[head]!;
         if (visited.has(currentId)) continue;
         visited.add(currentId);
-        const node = nodes.find((item) => item.id === currentId);
+        const node = nodeById.get(currentId);
         if (node?.type === CanvasNodeType.Video && Boolean(node.metadata?.content || node.metadata?.storageKey)) result.push(node);
-        connections.filter((connection) => connection.toNodeId === currentId).forEach((connection) => queue.push(connection.fromNodeId));
+        const upstream = incomingByTargetId.get(currentId);
+        if (upstream) {
+            for (const connection of upstream) queue.push(connection.fromNodeId);
+        }
     }
     return result;
 }

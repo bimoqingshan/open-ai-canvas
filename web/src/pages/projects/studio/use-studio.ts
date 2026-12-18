@@ -46,7 +46,9 @@ export function useDramaEpisode(projectId: string, episode: DramaEpisodeRow | un
         placeholderData: (previous) => (previous?.episode.id === episodeId ? previous : undefined),
         refetchInterval: ({ state: { data } }) => episodePollInterval(data, active),
     });
-    const progressKey = episode && JSON.stringify([episode.revision, episode.updatedAt, episode.stage, episode.mediaReleased, episode.stats]);
+    const progressKey = episode
+        ? `${episode.revision}:${episode.updatedAt}:${episode.stage}:${episode.mediaReleased ? 1 : 0}:${episode.stats.segments}:${episode.stats.promptReady}:${episode.stats.videoReady}:${episode.stats.videoGenerated}:${episode.stats.failed}`
+        : undefined;
     const polling = episodePollInterval(query.data, active) !== false;
     const previous = useRef<{ projectId: string; episodeId: string; progressKey?: string }>(undefined);
     const { refetch } = query;

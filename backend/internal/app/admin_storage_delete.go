@@ -131,7 +131,7 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 			blockedByID[resourceID] = blocked
 		}
 	}
-	discoverProtected, err := s.repo.DiscoverProtectedResourceIDs()
+	discoverProtected, err := s.repo.DiscoverProtectedResourceIDs(resourceIDs...)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 			blockedByID[resourceID] = blocked
 		}
 	}
-	officialProtected, err := s.repo.OfficialRecommendationResourceIDs()
+	officialProtected, err := s.repo.OfficialRecommendationResourceIDs(resourceIDs...)
 	if err != nil {
 		return nil, err
 	}

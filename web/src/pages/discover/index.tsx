@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { App } from "antd";
 import { Copy, Heart, LayoutGrid } from "lucide-react";
 
@@ -10,8 +10,9 @@ import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { listPublicDiscoverCanvases, toggleDiscoverCanvasLike, type DiscoverCanvasItem, type DiscoverCanvasPage, type DiscoverSortKey } from "@/services/api/discover";
 import { useUserStore } from "@/stores/use-user-store";
-import { DiscoverPreviewModal } from "./discover-preview-modal";
 import "./discover.css";
+
+const DiscoverPreviewModal = lazy(() => import("./discover-preview-modal").then((module) => ({ default: module.DiscoverPreviewModal })));
 
 const SORT_OPTIONS: { label: string; value: DiscoverSortKey }[] = [
     { label: "推荐排序", value: "recommend" },
@@ -226,7 +227,11 @@ export function DiscoverHall() {
                 </>
             )}
 
-            <DiscoverPreviewModal item={previewItem} open={Boolean(previewItem)} onClose={() => setPreviewItem(null)} onItemUpdated={updateItemInPage} />
+            {previewItem ? (
+                <Suspense fallback={null}>
+                    <DiscoverPreviewModal item={previewItem} open onClose={() => setPreviewItem(null)} onItemUpdated={updateItemInPage} />
+                </Suspense>
+            ) : null}
         </section>
     );
 }

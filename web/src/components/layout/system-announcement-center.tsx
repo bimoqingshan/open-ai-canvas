@@ -1,7 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Tag } from "antd";
 import { Bell } from "lucide-react";
-import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
@@ -35,6 +35,13 @@ export function SystemAnnouncementCenter({ userId, className, style, showLabel =
     const [open, setOpen] = useState(false);
     const [automaticPrompt, setAutomaticPrompt] = useState(false);
     const [dismissedFingerprint, setDismissedFingerprint] = useState("");
+    const userIdRef = useRef(userId);
+    userIdRef.current = userId;
+    useEffect(() => {
+        setOpen(false);
+        setAutomaticPrompt(false);
+        setDismissedFingerprint("");
+    }, [userId]);
     const queryKey = ["system-announcements", userId] as const;
     const feedQuery = useQuery({
         queryKey,
@@ -58,14 +65,16 @@ export function SystemAnnouncementCenter({ userId, className, style, showLabel =
     }, [announcements, autoOpen, dismissedFingerprint, feedQuery.isSuccess, open, unreadCount, userId]);
 
     const openAnnouncements = async () => {
+        const activeUserId = userId;
         setAutomaticPrompt(false);
         setOpen(true);
         const feed = (await feedQuery.refetch()).data;
-        if (!feed?.unreadCount) return;
+        if (userIdRef.current !== activeUserId || !feed?.unreadCount) return;
         try {
             const result = await markAnnouncementsRead(feed.announcements.map((announcement) => announcement.id));
+            if (userIdRef.current !== activeUserId) return;
             const nextUnreadCount = Math.max(0, result.unreadCount || 0);
-            queryClient.setQueryData<AnnouncementFeed>(queryKey, (current) => current ? { ...current, unreadCount: nextUnreadCount } : current);
+            queryClient.setQueryData<AnnouncementFeed>(queryKey, (current) => (current ? { ...current, unreadCount: nextUnreadCount } : current));
             if (nextUnreadCount > 0) void queryClient.invalidateQueries({ queryKey });
         } catch {
             // 已读状态是辅助读路径，失败时保留角标，下一次打开或轮询会继续尝试同步。
@@ -111,7 +120,9 @@ export function SystemAnnouncementCenter({ userId, className, style, showLabel =
                 {showLabel ? (
                     <span className={`min-w-0 flex-1 items-center justify-between gap-2 whitespace-nowrap ${labelClassName || ""}`}>
                         <span>{t("account.layout.announcements.title")}</span>
-                        <Tag color={unreadCount > 0 ? "gold" : undefined} className="!m-0 !min-w-6 !px-2 !text-center !text-[var(--fs-micro)] !font-medium !leading-[18px] tabular-nums">{announcements.length}</Tag>
+                        <Tag color={unreadCount > 0 ? "gold" : undefined} className="!m-0 !min-w-6 !px-2 !text-center !text-[var(--fs-micro)] !font-medium !leading-[18px] tabular-nums">
+                            {announcements.length}
+                        </Tag>
                     </span>
                 ) : null}
             </button>
@@ -145,7 +156,7 @@ function announcementAutoPromptSuppressed(userId: string, fingerprint: string) {
     if (hasAnnouncementDismissalSession(userId, fingerprint)) return true;
     try {
         const value = localStorage.getItem(`${ANNOUNCEMENT_DISMISS_TODAY_PREFIX}.${userId}`);
-        const parsed = value ? JSON.parse(value) as { date?: string; fingerprint?: string } : null;
+        const parsed = value ? (JSON.parse(value) as { date?: string; fingerprint?: string }) : null;
         return parsed?.date === localDateKey() && parsed.fingerprint === fingerprint;
     } catch {
         return false;

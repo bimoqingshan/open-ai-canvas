@@ -62,9 +62,22 @@ func TestAllowedOriginUsesForwardedHost(t *testing.T) {
 	t.Setenv("CANVAS_CORS_ORIGINS", "")
 	context, _ := gin.CreateTestContext(httptest.NewRecorder())
 	context.Request = httptest.NewRequest("GET", "http://backend/api/health", nil)
+	context.Request.RemoteAddr = "127.0.0.1:12345"
 	context.Request.Header.Set("X-Forwarded-Host", " canvas.example.com, proxy.internal")
 	if !allowedOrigin(context, "https://canvas.example.com") {
-		t.Fatal("forwarded public host should be treated as same-origin")
+		t.Fatal("forwarded public host from trusted proxy should be treated as same-origin")
+	}
+}
+
+func TestAllowedOriginIgnoresSpoofedForwardedHostFromUntrustedPeer(t *testing.T) {
+	t.Setenv("CANVAS_CORS_ORIGINS", "")
+	t.Setenv("CANVAS_TRUSTED_PROXIES", "")
+	context, _ := gin.CreateTestContext(httptest.NewRecorder())
+	context.Request = httptest.NewRequest("GET", "http://backend/api/health", nil)
+	context.Request.RemoteAddr = "198.51.100.10:54321"
+	context.Request.Header.Set("X-Forwarded-Host", "evil.example.com")
+	if allowedOrigin(context, "https://evil.example.com") {
+		t.Fatal("untrusted peer must not spoof X-Forwarded-Host for credentialed CORS")
 	}
 }
 

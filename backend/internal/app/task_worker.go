@@ -139,6 +139,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	policy, err := reader.RuntimePolicy()
 	cancelPolicy()
 	if err != nil {
+		_ = s.repo.ReleaseTaskLease(task.ID, task.LeaseOwner)
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskExecutionTimeout(task, policy.Task))
@@ -187,10 +188,10 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	// 时间线转写由本地 whisper.cpp 执行，不经计费与模型渠道路由，
 	// 在进入通用生成流程前按类型分叉到独立执行器。
 	if task.Type == model.TaskTypeTimelineTranscription {
-		return w.processTimelineTranscription(task, ctx)
+		return w.processTimelineTranscriptionWithLease(task, ctx, leaseLost)
 	}
 	if task.Type == model.TaskTypeTimelineRender {
-		return w.processTimelineRender(task, ctx)
+		return w.processTimelineRenderWithLease(task, ctx, leaseLost)
 	}
 	if task.MediaRecoveryJSON != "" {
 		result, recoveryErr := s.resumeTaskMedia(ctx, task)

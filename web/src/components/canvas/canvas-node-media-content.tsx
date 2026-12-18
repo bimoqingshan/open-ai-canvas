@@ -203,7 +203,7 @@ export function VideoNodeContent({ node, theme, viewportScale, mediaActive = fal
             observer?.disconnect();
             detachVideo?.();
         };
-    }, [node.id, node.metadata?.content, node.metadata?.storageKey, node.metadata?.naturalHeight, node.metadata?.naturalWidth, subtitleEntries.length, updateMediaNode, url, videoReady]);
+    }, [node.id, node.metadata?.content, node.metadata?.storageKey, node.metadata?.naturalHeight, node.metadata?.naturalWidth, subtitleEntries.length, updateMediaNode, url]);
 
     if (!node.metadata?.content && !node.metadata?.storageKey) return <EmptyMediaContent icon={<Video className="size-7 opacity-35" />} label="空视频节点" color={theme.node.placeholder} />;
     if (!mediaActive) return <InactiveVideoPreview node={node} theme={theme} viewportScale={viewportScale} onPlay={() => onMediaPlayRequest?.(node.id)} />;

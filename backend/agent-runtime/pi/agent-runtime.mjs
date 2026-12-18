@@ -401,6 +401,8 @@ async function run() {
   // 已有一次快照在排队时，它执行时读到的已是最新文件，不必为每条新条目再整份上传一次。
   let snapshotQueued = false;
   let lastSnapshotAt = 0;
+  let snapshotTimer = null;
+  let telemetryChain = Promise.resolve();
   const sleep = (ms, signal) => new Promise((resolve) => {
     if (signal?.aborted) {
       resolve();
@@ -455,7 +457,9 @@ async function run() {
         if (runAbortController.signal.aborted || !isRetryableBridgeError(error, payload)) break;
       }
     }
-    throw lastError;
+    throw lastError ?? (runAbortController.signal.reason instanceof Error
+      ? runAbortController.signal.reason
+      : new Error("run aborted"));
   };
   const enqueueEvent = (payload) => {
     const pending = eventChain.current
@@ -469,10 +473,32 @@ async function run() {
     eventChain.current = pending;
     return pending;
   };
+  const enqueueTelemetryEvent = (payload) => {
+    const pending = telemetryChain
+      .catch(() => undefined)
+      .then(() => postEvent(payload))
+      .catch(() => undefined);
+    telemetryChain = pending;
+    return pending;
+  };
   const enqueueSessionSnapshot = (force = false) => {
     if (snapshotQueued) return;
     const now = Date.now();
-    if (!force && lastSnapshotAt > 0 && now - lastSnapshotAt < 1000) return;
+    const elapsed = lastSnapshotAt > 0 ? now - lastSnapshotAt : 1000;
+    if (!force && lastSnapshotAt > 0 && elapsed < 1000) {
+      if (!snapshotTimer) {
+        snapshotTimer = setTimeout(() => {
+          snapshotTimer = null;
+          enqueueSessionSnapshot(true);
+        }, 1000 - elapsed);
+        snapshotTimer.unref?.();
+      }
+      return;
+    }
+    if (snapshotTimer) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
     snapshotQueued = true;
     eventChain.current = eventChain.current
       .catch(() => undefined)
@@ -511,7 +537,7 @@ async function run() {
         });
       }
     } else if (event.type === "message_delta") {
-      enqueueEvent({
+      enqueueTelemetryEvent({
         type: "message_delta",
         delta: event.delta,
         messageId: event.messageId,
@@ -542,76 +568,6 @@ async function run() {
         type: "message_end",
         message,
         contextUsage: session.getContextUsage(),
-      });
-    } else if (event.type === "thinking_start") {
-      enqueueEvent({
-        type: "thinking_start",
-        thinkingId: event.thinkingId,
-      });
-    } else if (event.type === "thinking_delta") {
-      enqueueEvent({
-        type: "thinking_delta",
-        delta: event.delta,
-        thinkingId: event.thinkingId,
-      });
-    } else if (event.type === "thinking_end") {
-      enqueueEvent({
-        type: "thinking_end",
-        content: event.content,
-        thinkingId: event.thinkingId,
-      });
-    } else if (event.type === "planning_start") {
-      enqueueEvent({
-        type: "planning_start",
-        planId: event.planId,
-      });
-    } else if (event.type === "planning_update") {
-      enqueueEvent({
-        type: "planning_update",
-        plan: event.plan,
-        planId: event.planId,
-      });
-    } else if (event.type === "planning_end") {
-      enqueueEvent({
-        type: "planning_end",
-        plan: event.plan,
-        planId: event.planId,
-      });
-    } else if (event.type === "form_start") {
-      enqueueEvent({
-        type: "form_start",
-        form: event.form,
-        formId: event.formId,
-      });
-    } else if (event.type === "form_update") {
-      enqueueEvent({
-        type: "form_update",
-        form: event.form,
-        formId: event.formId,
-      });
-    } else if (event.type === "form_submit") {
-      enqueueEvent({
-        type: "form_submit",
-        answers: event.answers,
-        formId: event.formId,
-      });
-    } else if (event.type === "tool_call_start") {
-      enqueueEvent({
-        type: "tool_call_start",
-        toolCall: event.toolCall,
-        callId: event.callId,
-      });
-    } else if (event.type === "tool_call_end") {
-      enqueueEvent({
-        type: "tool_call_end",
-        result: event.result,
-        callId: event.callId,
-      });
-    } else if (event.type === "approval_requested") {
-      enqueueEvent({
-        type: "approval_requested",
-        approval: event.approval,
-        approvalId: event.approvalId,
       });
     } else if (event.type === "entry_appended") {
       enqueueSessionSnapshot();
@@ -653,7 +609,7 @@ async function run() {
     } catch (error) {
       if (!pausedForApproval && !terminatedByTool) throw error;
     }
-    await eventChain.current;
+    await Promise.all([eventChain.current, telemetryChain]);
     if (eventChainError && !pausedForApproval && !terminatedByTool) throw eventChainError;
     if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
@@ -681,6 +637,10 @@ async function run() {
       entries: sessionManager.getEntries().length,
     });
   } finally {
+    if (snapshotTimer) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
     runAbortController.abort();
     session.dispose();
   }

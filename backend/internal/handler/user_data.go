@@ -357,7 +357,7 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 			if targetFormat := strings.ToLower(strings.TrimSpace(c.Query("format"))); targetFormat == "jpeg" {
 				if resource, resErr := svc.Resource(ownerKey, c.Param("id")); resErr == nil &&
 					imageTranscodeEligible(resource.MimeType, resource.Size, targetFormat) {
-					if stream, streamErr := svc.OpenResourceRange(ownerKey, resource.ID, ""); streamErr == nil {
+					if stream, streamErr := svc.OpenResourceRangeContext(c.Request.Context(), ownerKey, resource.ID, ""); streamErr == nil {
 						if tryServeImageTranscoded(c, stream.Body, resource.MimeType, resource.Size, targetFormat) {
 							stream.Body.Close()
 							return
@@ -367,7 +367,7 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 				}
 			}
 		}
-		delivery, err := svc.PrepareResourceDelivery(ownerKey, c.Param("id"), options, c.GetHeader("Range"))
+		delivery, err := svc.PrepareResourceDeliveryContext(c.Request.Context(), ownerKey, c.Param("id"), options, c.GetHeader("Range"))
 		if err != nil {
 			failService(c, err)
 			return

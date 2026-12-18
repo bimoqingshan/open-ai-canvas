@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { App, Button, Form, Input, InputNumber, Modal, Progress, Switch } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { CloudUpload, Eye, LayoutGrid, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 
 import { Select } from "@/components/ui/base/select";
-import { DiscoverPreviewModal } from "@/pages/discover/discover-preview-modal";
+
+const DiscoverPreviewModal = lazy(() => import("@/pages/discover/discover-preview-modal").then((module) => ({ default: module.DiscoverPreviewModal })));
 import {
     createAdminDiscoverCanvas,
     deleteAdminDiscoverCanvas,
@@ -525,7 +526,11 @@ export default function AdminDiscoverCanvasesPage() {
                 </Form>
             </Modal>
 
-            <DiscoverPreviewModal item={previewItem} open={Boolean(previewItem)} adminMode onClose={() => setPreviewItem(null)} />
+            {previewItem ? (
+                <Suspense fallback={null}>
+                    <DiscoverPreviewModal item={previewItem} open adminMode onClose={() => setPreviewItem(null)} />
+                </Suspense>
+            ) : null}
         </AdminPageFrame>
     );
 }

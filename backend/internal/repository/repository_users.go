@@ -163,6 +163,9 @@ func (r *Repository) DeleteEmailVerificationCode(id string) error {
 
 func (r *Repository) CreateUserWithEmailVerification(user *model.User, verificationCodeID string, usedAt time.Time) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAdminBootstrap(tx, user); err != nil {
+			return err
+		}
 		if err := lockRegistrationEmail(tx, user.Email); err != nil {
 			return err
 		}

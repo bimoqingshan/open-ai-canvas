@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUp, Search } from "lucide-react";
 import { useNavigate } from "react-router";
 import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
@@ -33,6 +33,12 @@ const PROMPT_FLOW_PATHS = [
     "M -80 520 H 220 L 262 478 H 410 L 454 520 H 620 L 662 560 H 820 L 866 520 H 1020 L 1068 478 H 1280",
 ] as const;
 
+function IsolatedHomeCreationComposer({ onStart }: { onStart: (draft: HomeCreationDraft) => void }) {
+    const [prompt, setPrompt] = useState("");
+    const promptRef = useRef<HTMLTextAreaElement>(null);
+    return <HomeCreationComposer prompt={prompt} onPromptChange={setPrompt} promptRef={promptRef} onStart={onStart} />;
+}
+
 export default function StudioHomePage() {
     const navigate = useNavigate();
     const { openAuth } = useAuthEntry();
@@ -40,13 +46,14 @@ export default function StudioHomePage() {
     const { t } = useTranslation();
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
     const userId = useUserStore((state) => state.user?.id);
-    const promptRef = useRef<HTMLTextAreaElement>(null);
+    const promptSectionRef = useRef<HTMLElement>(null);
+    const promptSectionBoundsRef = useRef<DOMRect | null>(null);
     const promptFlowRippleRef = useRef<SVGSVGElement>(null);
     const promptFlowSpotlightFrameRef = useRef<number | null>(null);
     const promptFlowRippleFrameRef = useRef<number | null>(null);
     const homePageRef = useRef<HTMLElement>(null);
+    const homePageClientHeightRef = useRef(0);
     const communityLoadMoreRef = useRef<HTMLDivElement>(null);
-    const [prompt, setPrompt] = useState("");
     const [keyword, setKeyword] = useState("");
     const [debouncedKeyword, setDebouncedKeyword] = useState("");
     const [showScrollTop, setShowScrollTop] = useState(false);
@@ -80,7 +87,20 @@ export default function StudioHomePage() {
         [],
     );
 
-    const communityWorks = communityWorksQuery.data?.pages.flatMap((page) => page.works) || [];
+    const communityWorks = useMemo(() => {
+        const pages = communityWorksQuery.data?.pages;
+        if (!pages?.length) return [];
+        const seen = new Set<string>();
+        const deduped: PublicCommunityWork[] = [];
+        for (const page of pages) {
+            for (const work of page.works) {
+                if (seen.has(work.id)) continue;
+                seen.add(work.id);
+                deduped.push(work);
+            }
+        }
+        return deduped;
+    }, [communityWorksQuery.data?.pages]);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setDebouncedKeyword(keyword.trim()), 250);
@@ -101,12 +121,22 @@ export default function StudioHomePage() {
         return () => observer.disconnect();
     }, [communityWorksQuery.fetchNextPage, communityWorksQuery.hasNextPage, communityWorksQuery.isFetchNextPageError, communityWorksQuery.isFetchingNextPage]);
 
-    const startCreation = (draft: HomeCreationDraft) => {
-        if (!useUserStore.getState().user) {
-            openAuth({ preferDialog: true });
-            return;
+    const startCreation = useCallback(
+        (draft: HomeCreationDraft) => {
+            if (!useUserStore.getState().user) {
+                openAuth({ preferDialog: true });
+                return;
+            }
+            navigate("/create", { state: queueHomeCreation(getActiveUserScope(), draft) });
+        },
+        [navigate, openAuth],
+    );
+
+    const readPromptSectionBounds = (section: HTMLElement) => {
+        if (!promptSectionBoundsRef.current) {
+            promptSectionBoundsRef.current = section.getBoundingClientRect();
         }
-        navigate("/create", { state: queueHomeCreation(getActiveUserScope(), draft) });
+        return promptSectionBoundsRef.current;
     };
 
     const movePromptSpotlight = (event: ReactPointerEvent<HTMLElement>) => {
@@ -116,7 +146,7 @@ export default function StudioHomePage() {
         if (promptFlowSpotlightFrameRef.current !== null) cancelAnimationFrame(promptFlowSpotlightFrameRef.current);
         promptFlowSpotlightFrameRef.current = requestAnimationFrame(() => {
             promptFlowSpotlightFrameRef.current = null;
-            const bounds = section.getBoundingClientRect();
+            const bounds = readPromptSectionBounds(section);
             section.style.setProperty("--flow-light-x", `${clientX - bounds.left}px`);
             section.style.setProperty("--flow-light-y", `${clientY - bounds.top}px`);
             section.dataset.flowSpotlight = "active";
@@ -135,7 +165,7 @@ export default function StudioHomePage() {
         const layer = promptFlowRippleRef.current;
         if (!layer) return;
         if (promptFlowRippleFrameRef.current !== null) cancelAnimationFrame(promptFlowRippleFrameRef.current);
-        const bounds = event.currentTarget.getBoundingClientRect();
+        const bounds = readPromptSectionBounds(event.currentTarget);
         layer.style.setProperty("--flow-ripple-x", `${event.clientX - bounds.left}px`);
         layer.style.setProperty("--flow-ripple-y", `${event.clientY - bounds.top}px`);
         const startedAt = performance.now();
@@ -152,19 +182,36 @@ export default function StudioHomePage() {
     useEffect(() => {
         const root = homePageRef.current;
         if (!root) return;
+        const section = promptSectionRef.current;
 
-        const updateScrollTopVisibility = () => {
-            const visible = root.scrollTop > root.clientHeight;
+        const updateMetrics = () => {
+            homePageClientHeightRef.current = root.clientHeight;
+            promptSectionBoundsRef.current = null;
+            const visible = root.scrollTop > homePageClientHeightRef.current;
             setShowScrollTop((current) => (current === visible ? current : visible));
         };
 
-        root.addEventListener("scroll", updateScrollTopVisibility, { passive: true });
-        window.addEventListener("resize", updateScrollTopVisibility);
-        updateScrollTopVisibility();
+        const handleScroll = () => {
+            promptSectionBoundsRef.current = null;
+            const visible = root.scrollTop > homePageClientHeightRef.current;
+            setShowScrollTop((current) => (current === visible ? current : visible));
+        };
+
+        let resizeObserver: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== "undefined") {
+            resizeObserver = new ResizeObserver(updateMetrics);
+            resizeObserver.observe(root);
+            if (section) resizeObserver.observe(section);
+        }
+
+        root.addEventListener("scroll", handleScroll, { passive: true });
+        window.addEventListener("resize", updateMetrics);
+        updateMetrics();
 
         return () => {
-            root.removeEventListener("scroll", updateScrollTopVisibility);
-            window.removeEventListener("resize", updateScrollTopVisibility);
+            resizeObserver?.disconnect();
+            root.removeEventListener("scroll", handleScroll);
+            window.removeEventListener("resize", updateMetrics);
         };
     }, []);
 
@@ -172,6 +219,7 @@ export default function StudioHomePage() {
         <main ref={homePageRef} className="home-page hide-scrollbar">
             <div className="home-page__content">
                 <section
+                    ref={promptSectionRef}
                     className="home-prompt-section home-command-center"
                     aria-labelledby="home-prompt-title"
                     onPointerEnter={movePromptSpotlight}
@@ -209,7 +257,7 @@ export default function StudioHomePage() {
                     </svg>
                     <p className="home-prompt-section__eyebrow">{t("create.home.capabilityLine")}</p>
                     <h2 id="home-prompt-title">{t("create.home.promptTitle")}</h2>
-                    <HomeCreationComposer prompt={prompt} onPromptChange={setPrompt} promptRef={promptRef} onStart={startCreation} />
+                    <IsolatedHomeCreationComposer onStart={startCreation} />
                     <StudioFeaturedSkills />
                     {userId ? <CreationRecentCanvases onRequireLogin={() => openAuth()} /> : null}
                 </section>
@@ -235,7 +283,7 @@ export default function StudioHomePage() {
                         <p className="home-inspiration-empty" role="status">
                             {t("create.home.loadingCommunity")}
                         </p>
-                    ) : communityWorksQuery.isError ? (
+                    ) : communityWorksQuery.isError && !communityWorks.length ? (
                         <div className="home-inspiration-empty" role="status">
                             <span>{t("create.home.communityLoadError")}</span>
                             <button type="button" onClick={() => void communityWorksQuery.refetch()}>
@@ -247,7 +295,7 @@ export default function StudioHomePage() {
                             <span>{debouncedKeyword ? t("create.home.noMatchingCommunity") : activeCommunityCategory !== "all" ? t("create.home.noCategoryCommunity") : t("create.home.noApprovedCommunity")}</span>
                         </div>
                     ) : null}
-                    {!communityWorksQuery.isLoading && !communityWorksQuery.isError && communityWorks.length ? (
+                    {!communityWorksQuery.isLoading && communityWorks.length ? (
                         <div className="home-inspiration-grid">
                             {communityWorks.map((work) => (
                                 <CommunityWorkCard key={work.id} work={work} onOpen={setDetailWork} onViewProcess={setCanvasWork} />

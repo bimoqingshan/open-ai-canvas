@@ -97,6 +97,9 @@ func consumeVerification(tx *gorm.DB, id string, now time.Time) error {
 }
 func (r *Repository) CreateUserWithVerification(user *model.User, id string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAdminBootstrap(tx, user); err != nil {
+			return err
+		}
 		if err := lockRegistrationEmail(tx, user.Email); err != nil {
 			return err
 		}

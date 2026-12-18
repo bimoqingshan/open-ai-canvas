@@ -331,6 +331,7 @@ func (s *Service) executeDiscoverCanvasClone(
 	if err != nil {
 		return err
 	}
+	s.storageUsageCache.invalidate(userID)
 	s.recordActivity(userID, "asset", len(assetsToCreate))
 	return nil
 }

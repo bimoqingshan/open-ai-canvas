@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import "@fontsource-variable/jetbrains-mono";
 import "antd/dist/reset.css";
 import "./styles/globals.css";
 import "./styles/shared/overlays.css";

@@ -42,7 +42,9 @@ type RealtimeEvent struct {
 
 type realtimeEnvelope struct {
 	RealtimeEvent
-	Source string `json:"source"`
+	Source       string           `json:"source"`
+	TargetPeerID string           `json:"targetPeerId,omitempty"`
+	Peers        []CanvasPresence `json:"peers,omitempty"`
 }
 
 type roomSubscription struct {
@@ -51,7 +53,10 @@ type roomSubscription struct {
 	pubsub *redis.PubSub
 }
 
-const maxRealtimeSessionsPerUser = 128
+const (
+	maxRealtimeSessionsPerUser = 128
+	maxHelloReplyWorkers       = 16
+)
 
 // Presence is ephemeral; cursor and drag messages never enter the database.
 type RealtimeHub struct {
@@ -64,6 +69,7 @@ type RealtimeHub struct {
 	rooms        map[string]map[string]*RealtimeSession
 	roomSubs     map[string]*roomSubscription
 	perUserCount map[string]int
+	helloSlots   chan struct{}
 	redis        *redis.Client
 	id           string
 }
@@ -89,6 +95,7 @@ func NewRealtimeHub(client *redis.Client) *RealtimeHub {
 		rooms:        make(map[string]map[string]*RealtimeSession),
 		roomSubs:     make(map[string]*roomSubscription),
 		perUserCount: make(map[string]int),
+		helloSlots:   make(chan struct{}, maxHelloReplyWorkers),
 		redis:        client,
 		id:           kernel.NewID(),
 	}
@@ -268,17 +275,39 @@ func (h *RealtimeHub) Changed(userID, canvasID string) {
 }
 
 func (h *RealtimeHub) deliver(room string, event RealtimeEvent) {
-	if event.Type == "hello" {
+	h.deliverEnvelope(room, realtimeEnvelope{RealtimeEvent: event})
+}
+
+func (h *RealtimeHub) deliverEnvelope(room string, env realtimeEnvelope) {
+	if env.Type == "hello" {
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, session := range h.rooms[room] {
+	sendToSession := func(session *RealtimeSession, event RealtimeEvent) {
 		select {
 		case session.Events <- event:
 		default:
 			session.cancel() // Slow consumers reconnect and read a fresh snapshot.
 		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if env.TargetPeerID != "" {
+		session := h.rooms[room][env.TargetPeerID]
+		if session == nil {
+			return
+		}
+		if env.Type == "peers_snapshot" {
+			for i := range env.Peers {
+				peer := env.Peers[i]
+				sendToSession(session, RealtimeEvent{Type: "peer", Peer: &peer})
+			}
+			return
+		}
+		sendToSession(session, env.RealtimeEvent)
+		return
+	}
+	for _, session := range h.rooms[room] {
+		sendToSession(session, env.RealtimeEvent)
 	}
 }
 
@@ -335,29 +364,42 @@ func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
 			}
 			h.mu.Unlock()
 			if len(snapshots) > 0 {
-				h.wg.Add(1)
-				go func(list []CanvasPresence) {
-					defer h.wg.Done()
-					for i := range list {
-						if subCtx.Err() != nil {
-							return
-						}
-						peer := list[i]
-						h.publishRemoteOnly(subCtx, room, RealtimeEvent{Type: "peer", Peer: &peer})
+				reply := realtimeEnvelope{
+					RealtimeEvent: RealtimeEvent{Type: "peers_snapshot"},
+					Source:        h.id,
+					TargetPeerID:  event.PeerID,
+					Peers:         snapshots,
+				}
+				if h.helloSlots != nil {
+					select {
+					case h.helloSlots <- struct{}{}:
+						h.wg.Add(1)
+						go func(env realtimeEnvelope) {
+							defer func() {
+								<-h.helloSlots
+								h.wg.Done()
+							}()
+							h.publishEnvelopeRemoteOnly(subCtx, room, env)
+						}(reply)
+					default:
+						// Backpressure fallback: publish inline instead of spawning unbounded goroutines.
+						h.publishEnvelopeRemoteOnly(subCtx, room, reply)
 					}
-				}(snapshots)
+				} else {
+					h.publishEnvelopeRemoteOnly(subCtx, room, reply)
+				}
 			}
 			continue
 		}
-		h.deliver(room, event.RealtimeEvent)
+		h.deliverEnvelope(room, event)
 	}
 }
 
-func (h *RealtimeHub) publishRemoteOnly(parentCtx context.Context, room string, event RealtimeEvent) {
+func (h *RealtimeHub) publishEnvelopeRemoteOnly(parentCtx context.Context, room string, env realtimeEnvelope) {
 	if h.redis == nil || h.isClosed() {
 		return
 	}
-	data, err := json.Marshal(realtimeEnvelope{RealtimeEvent: event, Source: h.id})
+	data, err := json.Marshal(env)
 	if err != nil {
 		return
 	}

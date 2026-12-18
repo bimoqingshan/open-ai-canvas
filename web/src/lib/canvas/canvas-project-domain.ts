@@ -522,9 +522,53 @@ function clamp(value: number, min: number, max: number) {
 
 export type NodeAlignmentContext = {
     movingBounds: { left: number; top: number; right: number; bottom: number };
-    targetX: number[];
-    targetY: number[];
+    targetXLeft: number[];
+    targetXCenter: number[];
+    targetXRight: number[];
+    targetYTop: number[];
+    targetYCenter: number[];
+    targetYBottom: number[];
 };
+
+const compareNumbers = (left: number, right: number) => left - right;
+
+function findClosestAlignmentCandidate(sortedTargets: number[], coord: number, threshold: number): { abs: number; delta: number; guide: number } | null {
+    const count = sortedTargets.length;
+    if (!count) return null;
+    let low = 0;
+    let high = count - 1;
+    while (low <= high) {
+        const mid = (low + high) >> 1;
+        const value = sortedTargets[mid]!;
+        if (value < coord) low = mid + 1;
+        else if (value > coord) high = mid - 1;
+        else return { abs: 0, delta: 0, guide: value };
+    }
+    let bestAbs = threshold;
+    let bestDelta: number | undefined;
+    let bestGuide: number | undefined;
+    if (high >= 0) {
+        const leftTarget = sortedTargets[high]!;
+        const delta = leftTarget - coord;
+        const abs = delta < 0 ? -delta : delta;
+        if (abs <= bestAbs) {
+            bestAbs = abs;
+            bestDelta = delta;
+            bestGuide = leftTarget;
+        }
+    }
+    if (low < count) {
+        const rightTarget = sortedTargets[low]!;
+        const delta = rightTarget - coord;
+        const abs = delta < 0 ? -delta : delta;
+        if (abs <= threshold && (bestDelta === undefined || abs < bestAbs)) {
+            bestAbs = abs;
+            bestDelta = delta;
+            bestGuide = rightTarget;
+        }
+    }
+    return bestDelta === undefined || bestGuide === undefined ? null : { abs: bestAbs, delta: bestDelta, guide: bestGuide };
+}
 
 export function createNodeAlignmentContext(nodes: CanvasNodeData[], initialPositions: Array<{ id: string; x: number; y: number }>): NodeAlignmentContext | null {
     const initialById = new Map(initialPositions.map((item) => [item.id, item]));
@@ -548,8 +592,12 @@ export function createNodeAlignmentContext(nodes: CanvasNodeData[], initialPosit
     }
     if (!movingCount) return null;
 
-    const targetX: number[] = [];
-    const targetY: number[] = [];
+    const targetXLeft: number[] = [];
+    const targetXCenter: number[] = [];
+    const targetXRight: number[] = [];
+    const targetYTop: number[] = [];
+    const targetYCenter: number[] = [];
+    const targetYBottom: number[] = [];
     for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i];
         if (initialById.has(node.id)) continue;
@@ -557,10 +605,28 @@ export function createNodeAlignmentContext(nodes: CanvasNodeData[], initialPosit
         if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) continue;
         const parent = node.parentId ? nodeById.get(node.parentId) : null;
         if (parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed) continue;
-        targetX.push(node.position.x, node.position.x + node.width / 2, node.position.x + node.width);
-        targetY.push(node.position.y, node.position.y + node.height / 2, node.position.y + node.height);
+        targetXLeft.push(node.position.x);
+        targetXCenter.push(node.position.x + node.width / 2);
+        targetXRight.push(node.position.x + node.width);
+        targetYTop.push(node.position.y);
+        targetYCenter.push(node.position.y + node.height / 2);
+        targetYBottom.push(node.position.y + node.height);
     }
-    return { movingBounds: { left, top, right, bottom }, targetX, targetY };
+    targetXLeft.sort(compareNumbers);
+    targetXCenter.sort(compareNumbers);
+    targetXRight.sort(compareNumbers);
+    targetYTop.sort(compareNumbers);
+    targetYCenter.sort(compareNumbers);
+    targetYBottom.sort(compareNumbers);
+    return {
+        movingBounds: { left, top, right, bottom },
+        targetXLeft,
+        targetXCenter,
+        targetXRight,
+        targetYTop,
+        targetYCenter,
+        targetYBottom,
+    };
 }
 
 export function calculateNodeAlignment(context: NodeAlignmentContext | null, rawOffset: Position, threshold: number) {
@@ -572,58 +638,29 @@ export function calculateNodeAlignment(context: NodeAlignmentContext | null, raw
     const my0 = top + rawOffset.y;
     const my1 = (top + bottom) / 2 + rawOffset.y;
     const my2 = bottom + rawOffset.y;
+
     let bestXAbs = threshold;
     let bestXDelta: number | undefined;
     let bestXGuide: number | undefined;
+    for (const candidate of [findClosestAlignmentCandidate(context.targetXLeft, mx0, threshold), findClosestAlignmentCandidate(context.targetXCenter, mx1, threshold), findClosestAlignmentCandidate(context.targetXRight, mx2, threshold)]) {
+        if (candidate && (bestXDelta === undefined || candidate.abs < bestXAbs)) {
+            bestXAbs = candidate.abs;
+            bestXDelta = candidate.delta;
+            bestXGuide = candidate.guide;
+        }
+    }
+
     let bestYAbs = threshold;
     let bestYDelta: number | undefined;
     let bestYGuide: number | undefined;
-    const { targetX, targetY } = context;
-    for (let i = 0; i < targetX.length; i += 3) {
-        const d0 = targetX[i] - mx0;
-        const a0 = d0 < 0 ? -d0 : d0;
-        if (a0 <= threshold && (bestXDelta === undefined || a0 < bestXAbs)) {
-            bestXAbs = a0;
-            bestXDelta = d0;
-            bestXGuide = targetX[i];
-        }
-        const d1 = targetX[i + 1] - mx1;
-        const a1 = d1 < 0 ? -d1 : d1;
-        if (a1 <= threshold && (bestXDelta === undefined || a1 < bestXAbs)) {
-            bestXAbs = a1;
-            bestXDelta = d1;
-            bestXGuide = targetX[i + 1];
-        }
-        const d2 = targetX[i + 2] - mx2;
-        const a2 = d2 < 0 ? -d2 : d2;
-        if (a2 <= threshold && (bestXDelta === undefined || a2 < bestXAbs)) {
-            bestXAbs = a2;
-            bestXDelta = d2;
-            bestXGuide = targetX[i + 2];
-        }
-
-        const dy0 = targetY[i] - my0;
-        const ay0 = dy0 < 0 ? -dy0 : dy0;
-        if (ay0 <= threshold && (bestYDelta === undefined || ay0 < bestYAbs)) {
-            bestYAbs = ay0;
-            bestYDelta = dy0;
-            bestYGuide = targetY[i];
-        }
-        const dy1 = targetY[i + 1] - my1;
-        const ay1 = dy1 < 0 ? -dy1 : dy1;
-        if (ay1 <= threshold && (bestYDelta === undefined || ay1 < bestYAbs)) {
-            bestYAbs = ay1;
-            bestYDelta = dy1;
-            bestYGuide = targetY[i + 1];
-        }
-        const dy2 = targetY[i + 2] - my2;
-        const ay2 = dy2 < 0 ? -dy2 : dy2;
-        if (ay2 <= threshold && (bestYDelta === undefined || ay2 < bestYAbs)) {
-            bestYAbs = ay2;
-            bestYDelta = dy2;
-            bestYGuide = targetY[i + 2];
+    for (const candidate of [findClosestAlignmentCandidate(context.targetYTop, my0, threshold), findClosestAlignmentCandidate(context.targetYCenter, my1, threshold), findClosestAlignmentCandidate(context.targetYBottom, my2, threshold)]) {
+        if (candidate && (bestYDelta === undefined || candidate.abs < bestYAbs)) {
+            bestYAbs = candidate.abs;
+            bestYDelta = candidate.delta;
+            bestYGuide = candidate.guide;
         }
     }
+
     return {
         offset: { x: rawOffset.x + (bestXDelta || 0), y: rawOffset.y + (bestYDelta || 0) },
         guides: { vertical: bestXGuide, horizontal: bestYGuide },
