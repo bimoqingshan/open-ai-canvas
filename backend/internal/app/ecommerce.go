@@ -706,13 +706,23 @@ func (s *Service) refreshEcommerceStatus(userID string, project *model.Ecommerce
 		project.Status = "draft"
 		return
 	}
+	taskIDs := make([]string, 0, len(plan.Images))
+	for _, image := range plan.Images {
+		if image.TaskID != "" {
+			taskIDs = append(taskIDs, image.TaskID)
+		}
+	}
+	tasksByID, err := s.repo.TasksForUserByIDs(userID, taskIDs)
+	if err != nil {
+		return
+	}
 	queued, running, succeeded, failed, cancelled := 0, 0, 0, 0, 0
 	for _, image := range plan.Images {
 		if image.TaskID == "" {
 			continue
 		}
-		task, err := s.repo.TaskForUser(userID, image.TaskID)
-		if err != nil {
+		task, ok := tasksByID[image.TaskID]
+		if !ok {
 			continue
 		}
 		switch task.Status {

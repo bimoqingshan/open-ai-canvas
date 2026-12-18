@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -233,6 +234,46 @@ func layeredGenerationPrompt(prompt string, layerCount int, descriptions []strin
 }
 
 func validateLayeredImageResult(input canvasGenerationInput, result map[string]interface{}) error {
+	return validateLayeredImageResultWithLoader(input, result, nil)
+}
+
+func (s *Service) validateLayeredImageResult(userID string, input canvasGenerationInput, result map[string]interface{}) error {
+	return validateLayeredImageResultWithLoader(input, result, func(item map[string]interface{}, index int) ([]byte, error) {
+		resourceID := strings.TrimSpace(stringField(item, "resourceId"))
+		if resourceID == "" || s == nil || s.repo == nil {
+			return nil, fmt.Errorf("第 %d 张图层不是 PNG Data URL", index+1)
+		}
+		if mimeType := strings.TrimSpace(stringField(item, "mimeType")); mimeType != "" && !strings.EqualFold(mimeType, "image/png") {
+			return nil, fmt.Errorf("第 %d 张图层不是有效 PNG", index+1)
+		}
+		resource, err := s.repo.ResourceForUser(userID, resourceID)
+		if err != nil || resource == nil {
+			return nil, fmt.Errorf("第 %d 张图层读取失败", index+1)
+		}
+		if resource.MimeType != "" && !strings.EqualFold(resource.MimeType, "image/png") {
+			return nil, fmt.Errorf("第 %d 张图层不是有效 PNG", index+1)
+		}
+		const maxLayeredPNGBytes = 64 << 20
+		if resource.Size > maxLayeredPNGBytes {
+			return nil, errors.New("分层图片体积超过处理上限")
+		}
+		stream, err := s.openResourceRange(userID, resource, "")
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 张图层读取失败", index+1)
+		}
+		defer stream.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(stream.Body, maxLayeredPNGBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 张图层读取失败", index+1)
+		}
+		if int64(len(raw)) > maxLayeredPNGBytes {
+			return nil, errors.New("分层图片体积超过处理上限")
+		}
+		return raw, nil
+	})
+}
+
+func validateLayeredImageResultWithLoader(input canvasGenerationInput, result map[string]interface{}, loadResource func(item map[string]interface{}, index int) ([]byte, error)) error {
 	layering, layered, err := layeredGenerationRequest(input)
 	if err != nil || !layered {
 		return err
@@ -246,13 +287,25 @@ func validateLayeredImageResult(input canvasGenerationInput, result map[string]i
 	var totalPixels int64
 	for index, item := range images {
 		dataURL := strings.TrimSpace(stringField(item, "dataUrl"))
-		metadata, encoded, found := strings.Cut(dataURL, ",")
-		if !found || !strings.EqualFold(metadata, "data:image/png;base64") {
+		var raw []byte
+		if strings.HasPrefix(strings.ToLower(dataURL), "data:") {
+			metadata, encoded, found := strings.Cut(dataURL, ",")
+			if !found || !strings.EqualFold(metadata, "data:image/png;base64") {
+				return fmt.Errorf("第 %d 张图层不是 PNG Data URL", index+1)
+			}
+			var decodeErr error
+			raw, decodeErr = base64.StdEncoding.DecodeString(encoded)
+			if decodeErr != nil {
+				return fmt.Errorf("第 %d 张图层数据无效", index+1)
+			}
+		} else if loadResource != nil {
+			var loadErr error
+			raw, loadErr = loadResource(item, index)
+			if loadErr != nil {
+				return loadErr
+			}
+		} else {
 			return fmt.Errorf("第 %d 张图层不是 PNG Data URL", index+1)
-		}
-		raw, decodeErr := base64.StdEncoding.DecodeString(encoded)
-		if decodeErr != nil {
-			return fmt.Errorf("第 %d 张图层数据无效", index+1)
 		}
 		// 先经 DecodeConfig 校验像素尺寸上限，避免超大尺寸 PNG 在完整解码时打爆内存。
 		pngCfg, cfgErr := png.DecodeConfig(bytes.NewReader(raw))

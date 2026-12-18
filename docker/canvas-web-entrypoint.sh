@@ -29,73 +29,96 @@ test -s "$release_dir/index.html"
 mkdir -p "$html_dir"
 read -r content_digest _ < "$content_dir/SHA256SUMS"
 canvas-inspiration-store baseline "$html_dir" "$content_digest" "$content_dir/inspiration-content-v1.zip"
-# One writer per volume; do not serve a partial publication after a copy error.
-# Use kernel-managed flock so SIGKILL/OOM automatically releases the lock.
-command -v flock >/dev/null 2>&1 || { echo 'flock is required for publication locking' >&2; exit 1; }
-lock="$html_dir/.canvas-publish.lock"
-lock_open=0
-stage=''
-cleanup() {
-    test -z "$stage" || rm -rf "$stage"
-    stage=''
-    if test "$lock_open" -eq 1; then
-        lock_open=0
-        exec 9>&-
-    fi
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-exec 9>"$lock"
-lock_open=1
-wait_seconds=0
-# BusyBox flock (Alpine) supports -n but not -w; poll portably up to lock_timeout seconds.
-while ! flock -n 9; do
-    wait_seconds=$((wait_seconds + 1))
-    if test "$wait_seconds" -ge "$lock_timeout"; then
-        echo 'Another publication is active; timed out waiting for publication lock' >&2
-        exit 1
-    fi
-    sleep 1
-done
-# Prune stale staging directories (and legacy dir lock) left behind by a prior crash.
-for stale_stage in "$html_dir"/.canvas-stage.*; do
-    test -d "$stale_stage" || continue
-    rm -rf "$stale_stage"
-done
-test ! -d "$html_dir/.canvas-publish-lock" || rmdir "$html_dir/.canvas-publish-lock" 2>/dev/null || true
-stage=$(mktemp -d "$html_dir/.canvas-stage.XXXXXX")
-cp -R "$release_dir/." "$stage/"
-test -d "$stage/assets"
-(cd "$stage" && find assets -type f | LC_ALL=C sort) > "$stage/.canvas-assets"
 
-# Publish complete files by rename on the same filesystem. HTML is switched last.
-find "$stage" -type f ! -path "$stage/index.html" ! -path "$stage/.canvas-assets" | while IFS= read -r file; do
-    relative=${file#"$stage/"}
-    mkdir -p "$html_dir/$(dirname "$relative")"
-    if test -f "$html_dir/$relative" && cmp -s "$file" "$html_dir/$relative"; then
-        touch "$html_dir/$relative"
-    else
-        mv -f "$file" "$html_dir/$relative"
-        touch "$html_dir/$relative"
-    fi
-done
-if test -f "$html_dir/.canvas-assets-current" && ! cmp -s "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"; then
-    cp "$html_dir/.canvas-assets-current" "$html_dir/.canvas-assets-previous"
+release_id_file="$release_dir/.canvas-release-id"
+html_id_file="$html_dir/.canvas-release-id"
+skip_publish=0
+if test -s "$release_id_file" && test -s "$html_id_file" && cmp -s "$release_id_file" "$html_id_file" && test -s "$html_dir/index.html" && cmp -s "$release_dir/index.html" "$html_dir/index.html" && test -s "$html_dir/.canvas-assets-current"; then
+    skip_publish=1
 fi
-mv -f "$stage/index.html" "$html_dir/index.html"
-mv -f "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"
 
-# Retain current + previous builds unconditionally, and older chunks for 7 days.
-# Only prune hashed assets, never application data or non-asset public files.
-find "$html_dir/assets" -type f -mtime +"$retention_days" | while IFS= read -r file; do
-    relative=${file#"$html_dir/"}
-    if grep -Fxq "$relative" "$html_dir/.canvas-assets-current" || { test -f "$html_dir/.canvas-assets-previous" && grep -Fxq "$relative" "$html_dir/.canvas-assets-previous"; }; then
-        continue
+if test "$skip_publish" -eq 0; then
+    # One writer per volume; do not serve a partial publication after a copy error.
+    # Use kernel-managed flock so SIGKILL/OOM automatically releases the lock.
+    command -v flock >/dev/null 2>&1 || { echo 'flock is required for publication locking' >&2; exit 1; }
+    lock="$html_dir/.canvas-publish.lock"
+    lock_open=0
+    stage=''
+    cleanup() {
+        test -z "$stage" || rm -rf "$stage"
+        stage=''
+        if test "$lock_open" -eq 1; then
+            lock_open=0
+            exec 9>&-
+        fi
+    }
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    exec 9>"$lock"
+    lock_open=1
+    wait_seconds=0
+    # BusyBox flock (Alpine) supports -n but not -w; poll portably up to lock_timeout seconds.
+    while ! flock -n 9; do
+        wait_seconds=$((wait_seconds + 1))
+        if test "$wait_seconds" -ge "$lock_timeout"; then
+            echo 'Another publication is active; timed out waiting for publication lock' >&2
+            exit 1
+        fi
+        sleep 1
+    done
+    # Re-check after acquiring lock in case a concurrent replica just finished publishing this exact release.
+    if test -s "$release_id_file" && test -s "$html_id_file" && cmp -s "$release_id_file" "$html_id_file" && test -s "$html_dir/index.html" && cmp -s "$release_dir/index.html" "$html_dir/index.html" && test -s "$html_dir/.canvas-assets-current"; then
+        skip_publish=1
     fi
-    rm -f "$file"
-done
-cleanup
-trap - EXIT HUP INT TERM
+    if test "$skip_publish" -eq 0; then
+        # Prune stale staging directories (and legacy dir lock) left behind by a prior crash.
+        for stale_stage in "$html_dir"/.canvas-stage.*; do
+            test -d "$stale_stage" || continue
+            rm -rf "$stale_stage"
+        done
+        test ! -d "$html_dir/.canvas-publish-lock" || rmdir "$html_dir/.canvas-publish-lock" 2>/dev/null || true
+        stage=$(mktemp -d "$html_dir/.canvas-stage.XXXXXX")
+        test -d "$release_dir/assets"
+        (cd "$release_dir" && find assets -type f | LC_ALL=C sort) > "$stage/.canvas-assets"
+
+        # Publish only new/changed files through staging so restarts and minor upgrades avoid copying ~330MB unnecessarily.
+        (cd "$release_dir" && find . -type f ! -path './index.html' ! -path './.canvas-release-id') | while IFS= read -r rel_dot; do
+            relative=${rel_dot#./}
+            src="$release_dir/$relative"
+            dst="$html_dir/$relative"
+            if test -f "$dst" && cmp -s "$src" "$dst"; then
+                touch "$dst"
+            else
+                mkdir -p "$stage/$(dirname "$relative")" "$html_dir/$(dirname "$relative")"
+                cp "$src" "$stage/$relative"
+                mv -f "$stage/$relative" "$dst"
+                touch "$dst"
+            fi
+        done
+        if test -f "$html_dir/.canvas-assets-current" && ! cmp -s "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"; then
+            cp "$html_dir/.canvas-assets-current" "$html_dir/.canvas-assets-previous"
+        fi
+        cp "$release_dir/index.html" "$stage/index.html"
+        mv -f "$stage/index.html" "$html_dir/index.html"
+        mv -f "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"
+        if test -f "$release_id_file"; then
+            cp "$release_id_file" "$stage/.canvas-release-id"
+            mv -f "$stage/.canvas-release-id" "$html_id_file"
+        fi
+
+        # Retain current + previous builds unconditionally, and older chunks for 7 days.
+        # Only prune hashed assets, never application data or non-asset public files.
+        find "$html_dir/assets" -type f -mtime +"$retention_days" | while IFS= read -r file; do
+            relative=${file#"$html_dir/"}
+            if grep -Fxq "$relative" "$html_dir/.canvas-assets-current" || { test -f "$html_dir/.canvas-assets-previous" && grep -Fxq "$relative" "$html_dir/.canvas-assets-previous"; }; then
+                continue
+            fi
+            rm -f "$file"
+        done
+    fi
+    cleanup
+    trap - EXIT HUP INT TERM
+fi
 
 render_trusted_proxies() {
     runtime_dir=${CANVAS_NGINX_RUNTIME_DIR:-/etc/nginx/canvas-runtime}

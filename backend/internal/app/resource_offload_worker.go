@@ -232,10 +232,17 @@ func (s *Service) processResourceOffloadJob(ctx context.Context, job *model.Reso
 	s.logResourceOffload(job, resource, started, nil)
 }
 
-// cancelResourceOffload 结束不再需要的补传。资源已删除时，删除可能已上传的目标对象；
-// 资源行仍引用目标对象时（例如之后的重试直接上传成功）绝不删除它。
+// cancelResourceOffload 结束不再需要的补传。只要资源已删除或不再引用本次补传的目标对象，
+// 就删除可能已上传的孤儿远端对象；资源行仍精确引用该目标对象时绝不删除它。
 func (s *Service) cancelResourceOffload(job *model.ResourceOffloadJob, owner string, resource *model.Resource, reason string) {
-	if resource == nil || resource.Status == model.ResourceStatusDeleted {
+	pointsToJobTarget := resource != nil &&
+		resource.Status != model.ResourceStatusDeleted &&
+		resource.Provider == job.TargetProvider &&
+		resource.Endpoint == job.TargetEndpoint &&
+		resource.Bucket == job.TargetBucket &&
+		resource.StorageSettingID == job.TargetStorageSettingID &&
+		resource.ObjectKey == job.TargetObjectKey
+	if !pointsToJobTarget {
 		target := &model.Resource{ID: job.ResourceID, UserID: job.UserID, Provider: job.TargetProvider, Endpoint: job.TargetEndpoint, Bucket: job.TargetBucket, StorageSettingID: job.TargetStorageSettingID, ObjectKey: job.TargetObjectKey}
 		if setting, err := s.ossSettingForResource(job.UserID, target); err == nil {
 			if err := deleteOSSObject(s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey); err != nil {

@@ -292,7 +292,13 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 	case "image":
 		result, taskErr := runImageTask(ctx, input)
 		if taskErr == nil {
-			taskErr = validateLayeredImageResult(input, result)
+			if valErr := s.validateLayeredImageResult(userID, input, result); valErr != nil {
+				if _, inTask := ctx.Value(mediaExecutionTaskKey{}).(model.Task); inTask {
+					taskErr = &mediaRecoveryError{stage: "validate", retryable: false, cause: valErr}
+				} else {
+					taskErr = valErr
+				}
+			}
 		}
 		return result, taskErr
 	case "text":

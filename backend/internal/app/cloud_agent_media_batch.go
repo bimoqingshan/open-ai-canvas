@@ -509,18 +509,19 @@ func (s *Service) requestCloudAgentMediaBatchApproval(run *model.CloudAgentExecu
 	return s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, repo *repository.Repository) error {
 		resourceIDs := []string{}
 		seen := map[string]bool{}
+		latest, err := repo.CanvasProjectForUser(run.UserID, state.Request.CanvasID)
+		if err != nil {
+			return err
+		}
+		latestDoc, err := creationDocument(latest.PayloadJSON)
+		if err != nil {
+			return err
+		}
+		recorder := cloudAgentCanvasEventRecorder(run.ID, state)
 		for _, entry := range prepared {
-			latest, err := repo.CanvasProjectForUser(run.UserID, state.Request.CanvasID)
-			if err != nil {
-				return err
-			}
-			latestDoc, err := creationDocument(latest.PayloadJSON)
-			if err != nil {
-				return err
-			}
-			// 前面条目的草稿写入会推进画布；每条都基于事务内最新内容写自己的草稿。
+			// 前面条目的草稿写入会推进画布；每条都基于事务内最新内存文档写自己的草稿。
 			entry.plan.Args.SnapshotHash = cloudAgentMediaContentHash(latestDoc)
-			if err := createCloudAgentMediaNode(repo, run.UserID, state.Request.CanvasID, entry.plan, nil, policy, cloudAgentCanvasEventRecorder(run.ID, state)); err != nil {
+			if err := applyCloudAgentMediaNodeInMemory(repo, run.UserID, latest, latestDoc, entry.plan, nil, recorder); err != nil {
 				return err
 			}
 			for _, id := range entry.item.ResourceIDs {
@@ -528,6 +529,11 @@ func (s *Service) requestCloudAgentMediaBatchApproval(run *model.CloudAgentExecu
 					seen[id] = true
 					resourceIDs = append(resourceIDs, id)
 				}
+			}
+		}
+		if len(prepared) > 0 {
+			if err := saveCloudAgentDocument(repo, latest, latestDoc, policy); err != nil {
+				return err
 			}
 		}
 		if len(resourceIDs) > 0 {

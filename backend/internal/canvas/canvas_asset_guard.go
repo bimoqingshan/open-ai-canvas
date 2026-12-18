@@ -25,19 +25,32 @@ type MediaAssetReference struct {
 // owned by the same user. The client writes Assets before canvases, so rejecting
 // an incomplete pair prevents a durable Resource-only (ghost capacity) state.
 func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) error {
-	var identity struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(raw, &identity); err != nil {
-		return kernel.BadAuthRequest("画布媒体数据格式错误")
+	return s.validateCanvasMediaAssetsWithCache(userID, raw, "", nil)
+}
+
+func (s *Service) validateCanvasMediaAssetsWithCache(userID string, raw json.RawMessage, canvasIDHint string, cache *canvasRepairCache) error {
+	canvasID := strings.TrimSpace(canvasIDHint)
+	if canvasID == "" {
+		var identity struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &identity); err != nil {
+			return kernel.BadAuthRequest("画布媒体数据格式错误")
+		}
+		canvasID = identity.ID
 	}
 	references, err := MediaAssetReferences(raw)
 	if err != nil {
 		return kernel.BadAuthRequest("画布媒体数据格式错误")
 	}
-	allResourceReferences, err := assets.CollectDocumentResourceReferences(string(raw))
-	if err != nil {
-		return kernel.BadAuthRequest("画布媒体数据格式错误")
+	var allResourceReferences []assets.DocumentResourceReference
+	if cache != nil && cache.currentResourceRefs != nil {
+		allResourceReferences = cache.currentResourceRefs
+	} else {
+		allResourceReferences, err = assets.CollectDocumentResourceReferences(string(raw))
+		if err != nil {
+			return kernel.BadAuthRequest("画布媒体数据格式错误")
+		}
 	}
 	if len(references) == 0 && len(allResourceReferences) == 0 {
 		return nil
@@ -55,9 +68,25 @@ func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) 
 		resourceIDSet[reference.ResourceID] = struct{}{}
 	}
 
-	ownedAssets, err := s.repo.AssetsForUserIDs(userID, assets.SortedIDs(assetIDSet))
-	if err != nil {
-		return err
+	var ownedAssets []model.Asset
+	if len(assetIDSet) > 0 {
+		var missingAssetIDs []string
+		for assetID := range assetIDSet {
+			if cache != nil && cache.ownedAssetsByID != nil {
+				if cachedAsset, ok := cache.ownedAssetsByID[assetID]; ok {
+					ownedAssets = append(ownedAssets, cachedAsset)
+					continue
+				}
+			}
+			missingAssetIDs = append(missingAssetIDs, assetID)
+		}
+		if len(missingAssetIDs) > 0 {
+			fetched, err := s.repo.AssetsForUserIDs(userID, missingAssetIDs)
+			if err != nil {
+				return err
+			}
+			ownedAssets = append(ownedAssets, fetched...)
+		}
 	}
 	assetResources := make(map[string]map[string]struct{}, len(ownedAssets))
 	for _, asset := range ownedAssets {
@@ -73,14 +102,41 @@ func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) 
 		}
 	}
 
-	resources, err := s.repo.ResourcesForUserIDs(userID, assets.SortedIDs(resourceIDSet))
-	if err != nil {
-		return err
-	}
-	readyResources := make(map[string]struct{}, len(resources))
-	for _, resource := range resources {
-		if resource.Status == model.ResourceStatusReady {
-			readyResources[resource.ID] = struct{}{}
+	readyResources := make(map[string]struct{}, len(resourceIDSet))
+	if cache != nil && cache.resourceByID != nil {
+		// repairPurgedCanvasMediaReferences already queried ResourcesByIDs for all
+		// resourceIDs present in candidate (`current`), so any owned ready resource
+		// is already in cache.resourceByID (unless referenced solely via assetId).
+		var uncachedIDs []string
+		for resourceID := range resourceIDSet {
+			if resource, ok := cache.resourceByID[resourceID]; ok {
+				if resource.UserID == userID && resource.Status == model.ResourceStatusReady {
+					readyResources[resource.ID] = struct{}{}
+				}
+			} else {
+				uncachedIDs = append(uncachedIDs, resourceID)
+			}
+		}
+		if len(uncachedIDs) > 0 {
+			resources, err := s.repo.ResourcesForUserIDs(userID, uncachedIDs)
+			if err != nil {
+				return err
+			}
+			for _, resource := range resources {
+				if resource.Status == model.ResourceStatusReady {
+					readyResources[resource.ID] = struct{}{}
+				}
+			}
+		}
+	} else {
+		resources, err := s.repo.ResourcesForUserIDs(userID, assets.SortedIDs(resourceIDSet))
+		if err != nil {
+			return err
+		}
+		for _, resource := range resources {
+			if resource.Status == model.ResourceStatusReady {
+				readyResources[resource.ID] = struct{}{}
+			}
 		}
 	}
 	officialCandidateSet := make(map[string]struct{})
@@ -111,7 +167,7 @@ func (s *Service) ValidateCanvasMediaAssets(userID string, raw json.RawMessage) 
 			}
 		}
 		if len(unresolved) > 0 {
-			retainedMap, err := s.repo.RetainedCanvasOfficialResourceIDs(userID, identity.ID, unresolved)
+			retainedMap, err := s.repo.RetainedCanvasOfficialResourceIDs(userID, canvasID, unresolved)
 			if err != nil {
 				return err
 			}

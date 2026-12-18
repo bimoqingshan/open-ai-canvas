@@ -9,6 +9,7 @@ import { ListSearchInput } from "@/components/ui/base/list-search-input";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router";
+import { useShallow } from "zustand/react/shallow";
 import { currentLocale, translate } from "@/i18n";
 
 import { MediaPreview } from "@/components/media-preview";
@@ -82,7 +83,15 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     const [searchParams, setSearchParams] = useSearchParams();
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
-    const projects = useCanvasStore((state) => state.projects);
+    const projectSummariesKey = useCanvasStore(useShallow((state) => state.projects.map((project) => `${project.id}\0${project.title}\0${project.projectId ?? ""}`)));
+    const projects = useMemo(
+        () =>
+            projectSummariesKey.map((entry) => {
+                const [id, title, projectId] = entry.split("\0");
+                return { id, title, projectId: projectId || undefined };
+            }),
+        [projectSummariesKey],
+    );
     const shortDramaEnabled = useUserStore((state) => state.features.shortDramaEnabled);
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const [form] = Form.useForm<CreateTaskInput & { operation: string }>();
@@ -129,28 +138,30 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         [domainProjectNameById, projects, t],
     );
     const modelOptions = useMemo(() => Array.from(new Set(tasks.map((task) => formatModelName(effectiveConfig, task)).filter(Boolean))).sort((left, right) => left.localeCompare(right, currentLocale())), [effectiveConfig, tasks]);
-    const filteredTasks = useMemo(
-        () =>
-            tasks
-                .filter((task) => {
-                    if (statusFilter === "all") return true;
-                    // 非终态一律视作进行中：后端可能出现枚举之外的中间态（如 Agent 控制面超时任务），
-                    // 按白名单匹配会让这些任务既不在任何 tab 里、总数也对不上。
-                    if (statusFilter === "active") return task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled";
-                    if (statusFilter === "failed") return task.status === "failed" || task.status === "cancelled";
-                    if (statusFilter === "succeeded") return task.status === "succeeded";
+    const filteredTasks = useMemo(() => {
+        const query = keyword.trim().toLowerCase();
+        return tasks.filter((task) => {
+            if (statusFilter !== "all") {
+                // 非终态一律视作进行中：后端可能出现枚举之外的中间态（如 Agent 控制面超时任务），
+                // 按白名单匹配会让这些任务既不在任何 tab 里、总数也对不上。
+                if (statusFilter === "active") {
+                    if (!(task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled")) return false;
+                } else if (statusFilter === "failed") {
+                    if (task.status !== "failed" && task.status !== "cancelled") return false;
+                } else if (statusFilter === "succeeded") {
+                    if (task.status !== "succeeded") return false;
+                } else {
                     return false;
-                })
-                .filter((task) => {
-                    if (projectFilter !== "all" && task.projectId !== projectFilter) return false;
-                    if (kindFilter !== "all" && taskMediaKind(task) !== kindFilter) return false;
-                    if (modelFilter !== "all" && formatModelName(effectiveConfig, task) !== modelFilter) return false;
-                    const query = keyword.trim().toLowerCase();
-                    const context = getTaskCanvasContext(task, canvasById, domainProjectNameById);
-                    return !query || `${task.prompt} ${task.model || ""} ${formatTaskKind(task)} ${context.canvasName} ${context.projectName}`.toLowerCase().includes(query);
-                }),
-        [canvasById, domainProjectNameById, effectiveConfig, keyword, kindFilter, modelFilter, projectFilter, statusFilter, tasks],
-    );
+                }
+            }
+            if (projectFilter !== "all" && task.projectId !== projectFilter) return false;
+            if (kindFilter !== "all" && taskMediaKind(task) !== kindFilter) return false;
+            if (modelFilter !== "all" && formatModelName(effectiveConfig, task) !== modelFilter) return false;
+            if (!query) return true;
+            const context = getTaskCanvasContext(task, canvasById, domainProjectNameById);
+            return `${task.prompt} ${task.model || ""} ${formatTaskKind(task)} ${context.canvasName} ${context.projectName}`.toLowerCase().includes(query);
+        });
+    }, [canvasById, domainProjectNameById, effectiveConfig, keyword, kindFilter, modelFilter, projectFilter, statusFilter, tasks]);
     const visibleTasks = useMemo(() => filteredTasks.slice((page - 1) * pageSize, page * pageSize), [filteredTasks, page, pageSize]);
     const taskStats = useMemo(() => {
         let today = 0;
@@ -171,7 +182,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         return { total: tasks.length, today, active, succeeded, failed };
     }, [tasks]);
     const groupingActive = viewMode === "list" && groupEnabled;
-    const visibleTaskGroups = useMemo(() => (groupingActive ? groupTasksByCanvas(filteredTasks, canvasById, domainProjectNameById) : []), [canvasById, domainProjectNameById, filteredTasks, groupingActive]);
+    const visibleTaskGroups = useMemo(() => (groupingActive ? groupTasksByCanvas(visibleTasks, canvasById, domainProjectNameById) : []), [canvasById, domainProjectNameById, groupingActive, visibleTasks]);
 
     const changeViewMode = (mode: TaskViewMode) => {
         setViewMode(mode);
@@ -240,6 +251,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     }, [filteredTasks.length, page, pageSize]);
 
     const syncCompletedCanvasTasks = useCallback(async (items: GenerationTask[]) => {
+        if (!items.some((task) => task.status === "succeeded" && task.projectId && task.type.startsWith("canvas_") && !syncedCanvasTaskIdsRef.current.has(task.id))) return;
         const pendingTaskIds = new Set(
             useCanvasStore
                 .getState()
@@ -571,18 +583,16 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                             }
                         />
                     )}
-                    {!groupingActive ? (
-                        <PaginationBar
-                            current={page}
-                            pageSize={pageSize}
-                            total={filteredTasks.length}
-                            pageSizeOptions={[20, 50, 100]}
-                            onChange={(nextPage, nextPageSize) => {
-                                setPage(nextPageSize !== pageSize ? 1 : nextPage);
-                                setPageSize(nextPageSize);
-                            }}
-                        />
-                    ) : null}
+                    <PaginationBar
+                        current={page}
+                        pageSize={pageSize}
+                        total={filteredTasks.length}
+                        pageSizeOptions={[20, 50, 100]}
+                        onChange={(nextPage, nextPageSize) => {
+                            setPage(nextPageSize !== pageSize ? 1 : nextPage);
+                            setPageSize(nextPageSize);
+                        }}
+                    />
                 </div>
             </WorkspacePage>
             <AppModal className="library-modal" title={t("library.tasks.create.title")} open={createOpen} onCancel={() => setCreateOpen(false)} onOk={submitTask} confirmLoading={creating} okText={t("library.tasks.create.submit")} destroyOnHidden={false}>

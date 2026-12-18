@@ -576,7 +576,7 @@ func (r *Repository) TasksWithWorkbenchKind(userID string, limit int, projectID 
 	// result_json/media_recovery_json blobs are never transferred for non-matches.
 	legacyMetaQuery := r.db.Model(&model.Task{}).
 		Select("id", "input_json", "created_at").
-		Where("user_id = ? AND COALESCE(workbench_kind, '') = '' AND type = ?", userID, taskType).
+		Where("user_id = ? AND (workbench_kind = '' OR workbench_kind IS NULL) AND type = ?", userID, taskType).
 		Where("input_json LIKE ? AND input_json LIKE ?", `%"workbench"%`, `%"workbenchKind"%`)
 	if strings.TrimSpace(projectID) != "" {
 		legacyMetaQuery = legacyMetaQuery.Where("project_id = ?", strings.TrimSpace(projectID))
@@ -644,6 +644,7 @@ func matchesLegacyWorkbenchTaskInput(inputJSON, workbenchKind string) bool {
 func (r *Repository) SuccessfulWorkflowTasksForProject(userID string, projectID string) ([]model.Task, error) {
 	var tasks []model.Task
 	err := r.db.Where("user_id = ? AND project_id = ? AND status = ?", userID, projectID, model.TaskStatusSucceeded).
+		Where("NOT EXISTS (SELECT 1 FROM workflow_step_tasks wst WHERE wst.task_id = tasks.id)").
 		Order("completed_at asc, created_at asc").Find(&tasks).Error
 	return tasks, err
 }

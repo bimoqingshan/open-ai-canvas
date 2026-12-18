@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -458,5 +459,155 @@ func TestMediaRecoveryAudioKeepsAllReturnedResults(t *testing.T) {
 	}
 	if _, ok := result["audio"]; !ok {
 		t.Fatal("legacy singular audio result missing")
+	}
+}
+
+func TestMaterializeTaskMediaDoesNotChargeRefundedOrderBeforeDownloadSucceeds(t *testing.T) {
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	s, db := newMediaRecoveryTestService(t)
+	user := model.User{ID: "media-user", Username: "media-user", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{UserID: user.ID, AvailableMicrocredits: 1_000_000, ReservedMicrocredits: 0}).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	order := model.BillingOrder{
+		ID: newID(), UserID: user.ID, TaskID: "t-refund", IdempotencyKey: "k-refund-test",
+		Capability: "image", BillingMode: "fixed_request", Status: model.BillingStatusRefunded,
+		AmountMicrocredits: 250_000, ReservedAmountMicrocredits: 250_000,
+		RefundedAmountMicrocredits: 250_000, RefundedAt: &now,
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	input, err := json.Marshal(canvasGenerationInput{Mode: "image", Config: providerConfig{BaseURL: server.URL}, Prompt: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	task := &model.Task{ID: newID(), UserID: user.ID, Type: "canvas_image", Status: model.TaskStatusRunning, InputJSON: string(input), BillingOrderID: order.ID, LeaseOwner: "worker-a", LeaseExpiresAt: &expires, RouteRun: 1, CreatedAt: time.Now()}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	cp := &mediaCheckpoint{
+		Mode:            "image",
+		StartedAt:       time.Now(),
+		RefundedBilling: refundedBillingCharge,
+		Items:           []mediaCheckpointItem{{Reference: protocol.MediaReference{URL: server.URL + "/missing.png"}}},
+	}
+	if _, err := s.materializeTaskMedia(withProviderAnalytics(context.Background(), s, *task), task, providerConfig{BaseURL: server.URL}, cp); err == nil {
+		t.Fatal("expected download error")
+	}
+	var account model.CreditAccount
+	if err := db.First(&account, "user_id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if account.AvailableMicrocredits != 1_000_000 {
+		t.Fatalf("credits deducted on failed download: got %d, want 1000000", account.AvailableMicrocredits)
+	}
+	var updatedOrder model.BillingOrder
+	if err := db.First(&updatedOrder, "id = ?", order.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updatedOrder.Status != model.BillingStatusRefunded {
+		t.Fatalf("order status mutated on failed download: %s", updatedOrder.Status)
+	}
+}
+
+func TestValidateLayeredImageResultSupportsStoredResourcesAndRejectsInvalidOnResume(t *testing.T) {
+	s, db := newMediaRecoveryTestService(t)
+	encodePNG := func(alpha uint8) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+		for y := 0; y < 4; y++ {
+			for x := 0; x < 4; x++ {
+				a := alpha
+				if alpha == 0 && x == 0 && y == 0 {
+					a = 255
+				}
+				img.SetNRGBA(x, y, color.NRGBA{R: 10, G: 20, B: 30, A: a})
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	// Create valid 3-layer input (bg opaque, fg1 & fg2 with transparent pixels).
+	bg := encodePNG(255)
+	fg := encodePNG(0)
+	inputObj := canvasGenerationInput{
+		Mode: "image",
+		ImageCapability: &ImageCapabilityConfig{
+			LayeredGeneration: ImageLayeringCapabilityConfig{
+				Supported:     true,
+				MinLayers:     3,
+				MaxLayers:     6,
+				DefaultLayers: 3,
+			},
+		},
+		Layering: &canvasImageLayering{
+			LayerCount:        3,
+			LayerDescriptions: []string{"背景", "主体", "前景"},
+		},
+	}
+	inputRaw, _ := json.Marshal(inputObj)
+	expires := time.Now().Add(time.Hour)
+	task := &model.Task{ID: newID(), UserID: "media-user", Type: "canvas_image", Operation: ImageOperationLayeredGeneration, Status: model.TaskStatusRunning, InputJSON: string(inputRaw), LeaseOwner: "worker-a", LeaseExpiresAt: &expires, RouteRun: 1, CreatedAt: time.Now()}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(withProviderAnalytics(context.Background(), s, *task), mediaExecutionTaskKey{}, *task)
+	validRes, handled, err := recoverProtocolMedia(ctx, providerConfig{}, "image", []protocol.MediaReference{
+		{Data: bg, MIMEType: "image/png"},
+		{Data: fg, MIMEType: "image/png"},
+		{Data: fg, MIMEType: "image/png"},
+	})
+	if !handled || err != nil {
+		t.Fatalf("recoverProtocolMedia valid failed: handled=%v err=%v", handled, err)
+	}
+	if err := s.validateLayeredImageResult(task.UserID, inputObj, validRes); err != nil {
+		t.Fatalf("validateLayeredImageResult rejected stored PNG resources: %v", err)
+	}
+
+	// Now create an invalid recovery task where foreground layer has NO transparent pixels.
+	invalidTask := &model.Task{ID: newID(), UserID: "media-user", Type: "canvas_image", Operation: ImageOperationLayeredGeneration, Status: model.TaskStatusRunning, InputJSON: string(inputRaw), LeaseOwner: "worker-a", LeaseExpiresAt: &expires, RouteRun: 1, CreatedAt: time.Now()}
+	if err := db.Create(invalidTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	t1, err := s.stageInlineMedia(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := s.stageInlineMedia(bg) // invalid foreground (opaque)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3, err := s.stageInlineMedia(fg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := &mediaCheckpoint{
+		Mode:      "image",
+		StartedAt: time.Now(),
+		Items: []mediaCheckpointItem{
+			{TempName: t1, MIMEType: "image/png"},
+			{TempName: t2, MIMEType: "image/png"},
+			{TempName: t3, MIMEType: "image/png"},
+		},
+	}
+	if err := s.saveMediaCheckpoint(invalidTask, cp, "download"); err != nil {
+		t.Fatal(err)
+	}
+	_, resumeErr := s.resumeTaskMedia(context.Background(), invalidTask)
+	var recErr *mediaRecoveryError
+	if resumeErr == nil || !errors.As(resumeErr, &recErr) || recErr.retryable {
+		t.Fatalf("expected non-retryable validation failure on resumeTaskMedia, got %v", resumeErr)
 	}
 }

@@ -92,12 +92,21 @@ func (s *Service) pollRunningHubVideoWorkflowWithPolicy(ctx context.Context, con
 }
 
 func (s *Service) pollRunningHubWorkflowLegacy(ctx context.Context, config providerConfig, root string, taskID string) (map[string]interface{}, error) {
+	consecutivePollErrors := 0
 	for deadline := providerPollingDeadline(ctx); time.Now().Before(deadline); {
 		var response map[string]any
 		err := s.runningHubJSON(withProviderRequestKind(ctx, "poll"), config, root+"/task/openapi/outputs", map[string]any{"apiKey": runningHubAPIKey(config), "taskId": taskID}, &response)
 		if err != nil {
+			consecutivePollErrors++
+			if consecutivePollErrors < 3 && retryableProtocolMediaDownload(err) {
+				if sleepErr := sleepContext(ctx, 2*time.Second); sleepErr != nil {
+					return nil, sleepErr
+				}
+				continue
+			}
 			return nil, fmt.Errorf("RunningHub 查询任务失败：%w", err)
 		}
+		consecutivePollErrors = 0
 		code, validCode := runningHubPayloadCode(response)
 		if !validCode {
 			// 成功响应有时只有 outputs/results，没有显式状态码。
@@ -133,7 +142,7 @@ func (s *Service) pollRunningHubWorkflowLegacy(ctx context.Context, config provi
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("RunningHub 任务超时（%s）", taskID)
+	return nil, fmt.Errorf("RunningHub 任务超时（%s）：%w", taskID, context.DeadlineExceeded)
 }
 
 // RunningHub 工作流的管理、提交和轮询固定使用积分 API Key；企业级 Key 仅由上传接口单独读取。
@@ -152,6 +161,17 @@ func (s *Service) downloadWorkflowVideoOutputs(ctx context.Context, urls []strin
 func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []string, taskID string, policy *videoPollPolicy) (map[string]interface{}, error) {
 	images := make([]map[string]interface{}, 0)
 	var video, audio map[string]interface{}
+	stagedPaths := make([]string, 0)
+	cleanupStagedOnError := true
+	defer func() {
+		if cleanupStagedOnError {
+			allowed := s.allowedStagedMediaDirs()
+			for _, path := range stagedPaths {
+				removeStagedTempFile(path, allowed...)
+			}
+		}
+	}()
+	streamToFile := shouldStreamVideoDownloadToFile(ctx)
 	for _, rawURL := range urls {
 		if strings.HasPrefix(rawURL, "data:") {
 			mimeType, data, err := decodeProviderDataURL(rawURL)
@@ -173,6 +193,56 @@ func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []
 			continue
 		}
 		if !isPublicMediaURL(rawURL) {
+			continue
+		}
+		if streamToFile {
+			var tempPath string
+			var size int64
+			var mimeType string
+			var err error
+			if policy == nil {
+				tempPath, size, mimeType, err = getExternalBinaryToFile(withProviderRequestKind(ctx, "download"), rawURL)
+			} else {
+				tempPath, size, mimeType, err = runVideoDownloadToFile(ctx, taskID, *policy, func(ctx context.Context) (string, int64, string, error) {
+					return getExternalBinaryToFile(withProviderRequestKind(ctx, "download"), rawURL)
+				})
+			}
+			if err != nil {
+				return nil, fmt.Errorf("下载 RunningHub 产物失败：%w", err)
+			}
+			mimeType = runningHubOutputMimeType(rawURL, mimeType)
+			mimeType = strings.TrimSpace(strings.Split(mimeType, ";")[0])
+			if mimeType == "" {
+				mimeType = "application/octet-stream"
+			}
+			if size <= 0 || (!strings.HasPrefix(mimeType, "image/") && !strings.HasPrefix(mimeType, "video/") && !strings.HasPrefix(mimeType, "audio/")) {
+				removeStagedTempFile(tempPath, s.allowedStagedMediaDirs()...)
+				continue
+			}
+			stagedPaths = append(stagedPaths, tempPath)
+			value := map[string]interface{}{
+				generatedMediaTempFileKey: newStagedGeneratedMediaFile(tempPath),
+				"mimeType":                mimeType,
+				"bytes":                   size,
+			}
+			switch {
+			case strings.HasPrefix(mimeType, "image/"):
+				images = append(images, value)
+			case strings.HasPrefix(mimeType, "video/"):
+				if video != nil {
+					if prev, ok := video[generatedMediaTempFileKey].(stagedGeneratedMediaFile); ok {
+						removeStagedTempFile(prev.path, s.allowedStagedMediaDirs()...)
+					}
+				}
+				video = value
+			case strings.HasPrefix(mimeType, "audio/"):
+				if audio != nil {
+					if prev, ok := audio[generatedMediaTempFileKey].(stagedGeneratedMediaFile); ok {
+						removeStagedTempFile(prev.path, s.allowedStagedMediaDirs()...)
+					}
+				}
+				audio = value
+			}
 			continue
 		}
 		var data []byte
@@ -218,6 +288,7 @@ func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []
 	if len(images) == 0 && video == nil && audio == nil {
 		return nil, errors.New("RunningHub 返回的产物类型不受支持")
 	}
+	cleanupStagedOnError = false
 	return result, nil
 }
 

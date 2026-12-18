@@ -300,7 +300,7 @@ export default function CanvasPage() {
                                     key={project.id}
                                     project={project}
                                     projectName={project.projectId ? projectNames.get(project.projectId) || "未同步项目" : undefined}
-                                    onClick={() => enterProject(project.id)}
+                                    onOpen={enterProject}
                                     onPrefetch={preloadProject}
                                     opening={openingProjectId === project.id}
                                 />

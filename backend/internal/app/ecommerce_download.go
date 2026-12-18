@@ -18,16 +18,22 @@ func (s *Service) EcommerceDownloadResources(userID string, ids []string) ([]mod
 	if len(ids) == 0 || len(ids) > 500 {
 		return nil, BadAuthRequest("请选择1到500张图片")
 	}
-	files := make([]model.Resource, 0, len(ids))
-	seen := map[string]bool{}
-	var size int64
+	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if seen[id] {
 			return nil, BadAuthRequest("下载图片不能重复")
 		}
 		seen[id] = true
-		resource, err := s.repo.ResourceForUser(userID, id)
-		if err != nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
+	}
+	byID, err := s.repo.ResolvedResourcesByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]model.Resource, 0, len(ids))
+	var size int64
+	for _, id := range ids {
+		resource := byID[id]
+		if resource == nil || resource.UserID != userID || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
 			return nil, NotFound("下载图片不存在或不可用")
 		}
 		size += resource.Size
@@ -61,12 +67,12 @@ func (s *Service) WriteEcommerceDownload(ctx context.Context, userID string, fil
 		if err != nil {
 			return err
 		}
-		_, body, err := s.OpenResource(userID, file.ID)
+		stream, err := s.openResourceRangeContext(ctx, userID, &file, "")
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(entry, body)
-		closeErr := body.Close()
+		_, copyErr := io.Copy(entry, stream.Body)
+		closeErr := stream.Body.Close()
 		if copyErr != nil {
 			return copyErr
 		}

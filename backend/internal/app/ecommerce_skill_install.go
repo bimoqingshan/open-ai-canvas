@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -429,47 +431,7 @@ func (s *Service) startEcommerceSkillSyncWorker(ctx context.Context) {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {
-			if err := s.syncEcommerceCuratedSkills(ctx, client, time.Now().UTC()); err != nil && ctx.Err() == nil {
-				slog.Error("电商内置技能同步失败", "error", err)
-			}
-			items, err := s.ecommerceInstalledSkills()
-			if err == nil {
-				for _, item := range items {
-					if ctx.Err() != nil {
-						return
-					}
-					if !item.AutoUpdate || time.Since(item.LastCheckedAt) < ecommerceSkillSyncInterval {
-						continue
-					}
-					discovery, err := s.DiscoverGitHubSkills(ctx, item.InstalledBy, SkillGitHubDiscoverRequest{URL: item.SourceURL, Ref: item.SourceRef, Subdir: item.Subdir})
-					var updated ecommerceInstalledSkill
-					changed := err == nil && discovery.SourceCommit != item.SourceCommit
-					if changed {
-						updated, err = s.fetchEcommerceGitHub(ctx, item.InstalledBy, item.SourceURL, item.SourceRef, item.Subdir)
-					}
-					oldKey := ""
-					saveErr := s.updateEcommerceInstalledSkill(item.ID, func(current *ecommerceInstalledSkill) {
-						current.LastCheckedAt = time.Now().UTC()
-						if err != nil {
-							current.SyncError = err.Error()
-							return
-						}
-						current.SyncError = ""
-						if changed {
-							oldKey = current.PackageKey
-							updated.ID, updated.CustomName = current.ID, current.CustomName
-							*current = updated
-						}
-					})
-					if updated.PackageKey != "" {
-						if saveErr != nil {
-							os.Remove(filepath.Join(s.dataDir, "ecommerce-skill-packages", updated.PackageKey))
-						} else if oldKey != "" {
-							os.Remove(filepath.Join(s.dataDir, "ecommerce-skill-packages", oldKey))
-						}
-					}
-				}
-			}
+			s.runEcommerceSkillSyncCycle(ctx, client)
 			select {
 			case <-ctx.Done():
 				return
@@ -477,4 +439,97 @@ func (s *Service) startEcommerceSkillSyncWorker(ctx context.Context) {
 			}
 		}
 	})
+}
+
+func (s *Service) runEcommerceSkillSyncCycle(ctx context.Context, client *http.Client) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cycleCtx, cancelCycle := context.WithCancel(ctx)
+	defer cancelCycle()
+
+	if s.coordinator != nil {
+		lease, acquired, leaseErr := s.coordinator.AcquireLease(cycleCtx, "maintenance:ecommerce-skill-sync", 1, 3*time.Minute)
+		if leaseErr != nil || !acquired {
+			return
+		}
+		defer lease.Release()
+		hbCtx, stopHB := context.WithCancel(cycleCtx)
+		var hbWG sync.WaitGroup
+		hbWG.Add(1)
+		go func() {
+			defer hbWG.Done()
+			ticker := time.NewTicker(90 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-ticker.C:
+					renewCtx, cancelRenew := context.WithTimeout(hbCtx, runtimeCoordinationTimeout)
+					err := lease.Renew(renewCtx)
+					cancelRenew()
+					if err != nil && hbCtx.Err() == nil {
+						slog.Warn("电商技能同步租约续期失败，本轮退出", "error", err)
+						cancelCycle()
+						return
+					}
+				}
+			}
+		}()
+		defer func() {
+			stopHB()
+			hbWG.Wait()
+		}()
+	}
+
+	if err := s.syncEcommerceCuratedSkills(cycleCtx, client, time.Now().UTC()); err != nil && cycleCtx.Err() == nil {
+		slog.Error("电商内置技能同步失败", "error", err)
+	}
+	items, err := s.ecommerceInstalledSkills()
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		if cycleCtx.Err() != nil {
+			return
+		}
+		if !item.AutoUpdate || time.Since(item.LastCheckedAt) < ecommerceSkillSyncInterval {
+			continue
+		}
+		discovery, discoverErr := s.DiscoverGitHubSkills(cycleCtx, item.InstalledBy, SkillGitHubDiscoverRequest{URL: item.SourceURL, Ref: item.SourceRef, Subdir: item.Subdir})
+		var updated ecommerceInstalledSkill
+		changed := discoverErr == nil && discovery.SourceCommit != item.SourceCommit
+		if changed {
+			updated, discoverErr = s.fetchEcommerceGitHub(cycleCtx, item.InstalledBy, item.SourceURL, item.SourceRef, item.Subdir)
+		}
+		oldKey := ""
+		saveErr := s.updateEcommerceInstalledSkill(item.ID, func(current *ecommerceInstalledSkill) {
+			current.LastCheckedAt = time.Now().UTC()
+			if discoverErr != nil {
+				current.SyncError = discoverErr.Error()
+				return
+			}
+			current.SyncError = ""
+			if changed {
+				oldKey = current.PackageKey
+				updated.ID, updated.CustomName = current.ID, current.CustomName
+				*current = updated
+			}
+		})
+		if updated.PackageKey != "" {
+			if saveErr != nil {
+				if removeErr := os.Remove(filepath.Join(s.dataDir, "ecommerce-skill-packages", updated.PackageKey)); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					slog.Warn("清理失败技能包文件出错", "packageKey", updated.PackageKey, "error", removeErr)
+				}
+			} else if oldKey != "" {
+				if removeErr := os.Remove(filepath.Join(s.dataDir, "ecommerce-skill-packages", oldKey)); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					slog.Warn("清理旧技能包文件出错", "packageKey", oldKey, "error", removeErr)
+				}
+			}
+		}
+	}
 }

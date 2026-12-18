@@ -156,3 +156,38 @@ func TestFailCloudAgentPersistsFailureMessage(t *testing.T) {
 		t.Fatal("事件里的 run_failed 也要保留原因")
 	}
 }
+
+func TestStuckCloudAgentWithZeroEventsAndMissingTaskIsTerminated(t *testing.T) {
+	s, db, a := agentMediaFixture(t)
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	run, state := agentMediaRun(t, s, a, "request_approval", "stuck-zero-events")
+	state.Events = []CloudAgentEvent{}
+	state.ActiveTaskID = "deleted-missing-task"
+	state.TaskIDs = append(state.TaskIDs, state.ActiveTaskID)
+	state.MediaTaskID, state.StoryboardTaskID = "", ""
+	if err := s.repo.MutateCloudAgent("user", run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+		return cloudAgentSave(current, &state)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-10 * time.Minute)
+	if err := db.Model(&model.CloudAgentExecution{}).Where("id = ?", run.ID).Update("updated_at", stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.repo.CloudAgent("user", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.terminateStuckCloudAgent(run) {
+		t.Fatal("零事件且关联任务已不存在的陈旧运行应当判定卡死并收尾")
+	}
+	after, err := s.repo.CloudAgent("user", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != "failed" {
+		t.Fatalf("status=%s, want failed", after.Status)
+	}
+}

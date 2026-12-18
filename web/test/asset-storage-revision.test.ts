@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { parseAssetRecord } from "@/lib/asset-record";
-import { parseAssetStorageDocument, parseAssetStorageDocumentRecovering } from "@/lib/asset-storage-revision";
+import { parseAssetStorageDocument, parseAssetStorageDocumentRecovering, rebaseAssetSnapshot } from "@/lib/asset-storage-revision";
 import type { Asset } from "@/stores/use-asset-store";
 
 const completeAsset = {
@@ -17,12 +17,14 @@ const completeAsset = {
 
 describe("asset storage revision", () => {
     test("parses complete persisted assets without rewriting tags", () => {
-        const document = parseAssetStorageDocument(JSON.stringify({
-            state: { assets: [completeAsset] },
-            version: 1,
-            storageRevision: 3,
-            tombstones: { assets: {} },
-        }));
+        const document = parseAssetStorageDocument(
+            JSON.stringify({
+                state: { assets: [completeAsset] },
+                version: 1,
+                storageRevision: 3,
+                tombstones: { assets: {} },
+            }),
+        );
 
         expect(document.state.assets[0]?.tags).toEqual([]);
         expect(document.state.assets[0]?.tags.join(" ")).toBe("");
@@ -31,25 +33,55 @@ describe("asset storage revision", () => {
 
     test("rejects persisted assets that are missing tags", () => {
         const { tags: _tags, ...legacyAsset } = completeAsset;
-        expect(() => parseAssetStorageDocument(JSON.stringify({
-            state: { assets: [legacyAsset] },
-            version: 1,
-            storageRevision: 3,
-            tombstones: { assets: {} },
-        }))).toThrow(/tags/);
+        expect(() =>
+            parseAssetStorageDocument(
+                JSON.stringify({
+                    state: { assets: [legacyAsset] },
+                    version: 1,
+                    storageRevision: 3,
+                    tombstones: { assets: {} },
+                }),
+            ),
+        ).toThrow(/tags/);
     });
-
 
     test("isolates malformed historical records while preserving valid assets", () => {
         const { tags: _tags, ...legacyAsset } = completeAsset;
-        const recovery = parseAssetStorageDocumentRecovering(JSON.stringify({
-            state: { assets: [legacyAsset, completeAsset] },
-            version: 1,
-            storageRevision: 3,
-            tombstones: { assets: {} },
-        }));
+        const recovery = parseAssetStorageDocumentRecovering(
+            JSON.stringify({
+                state: { assets: [legacyAsset, completeAsset] },
+                version: 1,
+                storageRevision: 3,
+                tombstones: { assets: {} },
+            }),
+        );
 
         expect(recovery.document.state.assets.map((asset) => asset.id)).toEqual(["library-image"]);
         expect(recovery.invalid).toEqual([{ index: 0, id: "library-image", error: expect.stringMatching(/tags/) }]);
+    });
+
+    test("rebaseAssetSnapshot preserves concurrent durable edits on delete and supports batch deletes", () => {
+        const assetA: Asset = { ...completeAsset, id: "a", title: "A" };
+        const assetB: Asset = { ...completeAsset, id: "b", title: "B" };
+        const assetC: Asset = { ...completeAsset, id: "c", title: "C" };
+        const editedB: Asset = { ...assetB, title: "B-edited-in-other-tab" };
+
+        const rebased = rebaseAssetSnapshot({
+            document: {
+                version: 1,
+                storageRevision: 4,
+                state: { assets: [assetA, editedB, assetC] },
+                tombstones: { assets: {} },
+            },
+            baseAssets: [assetA, assetB, assetC],
+            localAssets: [],
+            baseRevision: 3,
+        });
+
+        expect(rebased.state.assets.map((asset) => asset.id)).toEqual(["b"]);
+        expect(rebased.state.assets[0]?.title).toBe("B-edited-in-other-tab");
+        expect(rebased.tombstones.assets.a).toBe(5);
+        expect(rebased.tombstones.assets.c).toBe(5);
+        expect(rebased.tombstones.assets.b).toBeUndefined();
     });
 });

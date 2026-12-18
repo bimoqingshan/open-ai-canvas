@@ -247,11 +247,20 @@ func (s *Service) UserCanvasProjectMetadata(userID string, id string) (*model.Ca
 }
 
 func (s *Service) UserCanvasProject(userID string, id string) (json.RawMessage, error) {
+	raw, _, err := s.UserCanvasProjectWithMetadata(userID, id)
+	return raw, err
+}
+
+func (s *Service) UserCanvasProjectWithMetadata(userID string, id string) (json.RawMessage, *model.CanvasProject, error) {
 	project, err := s.repo.CanvasProjectForUser(userID, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return canvasProjectPayload(*project)
+	raw, err := canvasProjectPayload(*project)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, project, nil
 }
 
 func (s *Service) UpsertUserCanvasProject(userID string, raw json.RawMessage) (UserDataSummary, error) {
@@ -375,12 +384,17 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 				}
 				operations = req.Operations
 			}
+			nodesBefore := 0
+			if existing != nil {
+				nodesBefore = canvasRawNodesCount(payload["nodes"])
+			}
 			if err := applyCanvasOperations(payload, operations); err != nil {
 				if errors.Is(err, ErrCanvasObjectMissing) || errors.Is(err, ErrCanvasOperationConflict) {
 					return err
 				}
 				return kernel.BadAuthRequest(err.Error())
 			}
+			nodesAfter := canvasRawNodesCount(payload["nodes"])
 			delete(payload, "revision")
 			delete(payload, "remoteContentHash")
 			payload["id"] = jsonRawValue(canvasID)
@@ -391,19 +405,21 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 			}
 			repaired := false
 			if !req.TrustedServerMutation {
+				var repairCache *canvasRepairCache
+				guard := New(tx, nil)
 				if existing != nil {
-					repairedRaw, err := New(tx, nil).repairPurgedCanvasMediaReferences(userID, json.RawMessage(existing.PayloadJSON), raw)
+					var repairedRaw json.RawMessage
+					repairedRaw, repairCache, err = guard.repairPurgedCanvasMediaReferencesWithCache(userID, json.RawMessage(existing.PayloadJSON), raw)
 					if err != nil {
 						return err
 					}
 					repaired = !bytes.Equal(raw, repairedRaw)
 					raw = repairedRaw
 				}
-				guard := New(tx, nil)
 				if err := guard.validateNewWorkspaceBindings(userID, existing, raw); err != nil {
 					return err
 				}
-				if err := guard.ValidateCanvasMediaAssets(userID, raw); err != nil {
+				if err := guard.validateCanvasMediaAssetsWithCache(userID, raw, canvasID, repairCache); err != nil {
 					return err
 				}
 			}
@@ -439,7 +455,7 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 				UpdatedAt:        project.UpdatedAt,
 				Revision:         project.Revision,
 				CleanLinearWrite: cleanLinear,
-				SaveAudit:        &CanvasSaveAudit{NodesBefore: canvasNodeCount(existingPayload), NodesAfter: canvasNodeCount(project.PayloadJSON)},
+				SaveAudit:        &CanvasSaveAudit{NodesBefore: nodesBefore, NodesAfter: nodesAfter},
 			}
 			encoded, err := json.Marshal(canvasMutationReceiptResult{Summary: result})
 			if err != nil {
@@ -712,7 +728,9 @@ func canvasProjectFromJSONWithValidationDetail(userID string, raw json.RawMessag
 }
 
 func ValidateSyncedPayload(raw json.RawMessage, label string) error {
-	if !bytesContainsASCIIFold(raw, "data:") && !bytes.Contains(raw, []byte(`\u`)) {
+	// Skip full-document unmarshal unless raw text contains literal "data:" or
+	// unicode escapes that could spell "data:" (\u0064 / \u0044 / \u003a).
+	if !bytesContainsASCIIFold(raw, "data:") && !bytesContainsASCIIFold(raw, `\u0064`) && !bytesContainsASCIIFold(raw, `\u0044`) && !bytesContainsASCIIFold(raw, `\u003a`) {
 		return nil
 	}
 	var payload interface{}
@@ -720,6 +738,17 @@ func ValidateSyncedPayload(raw json.RawMessage, label string) error {
 		return kernel.BadAuthRequest(label + "数据包含内嵌媒体，请先上传到资源存储")
 	}
 	return nil
+}
+
+func canvasRawNodesCount(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var nodes []json.RawMessage
+	if json.Unmarshal(raw, &nodes) != nil {
+		return 0
+	}
+	return len(nodes)
 }
 
 func bytesContainsASCIIFold(haystack []byte, lowerNeedle string) bool {

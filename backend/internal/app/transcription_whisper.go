@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -54,42 +53,111 @@ func newWhisperClient(baseURL string) *whisperClient {
 	}
 }
 
-// transcribe 将本地 wav 送至 whisper.cpp /inference，返回段落与语言。
+type byteCountWriter struct {
+	n int64
+}
+
+func (w *byteCountWriter) Write(p []byte) (int, error) {
+	w.n += int64(len(p))
+	return len(p), nil
+}
+
+// transcribe 将本地 wav 流式送至 whisper.cpp /inference，返回段落与语言。
 func (c *whisperClient) transcribe(ctx context.Context, wavPath string, language string) ([]timelineTranscriptionSegment, string, error) {
 	if c.baseURL == "" {
 		return nil, "", fmt.Errorf("本地转写服务未配置：请设置 CANVAS_WHISPER_BASE_URL")
 	}
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
 	audio, err := os.Open(wavPath)
 	if err != nil {
 		return nil, "", fmt.Errorf("读取待转写音频失败: %w", err)
 	}
-	defer audio.Close()
-	part, err := writer.CreateFormFile("file", filepath.Base(wavPath))
+	info, err := audio.Stat()
 	if err != nil {
+		_ = audio.Close()
+		return nil, "", fmt.Errorf("读取待转写音频信息失败: %w", err)
+	}
+	trimmedLang := strings.TrimSpace(language)
+	baseName := filepath.Base(wavPath)
+
+	// 先在计数 writer 上计算固定 multipart 边界和表单字段长度，在不缓存音频进内存的前提下给出精确 Content-Length。
+	counter := &byteCountWriter{}
+	probeWriter := multipart.NewWriter(counter)
+	boundary := probeWriter.Boundary()
+	contentType := probeWriter.FormDataContentType()
+	if _, err := probeWriter.CreateFormFile("file", baseName); err != nil {
+		_ = audio.Close()
 		return nil, "", err
 	}
-	if _, err := io.Copy(part, audio); err != nil {
-		return nil, "", fmt.Errorf("上传音频失败: %w", err)
-	}
-	if err := writer.WriteField("response_format", "verbose_json"); err != nil {
+	if err := probeWriter.WriteField("response_format", "verbose_json"); err != nil {
+		_ = audio.Close()
 		return nil, "", err
 	}
-	if strings.TrimSpace(language) != "" {
-		if err := writer.WriteField("language", strings.TrimSpace(language)); err != nil {
+	if trimmedLang != "" {
+		if err := probeWriter.WriteField("language", trimmedLang); err != nil {
+			_ = audio.Close()
 			return nil, "", err
 		}
 	}
-	if err := writer.Close(); err != nil {
+	if err := probeWriter.Close(); err != nil {
+		_ = audio.Close()
 		return nil, "", err
 	}
+	contentLength := counter.n + info.Size()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/inference", &body)
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	if err := writer.SetBoundary(boundary); err != nil {
+		_ = audio.Close()
+		_ = pr.Close()
+		_ = pw.Close()
+		return nil, "", err
+	}
+	done := make(chan error, 1)
+	go func() {
+		var writeErr error
+		defer func() {
+			_ = audio.Close()
+			if closeErr := writer.Close(); closeErr != nil && writeErr == nil {
+				writeErr = closeErr
+			}
+			if writeErr != nil {
+				_ = pw.CloseWithError(writeErr)
+			} else {
+				_ = pw.Close()
+			}
+			done <- writeErr
+		}()
+		part, partErr := writer.CreateFormFile("file", baseName)
+		if partErr != nil {
+			writeErr = partErr
+			return
+		}
+		if _, copyErr := io.Copy(part, audio); copyErr != nil {
+			writeErr = fmt.Errorf("上传音频失败: %w", copyErr)
+			return
+		}
+		if fieldErr := writer.WriteField("response_format", "verbose_json"); fieldErr != nil {
+			writeErr = fieldErr
+			return
+		}
+		if trimmedLang != "" {
+			if fieldErr := writer.WriteField("language", trimmedLang); fieldErr != nil {
+				writeErr = fieldErr
+				return
+			}
+		}
+	}()
+	defer func() {
+		_ = pr.Close()
+		<-done
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/inference", pr)
 	if err != nil {
 		return nil, "", err
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.ContentLength = contentLength
+	req.Header.Set("Content-Type", contentType)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("无法连接本地转写服务(whisper.cpp): %w", err)

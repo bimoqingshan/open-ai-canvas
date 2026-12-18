@@ -1,7 +1,7 @@
 import "@/styles/features/canvas-project-card.css";
 import { workspacePath } from "@/lib/workspace-routes";
 import { Check, Clapperboard, CloudUpload, Download, FileText, Frame, Image as ImageIcon, MoreHorizontal, Music2, Pencil, Play, Plus, Settings2, SquareDashed, Trash2, Video, X, Blocks } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { App, Dropdown, Input } from "antd";
 
@@ -33,27 +33,44 @@ export function CanvasCreateCard({ disabled, onClick }: { disabled?: boolean; on
     );
 }
 
-export function CanvasProjectCard({ project, projectName, variant = "library", readOnly = false, footer }: { project: CanvasProject; projectName?: string; variant?: "library" | "recent"; readOnly?: boolean; footer?: ReactNode }) {
+export const CanvasProjectCard = memo(function CanvasProjectCard({
+    project,
+    projectName,
+    variant = "library",
+    readOnly = false,
+    footer,
+}: {
+    project: CanvasProject;
+    projectName?: string;
+    variant?: "library" | "recent";
+    readOnly?: boolean;
+    footer?: ReactNode;
+}) {
     const { message } = App.useApp();
     const { exporting, exportProjects, canTransfer, transferHint } = useCanvasExport();
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const renameProject = useCanvasStore((state) => state.renameProject);
-    const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
-    const editingId = useCanvasUiStore((state) => state.editingProjectId);
-    const editingTitle = useCanvasUiStore((state) => state.editingProjectTitle);
+    const editing = useCanvasUiStore((state) => state.editingProjectId === project.id);
+    const editingTitle = useCanvasUiStore((state) => (state.editingProjectId === project.id ? state.editingProjectTitle : ""));
+    const selected = useCanvasUiStore((state) => state.selectedProjectIds.includes(project.id));
     const startEditing = useCanvasUiStore((state) => state.startEditingProject);
     const setEditingTitle = useCanvasUiStore((state) => state.setEditingProjectTitle);
     const stopEditing = useCanvasUiStore((state) => state.stopEditingProject);
     const toggleSelected = useCanvasUiStore((state) => state.toggleSelectedProjectId);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
-    const editing = editingId === project.id;
-    const selected = selectedIds.includes(project.id);
+    const savingTitleRef = useRef(false);
     const open = () => navigate(workspacePath(`/canvas/${project.id}${searchParams.size ? `?${searchParams}` : ""}`));
     const saveTitle = async () => {
-        const nextTitle = editingTitle;
+        if (savingTitleRef.current) return;
+        const uiState = useCanvasUiStore.getState();
+        if (uiState.editingProjectId !== project.id) return;
+        const nextTitle = uiState.editingProjectTitle;
+        savingTitleRef.current = true;
         stopEditing();
         try {
+            const trimmed = nextTitle.trim();
+            if (!trimmed || trimmed === project.title) return;
             const { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow } = await import("@/services/user-data-sync");
             if (!hasRemoteUserDataSyncSession()) {
                 renameProject(project.id, nextTitle);
@@ -64,6 +81,8 @@ export function CanvasProjectCard({ project, projectName, variant = "library", r
             await saveRemoteUserDataNow(project.id);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "重命名失败");
+        } finally {
+            savingTitleRef.current = false;
         }
     };
 
@@ -165,13 +184,13 @@ export function CanvasProjectCard({ project, projectName, variant = "library", r
             </div>
         </article>
     );
-}
+});
 
 /**
  * quiet：内容库卡片用的安静占位。空白画布与仅视频画布共用同一张浅渐变底 + 42px 图标 tile，
  * 不再输出「空白画布 / 等待第一幕」文案；其他调用方保持原有占位。
  */
-export function ProjectPreview({ project, preferLatestImage = false, quiet = false, mosaic = false }: { project: Pick<CanvasProject, "id" | "nodes">; preferLatestImage?: boolean; quiet?: boolean; mosaic?: boolean }) {
+export const ProjectPreview = memo(function ProjectPreview({ project, preferLatestImage = false, quiet = false, mosaic = false }: { project: Pick<CanvasProject, "id" | "nodes">; preferLatestImage?: boolean; quiet?: boolean; mosaic?: boolean }) {
     const syncProgress = useSyncProgressStore((state) => state.syncingProjects[project.id]);
     const isSyncing = Boolean(syncProgress && (syncProgress.phase === "uploading" || syncProgress.phase === "saving"));
     const media = projectPreviewMedia(project.nodes, preferLatestImage);
@@ -269,7 +288,7 @@ export function ProjectPreview({ project, preferLatestImage = false, quiet = fal
             ) : null}
         </div>
     );
-}
+});
 
 export function projectPreviewMedia(nodes: CanvasNodeData[], preferLatestImage = false) {
     let cached = projectPreviewMediaCache.get(nodes);
@@ -317,12 +336,34 @@ function ProjectPreviewTile({ media }: { media: ProjectPreviewMedia }) {
     return <ProjectPreviewVideoFrame media={media} />;
 }
 
-/** 视频封面：远程资源先换取授权播放地址，再只加载 metadata 并解码首帧。 */
+/** 视频封面：仅在接近视口时先换取授权播放地址，再只加载 metadata 并解码首帧。 */
 function ProjectPreviewVideoFrame({ media }: { media: ProjectPreviewMedia }) {
     const identity = media.storageKey || media.url;
+    const containerRef = useRef<HTMLSpanElement | null>(null);
+    const [inViewport, setInViewport] = useState(() => typeof IntersectionObserver === "undefined");
     const [resolved, setResolved] = useState<{ identity: string; url: string; failed: boolean }>({ identity: "", url: "", failed: false });
     const [failedIdentity, setFailedIdentity] = useState("");
     useEffect(() => {
+        if (inViewport) return;
+        const el = containerRef.current;
+        if (!el || typeof IntersectionObserver === "undefined") {
+            setInViewport(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                    setInViewport(true);
+                    observer.disconnect();
+                }
+            },
+            { rootMargin: "200px" },
+        );
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [inViewport]);
+    useEffect(() => {
+        if (!inViewport) return;
         let cancelled = false;
         void resolveMediaUrl(media.storageKey, media.url, "playback")
             .catch(() => resolveMediaUrl(media.storageKey, media.url, "original"))
@@ -335,7 +376,7 @@ function ProjectPreviewVideoFrame({ media }: { media: ProjectPreviewMedia }) {
         return () => {
             cancelled = true;
         };
-    }, [identity, media.storageKey, media.url]);
+    }, [identity, inViewport, media.storageKey, media.url]);
     const current = resolved.identity === identity ? resolved : null;
     if (current?.failed || failedIdentity === identity) {
         return (
@@ -346,7 +387,7 @@ function ProjectPreviewVideoFrame({ media }: { media: ProjectPreviewMedia }) {
             </span>
         );
     }
-    if (!current?.url) return <span className="canvas-project-mosaic-loading" />;
+    if (!inViewport || !current?.url) return <span ref={containerRef} className="canvas-project-mosaic-loading" />;
     return (
         <>
             <video

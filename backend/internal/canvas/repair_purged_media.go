@@ -23,15 +23,26 @@ type canvasMediaAssetReferenceKey struct {
 	assetID    string
 }
 
+type canvasRepairCache struct {
+	currentResourceRefs []assets.DocumentResourceReference
+	resourceByID        map[string]model.Resource
+	ownedAssetsByID     map[string]model.Asset
+}
+
 // Only references that survived at the same path from the persisted document
 // can be detached. New or moved references remain subject to strict validation.
 func (s *Service) repairPurgedCanvasMediaReferences(userID string, before, candidate json.RawMessage) (json.RawMessage, error) {
+	repaired, _, err := s.repairPurgedCanvasMediaReferencesWithCache(userID, before, candidate)
+	return repaired, err
+}
+
+func (s *Service) repairPurgedCanvasMediaReferencesWithCache(userID string, before, candidate json.RawMessage) (json.RawMessage, *canvasRepairCache, error) {
 	previous, err := assets.CollectDocumentResourceReferences(string(before))
 	if err != nil {
-		return nil, fmt.Errorf("读取已保存画布资源引用失败: %w", err)
+		return nil, nil, fmt.Errorf("读取已保存画布资源引用失败: %w", err)
 	}
 	if len(previous) == 0 {
-		return candidate, nil
+		return candidate, nil, nil
 	}
 
 	oldReferences := make(map[canvasResourceReferenceKey]struct{}, len(previous))
@@ -42,7 +53,7 @@ func (s *Service) repairPurgedCanvasMediaReferences(userID string, before, candi
 	}
 	current, err := assets.CollectDocumentResourceReferences(string(candidate))
 	if err != nil {
-		return nil, fmt.Errorf("读取待保存画布资源引用失败: %w", err)
+		return nil, nil, fmt.Errorf("读取待保存画布资源引用失败: %w", err)
 	}
 	resourceIDs := make(map[string]struct{}, len(oldResourceIDs)+len(current))
 	for id := range oldResourceIDs {
@@ -53,7 +64,7 @@ func (s *Service) repairPurgedCanvasMediaReferences(userID string, before, candi
 	}
 	resources, err := s.repo.ResourcesByIDs(assets.SortedIDs(resourceIDs))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resourceByID := make(map[string]model.Resource, len(resources))
 	for _, resource := range resources {
@@ -80,26 +91,31 @@ func (s *Service) repairPurgedCanvasMediaReferences(userID string, before, candi
 	var document any
 	if len(stale) > 0 {
 		if err := json.Unmarshal(candidate, &document); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		document = sanitizePurgedCanvasValue(document, "", "", stale)
 		var previousDocument any
 		if err := json.Unmarshal(before, &previousDocument); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		resetPurgedCanvasNodeTaskBindings(document, previousDocument, stale, userID, resourceByID)
 	}
-	assetBindingChanged, err := s.rebindDeletedCanvasAssets(userID, before, candidate, &document, resourceByID)
+	cache := &canvasRepairCache{currentResourceRefs: current, resourceByID: resourceByID}
+	assetBindingChanged, err := s.rebindDeletedCanvasAssets(userID, before, candidate, &document, resourceByID, cache)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(stale) == 0 && !assetBindingChanged {
-		return candidate, nil
+		return candidate, cache, nil
 	}
-	return json.Marshal(document)
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		return nil, nil, err
+	}
+	return encoded, nil, nil
 }
 
-func (s *Service) rebindDeletedCanvasAssets(userID string, before, candidate json.RawMessage, document *any, resources map[string]model.Resource) (bool, error) {
+func (s *Service) rebindDeletedCanvasAssets(userID string, before, candidate json.RawMessage, document *any, resources map[string]model.Resource, cache *canvasRepairCache) (bool, error) {
 	// Persisted documents without an assetId token (and without unicode escapes)
 	// cannot have any persisted asset binding to rebind, avoiding redundant
 	// full-document JSON unmarshaling/marshaling on the common save path.
@@ -147,8 +163,14 @@ func (s *Service) rebindDeletedCanvasAssets(userID string, before, candidate jso
 		return false, err
 	}
 	ownedAssetIDs := make(map[string]struct{}, len(ownedAssets))
+	if cache != nil {
+		cache.ownedAssetsByID = make(map[string]model.Asset, len(ownedAssets))
+	}
 	for _, asset := range ownedAssets {
 		ownedAssetIDs[asset.ID] = struct{}{}
+		if cache != nil {
+			cache.ownedAssetsByID[asset.ID] = asset
+		}
 	}
 	missing := make([]MediaAssetReference, 0)
 	for _, reference := range current {

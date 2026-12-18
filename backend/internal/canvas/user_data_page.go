@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"encoding/json"
+	"log"
 	"strings"
 	"time"
 	"yingce/backend/internal/kernel"
@@ -75,35 +76,45 @@ func (s *Service) UserCanvasProjectsPage(userID string, page int, pageSize int, 
 	result := CanvasLibraryPage{Projects: make([]CanvasLibrarySummary, 0, len(projects)), Page: page, PageSize: pageSize, Total: total, HasMore: int64(page)*int64(pageSize) < total}
 	for _, project := range projects {
 		var document struct {
-			Nodes []map[string]any `json:"nodes"`
+			Nodes []struct {
+				ID       string  `json:"id"`
+				Type     string  `json:"type"`
+				Title    string  `json:"title"`
+				Width    float64 `json:"width"`
+				Height   float64 `json:"height"`
+				Metadata struct {
+					StorageKey string `json:"storageKey"`
+				} `json:"metadata"`
+			} `json:"nodes"`
 		}
 		if err := json.Unmarshal([]byte(project.PayloadJSON), &document); err != nil {
-			return CanvasLibraryPage{}, err
+			log.Printf("canvas page skip corrupted payload id=%s user=%s: %v", project.ID, userID, err)
+			result.Projects = append(result.Projects, CanvasLibrarySummary{ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: 0, PreviewNodes: []map[string]any{}})
+			continue
 		}
 		preview := make([]map[string]any, 0, 4)
 		for _, node := range document.Nodes {
 			if len(preview) == 4 {
 				break
 			}
-			if node["type"] != "image" && node["type"] != "video" {
+			if node.Type != "image" && node.Type != "video" {
 				continue
 			}
-			item := map[string]any{"position": map[string]int{"x": 0, "y": 0}}
-			for _, key := range []string{"id", "type", "title"} {
-				if value, ok := node[key].(string); ok {
-					item[key] = string([]rune(value)[:min(len([]rune(value)), 256)])
-				}
+			item := map[string]any{
+				"position": map[string]int{"x": 0, "y": 0},
+				"id":       truncateCanvasPageLabel(node.ID, 256),
+				"type":     node.Type,
+				"title":    truncateCanvasPageLabel(node.Title, 256),
 			}
-			for _, key := range []string{"width", "height"} {
-				if value, ok := node[key].(float64); ok {
-					item[key] = value
-				}
+			if node.Width != 0 {
+				item["width"] = node.Width
+			}
+			if node.Height != 0 {
+				item["height"] = node.Height
 			}
 			metadata := map[string]any{}
-			if original, ok := node["metadata"].(map[string]any); ok {
-				if key, ok := original["storageKey"].(string); ok && len(key) <= 512 {
-					metadata["storageKey"] = key
-				}
+			if len(node.Metadata.StorageKey) > 0 && len(node.Metadata.StorageKey) <= 512 {
+				metadata["storageKey"] = node.Metadata.StorageKey
 			}
 			item["metadata"] = metadata
 			preview = append(preview, item)
@@ -111,4 +122,12 @@ func (s *Service) UserCanvasProjectsPage(userID string, page int, pageSize int, 
 		result.Projects = append(result.Projects, CanvasLibrarySummary{ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: len(document.Nodes), PreviewNodes: preview})
 	}
 	return result, nil
+}
+
+func truncateCanvasPageLabel(value string, maxRunes int) string {
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes])
 }

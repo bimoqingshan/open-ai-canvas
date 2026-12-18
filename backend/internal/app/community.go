@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"strings"
@@ -187,6 +188,13 @@ func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmis
 	if _, err := s.repo.CanvasProjectMetadataForUser(actor.ID, projectID); err != nil {
 		return nil, NotFound("画布不存在或无权访问")
 	}
+	hasActive, err := s.repo.HasActiveCommunityWorkForCanvas(actor.ID, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("检查画布发布状态失败：%w", err)
+	}
+	if hasActive {
+		return nil, BadAuthRequest("该画布已有审核中或已发布的社区作品，请勿重复提交")
+	}
 	if !req.TermsAccepted {
 		return nil, BadAuthRequest("请先阅读并同意社区作品发布协议")
 	}
@@ -250,12 +258,17 @@ func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmis
 		Status: model.CommunityWorkPending, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	if err := s.repo.CreateCommunityWork(work); err != nil {
+		if errors.Is(err, repository.ErrCommunityWorkMediaUnavailable) {
+			return nil, BadAuthRequest("视频或封面资源不存在或尚未就绪")
+		}
 		return nil, fmt.Errorf("提交社区作品失败：%w", err)
 	}
 	if publicCanvas {
 		_, shareErr := s.CreateCanvasShare(actor.ID, projectID, CanvasShareRequest{ExpiresDays: 0})
 		if shareErr != nil {
-			_ = s.repo.DeleteCommunityWork(work.ID)
+			if delErr := s.repo.DeleteCommunityWork(work.ID); delErr != nil {
+				log.Printf("community work rollback failed workId=%s: %v", work.ID, delErr)
+			}
 			return nil, fmt.Errorf("开启公开画布失败：%w", shareErr)
 		}
 	}

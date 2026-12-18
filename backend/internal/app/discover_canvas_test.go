@@ -2,11 +2,13 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
@@ -314,5 +316,103 @@ func TestDiscoverCanvasCloneQuotaExceededLeavesNoOrphans(t *testing.T) {
 	db.Model(&model.CanvasProject{}).Where("user_id = ?", poorUser.ID).Count(&canvasCount)
 	if resCount != 1 || assetCount != 0 || canvasCount != 0 {
 		t.Fatalf("unexpected orphan counts: res=%d asset=%d canvas=%d", resCount, assetCount, canvasCount)
+	}
+}
+
+func TestDiscoverCloneUsesS3CopyObjectFastPathAndReleasesPendingStorage(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	s3Setting := ossSettingValue{
+		Enabled:         true,
+		Provider:        "s3",
+		Endpoint:        "https://s3.us-east-1.amazonaws.com",
+		Bucket:          "discover-bucket",
+		Region:          "us-east-1",
+		AccessKeyID:     "AKIA_TEST",
+		AccessKeySecret: "SECRET_TEST",
+	}
+	location, err := svc.upsertStorageLocation("platform", "", s3Setting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	location.TestedAt = &now
+	if err := svc.repo.SaveStorageLocation(location); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.SaveSystemSetting(&model.SystemSetting{Key: ossSettingKey, ValueJSON: encodeStorageSettingsForAccessTest(t, svc, s3Setting)}); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := &model.User{ID: "discover-s3-admin", Username: "discover-s3-admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	viewer := &model.User{ID: "discover-s3-viewer", Username: "discover-s3-viewer", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	for _, u := range []*model.User{admin, viewer} {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srcRes := model.Resource{
+		ID:               "res-s3-src",
+		UserID:           admin.ID,
+		Kind:             "image",
+		Status:           model.ResourceStatusReady,
+		Provider:         "s3",
+		Endpoint:         s3Setting.Endpoint,
+		Bucket:           s3Setting.Bucket,
+		StorageSettingID: location.ID,
+		ObjectKey:        "users/admin/source.png",
+		MimeType:         "image/png",
+		Size:             4096,
+		Width:            512,
+		Height:           512,
+	}
+	if err := db.Create(&srcRes).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"id":"canvas-s3-src","title":"S3模板","nodes":[{"id":"n1","type":"image","title":"主图","position":{"x":0,"y":0},"width":320,"height":240,"metadata":{"storageKey":"resource:` + srcRes.ID + `","content":"resource:` + srcRes.ID + `"}}],"connections":[]}`
+	if err := db.Create(&model.CanvasProject{ID: "canvas-s3-src", UserID: admin.ID, Title: "S3模板", PayloadJSON: payload, Revision: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	item, err := svc.AdminCreateDiscoverCanvas(admin, AdminCreateDiscoverCanvasRequest{
+		SourceCanvasID: "canvas-s3-src",
+		Title:          "S3 CopyObject 模板",
+		PublishNow:     true,
+	})
+	if err != nil {
+		t.Fatalf("AdminCreateDiscoverCanvas: %v", err)
+	}
+
+	var copyCalls int
+	var gotSourceBucket, gotSourceKey, gotTargetKey string
+	origCopy := copyS3ObjectContext
+	origGetOrigin := getOriginOSSObjectRange
+	t.Cleanup(func() {
+		copyS3ObjectContext = origCopy
+		getOriginOSSObjectRange = origGetOrigin
+	})
+	copyS3ObjectContext = func(_ context.Context, _ ossSettingValue, sourceBucket, sourceKey, targetKey string) (string, error) {
+		copyCalls++
+		gotSourceBucket = sourceBucket
+		gotSourceKey = sourceKey
+		gotTargetKey = targetKey
+		return "etag-copied-fast", nil
+	}
+	getOriginOSSObjectRange = func(ossSettingValue, string, string) (*ossObjectStream, error) {
+		t.Fatal("openResourceRange should not be called when S3 CopyObject fast-path succeeds")
+		return nil, nil
+	}
+
+	res, err := svc.StartDiscoverCanvasClone(viewer.ID, item.ID)
+	if err != nil {
+		t.Fatalf("StartDiscoverCanvasClone: %v", err)
+	}
+	if res.Status != model.DiscoverCloneStatusSucceeded || copyCalls != 1 {
+		t.Fatalf("status=%+v copyCalls=%d", res, copyCalls)
+	}
+	if gotSourceBucket != s3Setting.Bucket || gotSourceKey != srcRes.ObjectKey || gotTargetKey == "" || gotTargetKey == srcRes.ObjectKey {
+		t.Fatalf("unexpected CopyObject args: bucket=%q src=%q dst=%q", gotSourceBucket, gotSourceKey, gotTargetKey)
+	}
+	if pending := svc.pendingStorageBytes(viewer.ID); pending != 0 {
+		t.Fatalf("pendingStorage not released after clone: %d", pending)
 	}
 }

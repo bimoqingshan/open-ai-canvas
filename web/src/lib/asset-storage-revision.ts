@@ -180,15 +180,15 @@ export function rebaseAssetSnapshot(input: { document: AssetStorageDocument; bas
     const durableById = new Map(input.document.state.assets.map((asset) => [asset.id, asset]));
     const assets = [...input.document.state.assets];
     const positions = new Map(assets.map((asset, index) => [asset.id, index]));
+    const removed = new Set<string>();
 
     const remove = (id: string) => {
-        const index = positions.get(id);
-        if (index === undefined) return;
-        assets.splice(index, 1);
-        positions.clear();
-        assets.forEach((asset, position) => positions.set(asset.id, position));
+        if (!positions.has(id)) return;
+        removed.add(id);
+        positions.delete(id);
     };
     const set = (asset: Asset) => {
+        removed.delete(asset.id);
         const index = positions.get(asset.id);
         if (index === undefined) {
             positions.set(asset.id, assets.length);
@@ -204,6 +204,8 @@ export function rebaseAssetSnapshot(input: { document: AssetStorageDocument; bas
         const durable = durableById.get(id);
 
         if (base && !local) {
+            // Preserve concurrent cross-tab edits rather than overwriting them with a stale delete.
+            if (durable && !deepEqual(base, durable)) continue;
             remove(id);
             tombstones.assets[id] = nextRevision;
             continue;
@@ -220,7 +222,7 @@ export function rebaseAssetSnapshot(input: { document: AssetStorageDocument; bas
     }
 
     return {
-        state: { assets },
+        state: { assets: removed.size ? assets.filter((item) => !removed.has(item.id)) : assets },
         version: input.document.version,
         storageRevision: nextRevision,
         tombstones,

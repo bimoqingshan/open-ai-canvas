@@ -205,7 +205,14 @@ async function commitPendingAssetStorePersistenceLocked(scope: string) {
             return committed;
         }
 
-        latest.baseAssets = queued.assets;
+        const nextRebased = rebaseAssetSnapshot({
+            document: rebased,
+            baseAssets: queued.assets,
+            localAssets: latest.assets,
+            baseRevision: rebased.storageRevision,
+        });
+        latest.baseAssets = rebased.state.assets;
+        latest.assets = nextRebased.state.assets;
         latest.baseRevision = rebased.storageRevision;
     }
 }

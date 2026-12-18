@@ -234,11 +234,11 @@ export default function OfficialAssetRecommendationsPage() {
                             render: (_: unknown, row: OfficialAssetRecommendation) => (
                                 <Space align="start">
                                     {row.assetPreviewUrl && isImageRecommendation(row) ? (
-                                        <Image width={64} height={64} preview src={adminResourceFileUrl(row.assetResourceId || "")} style={{ objectFit: "cover", borderRadius: 8 }} />
+                                        <Image width={64} height={64} loading="lazy" preview src={adminResourceFileUrl(row.assetResourceId || "")} style={{ objectFit: "cover", borderRadius: 8 }} />
                                     ) : row.assetPreviewUrl && isVideoRecommendation(row) ? (
-                                        <video src={adminResourceFileUrl(row.assetResourceId || "")} preload="metadata" muted playsInline aria-label="视频预览" style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 8 }} />
+                                        <video src={adminResourceFileUrl(row.assetResourceId || "")} preload="none" muted playsInline aria-label="视频预览" style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 8 }} />
                                     ) : row.assetPreviewUrl && isEntityRecommendation(row) ? (
-                                        <Image width={64} height={64} preview src={adminResourceFileUrl(row.assetResourceId || "")} style={{ objectFit: "cover", borderRadius: 8 }} />
+                                        <Image width={64} height={64} loading="lazy" preview src={adminResourceFileUrl(row.assetResourceId || "")} style={{ objectFit: "cover", borderRadius: 8 }} />
                                     ) : isEntityKind(row) ? (
                                         <EntityCardPreview />
                                     ) : (

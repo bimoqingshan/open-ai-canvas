@@ -8,6 +8,8 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+
+	"gorm.io/gorm"
 )
 
 const cloudAgentStuckAfter = 5 * time.Minute
@@ -25,17 +27,27 @@ func (s *Service) terminateStuckCloudAgent(run *model.CloudAgentExecution) bool 
 		return false
 	}
 	last := cloudAgentLastEventAt(&state)
+	if last.IsZero() {
+		if s.cloudAgentHasAdvanceableTask(run, &state) {
+			return false
+		}
+		last = run.UpdatedAt
+	}
+	if last.IsZero() {
+		last = run.CreatedAt
+	}
 	if last.IsZero() || time.Since(last) < cloudAgentStuckAfter {
 		return false
 	}
 	idle := time.Since(last)
-	if err := s.terminateCloudAgent(run, fmt.Sprintf("运行已 %.0f 分钟没有任何进展（既没有新事件、也没有在跑的任务），已判定为卡住并停止；可以重新发起", idle.Minutes())); err != nil {
+	message := fmt.Sprintf("运行已 %.0f 分钟没有任何进展（既没有新事件、也没有在跑的任务），已判定为卡住并停止；可以重新发起", idle.Minutes())
+	if err := s.repo.MarkCloudAgentFailed(run.UserID, run.ID, run.Revision, message); err != nil {
 		if !errors.Is(err, repository.ErrCreationConflict) {
 			log.Printf("agent stuck cleanup %s: %v", run.ID, err)
 		}
 		return false
 	}
-	log.Printf("agent scheduler: run=%s 判定卡死并收尾（最后一条事件在 %.0f 分钟前）", run.ID, idle.Minutes())
+	log.Printf("agent scheduler: run=%s 判定卡死并收尾（最后进展在 %.0f 分钟前）", run.ID, idle.Minutes())
 	return true
 }
 
@@ -50,6 +62,9 @@ func (s *Service) cloudAgentHasLiveWork(run *model.CloudAgentExecution, state *c
 		}
 		task, err := s.repo.TaskForUser(run.UserID, taskID)
 		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
 			return true
 		}
 		if task.Status == model.TaskStatusQueued || task.Status == model.TaskStatusRunning {
@@ -57,6 +72,17 @@ func (s *Service) cloudAgentHasLiveWork(run *model.CloudAgentExecution, state *c
 		}
 	}
 	return false
+}
+
+func (s *Service) cloudAgentHasAdvanceableTask(run *model.CloudAgentExecution, state *cloudAgentRuntime) bool {
+	if s == nil || s.repo == nil || run == nil || state == nil || state.ActiveTaskID == "" {
+		return false
+	}
+	task, err := s.repo.TaskForUser(run.UserID, state.ActiveTaskID)
+	if err != nil {
+		return false
+	}
+	return task.Status == model.TaskStatusSucceeded
 }
 
 func cloudAgentLastEventAt(state *cloudAgentRuntime) time.Time {

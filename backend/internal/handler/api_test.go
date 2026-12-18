@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -121,5 +123,47 @@ func TestRequestOriginPrefersPublicBaseURL(t *testing.T) {
 	engine.ServeHTTP(rec2, req2)
 	if !strings.Contains(rec2.Body.String(), `"https://studio.example.com"`) {
 		t.Fatalf("requestOrigin fallback mismatch: %s", rec2.Body.String())
+	}
+}
+
+func TestDefaultRequestBodyLimitMiddlewareRejectsSpoofedContentTypeAndAllowsLargeRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	api := engine.Group("/api")
+	api.Use(DefaultRequestBodyLimitMiddleware(64))
+
+	readBodyErr := func(c *gin.Context) {
+		_, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			c.String(http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
+		c.Status(http.StatusOK)
+	}
+	api.POST("/auth/login", readBodyErr)
+	api.POST("/diagnostics/preview", readBodyErr)
+	api.POST("/linghua/mcp", readBodyErr)
+	api.POST("/auth/profile/avatar", readBodyErr)
+	api.POST("/feedbacks/attachments", readBodyErr)
+
+	oversized := bytes.Repeat([]byte("a"), 128)
+	for _, ct := range []string{"application/json", "application/octet-stream", "multipart/form-data; boundary=xyz"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(oversized))
+		req.Header.Set("Content-Type", ct)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("POST /api/auth/login with Content-Type=%q got status=%d, want 413", ct, rec.Code)
+		}
+	}
+
+	for _, path := range []string{"/api/diagnostics/preview", "/api/linghua/mcp", "/api/auth/profile/avatar", "/api/feedbacks/attachments"} {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(oversized))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s got status=%d, want 200 (route should manage its own larger limit)", path, rec.Code)
+		}
 	}
 }

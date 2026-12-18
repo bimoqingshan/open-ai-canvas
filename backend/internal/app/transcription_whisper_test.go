@@ -1,6 +1,12 @@
 package app
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -97,5 +103,69 @@ func TestExtForMimeAndTranscribable(t *testing.T) {
 		if isTranscribableMime(mime) {
 			t.Fatalf("isTranscribableMime(%q) = true, want false", mime)
 		}
+	}
+}
+
+func TestWhisperTranscribeStreamsMultipartWithExactContentLength(t *testing.T) {
+	wavPath := filepath.Join(t.TempDir(), "sample.wav")
+	wavBytes := []byte(strings.Repeat("RIFFDATA", 256))
+	if err := os.WriteFile(wavPath, wavBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotContentLength int64
+	var gotBodyLen int64
+	var gotFormat, gotLang, gotFile string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotContentLength = r.ContentLength
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotBodyLen = int64(len(raw))
+		r.Body = io.NopCloser(strings.NewReader(string(raw)))
+		mr, err := r.MultipartReader()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for {
+			part, partErr := mr.NextPart()
+			if partErr == io.EOF {
+				break
+			}
+			if partErr != nil {
+				http.Error(w, partErr.Error(), http.StatusBadRequest)
+				return
+			}
+			data, _ := io.ReadAll(part)
+			switch part.FormName() {
+			case "file":
+				gotFile = string(data)
+			case "response_format":
+				gotFormat = string(data)
+			case "language":
+				gotLang = string(data)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"language":"zh","segments":[{"start":0.0,"end":1.5,"text":"流式测试"}]}`))
+	}))
+	defer srv.Close()
+
+	client := newWhisperClient(srv.URL)
+	segs, lang, err := client.transcribe(context.Background(), wavPath, "zh")
+	if err != nil {
+		t.Fatalf("transcribe: %v", err)
+	}
+	if gotContentLength <= 0 || gotContentLength != gotBodyLen {
+		t.Fatalf("ContentLength mismatch: header=%d actual=%d", gotContentLength, gotBodyLen)
+	}
+	if gotFormat != "verbose_json" || gotLang != "zh" || gotFile != string(wavBytes) {
+		t.Fatalf("unexpected multipart fields: format=%q lang=%q fileLen=%d", gotFormat, gotLang, len(gotFile))
+	}
+	if lang != "zh" || len(segs) != 1 || segs[0].Text != "流式测试" {
+		t.Fatalf("unexpected transcribe output: lang=%q segs=%+v", lang, segs)
 	}
 }

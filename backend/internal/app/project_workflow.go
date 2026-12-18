@@ -502,6 +502,9 @@ func (s *Service) RegisterTaskOutputFromTask(task model.Task) error {
 	if strings.TrimSpace(input.WorkflowStepID) == "" {
 		return nil
 	}
+	if registered, checkErr := s.repo.HasWorkflowStepTask(input.WorkflowStepID, task.ID); checkErr == nil && registered {
+		return nil
+	}
 	projectID := strings.TrimSpace(input.DomainProjectID)
 	if projectID == "" {
 		if _, projectErr := s.repo.ProjectForUser(task.UserID, task.ProjectID); projectErr == nil {

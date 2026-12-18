@@ -1,6 +1,5 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import "@fontsource-variable/jetbrains-mono";
 import "antd/dist/reset.css";
 import "./styles/globals.css";
 import "./styles/shared/overlays.css";
@@ -16,6 +15,14 @@ import { installSiteTrafficCollector } from "@/services/site-traffic";
 
 if (typeof window !== "undefined") {
     void preloadWorkspaceRoute(window.location.pathname);
+    const loadMonoFont = () => {
+        void import("@fontsource-variable/jetbrains-mono");
+    };
+    if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(loadMonoFont, { timeout: 2000 });
+    } else {
+        window.setTimeout(loadMonoFont, 300);
+    }
 }
 
 async function mountApplication() {

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,6 +259,10 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, view)
 	})
 	r.POST("/agent/generate/stream", func(c *gin.Context) {
+		if svc != nil && svc.IsDraining() {
+			fail(c, http.StatusServiceUnavailable, errors.New("服务正在重启，请稍后重试"))
+			return
+		}
 		user, err := currentUser(c, svc)
 		if err != nil {
 			failService(c, err)
@@ -284,10 +289,16 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(http.StatusOK)
 		stream := &ecommerceSSEWriter{writer: c.Writer}
+		streamCtx, cancelStream := context.WithCancel(c.Request.Context())
+		var drainCh <-chan struct{}
+		if svc != nil {
+			drainCh = svc.DrainSignal()
+		}
 		stop := make(chan struct{})
 		var heartbeatWG sync.WaitGroup
 		heartbeatWG.Add(1)
 		defer func() {
+			cancelStream()
 			stream.Close()
 			close(stop)
 			heartbeatWG.Wait()
@@ -300,7 +311,10 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				select {
 				case <-stop:
 					return
-				case <-c.Request.Context().Done():
+				case <-streamCtx.Done():
+					return
+				case <-drainCh:
+					cancelStream()
 					return
 				case <-ticker.C:
 					if !stream.WriteHeartbeat() {
@@ -309,7 +323,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				}
 			}
 		}()
-		_, err = svc.GenerateEcommerceAgent(c.Request.Context(), user.ID, req, stream.Write)
+		_, err = svc.GenerateEcommerceAgent(streamCtx, user.ID, req, stream.Write)
 		if err != nil {
 			code := "UPSTREAM_ERROR"
 			message := "生成失败"
@@ -317,7 +331,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			if errors.As(err, &ae) {
 				code, message = ae.Code, ae.Message
 			}
-			if errors.Is(err, c.Request.Context().Err()) {
+			if errors.Is(err, streamCtx.Err()) || c.Request.Context().Err() != nil {
 				code, message = "CANCELLED", "任务已取消"
 			}
 			_ = stream.Write(ecommerceagent.Event{Event: "message", Answer: "ERROR: " + message, Data: gin.H{"done": true, "error": true, "code": code}})

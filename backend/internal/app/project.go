@@ -156,10 +156,12 @@ func (s *Service) ProjectDetail(userID string, id string) (ProjectDetail, error)
 			return ProjectDetail{}, err
 		}
 	}
-	if tasks, tasksErr := s.repo.SuccessfulWorkflowTasksForProject(userID, project.ID); tasksErr == nil {
-		for _, task := range tasks {
-			if err := s.RegisterTaskOutputFromTask(task); err != nil {
-				_ = s.log(userID, task.ID, "error", "项目读取时工作流产物补偿失败", err.Error())
+	if hasWorkflows, wfErr := s.repo.ProjectHasWorkflows(project.ID); wfErr == nil && hasWorkflows {
+		if tasks, tasksErr := s.repo.SuccessfulWorkflowTasksForProject(userID, project.ID); tasksErr == nil {
+			for _, task := range tasks {
+				if err := s.RegisterTaskOutputFromTask(task); err != nil {
+					_ = s.log(userID, task.ID, "error", "项目读取时工作流产物补偿失败", err.Error())
+				}
 			}
 		}
 	}

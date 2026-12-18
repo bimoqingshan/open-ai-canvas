@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -204,6 +206,146 @@ func TestHasActiveCloudAgentRunLeaseChecksRedisZCountAndFailsClosed(t *testing.T
 	mode.Store(-1)
 	if !s.hasActiveCloudAgentRunLease(context.Background(), "run-1") {
 		t.Fatal("expected Redis error to fail closed and treat lease as active")
+	}
+}
+
+func TestCloudAgentCancelHubMultiplexesSinglePSubscribeConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var psubscribeCalls atomic.Int32
+	var connMu sync.Mutex
+	var subConns []net.Conn
+	subReady := make(chan struct{}, 2)
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, readErr := r.ReadString('\n')
+					if readErr != nil || !strings.HasPrefix(line, "*") {
+						return
+					}
+					argc, convErr := strconv.Atoi(strings.TrimSpace(line[1:]))
+					if convErr != nil {
+						return
+					}
+					args := make([]string, 0, argc)
+					for i := 0; i < argc; i++ {
+						lenLine, err := r.ReadString('\n')
+						if err != nil || !strings.HasPrefix(lenLine, "$") {
+							return
+						}
+						n, err := strconv.Atoi(strings.TrimSpace(lenLine[1:]))
+						if err != nil {
+							return
+						}
+						buf := make([]byte, n+2)
+						if _, err := io.ReadFull(r, buf); err != nil {
+							return
+						}
+						args = append(args, string(buf[:n]))
+					}
+					if len(args) == 0 {
+						continue
+					}
+					switch strings.ToUpper(args[0]) {
+					case "HELLO":
+						_, _ = c.Write([]byte("-ERR unknown command 'HELLO'\r\n"))
+					case "CLIENT":
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "PSUBSCRIBE":
+						psubscribeCalls.Add(1)
+						connMu.Lock()
+						subConns = append(subConns, c)
+						connMu.Unlock()
+						pat := cloudAgentCancelPattern
+						if len(args) > 1 {
+							pat = args[1]
+						}
+						_, _ = c.Write([]byte(fmt.Sprintf("*3\r\n$10\r\npsubscribe\r\n$%d\r\n%s\r\n:1\r\n", len(pat), pat)))
+						select {
+						case subReady <- struct{}{}:
+						default:
+						}
+					default:
+						_, _ = c.Write([]byte("+OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	client := redis.NewClient(&redis.Options{
+		Addr:                  ln.Addr().String(),
+		MaxRetries:            -1,
+		ContextTimeoutEnabled: true,
+		Protocol:              2,
+	})
+	defer client.Close()
+
+	s := &Service{
+		coordinator: platform.NewCoordinatorWithRedis(client, "replica-cancel"),
+		piRunners:   map[string]context.CancelFunc{},
+	}
+	hub := s.ensureCloudAgentCancelHub(s.coordinator)
+	if hub == nil {
+		t.Fatal("expected cancel hub")
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+
+	unreg1 := hub.register("run-1", cancel1)
+	defer unreg1()
+	unreg2 := hub.register("run-2", cancel2)
+	defer unreg2()
+
+	select {
+	case <-subReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PSUBSCRIBE was not established")
+	}
+	if calls := psubscribeCalls.Load(); calls != 1 {
+		t.Fatalf("psubscribeCalls = %d, want single shared subscription", calls)
+	}
+
+	connMu.Lock()
+	targetConn := subConns[0]
+	connMu.Unlock()
+	chan1 := cloudAgentCancelChannel("run-1")
+	msg := fmt.Sprintf("*4\r\n$8\r\npmessage\r\n$%d\r\n%s\r\n$%d\r\n%s\r\n$6\r\ncancel\r\n",
+		len(cloudAgentCancelPattern), cloudAgentCancelPattern, len(chan1), chan1)
+	if _, err := targetConn.Write([]byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for ctx1.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ctx1.Err() == nil {
+		t.Fatal("run-1 context was not cancelled by pmessage")
+	}
+	if ctx2.Err() != nil {
+		t.Fatalf("run-2 context was unexpectedly cancelled: %v", ctx2.Err())
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := s.StopCloudAgentRunners(stopCtx); err != nil {
+		t.Fatalf("StopCloudAgentRunners: %v", err)
 	}
 }
 

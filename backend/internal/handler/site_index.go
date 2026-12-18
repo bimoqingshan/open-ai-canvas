@@ -2,6 +2,8 @@ package handler
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"log"
@@ -32,38 +34,85 @@ const (
 	defaultSiteTouchIcon   = "/apple-touch-icon.png"
 )
 
+const (
+	indexTemplateStatInterval    = 2 * time.Second
+	siteAppearanceCacheTTL       = 5 * time.Second
+	siteAppearanceFailureBackoff = 2 * time.Second
+)
+
 // indexTemplate 缓存构建产物 index.html，并依据 mtime/size 变化重载：
 // 前端重新发布后无需重启后端即可拿到新的静态资源引用。
 type indexTemplate struct {
 	path string
 
-	mu       sync.RWMutex
-	body     []byte
-	modified time.Time
-	size     int64
+	mu        sync.RWMutex
+	body      []byte
+	modified  time.Time
+	size      int64
+	checkedAt time.Time
 }
 
-func (t *indexTemplate) load() ([]byte, error) {
+func (t *indexTemplate) load() ([]byte, time.Time, int64, error) {
+	now := time.Now()
+	t.mu.RLock()
+	if t.body != nil && now.Sub(t.checkedAt) < indexTemplateStatInterval {
+		body, modified, size := t.body, t.modified, t.size
+		t.mu.RUnlock()
+		return body, modified, size, nil
+	}
+	t.mu.RUnlock()
+
 	info, err := os.Stat(t.path)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, 0, err
 	}
 	t.mu.RLock()
 	if t.body != nil && info.ModTime().Equal(t.modified) && info.Size() == t.size {
-		body := t.body
+		body, modified, size := t.body, t.modified, t.size
 		t.mu.RUnlock()
-		return body, nil
+		t.mu.Lock()
+		t.checkedAt = now
+		t.mu.Unlock()
+		return body, modified, size, nil
 	}
 	t.mu.RUnlock()
 
 	body, err := os.ReadFile(t.path)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, 0, err
 	}
 	t.mu.Lock()
-	t.body, t.modified, t.size = body, info.ModTime(), info.Size()
+	t.body, t.modified, t.size, t.checkedAt = body, info.ModTime(), info.Size(), now
 	t.mu.Unlock()
-	return body, nil
+	return body, info.ModTime(), info.Size(), nil
+}
+
+type siteAppearanceCache struct {
+	mu        sync.Mutex
+	cached    *service.PublicAppearanceSetting
+	cachedErr error
+	expiresAt time.Time
+}
+
+func (c *siteAppearanceCache) get(svc *service.Service) (*service.PublicAppearanceSetting, error) {
+	if svc == nil {
+		return nil, nil
+	}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now.Before(c.expiresAt) {
+		return c.cached, c.cachedErr
+	}
+	appearance, err := svc.Appearance()
+	c.cached = appearance
+	c.cachedErr = err
+	if err != nil {
+		c.expiresAt = now.Add(siteAppearanceFailureBackoff)
+	} else {
+		c.expiresAt = now.Add(siteAppearanceCacheTTL)
+	}
+	return appearance, err
 }
 
 // RegisterSiteIndexRoutes 让后端接管首页 HTML 和站点图标，nginx 以静态文件兜底。
@@ -73,27 +122,51 @@ func RegisterSiteIndexRoutes(r *gin.Engine, svc *service.Service) {
 		path = "/srv/web/index.html"
 	}
 	template := &indexTemplate{path: path}
-	serve := func(c *gin.Context) { serveSiteIndex(c, svc, template) }
+	appearanceCache := &siteAppearanceCache{}
+	serve := func(c *gin.Context) { serveSiteIndex(c, svc, template, appearanceCache) }
 	r.GET("/", serve)
 	r.GET("/index.html", serve)
-	r.GET("/brand-icon", func(c *gin.Context) { serveBrandIcon(c, svc) })
+	r.GET("/brand-icon", func(c *gin.Context) { serveBrandIcon(c, svc, appearanceCache) })
 }
 
-func serveSiteIndex(c *gin.Context, svc *service.Service, template *indexTemplate) {
-	body, err := template.load()
+func serveSiteIndex(c *gin.Context, svc *service.Service, template *indexTemplate, cache *siteAppearanceCache) {
+	body, modified, size, err := template.load()
 	if err != nil {
 		// 后端看不到前端产物时交给新的逻辑：nginx 对 5xx 回落到静态 index.html。
 		c.String(http.StatusServiceUnavailable, "站点页面暂不可用")
 		return
 	}
-	appearance, appearanceErr := svc.Appearance()
+	var appearance *service.PublicAppearanceSetting
+	var appearanceErr error
+	if cache != nil {
+		appearance, appearanceErr = cache.get(svc)
+	} else {
+		appearance, appearanceErr = svc.Appearance()
+	}
 	if appearanceErr != nil {
 		log.Printf("site index appearance lookup failed: %v", appearanceErr)
 		appearance = nil
 	}
-	block := renderSiteMetadata(requestOrigin(c), siteCanonicalPath(c), appearance)
+	origin := requestOrigin(c)
+	canonicalPath := siteCanonicalPath(c)
+	etag := siteIndexETag(modified, size, origin, canonicalPath, appearance)
 	c.Header("Cache-Control", "no-cache, must-revalidate")
+	c.Header("ETag", etag)
+	if ifNoneMatch(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	block := renderSiteMetadata(origin, canonicalPath, appearance)
 	c.Data(http.StatusOK, "text/html; charset=utf-8", replaceSiteMetadata(body, block))
+}
+
+func siteIndexETag(modified time.Time, size int64, origin string, path string, appearance *service.PublicAppearanceSetting) string {
+	rev := "default"
+	if appearance != nil && strings.TrimSpace(appearance.Revision) != "" {
+		rev = strings.TrimSpace(appearance.Revision)
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s:%s:%s", modified.UnixNano(), size, rev, origin, path)))
+	return fmt.Sprintf(`W/"site-%s"`, hex.EncodeToString(sum[:8]))
 }
 
 // siteCanonicalPath 取浏览器实际请求的路径：SPA 深链经 try_files 回落到
@@ -244,8 +317,14 @@ func isSiteColor(value string) bool {
 	return true
 }
 
-func serveBrandIcon(c *gin.Context, svc *service.Service) {
-	appearance, err := svc.Appearance()
+func serveBrandIcon(c *gin.Context, svc *service.Service, cache *siteAppearanceCache) {
+	var appearance *service.PublicAppearanceSetting
+	var err error
+	if cache != nil {
+		appearance, err = cache.get(svc)
+	} else {
+		appearance, err = svc.Appearance()
+	}
 	if err != nil {
 		// 404 交给 nginx 回落到内置图标；500 会把错误页直接返回给爬虫。
 		log.Printf("brand icon appearance lookup failed: %v", err)

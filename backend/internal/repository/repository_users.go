@@ -203,7 +203,7 @@ func (r *Repository) ResetUserPasswordWithEmailVerification(userID string, email
 		}
 
 		userResult := tx.Model(&model.User{}).
-			Where("id = ? AND email <> '' AND lower(email) = lower(?) AND status = ? AND password_hash <> ''", userID, email, model.UserStatusActive).
+			Where("id = ? AND email <> '' AND lower(email) = lower(?) AND email_verified_at IS NOT NULL AND status = ? AND password_hash <> ''", userID, email, model.UserStatusActive).
 			Updates(map[string]any{"password_hash": passwordHash, "updated_at": usedAt})
 		if userResult.Error != nil {
 			return userResult.Error

@@ -273,6 +273,10 @@ func (s *Service) UserCanvasProject(userID string, id string) (json.RawMessage, 
 	return s.canvasDomain().UserCanvasProject(userID, id)
 }
 
+func (s *Service) UserCanvasProjectWithMetadata(userID string, id string) (json.RawMessage, *model.CanvasProject, error) {
+	return s.canvasDomain().UserCanvasProjectWithMetadata(userID, id)
+}
+
 func (s *Service) UpsertUserCanvasProject(userID string, raw json.RawMessage) (UserDataSummary, error) {
 	return s.canvasDomain().UpsertUserCanvasProject(userID, raw)
 }

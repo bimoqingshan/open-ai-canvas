@@ -8,10 +8,15 @@ import (
 	"net/http"
 	"strings"
 
+	"yingce/backend/internal/service"
+
 	"github.com/gin-gonic/gin"
 )
 
-var errSystemProxyResponseTooLarge = errors.New("系统渠道流式响应超过配置上限")
+var (
+	errSystemProxyResponseTooLarge = errors.New("系统渠道流式响应超过配置上限")
+	errSystemProxyDraining         = errors.New("服务正在重启，系统渠道事件流已结束")
+)
 
 func isSystemProxyEventStream(resp *http.Response) bool {
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -28,6 +33,13 @@ func copySystemProxyResponseHeaders(c *gin.Context, resp *http.Response) {
 }
 
 func streamSystemProxyResponse(c *gin.Context, resp *http.Response, responseLimit int64) ([]byte, error) {
+	return streamSystemProxyResponseWithService(c, nil, resp, responseLimit)
+}
+
+func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64) ([]byte, error) {
+	if svc != nil && svc.IsDraining() {
+		return nil, errSystemProxyDraining
+	}
 	copySystemProxyResponseHeaders(c, resp)
 	// 同时通知镜像内和可能存在的外层 Nginx，不得重新缓冲模型事件流。
 	c.Header("Cache-Control", "no-cache, no-store, no-transform")
@@ -36,10 +48,26 @@ func streamSystemProxyResponse(c *gin.Context, resp *http.Response, responseLimi
 	c.Writer.WriteHeaderNow()
 	c.Writer.Flush()
 
+	if svc != nil {
+		done := make(chan struct{})
+		drainCh := svc.DrainSignal()
+		go func() {
+			select {
+			case <-done:
+			case <-drainCh:
+				_ = resp.Body.Close()
+			}
+		}()
+		defer close(done)
+	}
+
 	var captured bytes.Buffer
 	buffer := make([]byte, 32<<10)
 	remaining := responseLimit
 	for {
+		if svc != nil && svc.IsDraining() {
+			return captured.Bytes(), errSystemProxyDraining
+		}
 		readLimit := int64(len(buffer))
 		if remaining < readLimit {
 			readLimit = remaining + 1
@@ -63,6 +91,9 @@ func streamSystemProxyResponse(c *gin.Context, resp *http.Response, responseLimi
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				return captured.Bytes(), nil
+			}
+			if svc != nil && svc.IsDraining() {
+				return captured.Bytes(), errSystemProxyDraining
 			}
 			return captured.Bytes(), readErr
 		}

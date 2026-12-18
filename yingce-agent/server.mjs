@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RunDirectories } from "./run-directories.mjs";
@@ -19,14 +19,79 @@ function normalizeHostToken(raw) {
   return host.replace(/\.+$/, "");
 }
 
-function parseAllowedBridgeHosts(raw) {
+export function parseAllowedBridgeHosts(raw) {
   const list = Array.isArray(raw) ? raw : String(raw ?? "").split(",");
-  const allowed = new Set();
+  const exactHosts = new Set();
+  const wildcardSuffixes = [];
+  const blockList = new BlockList();
+  let hasCIDR = false;
   for (const entry of list) {
     const normalized = normalizeHostToken(entry);
-    if (normalized) allowed.add(normalized);
+    if (!normalized) continue;
+    if (normalized.includes("/")) {
+      const slashIdx = normalized.indexOf("/");
+      const addr = normalized.slice(0, slashIdx).trim();
+      const prefix = Number(normalized.slice(slashIdx + 1).trim());
+      const ipVersion = isIP(addr);
+      if (ipVersion === 4 && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+        blockList.addSubnet(addr, prefix, "ipv4");
+        hasCIDR = true;
+      } else if (ipVersion === 6 && Number.isInteger(prefix) && prefix >= 0 && prefix <= 128) {
+        blockList.addSubnet(addr, prefix, "ipv6");
+        hasCIDR = true;
+      }
+      continue;
+    }
+    if (normalized.startsWith("*.")) {
+      const suffix = normalized.slice(1); // includes leading dot, e.g. ".internal"
+      if (suffix.length > 1) wildcardSuffixes.push(suffix);
+      continue;
+    }
+    exactHosts.add(normalized);
   }
-  return allowed;
+  return {
+    size: exactHosts.size + wildcardSuffixes.length + (hasCIDR ? 1 : 0),
+    exactHosts,
+    wildcardSuffixes,
+    blockList,
+    hasCIDR,
+  };
+}
+
+function isIMDSOrLinkLocalIP(host) {
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split(".").map(Number);
+    return parts.length === 4 && parts[0] === 169 && parts[1] === 254;
+  }
+  if (ipVersion === 6) {
+    const mapped = extractIPv4FromMappedIPv6(host);
+    if (mapped && mapped[0] === 169 && mapped[1] === 254) return true;
+    const lower = host.toLowerCase();
+    if (lower === "fd00:ec2::254" || lower.startsWith("fe80:") || lower.startsWith("fe80::")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isHostInAllowedList(host, allowed) {
+  if (isIMDSOrLinkLocalIP(host)) return false;
+  if (allowed instanceof Set) return allowed.has(host);
+  if (allowed.exactHosts.has(host)) return true;
+  for (const suffix of allowed.wildcardSuffixes) {
+    if (host.endsWith(suffix)) return true;
+  }
+  if (allowed.hasCIDR) {
+    const ipVersion = isIP(host);
+    if (ipVersion === 4 && allowed.blockList.check(host, "ipv4")) return true;
+    if (ipVersion === 6) {
+      const mapped = extractIPv4FromMappedIPv6(host);
+      if (mapped && allowed.blockList.check(mapped.join("."), "ipv4")) return true;
+      if (allowed.blockList.check(host, "ipv6")) return true;
+    }
+  }
+  return false;
 }
 
 function isAllowedPrivateIPv4(octets) {
@@ -122,7 +187,7 @@ export function validateBridgeURL(rawURL, allowedBridgeHosts) {
     throw new AdmissionError(400, "bridgeURL host is empty");
   }
   if (allowedBridgeHosts && allowedBridgeHosts.size > 0) {
-    if (!allowedBridgeHosts.has(host)) {
+    if (!isHostInAllowedList(host, allowedBridgeHosts)) {
       throw new AdmissionError(400, `bridgeURL host is not in allowed list: ${host}`);
     }
     return;

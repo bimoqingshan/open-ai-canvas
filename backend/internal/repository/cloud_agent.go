@@ -781,7 +781,7 @@ func (r *Repository) MarkCloudAgentFailed(userID, id string, revision int64, mes
 	}
 	result := r.db.Model(&model.CloudAgentExecution{}).
 		Where("id = ? AND user_id = ? AND revision = ? AND status IN ?", id, userID, revision, []string{"queued", "running", "waiting_approval", "waiting_user"}).
-		Updates(map[string]any{"status": "failed", "cleanup_pending": true, "failure_message": detail, "revision": gorm.Expr("revision + 1")})
+		Updates(map[string]any{"status": "failed", "cleanup_pending": true, "failure_message": detail, "page_observation_expires_at": nil, "revision": gorm.Expr("revision + 1")})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -797,7 +797,7 @@ func (r *Repository) MarkCloudAgentFailed(userID, id string, revision int64, mes
 func (r *Repository) MarkCloudAgentCancelled(userID, id string, revision int64) error {
 	result := r.db.Model(&model.CloudAgentExecution{}).
 		Where("id = ? AND user_id = ? AND revision = ? AND status IN ?", id, userID, revision, []string{"queued", "running", "waiting_approval", "waiting_user"}).
-		Updates(map[string]any{"status": "cancelled", "cleanup_pending": true, "revision": gorm.Expr("revision + 1")})
+		Updates(map[string]any{"status": "cancelled", "cleanup_pending": true, "page_observation_expires_at": nil, "revision": gorm.Expr("revision + 1")})
 	if result.Error != nil {
 		return result.Error
 	}

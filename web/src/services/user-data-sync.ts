@@ -1487,11 +1487,19 @@ async function performRemoteUserDataSave(input?: string | readonly string[], ret
     }
 }
 
+function isFiniteJSONPrimitive(value: unknown) {
+    if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+    return typeof value === "number" && Number.isFinite(value);
+}
+
 function canvasOperationValueEqual(left: unknown, right: unknown) {
+    if (left === right) return true;
+    if (isFiniteJSONPrimitive(left) && isFiniteJSONPrimitive(right)) return false;
     return canonicalize(left) === canonicalize(right);
 }
 
 function diffCanvasObject(before: Record<string, unknown>, after: Record<string, unknown>, prefix = "") {
+    if (before === after) return { patch: {}, previous: {} };
     const patch: Record<string, unknown> = {};
     const previous: Record<string, unknown> = {};
     const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
@@ -1501,7 +1509,7 @@ function diffCanvasObject(before: Record<string, unknown>, after: Record<string,
         const hasAfter = Object.prototype.hasOwnProperty.call(after, key);
         const oldValue = before[key];
         const newValue = after[key];
-        if (oldValue === undefined && newValue === undefined) continue;
+        if (oldValue === newValue) continue;
         if (hasBefore && hasAfter && oldValue && newValue && typeof oldValue === "object" && typeof newValue === "object" && !Array.isArray(oldValue) && !Array.isArray(newValue)) {
             const nested = diffCanvasObject(oldValue as Record<string, unknown>, newValue as Record<string, unknown>, path);
             Object.assign(patch, nested.patch);
@@ -1551,6 +1559,7 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
             operations.push({ type: "create_node", node });
             continue;
         }
+        if (previous === node) continue;
         const diff = diffCanvasObject(previous as unknown as Record<string, unknown>, node as unknown as Record<string, unknown>);
         if (Object.keys(diff.patch).length) {
             const taskTime = diff.patch["metadata.taskUpdatedAt"];
@@ -1568,6 +1577,7 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
     const nextConnections = new Map(next.connections.map((connection) => [connection.id, connection]));
     for (const connection of next.connections) {
         const previous = baseConnections.get(connection.id);
+        if (previous === connection) continue;
         if (previous && !canvasOperationValueEqual(previous, connection)) {
             operations.push({ type: "update_connection", id: connection.id, connection, expected: previous });
         } else if (!previous) {
@@ -1581,6 +1591,7 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
     // 会在服务端看到刚创建的字段而判定冲突，所以只有已有基线时才生成字段操作。
     if (!base) return operations;
     for (const field of CANVAS_OPERATION_FIELDS) {
+        if (base[field] === next[field]) continue;
         // 服务端用 "" 或缺省表示空值，本地可能是 undefined、null 或空数组；语义相同时不生成写操作。
         if ((field === "projectId" || field === "activeChatId" || field === "starterMode") && !base[field] && !next[field]) continue;
         if ((field === "previsScenes" || field === "chatSessions") && (!base[field] || base[field]?.length === 0) && (!next[field] || next[field]?.length === 0)) continue;

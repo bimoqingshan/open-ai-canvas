@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-open_ai_canvas}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?必须配置 PostgreSQL 密码}
     volumes:
-      - ${CANVAS_POSTGRES_DATA_PATH:-./postgres-data}:/var/lib/postgresql/data
+      - ${CANVAS_POSTGRES_DATA_PATH:-postgres-data}:/var/lib/postgresql/data
     mem_limit: ${CANVAS_POSTGRES_MEMORY_LIMIT:-2g}
     pids_limit: ${CANVAS_POSTGRES_PIDS_LIMIT:-256}
     logging:
@@ -48,7 +48,7 @@ services:
         max-size: ${CANVAS_LOG_MAX_SIZE:-10m}
         max-file: "3"
     volumes:
-      - ${CANVAS_REDIS_DATA_PATH:-./redis-data}:/data
+      - ${CANVAS_REDIS_DATA_PATH:-redis-data}:/data
     healthcheck:
       test: ["CMD-SHELL", "if [ -n \"$${CANVAS_REDIS_PASSWORD:-}\" ]; then REDISCLI_AUTH=\"$$CANVAS_REDIS_PASSWORD\" redis-cli ping | grep -qx PONG; else redis-cli ping | grep -qx PONG; fi"]
       interval: 5s
@@ -106,7 +106,7 @@ services:
       YINGCE_AGENT_KILL_GRACE_SECONDS: ${YINGCE_AGENT_KILL_GRACE_SECONDS:-5}
       YINGCE_AGENT_ORPHAN_TTL_SECONDS: ${YINGCE_AGENT_ORPHAN_TTL_SECONDS:-86400}
       YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
-      YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS: ${YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS:-backend}
+      YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS: ${YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS:-backend,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=${YINGCE_AGENT_TMPFS_SIZE:-512m},mode=1777
@@ -152,22 +152,33 @@ services:
       CANVAS_WORKER_CONCURRENCY: ${CANVAS_WORKER_CONCURRENCY:-3}
       CANVAS_CHANNEL_CONCURRENCY: ${CANVAS_CHANNEL_CONCURRENCY:-3}
       CANVAS_REGISTRATION_ENABLED: ${CANVAS_REGISTRATION_ENABLED:-false}
+      CANVAS_OIDC_ISSUER: ${CANVAS_OIDC_ISSUER:-}
+      CANVAS_OIDC_CLIENT_ID: ${CANVAS_OIDC_CLIENT_ID:-}
+      CANVAS_OIDC_CLIENT_SECRET: ${CANVAS_OIDC_CLIENT_SECRET:-}
+      CANVAS_OIDC_REDIRECT_URL: ${CANVAS_OIDC_REDIRECT_URL:-}
+      CANVAS_OIDC_ALLOWED_GROUP: ${CANVAS_OIDC_ALLOWED_GROUP:-}
       CANVAS_ALLOW_PRIVATE_UPSTREAMS: ${CANVAS_ALLOW_PRIVATE_UPSTREAMS:-false}
       CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS: ${CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS:-}
+      CANVAS_MCP_ALLOWED_PRIVATE_HOSTS: ${CANVAS_MCP_ALLOWED_PRIVATE_HOSTS:-}
       CANVAS_CORS_ORIGINS: ${CANVAS_CORS_ORIGINS:-}
       CANVAS_PUBLIC_BASE_URL: ${CANVAS_PUBLIC_BASE_URL:-}
+      CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE: ${CANVAS_R2_DIRECT_UPLOAD_PROXY_BASE:-}
       CANVAS_EXPOSE_OPENAPI: ${CANVAS_EXPOSE_OPENAPI:-false}
       YINGCE_AGENT_URL: http://yingce-agent:8081
       YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置 YINGCE_AGENT_TOKEN}
-      YINGCE_AGENT_BRIDGE_HOST: backend
+      YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-auto}
+      YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
+      YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}
       CANVAS_LOG_FORMAT: ${CANVAS_LOG_FORMAT:-text}
       GIN_MODE: release
     volumes:
-      - ${CANVAS_DATA_PATH:-./data}:/data
+      # 默认使用命名卷继承镜像内非 root app 属主；若覆盖为宿主机 bind mount 需先 chown 给容器 app UID/GID。
+      - ${CANVAS_DATA_PATH:-backend-data}:/data
       # 只读挂载前端产物：首页 HTML 由后端按「站点及外观」渲染后返回。
       - canvas-web-data:/srv/web:ro
     mem_limit: ${CANVAS_BACKEND_MEMORY_LIMIT:-4g}
+    cpus: ${CANVAS_BACKEND_CPUS:-2}
     pids_limit: ${CANVAS_BACKEND_PIDS_LIMIT:-256}
     cap_drop: [ALL]
     security_opt:
@@ -211,6 +222,7 @@ services:
     ports:
       - "127.0.0.1:5173:3000"
     mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}
+    cpus: ${CANVAS_WEB_CPUS:-1}
     pids_limit: ${CANVAS_WEB_PIDS_LIMIT:-128}
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
@@ -238,4 +250,7 @@ networks:
   edge:
 
 volumes:
+  postgres-data:
+  redis-data:
+  backend-data:
   canvas-web-data:

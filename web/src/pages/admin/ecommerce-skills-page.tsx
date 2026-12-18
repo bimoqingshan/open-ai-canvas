@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Input, Progress, Select, Space, Switch, Tag, Typography, Upload } from "antd";
 import { Download, RefreshCw, Sparkles } from "lucide-react";
 import { GitHubSkillSource } from "@/components/skills/github-skill-source";
@@ -25,32 +25,43 @@ export default function EcommerceSkillsPage() {
     const [url, setUrl] = useState("");
     const [subdir, setSubdir] = useState("");
     const [origin, setOrigin] = useState("");
+    const mountedRef = useRef(true);
+    const refreshSeqRef = useRef(0);
     const refresh = useCallback(async () => {
+        const seq = ++refreshSeqRef.current;
         setLoading(true);
         try {
             const result = await listEcommerceManagedSkills();
+            if (!mountedRef.current || seq !== refreshSeqRef.current) return;
             setSkills([...result.skills].sort((a, b) => Number(b.origin === "user-installed") - Number(a.origin === "user-installed")));
             setError("");
         } catch (cause) {
-            setError(cause instanceof Error ? cause.message : String(cause));
+            if (mountedRef.current && seq === refreshSeqRef.current) {
+                setError(cause instanceof Error ? cause.message : String(cause));
+            }
         } finally {
-            setLoading(false);
+            if (mountedRef.current && seq === refreshSeqRef.current) {
+                setLoading(false);
+            }
         }
     }, []);
     useEffect(() => {
+        mountedRef.current = true;
         void refresh();
+        return () => {
+            mountedRef.current = false;
+        };
     }, [refresh]);
-    const filtered = useMemo(
-        () =>
-            skills.filter(
-                (skill) =>
-                    (!origin || skill.origin === origin) &&
-                    (!group || skill.group === group) &&
-                    (!status || skill.enabled === (status === "enabled")) &&
-                    [skill.name, skill.description, skill.group, skill.sourceUrl, skill.sourceSubdir, ...skill.terms].join(" ").toLowerCase().includes(search.trim().toLowerCase()),
-            ),
-        [skills, group, status, search, origin],
-    );
+    const filtered = useMemo(() => {
+        const query = search.trim().toLowerCase();
+        return skills.filter(
+            (skill) =>
+                (!origin || skill.origin === origin) &&
+                (!group || skill.group === group) &&
+                (!status || skill.enabled === (status === "enabled")) &&
+                (!query || [skill.name, skill.description, skill.group, skill.sourceUrl, skill.sourceSubdir, ...skill.terms].join(" ").toLowerCase().includes(query)),
+        );
+    }, [skills, group, status, search, origin]);
     const install = async (file?: File) => {
         if (file && !/\.(zip|md|markdown)$/i.test(file.name)) {
             setInstallError("请选择 ZIP 或 Markdown 技能文件。");
@@ -78,12 +89,16 @@ export default function EcommerceSkillsPage() {
         }
     };
     const rename = async (skill: EcommerceManagedSkill, name: string) => {
+        if (saving === skill.id) return;
+        setSaving(skill.id);
         try {
             await renameEcommerceSkill(skill.id, name);
             await refresh();
             message.success("技能名称已保存");
         } catch (cause) {
             message.error(cause instanceof Error ? cause.message : String(cause));
+        } finally {
+            setSaving((current) => (current === skill.id ? "" : current));
         }
     };
     const toggle = async (skill: EcommerceManagedSkill, enabled: boolean) => {

@@ -533,9 +533,37 @@ func (s *Service) readAppearance() (*model.SystemSetting, AppearanceSetting, err
 // Remote objects are not probed on every appearance request; the frontend has
 // its own load-error fallback for objects that disappear outside the system.
 func (s *Service) resolveAvailableAppearanceAssets(value AppearanceSetting) AppearanceSetting {
+	var ids []string
+	seen := make(map[string]struct{}, 5)
+	addID := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, slot := range appearanceAssetSlots() {
+		addID(appearanceResourceID(value, slot))
+	}
+	addID(value.Canvas.AvatarBundleResourceID)
+	if len(ids) == 0 {
+		return value
+	}
+	resources, err := s.repo.AdminResourcesByIDs(ids)
+	if err != nil {
+		return value
+	}
+	byID := make(map[string]*model.Resource, len(resources))
+	for i := range resources {
+		res := resources[i]
+		byID[res.ID] = &res
+	}
 	for _, slot := range appearanceAssetSlots() {
 		resourceID := appearanceResourceID(value, slot)
-		if resourceID == "" || s.appearanceAssetAvailable(slot, resourceID) {
+		if resourceID == "" || s.appearanceResourceAvailable(slot, byID[resourceID]) {
 			continue
 		}
 		switch slot {
@@ -549,19 +577,26 @@ func (s *Service) resolveAvailableAppearanceAssets(value AppearanceSetting) Appe
 			value.AuthVideoPosterResourceID = ""
 		}
 	}
-	if value.Canvas.AvatarBundleResourceID != "" && !s.agentAvatarBundleAvailable(value.Canvas.AvatarBundleResourceID) {
+	if value.Canvas.AvatarBundleResourceID != "" && !s.agentAvatarBundleResourceAvailable(byID[value.Canvas.AvatarBundleResourceID]) {
 		value.Canvas.AvatarBundleResourceID = ""
 	}
 	return value
 }
 
-func (s *Service) appearanceAssetAvailable(slot string, resourceID string) bool {
-	resource, err := s.repo.Resource(resourceID)
-	if err != nil || validateAppearanceResourceType(slot, resource) != nil {
+func (s *Service) appearanceResourceAvailable(slot string, resource *model.Resource) bool {
+	if resource == nil || validateAppearanceResourceType(slot, resource) != nil {
 		return false
 	}
 	if resource.Provider != "local" {
 		return true
+	}
+	info, err := os.Stat(filepath.Join(s.dataDir, "resources", filepath.FromSlash(resource.ObjectKey)))
+	return err == nil && !info.IsDir()
+}
+
+func (s *Service) agentAvatarBundleResourceAvailable(resource *model.Resource) bool {
+	if resource == nil || resource.Kind != agentAvatarBundleResourceKind || resource.Provider != "local" || resource.Status != model.ResourceStatusReady {
+		return false
 	}
 	info, err := os.Stat(filepath.Join(s.dataDir, "resources", filepath.FromSlash(resource.ObjectKey)))
 	return err == nil && !info.IsDir()

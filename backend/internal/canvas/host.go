@@ -1,6 +1,9 @@
 package canvas
 
 import (
+	"sync"
+	"time"
+
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -50,9 +53,22 @@ func (nopHost) DeleteUserAssetWithResources(string, string, bool) error      { r
 func (nopHost) PurgeUserAssetsWithResources(string, []string) error          { return nil }
 func (nopHost) RecordActivity(string, string, int)                           {}
 
+type shareResourceCacheKey struct {
+	tokenHash string
+	projectID string
+	revision  int64
+}
+
+type shareResourceCacheEntry struct {
+	allowedResources map[string]bool
+	expiresAt        time.Time
+}
+
 type Service struct {
-	repo *repository.Repository
-	host Host
+	repo         *repository.Repository
+	host         Host
+	shareCacheMu sync.Mutex
+	shareCache   map[shareResourceCacheKey]shareResourceCacheEntry
 }
 
 func New(repo *repository.Repository, host Host) *Service {

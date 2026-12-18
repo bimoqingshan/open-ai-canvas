@@ -113,6 +113,8 @@ type Service struct {
 	// piRunnerRestarts 记录审批恢复时旧会话仍在收尾的运行，旧会话退出后再启动一次。
 	piRunnerRestarts map[string]struct{}
 	piRunnersClosed  bool
+	cancelHubMu      sync.Mutex
+	cancelHub        *cloudAgentCancelHub
 	disablePiRuntime bool
 	// legacyCloudAgentRootTask is enabled only by tests that exercise the pre-Pi
 	// model-worker path. Runtime availability must not change root task semantics.
@@ -186,6 +188,29 @@ type TaskListOptions struct {
 	WorkbenchKind string
 }
 
+func (s *Service) DataDir() string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.dataDir)
+}
+
+func (s *Service) AcquireChunkUploadCompleteLock(ctx context.Context, uploadID string) (func(), error) {
+	if s == nil {
+		return func() {}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		return s.coordinator.AcquireWithWait(ctx, "chunk-upload-complete:"+uploadID, 1, 2*time.Minute)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.directUploadCompleteMu.Lock("chunk-upload:" + uploadID), nil
+}
+
 func New(repo *repository.Repository, dataDir string) *Service {
 	return newService(repo, dataDir)
 }
@@ -252,6 +277,7 @@ func (s *Service) StartWorker() {
 	s.startFeishuFeedbackWorker()
 	s.startDatabaseBackupWorker()
 	s.startAgentMemoryCompactScheduler()
+	s.startAuthSessionCleanupWorker()
 	s.runWorkerTask(s.syncAgentSessionLimit)
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(3 * time.Second)
@@ -277,6 +303,37 @@ func (s *Service) syncAgentSessionLimit() {
 	defer cancel()
 	if err := s.applyAgentSessionLimit(ctx, policy.Task.AgentMaxSessions); err != nil {
 		slog.Warn("agent session limit apply failed", "error", err)
+	}
+}
+
+func (s *Service) startAuthSessionCleanupWorker() {
+	s.runWorkerLoop(func(ctx context.Context) {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			s.cleanupExpiredAuthSessions(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+}
+
+func (s *Service) cleanupExpiredAuthSessions(ctx context.Context) {
+	if s.repo == nil {
+		return
+	}
+	if s.coordinator != nil {
+		lease, acquired, err := s.coordinator.AcquireLease(ctx, "maintenance:auth-session-cleanup", 1, 2*time.Minute)
+		if err != nil || !acquired {
+			return
+		}
+		defer lease.Release()
+	}
+	if err := s.repo.DeleteExpiredAuthSessions(); err != nil && ctx.Err() == nil {
+		slog.Warn("expired auth session cleanup failed", "error", err)
 	}
 }
 

@@ -370,7 +370,65 @@ func shortSystemProxyPath(rawPath string) (string, string, bool) {
 // as a channel request when a business route returns 404.
 func isReservedAPIPathPrefix(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "admin", "agent", "ai", "announcements", "banner-announcements", "assets", "auth", "canvas-projects", "channels", "diagnostics", "discover", "dramas", "features", "files", "model-catalog", "models", "oauth", "plugins", "projects", "public", "resources", "sessions", "settings", "skills", "style-profiles", "tasks", "team-invitations", "teams", "timeline", "user-data", "voice-profiles", "wallet":
+	case "admin",
+		"agent",
+		"ai",
+		"announcements",
+		"appearance",
+		"ark-portraits",
+		"asset-folders",
+		"assets",
+		"auth",
+		"banner-announcements",
+		"canvas",
+		"canvas-projects",
+		"canvas-transfer",
+		"canvas-transfers",
+		"channels",
+		"characters",
+		"creation-conversations",
+		"creation-runs",
+		"diagnostics",
+		"discover",
+		"dramas",
+		"ecommerce",
+		"features",
+		"feedbacks",
+		"files",
+		"health",
+		"integrations",
+		"linghua",
+		"model-catalog",
+		"models",
+		"oauth",
+		"official-asset-recommendations",
+		"official-assets",
+		"openapi",
+		"openapi.yaml",
+		"payments",
+		"plugins",
+		"pose-library",
+		"projects",
+		"public",
+		"referral",
+		"resources",
+		"runninghub",
+		"sessions",
+		"settings",
+		"skills",
+		"style-profiles",
+		"system",
+		"task",
+		"tasks",
+		"team-invitations",
+		"teams",
+		"timeline",
+		"tools",
+		"traffic",
+		"user-data",
+		"voice-profiles",
+		"wallet",
+		"workbench":
 		return true
 	default:
 		return false
@@ -584,7 +642,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	var responseBody []byte
 	var readErr error
 	if streamed {
-		responseBody, readErr = streamSystemProxyResponse(c, resp, responseLimit)
+		responseBody, readErr = streamSystemProxyResponseWithService(c, svc, resp, responseLimit)
 	} else if binaryStreamed {
 		copySystemProxyResponseHeaders(c, resp)
 		c.Status(resp.StatusCode)

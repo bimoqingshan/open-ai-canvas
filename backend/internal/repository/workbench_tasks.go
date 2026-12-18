@@ -1,6 +1,10 @@
 package repository
 
 import (
+	"errors"
+	"time"
+
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 )
 
@@ -21,7 +25,18 @@ func (r *Repository) WorkbenchTasks(userID, kind string, activeOnly bool, cursor
 		query = query.Where("status IN ?", []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
 	}
 	if cursor != "" {
-		query = query.Where("id < ?", cursor)
+		var cur struct {
+			CreatedAt time.Time
+			ID        string
+		}
+		err := r.db.Model(&model.Task{}).Select("created_at, id").Where("id = ? AND user_id = ?", cursor, userID).Take(&cur).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return TaskPage{}, nil
+		}
+		if err != nil {
+			return TaskPage{}, err
+		}
+		query = query.Where("(created_at < ? OR (created_at = ? AND id < ?))", cur.CreatedAt, cur.CreatedAt, cur.ID)
 	}
 	var tasks []model.Task
 	if err := query.Order("created_at desc, id desc").Limit(limit + 1).Find(&tasks).Error; err != nil {

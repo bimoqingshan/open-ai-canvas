@@ -13,7 +13,8 @@ import { createCanvasStateWriter } from "@/lib/canvas/canvas-editor-state";
 import { canCancelGenerationTask } from "@/lib/generation-task-display";
 import { generationErrorMessage } from "@/lib/generation-error";
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { canvasNodeUsesCustomContent } from "@/components/canvas/canvas-node-content";
 import type { CanvasSpatialIndex } from "@/lib/canvas/canvas-spatial-index";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -1590,6 +1591,7 @@ function CanvasViewportPage() {
         resourceReferenceByNodeId,
         selectedNodeBounds,
         selectedVideoNodes,
+        semanticNodes,
         skillMentionReferences,
         storyboardPipelineByNodeId,
         superResolveNode,
@@ -2611,167 +2613,155 @@ function CanvasViewportPage() {
 
     const hasBatchTable = useMemo(() => nodes.some((node) => node.type === CanvasNodeType.BatchTable), [nodes]);
     const batchTableConnections = hasBatchTable ? connections : EMPTY_CONNECTIONS;
-    const renderCanvasNodeContent = useCallback(
-        (contentNode: CanvasNodeData) => {
-            if (contentNode.metadata?.workflowKind === "character" && (contentNode.metadata.characterAssetId || contentNode.metadata.officialAssetId)) {
-                return <CanvasCharacterReferenceNodeContent node={contentNode} />;
+    const mentionReferencesByNodeIdRef = useRef(mentionReferencesByNodeId);
+    mentionReferencesByNodeIdRef.current = mentionReferencesByNodeId;
+    const customContentTokenCacheRef = useRef(new Map<string, readonly unknown[]>());
+    const customContentTokenById = useMemo(() => {
+        const previsSceneById = currentProject?.previsScenes?.length ? new Map(currentProject.previsScenes.map((scene) => [scene.id, scene])) : null;
+        const nextCache = new Map<string, readonly unknown[]>();
+        const map = new Map<string, readonly unknown[]>();
+        const sameTuple = (a: readonly unknown[] | undefined, b: readonly unknown[]) => Boolean(a && a.length === b.length && a.every((item, index) => item === b[index]));
+        for (const node of semanticNodes) {
+            if (!canvasNodeUsesCustomContent(node)) continue;
+            let rawTuple: readonly unknown[] | undefined;
+            if (node.type === CanvasNodeType.Config && !node.metadata?.previsSceneId && node.metadata?.workflowKind !== "character" && node.metadata?.workflowKind !== "styleboard" && node.metadata?.workflowKind !== "story_input") {
+                rawTuple = [configInputsById.get(node.id), isCanvasNodeGenerating(node, runningNodeId), workspaceMode];
+            } else if (node.type === CanvasNodeType.Script) {
+                rawTuple = [storyboardPipelineByNodeId.get(node.id), workspaceMode];
+            } else if (node.type === CanvasNodeType.BatchTable) {
+                rawTuple = [batchTableConnections, theme];
+            } else if (node.metadata?.previsSceneId) {
+                rawTuple = [previsSceneById?.get(node.metadata.previsSceneId) || null, workspaceMode];
             }
-            if (contentNode.metadata?.workflowKind === "styleboard" && !contentNode.metadata.content) {
-                return <CanvasStylePlaceholderNodeContent onChoose={() => setStylePickerOpen(true)} />;
-            }
-            if (contentNode.metadata?.workflowKind === "story_input") {
-                return <CanvasStoryInputNodeContent node={contentNode} onEdit={() => openStoryInput(contentNode.id)} />;
-            }
-            if (contentNode.type === CanvasNodeType.BatchTable) {
-                return (
-                    <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载批量表…</div>}>
-                        <CanvasBatchTableNodeContent
-                            node={contentNode}
-                            nodes={nodesRef.current}
-                            connections={batchTableConnections}
-                            batch={visibleGenerationBatch(contentNode)}
-                            theme={theme}
-                            onPatchTable={(patch) => patchBatchTable(contentNode.id, patch)}
-                            onAddRow={(afterRowId) => addBatchRow(contentNode.id, afterRowId)}
-                            onRemoveRow={(rowId) => removeBatchRow(contentNode.id, rowId)}
-                            onUpdateRow={(rowId, patch) => updateBatchRow(contentNode.id, rowId, patch)}
-                            onFillRows={() => void batchReferences.fillColumns(contentNode.id)}
-                            onGenerate={(rowIds) => void generateBatchRows(contentNode.id, rowIds)}
-                            onCreateStoryboard={() => createStoryboardFromBatchTable(contentNode.id)}
-                            onRetryItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
-                            onAddReferenceColumn={() => addBatchReferenceColumn(contentNode.id)}
-                            onRemoveReferenceColumn={() => removeBatchReferenceColumn(contentNode.id)}
-                            onFocusOutput={(nodeId) => focusCanvasImageNode(nodeId)}
-                            onReorderReferenceColumns={(fromColumnId, toColumnId) => reorderBatchReferenceColumns(contentNode.id, fromColumnId, toColumnId)}
-                            readOnly={Boolean(contentNode.metadata?.locked)}
-                            onPickReference={(rowId, columnIndex) => batchReferences.pick(contentNode.id, rowId, columnIndex)}
-                            onRemoveReference={(rowId, columnIndex) => batchReferences.remove(contentNode.id, rowId, columnIndex)}
-                            onScrollChange={(scroll) => setBatchScrollById((previous) => (previous[contentNode.id]?.top === scroll.top && previous[contentNode.id]?.left === scroll.left ? previous : { ...previous, [contentNode.id]: scroll }))}
-                            onMoveReferenceCell={(sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex) => void batchReferences.move(contentNode.id, sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex)}
-                            onUploadReference={(rowId, columnIndex, file) => {
-                                batchReferences.upload(contentNode.id, rowId, columnIndex, file);
-                            }}
-                            onConnectStart={(event, handleId) => handleConnectStart(event, contentNode.id, "target", handleId)}
-                            onConnectDrop={(event, handleId) => handleConnectDrop(event, contentNode.id, handleId)}
-                        />
-                    </Suspense>
-                );
-            }
-            if (contentNode.type === CanvasNodeType.Script) {
-                const pipeline = storyboardPipelineByNodeId.get(contentNode.id) || deriveStoryboardPipelineProgress(contentNode, nodesRef.current, connectionsRef.current);
-                return (
-                    <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载分镜剧本…</div>}>
-                        <CanvasScriptNodeContent
-                            node={contentNode}
-                            nodes={nodesRef.current}
-                            batch={visibleGenerationBatch(contentNode)}
-                            pipeline={pipeline}
-                            mentionReferences={mentionReferencesByNodeId.get(contentNode.id) || EMPTY_RESOURCE_REFERENCES}
-                            onOpen={() => setScriptEditorNodeId(contentNode.id)}
-                            onCreateImageNodes={() => createScriptImageNodes(contentNode.id)}
-                            onCreateVideoNodes={() => createScriptVideoNodes(contentNode.id)}
-                            onGenerateImages={(rowIds) => void generateScriptImages(contentNode.id, rowIds)}
-                            onGenerateVideos={(rowIds) => (contentNode.metadata?.storyboardVideoInputMode === "keyframe" ? void generateScriptVideos(contentNode.id, rowIds) : void createAndGenerateScriptVideos(contentNode.id, rowIds))}
-                            onVideoInputModeChange={(storyboardVideoInputMode) => handleConfigNodeChange(contentNode.id, { storyboardVideoInputMode })}
-                            onCreateActionBoards={() => void createScriptActionBoards(contentNode.id)}
-                            onRetryBatch={(batchId) => retryFailedBatchItems(contentNode.id, batchId)}
-                            onRetryBatchItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
-                            onStopBatch={(batchId) => stopRemainingBatchItems(contentNode.id, batchId)}
-                            onAddRow={() => addScriptRow(contentNode.id)}
-                            onRemoveRow={(rowId) => removeScriptRow(contentNode.id, rowId)}
-                            onUpdateRow={(rowId, patch) => updateScriptRow(contentNode.id, rowId, patch)}
-                            onEditAssets={(rowId) => setStoryboardAssetTarget({ nodeId: contentNode.id, rowId })}
-                            onPromptChange={(composerContent) => handleConfigNodeChange(contentNode.id, { composerContent })}
-                            onGenerateScript={(prompt) => void generateScriptRows(contentNode.id, prompt)}
-                            onModelChange={(model) => handleConfigNodeChange(contentNode.id, { model })}
-                            onShotDurationChange={(duration: StoryboardShotDuration) => handleConfigNodeChange(contentNode.id, { storyboardShotDuration: duration })}
-                            onShotCountChange={(count: StoryboardShotCount) => handleConfigNodeChange(contentNode.id, { storyboardShotCount: count })}
-                            workspaceMode={workspaceMode}
-                            onComposerHeightChange={(height) => {
-                                if (contentNode.metadata?.storyboardComposerHeight === height) return;
-                                handleConfigNodeChange(contentNode.id, { storyboardComposerHeight: height });
-                                const minHeight = storyboardMinNodeHeight(height);
-                                if (contentNode.height < minHeight) handleNodeResize(contentNode.id, contentNode.width, minHeight);
-                            }}
-                            onConnectStart={(event, rowId, handleType) => handleConnectStart(event, contentNode.id, handleType, rowId === "context" ? "storyboard:context" : `row:${rowId}`)}
-                            onScrollTopChange={(scrollTop) => setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }))}
-                        />
-                    </Suspense>
-                );
-            }
-            if (contentNode.metadata?.previsSceneId) {
-                return (
-                    <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载预演视图…</div>}>
-                        <LazyCanvasPrevisNodePanel
-                            node={contentNode}
-                            scene={currentProject?.previsScenes?.find((scene) => scene.id === contentNode.metadata?.previsSceneId) || null}
-                            readNodeContent={(nodeId) => {
-                                const previewNode = nodeId ? nodesRef.current.find((item) => item.id === nodeId) : undefined;
-                                return previewNode ? { content: previewNode.metadata?.content, storageKey: previewNode.metadata?.storageKey } : undefined;
-                            }}
-                            professional={workspaceMode === "professional"}
-                            onOpen={() => openPrevisWorkbench(contentNode.id)}
-                        />
-                    </Suspense>
-                );
-            }
+            if (!rawTuple) continue;
+            const cached = customContentTokenCacheRef.current.get(node.id);
+            const stable = sameTuple(cached, rawTuple) ? cached! : rawTuple;
+            nextCache.set(node.id, stable);
+            map.set(node.id, stable);
+        }
+        customContentTokenCacheRef.current = nextCache;
+        return map;
+    }, [batchTableConnections, configInputsById, currentProject?.previsScenes, runningNodeId, semanticNodes, storyboardPipelineByNodeId, theme, workspaceMode]);
+    const renderCanvasNodeContentImplRef = useRef<(contentNode: CanvasNodeData) => ReactNode>(() => null);
+    renderCanvasNodeContentImplRef.current = (contentNode: CanvasNodeData) => {
+        if (contentNode.metadata?.workflowKind === "character" && (contentNode.metadata.characterAssetId || contentNode.metadata.officialAssetId)) {
+            return <CanvasCharacterReferenceNodeContent node={contentNode} />;
+        }
+        if (contentNode.metadata?.workflowKind === "styleboard" && !contentNode.metadata.content) {
+            return <CanvasStylePlaceholderNodeContent onChoose={() => setStylePickerOpen(true)} />;
+        }
+        if (contentNode.metadata?.workflowKind === "story_input") {
+            return <CanvasStoryInputNodeContent node={contentNode} onEdit={() => openStoryInput(contentNode.id)} />;
+        }
+        if (contentNode.type === CanvasNodeType.BatchTable) {
             return (
-                <CanvasConfigNodePanel
-                    node={contentNode}
-                    isRunning={isCanvasNodeGenerating(contentNode, runningNodeId)}
-                    inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
-                    onConfigChange={handleConfigNodeChange}
-                    onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
-                    onGenerate={(nodeId) => {
-                        const target = nodesRef.current.find((item) => item.id === nodeId);
-                        void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
-                    }}
-                    workspaceMode={workspaceMode}
-                />
+                <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载批量表…</div>}>
+                    <CanvasBatchTableNodeContent
+                        node={contentNode}
+                        nodes={nodesRef.current}
+                        connections={batchTableConnections}
+                        batch={visibleGenerationBatch(contentNode)}
+                        theme={theme}
+                        onPatchTable={(patch) => patchBatchTable(contentNode.id, patch)}
+                        onAddRow={(afterRowId) => addBatchRow(contentNode.id, afterRowId)}
+                        onRemoveRow={(rowId) => removeBatchRow(contentNode.id, rowId)}
+                        onUpdateRow={(rowId, patch) => updateBatchRow(contentNode.id, rowId, patch)}
+                        onFillRows={() => void batchReferences.fillColumns(contentNode.id)}
+                        onGenerate={(rowIds) => void generateBatchRows(contentNode.id, rowIds)}
+                        onCreateStoryboard={() => createStoryboardFromBatchTable(contentNode.id)}
+                        onRetryItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
+                        onAddReferenceColumn={() => addBatchReferenceColumn(contentNode.id)}
+                        onRemoveReferenceColumn={() => removeBatchReferenceColumn(contentNode.id)}
+                        onFocusOutput={(nodeId) => focusCanvasImageNode(nodeId)}
+                        onReorderReferenceColumns={(fromColumnId, toColumnId) => reorderBatchReferenceColumns(contentNode.id, fromColumnId, toColumnId)}
+                        readOnly={Boolean(contentNode.metadata?.locked)}
+                        onPickReference={(rowId, columnIndex) => batchReferences.pick(contentNode.id, rowId, columnIndex)}
+                        onRemoveReference={(rowId, columnIndex) => batchReferences.remove(contentNode.id, rowId, columnIndex)}
+                        onScrollChange={(scroll) => setBatchScrollById((previous) => (previous[contentNode.id]?.top === scroll.top && previous[contentNode.id]?.left === scroll.left ? previous : { ...previous, [contentNode.id]: scroll }))}
+                        onMoveReferenceCell={(sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex) => void batchReferences.move(contentNode.id, sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex)}
+                        onUploadReference={(rowId, columnIndex, file) => {
+                            batchReferences.upload(contentNode.id, rowId, columnIndex, file);
+                        }}
+                        onConnectStart={(event, handleId) => handleConnectStart(event, contentNode.id, "target", handleId)}
+                        onConnectDrop={(event, handleId) => handleConnectDrop(event, contentNode.id, handleId)}
+                    />
+                </Suspense>
             );
-        },
-        [
-            addBatchReferenceColumn,
-            addBatchRow,
-            addScriptRow,
-            batchTableConnections,
-            configInputsById,
-            createAndGenerateScriptVideos,
-            createScriptActionBoards,
-            createStoryboardFromBatchTable,
-            createScriptImageNodes,
-            createScriptVideoNodes,
-            currentProject?.previsScenes,
-            batchReferences,
-            focusCanvasImageNode,
-            generateBatchRows,
-            generateScriptImages,
-            generateScriptRows,
-            generateScriptVideos,
-            handleConfigNodeChange,
-            handleConnectDrop,
-            handleConnectStart,
-            handleGenerateNode,
-            handleNodeResize,
-            mentionReferencesByNodeId,
-            openPrevisWorkbench,
-            openStoryInput,
-            patchBatchTable,
-            removeBatchReferenceColumn,
-            removeBatchRow,
-            reorderBatchReferenceColumns,
-            replaceCanvasNodeMedia,
-            removeScriptRow,
-            retryFailedBatchItems,
-            runningNodeId,
-            stopRemainingBatchItems,
-            storyboardPipelineByNodeId,
-            theme,
-            updateBatchRow,
-            updateScriptRow,
-            workspaceMode,
-        ],
-    );
+        }
+        if (contentNode.type === CanvasNodeType.Script) {
+            const pipeline = storyboardPipelineByNodeId.get(contentNode.id) || deriveStoryboardPipelineProgress(contentNode, nodesRef.current, connectionsRef.current);
+            return (
+                <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载分镜剧本…</div>}>
+                    <CanvasScriptNodeContent
+                        node={contentNode}
+                        nodes={nodesRef.current}
+                        batch={visibleGenerationBatch(contentNode)}
+                        pipeline={pipeline}
+                        mentionReferences={mentionReferencesByNodeIdRef.current.get(contentNode.id) || EMPTY_RESOURCE_REFERENCES}
+                        onOpen={() => setScriptEditorNodeId(contentNode.id)}
+                        onCreateImageNodes={() => createScriptImageNodes(contentNode.id)}
+                        onCreateVideoNodes={() => createScriptVideoNodes(contentNode.id)}
+                        onGenerateImages={(rowIds) => void generateScriptImages(contentNode.id, rowIds)}
+                        onGenerateVideos={(rowIds) => (contentNode.metadata?.storyboardVideoInputMode === "keyframe" ? void generateScriptVideos(contentNode.id, rowIds) : void createAndGenerateScriptVideos(contentNode.id, rowIds))}
+                        onVideoInputModeChange={(storyboardVideoInputMode) => handleConfigNodeChange(contentNode.id, { storyboardVideoInputMode })}
+                        onCreateActionBoards={() => void createScriptActionBoards(contentNode.id)}
+                        onRetryBatch={(batchId) => retryFailedBatchItems(contentNode.id, batchId)}
+                        onRetryBatchItem={(batchId, itemId) => retryFailedBatchItems(contentNode.id, batchId, itemId)}
+                        onStopBatch={(batchId) => stopRemainingBatchItems(contentNode.id, batchId)}
+                        onAddRow={() => addScriptRow(contentNode.id)}
+                        onRemoveRow={(rowId) => removeScriptRow(contentNode.id, rowId)}
+                        onUpdateRow={(rowId, patch) => updateScriptRow(contentNode.id, rowId, patch)}
+                        onEditAssets={(rowId) => setStoryboardAssetTarget({ nodeId: contentNode.id, rowId })}
+                        onPromptChange={(composerContent) => handleConfigNodeChange(contentNode.id, { composerContent })}
+                        onGenerateScript={(prompt) => void generateScriptRows(contentNode.id, prompt)}
+                        onModelChange={(model) => handleConfigNodeChange(contentNode.id, { model })}
+                        onShotDurationChange={(duration: StoryboardShotDuration) => handleConfigNodeChange(contentNode.id, { storyboardShotDuration: duration })}
+                        onShotCountChange={(count: StoryboardShotCount) => handleConfigNodeChange(contentNode.id, { storyboardShotCount: count })}
+                        workspaceMode={workspaceMode}
+                        onComposerHeightChange={(height) => {
+                            if (contentNode.metadata?.storyboardComposerHeight === height) return;
+                            handleConfigNodeChange(contentNode.id, { storyboardComposerHeight: height });
+                            const minHeight = storyboardMinNodeHeight(height);
+                            if (contentNode.height < minHeight) handleNodeResize(contentNode.id, contentNode.width, minHeight);
+                        }}
+                        onConnectStart={(event, rowId, handleType) => handleConnectStart(event, contentNode.id, handleType, rowId === "context" ? "storyboard:context" : `row:${rowId}`)}
+                        onScrollTopChange={(scrollTop) => setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }))}
+                    />
+                </Suspense>
+            );
+        }
+        if (contentNode.metadata?.previsSceneId) {
+            return (
+                <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">正在加载预演视图…</div>}>
+                    <LazyCanvasPrevisNodePanel
+                        node={contentNode}
+                        scene={currentProject?.previsScenes?.find((scene) => scene.id === contentNode.metadata?.previsSceneId) || null}
+                        readNodeContent={(nodeId) => {
+                            const previewNode = nodeId ? nodesRef.current.find((item) => item.id === nodeId) : undefined;
+                            return previewNode ? { content: previewNode.metadata?.content, storageKey: previewNode.metadata?.storageKey } : undefined;
+                        }}
+                        professional={workspaceMode === "professional"}
+                        onOpen={() => openPrevisWorkbench(contentNode.id)}
+                    />
+                </Suspense>
+            );
+        }
+        return (
+            <CanvasConfigNodePanel
+                node={contentNode}
+                isRunning={isCanvasNodeGenerating(contentNode, runningNodeId)}
+                inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
+                onConfigChange={handleConfigNodeChange}
+                onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
+                onGenerate={(nodeId) => {
+                    const target = nodesRef.current.find((item) => item.id === nodeId);
+                    void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
+                }}
+                workspaceMode={workspaceMode}
+            />
+        );
+    };
+    const renderCanvasNodeContent = useCallback((contentNode: CanvasNodeData) => renderCanvasNodeContentImplRef.current(contentNode), []);
 
     // 世界层是 memo 组件；连线回调保持稳定，悬停等页面状态变化时不必重排整层节点和连线。
     const handleConnectionSelect = useCallback((connectionId: string) => {
@@ -3427,6 +3417,7 @@ function CanvasViewportPage() {
                                                             isNodeDragging={isNodeDragging}
                                                             selectionBoundsElementRef={selectionBoundsElementRef}
                                                             renderCanvasNodeContent={renderCanvasNodeContent}
+                                                            customContentTokenById={customContentTokenById}
                                                             onConnectionSelect={handleConnectionSelect}
                                                             onConnectionContextMenu={handleConnectionContextMenu}
                                                             onNodeMouseDown={handleNodeMouseDown}

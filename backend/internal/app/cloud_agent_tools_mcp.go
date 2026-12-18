@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"time"
 
 	mcpintegration "yingce/backend/internal/integrations/mcp"
 	"yingce/backend/internal/model"
@@ -64,7 +65,35 @@ func cloudAgentHandleMCPCall(_ *repository.Repository, userID string, state *clo
 	if svc == nil {
 		return nil, BadAuthRequest("MCP 服务不可用")
 	}
-	return svc.mcpDomain().Call(context.Background(), userID, state.RuntimeRunID, call.ID, args, func(run *model.CloudAgentExecution) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if svc.IsDraining() {
+		cancel()
+	} else {
+		drainCh := svc.DrainSignal()
+		runID := state.RuntimeRunID
+		stopWatch := make(chan struct{})
+		defer close(stopWatch)
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopWatch:
+					return
+				case <-drainCh:
+					cancel()
+					return
+				case <-ticker.C:
+					if runID != "" && !svc.isCloudAgentRunActiveForMCP(runID) {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+	return svc.mcpDomain().Call(ctx, userID, state.RuntimeRunID, call.ID, args, func(run *model.CloudAgentExecution) error {
 		// The caller's snapshot may predate cancellation or a new approval. Check
 		// the locked durable checkpoint immediately before claiming external IO.
 		current, err := cloudAgentDecode(run)
@@ -85,4 +114,15 @@ func cloudAgentMCPCallApproved(state *cloudAgentRuntime, call cloudAgentCall) bo
 	return state != nil && state.Request.PermissionMode != "read_only" && state.Approval != nil &&
 		state.Approval.Decision == "approve" && state.Approval.Call.ID == call.ID &&
 		cloudAgentToolCallsEquivalent(state.Approval.Call, call) && state.Approval.CallHash == cloudAgentApprovalCallHash(call)
+}
+
+func (s *Service) isCloudAgentRunActiveForMCP(runID string) bool {
+	if s == nil || s.repo == nil || runID == "" {
+		return true
+	}
+	status, err := s.repo.CloudAgentStatus(runID)
+	if err != nil || status == "" {
+		return true
+	}
+	return status == "running" || status == "queued"
 }

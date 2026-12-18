@@ -515,6 +515,18 @@ func (r *Repository) UpdateWorkflowProgress(step *model.WorkflowStepInstance, ne
 }
 
 // RegisterWorkflowTaskOutput 将成功任务、流程步骤和产物表示写入同一事务，重复回填使用任务与用途唯一键幂等。
+func (r *Repository) ProjectHasWorkflows(projectID string) (bool, error) {
+	var id string
+	err := r.db.Model(&model.WorkflowInstance{}).Select("id").Where("project_id = ?", projectID).Limit(1).Scan(&id).Error
+	return id != "", err
+}
+
+func (r *Repository) HasWorkflowStepTask(workflowStepID string, taskID string) (bool, error) {
+	var id string
+	err := r.db.Model(&model.WorkflowStepTask{}).Select("id").Where("workflow_step_id = ? AND task_id = ?", workflowStepID, taskID).Limit(1).Scan(&id).Error
+	return id != "", err
+}
+
 func (r *Repository) RegisterWorkflowTaskOutput(step *model.WorkflowStepInstance, next *model.WorkflowStepInstance, instance *model.WorkflowInstance, projectID string, link *model.WorkflowStepTask, representation *model.AssetRepresentation, productionLink *model.ProductionTaskLink, artifact *model.ShotArtifact) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var existingLink model.WorkflowStepTask

@@ -496,23 +496,32 @@ func cloudAgentMediaDocument(repo *repository.Repository, userID, canvasID strin
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	nodes, err := creationObjects(doc["nodes"])
+	refs, err := validateAndResolveCloudAgentMediaDoc(repo, userID, canvas, doc, args, transient...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return canvas, doc, refs, nil
+}
+
+func validateAndResolveCloudAgentMediaDoc(repo *repository.Repository, userID string, canvas *model.CanvasProject, doc map[string]any, args *cloudAgentMediaArgs, transient ...map[string]cloudAgentTransientReference) (map[string]any, error) {
+	canvasID := canvas.ID
+	nodes, err := creationObjects(doc["nodes"])
+	if err != nil {
+		return nil, err
+	}
 	if err := cloudAgentResolveDramaVideo(repo, canvas, nodes, args); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	unchanged := args.SnapshotHash != "" && (cloudAgentCanvasHash(doc) == args.SnapshotHash || cloudAgentMediaContentHash(doc) == args.SnapshotHash)
 	if args.Prepared != nil {
 		dependency, err := cloudAgentMediaDependencyHash(doc, *args)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 		unchanged = dependency == args.Prepared.DependencyHash
 	}
 	if !unchanged {
-		return nil, nil, nil, &cloudAgentMediaAdmissionError{
+		return nil, &cloudAgentMediaAdmissionError{
 			error:  creationConflict("画布内容已变化，请重新读取画布并重新审批；未提交生成任务"),
 			Reason: "snapshot_conflict",
 			NodeID: args.NodeID,
@@ -522,41 +531,41 @@ func cloudAgentMediaDocument(repo *repository.Repository, userID, canvasID strin
 	existingMeta, _ := existing["metadata"].(map[string]any)
 	targetDescriptor, supported := cloudAgentNodeCapabilityForGenerationMode(args.Mode)
 	if !supported {
-		return nil, nil, nil, cloudAgentFieldError("mode", "invalid_value", "生成模式当前不受 Agent 支持；请使用工具 schema 中列出的模式")
+		return nil, cloudAgentFieldError("mode", "invalid_value", "生成模式当前不受 Agent 支持；请使用工具 schema 中列出的模式")
 	}
 	if err := validateCloudAgentID(args.NodeID, "生成节点 ID", 80); err != nil {
-		return nil, nil, nil, cloudAgentFieldError("nodeId", "invalid_value", cloudAgentSafeToolError(err))
+		return nil, cloudAgentFieldError("nodeId", "invalid_value", cloudAgentSafeToolError(err))
 	}
 	if existing != nil {
 		if reason, issue := cloudAgentMediaTargetIssue(existing, targetDescriptor.Type); reason != "" {
-			return nil, nil, nil, &cloudAgentMediaAdmissionError{
+			return nil, &cloudAgentMediaAdmissionError{
 				error:  BadAuthRequest(issue),
 				Reason: reason,
 				NodeID: args.NodeID,
 			}
 		}
 		if args.DraftRunID == "" {
-			return nil, nil, nil, BadAuthRequest("续用草稿缺少当前运行身份")
+			return nil, BadAuthRequest("续用草稿缺少当前运行身份")
 		}
 		ownerID := stringValue(existingMeta["agentDraftRunId"])
 		if ownerID != "" && ownerID != args.DraftRunID {
 			owner, err := repo.CloudAgent(userID, ownerID)
 			if err != nil {
-				return nil, nil, nil, BadAuthRequest("无法确认草稿所属运行，请停止重试并检查原草稿")
+				return nil, BadAuthRequest("无法确认草稿所属运行，请停止重试并检查原草稿")
 			}
 			if owner.CanvasID != canvasID || !cloudAgentRunTerminal(owner.Status) || owner.CleanupPending {
-				return nil, nil, nil, BadAuthRequest("草稿仍由另一运行处理，请先完成或取消原运行；不要另建节点绕过审批")
+				return nil, BadAuthRequest("草稿仍由另一运行处理，请先完成或取消原运行；不要另建节点绕过审批")
 			}
 		}
 	}
 	if args.SourceNodeID != "" && nodes[args.SourceNodeID] == nil {
-		return nil, nil, nil, cloudAgentFieldError("sourceNodeId", "not_found", "来源节点不在当前画布；请重新读取画布并使用真实文本节点 ID，或留空")
+		return nil, cloudAgentFieldError("sourceNodeId", "not_found", "来源节点不在当前画布；请重新读取画布并使用真实文本节点 ID，或留空")
 	}
 	if source := nodes[args.SourceNodeID]; source != nil {
 		descriptor, known := cloudAgentNodeCapabilityForNode(source)
 		// 角色卡作为文本来源时只取其角色设定（由 cloudAgentMediaCharacters 校验非空）。
 		if !known || !descriptor.Connection.CanSource || (descriptor.InputKind != "text" && descriptor.InputKind != "character") {
-			return nil, nil, nil, cloudAgentFieldError("sourceNodeId", "invalid_value", "sourceNodeId 仅接受可作为文本输入的节点；媒体资产请放入 referenceNodeIds，并将 sourceNodeId 留空")
+			return nil, cloudAgentFieldError("sourceNodeId", "invalid_value", "sourceNodeId 仅接受可作为文本输入的节点；媒体资产请放入 referenceNodeIds，并将 sourceNodeId 留空")
 		}
 	}
 	// Keep the media entry point subject to the same graph admission policy as
@@ -586,29 +595,28 @@ func cloudAgentMediaDocument(repo *repository.Repository, userID, canvasID strin
 			} else if sourceID == args.SourceNodeID {
 				field = "sourceNodeId"
 			}
-			return nil, nil, nil, cloudAgentFieldError(field, "invalid_connection", cloudAgentSafeToolError(err))
+			return nil, cloudAgentFieldError(field, "invalid_connection", cloudAgentSafeToolError(err))
 		}
 		prospectiveConnections = append(prospectiveConnections, edge)
 	}
 	if args.Prepared != nil {
-		refs, err := cloudAgentPreparedReferences(repo, userID, args.Prepared)
-		return canvas, doc, refs, err
+		return cloudAgentPreparedReferences(repo, userID, args.Prepared)
 	}
 	refs := map[string]any{}
 	seen := map[string]bool{}
 	for i, id := range args.ReferenceNodeIDs {
 		if id == "" || seen[id] || nodes[id] == nil {
-			return nil, nil, nil, cloudAgentFieldError(fmt.Sprintf("referenceNodeIds[%d]", i), "invalid_value", "参考节点不存在或重复；请重新读取画布并只使用真实、唯一的媒体节点 ID")
+			return nil, cloudAgentFieldError(fmt.Sprintf("referenceNodeIds[%d]", i), "invalid_value", "参考节点不存在或重复；请重新读取画布并只使用真实、唯一的媒体节点 ID")
 		}
 		seen[id] = true
 		if !cloudAgentCharacterNode(nodes[id]) {
 			if _, _, err := cloudAgentReferenceDescriptor(nodes[id]); err != nil {
-				return nil, nil, nil, cloudAgentFieldError(fmt.Sprintf("referenceNodeIds[%d]", i), "invalid_value", "referenceNodeIds 仅接受受支持的媒体参考节点；文本来源请改用 sourceNodeId")
+				return nil, cloudAgentFieldError(fmt.Sprintf("referenceNodeIds[%d]", i), "invalid_value", "referenceNodeIds 仅接受受支持的媒体参考节点；文本来源请改用 sourceNodeId")
 			}
 		}
 		ref, payloadField, e := cloudAgentMediaReference(repo, userID, canvas.ProjectID, nodes[id], args.Mode)
 		if e != nil {
-			return nil, nil, nil, e
+			return nil, e
 		}
 		list, _ := refs[payloadField].([]any)
 		refs[payloadField] = append(list, ref)
@@ -621,23 +629,23 @@ func cloudAgentMediaDocument(repo *repository.Repository, userID, canvasID strin
 		for i, id := range args.ReferenceTransientIDs {
 			ref, ok := available[id]
 			if !ok {
-				return nil, nil, nil, BadAuthRequest("临时参考图不存在或已不可用，请重新渲染标注")
+				return nil, BadAuthRequest("临时参考图不存在或已不可用，请重新渲染标注")
 			}
 			if !strings.HasPrefix(ref.MIMEType, "image/") {
-				return nil, nil, nil, cloudAgentFieldError(fmt.Sprintf("referenceTransientIDs[%d]", i), "invalid_value", "临时参考图必须是图片；请使用图片参考或移除该 ID")
+				return nil, cloudAgentFieldError(fmt.Sprintf("referenceTransientIDs[%d]", i), "invalid_value", "临时参考图必须是图片；请使用图片参考或移除该 ID")
 			}
 			if ref.ResourceID == "" || time.Now().After(ref.ExpiresAt) {
-				return nil, nil, nil, BadAuthRequest("临时参考图资源未就绪或已过期，请重新渲染标注")
+				return nil, BadAuthRequest("临时参考图资源未就绪或已过期，请重新渲染标注")
 			}
 			resolved, _, err := cloudAgentReference(repo, userID, map[string]any{"id": ref.ID, "type": "image", "title": ref.Name, "metadata": map[string]any{"storageKey": "resource:" + ref.ResourceID}})
 			if err != nil {
-				return nil, nil, nil, err
+				return nil, err
 			}
 			list, _ := refs["referenceImages"].([]any)
 			refs["referenceImages"] = append(list, resolved)
 		}
 	}
-	return canvas, doc, refs, nil
+	return refs, nil
 }
 
 func validateCloudAgentMediaArgs(a cloudAgentMediaArgs, state *cloudAgentRuntime) error {
@@ -1209,7 +1217,26 @@ func createCloudAgentMediaNode(repo *repository.Repository, userID, canvasID str
 	if err != nil {
 		return err
 	}
+	return applyCloudAgentMediaNodeToDocument(repo, userID, canvas, doc, refs, canvas.PayloadJSON, plan, task, &policy, recorder...)
+}
+
+func applyCloudAgentMediaNodeInMemory(repo *repository.Repository, userID string, canvas *model.CanvasProject, doc map[string]any, plan *cloudAgentMediaPlan, task *model.Task, recorder ...cloudAgentMutationRecorder) error {
+	a := plan.Args
+	refs, err := validateAndResolveCloudAgentMediaDoc(repo, userID, canvas, doc, &a, plan.TransientReferences)
+	if err != nil {
+		return err
+	}
 	beforeJSON := canvas.PayloadJSON
+	if len(recorder) > 0 && recorder[0] != nil {
+		if encoded, err := json.Marshal(doc); err == nil {
+			beforeJSON = string(encoded)
+		}
+	}
+	return applyCloudAgentMediaNodeToDocument(repo, userID, canvas, doc, refs, beforeJSON, plan, task, nil, recorder...)
+}
+
+func applyCloudAgentMediaNodeToDocument(repo *repository.Repository, userID string, canvas *model.CanvasProject, doc map[string]any, refs map[string]any, beforeJSON string, plan *cloudAgentMediaPlan, task *model.Task, savePolicy *RuntimePolicySetting, recorder ...cloudAgentMutationRecorder) error {
+	a := plan.Args
 	beforeHash := cloudAgentCanvasHash(doc)
 	nodes := creationMaps(doc["nodes"])
 	x, y := 80.0, 80.0
@@ -1278,16 +1305,24 @@ func createCloudAgentMediaNode(repo *repository.Repository, userID, canvasID str
 	if !replaced {
 		nodes = append(nodes, node)
 	}
-	doc["nodes"] = nodes
+	nodesAny := make([]any, 0, len(nodes))
+	for _, n := range nodes {
+		nodesAny = append(nodesAny, n)
+	}
+	doc["nodes"] = nodesAny
 	edges := cloudAgentMediaConnections(doc, a)
+	edgesAny := make([]any, 0, len(edges))
 	for _, edge := range edges {
 		if edge["id"] == nil {
 			edge["id"] = "agent-" + newID()
 		}
+		edgesAny = append(edgesAny, edge)
 	}
-	doc["connections"] = edges
-	if err := saveCloudAgentDocument(repo, canvas, doc, policy); err != nil {
-		return err
+	doc["connections"] = edgesAny
+	if savePolicy != nil {
+		if err := saveCloudAgentDocument(repo, canvas, doc, *savePolicy); err != nil {
+			return err
+		}
 	}
 	if len(recorder) > 0 && recorder[0] != nil {
 		stepID := plan.CallID
@@ -1303,7 +1338,7 @@ func createCloudAgentMediaNode(repo *repository.Repository, userID, canvasID str
 		return recorder[0](repo, cloudAgentMutationInput{
 			RunID:              a.DraftRunID,
 			UserID:             userID,
-			CanvasID:           canvasID,
+			CanvasID:           canvas.ID,
 			StepID:             stepID,
 			Operation:          operation,
 			BeforeSnapshotHash: beforeHash,

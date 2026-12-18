@@ -273,4 +273,15 @@ func TestStartBridgeContextCancelsInFlightHandlersAndDrainsOnClose(t *testing.T)
 		server.Close()
 		<-reqDone
 	})
+
+	t.Run("StartBridgeContext formats IPv6 advertiseHost cleanly", func(t *testing.T) {
+		server, err := StartBridgeContext(context.Background(), "127.0.0.1:0", "::1", noopBridge())
+		if err != nil {
+			t.Fatalf("StartBridgeContext(::1): %v", err)
+		}
+		defer server.Close()
+		if !strings.HasPrefix(server.URL, "http://[::1]:") {
+			t.Fatalf("URL = %q, want http://[::1]:<port>", server.URL)
+		}
+	})
 }

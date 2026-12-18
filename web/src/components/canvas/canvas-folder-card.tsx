@@ -1,7 +1,7 @@
 import { App, Input } from "antd";
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
 import { Clock3, Download, FolderKanban, Layers3, LoaderCircle, MoreHorizontal, Pencil, Shapes, Trash2 } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import { memo, useMemo, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ProjectPreview } from "@/components/canvas/canvas-project-card";
@@ -9,14 +9,15 @@ import { useCanvasExport } from "./use-canvas-export";
 import { formatAbsoluteDateTime, formatRelativeTime } from "@/lib/relative-time";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import type { CanvasLibrarySummary } from "@/services/api/user-data";
-import { loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/user-data-sync";
+import { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { cn } from "@/lib/utils";
 
 type CanvasFolderCardProps = {
     project: CanvasLibrarySummary;
     projectName?: string;
-    onClick: () => void;
+    onClick?: () => void;
+    onOpen?: (projectId: string) => void;
     onPrefetch?: () => void;
     opening?: boolean;
 };
@@ -25,32 +26,53 @@ type CanvasFolderCardProps = {
  * 画布库卡片：内嵌圆角封面（最多三张媒体拼图）+ 标题 + 归属/更新时间页脚。
  * 节点数作为封面角标；重命名铅笔紧跟标题行尾，多选框与更多菜单浮在封面顶部，仅 hover/focus 显示，触屏常显。
  */
-export function CanvasFolderCard({ project, projectName, onClick, onPrefetch, opening = false }: CanvasFolderCardProps) {
+export const CanvasFolderCard = memo(function CanvasFolderCard({ project, projectName, onClick, onOpen, onPrefetch, opening = false }: CanvasFolderCardProps) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const { exporting, exportProjects, canTransfer, transferHint } = useCanvasExport();
     const renameProject = useCanvasStore((state) => state.renameProject);
-    const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
-    const editingId = useCanvasUiStore((state) => state.editingProjectId);
-    const editingTitle = useCanvasUiStore((state) => state.editingProjectTitle);
+    const editing = useCanvasUiStore((state) => state.editingProjectId === project.id);
+    const editingTitle = useCanvasUiStore((state) => (state.editingProjectId === project.id ? state.editingProjectTitle : ""));
+    const selected = useCanvasUiStore((state) => state.selectedProjectIds.includes(project.id));
     const startEditing = useCanvasUiStore((state) => state.startEditingProject);
     const setEditingTitle = useCanvasUiStore((state) => state.setEditingProjectTitle);
     const stopEditing = useCanvasUiStore((state) => state.stopEditingProject);
     const toggleSelected = useCanvasUiStore((state) => state.toggleSelectedProjectId);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
-    const editing = editingId === project.id;
-    const selected = selectedIds.includes(project.id);
+    const savingTitleRef = useRef(false);
+    const cancelledEditRef = useRef(false);
+    const previewProject = useMemo(() => ({ id: project.id, nodes: project.previewNodes }), [project.id, project.previewNodes]);
     const updatedTitle = t("canvasB.folderCard.updatedTitle", { updated: formatAbsoluteDateTime(project.updatedAt), created: formatAbsoluteDateTime(project.createdAt) });
+    const triggerOpen = () => {
+        if (onOpen) onOpen(project.id);
+        else onClick?.();
+    };
 
     const saveTitle = async () => {
-        if (!editing) return;
+        if (cancelledEditRef.current) {
+            cancelledEditRef.current = false;
+            return;
+        }
+        if (savingTitleRef.current) return;
+        const uiState = useCanvasUiStore.getState();
+        if (uiState.editingProjectId !== project.id) return;
+        const nextTitle = uiState.editingProjectTitle;
+        savingTitleRef.current = true;
         stopEditing();
         try {
+            const trimmed = nextTitle.trim();
+            if (!trimmed || trimmed === project.title) return;
+            if (!hasRemoteUserDataSyncSession()) {
+                renameProject(project.id, nextTitle);
+                return;
+            }
             await loadCanvasProjectForEditing(project.id);
-            renameProject(project.id, editingTitle);
+            renameProject(project.id, nextTitle);
             await saveRemoteUserDataNow(project.id);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("canvasB.common.renameFailed"));
+        } finally {
+            savingTitleRef.current = false;
         }
     };
     const exportProject = async () => {
@@ -68,16 +90,24 @@ export function CanvasFolderCard({ project, projectName, onClick, onPrefetch, op
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            if (!editing && !opening) onClick();
+            if (!editing && !opening) triggerOpen();
         }
     };
 
     return (
         <article className={cn("product-collection-card canvas-collection-card", selected && "is-selected", editing && "is-editing", opening && "is-opening")} onPointerEnter={onPrefetch} onPointerDown={onPrefetch} onFocusCapture={onPrefetch}>
-            <div className="canvas-collection-open" role="button" tabIndex={0} aria-label={t("canvasB.folderCard.openCanvas", { title: project.title })} aria-busy={opening} onClick={() => !editing && !opening && onClick()} onKeyDown={handleOpenKeyDown}>
+            <div
+                className="canvas-collection-open"
+                role="button"
+                tabIndex={0}
+                aria-label={t("canvasB.folderCard.openCanvas", { title: project.title })}
+                aria-busy={opening}
+                onClick={() => !editing && !opening && triggerOpen()}
+                onKeyDown={handleOpenKeyDown}
+            >
                 <div className="canvas-collection-preview">
                     <div className="canvas-collection-preview-media" aria-hidden="true">
-                        <ProjectPreview project={{ id: project.id, nodes: project.previewNodes }} preferLatestImage quiet mosaic />
+                        <ProjectPreview project={previewProject} preferLatestImage quiet mosaic />
                     </div>
                     <span className="canvas-collection-badge" title={t("canvasB.folderCard.nodeCount", { count: project.nodeCount })}>
                         <Layers3 aria-hidden="true" />
@@ -101,10 +131,16 @@ export function CanvasFolderCard({ project, projectName, onClick, onPrefetch, op
                                 aria-label={t("canvasB.folderCard.canvasName")}
                                 onChange={(event) => setEditingTitle(event.target.value)}
                                 onClick={(event) => event.stopPropagation()}
-                                onBlur={saveTitle}
+                                onBlur={() => void saveTitle()}
                                 onKeyDown={(event) => {
-                                    if (event.key === "Enter") saveTitle();
-                                    if (event.key === "Escape") stopEditing();
+                                    if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        void saveTitle();
+                                    }
+                                    if (event.key === "Escape") {
+                                        cancelledEditRef.current = true;
+                                        stopEditing();
+                                    }
                                 }}
                                 autoFocus
                             />
@@ -135,6 +171,7 @@ export function CanvasFolderCard({ project, projectName, onClick, onPrefetch, op
                     title={t("canvasB.common.rename")}
                     onClick={(event) => {
                         event.stopPropagation();
+                        cancelledEditRef.current = false;
                         startEditing(project.id, project.title);
                     }}
                 >
@@ -153,7 +190,15 @@ export function CanvasFolderCard({ project, projectName, onClick, onPrefetch, op
                     menu={{
                         onClick: ({ domEvent }) => domEvent.stopPropagation(),
                         items: [
-                            { key: "rename", icon: <Pencil className="size-3.5" />, label: t("canvasB.common.rename"), onClick: () => startEditing(project.id, project.title) },
+                            {
+                                key: "rename",
+                                icon: <Pencil className="size-3.5" />,
+                                label: t("canvasB.common.rename"),
+                                onClick: () => {
+                                    cancelledEditRef.current = false;
+                                    startEditing(project.id, project.title);
+                                },
+                            },
                             { key: "export", icon: <Download className="size-3.5" />, label: <span title={transferHint}>{t("canvasB.folderCard.exportCanvas")}</span>, disabled: exporting || !canTransfer, onClick: () => void exportProject() },
                             { type: "divider" },
                             { key: "delete", danger: true, icon: <Trash2 className="size-3.5" />, label: t("common.delete"), onClick: () => setDeleteIds([project.id]) },
@@ -173,4 +218,4 @@ export function CanvasFolderCard({ project, projectName, onClick, onPrefetch, op
             </div>
         </article>
     );
-}
+});

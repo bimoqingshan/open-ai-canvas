@@ -40,10 +40,12 @@ func TestPasswordResetRecordsSkipReasonsAndDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifiedAt := time.Now()
 	users := []model.User{
-		{ID: "oauth-user", Username: "oauth-user", Email: "oauth@example.com", Status: model.UserStatusActive},
-		{ID: "member", Username: "member", Email: "member@example.com", Status: model.UserStatusActive, PasswordHash: hash},
-		{ID: "broken", Username: "broken", Email: "broken@example.com", Status: model.UserStatusActive, PasswordHash: hash},
+		{ID: "oauth-user", Username: "oauth-user", Email: "oauth@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive},
+		{ID: "unverified", Username: "unverified", Email: "unverified@example.com", Status: model.UserStatusActive, PasswordHash: hash},
+		{ID: "member", Username: "member", Email: "member@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive, PasswordHash: hash},
+		{ID: "broken", Username: "broken", Email: "broken@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive, PasswordHash: hash},
 	}
 	if err := db.Create(&users).Error; err != nil {
 		t.Fatal(err)
@@ -54,7 +56,7 @@ func TestPasswordResetRecordsSkipReasonsAndDeliveries(t *testing.T) {
 		}
 		return nil
 	})
-	for _, email := range []string{"missing@example.com", "oauth@example.com", "member@example.com", "member@example.com", "broken@example.com"} {
+	for _, email := range []string{"missing@example.com", "oauth@example.com", "unverified@example.com", "member@example.com", "member@example.com", "broken@example.com"} {
 		if err := svc.SendPasswordResetEmailCode(EmailCodeRequest{Email: email}); err != nil {
 			t.Fatalf("send %s: %v", email, err)
 		}
@@ -81,6 +83,7 @@ func TestPasswordResetRecordsSkipReasonsAndDeliveries(t *testing.T) {
 	}
 	expect("missing@example.com", "skipped:该邮箱未绑定任何账号", 0)
 	expect("oauth@example.com", "skipped:账号未设置密码", 0)
+	expect("unverified@example.com", "skipped:账号邮箱尚未验证", 0)
 	expect("member@example.com", "sent:", 0)
 	expect("member@example.com", "skipped:60 秒内已发送过", 1)
 	expect("broken@example.com", "failed:550 mailbox unavailable", 0)
@@ -92,9 +95,10 @@ func TestSendPasswordResetEmailCodeDoesNotHoldLockAcrossSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifiedAt := time.Now()
 	if err := db.Create([]model.User{
-		{ID: "u-slow", Username: "u-slow", Email: "slow@example.com", Status: model.UserStatusActive, PasswordHash: hash},
-		{ID: "u-fast", Username: "u-fast", Email: "fast@example.com", Status: model.UserStatusActive, PasswordHash: hash},
+		{ID: "u-slow", Username: "u-slow", Email: "slow@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive, PasswordHash: hash},
+		{ID: "u-fast", Username: "u-fast", Email: "fast@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive, PasswordHash: hash},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -57,6 +57,10 @@ func (s *Service) SendPasswordResetEmailCode(req EmailCodeRequest) error {
 		s.recordSkippedEmail(EmailPurposePasswordReset, user.ID, email, "账号已停用")
 		return nil
 	}
+	if user.EmailVerifiedAt == nil {
+		s.recordSkippedEmail(EmailPurposePasswordReset, user.ID, email, "账号邮箱尚未验证")
+		return nil
+	}
 	if strings.TrimSpace(user.PasswordHash) == "" {
 		s.recordSkippedEmail(EmailPurposePasswordReset, user.ID, email, "账号未设置密码（第三方登录或验证码注册），请用原方式登录后在账号设置中设置密码")
 		return nil
@@ -163,7 +167,7 @@ func (s *Service) ResetPassword(req PasswordResetRequest) error {
 		}
 		return err
 	}
-	if user.Status != model.UserStatusActive || strings.TrimSpace(user.PasswordHash) == "" {
+	if user.Status != model.UserStatusActive || user.EmailVerifiedAt == nil || strings.TrimSpace(user.PasswordHash) == "" {
 		return invalidPasswordResetCode()
 	}
 	record, err := s.repo.LatestEmailVerificationCode(email, passwordResetPurpose)

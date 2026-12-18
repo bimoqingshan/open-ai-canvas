@@ -20,6 +20,9 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Contex
 
 type DragPreview = { x: number; y: number; nodeIds: Set<string> } | null;
 
+const EMPTY_CONFIG_INPUTS_MAP = new Map<string, NodeGenerationInput[]>();
+const EMPTY_STORYBOARD_PIPELINE_MAP = new Map<string, CanvasStoryboardPipelineProgress>();
+
 type UseCanvasRenderModelOptions = {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
@@ -76,6 +79,7 @@ export function useCanvasRenderModel({
     dialogNodeId,
 }: UseCanvasRenderModelOptions) {
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const batchMotionCacheRef = useRef(new Map<string, { x: number; y: number; index: number }>());
     // These maps are consumed by both virtualization and node chrome. Building
     // them together keeps a metadata update from walking a 50k-node array six
     // separate times before React can paint the next frame.
@@ -119,6 +123,7 @@ export function useCanvasRenderModel({
             }
         }
 
+        const nextMotionCache = new Map<string, { x: number; y: number; index: number }>();
         for (const node of batchChildNodes) {
             const rootId = node.metadata?.batchRootId;
             if (!rootId) continue;
@@ -126,8 +131,15 @@ export function useCanvasRenderModel({
             const index = batchChildIndexByRootId.get(rootId)?.get(node.id) ?? 0;
             const stackX = root ? root.position.x + 34 + index * 14 : node.position.x;
             const stackY = root ? root.position.y + 14 + index * 8 : node.position.y;
-            batchMotionById.set(node.id, { x: stackX - node.position.x, y: stackY - node.position.y, index: Math.max(index, 0) });
+            const dx = stackX - node.position.x;
+            const dy = stackY - node.position.y;
+            const normalizedIndex = Math.max(index, 0);
+            const cached = batchMotionCacheRef.current.get(node.id);
+            const entry = cached && cached.x === dx && cached.y === dy && cached.index === normalizedIndex ? cached : { x: dx, y: dy, index: normalizedIndex };
+            nextMotionCache.set(node.id, entry);
+            batchMotionById.set(node.id, entry);
         }
+        batchMotionCacheRef.current = nextMotionCache;
 
         return { batchChildCountById, batchMotionById, canvasImageNodes, collapsedBatchChildIds, frameChildrenById, renderHiddenNodeIds };
     }, [collapsingBatchIds, nodeById, nodes]);
@@ -321,21 +333,24 @@ export function useCanvasRenderModel({
         };
     }, [displayConnections, connectionSpatialIndex, nodeSpatialIndex, nodeById, immediateRenderNodeIds, renderHiddenNodeIds]);
 
+    const semanticNodeById = useMemo(() => new Map(semanticNodes.map((node) => [node.id, node])), [semanticNodes]);
     const resourceInputResolver = useMemo(() => buildCanvasResourceInputResolver(semanticNodes, connections), [connections, semanticNodes]);
     const configInputsById = useMemo(() => {
-        const map = new Map<string, NodeGenerationInput[]>();
+        let map: Map<string, NodeGenerationInput[]> | null = null;
         for (const node of semanticNodes) {
             if (node.type === CanvasNodeType.Config) {
+                map ??= new Map();
                 map.set(node.id, buildNodeGenerationInputs(node.id, semanticNodes, connections, resourceInputResolver));
             }
         }
-        return map;
+        return map || EMPTY_CONFIG_INPUTS_MAP;
     }, [connections, resourceInputResolver, semanticNodes]);
     const storyboardPipelineByNodeId = useMemo(() => {
-        const map = new Map<string, CanvasStoryboardPipelineProgress>();
+        let map: Map<string, CanvasStoryboardPipelineProgress> | null = null;
         let incomingConnectionsByNodeId: Map<string, typeof connections> | undefined;
         for (const node of semanticNodes) {
             if (node.type === CanvasNodeType.Script) {
+                map ??= new Map();
                 if (!incomingConnectionsByNodeId) {
                     incomingConnectionsByNodeId = new Map();
                     for (const connection of connections) {
@@ -347,11 +362,15 @@ export function useCanvasRenderModel({
                 map.set(node.id, deriveStoryboardPipelineProgress(node, semanticNodes, connections, { nodeById, incomingConnectionsByNodeId }));
             }
         }
-        return map;
+        return map || EMPTY_STORYBOARD_PIPELINE_MAP;
     }, [connections, nodeById, semanticNodes]);
-    const activePrevisNode = useMemo(() => semanticNodes.find((node) => node.id === previsNodeId) || null, [previsNodeId, semanticNodes]);
+    const activePrevisNode = useMemo(() => (previsNodeId ? semanticNodeById.get(previsNodeId) || null : null), [previsNodeId, semanticNodeById]);
     const activeStylePresetId = useMemo(() => semanticNodes.find((node) => node.metadata?.workflowKind === "styleboard")?.metadata?.stylePresetId, [semanticNodes]);
-    const activeScriptNode = useMemo(() => semanticNodes.find((node) => node.id === scriptEditorNodeId && node.type === CanvasNodeType.Script) || null, [scriptEditorNodeId, semanticNodes]);
+    const activeScriptNode = useMemo(() => {
+        if (!scriptEditorNodeId) return null;
+        const candidate = semanticNodeById.get(scriptEditorNodeId);
+        return candidate && candidate.type === CanvasNodeType.Script ? candidate : null;
+    }, [scriptEditorNodeId, semanticNodeById]);
     const activePrevisScene = useMemo(() => previsScenes?.find((scene) => scene.id === activePrevisNode?.metadata?.previsSceneId) || null, [activePrevisNode?.metadata?.previsSceneId, previsScenes]);
     const resourceReferenceTargetNodes = useMemo(() => {
         const targetNodes = [...candidateNodes];

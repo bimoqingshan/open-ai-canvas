@@ -172,6 +172,8 @@ export default function AdminPaymentsPage() {
     const [detailResult, setDetailResult] = useState("all");
     const [detailLoading, setDetailLoading] = useState(false);
     const [detailReady, setDetailReady] = useState(false);
+    const mountedRef = useRef(true);
+    const baseRequestSeq = useRef(0);
     const detailRequest = useRef<AbortController | null>(null);
 
     const orderFilters: PaymentOrderFilters = {
@@ -188,13 +190,21 @@ export default function AdminPaymentsPage() {
         from: runDates?.[0]?.format("YYYY-MM-DD"),
         to: runDates?.[1]?.format("YYYY-MM-DD"),
     };
-    const ordersDirty = JSON.stringify(orderFilters) !== JSON.stringify(appliedOrders);
-    const runsDirty = JSON.stringify(runFilters) !== JSON.stringify(appliedRuns);
+    const ordersDirty =
+        orderFilters.timeField !== appliedOrders.timeField ||
+        orderFilters.status !== appliedOrders.status ||
+        orderFilters.keyword !== appliedOrders.keyword ||
+        orderFilters.providerId !== appliedOrders.providerId ||
+        orderFilters.from !== appliedOrders.from ||
+        orderFilters.to !== appliedOrders.to;
+    const runsDirty = runFilters.providerId !== appliedRuns.providerId || runFilters.status !== appliedRuns.status || runFilters.from !== appliedRuns.from || runFilters.to !== appliedRuns.to;
 
     const loadBase = async () => {
+        const requestSeq = ++baseRequestSeq.current;
         setLoading(true);
         try {
             const [providerResult, productResult, settingsResult] = await Promise.all([listAdminPaymentProviders(), listAdminTopupProducts(), getAdminPaymentSettings()]);
+            if (!mountedRef.current || requestSeq !== baseRequestSeq.current) return;
             setProviders(providerResult.providers);
             setProducts(productResult.products);
             setDefaultCurrency(settingsResult.settings.defaultCurrency);
@@ -202,9 +212,13 @@ export default function AdminPaymentsPage() {
             setRateDraft(settingsResult.settings.usdCnyRate || "");
             setBillProviderId((current) => current || providerResult.providers.find((item) => item.configured)?.id || providerResult.providers[0]?.id || "");
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "读取支付配置失败");
+            if (mountedRef.current && requestSeq === baseRequestSeq.current) {
+                message.error(error instanceof Error ? error.message : "读取支付配置失败");
+            }
         } finally {
-            setLoading(false);
+            if (mountedRef.current && requestSeq === baseRequestSeq.current) {
+                setLoading(false);
+            }
         }
     };
 
@@ -253,8 +267,10 @@ export default function AdminPaymentsPage() {
     };
 
     useEffect(() => {
+        mountedRef.current = true;
         void Promise.all([loadBase(), loadOrders(1, orderPageSize), loadRuns(1, runPageSize)]);
         return () => {
+            mountedRef.current = false;
             orderRequest.current?.abort();
             runRequest.current?.abort();
             detailRequest.current?.abort();

@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 140
+const CurrentSchemaVersion int64 = 141
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -599,6 +599,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 138, name: "payment_order_and_resource_provider_indexes", checksum: "sha256:payment-order-resource-provider-indexes-v138-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migratePaymentAndResourceIndexesConcurrent},
 	{version: 139, name: "cloud_agent_page_observation_expiry", checksum: "sha256:cloud-agent-page-observation-expiry-v139-20261218", apply: migrateV139CloudAgentPageObservationInTx},
 	{version: 140, name: "query_performance_indexes", checksum: "sha256:query-performance-indexes-v140-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV140IndexesConcurrent},
+	{version: 141, name: "query_performance_indexes_v2", checksum: "sha256:query-performance-indexes-v2-v141-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV141IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -692,6 +693,26 @@ func migrateV140IndexesConcurrent(db *gorm.DB) error {
 	}
 	if hasAllColumns(db, &model.UserSkillState{}, "skill_id", "added") {
 		specs = append(specs, concurrentIndexSpec{&model.UserSkillState{}, "idx_user_skill_states_skill_added", "ON user_skill_states (skill_id, added)"})
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, specs)
+}
+
+func migrateV141IndexesConcurrent(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.ApiCallLog{}, "request_kind", "channel_id", "model", "status", "created_at", "user_id") {
+		specs = append(specs, concurrentIndexSpec{&model.ApiCallLog{}, "idx_api_call_logs_availability", "ON api_call_logs (request_kind, channel_id, model, status, created_at) WHERE user_id <> '' AND model <> ''"})
+	}
+	if hasAllColumns(db, &model.Task{}, "user_id", "type", "created_at", "workbench_kind") {
+		specs = append(specs, concurrentIndexSpec{&model.Task{}, "idx_tasks_user_workbench_type_created_partial", "ON tasks (user_id, type, created_at DESC) WHERE workbench_kind = '' OR workbench_kind IS NULL"})
+	}
+	if hasAllColumns(db, &model.WorkflowStepTask{}, "task_id") {
+		specs = append(specs, concurrentIndexSpec{&model.WorkflowStepTask{}, "idx_workflow_step_tasks_task_id", "ON workflow_step_tasks (task_id)"})
+	}
+	if hasAllColumns(db, &model.PaymentOrder{}, "user_id", "product_kind", "status", "membership_ends_at") {
+		specs = append(specs, concurrentIndexSpec{&model.PaymentOrder{}, "idx_payment_orders_user_kind_status_ends", "ON payment_orders (user_id, product_kind, status, membership_ends_at)"})
 	}
 	if len(specs) == 0 {
 		return nil

@@ -191,9 +191,15 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 	if bridge.Model == nil || bridge.Tool == nil || bridge.Event == nil {
 		return nil, errors.New("agent bridge handlers are incomplete")
 	}
-	advertiseHost = strings.TrimSpace(advertiseHost)
-	if advertiseHost == "" || strings.ContainsAny(advertiseHost, `:/\\ `) {
-		return nil, errors.New("agent bridge host must be a hostname or IP without a scheme or port")
+	trimmedHost := strings.TrimSpace(advertiseHost)
+	unbracketed := strings.TrimPrefix(strings.TrimSuffix(trimmedHost, "]"), "[")
+	if ip := net.ParseIP(unbracketed); ip != nil {
+		advertiseHost = ip.String()
+	} else {
+		advertiseHost = trimmedHost
+		if advertiseHost == "" || strings.ContainsAny(advertiseHost, `:/\ `) {
+			return nil, errors.New("agent bridge host must be a hostname or IP without a scheme or port")
+		}
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -238,7 +244,7 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 	}()
 	var closeOnce sync.Once
 	return &BridgeServer{
-		URL:   fmt.Sprintf("http://%s:%d", advertiseHost, tcpAddr.Port),
+		URL:   "http://" + net.JoinHostPort(advertiseHost, strconv.Itoa(tcpAddr.Port)),
 		Token: token,
 		Close: func() {
 			closeOnce.Do(func() {

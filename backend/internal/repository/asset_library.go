@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,22 +39,42 @@ func (r *Repository) UserAssetsPage(userID string, page int, pageSize int, filte
 }
 
 func (r *Repository) UserAssetFacets(userID string, status string) ([]UserAssetFacetRow, []UserAssetFacetRow, []UserAssetFacetRow, error) {
-	base := func() *gorm.DB {
-		return userAssetFilteredQuery(r.db.Model(&model.Asset{}).Where("user_id = ?", userID), UserAssetPageFilter{Status: status}, false)
+	type combinedFacetRow struct {
+		Kind     string
+		Category string
+		FolderID string
+		Count    int64
 	}
-	var kindRows []UserAssetFacetRow
-	if err := base().Select("kind AS key, COUNT(*) AS count").Group("kind").Scan(&kindRows).Error; err != nil {
+	var rows []combinedFacetRow
+	if err := userAssetFilteredQuery(r.db.Model(&model.Asset{}).Where("user_id = ?", userID), UserAssetPageFilter{Status: status}, false).
+		Select("kind, category, folder_id, COUNT(*) AS count").
+		Group("kind, category, folder_id").
+		Scan(&rows).Error; err != nil {
 		return nil, nil, nil, err
 	}
-	var categoryRows []UserAssetFacetRow
-	if err := base().Select("category AS key, COUNT(*) AS count").Group("category").Scan(&categoryRows).Error; err != nil {
-		return nil, nil, nil, err
+	kindCounts := map[string]int64{}
+	categoryCounts := map[string]int64{}
+	folderCounts := map[string]int64{}
+	for _, row := range rows {
+		kindCounts[row.Kind] += row.Count
+		categoryCounts[row.Category] += row.Count
+		folderCounts[row.FolderID] += row.Count
 	}
-	var folderRows []UserAssetFacetRow
-	if err := base().Select("folder_id AS key, COUNT(*) AS count").Group("folder_id").Scan(&folderRows).Error; err != nil {
-		return nil, nil, nil, err
+	return mapToFacetRows(kindCounts), mapToFacetRows(categoryCounts), mapToFacetRows(folderCounts), nil
+}
+
+func mapToFacetRows(counts map[string]int64) []UserAssetFacetRow {
+	if len(counts) == 0 {
+		return nil
 	}
-	return kindRows, categoryRows, folderRows, nil
+	rows := make([]UserAssetFacetRow, 0, len(counts))
+	for key, count := range counts {
+		rows = append(rows, UserAssetFacetRow{Key: key, Count: count})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].Key < rows[j].Key
+	})
+	return rows
 }
 
 func userAssetFilteredQuery(query *gorm.DB, filter UserAssetPageFilter, includeSearch bool) *gorm.DB {
@@ -186,14 +207,30 @@ func moveUserAssetsToFolder(tx *gorm.DB, userID string, assetIDs []string, folde
 		return gorm.ErrRecordNotFound
 	}
 	now := time.Now().UTC()
-	for index := range assets {
-		payloadJSON, err := assetPayloadWithFolder(assets[index].PayloadJSON, folderID, now)
-		if err != nil {
-			return err
+	const updateBatchSize = 100
+	for start := 0; start < len(assets); start += updateBatchSize {
+		end := start + updateBatchSize
+		if end > len(assets) {
+			end = len(assets)
 		}
-		if err := tx.Model(&model.Asset{}).Where("id = ? AND user_id = ?", assets[index].ID, userID).Updates(map[string]any{
-			"folder_id": folderID, "payload_json": payloadJSON, "updated_at": now,
-		}).Error; err != nil {
+		batch := assets[start:end]
+		var sqlBuilder strings.Builder
+		args := make([]any, 0, 2+len(batch)*3+1)
+		sqlBuilder.WriteString("UPDATE assets SET folder_id = ?, updated_at = ?, payload_json = CASE id")
+		args = append(args, folderID, now)
+		batchIDs := make([]string, 0, len(batch))
+		for index := range batch {
+			payloadJSON, err := assetPayloadWithFolder(batch[index].PayloadJSON, folderID, now)
+			if err != nil {
+				return err
+			}
+			sqlBuilder.WriteString(" WHEN ? THEN ?")
+			args = append(args, batch[index].ID, payloadJSON)
+			batchIDs = append(batchIDs, batch[index].ID)
+		}
+		sqlBuilder.WriteString(" ELSE payload_json END WHERE user_id = ? AND id IN ?")
+		args = append(args, userID, batchIDs)
+		if err := tx.Exec(sqlBuilder.String(), args...).Error; err != nil {
 			return err
 		}
 	}

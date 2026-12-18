@@ -169,14 +169,84 @@ func (s *Service) PrepareSharedCanvasResourceDelivery(token string, resourceID s
 	return s.host.PrepareResourceDelivery(userID, resource, options, rangeHeader)
 }
 
+const (
+	shareResourceCacheTTL        = 30 * time.Second
+	shareResourceCacheMaxEntries = 256
+)
+
+func (s *Service) cachedShareAllowedResources(tokenHash string, projectID string, revision int64) (map[string]bool, bool) {
+	now := time.Now()
+	s.shareCacheMu.Lock()
+	defer s.shareCacheMu.Unlock()
+	if s.shareCache == nil {
+		return nil, false
+	}
+	key := shareResourceCacheKey{tokenHash: tokenHash, projectID: projectID, revision: revision}
+	entry, ok := s.shareCache[key]
+	if !ok {
+		return nil, false
+	}
+	if now.After(entry.expiresAt) {
+		delete(s.shareCache, key)
+		return nil, false
+	}
+	return entry.allowedResources, true
+}
+
+func (s *Service) storeShareAllowedResources(tokenHash string, projectID string, revision int64, allowed map[string]bool) {
+	now := time.Now()
+	s.shareCacheMu.Lock()
+	defer s.shareCacheMu.Unlock()
+	if s.shareCache == nil {
+		s.shareCache = make(map[shareResourceCacheKey]shareResourceCacheEntry)
+	}
+	for k, v := range s.shareCache {
+		if now.After(v.expiresAt) || (k.tokenHash == tokenHash && k.projectID == projectID && k.revision != revision) {
+			delete(s.shareCache, k)
+		}
+	}
+	if len(s.shareCache) >= shareResourceCacheMaxEntries {
+		for k := range s.shareCache {
+			delete(s.shareCache, k)
+			if len(s.shareCache) < shareResourceCacheMaxEntries {
+				break
+			}
+		}
+	}
+	s.shareCache[shareResourceCacheKey{tokenHash: tokenHash, projectID: projectID, revision: revision}] = shareResourceCacheEntry{
+		allowedResources: allowed,
+		expiresAt:        now.Add(shareResourceCacheTTL),
+	}
+}
+
 func (s *Service) sharedCanvasResource(token string, resourceID string) (string, *model.Resource, *model.CanvasShare, error) {
-	share, project, err := s.sharedCanvasProject(token)
+	token = strings.TrimSpace(token)
+	if len(token) < 32 || len(token) > 128 {
+		return "", nil, nil, gorm.ErrRecordNotFound
+	}
+	tokenHash := canvasShareTokenHash(token)
+	share, err := s.repo.CanvasShareByTokenHash(tokenHash)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	_, allowedResources, err := publicCanvasProject(project, token)
+	if share.ExpiresAt != nil && !share.ExpiresAt.After(time.Now()) {
+		return "", nil, nil, gorm.ErrRecordNotFound
+	}
+	meta, err := s.repo.CanvasProjectMetadataForUser(share.UserID, share.ProjectID)
 	if err != nil {
 		return "", nil, nil, err
+	}
+	allowedResources, hit := s.cachedShareAllowedResources(tokenHash, meta.ID, meta.Revision)
+	if !hit {
+		project, err := s.repo.CanvasProjectForUser(share.UserID, share.ProjectID)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		_, allowedResources, err = publicCanvasProject(project, token)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		s.storeShareAllowedResources(tokenHash, project.ID, project.Revision, allowedResources)
 	}
 	if !allowedResources[resourceID] {
 		return "", nil, nil, gorm.ErrRecordNotFound
@@ -190,7 +260,7 @@ func (s *Service) sharedCanvasResource(token string, resourceID string) (string,
 			return "", nil, nil, checkErr
 		}
 		if !allowed {
-			allowed, checkErr = s.repo.RetainedCanvasOfficialResource(share.UserID, project.ID, resourceID)
+			allowed, checkErr = s.repo.RetainedCanvasOfficialResource(share.UserID, meta.ID, resourceID)
 			if checkErr != nil {
 				return "", nil, nil, checkErr
 			}

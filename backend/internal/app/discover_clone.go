@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"yingce/backend/internal/assets"
@@ -67,16 +71,12 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 	}
 
 	resourceIDs := model.DecodeDiscoverStringSlice(discover.SnapshotResourceIDsJSON)
-	srcResources := make([]model.Resource, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		resource, resourceErr := s.discoverSnapshotResource(discover, resourceID)
-		if resourceErr != nil {
-			if errors.Is(resourceErr, gorm.ErrRecordNotFound) {
-				return DiscoverCloneStatus{}, NotFound("模板中的部分媒体资源不存在或无权访问")
-			}
-			return DiscoverCloneStatus{}, resourceErr
+	srcResources, srcErr := s.discoverSnapshotResourcesBatch(discover, resourceIDs)
+	if srcErr != nil {
+		if errors.Is(srcErr, gorm.ErrRecordNotFound) {
+			return DiscoverCloneStatus{}, NotFound("模板中的部分媒体资源不存在或无权访问")
 		}
-		srcResources = append(srcResources, *resource)
+		return DiscoverCloneStatus{}, srcErr
 	}
 	srcByID := make(map[string]model.Resource, len(srcResources))
 	var totalBytes int64
@@ -95,25 +95,47 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 		}
 	}
 
-	// 方案 A 存储容量预检：若复制全部素材会超出目标用户有效配额，立即阻断。
+	// 方案 A 存储容量预检与内存预留：串行持有存储锁并预占待复制体积，避免并发复刻超配额。
+	var reservedPending int64
+	var releasePendingOnce sync.Once
+	releaseReservedPending := func() {
+		releasePendingOnce.Do(func() {
+			if reservedPending > 0 {
+				s.decreasePendingStorage(userID, reservedPending)
+				reservedPending = 0
+			}
+		})
+	}
 	if totalBytes > 0 {
 		policy, policyErr := s.RuntimePolicy()
 		if policyErr != nil {
 			return DiscoverCloneStatus{}, policyErr
 		}
+		unlockStorage := s.lockUserStorage(userID)
 		storedLimit, limitErr := s.storedFileLimit(userID, policy)
 		if limitErr != nil {
+			unlockStorage()
 			return DiscoverCloneStatus{}, limitErr
 		}
 		usedBytes, usageErr := s.repo.UserStoredFileBytes(userID)
 		if usageErr != nil {
+			unlockStorage()
 			return DiscoverCloneStatus{}, usageErr
 		}
-		if usedBytes+totalBytes >= storedLimit {
+		reservedBytes, resErr := s.repo.UserPendingUploadReservationBytes(userID)
+		if resErr != nil {
+			unlockStorage()
+			return DiscoverCloneStatus{}, resErr
+		}
+		if usedBytes+reservedBytes+s.pendingStorageBytes(userID)+totalBytes >= storedLimit {
+			unlockStorage()
 			return DiscoverCloneStatus{}, StorageCapacityExceeded(
 				fmt.Sprintf("账号资源容量不足（本次复刻需 %s），请清理素材或购买存储空间", formatBytesReadable(totalBytes)),
 			)
 		}
+		s.addPendingStorage(userID, totalBytes)
+		reservedPending = totalBytes
+		unlockStorage()
 	}
 
 	now := time.Now().UTC()
@@ -128,6 +150,7 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 		UpdatedAt:  now,
 	}
 	if err := s.repo.CreateDiscoverCanvasClone(clone); err != nil {
+		releaseReservedPending()
 		return DiscoverCloneStatus{}, err
 	}
 
@@ -135,14 +158,14 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 	runInline := len(orderedResources) <= 3 && totalBytes <= 5*1024*1024
 	if !runInline {
 		started := s.runWorkerTask(func() {
-			_ = s.executeDiscoverCanvasClone(userID, discover, clone, orderedResources)
+			_ = s.executeDiscoverCanvasClone(userID, discover, clone, orderedResources, reservedPending)
 		})
 		if started {
 			return discoverCloneStatusFromModel(clone), nil
 		}
 	}
 
-	if err := s.executeDiscoverCanvasClone(userID, discover, clone, orderedResources); err != nil {
+	if err := s.executeDiscoverCanvasClone(userID, discover, clone, orderedResources, reservedPending); err != nil {
 		return DiscoverCloneStatus{}, err
 	}
 	latest, err := s.repo.DiscoverCanvasCloneForUser(userID, clone.ID)
@@ -171,9 +194,14 @@ func (s *Service) executeDiscoverCanvasClone(
 	discover *model.DiscoverCanvas,
 	clone *model.DiscoverCanvasClone,
 	srcResources []model.Resource,
+	reservedPending int64,
 ) (cloneErr error) {
 	createdResources := make([]*model.Resource, 0, len(srcResources))
 	defer func() {
+		if reservedPending > 0 {
+			s.decreasePendingStorage(userID, reservedPending)
+			reservedPending = 0
+		}
 		if cloneErr != nil {
 			s.cleanupCopiedDiscoverResources(userID, createdResources)
 			_ = s.repo.UpdateDiscoverCanvasCloneFields(clone.ID, map[string]any{
@@ -200,27 +228,13 @@ func (s *Service) executeDiscoverCanvasClone(
 			"updated_at": time.Now().UTC(),
 		})
 
-		stream, openErr := s.openResourceRange(src.UserID, &src, "")
-		if openErr != nil {
-			return fmt.Errorf("读取模板素材失败：%w", openErr)
+		copied, copyErr := s.copyDiscoverResource(userID, src)
+		if copyErr != nil {
+			return copyErr
 		}
-		fileName := discoverCopiedFileName(src)
-		copied, _, storeErr := s.storeResource(
-			userID,
-			src.Kind,
-			fileName,
-			src.MimeType,
-			src.Size,
-			src.Width,
-			src.Height,
-			src.DurationMs,
-			stream.Body,
-			nil,
-			false,
-		)
-		_ = stream.Body.Close()
-		if storeErr != nil {
-			return storeErr
+		if release := min(src.Size, reservedPending); release > 0 {
+			s.decreasePendingStorage(userID, release)
+			reservedPending -= release
 		}
 		createdResources = append(createdResources, copied)
 		resourceMap[src.ID] = copied
@@ -334,6 +348,102 @@ func (s *Service) executeDiscoverCanvasClone(
 	s.storageUsageCache.invalidate(userID)
 	s.recordActivity(userID, "asset", len(assetsToCreate))
 	return nil
+}
+
+func (s *Service) discoverSnapshotResourcesBatch(row *model.DiscoverCanvas, resourceIDs []string) ([]model.Resource, error) {
+	if len(resourceIDs) == 0 {
+		return nil, nil
+	}
+	byID, err := s.repo.ResolvedResourcesByIDs(resourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	resources := make([]model.Resource, 0, len(resourceIDs))
+	seen := make(map[string]bool, len(resourceIDs))
+	for _, resourceID := range resourceIDs {
+		if seen[resourceID] {
+			continue
+		}
+		seen[resourceID] = true
+		resource := byID[resourceID]
+		if resource == nil {
+			return nil, gorm.ErrRecordNotFound
+		}
+		if resource.UserID == row.SourceUserID {
+			resources = append(resources, *resource)
+			continue
+		}
+		verified, verifyErr := s.discoverSnapshotResource(row, resourceID)
+		if verifyErr != nil {
+			return nil, verifyErr
+		}
+		resources = append(resources, *verified)
+	}
+	return resources, nil
+}
+
+const discoverS3CopyMaxBytes int64 = 5 << 30
+
+func (s *Service) copyDiscoverResource(userID string, src model.Resource) (*model.Resource, error) {
+	fileName := discoverCopiedFileName(src)
+	copied, _, err := s.storeResourceWithWriter(
+		userID,
+		src.Kind,
+		fileName,
+		src.MimeType,
+		src.Size,
+		src.Width,
+		src.Height,
+		src.DurationMs,
+		nil,
+		nil,
+		false,
+		func(target *model.Resource, name string, _ io.Reader) (string, error) {
+			if src.Provider != "local" && target.Provider != "local" && src.Size >= 0 && src.Size <= discoverS3CopyMaxBytes {
+				if srcSetting, srcErr := s.ossSettingForResource(src.UserID, &src); srcErr == nil {
+					if dstSetting, dstErr := s.ossSettingForResource(target.UserID, target); dstErr == nil {
+						srcNorm := normalizeOSSSetting(srcSetting)
+						dstNorm := normalizeOSSSetting(dstSetting)
+						if (dstNorm.Provider == "s3" || dstNorm.Provider == "volcengine-tos") &&
+							strings.EqualFold(srcNorm.Provider, dstNorm.Provider) &&
+							strings.EqualFold(strings.TrimRight(srcNorm.Endpoint, "/"), strings.TrimRight(dstNorm.Endpoint, "/")) &&
+							srcNorm.Bucket != "" && srcNorm.Bucket == dstNorm.Bucket &&
+							srcNorm.AccessKeyID != "" && srcNorm.AccessKeyID == dstNorm.AccessKeyID {
+							if etag, copyErr := copyS3ObjectContext(context.Background(), s.storageSettingWithRuntimePolicy(dstNorm), srcNorm.Bucket, src.ObjectKey, target.ObjectKey); copyErr == nil {
+								return etag, nil
+							}
+						}
+					}
+				}
+			}
+			stream, openErr := s.openResourceRange(src.UserID, &src, "")
+			if openErr != nil {
+				return "", fmt.Errorf("读取模板素材失败：%w", openErr)
+			}
+			defer stream.Body.Close()
+
+			var reader io.Reader = stream.Body
+			if _, seekable := stream.Body.(io.ReaderAt); !seekable && src.Size >= (6<<20) {
+				tmp, tmpErr := os.CreateTemp(s.mediaStagingDir(), "discover-clone-*")
+				if tmpErr == nil {
+					tmpPath := tmp.Name()
+					defer func() {
+						_ = tmp.Close()
+						_ = os.Remove(tmpPath)
+					}()
+					if _, copyErr := io.Copy(tmp, stream.Body); copyErr != nil {
+						return "", fmt.Errorf("缓存模板大文件失败：%w", copyErr)
+					}
+					if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr != nil {
+						return "", seekErr
+					}
+					reader = tmp
+				}
+			}
+			return s.storeResourceObject(target, name, reader)
+		},
+	)
+	return copied, err
 }
 
 func (s *Service) cleanupCopiedDiscoverResources(userID string, resources []*model.Resource) {

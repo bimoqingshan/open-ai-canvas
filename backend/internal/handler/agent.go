@@ -447,6 +447,10 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"accepted": true})
 	})
 	r.GET("/agent/runs/:id/events", func(c *gin.Context) {
+		if svc != nil && svc.IsDraining() {
+			fail(c, http.StatusServiceUnavailable, errors.New("服务正在重启，请稍后重试"))
+			return
+		}
 		user, err := currentUser(c, svc)
 		if err != nil {
 			failService(c, err)
@@ -479,16 +483,27 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		revision := run.Revision
 		lastWrite := time.Now()
 		lastAuthCheck := time.Now()
+		var drainCh <-chan struct{}
+		if svc != nil {
+			drainCh = svc.DrainSignal()
+		}
 		for {
+			if c.Request.Context().Err() != nil || (svc != nil && svc.IsDraining()) {
+				return
+			}
+			if time.Since(lastAuthCheck) >= 60*time.Second {
+				refreshedUser, authErr := currentUser(c, svc)
+				if authErr != nil || refreshedUser == nil || refreshedUser.ID != user.ID {
+					return
+				}
+				lastAuthCheck = time.Now()
+			}
 			if err != nil {
 				c.SSEvent("error", gin.H{"message": "Agent 状态读取失败"})
 				c.Writer.Flush()
 				return
 			}
 			if run != nil {
-				if c.Request.Context().Err() != nil {
-					return
-				}
 				for _, event := range run.Events {
 					if int64(event.Seq) > after {
 						if writeErr := writeAgentSSE(c, "agent_event", int64(event.Seq), event); writeErr != nil {
@@ -522,12 +537,6 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				}
 			}
-			if time.Since(lastAuthCheck) >= 60*time.Second {
-				if _, authErr := currentUser(c, svc); authErr != nil {
-					return
-				}
-				lastAuthCheck = time.Now()
-			}
 			if time.Since(lastWrite) >= 15*time.Second {
 				if _, writeErr := fmt.Fprint(c.Writer, ": heartbeat\n\n"); writeErr != nil {
 					return
@@ -535,13 +544,10 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				c.Writer.Flush()
 				lastWrite = time.Now()
 			}
-			if svc.IsDraining() {
-				return
-			}
 			select {
 			case <-c.Request.Context().Done():
 				return
-			case <-svc.DrainSignal():
+			case <-drainCh:
 				return
 			case <-ticker.C:
 				run, err = svc.CloudAgentRunIfChanged(user.ID, c.Param("id"), revision, options)

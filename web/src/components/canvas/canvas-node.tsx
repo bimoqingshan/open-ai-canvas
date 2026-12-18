@@ -78,6 +78,7 @@ type CanvasNodeProps = {
     onPickReference?: (nodeId: string) => void;
     mentionReferences?: CanvasResourceReference[];
     renderNodeContent?: (node: CanvasNodeData) => ReactNode;
+    customContentToken?: unknown;
     drawingProjectId?: string;
     batchCount?: number;
     batchPreviewNodes?: CanvasNodeData[];
@@ -550,6 +551,7 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.mentionReferences === next.mentionReferences &&
         // 页面级 renderNodeContent 随任意业务状态重建；图片/视频/文本节点不调用它，比较它会让整屏节点陪跑重渲染。
         (previous.renderNodeContent === next.renderNodeContent || !canvasNodeUsesCustomContent(next.data)) &&
+        previous.customContentToken === next.customContentToken &&
         previous.drawingProjectId === next.drawingProjectId &&
         previous.batchCount === next.batchCount &&
         previous.batchPreviewNodes === next.batchPreviewNodes &&

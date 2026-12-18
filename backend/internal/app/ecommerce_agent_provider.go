@@ -196,6 +196,10 @@ func ecommerceVisionImageLimit(cfg ecommerceProviderConfig) int64 {
 }
 
 func ecommerceRequest(ctx context.Context, endpoint, key string, timeout time.Duration, body []byte, contentType string, attempts int) ([]byte, int, error) {
+	return ecommerceRequestWithProtocol(ctx, endpoint, key, timeout, body, contentType, attempts, false)
+}
+
+func ecommerceRequestWithProtocol(ctx context.Context, endpoint, key string, timeout time.Duration, body []byte, contentType string, attempts int, isAnthropic bool) ([]byte, int, error) {
 	var last error
 	for attempt := 0; attempt < attempts; attempt++ {
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -205,7 +209,12 @@ func ecommerceRequest(ctx context.Context, endpoint, key string, timeout time.Du
 			return nil, 0, err
 		}
 		req.Header.Set("Content-Type", contentType)
-		req.Header.Set("Authorization", "Bearer "+key)
+		if isAnthropic {
+			req.Header.Set("x-api-key", key)
+			req.Header.Set("anthropic-version", "2023-06-01")
+		} else {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 		resp, err := outbound.OutboundHTTPClient(timeout).Do(req)
 		if err == nil {
 			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -286,24 +295,33 @@ func (s *Service) ecommerceChatJSON(ctx context.Context, cfg ecommerceProviderCo
 		content = parts
 	}
 	payload := map[string]any{"model": cfg.TextModel, "messages": []any{map[string]any{"role": "user", "content": content}}}
-	if !isAnthropic && system != "" {
-		payload["messages"] = []any{map[string]any{"role": "system", "content": system}, map[string]any{"role": "user", "content": content}}
-	}
-	if isAnthropic && system != "" {
-		payload["system"] = system
-	}
-	switch out.(type) {
-	case *[]ecommerceagent.Page, *[]ecommerceagent.Recommendation:
-	default:
-		payload["response_format"] = map[string]string{"type": "json_object"}
+	if isAnthropic {
+		payload["max_tokens"] = 4096
+		if system != "" {
+			payload["system"] = system
+		}
+	} else {
+		if system != "" {
+			payload["messages"] = []any{map[string]any{"role": "system", "content": system}, map[string]any{"role": "user", "content": content}}
+		}
+		switch out.(type) {
+		case *[]ecommerceagent.Page, *[]ecommerceagent.Recommendation:
+		default:
+			payload["response_format"] = map[string]string{"type": "json_object"}
+		}
 	}
 	body, _ := json.Marshal(payload)
 	start := time.Now()
-	endpoint := cfg.TextBaseURL + "/chat/completions"
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.TextBaseURL), "/")
+	endpoint := baseURL + "/chat/completions"
 	if isAnthropic {
-		endpoint = cfg.TextBaseURL + "/v1/messages"
+		if strings.HasSuffix(baseURL, "/v1") {
+			endpoint = baseURL + "/messages"
+		} else {
+			endpoint = baseURL + "/v1/messages"
+		}
 	}
-	data, _, err := ecommerceRequest(ctx, endpoint, cfg.TextKey, cfg.TextTimeout, body, "application/json", 3)
+	data, _, err := ecommerceRequestWithProtocol(ctx, endpoint, cfg.TextKey, cfg.TextTimeout, body, "application/json", 3, isAnthropic)
 	if err != nil {
 		slog.Warn("ecommerce agent text failed", "taskId", taskID, "model", cfg.TextModel, "latencyMs", time.Since(start).Milliseconds(), "error", err)
 		return err

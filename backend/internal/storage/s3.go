@@ -204,6 +204,37 @@ func PutS3Object(setting Settings, objectKey string, mimeType string, size int64
 	return putS3Object(context.Background(), setting, objectKey, mimeType, size, body)
 }
 
+func CopyS3ObjectContext(ctx context.Context, setting Settings, sourceBucket, sourceKey, targetKey string) (string, error) {
+	setting = NormalizeSettings(setting)
+	if !usesS3Protocol(setting.Provider) {
+		return "", fmt.Errorf("存储服务 %s 不支持 S3 CopyObject", setting.Provider)
+	}
+	sourceBucket = strings.TrimSpace(sourceBucket)
+	targetBucket := strings.TrimSpace(setting.Bucket)
+	sourceKey = strings.TrimLeft(strings.TrimSpace(sourceKey), "/")
+	targetKey = strings.TrimLeft(strings.TrimSpace(targetKey), "/")
+	if sourceBucket == "" || targetBucket == "" || sourceKey == "" || targetKey == "" {
+		return "", fmt.Errorf("%s 复制参数不完整", s3ServiceName(setting))
+	}
+	client, err := NewS3Client(setting, transferTimeout(setting))
+	if err != nil {
+		return "", err
+	}
+	copySource := sourceBucket + "/" + EscapeObjectKey(sourceKey)
+	output, err := client.CopyObjectWithContext(ctx, &awss3.CopyObjectInput{
+		Bucket:     aws.String(targetBucket),
+		CopySource: aws.String(copySource),
+		Key:        aws.String(targetKey),
+	})
+	if err != nil {
+		return "", fmt.Errorf("%s 对象复制失败：%w", s3ServiceName(setting), err)
+	}
+	if output != nil && output.CopyObjectResult != nil {
+		return strings.Trim(aws.StringValue(output.CopyObjectResult.ETag), `"`), nil
+	}
+	return "", nil
+}
+
 func putS3Object(ctx context.Context, setting Settings, objectKey string, mimeType string, size int64, body io.Reader) (string, error) {
 	setting = NormalizeSettings(setting)
 	client, err := NewS3Client(setting, transferTimeout(setting))

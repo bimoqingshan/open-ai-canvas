@@ -7,9 +7,7 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -226,15 +224,6 @@ func (s *Service) uploadAgentAvatarBundle(actor *model.User, header *multipart.F
 		return nil, err
 	}
 	return &AgentAvatarBundleImport{ResourceID: resource.ID, Manifest: manifest}, nil
-}
-
-func (s *Service) agentAvatarBundleAvailable(id string) bool {
-	resource, err := s.repo.Resource(id)
-	if err != nil || resource.Kind != agentAvatarBundleResourceKind || resource.Provider != "local" || resource.Status != model.ResourceStatusReady {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(s.dataDir, "resources", filepath.FromSlash(resource.ObjectKey)))
-	return err == nil && !info.IsDir()
 }
 
 func (s *Service) validateAgentAvatarBundleResourceMetadata(actor *model.User, id, currentID string) (*model.Resource, error) {

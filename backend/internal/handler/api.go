@@ -97,9 +97,8 @@ func RegisterOpenAPIRoutes(api *gin.RouterGroup) {
 const defaultJSONBodyLimit = 2 << 20
 const defaultAdminJSONBodyLimit = 16 << 20
 
-// DefaultRequestBodyLimitMiddleware caps JSON/empty-content-type request bodies
-// on standard endpoints unless the route uses multipart uploads or explicitly
-// configures a larger payload cap.
+// DefaultRequestBodyLimitMiddleware caps request bodies on standard endpoints
+// unless the route itself enforces a larger/upload payload cap.
 func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
 	if defaultLimit <= 0 {
 		defaultLimit = defaultJSONBodyLimit
@@ -107,15 +106,17 @@ func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		switch c.Request.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			route := strings.TrimPrefix(c.FullPath(), "/api")
+			fullPath := c.FullPath()
+			if fullPath == "" {
+				c.Next()
+				return
+			}
+			route := strings.TrimPrefix(fullPath, "/api")
 			if strings.HasPrefix(route, "/admin/") || isLargeBodyHandlerRoute(route) {
 				c.Next()
 				return
 			}
-			ct := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
-			if !strings.HasPrefix(ct, "multipart/form-data") && !strings.HasPrefix(ct, "application/octet-stream") {
-				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultLimit)
-			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultLimit)
 		}
 		c.Next()
 	}
@@ -138,6 +139,11 @@ func isLargeBodyHandlerRoute(route string) bool {
 		"/appearance",
 		"/skills",
 		"/style-profiles",
+		"/auth/profile/avatar",
+		"/feedbacks/attachments",
+		"/linghua/cli/assets/upload",
+		"/diagnostics",
+		"/linghua/mcp",
 	} {
 		if strings.HasPrefix(route, prefix) {
 			return true
@@ -146,10 +152,25 @@ func isLargeBodyHandlerRoute(route string) bool {
 	return false
 }
 
+func isAdminUploadRoute(route string) bool {
+	switch route {
+	case "/admin/ecommerce/skills/install",
+		"/admin/settings/appearance/assets/:slot",
+		"/admin/settings/appearance/live2d",
+		"/admin/settings/appearance/avatar-bundles",
+		"/admin/announcement-images",
+		"/admin/pose-library/import",
+		"/admin/pose-library/items":
+		return true
+	default:
+		return false
+	}
+}
+
 // AdminRouteGuard enforces administrator authentication before any /admin/* handler
 // decodes a request body (except the unauthenticated LibTV OAuth callback), and
-// applies a default 16 MiB cap to JSON/empty-content-type admin requests so an
-// ordinary user cannot OOM the server via large JSON bodies.
+// applies a default 16 MiB cap to non-upload admin requests so an ordinary user
+// or spoofed Content-Type cannot bypass body limits via large JSON bodies.
 func AdminRouteGuard(svc *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		route := strings.TrimPrefix(c.FullPath(), "/api")
@@ -170,8 +191,7 @@ func AdminRouteGuard(svc *service.Service) gin.HandlerFunc {
 		}
 		switch c.Request.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			ct := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
-			if !strings.HasPrefix(ct, "multipart/form-data") && !strings.HasPrefix(ct, "application/octet-stream") {
+			if !isAdminUploadRoute(route) {
 				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultAdminJSONBodyLimit)
 			}
 		}

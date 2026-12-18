@@ -141,10 +141,26 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 		return
 	}
 	if mediaType == "text/event-stream" {
+		if svc != nil && svc.IsDraining() {
+			fail(c, http.StatusServiceUnavailable, errors.New("服务正在重启，请稍后重试"))
+			return
+		}
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(resp.StatusCode)
 		c.Writer.WriteHeaderNow()
+		if svc != nil {
+			done := make(chan struct{})
+			drainCh := svc.DrainSignal()
+			go func() {
+				select {
+				case <-done:
+				case <-drainCh:
+					_ = resp.Body.Close()
+				}
+			}()
+			defer close(done)
+		}
 		copyCustomRelayStream(c, resp.Body, apiKey, responseLimit)
 		return
 	}

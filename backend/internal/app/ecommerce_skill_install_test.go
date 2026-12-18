@@ -3,15 +3,24 @@ package app
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
+	"yingce/backend/internal/repository"
+
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 type ecommerceSparseZipWriter struct{ file *os.File }
@@ -212,5 +221,63 @@ func TestEcommerceSkillArchiveReferencesAndPathLimits(t *testing.T) {
 	}
 	if EcommerceSkillMaxBytes <= 500<<20 {
 		t.Fatal("ecommerce upload still limited to 500MB")
+	}
+}
+
+func TestEcommerceSkillSyncCycleRespectsDistributedLease(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.SystemSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	staleCheckedAt := time.Now().UTC().Add(-12 * time.Hour)
+	item := ecommerceInstalledSkill{
+		AutoUpdate:    true,
+		InstalledBy:   "admin-1",
+		LastCheckedAt: staleCheckedAt,
+	}
+	item.ID = "skill-sync-1"
+	item.Name = "Test Skill"
+	item.SourceURL = "http://127.0.0.1:1/nonexistent/repo"
+	raw, _ := json.Marshal(item)
+	if err := db.Create(&model.SystemSetting{
+		Key:       ecommerceInstalledPrefix + item.ID,
+		ValueJSON: string(raw),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	coord := platform.NewCoordinatorWithRedis(nil, "replica-1")
+	svc := &Service{
+		repo:        repository.New(db),
+		dataDir:     t.TempDir(),
+		coordinator: coord,
+	}
+
+	lease, acquired, err := coord.AcquireLease(context.Background(), "maintenance:ecommerce-skill-sync", 1, time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("AcquireLease = (%v, %v)", acquired, err)
+	}
+	svc.runEcommerceSkillSyncCycle(context.Background(), &http.Client{Timeout: 50 * time.Millisecond})
+
+	items, err := svc.ecommerceInstalledSkills()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items = %+v, err=%v", items, err)
+	}
+	if !items[0].LastCheckedAt.Equal(staleCheckedAt) {
+		t.Fatalf("sync ran while distributed lease was held by another replica: lastCheckedAt changed to %v", items[0].LastCheckedAt)
+	}
+
+	lease.Release()
+	svc.runEcommerceSkillSyncCycle(context.Background(), &http.Client{Timeout: 50 * time.Millisecond})
+
+	items, err = svc.ecommerceInstalledSkills()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items after lease release = %+v, err=%v", items, err)
+	}
+	if !items[0].LastCheckedAt.After(staleCheckedAt) {
+		t.Fatalf("sync did not run after distributed lease was released: %v", items[0].LastCheckedAt)
 	}
 }

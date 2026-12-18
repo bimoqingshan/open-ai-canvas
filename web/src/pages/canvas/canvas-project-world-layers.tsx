@@ -70,6 +70,7 @@ type CanvasProjectWorldLayersProps = {
     isNodeDragging: boolean;
     selectionBoundsElementRef: RefObject<HTMLDivElement | null>;
     renderCanvasNodeContent: (node: CanvasNodeData) => ReactNode;
+    customContentTokenById?: ReadonlyMap<string, unknown>;
     onConnectionSelect: (connectionId: string) => void;
     onConnectionContextMenu: (event: ReactMouseEvent<SVGPathElement>, connectionId: string) => void;
     onNodeMouseDown: (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => void;
@@ -275,6 +276,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                         onPickReference={props.onPickReference}
                         mentionReferences={props.mentionReferencesByNodeId.get(node.id) || EMPTY_RESOURCE_REFERENCES}
                         renderNodeContent={canvasNodeUsesCustomContent(node) ? props.renderCanvasNodeContent : undefined}
+                        customContentToken={canvasNodeUsesCustomContent(node) ? props.customContentTokenById?.get(node.id) : undefined}
                         drawingProjectId={props.projectId}
                         onMouseDown={props.onNodeMouseDown}
                         onHoverStart={props.onNodeHoverStart}

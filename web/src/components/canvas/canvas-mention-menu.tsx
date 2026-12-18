@@ -523,7 +523,7 @@ export function ReferencePreview({ reference }: { reference: CanvasResourceRefer
     if (reference.kind === "image" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="canvas-resource-mention-preview is-image" loading="lazy" decoding="async" />;
     if (reference.kind === "video" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="canvas-resource-mention-preview is-video" loading="lazy" decoding="async" />;
     if (reference.kind === "video" && reference.mediaUrl) {
-        return <video src={reference.mediaUrl} aria-hidden="true" muted playsInline preload="metadata" className="canvas-resource-mention-preview is-video" onLoadedMetadata={(event) => primeVideoPreviewFrame(event.currentTarget)} />;
+        return <video src={reference.mediaUrl} aria-hidden="true" muted playsInline preload="none" className="canvas-resource-mention-preview is-video" />;
     }
     if (reference.kind === "character" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="canvas-resource-mention-preview is-character" loading="lazy" decoding="async" />;
     if (reference.kind === "skill") {

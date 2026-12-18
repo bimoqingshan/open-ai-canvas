@@ -41,6 +41,9 @@ FROM nginx:1.27-alpine
 ARG INSPIRATION_CONTENT_REPOSITORY=ddcat-ai/open-ai-canvas
 RUN printf '%s\n' "$INSPIRATION_CONTENT_REPOSITORY" > /opt/canvas-inspiration-repository
 COPY --from=web-build /app/web/dist /opt/canvas-release
+RUN find /opt/canvas-release -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.json' \) -size +1024c \
+        -exec sh -c 'for f; do gzip -9 -c "$f" > "$f.gz"; done' _ {} + \
+    && (cd /opt/canvas-release && find . -type f ! -name '.canvas-release-id' | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum | awk '{print $1}' > /opt/canvas-release/.canvas-release-id)
 COPY --from=web-build /opt/canvas-inspiration-content /opt/canvas-inspiration-content
 COPY --from=inspiration-installer /out/canvas-inspiration-store /usr/local/bin/canvas-inspiration-store
 COPY --chmod=755 docker/canvas-web-entrypoint.sh /usr/local/bin/canvas-web-entrypoint

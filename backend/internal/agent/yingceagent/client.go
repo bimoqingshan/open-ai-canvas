@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -100,9 +101,13 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	if listenAddr == "" {
 		listenAddr = "0.0.0.0:0"
 	}
+	advertiseHost, err := resolveBridgeHost(bridgeHost, endpoint)
+	if err != nil {
+		return err
+	}
 	runCtx, cancelRun := context.WithTimeout(ctx, agentruntime.MaxAgentRunDuration()+time.Minute)
 	defer cancelRun()
-	server, err := agentruntime.StartBridgeContext(runCtx, listenAddr, bridgeHost, bridge)
+	server, err := agentruntime.StartBridgeContext(runCtx, listenAddr, advertiseHost, bridge)
 	if err != nil {
 		return err
 	}
@@ -202,6 +207,35 @@ var remoteClient = &http.Client{
 		ExpectContinueTimeout: remoteExpectContinueTimeout(),
 		ResponseHeaderTimeout: 10 * time.Minute,
 	},
+}
+
+func resolveBridgeHost(bridgeHost, endpoint string) (string, error) {
+	trimmed := strings.TrimSpace(bridgeHost)
+	if !strings.EqualFold(trimmed, "auto") {
+		return trimmed, nil
+	}
+	if parsed, err := url.Parse(endpoint); err == nil && parsed.Hostname() != "" {
+		port := parsed.Port()
+		if port == "" {
+			if strings.EqualFold(parsed.Scheme, "https") {
+				port = "443"
+			} else {
+				port = "80"
+			}
+		}
+		target := net.JoinHostPort(parsed.Hostname(), port)
+		if conn, dialErr := net.DialTimeout("udp", target, 2*time.Second); dialErr == nil {
+			localAddr, ok := conn.LocalAddr().(*net.UDPAddr)
+			_ = conn.Close()
+			if ok && localAddr.IP != nil && !localAddr.IP.IsUnspecified() {
+				return localAddr.IP.String(), nil
+			}
+		}
+	}
+	if hostname, err := os.Hostname(); err == nil && strings.TrimSpace(hostname) != "" {
+		return strings.TrimSpace(hostname), nil
+	}
+	return "", errors.New("unable to resolve agent bridge host automatically")
 }
 
 func remoteExpectContinueTimeout() time.Duration {

@@ -24,7 +24,8 @@ func TestPasswordResetChangesPasswordConsumesCodeAndRevokesSessions(t *testing.T
 		t.Fatal(err)
 	}
 	// Existing users can reset passwords even outside the registration whitelist.
-	user := model.User{ID: "user-1", Username: "creator", Email: "creator@external.example", DisplayName: "Creator", Role: model.UserRoleUser, Status: model.UserStatusActive, PasswordHash: oldHash}
+	verifiedAt := time.Now()
+	user := model.User{ID: "user-1", Username: "creator", Email: "creator@external.example", EmailVerifiedAt: &verifiedAt, DisplayName: "Creator", Role: model.UserRoleUser, Status: model.UserStatusActive, PasswordHash: oldHash}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +99,11 @@ func TestPasswordResetSendDoesNotRevealAccountEligibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifiedAt := time.Now()
 	users := []model.User{
-		{ID: "oauth-user", Username: "oauth-user", Email: "oauth@example.com", Status: model.UserStatusActive},
-		{ID: "disabled-user", Username: "disabled-user", Email: "disabled@example.com", Status: model.UserStatusDisabled, PasswordHash: hash},
+		{ID: "oauth-user", Username: "oauth-user", Email: "oauth@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive},
+		{ID: "disabled-user", Username: "disabled-user", Email: "disabled@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusDisabled, PasswordHash: hash},
+		{ID: "unverified-user", Username: "unverified-user", Email: "unverified@example.com", Status: model.UserStatusActive, PasswordHash: hash},
 	}
 	if err := db.Create(&users).Error; err != nil {
 		t.Fatal(err)
@@ -110,7 +113,7 @@ func TestPasswordResetSendDoesNotRevealAccountEligibility(t *testing.T) {
 		deliveries++
 		return nil
 	})
-	for _, email := range []string{"missing@example.com", "oauth@example.com", "disabled@example.com"} {
+	for _, email := range []string{"missing@example.com", "oauth@example.com", "disabled@example.com", "unverified@example.com"} {
 		if err := svc.SendPasswordResetEmailCode(EmailCodeRequest{Email: email}); err != nil {
 			t.Fatalf("SendPasswordResetEmailCode(%q) error = %v", email, err)
 		}
@@ -133,7 +136,8 @@ func TestPasswordResetRejectsWrongExpiredAndPurposeMismatchedCodes(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := model.User{ID: "user-1", Username: "creator", Email: "creator@example.com", Status: model.UserStatusActive, PasswordHash: hash}
+	verifiedAt := time.Now()
+	user := model.User{ID: "user-1", Username: "creator", Email: "creator@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive, PasswordHash: hash}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +177,8 @@ func TestPasswordResetDeliveryFailureRemovesUnusableCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := model.User{ID: "user-1", Username: "creator", Email: "creator@example.com", Status: model.UserStatusActive, PasswordHash: hash}
+	verifiedAt := time.Now()
+	user := model.User{ID: "user-1", Username: "creator", Email: "creator@example.com", EmailVerifiedAt: &verifiedAt, Status: model.UserStatusActive, PasswordHash: hash}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -230,8 +235,9 @@ func assertRegistrationAndPasswordResetEmailBrand(t *testing.T, fromName, wantNa
 	if err != nil {
 		t.Fatal(err)
 	}
-	existing := model.User{ID: "brand-admin", Username: "brand-admin", Email: "admin@example.com", Role: model.UserRoleAdmin, Status: model.UserStatusActive, PasswordHash: passwordHash}
-	resetUser := model.User{ID: "brand-user", Username: "brand-user", Email: "member@example.com", Role: model.UserRoleUser, Status: model.UserStatusActive, PasswordHash: passwordHash}
+	verifiedAt := time.Now()
+	existing := model.User{ID: "brand-admin", Username: "brand-admin", Email: "admin@example.com", EmailVerifiedAt: &verifiedAt, Role: model.UserRoleAdmin, Status: model.UserStatusActive, PasswordHash: passwordHash}
+	resetUser := model.User{ID: "brand-user", Username: "brand-user", Email: "member@example.com", EmailVerifiedAt: &verifiedAt, Role: model.UserRoleUser, Status: model.UserStatusActive, PasswordHash: passwordHash}
 	if err := db.Create(&[]model.User{existing, resetUser}).Error; err != nil {
 		t.Fatal(err)
 	}

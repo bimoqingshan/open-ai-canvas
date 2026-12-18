@@ -19,11 +19,218 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
 )
+
+const (
+	cloudAgentCancelChannelPrefix = "canvas:cloud-agent:cancel:"
+	cloudAgentCancelPattern       = cloudAgentCancelChannelPrefix + "*"
+)
+
+type cloudAgentCancelHub struct {
+	mu      sync.Mutex
+	waiters map[string]map[uint64]context.CancelFunc
+	nextSeq uint64
+	closed  bool
+	started bool
+	cancel  context.CancelFunc
+	pubsub  *redis.PubSub
+	wg      sync.WaitGroup
+}
+
+func (s *Service) ensureCloudAgentCancelHub(coord *platform.Coordinator) *cloudAgentCancelHub {
+	if s == nil || coord == nil || !coord.HasRedis() {
+		return nil
+	}
+	s.piRunnerMu.Lock()
+	closed := s.piRunnersClosed
+	s.piRunnerMu.Unlock()
+	if closed {
+		return nil
+	}
+	s.cancelHubMu.Lock()
+	defer s.cancelHubMu.Unlock()
+	if s.cancelHub == nil {
+		s.cancelHub = &cloudAgentCancelHub{
+			waiters: map[string]map[uint64]context.CancelFunc{},
+		}
+	}
+	s.cancelHub.ensureStarted(coord.Redis())
+	return s.cancelHub
+}
+
+func (h *cloudAgentCancelHub) ensureStarted(client *redis.Client) {
+	if h == nil || client == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.closed || h.started {
+		h.mu.Unlock()
+		return
+	}
+	h.started = true
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	h.cancel = cancelRun
+	h.wg.Add(1)
+	h.mu.Unlock()
+
+	go h.run(runCtx, client)
+}
+
+func (h *cloudAgentCancelHub) register(runID string, cancel context.CancelFunc) func() {
+	if h == nil || runID == "" || cancel == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return func() {}
+	}
+	h.nextSeq++
+	seq := h.nextSeq
+	bucket := h.waiters[runID]
+	if bucket == nil {
+		bucket = map[uint64]context.CancelFunc{}
+		h.waiters[runID] = bucket
+	}
+	bucket[seq] = cancel
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if entries := h.waiters[runID]; entries != nil {
+				delete(entries, seq)
+				if len(entries) == 0 {
+					delete(h.waiters, runID)
+				}
+			}
+		})
+	}
+}
+
+func (h *cloudAgentCancelHub) dispatch(channel string) {
+	if !strings.HasPrefix(channel, cloudAgentCancelChannelPrefix) {
+		return
+	}
+	runID := strings.TrimPrefix(channel, cloudAgentCancelChannelPrefix)
+	if runID == "" {
+		return
+	}
+	h.mu.Lock()
+	entries := h.waiters[runID]
+	cancels := make([]context.CancelFunc, 0, len(entries))
+	for _, cancel := range entries {
+		cancels = append(cancels, cancel)
+	}
+	h.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (h *cloudAgentCancelHub) setPubSub(ps *redis.PubSub) {
+	h.mu.Lock()
+	h.pubsub = ps
+	closed := h.closed
+	h.mu.Unlock()
+	if closed && ps != nil {
+		_ = ps.Close()
+	}
+}
+
+func (h *cloudAgentCancelHub) run(ctx context.Context, client *redis.Client) {
+	defer h.wg.Done()
+	backoff := 100 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		ps := client.PSubscribe(ctx, cloudAgentCancelPattern)
+		h.setPubSub(ps)
+		if _, err := ps.Receive(ctx); err != nil {
+			_ = ps.Close()
+			h.setPubSub(nil)
+			if ctx.Err() != nil {
+				return
+			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, 2*time.Second)
+			continue
+		}
+		backoff = 100 * time.Millisecond
+		for {
+			msg, err := ps.ReceiveMessage(ctx)
+			if err != nil {
+				_ = ps.Close()
+				h.setPubSub(nil)
+				if ctx.Err() != nil {
+					return
+				}
+				break
+			}
+			h.dispatch(msg.Channel)
+		}
+	}
+}
+
+func (h *cloudAgentCancelHub) closeContext(ctx context.Context) error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	clear(h.waiters)
+	cancel := h.cancel
+	ps := h.pubsub
+	h.pubsub = nil
+	h.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if ps != nil {
+		_ = ps.Close()
+	}
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) closeCloudAgentCancelHubContext(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.cancelHubMu.Lock()
+	hub := s.cancelHub
+	s.cancelHubMu.Unlock()
+	if hub == nil {
+		return nil
+	}
+	return hub.closeContext(ctx)
+}
 
 const (
 	cloudAgentRunLeaseTTL           = 90 * time.Second
@@ -271,6 +478,7 @@ func (s *Service) StopCloudAgentRunners(ctx context.Context) error {
 		followUpErr,
 		s.closeCloudAgentPiRunnersContext(ctx),
 		s.closeApprovedCloudAgentMediaWaitersContext(ctx),
+		s.closeCloudAgentCancelHubContext(ctx),
 	)
 }
 
@@ -497,7 +705,8 @@ func (s *Service) recoverCloudAgentPiRunners() {
 		}
 	}
 
-	if expiredHeaders, expErr := s.repo.ExpiredPageObservationCloudAgentHeaders(time.Now(), 50); expErr != nil {
+	obsNow := time.Now()
+	if expiredHeaders, expErr := s.repo.ExpiredPageObservationCloudAgentHeaders(obsNow, 50); expErr != nil {
 		log.Printf("[Agent] expired page observation scan failed: %v", expErr)
 	} else {
 		for _, header := range expiredHeaders {
@@ -509,9 +718,27 @@ func (s *Service) recoverCloudAgentPiRunners() {
 				continue
 			}
 			fullState, fullDecodeErr := cloudAgentDecode(run)
-			if fullDecodeErr == nil && cloudAgentPageObservationExpired(run, &fullState, time.Now()) {
+			if fullDecodeErr != nil {
+				if failErr := s.repo.MarkCloudAgentFailed(run.UserID, run.ID, run.Revision); failErr != nil && !errors.Is(failErr, repository.ErrCreationConflict) {
+					log.Printf("[Agent] mark corrupted waiting_user run=%s failed: %v", run.ID, failErr)
+				}
+				continue
+			}
+			if cloudAgentPageObservationExpired(run, &fullState, obsNow) {
 				if expireErr := s.expireCloudAgentPageObservation(run, &fullState); expireErr != nil && !errors.Is(expireErr, repository.ErrCreationConflict) {
 					log.Printf("[Agent] page observation timeout run=%s: %v", run.ID, expireErr)
+				}
+				continue
+			}
+			if run.Status == "waiting_user" && run.PageObservationExpiresAt != nil {
+				// 兼容迁移回填或陈旧索引列：按真实 PendingPageObservation 重算并写回/清空 page_observation_expires_at，避免每 3s 热循环。
+				if syncErr := s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+					if current.Status != "waiting_user" {
+						return nil
+					}
+					return cloudAgentSave(current, &fullState)
+				}); syncErr != nil && !errors.Is(syncErr, repository.ErrCreationConflict) {
+					log.Printf("[Agent] sync page observation deadline run=%s: %v", run.ID, syncErr)
 				}
 			}
 		}
@@ -603,24 +830,9 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 	}
 	sessionCtx, cancelSession := context.WithCancel(ctx)
 	defer cancelSession()
-	if coord := s.cloudAgentLeaseCoordinator(); coord != nil && coord.HasRedis() {
-		pubsub := coord.Redis().Subscribe(sessionCtx, cloudAgentCancelChannel(runID))
-		go func() {
-			defer func() { _ = pubsub.Close() }()
-			ch := pubsub.Channel()
-			for {
-				select {
-				case <-sessionCtx.Done():
-					return
-				case _, ok := <-ch:
-					if !ok {
-						return
-					}
-					cancelSession()
-					return
-				}
-			}
-		}()
+	if hub := s.ensureCloudAgentCancelHub(s.cloudAgentLeaseCoordinator()); hub != nil {
+		unregisterCancel := hub.register(runID, cancelSession)
+		defer unregisterCancel()
 	}
 	var leaseLost atomic.Bool
 	if lease != nil {

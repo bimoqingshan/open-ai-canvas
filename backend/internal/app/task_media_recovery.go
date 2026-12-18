@@ -207,7 +207,13 @@ func (s *Service) resumeTaskMedia(ctx context.Context, task *model.Task) (map[st
 	if err := json.Unmarshal([]byte(raw), &input); err != nil {
 		return nil, &mediaRecoveryError{stage: "checkpoint", cause: err}
 	}
-	return s.materializeTaskMedia(withProviderAnalytics(ctx, s, *task), task, input.Config, checkpoint)
+	result, err := s.materializeTaskMedia(withProviderAnalytics(ctx, s, *task), task, input.Config, checkpoint)
+	if err == nil && checkpoint.Mode == "image" {
+		if valErr := s.validateLayeredImageResult(task.UserID, input, result); valErr != nil {
+			return nil, &mediaRecoveryError{stage: "validate", retryable: false, cause: valErr}
+		}
+	}
+	return result, err
 }
 
 func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, config providerConfig, checkpoint *mediaCheckpoint) (result map[string]interface{}, err error) {
@@ -232,8 +238,47 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 	if _, err := s.mediaTaskProject(task); err != nil {
 		return nil, &mediaRecoveryError{stage: "register", cause: err}
 	}
-	// 管理员恢复已退款任务并选择补扣时，必须在把媒体落入用户 resources 之前先完成补扣，
-	// 避免用户余额不足时免费获得资源文件。
+	existingResources := make([]*model.Resource, len(checkpoint.Items))
+	stagedPaths := make([]string, len(checkpoint.Items))
+	for index := range checkpoint.Items {
+		item := &checkpoint.Items[index]
+		if err := ctx.Err(); err != nil {
+			return nil, &mediaRecoveryError{stage: task.MediaStage, retryable: true, cause: err}
+		}
+		resource, err := s.resourceForUploadKey(task.UserID, mediaUploadKey(task.ID, index))
+		if err != nil {
+			return nil, &mediaRecoveryError{stage: "register", retryable: true, cause: err}
+		}
+		existingResources[index] = resource
+		if resource != nil && resource.Status == model.ResourceStatusReady {
+			continue
+		}
+		path := s.mediaTempPath(item.TempName)
+		info, statErr := os.Lstat(path)
+		if path == "" || statErr != nil || !info.Mode().IsRegular() {
+			if item.Reference.URL == "" {
+				return nil, &mediaRecoveryError{stage: "download", cause: errors.New("暂存结果已过期且上游没有可重新下载的地址")}
+			}
+			if err := s.saveMediaCheckpoint(task, checkpoint, "download"); err != nil {
+				return nil, err
+			}
+			config, err = s.resolveProviderConfig(config, task)
+			if err != nil {
+				return nil, &mediaRecoveryError{stage: "download", cause: err}
+			}
+			item.TempName, item.MIMEType, err = s.downloadTaskMedia(ctx, config, item.Reference.URL, checkpoint.Mode)
+			if err != nil {
+				return nil, &mediaRecoveryError{stage: "download", retryable: retryableMediaRecovery(err), cause: err}
+			}
+			path = s.mediaTempPath(item.TempName)
+			if err := s.saveMediaCheckpoint(task, checkpoint, "download"); err != nil {
+				return nil, err
+			}
+		}
+		stagedPaths[index] = path
+	}
+	// 管理员恢复已退款任务并选择补扣时，必须在所有媒体确认下载到本地暂存且尚未落入用户 resources 之前完成补扣：
+	// 上游链接失效时不误扣积分，用户余额不足时也不会免费获得资源文件。
 	if checkpoint.RefundedBilling == refundedBillingCharge && task.BillingOrderID != "" {
 		if err := s.settleRecoveredBilling(task, task.ProviderRequestID); err != nil {
 			_ = s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "恢复已退款作品前积分补扣失败："+err.Error())
@@ -246,33 +291,9 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 		if err := ctx.Err(); err != nil {
 			return nil, &mediaRecoveryError{stage: task.MediaStage, retryable: true, cause: err}
 		}
-		resource, err := s.resourceForUploadKey(task.UserID, mediaUploadKey(task.ID, index))
-		if err != nil {
-			return nil, &mediaRecoveryError{stage: "register", retryable: true, cause: err}
-		}
+		resource := existingResources[index]
 		if resource == nil || resource.Status != model.ResourceStatusReady {
-			path := s.mediaTempPath(item.TempName)
-			info, statErr := os.Lstat(path)
-			if path == "" || statErr != nil || !info.Mode().IsRegular() {
-				if item.Reference.URL == "" {
-					return nil, &mediaRecoveryError{stage: "download", cause: errors.New("暂存结果已过期且上游没有可重新下载的地址")}
-				}
-				if err := s.saveMediaCheckpoint(task, checkpoint, "download"); err != nil {
-					return nil, err
-				}
-				config, err = s.resolveProviderConfig(config, task)
-				if err != nil {
-					return nil, &mediaRecoveryError{stage: "download", cause: err}
-				}
-				item.TempName, item.MIMEType, err = s.downloadTaskMedia(ctx, config, item.Reference.URL, checkpoint.Mode)
-				if err != nil {
-					return nil, &mediaRecoveryError{stage: "download", retryable: retryableMediaRecovery(err), cause: err}
-				}
-				path = s.mediaTempPath(item.TempName)
-				if err := s.saveMediaCheckpoint(task, checkpoint, "download"); err != nil {
-					return nil, err
-				}
-			}
+			path := stagedPaths[index]
 			stage := "local_save"
 			_, _, oss, settingErr := s.activeResourceOSSSetting(task.UserID)
 			if settingErr != nil {

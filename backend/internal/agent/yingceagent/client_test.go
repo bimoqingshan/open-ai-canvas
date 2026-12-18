@@ -295,3 +295,17 @@ func TestRemoteRunCancelsBridgeContextOnRunCancellation(t *testing.T) {
 		t.Fatal("remote Run did not exit after cancellation")
 	}
 }
+
+func TestResolveBridgeHostAutoAndExplicit(t *testing.T) {
+	resolved, err := resolveBridgeHost("auto", "http://127.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("resolveBridgeHost(auto): %v", err)
+	}
+	if resolved == "" || resolved == "auto" {
+		t.Fatalf("resolved = %q, expected routable host/IP", resolved)
+	}
+	explicit, err := resolveBridgeHost("backend", "http://yingce-agent:8090")
+	if err != nil || explicit != "backend" {
+		t.Fatalf("resolveBridgeHost(explicit) = (%q, %v)", explicit, err)
+	}
+}

@@ -94,7 +94,7 @@ func runVolcengineJiMengImageTask(ctx context.Context, input canvasGenerationInp
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("即梦图片生成超时（任务 %s）", taskID)
+	return nil, fmt.Errorf("即梦图片生成超时（任务 %s）：%w", taskID, context.DeadlineExceeded)
 }
 
 func submitJiMengTask(ctx context.Context, config providerConfig, body map[string]interface{}) (string, error) {

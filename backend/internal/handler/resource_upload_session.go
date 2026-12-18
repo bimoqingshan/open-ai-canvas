@@ -42,6 +42,7 @@ const (
 type chunkedUploadSession struct {
 	mu               sync.Mutex
 	closed           bool
+	shared           bool
 	release          func() error
 	abortRemote      func() error
 	ID               string
@@ -69,6 +70,126 @@ type chunkedUploadSession struct {
 	CreatedAt        time.Time
 }
 
+type persistedChunkUploadSession struct {
+	ID              string    `json:"id"`
+	UserID          string    `json:"userId"`
+	Mode            string    `json:"mode"`
+	Purpose         string    `json:"purpose"`
+	CanvasProjectID string    `json:"canvasProjectId,omitempty"`
+	FileName        string    `json:"fileName"`
+	Kind            string    `json:"kind"`
+	MimeType        string    `json:"mimeType"`
+	Size            int64     `json:"size"`
+	Width           int       `json:"width"`
+	Height          int       `json:"height"`
+	DurationMs      int64     `json:"durationMs"`
+	IdempotencyKey  string    `json:"idempotencyKey,omitempty"`
+	ChunkCount      int       `json:"chunkCount"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
+func isValidChunkUploadSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func chunkUploadSharedRoot(svc *service.Service) string {
+	if svc == nil {
+		return ""
+	}
+	dataDir := strings.TrimSpace(svc.DataDir())
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, "chunk-uploads")
+}
+
+func writeChunkUploadSessionMetadata(sess *chunkedUploadSession) error {
+	if sess == nil || sess.Dir == "" {
+		return errors.New("upload session directory is empty")
+	}
+	meta := persistedChunkUploadSession{
+		ID:              sess.ID,
+		UserID:          sess.UserID,
+		Mode:            sess.Mode,
+		Purpose:         sess.Purpose,
+		CanvasProjectID: sess.CanvasProjectID,
+		FileName:        sess.FileName,
+		Kind:            sess.Kind,
+		MimeType:        sess.MimeType,
+		Size:            sess.Size,
+		Width:           sess.Width,
+		Height:          sess.Height,
+		DurationMs:      sess.DurationMs,
+		IdempotencyKey:  sess.IdempotencyKey,
+		ChunkCount:      sess.ChunkCount,
+		CreatedAt:       sess.CreatedAt,
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	tmpPath := filepath.Join(sess.Dir, fmt.Sprintf("session.json.%d.tmp", time.Now().UnixNano()))
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, filepath.Join(sess.Dir, "session.json"))
+}
+
+func loadPersistedChunkUploadSession(svc *service.Service, id string) *chunkedUploadSession {
+	if !isValidChunkUploadSessionID(id) {
+		return nil
+	}
+	root := chunkUploadSharedRoot(svc)
+	if root == "" {
+		return nil
+	}
+	sessionDir := filepath.Join(root, id)
+	raw, err := os.ReadFile(filepath.Join(sessionDir, "session.json"))
+	if err != nil {
+		return nil
+	}
+	var meta persistedChunkUploadSession
+	if err := json.Unmarshal(raw, &meta); err != nil || meta.ID != id || meta.UserID == "" || meta.Size <= 0 || meta.ChunkCount <= 0 {
+		return nil
+	}
+	if time.Since(meta.CreatedAt) > chunkUploadTTL {
+		if svc != nil {
+			_ = svc.ReleaseChunkUploadSession(meta.UserID, meta.ID)
+		}
+		_ = os.RemoveAll(sessionDir)
+		return nil
+	}
+	return &chunkedUploadSession{
+		ID:              meta.ID,
+		shared:          true,
+		release:         func() error { return svc.ReleaseChunkUploadSession(meta.UserID, meta.ID) },
+		UserID:          meta.UserID,
+		Mode:            meta.Mode,
+		Purpose:         meta.Purpose,
+		CanvasProjectID: meta.CanvasProjectID,
+		FileName:        meta.FileName,
+		Kind:            meta.Kind,
+		MimeType:        meta.MimeType,
+		Size:            meta.Size,
+		Width:           meta.Width,
+		Height:          meta.Height,
+		DurationMs:      meta.DurationMs,
+		IdempotencyKey:  meta.IdempotencyKey,
+		ChunkCount:      meta.ChunkCount,
+		Dir:             sessionDir,
+		CreatedAt:       meta.CreatedAt,
+	}
+}
+
 var chunkUploadSessions = struct {
 	sync.Mutex
 	m map[string]*chunkedUploadSession
@@ -80,11 +201,37 @@ type chunkSessionReaper struct {
 }
 
 var chunkSessionLifecycle = struct {
-	mu     sync.Mutex
-	active *chunkSessionReaper
+	mu       sync.Mutex
+	active   *chunkSessionReaper
+	services []*service.Service
 }{}
 
-func ensureChunkSessionReaper() {
+func registerChunkSessionService(svc *service.Service) {
+	if svc == nil || svc.DataDir() == "" {
+		return
+	}
+	chunkSessionLifecycle.mu.Lock()
+	defer chunkSessionLifecycle.mu.Unlock()
+	for _, existing := range chunkSessionLifecycle.services {
+		if existing == svc {
+			return
+		}
+	}
+	chunkSessionLifecycle.services = append(chunkSessionLifecycle.services, svc)
+}
+
+func snapshotChunkSessionServices() []*service.Service {
+	chunkSessionLifecycle.mu.Lock()
+	defer chunkSessionLifecycle.mu.Unlock()
+	out := make([]*service.Service, len(chunkSessionLifecycle.services))
+	copy(out, chunkSessionLifecycle.services)
+	return out
+}
+
+func ensureChunkSessionReaper(services ...*service.Service) {
+	for _, svc := range services {
+		registerChunkSessionService(svc)
+	}
 	chunkSessionLifecycle.mu.Lock()
 	if chunkSessionLifecycle.active != nil {
 		chunkSessionLifecycle.mu.Unlock()
@@ -129,18 +276,34 @@ func runDetachedChunkCleanup(sess *chunkedUploadSession, abortRemote bool) {
 	}(reaper)
 }
 
-// ShutdownChunkUploadSessions stops the background chunk upload reaper and waits
-// for any in-flight detached cleanups to finish before DB/storage shutdown.
+// ShutdownChunkUploadSessions stops the background chunk upload reaper, waits
+// for any in-flight detached cleanups to finish, and removes local-only /tmp
+// sessions while keeping shared dataDir sessions intact for other replicas.
 func ShutdownChunkUploadSessions() {
 	chunkSessionLifecycle.mu.Lock()
 	reaper := chunkSessionLifecycle.active
 	chunkSessionLifecycle.active = nil
+	chunkSessionLifecycle.services = nil
 	if reaper != nil {
 		close(reaper.stopCh)
 	}
 	chunkSessionLifecycle.mu.Unlock()
 	if reaper != nil {
 		reaper.wg.Wait()
+	}
+	var localOnly []*chunkedUploadSession
+	chunkUploadSessions.Lock()
+	for id, sess := range chunkUploadSessions.m {
+		if !sess.shared && sess.mu.TryLock() {
+			sess.closed = true
+			delete(chunkUploadSessions.m, id)
+			sess.mu.Unlock()
+			localOnly = append(localOnly, sess)
+		}
+	}
+	chunkUploadSessions.Unlock()
+	for _, sess := range localOnly {
+		cleanupDetachedChunkSession(sess, false)
 	}
 }
 
@@ -214,9 +377,62 @@ func removeExpiredChunkSessions() {
 	for _, sess := range expired {
 		cleanupDetachedChunkSession(sess, true)
 	}
+	for _, svc := range snapshotChunkSessionServices() {
+		sweepExpiredSharedChunkDirs(svc)
+	}
+}
+
+func sweepExpiredSharedChunkDirs(svc *service.Service) {
+	root := chunkUploadSharedRoot(svc)
+	if root == "" {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		if !isValidChunkUploadSessionID(id) {
+			_ = os.RemoveAll(filepath.Join(root, id))
+			continue
+		}
+		dirPath := filepath.Join(root, id)
+		raw, readErr := os.ReadFile(filepath.Join(dirPath, "session.json"))
+		if readErr != nil {
+			if info, statErr := entry.Info(); statErr == nil && time.Since(info.ModTime()) > chunkUploadTTL {
+				_ = os.RemoveAll(dirPath)
+			}
+			continue
+		}
+		var meta persistedChunkUploadSession
+		if json.Unmarshal(raw, &meta) != nil {
+			_ = os.RemoveAll(dirPath)
+			continue
+		}
+		if time.Since(meta.CreatedAt) > chunkUploadTTL {
+			if meta.UserID != "" {
+				_ = svc.ReleaseChunkUploadSession(meta.UserID, meta.ID)
+			}
+			_ = os.RemoveAll(dirPath)
+			chunkUploadSessions.Lock()
+			if sess, ok := chunkUploadSessions.m[id]; ok {
+				sess.closed = true
+				delete(chunkUploadSessions.m, id)
+			}
+			chunkUploadSessions.Unlock()
+		}
+	}
 }
 
 func takeChunkSession(id string) *chunkedUploadSession {
+	return loadChunkSession(nil, id)
+}
+
+func loadChunkSession(svc *service.Service, id string) *chunkedUploadSession {
 	chunkUploadSessions.Lock()
 	sess := chunkUploadSessions.m[id]
 	if sess != nil && time.Since(sess.CreatedAt) > chunkUploadTTL && sess.mu.TryLock() {
@@ -228,7 +444,21 @@ func takeChunkSession(id string) *chunkedUploadSession {
 		return nil
 	}
 	chunkUploadSessions.Unlock()
-	return sess
+	if sess != nil {
+		return sess
+	}
+	hydrated := loadPersistedChunkUploadSession(svc, id)
+	if hydrated == nil {
+		return nil
+	}
+	chunkUploadSessions.Lock()
+	if existing := chunkUploadSessions.m[id]; existing != nil {
+		chunkUploadSessions.Unlock()
+		return existing
+	}
+	chunkUploadSessions.m[id] = hydrated
+	chunkUploadSessions.Unlock()
+	return hydrated
 }
 
 func dropChunkSession(id string) {
@@ -278,7 +508,7 @@ func normalizeUploadSessionKind(rawKind, mimeType string) string {
 
 // RegisterChunkedUploadRoutes 注册本地媒体分片/直传上传接口（POST 开始 / PUT 上传片 / POST 合并 / DELETE 取消）。
 func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
-	ensureChunkSessionReaper()
+	ensureChunkSessionReaper(svc)
 	r.POST("/resources/uploads", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)
 		if err != nil {
@@ -357,7 +587,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			DurationMs:      req.DurationMs,
 		}
 
-		ensureChunkSessionReaper()
+		ensureChunkSessionReaper(svc)
 		id, createdAt := newUploadSessionID(), time.Now()
 		if err := svc.ReserveUploadSessionWithSpec(ownerKey, id, spec, createdAt.Add(chunkUploadTTL), chunkUploadMaxPerUser); err != nil {
 			failService(c, err)
@@ -461,16 +691,32 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			}
 		}
 
-		dir, err := os.MkdirTemp("", "canvas-chunk-upload-*")
-		if err != nil {
-			if releaseErr := release(); releaseErr != nil {
-				log.Printf("release upload session failed: %v", releaseErr)
+		shared := false
+		var dir string
+		if root := chunkUploadSharedRoot(svc); root != "" && isValidChunkUploadSessionID(id) {
+			if mkErr := os.MkdirAll(filepath.Join(root, id), 0o750); mkErr != nil {
+				if releaseErr := release(); releaseErr != nil {
+					log.Printf("release upload session failed: %v", releaseErr)
+				}
+				failService(c, mkErr)
+				return
 			}
-			failService(c, err)
-			return
+			dir = filepath.Join(root, id)
+			shared = true
+		} else {
+			tmpDir, err := os.MkdirTemp("", "canvas-chunk-upload-*")
+			if err != nil {
+				if releaseErr := release(); releaseErr != nil {
+					log.Printf("release upload session failed: %v", releaseErr)
+				}
+				failService(c, err)
+				return
+			}
+			dir = tmpDir
 		}
 		session := &chunkedUploadSession{
 			ID:              id,
+			shared:          shared,
 			release:         release,
 			UserID:          ownerKey,
 			Mode:            chunkUploadModeServerChunks,
@@ -488,6 +734,16 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Dir:             dir,
 			CreatedAt:       createdAt,
 		}
+		if shared {
+			if metaErr := writeChunkUploadSessionMetadata(session); metaErr != nil {
+				_ = os.RemoveAll(dir)
+				if releaseErr := release(); releaseErr != nil {
+					log.Printf("release upload session failed: %v", releaseErr)
+				}
+				failService(c, metaErr)
+				return
+			}
+		}
 		chunkUploadSessions.Lock()
 		chunkUploadSessions.m[session.ID] = session
 		chunkUploadSessions.Unlock()
@@ -500,7 +756,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		session := takeChunkSession(c.Param("id"))
+		session := loadChunkSession(svc, c.Param("id"))
 		if session == nil || session.UserID != ownerKey {
 			if session == nil {
 				if persisted, loadErr := svc.DirectS3UploadSession(ownerKey, c.Param("id")); loadErr == nil && persisted != nil && !time.Now().After(persisted.ExpiresAt) {
@@ -583,7 +839,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		id := c.Param("id")
-		session := takeChunkSession(id)
+		session := loadChunkSession(svc, id)
 		if session == nil {
 			// 多实例或进程重启场景下，直传 S3 会话可从持久化表恢复完成，避免误返 404。
 			persisted, loadErr := svc.DirectS3UploadSession(ownerKey, id)
@@ -680,6 +936,22 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 
+		if session.Mode != chunkUploadModeDirectS3 && svc != nil {
+			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(c.Request.Context(), id)
+			if lockErr != nil {
+				failService(c, lockErr)
+				return
+			}
+			defer unlockDist()
+			if session.shared {
+				if _, statErr := os.Stat(filepath.Join(session.Dir, "session.json")); errors.Is(statErr, os.ErrNotExist) {
+					detachChunkSession(id)
+					fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
+					return
+				}
+			}
+		}
+
 		if !session.hasAllChunks() {
 			fail(c, http.StatusBadRequest, fmt.Errorf("上传文件不完整，请重新导入"))
 			return
@@ -739,7 +1011,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		id := c.Param("id")
-		session := takeChunkSession(id)
+		session := loadChunkSession(svc, id)
 		if session == nil {
 			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
 			defer cancel()
@@ -760,6 +1032,11 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		session.mu.Lock()
 		defer session.mu.Unlock()
+		if session.shared && svc != nil {
+			if unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(c.Request.Context(), id); lockErr == nil {
+				defer unlockDist()
+			}
+		}
 		dropChunkSessionWithAbort(id, true)
 		ok(c, gin.H{"aborted": true})
 	})

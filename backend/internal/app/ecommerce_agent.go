@@ -642,7 +642,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 	pollWG.Add(1)
 	go func() {
 		defer pollWG.Done()
-		pollTicker := time.NewTicker(500 * time.Millisecond)
+		pollTicker := time.NewTicker(2 * time.Second)
 		heartbeatTicker := time.NewTicker(30 * time.Second)
 		defer pollTicker.Stop()
 		defer heartbeatTicker.Stop()

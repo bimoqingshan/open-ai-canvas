@@ -349,6 +349,9 @@ func (s *Service) drainResourceDeletionJobsContext(ctx context.Context, limit in
 		baseOwner = newID()
 	}
 	workers := min(4, limit)
+	if s.repo != nil && s.repo.Dialect() != "postgres" {
+		workers = 1
+	}
 	var claimed atomic.Int64
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
