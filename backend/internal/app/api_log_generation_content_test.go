@@ -211,7 +211,7 @@ func TestGenerationFailedAttemptCapturesUncompressedInputAndNewAttempt(t *testin
 	task.InputJSON = strings.ReplaceAll(task.InputJSON, "首次", "第二次")
 	s.ensureFailedProviderAttemptLogged(task, errors.New("second preflight failure"))
 	var logs []model.ApiCallLog
-	if err := db.Where("task_id = ?", task.ID).Find(&logs).Error; err != nil {
+	if err := db.Where("task_id = ?", task.ID).Order("created_at asc, id asc").Find(&logs).Error; err != nil {
 		t.Fatal(err)
 	}
 	if len(logs) != 2 || !strings.Contains(logs[1].GenerationContentJSON, "第二次") {

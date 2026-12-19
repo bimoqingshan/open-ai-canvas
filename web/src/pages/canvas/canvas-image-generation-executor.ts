@@ -12,6 +12,8 @@ import { followsReferenceImageSize } from "@/lib/canvas/canvas-reference-image-s
 import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-submission";
 import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
 import { layeredGenerationCapability, parseLayeredGenerationMetadata } from "@/lib/canvas/canvas-image-layers";
+import { canvasPersistentNodes } from "@/lib/canvas/canvas-persistent-nodes";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { mediaVersionFieldsBeforeReplace } from "@/lib/canvas/canvas-media-versions";
 import { commitProducedModel } from "@/lib/canvas/produced-model";
 import { CONTENT_MODERATION_ERROR_CODE, generationFailureMetadata, type GenerationFailureMetadata } from "@/lib/generation-error";
@@ -201,8 +203,11 @@ export async function executeImageGeneration(
 
     const scheduleProjectSync = (patch: { nodes?: CanvasNodeData[]; connections?: typeof canvasConnections }) => {
         if (!projectId) return;
+        const scope = getActiveUserScope();
+        const safePatch = patch.nodes ? { ...patch, nodes: canvasPersistentNodes(patch.nodes) } : patch;
         queueMicrotask(() => {
-            useCanvasStore.getState().updateProject(projectId, patch);
+            if (getActiveUserScope() !== scope) return;
+            useCanvasStore.getState().updateProject(projectId, safePatch);
         });
     };
 

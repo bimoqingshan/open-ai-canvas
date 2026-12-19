@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -42,6 +44,9 @@ func streamDramaArchive(c *gin.Context, svc *service.Service, userID string, arc
 	c.Writer.Flush()
 	if err := svc.WriteDramaArchive(c.Request.Context(), userID, archive, c.Writer); err != nil {
 		slog.Warn("drama archive download interrupted", "error", err)
+		if !errors.Is(err, context.Canceled) {
+			panic(http.ErrAbortHandler)
+		}
 	}
 }
 

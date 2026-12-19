@@ -307,8 +307,8 @@ func TestRollbackKeepsSuccessfulRecoveryContract(t *testing.T) {
 				t.Fatalf("unexpected recovery result: %+v", manager.state.Operation)
 			}
 			calls := rollbackCalls(t)
-			if !slices.Contains(calls[0].Args, "yingce-agent") {
-				t.Error("rollback did not stop the Agent runtime")
+			if len(calls) < 3 || !slices.Contains(calls[0].Args, "web") || !slices.Contains(calls[1].Args, "backend") || !slices.Contains(calls[2].Args, "yingce-agent") {
+				t.Errorf("rollback did not stop services in reverse dependency order (web -> backend -> yingce-agent): %+v", calls)
 			}
 			for _, call := range calls {
 				for key, want := range map[string]string{"--project-name": composeProjectName(manager.config.InstallDir), "--env-file": manager.envPath(), "-f": manager.composePath()} {

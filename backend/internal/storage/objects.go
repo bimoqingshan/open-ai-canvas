@@ -232,7 +232,11 @@ func SignedOriginObjectURL(setting Settings, objectKey string, expiresAt time.Ti
 // 不再每次都从对象存储重新下载。对象键带随机 ID、内容不可变，因此同时让对象存储按签名
 // 剩余有效期回写 Cache-Control，浏览器在有效期内连条件请求都不必发出。
 func SignedOriginObjectDisplayURL(setting Settings, objectKey string, signedAt time.Time, expiresAt time.Time) (string, error) {
-	signing := objectURLSigning{SignedAt: signedAt, ExpiresAt: expiresAt}
+	return SignedOriginObjectDisplayURLWithContentType(setting, objectKey, signedAt, expiresAt, "")
+}
+
+func SignedOriginObjectDisplayURLWithContentType(setting Settings, objectKey string, signedAt time.Time, expiresAt time.Time, contentType string) (string, error) {
+	signing := objectURLSigning{SignedAt: signedAt, ExpiresAt: expiresAt, ContentType: strings.TrimSpace(contentType)}
 	if seconds := int64(expiresAt.Sub(signingTime(signedAt)) / time.Second); seconds > 0 {
 		signing.CacheControl = "private, max-age=" + strconv.FormatInt(seconds, 10) + ", immutable"
 	}
@@ -244,6 +248,7 @@ type objectURLSigning struct {
 	// SignedAt 为零值表示一次性地址（下载、服务端读取），按当前时间签名。
 	SignedAt           time.Time
 	ExpiresAt          time.Time
+	ContentType        string
 	ContentDisposition string
 	CacheControl       string
 }

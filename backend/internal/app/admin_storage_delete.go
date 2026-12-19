@@ -269,6 +269,17 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 		}
 		return nil, err
 	}
+	invalidatedUsers := make(map[string]struct{}, len(deletable))
+	for _, resource := range deletable {
+		if resource.UserID == "" {
+			continue
+		}
+		if _, seen := invalidatedUsers[resource.UserID]; seen {
+			continue
+		}
+		invalidatedUsers[resource.UserID] = struct{}{}
+		s.invalidateStorageStatus(resource.UserID)
+	}
 	if len(deletionJobs) > 0 {
 		s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(deletionJobs)) })
 	}

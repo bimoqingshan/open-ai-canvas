@@ -56,6 +56,8 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 RUN apk add --no-cache su-exec \
     && sed -i -E 's,pid[[:space:]]+/[^;]+;,pid /tmp/nginx.pid;,' /etc/nginx/nginx.conf \
+    && sed -i -E 's,^[[:space:]]*worker_processes[[:space:]]+auto;,worker_processes 2;,' /etc/nginx/nginx.conf \
+    && sed -i -E 's,worker_connections[[:space:]]+[0-9]+;,worker_connections 4096;,' /etc/nginx/nginx.conf \
     && mkdir -p /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html \
     && touch /etc/nginx/canvas-runtime/trusted-proxies-realip.inc /etc/nginx/canvas-runtime/trusted-proxies-geo.inc \
     && chown -R nginx:nginx /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html

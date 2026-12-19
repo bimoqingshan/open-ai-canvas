@@ -27,6 +27,16 @@ func (r *Repository) UpdateUnknownResourceDurationMs(userID string, id string, d
 	return result.RowsAffected == 1, result.Error
 }
 
+func (r *Repository) UpdateResourceDurationMs(userID string, id string, durationMs int64) (bool, error) {
+	if durationMs <= 0 {
+		return false, nil
+	}
+	result := r.db.Model(&model.Resource{}).
+		Where("id = ? AND user_id = ? AND status = ?", id, userID, model.ResourceStatusReady).
+		Updates(map[string]any{"duration_ms": durationMs})
+	return result.RowsAffected == 1, result.Error
+}
+
 // UnknownDimensionLocalVideoResources 按 ID 游标返回本地存储中尺寸未知的就绪视频资源，供有界回填分批处理。
 func (r *Repository) UnknownDimensionLocalVideoResources(afterID string, limit int) ([]model.Resource, error) {
 	if limit <= 0 || limit > 100 {

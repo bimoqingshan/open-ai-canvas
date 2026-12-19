@@ -1,3 +1,4 @@
+import { isResourceUrl } from "@/services/api/resources";
 import { LocalRuntimeClientError } from "@/services/local-runtime-session";
 import type { LocalRuntimeTransport } from "@/services/local-runtime";
 import { getLocalRuntimeSessionClient, useLocalRuntimeStore } from "@/stores/use-local-runtime-store";
@@ -55,7 +56,7 @@ async function sourceToDataUrl(sourceUrl: string, signal?: AbortSignal) {
     }
     let response: Response;
     try {
-        response = await fetch(sourceUrl, { credentials: "include", redirect: "error", cache: "no-store", signal });
+        response = await fetch(sourceUrl, { credentials: isResourceUrl(sourceUrl) ? "include" : "same-origin", redirect: "error", cache: "no-store", signal });
     } catch (error) {
         if (signal?.aborted) throw error;
         throw new LocalRuntimeClientError("depth_input_invalid", "深度转换输入图片无法读取");
@@ -131,7 +132,7 @@ async function reconnectTransport() {
 async function parseJsonResponse(response: Response) {
     const text = await boundedText(response, MAX_RESPONSE_BYTES);
     try {
-        return text ? JSON.parse(text) as unknown : {};
+        return text ? (JSON.parse(text) as unknown) : {};
     } catch {
         throw new LocalRuntimeClientError("runtime_response_invalid", "本机深度响应无效", response.status);
     }
@@ -155,7 +156,19 @@ function parseResult(value: Record<string, unknown>): LocalDepthResult {
 }
 
 function parseStatus(value: unknown): LocalDepthRuntimeStatus {
-    if (!isRecord(value) || value.ok !== true || value.module !== "depth-estimation" || value.apiVersion !== 1 || typeof value.ready !== "boolean" || typeof value.configured !== "boolean" || typeof value.modelCached !== "boolean" || typeof value.loaded !== "boolean" || value.device !== "cpu" || typeof value.modelId !== "string" || (value.reason !== undefined && typeof value.reason !== "string")) {
+    if (
+        !isRecord(value) ||
+        value.ok !== true ||
+        value.module !== "depth-estimation" ||
+        value.apiVersion !== 1 ||
+        typeof value.ready !== "boolean" ||
+        typeof value.configured !== "boolean" ||
+        typeof value.modelCached !== "boolean" ||
+        typeof value.loaded !== "boolean" ||
+        value.device !== "cpu" ||
+        typeof value.modelId !== "string" ||
+        (value.reason !== undefined && typeof value.reason !== "string")
+    ) {
         throw new LocalRuntimeClientError("runtime_response_invalid", "本机深度状态无效");
     }
     return value as LocalDepthRuntimeStatus;
@@ -179,7 +192,11 @@ function bytesToBase64(bytes: Uint8Array) {
 
 function bytesFromBase64(value: string, code = "depth_input_invalid", message = "深度转换输入图片无效") {
     let binary: string;
-    try { binary = atob(value.replaceAll("-", "+").replaceAll("_", "/")); } catch { throw new LocalRuntimeClientError(code, message, code === "depth_input_invalid" ? 400 : 0); }
+    try {
+        binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+    } catch {
+        throw new LocalRuntimeClientError(code, message, code === "depth_input_invalid" ? 400 : 0);
+    }
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
     return bytes;

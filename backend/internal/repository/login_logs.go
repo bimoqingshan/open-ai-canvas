@@ -26,8 +26,8 @@ func (r *Repository) AppendLoginLog(event *model.LoginLog) error { return r.db.C
 func (r *Repository) LoginLogs(filter LoginLogFilter, limit, offset int) ([]model.LoginLog, int64, error) {
 	query := r.db.Model(&model.LoginLog{})
 	if filter.Keyword != "" {
-		term := "%" + filter.Keyword + "%"
-		query = query.Where("lower(username) LIKE lower(?) OR lower(display_name) LIKE lower(?) OR lower(account) LIKE lower(?) OR user_id = ?", term, term, term, filter.Keyword)
+		term := "%" + escapeLikeValue(filter.Keyword) + "%"
+		query = query.Where("lower(username) LIKE lower(?) ESCAPE '\\' OR lower(display_name) LIKE lower(?) ESCAPE '\\' OR lower(account) LIKE lower(?) ESCAPE '\\' OR user_id = ?", term, term, term, filter.Keyword)
 	}
 	if filter.Event != "" {
 		query = query.Where("event = ?", filter.Event)

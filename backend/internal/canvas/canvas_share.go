@@ -548,7 +548,13 @@ func publicCanvasNodeWithBuilder(value any, buildURL func(string) string, preser
 		delete(publicMetadata, "content")
 	}
 	if preview, ok := publicMetadata["videoPreview"].(map[string]any); ok {
-		resourceID := assets.ResourceID(kernel.StringValue(preview["storageKey"]))
+		// Read storageKey/content from the unscrubbed metadata because scrubPublicCanvasValue
+		// strips forbidden keys such as storageKey from publicMetadata above.
+		rawPreview, _ := metadata["videoPreview"].(map[string]any)
+		resourceID := assets.ResourceID(kernel.StringValue(rawPreview["storageKey"]))
+		if resourceID == "" {
+			resourceID = assets.ResourceID(kernel.StringValue(rawPreview["content"]))
+		}
 		if resourceID == "" {
 			resourceID = assets.ResourceID(kernel.StringValue(preview["content"]))
 		}

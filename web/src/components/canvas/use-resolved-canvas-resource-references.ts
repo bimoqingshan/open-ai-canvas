@@ -19,7 +19,10 @@ type CachedPreview = {
 
 // 签名地址的有效期由 getResourceAccess 的缓存判断；这里只合并短时间内同一素材的重复解析。
 // 不能永久持有：地址过期后重新打开提示词面板仍会拿到旧地址，@ 缩略图就显示空白。
+import { getActiveUserScope } from "@/lib/user-scope";
+
 const STORAGE_PREVIEW_CACHE_MS = 60_000;
+const MAX_PREVIEW_CACHE_ENTRIES = 128;
 // 同一素材加载失败后强制换新地址的最短间隔，避免坏文件反复请求后端。
 const PREVIEW_REFRESH_COOLDOWN_MS = 30_000;
 
@@ -27,6 +30,33 @@ const previewPromiseCache = new Map<string, CachedPreview>();
 const forcedRefreshAt = new Map<string, number>();
 const pendingForceRefresh = new Set<string>();
 const previewFailureListeners = new Set<() => void>();
+
+export function clearCanvasResourcePreviewCache() {
+    previewPromiseCache.clear();
+    forcedRefreshAt.clear();
+    pendingForceRefresh.clear();
+}
+
+function scopedPreviewKey(identity: string) {
+    return `${getActiveUserScope()}:${identity}`;
+}
+
+function setBoundedPreviewCache(key: string, entry: CachedPreview, drawingPrefix?: string) {
+    if (drawingPrefix) {
+        for (const existingKey of previewPromiseCache.keys()) {
+            if (existingKey.startsWith(drawingPrefix) && existingKey !== key) {
+                previewPromiseCache.delete(existingKey);
+            }
+        }
+    }
+    if (previewPromiseCache.has(key)) previewPromiseCache.delete(key);
+    previewPromiseCache.set(key, entry);
+    while (previewPromiseCache.size > MAX_PREVIEW_CACHE_ENTRIES) {
+        const oldestKey = previewPromiseCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        previewPromiseCache.delete(oldestKey);
+    }
+}
 
 /** 缩略图加载失败时调用：作废对应地址，并让正在使用它的提示词编辑器换新签名地址。 */
 export function reportResourcePreviewFailure(url: string) {
@@ -129,13 +159,20 @@ function previewIdentity(reference: CanvasResourceReference, projectId?: string)
 }
 
 function resolveReferencePreview(reference: CanvasResourceReference, identity: string, projectId?: string) {
-    const cached = previewPromiseCache.get(identity);
-    if (cached && cached.expiresAt > Date.now()) return cached.promise;
+    const cacheKey = scopedPreviewKey(identity);
+    const cached = previewPromiseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+        previewPromiseCache.delete(cacheKey);
+        previewPromiseCache.set(cacheKey, cached);
+        return cached.promise;
+    }
     const fallback = reference.previewUrl || "";
     let resolving: Promise<string>;
     let expiresAt: number;
+    let drawingPrefix: string | undefined;
     if (reference.drawingId && projectId) {
-        // 绘图预览按修订号区分且是本地 data URL，不会过期。
+        // 绘图预览按修订号区分且是本地 data URL，仅保留最新修订避免内存无限增长。
+        drawingPrefix = scopedPreviewKey(`drawing:${projectId}:${reference.drawingId}:`);
         resolving = loadCanvasDrawingPreview(projectId, reference.drawingId).then((preview) => (preview ? blobToDataUrl(preview) : ""));
         expiresAt = Number.POSITIVE_INFINITY;
     } else {
@@ -157,13 +194,13 @@ function resolveReferencePreview(reference: CanvasResourceReference, identity: s
         .catch(() => "")
         .then((url) => {
             if (!url) {
-                if (previewPromiseCache.get(identity) === entry) previewPromiseCache.delete(identity);
+                if (previewPromiseCache.get(cacheKey) === entry) previewPromiseCache.delete(cacheKey);
                 return fallback;
             }
             entry.url = url;
             return url;
         });
-    previewPromiseCache.set(identity, entry);
+    setBoundedPreviewCache(cacheKey, entry, drawingPrefix);
     return entry.promise;
 }
 

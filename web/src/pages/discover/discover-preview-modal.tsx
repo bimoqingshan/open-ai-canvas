@@ -176,6 +176,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
             let pollFinished = false;
             let consecutivePollErrors = 0;
             pollTimerRef.current = window.setInterval(() => {
+                if (typeof document !== "undefined" && document.hidden) return;
                 if (pollInFlight || pollFinished || cloneSessionRef.current !== sessionId) return;
                 pollInFlight = true;
                 const controller = new AbortController();

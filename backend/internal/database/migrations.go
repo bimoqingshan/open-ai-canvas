@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 147
+const CurrentSchemaVersion int64 = 148
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -606,6 +606,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 145, name: "canvas_edge_count_and_legacy_backfills", checksum: "sha256:canvas-edge-count-and-legacy-backfills-v145-20261218", apply: migrateV145InTx},
 	{version: 146, name: "performance_hot_path_partial_indexes", checksum: "sha256:performance-hot-path-partial-indexes-v146-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV146IndexesConcurrent},
 	{version: 147, name: "tasks_user_project_status_index", checksum: "sha256:tasks-user-project-status-index-v147-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV147IndexesConcurrent},
+	{version: 148, name: "hot_lookup_and_polling_indexes_v148", checksum: "sha256:hot-lookup-and-polling-indexes-v148-20261219", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV148IndexesConcurrent},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {
@@ -1098,6 +1099,50 @@ func migrateV147IndexesConcurrent(db *gorm.DB) error {
 	return ensureConcurrentIndexes(db, []concurrentIndexSpec{
 		{&model.Task{}, "idx_tasks_user_project_status", "ON tasks (user_id, project_id, status)"},
 	})
+}
+
+func migrateV148IndexesConcurrent(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.User{}, "username") {
+		specs = append(specs, concurrentIndexSpec{&model.User{}, "idx_users_username_lower", "ON users (lower(username))"})
+	}
+	if hasAllColumns(db, &model.ResourceOffloadJob{}, "local_object_key") {
+		specs = append(specs, concurrentIndexSpec{&model.ResourceOffloadJob{}, "idx_resource_offload_jobs_local_object_key", "ON resource_offload_jobs (local_object_key)"})
+	}
+	if hasAllColumns(db, &model.ResourceOffloadJob{}, "status", "local_deleted_at", "local_delete_after") {
+		specs = append(specs, concurrentIndexSpec{&model.ResourceOffloadJob{}, "idx_resource_offload_jobs_cleanup_due", "ON resource_offload_jobs (status, local_delete_after) WHERE local_deleted_at IS NULL"})
+	}
+	if hasAllColumns(db, &model.PaymentNotification{}, "status", "next_attempt_at") {
+		specs = append(specs, concurrentIndexSpec{&model.PaymentNotification{}, "idx_payment_notifications_pending", "ON payment_notifications (status, next_attempt_at)"})
+	}
+	if hasAllColumns(db, &model.PaymentOrder{}, "user_id", "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{&model.PaymentOrder{}, "idx_payment_orders_user_created_id", "ON payment_orders (user_id, created_at DESC, id DESC)"})
+	}
+	if hasAllColumns(db, &model.PaymentOrder{}, "user_id", "status") {
+		specs = append(specs, concurrentIndexSpec{&model.PaymentOrder{}, "idx_payment_orders_user_status", "ON payment_orders (user_id, status)"})
+	}
+	if hasAllColumns(db, &model.Resource{}, "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{&model.Resource{}, "idx_resources_created_id", "ON resources (created_at DESC, id DESC)"})
+	}
+	if hasAllColumns(db, &model.ApiCallLog{}, "task_id", "request_kind", "created_at") {
+		specs = append(specs, concurrentIndexSpec{&model.ApiCallLog{}, "idx_api_call_logs_task_kind_created", "ON api_call_logs (task_id, request_kind, created_at DESC)"})
+	}
+	if hasAllColumns(db, &model.ApiCallLog{}, "billing_order_id", "status", "created_at") {
+		specs = append(specs, concurrentIndexSpec{&model.ApiCallLog{}, "idx_api_call_logs_billing_status_created", "ON api_call_logs (billing_order_id, status, created_at DESC)"})
+	}
+	if hasAllColumns(db, &model.UploadReservation{}, "user_id", "expires_at") {
+		specs = append(specs, concurrentIndexSpec{&model.UploadReservation{}, "idx_upload_reservations_user_expires", "ON upload_reservations (user_id, expires_at)"})
+	}
+	if hasAllColumns(db, &model.AdminAuditEvent{}, "target_type", "target_id", "created_at") {
+		specs = append(specs, concurrentIndexSpec{&model.AdminAuditEvent{}, "idx_admin_audit_events_target_created", "ON admin_audit_events (target_type, target_id, created_at DESC)"})
+	}
+	if hasAllColumns(db, &model.TaskLog{}, "user_id", "task_id", "created_at") {
+		specs = append(specs, concurrentIndexSpec{&model.TaskLog{}, "idx_task_logs_user_task_created", "ON task_logs (user_id, task_id, created_at ASC)"})
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	return ensureConcurrentIndexes(db, specs)
 }
 
 type concurrentIndexSpec struct {

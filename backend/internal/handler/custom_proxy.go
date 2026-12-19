@@ -176,7 +176,20 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 		}
 		c.Header("Content-Type", mediaType)
 		c.Status(resp.StatusCode)
+		if svc != nil {
+			done := make(chan struct{})
+			drainCh := svc.DrainSignal()
+			go func() {
+				select {
+				case <-done:
+				case <-drainCh:
+					_ = resp.Body.Close()
+				}
+			}()
+			defer close(done)
+		}
 		writer := &trackingResponseWriter{w: c.Writer}
+		setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 		written, copyErr := io.Copy(writer, io.LimitReader(resp.Body, responseLimit))
 		if writer.err != nil {
 			return

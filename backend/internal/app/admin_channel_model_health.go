@@ -146,16 +146,81 @@ func (s *Service) cachedAdminChannelModelHealth(now time.Time) (*AdminChannelMod
 	for _, channel := range channels {
 		channelIDs = append(channelIDs, channel.ID)
 	}
-	logs, err := s.repo.AdminModelHealthLogs(repository.PublicModelAvailabilityFilter{From: now.Add(-7 * 24 * time.Hour), To: now, ChannelIDs: channelIDs}, adminModelHealthLogLimit)
+	dayAgo := now.Add(-24 * time.Hour)
+	summary, err := s.repo.AdminModelHealthSummary(repository.PublicModelAvailabilityFilter{From: now.Add(-7 * 24 * time.Hour), To: now, ChannelIDs: channelIDs}, dayAgo, adminModelHealthRecentLimit)
 	if err != nil {
 		return nil, err
 	}
-	report := buildAdminChannelModelHealth(logs, now)
-	report.Truncated = len(logs) >= adminModelHealthLogLimit
+	report := buildAdminChannelModelHealthFromSummary(summary, now)
 	s.adminModelHealthMu.Lock()
 	s.adminModelHealthCache = report
 	s.adminModelHealthMu.Unlock()
 	return report, nil
+}
+
+func buildAdminChannelModelHealthFromSummary(summary *repository.AdminModelHealthSummary, now time.Time) *AdminChannelModelHealthReport {
+	items := make(map[publicModelAvailabilityKey]*AdminChannelModelHealth, len(summary.Aggregates))
+	for _, row := range summary.Aggregates {
+		key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
+		var lastCalledAt *time.Time
+		if row.LastCalledAt != nil {
+			t := row.LastCalledAt.UTC()
+			lastCalledAt = &t
+		}
+		var p95 int64
+		if row.P95Duration24h != nil && row.Requests24h > 0 {
+			p95 = int64(*row.P95Duration24h + 0.5)
+		} else if durs := summary.Durations24h[row.ChannelID+"\x00"+row.Model]; len(durs) > 0 {
+			p95 = percentile(durs, 0.95)
+		}
+		items[key] = &AdminChannelModelHealth{
+			ChannelID:        row.ChannelID,
+			ModelKey:         row.Model,
+			Requests24h:      row.Requests24h,
+			Succeeded24h:     row.Succeeded24h,
+			Failed24h:        row.Failed24h,
+			Requests7d:       row.Requests7d,
+			SuccessRate24h:   optionalFraction(row.Succeeded24h, row.Requests24h),
+			SuccessRate7d:    optionalFraction(row.Succeeded7d, row.Requests7d),
+			P95DurationMs24h: p95,
+			LastCalledAt:     lastCalledAt,
+			RecentResults:    []bool{},
+		}
+	}
+	for _, row := range summary.Recent {
+		key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
+		item := items[key]
+		if item == nil {
+			continue
+		}
+		item.RecentResults = append(item.RecentResults, row.Status == model.ApiCallStatusSucceeded)
+	}
+	for _, item := range items {
+		for left, right := 0, len(item.RecentResults)-1; left < right; left, right = left+1, right-1 {
+			item.RecentResults[left], item.RecentResults[right] = item.RecentResults[right], item.RecentResults[left]
+		}
+	}
+	for _, row := range summary.LastFailures {
+		key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
+		item := items[key]
+		if item == nil {
+			continue
+		}
+		failedAt := row.CreatedAt.UTC()
+		item.LastFailedAt = &failedAt
+		item.LastErrorCode = firstNonEmpty(row.ErrorCode, statusCodeErrorCode(row.StatusCode))
+	}
+	report := &AdminChannelModelHealthReport{Items: make([]AdminChannelModelHealth, 0, len(items)), ComputedAt: now}
+	for _, item := range items {
+		report.Items = append(report.Items, *item)
+	}
+	sort.Slice(report.Items, func(i, j int) bool {
+		if report.Items[i].ChannelID == report.Items[j].ChannelID {
+			return report.Items[i].ModelKey < report.Items[j].ModelKey
+		}
+		return report.Items[i].ChannelID < report.Items[j].ChannelID
+	})
+	return report
 }
 
 // buildAdminChannelModelHealth 要求 logs 按时间倒序（最新在前）。

@@ -90,8 +90,21 @@ function isIMDSOrLinkLocalIP(host) {
   return false;
 }
 
+function isCloudMetadataHost(host) {
+  return (
+    host === "metadata" ||
+    host === "instance-data" ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host.endsWith(".metadata.google.internal") ||
+    host.endsWith(".google.internal") ||
+    host.startsWith("metadata.") ||
+    host.includes(".metadata.")
+  );
+}
+
 function isHostInAllowedList(host, allowed) {
-  if (isIMDSOrLinkLocalIP(host)) return false;
+  if (isIMDSOrLinkLocalIP(host) || isCloudMetadataHost(host)) return false;
   if (allowed instanceof Set) return allowed.has(host);
   if (allowed.exactHosts.has(host)) return true;
   for (const suffix of allowed.wildcardSuffixes) {
@@ -153,16 +166,7 @@ function isAllowedDefaultBridgeHost(host) {
     }
     return false;
   }
-  if (
-    host === "metadata" ||
-    host === "instance-data" ||
-    host === "metadata.google.internal" ||
-    host === "metadata.goog" ||
-    host.endsWith(".metadata.google.internal") ||
-    host.endsWith(".google.internal") ||
-    host.startsWith("metadata.") ||
-    host.includes(".metadata.")
-  ) {
+  if (isCloudMetadataHost(host)) {
     return false;
   }
   if (host === "localhost" || host.endsWith(".localhost")) return true;
@@ -415,11 +419,12 @@ export async function createAgentServer(options = {}) {
       if (signal.aborted) throw new AdmissionError(499, "Agent request cancelled");
       const env = {
         PATH: process.env.PATH || "", NODE_ENV: "production", PI_OFFLINE: "1",
+        UV_THREADPOOL_SIZE: "2",
         YINGCE_AGENT_RUN_DIR: directory.path,
         HOME: directory.path, TMPDIR: directory.path,
       };
       if (input.bridgeURL) env.YINGCE_AGENT_BRIDGE_URL = input.bridgeURL;
-      child = spawn(process.execPath, [`--max-old-space-size=${memoryMB}`, runtimePath], {
+      child = spawn(process.execPath, [`--max-old-space-size=${memoryMB}`, "--v8-pool-size=2", runtimePath], {
         cwd: dirname(runtimePath),
         detached: true,
         env,
@@ -605,7 +610,7 @@ export async function createAgentServer(options = {}) {
         child.stdout.once("end", onStdoutEnd);
         // 长时运行期间每 20s 输出一次完整 NDJSON 心跳行，保活代理/NAT 连接并供后端识别对端僵死。
         heartbeatTimer = setInterval(() => {
-          if (!responseHeadersSent) return;
+          if (!responseHeadersSent || response.writableNeedDrain || response.writableLength > 64 * 1024) return;
           writeNDJSONLine('{"event":"heartbeat"}');
         }, 20_000);
         heartbeatTimer.unref?.();
@@ -680,7 +685,7 @@ export async function createAgentServer(options = {}) {
       if (child) {
         if (onStderrData) child.stderr.off("data", onStderrData);
       }
-      if (child?.pid) {
+      if (child?.pid && !exitSettled) {
         killProcessGroup("SIGKILL");
         if (exited && !exitSettled) {
           child.stdout.resume();
@@ -721,7 +726,7 @@ export async function createAgentServer(options = {}) {
     request.socket?.once("close", abort);
     let release;
     try {
-      if (request.method === "PUT" && request.url === "/v1/limit") {
+      if (request.method === "PUT" && requestPath === "/v1/limit") {
         if (sendContinue && !response.destroyed) response.writeContinue();
         const body = JSON.parse((await readBody(request, 1024, bodyTimeout, controller.signal)).toString("utf8"));
         if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -735,7 +740,7 @@ export async function createAgentServer(options = {}) {
         response.end(JSON.stringify({ ok: true, active: gate.active, requestedLimit: next, limit: gate.limit, sessionCap, queued: gate.waiters.length }));
         return;
       }
-      if (request.method !== "POST" || request.url !== "/v1/runs") throw new AdmissionError(404, "not found");
+      if (request.method !== "POST" || requestPath !== "/v1/runs") throw new AdmissionError(404, "not found");
       const rawBridgeHeader = request.headers["x-yingce-bridge-url"];
       let headerBridgeURL;
       if (rawBridgeHeader !== undefined) {

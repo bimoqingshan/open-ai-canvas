@@ -110,10 +110,7 @@ prepare_environment() {
         CANVAS_BACKEND_IMAGE="${IMAGE_REPOSITORY}-backend:${CANVAS_IMAGE_TAG}"
         CANVAS_WEB_IMAGE="${IMAGE_REPOSITORY}-web:${CANVAS_IMAGE_TAG}"
         CANVAS_YINGCE_AGENT_IMAGE="${IMAGE_REPOSITORY}-yingce-agent:${CANVAS_IMAGE_TAG}"
-        set_env_value .env CANVAS_IMAGE_TAG "$CANVAS_IMAGE_TAG"
-        set_env_value .env CANVAS_BACKEND_IMAGE "$CANVAS_BACKEND_IMAGE"
-        set_env_value .env CANVAS_WEB_IMAGE "$CANVAS_WEB_IMAGE"
-        set_env_value .env CANVAS_YINGCE_AGENT_IMAGE "$CANVAS_YINGCE_AGENT_IMAGE"
+        # Keep existing pinned digests in .env untouched until start_services pulls and verifies the new digests.
         if ! grep -Eq '^REDIS_URL=.+$' .env && ! grep -Eq '^CANVAS_REDIS_PASSWORD=.{16,}$' .env; then
             set_env_value .env CANVAS_REDIS_PASSWORD "$(openssl rand -hex 32)"
         fi
@@ -204,7 +201,7 @@ install_host_updater() {
 
 start_services() {
     step "拉取并启动 GHCR 网页与后端镜像"
-    if ! docker compose --env-file .env -f "$COMPOSE_FILE" pull; then
+    if ! CANVAS_BACKEND_IMAGE="$CANVAS_BACKEND_IMAGE" CANVAS_WEB_IMAGE="$CANVAS_WEB_IMAGE" CANVAS_YINGCE_AGENT_IMAGE="$CANVAS_YINGCE_AGENT_IMAGE" docker compose --env-file .env -f "$COMPOSE_FILE" pull; then
         fail "GHCR 镜像拉取失败；如果容器包尚未公开，请通过 GHCR_USERNAME 和 GHCR_TOKEN 登录后重试"
     fi
     local backend_digest web_digest agent_digest
@@ -214,6 +211,7 @@ start_services() {
     [[ "$backend_digest" =~ ^${IMAGE_REPOSITORY//\//\/}-backend@sha256:[a-f0-9]{64}$ ]] || fail "后端镜像未返回可验证的仓库 digest"
     [[ "$web_digest" =~ ^${IMAGE_REPOSITORY//\//\/}-web@sha256:[a-f0-9]{64}$ ]] || fail "Web 镜像未返回可验证的仓库 digest"
     [[ "$agent_digest" =~ ^${IMAGE_REPOSITORY//\//\/}-yingce-agent@sha256:[a-f0-9]{64}$ ]] || fail "Agent 镜像未返回可验证的仓库 digest"
+    set_env_value .env CANVAS_IMAGE_TAG "$CANVAS_IMAGE_TAG"
     set_env_value .env CANVAS_BACKEND_IMAGE "$backend_digest"
     set_env_value .env CANVAS_WEB_IMAGE "$web_digest"
     set_env_value .env CANVAS_YINGCE_AGENT_IMAGE "$agent_digest"

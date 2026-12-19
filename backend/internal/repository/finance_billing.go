@@ -210,7 +210,7 @@ func autoRefundableBillingQuery(db *gorm.DB) *gorm.DB {
 		Where("NOT (tasks.status = ? AND billing_orders.status = ?)", model.TaskStatusCancelled, model.BillingStatusUncertain).
 		Where("COALESCE(tasks.result_json, '') = '' AND COALESCE(tasks.text_draft, '') = ''").
 		Where("COALESCE(tasks.media_recovery_json, '') = '' AND COALESCE(tasks.execution_diagnostic_json, '') NOT LIKE ?", `%"code":"result_persistence_failed"%`)
-	if db.Migrator().HasTable(&model.ApiCallLog{}) {
+	if hasTableCached(db, &model.ApiCallLog{}) {
 		query = query.Where("NOT EXISTS (SELECT 1 FROM api_call_logs WHERE api_call_logs.billing_order_id = billing_orders.id AND api_call_logs.billable = ? AND api_call_logs.status = ?)", true, model.ApiCallStatusSucceeded)
 	}
 	return query
@@ -1039,7 +1039,7 @@ func (r *Repository) AutoRefundBillingOrder(id string, note string) (bool, error
 		if task != nil && task.Status == model.TaskStatusCancelled && order.Status == model.BillingStatusUncertain {
 			return nil
 		}
-		if tx.Migrator().HasTable(&model.ApiCallLog{}) {
+		if hasTableCached(tx, &model.ApiCallLog{}) {
 			hasSuccessfulCall, err := New(tx).BillingOrderHasSuccessfulBillableCall(order.ID)
 			if err != nil {
 				return err

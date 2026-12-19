@@ -26,6 +26,7 @@ import { CANVAS_NODES_CLIPBOARD_STORAGE_KEY } from "@/lib/user-session";
 
 type CanvasClipboard = {
     scope: string;
+    sourceProjectId?: string;
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
 };
@@ -112,11 +113,11 @@ export function useCanvasNodeOperations({
     );
 
     const cloneDrawingForNode = useCallback(
-        (source: CanvasNodeData, target: CanvasNodeData, failureMessage: string) => {
+        (source: CanvasNodeData, target: CanvasNodeData, failureMessage: string, sourceProjectId?: string) => {
             const sourceDrawingId = source.metadata?.drawingId;
             const targetDrawingId = target.metadata?.drawingId;
             if (!projectId || !sourceDrawingId || !targetDrawingId) return;
-            void cloneCanvasDrawing(projectId, sourceDrawingId, targetDrawingId)
+            void cloneCanvasDrawing(sourceProjectId || projectId, sourceDrawingId, targetDrawingId, projectId)
                 .then((saved) => {
                     if (!saved) {
                         if (source.metadata?.drawingShapeCount) message.warning(translate("canvasPage.nodeOps.drawingNotFound"));
@@ -631,7 +632,7 @@ export function useCanvasNodeOperations({
             if (!copiedNodes.length) return;
             const copiedConnections = connectionsRef.current.filter((connection) => copyIds.has(connection.fromNodeId) && copyIds.has(connection.toNodeId)).map((connection) => ({ ...connection }));
             const scope = getActiveUserScope();
-            clipboardRef.current = { scope, nodes: copiedNodes, connections: copiedConnections };
+            clipboardRef.current = { scope, sourceProjectId: projectId, nodes: copiedNodes, connections: copiedConnections };
             try {
                 sessionStorage.setItem(scopedStorageKey(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, scope), JSON.stringify(clipboardRef.current));
             } catch {
@@ -658,7 +659,7 @@ export function useCanvasNodeOperations({
                 preferCopiedNodesRef.current = true;
             }
         },
-        [connectionsRef, nodesRef],
+        [connectionsRef, nodesRef, projectId],
     );
 
     const copySelectedNodes = useCallback(() => {
@@ -731,7 +732,7 @@ export function useCanvasNodeOperations({
                 .filter((node) => node.type === CanvasNodeType.Drawing)
                 .forEach((targetNode) => {
                     const sourceNode = sourceByTargetId.get(targetNode.id);
-                    if (sourceNode) cloneDrawingForNode(sourceNode, targetNode, translate("canvasPage.nodeOps.drawingPasteFailed"));
+                    if (sourceNode) cloneDrawingForNode(sourceNode, targetNode, translate("canvasPage.nodeOps.drawingPasteFailed"), clipboard.sourceProjectId);
                 });
             const topLevelIds = new Set(nextNodes.filter((node) => !node.parentId).map((node) => node.id));
             selectNodes(topLevelIds);

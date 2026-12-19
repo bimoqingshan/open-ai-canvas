@@ -119,6 +119,32 @@ func TestPublicCanvasProjectScrubsSecretsAndRewritesResources(t *testing.T) {
 	}
 }
 
+func TestPublicCanvasProjectPreservesVideoPreviewStorageKey(t *testing.T) {
+	payload := map[string]any{
+		"id": "project-video", "title": "视频画布",
+		"nodes": []any{map[string]any{
+			"id": "video-1", "type": "video", "title": "成片", "position": map[string]any{"x": 0, "y": 0}, "width": 320, "height": 180,
+			"metadata": map[string]any{
+				"storageKey":   "resource:video_res_1",
+				"videoPreview": map[string]any{"storageKey": "resource:poster_res_1"},
+			},
+		}},
+		"connections": []any{},
+	}
+	raw, _ := json.Marshal(payload)
+	public, allowed, err := publicCanvasProject(&model.CanvasProject{ID: "project-video", Title: "视频画布", PayloadJSON: string(raw)}, "share-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowed["video_res_1"] || !allowed["poster_res_1"] {
+		t.Fatalf("expected both video and poster resources allowed, got: %v", allowed)
+	}
+	encoded, _ := json.Marshal(public)
+	if !strings.Contains(string(encoded), "/api/public/canvas-shares/share-token/resources/poster_res_1/file") {
+		t.Fatalf("expected rewritten videoPreview poster URL, got: %s", encoded)
+	}
+}
+
 func TestCanvasResourceIDRejectsInvalidValues(t *testing.T) {
 	for _, value := range []string{"resource:", "resource:../secret", "/api/resources/a%2Fb/file", "resource:" + strings.Repeat("a", 81)} {
 		if got := assets.ResourceID(value); got != "" {

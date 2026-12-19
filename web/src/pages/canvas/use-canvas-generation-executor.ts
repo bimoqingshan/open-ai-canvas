@@ -420,10 +420,15 @@ export function useCanvasGenerationExecutor({
                         );
 
                     let pendingNodeIds: string[] = [];
+                    const latestSourceNode = nodesRef.current.find((node) => node.id === nodeId);
+                    if (!latestSourceNode) {
+                        finishGenerationRequest(nodeId, controller);
+                        return;
+                    }
                     const execution = {
                         projectId,
                         nodeId,
-                        sourceNode,
+                        sourceNode: latestSourceNode,
                         canvasNodes: nodesRef.current,
                         canvasConnections: connectionsRef.current,
                         prompt,

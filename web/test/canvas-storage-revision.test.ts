@@ -140,3 +140,43 @@ test("rebase fast path records node deletion tombstones when baseRevision matche
     expect(result.document.tombstones.nodes.canvas["old-node"]).toBeUndefined();
     expect(result.document.tombstones.projects["old-proj"]).toBeUndefined();
 });
+
+test("cross-tab rebase preserves foreign entities when local memory does not yet hold durable additions", () => {
+    const n1 = { ...node({ prompt: "v1" }), id: "n1" };
+    const n1Edit1 = { ...node({ prompt: "v2" }), id: "n1" };
+    const n1Edit2 = { ...node({ prompt: "v3" }), id: "n1" };
+    const nB = { ...node({ prompt: "tab-b" }), id: "nB" };
+    const baseProj = { ...project(n1), nodes: [n1] };
+    const tabBProj = { ...project(n1), nodes: [n1, nB] };
+    const projB = { ...project(nB), id: "canvas-b", nodes: [nB] };
+
+    // Durable storage starts with Tab B's node nB and project canvas-b at rev 11.
+    const durable = parseCanvasStorageDocument(null, [tabBProj, projB]);
+    durable.storageRevision = 11;
+
+    // Tab A's first edit (does not know about nB / canvas-b yet).
+    const first = rebaseCanvasProjects({
+        document: durable,
+        baseProjects: [baseProj],
+        localProjects: [{ ...baseProj, nodes: [n1Edit1] }],
+        baseRevision: 10,
+        skipThreeWayMerge: false,
+    });
+    expect(first.document.state.projects.find((p) => p.id === "canvas")?.nodes.map((n) => n.id)).toEqual(["n1", "nB"]);
+    expect(first.document.state.projects.find((p) => p.id === "canvas-b")).toBeDefined();
+
+    // Tab A's second edit keeps localProjects/baseProjects scoped to what Tab A actually holds
+    // (because durableMatchesLocal is false, fast path MUST NOT run and nB / canvas-b must survive).
+    const second = rebaseCanvasProjects({
+        document: first.document,
+        baseProjects: [{ ...baseProj, nodes: [n1Edit1] }],
+        localProjects: [{ ...baseProj, nodes: [n1Edit2] }],
+        baseRevision: first.document.storageRevision,
+        skipThreeWayMerge: false,
+    });
+    expect(second.document.state.projects.find((p) => p.id === "canvas")?.nodes.map((n) => n.id)).toEqual(["n1", "nB"]);
+    expect(second.document.state.projects.find((p) => p.id === "canvas")?.nodes.find((n) => n.id === "n1")?.metadata?.prompt).toBe("v3");
+    expect(second.document.state.projects.find((p) => p.id === "canvas-b")).toBeDefined();
+    expect(second.document.tombstones.nodes.canvas?.nB).toBeUndefined();
+    expect(second.document.tombstones.projects["canvas-b"]).toBeUndefined();
+});

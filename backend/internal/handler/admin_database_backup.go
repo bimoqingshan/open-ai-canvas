@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"mime"
@@ -162,6 +164,9 @@ func RegisterAdminDatabaseBackupRoutes(r *gin.RouterGroup, svc *service.Service)
 		if size >= 0 {
 			c.Header("Content-Length", strconv.FormatInt(size, 10))
 		}
-		_, _ = io.Copy(c.Writer, reader)
+		setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
+		if _, copyErr := io.Copy(c.Writer, reader); copyErr != nil && !errors.Is(copyErr, context.Canceled) {
+			panic(http.ErrAbortHandler)
+		}
 	})
 }

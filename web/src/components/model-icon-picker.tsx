@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Input, Tooltip, type InputRef } from "antd";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Button, Input, type InputRef } from "antd";
 import { AudioLines, Check, Cpu, Film, Grid2X2, Image, Layers3, MessageSquare, Search, X } from "lucide-react";
 
 import { toc } from "@lobehub/icons/es/toc";
@@ -20,29 +20,22 @@ type ModelLogoFilter = ModelLogoCategory | "all";
 const categoryIcons = { all: Layers3, image: Image, video: Film, llm: MessageSquare, audio: AudioLines, platform: Grid2X2 };
 const pickerFocusClassName = "focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
 
+const LogoObserverContext = createContext<((node: Element, onVisible: () => void) => () => void) | null>(null);
+
 function LazyPickerLogo({ icon, size = 22 }: { icon: string; size?: number }) {
     const holderRef = useRef<HTMLSpanElement>(null);
+    const observe = useContext(LogoObserverContext);
     const [visible, setVisible] = useState(() => Boolean(getCachedModelLogo(icon)) || typeof IntersectionObserver === "undefined");
 
     useEffect(() => {
         if (visible) return;
         const node = holderRef.current;
-        if (!node || typeof IntersectionObserver === "undefined") {
+        if (!node || !observe) {
             setVisible(true);
             return;
         }
-        const observer = new IntersectionObserver(
-            (entries) => {
-                if (entries.some((entry) => entry.isIntersecting)) {
-                    setVisible(true);
-                    observer.disconnect();
-                }
-            },
-            { rootMargin: "120px" },
-        );
-        observer.observe(node);
-        return () => observer.disconnect();
-    }, [visible]);
+        return observe(node, () => setVisible(true));
+    }, [observe, visible]);
 
     return (
         <span ref={holderRef} className="inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
@@ -57,6 +50,40 @@ export function ModelIconPicker({ value, onChange }: { value?: string; onChange?
     const [category, setCategory] = useState<ModelLogoFilter>("all");
     const searchInputRef = useRef<InputRef>(null);
     const resultsRef = useRef<HTMLDivElement>(null);
+    const observerRef = useRef<IntersectionObserver | null>(null);
+    const observerCallbacksRef = useRef(new Map<Element, () => void>());
+    useEffect(() => {
+        if (!open || typeof IntersectionObserver === "undefined") return;
+        const observer = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (!entry.isIntersecting) continue;
+                    const cb = observerCallbacksRef.current.get(entry.target);
+                    observerCallbacksRef.current.delete(entry.target);
+                    observer.unobserve(entry.target);
+                    cb?.();
+                }
+            },
+            { root: resultsRef.current, rootMargin: "120px" },
+        );
+        observerRef.current = observer;
+        for (const el of observerCallbacksRef.current.keys()) observer.observe(el);
+        return () => {
+            observer.disconnect();
+            observerRef.current = null;
+        };
+    }, [open]);
+    const observeLogo = useMemo(
+        () => (node: Element, onVisible: () => void) => {
+            observerCallbacksRef.current.set(node, onVisible);
+            observerRef.current?.observe(node);
+            return () => {
+                observerCallbacksRef.current.delete(node);
+                observerRef.current?.unobserve(node);
+            };
+        },
+        [],
+    );
     const query = keyword.trim().toLowerCase();
 
     useEffect(() => {
@@ -173,14 +200,15 @@ export function ModelIconPicker({ value, onChange }: { value?: string; onChange?
                                 </span>
                             </div>
                             {filteredIcons.length ? (
-                                <ul className="m-0 grid list-none grid-cols-4 gap-1 p-0 max-[520px]:grid-cols-3" aria-label={query ? "Logo 搜索结果" : `${categoryLabel} Logo`}>
-                                    {filteredIcons.map((item) => {
-                                        const selected = selectedId === item.id;
-                                        return (
-                                            <li key={item.id} className="min-w-0">
-                                                <Tooltip title={item.title} trigger={["hover", "focus"]}>
+                                <LogoObserverContext.Provider value={observeLogo}>
+                                    <ul className="m-0 grid list-none grid-cols-4 gap-1 p-0 max-[520px]:grid-cols-3" aria-label={query ? "Logo 搜索结果" : `${categoryLabel} Logo`}>
+                                        {filteredIcons.map((item) => {
+                                            const selected = selectedId === item.id;
+                                            return (
+                                                <li key={item.id} className="min-w-0">
                                                     <button
                                                         type="button"
+                                                        title={item.title}
                                                         aria-pressed={selected}
                                                         aria-label={`选择 ${item.label}`}
                                                         className={cn(
@@ -196,11 +224,11 @@ export function ModelIconPicker({ value, onChange }: { value?: string; onChange?
                                                         <span className="line-clamp-2 min-h-4 max-w-full text-xs leading-4 [overflow-wrap:anywhere]">{item.label}</span>
                                                         {selected ? <Check size={12} className="absolute top-1 right-1" aria-hidden /> : null}
                                                     </button>
-                                                </Tooltip>
-                                            </li>
-                                        );
-                                    })}
-                                </ul>
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
+                                </LogoObserverContext.Provider>
                             ) : (
                                 <div className="flex flex-col items-center gap-3 px-2 py-10 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">
                                     <Search size={20} aria-hidden />

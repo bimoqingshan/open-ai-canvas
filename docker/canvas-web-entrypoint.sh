@@ -4,12 +4,19 @@ set -eu
 release_dir=${CANVAS_WEB_RELEASE_DIR:-/opt/canvas-release}
 html_dir=${CANVAS_WEB_HTML_DIR:-/usr/share/nginx/html}
 content_dir=${CANVAS_INSPIRATION_BUNDLE_DIR:-/opt/canvas-inspiration-content}
+release_dir=${release_dir%/}
+[ -n "$release_dir" ] || release_dir=/
+html_dir=${html_dir%/}
+[ -n "$html_dir" ] || html_dir=/
 
 prepare_only=0
 if [ "$(id -u)" -eq 0 ] && command -v su-exec >/dev/null 2>&1; then
     mkdir -p "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx
     for dir in "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx; do
-        find "$dir" ! -type l \( ! -user nginx -o ! -group nginx \) -exec chown nginx:nginx {} + 2>/dev/null || chown -R nginx:nginx "$dir"
+        dir_owner=$(stat -c '%U:%G' "$dir" 2>/dev/null || echo "")
+        if [ "$dir_owner" != "nginx:nginx" ] || { [ "$dir" = "$html_dir" ] && [ -f "$html_dir/.canvas-release-id" ] && [ "$(stat -c '%U:%G' "$html_dir/.canvas-release-id" 2>/dev/null || echo "")" != "nginx:nginx" ]; }; then
+            find "$dir" ! -type l \( ! -user nginx -o ! -group nginx \) -exec chown nginx:nginx {} + 2>/dev/null || chown -R nginx:nginx "$dir"
+        fi
     done
     case "${1:-}" in
         install-inspirations|rollback-inspirations)
@@ -150,7 +157,8 @@ if test "$skip_publish" -eq 0; then
             esac
         done < "$stage/.canvas-release-files"
         if test -f "$html_dir/.canvas-assets-current" && ! cmp -s "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"; then
-            cp "$html_dir/.canvas-assets-current" "$html_dir/.canvas-assets-previous"
+            cp "$html_dir/.canvas-assets-current" "$stage/.canvas-assets-previous"
+            mv -f "$stage/.canvas-assets-previous" "$html_dir/.canvas-assets-previous"
         fi
         cp "$release_dir/index.html" "$stage/index.html"
         mv -f "$stage/index.html" "$html_dir/index.html"

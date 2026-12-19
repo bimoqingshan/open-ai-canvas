@@ -499,6 +499,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				lastAuthCheck = time.Now()
 			}
 			if err != nil {
+				setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 				c.SSEvent("error", gin.H{"message": "Agent 状态读取失败"})
 				c.Writer.Flush()
 				return
@@ -538,6 +539,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				}
 			}
 			if time.Since(lastWrite) >= 15*time.Second {
+				setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 				if _, writeErr := fmt.Fprint(c.Writer, ": heartbeat\n\n"); writeErr != nil {
 					return
 				}
@@ -561,6 +563,7 @@ func writeAgentSSE(c *gin.Context, event string, id int64, value any) error {
 	if err != nil {
 		return nil
 	}
+	setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 	if id > 0 {
 		if _, err := fmt.Fprintf(c.Writer, "id: %d\n", id); err != nil {
 			return err

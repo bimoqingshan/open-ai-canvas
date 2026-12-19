@@ -709,7 +709,7 @@ func (r *Repository) workbenchKindBackfilled() bool {
 			return true
 		}
 	}
-	if !r.db.Migrator().HasTable("schema_migrations") {
+	if !hasTableCached(r.db, "schema_migrations") {
 		return false
 	}
 	var count int64
@@ -750,8 +750,10 @@ func (r *Repository) SuccessfulWorkflowTasksForProject(userID string, projectID 
 	return tasks, err
 }
 
+const maxTaskLogsLimit = 500
+
 func (r *Repository) TaskLogs(userID string, taskID string) ([]model.TaskLog, error) {
 	var logs []model.TaskLog
-	err := r.db.Order("created_at asc").Find(&logs, "user_id = ? AND task_id = ?", userID, taskID).Error
+	err := r.db.Order("created_at asc").Limit(maxTaskLogsLimit).Find(&logs, "user_id = ? AND task_id = ?", userID, taskID).Error
 	return logs, err
 }

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 
 export type AdminDensity = "compact" | "comfortable";
 
@@ -23,18 +23,23 @@ export function AdminDensityProvider({ userId, children }: { userId?: string; ch
         }
     });
 
-    const toggleDensity = () => {
-        const next = density === "compact" ? "comfortable" : "compact";
-        setDensity(next);
-        if (!userId) return;
-        try {
-            window.localStorage.setItem(adminDensityStorageKey(userId), next);
-        } catch (error) {
-            console.warn("后台密度已切换，但无法保存偏好", error);
-        }
-    };
+    const toggleDensity = useCallback(() => {
+        setDensity((current) => {
+            const next = current === "compact" ? "comfortable" : "compact";
+            if (userId) {
+                try {
+                    window.localStorage.setItem(adminDensityStorageKey(userId), next);
+                } catch (error) {
+                    console.warn("后台密度已切换，但无法保存偏好", error);
+                }
+            }
+            return next;
+        });
+    }, [userId]);
 
-    return <AdminDensityContext.Provider value={{ density, toggleDensity }}>{children}</AdminDensityContext.Provider>;
+    const value = useMemo(() => ({ density, toggleDensity }), [density, toggleDensity]);
+
+    return <AdminDensityContext.Provider value={value}>{children}</AdminDensityContext.Provider>;
 }
 
 export function useAdminDensity() {

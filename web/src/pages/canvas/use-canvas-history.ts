@@ -385,7 +385,7 @@ function createEntityPatch<T extends { id: string }>(before: T[], after: T[]): E
 
 function applyCanvasHistoryPatch(snapshot: CanvasHistorySnapshot, patch: CanvasHistoryPatch, side: "before" | "after"): CanvasHistorySnapshot {
     return {
-        nodes: patch.nodes ? applyEntityPatch(snapshot.nodes, patch.nodes, side) : snapshot.nodes,
+        nodes: patch.nodes ? applyNodeEntityPatch(snapshot.nodes, patch.nodes, side) : snapshot.nodes,
         connections: patch.connections ? applyEntityPatch(snapshot.connections, patch.connections, side) : snapshot.connections,
         chatSessions: patch.chatSessions ? applyEntityPatch(snapshot.chatSessions, patch.chatSessions, side) : snapshot.chatSessions,
         activeChatId: patch.activeChatId ? patch.activeChatId[side] : snapshot.activeChatId,
@@ -393,6 +393,48 @@ function applyCanvasHistoryPatch(snapshot: CanvasHistorySnapshot, patch: CanvasH
         backgroundMode: patch.backgroundMode ? patch.backgroundMode[side] : snapshot.backgroundMode,
         showImageInfo: patch.showImageInfo ? patch.showImageInfo[side] : snapshot.showImageInfo,
     };
+}
+
+const GENERATION_RESULT_METADATA_KEYS = ["content", "storageKey", "assetId", "taskId", "status", "mediaVersions", "currentMediaVersionId", "naturalWidth", "naturalHeight", "videoPreview", "errorDetails", "generationErrorCode"] as const;
+
+function sameGenerationResultFields(left?: CanvasNodeData["metadata"], right?: CanvasNodeData["metadata"]) {
+    return GENERATION_RESULT_METADATA_KEYS.every((key) => left?.[key] === right?.[key]);
+}
+
+function mergeLiveGenerationResult(target: CanvasNodeData, live: CanvasNodeData): CanvasNodeData {
+    const targetMeta = target.metadata || {};
+    const liveMeta = live.metadata || {};
+    const nextMeta = { ...targetMeta };
+    for (const key of GENERATION_RESULT_METADATA_KEYS) {
+        if (liveMeta[key] !== undefined) {
+            (nextMeta as Record<string, unknown>)[key] = liveMeta[key];
+        } else {
+            delete (nextMeta as Record<string, unknown>)[key];
+        }
+    }
+    return { ...target, metadata: nextMeta };
+}
+
+function applyNodeEntityPatch(current: CanvasNodeData[], patch: EntityPatch<CanvasNodeData>, side: "before" | "after") {
+    const liveById = new Map(current.map((item) => [item.id, item]));
+    const adaptedPatch: EntityPatch<CanvasNodeData> =
+        side !== "before"
+            ? patch
+            : {
+                  ...patch,
+                  changes: patch.changes.map((change) => {
+                      const beforeNode = change.before;
+                      const afterNode = change.after;
+                      const liveNode = liveById.get(change.id);
+                      // Preserve newer completed generation outputs when undoing a pure geometry/layout/title edit.
+                      if (!beforeNode || !afterNode || !liveNode) return change;
+                      if (!sameGenerationResultFields(beforeNode.metadata, afterNode.metadata)) return change;
+                      if (sameGenerationResultFields(liveNode.metadata, beforeNode.metadata)) return change;
+                      if (liveNode.metadata?.status !== "success" && beforeNode.metadata?.status !== "loading") return change;
+                      return { ...change, before: mergeLiveGenerationResult(beforeNode, liveNode) };
+                  }),
+              };
+    return applyEntityPatch(current, adaptedPatch, side);
 }
 
 function applyEntityPatch<T extends { id: string }>(current: T[], patch: EntityPatch<T>, side: "before" | "after") {

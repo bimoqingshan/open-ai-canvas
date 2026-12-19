@@ -53,10 +53,28 @@ let autoSyncQueued = false;
 let syncRetryAttempt = 0;
 let syncRetryDeferred = false;
 let remoteOperationTail: Promise<void> = Promise.resolve();
+let backgroundSessionInitPromise: Promise<void> | null = null;
 let subscriptionsInstalled = false;
+
+export function registerRemoteUserDataBackgroundInit(promise: Promise<void>) {
+    backgroundSessionInitPromise = promise;
+    void promise.finally(() => {
+        if (backgroundSessionInitPromise === promise) backgroundSessionInitPromise = null;
+    });
+}
+
+async function waitForBackgroundSessionInit() {
+    while (backgroundSessionInitPromise) {
+        const pending = backgroundSessionInitPromise;
+        await pending.catch(() => undefined);
+    }
+}
 const remoteUserDataReadyListeners = new Set<() => void | Promise<void>>();
 let acknowledgedAssets = new Map<string, Asset>();
 let acknowledgedProjects = new Map<string, CanvasProject>();
+const knownBaselineIds = new Set<string>();
+const removedBaselineIds = new Set<string>();
+const baselineLoadPromises = new Map<string, Promise<CanvasProject | undefined>>();
 type PendingCanvasMutation = CanvasMutationBatchState & {
     projectId: string;
     missingResources?: MissingCanvasResource[];
@@ -247,54 +265,126 @@ function newCanvasMutationId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-async function loadConfirmedCanvasBaselines() {
+async function loadSingleConfirmedCanvasBaseline(id: string, expectedEpoch = sessionEpoch, expectedScope = getActiveUserScope()): Promise<CanvasProject | undefined> {
+    const existing = acknowledgedProjects.get(id);
+    if (existing) return existing;
+    const inflight = baselineLoadPromises.get(id);
+    if (inflight) return inflight;
+    let promise: Promise<CanvasProject | undefined> | undefined;
+    promise = (async () => {
+        try {
+            let project: CanvasProject | undefined;
+            if (knownBaselineIds.has(id)) {
+                const storage = localForageStorageForScope(expectedScope);
+                const rawItem = await storage.getItem(confirmedCanvasBaselineItemKey(id));
+                if (expectedScope !== getActiveUserScope() || expectedEpoch !== sessionEpoch) return undefined;
+                if (rawItem) {
+                    try {
+                        const parsed = JSON.parse(rawItem) as CanvasProject;
+                        if (parsed?.id && Array.isArray(parsed.nodes) && Array.isArray(parsed.connections) && parsed.remoteContentHash) {
+                            const hash = await canvasContentHash(parsed);
+                            if (expectedScope !== getActiveUserScope() || expectedEpoch !== sessionEpoch) return undefined;
+                            if (parsed.remoteContentHash === hash) project = parsed;
+                        }
+                    } catch {
+                        // Ignore corrupted per-project baseline entry.
+                    }
+                }
+            }
+            if (!project) {
+                const local = useCanvasStore.getState().projects.find((item) => item.id === id);
+                if (local?.remoteContentHash) {
+                    const hash = await canvasContentHash(local);
+                    if (expectedScope !== getActiveUserScope() || expectedEpoch !== sessionEpoch) return undefined;
+                    if (local.remoteContentHash === hash) project = local;
+                }
+            }
+            if (project && expectedScope === getActiveUserScope() && expectedEpoch === sessionEpoch) {
+                acknowledgedProjects.set(id, project);
+                return project;
+            }
+            return undefined;
+        } finally {
+            if (promise && baselineLoadPromises.get(id) === promise) baselineLoadPromises.delete(id);
+        }
+    })();
+    baselineLoadPromises.set(id, promise);
+    return promise;
+}
+
+async function ensureConfirmedCanvasBaseline(id: string): Promise<CanvasProject | undefined> {
+    const existing = acknowledgedProjects.get(id);
+    if (existing) return existing;
+    if (!knownBaselineIds.has(id)) {
+        const local = useCanvasStore.getState().projects.find((item) => item.id === id);
+        if (!local?.remoteContentHash) return undefined;
+    }
+    return loadSingleConfirmedCanvasBaseline(id);
+}
+
+async function ensureConfirmedCanvasBaselines(ids: Iterable<string>) {
+    const pending: Promise<CanvasProject | undefined>[] = [];
+    for (const id of new Set(ids)) {
+        if (!id || acknowledgedProjects.has(id)) continue;
+        if (!knownBaselineIds.has(id)) {
+            const local = useCanvasStore.getState().projects.find((item) => item.id === id);
+            if (!local?.remoteContentHash) continue;
+        }
+        pending.push(loadSingleConfirmedCanvasBaseline(id));
+    }
+    if (pending.length) await Promise.all(pending);
+}
+
+async function loadConfirmedCanvasBaselines(options: { all?: boolean; onlyIds?: Iterable<string> } = { all: true }) {
     const scope = getActiveUserScope();
     const epoch = sessionEpoch;
     const storage = localForageStorageForScope(scope);
     const raw = await storage.getItem(confirmedCanvasBaselineKey);
     if (!raw || scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
-    let projects: CanvasProject[] = [];
+    let legacyProjects: CanvasProject[] | null = null;
     try {
         const parsed: unknown = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-            projects = parsed as CanvasProject[];
+            legacyProjects = parsed as CanvasProject[];
         } else if (parsed && typeof parsed === "object" && (parsed as { v?: unknown }).v === 2 && Array.isArray((parsed as { ids?: unknown }).ids)) {
             const ids = (parsed as { ids: unknown[] }).ids.filter((id): id is string => typeof id === "string" && id.length > 0);
-            const entries = await Promise.all(ids.map((id) => storage.getItem(confirmedCanvasBaselineItemKey(id))));
-            if (scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
-            for (const rawItem of entries) {
-                if (!rawItem) continue;
-                try {
-                    const project = JSON.parse(rawItem) as CanvasProject;
-                    if (project?.id) projects.push(project);
-                } catch {
-                    // Ignore corrupted per-project baseline entry.
-                }
-            }
+            for (const id of ids) knownBaselineIds.add(id);
         } else {
             return;
         }
     } catch {
         return;
     }
-    const verified = await Promise.all(
-        projects.map(async (project) => {
-            if (!project?.id || !Array.isArray(project.nodes) || !Array.isArray(project.connections) || !project.remoteContentHash) return null;
-            const hash = await canvasContentHash(project);
-            return project.remoteContentHash === hash ? project : null;
-        }),
-    );
-    if (scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
-    for (const project of verified) {
-        if (project) acknowledgedProjects.set(project.id, project);
+    if (legacyProjects) {
+        const verified = await Promise.all(
+            legacyProjects.map(async (project) => {
+                if (!project?.id || !Array.isArray(project.nodes) || !Array.isArray(project.connections) || !project.remoteContentHash) return null;
+                const hash = await canvasContentHash(project);
+                return project.remoteContentHash === hash ? project : null;
+            }),
+        );
+        if (scope !== getActiveUserScope() || epoch !== sessionEpoch) return;
+        for (const project of verified) {
+            if (project) {
+                knownBaselineIds.add(project.id);
+                acknowledgedProjects.set(project.id, project);
+            }
+        }
+        return;
     }
+    const targetIds = options.all ? [...knownBaselineIds] : options.onlyIds ? [...new Set(options.onlyIds)] : [];
+    if (!targetIds.length) return;
+    await Promise.all(targetIds.map((id) => loadSingleConfirmedCanvasBaseline(id, epoch, scope)));
 }
 
 async function persistConfirmedCanvasBaselines(changedIds?: readonly string[], expectedEpoch = sessionEpoch, expectedScope = getActiveUserScope()) {
     if (expectedEpoch !== sessionEpoch || expectedScope !== getActiveUserScope()) return;
     const storage = localForageStorageForScope(expectedScope);
     const idsToPersist = changedIds ? [...new Set(changedIds)] : [...acknowledgedProjects.keys()];
-    const allAcknowledgedIds = [...acknowledgedProjects.keys()];
+    for (const id of acknowledgedProjects.keys()) {
+        if (!removedBaselineIds.has(id)) knownBaselineIds.add(id);
+    }
+    const allAcknowledgedIds = [...knownBaselineIds].filter((id) => !removedBaselineIds.has(id));
     const entries = idsToPersist.map((id) => {
         const project = acknowledgedProjects.get(id);
         return { id, serialized: project ? JSON.stringify(project) : null };
@@ -333,16 +423,19 @@ export async function initializeRemoteUserDataSession(userId: string) {
         incrementalSession = true;
         try {
             await loadPendingCanvasMutationJournal();
-            await loadConfirmedCanvasBaselines();
-            if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
-            const unacknowledged = useCanvasStore.getState().projects.filter((project) => !acknowledgedProjects.has(project.id) && Boolean(project.remoteContentHash));
-            const hashedProjects = await Promise.all(unacknowledged.map(async (project) => ({ project, hash: await canvasContentHash(project) })));
-            if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
-            for (const { project, hash } of hashedProjects) {
-                if (project.remoteContentHash === hash) acknowledgedProjects.set(project.id, project);
+            const eagerBaselineIds = new Set<string>(pendingCanvasMutations.keys());
+            for (const project of useCanvasStore.getState().projects) {
+                if (project.nodes.some((node) => node.metadata?.importSource && node.metadata.assetId)) {
+                    eagerBaselineIds.add(project.id);
+                }
             }
+            await loadConfirmedCanvasBaselines({ all: false, onlyIds: eagerBaselineIds });
+            if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
             for (const pending of pendingCanvasMutations.values()) {
-                if (pending.baseline) acknowledgedProjects.set(pending.projectId, pending.baseline);
+                if (pending.baseline) {
+                    knownBaselineIds.add(pending.projectId);
+                    acknowledgedProjects.set(pending.projectId, pending.baseline);
+                }
             }
             // 导入等待素材上传时刷新，缓存中已有 assetId，但远端可能尚无记录。
             // 只重放已确认画布基线之后新增、且明确属于该导入节点的素材。
@@ -404,110 +497,114 @@ export async function loadCanvasProjectForEditing(id: string, options: { onLoad?
         });
     }
     const epoch = sessionEpoch;
-    const request = withRemoteUserDataSyncExclusive(async () => {
-        if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新打开画布");
-        requireRemoteUserDataBaseline();
-        const journal = pendingCanvasMutations.get(id);
-        const pendingLocal = useCanvasStore.getState().openProject(id);
-        if (journal && pendingLocal) {
-            options.onLoad?.(pendingLocal);
-            scheduleRemoteUserDataSync();
-            return pendingLocal;
-        }
-        const scope = getActiveUserScope();
-        const requireUnchangedLocal = (snapshot: CanvasProject | null | undefined, message: string) => {
-            if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
-            const live = liveCanvasIfUnchanged(id, snapshot);
-            if (live === undefined) throw new Error(message);
-            return live;
-        };
-        let remote: CanvasProject;
-        try {
-            const knownRemote = verifiedProjects.has(id) ? acknowledgedProjects.get(id) : undefined;
-            remote = await restoreRemoteTextNodeContents((await getRemoteCanvasProject(id, knownRemote)).project);
-        } catch (error) {
+    const request = waitForBackgroundSessionInit().then(() =>
+        withRemoteUserDataSyncExclusive(async () => {
             if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新打开画布");
-            const local = useCanvasStore.getState().openProject(id);
-            if (error instanceof ApiError && error.status === 404 && local?.revision === 0) {
-                options.onLoad?.(local);
-                return local;
+            requireRemoteUserDataBaseline();
+            const journal = pendingCanvasMutations.get(id);
+            const pendingLocal = useCanvasStore.getState().openProject(id);
+            if (journal && pendingLocal) {
+                options.onLoad?.(pendingLocal);
+                scheduleRemoteUserDataSync();
+                return pendingLocal;
             }
-            throw error;
-        }
-        if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新打开画布");
-        await loadReferencedAssets(collectCanvasLoadAssetIds(remote));
-        const hash = await canvasContentHash(remote);
-        if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
-        const local = useCanvasStore.getState().openProject(id);
-        const cachedClean = local?.remoteContentHash && local.remoteContentHash === (await canvasContentHash(local));
-        const dirty = local && (!verifiedProjects.has(id) && incrementalSession ? !cachedClean : !sameCanvasContent(acknowledgedProjects.get(id), local));
-        let projected = remote;
-        if (dirty && !sameCanvasContent(local, remote)) {
-            const live = requireUnchangedLocal(local, "画布仍在更新，未确认操作已保留");
-            const baseline = acknowledgedProjects.get(id) ?? pendingCanvasMutations.get(id)?.baseline;
-            let merged: CanvasProject;
+            const scope = getActiveUserScope();
+            await ensureConfirmedCanvasBaseline(id);
+            if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+            const requireUnchangedLocal = (snapshot: CanvasProject | null | undefined, message: string) => {
+                if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+                const live = liveCanvasIfUnchanged(id, snapshot);
+                if (live === undefined) throw new Error(message);
+                return live;
+            };
+            let remote: CanvasProject;
             try {
-                if (!baseline) {
-                    if (incrementalSession && !verifiedProjects.has(id)) {
+                const knownRemote = verifiedProjects.has(id) ? acknowledgedProjects.get(id) : undefined;
+                remote = await restoreRemoteTextNodeContents((await getRemoteCanvasProject(id, knownRemote)).project);
+            } catch (error) {
+                if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新打开画布");
+                const local = useCanvasStore.getState().openProject(id);
+                if (error instanceof ApiError && error.status === 404 && local?.revision === 0) {
+                    options.onLoad?.(local);
+                    return local;
+                }
+                throw error;
+            }
+            if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新打开画布");
+            await loadReferencedAssets(collectCanvasLoadAssetIds(remote));
+            const hash = await canvasContentHash(remote);
+            if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+            const local = useCanvasStore.getState().openProject(id);
+            const cachedClean = local?.remoteContentHash && local.remoteContentHash === (await canvasContentHash(local));
+            const dirty = local && (!verifiedProjects.has(id) && incrementalSession ? !cachedClean : !sameCanvasContent(acknowledgedProjects.get(id), local));
+            let projected = remote;
+            if (dirty && !sameCanvasContent(local, remote)) {
+                const live = requireUnchangedLocal(local, "画布仍在更新，未确认操作已保留");
+                const baseline = acknowledgedProjects.get(id) ?? pendingCanvasMutations.get(id)?.baseline;
+                let merged: CanvasProject;
+                try {
+                    if (!baseline) {
+                        if (incrementalSession && !verifiedProjects.has(id)) {
+                            const storage = localForageStorageForScope(scope);
+                            const key = `yingce:canvas-unverified-recovery:${id}`;
+                            const raw = await storage.getItem(key);
+                            const previous: unknown = raw ? JSON.parse(raw) : [];
+                            const copies = Array.isArray(previous) ? previous : [];
+                            await storage.setItem(key, JSON.stringify([...copies.slice(-2), { project: live || local, savedAt: new Date().toISOString(), cloudRevision: remote.revision }]));
+                        }
+                        merged = { ...(await rebaseCanvasEditsWithRichText(undefined, remote, local)), remoteContentHash: hash };
+                    } else if (!pendingCanvasMutations.get(id) && incrementalSession && !verifiedProjects.has(id) && !sameCanvasContent(baseline, remote) && baseline.remoteContentHash !== (await canvasContentHash(baseline))) {
                         const storage = localForageStorageForScope(scope);
                         const key = `yingce:canvas-unverified-recovery:${id}`;
                         const raw = await storage.getItem(key);
                         const previous: unknown = raw ? JSON.parse(raw) : [];
                         const copies = Array.isArray(previous) ? previous : [];
                         await storage.setItem(key, JSON.stringify([...copies.slice(-2), { project: live || local, savedAt: new Date().toISOString(), cloudRevision: remote.revision }]));
+                        merged = { ...(await rebaseCanvasEditsWithRichText(baseline, remote, live || local)), remoteContentHash: hash };
+                    } else {
+                        merged = { ...(await rebaseCanvasEditsWithRichText(baseline, remote, live || local)), remoteContentHash: hash };
                     }
-                    merged = { ...(await rebaseCanvasEditsWithRichText(undefined, remote, local)), remoteContentHash: hash };
-                } else if (!pendingCanvasMutations.get(id) && incrementalSession && !verifiedProjects.has(id) && !sameCanvasContent(baseline, remote) && baseline.remoteContentHash !== (await canvasContentHash(baseline))) {
-                    const storage = localForageStorageForScope(scope);
-                    const key = `yingce:canvas-unverified-recovery:${id}`;
-                    const raw = await storage.getItem(key);
-                    const previous: unknown = raw ? JSON.parse(raw) : [];
-                    const copies = Array.isArray(previous) ? previous : [];
-                    await storage.setItem(key, JSON.stringify([...copies.slice(-2), { project: live || local, savedAt: new Date().toISOString(), cloudRevision: remote.revision }]));
-                    merged = { ...(await rebaseCanvasEditsWithRichText(baseline, remote, live || local)), remoteContentHash: hash };
-                } else {
-                    merged = { ...(await rebaseCanvasEditsWithRichText(baseline, remote, live || local)), remoteContentHash: hash };
+                } catch (error) {
+                    unbasedProjects.add(id);
+                    throw error;
                 }
-            } catch (error) {
-                unbasedProjects.add(id);
-                throw error;
+                const currentLive = requireUnchangedLocal(local, "画布仍在更新，正在同步最新编辑");
+                merged = { ...merged, viewport: currentLive?.viewport || merged.viewport };
+                unbasedProjects.delete(id);
+                options.onLoad?.(merged);
+                withAutoSyncSuppressed(() => {
+                    useCanvasStore.setState((state) => ({ projects: state.projects.map((item) => (item.id === id ? merged : item)) }));
+                });
+                acknowledgedProjects.set(id, { ...remote, remoteContentHash: hash });
+                verifiedProjects.add(id);
+                await flushCanvasStorePersistence();
+                if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+                await persistConfirmedCanvasBaselines([id], epoch, scope);
+                if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
+                useSyncProgressStore.getState().setProjectProgress(id, { phase: "pending", cloudRevision: remote.revision, pendingChanges: 1, message: "保留本地未确认操作，等待自动重放" });
+                scheduleRemoteUserDataSync();
+                return merged;
             }
-            const currentLive = requireUnchangedLocal(local, "画布仍在更新，正在同步最新编辑");
-            merged = { ...merged, viewport: currentLive?.viewport || merged.viewport };
-            unbasedProjects.delete(id);
-            options.onLoad?.(merged);
-            withAutoSyncSuppressed(() => {
-                useCanvasStore.setState((state) => ({ projects: state.projects.map((item) => (item.id === id ? merged : item)) }));
-            });
-            acknowledgedProjects.set(id, { ...remote, remoteContentHash: hash });
+            // Editing/generation may continue during the network request or draft write.
+            // Viewport-only updates are not document edits and must not block adopting cloud content.
+            const currentLive = requireUnchangedLocal(local, "画布仍在更新，已保留本地内容");
+            const project = { ...remote, viewport: currentLive?.viewport || local?.viewport || remote.viewport || { x: 0, y: 0, k: 1 }, remoteContentHash: hash };
+            options.onLoad?.(project);
+            acknowledgedProjects.set(id, { ...remote, viewport: project.viewport, remoteContentHash: hash });
             verifiedProjects.add(id);
+            withAutoSyncSuppressed(() => {
+                useCanvasStore.setState((state) => ({ projects: local ? state.projects.map((item) => (item.id === id ? project : item)) : [...state.projects, project] }));
+            });
             await flushCanvasStorePersistence();
             if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
             await persistConfirmedCanvasBaselines([id], epoch, scope);
             if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
-            useSyncProgressStore.getState().setProjectProgress(id, { phase: "pending", cloudRevision: remote.revision, pendingChanges: 1, message: "保留本地未确认操作，等待自动重放" });
-            scheduleRemoteUserDataSync();
-            return merged;
-        }
-        // Editing/generation may continue during the network request or draft write.
-        // Viewport-only updates are not document edits and must not block adopting cloud content.
-        const currentLive = requireUnchangedLocal(local, "画布仍在更新，已保留本地内容");
-        const project = { ...remote, viewport: currentLive?.viewport || local?.viewport || remote.viewport || { x: 0, y: 0, k: 1 }, remoteContentHash: hash };
-        options.onLoad?.(project);
-        acknowledgedProjects.set(id, { ...remote, viewport: project.viewport, remoteContentHash: hash });
-        verifiedProjects.add(id);
-        withAutoSyncSuppressed(() => {
-            useCanvasStore.setState((state) => ({ projects: local ? state.projects.map((item) => (item.id === id ? project : item)) : [...state.projects, project] }));
-        });
-        await flushCanvasStorePersistence();
-        if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
-        await persistConfirmedCanvasBaselines([id], epoch, scope);
-        if (epoch !== sessionEpoch || getActiveUserScope() !== scope) throw new Error("账号已切换，请重新打开画布");
-        const pending = pendingCanvasMutations.has(id) || !sameCanvasContent(remote, project);
-        useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", cloudRevision: project.revision, pendingChanges: pending ? 1 : 0, message: pending ? "云端更新已合并，保留本地未确认操作" : "已确认云端画布基线" });
-        if (pending) scheduleRemoteUserDataSync();
-        return project;
-    });
+            const pending = pendingCanvasMutations.has(id) || !sameCanvasContent(remote, project);
+            useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", cloudRevision: project.revision, pendingChanges: pending ? 1 : 0, message: pending ? "云端更新已合并，保留本地未确认操作" : "已确认云端画布基线" });
+            if (pending) scheduleRemoteUserDataSync();
+            return project;
+        }),
+    );
     const pending = { mode, promise: request } as RemoteProjectLoad;
     remoteProjectLoadPromises.set(id, pending);
     const clearPending = () => {
@@ -528,6 +625,7 @@ export function subscribeAgentCanvasRefresh(listener: (project: CanvasProject, p
 }
 
 export async function refreshCanvasAfterAgent(id: string, source: "sync" | "agent" = "agent") {
+    await waitForBackgroundSessionInit();
     const epoch = sessionEpoch;
     return withRemoteUserDataSyncExclusive(async () => {
         if (!activeRemoteUserId) throw new Error("请先登录再刷新 Agent 画布结果");
@@ -537,6 +635,8 @@ export async function refreshCanvasAfterAgent(id: string, source: "sync" | "agen
             scheduleRemoteUserDataSync();
             return useCanvasStore.getState().openProject(id) || undefined;
         }
+        await ensureConfirmedCanvasBaseline(id);
+        if (epoch !== sessionEpoch) throw new Error("账号已切换");
         const knownRemote = verifiedProjects.has(id) ? acknowledgedProjects.get(id) : undefined;
         const project = await restoreRemoteTextNodeContents((await getRemoteCanvasProject(id, knownRemote)).project);
         if (epoch !== sessionEpoch) throw new Error("账号已切换");
@@ -610,6 +710,8 @@ export async function refreshCanvasAfterAgent(id: string, source: "sync" | "agen
 export async function applyAgentCanvasPatches(id: string, patches: AgentCanvasPatch[]) {
     const epoch = sessionEpoch;
     return withRemoteUserDataSyncExclusive(async () => {
+        if (epoch !== sessionEpoch || !activeRemoteUserId) throw new Error("账号已切换或未登录，已停止 Agent 画布同步");
+        await ensureConfirmedCanvasBaseline(id);
         if (epoch !== sessionEpoch || !activeRemoteUserId) throw new Error("账号已切换或未登录，已停止 Agent 画布同步");
         const baseline = acknowledgedProjects.get(id);
         const current = useCanvasStore.getState().projects.find((project) => project.id === id);
@@ -978,6 +1080,7 @@ export function installRemoteUserDataAutoSync() {
 export function resetRemoteUserDataSyncState() {
     sessionEpoch += 1;
     syncPromise = null;
+    backgroundSessionInitPromise = null;
     canvasEditLeases.reset();
     incrementalSession = false;
     verifiedProjects.clear();
@@ -988,6 +1091,9 @@ export function resetRemoteUserDataSyncState() {
     remoteUserDataPhase = "inactive";
     acknowledgedAssets.clear();
     acknowledgedProjects.clear();
+    knownBaselineIds.clear();
+    removedBaselineIds.clear();
+    baselineLoadPromises.clear();
     unbasedProjects.clear();
     syncFirstQueuedAt = 0;
     pendingCanvasMutations.clear();
@@ -1257,6 +1363,7 @@ export async function deleteAssetsWithRemoteSync(ids: string[]) {
 }
 
 export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
+    await waitForBackgroundSessionInit();
     const epoch = sessionEpoch;
     const requestedIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
     const draftIds = requestedIds.filter((id) => useCanvasStore.getState().getDraftProject(id));
@@ -1279,6 +1386,8 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
                     await deleteRemoteCanvasProject(id);
                     if (epoch !== sessionEpoch) throw new Error("账号已切换，请刷新原账号画布列表确认删除结果");
                     acknowledgedProjects.delete(id);
+                    knownBaselineIds.delete(id);
+                    removedBaselineIds.add(id);
                     remoteDeletedProjects.delete(id);
                     unbasedProjects.delete(id);
                     verifiedProjects.delete(id);
@@ -1435,6 +1544,7 @@ export function ensureAssetAvailableForRecommendation(assetId: string) {
 }
 
 export async function saveRemoteUserDataNow(input?: string | readonly string[], options: { retryMissingResources?: boolean } = {}) {
+    await waitForBackgroundSessionInit();
     const retry = options.retryMissingResources && typeof input === "string" ? pendingCanvasMutations.get(input) : undefined;
     const key = `${sessionEpoch}:${getActiveUserScope()}:${input === undefined ? "all" : JSON.stringify(typeof input === "string" ? [input] : [...input].sort())}`;
     await waitForCanvasSync(syncSingleFlight(retry?.missingResources ? `${key}:repair` : key, () => performRemoteUserDataSave(input, retry)));
@@ -1442,6 +1552,7 @@ export async function saveRemoteUserDataNow(input?: string | readonly string[], 
 
 export async function prepareCanvasForCloudAction(id: string) {
     try {
+        await waitForBackgroundSessionInit();
         useCanvasStore.getState().materializeDraft(id);
         await flushCanvasStorePersistence();
         await saveRemoteUserDataNow(id);
@@ -1763,6 +1874,10 @@ async function reconcileCanvasLocalEdits(id: string, rejected?: PendingCanvasMut
     ensureSession();
     const local = useCanvasStore.getState().openProject(id);
     if (!local) throw new Error("画布已关闭");
+    if (!rejected?.baseline) {
+        await ensureConfirmedCanvasBaseline(id);
+        ensureSession();
+    }
     const baseline = rejected?.baseline ?? acknowledgedProjects.get(id);
     let project = { ...(await rebaseCanvasEditsWithRichText(baseline, remote, local)), remoteContentHash: hash };
     const acknowledged = { ...remote, remoteContentHash: hash };
@@ -2010,6 +2125,9 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
     const selectedProjectIds = options.projectId === undefined ? undefined : new Set(typeof options.projectId === "string" ? [options.projectId] : options.projectId);
     if (selectedProjectIds && [...selectedProjectIds].some((id) => remoteDeletedProjects.has(id))) throw new ApiError("云端画布已删除，无法保存", { status: 404 });
     const syncProjectIds = selectedProjectIds === undefined ? undefined : new Set([...selectedProjectIds].filter((id) => projectsBeforeRepair.some((project) => project.id === id)));
+    const baselineCandidateIds = syncProjectIds ? [...syncProjectIds] : projectsBeforeRepair.map((project) => project.id);
+    await ensureConfirmedCanvasBaselines(baselineCandidateIds);
+    requireCurrentSession();
     const changedProjectIds = new Set(
         projectsBeforeRepair
             .filter((project) => !remoteDeletedProjects.has(project.id) && (syncProjectIds === undefined || syncProjectIds.has(project.id)) && (pendingCanvasMutations.has(project.id) || !sameCanvasContent(acknowledgedProjects.get(project.id), project)))

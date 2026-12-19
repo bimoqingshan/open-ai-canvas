@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { LazyGfmMarkdown } from "@/components/ui/lazy-gfm-markdown";
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ExternalLink, Grid2X2, Play, Search, Share2, Trophy } from "lucide-react";
 import { Tag } from "antd";
 import { Link, useParams } from "react-router";
@@ -547,8 +546,8 @@ function ChallengeCard({ challenge, poster, dateLine }: { challenge: CreatorChal
 function ChallengeMarkdown({ source }: { source: string }) {
     return (
         <div className="community-challenge__details">
-            <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
+            <LazyGfmMarkdown
+                content={source}
                 components={{
                     a: ({ children, href }) => (
                         <a href={href} target="_blank" rel="noreferrer noopener">
@@ -562,9 +561,7 @@ function ChallengeMarkdown({ source }: { source: string }) {
                     ),
                     img: ({ src, alt }) => (!isLocalChallengeImage(src) || alt === "活动主视觉" ? null : <img className={alt === "客服二维码" ? "community-challenge__qr" : undefined} src={src} alt={alt || ""} loading="lazy" />),
                 }}
-            >
-                {source}
-            </ReactMarkdown>
+            />
         </div>
     );
 }

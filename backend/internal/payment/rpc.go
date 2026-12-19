@@ -34,9 +34,10 @@ import (
 )
 
 const (
-	pluginRPCVersion   = "yingce.payment/v1"
-	pluginRPCMaxOutput = 2 << 20
-	pluginRPCTimeout   = 30 * time.Second
+	pluginRPCVersion       = "yingce.payment/v1"
+	pluginRPCMaxOutput     = 2 << 20
+	pluginRPCMaxBillOutput = 64 << 20
+	pluginRPCTimeout       = 30 * time.Second
 )
 
 var paymentPluginExecSlots = make(chan struct{}, 16)
@@ -139,10 +140,14 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	var readErr error
 	var wg sync.WaitGroup
 	wg.Add(2)
+	maxOutput := int64(pluginRPCMaxOutput)
+	if request.Operation == "download_trade_bill" {
+		maxOutput = pluginRPCMaxBillOutput
+	}
 	go func() {
 		defer wg.Done()
-		data, readErr = io.ReadAll(io.LimitReader(stdout, pluginRPCMaxOutput+1))
-		if len(data) > pluginRPCMaxOutput && cmd.Process != nil {
+		data, readErr = io.ReadAll(io.LimitReader(stdout, maxOutput+1))
+		if int64(len(data)) > maxOutput && cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
 	}()
@@ -156,7 +161,7 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	if readErr != nil {
 		return &ProviderError{Code: "plugin_read_failed", Message: "读取支付插件响应失败", Temporary: true, Cause: readErr}
 	}
-	if len(data) > pluginRPCMaxOutput {
+	if int64(len(data)) > maxOutput {
 		return errors.New("支付插件响应超过安全限制")
 	}
 	if ctx.Err() != nil {

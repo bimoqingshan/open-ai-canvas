@@ -113,7 +113,7 @@ services:
       - /tmp:rw,nosuid,noexec,size=${YINGCE_AGENT_TMPFS_SIZE:-512m},mode=1777
     mem_limit: ${YINGCE_AGENT_MEMORY_LIMIT:-6g}
     cpus: ${YINGCE_AGENT_CPUS:-2}
-    pids_limit: ${YINGCE_AGENT_PIDS_LIMIT:-256}
+    pids_limit: ${YINGCE_AGENT_PIDS_LIMIT:-512}
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
@@ -327,11 +327,18 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
         async (node: CanvasNodeData, taskId: string, signal?: AbortSignal) => {
             const result = await retryCanvasAssetSyncAfterRateLimit(() => ensureCanvasNodeAsset({ canvasId: projectId, domainProjectId, node, source: "canvas-generation", taskId, signal }), { signal });
             if (signal?.aborted) return;
-            setNodes((current) =>
-                current.map((item) =>
-                    item.id === node.id && item.metadata?.taskId === taskId && (!node.metadata?.imageLayerGroup || item.metadata.storageKey === node.metadata.storageKey) ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item,
-                ),
-            );
+            setNodes((current) => {
+                let changed = false;
+                const next = current.map((item) => {
+                    if (item.id !== node.id || item.metadata?.taskId !== taskId || (node.metadata?.imageLayerGroup && item.metadata.storageKey !== node.metadata.storageKey)) {
+                        return item;
+                    }
+                    if (item.metadata?.assetId === result.assetId) return item;
+                    changed = true;
+                    return { ...item, metadata: { ...item.metadata, assetId: result.assetId } };
+                });
+                return changed ? next : current;
+            });
             if (domainProjectId) await queryClient.invalidateQueries({ queryKey: ["project", domainProjectId] });
             if (result.syncPending) {
                 message.info({
@@ -659,12 +666,42 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
         [],
     );
 
+    const pendingRecoveryKey = useMemo(() => {
+        if (!projectLoaded) return "";
+        const keys: string[] = [];
+        for (const node of nodes) {
+            if (node.metadata?.experimentalLayerPlan) continue;
+            const taskId = node.metadata?.taskId;
+            if (!taskId) continue;
+            const pendingAgentContinuation = node.metadata?.agentGenerationContinuation?.status === "pending";
+            if (node.metadata?.status !== NODE_STATUS_LOADING && !pendingAgentContinuation) continue;
+            if (recoveringTaskIdsRef.current.has(taskId) || generationRequestsRef.current.has(node.id)) continue;
+            keys.push(`${node.id}:${taskId}`);
+        }
+        return keys.sort().join("|");
+    }, [nodes, projectLoaded]);
+
+    useEffect(() => {
+        if (!projectLoaded || !pendingRecoveryKey) return;
+        const coordinator = recoveryCoordinatorRef.current;
+        if (!coordinator) return;
+        const signal = consumerControllerRef.current.signal;
+        if (signal.aborted) return;
+        const startedProjectId = projectId;
+        void runGenerationConsumer(signal, async (consumerSignal) => recoverInterruptedGenerationTasks(startedProjectId, consumerSignal, () => !consumerSignal.aborted && coordinator.activeController()?.signal === signal)).catch((error) => {
+            if (error instanceof Error && error.name === "AbortError") return;
+            message.warning({ key: `canvas-task-recovery:${projectId}`, content: translate("canvasPage.taskRecovery.recoveryUnavailableCanvas"), duration: 6 });
+        });
+    }, [message, pendingRecoveryKey, projectId, projectLoaded, recoverInterruptedGenerationTasks]);
+
     useEffect(() => {
         if (!projectLoaded) return;
         const now = Date.now();
         nodes.forEach((node) => {
             const taskId = node.metadata?.taskId;
             if (!taskId || !node.metadata?.content || node.metadata.status !== NODE_STATUS_SUCCESS || (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio)) return;
+            // On personal canvases, skip already-persisted media nodes on open to avoid an N-way sync & re-render storm.
+            if (!domainProjectId && node.metadata.assetId) return;
             const saveKey = `${taskId}:${node.id}:${domainProjectId || "personal"}${node.metadata.imageLayerGroup ? `:${node.metadata.storageKey}` : ""}`;
             if (autoSavedTaskIdsRef.current.has(saveKey)) return;
             const failed = autoSaveFailedRef.current.get(saveKey);

@@ -183,10 +183,31 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 	var waitErr error
 	select {
 	case lineErr = <-readDone:
+		grace := cmd.WaitDelay
+		if grace <= 0 {
+			grace = 5 * time.Second
+		}
 		if lineErr != nil {
 			_ = killRuntimeProcessGroup(cmd)
+			waitErr = <-waitDone
+		} else {
+			// Guard against a child that closes stdout but hangs during exit instead of blocking up to maxAgentRunDuration.
+			timer := time.NewTimer(grace)
+			select {
+			case waitErr = <-waitDone:
+				timer.Stop()
+			case <-timer.C:
+				_ = terminateRuntimeProcessGroup(cmd)
+				killTimer := time.NewTimer(grace)
+				select {
+				case waitErr = <-waitDone:
+					killTimer.Stop()
+				case <-killTimer.C:
+					_ = killRuntimeProcessGroup(cmd)
+					waitErr = <-waitDone
+				}
+			}
 		}
-		waitErr = <-waitDone
 	case waitErr = <-waitDone:
 		// 子进程已退出但孙进程仍可能继承 stdout 写端导致管道不 EOF；超过 WaitDelay 后强杀进程组并关闭管道。
 		grace := cmd.WaitDelay

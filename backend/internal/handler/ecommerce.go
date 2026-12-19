@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"mime"
@@ -111,6 +112,9 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Writer.Flush()
 		if err := svc.WriteEcommerceDownload(c.Request.Context(), user.ID, files, c.Writer); err != nil {
 			slog.Warn("ecommerce download interrupted", "error", err)
+			if !errors.Is(err, context.Canceled) {
+				panic(http.ErrAbortHandler)
+			}
 		}
 	})
 	r.GET("/admin/ecommerce/categories", func(c *gin.Context) {

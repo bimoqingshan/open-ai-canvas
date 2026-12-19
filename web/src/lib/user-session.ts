@@ -20,7 +20,7 @@ import { imageSizeConfigWithPresets } from "@/lib/image-size-presets";
 import { useUserStore } from "@/stores/use-user-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
-import { initializeRemoteUserDataSession, installRemoteUserDataAutoSync, resetRemoteUserDataSync, resetRemoteUserDataSyncState, withRemoteUserDataSyncExclusive } from "@/services/user-data-sync";
+import { initializeRemoteUserDataSession, installRemoteUserDataAutoSync, registerRemoteUserDataBackgroundInit, resetRemoteUserDataSync, resetRemoteUserDataSyncState, withRemoteUserDataSyncExclusive } from "@/services/user-data-sync";
 import { clearCreationConversationSnapshot } from "@/services/creation-conversation-snapshot";
 import { clearResourceAccessCache } from "@/services/api/resources";
 import { clearResourceBlobCache } from "@/services/resource-blob-cache";
@@ -30,6 +30,7 @@ import { clearCanvasImageLoaderCaches } from "@/services/canvas-image-loader";
 import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-probe";
 import { clearVideoAudioProbeCache } from "@/lib/video-poster";
 import { clearCanvasVideoHydrationCache } from "@/services/canvas-video-preview";
+import { clearCanvasResourcePreviewCache } from "@/components/canvas/use-resolved-canvas-resource-references";
 import { clearProjectAssetSyncRuntimeCaches } from "@/services/project-asset-sync";
 import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
 import { canvasAudioPlayback } from "@/services/canvas-audio-playback";
@@ -86,6 +87,7 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             clearAudioSampleRateProbeCache();
             clearVideoAudioProbeCache();
             clearCanvasVideoHydrationCache();
+            clearCanvasResourcePreviewCache();
             clearProjectAssetSyncRuntimeCaches();
             setActiveUserScope(userId, expectedSession);
             return true;
@@ -126,6 +128,7 @@ export function suspendUserSession() {
     clearCanvasImageLoaderCaches();
     clearAudioSampleRateProbeCache();
     clearCanvasVideoHydrationCache();
+    clearCanvasResourcePreviewCache();
     clearProjectAssetSyncRuntimeCaches();
     clearEcommerceSessionCachesSync();
     withCanvasStorePersistenceSuppressed(() =>
@@ -137,7 +140,8 @@ export function suspendUserSession() {
     );
 }
 
-export async function applyUserSession(payload: AuthSessionPayload, expectedSession: UserSessionSnapshot = captureUserSession(true)) {
+export async function applyUserSession(payload: AuthSessionPayload, expectedSession: UserSessionSnapshot = captureUserSession(true), options: { blockOnWorkspaceData?: boolean } = {}) {
+    const blockOnWorkspaceData = options.blockOnWorkspaceData ?? true;
     const generation = ++sessionGeneration;
     resetModelCatalog();
     const previousUserId = useUserStore.getState().user?.id || "";
@@ -180,11 +184,28 @@ export async function applyUserSession(payload: AuthSessionPayload, expectedSess
             useUserStore.getState().setReferralAvailable(payload.referralAvailable);
             useUserStore.getState().setUserGroup(payload.userGroup);
             installRemoteUserDataAutoSync();
-            try {
-                // 缓存恢复和同步基线必须先于工作区开放，防止生成/编辑抢跑，或被初始化误记为已同步。
-                await hydrateUserSessionData(payload, generation);
-            } catch (error) {
-                if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+            // 先恢复轻量的本地配置并立即并行发起模型目录请求，不等待重型画布/素材 IndexedDB 恢复。
+            const persistedConfig = safeScopedStorageGet(CONFIG_STORE_KEY);
+            const configHydration = Promise.allSettled([useConfigStore.persist.rehydrate(), useCreationPreferencesStore.persist.rehydrate()]).then(() => {
+                if (!isCurrentSession(generation, nextUserId)) return;
+                catalogInitialConfig = persistedConfig ? undefined : useConfigStore.getState().config;
+                // 失败状态保留给页面重试，不把网络故障当成空模型目录。
+                void refreshSystemChannels().catch(() => {});
+            });
+            const hydrationPromise = hydrateUserSessionData(payload, generation, configHydration);
+            if (blockOnWorkspaceData) {
+                try {
+                    // 画布路由下缓存恢复和同步基线先于工作区开放，防止生成/编辑抢跑，或被初始化误记为已同步。
+                    await hydrationPromise;
+                } catch (error) {
+                    if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+                }
+            } else {
+                const bgTask = hydrationPromise.catch((error) => {
+                    if (isCurrentSession(generation, nextUserId)) console.warn("用户工作区后台初始化失败，基础页面仍可继续", error);
+                });
+                registerRemoteUserDataBackgroundInit(bgTask);
+                await configHydration;
             }
         } finally {
             if (userApplied ? isCurrentSession(generation, nextUserId) : isCurrentGeneration(generation) && !isUserSessionInvalidated()) {
@@ -214,21 +235,12 @@ function resetUserScopedMemory() {
     useCanvasTransferStore.getState().closeImport();
 }
 
-async function hydrateUserSessionData(payload: AuthSessionPayload, generation: number) {
+async function hydrateUserSessionData(payload: AuthSessionPayload, generation: number, configHydration: Promise<void>) {
     const startedAt = performance.now();
     const userId = payload.user?.id || "";
-    const persistedConfig = safeScopedStorageGet(CONFIG_STORE_KEY);
     // resetUserScopedMemory 已在持久化抑制下清空所有用户级 store；此处直接 rehydrate，
     // 避免 IndexedDB 为空时覆盖掉 useCanvasStore 从 localStorage journal 崩溃恢复的画布。
-    await Promise.allSettled([
-        useCanvasStore.persist.rehydrate(),
-        useCanvasHistoryStore.persist.rehydrate(),
-        useAssetStore.persist.rehydrate(),
-        useConfigStore.persist.rehydrate(),
-        usePluginStore.persist.rehydrate(),
-        useCreationPreferencesStore.persist.rehydrate(),
-        useInspirationStore.persist.rehydrate(),
-    ]);
+    await Promise.allSettled([configHydration, useCanvasStore.persist.rehydrate(), useCanvasHistoryStore.persist.rehydrate(), useAssetStore.persist.rehydrate(), usePluginStore.persist.rehydrate(), useInspirationStore.persist.rehydrate()]);
     if (!isCurrentSession(generation, userId)) return;
 
     if (userId) {
@@ -238,9 +250,6 @@ async function hydrateUserSessionData(payload: AuthSessionPayload, generation: n
     }
 
     if (isCurrentSession(generation, userId)) {
-        catalogInitialConfig = persistedConfig ? undefined : useConfigStore.getState().config;
-        // 失败状态保留给页面重试，不把网络故障当成空模型目录。
-        void refreshSystemChannels().catch(() => {});
         recordDiagnosticEvent({
             category: "navigation",
             level: "info",

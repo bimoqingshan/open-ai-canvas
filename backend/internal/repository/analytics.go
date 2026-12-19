@@ -451,6 +451,116 @@ func (r *Repository) PublicModelAvailabilityLogs(filter PublicModelAvailabilityF
 	return logs, query.Find(&logs).Error
 }
 
+type AdminModelHealthAggregateRow struct {
+	ChannelID      string
+	Model          string
+	Requests7d     int
+	Succeeded7d    int
+	Requests24h    int
+	Succeeded24h   int
+	Failed24h      int
+	LastCalledAt   *time.Time
+	P95Duration24h *float64
+}
+
+type AdminModelHealthRecentRow struct {
+	ChannelID  string
+	Model      string
+	Status     model.ApiCallStatus
+	StatusCode int
+	ErrorCode  string
+	CreatedAt  time.Time
+}
+
+type AdminModelHealthSummary struct {
+	Aggregates   []AdminModelHealthAggregateRow
+	Recent       []AdminModelHealthRecentRow
+	LastFailures []AdminModelHealthRecentRow
+	Durations24h map[string][]int64
+}
+
+// AdminModelHealthSummary aggregates 24h/7d health metrics in SQL to avoid materializing 50k full api_call_logs rows.
+func (r *Repository) AdminModelHealthSummary(filter PublicModelAvailabilityFilter, dayAgo time.Time, recentLimit int) (*AdminModelHealthSummary, error) {
+	summary := &AdminModelHealthSummary{Durations24h: map[string][]int64{}}
+	if len(filter.ChannelIDs) == 0 || !filter.To.After(filter.From) {
+		return summary, nil
+	}
+	if recentLimit <= 0 {
+		recentLimit = 20
+	}
+	isPostgres := r.db.Dialector.Name() == "postgres"
+	selectExpr := `channel_id, model,
+		COUNT(*) AS requests7d,
+		COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS succeeded7d,
+		COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS requests24h,
+		COALESCE(SUM(CASE WHEN created_at >= ? AND status = ? THEN 1 ELSE 0 END), 0) AS succeeded24h,
+		COALESCE(SUM(CASE WHEN created_at >= ? AND status = ? THEN 1 ELSE 0 END), 0) AS failed24h,
+		MAX(created_at) AS last_called_at`
+	args := []any{model.ApiCallStatusSucceeded, dayAgo, dayAgo, model.ApiCallStatusSucceeded, dayAgo, model.ApiCallStatusFailed}
+	if isPostgres {
+		selectExpr += `, PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE created_at >= ?) AS p95_duration24h`
+		args = append(args, dayAgo)
+	}
+	if err := whereTimeRange(r.db.Model(&model.ApiCallLog{}).Select(selectExpr, args...), "api_call_logs.created_at", filter.From, filter.To).
+		Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+		Where("api_call_logs.model <> ''").
+		Where("api_call_logs.request_kind = ?", "create").
+		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
+		Group("channel_id, model").
+		Scan(&summary.Aggregates).Error; err != nil {
+		return nil, err
+	}
+	if len(summary.Aggregates) == 0 {
+		return summary, nil
+	}
+	if !isPostgres {
+		var durRows []struct {
+			ChannelID  string
+			Model      string
+			DurationMs int64
+		}
+		if err := whereTimeRange(r.db.Model(&model.ApiCallLog{}).Select("channel_id, model, duration_ms"), "api_call_logs.created_at", dayAgo, filter.To).
+			Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+			Where("api_call_logs.model <> ''").
+			Where("api_call_logs.request_kind = ?", "create").
+			Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
+			Scan(&durRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range durRows {
+			key := row.ChannelID + "\x00" + row.Model
+			summary.Durations24h[key] = append(summary.Durations24h[key], row.DurationMs)
+		}
+	}
+	recentSQL := `SELECT channel_id, model, status, status_code, error_code, created_at FROM (
+		SELECT channel_id, model, status, status_code, error_code, created_at,
+			ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY created_at DESC) AS rn
+		FROM api_call_logs
+		WHERE created_at >= ? AND created_at <= ?
+			AND channel_id IN ?
+			AND model <> ''
+			AND request_kind = 'create'
+			AND status IN ?
+	) ranked WHERE rn <= ? ORDER BY channel_id, model, created_at DESC`
+	if err := r.db.Raw(recentSQL, filter.From, filter.To, filter.ChannelIDs, []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}, recentLimit).Scan(&summary.Recent).Error; err != nil {
+		return nil, err
+	}
+	failSQL := `SELECT channel_id, model, status, status_code, error_code, created_at FROM (
+		SELECT channel_id, model, status, status_code, error_code, created_at,
+			ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY created_at DESC) AS rn
+		FROM api_call_logs
+		WHERE created_at >= ? AND created_at <= ?
+			AND channel_id IN ?
+			AND model <> ''
+			AND request_kind = 'create'
+			AND status = ?
+	) ranked WHERE rn = 1`
+	if err := r.db.Raw(failSQL, filter.From, filter.To, filter.ChannelIDs, model.ApiCallStatusFailed).Scan(&summary.LastFailures).Error; err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
 // AdminModelHealthLogs 返回管理端模型稳定性所需的 create 结果，按时间倒序并限制条数。
 func (r *Repository) AdminModelHealthLogs(filter PublicModelAvailabilityFilter, limit int) ([]model.ApiCallLog, error) {
 	var logs []model.ApiCallLog

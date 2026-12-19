@@ -357,9 +357,11 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 	}
 
 	m.setPhase(PhaseDraining, "停止 Web、Backend 与 Agent，等待后台任务优雅退出")
-	if err := m.compose(m.composePath(), fromVersion, m.config.StepTimeout, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
-		m.failBeforeMigration(err, fromVersion)
-		return
+	for _, svc := range []string{"web", "backend", "yingce-agent"} {
+		if err := m.compose(m.composePath(), fromVersion, m.config.StepTimeout, nil, "stop", svc); err != nil {
+			m.failBeforeMigration(err, fromVersion)
+			return
+		}
 	}
 
 	// 最终备份必须包含旧服务退出前的全部写入；镜像下载不占用停服窗口。
@@ -500,8 +502,10 @@ func (m *Manager) runRollback(targetVersion string, backup Backup, automatic boo
 func (m *Manager) restorePreviousVersion(targetVersion string, backup Backup) error {
 	// 只有前置恢复全部成功，才允许旧服务接触恢复后的数据库与数据目录。
 	// 使用 StepTimeout（默认 20m）而非固定 5m，避免短于 backend 的 stop_grace_period（默认 10m）。
-	if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
-		return fmt.Errorf("停止待回退服务：%w", err)
+	for _, svc := range []string{"web", "backend", "yingce-agent"} {
+		if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "stop", svc); err != nil {
+			return fmt.Errorf("停止待回退服务 %s：%w", svc, err)
+		}
 	}
 	if err := replaceFile(m.previousComposePath(), m.composePath(), 0o600); err != nil {
 		return fmt.Errorf("恢复旧 Compose 配置：%w", err)

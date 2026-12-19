@@ -118,9 +118,9 @@ func TestDirectS3MultipartUploadLifecycle(t *testing.T) {
 		t.Fatalf("CompleteDirectS3Upload etag=%q err=%v", etag, err)
 	}
 
-	size, headETag, err := HeadS3Object(context.Background(), setting, "linghua/users/u1/video/test.mp4")
+	size, headETag, headContentType, err := HeadS3Object(context.Background(), setting, "linghua/users/u1/video/test.mp4")
 	if err != nil || size != int64(len(payload)) || headETag != "final-etag" {
-		t.Fatalf("HeadS3Object size=%d etag=%q err=%v", size, headETag, err)
+		t.Fatalf("HeadS3Object size=%d etag=%q contentType=%q err=%v", size, headETag, headContentType, err)
 	}
 
 	prefix, err := ReadS3ObjectPrefix(context.Background(), setting, "linghua/users/u1/video/test.mp4", 64)

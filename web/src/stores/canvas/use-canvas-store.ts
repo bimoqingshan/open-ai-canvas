@@ -99,6 +99,7 @@ type QueuedCanvasPersist = {
     scope: string;
     baseProjects: CanvasProject[];
     baseRevision: number;
+    durableMatchesLocal: boolean;
     state: PersistedCanvasState;
     token: number;
     journal?: CanvasPersistenceJournal;
@@ -107,6 +108,7 @@ type QueuedCanvasPersist = {
 type ObservedCanvasPersist = {
     projects: CanvasProject[];
     revision: number;
+    durableMatchesLocal: boolean;
     savedAt?: string;
 };
 
@@ -307,7 +309,7 @@ function clearCanvasJournalTimer(scope: string) {
     }
 }
 
-function flushCanvasPersistenceJournal(scope?: string) {
+export function flushCanvasPersistenceJournal(scope?: string) {
     const targets = scope ? [scope] : [...pendingCanvasJournals.keys()];
     for (const targetScope of targets) {
         clearCanvasJournalTimer(targetScope);
@@ -538,12 +540,14 @@ export function canvasStoreStorageRevision(scope: string) {
     return observedCanvasPersists.get(scope)?.revision ?? 0;
 }
 
-export function recordCanvasStorageDocument(scope: string, document: CanvasStorageDocument) {
+export function recordCanvasStorageDocument(scope: string, document: CanvasStorageDocument, options?: { localProjects?: CanvasProject[]; durableMatchesLocal?: boolean }) {
     const previousObservedProjects = observedCanvasPersists.get(scope)?.projects;
     const savedAt = document.savedAt || new Date().toISOString();
+    const durableMatchesLocal = options?.durableMatchesLocal ?? true;
     observedCanvasPersists.set(scope, {
-        projects: document.state.projects,
+        projects: durableMatchesLocal ? document.state.projects : (options?.localProjects ?? document.state.projects),
         revision: document.storageRevision,
+        durableMatchesLocal,
         savedAt,
     });
     if (getActiveUserScope() !== scope) return;
@@ -571,7 +575,7 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const rawDurable = await storage.getItem(queued.name);
         const rawDigest = rawDurable !== null ? canvasRawDigest(rawDurable) : "";
         const cachedDurable = rawDurable ? lastCommittedCanvasDocs.get(scope) : undefined;
-        const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.digest === rawDigest && cachedDurable.doc.storageRevision === queued.baseRevision);
+        const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.digest === rawDigest && cachedDurable.doc.storageRevision === queued.baseRevision && queued.durableMatchesLocal);
         const durable = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(rawDurable, queued.baseProjects);
         const rebased = rebaseCanvasProjects({
             document: durable,
@@ -595,26 +599,41 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         clearCanvasPersistenceJournal(scope, queued.token);
         recordCanvasNodePersistenceCounts(durable.state.projects, savedDocument.state.projects);
         recordCanvasNodePersistenceCounts(queued.state.projects, savedDocument.state.projects);
+        const mergedForeignChanges = !canSkipThreeWayMerge && savedDocument.state.projects !== queued.state.projects;
 
         const latest = queuedCanvasPersists.get(scope);
         if (!latest || latest.token === queued.token) {
             if (latest?.token === queued.token) queuedCanvasPersists.delete(scope);
-            recordCanvasStorageDocument(scope, savedDocument);
+            recordCanvasStorageDocument(scope, savedDocument, {
+                localProjects: queued.state.projects,
+                durableMatchesLocal: !mergedForeignChanges,
+            });
             return committed;
         }
 
         // 将写入期间到达的本地新编辑 latest 重新 rebase 到已合入跨标签变更的 savedDocument 上，
         // 避免把未含其他标签编辑的 queued.state 误标记为最新 storageRevision 导致覆盖。
-        const nextRebased = rebaseCanvasProjects({
-            document: savedDocument,
-            baseProjects: queued.state.projects,
-            localProjects: latest.state.projects,
-            baseRevision: savedDocument.storageRevision,
-        });
-        latest.baseProjects = savedDocument.state.projects;
-        latest.state = { projects: nextRebased.document.state.projects };
-        latest.baseRevision = savedDocument.storageRevision;
-        recordCanvasStorageDocument(scope, savedDocument);
+        if (mergedForeignChanges) {
+            latest.baseProjects = queued.state.projects;
+            latest.baseRevision = savedDocument.storageRevision;
+            latest.durableMatchesLocal = false;
+            recordCanvasStorageDocument(scope, savedDocument, {
+                localProjects: queued.state.projects,
+                durableMatchesLocal: false,
+            });
+        } else {
+            const nextRebased = rebaseCanvasProjects({
+                document: savedDocument,
+                baseProjects: queued.state.projects,
+                localProjects: latest.state.projects,
+                baseRevision: savedDocument.storageRevision,
+            });
+            latest.baseProjects = savedDocument.state.projects;
+            latest.state = { projects: nextRebased.document.state.projects };
+            latest.baseRevision = savedDocument.storageRevision;
+            latest.durableMatchesLocal = nextRebased.document.state.projects === latest.state.projects;
+            recordCanvasStorageDocument(scope, savedDocument);
+        }
     }
 }
 
@@ -913,7 +932,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         document = await recoverCanvasPersistenceJournal(scope, name, document);
         if (!value && !document.state.projects.length) {
             canvasMemoryStates.set(scope, { projects: [] });
-            observedCanvasPersists.set(scope, { projects: [], revision: document.storageRevision });
+            observedCanvasPersists.set(scope, { projects: [], revision: document.storageRevision, durableMatchesLocal: true });
             return null;
         }
         const hydratedProjects = mergeStoredCanvasViewports(scope, document.state.projects);
@@ -949,6 +968,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         canvasPersistTokens.set(scope, token);
         const baseProjects = queued?.baseProjects ?? observed?.projects ?? previousState?.projects ?? [];
         const baseRevision = queued?.baseRevision ?? observed?.revision ?? 0;
+        const durableMatchesLocal = queued ? queued.durableMatchesLocal : (observed?.durableMatchesLocal ?? true);
         const queuedState = ordinaryCanvasPersistenceState(scope, nextState, observed?.projects ?? baseProjects);
         const journalBaseProjects = queued?.baseProjects ?? observed?.projects ?? previousState?.projects ?? [];
         queuedCanvasPersists.set(scope, {
@@ -956,6 +976,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             scope,
             baseProjects,
             baseRevision,
+            durableMatchesLocal,
             state: queuedState,
             token,
         });

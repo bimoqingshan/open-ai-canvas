@@ -512,6 +512,9 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Status(http.StatusOK)
 		if err := svc.StreamUserDataSnapshot(c.Request.Context(), c.Writer, ownerKey); err != nil && !errors.Is(err, context.Canceled) {
 			_ = c.Error(err)
+			if c.Writer.Written() {
+				panic(http.ErrAbortHandler)
+			}
 		}
 	})
 	r.GET("/assets/:id", func(c *gin.Context) {

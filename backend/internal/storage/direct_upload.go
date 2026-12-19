@@ -314,20 +314,58 @@ func IsNoSuchKeyError(err error) bool {
 	return false
 }
 
-func HeadS3Object(ctx context.Context, setting Settings, objectKey string) (int64, string, error) {
+func HeadS3Object(ctx context.Context, setting Settings, objectKey string) (int64, string, string, error) {
 	setting = NormalizeSettings(setting)
 	client, err := NewS3Client(setting, transferTimeout(setting))
 	if err != nil {
-		return 0, "", err
+		return 0, "", "", err
 	}
 	out, err := client.HeadObjectWithContext(ctx, &awss3.HeadObjectInput{
 		Bucket: aws.String(setting.Bucket),
 		Key:    aws.String(strings.TrimLeft(objectKey, "/")),
 	})
 	if err != nil {
-		return 0, "", fmt.Errorf("%s 校验已上传对象失败：%w", s3ServiceName(setting), err)
+		return 0, "", "", fmt.Errorf("%s 校验已上传对象失败：%w", s3ServiceName(setting), err)
 	}
-	return aws.Int64Value(out.ContentLength), strings.Trim(aws.StringValue(out.ETag), `"`), nil
+	return aws.Int64Value(out.ContentLength), strings.Trim(aws.StringValue(out.ETag), `"`), strings.TrimSpace(aws.StringValue(out.ContentType)), nil
+}
+
+// RewriteS3ObjectMetadata replaces Content-Type and Content-Disposition on an already-uploaded
+// object in place so direct uploads can never be served from CDN/origin with a spoofed MIME type.
+func RewriteS3ObjectMetadata(ctx context.Context, setting Settings, objectKey string, contentType string, contentDisposition string) error {
+	setting = NormalizeSettings(setting)
+	client, err := NewS3Client(setting, transferTimeout(setting))
+	if err != nil {
+		return err
+	}
+	key := strings.TrimLeft(objectKey, "/")
+	copySource := encodeS3CopySource(setting.Bucket, key)
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	input := &awss3.CopyObjectInput{
+		Bucket:            aws.String(setting.Bucket),
+		Key:               aws.String(key),
+		CopySource:        aws.String(copySource),
+		MetadataDirective: aws.String(awss3.MetadataDirectiveReplace),
+		ContentType:       aws.String(ct),
+	}
+	if disp := strings.TrimSpace(contentDisposition); disp != "" {
+		input.ContentDisposition = aws.String(disp)
+	}
+	if _, err := client.CopyObjectWithContext(ctx, input); err != nil {
+		return fmt.Errorf("%s 修正对象元数据失败：%w", s3ServiceName(setting), err)
+	}
+	return nil
+}
+
+func encodeS3CopySource(bucket string, key string) string {
+	parts := strings.Split(strings.TrimLeft(key, "/"), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return url.PathEscape(bucket) + "/" + strings.Join(parts, "/")
 }
 
 func ReadS3ObjectPrefix(ctx context.Context, setting Settings, objectKey string, maxBytes int64) ([]byte, error) {

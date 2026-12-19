@@ -138,11 +138,12 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
             }),
         [selectedItems],
     );
+    const hasPrompt = Boolean(prompt.trim());
     const modelRequirements = useMemo<ModelRequirements>(
         () => ({
             capability: mode,
             input: {
-                textCount: prompt.trim() ? 1 : 0,
+                textCount: hasPrompt ? 1 : 0,
                 imageCount: attachments.filter((item) => creationAttachmentKind(item) === "image").length,
                 videoCount: attachments.filter((item) => creationAttachmentKind(item) === "video").length,
                 audioCount: attachments.filter((item) => creationAttachmentKind(item) === "audio").length,
@@ -163,7 +164,7 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
                       ? { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality }
                       : {},
         }),
-        [attachments, config, count, imageParameters, imageResolution, mode, preferredModel, prompt, quality, ratio, seconds, videoQuality],
+        [attachments, config, count, hasPrompt, imageParameters, imageResolution, mode, preferredModel, quality, ratio, seconds, videoQuality],
     );
     const selectedModel = resolveCompatibleModel(config, preferredModel, modelRequirements) || preferredModel;
     const textThinkingConfig = mode === "text" ? modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG : undefined;
@@ -194,9 +195,11 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         if (!promptOptimizerEnabled || !promptOptimizerInstallation || !promptOptimizerPlugin.createPromptOptimizer) return null;
         return promptOptimizerPlugin.createPromptOptimizer(createPluginHostContext(promptOptimizerPlugin, promptOptimizerInstallation, config));
     }, [config, promptOptimizerEnabled, promptOptimizerInstallation]);
-    const kindLabels = { image: t("create.composer.image"), video: t("create.composer.video"), audio: t("create.composer.audio") };
-    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => pickerItemsForAssets(assets, mode, pickerVideoLimits, kindLabels), [assets, kindLabels, mode, pickerVideoLimits]);
+    const kindLabels = useMemo(() => ({ image: t("create.composer.image"), video: t("create.composer.video"), audio: t("create.composer.audio") }), [t]);
+    const shouldComputeLibraryItems = libraryOpen || selectedIds.length > 0;
+    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => (shouldComputeLibraryItems ? pickerItemsForAssets(assets, mode, pickerVideoLimits, kindLabels) : []), [assets, kindLabels, mode, pickerVideoLimits, shouldComputeLibraryItems]);
     const selectableLibraryItems = useMemo(() => {
+        if (!selectedIds.length) return [];
         const itemsById = new Map([...libraryItems, ...selectedItems].map((item) => [item.id, item]));
         return selectedIds.flatMap((id) => {
             const item = itemsById.get(id);
@@ -206,20 +209,20 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
 
     useEffect(() => {
         if (!preferencesHydrated || mode !== "image") return;
-        const saved = preferences.image;
+        const saved = useCreationPreferencesStore.getState().preferences.image;
         const normalized = normalizeImageValue(imageProfile, {
             size: saved?.ratio || imageProfile.size.default,
             quality: saved?.quality || imageProfile.quality.default,
             imageResolution: saved?.imageResolution || imageProfile.resolution.default,
             imageParameters: saved?.model === selectedModel ? saved.imageParameters : undefined,
-            count: saved?.count || count,
+            count: saved?.count || undefined,
         });
         setRatio(normalized.size);
         setQuality(normalized.quality);
         setImageResolution(normalized.imageResolution || imageProfile.resolution.default);
         setImageParameters(JSON.stringify(normalizeImageParameters(imageProfile.parameters, saved?.model === selectedModel ? saved.imageParameters : undefined)));
         setCount(normalized.count);
-    }, [count, imageProfile, mode, preferences.image, preferencesHydrated, selectedModel]);
+    }, [imageProfile, mode, preferencesHydrated, selectedModel]);
 
     useEffect(() => {
         if (!preferencesHydrated || mode !== "video") return;

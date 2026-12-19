@@ -339,11 +339,18 @@ export function useCanvasRenderModel({
         const mountedEdges = new Set(displayConnections.map(({ connection }) => connection.id));
         const coveredIds = new Set(renderHiddenNodeIds);
         for (const id of immediateRenderNodeIds) coveredIds.add(id);
+        const gestureNodeBudget = Math.max(0, canvasNodeRenderBudget(viewport.k) - immediateRenderNodeIds.size);
         return (bounds: CanvasSpatialBounds) => {
-            const previewNodes = nodeSpatialIndex.query(bounds).flatMap((id) => {
-                const node = nodeById.get(id);
-                return node && !coveredIds.has(id) ? [node] : [];
-            });
+            const previewNodes: CanvasNodeData[] = [];
+            if (gestureNodeBudget > 0) {
+                const candidateIds = nodeSpatialIndex.query(bounds);
+                for (const id of candidateIds) {
+                    if (previewNodes.length >= gestureNodeBudget) break;
+                    if (coveredIds.has(id)) continue;
+                    const node = nodeById.get(id);
+                    if (node) previewNodes.push(node);
+                }
+            }
             const extraConnections = connectionSpatialIndex.index.query(bounds, CANVAS_MAX_RENDERED_CONNECTIONS).flatMap(({ connection, fromId, toId }) => {
                 if (mountedEdges.has(connection.id)) return [];
                 const from = nodeById.get(fromId);
@@ -352,7 +359,7 @@ export function useCanvasRenderModel({
             });
             return { nodes: previewNodes, connections: extraConnections };
         };
-    }, [displayConnections, connectionSpatialIndex, nodeSpatialIndex, nodeById, immediateRenderNodeIds, renderHiddenNodeIds]);
+    }, [displayConnections, connectionSpatialIndex, nodeSpatialIndex, nodeById, immediateRenderNodeIds, renderHiddenNodeIds, viewport.k]);
 
     const semanticNodeById = useMemo(() => new Map(semanticNodes.map((node) => [node.id, node])), [semanticNodes]);
     const resourceInputResolver = useMemo(() => buildCanvasResourceInputResolver(semanticNodes, connections), [connections, semanticNodes]);

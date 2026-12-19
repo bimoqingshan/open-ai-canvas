@@ -335,28 +335,28 @@ func (s *Service) resourceForUserOrOfficial(userID, resourceID string) (*model.R
 }
 
 func (s *Service) officialResourceForUser(userID, resourceID string) (*model.Resource, error) {
-	published, checkErr := s.repo.PublishedOfficialResource(resourceID)
-	if checkErr != nil {
-		return nil, checkErr
-	}
-	if published {
-		return s.repo.Resource(resourceID)
+	resource, err := s.repo.Resource(resourceID)
+	if err != nil || resource.Status != model.ResourceStatusReady {
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		return nil, gorm.ErrRecordNotFound
 	}
 	official, officialErr := s.repo.OfficialAssetByResourceID(resourceID)
 	if officialErr != nil {
 		return nil, officialErr
 	}
-	allowed := official.Status == model.OfficialAssetStatusPublished
-	if !allowed {
-		allowed, officialErr = s.repo.OfficialAssetImportedByUser(official.ID, userID)
+	if official.Status == model.OfficialAssetStatusPublished {
+		return resource, nil
 	}
-	if officialErr == nil && !allowed {
-		allowed, officialErr = s.repo.RetainedOfficialResourceByUser(userID, resourceID)
+	allowed, err := s.repo.OfficialAssetImportedByUser(official.ID, userID)
+	if err == nil && !allowed && official.Status == model.OfficialAssetStatusUnpublished && official.PublishedAt != nil {
+		allowed, err = s.repo.CanvasReferencesResourceForUser(userID, resourceID)
 	}
-	if officialErr != nil || !allowed {
+	if err != nil || !allowed {
 		return nil, gorm.ErrRecordNotFound
 	}
-	return s.repo.Resource(resourceID)
+	return resource, nil
 }
 
 func (s *Service) signedResourceAccessURL(resource *model.Resource, variant assets.ResourceVariant, expires time.Time, public bool) (string, error) {

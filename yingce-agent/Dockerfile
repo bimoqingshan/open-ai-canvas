@@ -2,7 +2,7 @@
 
 FROM node:22.19-alpine
 
-RUN apk add --no-cache ca-certificates wget \
+RUN apk add --no-cache ca-certificates tini wget \
     && addgroup -S -g 10001 app \
     && adduser -S -u 10001 -G app app
 
@@ -17,4 +17,5 @@ ENV NODE_ENV=production
 USER app
 EXPOSE 8081
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8081/healthz >/dev/null || exit 1
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "--max-old-space-size=512", "server.mjs"]

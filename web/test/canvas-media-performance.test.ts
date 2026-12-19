@@ -316,7 +316,7 @@ describe("video canvas controls", () => {
         expect(videoPlayerSource).toContain("hasAudio === true || detectedHasAudio === true ? true");
         expect(videoPlayerSource).toContain("detectedHasAudio === false ? false");
         expect(videoPlayerSource).toContain("detectedHasAudio === false ? false");
-        expect(videoPlayerSource).toContain("detectVideoAudioTrackFromUrl(src)");
+        expect(videoPlayerSource).toContain("detectVideoAudioTrackFromUrl(src, controller.signal)");
     });
 
     test("raises only selected video nodes above the canvas dock so controls remain reachable", () => {

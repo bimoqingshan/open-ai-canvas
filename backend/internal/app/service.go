@@ -510,13 +510,6 @@ func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]Tas
 	// is waiting for its next lease update, so hydrate the list read model from
 	// the API log in one query instead of briefly exposing a stale cancel button.
 	taskIDs := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		taskIDs = append(taskIDs, task.ID)
-	}
-	providerRequestIDs, err := s.repo.LatestProviderRequestIDsForTasks(taskIDs)
-	if err != nil {
-		return nil, err
-	}
 	for index := range tasks {
 		if strings.TrimSpace(tasks[index].ProviderRequestID) != "" {
 			continue
@@ -525,7 +518,22 @@ func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]Tas
 			tasks[index].ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
 			continue
 		}
-		tasks[index].ProviderRequestID = providerRequestIDs[tasks[index].ID]
+		if tasks[index].Status == model.TaskStatusSucceeded || tasks[index].Status == model.TaskStatusFailed || tasks[index].Status == model.TaskStatusCancelled {
+			continue
+		}
+		taskIDs = append(taskIDs, tasks[index].ID)
+	}
+	if len(taskIDs) > 0 {
+		providerRequestIDs, err := s.repo.LatestProviderRequestIDsForTasks(taskIDs)
+		if err != nil {
+			return nil, err
+		}
+		for index := range tasks {
+			if strings.TrimSpace(tasks[index].ProviderRequestID) != "" {
+				continue
+			}
+			tasks[index].ProviderRequestID = providerRequestIDs[tasks[index].ID]
+		}
 	}
 	return taskSummariesForOutputWithBilling(tasks, orders), nil
 }

@@ -339,6 +339,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		}
 		return fmt.Errorf("素材记录删除失败，请重试：%w", err)
 	}
+	s.invalidateStorageStatus(userID)
 	if len(deletionJobs) > 0 {
 		// 纳入停机等待；排空期间拒绝新 worker 时，已提交的 outbox 留待下次启动处理。
 		s.runWorkerTaskContext(func(ctx context.Context) { s.drainResourceDeletionJobsContext(ctx, len(deletionJobs)) })

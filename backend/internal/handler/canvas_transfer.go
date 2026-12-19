@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -70,10 +72,16 @@ func registerCanvasTransferRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Header("Content-Disposition", `attachment; filename="canvas.zip"`)
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("X-Accel-Buffering", "no")
-		if err := svc.WriteCanvasTransferExportContext(c.Request.Context(), user.ID, c.Param("id"), c.Writer, c.Param("teamId")); err != nil && !c.Writer.Written() {
-			c.Header("Content-Disposition", "")
-			c.Header("Content-Type", "")
-			failService(c, err)
+		if err := svc.WriteCanvasTransferExportContext(c.Request.Context(), user.ID, c.Param("id"), c.Writer, c.Param("teamId")); err != nil {
+			if !c.Writer.Written() {
+				c.Header("Content-Disposition", "")
+				c.Header("Content-Type", "")
+				failService(c, err)
+				return
+			}
+			if !errors.Is(err, context.Canceled) {
+				panic(http.ErrAbortHandler)
+			}
 		}
 	})
 	group.DELETE("/exports/:id", func(c *gin.Context) {

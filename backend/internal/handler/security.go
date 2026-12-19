@@ -491,7 +491,7 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 func parseStrictJSONObject(raw []byte) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	val, err := decodeStrictJSONValue(dec, 0)
+	val, err := decodeStrictJSONValue(dec, 0, "")
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +502,39 @@ func parseStrictJSONObject(raw []byte) (map[string]any, error) {
 	return obj, nil
 }
 
-func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
+// Only retain the small control/billing subtrees needed by validateProxyJSONParams.
+// All other subtrees (such as multi-MB base64 media payloads in messages/contents/instances)
+// are still strictly validated for duplicate keys and depth, but immediately discarded.
+func shouldRetainProxyJSONKey(depth int, parentKey string, key string) bool {
+	if depth == 0 {
+		switch key {
+		case "seconds", "duration", "n", "count", "candidateCount", "candidate_count",
+			"resolution", "imageResolution", "image_resolution",
+			"aspect_ratio", "aspectRatio",
+			"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens",
+			"generationConfig", "generation_config":
+			return true
+		}
+		return false
+	}
+	if depth == 1 && (parentKey == "generationConfig" || parentKey == "generation_config") {
+		switch key {
+		case "candidateCount", "candidate_count", "maxOutputTokens", "max_output_tokens", "imageConfig", "image_config":
+			return true
+		}
+		return false
+	}
+	if depth == 2 && (parentKey == "imageConfig" || parentKey == "image_config") {
+		switch key {
+		case "imageSize", "image_size", "aspectRatio", "aspect_ratio":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func decodeStrictJSONValue(dec *json.Decoder, depth int, parentKey string) (any, error) {
 	if depth > 32 {
 		return nil, errors.New("JSON 嵌套层级过深")
 	}
@@ -516,7 +548,11 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
 	}
 	switch delim {
 	case '{':
-		out := make(map[string]any)
+		seen := make(map[string]struct{})
+		var out map[string]any
+		if depth == 0 || parentKey == "generationConfig" || parentKey == "generation_config" || parentKey == "imageConfig" || parentKey == "image_config" {
+			out = make(map[string]any)
+		}
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
@@ -526,32 +562,32 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
 			if !ok {
 				return nil, errors.New("JSON 请求体键名无效")
 			}
-			if _, dup := out[key]; dup {
+			if _, dup := seen[key]; dup {
 				return nil, fmt.Errorf("JSON 请求体包含重复字段 %q", key)
 			}
-			val, err := decodeStrictJSONValue(dec, depth+1)
+			seen[key] = struct{}{}
+			val, err := decodeStrictJSONValue(dec, depth+1, key)
 			if err != nil {
 				return nil, err
 			}
-			out[key] = val
+			if out != nil && shouldRetainProxyJSONKey(depth, parentKey, key) {
+				out[key] = val
+			}
 		}
 		if _, err := dec.Token(); err != nil {
 			return nil, errors.New("JSON 请求体解析失败")
 		}
 		return out, nil
 	case '[':
-		var arr []any
 		for dec.More() {
-			val, err := decodeStrictJSONValue(dec, depth+1)
-			if err != nil {
+			if _, err := decodeStrictJSONValue(dec, depth+1, ""); err != nil {
 				return nil, err
 			}
-			arr = append(arr, val)
 		}
 		if _, err := dec.Token(); err != nil {
 			return nil, errors.New("JSON 请求体解析失败")
 		}
-		return arr, nil
+		return nil, nil
 	default:
 		return nil, errors.New("JSON 请求体格式无效")
 	}

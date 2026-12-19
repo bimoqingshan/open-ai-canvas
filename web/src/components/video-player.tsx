@@ -79,6 +79,8 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
     const [detectedHasAudio, setDetectedHasAudio] = useState<boolean | undefined>(undefined);
     const autoPlayAttemptedRef = useRef(false);
     const audioProbeGenerationRef = useRef(0);
+    const audioProbeAttemptedRef = useRef(false);
+    const audioProbeAbortRef = useRef<AbortController | null>(null);
     const mediaPlayerRef = useRef<MediaPlayerInstance>(null);
     // Match LibTV's conservative rule: only explicit/container-confirmed
     // silence mutes the player. Runtime probes are used to confirm audio and
@@ -107,7 +109,14 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
     useEffect(() => {
         setDetectedHasAudio(undefined);
         autoPlayAttemptedRef.current = false;
+        audioProbeAttemptedRef.current = false;
+        audioProbeAbortRef.current?.abort();
+        audioProbeAbortRef.current = null;
         audioProbeGenerationRef.current += 1;
+        return () => {
+            audioProbeAbortRef.current?.abort();
+            audioProbeAbortRef.current = null;
+        };
     }, [src]);
 
     useEffect(() => {
@@ -128,9 +137,17 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
     }, [noAudio]);
 
     const probeRemoteAudioTrack = () => {
+        if (audioProbeAttemptedRef.current) return;
+        audioProbeAttemptedRef.current = true;
+        audioProbeAbortRef.current?.abort();
+        const controller = new AbortController();
+        audioProbeAbortRef.current = controller;
         const generation = audioProbeGenerationRef.current;
-        void detectVideoAudioTrackFromUrl(src).then((detected) => {
-            if (generation === audioProbeGenerationRef.current && detected !== undefined) setDetectedHasAudio(detected);
+        void detectVideoAudioTrackFromUrl(src, controller.signal).then((detected) => {
+            if (audioProbeAbortRef.current === controller) audioProbeAbortRef.current = null;
+            if (!controller.signal.aborted && generation === audioProbeGenerationRef.current && detected !== undefined) {
+                setDetectedHasAudio(detected);
+            }
         });
     };
 

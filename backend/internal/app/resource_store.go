@@ -527,6 +527,7 @@ func (s *Service) storeResourceWithWriter(userID string, kind string, fileName s
 		}
 		return nil, true, errors.Join(err, fmt.Errorf("清理已上传资源对象失败：%w", cleanupErr))
 	}
+	s.invalidateStorageStatus(userID)
 	s.recordActivity(userID, "resource", 1)
 	s.maybeStartPlaybackTranscode(&resource)
 	return &resource, true, nil
@@ -668,6 +669,7 @@ func (s *Service) retryStoredResourceWithPurposeContext(ctx context.Context, use
 		}
 		return nil, fmt.Errorf("保存资源重试就绪状态失败：%w", err)
 	}
+	s.invalidateStorageStatus(userID)
 	s.recordActivity(userID, "resource", 1)
 	s.maybeStartPlaybackTranscode(resource)
 	return resource, nil

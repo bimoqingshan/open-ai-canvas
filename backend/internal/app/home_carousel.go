@@ -80,7 +80,7 @@ func (s *Service) AdminHomeCarousel(actor *model.User) (HomeCarouselConfig, erro
 	if err := s.RequireAdmin(actor); err != nil {
 		return HomeCarouselConfig{}, err
 	}
-	return s.homeCarouselConfig()
+	return s.homeCarouselConfigFresh()
 }
 
 func (s *Service) UpdateAdminHomeCarousel(actor *model.User, config HomeCarouselConfig) (HomeCarouselConfig, error) {
@@ -166,7 +166,10 @@ func (s *Service) homeCarouselConfig() (HomeCarouselConfig, error) {
 		return cached, nil
 	}
 	s.homeCarouselMu.RUnlock()
+	return s.homeCarouselConfigFresh()
+}
 
+func (s *Service) homeCarouselConfigFresh() (HomeCarouselConfig, error) {
 	setting, err := s.repo.HomeCarouselSetting()
 	var config HomeCarouselConfig
 	if err != nil {
@@ -229,7 +232,7 @@ func (s *Service) AdminLearningSquareConfig(actor *model.User) (LearningSquareCo
 	if err := s.RequireAdmin(actor); err != nil {
 		return LearningSquareConfig{}, err
 	}
-	return s.learningSquareConfig()
+	return s.learningSquareConfigFresh()
 }
 
 func (s *Service) UpdateAdminLearningSquareConfig(actor *model.User, config LearningSquareConfig) (LearningSquareConfig, error) {
@@ -300,7 +303,10 @@ func (s *Service) learningSquareConfig() (LearningSquareConfig, error) {
 		return cached, nil
 	}
 	s.learningSquareMu.RUnlock()
+	return s.learningSquareConfigFresh()
+}
 
+func (s *Service) learningSquareConfigFresh() (LearningSquareConfig, error) {
 	setting, err := s.repo.LearningSquareSetting()
 	var config LearningSquareConfig
 	if err != nil {

@@ -66,7 +66,9 @@ func (r *Repository) Users() ([]model.User, error) {
 
 func (r *Repository) TotalCreditBalance() (int64, error) {
 	var total int64
-	err := r.db.Model(&model.CreditAccount{}).Select("COALESCE(SUM(available_microcredits), 0)").Scan(&total).Error
+	err := r.db.Model(&model.CreditAccount{}).
+		Select("COALESCE(SUM(available_microcredits + image_available_microcredits + video_available_microcredits), 0)").
+		Scan(&total).Error
 	// Some analytics fixtures predate the wallet table; the balance card is a
 	// read-only enhancement and must not make the existing overview unavailable.
 	if err != nil && (strings.Contains(err.Error(), "no such table") || strings.Contains(strings.ToLower(err.Error()), "does not exist")) {
@@ -86,8 +88,8 @@ func (r *Repository) AdminUsers(keyword string, role model.UserRole, status mode
 		query = query.Where("user_group = ?", value)
 	}
 	if value := strings.TrimSpace(keyword); value != "" {
-		pattern := "%" + strings.ToLower(value) + "%"
-		query = query.Where("lower(username) LIKE ? OR lower(display_name) LIKE ? OR lower(email) LIKE ?", pattern, pattern, pattern)
+		pattern := "%" + escapeLikeValue(strings.ToLower(value)) + "%"
+		query = query.Where("lower(username) LIKE ? ESCAPE '\\' OR lower(display_name) LIKE ? ESCAPE '\\' OR lower(email) LIKE ? ESCAPE '\\'", pattern, pattern, pattern)
 	}
 	if role == model.UserRoleAdmin || role == model.UserRoleUser {
 		query = query.Where("role = ?", role)

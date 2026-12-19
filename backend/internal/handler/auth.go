@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -705,12 +706,17 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		if errors.Is(readErr, errRelayMemoryBudgetExhausted) {
 			if !c.Writer.Written() {
 				fail(c, http.StatusServiceUnavailable, errors.New("中继服务内存繁忙，请稍后重试"))
+				return
 			}
-			return
+			panic(http.ErrAbortHandler)
 		}
-		// SSE/二进制响应头已经发送时只能关闭连接；尚未写入响应头（如提前进入 drain）仍返回结构化错误。
+		// SSE/二进制响应头已经发送时强制中断连接避免客户端把截断数据当成 200 正常结束。
 		if !c.Writer.Written() {
 			fail(c, http.StatusBadGateway, errors.New("系统渠道响应读取失败"))
+			return
+		}
+		if !errors.Is(readErr, context.Canceled) {
+			panic(http.ErrAbortHandler)
 		}
 		return
 	}

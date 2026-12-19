@@ -19,8 +19,8 @@ func (r *Repository) AppendEmailLog(entry *model.EmailLog) error { return r.db.C
 func (r *Repository) EmailLogs(filter EmailLogFilter, limit, offset int) ([]model.EmailLog, int64, error) {
 	query := r.db.Model(&model.EmailLog{})
 	if filter.Keyword != "" {
-		term := "%" + filter.Keyword + "%"
-		query = query.Where("lower(recipient) LIKE lower(?) OR lower(subject) LIKE lower(?) OR user_id = ?", term, term, filter.Keyword)
+		term := "%" + escapeLikeValue(filter.Keyword) + "%"
+		query = query.Where("lower(recipient) LIKE lower(?) ESCAPE '\\' OR lower(subject) LIKE lower(?) ESCAPE '\\' OR user_id = ?", term, term, filter.Keyword)
 	}
 	if filter.Purpose != "" {
 		query = query.Where("purpose = ?", filter.Purpose)

@@ -26,8 +26,18 @@ func configureRuntimeProcessGroup(cmd *exec.Cmd) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		return killRuntimeProcessGroup(cmd)
+		return terminateRuntimeProcessGroup(cmd)
 	}
+}
+
+func terminateRuntimeProcessGroup(cmd *exec.Cmd) error {
+	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+		return nil
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	return nil
 }
 
 func killRuntimeProcessGroup(cmd *exec.Cmd) error {

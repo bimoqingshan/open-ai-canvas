@@ -23,9 +23,14 @@ export function CommunityPublishButton({ className }: { className: string }) {
     const recentCanvasQuery = useQuery({
         queryKey: ["canvas-library", userId, "community-publish"],
         queryFn: ({ signal }) => listRemoteCanvasProjectsPage({ page: 1, pageSize: 40, sort: "updated", signal }),
-        enabled: Boolean(userId),
+        enabled: false,
         staleTime: 30_000,
     });
+
+    const prefetchRecentCanvases = () => {
+        if (!userId || recentCanvasQuery.data || recentCanvasQuery.isFetching) return;
+        void recentCanvasQuery.refetch();
+    };
 
     const openPublishModal = async () => {
         if (!userId) {
@@ -52,7 +57,7 @@ export function CommunityPublishButton({ className }: { className: string }) {
 
     return (
         <>
-            <button type="button" className={className} onClick={() => void openPublishModal()} disabled={publishResolving} aria-busy={publishResolving}>
+            <button type="button" className={className} onPointerEnter={prefetchRecentCanvases} onFocus={prefetchRecentCanvases} onClick={() => void openPublishModal()} disabled={publishResolving} aria-busy={publishResolving}>
                 {publishResolving ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Upload aria-hidden="true" />}
                 <span>{publishResolving ? t("create.home.preparing") : t("create.home.publishWork")}</span>
             </button>

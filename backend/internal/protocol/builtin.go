@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -370,7 +371,15 @@ func geminiVeoAdapter() Adapter {
 		return jsonSpec(http.MethodPost, "/v1beta/models/"+url.PathEscape(r.Model)+":predictLongRunning", body), nil
 	}
 	poll := func(c PollContext) (RequestSpec, error) {
-		operation := strings.TrimPrefix(c.TaskID, "/")
+		operation := strings.TrimPrefix(strings.TrimSpace(c.TaskID), "/")
+		if operation == "" || strings.ContainsAny(operation, "?#%\\ \t\r\n") {
+			return RequestSpec{}, errors.New("Veo operation ID 格式无效")
+		}
+		for _, seg := range strings.Split(operation, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				return RequestSpec{}, errors.New("Veo operation ID 包含非法路径段")
+			}
+		}
 		if !strings.HasPrefix(operation, "operations/") {
 			operation = "operations/" + operation
 		}

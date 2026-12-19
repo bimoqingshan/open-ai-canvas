@@ -1,6 +1,9 @@
-import { CraneOrb } from "@/themes/yunhe-xianguan/marks";
+import { lazy, Suspense } from "react";
+
 import type { ThemeAgentOrbState } from "@/themes/types";
 import { useThemePack } from "@/themes/use-theme-pack";
+
+const LazyCraneOrb = lazy(() => import("@/themes/yunhe-xianguan/marks").then((module) => ({ default: module.CraneOrb })));
 
 export type AgentOrbState = ThemeAgentOrbState;
 
@@ -11,9 +14,15 @@ export function agentOrbStateForAvatar(avatarState: string): AgentOrbState {
     return "idle";
 }
 
-/** 助手圆球：优先使用当前皮肤主题包的形象，未定义时使用云鹤圆窗。 */
+/** 助手圆球：优先使用当前皮肤主题包的形象，未定义时懒加载云鹤圆窗避免把主题包 CSS 拖入工作区外壳。 */
 export function AgentOrb({ size = 60, state = "idle", className }: { size?: number; state?: AgentOrbState; color?: string; className?: string }) {
     const ThemeOrb = useThemePack()?.agentOrb;
-    const Orb = ThemeOrb ?? CraneOrb;
-    return <Orb size={size} state={state} className={className} />;
+    if (ThemeOrb) {
+        return <ThemeOrb size={size} state={state} className={className} />;
+    }
+    return (
+        <Suspense fallback={<span className={className} style={{ display: "inline-block", width: size, height: size, borderRadius: "9999px" }} aria-hidden="true" />}>
+            <LazyCraneOrb size={size} state={state} className={className} />
+        </Suspense>
+    );
 }

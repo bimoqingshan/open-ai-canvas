@@ -14,82 +14,92 @@ import type { CreditLedgerEntry } from "@/services/api/wallet";
 export function AdminUserDetailDrawer({ userId, onClose, previousUserId, nextUserId, onNavigate }: { userId: string | null; onClose: () => void; previousUserId?: string; nextUserId?: string; onNavigate?: (userId: string) => void }) {
     const { message, modal } = App.useApp();
     const [historyRevision, setHistoryRevision] = useState(0);
+    const [activeTab, setActiveTab] = useState("overview");
     const [detail, setDetail] = useState<AdminUserDetail | null>(null);
     const [ledger, setLedger] = useState<CreditLedgerEntry[]>([]);
     const [tasks, setTasks] = useState<AdminUserTask[]>([]);
     const [events, setEvents] = useState<AdminAuditEvent[]>([]);
     const [loading, setLoading] = useState(false);
-    const [ledgerPage, setLedgerPage] = useState(1);
+    const [ledgerPagination, setLedgerPagination] = useState<{ userId: string | null; page: number }>({ userId: null, page: 1 });
     const [ledgerTotal, setLedgerTotal] = useState(0);
-    const [taskPage, setTaskPage] = useState(1);
+    const [taskPagination, setTaskPagination] = useState<{ userId: string | null; page: number }>({ userId: null, page: 1 });
     const [taskTotal, setTaskTotal] = useState(0);
-    const [auditPage, setAuditPage] = useState(1);
+    const [auditPagination, setAuditPagination] = useState<{ userId: string | null; page: number }>({ userId: null, page: 1 });
     const [auditTotal, setAuditTotal] = useState(0);
+    const ledgerPage = ledgerPagination.userId === userId ? ledgerPagination.page : 1;
+    const taskPage = taskPagination.userId === userId ? taskPagination.page : 1;
+    const auditPage = auditPagination.userId === userId ? auditPagination.page : 1;
+    const setLedgerPage = (page: number) => setLedgerPagination({ userId, page });
+    const setTaskPage = (page: number) => setTaskPagination({ userId, page });
+    const setAuditPage = (page: number) => setAuditPagination({ userId, page });
 
     useEffect(() => {
         if (!userId) return;
-        let active = true;
+        const controller = new AbortController();
         setLoading(true);
         setDetail(null);
-        setLedgerPage(1);
-        setTaskPage(1);
-        setAuditPage(1);
-        void getAdminUserDetail(userId)
+        setLedger([]);
+        setLedgerTotal(0);
+        setTasks([]);
+        setTaskTotal(0);
+        setEvents([]);
+        setAuditTotal(0);
+        void getAdminUserDetail(userId, controller.signal)
             .then((nextDetail) => {
-                if (active) setDetail(nextDetail);
+                if (!controller.signal.aborted) setDetail(nextDetail);
             })
-            .catch((error) => active && message.error(error instanceof Error ? error.message : "读取用户详情失败"))
-            .finally(() => active && setLoading(false));
+            .catch((error) => !controller.signal.aborted && message.error(error instanceof Error ? error.message : "读取用户详情失败"))
+            .finally(() => !controller.signal.aborted && setLoading(false));
         return () => {
-            active = false;
+            controller.abort();
         };
     }, [historyRevision, message, userId]);
 
     useEffect(() => {
-        if (!userId) return;
-        let active = true;
-        void listAdminUserLedger(userId, { page: ledgerPage, pageSize: 20 })
+        if (!userId || activeTab !== "ledger") return;
+        const controller = new AbortController();
+        void listAdminUserLedger(userId, { page: ledgerPage, pageSize: 20 }, controller.signal)
             .then((result) => {
-                if (active) {
+                if (!controller.signal.aborted) {
                     setLedger(result.entries);
                     setLedgerTotal(result.total);
                 }
             })
-            .catch((error) => active && message.error(error instanceof Error ? error.message : "读取积分流水失败"));
+            .catch((error) => !controller.signal.aborted && message.error(error instanceof Error ? error.message : "读取积分流水失败"));
         return () => {
-            active = false;
+            controller.abort();
         };
-    }, [ledgerPage, message, userId]);
+    }, [activeTab, ledgerPage, message, userId]);
     useEffect(() => {
-        if (!userId) return;
-        let active = true;
-        void listAdminUserTasks(userId, { page: taskPage, pageSize: 20 })
+        if (!userId || activeTab !== "tasks") return;
+        const controller = new AbortController();
+        void listAdminUserTasks(userId, { page: taskPage, pageSize: 20 }, controller.signal)
             .then((result) => {
-                if (active) {
+                if (!controller.signal.aborted) {
                     setTasks(result.tasks);
                     setTaskTotal(result.total);
                 }
             })
-            .catch((error) => active && message.error(error instanceof Error ? error.message : "读取任务记录失败"));
+            .catch((error) => !controller.signal.aborted && message.error(error instanceof Error ? error.message : "读取任务记录失败"));
         return () => {
-            active = false;
+            controller.abort();
         };
-    }, [message, taskPage, userId]);
+    }, [activeTab, message, taskPage, userId]);
     useEffect(() => {
-        if (!userId) return;
-        let active = true;
-        void listAdminUserAuditEvents(userId, { page: auditPage, pageSize: 20 })
+        if (!userId || activeTab !== "audit") return;
+        const controller = new AbortController();
+        void listAdminUserAuditEvents(userId, { page: auditPage, pageSize: 20 }, controller.signal)
             .then((result) => {
-                if (active) {
+                if (!controller.signal.aborted) {
                     setEvents(result.events);
                     setAuditTotal(result.total);
                 }
             })
-            .catch((error) => active && message.error(error instanceof Error ? error.message : "读取管理操作失败"));
+            .catch((error) => !controller.signal.aborted && message.error(error instanceof Error ? error.message : "读取管理操作失败"));
         return () => {
-            active = false;
+            controller.abort();
         };
-    }, [auditPage, historyRevision, message, userId]);
+    }, [activeTab, auditPage, historyRevision, message, userId]);
 
     function confirmClearHistory(target: AdminUserDetail) {
         modal.confirm({
@@ -130,6 +140,8 @@ export function AdminUserDetailDrawer({ userId, onClose, previousUserId, nextUse
                 <Skeleton active paragraph={{ rows: 10 }} />
             ) : detail ? (
                 <Tabs
+                    activeKey={activeTab}
+                    onChange={setActiveTab}
                     items={[
                         {
                             key: "overview",

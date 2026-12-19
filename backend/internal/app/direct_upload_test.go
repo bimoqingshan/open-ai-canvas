@@ -194,8 +194,17 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 		switch r.Method {
 		case http.MethodHead:
 			w.Header().Set("Content-Length", strconv.Itoa(len(pngPayload)))
+			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("ETag", `"direct-etag-1"`)
 			w.WriteHeader(http.StatusOK)
+		case http.MethodPut:
+			if r.Header.Get("X-Amz-Copy-Source") != "" {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<CopyObjectResult><ETag>"direct-etag-1"</ETag></CopyObjectResult>`))
+				return
+			}
+			http.Error(w, "unexpected", http.StatusBadRequest)
 		case http.MethodGet:
 			w.Header().Set("Content-Length", strconv.Itoa(len(pngPayload)))
 			w.WriteHeader(http.StatusPartialContent)
@@ -389,6 +398,13 @@ func TestCompleteDirectS3CommunityVideoValidationAndMultipartOrphanCleanup(t *te
 				_, _ = w.Write([]byte(`<CompleteMultipartUploadResult><ETag>"mp-etag-1"</ETag></CompleteMultipartUploadResult>`))
 				return
 			}
+		case http.MethodPut:
+			if r.Header.Get("X-Amz-Copy-Source") != "" {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<CopyObjectResult><ETag>"etag-1"</ETag></CopyObjectResult>`))
+				return
+			}
 		case http.MethodHead:
 			if failHead[key] > 0 {
 				failHead[key]--
@@ -401,6 +417,7 @@ func TestCompleteDirectS3CommunityVideoValidationAndMultipartOrphanCleanup(t *te
 				return
 			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Header().Set("Content-Type", "video/mp4")
 			w.Header().Set("ETag", `"etag-1"`)
 			w.WriteHeader(http.StatusOK)
 			return

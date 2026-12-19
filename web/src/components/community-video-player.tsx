@@ -228,7 +228,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
     }, [activeSourceUrl, autoSource.url, selectedMode, src]);
 
     const probeBandwidth = useCallback(async () => {
-        if (probeStartedRef.current || !src) return;
+        if (probeStartedRef.current || !src || sourceOptions.length <= 1 || selectedMode !== "auto") return;
         if (isHlsSource(activeSourceUrl)) return;
         probeStartedRef.current = true;
         const controller = new AbortController();
@@ -241,7 +241,7 @@ export function CommunityVideoPlayer({ src, poster, sources = EMPTY_VIDEO_SOURCE
             window.clearTimeout(timeout);
             if (probeControllerRef.current === controller) probeControllerRef.current = null;
         }
-    }, [activeSourceUrl, src]);
+    }, [activeSourceUrl, selectedMode, sourceOptions.length, src]);
 
     useEffect(
         () => () => {

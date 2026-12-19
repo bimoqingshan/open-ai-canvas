@@ -133,6 +133,7 @@ func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, r
 				}
 				_, _ = captured.Write(chunk)
 			}
+			setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 			if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
 				release()
 				return auditResult(), func() {}, writeErr
@@ -200,6 +201,7 @@ func streamSystemProxyBinaryWithService(c *gin.Context, svc *service.Service, re
 			if int64(read) > remaining {
 				return errSystemProxyResponseTooLarge
 			}
+			setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 			if _, writeErr := c.Writer.Write(buffer[:read]); writeErr != nil {
 				return writeErr
 			}

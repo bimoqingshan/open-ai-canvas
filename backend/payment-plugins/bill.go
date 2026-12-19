@@ -128,20 +128,25 @@ func alipayBillFiles(raw []byte) ([][]byte, error) {
 		// also makes the parser tolerant without weakening archive limits.
 		return [][]byte{raw}, nil
 	}
+	const maxAlipayBillZipEntries = 64
+	if len(reader.File) > maxAlipayBillZipEntries {
+		return nil, errors.New("支付宝账单压缩包文件数量超过安全限制")
+	}
 	files := make([][]byte, 0, len(reader.File))
 	var total int64
 	for _, file := range reader.File {
 		if file.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(file.Name), ".csv") {
 			continue
 		}
-		if file.UncompressedSize64 > maxTradeBillBytes || total+int64(file.UncompressedSize64) > maxTradeBillBytes {
+		remaining := maxTradeBillBytes - total
+		if remaining < 0 || file.UncompressedSize64 > uint64(remaining) {
 			return nil, errors.New("支付宝账单压缩包超过安全限制")
 		}
 		stream, err := file.Open()
 		if err != nil {
 			return nil, err
 		}
-		data, readErr := io.ReadAll(io.LimitReader(stream, maxTradeBillBytes+1))
+		data, readErr := io.ReadAll(io.LimitReader(stream, remaining+1))
 		closeErr := stream.Close()
 		if readErr != nil {
 			return nil, readErr
@@ -149,10 +154,10 @@ func alipayBillFiles(raw []byte) ([][]byte, error) {
 		if closeErr != nil {
 			return nil, closeErr
 		}
-		if len(data) > maxTradeBillBytes {
+		total += int64(len(data))
+		if int64(len(data)) > remaining || total > maxTradeBillBytes {
 			return nil, errors.New("支付宝账单文件超过安全限制")
 		}
-		total += int64(len(data))
 		files = append(files, data)
 	}
 	if len(files) == 0 {

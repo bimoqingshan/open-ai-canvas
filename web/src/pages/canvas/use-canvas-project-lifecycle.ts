@@ -25,7 +25,7 @@ import { startCanvasSyncPolling } from "@/services/canvas-sync-polling";
 import { subscribeCanvasRealtime } from "@/services/canvas-realtime";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { waitForCanvasSync } from "@/lib/canvas/sync-recovery";
-import { canvasDraftNavigationState, flushCanvasStorePersistence, useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
+import { canvasDraftNavigationState, flushCanvasPersistenceJournal, flushCanvasStorePersistence, useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasThemeStore } from "@/stores/canvas/use-canvas-theme-store";
 import { useSyncProgressStore } from "@/stores/use-sync-progress-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -699,7 +699,15 @@ export function useCanvasProjectLifecycle({
     useEffect(() => {
         if (!projectLoaded) return;
         const flushNow = () => {
-            if (pendingEditSyncTimerRef.current) syncPendingEdits();
+            if (pendingEditSyncTimerRef.current) {
+                clearTimeout(pendingEditSyncTimerRef.current);
+                pendingEditSyncTimerRef.current = null;
+                syncPendingEdits();
+                // Module-level pagehide listener in use-canvas-store.ts runs before this component's
+                // listener in DOM FIFO order, so flush the recovery journal and IndexedDB queue again.
+                flushCanvasPersistenceJournal(getActiveUserScope());
+                void flushCanvasStorePersistence().catch(() => undefined);
+            }
         };
         const onVisibility = () => {
             if (document.visibilityState === "hidden") flushNow();

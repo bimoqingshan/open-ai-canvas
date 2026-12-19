@@ -166,6 +166,9 @@ export function isolateCopiedNodeMetadata(node: CanvasNodeData, idMap: ReadonlyM
     metadata.previsDepthNodeId = remapReference(node.metadata?.previsDepthNodeId, idMap);
     metadata.previsDepthVideoNodeId = remapReference(node.metadata?.previsDepthVideoNodeId, idMap);
     metadata.previsNormalNodeId = remapReference(node.metadata?.previsNormalNodeId, idMap);
+    // Avoid aliasing the original 3D scene when duplicating or pasting a previs node.
+    delete metadata.previsSceneId;
+    delete metadata.previsShotId;
 
     const characterViewNodeIds = node.metadata?.characterViewNodeIds;
     const copiedCharacterViewNodeIds = characterViewNodeIds

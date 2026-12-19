@@ -189,7 +189,7 @@ func (s *Service) AdminSystemPerformance(ctx context.Context, actor *model.User)
 			return cached, nil
 		}
 
-		ctx, cancel := context.WithTimeout(ctx, systemPerformanceTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), systemPerformanceTimeout)
 		defer cancel()
 
 		hostname, _ := os.Hostname()

@@ -319,6 +319,9 @@ func signedS3ObjectURL(setting Settings, objectKey string, signing objectURLSign
 		return "", fmt.Errorf("%s 签名有效期必须晚于当前时间", s3ServiceName(setting))
 	}
 	input := &awss3.GetObjectInput{Bucket: aws.String(setting.Bucket), Key: aws.String(strings.TrimLeft(objectKey, "/"))}
+	if signing.ContentType != "" {
+		input.ResponseContentType = aws.String(signing.ContentType)
+	}
 	if signing.CacheControl != "" {
 		input.ResponseCacheControl = aws.String(signing.CacheControl)
 	}

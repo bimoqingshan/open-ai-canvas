@@ -517,12 +517,13 @@ func (s *Service) discoverSnapshotResource(row *model.DiscoverCanvas, resourceID
 	if resource.UserID == row.SourceUserID {
 		return resource, nil
 	}
-	published, err := s.repo.PublishedOfficialResource(resourceID)
-	if err != nil {
-		return nil, err
-	}
-	if published {
-		return resource, nil
+	official, officialErr := s.repo.OfficialAssetByResourceID(resourceID)
+	if officialErr == nil {
+		if official.Status == model.OfficialAssetStatusPublished || official.PublishedAt != nil {
+			return resource, nil
+		}
+	} else if !errors.Is(officialErr, gorm.ErrRecordNotFound) {
+		return nil, officialErr
 	}
 	if row.SourceCanvasID != "" {
 		retained, retainedErr := s.repo.RetainedCanvasOfficialResource(row.SourceUserID, row.SourceCanvasID, resourceID)
@@ -532,16 +533,6 @@ func (s *Service) discoverSnapshotResource(row *model.DiscoverCanvas, resourceID
 		if retained {
 			return resource, nil
 		}
-	}
-	// A published official resource may be unpublished after the snapshot was
-	// created. The discover row protects that retained reference even when the
-	// source canvas has since been removed.
-	official, officialErr := s.repo.OfficialAssetByResourceID(resourceID)
-	if officialErr == nil && official.PublishedAt != nil {
-		return resource, nil
-	}
-	if officialErr != nil && !errors.Is(officialErr, gorm.ErrRecordNotFound) {
-		return nil, officialErr
 	}
 	return nil, gorm.ErrRecordNotFound
 }

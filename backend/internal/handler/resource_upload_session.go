@@ -864,9 +864,38 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, fmt.Errorf("分片 %d 超过大小限制", index))
 			return
 		}
+		var unlockDist func()
+		if session.shared {
+			lockCtx, cancelLock := context.WithTimeout(c.Request.Context(), 10*time.Second)
+			var lockErr error
+			unlockDist, lockErr = svc.AcquireChunkUploadCompleteLock(lockCtx, session.ID)
+			cancelLock()
+			if lockErr != nil {
+				_ = os.Remove(tmpPath)
+				if errors.Is(lockErr, context.DeadlineExceeded) {
+					failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
+				} else {
+					failService(c, lockErr)
+				}
+				return
+			}
+		}
+		if unlockDist != nil {
+			defer unlockDist()
+		}
 		session.mu.Lock()
 		if session.closed || session.aborted || session.completing || time.Since(session.CreatedAt) >= chunkUploadTTL {
 			session.mu.Unlock()
+			_ = os.Remove(tmpPath)
+			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
+			return
+		}
+		if _, statErr := os.Stat(sessionDir); os.IsNotExist(statErr) {
+			session.closed = true
+			session.mu.Unlock()
+			chunkUploadSessions.Lock()
+			delete(chunkUploadSessions.m, session.ID)
+			chunkUploadSessions.Unlock()
 			_ = os.Remove(tmpPath)
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 			return
@@ -875,6 +904,13 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		session.mu.Unlock()
 		if renameErr != nil {
 			_ = os.Remove(tmpPath)
+			if os.IsNotExist(renameErr) {
+				chunkUploadSessions.Lock()
+				delete(chunkUploadSessions.m, session.ID)
+				chunkUploadSessions.Unlock()
+				fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
+				return
+			}
 			failService(c, renameErr)
 			return
 		}

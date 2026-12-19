@@ -20,13 +20,17 @@ const resourceDeletionLease = 2 * time.Minute
 const incompleteResourceRetention = time.Hour
 const detachedReadyResourceRetention = 24 * time.Hour
 
-func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl time.Duration, fn func()) {
+func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl time.Duration, fn func(context.Context)) {
+	cycleCtx := ctx
 	if s.coordinator != nil && s.coordinator.HasRedis() {
 		lease, acquired, err := s.coordinator.AcquireLease(ctx, "maintenance:"+scope, 1, ttl)
 		if err != nil || !acquired {
 			return
 		}
 		defer lease.Release()
+		var cancelCycle context.CancelFunc
+		cycleCtx, cancelCycle = context.WithCancel(ctx)
+		defer cancelCycle()
 		renewInterval := ttl / 3
 		if renewInterval < 5*time.Second {
 			renewInterval = 5 * time.Second
@@ -41,13 +45,15 @@ func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl ti
 				select {
 				case <-stopRenew:
 					return
-				case <-ctx.Done():
+				case <-cycleCtx.Done():
 					return
 				case <-ticker.C:
-					renewCtx, cancelRenew := context.WithTimeout(ctx, 5*time.Second)
+					renewCtx, cancelRenew := context.WithTimeout(cycleCtx, 5*time.Second)
 					renewErr := lease.Renew(renewCtx)
 					cancelRenew()
-					if renewErr != nil && strings.Contains(renewErr.Error(), "已失效") {
+					if renewErr != nil {
+						slog.Warn("maintenance lease renewal failed, cancelling cycle", "scope", scope, "error", renewErr)
+						cancelCycle()
 						return
 					}
 				}
@@ -58,20 +64,20 @@ func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl ti
 			<-renewDone
 		}()
 	}
-	fn()
+	fn(cycleCtx)
 }
 
 func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 	s.runWorkerLoop(func(ctx context.Context) {
-		s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func() {
+		s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func(ctx context.Context) {
 			s.backfillTaskResourceReferences(ctx)
 			s.drainResourceDeletionJobsContext(ctx, 32)
 			s.cleanupExpiredTeamAssetPublications()
 		})
-		s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func() {
+		s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func(ctx context.Context) {
 			s.cleanupExpiredDirectS3UploadSessions(ctx)
 		})
-		s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func() {
+		s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func(ctx context.Context) {
 			s.cleanupCanvasTransferSessions()
 			s.cleanupStaleAnnouncementImageDrafts()
 			s.cleanupExpiredArchivedAssetsContext(ctx)
@@ -86,19 +92,19 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func() {
+				s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func(ctx context.Context) {
 					s.backfillTaskResourceReferences(ctx)
 					s.drainResourceDeletionJobsContext(ctx, 32)
 					s.cleanupExpiredTeamAssetPublications()
 				})
 				if time.Since(lastDirectUploadCleanup) >= 5*time.Minute {
-					s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func() {
+					s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func(ctx context.Context) {
 						s.cleanupExpiredDirectS3UploadSessions(ctx)
 					})
 					lastDirectUploadCleanup = time.Now()
 				}
 				if time.Since(lastPeriodicCleanup) >= time.Hour {
-					s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func() {
+					s.withMaintenanceLease(ctx, "resource-cleanup-hourly", 10*time.Minute, func(ctx context.Context) {
 						s.cleanupCanvasTransferSessions()
 						s.cleanupStaleAnnouncementImageDrafts()
 						s.cleanupExpiredArchivedAssetsContext(ctx)

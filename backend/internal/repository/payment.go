@@ -556,29 +556,41 @@ func (r *Repository) ClaimExpiredPaymentOrders(limit int) ([]model.PaymentOrder,
 	now := time.Now()
 	claimable := []model.PaymentOrderStatus{model.PaymentOrderCreated, model.PaymentOrderPending, model.PaymentOrderCreateFailed}
 	retryBackoffBefore := now.Add(-2 * time.Minute)
-	var candidates []model.PaymentOrder
-	if err := r.db.Where(
-		"(status IN ? AND expires_at <= ? AND (COALESCE(last_error, '') = '' OR updated_at <= ?)) OR (status = ? AND updated_at <= ?)",
-		claimable, now, retryBackoffBefore, model.PaymentOrderClosing, retryBackoffBefore,
-	).Order("CASE WHEN COALESCE(last_error, '') = '' THEN 0 ELSE 1 END asc, updated_at asc, expires_at asc").Limit(limit).Find(&candidates).Error; err != nil {
-		return nil, err
-	}
-	claimed := make([]model.PaymentOrder, 0, len(candidates))
-	for _, candidate := range candidates {
-		query := r.db.Model(&model.PaymentOrder{}).Where("id = ? AND status = ?", candidate.ID, candidate.Status)
-		if candidate.Status == model.PaymentOrderClosing {
-			query = query.Where("updated_at = ?", candidate.UpdatedAt)
+	var claimed []model.PaymentOrder
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		query := tx.Where(
+			"(status IN ? AND expires_at <= ? AND (COALESCE(last_error, '') = '' OR updated_at <= ?)) OR (status = ? AND updated_at <= ?)",
+			claimable, now, retryBackoffBefore, model.PaymentOrderClosing, retryBackoffBefore,
+		).Order("CASE WHEN COALESCE(last_error, '') = '' THEN 0 ELSE 1 END asc, updated_at asc, expires_at asc").Limit(limit)
+		if tx.Dialector.Name() == "postgres" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		}
-		updated := query.Updates(map[string]any{"status": model.PaymentOrderClosing, "updated_at": time.Now()})
+		var candidates []model.PaymentOrder
+		if err := query.Find(&candidates).Error; err != nil {
+			return err
+		}
+		if len(candidates) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(candidates))
+		for i := range candidates {
+			ids = append(ids, candidates[i].ID)
+			candidates[i].Status = model.PaymentOrderClosing
+		}
+		claimTime := time.Now()
+		updated := tx.Model(&model.PaymentOrder{}).
+			Where("id IN ? AND ((status IN ?) OR (status = ? AND updated_at <= ?))", ids, claimable, model.PaymentOrderClosing, retryBackoffBefore).
+			Updates(map[string]any{"status": model.PaymentOrderClosing, "updated_at": claimTime})
 		if updated.Error != nil {
-			return claimed, updated.Error
+			return updated.Error
 		}
-		if updated.RowsAffected == 1 {
-			candidate.Status = model.PaymentOrderClosing
-			claimed = append(claimed, candidate)
+		if updated.RowsAffected == int64(len(candidates)) {
+			claimed = candidates
+			return nil
 		}
-	}
-	return claimed, nil
+		return tx.Where("id IN ? AND status = ? AND updated_at = ?", ids, model.PaymentOrderClosing, claimTime).Find(&claimed).Error
+	})
+	return claimed, err
 }
 
 func (r *Repository) PaymentOrdersNeedingQuery(cutoff time.Time, limit int) ([]model.PaymentOrder, error) {

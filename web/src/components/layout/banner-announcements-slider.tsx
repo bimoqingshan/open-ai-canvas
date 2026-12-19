@@ -32,12 +32,13 @@ export function BannerAnnouncementsSlider() {
     const hasLink = Boolean(banners[currentIndex % Math.max(banners.length, 1)]?.link);
 
     useEffect(() => {
-        if (banners.length <= 1) return;
+        if (banners.length <= 1 || dismissed) return;
         const timer = window.setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
             setCurrentIndex((prev) => (prev + 1) % banners.length);
         }, BANNER_AUTO_SLIDE_MS);
         return () => window.clearInterval(timer);
-    }, [banners.length]);
+    }, [banners.length, dismissed]);
 
     const handleClick = () => {
         const current = banners[currentIndex % Math.max(banners.length, 1)];

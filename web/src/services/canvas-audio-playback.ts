@@ -159,9 +159,12 @@ class CanvasAudioPlaybackController {
         this.update(nodeId, wasEnded ? { currentTimeMs: nextTimeMs, phase: "paused" } : { currentTimeMs: nextTimeMs });
     }
 
-    private async begin(source: CanvasAudioSource, autoplay = true, seekTimeMs?: number) {
+    private retriedForceRefresh = false;
+
+    private async begin(source: CanvasAudioSource, autoplay = true, seekTimeMs?: number, forceRefresh = false) {
         const token = ++this.generation;
         this.activeSource = source;
+        this.retriedForceRefresh = forceRefresh;
         this.pendingSeekMs = seekTimeMs == null ? null : Math.max(0, seekTimeMs);
         this.autoplayToken = autoplay ? token : null;
         this.update(source.nodeId, {
@@ -171,7 +174,14 @@ class CanvasAudioPlaybackController {
             error: undefined,
         });
 
-        const url = await resolveAudioSource(source);
+        let url: string | undefined;
+        try {
+            url = await resolveAudioSource(source, { forceRefresh });
+        } catch (error) {
+            if (!this.isCurrent(source, token)) return;
+            this.update(source.nodeId, { phase: "error", error: error instanceof Error ? error.message : "音频资源不可用" });
+            return;
+        }
         if (!this.isCurrent(source, token)) return;
         if (!url) {
             this.update(source.nodeId, { phase: "error", error: "音频资源不可用" });
@@ -262,7 +272,14 @@ class CanvasAudioPlaybackController {
         });
         audio.addEventListener("error", () => {
             const active = this.activeSource;
-            if (active) this.update(active.nodeId, { phase: "error", error: "音频加载失败" });
+            if (!active) return;
+            if (!this.retriedForceRefresh && resourceIdFromStorageKey(active.storageKey)) {
+                const resumeMs = Number.isFinite(audio.currentTime) && audio.currentTime > 0 ? Math.round(audio.currentTime * 1000) : undefined;
+                const shouldPlay = this.autoplayToken === this.generation;
+                void this.begin(active, shouldPlay, resumeMs, true);
+                return;
+            }
+            this.update(active.nodeId, { phase: "error", error: "音频加载失败" });
         });
         this.audio = audio;
         return audio;
@@ -285,10 +302,10 @@ function sameSource(left: CanvasAudioSource, right: CanvasAudioSource) {
     return left.content === right.content && left.storageKey === right.storageKey && left.mimeType === right.mimeType;
 }
 
-export async function resolveAudioSource(source: CanvasAudioSource) {
+export async function resolveAudioSource(source: CanvasAudioSource, options?: { forceRefresh?: boolean }) {
     if (source.storageKey) {
         const resourceId = resourceIdFromStorageKey(source.storageKey);
-        if (resourceId) return resolveResourceAccessURL((await getResourceAccess(source.storageKey, "display", "playback")).url);
+        if (resourceId) return resolveResourceAccessURL((await getResourceAccess(source.storageKey, "display", "playback", "", options?.forceRefresh ? { forceRefresh: true } : undefined)).url);
     }
     return source.content;
 }

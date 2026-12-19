@@ -39,6 +39,7 @@ export function HoverBorderGradient<T extends ElementType = "button">({ children
     useEffect(() => {
         if (reducedMotion || hovered) return;
         const interval = window.setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
             setDirection((current) => rotateDirection(current, clockwise));
         }, duration * 1000);
         return () => window.clearInterval(interval);

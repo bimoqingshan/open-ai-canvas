@@ -12,7 +12,7 @@ func revokeAllExternalAccessTokensTx(tx *gorm.DB, userIDs []string, now time.Tim
 	if tx == nil || len(userIDs) == 0 {
 		return nil
 	}
-	if !tx.Migrator().HasTable(&model.ExternalAccessToken{}) {
+	if !hasTableCached(tx, &model.ExternalAccessToken{}) {
 		return nil
 	}
 	return tx.Model(&model.ExternalAccessToken{}).

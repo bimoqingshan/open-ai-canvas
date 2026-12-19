@@ -357,6 +357,7 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
+	setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 	if _, err := fmt.Fprint(c.Writer, ": connected\n\n"); err != nil {
 		return
 	}
@@ -416,6 +417,7 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 					return
 				}
 			}
+			setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 			if _, err := fmt.Fprint(c.Writer, ": heartbeat\n\n"); err != nil {
 				return
 			}
@@ -448,6 +450,7 @@ func writeTaskTextSSE(c *gin.Context, event string, id int64, value any) error {
 	if err != nil {
 		return nil
 	}
+	setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 	if id > 0 {
 		if _, err := fmt.Fprintf(c.Writer, "id: %d\n", id); err != nil {
 			return err

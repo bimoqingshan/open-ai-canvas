@@ -17,10 +17,13 @@ export function createAgentCanvasSync(options: Options) {
     let disposed = false;
     let running = false;
     let lastRefresh = -Infinity;
+    let refreshFailureCount = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
         if (disposed || running || timer || (!patches.length && !needsRefresh)) return;
-        const wait = patches.length ? (options.batchMs ?? 40) : Math.max(options.batchMs ?? 40, (options.refreshIntervalMs ?? 1000) - (Date.now() - lastRefresh));
+        const baseInterval = options.refreshIntervalMs ?? 1000;
+        const retryDelay = refreshFailureCount > 0 ? Math.min(30_000, baseInterval * 2 ** Math.min(refreshFailureCount, 5)) : baseInterval;
+        const wait = patches.length ? (options.batchMs ?? 40) : Math.max(options.batchMs ?? 40, retryDelay - (Date.now() - lastRefresh));
         timer = setTimeout(() => {
             timer = undefined;
             void flush();
@@ -42,7 +45,14 @@ export function createAgentCanvasSync(options: Options) {
             if (!disposed && needsRefresh && Date.now() - lastRefresh >= (options.refreshIntervalMs ?? 1000)) {
                 needsRefresh = false;
                 lastRefresh = Date.now();
-                await options.refresh();
+                try {
+                    await options.refresh();
+                    refreshFailureCount = 0;
+                } catch (error) {
+                    needsRefresh = true;
+                    refreshFailureCount += 1;
+                    throw error;
+                }
             }
         } catch (error) {
             if (!disposed) options.onError(error);

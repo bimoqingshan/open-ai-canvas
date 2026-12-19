@@ -67,7 +67,9 @@ export function AuthSessionHydrator({ children }: { children: ReactNode }) {
                     const { applyUserSession } = await import("@/lib/user-session");
                     if (!isCurrent()) return;
                     assertCurrentUserSession(session, true);
-                    await applyUserSession(payload, session);
+                    const pathname = window.location.pathname;
+                    const isCanvasLikeRoute = /^\/(?:canvas|projects)(?:\/|$)/.test(pathname);
+                    await applyUserSession(payload, session, { blockOnWorkspaceData: isCanvasLikeRoute });
                 }
                 if (!isCurrent()) return;
                 recordDiagnosticEvent({

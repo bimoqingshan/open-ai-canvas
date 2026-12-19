@@ -645,24 +645,24 @@ export function getAdminReferences() {
     return http.get<AdminReferenceData>("/admin/references");
 }
 
-export function getAdminUserDetail(id: string) {
-    return http.get<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}/detail`);
+export function getAdminUserDetail(id: string, signal?: AbortSignal) {
+    return http.get<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}/detail`, { signal });
 }
 
 export function clearAdminUserAgentHistory(id: string) {
     return http.delete<{ freedBytes: number }>(`/admin/users/${encodeURIComponent(id)}/agent-history`);
 }
 
-export function listAdminUserLedger(id: string, params: { page?: number; pageSize?: number; type?: string } = {}) {
-    return http.get<{ entries: CreditLedgerEntry[]; total: number; page: number; pageSize: number }>(`/admin/users/${encodeURIComponent(id)}/ledger`, { params });
+export function listAdminUserLedger(id: string, params: { page?: number; pageSize?: number; type?: string } = {}, signal?: AbortSignal) {
+    return http.get<{ entries: CreditLedgerEntry[]; total: number; page: number; pageSize: number }>(`/admin/users/${encodeURIComponent(id)}/ledger`, { params, signal });
 }
 
-export function listAdminUserTasks(id: string, params: { page?: number; pageSize?: number } = {}) {
-    return http.get<{ tasks: AdminUserTask[]; total: number; page: number; pageSize: number }>(`/admin/users/${encodeURIComponent(id)}/tasks`, { params });
+export function listAdminUserTasks(id: string, params: { page?: number; pageSize?: number } = {}, signal?: AbortSignal) {
+    return http.get<{ tasks: AdminUserTask[]; total: number; page: number; pageSize: number }>(`/admin/users/${encodeURIComponent(id)}/tasks`, { params, signal });
 }
 
-export function listAdminUserAuditEvents(id: string, params: { page?: number; pageSize?: number } = {}) {
-    return http.get<{ events: AdminAuditEvent[]; total: number; page: number; pageSize: number }>(`/admin/users/${encodeURIComponent(id)}/audit-events`, { params });
+export function listAdminUserAuditEvents(id: string, params: { page?: number; pageSize?: number } = {}, signal?: AbortSignal) {
+    return http.get<{ events: AdminAuditEvent[]; total: number; page: number; pageSize: number }>(`/admin/users/${encodeURIComponent(id)}/audit-events`, { params, signal });
 }
 
 export function updateAdminUser(id: string, input: Partial<Pick<LocalUser, "displayName" | "email" | "role" | "status" | "isPromoter" | "userGroup">> & { password?: string }) {
@@ -783,8 +783,8 @@ export function updateAdminDrawingEngineSetting(input: Pick<CanvasDrawingEngineS
 
 export type AdminApiLogParams = AdminListParams & Pick<AnalyticsFilters, "from" | "to" | "userId" | "model" | "channelId"> & { recordType?: "request" | "download" | "all"; capability?: "text" | "image" | "video" | "audio" };
 
-export function listAdminApiLogs(params: AdminApiLogParams = {}) {
-    return http.get<{ logs: ApiCallLog[]; total: number; page: number; pageSize: number }>("/admin/api-logs", { params });
+export function listAdminApiLogs(params: AdminApiLogParams = {}, options?: { signal?: AbortSignal }) {
+    return http.get<{ logs: ApiCallLog[]; total: number; page: number; pageSize: number }>("/admin/api-logs", { params, signal: options?.signal });
 }
 
 export function getAdminApiLog(id: string) {

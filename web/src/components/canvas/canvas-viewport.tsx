@@ -50,7 +50,7 @@ type PinchState = {
     initialScale: number;
 };
 
-export function CanvasViewport({
+export const CanvasViewport = React.memo(function CanvasViewport({
     interactive = true,
     containerRef,
     viewport,
@@ -610,7 +610,7 @@ export function CanvasViewport({
             {isPanning ? <div aria-hidden className="absolute inset-0 z-[var(--z-canvas-overlay)] cursor-grabbing" /> : null}
         </div>
     );
-}
+});
 
 function isCanvasInternalDragEvent(event: React.DragEvent<HTMLDivElement>) {
     const target = event.target instanceof Element ? event.target : null;

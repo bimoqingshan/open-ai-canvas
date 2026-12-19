@@ -82,8 +82,8 @@ func (r *Repository) AdminRedeemBatches(keyword string, validity string, limit i
 	var total int64
 	query := r.db.Model(&model.RedeemBatch{})
 	if value := strings.TrimSpace(keyword); value != "" {
-		pattern := "%" + strings.ToLower(value) + "%"
-		query = query.Where("lower(note) LIKE ? OR CAST(amount_microcredits AS TEXT) LIKE ? OR CAST(count AS TEXT) LIKE ?", pattern, pattern, pattern)
+		pattern := "%" + escapeLikeValue(strings.ToLower(value)) + "%"
+		query = query.Where("lower(note) LIKE ? ESCAPE '\\' OR CAST(amount_microcredits AS TEXT) LIKE ? ESCAPE '\\' OR CAST(count AS TEXT) LIKE ? ESCAPE '\\'", pattern, pattern, pattern)
 	}
 	if validity == "active" {
 		query = query.Where("expires_at IS NULL OR expires_at > ?", time.Now())
@@ -93,15 +93,48 @@ func (r *Repository) AdminRedeemBatches(keyword string, validity string, limit i
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	now := time.Now()
-	listQuery := query.Select(`redeem_batches.id, redeem_batches.amount_microcredits, redeem_batches.count,
-		redeem_batches.note, redeem_batches.one_per_user, redeem_batches.allowed_capability, redeem_batches.created_by, redeem_batches.expires_at, redeem_batches.created_at,
-		(SELECT COUNT(*) FROM redeem_codes rc WHERE rc.batch_id = redeem_batches.id AND rc.status = 'unused' AND (rc.expires_at IS NULL OR rc.expires_at > ?)) AS available_count,
-		(SELECT COUNT(*) FROM redeem_codes rc WHERE rc.batch_id = redeem_batches.id AND rc.status = 'redeemed') AS redeemed_count,
-		(SELECT COUNT(*) FROM redeem_codes rc WHERE rc.batch_id = redeem_batches.id AND rc.status = 'disabled') AS disabled_count,
-		(SELECT COUNT(*) FROM redeem_codes rc WHERE rc.batch_id = redeem_batches.id AND rc.status = 'unused' AND rc.expires_at IS NOT NULL AND rc.expires_at <= ?) AS expired_count`, now, now)
-	if err := listQuery.Order("created_at desc").Limit(limit).Offset(offset).Find(&items).Error; err != nil {
+	if err := query.Order("created_at desc").Limit(limit).Offset(offset).Find(&items).Error; err != nil {
 		return nil, 0, err
+	}
+	if len(items) == 0 {
+		return items, total, nil
+	}
+	batchIDs := make([]string, 0, len(items))
+	indexByID := make(map[string]int, len(items))
+	for i := range items {
+		batchIDs = append(batchIDs, items[i].ID)
+		indexByID[items[i].ID] = i
+	}
+	type batchCounts struct {
+		BatchID        string
+		AvailableCount int64
+		RedeemedCount  int64
+		DisabledCount  int64
+		ExpiredCount   int64
+	}
+	now := time.Now()
+	var counts []batchCounts
+	if err := r.db.Model(&model.RedeemCode{}).
+		Select(
+			`batch_id,
+			COALESCE(SUM(CASE WHEN status = 'unused' AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END), 0) AS available_count,
+			COALESCE(SUM(CASE WHEN status = 'redeemed' THEN 1 ELSE 0 END), 0) AS redeemed_count,
+			COALESCE(SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END), 0) AS disabled_count,
+			COALESCE(SUM(CASE WHEN status = 'unused' AND expires_at IS NOT NULL AND expires_at <= ? THEN 1 ELSE 0 END), 0) AS expired_count`,
+			now, now,
+		).
+		Where("batch_id IN ?", batchIDs).
+		Group("batch_id").
+		Scan(&counts).Error; err != nil {
+		return nil, 0, err
+	}
+	for _, row := range counts {
+		if idx, ok := indexByID[row.BatchID]; ok {
+			items[idx].AvailableCount = row.AvailableCount
+			items[idx].RedeemedCount = row.RedeemedCount
+			items[idx].DisabledCount = row.DisabledCount
+			items[idx].ExpiredCount = row.ExpiredCount
+		}
 	}
 	return items, total, nil
 }

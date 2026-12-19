@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -80,19 +81,22 @@ func isDoneEcommerceEvent(event ecommerceagent.Event) bool {
 type ecommerceSSEWriter struct {
 	mu      sync.Mutex
 	writer  gin.ResponseWriter
-	started bool
-	done    bool
-	closed  bool
+	started atomic.Bool
+	done    atomic.Bool
+	closed  atomic.Bool
 }
 
 func (w *ecommerceSSEWriter) Write(event ecommerceagent.Event) error {
+	if w.closed.Load() || w.done.Load() {
+		return nil
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.writeLocked(event)
 }
 
 func (w *ecommerceSSEWriter) writeLocked(event ecommerceagent.Event) error {
-	if w.closed || w.done {
+	if w.closed.Load() || w.done.Load() {
 		return nil
 	}
 	data, err := json.Marshal(event)
@@ -100,12 +104,14 @@ func (w *ecommerceSSEWriter) writeLocked(event ecommerceagent.Event) error {
 		return err
 	}
 	if event.Event == "workflow_started" {
-		w.started = true
+		w.started.Store(true)
 	}
 	if isDoneEcommerceEvent(event) {
-		w.done = true
+		w.done.Store(true)
 	}
+	setStreamWriteDeadline(w.writer, defaultStreamWriteTimeout)
 	if _, err = fmt.Fprintf(w.writer, "data: %s\n\n", data); err != nil {
+		w.closed.Store(true)
 		return err
 	}
 	w.writer.Flush()
@@ -113,13 +119,20 @@ func (w *ecommerceSSEWriter) writeLocked(event ecommerceagent.Event) error {
 }
 
 func (w *ecommerceSSEWriter) WriteHeartbeat() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || w.done {
+	if w.closed.Load() || w.done.Load() {
 		return false
 	}
-	if !w.started {
+	if !w.mu.TryLock() {
+		return !w.closed.Load() && !w.done.Load()
+	}
+	defer w.mu.Unlock()
+	if w.closed.Load() || w.done.Load() {
+		return false
+	}
+	setStreamWriteDeadline(w.writer, defaultStreamWriteTimeout)
+	if !w.started.Load() {
 		if _, err := fmt.Fprint(w.writer, ": preparing\n\n"); err != nil {
+			w.closed.Store(true)
 			return false
 		}
 		w.writer.Flush()
@@ -129,9 +142,8 @@ func (w *ecommerceSSEWriter) WriteHeartbeat() bool {
 }
 
 func (w *ecommerceSSEWriter) Close() {
-	w.mu.Lock()
-	w.closed = true
-	w.mu.Unlock()
+	// Never block Close on w.mu so teardown cannot deadlock if a slow client stalls Flush().
+	w.closed.Store(true)
 }
 
 func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {

@@ -226,8 +226,8 @@ func (s *Service) SubmitCommunityWorkContext(ctx context.Context, actor *model.U
 	if probeErr != nil || measuredVideo.DurationMs < 30_000 {
 		return nil, BadAuthRequest("请上传已完成且时长不少于 30 秒的视频")
 	}
-	if video.DurationMs <= 0 {
-		if _, updateErr := s.repo.UpdateUnknownResourceDurationMs(actor.ID, video.ID, measuredVideo.DurationMs); updateErr != nil {
+	if video.DurationMs < 30_000 {
+		if _, updateErr := s.repo.UpdateResourceDurationMs(actor.ID, video.ID, measuredVideo.DurationMs); updateErr != nil {
 			return nil, fmt.Errorf("更新视频时长失败：%w", updateErr)
 		}
 	}

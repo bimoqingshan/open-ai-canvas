@@ -104,28 +104,30 @@ export default function LogsPage() {
 
     useEffect(() => {
         const sequence = ++requestSequence.current;
+        const controller = new AbortController();
         setLoading(true);
         setLoadError("");
         setLogs([]);
         setTotal(0);
         setSelectedIds([]);
-        void listAdminApiLogs({ ...queryFilters, page, pageSize })
+        void listAdminApiLogs({ ...queryFilters, page, pageSize }, { signal: controller.signal })
             .then((result) => {
-                if (sequence !== requestSequence.current) return;
+                if (sequence !== requestSequence.current || controller.signal.aborted) return;
                 setLogs(result.logs);
                 setTotal(result.total);
                 setSelectedIds([]);
                 if (result.total > 0 && result.logs.length === 0 && page > 1) updateUrl({ page: 1 }, true);
             })
             .catch((error) => {
-                if (sequence !== requestSequence.current) return;
+                if (sequence !== requestSequence.current || controller.signal.aborted) return;
                 const text = error instanceof Error ? error.message : "读取请求明细失败";
                 setLoadError(text);
                 message.error(text);
             })
-            .finally(() => sequence === requestSequence.current && setLoading(false));
+            .finally(() => sequence === requestSequence.current && !controller.signal.aborted && setLoading(false));
         return () => {
             requestSequence.current += 1;
+            controller.abort();
         };
     }, [debouncedKeyword, status, recordType, capability, fromDay, toDay, userId, modelFilter, channelId, page, pageSize, retry]);
 

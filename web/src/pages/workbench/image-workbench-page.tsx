@@ -367,22 +367,39 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
 
     // ---------- 报价：按拆分后的每个任务分别报价再求和 ----------
     const hasPrompt = Boolean(prompt.trim());
+    const referenceCounts = useMemo(() => {
+        let imageCount = 0;
+        let referenceImageCount = 0;
+        let videoCount = 0;
+        let audioCount = 0;
+        for (const reference of references) {
+            if (reference.kind === "image") {
+                imageCount += 1;
+                if (reference.role !== "first_frame" && reference.role !== "last_frame") referenceImageCount += 1;
+            } else if (reference.kind === "video") {
+                videoCount += 1;
+            } else if (reference.kind === "audio") {
+                audioCount += 1;
+            }
+        }
+        return { imageCount, referenceImageCount, videoCount, audioCount };
+    }, [references]);
     const quoteRequirementsFor = useCallback(
         (outputs: number) => ({
             capability,
             input: {
                 textCount: hasPrompt ? 1 : 0,
-                imageCount: references.filter((reference) => reference.kind === "image").length,
-                referenceImageCount: references.filter((reference) => reference.kind === "image" && reference.role !== "first_frame" && reference.role !== "last_frame").length,
-                videoCount: references.filter((reference) => reference.kind === "video").length,
-                audioCount: references.filter((reference) => reference.kind === "audio").length,
+                imageCount: referenceCounts.imageCount,
+                referenceImageCount: referenceCounts.referenceImageCount,
+                videoCount: referenceCounts.videoCount,
+                audioCount: referenceCounts.audioCount,
                 characterCount: 0,
             },
             ...(kind === "image"
                 ? { imageSize: ratio, options: { size: ratio, quality, ...(imageProfile?.resolution.supported ? { imageResolution } : {}), count: outputs } }
                 : { videoSeconds: seconds, options: { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality } }),
         }),
-        [capability, hasPrompt, imageProfile, imageResolution, kind, quality, ratio, references, seconds, videoQuality],
+        [capability, hasPrompt, imageProfile, imageResolution, kind, quality, ratio, referenceCounts, seconds, videoQuality],
     );
     const pickerRequirements = useMemo(() => quoteRequirementsFor(plan[0] || 1), [plan, quoteRequirementsFor]);
     const selectedChannel = useMemo(() => resolveModelChannel(config, selectedModel), [config, selectedModel]);
@@ -391,29 +408,44 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         [composerConfig.imageParameters, composerConfig.model, composerConfig.videoGenerateAudio, composerConfig.videoWatermark, pickerRequirements, plan, selectedChannel?.id, selectedChannel?.models],
     );
     const estimate = estimateState.key === estimateKey ? estimateState : { credits: null, estimated: false, tone: "loading" as const };
+    const latestQuoteInputsRef = useRef({ composerConfig, config, capability, kind, plan, quoteRequirementsFor, seconds, selectedModel });
+    latestQuoteInputsRef.current = { composerConfig, config, capability, kind, plan, quoteRequirementsFor, seconds, selectedModel };
 
     useEffect(() => {
         const setEstimate = (value: Omit<typeof estimateState, "key">) => setEstimateState({ ...value, key: estimateKey });
-        if (!creditsEnabled || !selectedModel || mediaSettingIssues(composerConfig, kind, selectedModel).length) {
+        const {
+            composerConfig: currentComposerConfig,
+            config: currentConfig,
+            capability: currentCapability,
+            kind: currentKind,
+            plan: currentPlan,
+            quoteRequirementsFor: currentQuoteRequirementsFor,
+            seconds: currentSeconds,
+            selectedModel: currentSelectedModel,
+        } = latestQuoteInputsRef.current;
+        if (!creditsEnabled || !currentSelectedModel || mediaSettingIssues(currentComposerConfig, currentKind, currentSelectedModel).length) {
             setEstimate({ credits: null, estimated: false, tone: "unavailable" });
             return;
         }
-        const priceChannel = resolveModelChannel(config, selectedModel);
-        const distinct = [...new Set(plan)];
+        const priceChannel = resolveModelChannel(currentConfig, currentSelectedModel);
+        const distinct = [...new Set(currentPlan)];
         const localFor = (outputs: number) =>
             requestCreditCost({
                 channelMode: priceChannel.scope === "system" ? "remote" : "local",
                 modelCosts: priceChannel.modelCosts,
-                model: modelOptionName(selectedModel),
-                count: kind === "image" ? outputs : 1,
-                seconds: kind === "video" ? Number(seconds) || 1 : 1,
-                capability,
-                config: composerConfig,
-                requirements: quoteRequirementsFor(outputs),
+                model: modelOptionName(currentSelectedModel),
+                count: currentKind === "image" ? outputs : 1,
+                seconds: currentKind === "video" ? Number(currentSeconds) || 1 : 1,
+                capability: currentCapability,
+                config: currentComposerConfig,
+                requirements: currentQuoteRequirementsFor(outputs),
             });
         const localAmounts = new Map(distinct.map((outputs) => [outputs, localFor(outputs)]));
-        const localTotal = plan.every((outputs) => localAmounts.get(outputs) !== null) ? plan.reduce((sum, outputs) => sum + (localAmounts.get(outputs) || 0), 0) : null;
-        const requests = distinct.map((outputs) => ({ outputs, request: modelQuoteRequest(kind === "image" ? { ...composerConfig, count: String(outputs) } : composerConfig, selectedModel, capability, quoteRequirementsFor(outputs)) }));
+        const localTotal = currentPlan.every((outputs) => localAmounts.get(outputs) !== null) ? currentPlan.reduce((sum, outputs) => sum + (localAmounts.get(outputs) || 0), 0) : null;
+        const requests = distinct.map((outputs) => ({
+            outputs,
+            request: modelQuoteRequest(currentKind === "image" ? { ...currentComposerConfig, count: String(outputs) } : currentComposerConfig, currentSelectedModel, currentCapability, currentQuoteRequirementsFor(outputs)),
+        }));
         if (requests.some((item) => !item.request)) {
             setEstimate({ credits: localTotal, estimated: false, tone: localTotal === null ? "usage" : "local" });
             return;
@@ -424,7 +456,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             .then((quotes) => {
                 if (controller.signal.aborted) return;
                 const byOutputs = new Map(quotes.map((item) => [item.outputs, item.quote]));
-                const total = plan.reduce((sum, outputs) => sum + (byOutputs.get(outputs)?.amountMicrocredits || 0), 0) / 1_000_000;
+                const total = currentPlan.reduce((sum, outputs) => sum + (byOutputs.get(outputs)?.amountMicrocredits || 0), 0) / 1_000_000;
                 setEstimate({ credits: total, estimated: quotes.some((item) => item.quote.estimated === true), tone: "quote" });
             })
             .catch(() => {
@@ -434,7 +466,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         return () => {
             controller.abort();
         };
-    }, [capability, composerConfig, config, creditsEnabled, kind, plan, quoteRequirementsFor, seconds, selectedModel, estimateKey]);
+    }, [creditsEnabled, estimateKey]);
 
     // ---------- 任务列表轮询 ----------
     const loadFailedRef = useRef(false);

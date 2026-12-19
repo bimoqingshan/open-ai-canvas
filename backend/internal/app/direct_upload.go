@@ -16,6 +16,7 @@ import (
 	"github.com/gabriel-vasile/mimetype"
 	"gorm.io/gorm"
 
+	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/storage"
 )
@@ -162,6 +163,10 @@ func (s *Service) ReserveUploadSessionWithSpec(userID, id string, spec UploadSes
 	return uploadReservationError(err)
 }
 
+func normalizeDirectUploadMimeType(raw string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+}
+
 func (s *Service) TryInitDirectS3Upload(ctx context.Context, userID string, spec UploadSessionSpec, ttl time.Duration) (*DirectS3UploadInit, error) {
 	setting, storageSettingID, useOSS, err := s.activeResourceOSSSetting(userID)
 	if err != nil {
@@ -171,13 +176,17 @@ func (s *Service) TryInitDirectS3Upload(ctx context.Context, userID string, spec
 		return nil, nil
 	}
 	setting = s.storageSettingWithRuntimePolicy(setting)
-	mimeType := strings.TrimSpace(spec.MimeType)
+	mimeType := normalizeDirectUploadMimeType(spec.MimeType)
 	if mimeType == "" {
 		mimeType = fallbackMimeForKind(spec.Kind)
 	}
 	kind := normalizeResourceKind(spec.Kind, mimeType)
+	presignMimeType := mimeType
+	if !assets.InlineMediaType(presignMimeType) {
+		presignMimeType = "application/octet-stream"
+	}
 	objectKey := ossObjectKey(setting, userID, kind, spec.FileName, mimeType, time.Now())
-	plan, err := storage.InitDirectS3Upload(ctx, setting, objectKey, mimeType, spec.Size, ttl)
+	plan, err := storage.InitDirectS3Upload(ctx, setting, objectKey, presignMimeType, spec.Size, ttl)
 	if err != nil {
 		return nil, &resourceObjectWriteError{provider: setting.Provider, err: err}
 	}
@@ -476,7 +485,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		completedETag, compErr := storage.CompleteDirectS3Upload(ctx, setting, input.ObjectKey, input.S3UploadID, input.ExpectedPartCount, input.Parts)
 		if compErr != nil {
 			// 若服务端/网络超时前 S3 已经完成合并，HeadS3Object 会命中已定型对象；此时绝不能回滚删除对象。
-			if _, headETagOnErr, headErr := storage.HeadS3Object(context.WithoutCancel(ctx), setting, input.ObjectKey); headErr == nil {
+			if _, headETagOnErr, _, headErr := storage.HeadS3Object(context.WithoutCancel(ctx), setting, input.ObjectKey); headErr == nil {
 				etag = headETagOnErr
 			} else {
 				if storage.IsNoSuchUploadError(compErr) {
@@ -499,7 +508,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	verifyCtx, verifyCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer verifyCancel()
 
-	actualSize, headETag, headErr := storage.HeadS3Object(verifyCtx, setting, input.ObjectKey)
+	actualSize, headETag, headContentType, headErr := storage.HeadS3Object(verifyCtx, setting, input.ObjectKey)
 	if headErr != nil {
 		if storage.IsNoSuchKeyError(headErr) {
 			cleanupObject()
@@ -521,15 +530,30 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		}
 		return nil, &resourceObjectWriteError{provider: input.Provider, err: sniffErr}
 	}
-	sniffedMime := strings.TrimSpace(strings.Split(mimetype.Detect(prefix).String(), ";")[0])
+	sniffedMime := normalizeDirectUploadMimeType(mimetype.Detect(prefix).String())
 	mimeType := sniffedMime
 	if input.Purpose == UploadPurposeCommunityWorkVideo {
 		if sniffedMime == "" || sniffedMime == "application/octet-stream" || uploadedResourceKind(sniffedMime) != "video" {
 			cleanupObject()
 			return nil, BadAuthRequest("社区作品视频文件格式无效，请上传有效视频")
 		}
-	} else if (mimeType == "" || mimeType == "application/octet-stream") && strings.TrimSpace(input.MimeType) != "" {
-		mimeType = strings.TrimSpace(strings.Split(input.MimeType, ";")[0])
+	} else if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	// Never trust client-declared Content-Type on direct uploads when it diverges from sniffed MIME
+	// or carries a non-inline/active type (e.g. text/html, image/svg+xml).
+	storedMime := normalizeDirectUploadMimeType(headContentType)
+	desiredStoredMime := mimeType
+	desiredDisposition := ""
+	if !assets.InlineMediaType(mimeType) {
+		desiredStoredMime = "application/octet-stream"
+		desiredDisposition = "attachment"
+	}
+	if storedMime != desiredStoredMime {
+		if rewriteErr := storage.RewriteS3ObjectMetadata(verifyCtx, setting, input.ObjectKey, desiredStoredMime, desiredDisposition); rewriteErr != nil {
+			cleanupObject()
+			return nil, &resourceObjectWriteError{provider: input.Provider, err: rewriteErr}
+		}
 	}
 	kind := uploadedResourceKind(mimeType)
 	durationMs := input.DurationMs

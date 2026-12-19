@@ -152,7 +152,7 @@ async function run() {
   const onTerminationSignal = (signalName) => {
     runAbortController.abort(new Error(`Agent runtime terminated by ${signalName}`));
     try {
-      void activeSession?.abort?.();
+      Promise.resolve(activeSession?.abort?.()).catch(() => {});
     } catch {
       // Ignore abort errors during shutdown.
     }
@@ -337,7 +337,7 @@ async function run() {
       if (result.pause) {
         pausedForApproval = true;
         emit("approval_wait", { approvalId: result.approvalId, toolName: tool.name, callId: toolCallId });
-        session.abort();
+        Promise.resolve(session.abort()).catch(() => {});
         return {
           content: [{ type: "text", text: result.content || "操作正在等待用户审批。" }],
           details: { approvalId: result.approvalId, paused: true },
@@ -350,7 +350,7 @@ async function run() {
       if (!text || text === "null") text = JSON.stringify({ error: "工具没有返回结果" });
       if (result.terminate) {
         terminatedByTool = true;
-        session.abort();
+        Promise.resolve(session.abort()).catch(() => {});
       }
       return {
         content: [{ type: "text", text }],
@@ -464,6 +464,7 @@ async function run() {
   const telemetryQueue = [];
   let telemetryWorkerPromise = null;
   let telemetryClosing = false;
+  const telemetryAbortController = new AbortController();
   const sleep = (ms, signal) => new Promise((resolve) => {
     if (signal?.aborted) {
       resolve();
@@ -506,16 +507,17 @@ async function run() {
     }
     return true;
   };
-  const postEvent = async (payload) => {
+  const postEvent = async (payload, signalOverride) => {
+    const parentSignal = signalOverride || runAbortController.signal;
     let lastError;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (attempt > 0) await sleep(attempt * 200, runAbortController.signal);
-      if (runAbortController.signal.aborted) break;
+      if (attempt > 0) await sleep(attempt * 200, parentSignal);
+      if (parentSignal.aborted) break;
       try {
-        return await bridge(request, "/event", payload, eventBridgeSignal(runAbortController.signal));
+        return await bridge(request, "/event", payload, eventBridgeSignal(parentSignal));
       } catch (error) {
         lastError = error;
-        if (runAbortController.signal.aborted || !isRetryableBridgeError(error, payload)) break;
+        if (parentSignal.aborted || !isRetryableBridgeError(error, payload)) break;
       }
     }
     throw lastError ?? (runAbortController.signal.reason instanceof Error
@@ -552,18 +554,19 @@ async function run() {
   };
   const pumpTelemetry = () => {
     if (telemetryWorkerPromise) return telemetryWorkerPromise;
+    const telemetrySignal = combineAbortSignals(runAbortController.signal, telemetryAbortController.signal);
     telemetryWorkerPromise = (async () => {
-      while (telemetryQueue.length > 0 && !runAbortController.signal.aborted && !telemetryClosing) {
+      while (telemetryQueue.length > 0 && !telemetrySignal.aborted && !telemetryClosing) {
         const nextPayload = telemetryQueue.shift();
         try {
-          await postEvent(nextPayload);
+          await postEvent(nextPayload, telemetrySignal);
         } catch {
           // Non-fatal telemetry failure never poisons subsequent events or run settlement.
         }
       }
     })().finally(() => {
       telemetryWorkerPromise = null;
-      if (telemetryQueue.length > 0 && !runAbortController.signal.aborted && !telemetryClosing) {
+      if (telemetryQueue.length > 0 && !telemetrySignal.aborted && !telemetryClosing) {
         pumpTelemetry();
       }
     });
@@ -586,8 +589,11 @@ async function run() {
   };
   const drainTelemetry = async (timeoutMs = 2000) => {
     if (!telemetryWorkerPromise && telemetryQueue.length === 0) return;
+    let timedOut = true;
     await Promise.race([
-      pumpTelemetry(),
+      pumpTelemetry().then(() => {
+        timedOut = false;
+      }),
       new Promise((resolve) => {
         const timer = setTimeout(resolve, timeoutMs);
         timer.unref?.();
@@ -595,6 +601,7 @@ async function run() {
     ]);
     telemetryClosing = true;
     telemetryQueue.length = 0;
+    if (timedOut) telemetryAbortController.abort(new Error("telemetry drain timed out"));
   };
   const enqueueSessionSnapshot = (force = false) => {
     if (snapshotQueued) return;
@@ -645,7 +652,9 @@ async function run() {
     if (event.type === "message_start") {
       const message = event.message;
       if (message?.role === "assistant") {
-        enqueueTelemetryEvent({
+        // Route message_start through eventChain so it cannot race past message_end
+        // and flip persisted IsGenerating back to true after turn completion.
+        enqueueEvent({
           type: "message_start",
           role: "assistant",
           messageId: event.messageId,

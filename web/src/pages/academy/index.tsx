@@ -1,7 +1,6 @@
 import { ArrowLeft, ArrowRight, ChevronRight, Clock3 } from "lucide-react";
 import { Skeleton } from "antd";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { LazyGfmMarkdown } from "@/components/ui/lazy-gfm-markdown";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 
@@ -244,7 +243,22 @@ function AcademyCoursePage({ courseId }: { courseId: string }) {
     );
 }
 
+function safeAcademyHref(raw: string | undefined): { href: string; external: boolean } | null {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return { href: trimmed, external: false };
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") return { href: parsed.toString(), external: true };
+    } catch {
+        return null;
+    }
+    return null;
+}
+
 function AcademyPracticeLink({ course }: { course: AcademyCourse }) {
+    const target = safeAcademyHref(course.ctaUrl);
+    if (!target) return null;
     const label = course.ctaLabel || "前往画布练习本课知识点";
     const content = (
         <>
@@ -257,14 +271,14 @@ function AcademyPracticeLink({ course }: { course: AcademyCourse }) {
             </span>
         </>
     );
-    if (course.ctaUrl.startsWith("/"))
+    if (!target.external)
         return (
-            <Link className="academy-practice-link" to={course.ctaUrl}>
+            <Link className="academy-practice-link" to={target.href}>
                 {content}
             </Link>
         );
     return (
-        <a className="academy-practice-link" href={course.ctaUrl} target="_blank" rel="noreferrer">
+        <a className="academy-practice-link" href={target.href} target="_blank" rel="noopener noreferrer">
             {content}
         </a>
     );
@@ -272,8 +286,8 @@ function AcademyPracticeLink({ course }: { course: AcademyCourse }) {
 
 function AcademyMarkdown({ content }: { content: string }) {
     return (
-        <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+        <LazyGfmMarkdown
+            content={content}
             components={{
                 img: ({ alt, ...props }) => (
                     <figure>
@@ -281,14 +295,12 @@ function AcademyMarkdown({ content }: { content: string }) {
                     </figure>
                 ),
                 a: ({ href, children, ...props }) => (
-                    <a {...props} href={href} target={href?.startsWith("http") ? "_blank" : undefined} rel={href?.startsWith("http") ? "noreferrer" : undefined}>
+                    <a {...props} href={href} target={href?.startsWith("http") ? "_blank" : undefined} rel={href?.startsWith("http") ? "noopener noreferrer" : undefined}>
                         {children}
                         <ChevronRight className="academy-inline-link-icon" aria-hidden="true" />
                     </a>
                 ),
             }}
-        >
-            {content}
-        </ReactMarkdown>
+        />
     );
 }

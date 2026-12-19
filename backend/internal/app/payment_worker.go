@@ -58,15 +58,16 @@ func (s *Service) startPaymentWorker(ctx context.Context) {
 	})
 }
 
-func (s *Service) acquirePaymentWorkerLease(ctx context.Context, scope string) (func(), bool) {
+func (s *Service) acquirePaymentWorkerLease(ctx context.Context, scope string) (context.Context, func(), bool) {
 	if s.coordinator == nil || !s.coordinator.HasRedis() {
-		return func() {}, true
+		return ctx, func() {}, true
 	}
 	lease, acquired, err := s.coordinator.AcquireLease(ctx, scope, 1, 2*time.Minute)
 	if err != nil || !acquired {
-		return nil, false
+		return nil, nil, false
 	}
-	renewCtx, stopRenew := context.WithCancel(ctx)
+	cycleCtx, cancelCycle := context.WithCancel(ctx)
+	renewCtx, stopRenew := context.WithCancel(cycleCtx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -77,19 +78,24 @@ func (s *Service) acquirePaymentWorkerLease(ctx context.Context, scope string) (
 			case <-renewCtx.Done():
 				return
 			case <-ticker.C:
-				_ = lease.Renew(renewCtx)
+				if err := lease.Renew(renewCtx); err != nil {
+					log.Printf("payment worker lease lost: scope=%s err=%v", scope, err)
+					cancelCycle()
+					return
+				}
 			}
 		}
 	}()
-	return func() {
+	return cycleCtx, func() {
 		stopRenew()
+		cancelCycle()
 		<-done
 		lease.Release()
 	}, true
 }
 
 func (s *Service) drainPaymentNotifications(ctx context.Context) {
-	release, ok := s.acquirePaymentWorkerLease(ctx, "payment-worker:notifications")
+	cycleCtx, release, ok := s.acquirePaymentWorkerLease(ctx, "payment-worker:notifications")
 	if !ok {
 		return
 	}
@@ -100,7 +106,7 @@ func (s *Service) drainPaymentNotifications(ctx context.Context) {
 		return
 	}
 	for index := range items {
-		if ctx.Err() != nil {
+		if cycleCtx.Err() != nil {
 			return
 		}
 		item := &items[index]
@@ -112,7 +118,7 @@ func (s *Service) drainPaymentNotifications(ctx context.Context) {
 }
 
 func (s *Service) reconcileExpiredPaymentOrders(ctx context.Context) {
-	release, ok := s.acquirePaymentWorkerLease(ctx, "payment-worker:expired-orders")
+	cycleCtx, release, ok := s.acquirePaymentWorkerLease(ctx, "payment-worker:expired-orders")
 	if !ok {
 		return
 	}
@@ -123,11 +129,11 @@ func (s *Service) reconcileExpiredPaymentOrders(ctx context.Context) {
 		return
 	}
 	for index := range orders {
-		if ctx.Err() != nil {
+		if cycleCtx.Err() != nil {
 			return
 		}
 		order := &orders[index]
-		operationContext, cancel := context.WithTimeout(ctx, 45*time.Second)
+		operationContext, cancel := context.WithTimeout(cycleCtx, 45*time.Second)
 		err := s.closePaymentOrder(operationContext, order)
 		cancel()
 		if err != nil {
@@ -137,7 +143,7 @@ func (s *Service) reconcileExpiredPaymentOrders(ctx context.Context) {
 }
 
 func (s *Service) queryPendingPaymentOrders(ctx context.Context) {
-	release, ok := s.acquirePaymentWorkerLease(ctx, "payment-worker:pending-orders")
+	cycleCtx, release, ok := s.acquirePaymentWorkerLease(ctx, "payment-worker:pending-orders")
 	if !ok {
 		return
 	}
@@ -148,10 +154,10 @@ func (s *Service) queryPendingPaymentOrders(ctx context.Context) {
 		return
 	}
 	for index := range orders {
-		if ctx.Err() != nil {
+		if cycleCtx.Err() != nil {
 			return
 		}
-		operationContext, cancel := context.WithTimeout(ctx, 20*time.Second)
+		operationContext, cancel := context.WithTimeout(cycleCtx, 20*time.Second)
 		err := s.queryPaymentOrder(operationContext, &orders[index])
 		cancel()
 		if err != nil {
