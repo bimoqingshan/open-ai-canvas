@@ -251,8 +251,8 @@ func (s *Service) StreamUserDataSnapshot(ctx context.Context, w io.Writer, userI
 	return s.canvasDomain().StreamUserDataSnapshot(ctx, w, userID)
 }
 
-func (s *Service) UserAssetSummaries(userID string) ([]UserDataSummary, error) {
-	return s.canvasDomain().UserAssetSummaries(userID)
+func (s *Service) UserAssetSummaries(userID, after string, limit int) ([]UserDataSummary, error) {
+	return s.canvasDomain().UserAssetSummaries(userID, after, limit)
 }
 
 func (s *Service) UserAsset(userID string, id string) (json.RawMessage, error) {
@@ -287,8 +287,8 @@ func (s *Service) UserCanvasProjects(userID string) ([]json.RawMessage, error) {
 	return s.canvasDomain().UserCanvasProjects(userID)
 }
 
-func (s *Service) UserCanvasProjectSummaries(userID string) ([]UserDataSummary, error) {
-	return s.canvasDomain().UserCanvasProjectSummaries(userID)
+func (s *Service) UserCanvasProjectSummaries(userID, after string, limit int) ([]UserDataSummary, error) {
+	return s.canvasDomain().UserCanvasProjectSummaries(userID, after, limit)
 }
 
 func (s *Service) UserCanvasProjectMetadata(userID string, id string) (*model.CanvasProject, error) {

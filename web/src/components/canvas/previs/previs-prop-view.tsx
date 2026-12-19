@@ -201,7 +201,9 @@ export function PrevisLayoutVisual({ object, selected, playhead, onPickInstance 
     const outline = useMemo(() => {
         if (!layout) return null;
         const height = previsLayoutHeight(layout);
-        const edges = new EdgesGeometry(new BoxGeometry(layout.size, height, layout.size).translate(0, height / 2, 0));
+        const box=new BoxGeometry(layout.size,height,layout.size).translate(0,height/2,0);
+ const edges=new EdgesGeometry(box);
+ box.dispose();
         const line = new LineSegments(edges, new LineBasicMaterial({ color: "#ffb020", transparent: true, opacity: 0.85 }));
         line.userData.previsCaptureExclude = true;
         return line;

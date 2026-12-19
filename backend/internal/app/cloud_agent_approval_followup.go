@@ -116,7 +116,11 @@ func (s *Service) continueApprovedCloudAgentCall(userID, id, approvalID string) 
 	if !acquired {
 		return nil
 	}
+	leaseCtx, cancelLease := context.WithCancel(context.Background())
+	stopHeartbeat := startCloudAgentRunLeaseHeartbeat(leaseCtx, id, lease, cloudAgentRunLeaseTTL, cloudAgentRunLeaseTTL/3, cancelLease)
 	releaseLease := func() {
+		stopHeartbeat()
+		cancelLease()
 		if lease != nil {
 			lease.Release()
 		}
@@ -147,6 +151,9 @@ func (s *Service) continueApprovedCloudAgentCall(userID, id, approvalID string) 
 		}
 		if !cloudAgentApprovedCallPending(latest, &state, approvalID) {
 			return nil
+		}
+		if err := leaseCtx.Err(); err != nil {
+			return err
 		}
 		err = s.advanceCloudAgentTool(latest, &state)
 		if !errors.Is(err, repository.ErrCreationConflict) {

@@ -153,6 +153,7 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(resp.StatusCode)
+		setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
 		c.Writer.WriteHeaderNow()
 		if svc != nil {
 			done := make(chan struct{})
@@ -188,12 +189,7 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 			}()
 			defer close(done)
 		}
-		writer := &trackingResponseWriter{w: c.Writer}
-		setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
-		written, copyErr := io.Copy(writer, io.LimitReader(resp.Body, responseLimit))
-		if writer.err != nil {
-			return
-		}
+		written, copyErr := io.Copy(relayResponseWriter{c.Writer}, io.LimitReader(resp.Body, responseLimit))
 		if copyErr != nil {
 			panic(http.ErrAbortHandler)
 		}
@@ -265,20 +261,15 @@ func interceptedRelayText(svc *service.Service, raw string) string {
 	return svc.InterceptResponseText(raw)
 }
 
-type trackingResponseWriter struct {
-	w   io.Writer
-	err error
-}
+type relayResponseWriter struct{ w http.ResponseWriter }
 
-func (t *trackingResponseWriter) Write(p []byte) (int, error) {
-	n, err := t.w.Write(p)
-	if err != nil {
-		t.err = err
-	}
-	return n, err
+func (t relayResponseWriter) Write(p []byte) (int, error) {
+	setStreamWriteDeadline(t.w, defaultStreamWriteTimeout)
+	return t.w.Write(p)
 }
 
 func copyCustomRelayStream(c *gin.Context, source io.Reader, apiKey string, maxBytes int64) {
+	writer := relayResponseWriter{c.Writer}
 	redactor := newRelayStreamRedactor(apiKey)
 	buffer := make([]byte, 32<<10)
 	var written int64
@@ -292,7 +283,7 @@ func copyCustomRelayStream(c *gin.Context, source io.Reader, apiKey string, maxB
 		if read > 0 {
 			chunk := redactor.Push(buffer[:read], false)
 			if len(chunk) > 0 {
-				if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
+				if _, writeErr := writer.Write(chunk); writeErr != nil {
 					return
 				}
 				c.Writer.Flush()
@@ -316,7 +307,7 @@ func copyCustomRelayStream(c *gin.Context, source io.Reader, apiKey string, maxB
 		}
 	}
 	if tail := redactor.Push(nil, true); len(tail) > 0 {
-		if _, writeErr := c.Writer.Write(tail); writeErr != nil {
+		if _, writeErr := writer.Write(tail); writeErr != nil {
 			return
 		}
 		c.Writer.Flush()

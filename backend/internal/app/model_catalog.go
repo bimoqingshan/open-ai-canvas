@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -249,6 +250,10 @@ func clonePublicChannelModel(base PublicChannelModel) PublicChannelModel {
 // 系统渠道目录只负责安全发布可解释的读模型；任务创建仍会用持久化能力与价格档再次强校验。
 // access 决定可见渠道和展示价格；价格档单价已按用户分组换算为实际扣费的微积分。
 func (s *Service) ModelCatalog(access *userGroupAccess, intent *ModelRequestIntent) (*ModelCatalogResponse, error) {
+	return s.ModelCatalogContext(context.Background(), access, intent)
+}
+
+func (s *Service) ModelCatalogContext(ctx context.Context, access *userGroupAccess, intent *ModelRequestIntent) (*ModelCatalogResponse, error) {
 	if access == nil {
 		return nil, Unauthorized("请先登录")
 	}
@@ -267,7 +272,7 @@ func (s *Service) ModelCatalog(access *userGroupAccess, intent *ModelRequestInte
 	if len(snapshot.groupOrder) > 0 {
 		response.DisplayGroupOrder = append([]string(nil), snapshot.groupOrder...)
 	}
-	if availability, availabilityErr := s.publicModelAvailability(response.Channels, time.Now().UTC()); availabilityErr != nil {
+	if availability, availabilityErr := s.publicModelAvailabilityContext(ctx, response.Channels, time.Now().UTC()); availabilityErr != nil {
 		// Historical analytics are additive. A delayed or unavailable log store
 		// must not hide the existing catalog or change route selection behavior.
 		slog.Warn("public model availability metrics unavailable", "error", availabilityErr)

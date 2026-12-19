@@ -336,22 +336,19 @@ func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, use
 						item["durationMs"] = duration
 					}
 				}
-				quotaDay := ""
+				quotaID := ""
 				if enforceQuota {
-					quotaDay, err = s.reserveGeneratedResourceQuota(userID, int64(len(data)))
+					quotaID, err = s.reserveGeneratedResourceQuota(userID, int64(len(data)))
 					if err != nil {
 						return nil, err
 					}
 				}
-				resource, _, err := s.storeResourceContext(ctx, userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, int64(len(data)), width, height, duration, bytes.NewReader(data), nil, false)
+				resource, _, err := s.storeResourceContext(ctx, userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, int64(len(data)), width, height, duration, bytes.NewReader(data), nil, false, quotaID)
 				if err != nil {
 					if enforceQuota {
-						s.releaseUserUploadQuota(userID, quotaDay, int64(len(data)))
+						s.releaseUserUploadQuota(userID, quotaID)
 					}
 					return nil, fmt.Errorf("生成内容写入资源存储失败：%w", err)
-				}
-				if enforceQuota {
-					s.commitUserUploadQuota(userID, int64(len(data)))
 				}
 				resourceURL := resourceFileURL(resource.ID)
 				for _, key := range []string{"dataUrl", "content", "url", "coverUrl"} {
@@ -437,22 +434,19 @@ func (s *Service) persistGeneratedMediaTempFileContext(ctx context.Context, user
 			return fmt.Errorf("重置生成媒体文件偏移失败：%w", err)
 		}
 	}
-	quotaDay := ""
+	quotaID := ""
 	if enforceQuota {
-		quotaDay, err = s.reserveGeneratedResourceQuota(userID, size)
+		quotaID, err = s.reserveGeneratedResourceQuota(userID, size)
 		if err != nil {
 			return err
 		}
 	}
-	resource, _, err := s.storeResourceContext(ctx, userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, size, width, height, duration, file, nil, false)
+	resource, _, err := s.storeResourceContext(ctx, userID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, size, width, height, duration, file, nil, false, quotaID)
 	if err != nil {
 		if enforceQuota {
-			s.releaseUserUploadQuota(userID, quotaDay, size)
+			s.releaseUserUploadQuota(userID, quotaID)
 		}
 		return fmt.Errorf("生成内容写入资源存储失败：%w", err)
-	}
-	if enforceQuota {
-		s.commitUserUploadQuota(userID, size)
 	}
 	resourceURL := resourceFileURL(resource.ID)
 	item["dataUrl"] = resourceURL

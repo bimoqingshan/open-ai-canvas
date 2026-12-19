@@ -1,6 +1,6 @@
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import { Grid, Html, Line, OrbitControls, TransformControls } from "@react-three/drei";
-import { Component, forwardRef, memo, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useReducer, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { Component, forwardRef, memo, useLayoutEffect, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useReducer, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import {
     AnimationClip,
     AnimationMixer,
@@ -267,7 +267,12 @@ export const PrevisViewport = forwardRef<PrevisViewportHandle, PrevisViewportPro
     const [navigation, setNavigation] = useState<Pick<PrevisViewportHandle, "focusSelected" | "frameScene" | "resetCamera" | "zoom"> | null>(null);
     const handleNavigationReady = useCallback((next: Pick<PrevisViewportHandle, "focusSelected" | "frameScene" | "resetCamera" | "zoom">) => {
         navigationRef.current = next;
-        setNavigation(next);
+        setNavigation(current=>current??{
+            focusSelected:()=>navigationRef.current?.focusSelected(),
+            frameScene:()=>navigationRef.current?.frameScene(),
+            resetCamera:()=>navigationRef.current?.resetCamera(),
+            zoom:factor=>navigationRef.current?.zoom(factor),
+        });
     }, []);
     useImperativeHandle(
         ref,
@@ -561,7 +566,7 @@ function PrevisSceneContent({
     const markPathMenuHit = useCallback(() => {
         pathMenuHitRef.current = true;
     }, []);
-    const displayClayRestoreRef = useRef<(() => void) | null>(null);
+    const displayClayRestoreRef = useRef<ReturnType<typeof applyClaySceneMaterials> | null>(null);
     // 三台相机各司其职、互不共享：free 只由 OrbitControls 驱动，CAM/正交只在各自模式下
     // 由取景数据接管。切换 viewMode 只挪动「谁是活动相机」这个指针，任何一台的内部状态
     // 都不会因为切换而被读写——这是「切换不丢失/不污染任一相机状态」的唯一来源。
@@ -590,6 +595,10 @@ function PrevisSceneContent({
         },
         [effectiveViewport.orbit],
     );
+    const objectActions=useRef({onSelectObject,onSelectBone,onObjectTransform,onBoneTransform,onActorRigReady,onLoadStateChange,onPickLayoutInstance,pointerHitRef});
+    objectActions.current={onSelectObject,onSelectBone,onObjectTransform,onBoneTransform,onActorRigReady,onLoadStateChange,onPickLayoutInstance,pointerHitRef};
+    const cameraActions=useRef({onSelectCamera,onCameraTransform,pointerHitRef});
+    cameraActions.current={onSelectCamera,onCameraTransform,pointerHitRef};
     // 有路径（motionPath）的对象画可编辑的途经点；只有关键帧的演员 / 摄影机画关键帧轨迹。
     const actorMotionPaths = useMemo(
         () => (showMotionPaths ? scene.objects.filter((object) => object.visible && !object.motionPath && (object.kind === "actor" || object.primitive === "character") && previsTransformPathLength(object.keyframes) > 0.001) : []),
@@ -947,7 +956,8 @@ function PrevisSceneContent({
             displayClayRestoreRef.current = null;
             material?.dispose();
         };
-    }, [invalidate, renderMode, scene.objects, threeScene]);
+    }, [invalidate, renderMode, threeScene]);
+    useLayoutEffect(()=>{displayClayRestoreRef.current?.refresh()},[scene.objects]);
 
     // 透视相机（free/CAM）的宽高比随容器尺寸变化；正交相机的半范围在自己的同步 effect 里
     // 按水平/竖直跨度与 aspect 同时拟合，这里只负责两台透视相机的 aspect + 投影矩阵。
@@ -1073,28 +1083,8 @@ function PrevisSceneContent({
                         selectedBone={selectedObjectId === object.id ? selectedBone : null}
                         transformMode={transformMode}
                         playhead={playhead}
-                        onSelect={() => {
-                            pointerHitRef.current = true;
-                            onSelectObject(object.id);
-                        }}
-                        onSelectBone={(bone) => {
-                            onSelectObject(object.id);
-                            onSelectBone(bone);
-                        }}
-                        onTransforming={setTransformingState}
-                        onTransform={(from, to) => onObjectTransform(object.id, from, to)}
-                        onBoneTransform={(bone, rotation) => onBoneTransform(object.id, bone, rotation)}
-                        onActorRigReady={(rig, animations) => onActorRigReady(object.id, rig, animations)}
-                        onLoadStateChange={onLoadStateChange}
-                        onPickLayoutInstance={
-                            onPickLayoutInstance
-                                ? (index) => {
-                                      pointerHitRef.current = true;
-                                      onPickLayoutInstance(object.id, index);
-                                  }
-                                : undefined
-                        }
-                    />
+                        actions={objectActions} onTransforming={setTransformingState} pickable={Boolean(onPickLayoutInstance)}
+/>
                 ))}
             {/* 导演视角下渲染每台摄影机，选中时显示 TransformControls；CAM 视角隐藏，避免挡住取景。 */}
             {effectiveViewport.camera === "camera"
@@ -1105,13 +1095,8 @@ function PrevisSceneContent({
                           camera={cam}
                           selected={selectedCameraId === cam.id}
                           transformMode={transformMode}
-                          onSelect={() => {
-                              pointerHitRef.current = true;
-                              onSelectCamera?.(cam.id);
-                          }}
-                          onTransforming={setTransformingState}
-                          onTransform={(from, to) => onCameraTransform?.(cam.id, from, to)}
-                      />
+                          actions={cameraActions} onTransforming={setTransformingState} 
+/>
                   ))}
             {/* 只有有效 free 回落允许环绕：drei 只在 enabled 时调 controls.update()，CAM/正交下这是
                 真正的锁定，不会有 controls 每帧把相机拽回自己 target 的回写竞争。
@@ -1694,35 +1679,30 @@ function PrevisOrthoCameraSync({ camera, framing, aspect }: { camera: Orthograph
     return null;
 }
 
-function PrevisObjectView({
+const PrevisObjectView = memo(function PrevisObjectView({
     object,
     selected,
     selectedBone,
     transformMode,
     playhead,
-    onSelect,
-    onSelectBone,
-    onTransforming,
-    onTransform,
-    onBoneTransform,
-    onActorRigReady,
-    onLoadStateChange,
-    onPickLayoutInstance,
+    actions,onTransforming,pickable,
 }: {
     object: PrevisObject;
     selected: boolean;
     selectedBone: string | null;
     transformMode: PrevisViewportProps["transformMode"];
     playhead: number;
-    onPickLayoutInstance?: (index: number) => void;
-    onSelect: () => void;
-    onSelectBone: (bone: string | null) => void;
-    onTransforming: (value: boolean) => void;
-    onTransform: (from: PrevisTransform, to: PrevisTransform) => void;
-    onBoneTransform: (bone: string, rotation: PrevisQuat) => void;
-    onActorRigReady: (rig: PrevisRig, animations: AnimationClip[]) => void;
-    onLoadStateChange: (id: string, signal: PrevisLoadSignal, retry: () => void) => void;
+    actions:{current: Pick<PrevisViewportProps,"onSelectObject" | "onSelectBone" | "onObjectTransform" | "onBoneTransform" | "onActorRigReady" | "onPickLayoutInstance"> & {pointerHitRef:{current:boolean};onLoadStateChange:(id:string,signal:PrevisLoadSignal,retry:()=>void)=>void}}; onTransforming:(active:boolean)=>void;pickable:boolean;
 }) {
+const {onSelect,onSelectBone,onTransform,onActorRigReady,onBoneTransform,onLoadStateChange,onPickLayoutInstance}=useMemo(()=>({
+ onSelect:()=>{actions.current.pointerHitRef.current=true;actions.current.onSelectObject(object.id)},
+ onSelectBone:(bone:string|null)=>{actions.current.onSelectObject(object.id);actions.current.onSelectBone(bone)},
+ onTransform:(from:PrevisTransform,to:PrevisTransform)=>actions.current.onObjectTransform(object.id,from,to),
+ onBoneTransform:(bone:string,rotation:PrevisQuat)=>actions.current.onBoneTransform(object.id,bone,rotation),
+ onActorRigReady:(rig:PrevisRig,animations:AnimationClip[])=>actions.current.onActorRigReady(object.id,rig,animations),
+ onLoadStateChange:(id:string,signal:PrevisLoadSignal,retry:()=>void)=>actions.current.onLoadStateChange(id,signal,retry),
+ onPickLayoutInstance:pickable?(index:number)=>{actions.current.pointerHitRef.current=true;actions.current.onPickLayoutInstance?.(object.id,index)}:undefined,
+}),[actions,object.id,pickable]);
     const [target, setTarget] = useState<Group | null>(null);
     const { camera, gl, invalidate } = useThree();
     const resolved = interpolatePrevisTransform(object.transform, object.keyframes, playhead);
@@ -1813,7 +1793,9 @@ function PrevisObjectView({
     );
 
     // 命中对象后由视口级 Pointer Events 接管整段拖动，指针离开模型仍能持续更新。
-    useEffect(() => {
+    const dragging=frozen!==null;
+    useLayoutEffect(()=>{
+        if(!dragging || !dragRef.current)return;
         const onPointerMove = (event: PointerEvent) => {
             const drag = dragRef.current;
             if (!drag || drag.pointerId !== event.pointerId) return;
@@ -1840,7 +1822,7 @@ function PrevisObjectView({
             window.removeEventListener("pointercancel", onPointerCancel);
             if (dragRef.current) finishDirectDrag(dragRef.current.pointerId, true);
         };
-    }, [finishDirectDrag, invalidate, resolveGroundPoint]);
+    }, [dragging,finishDirectDrag, invalidate, resolveGroundPoint]);
 
     return (
         <>
@@ -1886,7 +1868,7 @@ function PrevisObjectView({
             ) : null}
         </>
     );
-}
+});
 
 const PREVIS_CAMERA_ACCENTS = ["#5eead4", "#78a9ff", "#f6c667", "#ec8db7", "#a98bff", "#ff9b72"] as const;
 
@@ -1909,21 +1891,19 @@ function resolvePrevisCameraPalette(camera: PrevisCamera) {
  * 场景内摄影机标记：导演视角中每台摄影机都保持可见；点击任意机位即可选中并调节位置、旋转或缩放。
  * 视觉上用分层的机身、镜头、取景器和热靴替代普通方盒，但交互仍由同一个 group/gizmo 承担。
  */
-function PrevisCameraView({
+const PrevisCameraView = memo(function PrevisCameraView({
     camera,
     selected,
     transformMode,
-    onSelect,
-    onTransforming,
-    onTransform,
+    actions,onTransforming,
 }: {
     camera: PrevisCamera;
     selected: boolean;
     transformMode: PrevisViewportProps["transformMode"];
-    onSelect: () => void;
-    onTransforming: (active: boolean) => void;
-    onTransform: (from: PrevisTransform, to: PrevisTransform) => void;
+    actions:{current: Pick<PrevisViewportProps,"onSelectCamera" | "onCameraTransform"> & {pointerHitRef:{current:boolean};}}; onTransforming:(active:boolean)=>void;
 }) {
+const onSelect=useCallback(()=>{actions.current.pointerHitRef.current=true;actions.current.onSelectCamera?.(camera.id)},[actions,camera.id]);
+ const onTransform=useCallback((from:PrevisTransform,to:PrevisTransform)=>actions.current.onCameraTransform?.(camera.id,from,to),[actions,camera.id]);
     const [target, setTarget] = useState<Group | null>(null);
     const [frozen, setFrozen] = useState<PrevisTransform | null>(null);
     const invalidate = useThree((state) => state.invalidate);
@@ -1966,7 +1946,9 @@ function PrevisCameraView({
     const hoveredRef = useRef(false);
     const dragHandlers = useRef({ onTransform, onTransforming });
     dragHandlers.current = { onTransform, onTransforming };
-    useEffect(() => {
+    const dragging=frozen!==null;
+    useLayoutEffect(()=>{
+        if(!dragging || !dragRef.current)return;
         const groundPlane = new Plane(new Vector3(0, 1, 0), 0);
         const raycaster = new Raycaster();
         const ndc = new Vector2();
@@ -2020,7 +2002,7 @@ function PrevisCameraView({
                 document.body.style.cursor = "";
             }
         };
-    }, [gl, invalidate, target, viewCamera]);
+    }, [dragging,gl, invalidate, target, viewCamera]);
 
     useEffect(
         () => () => {
@@ -2208,7 +2190,7 @@ function PrevisCameraView({
             ) : null}
         </>
     );
-}
+});
 
 function PrevisObjectGizmo({
     target,

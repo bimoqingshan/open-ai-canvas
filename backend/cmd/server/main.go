@@ -135,6 +135,7 @@ func run(ctx context.Context) error {
 		slog.Info("storage migration completed", "tasks", summary.Tasks, "assets", summary.Assets, "projects", summary.Projects, "backup", summary.Backup)
 	}
 	r := gin.New()
+	r.MaxMultipartMemory = 8 << 20
 	if err := handler.ConfigureTrustedProxies(r); err != nil {
 		return err
 	}

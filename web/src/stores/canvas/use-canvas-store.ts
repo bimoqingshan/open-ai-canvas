@@ -6,7 +6,8 @@ import { migrateCanvasNodeModel } from "@/lib/canvas/migrate-canvas-node-model";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
 import { canvasAppearanceForPreset, DEFAULT_CANVAS_BACKGROUND_MODE, NEW_CANVAS_BACKGROUND_MODE, normalizeCanvasAppearance, readCanvasAppearanceDefault, type CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import { parseCanvasStorageDocument, rebaseCanvasProjects, serializeCanvasStorageDocument, type CanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision";
-import { localForageStorageForScope } from "@/lib/localforage-storage";
+import {loadDocument,saveDocument} from "@/lib/partitioned-document";
+import { rawDocumentStorage,localForageStorageForScope } from "@/lib/localforage-storage";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { DEFAULT_CANVAS_COLOR_THEME, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasStarterMode } from "@/lib/canvas/canvas-starter";
@@ -288,7 +289,7 @@ function writeCanvasPersistenceJournal(journal: CanvasPersistenceJournal) {
         if (serialized.length > CANVAS_JOURNAL_MAX_BYTES) return false;
         // Large media stays in IndexedDB. Oversized recovery records trigger an
         // immediate full save and remain visibly pending until that write succeeds.
-        if (new TextEncoder().encode(serialized).byteLength > CANVAS_JOURNAL_MAX_BYTES) return false;
+        if (serialized.length>CANVAS_JOURNAL_MAX_BYTES/3 && new Blob([serialized]).size > CANVAS_JOURNAL_MAX_BYTES) return false;
         const key = canvasPersistenceJournalKey(journal.scope, journal.writerId);
         window.localStorage.setItem(key, serialized);
         writtenCanvasJournalTokens.set(key, journal.token);
@@ -341,19 +342,6 @@ if (typeof window !== "undefined") {
 const writtenCanvasJournalTokens = new Map<string, number>();
 const lastSerializedCanvasDocSizes = new Map<string, number>();
 const lastCommittedCanvasDocs = new Map<string, { digest: string; doc: CanvasStorageDocument }>();
-
-function canvasRawDigest(raw: string): string {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x9e3779b9;
-    for (let i = 0; i < raw.length; i += 1) {
-        const code = raw.charCodeAt(i);
-        h1 ^= code;
-        h1 = Math.imul(h1, 0x01000193);
-        h2 ^= code + ((i & 0xff) << 1);
-        h2 = Math.imul(h2, 0x85ebca6b);
-    }
-    return `${raw.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
-}
 
 function pruneJournalTokens(tokens: Record<string, number> | undefined, writerId: string, token: number): Record<string, number> {
     const merged: Record<string, number> = { ...(tokens || {}), [writerId]: token };
@@ -565,7 +553,7 @@ export function recordCanvasStorageDocument(scope: string, document: CanvasStora
 }
 
 export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
-    const storage = localForageStorageForScope(scope);
+    const storage = rawDocumentStorage(scope);
     let committed: CanvasStorageDocument | null = null;
 
     while (true) {
@@ -573,10 +561,10 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         if (!queued) return committed;
 
         const rawDurable = await storage.getItem(queued.name);
-        const rawDigest = rawDurable !== null ? canvasRawDigest(rawDurable) : "";
+        const rawDigest = rawDurable ?? "";
         const cachedDurable = rawDurable ? lastCommittedCanvasDocs.get(scope) : undefined;
         const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.digest === rawDigest && cachedDurable.doc.storageRevision === queued.baseRevision && queued.durableMatchesLocal);
-        const durable = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(rawDurable, queued.baseProjects);
+        const durable = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(await loadDocument(storage,queued.name,rawDurable), queued.baseProjects);
         const rebased = rebaseCanvasProjects({
             document: durable,
             baseProjects: queued.baseProjects,
@@ -587,10 +575,10 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         await preserveLocalRebaseConflicts(scope, queued.state.projects, rebased.conflicts);
         const savedAt = new Date().toISOString();
         const savedDocument = { ...rebased.document, savedAt, journalTokens: pruneJournalTokens(durable.journalTokens, canvasJournalWriterId, queued.token) };
-        const serializedDocument = serializeCanvasStorageDocument(savedDocument);
-        lastSerializedCanvasDocSizes.set(scope, serializedDocument.length);
-        await storage.setItem(queued.name, serializedDocument);
-        lastCommittedCanvasDocs.set(scope, { digest: canvasRawDigest(serializedDocument), doc: savedDocument });
+        const {state,...header}=savedDocument;
+        const {index,size}=await saveDocument(storage,queued.name,rawDurable,"projects",state.projects,header,durable.state.projects);
+        lastSerializedCanvasDocSizes.set(scope,size);
+        lastCommittedCanvasDocs.set(scope,{digest:index,doc:savedDocument});
         committed = savedDocument;
         if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
             clearCanvasJournalTimer(scope);

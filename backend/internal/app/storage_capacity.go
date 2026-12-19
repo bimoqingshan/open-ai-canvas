@@ -141,22 +141,39 @@ func (s *Service) cachedStorageStatus(userID string) (AccountFileStorageUsage, e
 	s.storageStatusMu.Lock()
 	entry, ok := s.storageStatusCache[userID]
 	s.storageStatusMu.Unlock()
-	if ok && now.Before(entry.expires) {
+	if ok && now.Before(entry.expires) && !s.coordinator.HasRedis() {
 		return entry.value, nil
 	}
-	usage, err := s.computeAccountStorageStatus(userID, now, true)
+	value, err, _ := s.storageStatusGroup.Do(userID, func() (any, error) {
+		usage, err := s.computeAccountStorageStatus(userID, now, true)
+		if err != nil {
+			return nil, err
+		}
+		if !s.coordinator.HasRedis() {
+			s.storeStorageStatus(userID, *usage)
+		}
+		return *usage, nil
+	})
 	if err != nil {
 		return AccountFileStorageUsage{}, err
 	}
-	s.storeStorageStatus(userID, *usage)
-	return *usage, nil
+	return value.(AccountFileStorageUsage), nil
 }
 
 func (s *Service) storeStorageStatus(userID string, value AccountFileStorageUsage) {
 	s.storageStatusMu.Lock()
 	defer s.storageStatusMu.Unlock()
-	if s.storageStatusCache == nil || len(s.storageStatusCache) >= storageStatusCacheSize {
+	if s.storageStatusCache == nil {
 		s.storageStatusCache = make(map[string]storageStatusEntry)
+	}
+	if _, ok := s.storageStatusCache[userID]; !ok && len(s.storageStatusCache) >= storageStatusCacheSize {
+		var oldest string
+		for id, entry := range s.storageStatusCache {
+			if oldest == "" || entry.expires.Before(s.storageStatusCache[oldest].expires) {
+				oldest = id
+			}
+		}
+		delete(s.storageStatusCache, oldest)
 	}
 	s.storageStatusCache[userID] = storageStatusEntry{value: value, expires: time.Now().Add(storageStatusCacheTTL)}
 }

@@ -431,6 +431,15 @@ export async function initializeRemoteUserDataSession(userId: string) {
             }
             await loadConfirmedCanvasBaselines({ all: false, onlyIds: eagerBaselineIds });
             if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
+            for (const project of useCanvasStore.getState().projects) {
+                if (acknowledgedProjects.has(project.id) || pendingCanvasMutations.has(project.id) || !project.remoteContentHash) continue;
+                const hash = await canvasContentHash(project);
+                if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
+                if (project.remoteContentHash === hash) {
+                    knownBaselineIds.add(project.id);
+                    acknowledgedProjects.set(project.id, project);
+                }
+            }
             for (const pending of pendingCanvasMutations.values()) {
                 if (pending.baseline) {
                     knownBaselineIds.add(pending.projectId);
@@ -716,6 +725,10 @@ export async function applyAgentCanvasPatches(id: string, patches: AgentCanvasPa
         const baseline = acknowledgedProjects.get(id);
         const current = useCanvasStore.getState().projects.find((project) => project.id === id);
         if (!baseline || !current) throw new Error("缺少画布同步基线，需要重新读取画布");
+        if (pendingCanvasMutations.has(id)) {
+            scheduleRemoteUserDataSync();
+            throw new CanvasSyncPendingError("等待确认本地保存后再同步 Agent 结果");
+        }
         let remote = baseline;
         let projected = current;
         // A rejected delta requests a snapshot through createAgentCanvasSync.
@@ -747,16 +760,17 @@ export async function applyAgentCanvasPatches(id: string, patches: AgentCanvasPa
         const patchScope = getActiveUserScope();
         acknowledgedProjects.set(id, remote);
         verifiedProjects.add(id);
-        if (projected === current) return current;
+        const pending = !sameCanvasContent(remote, projected);
         withAutoSyncSuppressed(() => {
             useCanvasStore.setState((state) => ({ projects: state.projects.map((project) => (project.id === id ? projected : project)) }));
         });
+        if (pending) scheduleRemoteUserDataSync();
         await persistConfirmedCanvasBaselines([id], epoch, patchScope);
         if (epoch !== sessionEpoch || getActiveUserScope() !== patchScope) throw new Error("账号已切换");
         // Zustand persistence already coalesces store writes behind a short timer.
         // Agent output can arrive in bursts; waiting here would serialize every
         // patch batch behind a full-canvas IndexedDB write and compete with paint.
-        useSyncProgressStore.getState().setProjectProgress(id, { phase: sameCanvasContent(remote, projected) ? "done" : "pending", message: "已同步 Agent 画布结果" });
+        useSyncProgressStore.getState().setProjectProgress(id, { phase: pending ? "pending" : "done", message: "已同步 Agent 画布结果" });
         return projected;
     });
 }
@@ -999,7 +1013,7 @@ export async function syncRemoteUserData(userId?: string | null) {
             const remoteAssets = parseAssetRecordList(snapshot.assets);
             const assets = mergeRemoteAssetsWithLocalPending(remoteAssets, localAssets);
             ensureSession();
-            if (useCanvasStore.getState().projects !== localProjects) throw new CanvasSyncPendingError("当前编辑已保留，后台重新对齐云端");
+            if (useCanvasStore.getState().projects !== localProjects || useAssetStore.getState().assets !== localAssets) throw new CanvasSyncPendingError("当前编辑已保留，后台重新对齐云端");
             useCanvasStore.getState().replaceProjects(projects);
             useAssetStore.getState().replaceAssets(assets);
             await waitForCanvasSync(Promise.all([flushCanvasStorePersistence(), flushAssetStorePersistence()]));
@@ -1079,6 +1093,7 @@ export function installRemoteUserDataAutoSync() {
 
 export function resetRemoteUserDataSyncState() {
     sessionEpoch += 1;
+    activeSyncCount = 0;
     syncPromise = null;
     backgroundSessionInitPromise = null;
     canvasEditLeases.reset();
@@ -1590,7 +1605,7 @@ async function performRemoteUserDataSave(input?: string | readonly string[], ret
         syncFailed = true;
         syncError = error;
     } finally {
-        activeSyncCount = Math.max(0, activeSyncCount - 1);
+        if (epoch === sessionEpoch) activeSyncCount -= 1;
         if (syncPromise === operation) {
             syncPromise = null;
         }
@@ -1734,6 +1749,7 @@ class CanvasMutationRejectedError extends Error {
 }
 
 async function submitPendingCanvasMutation(entry: PendingCanvasMutation) {
+    const finish = canvasEditLeases.beginSave?.(entry.projectId, entry.request.editProofs);
     try {
         return await submitCanvasMutation(entry);
     } catch (error) {
@@ -1743,6 +1759,8 @@ async function submitPendingCanvasMutation(entry: PendingCanvasMutation) {
         }
         if (canReconcileCanvasRejection(error)) throw new CanvasMutationRejectedError(error as ApiError, pendingCanvasMutations.get(entry.projectId) ?? entry);
         throw error;
+    } finally {
+        finish?.();
     }
 }
 
@@ -1906,15 +1924,15 @@ async function reconcileCanvasLocalEdits(id: string, rejected?: PendingCanvasMut
             if (epoch === sessionEpoch) pendingCanvasMutations.set(id, rejected);
             throw error;
         }
+    }
+    ensureSession();
+    const latestLocal = useCanvasStore.getState().openProject(id);
+    if (!latestLocal) throw new Error("画布已关闭");
+    if (latestLocal !== local) {
+        const rebased = { ...(await rebaseCanvasEditsWithRichText(local, project, latestLocal)), remoteContentHash: hash };
         ensureSession();
-        const latest = useCanvasStore.getState().openProject(id);
-        if (!latest) throw new Error("画布已关闭");
-        if (latest !== local) {
-            const rebased = { ...(await rebaseCanvasEditsWithRichText(local, project, latest)), remoteContentHash: hash };
-            ensureSession();
-            if (useCanvasStore.getState().openProject(id) !== latest) throw new CanvasSyncPendingError();
-            project = rebased;
-        }
+        if (useCanvasStore.getState().openProject(id) !== latestLocal) throw new CanvasSyncPendingError();
+        project = rebased;
     }
     ensureSession();
     const currentBeforeApply = useCanvasStore.getState().openProject(id);
@@ -2409,7 +2427,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
                 await persistPendingCanvasMutationJournal();
                 requireCurrentSession();
                 canvasEditLeases.acknowledged(source.id, acknowledgedEditVersions);
-                await canvasEditLeases.yield(source.id);
+                await canvasEditLeases.yield(source.id, new Set(Object.keys(acknowledgedEditVersions)));
                 requireCurrentSession();
                 unbasedProjects.add(source.id);
                 syncQueued = true;
@@ -2434,7 +2452,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
             canvasEditLeases.acknowledged(source.id, acknowledgedEditVersions);
             // Release even when newer local input exists. Another device must
             // get a write turn while both users keep typing continuously.
-            await canvasEditLeases.yield(source.id);
+            await canvasEditLeases.yield(source.id, new Set(Object.keys(acknowledgedEditVersions)));
             requireCurrentSession();
             const currentAfterSave = useCanvasStore.getState().openProject(source.id);
             const pending = Boolean(currentAfterSave && !sameCanvasContent(appliedAck, currentAfterSave));

@@ -1368,6 +1368,18 @@ func (r *Repository) UpdateDramaEpisodeMeta(episodeID string, fields map[string]
 	return r.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(fields).Error
 }
 
+func (r *Repository) DramaSegmentsByProject(projectID string) (map[string][]model.DramaSegment, error) {
+	var segments []model.DramaSegment
+	if err := r.db.Where("project_id = ?", projectID).Order("episode_id,segment_index").Find(&segments).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[string][]model.DramaSegment)
+	for _, segment := range segments {
+		result[segment.EpisodeID] = append(result[segment.EpisodeID], segment)
+	}
+	return result, nil
+}
+
 func (r *Repository) DramaSegments(episodeID string) ([]model.DramaSegment, error) {
 	var segments []model.DramaSegment
 	err := r.db.Where("episode_id = ?", episodeID).Order("segment_index asc").Find(&segments).Error

@@ -411,12 +411,17 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ok(c, assets)
 			return
 		}
-		assets, err := svc.UserAssetSummaries(ownerKey)
+		assets, err := svc.UserAssetSummaries(ownerKey, c.Query("after"), 201)
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		ok(c, gin.H{"assets": assets})
+		next := ""
+		if len(assets) > 200 {
+			assets = assets[:200]
+			next = assets[199].ID
+		}
+		ok(c, gin.H{"assets": assets, "next": next})
 	})
 	r.GET("/asset-folders", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)
@@ -515,6 +520,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			if c.Writer.Written() {
 				panic(http.ErrAbortHandler)
 			}
+			failService(c, err)
 		}
 	})
 	r.GET("/assets/:id", func(c *gin.Context) {
@@ -594,12 +600,17 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ok(c, result)
 			return
 		}
-		projects, err := svc.UserCanvasProjectSummaries(ownerKey)
+		projects, err := svc.UserCanvasProjectSummaries(ownerKey, c.Query("after"), 201)
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		ok(c, gin.H{"projects": projects})
+		next := ""
+		if len(projects) > 200 {
+			projects = projects[:200]
+			next = projects[199].ID
+		}
+		ok(c, gin.H{"projects": projects, "next": next})
 	})
 	r.GET("/canvas-projects/:id", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)

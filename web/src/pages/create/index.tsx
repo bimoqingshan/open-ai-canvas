@@ -770,7 +770,18 @@ export default function CreatePage() {
                 if (cancelled) return;
                 unsubscribe = runtime.subscribeGenerationTasks(recoverableTaskIds, (task) => {
                     applyChain = applyChain.then(() => applyTasks([task])).catch(warnSync);
-                });
+                }, { onError(error, taskId) {
+                    applyChain = applyChain.then(() => {
+                        if (cancelled) return;
+                        setConversations(current => current.map(conversation => ({
+                            ...conversation,
+                            messages: conversation.messages.map(message =>
+                                message.role === "assistant" && message.taskIds?.includes(taskId) && (message.status === "pending" || message.status === "streaming")
+                                    ? { ...message, status: "error" as const, errorKind: "task" as const, error: generationErrorMessage(error), syncInterrupted: true }
+                                    : message),
+                        })));
+                    }).catch(warnSync);
+                } });
             })
             .catch(warnSync);
         return () => {

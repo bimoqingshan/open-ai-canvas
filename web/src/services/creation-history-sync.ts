@@ -126,11 +126,13 @@ export class CreationHistorySync {
         if (this.running) this.again = true;
         const ids = new Set(value.map((item) => item.id));
         // Absence in a page snapshot is never a delete command: remote pull/render may be ahead.
+        const previousById=new Map(this.cache.conversations.map(item=>[item.id,item]));
         const merged = value.map((item) => {
-            const previous = this.cache.conversations.find((c) => c.id === item.id);
+            const previous = previousById.get(item.id);
             const pending = this.cache.removedMessages[item.id] || {};
             const tombstones = new Set(this.cache.bases[item.id]?.messages.filter((m) => m.deleted).map((m) => m.id));
-            const messages = [...item.messages, ...(previous?.messages || []).filter((m) => !item.messages.some((candidate) => candidate.id === m.id))];
+            const ids=new Set(item.messages.map(message=>message.id));
+            const messages = [...item.messages, ...(previous?.messages || []).filter((m) => !ids.has(m.id))];
             return { ...item, messages: messages.filter((m) => !(m.id in pending) && !tombstones.has(m.id)) };
         });
         this.cache.conversations = [...merged, ...this.cache.conversations.filter((item) => !ids.has(item.id))].filter((item) => !this.cache.bases[item.id]?.deleted && !this.cache.deleted.includes(item.id));
@@ -165,6 +167,7 @@ export class CreationHistorySync {
     private applyInMemory(detail: HistoryDetail, sent?: CreationConversation) {
         this.assertActive();
         const local = this.cache.conversations.find((item) => item.id === detail.id);
+        const currentMessages=new Map(local?.messages.map(message=>[message.id,message]));
         const base = this.cache.bases[detail.id];
         const conflicts = new Set(detail.conflicts);
         if (local && !sent && !detail.deleted) {
@@ -173,7 +176,7 @@ export class CreationHistorySync {
                 conflicts.add("metadata");
             const previous = new Map(base?.messages.map((item) => [item.id, item.data]) || []);
             for (const remote of detail.messages) {
-                const current = local.messages.find((item) => item.id === remote.id);
+                const current = currentMessages.get(remote.id);
                 if (!current) {
                     continue;
                 }
@@ -215,7 +218,7 @@ export class CreationHistorySync {
                 // Known local removals remain pending until their message tombstones are acknowledged.
                 remote.messages = remote.messages.filter((m) => !(m.id in pending));
                 remote.messages = remote.messages.map((message) => {
-                    const current = local.messages.find((m) => m.id === message.id);
+                    const current = currentMessages.get(message.id);
                     if (!current || conflicts.has(message.id)) return message;
                     const old = known.get(message.id);
                     return old && fingerprint(historyMessagePayload(old)) === fingerprint(historyMessagePayload(current)) ? message : current;

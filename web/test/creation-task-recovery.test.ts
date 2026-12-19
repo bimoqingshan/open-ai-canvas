@@ -22,6 +22,12 @@ function conversations(message: CreationMessage): CreationConversation[] {
     return [{ id: "conversation-1", title: "镜头", updatedAt: at, messages: [{ id: "user-1", role: "user", mode: "video", content: "镜头", createdAt: at }, message] }];
 }
 
+test("按会话和消息恢复未落盘任务 ID 的文本结果", () => {
+    const source = conversations(assistant({ mode: "text", status: "streaming", taskIds: [] }));
+    const result = task({ type: "canvas_text", status: "succeeded", resultJson: JSON.stringify({ text: "正文" }), clientContext: { conversationId: "conversation-1", messageId: "assistant-1" } });
+    expect(reconcileCreationTaskMessages(runtime, source, [result])[0].messages[1]).toMatchObject({ content: "正文", status: "done", taskIds: ["task-1"] });
+});
+
 const messageOf = (value: CreationConversation[]) => value[0].messages[1];
 
 describe("首页创作：页面没跟上 ≠ 生成失败", () => {

@@ -13,8 +13,9 @@ const (
 )
 
 type keyedMutexEntry struct {
-	mu   sync.RWMutex
-	refs int
+	mu      sync.RWMutex
+	refs    int
+	version uint64
 }
 
 type storageLockSpec struct {
@@ -46,8 +47,17 @@ func (k *keyedMutex) acquire(key string, shared bool) *keyedMutexEntry {
 		entry.mu.RLock()
 	} else {
 		entry.mu.Lock()
+		entry.version++
 	}
 	return entry
+}
+
+// 保持条目存活但不持锁扫描。写入版本发生变化时，清理任务须放弃本轮候选。
+func (k *keyedMutex) observe(key string) (*keyedMutexEntry, uint64) {
+	entry := k.acquire(key, true)
+	version := entry.version
+	entry.mu.RUnlock()
+	return entry, version
 }
 
 func (k *keyedMutex) release(key string, entry *keyedMutexEntry, shared bool) {
@@ -56,6 +66,9 @@ func (k *keyedMutex) release(key string, entry *keyedMutexEntry, shared bool) {
 	} else {
 		entry.mu.Unlock()
 	}
+	k.dropRef(key, entry)
+}
+func (k *keyedMutex) dropRef(key string, entry *keyedMutexEntry) {
 	k.mu.Lock()
 	entry.refs--
 	if entry.refs == 0 {

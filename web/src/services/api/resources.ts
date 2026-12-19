@@ -172,7 +172,7 @@ type PendingResourceAccess = {
 };
 const accessCache = new Map<string, CachedResourceAccess>();
 const accessRequests = new Map<string, Promise<ResourceAccess>>();
-const nonForcedAccessRequests = new Map<string, Promise<ResourceAccess>>();
+const nonForcedAccessRequests = new Map<string, { promise?: Promise<ResourceAccess>; refresh?: Promise<ResourceAccess> }>();
 const pendingResourceAccess = new Map<string, PendingResourceAccess>();
 const accessRefreshEpochs = new Map<string, number>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -989,7 +989,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
         const refreshEpoch = (accessRefreshEpochs.get(key) ?? 0) + 1;
         accessRefreshEpochs.set(key, refreshEpoch);
         accessCache.delete(key);
-        nonForcedAccessRequests.delete(key);
+        const previous = nonForcedAccessRequests.get(key);
         let promise!: Promise<ResourceAccess>;
         promise = (async () => {
             try {
@@ -1014,6 +1014,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                 if (accessRequests.get(key) === promise) accessRequests.delete(key);
             }
         })();
+        if (previous) previous.refresh = promise;
         accessRequests.set(key, promise);
         return promise;
     }
@@ -1023,7 +1024,8 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
     const pendingRefresh = accessRequests.get(key);
     if (pendingRefresh) return pendingRefresh;
     const pending = nonForcedAccessRequests.get(key);
-    if (pending) return pending;
+    if (pending?.promise) return pending.promise;
+    const request: {promise?: Promise<ResourceAccess>; refresh?: Promise<ResourceAccess>} = {};
     const refreshEpoch = accessRefreshEpochs.get(key) ?? 0;
     let promise!: Promise<ResourceAccess>;
     promise = (async () => {
@@ -1032,12 +1034,8 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
             if (purpose === "display") {
                 const persisted = await readPersistedDisplayAccess(scope, id, variant);
                 assertResourceRequestCurrent(generation, scope);
-                if (nonForcedAccessRequests.get(key) !== promise || (accessRefreshEpochs.get(key) ?? 0) !== refreshEpoch) {
-                    const latest = accessRequests.get(key);
-                    if (latest) return await latest;
-                    const refreshed = accessCache.get(key);
-                    if (refreshed && refreshed.expiresAt > Date.now()) return refreshed.value;
-                } else if (persisted) {
+                if (request.refresh) return await request.refresh;
+                if (persisted) {
                     setBoundedMapEntry(accessCache, key, persisted, MAX_ACCESS_CACHE_ENTRIES);
                     return persisted.value;
                 }
@@ -1050,13 +1048,16 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                 payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
             });
         } catch (error) {
+            assertResourceRequestCurrent(generation, scope);
+            if (request.refresh) return await request.refresh;
             if (error instanceof ApiError) throw new Error(error.message || "获取对象存储地址失败");
             throw error;
         } finally {
-            if (nonForcedAccessRequests.get(key) === promise) nonForcedAccessRequests.delete(key);
+            if (nonForcedAccessRequests.get(key) === request) nonForcedAccessRequests.delete(key);
         }
     })();
-    nonForcedAccessRequests.set(key, promise);
+    request.promise = promise;
+    nonForcedAccessRequests.set(key, request);
     return promise;
 }
 

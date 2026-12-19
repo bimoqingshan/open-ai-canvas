@@ -100,5 +100,5 @@ export function CanvasGestureRenderWindow({
         };
     }, [containerRef, size, viewport]);
     const visibleConnections = useMemo(() => filterConnections(preview.connections.length ? [...connections, ...preview.connections] : connections), [connections, filterConnections, preview.connections]);
-    return children(preview.nodes, visibleConnections);
+    return useMemo(()=>children(preview.nodes,visibleConnections),[children,preview.nodes,visibleConnections]);
 }

@@ -6,6 +6,7 @@
 package app
 
 import (
+	"context"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,11 +99,11 @@ func (s *Service) AdminAllChannelModels(actor *model.User) ([]AdminChannelModelL
 	return result, nil
 }
 
-func (s *Service) AdminChannelModelHealth(actor *model.User, channelID string) (*AdminChannelModelHealthReport, error) {
+func (s *Service) AdminChannelModelHealth(ctx context.Context, actor *model.User, channelID string) (*AdminChannelModelHealthReport, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
-	report, err := s.cachedAdminChannelModelHealth(time.Now().UTC())
+	report, err := s.cachedAdminChannelModelHealth(ctx, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +120,7 @@ func (s *Service) AdminChannelModelHealth(actor *model.User, channelID string) (
 	return filtered, nil
 }
 
-func (s *Service) cachedAdminChannelModelHealth(now time.Time) (*AdminChannelModelHealthReport, error) {
+func (s *Service) cachedAdminChannelModelHealth(ctx context.Context, now time.Time) (*AdminChannelModelHealthReport, error) {
 	s.adminModelHealthMu.RLock()
 	if s.adminModelHealthCache != nil && now.Sub(s.adminModelHealthCache.ComputedAt) < adminModelHealthCacheTTL {
 		cached := s.adminModelHealthCache
@@ -128,34 +129,38 @@ func (s *Service) cachedAdminChannelModelHealth(now time.Time) (*AdminChannelMod
 	}
 	s.adminModelHealthMu.RUnlock()
 
-	s.adminModelHealthRefreshMu.Lock()
-	defer s.adminModelHealthRefreshMu.Unlock()
-	s.adminModelHealthMu.RLock()
-	if s.adminModelHealthCache != nil && now.Sub(s.adminModelHealthCache.ComputedAt) < adminModelHealthCacheTTL {
-		cached := s.adminModelHealthCache
-		s.adminModelHealthMu.RUnlock()
-		return cached, nil
+	result := s.adminModelHealthRefresh.DoChan("admin", func() (any, error) {
+		queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		repo := s.repo.WithContext(queryCtx)
+		channels, err := repo.SystemChannels(true)
+		if err != nil {
+			return nil, err
+		}
+		channelIDs := make([]string, 0, len(channels))
+		for _, channel := range channels {
+			channelIDs = append(channelIDs, channel.ID)
+		}
+		dayAgo := now.Add(-24 * time.Hour)
+		summary, err := repo.AdminModelHealthSummary(repository.PublicModelAvailabilityFilter{From: now.Add(-7 * 24 * time.Hour), To: now, ChannelIDs: channelIDs}, dayAgo, adminModelHealthRecentLimit)
+		if err != nil {
+			return nil, err
+		}
+		report := buildAdminChannelModelHealthFromSummary(summary, now)
+		s.adminModelHealthMu.Lock()
+		s.adminModelHealthCache = report
+		s.adminModelHealthMu.Unlock()
+		return report, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-result:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*AdminChannelModelHealthReport), nil
 	}
-	s.adminModelHealthMu.RUnlock()
-
-	channels, err := s.repo.SystemChannels(true)
-	if err != nil {
-		return nil, err
-	}
-	channelIDs := make([]string, 0, len(channels))
-	for _, channel := range channels {
-		channelIDs = append(channelIDs, channel.ID)
-	}
-	dayAgo := now.Add(-24 * time.Hour)
-	summary, err := s.repo.AdminModelHealthSummary(repository.PublicModelAvailabilityFilter{From: now.Add(-7 * 24 * time.Hour), To: now, ChannelIDs: channelIDs}, dayAgo, adminModelHealthRecentLimit)
-	if err != nil {
-		return nil, err
-	}
-	report := buildAdminChannelModelHealthFromSummary(summary, now)
-	s.adminModelHealthMu.Lock()
-	s.adminModelHealthCache = report
-	s.adminModelHealthMu.Unlock()
-	return report, nil
 }
 
 func buildAdminChannelModelHealthFromSummary(summary *repository.AdminModelHealthSummary, now time.Time) *AdminChannelModelHealthReport {

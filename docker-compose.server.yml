@@ -47,8 +47,8 @@ services:
         if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
           set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
         fi
-        exec "$$@"
-    mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-768m}
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+    mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-1536m}
     pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
     logging:
       driver: json-file
@@ -101,7 +101,6 @@ services:
         condition: service_healthy
 
   yingce-agent:
-    init: true
     container_name: open-ai-canvas-yingce-agent
     image: open-ai-canvas-yingce-agent:server
     build:
@@ -109,8 +108,8 @@ services:
       dockerfile: yingce-agent/Dockerfile
     environment:
       YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置 YINGCE_AGENT_TOKEN}
-      MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-8}
-      YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-8}
+      MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-5}
+      YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-5}
       NODE_MAX_OLD_SPACE_SIZE: ${YINGCE_AGENT_NODE_MEMORY_MB:-512}
       YINGCE_AGENT_MAX_QUEUE: ${YINGCE_AGENT_MAX_QUEUE:-64}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}

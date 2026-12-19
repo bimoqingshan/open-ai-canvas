@@ -322,6 +322,53 @@ func (s *chunkedUploadSession) chunkPath(index int) string {
 	return filepath.Join(s.Dir, fmt.Sprintf("chunk-%d", index))
 }
 
+type chunkReader struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	session *chunkedUploadSession
+	index   int
+	file    *os.File
+}
+
+func (r *chunkReader) close() {
+	if r.file != nil {
+		_ = r.file.Close()
+		r.file = nil
+	}
+}
+func (r *chunkReader) ReadAt(p []byte, off int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for len(p) > 0 {
+		if err := r.ctx.Err(); err != nil {
+			return n, err
+		}
+		if off >= r.session.Size {
+			return n, io.EOF
+		}
+		index := int(off / chunkUploadChunkSize)
+		if r.file == nil || r.index != index {
+			r.close()
+			file, err := os.Open(r.session.chunkPath(index))
+			if err != nil {
+				return n, err
+			}
+			r.file, r.index = file, index
+		}
+		start := off % chunkUploadChunkSize
+		count := min(int64(len(p)), r.session.chunkSizeAt(index)-start)
+		copied, err := r.file.ReadAt(p[:count], start)
+		n += copied
+		if err != nil {
+			return n, err
+		}
+		off += int64(copied)
+		p = p[copied:]
+	}
+	return n, nil
+}
+
 func (s *chunkedUploadSession) hasAllChunks() bool {
 	for i := 0; i < s.ChunkCount; i++ {
 		info, err := os.Stat(s.chunkPath(i))
@@ -864,25 +911,6 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, fmt.Errorf("分片 %d 超过大小限制", index))
 			return
 		}
-		var unlockDist func()
-		if session.shared {
-			lockCtx, cancelLock := context.WithTimeout(c.Request.Context(), 10*time.Second)
-			var lockErr error
-			unlockDist, lockErr = svc.AcquireChunkUploadCompleteLock(lockCtx, session.ID)
-			cancelLock()
-			if lockErr != nil {
-				_ = os.Remove(tmpPath)
-				if errors.Is(lockErr, context.DeadlineExceeded) {
-					failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
-				} else {
-					failService(c, lockErr)
-				}
-				return
-			}
-		}
-		if unlockDist != nil {
-			defer unlockDist()
-		}
 		session.mu.Lock()
 		if session.closed || session.aborted || session.completing || time.Since(session.CreatedAt) >= chunkUploadTTL {
 			session.mu.Unlock()
@@ -900,7 +928,12 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 			return
 		}
-		renameErr := os.Rename(tmpPath, targetPath)
+		// 只发布完整且不可变的分片。跨副本重传也不能替换合并中的数据。
+		renameErr := os.Link(tmpPath, targetPath)
+		_ = os.Remove(tmpPath)
+		if errors.Is(renameErr, os.ErrExist) {
+			renameErr = nil
+		}
 		session.mu.Unlock()
 		if renameErr != nil {
 			_ = os.Remove(tmpPath)
@@ -1052,7 +1085,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 
 		if session.Mode != chunkUploadModeDirectS3 && svc != nil {
-			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(completeCtx, id)
+			unlockDist, lockErr := svc.LockChunkMerge(completeCtx, id, cancelComplete)
 			if lockErr != nil {
 				failService(c, lockErr)
 				return
@@ -1073,58 +1106,35 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, fmt.Errorf("上传文件不完整，请重新导入"))
 			return
 		}
-		mergedPath := filepath.Join(session.Dir, "merged")
-		merged, err := os.OpenFile(mergedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			failService(c, err)
-			return
-		}
-		total := int64(0)
-		for i := 0; i < session.ChunkCount; i++ {
-			if ctxErr := completeCtx.Err(); ctxErr != nil {
-				_ = merged.Close()
+		parts := &chunkReader{ctx: completeCtx, session: session}
+		var fh io.ReadSeeker = io.NewSectionReader(parts, 0, session.Size)
+		// 社区视频须保留 ffprobe 对非 MP4 容器的时长校验。
+		var probeFile *os.File
+		if session.Purpose == service.UploadPurposeCommunityWorkVideo {
+			probeFile, err = os.CreateTemp(session.Dir, "probe-*")
+			if err == nil {
+				_, err = io.Copy(probeFile, fh)
+				if err == nil {
+					_, err = probeFile.Seek(0, io.SeekStart)
+				}
+			}
+			if err != nil {
+				if probeFile != nil {
+					_ = probeFile.Close()
+				}
+				parts.close()
 				finishDropChunkSession(session, id)
-				failService(c, ctxErr)
+				failService(c, err)
 				return
 			}
-			chunkPath := session.chunkPath(i)
-			part, openErr := os.Open(chunkPath)
-			if openErr != nil {
-				_ = merged.Close()
-				finishDropChunkSession(session, id)
-				failService(c, openErr)
-				return
-			}
-			n, copyErr := io.Copy(merged, part)
-			_ = part.Close()
-			if copyErr != nil {
-				_ = merged.Close()
-				finishDropChunkSession(session, id)
-				failService(c, copyErr)
-				return
-			}
-			_ = os.Remove(chunkPath)
-			total += n
-		}
-		if closeErr := merged.Close(); closeErr != nil {
-			finishDropChunkSession(session, id)
-			failService(c, closeErr)
-			return
-		}
-		if total != session.Size {
-			finishDropChunkSession(session, id)
-			fail(c, http.StatusBadRequest, fmt.Errorf("上传文件不完整，请重新导入"))
-			return
-		}
-		fh, err := os.Open(mergedPath)
-		if err != nil {
-			finishDropChunkSession(session, id)
-			failService(c, err)
-			return
+			fh = probeFile
 		}
 		resource, svcErr := svc.UploadReservedResourceFileWithPurposeContext(completeCtx, ownerKey, session.ID, session.Purpose, session.FileName, session.Size, session.Kind, session.Width, session.Height, session.DurationMs, fh, session.IdempotencyKey)
 		// 先关闭句柄再清理会话目录，避免 NFS/非 POSIX 卷上删除仍打开文件产生 EBUSY/.nfs* 残留。
-		_ = fh.Close()
+		parts.close()
+		if probeFile != nil {
+			_ = probeFile.Close()
+		}
 		// 无论成败都结束会话：失败时前端会整传重试，不需要保留残片。
 		finishDropChunkSession(session, id)
 		if svcErr != nil {

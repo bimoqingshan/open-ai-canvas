@@ -66,6 +66,7 @@ type Service struct {
 	activeCancelTokens       map[string]uint64
 	activeCancelSeq          uint64
 	pendingStorage           map[string]int64
+	storageStatusGroup       singleflight.Group
 	storageStatusMu          sync.Mutex
 	storageStatusCache       map[string]storageStatusEntry
 	storageUsageCache        userStorageUsageCache
@@ -128,48 +129,48 @@ type Service struct {
 	// model-worker path. Runtime availability must not change root task semantics.
 	legacyCloudAgentRootTask bool
 	// cloudAgentModelRetryBase 是模型步骤重试的指数退避基数；零值为 1 秒，只有测试会调小。
-	cloudAgentModelRetryBase   time.Duration
-	approvedMediaMu            sync.Mutex
-	approvedMediaWg            sync.WaitGroup
-	approvedMediaWaiters       map[string]context.CancelFunc
-	approvedMediaClosed        bool
-	approvalFollowUpMu         sync.Mutex
-	approvalFollowUpWg         sync.WaitGroup
-	approvalFollowUps          map[string]struct{} // 正在执行批准后收尾的审批（runID:approvalID），见 cloud_agent_approval_followup.go
-	approvalFollowUpClosed     bool
-	providerCatalogOnce        sync.Once
-	providerCatalog            *providercatalog.Source
-	userGroups                 userGroupState
-	modelAvailabilityMu        sync.RWMutex
-	modelAvailabilityRefreshMu sync.Mutex
-	modelAvailabilityCache     map[publicModelAvailabilityKey]*PublicModelAvailability
-	modelAvailabilityAt        time.Time
-	systemCatalogMu            sync.RWMutex
-	systemCatalogGroup         singleflight.Group
-	systemCatalogCache         *systemModelCatalogSnapshot
-	adminSysPerfMu             sync.RWMutex
-	adminSysPerfGroup          singleflight.Group
-	adminSysPerfCache          *AdminSystemPerformance
-	adminSysPerfAt             time.Time
-	academyConfigMu            sync.RWMutex
-	academyConfigCache         *AcademyConfig
-	academyConfigCachedAt      time.Time
-	homeCarouselMu             sync.RWMutex
-	homeCarouselCache          *HomeCarouselConfig
-	homeCarouselCachedAt       time.Time
-	learningSquareMu           sync.RWMutex
-	learningSquareCache        *LearningSquareConfig
-	learningSquareCachedAt     time.Time
-	navigationMenuMu           sync.RWMutex
-	navigationMenuCache        []model.NavigationMenuItem
-	navigationMenuCachedAt     time.Time
-	adminStorageStatsMu        sync.Mutex
-	adminStorageStatsGroup     singleflight.Group
-	adminStorageStatsCache     *AdminStorageStats
-	adminStorageStatsAt        time.Time
-	adminModelHealthMu         sync.RWMutex
-	adminModelHealthRefreshMu  sync.Mutex
-	adminModelHealthCache      *AdminChannelModelHealthReport
+	cloudAgentModelRetryBase time.Duration
+	approvedMediaMu          sync.Mutex
+	approvedMediaWg          sync.WaitGroup
+	approvedMediaWaiters     map[string]context.CancelFunc
+	approvedMediaClosed      bool
+	approvalFollowUpMu       sync.Mutex
+	approvalFollowUpWg       sync.WaitGroup
+	approvalFollowUps        map[string]struct{} // 正在执行批准后收尾的审批（runID:approvalID），见 cloud_agent_approval_followup.go
+	approvalFollowUpClosed   bool
+	providerCatalogOnce      sync.Once
+	providerCatalog          *providercatalog.Source
+	userGroups               userGroupState
+	modelAvailabilityMu      sync.RWMutex
+	modelAvailabilityRefresh singleflight.Group
+	modelAvailabilityCache   map[publicModelAvailabilityKey]*PublicModelAvailability
+	modelAvailabilityAt      time.Time
+	systemCatalogMu          sync.RWMutex
+	systemCatalogGroup       singleflight.Group
+	systemCatalogCache       *systemModelCatalogSnapshot
+	adminSysPerfMu           sync.RWMutex
+	adminSysPerfGroup        singleflight.Group
+	adminSysPerfCache        *AdminSystemPerformance
+	adminSysPerfAt           time.Time
+	academyConfigMu          sync.RWMutex
+	academyConfigCache       *AcademyConfig
+	academyConfigCachedAt    time.Time
+	homeCarouselMu           sync.RWMutex
+	homeCarouselCache        *HomeCarouselConfig
+	homeCarouselCachedAt     time.Time
+	learningSquareMu         sync.RWMutex
+	learningSquareCache      *LearningSquareConfig
+	learningSquareCachedAt   time.Time
+	navigationMenuMu         sync.RWMutex
+	navigationMenuCache      []model.NavigationMenuItem
+	navigationMenuCachedAt   time.Time
+	adminStorageStatsMu      sync.Mutex
+	adminStorageStatsGroup   singleflight.Group
+	adminStorageStatsCache   *AdminStorageStats
+	adminStorageStatsAt      time.Time
+	adminModelHealthMu       sync.RWMutex
+	adminModelHealthRefresh  singleflight.Group
+	adminModelHealthCache    *AdminChannelModelHealthReport
 	// dramaTaskHook 只在测试中替换短剧调度的任务提交，生产路径始终走 CreateTask 准入。
 	dramaTailFrameHook func(userID, resourceID string, contentDurationMs int64) (string, error)
 	dramaTaskHook      func(userID string, req CreateTaskRequest, timeline *renderProject) (*model.Task, error)
@@ -253,6 +254,19 @@ func (s *Service) DataDir() string {
 		return ""
 	}
 	return strings.TrimSpace(s.dataDir)
+}
+
+func (s *Service) LockChunkMerge(ctx context.Context, uploadID string, cancel context.CancelFunc) (func(), error) {
+	if s.coordinator == nil || !s.coordinator.HasRedis() {
+		return s.AcquireChunkUploadCompleteLock(ctx, uploadID)
+	}
+	const ttl = 2 * time.Minute
+	lease, err := s.coordinator.AcquireLeaseWithWait(ctx, "chunk-upload-complete:"+uploadID, 1, ttl)
+	if err != nil {
+		return nil, err
+	}
+	stop := startSlotHeartbeat(ctx, uploadID, lease, ttl, ttl/3, cancel, nil)
+	return func() { stop(); lease.Release() }, nil
 }
 
 func (s *Service) AcquireChunkUploadCompleteLock(ctx context.Context, uploadID string) (func(), error) {

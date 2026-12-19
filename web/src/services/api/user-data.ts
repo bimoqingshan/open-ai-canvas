@@ -82,8 +82,21 @@ export function getRemoteUserDataSnapshot() {
     return http.get<RemoteUserDataSnapshot>("/user-data/snapshot", { timeout: 15_000 }).then((snapshot) => ({ ...snapshot, projects: snapshot.projects.map(normalizeRemoteCanvasProject) }));
 }
 
-export function listRemoteAssets() {
-    return http.get<{ assets: RemoteUserDataSummary[] }>("/assets");
+async function readSummaries(url:string, field:"assets"|"projects") {
+    const summaries:RemoteUserDataSummary[]=[];
+    let after: string|undefined;
+    do {
+        const page: { assets?:RemoteUserDataSummary[]; projects?:RemoteUserDataSummary[]; next?:string } = await http.get(url,{params:after?{after}:undefined});
+        const batch = page[field];
+        if (!Array.isArray(batch)) throw new Error("云端摘要响应无效");
+        summaries.push(...batch);
+        after=page.next;
+    } while(after);
+    return summaries;
+}
+
+export async function listRemoteAssets() {
+    return {assets:await readSummaries("/assets","assets")};
 }
 
 export function listRemoteAssetsPage(options: { page: number; pageSize: number; kind?: string; category?: string; folderId?: string; uncategorized?: boolean; status?: string; query?: string; signal?: AbortSignal }) {
@@ -142,8 +155,8 @@ export function deleteRemoteAssets(ids: string[]) {
     return http.post<{ ids: string[] }>("/assets/batch-delete", ids);
 }
 
-export function listRemoteCanvasProjects() {
-    return http.get<{ projects: RemoteUserDataSummary[] }>("/canvas-projects");
+export async function listRemoteCanvasProjects() {
+    return {projects:await readSummaries("/canvas-projects","projects")};
 }
 
 function normalizeRemoteCanvasProject(project: CanvasProject): CanvasProject {

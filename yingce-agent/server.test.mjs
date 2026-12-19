@@ -8,6 +8,13 @@ import test from "node:test";
 import { RunDirectories } from "./run-directories.mjs";
 import { createAgentServer, parseAllowedBridgeHosts, validateBridgeURL } from "./server.mjs";
 
+test("explicit invalid bridge lists fail closed", () => {
+  for (const invalid of ["", "backend,10.0.0.0/33", "10.0.0.0/", "*.", "https://backend", []]) {
+    assert.throws(() => parseAllowedBridgeHosts(invalid), /YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS/);
+  }
+  assert.throws(() => validateBridgeURL("http://backend:8080", parseAllowedBridgeHosts("worker")));
+});
+
 test("validateBridgeURL blocks full RFC4291 fe80::/10 link-local and Alibaba IMDS under CIDR allowlist", () => {
   const allowAllV4V6 = parseAllowedBridgeHosts(["100.64.0.0/10", "fe80::/10", "169.254.0.0/16"]);
   for (const blocked of [

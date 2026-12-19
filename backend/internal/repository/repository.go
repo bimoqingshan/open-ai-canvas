@@ -257,6 +257,12 @@ func (r *Repository) UserCoreStorageUsage(userID string) (UserStorageUsage, erro
 // (single pass per table), avoiding scans of assets, canvas_projects, agent and MCP tables.
 func (r *Repository) UserTaskStorageUsage(userID string) (UserStorageUsage, error) {
 	var usage UserStorageUsage
+	if hasTableCached(r.db, "storage_usage_totals") {
+		err := r.db.Raw(`SELECT COALESCE(SUM(CASE WHEN source='tasks' THEN rows_used ELSE 0 END),0) AS task_count,
+ COALESCE(SUM(CASE WHEN source='api_call_logs' THEN rows_used ELSE 0 END),0) AS api_call_count, COALESCE(SUM(bytes_used),0) AS task_bytes
+ FROM storage_usage_totals WHERE user_id = ? AND source IN ('tasks','task_logs','task_text_delta','results','api_call_logs')`, userID).Scan(&usage).Error
+		return usage, err
+	}
 	query := r.rewriteLengthSQL(`
 		SELECT
 			t.task_count,
@@ -278,6 +284,12 @@ func (r *Repository) UserTaskStorageUsage(userID string) (UserStorageUsage, erro
 // asset/canvas structured-data quotas in a single pass per table.
 func (r *Repository) UserStructuredStorageUsage(userID string) (UserStorageUsage, error) {
 	var usage UserStorageUsage
+	if hasTableCached(r.db, "storage_usage_totals") {
+		err := r.db.Raw(`SELECT COALESCE(SUM(CASE WHEN source='assets' THEN rows_used ELSE 0 END),0) AS asset_count,
+ COALESCE(SUM(CASE WHEN source='assets' THEN bytes_used ELSE 0 END),0) AS asset_bytes, COALESCE(SUM(CASE WHEN source='canvas_projects' THEN rows_used ELSE 0 END),0) AS canvas_count, COALESCE(SUM(CASE WHEN source='canvas_projects' THEN bytes_used ELSE 0 END),0) AS canvas_bytes
+ FROM storage_usage_totals WHERE user_id = ? AND source IN ('assets','canvas_projects')`, userID).Scan(&usage).Error
+		return usage, err
+	}
 	query := r.rewriteLengthSQL(`
 		SELECT
 			a.asset_count,
@@ -302,19 +314,19 @@ func (r *Repository) Save(value any) error {
 	return r.db.Save(value).Error
 }
 
-func (r *Repository) AllTasks() ([]model.Task, error) {
+func (r *Repository) LegacyTasksAfter(after string) ([]model.Task, error) {
 	var tasks []model.Task
-	return tasks, r.db.Find(&tasks).Error
+	return tasks, r.db.Where("id > ?", after).Order("id").Limit(64).Find(&tasks).Error
 }
 
-func (r *Repository) AllAssets() ([]model.Asset, error) {
+func (r *Repository) LegacyAssetsAfter(after string) ([]model.Asset, error) {
 	var assets []model.Asset
-	return assets, r.db.Find(&assets).Error
+	return assets, r.db.Where("id > ?", after).Order("id").Limit(64).Find(&assets).Error
 }
 
-func (r *Repository) AllCanvasProjects() ([]model.CanvasProject, error) {
+func (r *Repository) LegacyCanvasProjectsAfter(after string) ([]model.CanvasProject, error) {
 	var projects []model.CanvasProject
-	return projects, r.db.Find(&projects).Error
+	return projects, r.db.Where("id > ?", after).Order("id").Limit(64).Find(&projects).Error
 }
 
 func (r *Repository) CleanupDuplicateTaskPayloads() error {

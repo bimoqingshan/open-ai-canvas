@@ -33,7 +33,7 @@ func RegisterModelCatalogRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/model-catalog", func(c *gin.Context) {
 		expectedUser := c.GetHeader("X-Canvas-Expected-User")
 		if sessionCookie(c) == "" && (expectedUser == "" || expectedUser == "guest") {
-			catalog, err := svc.ModelCatalogForGuest()
+			catalog, err := svc.ModelCatalogForGuestContext(c.Request.Context())
 			if err != nil {
 				failService(c, err)
 				return
@@ -46,7 +46,7 @@ func RegisterModelCatalogRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		catalog, err := svc.ModelCatalogForUser(user, nil)
+		catalog, err := svc.ModelCatalogForUserContext(c.Request.Context(), user, nil)
 		if err != nil {
 			failService(c, err)
 			return
@@ -66,7 +66,7 @@ func RegisterModelCatalogRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, errors.New("模型能力请求格式错误"))
 			return
 		}
-		catalog, err := svc.ModelCatalogForUser(user, &intent)
+		catalog, err := svc.ModelCatalogForUserContext(c.Request.Context(), user, &intent)
 		if err != nil {
 			failService(c, err)
 			return

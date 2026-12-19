@@ -68,6 +68,22 @@ func (s *Service) UserDataSnapshot(userID string) (UserDataSnapshot, error) {
 	return UserDataSnapshot{Assets: assets, Projects: projects}, nil
 }
 
+const snapshotByteLimit = 256 << 20
+
+type snapshotWriter struct {
+	out       io.Writer
+	remaining int
+}
+
+func (w *snapshotWriter) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		return 0, kernel.NewAppError(http.StatusRequestEntityTooLarge, "快照超过 256 MiB，请分页读取")
+	}
+	n, err := w.out.Write(p)
+	w.remaining -= n
+	return n, err
+}
+
 // StreamUserDataSnapshot 以分批读取方式流式写出用户全部素材与画布 JSON，
 // 避免一次把数百 MB payload_json 全部装入切片后再整体序列化造成双倍堆内存峰值。
 func (s *Service) StreamUserDataSnapshot(ctx context.Context, w io.Writer, userID string) error {
@@ -75,6 +91,14 @@ func (s *Service) StreamUserDataSnapshot(ctx context.Context, w io.Writer, userI
 		ctx = context.Background()
 	}
 	repo := s.repo.WithContext(ctx)
+	usage, err := repo.UserStructuredStorageUsage(userID)
+	if err != nil {
+		return err
+	}
+	if usage.CanvasBytes+usage.AssetBytes > snapshotByteLimit {
+		return kernel.NewAppError(http.StatusRequestEntityTooLarge, "快照超过 256 MiB，请分页读取")
+	}
+	w = &snapshotWriter{w, snapshotByteLimit}
 	if _, err := io.WriteString(w, `{"code":0,"data":{"assets":[`); err != nil {
 		return err
 	}
@@ -124,12 +148,12 @@ func (s *Service) StreamUserDataSnapshot(ctx context.Context, w io.Writer, userI
 	}); err != nil {
 		return err
 	}
-	_, err := io.WriteString(w, `]},"msg":"ok"}`)
+	_, err = io.WriteString(w, `]},"msg":"ok"}`)
 	return err
 }
 
-func (s *Service) UserAssetSummaries(userID string) ([]UserDataSummary, error) {
-	assets, err := s.repo.AssetSummaries(userID)
+func (s *Service) UserAssetSummaries(userID, after string, limit int) ([]UserDataSummary, error) {
+	assets, err := s.repo.AssetSummaries(userID, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -288,8 +312,8 @@ func (s *Service) UserCanvasProjects(userID string) ([]json.RawMessage, error) {
 	return result, nil
 }
 
-func (s *Service) UserCanvasProjectSummaries(userID string) ([]UserDataSummary, error) {
-	projects, err := s.repo.CanvasProjectSummaries(userID)
+func (s *Service) UserCanvasProjectSummaries(userID, after string, limit int) ([]UserDataSummary, error) {
+	projects, err := s.repo.CanvasProjectSummaries(userID, after, limit)
 	if err != nil {
 		return nil, err
 	}

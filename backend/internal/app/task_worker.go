@@ -145,11 +145,13 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	ctx, cancel := context.WithTimeout(context.Background(), taskExecutionTimeout(task, policy.Task))
 	defer cancel()
 	leaseDone := make(chan struct{})
+	leaseExited := make(chan struct{})
 	leaseLost := make(chan error, 1)
 	taskID, leaseOwner := task.ID, task.LeaseOwner
 	leaseTTL := 45 * time.Second
 	graceWindow := 35 * time.Second
 	go func() {
+		defer close(leaseExited)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		lastRenewedAt := time.Now()
@@ -188,7 +190,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 			}
 		}
 	}()
-	defer close(leaseDone)
+	defer func() { cancel(); close(leaseDone); <-leaseExited }()
 	// 回查已提交的上游任务（分离式回查每 15 秒领取一次）不再重复记“开始处理”，避免淹没任务日志。
 	if task.ProviderRequestID == "" || task.PollStage != "poll" {
 		_ = s.log(task.UserID, task.ID, "info", "后端任务开始处理", "")

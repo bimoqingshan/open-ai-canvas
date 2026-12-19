@@ -534,6 +534,26 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
             async () => {
             let latestDurable: ReturnType<typeof parseCanvasStorageDocument> | undefined;
             let generationCommittedProject: CanvasProject | undefined;
+            const publishCommitted = (finalDocument: ReturnType<typeof parseCanvasStorageDocument>) => {
+                const persistedProject = rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, finalDocument, memoryProject, baseRevision) ?? generationCommittedProject;
+                if (!persistedProject) throw new Error("画布项目不存在，无法确认生成副作用");
+                if (getActiveUserScope() === scope) {
+                    const publish = () => {
+                        useCanvasStore.setState((state) => ({
+                            projects: state.projects.map((project) => (project.id === input.projectId ? persistedProject : project)),
+                        }));
+                    };
+                    const durableProject = finalDocument.state.projects.find((project) => project.id === input.projectId);
+                    // 只有已落盘的快照才能跳过普通保存。rebase 带回的编辑仍是脏数据，
+                    // 否则 store 已接受编辑、后续 updateProject 判定无变化，刷新就会丢失。
+                    if (sameCanvasContent(durableProject, persistedProject) && JSON.stringify(durableProject?.viewport) === JSON.stringify(persistedProject.viewport)) {
+                        withCanvasStorePersistenceSuppressed(publish);
+                    } else {
+                        publish();
+                    }
+                }
+                return persistedProject;
+            };
             let reconcileLiveOnFailure = false;
             try {
                 throwIfAborted(input.signal);
@@ -588,31 +608,12 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
                 const finalDocument = parseCanvasStorageDocument(await storage.getItem(CANVAS_STORE_KEY), rebased.document.state.projects);
                 latestDurable = finalDocument;
                 recordCanvasStorageDocument(scope, finalDocument);
-                const persistedProject = rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, finalDocument, memoryProject, baseRevision) ?? generationCommittedProject;
-                if (!persistedProject) throw new Error("画布项目不存在，无法确认生成副作用");
-                if (getActiveUserScope() === scope) {
-                    const publish = () => {
-                        useCanvasStore.setState((state) => ({
-                            projects: state.projects.map((project) => (project.id === input.projectId ? persistedProject : project)),
-                        }));
-                    };
-                    const durableProject = finalDocument.state.projects.find((project) => project.id === input.projectId);
-                    // 只有已落盘的快照才能跳过普通保存。rebase 带回的编辑仍是脏数据，
-                    // 否则 store 已接受编辑、后续 updateProject 判定无变化，刷新就会丢失。
-                    if (sameCanvasContent(durableProject, persistedProject) && JSON.stringify(durableProject?.viewport) === JSON.stringify(persistedProject.viewport)) {
-                        withCanvasStorePersistenceSuppressed(publish);
-                    } else {
-                        publish();
-                    }
-                }
-                return persistedProject;
+                return publishCommitted(finalDocument);
             } catch (error) {
-                if (generationCommittedProject) {
-                    if (latestDurable) {
-                        recordCanvasStorageDocument(scope, latestDurable);
-                        return rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, latestDurable, memoryProject, baseRevision) ?? generationCommittedProject;
-                    }
-                    return generationCommittedProject;
+                if (generationCommittedProject && latestDurable) {
+                    console.warn("生成结果已写入，后续画布持久化失败", error);
+                    recordCanvasStorageDocument(scope, latestDurable);
+                    return publishCommitted(latestDurable);
                 }
                 if (latestDurable) {
                     recordCanvasStorageDocument(scope, latestDurable);

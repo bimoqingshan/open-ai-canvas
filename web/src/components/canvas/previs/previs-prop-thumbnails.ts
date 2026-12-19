@@ -8,7 +8,7 @@ import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial, previ
  * 道具库缩略图：首次打开添加弹窗时用一个临时 WebGL 上下文把全部道具渲染成 PNG，
  * 结果在会话内缓存，渲染完立即释放上下文，不长期多占一个 GPU 上下文。
  */
-let thumbnails: Map<string, string> | null = null;
+let consumers=0;
 let pending: Promise<Map<string, string>> | null = null;
 
 const THUMBNAIL_BATCH_SIZE = 2;
@@ -63,16 +63,17 @@ async function renderThumbnails(): Promise<Map<string, string>> {
 }
 
 export function usePrevisPropThumbnails(enabled: boolean) {
-    const [value, setValue] = useState<Map<string, string> | null>(thumbnails);
+    const [value, setValue] = useState<Map<string, string> | null>(null);
     useEffect(() => {
-        if (!enabled || thumbnails) return;
+        if(!enabled){setValue(null);return;}
+ consumers++;
         let alive = true;
         pending ??= new Promise((resolve, reject) => {
             // 让弹窗先完成首帧，再分片异步渲染。
             window.setTimeout(() => {
                 renderThumbnails().then(
                     (map) => {
-                        thumbnails = map;
+
                         resolve(map);
                     },
                     (error) => {
@@ -88,6 +89,7 @@ export function usePrevisPropThumbnails(enabled: boolean) {
         );
         return () => {
             alive = false;
+ if(--consumers===0)pending=null;
         };
     }, [enabled]);
     return value;

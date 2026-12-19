@@ -129,9 +129,25 @@ test("disconnect clears peers and reconnect invalidates the document; policy den
     f.advance(500);
     expect(f.sockets).toHaveLength(2);
     f.welcome("reconnected");
+    f.advance(1200);
     expect(f.events.filter((event) => event === "invalidate")).toHaveLength(2);
     f.sockets[1].onclose?.({ code: 1008 });
     f.advance(60000);
+    expect(f.sockets).toHaveLength(2);
+    f.client.close();
+});
+
+test("idle peers survive heartbeats and a stuck closing socket reconnects", () => {
+    const f = fixture();
+    f.welcome();
+    f.sockets[0].receive({ type: "peer", peer: { id: "remote", number: 2, cursor: null, drag: null, updatedAt: 0 } });
+    for (let i = 0; i < 5; i++) {
+        f.sockets[0].receive({ type: "heartbeat" });
+        f.advance(15000);
+    }
+    expect(f.state.peers).toHaveLength(2);
+    f.sockets[0].readyState = 2;
+    f.advance(16000);
     expect(f.sockets).toHaveLength(2);
     f.client.close();
 });

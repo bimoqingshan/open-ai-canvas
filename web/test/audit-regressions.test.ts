@@ -20,10 +20,12 @@ import { bootstrapAppearance } from "@/services/appearance-bootstrap";
 import { DEFAULT_PUBLIC_APPEARANCE, useAppearanceStore } from "@/stores/use-appearance-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
+const originalScope = captureUserSession().userId;
 const originalFetch = globalThis.fetch;
 const originalAdapter = apiClient.defaults.adapter;
 
 afterEach(() => {
+    setActiveUserScope(originalScope);
     globalThis.fetch = originalFetch;
     apiClient.defaults.adapter = originalAdapter;
 });

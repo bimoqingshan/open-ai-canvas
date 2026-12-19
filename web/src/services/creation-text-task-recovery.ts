@@ -17,11 +17,9 @@ export type CreationTextTaskRecovery = {
 };
 
 // 页面重载后只依赖后端任务终态恢复消息，不复用已经中断的浏览器请求。
-export function recoverCreationTextTask(message: RecoverableCreationTextMessage, tasks: GenerationTask[]): CreationTextTaskRecovery | null {
+export function recoverCreationTextTask(message: RecoverableCreationTextMessage, matches: GenerationTask[]): CreationTextTaskRecovery | null {
     if (message.mode !== "text" || (message.status !== "streaming" && message.status !== "pending")) return null;
 
-    const taskIds = new Set(message.taskIds || []);
-    const matches = tasks.filter((task) => taskIds.has(task.id));
     if (!matches.length || matches.some((task) => task.status === "queued" || task.status === "running")) return null;
 
     const nextTaskIds = Array.from(new Set([...(message.taskIds || []), ...matches.map((task) => task.id)]));

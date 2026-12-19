@@ -45,8 +45,8 @@ services:
         if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
           set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
         fi
-        exec "$$@"
-    mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-768m}
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+    mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-1536m}
     pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
     logging:
       driver: json-file
@@ -92,13 +92,12 @@ services:
         condition: service_healthy
 
   yingce-agent:
-    init: true
     # 让旧更新器也能完成本次升级；新版更新器在后续更新中会固定为镜像 digest。
     image: ${CANVAS_YINGCE_AGENT_IMAGE:-ghcr.io/ddcat-ai/open-ai-canvas-yingce-agent:${CANVAS_IMAGE_TAG:?请先配置 CANVAS_IMAGE_TAG}}
     environment:
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先运行一键部署脚本生成更新令牌}}
-      MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-8}
-      YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-8}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置独立的 Agent 令牌}
+      MAX_CONCURRENT_SESSIONS: ${YINGCE_AGENT_MAX_SESSIONS:-5}
+      YINGCE_AGENT_SESSION_CAP: ${YINGCE_AGENT_SESSION_CAP:-5}
       NODE_MAX_OLD_SPACE_SIZE: ${YINGCE_AGENT_NODE_MEMORY_MB:-512}
       YINGCE_AGENT_MAX_QUEUE: ${YINGCE_AGENT_MAX_QUEUE:-64}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
@@ -173,7 +172,7 @@ services:
       CANVAS_UPDATER_SOCKET: /run/open-ai-canvas-updater/updater.sock
       CANVAS_UPDATER_TOKEN: ${CANVAS_UPDATER_TOKEN:-}
       YINGCE_AGENT_URL: http://yingce-agent:8081
-      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:-${CANVAS_UPDATER_TOKEN:?请先运行一键部署脚本生成更新令牌}}
+      YINGCE_AGENT_TOKEN: ${YINGCE_AGENT_TOKEN:?请配置独立的 Agent 令牌}
       YINGCE_AGENT_BRIDGE_HOST: ${YINGCE_AGENT_BRIDGE_HOST:-auto}
       YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS: ${YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS:-60}
       YINGCE_AGENT_MAX_RUN_SECONDS: ${YINGCE_AGENT_MAX_RUN_SECONDS:-4200}

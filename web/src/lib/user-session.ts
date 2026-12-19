@@ -1,3 +1,4 @@
+import { resetGenerationCompletionTracker } from "@/services/generation-completion-tracker";
 import { invalidateAuthSessionCache, type AuthSessionPayload } from "@/services/api/auth";
 export { refreshFeatureAvailability } from "@/lib/feature-availability";
 import { projectImageParameters, imageParametersForSpec } from "./image-parameters";
@@ -72,23 +73,7 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             if (!isCurrent()) return false;
             resetRemoteUserDataSyncState();
             clearCreationConversationSnapshot();
-            closeAllCanvasRealtimeClients();
-            canvasAudioPlayback.resetAll();
-            clearWaveformMemoryCache();
-            clearSyncRecoveryCopies();
-            clearCanvasNodesClipboard();
-            evictCanvasStoreScopeCaches();
-            evictAssetStoreScopeCaches();
-            clearResourceAccessCache();
-            clearResourceBlobCache();
-            clearAllUploadPreviews();
-            clearCanvasColorGradeCache();
-            clearCanvasImageLoaderCaches();
-            clearAudioSampleRateProbeCache();
-            clearVideoAudioProbeCache();
-            clearCanvasVideoHydrationCache();
-            clearCanvasResourcePreviewCache();
-            clearProjectAssetSyncRuntimeCaches();
+            clearSessionCaches();
             setActiveUserScope(userId, expectedSession);
             return true;
         });
@@ -106,14 +91,8 @@ function resetModelCatalog() {
     useModelCatalogStore.setState({ status: "idle" });
 }
 
-export function suspendUserSession() {
-    sessionGeneration += 1;
-    invalidateAuthSessionCache();
-    resetModelCatalog();
-    useUserStore.getState().setHydrated(false);
-    appQueryClient.clear();
-    resetRemoteUserDataSync();
-    clearCreationConversationSnapshot();
+function clearSessionCaches() {
+    resetGenerationCompletionTracker();
     closeAllCanvasRealtimeClients();
     canvasAudioPlayback.resetAll();
     clearWaveformMemoryCache();
@@ -127,9 +106,21 @@ export function suspendUserSession() {
     clearCanvasColorGradeCache();
     clearCanvasImageLoaderCaches();
     clearAudioSampleRateProbeCache();
+    clearVideoAudioProbeCache();
     clearCanvasVideoHydrationCache();
     clearCanvasResourcePreviewCache();
     clearProjectAssetSyncRuntimeCaches();
+}
+
+export function suspendUserSession() {
+    sessionGeneration += 1;
+    invalidateAuthSessionCache();
+    resetModelCatalog();
+    useUserStore.getState().setHydrated(false);
+    appQueryClient.clear();
+    resetRemoteUserDataSync();
+    clearCreationConversationSnapshot();
+    clearSessionCaches();
     clearEcommerceSessionCachesSync();
     withCanvasStorePersistenceSuppressed(() =>
         withAssetStorePersistenceSuppressed(() =>

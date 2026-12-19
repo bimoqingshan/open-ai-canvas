@@ -3825,6 +3825,8 @@ html:not(.dark) .creation-custom-value {
 }
 
 .creation-home .creation-thread-message {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 180px;
     scroll-margin-top: 92px;
 }
 

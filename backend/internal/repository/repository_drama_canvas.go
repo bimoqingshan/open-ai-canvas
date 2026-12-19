@@ -235,7 +235,7 @@ func (r *Repository) dramaResourceReferences(userID string, resourceIDs []string
 	}
 	var segments []model.DramaSegment
 	if err := r.db.Select("id", "segment_index", "video_resource_id", "tail_frame_resource_id", "reference_images_json").
-		Where("project_id IN (?) AND (video_resource_id IN ? OR tail_frame_resource_id IN ? OR (reference_images_json IS NOT NULL AND reference_images_json <> ''))", projects, resourceIDs, resourceIDs).Find(&segments).Error; err != nil {
+		Where("project_id IN (?) AND (video_resource_id IN ? OR tail_frame_resource_id IN ? OR (reference_images_json IS NOT NULL AND reference_images_json <> '' AND reference_images_json <> '[]' AND reference_images_json <> 'null'))", projects, resourceIDs, resourceIDs).Find(&segments).Error; err != nil {
 		return nil, err
 	}
 	wanted := make(map[string]struct{}, len(resourceIDs))

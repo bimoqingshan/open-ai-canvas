@@ -112,14 +112,14 @@ const materialCache = new Map<string, MeshStandardMaterial>();
 
 /**
  * 共享材质。accent 按颜色区分缓存；instanced=true 时 accent 为白色底，由 instanceColor 着色。
- * 材质随会话常驻（种类有限），不随单个对象卸载释放。
+ * 固定材质与用户颜色共用有界缓存。
  */
 export function previsPropMaterial(key: PrevisPropMaterialKey, accentColor?: string, selected = false): Material {
     const color = key === "accent" ? accentColor || PALETTE.accent.color : PALETTE[key].color;
     const cacheKey = `${key}:${color}:${selected ? 1 : 0}`;
     const cached = materialCache.get(cacheKey);
-    if (cached) return cached;
-    const spec = PALETTE[key];
+    if(cached){ materialCache.delete(cacheKey); materialCache.set(cacheKey,cached); return cached; }
+ const spec = PALETTE[key];
     const material = new MeshStandardMaterial({
         color: new Color(color),
         roughness: spec.roughness ?? 0.85,
@@ -130,7 +130,12 @@ export function previsPropMaterial(key: PrevisPropMaterialKey, accentColor?: str
         opacity: spec.opacity ?? 1,
         side: spec.doubleSide ? DoubleSide : undefined,
     });
-    materialCache.set(cacheKey, material);
+    if(materialCache.size>=256){
+ const oldest=materialCache.entries().next().value!;
+ materialCache.delete(oldest[0]);
+ oldest[1].dispose();
+ }
+ materialCache.set(cacheKey, material);
     return material;
 }
 

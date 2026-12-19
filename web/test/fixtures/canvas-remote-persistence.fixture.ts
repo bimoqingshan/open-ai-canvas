@@ -44,9 +44,12 @@ try {
     // 不经过 importProject 的默认值，让测试覆盖真实同步 replaceProjects 入口。
     useCanvasStore.getState().replaceProjects([project]);
     await flushCanvasStorePersistence();
+    const { loadDocument } = await import("../../src/lib/partitioned-document");
+    const { rawDocumentStorage } = await import("../../src/lib/localforage-storage");
     const key = scopedStorageKey(CANVAS_STORE_KEY);
     assert.ok(saved.has(key), "必须实际写入存储驱动");
-    assert.deepEqual(parseCanvasStorageDocument(saved.get(key) as string).state.projects[0].chatSessions, []);
+    const loadedRaw = await loadDocument(rawDocumentStorage("remote-persistence-fixture"), CANVAS_STORE_KEY, saved.get(key) as string);
+    assert.deepEqual(parseCanvasStorageDocument(loadedRaw).state.projects[0].chatSessions, []);
     useCanvasStore.getState().renameProject(raw.id, "保存后重开");
     await flushCanvasStorePersistence();
     withCanvasStorePersistenceSuppressed(() => useCanvasStore.setState({ projects: [] }));

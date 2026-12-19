@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/errgroup"
 	"log/slog"
 	"slices"
 	"strings"
@@ -45,7 +47,18 @@ func dramaWakeChannel() chan struct{} {
 	return dramaWake.ch
 }
 
+const dramaWakeTopic = "yingce:drama:wake"
+
 func (s *Service) wakeDramaScheduler() {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeCoordinationTimeout)
+		defer cancel()
+		if err := s.coordinator.Redis().Publish(ctx, dramaWakeTopic, "wake").Err(); err != nil {
+			slog.Warn("drama wake failed", "error", err)
+		} else {
+			return
+		}
+	}
 	select {
 	case dramaWakeChannel() <- struct{}{}:
 	default:
@@ -72,6 +85,12 @@ func (s *Service) startDramaScheduler() {
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(dramaTickInterval)
 		defer ticker.Stop()
+		var wake <-chan *redis.Message
+		if s.coordinator != nil && s.coordinator.HasRedis() {
+			sub := s.coordinator.Redis().Subscribe(ctx, dramaWakeTopic)
+			defer sub.Close()
+			wake = sub.Channel(redis.WithChannelSize(1))
+		}
 		for {
 			s.tickDramaProductions(ctx)
 			select {
@@ -79,6 +98,10 @@ func (s *Service) startDramaScheduler() {
 				return
 			case <-ticker.C:
 			case <-dramaWakeChannel():
+			case _, ok := <-wake:
+				if !ok {
+					wake = nil
+				}
 			}
 		}
 	})
@@ -94,50 +117,63 @@ func (s *Service) tickDramaProductions(ctx context.Context) {
 		slog.Warn("drama scheduler load failed", "error", err)
 		return
 	}
+	var workers errgroup.Group
+	workers.SetLimit(4)
 	for i := range productions {
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		projectID := productions[i].ProjectID
-		lease, acquired, err := s.coordinator.AcquireLease(ctx, "drama:"+projectID, 1, dramaLeaseTTL)
-		if err != nil || !acquired {
-			continue
-		}
-		const dramaTickMaxDuration = 10 * time.Minute
-		tickCtx, cancelTick := context.WithTimeout(ctx, dramaTickMaxDuration)
-		stopRenew := make(chan struct{})
-		renewDone := make(chan struct{})
-		go func() {
-			defer close(renewDone)
-			ticker := time.NewTicker(dramaLeaseTTL / 3)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopRenew:
+		workers.Go(func() error {
+			s.tickLeasedDrama(ctx, &productions[i])
+			return nil
+		})
+	}
+	_ = workers.Wait()
+}
+
+func (s *Service) tickLeasedDrama(ctx context.Context, production *model.DramaProduction) {
+	if ctx.Err() != nil {
+		return
+	}
+	projectID := production.ProjectID
+	lease, acquired, err := s.coordinator.AcquireLease(ctx, "drama:"+projectID, 1, dramaLeaseTTL)
+	if err != nil || !acquired {
+		return
+	}
+	const dramaTickMaxDuration = 10 * time.Minute
+	tickCtx, cancelTick := context.WithTimeout(ctx, dramaTickMaxDuration)
+	stopRenew := make(chan struct{})
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		ticker := time.NewTicker(dramaLeaseTTL / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopRenew:
+				return
+			case <-tickCtx.Done():
+				return
+			case <-ticker.C:
+				renewCtx, cancelRenew := context.WithTimeout(tickCtx, 5*time.Second)
+				renewErr := lease.Renew(renewCtx)
+				cancelRenew()
+				if renewErr != nil && strings.Contains(renewErr.Error(), "已失效") {
+					cancelTick()
 					return
-				case <-tickCtx.Done():
-					return
-				case <-ticker.C:
-					renewCtx, cancelRenew := context.WithTimeout(tickCtx, 5*time.Second)
-					renewErr := lease.Renew(renewCtx)
-					cancelRenew()
-					if renewErr != nil && strings.Contains(renewErr.Error(), "已失效") {
-						cancelTick()
-						return
-					}
 				}
 			}
-		}()
-		if err := s.tickDramaWithContext(tickCtx, &productions[i]); err != nil {
-			slog.Warn("drama tick failed", "project", projectID, "error", err)
-			// 出错时推进 updated_at，让坏数据或缺失项目排到队尾，防止占满调度上限饿死其他项目。
-			_ = s.repo.TouchDramaProduction(projectID)
 		}
-		close(stopRenew)
-		<-renewDone
-		cancelTick()
-		lease.Release()
+	}()
+	if err := s.tickDramaWithContext(tickCtx, production); err != nil {
+		slog.Warn("drama tick failed", "project", projectID, "error", err)
+		// 出错时推进 updated_at，让坏数据或缺失项目排到队尾，防止占满调度上限饿死其他项目。
+		_ = s.repo.TouchDramaProduction(projectID)
 	}
+	close(stopRenew)
+	<-renewDone
+	cancelTick()
+	lease.Release()
 }
 
 // dramaRun 是一次 tick 内的工作集，避免同一 tick 反复读库。
@@ -768,6 +804,10 @@ func (r *dramaRun) plan() error {
 			}
 		}
 	}
+	segmentsByEpisode, err := r.s.repo.DramaSegmentsByProject(r.project.ID)
+	if err != nil {
+		return err
+	}
 	allDone := p.PlanDone && len(episodes) > 0
 	for i := range episodes {
 		episode := &episodes[i]
@@ -788,7 +828,7 @@ func (r *dramaRun) plan() error {
 			episode.Stage = model.DramaEpisodeScript
 			inFlight++
 		}
-		if err := r.advanceEpisode(episode, loadedStage); err != nil {
+		if err := r.advanceEpisode(episode, loadedStage, segmentsByEpisode[episode.ID]); err != nil {
 			return err
 		}
 	}
@@ -859,12 +899,9 @@ func (r *dramaRun) needsReview(e *model.DramaEpisode) bool {
 }
 
 // advanceEpisode 推进单集：剧本 → 段提示词 → 审阅 → 段视频 → 成片。
-func (r *dramaRun) advanceEpisode(e *model.DramaEpisode, loadedStage string) error {
+func (r *dramaRun) advanceEpisode(e *model.DramaEpisode, loadedStage string, segments []model.DramaSegment) error {
+	var err error
 	label := fmt.Sprintf("第 %d 集", e.Number)
-	segments, err := r.s.repo.DramaSegments(e.ID)
-	if err != nil {
-		return err
-	}
 	// 从画布采用的视频可能只写入了视频（Agent 在事务内采用不做存储 IO），尾帧在后台补抽，不阻塞调度循环；
 	// 补抽结果按段版本写回，完成后唤醒调度，下一段在下一轮拿到首帧。
 	started := false

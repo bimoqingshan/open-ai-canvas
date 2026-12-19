@@ -97,6 +97,7 @@ func putAliyunOSSObject(ctx context.Context, setting Settings, objectKey string,
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit(setting)))
 		return "", newHTTPStatusError(setting.Provider, resp, detail)
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return strings.Trim(resp.Header.Get("ETag"), `"`), nil
 }
 

@@ -1192,6 +1192,10 @@ func (r *Repository) DeleteAssetAndResources(userID string, assetID string, reso
 }
 
 func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, resourceIDs []string, deletionJobs []model.ResourceDeletionJob, deleteReferencedResources bool) error {
+	return r.DeleteAssetsAndResourcesBefore(userID, assetIDs, resourceIDs, deletionJobs, deleteReferencedResources, nil)
+}
+
+func (r *Repository) DeleteAssetsAndResourcesBefore(userID string, assetIDs []string, resourceIDs []string, deletionJobs []model.ResourceDeletionJob, deleteReferencedResources bool, cutoff *time.Time) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if r.Dialect() == "postgres" && strings.TrimSpace(userID) != "" {
 			if err := lockUploadStorage(tx, userID); err != nil {
@@ -1207,6 +1211,9 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 		}
 		var ownedAssets []model.Asset
 		query := tx.Where("user_id = ? AND id IN ?", userID, assetIDs).Order("id")
+		if cutoff != nil {
+			query = query.Where("status = ? AND updated_at <= ?", model.AssetVersionStatusArchived, *cutoff)
+		}
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 		}

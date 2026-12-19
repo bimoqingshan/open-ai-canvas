@@ -433,20 +433,20 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	day, err := s.reserveGeneratedResourceQuota(task.UserID, info.Size())
+	quotaID, err := s.reserveGeneratedResourceQuota(task.UserID, info.Size())
 	if err != nil {
 		return nil, nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			s.releaseUserUploadQuota(task.UserID, day, info.Size())
+			s.releaseUserUploadQuota(task.UserID, quotaID)
 		}
 	}()
 	writeObject := s.taskMediaObjectWriter(ctx, task, path, &fallbackCause)
 	stored := false
 	if existing == nil {
-		resource, stored, err = s.storeResourceWithWriter(task.UserID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, info.Size(), width, height, durationMs, file, mediaUploadKey(task.ID, index), false, writeObject)
+		resource, stored, err = s.storeResourceWithWriter(task.UserID, kind, "generated."+extensionFromMimeType(mimeType), mimeType, info.Size(), width, height, durationMs, file, mediaUploadKey(task.ID, index), false, writeObject, quotaID)
 	} else {
 		// Reuse the same object key after a failed upload; no orphan per retry.
 		resource = existing
@@ -462,7 +462,7 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 		resource.ETag, err = writeObject(resource, "generated."+extensionFromMimeType(mimeType), file)
 		if err == nil {
 			resource.Status, resource.Error, resource.UpdatedAt = model.ResourceStatusReady, "", time.Now()
-			err = s.saveResourceWithinStorageLimit(resource, "")
+			err = s.saveResourceWithinStorageLimit(resource, quotaID)
 			if err != nil {
 				cleanupErr := s.deleteStoredResourceObject(task.UserID, resource)
 				resource.Status, resource.Error, resource.UpdatedAt = model.ResourceStatusFailed, err.Error(), time.Now()
@@ -487,7 +487,7 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 	if existing == nil && !stored {
 		return resource, fallbackCause, nil
 	}
-	s.commitUserUploadQuota(task.UserID, info.Size())
+
 	committed = true
 	if existing != nil {
 		s.recordActivity(task.UserID, "resource", 1)

@@ -65,17 +65,13 @@ func (s *Service) uploadResource(userID string, header *multipart.FileHeader, ki
 	if existing != nil {
 		return s.retryStoredResource(userID, existing, kind, mimeType, header.Size, file)
 	}
-	day, err := s.reserveUserUploadQuota(userID, header.Size)
+	quotaID, err := s.reserveUserUploadQuota(userID, header.Size)
 	if err != nil {
 		return nil, err
 	}
-	resource, stored, err := s.storeResource(userID, kind, header.Filename, mimeType, header.Size, width, height, durationMs, file, uploadKey, forceLocal)
-	if err != nil {
-		s.releaseUserUploadQuota(userID, day, header.Size)
-	} else if stored {
-		s.commitUserUploadQuota(userID, header.Size)
-	} else {
-		s.releaseUserUploadQuota(userID, day, header.Size)
+	resource, stored, err := s.storeResource(userID, kind, header.Filename, mimeType, header.Size, width, height, durationMs, file, uploadKey, forceLocal, quotaID)
+	if err != nil || !stored {
+		s.releaseUserUploadQuota(userID, quotaID)
 	}
 	return resource, err
 }
@@ -165,17 +161,13 @@ func (s *Service) uploadResourceFileWithPurposeContext(ctx context.Context, user
 		resource, _, err := s.storeResourceContext(ctx, userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, reservationID)
 		return resource, err
 	}
-	day, err := s.reserveChunkedUploadQuota(userID, size)
+	quotaID, err := s.reserveChunkedUploadQuota(userID, size)
 	if err != nil {
 		return nil, err
 	}
-	resource, stored, err := s.storeResourceContext(ctx, userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false)
-	if err != nil {
-		s.releaseUserUploadQuota(userID, day, size)
-	} else if stored {
-		s.commitUserUploadQuota(userID, size)
-	} else {
-		s.releaseUserUploadQuota(userID, day, size)
+	resource, stored, err := s.storeResourceContext(ctx, userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, quotaID)
+	if err != nil || !stored {
+		s.releaseUserUploadQuota(userID, quotaID)
 	}
 	return resource, err
 }
@@ -283,17 +275,13 @@ func (s *Service) storeFetchedResourceFile(userID string, existing *model.Resour
 	if existing != nil {
 		return s.retryStoredResource(userID, existing, kind, mimeType, size, file)
 	}
-	day, err := s.reserveUserUploadQuota(userID, size)
+	quotaID, err := s.reserveUserUploadQuota(userID, size)
 	if err != nil {
 		return nil, err
 	}
-	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false)
-	if err != nil {
-		s.releaseUserUploadQuota(userID, day, size)
-	} else if stored {
-		s.commitUserUploadQuota(userID, size)
-	} else {
-		s.releaseUserUploadQuota(userID, day, size)
+	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, quotaID)
+	if err != nil || !stored {
+		s.releaseUserUploadQuota(userID, quotaID)
 	}
 	return resource, err
 }
@@ -316,17 +304,13 @@ func (s *Service) storeFetchedResource(userID string, existing *model.Resource, 
 	if existing != nil {
 		return s.retryStoredResource(userID, existing, kind, mimeType, size, bytes.NewReader(data))
 	}
-	day, err := s.reserveUserUploadQuota(userID, size)
+	quotaID, err := s.reserveUserUploadQuota(userID, size)
 	if err != nil {
 		return nil, err
 	}
-	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, bytes.NewReader(data), uploadKey, false)
-	if err != nil {
-		s.releaseUserUploadQuota(userID, day, size)
-	} else if stored {
-		s.commitUserUploadQuota(userID, size)
-	} else {
-		s.releaseUserUploadQuota(userID, day, size)
+	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, bytes.NewReader(data), uploadKey, false, quotaID)
+	if err != nil || !stored {
+		s.releaseUserUploadQuota(userID, quotaID)
 	}
 	return resource, err
 }

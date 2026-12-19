@@ -166,7 +166,7 @@ export function useCanvasGenerationExecutor({
                             if (!isGenerationCanceled(error)) message.error(generationErrorMessage(error));
                         } finally {
                             finishGenerationRequest(nodeId, controller);
-                            setRunningNodeId(null);
+                            setRunningNodeId(current => current === nodeId ? null : current);
                         }
                         return;
                     }
@@ -179,6 +179,7 @@ export function useCanvasGenerationExecutor({
                     const preparationController = startGenerationRequest(nodeId, nodeId, nodeId, options?.controller);
                     setRunningNodeId(nodeId);
 
+                    try {
                     const resetUnsubmittedNode = (status: CanvasNodeMetadata["status"] = NODE_STATUS_IDLE, patch?: Partial<CanvasNodeMetadata>, nodeIds = [nodeId]) => {
                         setNodes((current) =>
                             current.map((node) => {
@@ -201,7 +202,6 @@ export function useCanvasGenerationExecutor({
                         if (preparationController.signal.aborted) {
                             resetUnsubmittedNode();
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                         const baseContext = resolveCanvasBatchInputContext(options?.inputSnapshot, () => buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, contextPrompt, contextAssets, promptOnly));
@@ -214,7 +214,6 @@ export function useCanvasGenerationExecutor({
                         if (preparationController.signal.aborted) {
                             resetUnsubmittedNode();
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                         const hydratedRequirements = generationModelRequirements(mode, rawGenerationContext, sourceNode, generationConfig);
@@ -225,14 +224,12 @@ export function useCanvasGenerationExecutor({
                         if (preparationController.signal.aborted) {
                             resetUnsubmittedNode();
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                         const errorDetails = generationErrorMessage(error);
                         message.error(errorDetails);
                         resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
                         finishGenerationRequest(nodeId, preparationController);
-                        setRunningNodeId(null);
                         return;
                     }
 
@@ -243,19 +240,16 @@ export function useCanvasGenerationExecutor({
                         if (preparationController.signal.aborted) {
                             resetUnsubmittedNode();
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                         message.error(error instanceof Error ? error.message : translate("canvasPage.generation.skillContextFailed"));
                         resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
                         finishGenerationRequest(nodeId, preparationController);
-                        setRunningNodeId(null);
                         return;
                     }
                     if (preparationController.signal.aborted) {
                         resetUnsubmittedNode();
                         finishGenerationRequest(nodeId, preparationController);
-                        setRunningNodeId(null);
                         return;
                     }
                     let effectivePrompt = skillExecution.prompt.trim();
@@ -272,7 +266,6 @@ export function useCanvasGenerationExecutor({
                             message.error(errorDetails);
                             resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                     }
@@ -281,7 +274,6 @@ export function useCanvasGenerationExecutor({
                         message.error(promptLengthError);
                         resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error(promptLengthError), prompt));
                         finishGenerationRequest(nodeId, preparationController);
-                        setRunningNodeId(null);
                         return;
                     }
                     const generationContext = { ...rawGenerationContext, prompt: effectivePrompt };
@@ -294,7 +286,6 @@ export function useCanvasGenerationExecutor({
                             message.error(translate("canvasPage.generation.videoRequiresReferenceImages", { count: minReferenceImages }));
                             resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("缺少视频参考图片"), prompt));
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                     }
@@ -303,7 +294,6 @@ export function useCanvasGenerationExecutor({
                             message.error(translate("canvasPage.generation.voiceOneCharacter"));
                             resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("音频生成需要一个角色参考"), prompt));
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                         const voice = generationContext.resolvedCharacterVoices[0];
@@ -311,7 +301,6 @@ export function useCanvasGenerationExecutor({
                             message.error(translate("canvasPage.generation.voiceNotBound"));
                             resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("角色未绑定音色"), prompt));
                             finishGenerationRequest(nodeId, preparationController);
-                            setRunningNodeId(null);
                             return;
                         }
                         generationConfig = { ...generationConfig, audioVoice: voice.voiceKey, audioInstructions: [voice.instructions, generationConfig.audioInstructions].filter(Boolean).join("；") };
@@ -319,7 +308,6 @@ export function useCanvasGenerationExecutor({
                     if (!effectivePrompt && (mode === "text" || mode === "audio")) {
                         resetUnsubmittedNode();
                         finishGenerationRequest(nodeId, preparationController);
-                        setRunningNodeId(null);
                         return;
                     }
 
@@ -361,7 +349,6 @@ export function useCanvasGenerationExecutor({
                     if (duplicateConfirmationRequired && !(await confirmDuplicateSubmission())) {
                         resetUnsubmittedNode();
                         finishGenerationRequest(nodeId, preparationController);
-                        setRunningNodeId(null);
                         return;
                     }
 
@@ -369,7 +356,6 @@ export function useCanvasGenerationExecutor({
                     if (controller.signal.aborted) {
                         resetUnsubmittedNode();
                         finishGenerationRequest(nodeId, controller);
-                        setRunningNodeId(null);
                         return;
                     }
                     if (isPreparingEmptyImage) {
@@ -501,8 +487,8 @@ export function useCanvasGenerationExecutor({
                         );
                     } finally {
                         finishGenerationRequest(nodeId, controller);
-                        setRunningNodeId(null);
                     }
+                    } finally { setRunningNodeId(current => current === nodeId ? null : current); }
                 },
                 () => message.info({ key: `canvas-generation-submission-${nodeId}`, content: translate("canvasPage.generation.submissionInProgress") }),
             ),

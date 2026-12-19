@@ -20,18 +20,23 @@ function normalizeHostToken(raw) {
 }
 
 export function parseAllowedBridgeHosts(raw) {
+  if (raw == null) return undefined;
+  const invalid = () => { throw new Error("Invalid YINGCE_AGENT_ALLOWED_BRIDGE_HOSTS entry"); };
   const list = Array.isArray(raw) ? raw : String(raw ?? "").split(",");
+  if (!list.length) invalid();
   const exactHosts = new Set();
   const wildcardSuffixes = [];
   const blockList = new BlockList();
   let hasCIDR = false;
   for (const entry of list) {
     const normalized = normalizeHostToken(entry);
-    if (!normalized) continue;
+    if (!normalized) invalid();
     if (normalized.includes("/")) {
       const slashIdx = normalized.indexOf("/");
       const addr = normalized.slice(0, slashIdx).trim();
-      const prefix = Number(normalized.slice(slashIdx + 1).trim());
+      const bits = normalized.slice(slashIdx + 1).trim();
+      if (!/^\d+$/.test(bits)) invalid();
+      const prefix = Number(bits);
       const ipVersion = isIP(addr);
       if (ipVersion === 4 && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
         blockList.addSubnet(addr, prefix, "ipv4");
@@ -39,9 +44,11 @@ export function parseAllowedBridgeHosts(raw) {
       } else if (ipVersion === 6 && Number.isInteger(prefix) && prefix >= 0 && prefix <= 128) {
         blockList.addSubnet(addr, prefix, "ipv6");
         hasCIDR = true;
-      }
+      } else invalid();
       continue;
     }
+    const hostname = normalized.replace(/^\*\./, "");
+    if (!isIP(normalized) && (hostname.length > 253 || !hostname.split(".").every(label => /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label)))) invalid();
     if (normalized.startsWith("*.")) {
       const suffix = normalized.slice(1); // includes leading dot, e.g. ".internal"
       if (suffix.length > 1) wildcardSuffixes.push(suffix);
@@ -205,7 +212,7 @@ export function validateBridgeURL(rawURL, allowedBridgeHosts) {
   if (!host) {
     throw new AdmissionError(400, "bridgeURL host is empty");
   }
-  if (allowedBridgeHosts && allowedBridgeHosts.size > 0) {
+  if (allowedBridgeHosts) {
     if (!isHostInAllowedList(host, allowedBridgeHosts)) {
       throw new AdmissionError(400, `bridgeURL host is not in allowed list: ${host}`);
     }
@@ -373,7 +380,7 @@ export async function createAgentServer(options = {}) {
     maxRunMs,
   }).initialize();
   const gate = new SessionAdmission({
-    limit: Math.min(positiveInt(options.maxSessions ?? process.env.MAX_CONCURRENT_SESSIONS, 8, 64), sessionCap),
+    limit: Math.min(positiveInt(options.maxSessions ?? process.env.MAX_CONCURRENT_SESSIONS, 5, 64), sessionCap),
     maxQueue: positiveInt(options.maxQueue ?? process.env.YINGCE_AGENT_MAX_QUEUE, 64, 1024),
     waitTimeout: options.waitTimeout ?? positiveInt(process.env.YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS, 60, 600) * 1000,
   });

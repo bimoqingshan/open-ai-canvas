@@ -9,9 +9,20 @@ const preparations = new Map<string, SharedPreparation>();
 const preparedImages = new Map<string, { image: HTMLImageElement; pixels: number; expiresAt: number }>();
 let preparedPixels = 0;
 let preparationScope = "";
+let sweepTimer:ReturnType<typeof setTimeout>|undefined;
+function sweepImages(){
+    sweepTimer=undefined;
+    let earliest=Infinity;
+    for(const [key,value] of preparedImages){
+        if(value.expiresAt<=Date.now()){preparedPixels-=value.pixels;preparedImages.delete(key)}
+        else earliest=Math.min(earliest,value.expiresAt);
+    }
+    if(earliest<Infinity)sweepTimer=setTimeout(sweepImages,Math.max(0,earliest-Date.now()));
+}
 
 /** 账号切换或会话挂起时中止所有在途图片解码并清空解码缓存，避免跨账号保留私有媒体句柄。 */
 export function clearCanvasImageLoaderCaches() {
+    clearTimeout(sweepTimer); sweepTimer=undefined;
     preparationScope = "";
     preparedImages.clear();
     preparedPixels = 0;
@@ -62,6 +73,7 @@ export function prepareCanvasImage(src: string, signal: AbortSignal, timeoutMs =
                     }
                     preparedImages.set(src, { image, pixels, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
                     preparedPixels += pixels;
+ if(!sweepTimer)sweepTimer=setTimeout(sweepImages,IMAGE_CACHE_TTL_MS);
                 }
                 return image;
             })

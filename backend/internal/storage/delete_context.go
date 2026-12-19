@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -43,7 +44,10 @@ func DeleteOSSObjectContext(ctx context.Context, setting Settings, objectKey str
 		}
 		response, err := client.Object.Delete(ctx, objectKey)
 		if response != nil && response.Body != nil {
-			defer response.Body.Close()
+			defer func() {
+				_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+				_ = response.Body.Close()
+			}()
 		}
 		if response != nil && response.StatusCode == http.StatusNotFound {
 			return nil
@@ -74,7 +78,10 @@ func DeleteOSSObjectContext(ctx context.Context, setting Settings, objectKey str
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+	}()
 	if response.StatusCode == http.StatusNotFound || (setting.Provider == qiniuKodoProvider && response.StatusCode == 612) {
 		return nil
 	}

@@ -73,8 +73,10 @@ func cloudAgentHandleMCPCall(_ *repository.Repository, userID string, state *clo
 		drainCh := svc.DrainSignal()
 		runID := state.RuntimeRunID
 		stopWatch := make(chan struct{})
-		defer close(stopWatch)
+		watchDone := make(chan struct{})
+		defer func() { close(stopWatch); <-watchDone }()
 		go func() {
+			defer close(watchDone)
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
 			for {

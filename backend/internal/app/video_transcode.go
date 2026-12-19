@@ -328,10 +328,12 @@ func (s *Service) closePlaybackTranscodes() {
 
 func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob context.CancelFunc, userID, resourceID, src, owner string) {
 	renewCtx, stopRenew := context.WithCancel(ctx)
-	defer stopRenew()
 	if owner != "" {
+		exited := make(chan struct{})
+		defer func() { stopRenew(); <-exited }()
 		// 排队等待并发槽位期间也持续续约，防止高负载下排队超时导致租约过期被其他实例抢占。
 		go func() {
+			defer close(exited)
 			ticker := time.NewTicker(playbackLeaseRenewEvery)
 			defer ticker.Stop()
 			for {
@@ -339,7 +341,7 @@ func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob con
 				case <-renewCtx.Done():
 					return
 				case <-ticker.C:
-					if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
+					if err := s.repo.WithContext(renewCtx).RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
 						// 租约已失去归属时立刻终止排队/本地转码，避免覆盖接管实例的结果。
 						cancelJob()
 						return
@@ -347,6 +349,8 @@ func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob con
 				}
 			}
 		}()
+	} else {
+		stopRenew()
 	}
 	select {
 	case playbackTranscodeSlots <- struct{}{}:

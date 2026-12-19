@@ -302,7 +302,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		report, err := svc.AdminChannelModelHealth(user, c.Query("channelId"))
+		report, err := svc.AdminChannelModelHealth(c.Request.Context(), user, c.Query("channelId"))
 		if err != nil {
 			failService(c, err)
 			return

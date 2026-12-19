@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 )
@@ -36,7 +37,7 @@ func TestReleaseUserUploadQuotaRestoresCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.releaseUserUploadQuota("user-1", day, 49<<20)
+	svc.releaseUserUploadQuota("user-1", day)
 	if _, err := svc.reserveUserUploadQuota("user-1", 49<<20); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,13 @@ func TestCommitUserUploadQuotaKeepsDailyUsageWithoutPendingStorage(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.commitUserUploadQuota("user-1", 49<<20)
+	if err := svc.saveResourceWithinStorageLimit(&model.Resource{ID: "placed", UserID: "user-1", Status: model.ResourceStatusReady, Size: 49 << 20}, day); err != nil {
+		t.Fatal(err)
+	}
+	day = time.Now().UTC().Format("2006-01-02")
+	if remaining, err := svc.repo.UserPendingUploadReservationBytes("user-1"); err != nil || remaining != 0 {
+		t.Fatalf("remaining=%v err=%v", remaining, err)
+	}
 	if svc.pendingStorage["user-1"] != 0 {
 		t.Fatalf("pending storage = %d", svc.pendingStorage["user-1"])
 	}

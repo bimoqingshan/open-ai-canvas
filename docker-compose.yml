@@ -51,6 +51,9 @@ services:
       start_period: 5s
     restart: unless-stopped
     init: true
+    mem_limit: ${CANVAS_BACKEND_MEMORY_LIMIT:-4g}
+    pids_limit: ${CANVAS_BACKEND_PIDS_LIMIT:-512}
+    cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     stop_grace_period: ${CANVAS_SHUTDOWN_TIMEOUT:-10m}
@@ -75,6 +78,10 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}
+    pids_limit: ${CANVAS_WEB_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     stop_grace_period: ${CANVAS_WEB_STOP_GRACE_PERIOD:-30s}

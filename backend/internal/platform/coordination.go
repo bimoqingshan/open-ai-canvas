@@ -379,12 +379,20 @@ func (l *SlotLease) Release() {
 }
 
 func (c *Coordinator) AcquireWithWait(ctx context.Context, scope string, limit int, ttl time.Duration) (func(), error) {
+	lease, err := c.AcquireLeaseWithWait(ctx, scope, limit, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return lease.Release, nil
+}
+
+func (c *Coordinator) AcquireLeaseWithWait(ctx context.Context, scope string, limit int, ttl time.Duration) (*SlotLease, error) {
 	delay := 200 * time.Millisecond
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		release, acquired, err := c.Acquire(ctx, scope, limit, ttl)
+		release, acquired, err := c.AcquireLease(ctx, scope, limit, ttl)
 		if err != nil {
 			return nil, err
 		}

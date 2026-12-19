@@ -22,9 +22,9 @@ func (r *Repository) Assets(userID string) ([]model.Asset, error) {
 	return assets, err
 }
 
-func (r *Repository) AssetSummaries(userID string) ([]model.Asset, error) {
+func (r *Repository) AssetSummaries(userID, after string, limit int) ([]model.Asset, error) {
 	var assets []model.Asset
-	err := r.db.Select("id", "folder_id", "kind", "category", "status", "primary_version_id", "title", "created_at", "updated_at").Order("updated_at desc").Find(&assets, "user_id = ?", userID).Error
+	err := r.db.Where("id > ?", after).Limit(limit).Select("id", "folder_id", "kind", "category", "status", "primary_version_id", "title", "created_at", "updated_at").Order("id asc").Find(&assets, "user_id = ?", userID).Error
 	return assets, err
 }
 
@@ -159,12 +159,16 @@ func (r *Repository) DeleteAsset(userID string, id string) error {
 	return r.DeleteAssetAndResources(userID, id, nil, nil, false)
 }
 
-func (r *Repository) FindExpiredArchivedAssets(cutoff time.Time, limit int) ([]model.Asset, error) {
+func (r *Repository) FindExpiredArchivedAssets(cutoff time.Time, after *model.Asset, limit int) ([]model.Asset, error) {
 	var assets []model.Asset
 	if limit <= 0 {
 		limit = 100
 	}
-	err := r.db.Where("status = ? AND updated_at <= ? AND user_id NOT LIKE ?", model.AssetVersionStatusArchived, cutoff, model.TeamContentKey("%")).
+	query := r.db.Select("id", "user_id", "updated_at").Where("status = ? AND updated_at <= ? AND user_id NOT LIKE ?", model.AssetVersionStatusArchived, cutoff, model.TeamContentKey("%"))
+	if after != nil {
+		query = query.Where("(updated_at, id) > (?, ?)", after.UpdatedAt, after.ID)
+	}
+	err := query.
 		Order("updated_at asc, id asc").
 		Limit(limit).
 		Find(&assets).Error
@@ -239,9 +243,9 @@ func (r *Repository) CanvasProjectsContainingText(userID string, needle string) 
 	return projects, err
 }
 
-func (r *Repository) CanvasProjectSummaries(userID string) ([]model.CanvasProject, error) {
+func (r *Repository) CanvasProjectSummaries(userID, after string, limit int) ([]model.CanvasProject, error) {
 	var projects []model.CanvasProject
-	err := r.db.Select("id", "title", "revision", "created_at", "updated_at").Order("updated_at desc").Find(&projects, "user_id = ?", userID).Error
+	err := r.db.Where("id > ?", after).Limit(limit).Select("id", "title", "revision", "created_at", "updated_at").Order("id asc").Find(&projects, "user_id = ?", userID).Error
 	return projects, err
 }
 
@@ -250,19 +254,12 @@ func (r *Repository) ForEachCanvasProject(userID string, batchSize int, fn func(
 	if batchSize <= 0 {
 		batchSize = 16
 	}
-	summaries, err := r.CanvasProjectSummaries(userID)
-	if err != nil || len(summaries) == 0 {
+	var idsAll []string
+	if err := r.db.Model(&model.CanvasProject{}).Where("user_id = ?", userID).Order("updated_at desc, id asc").Pluck("id", &idsAll).Error; err != nil {
 		return err
 	}
-	for start := 0; start < len(summaries); start += batchSize {
-		end := start + batchSize
-		if end > len(summaries) {
-			end = len(summaries)
-		}
-		ids := make([]string, 0, end-start)
-		for _, item := range summaries[start:end] {
-			ids = append(ids, item.ID)
-		}
+	for start := 0; start < len(idsAll); start += batchSize {
+		ids := idsAll[start:min(start+batchSize, len(idsAll))]
 		var batch []model.CanvasProject
 		if err := r.db.Where("user_id = ? AND id IN ?", userID, ids).Find(&batch).Error; err != nil {
 			return err

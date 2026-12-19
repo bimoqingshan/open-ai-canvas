@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo,useRef,useMemo,useEffect, useState, type ReactNode } from "react";
 import { Button, Checkbox, Typography } from "antd";
 import { ArrowDownToLine, Clapperboard, Image as ImageIcon, RotateCcw, Trash2 } from "lucide-react";
 import { AppModal } from "@/components/ui/product/app-modal/app-modal";
@@ -120,6 +120,28 @@ export function EcommerceOutputGallery({
         if (state !== "all") counts[state] += 1;
     }
     const visible = (image: EcommercePlanImage, pending: boolean) => filter === "all" || stateOf(image, pending) === filter;
+    const latest=useRef({onSelect,onDownload,onRetry,onRemove,onMakeVideo,removingIds});
+    latest.current={onSelect,onDownload,onRetry,onRemove,onMakeVideo,removingIds};
+    const handlers=useMemo(()=>({
+        select:(id:string)=>latest.current.onSelect(id),
+        download:(item:EcommerceExportItem)=>latest.current.onDownload(item),
+        retry:(image:EcommercePlanImage)=>latest.current.onRetry(image),
+        makeVideo:(id:string)=>latest.current.onMakeVideo?.(id),
+        remove:async(image:EcommercePlanImage)=>{
+                if (latest.current.removingIds.has(image.id)) return;
+                setRemovingIds((current) => new Set(current).add(image.id));
+                try {
+                    await latest.current.onRemove(image);
+                } finally {
+                    setRemovingIds((current) => {
+                        if (!current.has(image.id)) return current;
+                        const next = new Set(current);
+                        next.delete(image.id);
+                        return next;
+                    });
+                }
+            }
+    }),[]);
     const card = (image: EcommercePlanImage, index: number, pending: boolean) => (
         <OutputCard
             key={image.id}
@@ -132,27 +154,14 @@ export function EcommerceOutputGallery({
             assetId={image.taskId ? imageResultAsset(tasks[image.taskId]) : undefined}
             resourceId={resourceFor(image, tasks)}
             issues={qualityIssues?.[image.taskId ? imageResultAsset(tasks[image.taskId]) || "" : ""]}
-            onSelect={() => onSelect(image.id)}
-            onPreview={(value) => setPreview(value)}
-            onDownload={onDownload}
-            onRetry={() => onRetry(image)}
-            onEdit={() => setEditing(image.id)}
+            onSelect={handlers.select}
+            onPreview={setPreview}
+            onDownload={handlers.download}
+            onRetry={handlers.retry}
+            onEdit={setEditing}
             removing={removingIds.has(image.id)}
-            onRemove={async () => {
-                if (removingIds.has(image.id)) return;
-                setRemovingIds((current) => new Set(current).add(image.id));
-                try {
-                    await onRemove(image);
-                } finally {
-                    setRemovingIds((current) => {
-                        if (!current.has(image.id)) return current;
-                        const next = new Set(current);
-                        next.delete(image.id);
-                        return next;
-                    });
-                }
-            }}
-            onMakeVideo={onMakeVideo}
+            onRemove={handlers.remove}
+            onMakeVideo={onMakeVideo?handlers.makeVideo:undefined}
         />
     );
     const current = (plan?.images || []).map((image, index) => ({ image, index })).filter(({ image }) => visible(image, generationPending));
@@ -282,7 +291,7 @@ export function EcommerceOutputGallery({
     );
 }
 
-function OutputCard({
+const OutputCard=memo(function OutputCard({
     image,
     index,
     task,
@@ -310,13 +319,13 @@ function OutputCard({
     assetId?: string;
     resourceId?: string;
     issues?: string[];
-    onSelect: () => void;
+    onSelect: (id:string) => void;
     onPreview: (image: OutputImage) => void;
     onDownload: (item: EcommerceExportItem) => void;
-    onRetry: () => void;
-    onEdit: () => void;
+    onRetry: (image:EcommercePlanImage) => void;
+    onEdit: (id:string) => void;
     removing?: boolean;
-    onRemove: () => void | Promise<void>;
+    onRemove: (image:EcommercePlanImage) => void | Promise<void>;
     onMakeVideo?: (resourceId: string) => void;
 }) {
     const failed = Boolean(task && ["failed", "cancelled"].includes(task.status));
@@ -348,7 +357,7 @@ function OutputCard({
                     )}
                 </button>
                 <span className="commerce-output-card-check">
-                    <Checkbox checked={selected} onChange={onSelect} aria-label={`选择第 ${index + 1} 张图片`} />
+                    <Checkbox checked={selected} onChange={()=>onSelect(image.id)} aria-label={`选择第 ${index + 1} 张图片`} />
                 </span>
             </div>
             <div className="commerce-output-card-meta">
@@ -362,11 +371,11 @@ function OutputCard({
             {issues?.length ? <p className="commerce-output-issue">需要检查：{issues.join("；")}</p> : null}
             <footer>
                 {failed ? (
-                    <Button size="small" onClick={onRetry}>
+                    <Button size="small" onClick={()=>onRetry(image)}>
                         {task!.canRecoverMedia ? "重新保存" : "重试"}
                     </Button>
                 ) : null}
-                <Button size="small" type="text" icon={<RotateCcw size={14} />} onClick={onEdit}>
+                <Button size="small" type="text" icon={<RotateCcw size={14} />} onClick={()=>onEdit(image.id)}>
                     修改这张
                 </Button>
                 {resourceId && onMakeVideo ? (
@@ -375,16 +384,22 @@ function OutputCard({
                     </Button>
                 ) : null}
                 {resourceId ? <Button size="small" type="text" icon={<ArrowDownToLine size={14} />} aria-label={`下载第 ${index + 1} 张`} onClick={() => onDownload({ image, index, assetId: assetId || "", resourceId })} /> : null}
-                <Button size="small" type="text" loading={removing} disabled={removing} icon={<Trash2 size={14} />} aria-label={`从本轮移除第 ${index + 1} 张`} onClick={onRemove} />
+                <Button size="small" type="text" loading={removing} disabled={removing} icon={<Trash2 size={14} />} aria-label={`从本轮移除第 ${index + 1} 张`} onClick={()=>onRemove(image)} />
             </footer>
         </article>
     );
-}
+});
 
+const imageOutputs=new WeakMap<GenerationTask,ReturnType<typeof parseBackendGenerationResult>>();
+function parsedOutput(task:GenerationTask){
+    let data=imageOutputs.get(task);
+    if(!data){data=parseBackendGenerationResult(task);imageOutputs.set(task,data)}
+    return data?.images?.[0]
+}
 function outputSource(image: EcommercePlanImage, tasks: Record<string, GenerationTask>, variant: "thumbnail" | "original" = "thumbnail") {
     const task = image.taskId ? tasks[image.taskId] : undefined;
     try {
-        const output = task?.status === "succeeded" ? parseBackendGenerationResult(task)?.images?.[0] : undefined;
+        const output = task?.status === "succeeded" ? parsedOutput(task) : undefined;
         if (output?.storageKey) return resolveResourceVariantUrl(output.storageKey, variant);
         if (output?.dataUrl || task?.previewUrl) return output?.dataUrl || task?.previewUrl;
         if (image.resourceId) return resolveResourceVariantUrl(image.resourceId, variant);
@@ -397,7 +412,7 @@ function outputSource(image: EcommercePlanImage, tasks: Record<string, Generatio
 function resourceFor(image: EcommercePlanImage, tasks: Record<string, GenerationTask>) {
     const task = image.taskId ? tasks[image.taskId] : undefined;
     try {
-        return resourceIdFromStorageKey(task && parseBackendGenerationResult(task)?.images?.[0]?.storageKey) || image.resourceId;
+        return resourceIdFromStorageKey(task && parsedOutput(task)?.storageKey) || image.resourceId;
     } catch {
         return image.resourceId;
     }

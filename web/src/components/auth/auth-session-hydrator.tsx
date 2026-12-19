@@ -1,3 +1,4 @@
+import { workspacePagePath } from "@/lib/workspace-routes";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 
@@ -67,7 +68,7 @@ export function AuthSessionHydrator({ children }: { children: ReactNode }) {
                     const { applyUserSession } = await import("@/lib/user-session");
                     if (!isCurrent()) return;
                     assertCurrentUserSession(session, true);
-                    const pathname = window.location.pathname;
+                    const pathname = workspacePagePath(window.location.pathname);
                     const isCanvasLikeRoute = /^\/(?:canvas|projects)(?:\/|$)/.test(pathname);
                     await applyUserSession(payload, session, { blockOnWorkspaceData: isCanvasLikeRoute });
                 }

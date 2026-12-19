@@ -22,6 +22,10 @@ func (s *Service) deleteUserAssetWithResources(userID string, assetID string, pu
 }
 
 func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, purge bool) error {
+	return s.deleteAssetsBefore(userID, ids, purge, nil)
+}
+
+func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cutoff *time.Time) error {
 	if strings.TrimSpace(userID) == "" || len(ids) == 0 || len(ids) > 1000 {
 		return BadAuthRequest("每次删除须提供 1–1000 个素材 ID 和有效用户")
 	}
@@ -70,6 +74,13 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 			}
 		}
 		deleteReferencedResources = false
+	} else if cutoff != nil {
+		for _, asset := range assetRecords {
+			if asset.Status != model.AssetVersionStatusArchived || asset.UpdatedAt.After(*cutoff) {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		deleteReferencedResources = true
 	} else if !purge {
 		if len(assetRecords) != 1 {
 			return BadAuthRequest("普通删除仅支持单个素材")
@@ -312,7 +323,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	deletionJobs := resourceDeletionJobs(userID, physicalObjects)
 	// 业务记录和 Outbox 必须在同一事务提交。事务失败时物理文件完全不动；
 	// 提交成功后由幂等 worker 清理，进程退出或对象存储暂时失败都可继续重试。
-	if err := s.repo.DeleteAssetsAndResources(userID, assetIDs, ownedIDs, deletionJobs, deleteReferencedResources); err != nil {
+	if err := s.repo.DeleteAssetsAndResourcesBefore(userID, assetIDs, ownedIDs, deletionJobs, deleteReferencedResources, cutoff); err != nil {
 		if errors.Is(err, repository.ErrOfficialResourceReferenced) {
 			return BadAuthRequest("素材正在被官方素材库或待审核推荐引用，暂不能删除")
 		}

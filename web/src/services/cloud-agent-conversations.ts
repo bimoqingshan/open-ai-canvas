@@ -1,6 +1,7 @@
-import { localForageStorageForScope } from "@/lib/localforage-storage";
+import { localForageStorageForScope, rawDocumentStorage } from "@/lib/localforage-storage";
+import { saveDocument } from "@/lib/partitioned-document";
 import { markdownPlainText } from "@/lib/markdown-plain-text";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { getActiveUserScope, scopedStorageKey } from "@/lib/user-scope";
 import type { AgentPermissionMode, AgentRun } from "@/services/api/agent";
 import { isAgentPageContext, type AgentRequestTarget } from "@/lib/agent-page-context";
 
@@ -91,16 +92,52 @@ export async function loadCloudAgentConversations(scope = getActiveUserScope()):
 }
 
 const documentWrites = new Map<string, Promise<unknown>>();
+const sanitizedConversationCache = new WeakMap<CloudAgentConversation, CloudAgentConversation>();
+const lastPersistedConversations = new Map<string, CloudAgentConversation[]>();
+
+function sanitizeConversationForStorage(conversation: CloudAgentConversation): CloudAgentConversation {
+    const cached = sanitizedConversationCache.get(conversation);
+    if (cached) return cached;
+    let changed = false;
+    const messages: CloudAgentConversationMessage[] = [];
+    for (const message of conversation.messages) {
+        if (message.interjection === "sending") {
+            changed = true;
+            continue;
+        }
+        if (message.streaming) {
+            changed = true;
+            messages.push({ ...message, streaming: false });
+        } else {
+            messages.push(message);
+        }
+    }
+    const sanitized = changed ? { ...conversation, messages } : conversation;
+    sanitizedConversationCache.set(conversation, sanitized);
+    return sanitized;
+}
+
 export async function saveCloudAgentConversations(activeId: string | null, conversations: CloudAgentConversation[], scope = getActiveUserScope()) {
     // 流式标记只属于内存中的观察状态。若网络在最后一个 delta 后断开，
     // 也不能让下次恢复把思考卡片误判为仍在实时展开。
     // 发送中的插话气泡同理：结果未知，刷新后由事件回放补回已被接收的那条，原文仍在本机队列里。
-    const persistedConversations = conversations.map((conversation) => ({
-        ...conversation,
-        messages: conversation.messages.filter((message) => message.interjection !== "sending").map((message) => ({ ...message, streaming: false })),
-    }));
-    const document: CloudAgentConversationDocument = { version: 1, activeId, conversations: persistedConversations };
-    const write = (documentWrites.get(scope) || Promise.resolve()).catch(() => undefined).then(() => localForageStorageForScope(scope).setItem(storageKey(), JSON.stringify(document)));
+    const persistedConversations = conversations.map(sanitizeConversationForStorage);
+    const write = (documentWrites.get(scope) || Promise.resolve())
+        .catch(() => undefined)
+        .then(async () => {
+            const name = storageKey();
+            const rawStorage = rawDocumentStorage(scope);
+            const run = async () => {
+                const raw = await rawStorage.getItem(name);
+                await saveDocument(rawStorage, name, raw, "conversations", persistedConversations, { version: 1, activeId }, lastPersistedConversations.get(scope));
+                lastPersistedConversations.set(scope, persistedConversations);
+            };
+            if (typeof navigator !== "undefined" && navigator.locks) {
+                await navigator.locks.request(scopedStorageKey(name, scope), run);
+            } else {
+                await run();
+            }
+        });
     documentWrites.set(scope, write);
     try {
         await write;

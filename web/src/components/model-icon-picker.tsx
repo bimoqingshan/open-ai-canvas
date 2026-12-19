@@ -205,7 +205,7 @@ export function ModelIconPicker({ value, onChange }: { value?: string; onChange?
                                         {filteredIcons.map((item) => {
                                             const selected = selectedId === item.id;
                                             return (
-                                                <li key={item.id} className="min-w-0">
+                                                <li key={item.id} className="min-w-0" style={{contentVisibility:"auto",containIntrinsicSize:"auto 76px"}}>
                                                     <button
                                                         type="button"
                                                         title={item.title}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"gorm.io/gorm"
 	"log"
 	"log/slog"
 	"math"
@@ -337,17 +338,17 @@ func (s *Service) cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx con
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// 先在无锁状态下做一次全量引用预筛：绝大多数批次没有待删除孤儿资源，可直接返回，避免占用全局 storageMu。
-	preliminary, err := s.findDetachedCandidatesWithGlobalProtected(userID, candidates, preloadedGlobalProtected)
-	if err != nil || len(preliminary) == 0 {
+	key := storageLockUserKey(userID)
+	entry, version := s.storageMu.observe(key)
+	defer s.storageMu.dropRef(key, entry)
+	detached, err := s.findDetachedCandidatesWithGlobalProtected(userID, candidates, preloadedGlobalProtected)
+	if err != nil || len(detached) == 0 {
 		return err
 	}
 	unlock := s.lockUserStorage(userID)
 	defer unlock()
-	// 仅对预筛命中的少量候选在锁内复核（重新拉取最新全局受保护集合），保证不会误删锁等待期间刚建立引用的资源。
-	detached, err := s.findDetachedCandidatesWithGlobalProtected(userID, preliminary, nil)
-	if err != nil || len(detached) == 0 {
-		return err
+	if entry.version != version+1 {
+		return repository.ErrResourceCleanupSetChanged
 	}
 	detachedIDs := make([]string, 0, len(detached))
 	for _, resource := range detached {
@@ -395,23 +396,44 @@ func (s *Service) cleanupExpiredArchivedAssetsContext(ctx context.Context) {
 		return
 	}
 	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour)
-	expired, err := s.repo.WithContext(ctx).FindExpiredArchivedAssets(cutoff, 100)
-	if err != nil {
-		log.Printf("expired archived assets query failed: %v", err)
-		return
-	}
+	var after *model.Asset
 	deleted := 0
-	for _, asset := range expired {
-		if ctx.Err() != nil {
+	for ctx.Err() == nil {
+		expired, err := s.repo.WithContext(ctx).FindExpiredArchivedAssets(cutoff, after, 100)
+		if err != nil {
+			log.Printf("expired archived assets query failed: %v", err)
+			return
+		}
+		byUser := make(map[string][]string)
+		for _, asset := range expired {
+			byUser[asset.UserID] = append(byUser[asset.UserID], asset.ID)
+		}
+		for user, ids := range byUser {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := s.deleteAssetsBefore(user, ids, false, &cutoff); err == nil {
+				deleted += len(ids)
+			} else if len(ids) > 1 && (errors.As(err, new(*AppError)) || errors.Is(err, gorm.ErrRecordNotFound)) {
+				// 被保护的素材不能阻塞同一批次中的其他素材。
+				for _, id := range ids {
+					if ctx.Err() != nil {
+						return
+					}
+					if err := s.deleteAssetsBefore(user, []string{id}, false, &cutoff); err != nil {
+						log.Printf("expired archived asset delete failed for %s: %v", id, err)
+					} else {
+						deleted++
+					}
+				}
+			} else {
+				log.Printf("expired archived asset batch failed for %s: %v", user, err)
+			}
+		}
+		if len(expired) < 100 {
 			break
 		}
-		// 自动清理与用户手动删除走同一条强校验路径：先检查业务引用，
-		// 再以事务 + Outbox 删除资源记录和物理对象，不能从 repository 旁路。
-		if err := s.DeleteUserAsset(asset.UserID, asset.ID); err != nil {
-			log.Printf("expired archived asset delete failed for %s: %v", asset.ID, err)
-			continue
-		}
-		deleted++
+		after = &expired[len(expired)-1]
 	}
 	if deleted > 0 {
 		slog.Info("recycle bin cleanup", "deleted", deleted, "retention_days", retentionDays)

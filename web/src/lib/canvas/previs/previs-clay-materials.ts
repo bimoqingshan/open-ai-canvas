@@ -28,26 +28,38 @@ export function restoreClayOriginalMaterials(root: Object3D | null | undefined) 
  */
 export function applyClaySceneMaterials(scene: Scene) {
     const clayMaterial = new MeshStandardMaterial({ color: "#d6d9dd", roughness: 0.88, metalness: 0 });
-    const originals: Array<{ mesh: Mesh; material: Material | Material[] }> = [];
+    const originals = new Map<Mesh, Material | Material[]>();
+    const refresh=()=>{
+    for(const mesh of originals.keys()){
+        let parent:Object3D|null=mesh; while(parent && parent!==scene)parent=parent.parent;
+        if(!parent){
+            if(mesh.material===clayMaterial)mesh.material=originals.get(mesh)!;
+            delete mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY];
+            originals.delete(mesh);
+        }
+    }
     scene.traverse((child) => {
         const mesh = child as Mesh;
-        if (!mesh.isMesh || hasPrevisActorAncestor(mesh)) return;
+        if (!mesh.isMesh || mesh.material===clayMaterial || hasPrevisActorAncestor(mesh)) return;
         const material = mesh.material;
         const shaderBacked = Array.isArray(material) ? material.some((item) => "uniforms" in item) : "uniforms" in material;
         if (shaderBacked) return;
-        originals.push({ mesh, material });
+        originals.set(mesh,material);
         mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY] = material;
         mesh.material = clayMaterial;
     });
-    return () => {
-        originals.forEach(({ mesh, material }) => {
+    };
+    refresh();
+    return Object.assign(() => {
+        originals.forEach((material,mesh) => {
             if (mesh.material === clayMaterial) mesh.material = material;
             if (mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY] === material) {
                 delete mesh.userData[PREVIS_CLAY_ORIGINAL_MATERIAL_KEY];
             }
         });
-        clayMaterial.dispose();
-    };
+        originals.clear();
+ clayMaterial.dispose();
+    },{refresh});
 }
 
 function hasPrevisActorAncestor(object: Object3D) {

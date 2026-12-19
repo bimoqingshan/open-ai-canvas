@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/semaphore"
 	"io"
 	"log"
 	"mime"
@@ -361,6 +362,11 @@ func providerRequestTimeoutForContext(ctx context.Context, requestKind string) t
 	}
 }
 
+// 仅限制需要完整解码的响应和内联参考图。大文件下载走 doBinaryToTempFile。
+const providerBufferedResponseLimit int64 = 64 << 20
+
+var providerBufferBudget = semaphore.NewWeighted(256 << 20)
+
 func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error) ([]byte, string, error) {
 	startedAt := time.Now()
 	var release func()
@@ -458,6 +464,27 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	var sseCollector *SSEAuditCollector
 	if onChunk != nil && isEventStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		sseCollector = NewSSEAuditCollector()
+	}
+	if sseCollector == nil {
+		responseLimit = min(responseLimit, providerBufferedResponseLimit)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			responseLimit = min(responseLimit, 256<<10)
+		}
+		if resp.ContentLength > responseLimit {
+			err = fmt.Errorf("上游响应超过内存解码上限 %s", formatStorageLimit(responseLimit))
+			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+			return nil, "", err
+		}
+		// 按上限一次预留，避免多个分块读取者各占一部分额度后互相等待。
+		if resp.ContentLength > 0 {
+			responseLimit = resp.ContentLength
+		}
+		budget := 2 * responseLimit
+		if err := providerBufferBudget.Acquire(req.Context(), budget); err != nil {
+			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+			return nil, "", err
+		}
+		defer providerBufferBudget.Release(budget)
 	}
 	var buffered bytes.Buffer
 	var totalBytes int64

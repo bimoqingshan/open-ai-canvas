@@ -40,7 +40,7 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
     const clear = options.clear ?? clearTimeout;
     const now = options.now ?? Date.now;
     const listeners = new Set<Listener>();
-    const peers = new Map<string, { peer: CanvasPresence; seenAt: number }>();
+    const peers = new Map<string, CanvasPresence>();
     let state: CanvasRealtimeSnapshot = { connected: false, selfId: null, peers: [] };
     let socket: WebSocket | undefined;
     let stopped = false;
@@ -48,12 +48,14 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
     let sending: Timer | undefined;
     let watchdog: Timer | undefined;
     let failures = 0;
+    let welcomed = false;
+    let refresh: Timer | undefined;
     let lastMessage = now();
     let lastSent = -Infinity;
     let lastPayload: string | undefined;
     let presence: { cursor: PresencePoint | null; drag: PresenceNode[] | null } = { cursor: null, drag: null };
     const emit = (event: CanvasRealtimeEvent) => {
-        state = { ...state, peers: [...peers.values()].map(({ peer }) => peer) };
+        state = { ...state, peers: [...peers.values()] };
         for (const listener of listeners) listener(state, event);
     };
     const flush = () => {
@@ -74,8 +76,8 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         }
         lastPayload = payload;
         lastSent = now();
-        const self = state.selfId ? peers.get(state.selfId)?.peer : undefined;
-        if (self) peers.set(self.id, { peer: { ...self, ...presence, updatedAt: now() }, seenAt: now() });
+        const self = state.selfId ? peers.get(state.selfId) : undefined;
+        if (self) peers.set(self.id, { ...self, ...presence, updatedAt: now() });
     };
     const maxAbnormalRetries = 12;
     let abnormalStreak = 0;
@@ -155,17 +157,21 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
             lastMessage = now();
             if (event.type === "welcome" && typeof event.selfId === "string" && Array.isArray(event.peers)) {
                 peers.clear();
-                for (const peer of event.peers.slice(0, 256)) if (validPeer(peer)) peers.set(peer.id, { peer, seenAt: now() });
+                for (const peer of event.peers.slice(0, 256)) if (validPeer(peer)) peers.set(peer.id, peer);
                 state = { connected: true, selfId: event.selfId, peers: [] };
                 failures = 0;
                 abnormalStreak = 0;
                 lastPayload = undefined;
                 emit("connection");
-                emit("invalidate");
+                if (!welcomed) emit("invalidate");
+                else refresh = schedule(() => {
+                    if (!stopped && socket === current && state.connected) emit("invalidate");
+                }, (options.random ?? Math.random)() * 1200);
+                welcomed = true;
                 flush();
             } else if (event.type === "peer" && validPeer(event.peer)) {
                 if (peers.size >= 256 && !peers.has(event.peer.id)) return;
-                peers.set(event.peer.id, { peer: event.peer, seenAt: now() });
+                peers.set(event.peer.id, event.peer);
                 emit("presence");
             } else if (event.type === "leave" && typeof event.peerId === "string") {
                 peers.delete(event.peerId);
@@ -208,13 +214,15 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
         if ((socket.readyState === 0 && now() - lastMessage > 20000) || (socket.readyState === 1 && now() - lastMessage > 45000)) {
             socket.close();
         }
-        let expired = false;
-        for (const [id, entry] of peers)
-            if (id !== state.selfId && now() - entry.seenAt > 45000) {
-                peers.delete(id);
-                expired = true;
-            }
-        if (expired) emit("presence");
+        // 在线成员由 welcome/leave 维护，静止的协作者不会广播光标心跳。
+        if (socket && socket.readyState >= 2) {
+            socket = undefined;
+            state = { connected: false, selfId: null, peers: [] };
+            peers.clear();
+            emit("connection");
+            reconnect();
+            return;
+        }
         if (socket && !stopped) startWatchdog();
     };
     return {
@@ -254,6 +262,7 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
                 sending = undefined;
             }
             stopWatchdog();
+            if (refresh !== undefined) clear(refresh);
             const currentSocket = socket;
             socket = undefined;
             currentSocket?.close();

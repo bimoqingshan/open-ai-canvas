@@ -391,6 +391,10 @@ func startCloudAgentRunLeaseHeartbeat(ctx context.Context, runID string, lease *
 }
 
 func startCloudAgentRunLeaseHeartbeatWithCheck(ctx context.Context, runID string, lease *platform.SlotLease, ttl, interval time.Duration, onLost func(), onCheckCancelled func() bool) func() {
+	return startSlotHeartbeat(ctx, runID, lease, ttl, interval, onLost, onCheckCancelled)
+}
+
+func startSlotHeartbeat(ctx context.Context, runID string, lease *platform.SlotLease, ttl, interval time.Duration, onLost func(), onCheckCancelled func() bool) func() {
 	if lease == nil || interval <= 0 {
 		return func() {}
 	}
@@ -426,13 +430,13 @@ func startCloudAgentRunLeaseHeartbeatWithCheck(ctx context.Context, runID string
 				// 租约明确失效（已被淘汰或过期）或距上次续租已临近 TTL 边界时主动退让，
 				// 防止网络分区后与接管实例同时调用模型造成双计费。
 				if strings.Contains(err.Error(), "已失效") || time.Since(lastRenewedAt) >= graceWindow {
-					log.Printf("[Agent] run lease lost run=%s: %v", runID, err)
+					log.Printf("lease lost id=%s: %v", runID, err)
 					if onLost != nil {
 						onLost()
 					}
 					return
 				}
-				log.Printf("[Agent] run lease renew transient failure run=%s: %v", runID, err)
+				log.Printf("lease renew transient failure id=%s: %v", runID, err)
 			}
 		}
 	}()

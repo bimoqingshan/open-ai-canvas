@@ -229,7 +229,7 @@ func hasAnyMatchingRow(query *gorm.DB) (bool, error) {
 func whereDocumentDeleteIDsMatch(dialect, col string, ids []string) (string, []any) {
 	strposExpr := "instr(" + col + ", ?) > 0"
 	if dialect == "postgres" {
-		strposExpr = "strpos(" + col + ", ?) > 0"
+		strposExpr = col + ` LIKE ? ESCAPE '\'`
 	}
 	clauses := make([]string, 0, len(ids))
 	args := make([]any, 0, len(ids)*4)
@@ -238,6 +238,11 @@ func whereDocumentDeleteIDsMatch(dialect, col string, ids []string) (string, []a
 		bareKey := "resource:" + id
 		clauses = append(clauses, perIDClause)
 		args = append(args, bareKey, bareKey+`"`, "/api/resources/"+id+"/", "/workspace/resources/"+id+"/")
+		if dialect == "postgres" {
+			for i := len(args) - 3; i < len(args); i++ {
+				args[i] = likeContainsPattern(args[i].(string))
+			}
+		}
 	}
 	return "(" + strings.Join(clauses, " OR ") + ")", args
 }

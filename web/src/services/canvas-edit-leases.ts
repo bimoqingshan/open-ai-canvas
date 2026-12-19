@@ -11,6 +11,7 @@ type OwnedEdit = {
     lastRenew: number;
     expires: number;
     pending?: Promise<void>;
+    saving?: boolean;
     error?: Error;
 };
 type Dependencies = {
@@ -106,6 +107,55 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
             typing: remoteOwner || Boolean(entry && !entry.error && entry.expires > now),
             error,
         };
+    };
+    const maintain = async (canvasId: string, yielding: boolean, yieldNodeIds?: ReadonlySet<string>) => {
+        checkScope();
+        const startedScope = scope;
+        for (const [nodeId, entry] of own.get(canvasId) || []) {
+            if (yielding && yieldNodeIds && !yieldNodeIds.has(nodeId)) continue;
+            if (yielding) {
+                while (entry.pending) await entry.pending;
+                if (!valid(canvasId, nodeId, entry, startedScope)) continue;
+            }
+            const now = deps.now();
+            if ((!yielding && entry.pending) || (!yielding && entry.error) || !entry.proof.token || entry.expires <= now) continue;
+            const saved = entry.savedVersion === entry.version;
+            const idle = now - entry.lastInput;
+            const release = yielding ? (yieldNodeIds ? true : saved) : saved && idle >= 2000;
+            if (!release && (yielding || (idle >= 10000 && !entry.saving) || now - entry.lastRenew < 5000)) continue;
+            const action = release ? "release" : "renew";
+            const version = entry.version;
+            const pending = deps
+                .change(canvasId, entry.proof, action)
+                .then((result) => {
+                    if (!valid(canvasId, nodeId, entry, startedScope)) return;
+                    if (action === "release") {
+                        entry.expires = 0;
+                        entry.proof = { ...entry.proof, token: "" };
+                        entry.error = undefined;
+                        if (remote.get(canvasId)?.get(nodeId)?.sessionId === sessionId) remote.get(canvasId)?.delete(nodeId);
+                        // Typing during release gets a fresh server grant before save.
+                        if (!yielding && entry.version !== version) {
+                            entry.pending = undefined;
+                            void acquire(canvasId, nodeId, entry);
+                        }
+                    } else accept(entry, result);
+                })
+                .catch((error: unknown) => {
+                    if (!valid(canvasId, nodeId, entry, startedScope)) return;
+                    if (action === "release") {
+                        entry.expires = 0;
+                        entry.proof = { ...entry.proof, token: "" };
+                        console.warn("编辑租约释放失败", error);
+                    } else entry.error = error instanceof Error ? error : new Error("编辑权限失效，草稿已保留");
+                })
+                .finally(() => {
+                    if (entry.pending === pending) entry.pending = undefined;
+                    emit();
+                });
+            entry.pending = pending;
+            await pending;
+        }
     };
     return {
         subscribe(listener: () => void) {
@@ -243,31 +293,13 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
             }
             emit();
         },
-        async yield(canvasId: string) {
-            checkScope();
-            const startedScope = scope;
-            for (const [nodeId, entry] of own.get(canvasId) || []) {
-                while (entry.pending) await entry.pending;
-                if (!valid(canvasId, nodeId, entry, startedScope) || !entry.proof.token || entry.expires <= deps.now()) continue;
-                const pending = deps
-                    .change(canvasId, entry.proof, "release")
-                    .then(() => {
-                        if (!valid(canvasId, nodeId, entry, startedScope)) return;
-                        entry.expires = 0;
-                        entry.proof = { ...entry.proof, token: "" };
-                        entry.error = undefined;
-                        if (remote.get(canvasId)?.get(nodeId)?.sessionId === sessionId) remote.get(canvasId)?.delete(nodeId);
-                    })
-                    .catch((error: unknown) => {
-                        if (valid(canvasId, nodeId, entry, startedScope)) entry.error = error instanceof Error ? error : new Error("编辑租约释放失败");
-                    })
-                    .finally(() => {
-                        if (entry.pending === pending) entry.pending = undefined;
-                        emit();
-                    });
-                entry.pending = pending;
-                await pending;
-            }
+        yield: (canvasId: string, nodeIds?: ReadonlySet<string>) => maintain(canvasId, true, nodeIds),
+        beginSave(canvasId: string, proofs: CanvasEditProof[] = []) {
+            const entries = proofs.flatMap(({ nodeId }) => own.get(canvasId)?.get(nodeId) ?? []);
+            for (const entry of entries) entry.saving = true;
+            return () => {
+                for (const entry of entries) entry.saving = false;
+            };
         },
         pending(canvasId: string, nodeId: string) {
             const entry = own.get(canvasId)?.get(nodeId);
@@ -305,43 +337,7 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
             remote.set(canvasId, nextLeases);
             if (changed) emit();
         },
-        async tick(canvasId: string) {
-            checkScope();
-            const startedScope = scope;
-            for (const [nodeId, entry] of own.get(canvasId) || []) {
-                const now = deps.now();
-                if (entry.pending || entry.error || !entry.proof.token || entry.expires <= now) continue;
-                const saved = entry.savedVersion === entry.version;
-                const idle = now - entry.lastInput;
-                if (!(saved && idle >= 2000) && !(idle < 10000 && now - entry.lastRenew >= 5000)) continue;
-                const action = saved && idle >= 2000 ? "release" : "renew";
-                const version = entry.version;
-                const pending = deps
-                    .change(canvasId, entry.proof, action)
-                    .then((result) => {
-                        if (!valid(canvasId, nodeId, entry, startedScope)) return;
-                        if (action === "release") {
-                            entry.expires = 0;
-                            entry.proof = { ...entry.proof, token: "" };
-                            if (remote.get(canvasId)?.get(nodeId)?.sessionId === sessionId) remote.get(canvasId)?.delete(nodeId);
-                            // Typing during release gets a fresh server grant before save.
-                            if (entry.version !== version) {
-                                entry.pending = undefined;
-                                void acquire(canvasId, nodeId, entry);
-                            }
-                        } else accept(entry, result);
-                    })
-                    .catch((error: unknown) => {
-                        if (valid(canvasId, nodeId, entry, startedScope)) entry.error = error instanceof Error ? error : new Error("编辑权限失效，草稿已保留");
-                    })
-                    .finally(() => {
-                        if (entry.pending === pending) entry.pending = undefined;
-                        emit();
-                    });
-                entry.pending = pending;
-                await pending;
-            }
-        },
+        tick: (canvasId: string) => maintain(canvasId, false),
     };
 }
 

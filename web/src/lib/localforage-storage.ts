@@ -1,3 +1,4 @@
+import {loadDocument,removeDocumentParts,saveDocument} from "./partitioned-document";
 import localforage from "localforage";
 import type { StateStorage } from "zustand/middleware";
 
@@ -74,8 +75,40 @@ function createScopedForageStorage(instance: typeof localforage, scope?: string)
     };
 }
 
+export function rawDocumentStorage(scope:string):StateStorage {
+    return createScopedForageStorage(localforage,scope);
+}
+
+const collections = new Map<string,"projects"|"assets"|"conversations">([
+    ["yingce:canvas_store","projects"],["yingce:asset_store","assets"],
+    ["creation-history-sync-v1","conversations"],["cloud-agent-conversations-v2:global","conversations"]
+]);
+
 export function localForageStorageForScope(scope?: string): StateStorage {
-    return createScopedForageStorage(localforage, scope);
+    const storage = createScopedForageStorage(localforage,scope);
+    return {
+        async getItem(name){
+            const raw=await storage.getItem(name);
+            return collections.has(name)?loadDocument(storage,name,raw):raw;
+        },
+        async setItem(name,value){
+            const field=collections.get(name);
+            if(!field)return storage.setItem(name,value);
+            const document=JSON.parse(value);
+            const items=field==="conversations"?document.conversations:document.state[field];
+            if(field==="conversations")delete document.conversations;
+            else delete document.state;
+            const write=async()=>{await saveDocument(storage,name,await storage.getItem(name),field,items,document)};
+            if(field==="conversations" && typeof navigator!=="undefined" && navigator.locks) {
+                await navigator.locks.request(scopedStorageKey(name,scope),write);
+            }else await write();
+        },
+        async removeItem(name){
+            const raw=collections.has(name)?await storage.getItem(name):null;
+            await storage.removeItem(name);
+            if(raw)await removeDocumentParts(storage,name,raw);
+        }
+    };
 }
 
 export function resourceAccessStorageForScope(scope?: string): StateStorage & { keys?: () => Promise<string[]> } {

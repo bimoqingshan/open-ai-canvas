@@ -135,7 +135,7 @@ func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.U
 		if err := tx.Model(&model.UploadReservation{}).Where("user_id = ?", reservation.UserID).Count(&active).Error; err != nil {
 			return err
 		}
-		if active >= int64(sessionLimit) {
+		if sessionLimit > 0 && active >= int64(sessionLimit) {
 			return ErrUploadSessionLimit
 		}
 		stored, err := repo.UserStoredFileBytes(reservation.UserID)

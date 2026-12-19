@@ -59,6 +59,11 @@ export function staleActiveGenerationTaskIds(staleMs: number, maxAgeMs: number, 
     return ids;
 }
 
+export function resetGenerationCompletionTracker() {
+    activeTasks.clear();
+    announcedTaskIds.clear();
+}
+
 export function forgetGenerationTask(id: string) {
     activeTasks.delete(id);
 }

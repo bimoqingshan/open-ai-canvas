@@ -129,7 +129,7 @@ export function Live2DAvatar({
         if (suspended || !ownsSlot.current) return;
         let disposed = false;
         let cleanup: (() => void) | undefined;
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let timer=0;
         let deadline: ReturnType<typeof setTimeout> | undefined;
         let cancelLoading: (() => void) | undefined;
         setFailed(false);
@@ -171,10 +171,13 @@ export function Live2DAvatar({
                 }
             };
             const sync = () => {
-                clearInterval(timer);
+                cancelAnimationFrame(timer);
                 if (!document.hidden && visible && !lost && !reducedMotion && model) {
                     elapsed = performance.now();
-                    timer = setInterval(draw, 1000 / 30);
+                    const frame=(now:number)=>{if(disposed||lost||document.hidden||!visible)return;
+ if(now-elapsed>=1000/30-1)draw();
+ timer=requestAnimationFrame(frame);};
+ timer=requestAnimationFrame(frame);
                 }
             };
             const observer = new IntersectionObserver(([entry]) => {
@@ -192,7 +195,7 @@ export function Live2DAvatar({
                 if (destroyed) return;
                 destroyed = true;
                 resizeModelRef.current = null;
-                clearInterval(timer);
+                cancelAnimationFrame(timer);
                 observer.disconnect();
                 document.removeEventListener("visibilitychange", sync);
                 canvas.removeEventListener("webglcontextlost", contextLost);

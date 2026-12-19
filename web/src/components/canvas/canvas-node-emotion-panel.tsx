@@ -250,11 +250,16 @@ function EmotionPad({ preset, onChange }: { preset: CanvasEmotionPreset; onChang
     );
 }
 
+const emotionCanvasProps={
+ dpr:[1,1.5] as [number,number],
+ camera:{fov:38,near:0.1,far:20,position:[0,0,4.15] as [number,number,number]},
+ gl:{antialias:true,alpha:false,powerPreference:"high-performance" as const},
+};
 function EmotionHeadPreview({ preset }: { preset: CanvasEmotionPreset }) {
     const theme = canvasThemes[useActiveTheme()];
     return (
         <div className="relative overflow-hidden rounded-[var(--r-lg)] border" style={{ background: "#26272a", borderColor: theme.toolbar.border }}>
-            <Canvas frameloop="demand" dpr={[1, 1.5]} camera={{ fov: 38, near: 0.1, far: 20, position: [0, 0, 4.15] }} gl={{ antialias: true, alpha: false, powerPreference: "high-performance" }}>
+            <Canvas frameloop="demand" {...emotionCanvasProps}>
                 <color attach="background" args={["#26272a"]} />
                 <ambientLight intensity={0.82} />
                 <directionalLight position={[-2.8, 4, 3]} intensity={1.45} color="#ffffff" />
@@ -294,7 +299,8 @@ function EmotionFaceModel({ preset }: { preset: CanvasEmotionPreset }) {
     });
     const invalidate = useThree((state) => state.invalidate);
     const reducedMotion = useReducedMotion();
-    const model = useMemo(() => createMannequinModel(gltf.scene), [gltf.scene]);
+    useEffect(()=>{sharedEmotionKtx2Loader?.dispose(); sharedEmotionKtx2Loader=null;},[gltf]);
+ const model = useMemo(() => createMannequinModel(gltf.scene), [gltf.scene]);
     const animationRef = useRef<number | null>(null);
 
     useEffect(() => {

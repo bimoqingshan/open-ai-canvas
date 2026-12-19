@@ -114,7 +114,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 		return fmt.Errorf("create Agent runtime directory: %w", err)
 	}
 	defer directory.cleanup()
-	cmd := exec.CommandContext(ctx, "node", "--max-old-space-size="+nodeMemoryMB(), filepath.Join(runtimeDir, "agent-runtime.mjs"))
+	cmd := exec.CommandContext(ctx, "node", "--max-old-space-size="+nodeMemoryMB(), "--v8-pool-size=2", filepath.Join(runtimeDir, "agent-runtime.mjs"))
 	configureRuntimeProcessGroup(cmd)
 	cmd.Dir = runtimeDir
 	cmd.WaitDelay = 5 * time.Second
@@ -122,6 +122,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"NODE_ENV=production",
+		"UV_THREADPOOL_SIZE=2",
 		"PI_OFFLINE=1",
 		"YINGCE_AGENT_RUN_DIR=" + directory.path,
 		"HOME=" + directory.path,
@@ -449,7 +450,7 @@ type agentProcessGate struct {
 	hardCap int
 	active  int
 	waiting int
-	wake    chan struct{}
+	queue   []chan struct{}
 }
 
 var processGate = newAgentProcessGate()
@@ -471,7 +472,7 @@ func newAgentProcessGate() *agentProcessGate {
 			limit = clampAgentProcessLimit(parsed)
 		}
 	}
-	return &agentProcessGate{limit: min(limit, hardCap), hardCap: hardCap, wake: make(chan struct{})}
+	return &agentProcessGate{limit: min(limit, hardCap), hardCap: hardCap}
 }
 
 func clampAgentProcessLimit(value int) int {
@@ -490,8 +491,7 @@ func SetProcessLimit(value int) (active int, limit int) {
 	processGate.mu.Lock()
 	defer processGate.mu.Unlock()
 	processGate.limit = min(clampAgentProcessLimit(value), processGate.hardCap)
-	close(processGate.wake)
-	processGate.wake = make(chan struct{})
+	processGate.admitLocked()
 	return processGate.active, processGate.limit
 }
 
@@ -509,40 +509,49 @@ func acquireAgentProcess(ctx context.Context) (func(), error) {
 	waitSeconds := boundedRuntimeEnvInt("YINGCE_AGENT_QUEUE_TIMEOUT_SECONDS", 60, 600)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(waitSeconds)*time.Second)
 	defer cancel()
-	waiting := false
-	defer func() {
-		if waiting {
-			processGate.mu.Lock()
-			processGate.waiting--
-			processGate.mu.Unlock()
-		}
-	}()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		processGate.mu.Lock()
-		if processGate.active < processGate.limit {
-			processGate.active++
-			processGate.mu.Unlock()
-			var once sync.Once
-			return func() { once.Do(releaseAgentProcess) }, nil
-		}
-		if !waiting {
-			if processGate.waiting >= boundedRuntimeEnvInt("YINGCE_AGENT_MAX_QUEUE", 64, 1024) {
-				processGate.mu.Unlock()
-				return nil, errors.New("agent process queue is full")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	gate := processGate
+	gate.mu.Lock()
+	if gate.active >= gate.limit && gate.waiting >= boundedRuntimeEnvInt("YINGCE_AGENT_MAX_QUEUE", 64, 1024) {
+		gate.mu.Unlock()
+		return nil, errors.New("agent process queue is full")
+	}
+	ready := make(chan struct{})
+	gate.queue = append(gate.queue, ready)
+	gate.waiting++
+	gate.admitLocked()
+	gate.mu.Unlock()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		gate.mu.Lock()
+		for i, ch := range gate.queue {
+			if ch == ready {
+				gate.queue = append(gate.queue[:i], gate.queue[i+1:]...)
+				gate.waiting--
+				gate.mu.Unlock()
+				return nil, ctx.Err()
 			}
-			processGate.waiting++
-			waiting = true
 		}
-		wake := processGate.wake
-		processGate.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-wake:
-		}
+		gate.mu.Unlock()
+	}
+	// 取消与放行可能同时到达，已分配的槽位必须交给下一位等待者。
+	if err := ctx.Err(); err != nil {
+		releaseAgentProcess()
+		return nil, err
+	}
+	return sync.OnceFunc(releaseAgentProcess), nil
+}
+
+func (g *agentProcessGate) admitLocked() {
+	for g.active < g.limit && len(g.queue) > 0 {
+		next := g.queue[0]
+		g.queue = g.queue[1:]
+		g.active++
+		g.waiting--
+		close(next)
 	}
 }
 
@@ -559,8 +568,7 @@ func releaseAgentProcess() {
 	if processGate.active > 0 {
 		processGate.active--
 	}
-	close(processGate.wake)
-	processGate.wake = make(chan struct{})
+	processGate.admitLocked()
 	processGate.mu.Unlock()
 }
 

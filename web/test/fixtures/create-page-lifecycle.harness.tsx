@@ -37,7 +37,7 @@ const disk = new Map<string, unknown>();
 let historyWriteCount = 0;
 localforage.getItem = (async (key: string) => structuredClone(disk.get(key) ?? null)) as typeof localforage.getItem;
 localforage.setItem = (async (key: string, value: unknown) => {
-    if (key.includes("creation-history-sync")) historyWriteCount += 1;
+    if (key.includes("creation-history-sync") && !key.includes(":part:")) historyWriteCount += 1;
     disk.set(key, structuredClone(value));
     return value;
 }) as typeof localforage.setItem;
