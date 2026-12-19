@@ -80,7 +80,9 @@ unzip database-backup.zip -d database-backup
 
 ## Linghua 首页、社区、学院与全站导航（Linghua Schema 1–3）
 
-Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区作品、分类、活动、首页轮播、个性化菜单和学习广场配置表；版本 2 新增 `linghua_academy_settings`，保存学习广场的分类、课程卡片和 Markdown 章节配置；版本 3 扩展导航菜单，增加“联系我们”底部入口及联系卡片配置。没有新增或修改上游既有表的列、索引或约束。早期仅存在于未发布开发版中的主账本版本 111/112 会在升级时校验并转入 Linghua 台账，同时把旧表改名到 `linghua_` 前缀。
+Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区作品、分类、活动、首页轮播、个性化菜单和学习广场配置表；版本 2 新增 `linghua_academy_settings`，保存学习广场的分类、课程卡片和 Markdown 章节配置；版本 3 扩展导航菜单，增加“联系我们”底部入口及联系卡片配置；版本 13 在 PostgreSQL 上为 `linghua_community_works` 的 5 个检索字段（`title`、`description`、`creator_name`、`challenge_title`、`track_title`）并发创建 `pg_trgm` GIN 小写索引（通过 `applyPreTx` 在事务外执行）。没有新增或修改上游既有表的列、索引或约束。早期仅存在于未发布开发版中的主账本版本 111/112 会在升级时校验并转入 Linghua 台账，同时把旧表改名到 `linghua_` 前缀。
+
+主账本 `schema_migrations` 版本 150 优化了 `storage_usage_totals` 触发器：将 7 张统计来源表的 `UPDATE` 触发器限定在 `user_id` 及统计字段上，且在 `user_id` 未变化时改为单次字节差额 upsert（无字节变化则直接跳过），减少心跳更新的双次 TOAST 解压与行锁争用。
 
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |

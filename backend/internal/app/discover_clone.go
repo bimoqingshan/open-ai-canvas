@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -20,7 +21,46 @@ import (
 	"gorm.io/gorm"
 )
 
-const discoverCloneFolderName = "发现复刻"
+const (
+	discoverCloneFolderName = "发现复刻"
+	discoverCloneGlobalMax  = 4
+	discoverClonePerUserMax = 2
+)
+
+var (
+	discoverCloneSlots     = make(chan struct{}, discoverCloneGlobalMax)
+	discoverCloneUserMu    sync.Mutex
+	discoverCloneUserCount = map[string]int{}
+)
+
+func acquireDiscoverCloneSlot(userID string) (func(), bool) {
+	discoverCloneUserMu.Lock()
+	if discoverCloneUserCount[userID] >= discoverClonePerUserMax {
+		discoverCloneUserMu.Unlock()
+		return nil, false
+	}
+	select {
+	case discoverCloneSlots <- struct{}{}:
+		discoverCloneUserCount[userID]++
+		discoverCloneUserMu.Unlock()
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				discoverCloneUserMu.Lock()
+				if discoverCloneUserCount[userID] <= 1 {
+					delete(discoverCloneUserCount, userID)
+				} else {
+					discoverCloneUserCount[userID]--
+				}
+				discoverCloneUserMu.Unlock()
+				<-discoverCloneSlots
+			})
+		}, true
+	default:
+		discoverCloneUserMu.Unlock()
+		return nil, false
+	}
+}
 
 type DiscoverCloneStatus struct {
 	CloneID          string   `json:"cloneId"`
@@ -56,6 +96,9 @@ func discoverCloneStatusFromModel(row *model.DiscoverCanvasClone) DiscoverCloneS
 // 3. 物理复制源 Resource、写入我的资产、重映射画布 JSON 并经过 ValidateCanvasMediaAssets 校验落库；
 // 4. 任何步骤失败自动回收已复制的新对象，绝不留下幽灵文件。
 func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (DiscoverCloneStatus, error) {
+	if s.IsDraining() {
+		return DiscoverCloneStatus{}, WrapAppError(http.StatusServiceUnavailable, "服务正在重启维护，请稍后重试复刻", nil)
+	}
 	if strings.TrimSpace(userID) == "" {
 		return DiscoverCloneStatus{}, Unauthorized("请先登录")
 	}
@@ -138,6 +181,17 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 		unlockStorage()
 	}
 
+	releaseSlot, ok := acquireDiscoverCloneSlot(userID)
+	if !ok {
+		return DiscoverCloneStatus{}, WrapAppError(http.StatusTooManyRequests, "当前复刻任务较多，请稍后再试", nil)
+	}
+	slotHandedOff := false
+	defer func() {
+		if !slotHandedOff {
+			releaseSlot()
+		}
+	}()
+
 	now := time.Now().UTC()
 	clone := &model.DiscoverCanvasClone{
 		ID:         newID(),
@@ -157,15 +211,45 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 	// 资源较少且体积可控时直接同步完成；多文件或大视频交由后台 worker 异步克隆避免 HTTP 超时。
 	runInline := len(orderedResources) <= 3 && totalBytes <= 5*1024*1024
 	if !runInline {
+		drainCh := s.DrainSignal()
 		started := s.runWorkerTask(func() {
-			_ = s.executeDiscoverCanvasClone(userID, discover, clone, orderedResources, reservedPending)
+			defer releaseSlot()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				select {
+				case <-drainCh:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			_ = s.executeDiscoverCanvasClone(ctx, userID, discover, clone, orderedResources, reservedPending)
 		})
 		if started {
+			slotHandedOff = true
 			return discoverCloneStatusFromModel(clone), nil
 		}
+		releaseReservedPending()
+		_ = s.repo.UpdateDiscoverCanvasCloneFields(clone.ID, map[string]any{
+			"status":     model.DiscoverCloneStatusFailed,
+			"stage":      "服务繁忙或正在维护，请稍后重试",
+			"error":      "service unavailable",
+			"updated_at": time.Now().UTC(),
+		})
+		return DiscoverCloneStatus{}, WrapAppError(http.StatusServiceUnavailable, "服务正在重启维护或任务繁忙，请稍后重试复刻", nil)
 	}
 
-	if err := s.executeDiscoverCanvasClone(userID, discover, clone, orderedResources, reservedPending); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	drainCh := s.DrainSignal()
+	go func() {
+		select {
+		case <-drainCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := s.executeDiscoverCanvasClone(ctx, userID, discover, clone, orderedResources, reservedPending); err != nil {
 		return DiscoverCloneStatus{}, err
 	}
 	latest, err := s.repo.DiscoverCanvasCloneForUser(userID, clone.ID)
@@ -190,6 +274,7 @@ func (s *Service) GetDiscoverCanvasClone(userID string, cloneID string) (Discove
 }
 
 func (s *Service) executeDiscoverCanvasClone(
+	ctx context.Context,
 	userID string,
 	discover *model.DiscoverCanvas,
 	clone *model.DiscoverCanvasClone,
@@ -228,7 +313,10 @@ func (s *Service) executeDiscoverCanvasClone(
 			"updated_at": time.Now().UTC(),
 		})
 
-		copied, copyErr := s.copyDiscoverResource(userID, src)
+		if err := ctx.Err(); err != nil {
+			return WrapAppError(http.StatusServiceUnavailable, "服务正在维护，复刻已取消", err)
+		}
+		copied, copyErr := s.copyDiscoverResource(ctx, userID, src)
 		if copyErr != nil {
 			return copyErr
 		}
@@ -384,7 +472,7 @@ func (s *Service) discoverSnapshotResourcesBatch(row *model.DiscoverCanvas, reso
 
 const discoverS3CopyMaxBytes int64 = 5 << 30
 
-func (s *Service) copyDiscoverResource(userID string, src model.Resource) (*model.Resource, error) {
+func (s *Service) copyDiscoverResource(ctx context.Context, userID string, src model.Resource) (*model.Resource, error) {
 	fileName := discoverCopiedFileName(src)
 	copied, _, err := s.storeResourceWithWriter(
 		userID,
@@ -409,14 +497,14 @@ func (s *Service) copyDiscoverResource(userID string, src model.Resource) (*mode
 							strings.EqualFold(strings.TrimRight(srcNorm.Endpoint, "/"), strings.TrimRight(dstNorm.Endpoint, "/")) &&
 							srcNorm.Bucket != "" && srcNorm.Bucket == dstNorm.Bucket &&
 							srcNorm.AccessKeyID != "" && srcNorm.AccessKeyID == dstNorm.AccessKeyID {
-							if etag, copyErr := copyS3ObjectContext(context.Background(), s.storageSettingWithRuntimePolicy(dstNorm), srcNorm.Bucket, src.ObjectKey, target.ObjectKey); copyErr == nil {
+							if etag, copyErr := copyS3ObjectContext(ctx, s.storageSettingWithRuntimePolicy(dstNorm), srcNorm.Bucket, src.ObjectKey, target.ObjectKey); copyErr == nil {
 								return etag, nil
 							}
 						}
 					}
 				}
 			}
-			stream, openErr := s.openResourceRange(src.UserID, &src, "")
+			stream, openErr := s.openResourceRangeContext(ctx, src.UserID, &src, "")
 			if openErr != nil {
 				return "", fmt.Errorf("读取模板素材失败：%w", openErr)
 			}
@@ -424,7 +512,7 @@ func (s *Service) copyDiscoverResource(userID string, src model.Resource) (*mode
 
 			var reader io.Reader = stream.Body
 			if _, seekable := stream.Body.(io.ReaderAt); !seekable && src.Size >= (6<<20) {
-				tmp, tmpErr := os.CreateTemp(s.mediaStagingDir(), "discover-clone-*")
+				tmp, tmpErr := s.createMediaStagingTemp("discover-clone-*", src.Size)
 				if tmpErr == nil {
 					tmpPath := tmp.Name()
 					defer func() {

@@ -218,8 +218,8 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 			break
 		}
 		if err := s.cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx, userID, resources, globalProtected); err != nil {
-			if errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
-				log.Printf("detached resource cleanup skipped referenced batch for user %s: %v", userID, err)
+			if errors.Is(err, repository.ErrResourceCleanupStillReferenced) || errors.Is(err, repository.ErrResourceCleanupSetChanged) {
+				log.Printf("detached resource cleanup skipped contended batch for user %s: %v", userID, err)
 				continue
 			}
 			allUsersSucceeded = false

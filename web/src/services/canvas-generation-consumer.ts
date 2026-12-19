@@ -6,18 +6,18 @@ import { reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
 import { imageLayerCompositeSignature } from "@/lib/canvas/canvas-image-layers";
 import { findCanvasNodeAsset, requiresMaterializedCanvasAsset } from "@/lib/canvas/canvas-node-asset";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
-import { parseCanvasStorageDocument, rebaseCanvasProjects, serializeCanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision";
-import { localForageStorageForScope } from "@/lib/localforage-storage";
+import { type parseCanvasStorageDocument, rebaseCanvasProjects } from "@/lib/canvas/canvas-storage-revision";
 import { getActiveUserScope } from "@/lib/user-scope";
 import type { GenerationTask, GenerationTaskOutput } from "@/services/api/task-center";
 import { generationEffectApplied } from "@/services/generation-consumer-dedupe";
 import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
 import { flushAssetStorePersistence, useAssetStore } from "@/stores/use-asset-store";
 import {
-    CANVAS_STORE_KEY,
     canvasStoreStorageRevision,
+    commitCanvasStoreDocumentForGeneration,
     commitPendingCanvasStorePersistenceLocked,
     flushCanvasStorePersistence,
+    loadCanvasStoreDocumentForGeneration,
     pendingCanvasStorePersistence,
     rebasePendingCanvasStorePersistenceAfterGenerationCommitLocked,
     reconcileCanvasGenerationFailure,
@@ -185,7 +185,7 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
     }
     throwIfAborted(input.signal);
     // 持久化已完成；最后一次 await 之后仍按节点合并，保留期间发生的编辑。
-    input.setNodes((current) => groupChanged(current) ? current : reconcileMaskBatchRoot(commitCanvasGenerationResult(current, before, node, input.task.id, additionalNodes), imageBatchRootId));
+    input.setNodes((current) => (groupChanged(current) ? current : reconcileMaskBatchRoot(commitCanvasGenerationResult(current, before, node, input.task.id, additionalNodes), imageBatchRootId)));
 }
 
 export async function persistCanvasOperationContinuationEffect(input: {
@@ -532,96 +532,93 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
         return await withCanvasStorePersistenceLock(
             scope,
             async () => {
-            let latestDurable: ReturnType<typeof parseCanvasStorageDocument> | undefined;
-            let generationCommittedProject: CanvasProject | undefined;
-            const publishCommitted = (finalDocument: ReturnType<typeof parseCanvasStorageDocument>) => {
-                const persistedProject = rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, finalDocument, memoryProject, baseRevision) ?? generationCommittedProject;
-                if (!persistedProject) throw new Error("画布项目不存在，无法确认生成副作用");
-                if (getActiveUserScope() === scope) {
-                    const publish = () => {
-                        useCanvasStore.setState((state) => ({
-                            projects: state.projects.map((project) => (project.id === input.projectId ? persistedProject : project)),
-                        }));
-                    };
-                    const durableProject = finalDocument.state.projects.find((project) => project.id === input.projectId);
-                    // 只有已落盘的快照才能跳过普通保存。rebase 带回的编辑仍是脏数据，
-                    // 否则 store 已接受编辑、后续 updateProject 判定无变化，刷新就会丢失。
-                    if (sameCanvasContent(durableProject, persistedProject) && JSON.stringify(durableProject?.viewport) === JSON.stringify(persistedProject.viewport)) {
-                        withCanvasStorePersistenceSuppressed(publish);
-                    } else {
-                        publish();
+                let latestDurable: ReturnType<typeof parseCanvasStorageDocument> | undefined;
+                let generationCommittedProject: CanvasProject | undefined;
+                const publishCommitted = (finalDocument: ReturnType<typeof parseCanvasStorageDocument>) => {
+                    const persistedProject = rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, finalDocument, memoryProject, baseRevision) ?? generationCommittedProject;
+                    if (!persistedProject) throw new Error("画布项目不存在，无法确认生成副作用");
+                    if (getActiveUserScope() === scope) {
+                        const publish = () => {
+                            useCanvasStore.setState((state) => ({
+                                projects: state.projects.map((project) => (project.id === input.projectId ? persistedProject : project)),
+                            }));
+                        };
+                        const durableProject = finalDocument.state.projects.find((project) => project.id === input.projectId);
+                        // 只有已落盘的快照才能跳过普通保存。rebase 带回的编辑仍是脏数据，
+                        // 否则 store 已接受编辑、后续 updateProject 判定无变化，刷新就会丢失。
+                        if (sameCanvasContent(durableProject, persistedProject) && JSON.stringify(durableProject?.viewport) === JSON.stringify(persistedProject.viewport)) {
+                            withCanvasStorePersistenceSuppressed(publish);
+                        } else {
+                            publish();
+                        }
                     }
-                }
-                return persistedProject;
-            };
-            let reconcileLiveOnFailure = false;
-            try {
-                throwIfAborted(input.signal);
-                const storage = localForageStorageForScope(scope);
-                await commitPendingCanvasStorePersistenceLocked(scope);
-                throwIfAborted(input.signal);
+                    return persistedProject;
+                };
+                let reconcileLiveOnFailure = false;
+                try {
+                    throwIfAborted(input.signal);
+                    await commitPendingCanvasStorePersistenceLocked(scope);
+                    throwIfAborted(input.signal);
 
-                const durable = parseCanvasStorageDocument(await storage.getItem(CANVAS_STORE_KEY), memoryProjects);
-                latestDurable = durable;
-                throwIfAborted(input.signal);
-                const baseProject = input.completedTaskId ? {
-                    ...delta.baseProject,
-                    nodes: completedGenerationObservationBase(delta.baseProject.nodes, delta.localProject.nodes, durable.state.projects.find((project) => project.id === input.projectId)?.nodes ?? [], input.completedTaskId, input.effectKey),
-                } : delta.baseProject;
-                const rebased = rebaseCanvasProjects({
-                    document: durable,
-                    baseProjects: [baseProject],
-                    localProjects: [delta.localProject],
-                    baseRevision,
-                });
-                // The rebaser already resolves concurrent fields in favor of the
-                // latest durable value and merges unrelated generated fields.
-                // Commit that final document instead of rejecting the whole result.
-                if (rebased.conflicts.some((conflict) => conflict.reason !== "concurrent-update")) {
-                    reconcileLiveOnFailure = true;
-                    throw new Error("画布生成副作用与已删除内容冲突");
-                }
-
-                // 批量子图并发完成时，在锁内从最新子图派生主图，避免争写父节点。
-                if (input.imageBatchRootId) {
-                    rebased.document.state.projects = rebased.document.state.projects.map((project) => project.id === input.projectId
-                        ? { ...project, nodes: reconcileMaskBatchRoot(project.nodes, input.imageBatchRootId) }
-                        : project);
-                }
-
-                throwIfAborted(input.signal);
-                await storage.setItem(CANVAS_STORE_KEY, serializeCanvasStorageDocument(rebased.document));
-                // Dedicated generation setItem resolving is the commit point. From here, abort or ordinary persistence failures cannot negate the committed effect.
-                latestDurable = rebased.document;
-                generationCommittedProject = rebased.document.state.projects.find((candidate) => candidate.id === input.projectId);
-                recordCanvasStorageDocument(scope, rebased.document);
-                rebasePendingCanvasStorePersistenceAfterGenerationCommitLocked(scope, rebased.document);
-
-                while (pendingCanvasStorePersistence(scope)) {
-                    const ordinaryDocument = await commitPendingCanvasStorePersistenceLocked(scope);
-                    if (ordinaryDocument) {
-                        latestDurable = ordinaryDocument;
-                        recordCanvasStorageDocument(scope, ordinaryDocument);
+                    const { rawDurable, document: durable } = await loadCanvasStoreDocumentForGeneration(scope, memoryProjects);
+                    latestDurable = durable;
+                    throwIfAborted(input.signal);
+                    const baseProject = input.completedTaskId
+                        ? {
+                              ...delta.baseProject,
+                              nodes: completedGenerationObservationBase(delta.baseProject.nodes, delta.localProject.nodes, durable.state.projects.find((project) => project.id === input.projectId)?.nodes ?? [], input.completedTaskId, input.effectKey),
+                          }
+                        : delta.baseProject;
+                    const rebased = rebaseCanvasProjects({
+                        document: durable,
+                        baseProjects: [baseProject],
+                        localProjects: [delta.localProject],
+                        baseRevision,
+                    });
+                    // The rebaser already resolves concurrent fields in favor of the
+                    // latest durable value and merges unrelated generated fields.
+                    // Commit that final document instead of rejecting the whole result.
+                    if (rebased.conflicts.some((conflict) => conflict.reason !== "concurrent-update")) {
+                        reconcileLiveOnFailure = true;
+                        throw new Error("画布生成副作用与已删除内容冲突");
                     }
-                }
 
-                const finalDocument = parseCanvasStorageDocument(await storage.getItem(CANVAS_STORE_KEY), rebased.document.state.projects);
-                latestDurable = finalDocument;
-                recordCanvasStorageDocument(scope, finalDocument);
-                return publishCommitted(finalDocument);
-            } catch (error) {
-                if (generationCommittedProject && latestDurable) {
-                    console.warn("生成结果已写入，后续画布持久化失败", error);
+                    // 批量子图并发完成时，在锁内从最新子图派生主图，避免争写父节点。
+                    if (input.imageBatchRootId) {
+                        rebased.document.state.projects = rebased.document.state.projects.map((project) => (project.id === input.projectId ? { ...project, nodes: reconcileMaskBatchRoot(project.nodes, input.imageBatchRootId) } : project));
+                    }
+
+                    throwIfAborted(input.signal);
+                    await commitCanvasStoreDocumentForGeneration(scope, rawDurable, durable.state.projects, rebased.document);
+                    // Dedicated generation commit resolving is the commit point. From here, abort or ordinary persistence failures cannot negate the committed effect.
+                    latestDurable = rebased.document;
+                    generationCommittedProject = rebased.document.state.projects.find((candidate) => candidate.id === input.projectId);
+                    recordCanvasStorageDocument(scope, rebased.document);
+                    rebasePendingCanvasStorePersistenceAfterGenerationCommitLocked(scope, rebased.document);
+
+                    while (pendingCanvasStorePersistence(scope)) {
+                        const ordinaryDocument = await commitPendingCanvasStorePersistenceLocked(scope);
+                        if (ordinaryDocument) {
+                            latestDurable = ordinaryDocument;
+                            recordCanvasStorageDocument(scope, ordinaryDocument);
+                        }
+                    }
+
                     recordCanvasStorageDocument(scope, latestDurable);
                     return publishCommitted(latestDurable);
+                } catch (error) {
+                    if (generationCommittedProject && latestDurable) {
+                        console.warn("生成结果已写入，后续画布持久化失败", error);
+                        recordCanvasStorageDocument(scope, latestDurable);
+                        return publishCommitted(latestDurable);
+                    }
+                    if (latestDurable) {
+                        recordCanvasStorageDocument(scope, latestDurable);
+                        reconcileCanvasGenerationFailure(scope, latestDurable.state.projects);
+                        if (reconcileLiveOnFailure) reconcileCanvasGenerationLiveProject(scope, latestDurable, delta.baseProject, delta.localProject);
+                    }
+                    throw error;
                 }
-                if (latestDurable) {
-                    recordCanvasStorageDocument(scope, latestDurable);
-                    reconcileCanvasGenerationFailure(scope, latestDurable.state.projects);
-                    if (reconcileLiveOnFailure) reconcileCanvasGenerationLiveProject(scope, latestDurable, delta.baseProject, delta.localProject);
-                }
-                throw error;
-            }
             },
             { requireCrossRealmLock: true },
         );

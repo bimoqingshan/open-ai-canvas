@@ -164,8 +164,9 @@ func RegisterAdminDatabaseBackupRoutes(r *gin.RouterGroup, svc *service.Service)
 		if size >= 0 {
 			c.Header("Content-Length", strconv.FormatInt(size, 10))
 		}
-		setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
-		if _, copyErr := io.Copy(c.Writer, reader); copyErr != nil && !errors.Is(copyErr, context.Canceled) {
+		dw := deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}
+		defer clearStreamWriteDeadline(c.Writer)
+		if _, copyErr := io.Copy(dw, reader); copyErr != nil && !errors.Is(copyErr, context.Canceled) {
 			panic(http.ErrAbortHandler)
 		}
 	})

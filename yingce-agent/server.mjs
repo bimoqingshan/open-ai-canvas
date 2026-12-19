@@ -338,6 +338,10 @@ function streamBodyToChild(request, stdin, limit, timeout, signal) {
       onAbort();
       return;
     }
+    if (stdin.destroyed || !stdin.writable) {
+      finish(null);
+      return;
+    }
     signal.addEventListener("abort", onAbort, { once: true });
     stdin.on("drain", onStdinDrain);
     stdin.on("error", onStdinError);
@@ -645,6 +649,14 @@ export async function createAgentServer(options = {}) {
         };
         child.stderr.on("data", onStderrData);
         if (input.stream) {
+          if (!child.pid || childError || exitSettled || child.stdin.destroyed || !child.stdin.writable) {
+            closeAfterResponse = true;
+            const earlyResult = await exited;
+            if (childError) throw new AdmissionError(502, childError.message);
+            if (earlyResult.code !== 0) throw new AdmissionError(502, `Agent runtime exited with code ${earlyResult.code}`);
+            ensureHeadersSent();
+            return;
+          }
           if (input.sendContinue && !response.destroyed) response.writeContinue();
           try {
             const bodyResult = await streamBodyToChild(input.stream, child.stdin, 32 * 1024 * 1024, bodyTimeout, signal);

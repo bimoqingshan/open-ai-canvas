@@ -36,6 +36,8 @@ export function CanvasDrawingEditorModal({ open, projectId, node, onClose, onSav
     const [ready, setReady] = useState(false);
     const [saving, setSaving] = useState(false);
     const [loadError, setLoadError] = useState("");
+    const [saveFailedOnClose, setSaveFailedOnClose] = useState(false);
+    const savingRef = useRef(false);
 
     useEffect(() => {
         if (!open || !node?.metadata?.drawingId) return;
@@ -65,24 +67,38 @@ export function CanvasDrawingEditorModal({ open, projectId, node, onClose, onSav
     }, [engine, message, node?.metadata?.drawingId, open, projectId, t]);
 
     const handleSave = async () => {
-        if (!node?.metadata?.drawingId || !ready || !editorRef.current) return false;
+        if (savingRef.current || !node?.metadata?.drawingId || !ready || !editorRef.current) return false;
+        savingRef.current = true;
         setSaving(true);
         try {
             const draft = await editorRef.current.createSave();
             const saved = await saveCanvasDrawing(projectId, node.metadata.drawingId, engine, draft.snapshot, currentRef.current, draft.preview, draft.render);
             currentRef.current = saved;
+            setSaveFailedOnClose(false);
             onSaved(node.id, saved);
             return true;
         } catch (error) {
             message.error(error instanceof Error ? t("canvasA.drawingModal.saveFailedWithReason", { reason: error.message }) : t("canvasA.drawingModal.saveFailed"));
             return false;
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
 
     const handleClose = async () => {
-        if (!loadError && ready && !(await handleSave())) return;
+        if (savingRef.current) return;
+        if (!loadError && ready && !(await handleSave())) {
+            setSaveFailedOnClose(true);
+            return;
+        }
+        setSaveFailedOnClose(false);
+        onClose();
+    };
+
+    const handleDiscardAndClose = () => {
+        if (savingRef.current) return;
+        setSaveFailedOnClose(false);
         onClose();
     };
 
@@ -110,11 +126,40 @@ export function CanvasDrawingEditorModal({ open, projectId, node, onClose, onSav
                             <Check className="size-3.5" />
                             {saving ? t("canvasA.drawingModal.saving") : t("canvasA.drawingModal.save")}
                         </button>
-                        <button type="button" className="grid size-8 place-items-center rounded-md border transition hover:bg-black/5 dark:hover:bg-white/10" aria-label={t("canvasA.drawingModal.close")} onClick={() => void handleClose()}>
+                        <button
+                            type="button"
+                            className="grid size-8 place-items-center rounded-md border transition hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+                            disabled={saving}
+                            aria-label={t("canvasA.drawingModal.close")}
+                            onClick={() => void handleClose()}
+                        >
                             <X className="size-4" />
                         </button>
                     </div>
                 </div>
+                {saveFailedOnClose ? (
+                    <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs" style={{ background: "var(--muted)", borderColor: "var(--border)", color: "var(--foreground)" }}>
+                        <span>{t("canvasA.drawingModal.saveFailed")}</span>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium transition hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+                                disabled={saving}
+                                onClick={() => void handleClose()}
+                            >
+                                重试保存并关闭
+                            </button>
+                            <button
+                                type="button"
+                                className="inline-flex h-7 items-center rounded-md border border-destructive/40 px-2.5 text-xs font-medium text-destructive transition hover:bg-destructive/10 disabled:opacity-45"
+                                disabled={saving}
+                                onClick={handleDiscardAndClose}
+                            >
+                                放弃未保存修改并关闭
+                            </button>
+                        </div>
+                    </div>
+                ) : null}
                 <div className="relative min-h-0 flex-1">
                     {unavailable ? (
                         <EditorState title={t("canvasA.drawingModal.tldrawUnlicensed")} detail={t("canvasA.drawingModal.tldrawUnlicensedDetail")} />

@@ -1,5 +1,10 @@
 /// <reference types="vite/client" />
 
+declare module "virtual:model-logo-loaders" {
+    import type { ComponentType, SVGProps } from "react";
+    export const iconLoaders: Record<string, () => Promise<ComponentType<SVGProps<SVGSVGElement> & { size?: number | string }>>>;
+}
+
 declare const __APP_VERSION__: string;
 declare const __APP_CHANGELOG__: string;
 

@@ -3,6 +3,8 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -138,18 +140,37 @@ func (s *Service) computeAccountStorageStatus(userID string, now time.Time, obse
 
 func (s *Service) cachedStorageStatus(userID string) (AccountFileStorageUsage, error) {
 	now := time.Now()
-	s.storageStatusMu.Lock()
-	entry, ok := s.storageStatusCache[userID]
-	s.storageStatusMu.Unlock()
-	if ok && now.Before(entry.expires) && !s.coordinator.HasRedis() {
-		return entry.value, nil
+	hasRedis := s.coordinator != nil && s.coordinator.HasRedis()
+	if hasRedis {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		raw, ok, err := s.coordinator.GetValue(ctx, "storage-status:"+userID)
+		cancel()
+		if err == nil && ok {
+			var cached AccountFileStorageUsage
+			if json.Unmarshal([]byte(raw), &cached) == nil {
+				return cached, nil
+			}
+		}
+	} else {
+		s.storageStatusMu.Lock()
+		entry, ok := s.storageStatusCache[userID]
+		s.storageStatusMu.Unlock()
+		if ok && now.Before(entry.expires) {
+			return entry.value, nil
+		}
 	}
 	value, err, _ := s.storageStatusGroup.Do(userID, func() (any, error) {
 		usage, err := s.computeAccountStorageStatus(userID, now, true)
 		if err != nil {
 			return nil, err
 		}
-		if !s.coordinator.HasRedis() {
+		if hasRedis {
+			if encoded, marshalErr := json.Marshal(*usage); marshalErr == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_ = s.coordinator.SetValue(ctx, "storage-status:"+userID, string(encoded), storageStatusCacheTTL)
+				cancel()
+			}
+		} else {
 			s.storeStorageStatus(userID, *usage)
 		}
 		return *usage, nil
@@ -180,8 +201,13 @@ func (s *Service) storeStorageStatus(userID string, value AccountFileStorageUsag
 
 func (s *Service) invalidateStorageStatus(userID string) {
 	s.storageStatusMu.Lock()
-	defer s.storageStatusMu.Unlock()
 	delete(s.storageStatusCache, userID)
+	s.storageStatusMu.Unlock()
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = s.coordinator.DeleteValue(ctx, "storage-status:"+userID)
+		cancel()
+	}
 }
 
 // RequireStorageWritable 供只读守卫调用：宽限期结束仍超额时拒绝内容写入。

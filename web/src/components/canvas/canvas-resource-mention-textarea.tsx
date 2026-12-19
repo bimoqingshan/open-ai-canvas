@@ -82,6 +82,7 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "onS
     onReferenceFilesDrop?: (reference: CanvasResourceReference, files: File[]) => void;
     autoLinkEnabled?: boolean;
     mentionMenuLabels?: { connected?: string; search?: string };
+    onMentionMenuOpenChange?: (open: boolean) => void;
 };
 
 const EMPTY_ASSETS: Asset[] = [];
@@ -116,6 +117,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         onReferenceFilesDrop,
         autoLinkEnabled = false,
         mentionMenuLabels,
+        onMentionMenuOpenChange,
         actionsRef,
         ...props
     },
@@ -149,6 +151,11 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const pendingScrollTopRef = useRef<number | null>(null);
     const lastRenderedValueRef = useRef("");
     const [mention, setMentionState] = useState<MentionState | null>(null);
+    const mentionOpen = Boolean(mention);
+    useEffect(() => {
+        onMentionMenuOpenChange?.(mentionOpen);
+    }, [mentionOpen, onMentionMenuOpenChange]);
+    const shouldResolveReference = useCallback((item: CanvasResourceReference) => mentionOpen || item.active || value.includes(item.label) || (item.mentionToken ? value.includes(item.mentionToken) : false), [mentionOpen, value]);
     const setMention = (next: MentionState | null) => {
         mentionSessionRef.current += 1;
         setMentionState(next);
@@ -167,7 +174,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const [autoLinkPosition, setAutoLinkPosition] = useState<{ left: number; top: number } | null>(null);
     const [nativeDropReferenceId, setNativeDropReferenceId] = useState<string | null>(null);
     const [previewReference, setPreviewReference] = useState<CanvasResourceReference | null>(null);
-    const canvasReferences = useResolvedCanvasResourceReferences(references, { resolvePreviews: highlightLabels });
+    const canvasReferences = useResolvedCanvasResourceReferences(references, { resolvePreviews: highlightLabels, resolveReference: shouldResolveReference });
     const disallowedReferenceTypes = useMemo(() => (referenceTargetType ? getDisallowedCanvasReferenceTypes(referenceTargetType) : []), [referenceTargetType]);
     const rawAssetReferences = useMemo(() => (includeAssetLibrary ? buildAssetMentionReferences(assets).filter((item) => isCanvasReferenceTypeAllowed(disallowedReferenceTypes, item.kind)) : []), [assets, disallowedReferenceTypes, includeAssetLibrary]);
     const assetReferences = useResolvedCanvasResourceReferences(rawAssetReferences, { resolvePreviews: highlightLabels });

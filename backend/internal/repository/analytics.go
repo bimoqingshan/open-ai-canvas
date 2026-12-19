@@ -489,20 +489,27 @@ func (r *Repository) AdminModelHealthSummary(filter PublicModelAvailabilityFilte
 		recentLimit = 20
 	}
 	isPostgres := r.db.Dialector.Name() == "postgres"
+	dayCond := "created_at >= ?"
+	var dayArg any = dayAgo
+	if !isPostgres {
+		dayCond = "created_at_epoch >= ?"
+		dayArg = dayAgo.Unix()
+	}
 	selectExpr := `channel_id, model,
 		COUNT(*) AS requests7d,
 		COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS succeeded7d,
-		COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS requests24h,
-		COALESCE(SUM(CASE WHEN created_at >= ? AND status = ? THEN 1 ELSE 0 END), 0) AS succeeded24h,
-		COALESCE(SUM(CASE WHEN created_at >= ? AND status = ? THEN 1 ELSE 0 END), 0) AS failed24h,
+		COALESCE(SUM(CASE WHEN ` + dayCond + ` THEN 1 ELSE 0 END), 0) AS requests24h,
+		COALESCE(SUM(CASE WHEN ` + dayCond + ` AND status = ? THEN 1 ELSE 0 END), 0) AS succeeded24h,
+		COALESCE(SUM(CASE WHEN ` + dayCond + ` AND status = ? THEN 1 ELSE 0 END), 0) AS failed24h,
 		MAX(created_at) AS last_called_at`
-	args := []any{model.ApiCallStatusSucceeded, dayAgo, dayAgo, model.ApiCallStatusSucceeded, dayAgo, model.ApiCallStatusFailed}
+	args := []any{model.ApiCallStatusSucceeded, dayArg, dayArg, model.ApiCallStatusSucceeded, dayArg, model.ApiCallStatusFailed}
 	if isPostgres {
 		selectExpr += `, PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE created_at >= ?) AS p95_duration24h`
 		args = append(args, dayAgo)
 	}
 	if err := whereTimeRange(r.db.Model(&model.ApiCallLog{}).Select(selectExpr, args...), "api_call_logs.created_at", filter.From, filter.To).
 		Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+		Where("api_call_logs.user_id <> ''").
 		Where("api_call_logs.model <> ''").
 		Where("api_call_logs.request_kind = ?", "create").
 		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
@@ -521,6 +528,7 @@ func (r *Repository) AdminModelHealthSummary(filter PublicModelAvailabilityFilte
 		}
 		if err := whereTimeRange(r.db.Model(&model.ApiCallLog{}).Select("channel_id, model, duration_ms"), "api_call_logs.created_at", dayAgo, filter.To).
 			Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
+			Where("api_call_logs.user_id <> ''").
 			Where("api_call_logs.model <> ''").
 			Where("api_call_logs.request_kind = ?", "create").
 			Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
@@ -532,30 +540,40 @@ func (r *Repository) AdminModelHealthSummary(filter PublicModelAvailabilityFilte
 			summary.Durations24h[key] = append(summary.Durations24h[key], row.DurationMs)
 		}
 	}
+	timeCond := "created_at >= ? AND created_at < ?"
+	orderCol := "created_at"
+	var fromArg, toArg any = filter.From, filter.To
+	if !isPostgres {
+		timeCond = "created_at_epoch >= ? AND created_at_epoch < ?"
+		orderCol = "created_at_epoch DESC, created_at"
+		fromArg, toArg = filter.From.Unix(), filter.To.Unix()
+	}
 	recentSQL := `SELECT channel_id, model, status, status_code, error_code, created_at FROM (
 		SELECT channel_id, model, status, status_code, error_code, created_at,
-			ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY created_at DESC) AS rn
+			ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY ` + orderCol + ` DESC) AS rn
 		FROM api_call_logs
-		WHERE created_at >= ? AND created_at <= ?
+		WHERE ` + timeCond + `
 			AND channel_id IN ?
+			AND user_id <> ''
 			AND model <> ''
 			AND request_kind = 'create'
 			AND status IN ?
 	) ranked WHERE rn <= ? ORDER BY channel_id, model, created_at DESC`
-	if err := r.db.Raw(recentSQL, filter.From, filter.To, filter.ChannelIDs, []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}, recentLimit).Scan(&summary.Recent).Error; err != nil {
+	if err := r.db.Raw(recentSQL, fromArg, toArg, filter.ChannelIDs, []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}, recentLimit).Scan(&summary.Recent).Error; err != nil {
 		return nil, err
 	}
 	failSQL := `SELECT channel_id, model, status, status_code, error_code, created_at FROM (
 		SELECT channel_id, model, status, status_code, error_code, created_at,
-			ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY created_at DESC) AS rn
+			ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY ` + orderCol + ` DESC) AS rn
 		FROM api_call_logs
-		WHERE created_at >= ? AND created_at <= ?
+		WHERE ` + timeCond + `
 			AND channel_id IN ?
+			AND user_id <> ''
 			AND model <> ''
 			AND request_kind = 'create'
 			AND status = ?
 	) ranked WHERE rn = 1`
-	if err := r.db.Raw(failSQL, filter.From, filter.To, filter.ChannelIDs, model.ApiCallStatusFailed).Scan(&summary.LastFailures).Error; err != nil {
+	if err := r.db.Raw(failSQL, fromArg, toArg, filter.ChannelIDs, model.ApiCallStatusFailed).Scan(&summary.LastFailures).Error; err != nil {
 		return nil, err
 	}
 	return summary, nil

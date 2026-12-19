@@ -65,6 +65,12 @@ func probeMediaFile(ctx context.Context, path string) (mediaProbeInfo, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
 	defer cancel()
+	select {
+	case ffmpegProcessSlots <- struct{}{}:
+		defer func() { <-ffmpegProcessSlots }()
+	case <-ctx.Done():
+		return mediaProbeInfo{}, fmt.Errorf("等待媒体探测槽位超时：%w", ctx.Err())
+	}
 	output, err := hideCommandWindow(exec.CommandContext(ctx, bin,
 		"-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=width,height:stream_side_data_list:format=duration:format_tags",

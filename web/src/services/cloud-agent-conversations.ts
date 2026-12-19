@@ -93,7 +93,11 @@ export async function loadCloudAgentConversations(scope = getActiveUserScope()):
 
 const documentWrites = new Map<string, Promise<unknown>>();
 const sanitizedConversationCache = new WeakMap<CloudAgentConversation, CloudAgentConversation>();
-const lastPersistedConversations = new Map<string, CloudAgentConversation[]>();
+const lastPersistedConversations = new Map<string, { index: string; conversations: CloudAgentConversation[] }>();
+
+export function clearCloudAgentConversationPersistenceCache() {
+    lastPersistedConversations.clear();
+}
 
 function sanitizeConversationForStorage(conversation: CloudAgentConversation): CloudAgentConversation {
     const cached = sanitizedConversationCache.get(conversation);
@@ -129,8 +133,10 @@ export async function saveCloudAgentConversations(activeId: string | null, conve
             const rawStorage = rawDocumentStorage(scope);
             const run = async () => {
                 const raw = await rawStorage.getItem(name);
-                await saveDocument(rawStorage, name, raw, "conversations", persistedConversations, { version: 1, activeId }, lastPersistedConversations.get(scope));
-                lastPersistedConversations.set(scope, persistedConversations);
+                const cached = raw !== null ? lastPersistedConversations.get(scope) : undefined;
+                const previous = cached?.index === raw ? cached.conversations : undefined;
+                const { index } = await saveDocument(rawStorage, name, raw, "conversations", persistedConversations, { version: 1, activeId }, previous);
+                lastPersistedConversations.set(scope, { index, conversations: persistedConversations });
             };
             if (typeof navigator !== "undefined" && navigator.locks) {
                 await navigator.locks.request(scopedStorageKey(name, scope), run);

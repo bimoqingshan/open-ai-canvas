@@ -416,6 +416,7 @@ export function useCanvasRenderModel({
         () => buildCanvasResourceReferences(semanticNodes, connections, dialogNodeId || activeNodeId, resourceReferenceTargetNodes, resourceInputResolver, globalResourceLabelByNodeId),
         [activeNodeId, connections, dialogNodeId, globalResourceLabelByNodeId, resourceInputResolver, resourceReferenceTargetNodes, semanticNodes],
     );
+    const allCanvasResourceReferences = useMemo(() => buildCanvasResourceReferences(semanticNodes, connections), [connections, semanticNodes]);
     const resourceReferenceByNodeIdRef = useRef<ReadonlyMap<string, CanvasResourceReference>>(new Map());
     const resourceReferenceByNodeId = useMemo(() => {
         const map = reuseCanvasReferenceMap(resourceReferenceByNodeIdRef.current, new Map(canvasResourceReferences.map((reference) => [reference.nodeId, reference])));
@@ -478,6 +479,7 @@ export function useCanvasRenderModel({
         infoNode,
         regionEditNode,
         imageEditNode,
+        allCanvasResourceReferences,
         mentionReferencesByNodeId,
         nodeById,
         nodeRenderLODById,

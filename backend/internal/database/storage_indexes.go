@@ -55,6 +55,49 @@ func migrateStorageIndexes(db *gorm.DB) error {
 	return ensureConcurrentIndexes(db, specs)
 }
 
+var storageCounterSources = []struct{ table, fields string }{
+	{"assets", "payload_json"}, {"canvas_projects", "payload_json"},
+	{"tasks", "prompt input_json result_json media_recovery_json text_draft error"},
+	{"task_logs", "message payload"}, {"results", "url payload"}, {"task_text_delta", "byte_count"},
+	{"api_call_logs", "path model provider_request_id error_code error upstream_url request_body response_body generation_content_json protocol_plugin_id protocol_plugin_name protocol_plugin_version protocol_provider_id"},
+}
+
+func storageSourceSizeExpr(fields string, prefix string, pg bool) string {
+	terms := []string{}
+	for _, field := range strings.Fields(fields) {
+		col := prefix + field
+		if field == "byte_count" {
+			terms = append(terms, "COALESCE("+col+",0)")
+		} else if pg {
+			terms = append(terms, "octet_length(COALESCE("+col+",''))")
+		} else {
+			terms = append(terms, "length(CAST(COALESCE("+col+",'') AS BLOB))")
+		}
+	}
+	return strings.Join(terms, " + ")
+}
+
+func migrateLinghuaCommunityTrgmIndexes(db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" || !db.Migrator().HasTable("linghua_community_works") {
+		return nil
+	}
+	if err := db.Exec("CREATE EXTENSION IF NOT EXISTS pg_trgm").Error; err != nil {
+		return err
+	}
+	var specs []concurrentIndexSpec
+	for _, col := range []string{"title", "description", "creator_name", "challenge_title", "track_title"} {
+		if !db.Migrator().HasColumn("linghua_community_works", col) {
+			continue
+		}
+		specs = append(specs, concurrentIndexSpec{
+			"linghua_community_works",
+			"trgm_linghua_community_works_lower_" + col,
+			fmt.Sprintf("ON linghua_community_works USING gin (lower(%s) gin_trgm_ops)", col),
+		})
+	}
+	return ensureConcurrentIndexes(db, specs)
+}
+
 // 与 UserTaskStorageUsage 和 UserStructuredStorageUsage 的字节口径保持一致。
 // 每张来源表独立记账，避免让同一用户的任务、日志和画布争用同一行。
 func migrateStorageCounters(tx *gorm.DB) error {
@@ -62,13 +105,7 @@ func migrateStorageCounters(tx *gorm.DB) error {
 	if tx.Migrator().HasTable("storage_usage_totals") {
 		return nil
 	}
-	sources := []struct{ table, fields string }{
-		{"assets", "payload_json"}, {"canvas_projects", "payload_json"},
-		{"tasks", "prompt input_json result_json media_recovery_json text_draft error"},
-		{"task_logs", "message payload"}, {"results", "url payload"}, {"task_text_delta", "byte_count"},
-		{"api_call_logs", "path model provider_request_id error_code error upstream_url request_body response_body generation_content_json protocol_plugin_id protocol_plugin_name protocol_plugin_version protocol_provider_id"},
-	}
-	for _, source := range sources {
+	for _, source := range storageCounterSources {
 		if !hasAllColumns(tx, source.table, strings.Fields("user_id "+source.fields)...) {
 			return fmt.Errorf("存储统计所需字段不完整: %s", source.table)
 		}
@@ -77,22 +114,9 @@ func migrateStorageCounters(tx *gorm.DB) error {
 	if err := tx.Exec("CREATE TABLE storage_usage_totals (user_id TEXT NOT NULL, source TEXT NOT NULL, rows_used BIGINT NOT NULL, bytes_used BIGINT NOT NULL, PRIMARY KEY(user_id,source))").Error; err != nil {
 		return err
 	}
-	for _, source := range sources {
+	for _, source := range storageCounterSources {
 		table := source.table
-		size := func(prefix string) string {
-			terms := []string{}
-			for _, field := range strings.Fields(source.fields) {
-				col := prefix + field
-				if field == "byte_count" {
-					terms = append(terms, "COALESCE("+col+",0)")
-				} else if pg {
-					terms = append(terms, "octet_length(COALESCE("+col+",''))")
-				} else {
-					terms = append(terms, "length(CAST(COALESCE("+col+",'') AS BLOB))")
-				}
-			}
-			return strings.Join(terms, " + ")
-		}
+		size := func(prefix string) string { return storageSourceSizeExpr(source.fields, prefix, pg) }
 		delta := func(row, sign string) string {
 			return fmt.Sprintf("INSERT INTO storage_usage_totals(user_id,source,rows_used,bytes_used) VALUES(COALESCE(%s.user_id,''),'%s',%s1,%s(%s)) ON CONFLICT(user_id,source) DO UPDATE SET rows_used=storage_usage_totals.rows_used+excluded.rows_used,bytes_used=storage_usage_totals.bytes_used+excluded.bytes_used;", row, table, sign, sign, size(row+"."))
 		}
@@ -115,6 +139,65 @@ func migrateStorageCounters(tx *gorm.DB) error {
 		}
 		if err := tx.Exec(fmt.Sprintf("INSERT INTO storage_usage_totals SELECT COALESCE(user_id,''),'%s',COUNT(*),SUM(%s) FROM %s GROUP BY COALESCE(user_id,'')", table, size(""), table)).Error; err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// migrateOptimizeStorageCounters 将 7 张核心表的 UPDATE 触发器限制在统计列上，
+// 并在 user_id 未变化时改为单次字节差额 upsert（无变化直接跳过），消除心跳 UPDATE 的双次 TOAST 解压和行锁争用。
+func migrateOptimizeStorageCounters(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable("storage_usage_totals") {
+		return nil
+	}
+	pg := tx.Dialector.Name() == "postgres"
+	for _, source := range storageCounterSources {
+		if !hasAllColumns(tx, source.table, strings.Fields("user_id "+source.fields)...) {
+			continue
+		}
+		table := source.table
+		size := func(prefix string) string { return storageSourceSizeExpr(source.fields, prefix, pg) }
+		updateCols := "user_id, " + strings.Join(strings.Fields(source.fields), ", ")
+		delta := func(row, sign string) string {
+			return fmt.Sprintf("INSERT INTO storage_usage_totals(user_id,source,rows_used,bytes_used) VALUES(COALESCE(%s.user_id,''),'%s',%s1,%s(%s)) ON CONFLICT(user_id,source) DO UPDATE SET rows_used=storage_usage_totals.rows_used+excluded.rows_used,bytes_used=storage_usage_totals.bytes_used+excluded.bytes_used;", row, table, sign, sign, size(row+"."))
+		}
+		remove, add := delta("OLD", "-"), delta("NEW", "")
+		if pg {
+			fn := "update_storage_" + table
+			sql := fmt.Sprintf(
+				"CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE old_bytes BIGINT; new_bytes BIGINT; delta_bytes BIGINT; BEGIN IF TG_OP = 'INSERT' THEN %s ELSIF TG_OP = 'DELETE' THEN %s ELSIF COALESCE(OLD.user_id,'') = COALESCE(NEW.user_id,'') THEN old_bytes := %s; new_bytes := %s; delta_bytes := new_bytes - old_bytes; IF delta_bytes <> 0 THEN INSERT INTO storage_usage_totals(user_id,source,rows_used,bytes_used) VALUES(COALESCE(NEW.user_id,''),'%s',0,delta_bytes) ON CONFLICT(user_id,source) DO UPDATE SET bytes_used=storage_usage_totals.bytes_used+excluded.bytes_used; END IF; ELSE %s %s END IF; RETURN NULL; END; $$",
+				fn, add, remove, size("OLD."), size("NEW."), table, remove, add,
+			)
+			if err := tx.Exec(sql).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(fmt.Sprintf("DROP TRIGGER IF EXISTS track_storage ON %s", table)).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(fmt.Sprintf("CREATE TRIGGER track_storage AFTER INSERT OR DELETE OR UPDATE OF %s ON %s FOR EACH ROW EXECUTE FUNCTION %s()", updateCols, table, fn)).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Exec(fmt.Sprintf("DROP TRIGGER IF EXISTS track_%s_UPDATE", table)).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(fmt.Sprintf("DROP TRIGGER IF EXISTS track_%s_UPDATE_OWNER", table)).Error; err != nil {
+				return err
+			}
+			sameOwnerSQL := fmt.Sprintf(
+				"CREATE TRIGGER track_%s_UPDATE AFTER UPDATE OF %s ON %s WHEN COALESCE(OLD.user_id,'') = COALESCE(NEW.user_id,'') AND (%s) <> (%s) BEGIN INSERT INTO storage_usage_totals(user_id,source,rows_used,bytes_used) VALUES(COALESCE(NEW.user_id,''),'%s',0,(%s)-(%s)) ON CONFLICT(user_id,source) DO UPDATE SET bytes_used=storage_usage_totals.bytes_used+excluded.bytes_used; END",
+				table, updateCols, table, size("NEW."), size("OLD."), table, size("NEW."), size("OLD."),
+			)
+			if err := tx.Exec(sameOwnerSQL).Error; err != nil {
+				return err
+			}
+			ownerChangeSQL := fmt.Sprintf(
+				"CREATE TRIGGER track_%s_UPDATE_OWNER AFTER UPDATE OF user_id ON %s WHEN COALESCE(OLD.user_id,'') <> COALESCE(NEW.user_id,'') BEGIN %s %s END",
+				table, table, remove, add,
+			)
+			if err := tx.Exec(ownerChangeSQL).Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil

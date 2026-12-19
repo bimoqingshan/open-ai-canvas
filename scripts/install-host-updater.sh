@@ -90,9 +90,20 @@ ensure_token() {
     fi
     [[ "$SOCKET_GID" =~ ^[0-9]+$ ]] || fail "HOST_UPDATER_SOCKET_GID 必须是非负整数"
     [[ "$SOCKET_MODE" =~ ^0?[0-7]{3}$ ]] || fail "HOST_UPDATER_SOCKET_MODE 必须是八进制权限（例如 0660）"
+    upsert_env_value() {
+        local key="$1" value="$2" tmp
+        tmp="$(mktemp)"
+        awk -v key="$key" -v value="$value" 'BEGIN { done=0 } $0 ~ ("^" key "=") { print key "=" value; done=1; next } { print } END { if (!done) print key "=" value }' "${INSTALL_DIR}/.env" > "$tmp"
+        chmod 600 "$tmp"
+        mv "$tmp" "${INSTALL_DIR}/.env"
+    }
+    upsert_env_value CANVAS_UPDATER_SOCKET_GID "$SOCKET_GID"
+    if [[ "$SOCKET_DIR" != "/run/open-ai-canvas-updater" ]]; then
+        upsert_env_value CANVAS_UPDATER_SOCKET_DIR "$SOCKET_DIR"
+    fi
     umask 077
-    printf 'CANVAS_UPDATER_TOKEN=%s\nCANVAS_UPDATER_INSTALL_DIR=%s\nCANVAS_UPDATER_SOCKET=%s/updater.sock\nHOST_UPDATER_SOCKET_MODE=%s\nHOST_UPDATER_SOCKET_GID=%s\n' \
-        "$token" "$INSTALL_DIR" "$SOCKET_DIR" "$SOCKET_MODE" "$SOCKET_GID" > "$UPDATER_ENV"
+    printf 'CANVAS_UPDATER_TOKEN=%s\nCANVAS_UPDATER_INSTALL_DIR=%s\nCANVAS_UPDATER_BACKUP_DIR=%s/backups\nCANVAS_UPDATER_SOCKET=%s/updater.sock\nHOST_UPDATER_SOCKET_MODE=%s\nHOST_UPDATER_SOCKET_GID=%s\n' \
+        "$token" "$INSTALL_DIR" "$INSTALL_DIR" "$SOCKET_DIR" "$SOCKET_MODE" "$SOCKET_GID" > "$UPDATER_ENV"
 }
 
 install_service() {

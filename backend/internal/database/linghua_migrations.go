@@ -125,6 +125,7 @@ var linghuaSchemaMigrations = []migration{
 		}
 		return tx.Exec("CREATE INDEX IF NOT EXISTS idx_linghua_community_works_team_created ON linghua_community_works (team_id, created_at DESC, id DESC)").Error
 	}},
+	{version: 13, name: "linghua_community_works_trgm_indexes", checksum: "sha256:linghua-community-works-trgm-indexes-v13-20261219", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateLinghuaCommunityTrgmIndexes},
 }
 
 // linghuaSchemaMigrationLockID 与主迁移锁和 backup/postgres.go 的 pg_dump 锁保持一致，
@@ -132,35 +133,75 @@ var linghuaSchemaMigrations = []migration{
 const linghuaSchemaMigrationLockID = postgresSchemaMigrationLockID
 
 func MigrateLinghuaSchema(db *gorm.DB) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", linghuaSchemaMigrationLockID).Error; err != nil {
+	return db.Connection(func(conn *gorm.DB) error {
+		conn = conn.Session(&gorm.Session{NewDB: true})
+		if conn.Dialector.Name() == "postgres" {
+			if err := conn.Exec("SELECT pg_advisory_lock(?)", linghuaSchemaMigrationLockID).Error; err != nil {
 				return fmt.Errorf("获取 Linghua 迁移锁：%w", err)
 			}
+			defer func() {
+				_ = conn.Exec("SELECT pg_advisory_unlock(?)", linghuaSchemaMigrationLockID).Error
+			}()
 		}
-		if err := tx.AutoMigrate(&linghuaSchemaMigration{}); err != nil {
-			return fmt.Errorf("初始化 Linghua 迁移记录：%w", err)
-		}
-		if err := moveUnreleasedLinghuaMigration(tx); err != nil {
+		var preTxPending []migration
+		if err := conn.Transaction(func(tx *gorm.DB) error {
+			if err := tx.AutoMigrate(&linghuaSchemaMigration{}); err != nil {
+				return fmt.Errorf("初始化 Linghua 迁移记录：%w", err)
+			}
+			if err := moveUnreleasedLinghuaMigration(tx); err != nil {
+				return err
+			}
+			for _, item := range linghuaSchemaMigrations {
+				var applied linghuaSchemaMigration
+				err := tx.First(&applied, "version = ?", item.version).Error
+				if err == nil {
+					if err := validateMigrationRecord(schemaMigration(applied), item); err != nil {
+						return err
+					}
+					continue
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("读取 Linghua 迁移 %d：%w", item.version, err)
+				}
+				if item.applyPreTx != nil || len(preTxPending) > 0 {
+					preTxPending = append(preTxPending, item)
+					continue
+				}
+				if err := item.apply(tx); err != nil {
+					return fmt.Errorf("执行 Linghua 迁移 %d（%s）：%w", item.version, item.name, err)
+				}
+				if err := tx.Create(&linghuaSchemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}).Error; err != nil {
+					return fmt.Errorf("记录 Linghua 迁移 %d：%w", item.version, err)
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
-		for _, item := range linghuaSchemaMigrations {
-			var applied linghuaSchemaMigration
-			err := tx.First(&applied, "version = ?", item.version).Error
-			if err == nil {
-				if err := validateMigrationRecord(schemaMigration(applied), item); err != nil {
-					return err
+		for _, item := range preTxPending {
+			if item.applyPreTx != nil {
+				if err := item.applyPreTx(conn); err != nil {
+					return fmt.Errorf("执行非事务 Linghua 索引迁移 %d（%s）：%w", item.version, item.name, err)
 				}
-				continue
 			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("读取 Linghua 迁移 %d：%w", item.version, err)
-			}
-			if err := item.apply(tx); err != nil {
-				return fmt.Errorf("执行 Linghua 迁移 %d（%s）：%w", item.version, item.name, err)
-			}
-			if err := tx.Create(&linghuaSchemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}).Error; err != nil {
-				return fmt.Errorf("记录 Linghua 迁移 %d：%w", item.version, err)
+			if err := conn.Transaction(func(tx *gorm.DB) error {
+				var applied linghuaSchemaMigration
+				err := tx.First(&applied, "version = ?", item.version).Error
+				if err == nil {
+					return validateMigrationRecord(schemaMigration(applied), item)
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("读取 Linghua 迁移 %d：%w", item.version, err)
+				}
+				if err := item.apply(tx); err != nil {
+					return fmt.Errorf("执行 Linghua 迁移 %d（%s）：%w", item.version, item.name, err)
+				}
+				if err := tx.Create(&linghuaSchemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: time.Now().UTC()}).Error; err != nil {
+					return fmt.Errorf("记录 Linghua 迁移 %d：%w", item.version, err)
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 		}
 		return nil

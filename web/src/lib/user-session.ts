@@ -32,6 +32,8 @@ import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-pro
 import { clearVideoAudioProbeCache } from "@/lib/video-poster";
 import { clearCanvasVideoHydrationCache } from "@/services/canvas-video-preview";
 import { clearCanvasResourcePreviewCache } from "@/components/canvas/use-resolved-canvas-resource-references";
+import { clearPrevisPropThumbnailCache } from "@/components/canvas/previs/previs-prop-thumbnails";
+import { clearCloudAgentConversationPersistenceCache } from "@/services/cloud-agent-conversations";
 import { clearProjectAssetSyncRuntimeCaches } from "@/services/project-asset-sync";
 import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
 import { canvasAudioPlayback } from "@/services/canvas-audio-playback";
@@ -110,6 +112,8 @@ function clearSessionCaches() {
     clearCanvasVideoHydrationCache();
     clearCanvasResourcePreviewCache();
     clearProjectAssetSyncRuntimeCaches();
+    clearCloudAgentConversationPersistenceCache();
+    clearPrevisPropThumbnailCache();
 }
 
 export function suspendUserSession() {

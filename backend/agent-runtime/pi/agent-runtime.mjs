@@ -303,13 +303,24 @@ async function run() {
   let pausedForApproval = false;
   let terminatedByTool = false;
   const executedToolCalls = new Set();
-  const tools = (request.tools ?? []).map((tool) => ({
-    name: tool.name,
-    label: tool.label || tool.name,
-    description: tool.description || tool.name,
-    parameters: Type.Unsafe(tool.parameters ?? { type: "object", properties: {} }),
-    executionMode: tool.executionMode || "sequential",
-    async execute(toolCallId, params, signal) {
+  const platformToolNamePattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/;
+  const seenToolNames = new Set();
+  const tools = (request.tools ?? []).map((tool) => {
+    const toolName = typeof tool?.name === "string" ? tool.name : "";
+    if (!platformToolNamePattern.test(toolName)) {
+      throw new Error(`Invalid platform tool name: ${JSON.stringify(tool?.name)}`);
+    }
+    if (seenToolNames.has(toolName)) {
+      throw new Error(`Duplicate platform tool name: ${toolName}`);
+    }
+    seenToolNames.add(toolName);
+    return {
+      name: toolName,
+      label: tool.label || toolName,
+      description: tool.description || toolName,
+      parameters: Type.Unsafe(tool.parameters ?? { type: "object", properties: {} }),
+      executionMode: tool.executionMode || "sequential",
+      async execute(toolCallId, params, signal) {
       if (pausedForApproval || terminatedByTool) {
         return {
           content: [{ type: "text", text: pausedForApproval ? "操作正在等待用户审批。" : "当前轮次已终止。" }],
@@ -359,7 +370,8 @@ async function run() {
         terminate: Boolean(result.terminate),
       };
     },
-  }));
+    };
+  });
 
   let sessionManager;
   if (request.sessionJSONL) {
@@ -422,8 +434,11 @@ async function run() {
     sessionConfig.permissions = request.permissions;
   }
 
-  // 只启用平台声明的工具，不使用 SDK 默认工具
-  const platformToolNames = tools.map(t => t.name);
+  // 只启用平台声明的工具，彻底禁用 SDK 内置 OS 工具。
+  const platformToolNames = tools.map((t) => t.name);
+  const allowedPlatformTools = new Set(platformToolNames);
+  sessionConfig.noTools = "builtin";
+  sessionConfig.excludeTools = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
   sessionConfig.tools = platformToolNames;
 
   if (runAbortController.signal.aborted) {
@@ -431,6 +446,15 @@ async function run() {
   }
   ({ session } = await createAgentSession(sessionConfig));
   activeSession = session;
+  const unexpectedActiveTools = session.getActiveToolNames().filter((name) => !allowedPlatformTools.has(name));
+  if (unexpectedActiveTools.length > 0) {
+    try {
+      await session.abort();
+    } catch {
+      // Ignore abort errors during security rejection.
+    }
+    throw new Error(`Unexpected non-platform active tools: ${unexpectedActiveTools.join(", ")}`);
+  }
   if (runAbortController.signal.aborted) {
     try {
       await session.abort();

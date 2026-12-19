@@ -322,23 +322,123 @@ func (s *chunkedUploadSession) chunkPath(index int) string {
 	return filepath.Join(s.Dir, fmt.Sprintf("chunk-%d", index))
 }
 
+const maxCachedChunkFDs = 16
+
+type chunkFDEntry struct {
+	file    *os.File
+	refs    int
+	evicted bool
+}
+
 type chunkReader struct {
 	mu      sync.Mutex
 	ctx     context.Context
 	session *chunkedUploadSession
-	index   int
-	file    *os.File
+	entries map[int]*chunkFDEntry
+	order   []int
+	closed  bool
+}
+
+func (r *chunkReader) acquireFile(index int) (*chunkFDEntry, error) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil, os.ErrClosed
+	}
+	if r.entries == nil {
+		r.entries = make(map[int]*chunkFDEntry)
+	}
+	if entry, ok := r.entries[index]; ok && !entry.evicted {
+		entry.refs++
+		for i, id := range r.order {
+			if id == index {
+				copy(r.order[i:], r.order[i+1:])
+				r.order[len(r.order)-1] = index
+				break
+			}
+		}
+		r.mu.Unlock()
+		return entry, nil
+	}
+	r.mu.Unlock()
+
+	file, err := os.Open(r.session.chunkPath(index))
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		_ = file.Close()
+		return nil, os.ErrClosed
+	}
+	if existing, ok := r.entries[index]; ok && !existing.evicted {
+		existing.refs++
+		r.mu.Unlock()
+		_ = file.Close()
+		return existing, nil
+	}
+	entry := &chunkFDEntry{file: file, refs: 1}
+	r.entries[index] = entry
+	r.order = append(r.order, index)
+	var toClose []*os.File
+	for len(r.order) > maxCachedChunkFDs {
+		oldestID := r.order[0]
+		r.order = r.order[1:]
+		if oldest, ok := r.entries[oldestID]; ok {
+			oldest.evicted = true
+			delete(r.entries, oldestID)
+			if oldest.refs == 0 && oldest.file != nil {
+				toClose = append(toClose, oldest.file)
+				oldest.file = nil
+			}
+		}
+	}
+	r.mu.Unlock()
+	for _, f := range toClose {
+		_ = f.Close()
+	}
+	return entry, nil
+}
+
+func (r *chunkReader) releaseFile(entry *chunkFDEntry) {
+	if entry == nil {
+		return
+	}
+	var closeMe *os.File
+	r.mu.Lock()
+	entry.refs--
+	if entry.evicted && entry.refs == 0 && entry.file != nil {
+		closeMe = entry.file
+		entry.file = nil
+	}
+	r.mu.Unlock()
+	if closeMe != nil {
+		_ = closeMe.Close()
+	}
 }
 
 func (r *chunkReader) close() {
-	if r.file != nil {
-		_ = r.file.Close()
-		r.file = nil
+	var toClose []*os.File
+	r.mu.Lock()
+	r.closed = true
+	for id, entry := range r.entries {
+		entry.evicted = true
+		delete(r.entries, id)
+		if entry.refs == 0 && entry.file != nil {
+			toClose = append(toClose, entry.file)
+			entry.file = nil
+		}
+	}
+	r.order = nil
+	r.mu.Unlock()
+	for _, f := range toClose {
+		_ = f.Close()
 	}
 }
+
 func (r *chunkReader) ReadAt(p []byte, off int64) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	n := 0
 	for len(p) > 0 {
 		if err := r.ctx.Err(); err != nil {
@@ -348,17 +448,15 @@ func (r *chunkReader) ReadAt(p []byte, off int64) (int, error) {
 			return n, io.EOF
 		}
 		index := int(off / chunkUploadChunkSize)
-		if r.file == nil || r.index != index {
-			r.close()
-			file, err := os.Open(r.session.chunkPath(index))
-			if err != nil {
-				return n, err
-			}
-			r.file, r.index = file, index
+		entry, err := r.acquireFile(index)
+		if err != nil {
+			return n, err
 		}
 		start := off % chunkUploadChunkSize
 		count := min(int64(len(p)), r.session.chunkSizeAt(index)-start)
-		copied, err := r.file.ReadAt(p[:count], start)
+		// os.File.ReadAt uses pread and is safe concurrently without holding r.mu.
+		copied, err := entry.file.ReadAt(p[:count], start)
+		r.releaseFile(entry)
 		n += copied
 		if err != nil {
 			return n, err

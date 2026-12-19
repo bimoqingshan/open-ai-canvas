@@ -168,6 +168,7 @@ func streamSystemProxyBinaryWithService(c *gin.Context, svc *service.Service, re
 		return errSystemProxyDraining
 	}
 	copySystemProxyResponseHeaders(c, resp)
+	c.Header("X-Accel-Buffering", "no")
 	c.Status(resp.StatusCode)
 
 	if svc != nil {

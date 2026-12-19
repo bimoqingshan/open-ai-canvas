@@ -1,19 +1,12 @@
 import type { ComponentType, SVGProps } from "react";
+import { iconLoaders as generatedIconLoaders } from "virtual:model-logo-loaders";
 
 import { createModelLogoResolver } from "@/lib/model-logo-id";
 
 export type LobeIconComponent = ComponentType<SVGProps<SVGSVGElement> & { size?: number | string }>;
 
-// 优先使用品牌原色，缺少彩色版本时使用 Mono。不能使用 eager glob：目录有数百个模块，
-// eager 会让每次进入工作区都发起数百个开发模块请求，即使用户从未打开 Logo 选择器。
-const iconModules = "Bun" in globalThis ? {} : import.meta.glob("../../node_modules/@lobehub/icons/es/*/components/Mono.js", { import: "default" });
-const colorIconModules = "Bun" in globalThis ? {} : import.meta.glob("../../node_modules/@lobehub/icons/es/*/components/Color.js", { import: "default" });
-
-export const iconLoaders = Object.fromEntries(
-    [...Object.entries(iconModules), ...Object.entries(colorIconModules)]
-        .map(([path, loader]) => [path.match(/\/([^/]+)\/components\/(?:Mono|Color)\.js$/)?.[1], loader])
-        .filter((entry): entry is [string, () => Promise<LobeIconComponent>] => Boolean(entry[0] && entry[1])),
-) as Record<string, () => Promise<LobeIconComponent>>;
+// 构建期由 vite 插件生成唯一变体（优先 Color，缺失时回退 Mono），避免 glob 产出双份死代码分包。
+export const iconLoaders: Record<string, () => Promise<LobeIconComponent>> = "Bun" in globalThis ? {} : generatedIconLoaders;
 
 export const resolveModelLogoId = createModelLogoResolver(Object.keys(iconLoaders));
 

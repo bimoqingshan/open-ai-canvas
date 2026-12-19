@@ -148,7 +148,7 @@ export function EcommerceModelPicker({ enabled, references, primaryId, uploading
                             <article className="ecommerce-model-card" key={item.id}>
                                 <div className="ecommerce-model-card-image">
                                     <button type="button" className="ecommerce-model-image-open" aria-label={`放大查看 ${item.name}`} onClick={() => setPreview(item)}>
-                                        <img src={item.image} alt={`${item.name}三视图及细节`} loading="lazy" />
+                                        <img src={item.image} alt={`${item.name}三视图及细节`} loading="lazy" decoding="async" />
                                     </button>
                                     <div className="ecommerce-model-card-actions">
                                         <Button icon={<ZoomIn size={14} />} onClick={() => setPreview(item)}>
@@ -179,7 +179,7 @@ export function EcommerceModelPicker({ enabled, references, primaryId, uploading
                 }
                 width={1120}
             >
-                {preview ? <img className="ecommerce-model-preview" src={preview.image} alt={`${preview.name}正面、侧面、斜侧和细节`} /> : null}
+                {preview ? <img className="ecommerce-model-preview" src={preview.image} alt={`${preview.name}正面、侧面、斜侧和细节`} loading="lazy" decoding="async" /> : null}
             </Modal>
         </section>
     );

@@ -236,3 +236,93 @@ func TestCreditAccountReturnsExistingNonZeroBalanceOnCreateConflict(t *testing.T
 		t.Fatalf("AvailableMicrocredits on conflict = %d, want 888 (must not return stale zero struct)", raceAcc.AvailableMicrocredits)
 	}
 }
+
+func TestChargeRestoredOrderPoolsUsesBillingAccountQuery(t *testing.T) {
+	repo := setupBillingPoolTestRepo(t)
+	// Case 1: team member billing account with NO personal credit account.
+	teamAccOnly := model.CreditAccount{
+		ID:                         "team_member:m1",
+		Kind:                       model.CreditAccountTeamMember,
+		TeamID:                     "team-1",
+		MembershipID:               "m1",
+		UserID:                     "",
+		AvailableMicrocredits:      100,
+		ImageAvailableMicrocredits: 60,
+	}
+	if err := repo.db.Create(&teamAccOnly).Error; err != nil {
+		t.Fatal(err)
+	}
+	orderNoPersonal := model.BillingOrder{
+		ID:               "order-team-1",
+		UserID:           "u-no-personal",
+		BillingAccountID: teamAccOnly.ID,
+		Capability:       "image",
+	}
+	if err := repo.db.Transaction(func(tx *gorm.DB) error {
+		updated, taken, err := chargeRestoredOrderPools(tx, orderNoPersonal, 80)
+		if err != nil {
+			return err
+		}
+		if taken.Image != 60 || taken.General != 20 || taken.Video != 0 {
+			t.Fatalf("taken = %+v, want image=60 general=20 video=0", taken)
+		}
+		if updated.ID != teamAccOnly.ID || updated.ImageAvailableMicrocredits != 0 || updated.AvailableMicrocredits != 80 {
+			t.Fatalf("updated = %+v, want team account image=0 general=80", updated)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("chargeRestoredOrderPools() without personal account failed: %v", err)
+	}
+
+	// Case 2: team member billing account when user ALSO has a personal account with different pool balances.
+	personalAcc := model.CreditAccount{
+		ID:                         model.PersonalCreditAccountID("u-with-personal"),
+		Kind:                       model.CreditAccountPersonal,
+		UserID:                     "u-with-personal",
+		AvailableMicrocredits:      500,
+		ImageAvailableMicrocredits: 400,
+	}
+	teamAcc := model.CreditAccount{
+		ID:                         "team_member:m2",
+		Kind:                       model.CreditAccountTeamMember,
+		TeamID:                     "team-1",
+		MembershipID:               "m2",
+		UserID:                     "",
+		AvailableMicrocredits:      150,
+		ImageAvailableMicrocredits: 20,
+	}
+	if err := repo.db.Create(&personalAcc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.db.Create(&teamAcc).Error; err != nil {
+		t.Fatal(err)
+	}
+	orderWithPersonal := model.BillingOrder{
+		ID:               "order-team-2",
+		UserID:           "u-with-personal",
+		BillingAccountID: teamAcc.ID,
+		Capability:       "image",
+	}
+	if err := repo.db.Transaction(func(tx *gorm.DB) error {
+		updated, taken, err := chargeRestoredOrderPools(tx, orderWithPersonal, 50)
+		if err != nil {
+			return err
+		}
+		if taken.Image != 20 || taken.General != 30 {
+			t.Fatalf("taken = %+v, want image=20 general=30 from team account", taken)
+		}
+		if updated.ID != teamAcc.ID || updated.ImageAvailableMicrocredits != 0 || updated.AvailableMicrocredits != 120 {
+			t.Fatalf("updated = %+v, want team account image=0 general=120", updated)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("chargeRestoredOrderPools() with personal account failed: %v", err)
+	}
+	var personalAfter model.CreditAccount
+	if err := repo.db.First(&personalAfter, "id = ?", personalAcc.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if personalAfter.AvailableMicrocredits != 500 || personalAfter.ImageAvailableMicrocredits != 400 {
+		t.Fatalf("personal account mutated unexpectedly: %+v", personalAfter)
+	}
+}

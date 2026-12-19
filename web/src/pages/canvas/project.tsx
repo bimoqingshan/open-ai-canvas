@@ -1594,6 +1594,7 @@ function CanvasViewportPage() {
         infoNode,
         regionEditNode,
         imageEditNode,
+        allCanvasResourceReferences,
         mentionReferencesByNodeId,
         nodeById,
         nodeRenderLODById,
@@ -2481,6 +2482,21 @@ function CanvasViewportPage() {
         [effectiveConfig, message],
     );
 
+    const panelMentionReferencesCache = useMemo(() => new Map<string, CanvasResourceReference[]>(), [allCanvasResourceReferences, mentionReferencesByNodeId]);
+    const getPanelMentionReferences = useCallback(
+        (panelNodeId: string) => {
+            const cached = panelMentionReferencesCache.get(panelNodeId);
+            if (cached) return cached;
+            const active = mentionReferencesByNodeId.get(panelNodeId) || EMPTY_RESOURCE_REFERENCES;
+            const activeIds = new Set(active.map((item) => item.nodeId));
+            const extras = allCanvasResourceReferences.filter((reference) => reference.nodeId !== panelNodeId && !activeIds.has(reference.nodeId));
+            const combined = extras.length ? [...active, ...extras] : active;
+            panelMentionReferencesCache.set(panelNodeId, combined);
+            return combined;
+        },
+        [allCanvasResourceReferences, mentionReferencesByNodeId, panelMentionReferencesCache],
+    );
+
     const renderCanvasNodePanel = useCallback(
         (panelNode: CanvasNodeData) => {
             if (panelNode.type === CanvasNodeType.Script || panelNode.type === CanvasNodeType.Drawing) return null;
@@ -2525,12 +2541,7 @@ function CanvasViewportPage() {
                               }
                             : undefined
                     }
-                    mentionReferences={[
-                        ...(mentionReferencesByNodeId.get(panelNode.id) || EMPTY_RESOURCE_REFERENCES),
-                        ...buildCanvasResourceReferences(nodesRef.current, connectionsRef.current).filter(
-                            (reference) => reference.nodeId !== panelNode.id && !(mentionReferencesByNodeId.get(panelNode.id) || []).some((active) => active.nodeId === reference.nodeId),
-                        ),
-                    ]}
+                    mentionReferences={getPanelMentionReferences(panelNode.id)}
                     onAddReference={async (nodeId, reference, isCurrent = () => true) => {
                         if (reference.active || reference.kind === "skill") return reference;
                         if (!isCurrent()) return undefined;
@@ -2612,7 +2623,7 @@ function CanvasViewportPage() {
             handleReplaceNodeReference,
             handleReplaceNodeReferenceFiles,
             handleUploadRequest,
-            mentionReferencesByNodeId,
+            getPanelMentionReferences,
             message,
             nodeById,
             projectId,
@@ -3144,119 +3155,214 @@ function CanvasViewportPage() {
             if (current?.canvasId === projectId) useGlobalAgentStore.getState().setCanvas(null);
         };
     }, [projectId]);
-    const renderViewport=useCallback<Parameters<typeof CanvasGestureRenderWindow>[0]["children"]>((gestureNodes,visibleDisplayConnections)=>(<CanvasViewport
-                                                interactive
-                                                containerRef={containerRef}
-                                                viewport={viewport}
-                                                appearance={canvasAppearance}
-                                                backgroundMode={backgroundMode}
-                                                referencePicking={Boolean(referencePickTargetId)}
-                                                graphicsLayer={
-                                                    <CanvasLeaferGraphicsLayer
-                                                        containerRef={containerRef}
-                                                        viewport={viewport}
-                                                        theme={theme}
-                                                        displayConnections={visibleDisplayConnections}
-                                                        scriptScrollTopById={scriptScrollTopById}
-                                                        batchScrollById={batchScrollById}
-                                                        connectingParams={connectingParams}
-                                                        batchConnectionPreview={batchConnectionPreview}
-                                                        getMouseWorld={getMouseWorld}
-                                                        subscribeMouseWorld={subscribeMouseWorld}
-                                                        nodeById={nodeById}
-                                                        selectionBox={selectionBox}
-                                                        selectedNodeBounds={selectedNodeBounds}
-                                                    />
-                                                }
-                                                onViewportChange={handleViewportChange}
-                                                onViewportPreviewChange={handleViewportPreviewChange}
-                                                onCanvasMouseDown={handleCanvasMouseDown}
-                                                boxSelectEnabled={!referencePickTargetId && canvasTool === "box-select"}
-                                                onCanvasDoubleClick={handleCanvasDoubleClick}
-                                                onCanvasDeselect={referencePickTargetId ? undefined : deselectCanvas}
-                                                onContextMenu={handleCanvasContextMenu}
-                                                onDrop={handleDrop}
-                                                onFileDragEnter={handleFileDragEnter}
-                                                onFileDragLeave={handleFileDragLeave}
-                                                onFileDragOver={handleFileDragOver}
-                                            >
-                                                <CanvasNodeActionContext.Provider value={canvasNodeActions}>
-                                                    <CanvasNodeGraphContext.Provider value={nodeGraphContext}>
-                                                        <CanvasProjectWorldLayers
-                                                            containerRef={containerRef}
-                                                            connectionApproach={connectionApproach}
-                                                            isConnecting={Boolean(connectingParams || batchConnectionPreview)}
-                                                            projectId={projectId}
-                                                            viewportScale={viewport.k}
-                                                            connectionLayerBounds={connectionLayerBounds}
-                                                            displayConnections={visibleDisplayConnections}
-                                                            selectedConnectionId={selectedConnectionId}
-                                                            relatedConnectionIds={relatedHighlight.connectionIds}
-                                                            scriptScrollTopById={scriptScrollTopById}
-                                                            batchScrollById={batchScrollById}
-                                                            connectionTargetNodeId={connectionTargetNodeId}
-                                                            nodeById={nodeById}
-                                                            candidateNodes={candidateNodes}
-                                                            gestureNodes={gestureNodes}
-                                                            immediateRenderNodeIds={immediateRenderNodeIds}
-                                                            renderViewBounds={renderViewBounds}
-                                                            nodeRenderLODById={nodeRenderLODById}
-                                                            nodeStackOrder={nodeStackOrder}
-                                                            frameChildrenById={frameChildrenById}
-                                                            linkedFolderPreviewNodesById={linkedFolderPreviewNodesById}
-                                                            dragPreview={dragPreview}
-                                                            selectedNodeIds={selectedNodeIds}
-                                                            frameDropTargetId={frameDropTargetId}
-                                                            relatedNodeIds={relatedHighlight.nodeIds}
-                                                            activeNodeId={activeNodeId}
-                                                            selectionBox={selectionBox}
-                                                            batchChildCountById={batchChildCountById}
-                                                            collapsingBatchIds={collapsingBatchIds}
-                                                            openingBatchIds={openingBatchIds}
-                                                            batchMotionById={batchMotionById}
-                                                            showImageInfo={showImageInfo}
-                                                            resourceReferenceByNodeId={resourceReferenceByNodeId}
-                                                            referencePickStates={referencePickStates}
-                                                            onPickReference={referencePickTargetId ? pickCanvasReference : undefined}
-                                                            mentionReferencesByNodeId={mentionReferencesByNodeId}
-                                                            mediaEffectsDisabledNodeId={emotionNodeId}
-                                                            selectedNodeBounds={batchConnectionBounds}
-                                                            batchSourceNodeIds={batchSourceNodeIds}
-                                                            batchConnectionPreview={batchConnectionPreview}
-                                                            isNodeDragging={isNodeDragging}
-                                                            selectionBoundsElementRef={selectionBoundsElementRef}
-                                                            renderCanvasNodeContent={renderCanvasNodeContent}
-                                                            customContentTokenById={customContentTokenById}
-                                                            onConnectionSelect={handleConnectionSelect}
-                                                            onConnectionContextMenu={handleConnectionContextMenu}
-                                                            onNodeMouseDown={handleNodeMouseDown}
-                                                            onNodeHoverStart={handleCanvasNodeHoverStart}
-                                                            onNodeHoverEnd={handleCanvasNodeHoverEnd}
-                                                            onConnectStart={handleConnectStart}
-                                                            onNodeResize={handleNodeResize}
-                                                            onNodeResizeStart={pauseHistory}
-                                                            onNodeResizeEnd={handleNodeResizeEnd}
-                                                            onToggleFrame={handleFrameToggle}
-                                                            onFolderStyleChange={handleFolderStyleChange}
-                                                            onFolderThemeChange={handleFolderThemeChange}
-                                                            onNodeTitleChange={handleNodeTitleChange}
-                                                            onNodeContextMenu={handleNodeContextMenu}
-                                                            onNodeContentChange={handleNodeContentChange}
-                                                            onToggleBatch={toggleBatchExpanded}
-                                                            onSetBatchPrimary={setBatchPrimary}
-                                                            onRetry={retryCanvasNode}
-                                                            onReloadResource={reloadCanvasNodeResource}
-                                                            onOpenTaskDetails={openCanvasNodeTaskDetails}
-                                                            onViewImage={viewCanvasNodeImage}
-                                                            onReplaceMedia={replaceCanvasNodeMedia}
-                                                            onOpenTextEditor={openTextNodeEditor}
-                                                            onOpenPrevis={editCanvasPrevis}
-                                                            onOpenDrawing={openDrawingNode}
-                                                            onStartBatchConnection={startBatchConnection}
-                                                        />
-                                                    </CanvasNodeGraphContext.Provider>
-                                                </CanvasNodeActionContext.Provider>
-                                            </CanvasViewport>),[containerRef,viewport,canvasAppearance,backgroundMode,referencePickTargetId,theme,scriptScrollTopById,batchScrollById,connectingParams,batchConnectionPreview,getMouseWorld,subscribeMouseWorld,nodeById,selectionBox,selectedNodeBounds,handleViewportChange,handleViewportPreviewChange,handleCanvasMouseDown,handleCanvasDoubleClick,deselectCanvas,handleCanvasContextMenu,handleDrop,handleFileDragEnter,handleFileDragLeave,handleFileDragOver,canvasNodeActions,nodeGraphContext,connectionApproach,projectId,viewport.k,connectionLayerBounds,selectedConnectionId,relatedHighlight.connectionIds,connectionTargetNodeId,candidateNodes,immediateRenderNodeIds,renderViewBounds,nodeRenderLODById,nodeStackOrder,frameChildrenById,linkedFolderPreviewNodesById,dragPreview,selectedNodeIds,frameDropTargetId,relatedHighlight.nodeIds,activeNodeId,batchChildCountById,collapsingBatchIds,openingBatchIds,batchMotionById,showImageInfo,resourceReferenceByNodeId,referencePickStates,pickCanvasReference,mentionReferencesByNodeId,emotionNodeId,batchConnectionBounds,batchSourceNodeIds,isNodeDragging,selectionBoundsElementRef,renderCanvasNodeContent,customContentTokenById,handleConnectionSelect,handleConnectionContextMenu,handleNodeMouseDown,handleCanvasNodeHoverStart,handleCanvasNodeHoverEnd,handleConnectStart,handleNodeResize,pauseHistory,handleNodeResizeEnd,handleFrameToggle,handleFolderStyleChange,handleFolderThemeChange,handleNodeTitleChange,handleNodeContextMenu,handleNodeContentChange,toggleBatchExpanded,setBatchPrimary,retryCanvasNode,reloadCanvasNodeResource,openCanvasNodeTaskDetails,viewCanvasNodeImage,replaceCanvasNodeMedia,openTextNodeEditor,editCanvasPrevis,openDrawingNode,startBatchConnection,canvasTool]);
+    const renderViewport = useCallback<Parameters<typeof CanvasGestureRenderWindow>[0]["children"]>(
+        (gestureNodes, visibleDisplayConnections) => (
+            <CanvasViewport
+                interactive
+                containerRef={containerRef}
+                viewport={viewport}
+                appearance={canvasAppearance}
+                backgroundMode={backgroundMode}
+                referencePicking={Boolean(referencePickTargetId)}
+                graphicsLayer={
+                    <CanvasLeaferGraphicsLayer
+                        containerRef={containerRef}
+                        viewport={viewport}
+                        theme={theme}
+                        displayConnections={visibleDisplayConnections}
+                        scriptScrollTopById={scriptScrollTopById}
+                        batchScrollById={batchScrollById}
+                        connectingParams={connectingParams}
+                        batchConnectionPreview={batchConnectionPreview}
+                        getMouseWorld={getMouseWorld}
+                        subscribeMouseWorld={subscribeMouseWorld}
+                        nodeById={nodeById}
+                        selectionBox={selectionBox}
+                        selectedNodeBounds={selectedNodeBounds}
+                    />
+                }
+                onViewportChange={handleViewportChange}
+                onViewportPreviewChange={handleViewportPreviewChange}
+                onCanvasMouseDown={handleCanvasMouseDown}
+                boxSelectEnabled={!referencePickTargetId && canvasTool === "box-select"}
+                onCanvasDoubleClick={handleCanvasDoubleClick}
+                onCanvasDeselect={referencePickTargetId ? undefined : deselectCanvas}
+                onContextMenu={handleCanvasContextMenu}
+                onDrop={handleDrop}
+                onFileDragEnter={handleFileDragEnter}
+                onFileDragLeave={handleFileDragLeave}
+                onFileDragOver={handleFileDragOver}
+            >
+                <CanvasNodeActionContext.Provider value={canvasNodeActions}>
+                    <CanvasNodeGraphContext.Provider value={nodeGraphContext}>
+                        <CanvasProjectWorldLayers
+                            containerRef={containerRef}
+                            connectionApproach={connectionApproach}
+                            isConnecting={Boolean(connectingParams || batchConnectionPreview)}
+                            projectId={projectId}
+                            viewportScale={viewport.k}
+                            connectionLayerBounds={connectionLayerBounds}
+                            displayConnections={visibleDisplayConnections}
+                            selectedConnectionId={selectedConnectionId}
+                            relatedConnectionIds={relatedHighlight.connectionIds}
+                            scriptScrollTopById={scriptScrollTopById}
+                            batchScrollById={batchScrollById}
+                            connectionTargetNodeId={connectionTargetNodeId}
+                            nodeById={nodeById}
+                            candidateNodes={candidateNodes}
+                            gestureNodes={gestureNodes}
+                            immediateRenderNodeIds={immediateRenderNodeIds}
+                            renderViewBounds={renderViewBounds}
+                            nodeRenderLODById={nodeRenderLODById}
+                            nodeStackOrder={nodeStackOrder}
+                            frameChildrenById={frameChildrenById}
+                            linkedFolderPreviewNodesById={linkedFolderPreviewNodesById}
+                            dragPreview={dragPreview}
+                            selectedNodeIds={selectedNodeIds}
+                            frameDropTargetId={frameDropTargetId}
+                            relatedNodeIds={relatedHighlight.nodeIds}
+                            activeNodeId={activeNodeId}
+                            selectionBox={selectionBox}
+                            batchChildCountById={batchChildCountById}
+                            collapsingBatchIds={collapsingBatchIds}
+                            openingBatchIds={openingBatchIds}
+                            batchMotionById={batchMotionById}
+                            showImageInfo={showImageInfo}
+                            resourceReferenceByNodeId={resourceReferenceByNodeId}
+                            referencePickStates={referencePickStates}
+                            onPickReference={referencePickTargetId ? pickCanvasReference : undefined}
+                            mentionReferencesByNodeId={mentionReferencesByNodeId}
+                            mediaEffectsDisabledNodeId={emotionNodeId}
+                            selectedNodeBounds={batchConnectionBounds}
+                            batchSourceNodeIds={batchSourceNodeIds}
+                            batchConnectionPreview={batchConnectionPreview}
+                            isNodeDragging={isNodeDragging}
+                            selectionBoundsElementRef={selectionBoundsElementRef}
+                            renderCanvasNodeContent={renderCanvasNodeContent}
+                            customContentTokenById={customContentTokenById}
+                            onConnectionSelect={handleConnectionSelect}
+                            onConnectionContextMenu={handleConnectionContextMenu}
+                            onNodeMouseDown={handleNodeMouseDown}
+                            onNodeHoverStart={handleCanvasNodeHoverStart}
+                            onNodeHoverEnd={handleCanvasNodeHoverEnd}
+                            onConnectStart={handleConnectStart}
+                            onNodeResize={handleNodeResize}
+                            onNodeResizeStart={pauseHistory}
+                            onNodeResizeEnd={handleNodeResizeEnd}
+                            onToggleFrame={handleFrameToggle}
+                            onFolderStyleChange={handleFolderStyleChange}
+                            onFolderThemeChange={handleFolderThemeChange}
+                            onNodeTitleChange={handleNodeTitleChange}
+                            onNodeContextMenu={handleNodeContextMenu}
+                            onNodeContentChange={handleNodeContentChange}
+                            onToggleBatch={toggleBatchExpanded}
+                            onSetBatchPrimary={setBatchPrimary}
+                            onRetry={retryCanvasNode}
+                            onReloadResource={reloadCanvasNodeResource}
+                            onOpenTaskDetails={openCanvasNodeTaskDetails}
+                            onViewImage={viewCanvasNodeImage}
+                            onReplaceMedia={replaceCanvasNodeMedia}
+                            onOpenTextEditor={openTextNodeEditor}
+                            onOpenPrevis={editCanvasPrevis}
+                            onOpenDrawing={openDrawingNode}
+                            onStartBatchConnection={startBatchConnection}
+                        />
+                    </CanvasNodeGraphContext.Provider>
+                </CanvasNodeActionContext.Provider>
+            </CanvasViewport>
+        ),
+        [
+            containerRef,
+            viewport,
+            canvasAppearance,
+            backgroundMode,
+            referencePickTargetId,
+            theme,
+            scriptScrollTopById,
+            batchScrollById,
+            connectingParams,
+            batchConnectionPreview,
+            getMouseWorld,
+            subscribeMouseWorld,
+            nodeById,
+            selectionBox,
+            selectedNodeBounds,
+            handleViewportChange,
+            handleViewportPreviewChange,
+            handleCanvasMouseDown,
+            handleCanvasDoubleClick,
+            deselectCanvas,
+            handleCanvasContextMenu,
+            handleDrop,
+            handleFileDragEnter,
+            handleFileDragLeave,
+            handleFileDragOver,
+            canvasNodeActions,
+            nodeGraphContext,
+            connectionApproach,
+            projectId,
+            viewport.k,
+            connectionLayerBounds,
+            selectedConnectionId,
+            relatedHighlight.connectionIds,
+            connectionTargetNodeId,
+            candidateNodes,
+            immediateRenderNodeIds,
+            renderViewBounds,
+            nodeRenderLODById,
+            nodeStackOrder,
+            frameChildrenById,
+            linkedFolderPreviewNodesById,
+            dragPreview,
+            selectedNodeIds,
+            frameDropTargetId,
+            relatedHighlight.nodeIds,
+            activeNodeId,
+            batchChildCountById,
+            collapsingBatchIds,
+            openingBatchIds,
+            batchMotionById,
+            showImageInfo,
+            resourceReferenceByNodeId,
+            referencePickStates,
+            pickCanvasReference,
+            mentionReferencesByNodeId,
+            emotionNodeId,
+            batchConnectionBounds,
+            batchSourceNodeIds,
+            isNodeDragging,
+            selectionBoundsElementRef,
+            renderCanvasNodeContent,
+            customContentTokenById,
+            handleConnectionSelect,
+            handleConnectionContextMenu,
+            handleNodeMouseDown,
+            handleCanvasNodeHoverStart,
+            handleCanvasNodeHoverEnd,
+            handleConnectStart,
+            handleNodeResize,
+            pauseHistory,
+            handleNodeResizeEnd,
+            handleFrameToggle,
+            handleFolderStyleChange,
+            handleFolderThemeChange,
+            handleNodeTitleChange,
+            handleNodeContextMenu,
+            handleNodeContentChange,
+            toggleBatchExpanded,
+            setBatchPrimary,
+            retryCanvasNode,
+            reloadCanvasNodeResource,
+            openCanvasNodeTaskDetails,
+            viewCanvasNodeImage,
+            replaceCanvasNodeMedia,
+            openTextNodeEditor,
+            editCanvasPrevis,
+            openDrawingNode,
+            startBatchConnection,
+            canvasTool,
+        ],
+    );
     if (!projectLoaded && loadError)
         return (
             <main className="flex h-full flex-col items-center justify-center gap-4">

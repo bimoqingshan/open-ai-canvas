@@ -6,8 +6,8 @@ import { migrateCanvasNodeModel } from "@/lib/canvas/migrate-canvas-node-model";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
 import { canvasAppearanceForPreset, DEFAULT_CANVAS_BACKGROUND_MODE, NEW_CANVAS_BACKGROUND_MODE, normalizeCanvasAppearance, readCanvasAppearanceDefault, type CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import { parseCanvasStorageDocument, rebaseCanvasProjects, serializeCanvasStorageDocument, type CanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision";
-import {loadDocument,saveDocument} from "@/lib/partitioned-document";
-import { rawDocumentStorage,localForageStorageForScope } from "@/lib/localforage-storage";
+import { loadDocument, saveDocument } from "@/lib/partitioned-document";
+import { rawDocumentStorage, localForageStorageForScope } from "@/lib/localforage-storage";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { DEFAULT_CANVAS_COLOR_THEME, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasStarterMode } from "@/lib/canvas/canvas-starter";
@@ -289,7 +289,7 @@ function writeCanvasPersistenceJournal(journal: CanvasPersistenceJournal) {
         if (serialized.length > CANVAS_JOURNAL_MAX_BYTES) return false;
         // Large media stays in IndexedDB. Oversized recovery records trigger an
         // immediate full save and remain visibly pending until that write succeeds.
-        if (serialized.length>CANVAS_JOURNAL_MAX_BYTES/3 && new Blob([serialized]).size > CANVAS_JOURNAL_MAX_BYTES) return false;
+        if (serialized.length > CANVAS_JOURNAL_MAX_BYTES / 3 && new Blob([serialized]).size > CANVAS_JOURNAL_MAX_BYTES) return false;
         const key = canvasPersistenceJournalKey(journal.scope, journal.writerId);
         window.localStorage.setItem(key, serialized);
         writtenCanvasJournalTokens.set(key, journal.token);
@@ -564,7 +564,7 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const rawDigest = rawDurable ?? "";
         const cachedDurable = rawDurable ? lastCommittedCanvasDocs.get(scope) : undefined;
         const canSkipThreeWayMerge = Boolean(rawDurable !== null && cachedDurable?.digest === rawDigest && cachedDurable.doc.storageRevision === queued.baseRevision && queued.durableMatchesLocal);
-        const durable = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(await loadDocument(storage,queued.name,rawDurable), queued.baseProjects);
+        const durable = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(await loadDocument(storage, queued.name, rawDurable), queued.baseProjects);
         const rebased = rebaseCanvasProjects({
             document: durable,
             baseProjects: queued.baseProjects,
@@ -575,10 +575,10 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         await preserveLocalRebaseConflicts(scope, queued.state.projects, rebased.conflicts);
         const savedAt = new Date().toISOString();
         const savedDocument = { ...rebased.document, savedAt, journalTokens: pruneJournalTokens(durable.journalTokens, canvasJournalWriterId, queued.token) };
-        const {state,...header}=savedDocument;
-        const {index,size}=await saveDocument(storage,queued.name,rawDurable,"projects",state.projects,header,durable.state.projects);
-        lastSerializedCanvasDocSizes.set(scope,size);
-        lastCommittedCanvasDocs.set(scope,{digest:index,doc:savedDocument});
+        const { state, ...header } = savedDocument;
+        const { index, size } = await saveDocument(storage, queued.name, rawDurable, "projects", state.projects, header, durable.state.projects);
+        lastSerializedCanvasDocSizes.set(scope, size);
+        lastCommittedCanvasDocs.set(scope, { digest: index, doc: savedDocument });
         committed = savedDocument;
         if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
             clearCanvasJournalTimer(scope);
@@ -623,6 +623,25 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
             recordCanvasStorageDocument(scope, savedDocument);
         }
     }
+}
+
+// Reuses the partitioned-document cache (lastCommittedCanvasDocs) so generation
+// effects avoid whole-workspace JSON stringify/parse passes and redundant IDB reads.
+export async function loadCanvasStoreDocumentForGeneration(scope: string, fallbackProjects: CanvasProject[]) {
+    const storage = rawDocumentStorage(scope);
+    const rawDurable = await storage.getItem(CANVAS_STORE_KEY);
+    const rawDigest = rawDurable ?? "";
+    const cachedDurable = rawDurable ? lastCommittedCanvasDocs.get(scope) : undefined;
+    const document = rawDurable !== null && cachedDurable?.digest === rawDigest ? cachedDurable.doc : parseCanvasStorageDocument(await loadDocument(storage, CANVAS_STORE_KEY, rawDurable), fallbackProjects);
+    return { rawDurable, document };
+}
+
+export async function commitCanvasStoreDocumentForGeneration(scope: string, rawDurable: string | null, previousProjects: CanvasProject[], nextDocument: CanvasStorageDocument) {
+    const storage = rawDocumentStorage(scope);
+    const { state, ...header } = nextDocument;
+    const { index, size } = await saveDocument(storage, CANVAS_STORE_KEY, rawDurable, "projects", state.projects, header, previousProjects);
+    lastSerializedCanvasDocSizes.set(scope, size);
+    lastCommittedCanvasDocs.set(scope, { digest: index, doc: nextDocument });
 }
 
 async function writeQueuedCanvasPersist(scope: string, _token: number) {
@@ -1045,6 +1064,36 @@ export async function flushCanvasStorePersistence() {
         if (writes.length) await Promise.all(writes);
         else if (canvasStorageTails.size) await Promise.all([...canvasStorageTails.values()]);
     }
+}
+
+export async function ensureCanvasStoreHydrated(timeoutMs = 15_000): Promise<void> {
+    if (useCanvasStore.getState().hydrated) return;
+    await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            unsubscribe();
+            resolve();
+        };
+        const unsubscribe = useCanvasStore.subscribe((state) => {
+            if (state.hydrated) finish();
+        });
+        const timer = setTimeout(finish, timeoutMs);
+        if (useCanvasStore.getState().hydrated) {
+            finish();
+            return;
+        }
+        if (!useCanvasStore.persist.hasHydrated()) {
+            void Promise.resolve(useCanvasStore.persist.rehydrate()).then(
+                () => {
+                    if (useCanvasStore.getState().hydrated) finish();
+                },
+                () => finish(),
+            );
+        }
+    });
 }
 
 export const useCanvasStore = create<CanvasStore>()(

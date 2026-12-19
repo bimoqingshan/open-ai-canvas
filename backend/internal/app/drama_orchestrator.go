@@ -148,6 +148,7 @@ func (s *Service) tickLeasedDrama(ctx context.Context, production *model.DramaPr
 		defer close(renewDone)
 		ticker := time.NewTicker(dramaLeaseTTL / 3)
 		defer ticker.Stop()
+		lastRenewedAt := time.Now()
 		for {
 			select {
 			case <-stopRenew:
@@ -158,7 +159,12 @@ func (s *Service) tickLeasedDrama(ctx context.Context, production *model.DramaPr
 				renewCtx, cancelRenew := context.WithTimeout(tickCtx, 5*time.Second)
 				renewErr := lease.Renew(renewCtx)
 				cancelRenew()
-				if renewErr != nil && strings.Contains(renewErr.Error(), "已失效") {
+				if renewErr == nil {
+					lastRenewedAt = time.Now()
+					continue
+				}
+				if strings.Contains(renewErr.Error(), "已失效") || time.Since(lastRenewedAt) >= dramaLeaseTTL-15*time.Second {
+					slog.Warn("drama lease lost or renewal timed out, cancelling tick", "project", projectID, "elapsed", time.Since(lastRenewedAt), "error", renewErr)
 					cancelTick()
 					return
 				}

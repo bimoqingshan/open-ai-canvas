@@ -289,7 +289,15 @@ func (s *Service) dramaDraftCover(userID string, resourceID string) []byte {
 		return nil
 	}
 	defer body.Close()
-	decoded, _, err := image.Decode(io.LimitReader(body, dramaCoverMaxBytes))
+	raw, err := io.ReadAll(io.LimitReader(body, dramaCoverMaxBytes+1))
+	if err != nil || int64(len(raw)) > dramaCoverMaxBytes {
+		return nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > textModelImageMaxDecodePixels {
+		return nil
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil
 	}

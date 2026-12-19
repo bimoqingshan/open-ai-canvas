@@ -112,7 +112,103 @@ func (s *Service) newMediaTemp(limit int64) (*os.File, error) {
 	return s.newMediaTempWithBudget(limit, limit, s.mediaStagingLimitBytes())
 }
 
+var mediaStagingTempPrefixes = []string{"result-", "provider-media-", "discover-clone-", "canvas-remote-resource-"}
+
+func isMediaStagingTempFile(name string) bool {
+	for _, prefix := range mediaStagingTempPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) createMediaStagingTemp(prefix string, reserve int64) (*os.File, error) {
+	budget := s.mediaStagingLimitBytes()
+	if reserve <= 0 {
+		reserve = min(budget, mediaStagingChunkedInitialReserve)
+	}
+	if reserve > budget {
+		reserve = budget
+	}
+	return s.newMediaTempFileWithBudget(prefix, reserve, budget, budget, false)
+}
+
+// createMediaStagingTempInDir is used by package-level download helpers without a *Service receiver.
+func createMediaStagingTempInDir(dir, prefix string, reserve int64) (*os.File, error) {
+	if strings.TrimSpace(dir) == "" {
+		return os.CreateTemp("", prefix)
+	}
+	if reserve <= 0 {
+		reserve = mediaStagingChunkedInitialReserve
+	}
+	mediaStagingMu.Lock()
+	defer mediaStagingMu.Unlock()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var used int64
+	for _, entry := range entries {
+		if !isMediaStagingTempFile(entry.Name()) || !entry.Type().IsRegular() {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		age := time.Since(info.ModTime())
+		if age > mediaStagingRetainedTTL || (!strings.HasPrefix(entry.Name(), "result-") && age > mediaStagingTTL) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+			continue
+		}
+		used += info.Size()
+	}
+	if reserve > mediaStagingBudget {
+		reserve = mediaStagingBudget
+	}
+	if used > mediaStagingBudget-reserve {
+		return nil, errMediaStagingFull
+	}
+	return os.CreateTemp(dir, prefix)
+}
+
+func (s *Service) cleanupExpiredMediaStagingFiles() {
+	if s == nil || strings.TrimSpace(s.dataDir) == "" {
+		return
+	}
+	dir := filepath.Join(s.dataDir, "media-staging")
+	mediaStagingMu.Lock()
+	defer mediaStagingMu.Unlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !isMediaStagingTempFile(entry.Name()) || !entry.Type().IsRegular() {
+			continue
+		}
+		// Only non-"result-" crash orphans can be safely deleted unconditionally past mediaStagingTTL;
+		// "result-*" files may be referenced by recovery checkpoints until mediaStagingRetainedTTL.
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		age := time.Since(info.ModTime())
+		if age > mediaStagingRetainedTTL || (!strings.HasPrefix(entry.Name(), "result-") && age > mediaStagingTTL) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
 func (s *Service) newMediaTempWithBudget(reserve int64, maxLimit int64, budget int64) (*os.File, error) {
+	return s.newMediaTempFileWithBudget("result-*", reserve, maxLimit, budget, true)
+}
+
+func (s *Service) newMediaTempFileWithBudget(prefix string, reserve int64, maxLimit int64, budget int64, preallocate bool) (*os.File, error) {
 	if budget <= 0 {
 		budget = mediaStagingBudget
 	}
@@ -135,7 +231,7 @@ func (s *Service) newMediaTempWithBudget(reserve int64, maxLimit int64, budget i
 		var used int64
 		var needLookup []string
 		for _, entry := range entries {
-			if !strings.HasPrefix(entry.Name(), "result-") || !entry.Type().IsRegular() {
+			if !isMediaStagingTempFile(entry.Name()) || !entry.Type().IsRegular() {
 				continue
 			}
 			info, err := entry.Info()
@@ -155,6 +251,13 @@ func (s *Service) newMediaTempWithBudget(reserve int64, maxLimit int64, budget i
 				continue
 			}
 			if age > mediaStagingTTL {
+				if !strings.HasPrefix(entry.Name(), "result-") {
+					if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+						mediaStagingMu.Unlock()
+						return nil, err
+					}
+					continue
+				}
 				if referenced == nil {
 					needLookup = append(needLookup, entry.Name())
 					continue
@@ -204,16 +307,18 @@ func (s *Service) newMediaTempWithBudget(reserve int64, maxLimit int64, budget i
 			mediaStagingMu.Unlock()
 			return nil, errMediaStagingFull
 		}
-		file, err := os.CreateTemp(dir, "result-*")
+		file, err := os.CreateTemp(dir, prefix)
 		if err != nil {
 			mediaStagingMu.Unlock()
 			return nil, err
 		}
-		if err := file.Truncate(reserve); err != nil {
-			file.Close()
-			os.Remove(file.Name())
-			mediaStagingMu.Unlock()
-			return nil, err
+		if preallocate {
+			if err := file.Truncate(reserve); err != nil {
+				file.Close()
+				os.Remove(file.Name())
+				mediaStagingMu.Unlock()
+				return nil, err
+			}
 		}
 		mediaStagingMu.Unlock()
 		return file, nil

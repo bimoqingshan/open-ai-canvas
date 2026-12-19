@@ -106,7 +106,13 @@ func (s *Service) settleReviewedAudio(actor *model.User, order *model.BillingOrd
 func measureAudioFile(path string) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), mediaProbeTimeout)
 	defer cancel()
-	cmd := hideCommandWindow(exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-xerror",
+	select {
+	case ffmpegProcessSlots <- struct{}{}:
+		defer func() { <-ffmpegProcessSlots }()
+	case <-ctx.Done():
+		return 0, WrapAppError(503, "等待 FFmpeg 槽位超时，暂时无法核实时长", ctx.Err())
+	}
+	cmd := hideCommandWindow(exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-threads", "1", "-v", "error", "-xerror",
 		"-protocol_whitelist", "file", "-format_whitelist", "wav,mp3,flac,ogg,mov,matroska,webm,aac,aiff,amr,ac3,caf",
 		"-i", path, "-map", "0:a:0", "-af", "asetpts=N/SR/TB", "-c:a", "pcm_s16le", "-f", "framecrc", "pipe:1"))
 	stdout, err := cmd.StdoutPipe()

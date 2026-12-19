@@ -608,7 +608,11 @@ func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string
 	if resp.ContentLength >= maxBytes {
 		return "", "", "", 0, WrapAppError(http.StatusBadRequest, fmt.Sprintf("远程资源必须小于 %s", formatStorageLimit(maxBytes)), errRemoteResourceSizeExceeded)
 	}
-	tmpFile, err := os.CreateTemp(dir, "canvas-remote-resource-*")
+	reserve := resp.ContentLength
+	if reserve <= 0 {
+		reserve = min(maxBytes, mediaStagingChunkedInitialReserve)
+	}
+	tmpFile, err := createMediaStagingTempInDir(dir, "canvas-remote-resource-*", reserve)
 	if err != nil {
 		return "", "", "", 0, err
 	}

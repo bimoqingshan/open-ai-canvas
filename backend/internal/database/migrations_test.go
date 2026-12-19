@@ -2,6 +2,7 @@ package database
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1207,5 +1208,65 @@ func TestMigrateSchemaV137AddsHotPollingAndStreamingIndexes(t *testing.T) {
 	}
 	if !db.Migrator().HasColumn(&model.CloudAgentExecution{}, "PageObservationExpiresAt") {
 		t.Fatal("expected page_observation_expires_at column on cloud_agent_executions")
+	}
+}
+
+func TestOptimizeStorageUsageTriggersV150(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: fmt.Sprintf("file:storage-triggers-v150-%p?mode=memory&cache=shared", t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	readUsage := func(userID, source string) (int64, int64) {
+		var row struct {
+			RowsUsed  int64
+			BytesUsed int64
+		}
+		if err := db.Table("storage_usage_totals").Select("rows_used, bytes_used").Where("user_id = ? AND source = ?", userID, source).Scan(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row.RowsUsed, row.BytesUsed
+	}
+	if err := db.Table("tasks").Create(map[string]any{"id": "t1", "user_id": "u1", "prompt": "hello", "status": "queued"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, bytes := readUsage("u1", "tasks")
+	if rows != 1 || bytes != 5 {
+		t.Fatalf("after insert got rows=%d bytes=%d, want 1, 5", rows, bytes)
+	}
+	// Non-counted column update must not alter totals.
+	if err := db.Table("tasks").Where("id = ?", "t1").Update("status", "running").Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, bytes = readUsage("u1", "tasks")
+	if rows != 1 || bytes != 5 {
+		t.Fatalf("after non-counted update got rows=%d bytes=%d, want 1, 5", rows, bytes)
+	}
+	// Counted column update adjusts delta accurately.
+	if err := db.Table("tasks").Where("id = ?", "t1").Update("prompt", "hello world").Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, bytes = readUsage("u1", "tasks")
+	if rows != 1 || bytes != 11 {
+		t.Fatalf("after prompt update got rows=%d bytes=%d, want 1, 11", rows, bytes)
+	}
+	// Owner change decrements old user and increments new user.
+	if err := db.Table("tasks").Where("id = ?", "t1").Update("user_id", "u2").Error; err != nil {
+		t.Fatal(err)
+	}
+	if r1, b1 := readUsage("u1", "tasks"); r1 != 0 || b1 != 0 {
+		t.Fatalf("old owner after move got rows=%d bytes=%d, want 0, 0", r1, b1)
+	}
+	if r2, b2 := readUsage("u2", "tasks"); r2 != 1 || b2 != 11 {
+		t.Fatalf("new owner after move got rows=%d bytes=%d, want 1, 11", r2, b2)
+	}
+	// Delete decrements owner.
+	if err := db.Table("tasks").Where("id = ?", "t1").Delete(nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if r2, b2 := readUsage("u2", "tasks"); r2 != 0 || b2 != 0 {
+		t.Fatalf("after delete got rows=%d bytes=%d, want 0, 0", r2, b2)
 	}
 }

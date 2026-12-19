@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -290,5 +292,34 @@ func TestEcommerceVisionImagesFollowRecognitionModelLimit(t *testing.T) {
 	// 没有模型能力配置（旧的内置文本渠道）时不压缩，保持既有行为。
 	if got := ecommerceVisionImages(ecommerceProviderConfig{}, []string{dataURL}); got[0] != dataURL {
 		t.Fatal("a provider without a capability profile must keep the original data URL")
+	}
+}
+
+// makeMinimalHugePNGHeader creates a valid PNG signature + IHDR chunk claiming huge dimensions
+// without allocating a huge pixel buffer.
+func makeMinimalHugePNGHeader(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	var ihdr bytes.Buffer
+	_ = binary.Write(&ihdr, binary.BigEndian, width)
+	_ = binary.Write(&ihdr, binary.BigEndian, height)
+	ihdr.Write([]byte{8, 2, 0, 0, 0}) // 8-bit RGB
+	payload := append([]byte("IHDR"), ihdr.Bytes()...)
+	_ = binary.Write(&buf, binary.BigEndian, uint32(ihdr.Len()))
+	buf.Write(payload)
+	_ = binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(payload))
+	return buf.Bytes()
+}
+
+func TestCompressImageForTextModelRejectsExcessivePixels(t *testing.T) {
+	huge := makeMinimalHugePNGHeader(40000, 40000)
+	// Pad beyond limit so compression path actually runs.
+	padded := append(huge, make([]byte, 128)...)
+	res := compressImageForTextModel(padded, "image/png", 64)
+	if res.Compressed {
+		t.Fatalf("expected huge PNG to be skipped without decoding")
+	}
+	if len(res.Data) != len(padded) {
+		t.Fatalf("expected original data returned unchanged")
 	}
 }

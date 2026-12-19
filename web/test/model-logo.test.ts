@@ -12,17 +12,18 @@ describe("模型 Logo 选择器", () => {
         expect(missingIds).toEqual([]);
     });
 
-    test("使用 Vite 可识别的直接 glob 并包含前台模型 Logo 数据源，且 ModelLogo 不静态引入目录表", () => {
+    test("使用 Vite 虚拟模块按唯一变体按需加载并包含前台模型 Logo 数据源，且 ModelLogo 不静态引入目录表", () => {
         const loadersSource = readFileSync(resolve(import.meta.dir, "../src/components/model-logo-loaders.ts"), "utf8");
+        const pluginSource = readFileSync(resolve(import.meta.dir, "../build/model-logo-loaders.ts"), "utf8");
         const logoSource = readFileSync(resolve(import.meta.dir, "../src/components/model-logo.tsx"), "utf8");
         const pickerSource = readFileSync(resolve(import.meta.dir, "../src/components/model-icon-picker.tsx"), "utf8");
         const toc = JSON.parse(readFileSync(resolve(import.meta.dir, "../node_modules/@lobehub/icons/es/toc.json"), "utf8")) as Array<{ group: string; id: string }>;
         const options = toc.filter((item) => item.group === "model" || item.group === "provider" || item.group === "application");
 
-        expect(loadersSource).toContain('import.meta.glob("../../node_modules/@lobehub/icons/es/*/components/Mono.js"');
-        expect(loadersSource).not.toContain("import.meta.glob?.(");
+        expect(loadersSource).toContain("virtual:model-logo-loaders");
         expect(loadersSource).toContain('"Bun" in globalThis');
-        expect(loadersSource).not.toContain("typeof import.meta.glob");
+        expect(pluginSource).toContain("components/Color.js");
+        expect(pluginSource).toContain("components/Mono.js");
         expect(logoSource).not.toContain("@lobehub/icons/es/toc");
         expect(logoSource).not.toContain("ModelIconPicker");
         expect(pickerSource).toContain("@lobehub/icons/es/toc");

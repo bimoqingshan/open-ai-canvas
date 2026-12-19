@@ -435,3 +435,34 @@ test("agent-runtime aborts stalled /event bridge calls via bounded timeout and r
     assert.match(output, /aborted|timed out|timeout/i);
   }
 });
+
+test("runtime rejects wildcard and modifier platform tool names before enabling SDK builtins", async t => {
+  for (const badName of ["*", "+foo", "-bar", "bad name", "a?b"]) {
+    const runDir = await mkdtemp(join(tmpdir(), "agent-bad-tool-"));
+    t.after(() => rm(runDir, { recursive: true, force: true }));
+    const child = spawn(process.execPath, [runtime], {
+      env: {
+        PATH: process.env.PATH, NODE_ENV: "production", PI_OFFLINE: "1",
+        YINGCE_AGENT_RUN_DIR: runDir, HOME: runDir, TMPDIR: runDir,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.resume();
+    const exited = new Promise(resolve => child.once("close", resolve));
+    const watchdog = setTimeout(() => child.kill("SIGKILL"), 10000);
+    child.stdin.end(JSON.stringify({
+      bridgeURL: "http://127.0.0.1:9",
+      bridgeToken: "local-test",
+      prompt: "test",
+      systemPrompt: "test",
+      tools: [{ name: badName, description: "invalid tool", parameters: { type: "object", properties: {} } }],
+      model: { id: "test-model", contextWindow: 8192, maxTokens: 1024 },
+    }));
+    const code = await exited;
+    clearTimeout(watchdog);
+    assert.equal(code, 1, `expected failure for tool name ${badName}: ${output}`);
+    assert.match(output, /Invalid platform tool name/);
+  }
+});

@@ -216,3 +216,52 @@ process.stdout.write(JSON.stringify({ event: "done" }) + "\\n");
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("streaming /v1/runs emits runtime_error and releases slot when runtime exits immediately", async () => {
+  const token = "test-token-123456789012345678901234";
+  const root = await mkdtemp(join(tmpdir(), "yingce-agent-spawn-fail-"));
+  const agent = await createAgentServer({
+    token,
+    runtimePath: join(root, "nonexistent-runtime.mjs"),
+    tempRoot: join(root, "runs"),
+    maxSessions: 1,
+    maxQueue: 1,
+    waitTimeout: 1000,
+    bodyTimeout: 1000,
+  });
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            expect: "100-continue",
+            "x-yingce-bridge-url": "http://backend:8080/bridge",
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", chunk => chunks.push(chunk));
+          res.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        },
+      );
+      req.on("continue", () => {
+        req.end("{}");
+      });
+      req.on("error", reject);
+      req.flushHeaders();
+    });
+    assert.match(body, /"runtime_error"/);
+    assert.equal(agent.gate.active, 0);
+  } finally {
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

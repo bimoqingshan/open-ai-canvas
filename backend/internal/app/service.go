@@ -338,6 +338,7 @@ func (s *Service) StartWorker() {
 	}
 	s.taskWorker().start(ctx)
 	s.startResourceDeletionWorker(ctx)
+	s.runWorkerTask(func() { s.cleanupExpiredMediaStagingFiles() })
 	s.startResourceOffloadWorker()
 	s.startResourceThumbnailWorker()
 	s.startSkillSyncWorker(ctx)

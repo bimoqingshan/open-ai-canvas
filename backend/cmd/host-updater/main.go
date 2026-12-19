@@ -40,7 +40,7 @@ func run(ctx context.Context) error {
 		ComposeFile:         env("CANVAS_UPDATER_COMPOSE_FILE", "docker-compose.deploy.yml"),
 		EnvFile:             env("CANVAS_UPDATER_ENV_FILE", ".env"),
 		StateDir:            env("CANVAS_UPDATER_STATE_DIR", "/var/lib/open-ai-canvas-updater"),
-		BackupDir:           env("CANVAS_UPDATER_BACKUP_DIR", "/opt/open-ai-canvas/backups"),
+		BackupDir:           strings.TrimSpace(os.Getenv("CANVAS_UPDATER_BACKUP_DIR")),
 		HealthURL:           strings.TrimSpace(os.Getenv("CANVAS_UPDATER_HEALTH_URL")),
 		GitHubToken:         strings.TrimSpace(os.Getenv("CANVAS_UPDATER_GITHUB_TOKEN")),
 		StableWindow:        envDuration("CANVAS_UPDATER_STABLE_WINDOW", 30*time.Second),

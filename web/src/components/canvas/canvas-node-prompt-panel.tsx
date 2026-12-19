@@ -3,7 +3,7 @@ import { modelCapabilityConfigFor, videoDraftCapabilityFor, videoProfileForOpera
 import { InputNumber } from "antd";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUp, ChevronDown, ChevronUp, FileText, ImagePlus, Layers3, LayoutList, LoaderCircle, Maximize2, Music2, Video, X, PenLine, SquareMousePointer } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
@@ -175,7 +175,12 @@ export function CanvasNodePromptPanel({
     const [manualPromptHeight, setManualPromptHeight] = useState<number | null>(null);
     const [promptOptimizerOpen, setPromptOptimizerOpen] = useState(false);
     const [autoLinkEnabled, setAutoLinkEnabled] = useState(true);
-    const resolvedMentionReferences = useResolvedCanvasResourceReferences(mentionReferences, { projectId });
+    const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
+    const shouldResolvePanelReference = useCallback(
+        (reference: CanvasResourceReference) => mentionMenuOpen || reference.active || prompt.includes(reference.label) || (reference.mentionToken ? prompt.includes(reference.mentionToken) : false),
+        [mentionMenuOpen, prompt],
+    );
+    const resolvedMentionReferences = useResolvedCanvasResourceReferences(mentionReferences, { projectId, resolveReference: shouldResolvePanelReference });
     const promptToolReferences = useMemo(() => parseToolMentionTokens(prompt).map(({ toolId, label, type, icon }) => buildToolMentionReference(toolId, label, type, icon)), [prompt]);
     const textareaReferences = useMemo(() => {
         if (!promptToolReferences.length) return resolvedMentionReferences;
@@ -917,6 +922,7 @@ export function CanvasNodePromptPanel({
                         // 节点生成器引用素材最多：菜单够宽时多列显示素材，右侧放大预览当前选中项。
                         mentionMenuWidth={640}
                         onChange={updatePrompt}
+                        onMentionMenuOpenChange={setMentionMenuOpen}
                         autoLinkEnabled={autoLinkEnabled}
                         onReferenceFilesDrop={onReplaceReferenceFiles ? (reference, files) => onReplaceReferenceFiles(node.id, reference, files) : undefined}
                         onContentSizeChange={expanded ? setExpandedPromptContentHeight : setPromptContentHeight}

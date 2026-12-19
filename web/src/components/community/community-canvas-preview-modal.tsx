@@ -10,7 +10,7 @@ import { workspacePath } from "@/lib/workspace-routes";
 import { publicCanvasShareToken, safeCommunityCanvasProcessUrl } from "@/pages/community/community-canvas-url";
 import { getPublicCanvasShare } from "@/services/api/canvas-share";
 import type { PublicCommunityWork } from "@/services/api/community";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { ensureCanvasStoreHydrated, flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 import "./community-canvas-preview-modal.css";
@@ -49,8 +49,10 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
         try {
             const token = publicCanvasShareToken(work.canvasUrl, window.location.origin);
             const { project } = await getPublicCanvasShare(token);
+            await ensureCanvasStoreHydrated();
             const projectId = useCanvasStore.getState().importProject({ ...project, title: `${project.title || work.title}${t("create.home.copySuffix")}` });
             if (!projectId) throw new Error(t("create.home.copyCreated"));
+            await flushCanvasStorePersistence().catch(() => undefined);
             message.success(t("create.home.copiedToCanvas"));
             closePreview();
             navigate(workspacePath(`/canvas/${encodeURIComponent(projectId)}`));

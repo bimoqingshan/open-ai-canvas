@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 149
+const CurrentSchemaVersion int64 = 150
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -608,6 +608,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 147, name: "tasks_user_project_status_index", checksum: "sha256:tasks-user-project-status-index-v147-20261218", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV147IndexesConcurrent},
 	{version: 148, name: "hot_lookup_and_polling_indexes_v148", checksum: "sha256:hot-lookup-and-polling-indexes-v148-20261219", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV148IndexesConcurrent},
 	{version: 149, name: "storage_usage_and_reference_indexes", checksum: "sha256:storage-usage-and-reference-indexes-v149-20261219", apply: migrateStorageCounters, applyPreTx: migrateStorageIndexes},
+	{version: 150, name: "optimize_storage_usage_triggers", checksum: "sha256:optimize-storage-usage-triggers-v150-20261219", apply: migrateOptimizeStorageCounters},
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {

@@ -903,7 +903,47 @@ func (r *Repository) CreateDramaJobs(jobs []model.DramaJob) error {
 	if len(jobs) == 0 {
 		return nil
 	}
-	return r.db.Create(&jobs).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		projectIDs := make([]string, 0, len(jobs))
+		seenProjects := make(map[string]struct{}, len(jobs))
+		for _, job := range jobs {
+			if job.ProjectID == "" {
+				continue
+			}
+			if _, ok := seenProjects[job.ProjectID]; !ok {
+				seenProjects[job.ProjectID] = struct{}{}
+				projectIDs = append(projectIDs, job.ProjectID)
+			}
+		}
+		type activeKey struct {
+			projectID, kind, episodeID, shotID, castID string
+		}
+		existingKeys := make(map[activeKey]struct{})
+		if len(projectIDs) > 0 {
+			var active []model.DramaJob
+			if err := tx.Select("project_id, kind, episode_id, shot_id, cast_id").
+				Where("project_id IN ? AND status IN ?", projectIDs, []string{model.DramaJobQueued, model.DramaJobRunning}).
+				Find(&active).Error; err != nil {
+				return err
+			}
+			for _, job := range active {
+				existingKeys[activeKey{job.ProjectID, job.Kind, job.EpisodeID, job.ShotID, job.CastID}] = struct{}{}
+			}
+		}
+		filtered := make([]model.DramaJob, 0, len(jobs))
+		for _, job := range jobs {
+			key := activeKey{job.ProjectID, job.Kind, job.EpisodeID, job.ShotID, job.CastID}
+			if _, exists := existingKeys[key]; exists {
+				continue
+			}
+			existingKeys[key] = struct{}{}
+			filtered = append(filtered, job)
+		}
+		if len(filtered) == 0 {
+			return nil
+		}
+		return tx.Create(&filtered).Error
+	})
 }
 
 func (r *Repository) SaveDramaJob(job *model.DramaJob) error {

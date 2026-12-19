@@ -210,7 +210,11 @@ func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string
 	if resource.Size > resourceLimit {
 		return fmt.Errorf("任务参考资源超过读取上限 %d 字节", resourceLimit)
 	}
-	budget := resourceLimit * 5
+	knownSize := resource.Size
+	if knownSize <= 0 || knownSize > resourceLimit {
+		knownSize = resourceLimit
+	}
+	budget := min(max(knownSize, int64(64<<10))*5, providerBufferBudgetMax)
 	if err := providerBufferBudget.Acquire(ctx, budget); err != nil {
 		return err
 	}

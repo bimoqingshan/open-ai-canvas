@@ -78,9 +78,10 @@ function isRawResourceFileUrl(url?: string): boolean {
     return Boolean(url && /^\/api\/resources\/[^/]+\/file(?:[?#]|$)/.test(url));
 }
 
-export function useResolvedCanvasResourceReferences(references: CanvasResourceReference[], options?: { projectId?: string; resolvePreviews?: boolean }) {
+export function useResolvedCanvasResourceReferences(references: CanvasResourceReference[], options?: { projectId?: string; resolvePreviews?: boolean; resolveReference?: (reference: CanvasResourceReference) => boolean }) {
     const projectId = options?.projectId;
     const resolvePreviews = options?.resolvePreviews ?? true;
+    const resolveReference = options?.resolveReference;
     const [refreshEpoch, setRefreshEpoch] = useState(0);
     useEffect(() => {
         if (!resolvePreviews) return;
@@ -93,10 +94,11 @@ export function useResolvedCanvasResourceReferences(references: CanvasResourceRe
     const requests = useMemo(
         () =>
             references.flatMap((reference) => {
+                if (resolveReference && !resolveReference(reference)) return [];
                 const identity = previewIdentity(reference, projectId);
                 return identity ? [{ reference, identity }] : [];
             }),
-        [projectId, references],
+        [projectId, references, resolveReference],
     );
     const [resolvedById, setResolvedById] = useState<Record<string, ResolvedPreview>>({});
 

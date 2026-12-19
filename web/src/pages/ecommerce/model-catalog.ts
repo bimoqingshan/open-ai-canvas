@@ -18,7 +18,7 @@ const profile = (id: string, name: string, kind: CommerceModelProfile["kind"], g
     gender,
     age,
     country,
-    image: `/ecommerce-models/${id}.png`,
+    image: `/ecommerce-models/${id}.webp`,
     description,
 });
 

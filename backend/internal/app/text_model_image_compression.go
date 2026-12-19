@@ -68,6 +68,9 @@ func textModelImageRejectable(limit int64) bool {
 	return limit > textModelImageCompressionMaxInput/2
 }
 
+// 防止解压炸弹：image.Decode 前先通过 DecodeConfig 限制总像素（与 resource_transcode 保持一致）。
+const textModelImageMaxDecodePixels = int64(32 << 20)
+
 // compressTextModelImageDataURL 按模型上限处理一份内联图片：没超过原样返回，超过才压缩。
 // 非 image/ 或非 base64 的内联数据原样返回，交给调用方原有的校验。
 func compressTextModelImageDataURL(value string, limit int64) string {
@@ -78,12 +81,15 @@ func compressTextModelImageDataURL(value string, limit int64) string {
 	if !ok {
 		return value
 	}
-	// base64 长度是字节数的 4/3，先按长度排除明显没超限的图，省掉一次解码。
+	// base64 长度是字节数的 4/3，先按长度排除明显没超限或超出解码硬顶的图，省掉一次解码或大内存分配。
 	if int64(len(payload)/4*3) <= limit {
 		return value
 	}
+	if len(payload) > base64.StdEncoding.EncodedLen(int(textModelImageCompressionMaxInput)) {
+		return value
+	}
 	data, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil || int64(len(data)) <= limit {
+	if err != nil || int64(len(data)) <= limit || int64(len(data)) > textModelImageCompressionMaxInput {
 		return value
 	}
 	compressed := compressImageForTextModel(data, mime, limit)
@@ -109,6 +115,10 @@ type textModelImage struct {
 func compressImageForTextModel(data []byte, mimeType string, limit int64) textModelImage {
 	unchanged := textModelImage{Data: data, MIME: mimeType}
 	if limit <= 0 || int64(len(data)) <= limit {
+		return unchanged
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > textModelImageMaxDecodePixels {
 		return unchanged
 	}
 	source, _, err := image.Decode(bytes.NewReader(data))

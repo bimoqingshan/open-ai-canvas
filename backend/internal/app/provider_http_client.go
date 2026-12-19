@@ -18,7 +18,6 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -364,8 +363,11 @@ func providerRequestTimeoutForContext(ctx context.Context, requestKind string) t
 
 // 仅限制需要完整解码的响应和内联参考图。大文件下载走 doBinaryToTempFile。
 const providerBufferedResponseLimit int64 = 64 << 20
+const providerBufferBudgetMax int64 = 256 << 20
+const providerChunkedInitialReserve int64 = 256 << 10
+const providerChunkedReserveStep int64 = 1 << 20
 
-var providerBufferBudget = semaphore.NewWeighted(256 << 20)
+var providerBufferBudget = semaphore.NewWeighted(providerBufferBudgetMax)
 
 func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error) ([]byte, string, error) {
 	startedAt := time.Now()
@@ -465,6 +467,8 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	if onChunk != nil && isEventStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		sseCollector = NewSSEAuditCollector()
 	}
+	var budgetReserved int64
+	var budgetMax int64
 	if sseCollector == nil {
 		responseLimit = min(responseLimit, providerBufferedResponseLimit)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -475,16 +479,27 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
 			return nil, "", err
 		}
-		// 按上限一次预留，避免多个分块读取者各占一部分额度后互相等待。
 		if resp.ContentLength > 0 {
 			responseLimit = resp.ContentLength
 		}
-		budget := 2 * responseLimit
-		if err := providerBufferBudget.Acquire(req.Context(), budget); err != nil {
-			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
-			return nil, "", err
+		budgetMax = min(2*responseLimit, providerBufferBudgetMax)
+		initialBudget := budgetMax
+		if resp.ContentLength <= 0 && initialBudget > providerChunkedInitialReserve {
+			// 分块 JSON/控制响应常为数百字节至数 KB；按小额起留并随实际读取扩容，避免把全局并发锁死在 2 个。
+			initialBudget = providerChunkedInitialReserve
 		}
-		defer providerBufferBudget.Release(budget)
+		if initialBudget > 0 {
+			if err := providerBufferBudget.Acquire(req.Context(), initialBudget); err != nil {
+				recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+				return nil, "", err
+			}
+			budgetReserved = initialBudget
+			defer func() {
+				if budgetReserved > 0 {
+					providerBufferBudget.Release(budgetReserved)
+				}
+			}()
+		}
 	}
 	var buffered bytes.Buffer
 	var totalBytes int64
@@ -511,6 +526,15 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			if sseCollector != nil {
 				sseCollector.Feed(chunk[:readCount])
 			} else {
+				needed := min(2*(int64(buffered.Len())+int64(readCount)), budgetMax)
+				if needed > budgetReserved {
+					add := min(max(needed-budgetReserved, providerChunkedReserveStep), budgetMax-budgetReserved)
+					if err := providerBufferBudget.Acquire(req.Context(), add); err != nil {
+						recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), err)
+						return nil, "", err
+					}
+					budgetReserved += add
+				}
 				_, _ = buffered.Write(chunk[:readCount])
 			}
 			if onChunk != nil && streamErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -665,17 +689,27 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 		recordProviderRequest(req, startedAt, resp.StatusCode, errBody, httpErr)
 		return "", 0, "", httpErr
 	}
-	tempDir := ""
+	var tmpFile *os.File
 	if runtimeService != nil && strings.TrimSpace(runtimeService.dataDir) != "" {
-		candidateDir := filepath.Join(runtimeService.dataDir, "media-staging")
-		if mkErr := os.MkdirAll(candidateDir, 0700); mkErr == nil {
-			tempDir = candidateDir
+		reserve := resp.ContentLength
+		if reserve <= 0 {
+			reserve = min(responseLimit, mediaStagingChunkedInitialReserve)
 		}
-	}
-	tmpFile, err := os.CreateTemp(tempDir, "provider-media-*")
-	if err != nil {
-		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
-		return "", 0, "", err
+		var stageErr error
+		tmpFile, stageErr = runtimeService.createMediaStagingTemp("provider-media-*", reserve)
+		if stageErr != nil {
+			err = stageErr
+			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+			return "", 0, "", err
+		}
+	} else {
+		var stageErr error
+		tmpFile, stageErr = os.CreateTemp("", "provider-media-*")
+		if stageErr != nil {
+			err = stageErr
+			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+			return "", 0, "", err
+		}
 	}
 	tempPath := tmpFile.Name()
 	cleanupTemp := true

@@ -231,7 +231,7 @@ func (s *Service) AbortDirectS3Upload(ctx context.Context, userID, storageSettin
 	if referenced {
 		return nil
 	}
-	return storage.DeleteS3Object(setting, objectKey)
+	return storage.DeleteS3ObjectContext(ctx, setting, objectKey)
 }
 
 func (s *Service) RecordDirectS3UploadSession(sess *model.DirectUploadSession) error {
@@ -470,7 +470,10 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 			clearSession = true
 			return
 		}
-		if delErr := storage.DeleteS3Object(setting, input.ObjectKey); delErr != nil {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		delErr := storage.DeleteS3ObjectContext(cleanupCtx, setting, input.ObjectKey)
+		cancelCleanup()
+		if delErr != nil {
 			log.Printf("cleanup invalid direct-s3 object failed: key=%s err=%v", input.ObjectKey, delErr)
 			return
 		}

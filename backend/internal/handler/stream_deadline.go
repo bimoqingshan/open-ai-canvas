@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"time"
 )
@@ -19,3 +20,27 @@ func setStreamWriteDeadline(w http.ResponseWriter, timeout time.Duration) {
 		return
 	}
 }
+
+func clearStreamWriteDeadline(w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return
+	}
+}
+
+// deadlineWriter refreshes the write deadline before each Write chunk so long
+// valid transfers (such as large database backups) never hit a single fixed deadline.
+type deadlineWriter struct {
+	w       http.ResponseWriter
+	timeout time.Duration
+}
+
+func (d deadlineWriter) Write(p []byte) (int, error) {
+	setStreamWriteDeadline(d.w, d.timeout)
+	return d.w.Write(p)
+}
+
+var _ io.Writer = deadlineWriter{}

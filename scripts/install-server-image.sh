@@ -100,7 +100,8 @@ prepare_environment() {
         local configured_image_tag
         configured_image_tag="$(sed -n 's/^CANVAS_IMAGE_TAG=//p' .env | tail -n 1)"
         if [[ -n "$REQUESTED_IMAGE_TAG" ]]; then
-            set_env_value .env CANVAS_IMAGE_TAG "$CANVAS_IMAGE_TAG"
+            # Delay writing CANVAS_IMAGE_TAG until start_services pulls and verifies the new digests.
+            :
         elif [[ -n "$configured_image_tag" ]]; then
             [[ "$configured_image_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ && "$configured_image_tag" != "latest" ]] || fail ".env 中的 CANVAS_IMAGE_TAG 必须固定为具体 Release"
             CANVAS_IMAGE_TAG="${configured_image_tag#v}"

@@ -9,6 +9,7 @@ import { antdDirectImports } from "./build/antd-direct-imports";
 import { resilientPreload } from "./build/resilient-preload";
 import { changelogContent } from "./build/changelog-content";
 import { inspirationContent } from "./build/inspiration-content";
+import { modelLogoLoaders } from "./build/model-logo-loaders";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const appVersion = process.env.CANVAS_BUILD_VERSION?.trim() || readFileSync(resolve(webDir, "../VERSION"), "utf8").trim();
@@ -17,7 +18,7 @@ const buildTime = process.env.CANVAS_BUILD_TIME?.trim() || process.env.VITE_BUIL
 const apiProxyTarget = process.env.VITE_API_PROXY_TARGET?.trim() || "http://127.0.0.1:8080";
 
 export default defineConfig({
-    plugins: [react(), antdDirectImports(webDir), resilientPreload(), startupChunks(), inspirationContent(webDir), changelogContent(webDir)],
+    plugins: [react(), antdDirectImports(webDir), resilientPreload(), startupChunks(), inspirationContent(webDir), changelogContent(webDir), modelLogoLoaders(webDir)],
     worker: { format: "es" },
     define: {
         __APP_VERSION__: JSON.stringify(appVersion),

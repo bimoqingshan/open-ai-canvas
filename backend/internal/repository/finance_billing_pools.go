@@ -418,7 +418,7 @@ func refundReservedOrderPools(tx *gorm.DB, order model.BillingOrder) (model.Cred
 
 func chargeRestoredOrderPools(tx *gorm.DB, order model.BillingOrder, actualTotal int64) (model.CreditAccount, poolAllocation, error) {
 	var account model.CreditAccount
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&account, "user_id = ?", order.UserID).Error; err != nil {
+	if err := billingAccountQuery(tx, order).Clauses(clause.Locking{Strength: "UPDATE"}).First(&account).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return account, poolAllocation{}, errors.New("credit account does not exist")
 		}

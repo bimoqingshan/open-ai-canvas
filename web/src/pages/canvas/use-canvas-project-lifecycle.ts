@@ -128,6 +128,7 @@ export function useCanvasProjectLifecycle({
     const [agentFocus, setAgentFocus] = useState<{ projectId: string; focus: AgentCanvasFocus } | null>(null);
     const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingEditSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const hasPendingEditSyncRef = useRef(false);
 
     const observedContentRef = useRef<CanvasHistorySnapshot | null>(null);
     const persistentNodesRef = useRef<CanvasNodeData[]>([]);
@@ -648,6 +649,7 @@ export function useCanvasProjectLifecycle({
             clearTimeout(pendingEditSyncTimerRef.current);
             pendingEditSyncTimerRef.current = null;
         }
+        hasPendingEditSyncRef.current = false;
         if (!projectLoaded || historyPausedRef.current) return;
         if (pendingRemoteSyncRef.current) {
             flushPendingRemoteSync();
@@ -684,6 +686,7 @@ export function useCanvasProjectLifecycle({
     useEffect(() => {
         if (!projectLoaded || historyPausedRef.current) return;
         if (pendingEditSyncTimerRef.current) clearTimeout(pendingEditSyncTimerRef.current);
+        hasPendingEditSyncRef.current = true;
         pendingEditSyncTimerRef.current = setTimeout(() => {
             pendingEditSyncTimerRef.current = null;
             syncPendingEdits();
@@ -699,9 +702,11 @@ export function useCanvasProjectLifecycle({
     useEffect(() => {
         if (!projectLoaded) return;
         const flushNow = () => {
-            if (pendingEditSyncTimerRef.current) {
-                clearTimeout(pendingEditSyncTimerRef.current);
-                pendingEditSyncTimerRef.current = null;
+            if (pendingEditSyncTimerRef.current || hasPendingEditSyncRef.current) {
+                if (pendingEditSyncTimerRef.current) {
+                    clearTimeout(pendingEditSyncTimerRef.current);
+                    pendingEditSyncTimerRef.current = null;
+                }
                 syncPendingEdits();
                 // Module-level pagehide listener in use-canvas-store.ts runs before this component's
                 // listener in DOM FIFO order, so flush the recovery journal and IndexedDB queue again.
@@ -737,7 +742,7 @@ export function useCanvasProjectLifecycle({
     useEffect(
         () => () => {
             if (!projectLoaded) return;
-            if (pendingEditSyncTimerRef.current) syncPendingEdits();
+            if (pendingEditSyncTimerRef.current || hasPendingEditSyncRef.current) syncPendingEdits();
             if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
             updateProject(projectId, { viewport: viewportRef.current });
         },

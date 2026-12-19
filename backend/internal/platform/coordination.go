@@ -799,6 +799,13 @@ func (c *Coordinator) SetValue(ctx context.Context, key, value string, ttl time.
 	return c.redis.Set(ctx, "canvas:kv:"+key, value, ttl).Err()
 }
 
+func (c *Coordinator) DeleteValue(ctx context.Context, key string) error {
+	if c == nil || c.redis == nil || strings.TrimSpace(key) == "" {
+		return nil
+	}
+	return c.redis.Del(ctx, "canvas:kv:"+key).Err()
+}
+
 func (s *Service) RecordChannelResult(ctx context.Context, channelID string, failed bool) error {
 	policy, err := s.RuntimePolicy()
 	if err != nil {
