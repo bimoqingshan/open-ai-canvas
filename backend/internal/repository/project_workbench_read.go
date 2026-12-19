@@ -223,7 +223,7 @@ func (r *Repository) ProjectAssetCandidatesPage(projectID string, page int, page
 		query = query.Where("category = ?", value)
 	}
 	if value := strings.TrimSpace(queryText); value != "" {
-		query = query.Where("LOWER(name) LIKE ?", "%"+strings.ToLower(value)+"%")
+		query = query.Where("LOWER(name) LIKE ? ESCAPE '\\'", likeContainsPattern(strings.ToLower(value)))
 	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -249,7 +249,7 @@ func (r *Repository) ProjectAssetsPage(userID string, projectID string, page int
 		query = query.Where("project_asset_links.folder_id = ?", strings.TrimSpace(*folderID))
 	}
 	if value := strings.TrimSpace(queryText); value != "" {
-		query = query.Where("LOWER(assets.title) LIKE ?", "%"+strings.ToLower(value)+"%")
+		query = query.Where("LOWER(assets.title) LIKE ? ESCAPE '\\'", likeContainsPattern(strings.ToLower(value)))
 	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

@@ -3,6 +3,7 @@ import { ACESFilmicToneMapping, Color, DirectionalLight, HemisphereLight, Mesh, 
 
 import { PREVIS_PROP_CATALOG } from "@/lib/canvas/previs/previs-prop-catalog";
 import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial, previsPropPartsBounds } from "@/lib/canvas/previs/previs-prop-geometry";
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 
 /**
  * 道具库缩略图：首次打开添加弹窗时用一个临时 WebGL 上下文把全部道具渲染成 PNG，
@@ -15,6 +16,8 @@ export function clearPrevisPropThumbnailCache() {
     cachedThumbnails = null;
     pending = null;
 }
+
+registerSessionCacheCleaner(clearPrevisPropThumbnailCache);
 
 const THUMBNAIL_BATCH_SIZE = 2;
 

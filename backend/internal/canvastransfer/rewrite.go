@@ -237,7 +237,7 @@ func rewriteValueContext(value any, field string, ids IdentityMap, objects map[s
 				}
 				return nil, fmt.Errorf("缺少导演台模型资源映射")
 			}
-			resourceID := assets.ResourceID(item)
+			resourceID := assets.ResourceIDForField(field, item)
 			if resourceID == "" && ids.Resources[item] != "" {
 				resourceID = item
 			}
@@ -246,7 +246,7 @@ func rewriteValueContext(value any, field string, ids IdentityMap, objects map[s
 				if id == "" {
 					return nil, fmt.Errorf("媒体映射缺失：%s", resourceID)
 				}
-				if strings.HasSuffix(field, "Id") || strings.HasSuffix(field, "Ids") {
+				if strings.HasSuffix(field, "Id") || strings.HasSuffix(field, "ID") || strings.HasSuffix(field, "Ids") {
 					return id, nil
 				}
 				if field == "storageKey" || strings.HasSuffix(field, "StorageKey") {

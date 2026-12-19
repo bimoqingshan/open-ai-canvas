@@ -11,7 +11,7 @@ import { CanvasAppearanceEditor } from "./components/canvas-appearance-editor";
 import { UpdateAnnouncementEditor } from "./components/update-announcement-editor";
 import { DEFAULT_UPDATE_ANNOUNCEMENT, normalizeUpdateAnnouncement, validateUpdateAnnouncement, type UpdateAnnouncement } from "@/lib/update-announcement";
 import { App, Button, Tabs, Form, Input } from "antd";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker } from "react-router";
 import { cloneSkinDefinition, DEFAULT_CLASSIC_SKIN, normalizeSkinDefinition, type SkinDefinition, duplicateSkinDefinition } from "@/lib/skin-themes";
 import { DEFAULT_CANVAS_APPEARANCE, type CanvasAppearance } from "@/lib/canvas/agent-appearance";
@@ -61,10 +61,15 @@ export default function AppearanceSettingsPage() {
         poster: useRef<HTMLInputElement>(null),
     };
 
+    const confirmOpenRef = useRef(false);
+    const baselineUpdatesJson = useMemo(() => JSON.stringify(normalizeUpdateAnnouncement(setting?.updates)), [setting?.updates]);
+    const baselineCanvasJson = useMemo(() => JSON.stringify(setting?.canvas || DEFAULT_CANVAS_APPEARANCE), [setting?.canvas]);
+    const baselineSkinThemesJson = useMemo(() => JSON.stringify(setting?.skinThemes), [setting?.skinThemes]);
+
     const dirty =
         Boolean(setting) &&
-        (JSON.stringify(updates) !== JSON.stringify(normalizeUpdateAnnouncement(setting?.updates)) ||
-            JSON.stringify(canvas) !== JSON.stringify(setting?.canvas || DEFAULT_CANVAS_APPEARANCE) ||
+        (JSON.stringify(updates) !== baselineUpdatesJson ||
+            JSON.stringify(canvas) !== baselineCanvasJson ||
             canvasUploading ||
             brandName.trim() !== setting?.brandName ||
             brandSlug.trim().toLocaleLowerCase() !== setting?.brandSlug ||
@@ -73,7 +78,7 @@ export default function AppearanceSettingsPage() {
             authVideoAutoplay !== setting?.authVideoAutoplay ||
             logoFrameEnabled !== setting?.logoFrameEnabled ||
             skinId !== setting?.skinId ||
-            JSON.stringify(skinThemes) !== JSON.stringify(setting?.skinThemes) ||
+            JSON.stringify(skinThemes) !== baselineSkinThemesJson ||
             normalizeSingleLine(seoTitle) !== setting?.seoTitle ||
             normalizeDraftCopy(seoDescription) !== setting?.seoDescription ||
             normalizeSingleLine(seoKeywords) !== setting?.seoKeywords ||
@@ -142,15 +147,22 @@ export default function AppearanceSettingsPage() {
     }, [load]);
 
     useEffect(() => {
-        if (blocker.state !== "blocked") return;
+        if (blocker.state !== "blocked" || confirmOpenRef.current) return;
+        confirmOpenRef.current = true;
         modal.confirm({
             title: "放弃站点及外观调整？",
             content: "当前品牌、画布 Agent、更新公告、SEO、备案、皮肤或媒体配置尚未保存，离开后草稿会丢失。线上站点不会改变。",
             okText: "放弃并离开",
             cancelText: "继续编辑",
             okButtonProps: { danger: true },
-            onOk: () => blocker.proceed(),
-            onCancel: () => blocker.reset(),
+            onOk: () => {
+                confirmOpenRef.current = false;
+                blocker.proceed();
+            },
+            onCancel: () => {
+                confirmOpenRef.current = false;
+                blocker.reset();
+            },
         });
     }, [blocker, modal]);
 

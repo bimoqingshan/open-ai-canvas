@@ -745,6 +745,21 @@ func (r *Repository) ImportPaymentReconciliationBill(run *model.PaymentReconcili
 	})
 }
 
+func (r *Repository) PaymentOrdersByMerchants(providerID string, merchantOrderNos []string) (map[string]*model.PaymentOrder, error) {
+	result := make(map[string]*model.PaymentOrder, len(merchantOrderNos))
+	if len(merchantOrderNos) == 0 {
+		return result, nil
+	}
+	var orders []model.PaymentOrder
+	if err := r.db.Where("provider_id = ? AND merchant_order_no IN ?", providerID, merchantOrderNos).Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	for i := range orders {
+		result[orders[i].MerchantOrderNo] = &orders[i]
+	}
+	return result, nil
+}
+
 func (r *Repository) UncheckedPaymentReconciliationItems(runID string) ([]model.PaymentReconciliationItem, error) {
 	var items []model.PaymentReconciliationItem
 	err := r.db.Where("run_id = ? AND result = ?", runID, model.PaymentReconciliationUnchecked).

@@ -323,3 +323,112 @@ test("streaming /v1/runs ends response cleanly when runtime exits 0 before stdin
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("NDJSON stdout handles multi-chunk UTF-8 lines and rejects lines exceeding 4 MiB", async () => {
+  const token = "test-token-123456789012345678901234";
+  const root = await mkdtemp(join(tmpdir(), "yingce-agent-ndjson-"));
+  const runtimePath = join(root, "chunked-runtime.mjs");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    runtimePath,
+    `
+    process.stdin.resume();
+    process.stdin.on("end", async () => {
+      const mode = process.env.MODE;
+      const line1 = JSON.stringify({ event: "text", value: "你好世界🚀".repeat(20) }) + "\\n";
+      const mid = Math.floor(line1.length / 2);
+      const buf = Buffer.from(line1, "utf8");
+      process.stdout.write(buf.subarray(0, mid));
+      await new Promise(r => setTimeout(r, 10));
+      process.stdout.write(buf.subarray(mid));
+      process.stdout.write('{"event":"trailing"}');
+    });
+    `,
+    "utf8",
+  );
+  const agent = await createAgentServer({
+    token,
+    runtimePath,
+    tempRoot: join(root, "runs"),
+    maxSessions: 1,
+    maxQueue: 1,
+    waitTimeout: 1000,
+    bodyTimeout: 1000,
+  });
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", c => chunks.push(c));
+          res.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        },
+      );
+      req.on("error", reject);
+      req.end("{}");
+    });
+    const events = body.trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(events.length, 2);
+    assert.equal(events[0].event, "text");
+    assert.equal(events[0].value, "你好世界🚀".repeat(20));
+    assert.equal(events[1].event, "trailing");
+  } finally {
+    await agent.close();
+  }
+
+  const oversizePath = join(root, "oversize-runtime.mjs");
+  await writeFile(
+    oversizePath,
+    `
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      process.stdout.write("a".repeat(4 * 1024 * 1024 + 16));
+    });
+    `,
+    "utf8",
+  );
+  const agent2 = await createAgentServer({
+    token,
+    runtimePath: oversizePath,
+    tempRoot: join(root, "runs2"),
+    maxSessions: 1,
+    maxQueue: 1,
+    waitTimeout: 1000,
+    bodyTimeout: 1000,
+  });
+  await new Promise(resolve => agent2.server.listen(0, "127.0.0.1", resolve));
+  const port2 = agent2.server.address().port;
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: port2,
+          method: "POST",
+          path: "/v1/runs",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", c => chunks.push(c));
+          res.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        },
+      );
+      req.on("error", reject);
+      req.end("{}");
+    });
+    assert.match(body, /Agent runtime stdout line exceeded limit/);
+  } finally {
+    await agent2.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -52,8 +52,8 @@ func (r *Repository) AdminSystemChannels(keyword string, status string, limit in
 	var total int64
 	query := r.db.Model(&model.ModelChannel{}).Where("scope = ?", model.ChannelScopeSystem)
 	if value := strings.TrimSpace(keyword); value != "" {
-		pattern := "%" + strings.ToLower(value) + "%"
-		query = query.Where("lower(name) LIKE ? OR lower(base_url) LIKE ?", pattern, pattern)
+		pattern := likeContainsPattern(strings.ToLower(value))
+		query = query.Where("lower(name) LIKE ? ESCAPE '\\' OR lower(base_url) LIKE ? ESCAPE '\\'", pattern, pattern)
 	}
 	if status == "enabled" {
 		query = query.Where("enabled = ?", true)

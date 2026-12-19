@@ -229,9 +229,10 @@ func (s *Service) cloudAgentConversationRunViewsBatch(userID string, rows []mode
 		}
 		state, stateErr := cloudAgentDecodeForView(exec)
 		if stateErr != nil {
-			state = cloudAgentRuntime{Request: initial.Request, ParentID: initial.ParentID, CreativeAnchor: initial.CreativeAnchor, Skills: initial.Skills, SkillVersions: initial.SkillVersions, SkillHints: initial.SkillHints, Memory: initial.Memory, Profile: initial.Profile, CatalogRevision: initial.CatalogRevision, TaskIDs: []string{task.ID}, Events: []CloudAgentEvent{}}
+			prepared[idx] = preparedRun{fallback: true, rowID: row.ID}
+			continue
 		}
-		if stateErr == nil && state.ActiveTaskID != "" && (exec.Status == "running" || exec.Status == "queued") {
+		if state.ActiveTaskID != "" && (exec.Status == "running" || exec.Status == "queued") {
 			activeTaskIDs = append(activeTaskIDs, state.ActiveTaskID)
 		}
 		billingTaskIDs = append(billingTaskIDs, state.TaskIDs...)

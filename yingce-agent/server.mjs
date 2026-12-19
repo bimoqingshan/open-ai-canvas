@@ -445,7 +445,8 @@ export async function createAgentServer(options = {}) {
       const maxStdoutLineBytes = 4 * 1024 * 1024;
       const maxPendingStdoutLines = 64;
       const maxPendingStdoutBytes = 4 * 1024 * 1024;
-      let stdoutLineBuffer = "";
+      const stdoutLineChunks = [];
+      let stdoutLineBytes = 0;
       let onStdoutData;
       let onStdoutEnd;
       let onResponseDrain;
@@ -456,7 +457,8 @@ export async function createAgentServer(options = {}) {
         if (onResponseDrain) response.off("drain", onResponseDrain);
         if (onStdoutData) child.stdout.off("data", onStdoutData);
         if (onStdoutEnd) child.stdout.off("end", onStdoutEnd);
-        stdoutLineBuffer = "";
+        stdoutLineChunks.length = 0;
+        stdoutLineBytes = 0;
         pendingStdoutLines.length = 0;
         pendingStdoutBytes = 0;
         child.stdout.resume();
@@ -582,41 +584,52 @@ export async function createAgentServer(options = {}) {
         child.stdout.setEncoding("utf8");
         onResponseDrain = () => { child.stdout.resume(); };
         response.on("drain", onResponseDrain);
-        onStdoutData = text => {
-          stdoutLineBuffer += text;
-          if (Buffer.byteLength(stdoutLineBuffer, "utf8") > maxStdoutLineBytes && !stdoutLineBuffer.includes("\n")) {
-            childError ||= new Error("Agent runtime stdout line exceeded limit");
-            stop();
-            return;
-          }
-          const lines = stdoutLineBuffer.split("\n");
-          stdoutLineBuffer = lines.pop() ?? "";
-          if (Buffer.byteLength(stdoutLineBuffer, "utf8") > maxStdoutLineBytes) {
-            childError ||= new Error("Agent runtime stdout line exceeded limit");
-            stop();
-            return;
-          }
-          let canContinue = true;
-          for (const line of lines) {
-            if (!line) continue;
-            if (Buffer.byteLength(line, "utf8") > maxStdoutLineBytes) {
-              childError ||= new Error("Agent runtime stdout line exceeded limit");
-              stop();
-              return;
-            }
-            recordRuntimeErrorFromLine(line);
-            if (!writeNDJSONLine(line)) canContinue = false;
-          }
-          if (!canContinue) child.stdout.pause();
-        };
-        onStdoutEnd = () => {
-          const trailing = stdoutLineBuffer.trim();
-          stdoutLineBuffer = "";
+        const flushTrailingStdoutLine = () => {
+          if (!stdoutLineChunks.length) return;
+          const trailing = stdoutLineChunks.join("").trim();
+          stdoutLineChunks.length = 0;
+          stdoutLineBytes = 0;
           if (trailing) {
             recordRuntimeErrorFromLine(trailing);
             writeNDJSONLine(trailing);
           }
         };
+        onStdoutData = text => {
+          let start = 0;
+          let canContinue = true;
+          while (start < text.length) {
+            const nl = text.indexOf("\n", start);
+            if (nl === -1) {
+              const tail = start === 0 ? text : text.slice(start);
+              const tailBytes = Buffer.byteLength(tail, "utf8");
+              if (stdoutLineBytes + tailBytes > maxStdoutLineBytes) {
+                childError ||= new Error("Agent runtime stdout line exceeded limit");
+                stop();
+                return;
+              }
+              stdoutLineChunks.push(tail);
+              stdoutLineBytes += tailBytes;
+              break;
+            }
+            const segment = text.slice(start, nl);
+            const segmentBytes = Buffer.byteLength(segment, "utf8");
+            if (stdoutLineBytes + segmentBytes > maxStdoutLineBytes) {
+              childError ||= new Error("Agent runtime stdout line exceeded limit");
+              stop();
+              return;
+            }
+            const line = stdoutLineChunks.length ? (stdoutLineChunks.push(segment), stdoutLineChunks.join("")) : segment;
+            stdoutLineChunks.length = 0;
+            stdoutLineBytes = 0;
+            start = nl + 1;
+            if (!line) continue;
+            recordRuntimeErrorFromLine(line);
+            if (!writeNDJSONLine(line)) canContinue = false;
+            if (childError) return;
+          }
+          if (!canContinue) child.stdout.pause();
+        };
+        onStdoutEnd = flushTrailingStdoutLine;
         child.stdout.on("data", onStdoutData);
         child.stdout.once("end", onStdoutEnd);
         // 长时运行期间每 20s 输出一次完整 NDJSON 心跳行，保活代理/NAT 连接并供后端识别对端僵死。
@@ -667,12 +680,7 @@ export async function createAgentServer(options = {}) {
                 child.stdout.resume();
               });
             }
-            if (stdoutLineBuffer.trim()) {
-              const trailing = stdoutLineBuffer.trim();
-              recordRuntimeErrorFromLine(trailing);
-              writeNDJSONLine(trailing);
-              stdoutLineBuffer = "";
-            }
+            flushTrailingStdoutLine();
             if (!response.destroyed && !response.writableEnded) response.end();
             return;
           }
@@ -700,12 +708,7 @@ export async function createAgentServer(options = {}) {
         const result = await exited;
         if (childError) throw responseHeadersSent ? childError : new AdmissionError(502, childError.message);
         ensureHeadersSent();
-        if (stdoutLineBuffer.trim()) {
-          const trailing = stdoutLineBuffer.trim();
-          recordRuntimeErrorFromLine(trailing);
-          writeNDJSONLine(trailing);
-          stdoutLineBuffer = "";
-        }
+        flushTrailingStdoutLine();
         if (childError) throw childError;
         if (result.code !== 0 && !signal.aborted && !sawRuntimeError) throw new Error(`Agent runtime exited ${result.exitSignal || `with code ${result.code}`}`);
         if (!response.destroyed) response.end();

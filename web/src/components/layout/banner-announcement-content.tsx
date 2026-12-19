@@ -63,13 +63,35 @@ export function BannerAnnouncementCountdown({ endsAt }: { endsAt?: string | null
     useEffect(() => {
         const deadline = endsAt ? Date.parse(endsAt) : NaN;
         if (!Number.isFinite(deadline)) return;
-        setNow(Date.now());
-        const timer = window.setInterval(() => {
+        let timer: number | undefined;
+        const stop = () => {
+            if (timer !== undefined) {
+                window.clearInterval(timer);
+                timer = undefined;
+            }
+        };
+        const start = () => {
+            stop();
             const current = Date.now();
             setNow(current);
-            if (current >= deadline) window.clearInterval(timer);
-        }, 1000);
-        return () => window.clearInterval(timer);
+            if (current >= deadline || (typeof document !== "undefined" && document.hidden)) return;
+            timer = window.setInterval(() => {
+                if (typeof document !== "undefined" && document.hidden) return;
+                const tick = Date.now();
+                setNow(tick);
+                if (tick >= deadline) stop();
+            }, 1000);
+        };
+        start();
+        const onVisibility = () => {
+            if (document.hidden) stop();
+            else start();
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            stop();
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
     }, [endsAt]);
 
     const deadline = endsAt ? Date.parse(endsAt) : NaN;

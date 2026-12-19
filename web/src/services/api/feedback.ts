@@ -61,8 +61,8 @@ export async function submitFeedback(payload: SubmitFeedbackPayload): Promise<Fe
     return http.post<FeedbackItem>("/feedbacks", payload);
 }
 
-export async function getMyFeedbacks(): Promise<FeedbackItem[]> {
-    return http.get<FeedbackItem[]>("/feedbacks/my");
+export async function getMyFeedbacks(options?: { signal?: AbortSignal }): Promise<FeedbackItem[]> {
+    return options?.signal ? http.get<FeedbackItem[]>("/feedbacks/my", { signal: options.signal }) : http.get<FeedbackItem[]>("/feedbacks/my");
 }
 
 export async function uploadFeedbackAttachment(file: File): Promise<FeedbackAttachment> {

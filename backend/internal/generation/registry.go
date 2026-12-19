@@ -2,6 +2,7 @@ package generation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -156,14 +157,14 @@ func LoadOfficialFallbackRegistry() *protocol.Registry {
 	load := func() {
 		directory, err := OfficialPluginPackageDir()
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				officialFallbackRegistryLoaded = true
 			}
 			return
 		}
 		entries, err := os.ReadDir(directory)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				officialFallbackRegistryLoaded = true
 			}
 			return
@@ -178,7 +179,7 @@ func LoadOfficialFallbackRegistry() *protocol.Registry {
 				log.Printf("skip unreadable official fallback plugin %s: %v", entry.Name(), readErr)
 				continue
 			}
-			pkg, parseErr := protocol.ParsePluginPackage(data)
+			pkg, parseErr := protocol.InspectPluginPackage(data)
 			if parseErr != nil {
 				log.Printf("skip invalid official fallback plugin %s: %v", entry.Name(), parseErr)
 				continue
@@ -229,7 +230,7 @@ func OfficialPluginPackageDir() (string, error) {
 			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("未找到官方插件目录 plugin-packages")
+	return "", fmt.Errorf("未找到官方插件目录 plugin-packages: %w", os.ErrNotExist)
 }
 
 // 兼容包内未导出旧名（service 薄包装与未改调用点）。

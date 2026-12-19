@@ -44,13 +44,15 @@ export function WorkspaceAccountManagementDialog({ open, initialSection = "profi
     const areasVersion = useSyncExternalStore(subscribeI18nAreas, getI18nAreasVersion, getI18nAreasVersion);
     const accountSettingsReady = useMemo(() => hasI18nAreasLoaded(["accountSettings"]), [areasVersion, t]);
     const scrollRef = useRef<HTMLDivElement>(null);
+    const walletTimerRef = useRef<number | null>(null);
     const features = useUserStore((state) => state.features);
     const user = useUserStore((state) => state.user);
     const runningHubEnabled = usePluginStore((state) => state.runtimeStatuses[RUNNINGHUB_PLUGIN_ID] === "enabled");
     const arkOverviewQuery = useQuery({ queryKey: arkPortraitOverviewQueryKey, queryFn: ({ signal }) => getArkPortraitOverview(signal), enabled: Boolean(user && open), staleTime: 60_000 });
     const userOSSQuery = useQuery({ ...userOSSSettingQuery(user?.id), enabled: Boolean(user), subscribed: open });
     const storageVisible = userOSSQuery.data?.allowUserS3 === true;
-    const activeSection = selectedSection === "storage" && !storageVisible ? "profile" : selectedSection;
+    const storageChecked = !user || (!userOSSQuery.isPending && userOSSQuery.isFetched);
+    const activeSection = selectedSection === "storage" && storageChecked && !storageVisible ? "profile" : selectedSection;
     const enabledConfigSections = useMemo(
         () =>
             settingsConfigSections.filter(
@@ -113,9 +115,23 @@ export function WorkspaceAccountManagementDialog({ open, initialSection = "profi
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
     }, [activeSection]);
 
+    useEffect(
+        () => () => {
+            if (walletTimerRef.current !== null) {
+                window.clearTimeout(walletTimerRef.current);
+                walletTimerRef.current = null;
+            }
+        },
+        [],
+    );
+
     const closeAndWallet = () => {
         onClose();
-        window.setTimeout(onWallet, 220);
+        if (walletTimerRef.current !== null) window.clearTimeout(walletTimerRef.current);
+        walletTimerRef.current = window.setTimeout(() => {
+            walletTimerRef.current = null;
+            onWallet();
+        }, 220);
     };
     const renderNavItem = ({ key, label, icon, beta }: AccountNavItem) => (
         <button key={key} type="button" className={"workspace-account-management-nav-item" + (activeSection === key ? " is-active" : "")} aria-current={activeSection === key ? "page" : undefined} onClick={() => setSelectedSection(key)}>
@@ -145,7 +161,7 @@ export function WorkspaceAccountManagementDialog({ open, initialSection = "profi
                     </header>
                     <div ref={scrollRef} className="workspace-account-management-scroll">
                         {isConfigSection(activeSection) ? (
-                            accountSettingsReady ? (
+                            accountSettingsReady && (activeSection !== "storage" || storageChecked) ? (
                                 <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
                                     <SettingsPage embeddedSection={activeSection} />
                                 </Suspense>

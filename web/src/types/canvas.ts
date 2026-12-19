@@ -489,6 +489,7 @@ export type CanvasNodeMetadata = {
     /** Whether the video file contains an audio track when this is known. */
     hasAudio?: boolean;
     assetId?: string;
+    linkedDomainProjectId?: string;
     assetVersionId?: string;
     assetTags?: string[];
     assetCategory?: AssetCategory;

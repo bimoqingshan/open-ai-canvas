@@ -50,7 +50,7 @@ import {
     UsersRound,
     Wand2,
 } from "lucide-react";
-import { createContext, Suspense, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 
 import { AppChangelogButton } from "@/components/layout/app-changelog-modal";
@@ -231,10 +231,12 @@ export function AdminShell() {
 function AdminShellLayout() {
     const { density } = useAdminDensity();
     const features = useUserStore((state) => state.features);
-    const searchEntries = visibleNavigationGroups(features).flatMap((group) => group.items.map((item) => ({ path: item.path, label: item.label, group: group.label, keywords: item.keywords })));
+    const searchEntries = useMemo(() => visibleNavigationGroups(features).flatMap((group) => group.items.map((item) => ({ path: item.path, label: item.label, group: group.label, keywords: item.keywords }))), [features]);
     const appearance = useAppearanceStore((state) => state.appearance);
     const [collapsed, setCollapsed] = useState(readWorkspaceSidebarCollapsed);
     const dark = useThemeStore((state) => state.theme === "dark");
+    const adminTheme = useMemo(() => getIsolatedAdminAntTheme(dark, appearance.activeSkin), [dark, appearance.activeSkin]);
+    const getPopupContainer = useCallback((node?: HTMLElement) => adminPopupContainer(node), []);
 
     useEffect(() => {
         document.body.classList.add("admin-overlays");
@@ -252,7 +254,7 @@ function AdminShellLayout() {
     };
 
     return (
-        <ConfigProvider theme={getIsolatedAdminAntTheme(dark, appearance.activeSkin)} getPopupContainer={(node) => adminPopupContainer(node)}>
+        <ConfigProvider theme={adminTheme} getPopupContainer={getPopupContainer}>
             <AppFeedbackProvider>
                 <main id="admin-root" data-admin-root data-admin-density={density} className="admin-shell flex h-full min-h-0 overflow-hidden">
                     <aside className={cn("admin-sidebar hidden shrink-0 flex-col overflow-hidden lg:flex", collapsed && "is-collapsed")}>
@@ -407,7 +409,7 @@ function AdminThemeButton() {
 function MobileAdminNavigation() {
     const features = useUserStore((state) => state.features);
     const location = useLocation();
-    const visibleGroups = visibleNavigationGroups(features);
+    const visibleGroups = useMemo(() => visibleNavigationGroups(features), [features]);
     // 与桌面侧栏同一规则按前缀匹配；当前页可能因功能关闭而不在菜单里但仍可直达。
     const current = findAdminNavigation(location.pathname);
     const currentItem = current?.item;
@@ -456,7 +458,7 @@ function MobileAdminNavigation() {
 function AdminNavigation({ collapsed }: { collapsed: boolean }) {
     const features = useUserStore((state) => state.features);
     const location = useLocation();
-    const groups = visibleNavigationGroups(features);
+    const groups = useMemo(() => visibleNavigationGroups(features), [features]);
     const currentGroupKey = findAdminNavigation(location.pathname)?.group.key;
     const [expandedGroups, setExpandedGroups] = useState(() => readExpandedGroups(currentGroupKey));
 

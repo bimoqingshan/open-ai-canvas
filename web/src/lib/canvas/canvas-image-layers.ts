@@ -95,10 +95,11 @@ export function imageLayerProviderMetadata(config: AiConfig, index: number) {
     return protocol === "openai-image" ? { providerOptions: { [protocol]: { background: index === 0 ? "opaque" : "transparent" } } } : {};
 }
 
-export function experimentalLayerSignature(root: CanvasNodeData, nodes: CanvasNodeData[]) {
+export function experimentalLayerSignature(root: CanvasNodeData, nodesOrMap: CanvasNodeData[] | ReadonlyMap<string, CanvasNodeData>) {
+    const byId = nodesOrMap instanceof Map ? nodesOrMap : new Map((nodesOrMap as CanvasNodeData[]).map((node) => [node.id, node]));
     return JSON.stringify(
         root.metadata?.experimentalLayerPlan?.requests.map((request) => {
-            const child = nodes.find((node) => node.id === request.nodeId);
+            const child = byId.get(request.nodeId);
             return [request.nodeId, request.target, child?.metadata?.status, child?.metadata?.layerExtraction?.phase, child?.metadata?.storageKey || child?.metadata?.content];
         }),
     );
@@ -159,8 +160,8 @@ export function validateLayerRasters(layers: LayerRasterInfo[]) {
     return [...opaque, ...layers.flatMap((layer, index) => (layer.transparent ? [index] : []))];
 }
 
-export function imageLayerCompositeSignature(group: NonNullable<CanvasNodeMetadata["imageLayerGroup"]>, nodes: CanvasNodeData[]) {
-    const byId = new Map(nodes.map((node) => [node.id, node]));
+export function imageLayerCompositeSignature(group: NonNullable<CanvasNodeMetadata["imageLayerGroup"]>, nodesOrMap: CanvasNodeData[] | ReadonlyMap<string, CanvasNodeData>) {
+    const byId = nodesOrMap instanceof Map ? nodesOrMap : new Map((nodesOrMap as CanvasNodeData[]).map((node) => [node.id, node]));
     return JSON.stringify([
         group.width,
         group.height,

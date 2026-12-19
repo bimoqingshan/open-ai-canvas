@@ -19,10 +19,13 @@ export function createAgentCanvasSync(options: Options) {
     let lastRefresh = -Infinity;
     let refreshFailureCount = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const currentRetryDelay = () => {
+        const baseInterval = options.refreshIntervalMs ?? 1000;
+        return refreshFailureCount > 0 ? Math.min(30_000, baseInterval * 2 ** Math.min(refreshFailureCount, 5)) : baseInterval;
+    };
     const schedule = () => {
         if (disposed || running || timer || (!patches.length && !needsRefresh)) return;
-        const baseInterval = options.refreshIntervalMs ?? 1000;
-        const retryDelay = refreshFailureCount > 0 ? Math.min(30_000, baseInterval * 2 ** Math.min(refreshFailureCount, 5)) : baseInterval;
+        const retryDelay = currentRetryDelay();
         const wait = patches.length ? (options.batchMs ?? 40) : Math.max(options.batchMs ?? 40, retryDelay - (Date.now() - lastRefresh));
         timer = setTimeout(() => {
             timer = undefined;
@@ -42,7 +45,7 @@ export function createAgentCanvasSync(options: Options) {
                     needsRefresh = true;
                 }
             }
-            if (!disposed && needsRefresh && Date.now() - lastRefresh >= (options.refreshIntervalMs ?? 1000)) {
+            if (!disposed && needsRefresh && Date.now() - lastRefresh >= currentRetryDelay()) {
                 needsRefresh = false;
                 lastRefresh = Date.now();
                 try {
@@ -67,18 +70,16 @@ export function createAgentCanvasSync(options: Options) {
             const patch = event.payload.canvasPatch as AgentCanvasPatch | undefined;
             if (patch && patch.canvasId === options.canvasId) {
                 patches.push(patch);
+            } else if (event.type === "canvas_undone" || event.type === "canvas_updated" || event.type === "canvas_created" || event.type === "generation_task_created" || event.payload.requiresRefresh === true) {
+                // Explicit invalidation/undo events must never be dropped just because
+                // a delta patch landed in the same batch window.
+                needsRefresh = true;
             } else if (
                 !patches.length &&
-                (event.type === "canvas_updated" ||
-                    event.type === "canvas_undone" ||
-                    event.type === "generation_task_created" ||
-                    event.type === "tool_failed" ||
+                (event.type === "tool_failed" ||
                     event.type === "run_failed" ||
                     (event.type === "tool_completed" && ["canvas_apply_ops", "canvas_build_board", "generate_media", "generate_media_batch", "media_batch_control"].includes(String(event.payload.toolName))))
             ) {
-                // A patch may be dropped even after earlier patches succeeded.
-                // Keep the snapshot fallback available for every meaningful task
-                // boundary; refreshes remain rate-limited below.
                 needsRefresh = true;
             }
             schedule();
@@ -91,8 +92,12 @@ export function createAgentCanvasSync(options: Options) {
         },
         dispose() {
             disposed = true;
-            if (timer) clearTimeout(timer);
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
             patches = [];
+            needsRefresh = false;
         },
     };
 }

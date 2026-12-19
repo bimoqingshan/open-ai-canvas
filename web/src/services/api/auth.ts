@@ -812,8 +812,8 @@ export async function exportAdminApiLogs(params: AdminApiLogParams & { ids?: str
     return response.data;
 }
 
-export function getAdminAnalytics(params: AnalyticsFilters) {
-    return http.get<AdminAnalytics>("/admin/analytics/overview", { params });
+export function getAdminAnalytics(params: AnalyticsFilters, options?: { signal?: AbortSignal }) {
+    return http.get<AdminAnalytics>("/admin/analytics/overview", options?.signal ? { params, signal: options.signal } : { params });
 }
 
 export async function exportAdminAnalytics(params: AnalyticsFilters) {

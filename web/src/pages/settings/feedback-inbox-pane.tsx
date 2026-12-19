@@ -1,35 +1,50 @@
-import { useEffect, useState, useCallback } from "react";
-import { App, Button, Modal, Tag, Image as AntImage, Segmented } from "antd";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { Alert, Button, Modal, Tag, Image as AntImage, Segmented } from "antd";
 import { Archive, Bug, CheckCircle2, Clock, Inbox, Lightbulb, MessageSquare, Paperclip, Play, Plus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { getMyFeedbacks, type FeedbackItem, type FeedbackType, type FeedbackAttachment } from "@/services/api/feedback";
 import { FeedbackModal } from "@/components/feedback/feedback-modal";
+import { WorkspaceErrorState } from "@/components/layout/workspace-state";
 import { currentLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 export function FeedbackInboxPane() {
     const { t } = useTranslation();
     const [loading, setLoading] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>([]);
     const [submitModalOpen, setSubmitModalOpen] = useState(false);
     const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<"active" | "archived">("active");
+    const abortRef = useRef<AbortController | null>(null);
 
     const loadData = useCallback(async () => {
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
         setLoading(true);
+        setLoadError(null);
         try {
-            const list = await getMyFeedbacks();
+            const list = await getMyFeedbacks({ signal: controller.signal });
+            if (controller.signal.aborted) return;
             setFeedbacks(list);
-        } catch {
-            // handled
+        } catch (error) {
+            if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+            setLoadError(error instanceof Error ? error.message : t("account.layout.state.errorDescription"));
         } finally {
-            setLoading(false);
+            if (abortRef.current === controller) {
+                abortRef.current = null;
+                setLoading(false);
+            }
         }
-    }, []);
+    }, [t]);
 
     useEffect(() => {
         void loadData();
+        return () => {
+            abortRef.current?.abort();
+        };
     }, [loadData]);
 
     const activeFeedbacks = feedbacks.filter((i) => !i.archived);
@@ -70,11 +85,26 @@ export function FeedbackInboxPane() {
             ) : null}
 
             {/* List */}
+            {loadError && feedbacks.length > 0 ? (
+                <Alert
+                    type="error"
+                    showIcon
+                    title={t("account.layout.state.errorTitle")}
+                    description={loadError}
+                    action={
+                        <Button size="small" onClick={() => void loadData()}>
+                            {t("account.layout.state.reload")}
+                        </Button>
+                    }
+                />
+            ) : null}
             {loading && feedbacks.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-20 text-muted-foreground text-xs gap-2">
                     <Clock className="size-6 animate-pulse text-primary/60" />
                     <span>{t("account.settings.feedbacks.loading")}</span>
                 </div>
+            ) : loadError && feedbacks.length === 0 ? (
+                <WorkspaceErrorState compact description={loadError} onRetry={() => void loadData()} />
             ) : feedbacks.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-muted-foreground text-xs gap-3 rounded-2xl border border-dashed border-border/60 bg-muted/10">
                     <Inbox className="size-10 text-muted-foreground/30" />
@@ -125,7 +155,7 @@ export function FeedbackInboxPane() {
             />
 
             {previewVideoUrl ? (
-                <Modal open={Boolean(previewVideoUrl)} onCancel={() => setPreviewVideoUrl(null)} footer={null} width={720} destroyOnClose title={t("account.feedback.videoPreview")}>
+                <Modal open={Boolean(previewVideoUrl)} onCancel={() => setPreviewVideoUrl(null)} footer={null} width={720} destroyOnHidden title={t("account.feedback.videoPreview")}>
                     <div className="py-2">
                         <video src={previewVideoUrl} controls autoPlay className="w-full max-h-[60vh] rounded-lg bg-black" />
                     </div>

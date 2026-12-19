@@ -109,6 +109,26 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	sort.Ints(ordered)
 	width, height := dramaRenderSize(parseDramaSettings(productionRow.SettingsJSON).AspectRatio)
 	preview := &DramaJianyingDraftPreview{DraftRoot: root, TotalSegments: len(ordered), Segments: []DramaJianyingSegmentPreview{}, Warnings: []string{}}
+	videoResourceIDs := make([]string, 0, len(ordered))
+	seenVideoIDs := make(map[string]struct{}, len(ordered))
+	for _, index := range ordered {
+		if segment, exists := bySegment[index]; exists && segment.VideoResourceID != "" {
+			if _, ok := seenVideoIDs[segment.VideoResourceID]; !ok {
+				seenVideoIDs[segment.VideoResourceID] = struct{}{}
+				videoResourceIDs = append(videoResourceIDs, segment.VideoResourceID)
+			}
+		}
+	}
+	videoResourcesByID := make(map[string]*model.Resource, len(videoResourceIDs))
+	if len(videoResourceIDs) > 0 {
+		loaded, loadErr := s.repo.ResourcesForUserIDs(userID, videoResourceIDs)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		for i := range loaded {
+			videoResourcesByID[loaded[i].ID] = &loaded[i]
+		}
+	}
 	plan := &dramaJianyingPlan{Preview: preview, Project: project, Episode: episode, Width: width, Height: height}
 	// 只对实际交付相关字段作指纹：不受任务日志或轮询时间变化干扰，也不缓存任何路径令牌。
 	fingerprints := []any{}
@@ -123,11 +143,8 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		case !exists || segment.VideoResourceID == "" || (segment.VideoStatus != model.DramaMediaReady && segment.VideoStatus != model.DramaMediaStale):
 			item.Reason = "视频尚未就绪"
 		default:
-			resource, err = s.repo.ResourceForUser(userID, segment.VideoResourceID)
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, err
-			}
-			if err != nil || resource == nil || resource.Status != model.ResourceStatusReady || (resource.Kind != "video" && !strings.HasPrefix(resource.MimeType, "video/")) || resource.Size <= 0 {
+			resource = videoResourcesByID[segment.VideoResourceID]
+			if resource == nil || resource.Status != model.ResourceStatusReady || (resource.Kind != "video" && !strings.HasPrefix(resource.MimeType, "video/")) || resource.Size <= 0 {
 				item.Reason = "视频资源不可用"
 			} else {
 				item.DurationMs = resource.DurationMs

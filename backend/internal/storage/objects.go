@@ -352,7 +352,7 @@ func signedAliyunOSSObjectURL(setting Settings, objectKey string, signing object
 	canonicalResource := "/" + setting.Bucket + "/" + objectKey
 	query := baseURL.Query()
 	// V1 签名要求 response-* 覆盖参数按字典序写入 CanonicalizedResource，且值不做转义。
-	overrides := make([]string, 0, 2)
+	overrides := make([]string, 0, 3)
 	if signing.CacheControl != "" {
 		query.Set("response-cache-control", signing.CacheControl)
 		overrides = append(overrides, "response-cache-control="+signing.CacheControl)
@@ -360,6 +360,10 @@ func signedAliyunOSSObjectURL(setting Settings, objectKey string, signing object
 	if signing.ContentDisposition != "" {
 		query.Set("response-content-disposition", signing.ContentDisposition)
 		overrides = append(overrides, "response-content-disposition="+signing.ContentDisposition)
+	}
+	if signing.ContentType != "" {
+		query.Set("response-content-type", signing.ContentType)
+		overrides = append(overrides, "response-content-type="+signing.ContentType)
 	}
 	if len(overrides) > 0 {
 		canonicalResource += "?" + strings.Join(overrides, "&")
@@ -518,6 +522,9 @@ func signedCOSObjectURL(setting Settings, objectKey string, signing objectURLSig
 	if signing.ContentDisposition != "" {
 		query.Set("response-content-disposition", signing.ContentDisposition)
 	}
+	if signing.ContentType != "" {
+		query.Set("response-content-type", signing.ContentType)
+	}
 	// COS 默认用 time.Now 生成 q-sign-time；显式传入对齐后的时间窗，保证同一窗口内地址稳定。
 	options := &cos.PresignedURLOptions{Query: &query, AuthTime: &cos.AuthTime{SignStartTime: signedAt, SignEndTime: expiresAt, KeyStartTime: signedAt, KeyEndTime: expiresAt}}
 	signedURL, err := client.Object.GetPresignedURL(context.Background(), http.MethodGet, objectKey, setting.AccessKeyID, setting.AccessKeySecret, expiresAt.Sub(signedAt), options)
@@ -580,6 +587,9 @@ func signedQiniuS3ObjectURL(setting Settings, objectKey string, signing objectUR
 	}
 	if signing.ContentDisposition != "" {
 		query.Set("response-content-disposition", signing.ContentDisposition)
+	}
+	if signing.ContentType != "" {
+		query.Set("response-content-type", signing.ContentType)
 	}
 	baseURL.RawQuery = query.Encode()
 	req, err := http.NewRequest(http.MethodGet, baseURL.String(), nil)

@@ -1,6 +1,7 @@
 import { App, Button, Input, InputNumber, Select, Skeleton } from "antd";
 import { ArrowDown, ArrowUp, ExternalLink, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "react-router";
 import { createClientUUID } from "@/lib/client-id";
 import type { JSONContent } from "@tiptap/core";
@@ -19,6 +20,7 @@ const MAX_SLIDES = 8;
 
 export default function HomeCarouselSettingsPage() {
     const { message, modal } = App.useApp();
+    const queryClient = useQueryClient();
     const [baseline, setBaseline] = useState<HomeCarouselConfig | null>(null);
     const [draft, setDraft] = useState<HomeCarouselConfig>(() => normalizeHomeCarousel(DEFAULT_HOME_CAROUSEL));
     const [selectedId, setSelectedId] = useState("");
@@ -27,6 +29,8 @@ export default function HomeCarouselSettingsPage() {
     const [saving, setSaving] = useState(false);
     const [loadError, setLoadError] = useState("");
     const requestVersion = useRef(0);
+    const confirmOpen = useRef(false);
+    const savingRef = useRef(false);
 
     const baselineJson = useMemo(() => (baseline ? JSON.stringify(baseline) : ""), [baseline]);
     const dirty = useMemo(() => Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson, [baselineJson, draft]);
@@ -69,15 +73,22 @@ export default function HomeCarouselSettingsPage() {
     }, [load]);
 
     useEffect(() => {
-        if (blocker.state !== "blocked") return;
+        if (blocker.state !== "blocked" || confirmOpen.current) return;
+        confirmOpen.current = true;
         modal.confirm({
             title: "放弃首页轮播调整？",
             content: "当前首页轮播草稿尚未保存，离开后这些调整会丢失。",
             okText: "放弃并离开",
             cancelText: "继续编辑",
             okButtonProps: { danger: true },
-            onOk: () => blocker.proceed(),
-            onCancel: () => blocker.reset(),
+            onOk: () => {
+                confirmOpen.current = false;
+                blocker.proceed();
+            },
+            onCancel: () => {
+                confirmOpen.current = false;
+                blocker.reset();
+            },
         });
     }, [blocker, modal]);
 
@@ -189,17 +200,21 @@ export default function HomeCarouselSettingsPage() {
     };
 
     const save = async () => {
-        if (!baseline || saving || !dirty) return;
+        if (!baseline || savingRef.current || !dirty) return;
+        savingRef.current = true;
+        requestVersion.current += 1;
         setSaving(true);
         try {
             const setting = await updateAdminHomeCarousel(draft);
             const next = normalizeHomeCarousel(setting.homeCarousel);
             setBaseline(next);
             setDraft(next);
+            await queryClient.invalidateQueries({ queryKey: ["public-home-carousel"] });
             message.success("首页轮播已保存");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存首页轮播失败");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };

@@ -473,31 +473,32 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 			} else {
 				// 客户端的 beforeValue 来自 GET 返回的投影（title/projectId 等以数据库列为准），
 				// 字段基线校验必须对同一份投影进行，否则 projectId 列为 "" 而 payload 缺省时会误判冲突。
-				base, err := canvasProjectPayload(*existing)
-				if err != nil {
+				if err := json.Unmarshal([]byte(existing.PayloadJSON), &payload); err != nil {
 					return err
 				}
-				if err := json.Unmarshal(base, &payload); err != nil {
-					return err
-				}
+				payload["id"] = jsonRawValue(existing.ID)
+				payload["title"] = jsonRawValue(existing.Title)
+				payload["projectId"] = jsonRawValue(existing.ProjectID)
+				payload["revision"] = jsonRawValue(existing.Revision)
+				payload["createdAt"] = jsonRawValue(existing.CreatedAt)
+				payload["updatedAt"] = jsonRawValue(existing.UpdatedAt)
 				operations = req.Operations
 			}
-			nodesBefore := 0
-			if existing != nil {
-				nodesBefore = canvasRawNodesCount(payload["nodes"])
-			}
-			if err := applyCanvasOperations(payload, operations); err != nil {
+			nodesBefore, nodesAfter, err := applyCanvasOperationsWithCounts(payload, operations)
+			if err != nil {
 				if errors.Is(err, ErrCanvasObjectMissing) || errors.Is(err, ErrCanvasOperationConflict) {
 					return err
 				}
 				return kernel.BadAuthRequest(err.Error())
 			}
-			nodesAfter := canvasRawNodesCount(payload["nodes"])
+			if existing == nil {
+				nodesBefore = 0
+			}
 			delete(payload, "revision")
 			delete(payload, "remoteContentHash")
 			payload["id"] = jsonRawValue(canvasID)
 			payload["updatedAt"] = jsonRawValue(now)
-			raw, err := json.Marshal(payload)
+			raw, err := marshalJSONNoEscape(payload)
 			if err != nil {
 				return err
 			}
@@ -661,7 +662,7 @@ func (s *Service) upsertUserCanvasProjectWithHistory(userID string, raw json.Raw
 		}
 		payload["createdAt"], _ = json.Marshal(project.CreatedAt)
 		payload["updatedAt"], _ = json.Marshal(project.UpdatedAt)
-		cleaned, err := json.Marshal(payload)
+		cleaned, err := marshalJSONNoEscape(payload)
 		if err != nil {
 			return err
 		}
@@ -840,7 +841,10 @@ func ValidateSyncedPayload(raw json.RawMessage, label string) error {
 		return nil
 	}
 	var payload interface{}
-	if err := json.Unmarshal(raw, &payload); err == nil && ContainsInlineMediaDataURL(payload) {
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return kernel.BadAuthRequest(label + "数据格式错误")
+	}
+	if ContainsInlineMediaDataURL(payload) {
 		return kernel.BadAuthRequest(label + "数据包含内嵌媒体，请先上传到资源存储")
 	}
 	return nil

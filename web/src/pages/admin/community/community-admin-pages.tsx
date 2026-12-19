@@ -72,6 +72,7 @@ export function AdminCommunityWorksPage() {
     const [selected, setSelected] = useState<AdminCommunityWork | null>(null);
     const [reviewNote, setReviewNote] = useState("");
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
     const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
     const [bulkCategoryId, setBulkCategoryId] = useState<string>();
     const [categoryEditor, setCategoryEditor] = useState<{ id?: string; name: string; description: string; sortOrder: number; enabled: boolean } | null>(null);
@@ -88,11 +89,12 @@ export function AdminCommunityWorksPage() {
     }, [page, query.data?.works?.length, query.isFetching, query.isPlaceholderData]);
 
     const review = async (result: "approved" | "rejected") => {
-        if (!selected) return;
+        if (!selected || savingRef.current) return;
         if (result === "rejected" && !reviewNote.trim()) {
             message.warning("请填写驳回原因");
             return;
         }
+        savingRef.current = true;
         setSaving(true);
         try {
             await reviewCommunityWork(selected.id, { status: result, note: reviewNote.trim() });
@@ -104,12 +106,14 @@ export function AdminCommunityWorksPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "审核操作失败");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
 
     const updateCategory = async (workIds: string[], categoryId: string) => {
-        if (!workIds.length || !categoryId) return;
+        if (!workIds.length || !categoryId || savingRef.current) return;
+        savingRef.current = true;
         setSaving(true);
         try {
             await assignCommunityWorksCategory({ workIds, categoryId });
@@ -118,26 +122,27 @@ export function AdminCommunityWorksPage() {
             setBulkCategoryId(undefined);
             await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
             await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
-            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "更新作品分类失败");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
 
     const moveWork = async (work: AdminCommunityWork, direction: -1 | 1) => {
-        if (!categoryFilter || status !== "approved") return;
+        if (!categoryFilter || status !== "approved" || savingRef.current) return;
+        savingRef.current = true;
         setSaving(true);
         try {
             const result = await reorderCommunityWork({ workId: work.id, categoryId: categoryFilter, direction });
             if (!result.moved) message.info("作品已在分类顺序边界");
             await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
             await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
-            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "调整作品顺序失败");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
@@ -372,21 +377,28 @@ export function AdminCommunityWorksPage() {
                 cancelText="取消"
                 confirmLoading={saving}
                 onOk={async () => {
+                    if (savingRef.current) return;
                     if (!categoryEditor?.name.trim()) {
                         message.warning("请填写分类名称");
                         return;
                     }
+                    savingRef.current = true;
                     setSaving(true);
                     try {
                         await saveCommunityCategory({ ...categoryEditor, name: categoryEditor.name.trim(), description: categoryEditor.description.trim() });
                         message.success("作品分类已保存");
                         setCategoryEditor(null);
-                        await queryClient.invalidateQueries({ queryKey: ["admin-community-categories"] });
-                        await queryClient.invalidateQueries({ queryKey: ["admin-community-works"] });
-            await queryClient.invalidateQueries({ queryKey: ["public-community-works"] });
+                        await Promise.all([
+                            queryClient.invalidateQueries({ queryKey: ["admin-community-categories"] }),
+                            queryClient.invalidateQueries({ queryKey: ["public-community-categories"] }),
+                            queryClient.invalidateQueries({ queryKey: ["community-work-options"] }),
+                            queryClient.invalidateQueries({ queryKey: ["admin-community-works"] }),
+                            queryClient.invalidateQueries({ queryKey: ["public-community-works"] }),
+                        ]);
                     } catch (error) {
                         message.error(error instanceof Error ? error.message : "保存作品分类失败");
                     } finally {
+                        savingRef.current = false;
                         setSaving(false);
                     }
                 }}
@@ -452,6 +464,7 @@ export function AdminCreatorChallengesPage() {
     const [editing, setEditing] = useState<CreatorChallengeInput | null>(null);
     const [keyword, setKeyword] = useState("");
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
     const [imageUploading, setImageUploading] = useState(false);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const modalSessionRef = useRef(0);
@@ -506,23 +519,23 @@ export function AdminCreatorChallengesPage() {
     };
 
     const save = async () => {
-        if (!editing || imageUploading) return;
+        if (!editing || imageUploading || savingRef.current) return;
         if (!editing.title.trim()) {
             message.warning("请填写活动名称");
             return;
         }
+        savingRef.current = true;
         setSaving(true);
         try {
             const payload = { ...editing, startsAt: utcDateTime(localDateTime(editing.startsAt)) || undefined, endsAt: utcDateTime(localDateTime(editing.endsAt)) || undefined, tracks: editing.tracks.filter((track) => track.name.trim()) };
             await saveCreatorChallenge(payload);
             message.success("挑战赛已保存");
             setEditing(null);
-            await queryClient.invalidateQueries({ queryKey: ["admin-creator-challenges"] });
-            await queryClient.invalidateQueries({ queryKey: ["creator-challenges"] });
-            await queryClient.invalidateQueries({ queryKey: ["community-work-options"] });
+            await Promise.all([queryClient.invalidateQueries({ queryKey: ["admin-creator-challenges"] }), queryClient.invalidateQueries({ queryKey: ["creator-challenges"] }), queryClient.invalidateQueries({ queryKey: ["community-work-options"] })]);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存挑战赛失败");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };

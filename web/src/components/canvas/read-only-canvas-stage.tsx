@@ -17,6 +17,9 @@ import { canvasAppearanceForTheme, DEFAULT_CANVAS_BACKGROUND_MODE, normalizeCanv
 import { canvasThemes } from "@/lib/canvas-theme";
 import { FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, isCanvasFolderNode, isFrameNode, isNodeHiddenByCollapsedFrame, resolveFrameConnection } from "@/lib/canvas/canvas-frame";
 import { ensureMediaNodeMinimumSize } from "@/lib/canvas/canvas-node-size";
+import { canvasNodeRenderBudget, canvasNodeRenderPadding } from "@/lib/canvas/canvas-render-budget";
+import { buildCanvasSpatialIndex, canvasNodeBounds } from "@/lib/canvas/canvas-spatial-index";
+import { selectCanvasVisibleNodes } from "@/lib/canvas/canvas-node-visibility";
 import { getCanvasNodesBounds, viewportAtScale } from "@/lib/canvas/canvas-viewport";
 import { nodeGenerationPrompt } from "@/lib/canvas/generation-contract";
 import type { PublicCanvasShareProject } from "@/services/api/canvas-share";
@@ -25,6 +28,9 @@ import { CanvasNodeType, type CanvasNodeData, type Position, type ViewportTransf
 
 type ContextMenu = { x: number; y: number; world: Position; nodeId?: string };
 type DragState = { primaryId: string; nodeIds: string[]; startX: number; startY: number; origins: Map<string, Position>; moved: boolean };
+
+const NOOP = () => undefined;
+const FALLBACK_VIEWPORT_SIZE = { width: 1200, height: 800 };
 
 export type ReadOnlyCanvasStageProps = {
     project: PublicCanvasShareProject;
@@ -53,6 +59,9 @@ export function ReadOnlyCanvasStage({
     const containerRef = useRef<HTMLDivElement>(null);
     const viewportRef = useRef<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const dragRef = useRef<DragState | null>(null);
+    const dragFrameRef = useRef<number | null>(null);
+    const pendingDragOffsetRef = useRef<Position | null>(null);
+    const renderedNodeIdsRef = useRef(new Set<string>());
     const toolbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const [nodes, setNodes] = useState<CanvasNodeData[]>(() => (project.nodes || []).map(ensureMediaNodeMinimumSize));
@@ -60,6 +69,7 @@ export function ReadOnlyCanvasStage({
     const [appearance, setAppearance] = useState<CanvasAppearance>(() => (project.appearance ? normalizeCanvasAppearance(project.appearance, colorTheme) : canvasAppearanceForTheme(colorTheme)));
     const [backgroundMode, setBackgroundMode] = useState<"lines" | "dots" | "blank">(project.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE);
     const [viewport, setViewport] = useState<ViewportTransform>(() => project.viewport || { x: 0, y: 0, k: 1 });
+    const [viewportSize, setViewportSize] = useState(FALLBACK_VIEWPORT_SIZE);
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
@@ -79,14 +89,53 @@ export function ReadOnlyCanvasStage({
         });
         return result;
     }, [nodes]);
-    const visibleNodes = useMemo(() => nodes.filter((node) => !isNodeHiddenByCollapsedFrame(node, nodes)), [nodes]);
+    const hiddenNodeIds = useMemo(() => {
+        const result = new Set<string>();
+        for (const node of nodes) {
+            if (isNodeHiddenByCollapsedFrame(node, nodeById)) result.add(node.id);
+        }
+        return result;
+    }, [nodeById, nodes]);
+    const nodeSpatialIndex = useMemo(() => buildCanvasSpatialIndex(nodes.map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node.id }))), [nodes]);
+    const renderBounds = useMemo(() => {
+        const safeScale = viewport.k || 1;
+        const viewLeft = -viewport.x / safeScale;
+        const viewTop = -viewport.y / safeScale;
+        const viewWidth = viewportSize.width / safeScale;
+        const viewHeight = viewportSize.height / safeScale;
+        const enterPadding = canvasNodeRenderPadding(false) / safeScale;
+        const retainPadding = canvasNodeRenderPadding(true) / safeScale;
+        const view = { left: viewLeft, top: viewTop, right: viewLeft + viewWidth, bottom: viewTop + viewHeight };
+        return {
+            view,
+            enter: { left: view.left - enterPadding, top: view.top - enterPadding, right: view.right + enterPadding, bottom: view.bottom + enterPadding },
+            retain: { left: view.left - retainPadding, top: view.top - retainPadding, right: view.right + retainPadding, bottom: view.bottom + retainPadding },
+        };
+    }, [viewport.k, viewport.x, viewport.y, viewportSize.height, viewportSize.width]);
+    const forcedRenderNodeIds = useMemo(() => new Set(selectedNodeId ? [selectedNodeId] : []), [selectedNodeId]);
+    const visibleNodes = useMemo(
+        () =>
+            selectCanvasVisibleNodes({
+                index: nodeSpatialIndex,
+                nodeById,
+                ...renderBounds,
+                hiddenIds: hiddenNodeIds,
+                retainedIds: renderedNodeIdsRef.current,
+                forcedIds: forcedRenderNodeIds,
+                budget: canvasNodeRenderBudget(viewport.k || 1),
+            }),
+        [forcedRenderNodeIds, hiddenNodeIds, nodeById, nodeSpatialIndex, renderBounds, viewport.k],
+    );
+    useEffect(() => {
+        renderedNodeIdsRef.current = new Set(visibleNodes.map((node) => node.id));
+    }, [visibleNodes]);
     const visibleConnections = useMemo(
         () =>
             connections.flatMap((connection) => {
-                const resolved = resolveFrameConnection(connection, nodes);
+                const resolved = resolveFrameConnection(connection, nodeById);
                 return resolved ? [{ connection, ...resolved }] : [];
             }),
-        [connections, nodes],
+        [connections, nodeById],
     );
     const connectionBounds = useMemo(() => {
         if (!nodes.length) return { left: -1, top: -1, width: 2, height: 2 };
@@ -147,17 +196,45 @@ export function ReadOnlyCanvasStage({
     }, [autoFit, colorTheme, fitNodesToContainer, project]);
 
     useEffect(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const syncSize = () => {
+            const width = container.clientWidth > 0 ? container.clientWidth : FALLBACK_VIEWPORT_SIZE.width;
+            const height = container.clientHeight > 0 ? container.clientHeight : FALLBACK_VIEWPORT_SIZE.height;
+            setViewportSize((current) => (current.width === width && current.height === height ? current : { width, height }));
+        };
+        syncSize();
+        const observer = new ResizeObserver(syncSize);
+        observer.observe(container);
+        return () => observer.disconnect();
+    }, []);
+
+    useEffect(() => {
         const onMove = (event: MouseEvent) => {
             const drag = dragRef.current;
             if (!drag) return;
-            const next = { x: (event.clientX - drag.startX) / viewportRef.current.k, y: (event.clientY - drag.startY) / viewportRef.current.k };
+            const safeScale = viewportRef.current.k || 1;
+            const next = { x: (event.clientX - drag.startX) / safeScale, y: (event.clientY - drag.startY) / safeScale };
             if (Math.abs(event.clientX - drag.startX) > 3 || Math.abs(event.clientY - drag.startY) > 3) drag.moved = true;
-            setDragOffset(next);
+            pendingDragOffsetRef.current = next;
+            if (dragFrameRef.current !== null) return;
+            dragFrameRef.current = requestAnimationFrame(() => {
+                dragFrameRef.current = null;
+                const pending = pendingDragOffsetRef.current;
+                pendingDragOffsetRef.current = null;
+                if (pending && dragRef.current) setDragOffset(pending);
+            });
         };
         const onUp = (event: MouseEvent) => {
             const drag = dragRef.current;
             if (!drag) return;
-            const offset = { x: (event.clientX - drag.startX) / viewportRef.current.k, y: (event.clientY - drag.startY) / viewportRef.current.k };
+            if (dragFrameRef.current !== null) {
+                cancelAnimationFrame(dragFrameRef.current);
+                dragFrameRef.current = null;
+            }
+            pendingDragOffsetRef.current = null;
+            const safeScale = viewportRef.current.k || 1;
+            const offset = { x: (event.clientX - drag.startX) / safeScale, y: (event.clientY - drag.startY) / safeScale };
             if (drag.moved)
                 setNodes((current) =>
                     current.map((node) => {
@@ -176,6 +253,11 @@ export function ReadOnlyCanvasStage({
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
             document.body.style.cursor = "default";
+            if (dragFrameRef.current !== null) {
+                cancelAnimationFrame(dragFrameRef.current);
+                dragFrameRef.current = null;
+            }
+            pendingDragOffsetRef.current = null;
             if (toolbarTimerRef.current) clearTimeout(toolbarTimerRef.current);
         };
     }, []);
@@ -215,20 +297,54 @@ export function ReadOnlyCanvasStage({
         if (container) fitNodesToContainer(container, nodes);
     };
 
-    const openContextMenu = (event: ReactMouseEvent, nodeId?: string) => {
-        if (!allowTempNodes && !nodeId) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const current = viewportRef.current;
-        setContextMenu({
-            x: event.clientX - rect.left,
-            y: event.clientY - rect.top,
-            world: { x: (event.clientX - rect.left - current.x) / current.k, y: (event.clientY - rect.top - current.y) / current.k },
-            nodeId,
-        });
-    };
+    const openContextMenu = useCallback(
+        (event: ReactMouseEvent, nodeId?: string) => {
+            if (!allowTempNodes && !nodeId) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const current = viewportRef.current;
+            setContextMenu({
+                x: event.clientX - rect.left,
+                y: event.clientY - rect.top,
+                world: { x: (event.clientX - rect.left - current.x) / current.k, y: (event.clientY - rect.top - current.y) / current.k },
+                nodeId,
+            });
+        },
+        [allowTempNodes],
+    );
+
+    const handleFrameMouseDown = useCallback(
+        (event: ReactMouseEvent, nodeId: string) => {
+            event.stopPropagation();
+            if (event.button !== 0) return;
+            const target = nodeById.get(nodeId);
+            if (!target) return;
+            setSelectedNodeId(nodeId);
+            setContextMenu(null);
+            const dragged = [target, ...(frameChildrenById.get(nodeId) || [])];
+            dragRef.current = { primaryId: nodeId, nodeIds: dragged.map((item) => item.id), startX: event.clientX, startY: event.clientY, origins: new Map(dragged.map((item) => [item.id, item.position])), moved: false };
+            document.body.style.cursor = "grabbing";
+        },
+        [frameChildrenById, nodeById],
+    );
+
+    const handleNodeMouseDown = useCallback(
+        (event: ReactMouseEvent, nodeId: string) => {
+            event.stopPropagation();
+            if (event.button !== 0) return;
+            const target = nodeById.get(nodeId);
+            if (!target) return;
+            setSelectedNodeId(nodeId);
+            setContextMenu(null);
+            dragRef.current = { primaryId: nodeId, nodeIds: [nodeId], startX: event.clientX, startY: event.clientY, origins: new Map([[nodeId, target.position]]), moved: false };
+            document.body.style.cursor = "grabbing";
+        },
+        [nodeById],
+    );
+
+    const handleViewImage = useCallback((target: CanvasNodeData) => setInfoNodeId(target.id), []);
 
     const addNode = (type: CanvasNodeType) => {
         if (!contextMenu || !allowTempNodes) return;
@@ -249,20 +365,23 @@ export function ReadOnlyCanvasStage({
         message.info("已添加临时节点，刷新页面后会消失");
     };
 
-    const toggleFrame = (nodeId: string) =>
-        setNodes((current) =>
-            current.map((node) => {
-                if (node.id !== nodeId || !isFrameNode(node)) return node;
-                const collapsed = !node.metadata?.frame?.collapsed;
-                const frame = node.metadata?.frame;
-                return {
-                    ...node,
-                    width: collapsed ? (isCanvasFolderNode(node) ? FOLDER_COLLAPSED_WIDTH : 240) : frame?.expandedWidth || node.width,
-                    height: collapsed ? (isCanvasFolderNode(node) ? FOLDER_COLLAPSED_HEIGHT : 144) : frame?.expandedHeight || node.height,
-                    metadata: { ...node.metadata, frame: { collapsed, expandedWidth: collapsed ? node.width : frame?.expandedWidth || node.width, expandedHeight: collapsed ? node.height : frame?.expandedHeight || node.height } },
-                };
-            }),
-        );
+    const toggleFrame = useCallback(
+        (nodeId: string) =>
+            setNodes((current) =>
+                current.map((node) => {
+                    if (node.id !== nodeId || !isFrameNode(node)) return node;
+                    const collapsed = !node.metadata?.frame?.collapsed;
+                    const frame = node.metadata?.frame;
+                    return {
+                        ...node,
+                        width: collapsed ? (isCanvasFolderNode(node) ? FOLDER_COLLAPSED_WIDTH : 240) : frame?.expandedWidth || node.width,
+                        height: collapsed ? (isCanvasFolderNode(node) ? FOLDER_COLLAPSED_HEIGHT : 144) : frame?.expandedHeight || node.height,
+                        metadata: { ...node.metadata, frame: { collapsed, expandedWidth: collapsed ? node.width : frame?.expandedWidth || node.width, expandedHeight: collapsed ? node.height : frame?.expandedHeight || node.height } },
+                    };
+                }),
+            ),
+        [],
+    );
 
     const renderSharedNode = useCallback(
         (node: CanvasNodeData): ReactNode => {
@@ -350,22 +469,14 @@ export function ReadOnlyCanvasStage({
                             isSelected={selectedNodeId === node.id}
                             isDropTarget={false}
                             readOnly
-                            onMouseDown={(event, nodeId) => {
-                                event.stopPropagation();
-                                if (event.button !== 0) return;
-                                setSelectedNodeId(nodeId);
-                                setContextMenu(null);
-                                const dragged = [node, ...(frameChildrenById.get(nodeId) || [])];
-                                dragRef.current = { primaryId: nodeId, nodeIds: dragged.map((item) => item.id), startX: event.clientX, startY: event.clientY, origins: new Map(dragged.map((item) => [item.id, item.position])), moved: false };
-                                document.body.style.cursor = "grabbing";
-                            }}
-                            onResize={() => undefined}
+                            onMouseDown={handleFrameMouseDown}
+                            onResize={NOOP}
                             onToggleCollapsed={toggleFrame}
-                            onFolderStyleChange={() => undefined}
+                            onFolderStyleChange={NOOP}
                             onTitleChange={unauthorized}
                             onHoverStart={keepToolbar}
                             onHoverEnd={hideToolbar}
-                            onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
+                            onContextMenu={openContextMenu}
                         />
                     ) : (
                         <CanvasNode
@@ -380,25 +491,16 @@ export function ReadOnlyCanvasStage({
                             showImageInfo={false}
                             readOnly
                             renderNodeContent={renderSharedNode}
-                            onMouseDown={(event, nodeId) => {
-                                event.stopPropagation();
-                                if (event.button !== 0) return;
-                                const target = nodes.find((item) => item.id === nodeId);
-                                if (!target) return;
-                                setSelectedNodeId(nodeId);
-                                setContextMenu(null);
-                                dragRef.current = { primaryId: nodeId, nodeIds: [nodeId], startX: event.clientX, startY: event.clientY, origins: new Map([[nodeId, target.position]]), moved: false };
-                                document.body.style.cursor = "grabbing";
-                            }}
+                            onMouseDown={handleNodeMouseDown}
                             onHoverStart={keepToolbar}
                             onHoverEnd={hideToolbar}
                             onConnectStart={unauthorized}
-                            onResize={() => undefined}
+                            onResize={NOOP}
                             onContentChange={unauthorized}
                             onRetry={unauthorized}
                             onOpenTaskDetails={unauthorized}
-                            onViewImage={(target) => setInfoNodeId(target.id)}
-                            onContextMenu={(event, nodeId) => openContextMenu(event, nodeId)}
+                            onViewImage={handleViewImage}
+                            onContextMenu={openContextMenu}
                         />
                     ),
                 )}

@@ -53,8 +53,8 @@ func (r *Repository) UserCharacterReferencesResource(userID, resourceID string) 
 func (r *Repository) characterAssetQuery(userID string, query string) *gorm.DB {
 	db := r.db.Model(&model.Asset{}).Where("user_id = ? AND category = ? AND kind = ? AND status <> ?", userID, model.AssetCategoryCharacter, "entity", model.AssetVersionStatusArchived)
 	if query = strings.TrimSpace(query); query != "" {
-		pattern := "%" + strings.ToLower(query) + "%"
-		db = db.Where("LOWER(title) LIKE ? OR LOWER(payload_json) LIKE ?", pattern, pattern)
+		pattern := likeContainsPattern(strings.ToLower(query))
+		db = db.Where("LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(payload_json) LIKE ? ESCAPE '\\'", pattern, pattern)
 	}
 	return db
 }

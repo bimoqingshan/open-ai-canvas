@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef, type ClipboardEvent, type DragEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { App, Button, Checkbox, Input, Tag, Image as AntImage, Segmented } from "antd";
+import { Alert, App, Button, Checkbox, Input, Tag, Image as AntImage, Segmented } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import { Archive, Bug, CheckCircle2, Clock, Inbox, Info, Lightbulb, ListChecks, MessageSquare, MessageSquarePlus, MousePointerClick, Paperclip, Play, RefreshCw, Send, UploadCloud, X, type LucideIcon } from "lucide-react";
 
@@ -8,6 +8,7 @@ import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip"
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { submitFeedback, getMyFeedbacks, uploadFeedbackAttachment, type FeedbackItem, type FeedbackType, type FeedbackAttachment } from "@/services/api/feedback";
+import { WorkspaceErrorState } from "@/components/layout/workspace-state";
 import { useUserStore } from "@/stores/use-user-store";
 import { currentLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -76,7 +77,10 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     const [activeTab, setActiveTab] = useState<"submit" | "inbox">(initialTab);
     const [submitting, setSubmitting] = useState(false);
     const [loadingInbox, setLoadingInbox] = useState(false);
+    const [inboxError, setInboxError] = useState<string | null>(null);
     const [myFeedbacks, setMyFeedbacks] = useState<FeedbackItem[]>([]);
+    const inboxAbortRef = useRef<AbortController | null>(null);
+    const submittingRef = useRef(false);
 
     // Form fields
     const [type, setType] = useState<FeedbackType>("bug");
@@ -107,21 +111,36 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     // Fetch user inbox
     const fetchInbox = useCallback(async () => {
         if (!user) return;
+        inboxAbortRef.current?.abort();
+        const controller = new AbortController();
+        inboxAbortRef.current = controller;
         setLoadingInbox(true);
+        setInboxError(null);
         try {
-            const list = await getMyFeedbacks();
+            const list = await getMyFeedbacks({ signal: controller.signal });
+            if (controller.signal.aborted) return;
             setMyFeedbacks(list);
-        } catch {
-            // Silently handle if unauthenticated or network issue
+        } catch (error) {
+            if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+            setInboxError(error instanceof Error ? error.message : t("account.layout.state.errorDescription"));
         } finally {
-            setLoadingInbox(false);
+            if (inboxAbortRef.current === controller) {
+                inboxAbortRef.current = null;
+                setLoadingInbox(false);
+            }
         }
-    }, [user]);
+    }, [t, user]);
 
     useEffect(() => {
         if (open && activeTab === "inbox") {
             void fetchInbox();
         }
+        if (!open) {
+            inboxAbortRef.current?.abort();
+        }
+        return () => {
+            inboxAbortRef.current?.abort();
+        };
     }, [open, activeTab, fetchInbox]);
 
     // 诊断信息只记录页面路径，不带查询参数和锚点：分享链接、邀请码等可能放在 URL 里。
@@ -212,6 +231,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     };
 
     const handleSubmit = async () => {
+        if (submittingRef.current) return;
         if (!title.trim()) {
             message.warning(t("account.feedback.titleRequired"));
             return;
@@ -221,6 +241,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
             return;
         }
 
+        submittingRef.current = true;
         setSubmitting(true);
         try {
             await submitFeedback({
@@ -242,6 +263,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("account.feedback.submitFailed"));
         } finally {
+            submittingRef.current = false;
             setSubmitting(false);
         }
     };
@@ -441,11 +463,26 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
                                 </Button>
                             </div>
 
+                            {inboxError && myFeedbacks.length > 0 ? (
+                                <Alert
+                                    type="error"
+                                    showIcon
+                                    title={t("account.layout.state.errorTitle")}
+                                    description={inboxError}
+                                    action={
+                                        <Button size="small" onClick={() => void fetchInbox()}>
+                                            {t("account.layout.state.reload")}
+                                        </Button>
+                                    }
+                                />
+                            ) : null}
                             {loadingInbox && myFeedbacks.length === 0 ? (
                                 <div className="flex flex-col items-center justify-center py-16 text-muted-foreground text-xs gap-2">
                                     <Clock className="size-6 animate-pulse text-primary/60" />
                                     <span>{t("account.feedback.loading")}</span>
                                 </div>
+                            ) : inboxError && myFeedbacks.length === 0 ? (
+                                <WorkspaceErrorState compact description={inboxError} onRetry={() => void fetchInbox()} />
                             ) : myFeedbacks.length === 0 ? (
                                 <div className="flex flex-col items-center justify-center py-16 text-muted-foreground text-xs gap-2 border border-dashed rounded-xl border-border/60">
                                     <Inbox className="size-8 text-muted-foreground/40" />

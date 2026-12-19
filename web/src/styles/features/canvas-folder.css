@@ -1208,5 +1208,14 @@
         .canvas-library-header-action.is-icon.is-open.ant-btn .ant-btn-icon {
             transform: none;
         }
+
+        .canvas-folder-preview,
+        .canvas-folder-front,
+        .canvas-folder-front-media > img,
+        .canvas-folder-front-media > video,
+        .canvas-folder-preview-card {
+            transform: none !important;
+            transition-duration: 0.01ms !important;
+        }
     }
 }

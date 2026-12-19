@@ -12,6 +12,20 @@ import (
 
 const EmptyComparisonText = "图片对比已移到预览：选中两张图片后使用“对比图片”。"
 
+func marshalNoEscape(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+	if len(out) > 0 && out[len(out)-1] == '\n' {
+		out = out[:len(out)-1]
+	}
+	return out, nil
+}
+
 // Canonicalize replaces retired presentation node types in the document's own
 // nodes array. Nested tool payloads, media metadata and unknown plugin nodes are
 // opaque; they must not be recursively interpreted as canvas nodes.
@@ -101,10 +115,10 @@ func Canonicalize(raw []byte) ([]byte, bool, error) {
 	if !changed {
 		return raw, false, nil
 	}
-	doc["nodes"], _ = json.Marshal(nodes)
+	doc["nodes"], _ = marshalNoEscape(nodes)
 	// This is a browser cache acknowledgement, never a server content hash.
 	delete(doc, "remoteContentHash")
-	encoded, err := json.Marshal(doc)
+	encoded, err := marshalNoEscape(doc)
 	return encoded, true, err
 }
 

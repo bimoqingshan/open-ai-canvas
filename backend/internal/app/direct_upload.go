@@ -488,7 +488,10 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		completedETag, compErr := storage.CompleteDirectS3Upload(ctx, setting, input.ObjectKey, input.S3UploadID, input.ExpectedPartCount, input.Parts)
 		if compErr != nil {
 			// 若服务端/网络超时前 S3 已经完成合并，HeadS3Object 会命中已定型对象；此时绝不能回滚删除对象。
-			if _, headETagOnErr, _, headErr := storage.HeadS3Object(context.WithoutCancel(ctx), setting, input.ObjectKey); headErr == nil {
+			headCtx, headCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			_, headETagOnErr, _, headErr := storage.HeadS3Object(headCtx, setting, input.ObjectKey)
+			headCancel()
+			if headErr == nil {
 				etag = headETagOnErr
 			} else {
 				if storage.IsNoSuchUploadError(compErr) {
@@ -552,9 +555,11 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		desiredStoredMime = "application/octet-stream"
 		desiredDisposition = "attachment"
 	}
-	if storedMime != desiredStoredMime {
+	if storedMime != desiredStoredMime || desiredDisposition != "" {
 		if rewriteErr := storage.RewriteS3ObjectMetadata(verifyCtx, setting, input.ObjectKey, desiredStoredMime, desiredDisposition); rewriteErr != nil {
-			cleanupObject()
+			if !errors.Is(rewriteErr, context.DeadlineExceeded) && !errors.Is(rewriteErr, context.Canceled) {
+				cleanupObject()
+			}
 			return nil, &resourceObjectWriteError{provider: input.Provider, err: rewriteErr}
 		}
 	}

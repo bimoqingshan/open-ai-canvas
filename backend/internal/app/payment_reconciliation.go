@@ -97,14 +97,35 @@ func (s *Service) runPaymentReconciliation(ctx context.Context, actor *model.Use
 	if err != nil {
 		return s.failPaymentReconciliation(run, err)
 	}
-	for i := range items {
-		item := &items[i]
-		if err := s.checkPaymentReconciliationItem(ctx, repo, item); err != nil {
-			return s.failPaymentReconciliation(run, err)
+	const batchSize = 200
+	for start := 0; start < len(items); start += batchSize {
+		end := min(len(items), start+batchSize)
+		merchantNos := make([]string, 0, end-start)
+		seen := make(map[string]struct{}, end-start)
+		for i := start; i < end; i++ {
+			no := items[i].MerchantOrderNo
+			if no == "" {
+				continue
+			}
+			if _, ok := seen[no]; ok {
+				continue
+			}
+			seen[no] = struct{}{}
+			merchantNos = append(merchantNos, no)
 		}
-		item.Detail = truncateRunes(item.Detail, 1000)
-		if err := repo.SavePaymentReconciliationItem(run, item); err != nil {
-			return s.failPaymentReconciliation(run, err)
+		ordersByMerchant, batchErr := repo.PaymentOrdersByMerchants(run.ProviderID, merchantNos)
+		if batchErr != nil {
+			return s.failPaymentReconciliation(run, batchErr)
+		}
+		for i := start; i < end; i++ {
+			item := &items[i]
+			if err := s.checkPaymentReconciliationItem(ctx, repo, item, ordersByMerchant); err != nil {
+				return s.failPaymentReconciliation(run, err)
+			}
+			item.Detail = truncateRunes(item.Detail, 1000)
+			if err := repo.SavePaymentReconciliationItem(run, item); err != nil {
+				return s.failPaymentReconciliation(run, err)
+			}
 		}
 	}
 	if err := repo.FinishPaymentReconciliation(run, ""); err != nil {
@@ -148,6 +169,7 @@ func paymentReconciliationBillItems(run *model.PaymentReconciliationRun, records
 	for _, record := range records {
 		record.MerchantOrderNo = strings.TrimSpace(record.MerchantOrderNo)
 		record.ProviderTradeNo = strings.TrimSpace(record.ProviderTradeNo)
+		record.Currency = strings.ToUpper(strings.TrimSpace(record.Currency))
 		record.PaidAt = record.PaidAt.UTC()
 		if _, duplicate := seen[record]; duplicate {
 			continue
@@ -211,8 +233,18 @@ func paymentReconciliationBillItems(run *model.PaymentReconciliationRun, records
 	return items
 }
 
-func (s *Service) checkPaymentReconciliationItem(ctx context.Context, repo *repository.Repository, item *model.PaymentReconciliationItem) error {
-	order, err := repo.PaymentOrderByMerchant(item.ProviderID, item.MerchantOrderNo)
+func (s *Service) checkPaymentReconciliationItem(ctx context.Context, repo *repository.Repository, item *model.PaymentReconciliationItem, preloadedOrders map[string]*model.PaymentOrder) error {
+	var order *model.PaymentOrder
+	var err error
+	if preloadedOrders != nil {
+		var ok bool
+		order, ok = preloadedOrders[item.MerchantOrderNo]
+		if !ok {
+			err = gorm.ErrRecordNotFound
+		}
+	} else {
+		order, err = repo.PaymentOrderByMerchant(item.ProviderID, item.MerchantOrderNo)
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		item.Result, item.Detail = model.PaymentReconciliationLocalOrderNotFound, "渠道账单存在成功交易，但该支付渠道下未找到本地订单"
 		return nil

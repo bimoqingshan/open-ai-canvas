@@ -412,6 +412,9 @@ func (r *Repository) SettleReviewedProxyAudio(order *model.BillingOrder, duratio
 		return ErrBillingStateConflict
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockTeamForBilling(tx, order.ID); err != nil {
+			return err
+		}
 		lock := clause.Locking{Strength: "UPDATE"}
 		var currentOrder model.BillingOrder
 		if err := tx.Clauses(lock).First(&currentOrder, "id = ?", order.ID).Error; err != nil {
@@ -439,20 +442,19 @@ func (r *Repository) SettleReviewedProxyAudio(order *model.BillingOrder, duratio
 	})
 }
 
-// Lock the task before its order, as in retry. Measurement happened outside
-// the transaction, so recheck the delivery, payment and object identities.
+// Lock team/SQLite write slot before the task, matching AutoRefundBillingOrder
+// and RetryTask. Measurement happened outside the transaction, so recheck the
+// delivery, payment and object identities.
 func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.Task, resource *model.Resource, durationMs int64, audit *model.AdminAuditEvent, note string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockTeamForBilling(tx, order.ID); err != nil {
+			return err
+		}
 		lock := clause.Locking{Strength: "UPDATE"}
 		var original model.Task
 		if err := tx.Clauses(lock).Where("id = ? AND user_id = ? AND billing_order_id = ? AND status = ? AND type = ? AND route_run = ? AND result_json = ?",
 			task.ID, task.UserID, order.ID, model.TaskStatusSucceeded, task.Type, task.RouteRun, task.ResultJSON).First(&original).Error; err != nil {
 			return err
-		}
-		if order.TeamID != "" {
-			if err := lockTeamForBilling(tx, order.ID); err != nil {
-				return err
-			}
 		}
 		var currentOrder model.BillingOrder
 		if err := tx.Clauses(lock).First(&currentOrder, "id = ?", order.ID).Error; err != nil {

@@ -19,6 +19,7 @@ type taskBillingRepositoryStub struct {
 	orderErr          error
 	hasSuccessfulCall bool
 	callErr           error
+	checkedOrderIDs   []string
 }
 
 func (r *taskBillingRepositoryStub) MarkBillingRunning(orderID string) error {
@@ -50,7 +51,8 @@ func (r *taskBillingRepositoryStub) BillingOrder(string) (*model.BillingOrder, e
 	return r.order, r.orderErr
 }
 
-func (r *taskBillingRepositoryStub) TaskHasSuccessfulBillableCall(string) (bool, error) {
+func (r *taskBillingRepositoryStub) BillingOrderHasSuccessfulBillableCall(orderID string) (bool, error) {
+	r.checkedOrderIDs = append(r.checkedOrderIDs, orderID)
 	return r.hasSuccessfulCall, r.callErr
 }
 
@@ -168,6 +170,9 @@ func TestTaskBillingCoordinatorFailureReviewPolicy(t *testing.T) {
 		{name: "billable call lookup error", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning}, callErr: errors.New("database unavailable")}, err: errors.New("provider rejected"), want: true},
 		{name: "explicit upstream failure mentioning timeout", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning}}, err: providerTaskTerminalError{TaskID: "provider-1", Status: protocol.StatusFailed, Message: "upstream generation timeout"}, want: false},
 		{name: "explicit upstream failure with successful billable call", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning}, hasSuccessfulCall: true}, err: providerTaskTerminalError{TaskID: "provider-1", Status: protocol.StatusFailed, Message: "upstream generation timeout"}, want: true},
+		{name: "image usage 4xx rejection auto refunds", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning, BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 400, Status: "400 Bad Request"}, want: false},
+		{name: "image usage 5xx requires review", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning, BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 502, Status: "502 Bad Gateway"}, want: true},
+		{name: "image usage unknown status requires review", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning, BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 0}, want: true},
 	}
 
 	for _, tt := range tests {
@@ -175,6 +180,11 @@ func TestTaskBillingCoordinatorFailureReviewPolicy(t *testing.T) {
 			billing := newTaskBillingCoordinator(&tt.stub)
 			if got := billing.BillingFailureRequiresReview("order-1", "task-1", tt.err); got != tt.want {
 				t.Fatalf("BillingFailureRequiresReview() = %v, want %v", got, tt.want)
+			}
+			for _, checked := range tt.stub.checkedOrderIDs {
+				if checked != "order-1" {
+					t.Fatalf("BillingOrderHasSuccessfulBillableCall() got %q, want %q", checked, "order-1")
+				}
 			}
 		})
 	}

@@ -113,7 +113,7 @@ func walkReferenceDocument(value any, parentKey, path, nodeID string, references
 			child := item[key]
 			childPath := joinReferencePath(path, key)
 			if text, ok := child.(string); ok {
-				if resourceID := resourceIDForField(key, text); resourceID != "" {
+				if resourceID := ResourceIDForField(key, text); resourceID != "" {
 					*references = append(*references, DocumentResourceReference{
 						ResourceID: resourceID, Path: childPath, NodeID: currentNodeID, ReferenceType: key,
 					})
@@ -128,7 +128,7 @@ func walkReferenceDocument(value any, parentKey, path, nodeID string, references
 			walkReferenceDocument(child, parentKey, childPath, nodeID, references)
 		}
 	case string:
-		if resourceID := resourceIDForField(parentKey, item); resourceID != "" {
+		if resourceID := ResourceIDForField(parentKey, item); resourceID != "" {
 			*references = append(*references, DocumentResourceReference{
 				ResourceID: resourceID, Path: path, NodeID: nodeID, ReferenceType: parentKey,
 			})
@@ -136,7 +136,7 @@ func walkReferenceDocument(value any, parentKey, path, nodeID string, references
 	}
 }
 
-func resourceIDForField(field, value string) string {
+func ResourceIDForField(field, value string) string {
 	if isResourceLocatorField(field) {
 		return ResourceID(value)
 	}
@@ -168,7 +168,7 @@ func isCanvasCollectionPath(path string) bool {
 
 func isBareResourceIDField(field string) bool {
 	switch field {
-	case "resourceId", "resourceID", "resourceIds", "sourceResourceId", "sampleResourceId", "referenceResourceId", "referenceResourceIds":
+	case "resourceId", "resourceID", "resourceIds", "sourceResourceId", "canvasResourceId", "sampleResourceId", "referenceResourceId", "referenceResourceIds":
 		return true
 	default:
 		return false

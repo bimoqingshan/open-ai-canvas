@@ -44,6 +44,9 @@ export function useCanvasImageLayerGroups({
     }, [projectId]);
     useEffect(() => {
         if (!enabled) return;
+        const hasPlanningOrPlan = nodes.some((root) => (root.metadata?.status === "loading" && root.metadata.imageLayerWorkflow?.stage === "planning") || root.metadata?.experimentalLayerPlan);
+        if (!hasPlanningOrPlan) return;
+        const nodeById = new Map(nodes.map((node) => [node.id, node]));
         for (const root of nodes) {
             if (root.metadata?.status === "loading" && root.metadata.imageLayerWorkflow?.stage === "planning" && !activeLayerGroupIds?.has(root.id)) {
                 setNodes((current) => current.map((node) => (node.id === root.id ? { ...node, metadata: { ...node.metadata, status: "error", errorDetails: translate("canvasPage.layerGroups.planningInterrupted") } } : node)));
@@ -51,7 +54,7 @@ export function useCanvasImageLayerGroups({
             }
             const plan = root.metadata?.experimentalLayerPlan;
             if (!plan || jobs.current.has(root.id)) continue;
-            const children = plan.requests.map((request) => nodes.find((node) => node.id === request.nodeId));
+            const children = plan.requests.map((request) => nodeById.get(request.nodeId));
             const ready = children.filter((node) => node?.metadata?.content && node.metadata.status === "success" && (!node.metadata.layerExtraction?.phase || node.metadata.layerExtraction.phase === "complete"));
             if (ready.length !== children.length && (activeLayerGroupIds?.has(root.id) || runningNodeId === root.id || children.some((node) => node?.metadata?.status === "loading" && node.metadata.taskId))) continue;
             if (!ready.length) {
@@ -60,9 +63,9 @@ export function useCanvasImageLayerGroups({
                 }
                 continue;
             }
-            const signature = experimentalLayerSignature(root, nodes);
+            const signature = experimentalLayerSignature(root, nodeById);
             if (plan.errorSignature === signature || plan.composedSignature === signature) continue;
-            const editSignature = root.metadata?.imageLayerGroup ? imageLayerCompositeSignature(root.metadata.imageLayerGroup, nodes) : undefined;
+            const editSignature = root.metadata?.imageLayerGroup ? imageLayerCompositeSignature(root.metadata.imageLayerGroup, nodeById) : undefined;
             const epoch = scope.current;
             jobs.current.set(root.id, signature);
             void runGenerationConsumer(consumerController.current.signal, async (signal) => {
@@ -129,10 +132,12 @@ export function useCanvasImageLayerGroups({
     }, [enabled, nodes, runningNodeId, activeLayerGroupIds, projectId, setNodes, recheckTick]);
     useEffect(() => {
         if (!enabled) return;
+        if (!nodes.some((root) => root.metadata?.imageLayerGroup)) return;
+        const nodeById = new Map(nodes.map((node) => [node.id, node]));
         for (const root of nodes) {
             const group = root.metadata?.imageLayerGroup;
             if (!group || root.metadata?.status === "loading") continue;
-            const signature = imageLayerCompositeSignature(group, nodes);
+            const signature = imageLayerCompositeSignature(group, nodeById);
             if (group.compositeSignature === signature) {
                 if (group.compositeStatus !== "ready")
                     setNodes((current) =>

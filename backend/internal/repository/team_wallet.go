@@ -190,14 +190,31 @@ func (r *Repository) TransferTeamCredits(actorID, teamID, membershipID, operatio
 	return result, err
 }
 
-func (r *Repository) transferTeamCredits(transfer model.CreditTransfer) (*TeamCreditTransferResult, error) {
-	ids := []string{transfer.SourceAccountID, transfer.TargetAccountID}
-	sort.Strings(ids)
+func (r *Repository) lockCreditAccounts(ids ...string) (map[string]model.CreditAccount, error) {
+	sorted := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	locked := make(map[string]model.CreditAccount, len(sorted))
+	for _, id := range sorted {
 		var account model.CreditAccount
 		if err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).First(&account, "id = ?", id).Error; err != nil {
 			return nil, err
 		}
+		locked[id] = account
+	}
+	return locked, nil
+}
+
+func (r *Repository) transferTeamCredits(transfer model.CreditTransfer) (*TeamCreditTransferResult, error) {
+	if _, err := r.lockCreditAccounts(transfer.SourceAccountID, transfer.TargetAccountID); err != nil {
+		return nil, err
 	}
 	if err := r.db.Create(&transfer).Error; err != nil {
 		return nil, err
@@ -257,10 +274,13 @@ func (r *Repository) ReclaimDepartingTeamMember(teamID, membershipID, actorID st
 }
 
 func (r *Repository) reclaimTeamMemberAvailable(teamID, membershipID, actorID, operation, billingOrderID string) error {
-	account, err := r.CreditAccountByID(model.TeamMemberCreditAccountID(membershipID))
+	memberAccountID := model.TeamMemberCreditAccountID(membershipID)
+	poolAccountID := model.TeamPoolCreditAccountID(teamID)
+	locked, err := r.lockCreditAccounts(memberAccountID, poolAccountID)
 	if err != nil {
 		return err
 	}
+	account := locked[memberAccountID]
 	if account.TeamID != teamID {
 		return ErrTeamWalletForbidden
 	}
@@ -268,7 +288,7 @@ func (r *Repository) reclaimTeamMemberAvailable(teamID, membershipID, actorID, o
 		return nil
 	}
 	id := newRepositoryID()
-	_, err = r.transferTeamCredits(model.CreditTransfer{ID: id, TeamID: teamID, ActorUserID: actorID, Operation: operation, SourceAccountID: account.ID, TargetAccountID: model.TeamPoolCreditAccountID(teamID), AmountMicrocredits: account.AvailableMicrocredits, IdempotencyKey: "system:" + id, RequestHash: id, BillingOrderID: billingOrderID})
+	_, err = r.transferTeamCredits(model.CreditTransfer{ID: id, TeamID: teamID, ActorUserID: actorID, Operation: operation, SourceAccountID: account.ID, TargetAccountID: poolAccountID, AmountMicrocredits: account.AvailableMicrocredits, IdempotencyKey: "system:" + id, RequestHash: id, BillingOrderID: billingOrderID})
 	return err
 }
 

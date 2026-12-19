@@ -36,13 +36,19 @@ export function getFrameChildIds(frameId: string, nodes: CanvasNodeData[]) {
     return new Set(getFrameChildren(frameId, nodes).map((node) => node.id));
 }
 
-export function getCollapsedParentFrame(node: CanvasNodeData, nodes: CanvasNodeData[]) {
+function lookupCanvasNode(nodesOrMap: CanvasNodeData[] | ReadonlyMap<string, CanvasNodeData>, id: string): CanvasNodeData | undefined {
+    if (nodesOrMap instanceof Map) return nodesOrMap.get(id);
+    return (nodesOrMap as CanvasNodeData[]).find((item) => item.id === id);
+}
+
+export function getCollapsedParentFrame(node: CanvasNodeData, nodes: CanvasNodeData[] | ReadonlyMap<string, CanvasNodeData>) {
     if (!node.parentId) return null;
-    const frame = nodes.find((item) => item.id === node.parentId && isFrameNode(item));
+    const candidate = lookupCanvasNode(nodes, node.parentId);
+    const frame = candidate && isFrameNode(candidate) ? candidate : undefined;
     return frame?.metadata?.frame?.collapsed ? frame : null;
 }
 
-export function isNodeHiddenByCollapsedFrame(node: CanvasNodeData, nodes: CanvasNodeData[]) {
+export function isNodeHiddenByCollapsedFrame(node: CanvasNodeData, nodes: CanvasNodeData[] | ReadonlyMap<string, CanvasNodeData>) {
     return Boolean(getCollapsedParentFrame(node, nodes));
 }
 
@@ -60,11 +66,7 @@ export function findFrameDropTarget(nodes: CanvasNodeData[], draggedNodeIds: Set
     const dragged = nodes.filter((node) => draggedNodeIds.has(node.id));
     if (!dragged.length) return null;
 
-    return (
-        [...nodes]
-            .reverse()
-            .find((frame) => isValidFrameDropTarget(frame, dragged, draggedNodeIds))?.id || null
-    );
+    return [...nodes].reverse().find((frame) => isValidFrameDropTarget(frame, dragged, draggedNodeIds))?.id || null;
 }
 
 export type CanvasFrameDropIndex = CanvasSpatialIndex<CanvasNodeData>;
@@ -81,9 +83,7 @@ export function findFrameDropTargetFromIndex(index: CanvasFrameDropIndex, dragge
     const top = Math.min(...centers.map((center) => center.y)) - 0.01;
     const right = Math.max(...centers.map((center) => center.x)) + 0.01;
     const bottom = Math.max(...centers.map((center) => center.y)) + 0.01;
-    return [...index.query({ left, top, right, bottom })]
-        .reverse()
-        .find((frame) => isValidFrameDropTarget(frame, draggedNodes, draggedNodeIds, offset))?.id || null;
+    return [...index.query({ left, top, right, bottom })].reverse().find((frame) => isValidFrameDropTarget(frame, draggedNodes, draggedNodeIds, offset))?.id || null;
 }
 
 function isValidFrameDropTarget(frame: CanvasNodeData, dragged: CanvasNodeData[], draggedNodeIds: Set<string>, offset: Position = { x: 0, y: 0 }) {
@@ -182,9 +182,9 @@ function layoutCollapsedFolderChildren(nodes: CanvasNodeData[], folder: CanvasNo
     });
 }
 
-export function resolveFrameConnection(connection: CanvasConnection, nodes: CanvasNodeData[]) {
-    const from = nodes.find((node) => node.id === connection.fromNodeId);
-    const to = nodes.find((node) => node.id === connection.toNodeId);
+export function resolveFrameConnection(connection: CanvasConnection, nodes: CanvasNodeData[] | ReadonlyMap<string, CanvasNodeData>) {
+    const from = lookupCanvasNode(nodes, connection.fromNodeId);
+    const to = lookupCanvasNode(nodes, connection.toNodeId);
     if (!from || !to) return null;
 
     const displayFrom = getCollapsedParentFrame(from, nodes) || from;

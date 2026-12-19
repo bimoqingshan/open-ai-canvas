@@ -21,8 +21,6 @@ import (
 
 	"yingce/backend/internal/jianying"
 	"yingce/backend/internal/model"
-
-	"gorm.io/gorm"
 )
 
 const (
@@ -56,11 +54,11 @@ func newDramaArchive(fileName string) *DramaArchive {
 }
 
 func (a *DramaArchive) addResource(path string, resource *model.Resource) error {
-	a.size += resource.Size
-	if a.size > dramaArchiveMaxBytes {
+	if resource.Size < 0 || resource.Size > dramaArchiveMaxBytes-a.size {
 		return BadAuthRequest("本次导出超过 8GB，请减少剧集或取消包含媒体文件后重试")
 	}
-	a.entries = append(a.entries, dramaArchiveEntry{path: path, resourceID: resource.ID})
+	a.size += resource.Size
+	a.entries = append(a.entries, dramaArchiveEntry{path: path, resourceID: resource.ID, expectedSize: resource.Size})
 	return nil
 }
 
@@ -440,21 +438,25 @@ func (s *Service) PrepareDramaAssetPackage(userID, projectID string, req DramaAs
 		return nil, err
 	}
 	seen := map[string]bool{}
-	var episodes []model.DramaEpisode
+	episodeIDs := make([]string, 0, len(req.EpisodeIDs))
 	for _, rawID := range req.EpisodeIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
-		episode, err := s.repo.DramaEpisode(project.ID, id)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, NotFound("所选剧集不存在")
-		}
+		episodeIDs = append(episodeIDs, id)
+	}
+	var episodes []model.DramaEpisode
+	if len(episodeIDs) > 0 {
+		loaded, err := s.repo.DramaEpisodesByIDs(project.ID, episodeIDs)
 		if err != nil {
 			return nil, err
 		}
-		episodes = append(episodes, *episode)
+		if len(loaded) != len(episodeIDs) {
+			return nil, NotFound("所选剧集不存在")
+		}
+		episodes = loaded
 	}
 	sort.Slice(episodes, func(i, j int) bool { return episodes[i].Number < episodes[j].Number })
 	for _, episode := range episodes {

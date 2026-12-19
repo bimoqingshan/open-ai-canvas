@@ -180,83 +180,90 @@ func (r *Repository) CloudAgentsForViewBatch(userID string, runIDs []string) (ma
 	if strings.TrimSpace(userID) == "" || len(unique) == 0 {
 		return result, nil
 	}
-	var runs []model.CloudAgentExecution
-	if err := r.db.Where("user_id = ? AND id IN ?", userID, unique).Find(&runs).Error; err != nil {
-		return nil, err
-	}
-	if len(runs) == 0 {
-		return result, nil
-	}
-	compactedIDs := make([]string, 0)
-	activeRuns := make([]model.CloudAgentExecution, 0, len(runs))
-	transcriptIDs := make([]string, 0)
-	for i := range runs {
-		run := &runs[i]
-		result[run.ID] = run
-		if run.HistoryCompacted {
-			compactedIDs = append(compactedIDs, run.ID)
-			continue
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		txRepo := New(tx)
+		var runs []model.CloudAgentExecution
+		if err := tx.Where("user_id = ? AND id IN ?", userID, unique).Find(&runs).Error; err != nil {
+			return err
 		}
-		if run.CheckpointVersion >= 2 {
-			activeRuns = append(activeRuns, *run)
-			if strings.Contains(run.StateJSON, `"pendingPageObservation"`) {
-				transcriptIDs = append(transcriptIDs, run.ID)
-			}
+		if len(runs) == 0 {
+			return nil
 		}
-	}
-	if len(compactedIDs) > 0 {
-		var archives []model.CloudAgentHistoryArchive
-		if err := r.db.Where("user_id = ? AND run_id IN ?", userID, compactedIDs).Find(&archives).Error; err != nil && !cloudAgentHistoryArchiveUnavailable(err) {
-			return nil, err
-		}
-		archiveByRun := make(map[string]model.CloudAgentHistoryArchive, len(archives))
-		for _, archive := range archives {
-			archiveByRun[archive.RunID] = archive
-		}
-		for _, runID := range compactedIDs {
-			run := result[runID]
-			archive, ok := archiveByRun[runID]
-			if !ok {
-				delete(result, runID)
+		compactedIDs := make([]string, 0)
+		activeRuns := make([]model.CloudAgentExecution, 0, len(runs))
+		transcriptIDs := make([]string, 0)
+		for i := range runs {
+			run := &runs[i]
+			result[run.ID] = run
+			if run.HistoryCompacted {
+				compactedIDs = append(compactedIDs, run.ID)
 				continue
 			}
-			payload, err := decodeCloudAgentHistoryArchive(&archive)
+			if run.CheckpointVersion >= 2 {
+				activeRuns = append(activeRuns, *run)
+				if strings.Contains(run.StateJSON, `"pendingPageObservation"`) {
+					transcriptIDs = append(transcriptIDs, run.ID)
+				}
+			}
+		}
+		if len(compactedIDs) > 0 {
+			var archives []model.CloudAgentHistoryArchive
+			if err := tx.Where("user_id = ? AND run_id IN ?", userID, compactedIDs).Find(&archives).Error; err != nil && !cloudAgentHistoryArchiveUnavailable(err) {
+				return err
+			}
+			archiveByRun := make(map[string]model.CloudAgentHistoryArchive, len(archives))
+			for _, archive := range archives {
+				archiveByRun[archive.RunID] = archive
+			}
+			for _, runID := range compactedIDs {
+				run := result[runID]
+				archive, ok := archiveByRun[runID]
+				if !ok {
+					delete(result, runID)
+					continue
+				}
+				payload, err := decodeCloudAgentHistoryArchive(&archive)
+				if err != nil {
+					delete(result, runID)
+					continue
+				}
+				events := payload.Events
+				if len(events) > CloudAgentJournalWindow {
+					events = events[len(events)-CloudAgentJournalWindow:]
+				}
+				run.Journal = append([]model.CloudAgentEventRecord(nil), events...)
+				run.Transcript = append([]model.CloudAgentMessageRecord(nil), payload.Messages...)
+				if payload.StateJSON != "" {
+					run.StateJSON = payload.StateJSON
+				}
+			}
+		}
+		if len(activeRuns) > 0 {
+			eventsByRun, err := txRepo.CloudAgentRecentEventsForRuns(userID, activeRuns, CloudAgentJournalWindow)
 			if err != nil {
-				delete(result, runID)
-				continue
+				return err
 			}
-			events := payload.Events
-			if len(events) > CloudAgentJournalWindow {
-				events = events[len(events)-CloudAgentJournalWindow:]
-			}
-			run.Journal = append([]model.CloudAgentEventRecord(nil), events...)
-			run.Transcript = append([]model.CloudAgentMessageRecord(nil), payload.Messages...)
-			if payload.StateJSON != "" {
-				run.StateJSON = payload.StateJSON
+			for _, activeRun := range activeRuns {
+				if run := result[activeRun.ID]; run != nil {
+					run.Journal = append([]model.CloudAgentEventRecord(nil), eventsByRun[activeRun.ID]...)
+				}
 			}
 		}
-	}
-	if len(activeRuns) > 0 {
-		eventsByRun, err := r.CloudAgentRecentEventsForRuns(userID, activeRuns, CloudAgentJournalWindow)
-		if err != nil {
-			return nil, err
-		}
-		for _, activeRun := range activeRuns {
-			if run := result[activeRun.ID]; run != nil {
-				run.Journal = append([]model.CloudAgentEventRecord(nil), eventsByRun[activeRun.ID]...)
+		if len(transcriptIDs) > 0 {
+			var messages []model.CloudAgentMessageRecord
+			if err := tx.Where("user_id = ? AND run_id IN ?", userID, transcriptIDs).Order("run_id ASC, kind ASC, sequence ASC").Find(&messages).Error; err != nil {
+				return err
+			}
+			for _, msg := range messages {
+				if run := result[msg.RunID]; run != nil {
+					run.Transcript = append(run.Transcript, msg)
+				}
 			}
 		}
-	}
-	if len(transcriptIDs) > 0 {
-		var messages []model.CloudAgentMessageRecord
-		if err := r.db.Where("user_id = ? AND run_id IN ?", userID, transcriptIDs).Order("run_id ASC, kind ASC, sequence ASC").Find(&messages).Error; err != nil {
-			return nil, err
-		}
-		for _, msg := range messages {
-			if run := result[msg.RunID]; run != nil {
-				run.Transcript = append(run.Transcript, msg)
-			}
-		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

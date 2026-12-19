@@ -28,8 +28,8 @@ export function deleteCanvasShare(projectId: string) {
     return http.delete<{ id: string }>(`/canvas-projects/${encodeURIComponent(projectId)}/share`);
 }
 
-export function getPublicCanvasShare(token: string) {
-    return http.get<PublicCanvasShare>(`/public/canvas-shares/${encodeURIComponent(token)}`);
+export function getPublicCanvasShare(token: string, options?: { signal?: AbortSignal }) {
+    return http.get<PublicCanvasShare>(`/public/canvas-shares/${encodeURIComponent(token)}`, options?.signal ? { signal: options.signal } : undefined);
 }
 
 export function publicCanvasResourcePath(content: string) {

@@ -64,6 +64,11 @@ export default function AcademySettingsPage() {
     const [saving, setSaving] = useState(false);
     const [loadError, setLoadError] = useState("");
     const requestVersion = useRef(0);
+    const confirmOpen = useRef(false);
+    const selectedTabIdRef = useRef(selectedTabId);
+    const selectedCourseIdRef = useRef(selectedCourseId);
+    selectedTabIdRef.current = selectedTabId;
+    selectedCourseIdRef.current = selectedCourseId;
 
     const baselineJson = useMemo(() => (baseline ? JSON.stringify(baseline) : ""), [baseline]);
     const dirty = useMemo(() => Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson, [baselineJson, draft]);
@@ -84,9 +89,9 @@ export default function AcademySettingsPage() {
                 setBaseline(structuredClone(next));
                 setDraft(next);
                 setSelectedTabId((current) => (next.tabs.some((tab) => tab.id === current) ? current : next.tabs[0]?.id || ""));
-                const firstTab = next.tabs.find((tab) => tab.id === selectedTabId) || next.tabs[0];
+                const firstTab = next.tabs.find((tab) => tab.id === selectedTabIdRef.current) || next.tabs[0];
                 setSelectedCourseId((current) => (firstTab?.courses.some((course) => course.id === current) ? current : firstTab?.courses[0]?.id || ""));
-                const firstCourse = firstTab?.courses.find((course) => course.id === selectedCourseId) || firstTab?.courses[0];
+                const firstCourse = firstTab?.courses.find((course) => course.id === selectedCourseIdRef.current) || firstTab?.courses[0];
                 setSelectedSectionId(firstCourse?.sections[0]?.id || "");
                 setLoadError("");
             } catch (error) {
@@ -101,7 +106,7 @@ export default function AcademySettingsPage() {
                 }
             }
         },
-        [message, selectedCourseId, selectedTabId],
+        [message],
     );
 
     useEffect(() => {
@@ -109,18 +114,25 @@ export default function AcademySettingsPage() {
         return () => {
             requestVersion.current += 1;
         };
-    }, []);
+    }, [load]);
 
     useEffect(() => {
-        if (blocker.state !== "blocked") return;
+        if (blocker.state !== "blocked" || confirmOpen.current) return;
+        confirmOpen.current = true;
         modal.confirm({
             title: "放弃学院配置调整？",
             content: "当前学院配置尚未保存，离开后这些调整会丢失。",
             okText: "放弃并离开",
             cancelText: "继续编辑",
             okButtonProps: { danger: true },
-            onOk: () => blocker.proceed(),
-            onCancel: () => blocker.reset(),
+            onOk: () => {
+                confirmOpen.current = false;
+                blocker.proceed();
+            },
+            onCancel: () => {
+                confirmOpen.current = false;
+                blocker.reset();
+            },
         });
     }, [blocker, modal]);
 
@@ -246,6 +258,7 @@ export default function AcademySettingsPage() {
 
     const save = async () => {
         if (!baseline || saving || !dirty) return;
+        requestVersion.current += 1;
         setSaving(true);
         try {
             const next = await updateAdminAcademyConfig(draft);

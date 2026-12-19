@@ -123,7 +123,7 @@ func (r *Repository) analyticsTasksBaseQuery(filter AnalyticsFilter) *gorm.DB {
 		if filter.Capability == "text" {
 			query = query.Where("type LIKE ? OR type LIKE ? OR type LIKE ?", "%text%", "%storyboard%", "%agent%")
 		} else {
-			query = query.Where("type LIKE ?", "%"+filter.Capability+"%")
+			query = query.Where("LOWER(type) LIKE ? ESCAPE '\\'", likeContainsPattern(strings.ToLower(filter.Capability)))
 		}
 	}
 	return query

@@ -1,5 +1,15 @@
 /* 画布项目卡片预览样式，供工作台首页、画布库与文件夹卡片按需加载。 */
 
+:root {
+    --canvas-icon-surface: #ffffff;
+    --canvas-icon-shadow: 0 1px 2px rgba(20, 20, 32, 0.08), 0 4px 12px rgba(20, 20, 32, 0.08);
+}
+
+.dark {
+    --canvas-icon-surface: #0d0d0d;
+    --canvas-icon-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
 @layer utilities {
     .canvas-project-preview-button {
         position: relative;
@@ -227,5 +237,209 @@
         font-weight: 500;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+
+    /* === 画布卡片重构（对应 docs/ui-design-system.md）=== */
+    .app-canvas-project-card {
+        min-width: 0;
+        cursor: pointer;
+        color: var(--foreground);
+        transition:
+            transform var(--motion-state) var(--motion-ease-out),
+            background-color var(--motion-state) ease-out;
+    }
+
+    /* 创建卡与内容卡使用相同表面和克制位移。 */
+    .app-canvas-create-card {
+        display: flex;
+        min-width: 0;
+        cursor: pointer;
+        flex-direction: column;
+        align-items: stretch;
+        border: 0;
+        border-radius: var(--r-lg);
+        background: var(--card-surface);
+        padding: 0;
+        color: var(--foreground);
+        text-align: left;
+        transition:
+            transform var(--motion-state) var(--motion-ease-out),
+            background-color var(--motion-state) ease-out;
+    }
+
+    .app-canvas-create-card:hover:not(:disabled),
+    .app-canvas-create-card:focus-visible {
+        background: var(--card-surface-hover);
+    }
+
+    .app-canvas-create-card:active:not(:disabled) {
+        transition-duration: var(--motion-instant);
+    }
+
+    .app-canvas-create-card:focus-visible {
+        outline: 0;
+    }
+
+    .app-canvas-create-preview {
+        display: grid;
+        aspect-ratio: 16 / 9;
+        place-items: center;
+        overflow: hidden;
+        border: 0;
+        border-radius: var(--r-lg) var(--r-lg) 0 0;
+        background: var(--canvas-cover-surface);
+        box-shadow: none;
+    }
+
+    .app-canvas-create-card:hover:not(:disabled) .app-canvas-create-preview,
+    .app-canvas-create-card:focus-visible .app-canvas-create-preview {
+        background: var(--canvas-cover-surface);
+        box-shadow: none;
+    }
+
+    .app-canvas-create-icon {
+        width: 42px;
+        height: 42px;
+        border-radius: var(--r-md);
+        background: var(--canvas-icon-surface);
+        padding: 12px;
+        color: color-mix(in srgb, var(--foreground) 42%, transparent);
+        stroke-width: 1.8;
+        transition: color var(--motion-state) ease-out;
+    }
+
+    .app-canvas-create-card:hover:not(:disabled) .app-canvas-create-icon {
+        color: var(--foreground);
+    }
+
+    .app-canvas-create-title {
+        margin: 16px 16px 0;
+        font-size: var(--fs-heading-lg);
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    .app-canvas-create-meta {
+        margin: 8px 16px 16px;
+        color: color-mix(in srgb, var(--foreground) 38%, transparent);
+        font-size: var(--fs-caption);
+    }
+
+    .app-canvas-create-card:disabled {
+        cursor: not-allowed;
+        opacity: 0.5;
+    }
+
+    /* 画布卡片依靠表面明度表达 hover，选中态才显示描边。 */
+    .app-canvas-project-card.is-library {
+        overflow: hidden;
+        border: 0;
+        border-radius: var(--r-lg);
+        background: var(--card-surface);
+        box-shadow: none;
+        content-visibility: auto;
+        contain-intrinsic-size: 0 320px;
+    }
+
+    .app-canvas-project-card.is-library .app-canvas-project-preview {
+        overflow: hidden;
+        border-radius: var(--r-lg) var(--r-lg) 0 0;
+        background: var(--canvas-cover-surface);
+    }
+
+    .app-canvas-project-card.is-library:hover,
+    .app-canvas-project-card.is-library:focus-within {
+        background: var(--card-surface-hover);
+        box-shadow: none;
+    }
+
+    .app-canvas-project-card.is-library:active {
+        transition-duration: var(--motion-instant);
+    }
+
+    .app-canvas-project-card.is-library.is-selected {
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 52%, transparent);
+        border-radius: var(--r-lg);
+    }
+
+    .app-canvas-project-card.is-recent .app-canvas-project-preview {
+        overflow: hidden;
+        border-radius: var(--r-2xl) var(--r-2xl) 0 0;
+        background: var(--workspace-surface-strong);
+        transition:
+            box-shadow 250ms var(--motion-ease-out),
+            transform 250ms var(--motion-ease-out);
+    }
+
+    .app-canvas-project-card.is-recent:hover .app-canvas-project-preview,
+    .app-canvas-project-card.is-recent:focus-within .app-canvas-project-preview {
+        box-shadow: 0 18px 36px color-mix(in srgb, var(--foreground) 13%, transparent);
+    }
+
+    .app-canvas-project-card.is-recent .canvas-project-preview-button {
+        aspect-ratio: 16 / 10;
+    }
+
+    .app-canvas-project-card:hover .canvas-project-media img {
+        filter: saturate(1) contrast(1.04);
+    }
+
+    .canvas-project-select.is-visible,
+    .app-canvas-project-card:hover .canvas-project-select,
+    .app-canvas-project-card:focus-within .canvas-project-select {
+        opacity: 1;
+    }
+
+    .app-canvas-project-body {
+        min-height: 90px;
+        border-radius: 0 0 var(--r-xl) var(--r-xl);
+        background: transparent;
+        padding: 16px 8px 8px;
+        transition: background-color 200ms ease-out;
+    }
+
+    .app-canvas-project-body.is-compact {
+        min-height: 0;
+        padding: 12px 1px 1px;
+    }
+
+    .app-canvas-project-card:hover .app-canvas-project-body {
+        background: transparent;
+    }
+
+    /* Focus状态 - 键盘导航可见 */
+    .app-canvas-project-card:focus:not(:focus-visible) {
+        outline: none;
+        box-shadow: none;
+    }
+
+    .app-canvas-project-card:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+        box-shadow: none;
+    }
+
+    .app-canvas-project-card:hover .canvas-project-actions,
+    .app-canvas-project-card:focus-within .canvas-project-actions,
+    .canvas-project-actions:has(:focus-visible) {
+        opacity: 1;
+        transform: translateY(0);
+    }
+
+    .app-canvas-selection-toolbar {
+        border-color: color-mix(in srgb, var(--workspace-accent) 25%, var(--workspace-border));
+        background: color-mix(in srgb, var(--workspace-accent) 7%, transparent);
+        color: color-mix(in srgb, var(--workspace-accent) 48%, var(--foreground));
+    }
+
+    @media (max-width: 639px) {
+        .canvas-project-actions {
+            opacity: 1;
+            transform: none;
+        }
+
+        .canvas-project-select {
+            opacity: 1;
+        }
     }
 }

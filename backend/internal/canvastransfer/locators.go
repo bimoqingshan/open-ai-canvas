@@ -47,22 +47,26 @@ func NormalizeSnapshotLocators(snapshot *Snapshot) error {
 
 // ScopeResourceURLs 在身份重写后绑定目标空间，团队副本不能继续访问源空间的媒体 URL。
 func ScopeResourceURLs(snapshot *Snapshot, prefix string) error {
-	return transformSnapshotDocuments(snapshot, func(value any) { scopeResourceURLs(value, prefix) })
+	return transformSnapshotDocuments(snapshot, func(value any) { scopeResourceURLs(value, "", prefix) })
 }
 
-func scopeResourceURLs(value any, prefix string) {
+func scopeResourceURLs(value any, field, prefix string) {
 	switch item := value.(type) {
 	case map[string]any:
 		for key, child := range item {
 			if text, ok := child.(string); ok && isMediaField(key) && strings.HasPrefix(text, "/api/resources/") {
 				item[key] = prefix + strings.TrimPrefix(text, "/api/resources/")
 			} else {
-				scopeResourceURLs(child, prefix)
+				scopeResourceURLs(child, key, prefix)
 			}
 		}
 	case []any:
-		for _, child := range item {
-			scopeResourceURLs(child, prefix)
+		for index, child := range item {
+			if text, ok := child.(string); ok && isMediaField(field) && strings.HasPrefix(text, "/api/resources/") {
+				item[index] = prefix + strings.TrimPrefix(text, "/api/resources/")
+			} else {
+				scopeResourceURLs(child, field, prefix)
+			}
 		}
 	}
 }

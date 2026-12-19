@@ -1,7 +1,7 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { App } from "antd";
 import { LoaderCircle, Upload } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 
@@ -15,33 +15,47 @@ export function CommunityPublishButton({ className }: { className: string }) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
     const { openAuth } = useAuthEntry();
     const [searchParams] = useSearchParams();
     const userId = useUserStore((state) => state.user?.id);
     const [publishProjects, setPublishProjects] = useState<CanvasLibrarySummary[]>([]);
     const [publishResolving, setPublishResolving] = useState(false);
-    const recentCanvasQuery = useQuery({
-        queryKey: ["canvas-library", userId, "community-publish"],
-        queryFn: ({ signal }) => listRemoteCanvasProjectsPage({ page: 1, pageSize: 40, sort: "updated", signal }),
-        enabled: false,
-        staleTime: 30_000,
-    });
+    const publishResolvingRef = useRef(false);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    const recentCanvasQueryOptions = userId
+        ? {
+              queryKey: ["canvas-library", userId, "community-publish"] as const,
+              queryFn: ({ signal }: { signal: AbortSignal }) => listRemoteCanvasProjectsPage({ page: 1, pageSize: 40, sort: "updated", signal }),
+              staleTime: 30_000,
+          }
+        : null;
 
     const prefetchRecentCanvases = () => {
-        if (!userId || recentCanvasQuery.data || recentCanvasQuery.isFetching) return;
-        void recentCanvasQuery.refetch();
+        if (!recentCanvasQueryOptions) return;
+        void queryClient.prefetchQuery(recentCanvasQueryOptions);
     };
 
     const openPublishModal = async () => {
-        if (!userId) {
+        if (!userId || !recentCanvasQueryOptions) {
             openAuth();
             return;
         }
+        if (publishResolvingRef.current) return;
+        publishResolvingRef.current = true;
         setPublishResolving(true);
         try {
-            const queryResult = recentCanvasQuery.data ? { data: recentCanvasQuery.data, error: null } : await recentCanvasQuery.refetch();
-            if (queryResult.error) throw queryResult.error;
-            const projects = queryResult.data?.projects || [];
+            const data = await queryClient.fetchQuery(recentCanvasQueryOptions);
+            if (!mountedRef.current) return;
+            const projects = data?.projects || [];
             if (!projects.length) {
                 message.info(t("create.home.createCanvasFirst"));
                 navigate("/canvas");
@@ -49,9 +63,11 @@ export function CommunityPublishButton({ className }: { className: string }) {
             }
             setPublishProjects(projects);
         } catch (error) {
+            if (!mountedRef.current) return;
             message.error(error instanceof Error ? error.message : t("create.home.recentCanvasError"));
         } finally {
-            setPublishResolving(false);
+            publishResolvingRef.current = false;
+            if (mountedRef.current) setPublishResolving(false);
         }
     };
 

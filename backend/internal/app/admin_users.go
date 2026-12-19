@@ -218,94 +218,111 @@ func (s *Service) UpdateUser(actor *model.User, userID string, req UpdateUserReq
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
-	user, err := s.repo.User(userID)
+	var updated *model.User
+	err := s.repo.Transaction(func(tx *repository.Repository) error {
+		user, err := tx.User(userID)
+		if err != nil {
+			return err
+		}
+		if actor.ID == user.ID && req.Status == model.UserStatusDisabled {
+			return BadAuthRequest("不能禁用当前管理员账号")
+		}
+		nextRole := user.Role
+		if req.Role == model.UserRoleAdmin || req.Role == model.UserRoleUser {
+			nextRole = req.Role
+		}
+		nextStatus := user.Status
+		if req.Status == model.UserStatusActive || req.Status == model.UserStatusDisabled {
+			nextStatus = req.Status
+		}
+		demoted := user.Role == model.UserRoleAdmin && nextRole != model.UserRoleAdmin
+		if demoted {
+			count, err := tx.ActiveAdminCountExcluding(user.ID)
+			if err != nil {
+				return err
+			}
+			if count == 0 {
+				return BadAuthRequest("至少需要保留一个管理员")
+			}
+		}
+		if user.Role == model.UserRoleAdmin && nextStatus != model.UserStatusActive {
+			count, err := tx.ActiveAdminCountExcluding(user.ID)
+			if err != nil {
+				return err
+			}
+			if count == 0 {
+				return BadAuthRequest("至少需要保留一个可用管理员")
+			}
+		}
+		if strings.TrimSpace(req.DisplayName) != "" {
+			user.DisplayName = normalizeDisplayName(req.DisplayName, user.Username)
+		}
+		if req.Email != "" {
+			email := normalizeEmail(req.Email)
+			if err := validateEmail(email); err != nil {
+				return err
+			}
+			if email != user.Email {
+				if err := tx.CheckEmailAvailable(email, user.ID); err != nil {
+					return BadAuthRequest("邮箱已被注册")
+				}
+				user.Email = email
+				user.EmailVerifiedAt = nil
+			}
+		}
+		revokeSessions := false
+		if req.Password != "" {
+			if err := validatePassword(req.Password); err != nil {
+				return err
+			}
+			hash, err := hashPassword(req.Password)
+			if err != nil {
+				return err
+			}
+			user.PasswordHash = hash
+			revokeSessions = true
+		}
+		if nextStatus == model.UserStatusDisabled || demoted {
+			revokeSessions = true
+		}
+		user.Role = nextRole
+		user.Status = nextStatus
+		if req.IsPromoter != nil {
+			user.IsPromoter = *req.IsPromoter
+		}
+		if req.UserGroup != nil {
+			groupCode, groupErr := s.requireExistingUserGroup(*req.UserGroup)
+			if groupErr != nil {
+				return groupErr
+			}
+			user.UserGroup = groupCode
+		}
+		user.UpdatedAt = time.Now()
+		if err := tx.Save(user); err != nil {
+			return err
+		}
+		if revokeSessions {
+			if err := tx.DeleteUserAuthSessions(user.ID); err != nil {
+				if req.Password != "" {
+					return fmt.Errorf("清理旧登录会话失败，密码未更新：%w", err)
+				}
+				return err
+			}
+		}
+		event, err := newAdminAuditEvent(actor, "user.update", "user", user.ID, "更新用户账号状态或资料", map[string]any{"role": user.Role, "status": user.Status, "isPromoter": user.IsPromoter, "userGroup": normalizeUserGroupCode(user.UserGroup)})
+		if err != nil {
+			return err
+		}
+		if err := tx.AppendAdminAudit(event); err != nil {
+			return err
+		}
+		updated = user
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if actor.ID == user.ID && req.Status == model.UserStatusDisabled {
-		return nil, BadAuthRequest("不能禁用当前管理员账号")
-	}
-	nextRole := user.Role
-	if req.Role == model.UserRoleAdmin || req.Role == model.UserRoleUser {
-		nextRole = req.Role
-	}
-	nextStatus := user.Status
-	if req.Status == model.UserStatusActive || req.Status == model.UserStatusDisabled {
-		nextStatus = req.Status
-	}
-	if user.Role == model.UserRoleAdmin && nextRole != model.UserRoleAdmin {
-		count, err := s.repo.ActiveAdminCountExcluding(user.ID)
-		if err != nil {
-			return nil, err
-		}
-		if count == 0 {
-			return nil, BadAuthRequest("至少需要保留一个管理员")
-		}
-	}
-	if user.Role == model.UserRoleAdmin && nextStatus != model.UserStatusActive {
-		count, err := s.repo.ActiveAdminCountExcluding(user.ID)
-		if err != nil {
-			return nil, err
-		}
-		if count == 0 {
-			return nil, BadAuthRequest("至少需要保留一个可用管理员")
-		}
-	}
-	if strings.TrimSpace(req.DisplayName) != "" {
-		user.DisplayName = normalizeDisplayName(req.DisplayName, user.Username)
-	}
-	if req.Email != "" {
-		email := normalizeEmail(req.Email)
-		if err := validateEmail(email); err != nil {
-			return nil, err
-		}
-		existing, err := s.repo.UserByEmail(email)
-		if err == nil && existing.ID != user.ID {
-			return nil, BadAuthRequest("邮箱已被注册")
-		}
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-		user.Email = email
-	}
-	if req.Password != "" {
-		if err := validatePassword(req.Password); err != nil {
-			return nil, err
-		}
-		hash, err := hashPassword(req.Password)
-		if err != nil {
-			return nil, err
-		}
-		user.PasswordHash = hash
-		if err := s.repo.DeleteUserAuthSessions(user.ID); err != nil {
-			return nil, fmt.Errorf("清理旧登录会话失败，密码未更新：%w", err)
-		}
-	}
-	if nextStatus == model.UserStatusDisabled {
-		if err := s.repo.DeleteUserAuthSessions(user.ID); err != nil {
-			return nil, err
-		}
-	}
-	user.Role = nextRole
-	user.Status = nextStatus
-	if req.IsPromoter != nil {
-		user.IsPromoter = *req.IsPromoter
-	}
-	if req.UserGroup != nil {
-		groupCode, groupErr := s.requireExistingUserGroup(*req.UserGroup)
-		if groupErr != nil {
-			return nil, groupErr
-		}
-		user.UserGroup = groupCode
-	}
-	user.UpdatedAt = time.Now()
-	if err := s.repo.Save(user); err != nil {
-		return nil, err
-	}
-	if err := s.appendAdminAudit(actor, "user.update", "user", user.ID, "更新用户账号状态或资料", map[string]any{"role": user.Role, "status": user.Status, "isPromoter": user.IsPromoter, "userGroup": normalizeUserGroupCode(user.UserGroup)}); err != nil {
-		return nil, err
-	}
-	return user, nil
+	return updated, nil
 }
 
 func (s *Service) DeleteUser(actor *model.User, userID string) error {
@@ -315,32 +332,38 @@ func (s *Service) DeleteUser(actor *model.User, userID string) error {
 	if actor.ID == userID {
 		return BadAuthRequest("不能删除当前登录的管理员账号")
 	}
-	user, err := s.repo.User(userID)
-	if err != nil {
-		return err
-	}
-	if user.Role == model.UserRoleAdmin {
-		count, err := s.repo.ActiveAdminCountExcluding(user.ID)
+	return s.repo.Transaction(func(tx *repository.Repository) error {
+		user, err := tx.User(userID)
 		if err != nil {
 			return err
 		}
-		if count == 0 {
-			return BadAuthRequest("至少需要保留一个管理员")
+		if user.Role == model.UserRoleAdmin {
+			count, err := tx.ActiveAdminCountExcluding(user.ID)
+			if err != nil {
+				return err
+			}
+			if count == 0 {
+				return BadAuthRequest("至少需要保留一个管理员")
+			}
 		}
-	}
-	if err := s.repo.DeleteUserAuthSessions(user.ID); err != nil {
-		return err
-	}
-	if err := s.repo.DeleteUserTaskTextDeltas(user.ID); err != nil {
-		return err
-	}
-	// 有资金流水后必须保留用户主体，删除入口改为停用并清除全部登录态。
-	user.Status = model.UserStatusDisabled
-	user.UpdatedAt = time.Now()
-	if err := s.repo.Save(user); err != nil {
-		return err
-	}
-	return s.appendAdminAudit(actor, "user.disable", "user", user.ID, "停用用户并清除登录态", nil)
+		if err := tx.DeleteUserAuthSessions(user.ID); err != nil {
+			return err
+		}
+		if err := tx.DeleteUserTaskTextDeltas(user.ID); err != nil {
+			return err
+		}
+		// 有资金流水后必须保留用户主体，删除入口改为停用并清除全部登录态。
+		user.Status = model.UserStatusDisabled
+		user.UpdatedAt = time.Now()
+		if err := tx.Save(user); err != nil {
+			return err
+		}
+		event, err := newAdminAuditEvent(actor, "user.disable", "user", user.ID, "停用用户并清除登录态", nil)
+		if err != nil {
+			return err
+		}
+		return tx.AppendAdminAudit(event)
+	})
 }
 
 func (s *Service) BulkDisableUsers(actor *model.User, req BulkDisableUsersRequest) (*BulkDisableUsersResult, error) {

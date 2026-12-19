@@ -207,7 +207,11 @@ func ResolveAccess(resource *model.Resource, setting storage.Settings, options A
 		if signedAt.IsZero() {
 			access.URL, err = storage.SignedOriginObjectURL(setting, objectKey, expires)
 		} else {
-			access.URL, err = storage.SignedOriginObjectDisplayURLWithContentType(setting, objectKey, signedAt, expires, resource.MimeType)
+			displayContentType := resource.MimeType
+			if access.ActualVariant == VariantThumbnail {
+				displayContentType = kernel.FirstNonEmpty(resource.ThumbnailMimeType, "image/jpeg")
+			}
+			access.URL, err = storage.SignedOriginObjectDisplayURLWithContentType(setting, objectKey, signedAt, expires, displayContentType)
 		}
 		access.Delivery = DeliveryOrigin
 		if setting.CDNBaseURL != "" && (options.Variant != VariantThumbnail || access.FallbackReason == "") {

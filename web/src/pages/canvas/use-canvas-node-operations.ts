@@ -22,7 +22,7 @@ import { useEffectiveConfig } from "@/stores/use-config-store";
 import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { getActiveUserScope, scopedStorageKey } from "@/lib/user-scope";
-import { CANVAS_NODES_CLIPBOARD_STORAGE_KEY } from "@/lib/user-session";
+import { CANVAS_NODES_CLIPBOARD_STORAGE_KEY } from "@/constant/canvas";
 
 type CanvasClipboard = {
     scope: string;

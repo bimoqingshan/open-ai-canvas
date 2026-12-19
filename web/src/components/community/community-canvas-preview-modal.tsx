@@ -26,9 +26,32 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
     const iframeRef = useRef<HTMLIFrameElement>(null);
     const [copying, setCopying] = useState(false);
     const [previewView, setPreviewView] = useState<CommunityCanvasView>("canvas");
-    useEffect(() => setPreviewView("canvas"), [work?.id]);
+    const copyAbortRef = useRef<AbortController | null>(null);
+    const copyingRef = useRef(false);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            copyAbortRef.current?.abort();
+            copyAbortRef.current = null;
+        };
+    }, []);
+
+    useEffect(() => {
+        setPreviewView("canvas");
+        copyAbortRef.current?.abort();
+        copyAbortRef.current = null;
+        copyingRef.current = false;
+        setCopying(false);
+    }, [work?.id]);
 
     const closePreview = () => {
+        copyAbortRef.current?.abort();
+        copyAbortRef.current = null;
+        copyingRef.current = false;
+        setCopying(false);
         setPreviewView("canvas");
         onClose();
     };
@@ -40,26 +63,38 @@ export function CommunityCanvasPreviewModal({ work, onClose }: { work: PublicCom
         sendPreviewView(view);
     };
     const copyProject = async () => {
-        if (!work?.canvasUrl) return;
+        if (!work?.canvasUrl || copyingRef.current) return;
         if (!userId) {
             openAuth({ preferDialog: true });
             return;
         }
+        copyAbortRef.current?.abort();
+        const controller = new AbortController();
+        copyAbortRef.current = controller;
+        copyingRef.current = true;
         setCopying(true);
         try {
             const token = publicCanvasShareToken(work.canvasUrl, window.location.origin);
-            const { project } = await getPublicCanvasShare(token);
+            const { project } = await getPublicCanvasShare(token, { signal: controller.signal });
+            if (controller.signal.aborted || !mountedRef.current) return;
             await ensureCanvasStoreHydrated();
+            if (controller.signal.aborted || !mountedRef.current) return;
             const projectId = useCanvasStore.getState().importProject({ ...project, title: `${project.title || work.title}${t("create.home.copySuffix")}` });
             if (!projectId) throw new Error(t("create.home.copyCreated"));
             await flushCanvasStorePersistence().catch(() => undefined);
+            if (controller.signal.aborted || !mountedRef.current) return;
             message.success(t("create.home.copiedToCanvas"));
             closePreview();
             navigate(workspacePath(`/canvas/${encodeURIComponent(projectId)}`));
         } catch (error) {
+            if (controller.signal.aborted || !mountedRef.current || (error instanceof DOMException && error.name === "AbortError")) return;
             message.error(error instanceof Error ? error.message : t("create.home.copyFailed"));
         } finally {
-            setCopying(false);
+            if (copyAbortRef.current === controller) {
+                copyAbortRef.current = null;
+                copyingRef.current = false;
+                if (mountedRef.current) setCopying(false);
+            }
         }
     };
 

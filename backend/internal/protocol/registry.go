@@ -33,13 +33,18 @@ func (r *Registry) RegisterRelease(pluginID, version, digest string, current, se
 	if r.releases == nil {
 		r.releases = make(map[string][]ProviderRelease)
 	}
+	adaptersToAdd := make([]Adapter, 0, len(adapters))
 	for _, adapter := range adapters {
-		id := adapter.Metadata().ID
+		id := strings.TrimSpace(adapter.Metadata().ID)
 		for _, existing := range r.releases[id] {
 			if existing.PluginID != pluginID || existing.Version == version {
 				return fmt.Errorf("请求协议 %s 的插件或版本冲突", id)
 			}
 		}
+		adaptersToAdd = append(adaptersToAdd, adapter)
+	}
+	for _, adapter := range adaptersToAdd {
+		id := strings.TrimSpace(adapter.Metadata().ID)
 		r.releases[id] = append(r.releases[id], ProviderRelease{PluginID: pluginID, Version: version, SHA256: digest, Current: current, Selectable: selectable, Registry: isolated, Workflows: workflows})
 	}
 	return nil
@@ -65,7 +70,13 @@ func (r *Registry) Releases(id string) []ProviderRelease {
 func (r *Registry) BoundRelease(id, digest string) (ProviderRelease, error) {
 	for _, release := range r.Releases(id) {
 		if release.SHA256 == digest {
-			adapter, _ := release.Registry.Get(id)
+			if release.Registry == nil {
+				return ProviderRelease{}, fmt.Errorf("请求协议 %s 的已锁定发行包 %s 注册表不可用", id, digest)
+			}
+			adapter, ok := release.Registry.Get(id)
+			if !ok || adapter == nil {
+				return ProviderRelease{}, fmt.Errorf("请求协议 %s 的已锁定发行包 %s 不可用，请核对原包", id, digest)
+			}
 			if !adapter.Metadata().Enabled {
 				return ProviderRelease{}, fmt.Errorf("请求协议 %s 已停用", id)
 			}

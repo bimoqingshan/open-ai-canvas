@@ -1,7 +1,8 @@
 import { Button, Input, Modal, Popover } from "antd";
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 
 import type { MenuProps } from "antd";
 import { Check, Clapperboard, Expand, Film, Grid3X3, Image as ImageIcon, ListTree, MoreHorizontal, Plus, RefreshCw, Send, Square, Trash2, Video } from "lucide-react";
@@ -94,6 +95,46 @@ export function CanvasScriptNodeContent({
     const rows = node.metadata?.storyboard?.rows || [];
     const prompt = node.metadata?.composerContent || "";
     const [scrollTop, setScrollTop] = useState(0);
+    const [focusedRowId, setFocusedRowId] = useState<string | null>(null);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const scrollFrameRef = useRef<number | null>(null);
+    const onScrollTopChangeRef = useRef(onScrollTopChange);
+    useLayoutEffect(() => {
+        onScrollTopChangeRef.current = onScrollTopChange;
+    });
+    const reportScroll = useCallback(() => {
+        if (scrollFrameRef.current !== null) return;
+        scrollFrameRef.current = requestAnimationFrame(() => {
+            scrollFrameRef.current = null;
+            const scroll = scrollRef.current;
+            if (!scroll) return;
+            const next = scroll.scrollTop;
+            setScrollTop(next);
+            onScrollTopChangeRef.current(next);
+        });
+    }, []);
+    useEffect(() => {
+        return () => {
+            if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
+            scrollFrameRef.current = null;
+        };
+    }, []);
+    const rowVirtualizer = useVirtualizer({
+        count: rows.length,
+        getScrollElement: () => scrollRef.current,
+        estimateSize: () => STORYBOARD_ROW_HEIGHT,
+        overscan: 4,
+    });
+    const virtualItems = rowVirtualizer.getVirtualItems();
+    const focusedRowIndex = focusedRowId ? rows.findIndex((row) => row.id === focusedRowId) : -1;
+    const renderedItems = useMemo(() => {
+        const items = virtualItems.map((item) => ({ index: item.index, start: item.start }));
+        if (focusedRowIndex >= 0 && !items.some((item) => item.index === focusedRowIndex)) {
+            items.push({ index: focusedRowIndex, start: focusedRowIndex * STORYBOARD_ROW_HEIGHT });
+            items.sort((a, b) => a.index - b.index);
+        }
+        return items;
+    }, [focusedRowIndex, virtualItems]);
     const composerHeightChangeRef = useRef(onComposerHeightChange);
     const reportedComposerHeightRef = useRef<number | null>(null);
     const composerHeight = node.metadata?.storyboardComposerHeight || STORYBOARD_COMPOSER_MIN_HEIGHT;
@@ -247,6 +288,7 @@ export function CanvasScriptNodeContent({
                 <span className="px-3">关联资产</span>
             </div>
             <div
+                ref={scrollRef}
                 data-canvas-wheel-scroll
                 data-canvas-wheel-intent
                 tabIndex={0}
@@ -254,46 +296,58 @@ export function CanvasScriptNodeContent({
                 aria-label="分镜镜头列表"
                 className="storyboard-scrollbar min-h-0 flex-1 overflow-y-scroll overflow-x-hidden outline-none focus-visible:ring-1 focus-visible:ring-inset"
                 style={{ "--tw-ring-color": theme.node.muted } as CSSProperties}
-                onScroll={(event) => {
-                    const next = event.currentTarget.scrollTop;
-                    setScrollTop(next);
-                    onScrollTopChange(next);
-                }}
+                onScroll={reportScroll}
                 onWheel={(event) => event.stopPropagation()}
             >
                 {rows.length ? (
-                    rows.map((row) => (
-                        <div key={row.id} className="canvas-script-compact-row relative grid border-b" style={{ height: STORYBOARD_ROW_HEIGHT, borderColor: theme.node.stroke, gridTemplateColumns: SCRIPT_GRID_TEMPLATE }}>
-                            <div className="flex flex-col items-center justify-center gap-0.5 border-r tabular-nums" style={{ color: theme.node.muted, borderColor: theme.node.stroke }}>
-                                <div className="flex items-center gap-0.5">
-                                    <span className="text-sm">{row.shotNumber}</span>
-                                    <Dropdown trigger={["click"]} menu={{ items: [{ key: "delete", label: "删除镜头", icon: <Trash2 className="size-3.5" />, danger: true, disabled: rows.length <= 1, onClick: () => onRemoveRow(row.id) }] }}>
-                                        <button
-                                            type="button"
-                                            className="grid size-5 place-items-center rounded outline-none opacity-45 transition hover:bg-black/5 hover:opacity-100 focus-visible:ring-2 dark:hover:bg-white/10"
-                                            aria-label={`镜头 ${row.shotNumber} 操作`}
-                                            onMouseDown={(event) => event.stopPropagation()}
-                                            onPointerDown={(event) => event.stopPropagation()}
-                                            onClick={(event) => event.stopPropagation()}
-                                        >
-                                            <MoreHorizontal className="size-3" />
-                                        </button>
-                                    </Dropdown>
+                    <div className="relative w-full" style={{ height: rowVirtualizer.getTotalSize() }}>
+                        {renderedItems.map(({ index, start }) => {
+                            const row = rows[index];
+                            if (!row) return null;
+                            return (
+                                <div
+                                    key={row.id}
+                                    className="canvas-script-compact-row absolute left-0 right-0 grid border-b"
+                                    style={{ top: start, height: STORYBOARD_ROW_HEIGHT, borderColor: theme.node.stroke, gridTemplateColumns: SCRIPT_GRID_TEMPLATE }}
+                                    onFocus={() => setFocusedRowId(row.id)}
+                                    onBlur={(event) => {
+                                        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                                            setFocusedRowId((current) => (current === row.id ? null : current));
+                                        }
+                                    }}
+                                >
+                                    <div className="flex flex-col items-center justify-center gap-0.5 border-r tabular-nums" style={{ color: theme.node.muted, borderColor: theme.node.stroke }}>
+                                        <div className="flex items-center gap-0.5">
+                                            <span className="text-sm">{row.shotNumber}</span>
+                                            <Dropdown trigger={["click"]} menu={{ items: [{ key: "delete", label: "删除镜头", icon: <Trash2 className="size-3.5" />, danger: true, disabled: rows.length <= 1, onClick: () => onRemoveRow(row.id) }] }}>
+                                                <button
+                                                    type="button"
+                                                    className="grid size-5 place-items-center rounded outline-none opacity-45 transition hover:bg-black/5 hover:opacity-100 focus-visible:ring-2 dark:hover:bg-white/10"
+                                                    aria-label={`镜头 ${row.shotNumber} 操作`}
+                                                    onMouseDown={(event) => event.stopPropagation()}
+                                                    onPointerDown={(event) => event.stopPropagation()}
+                                                    onClick={(event) => event.stopPropagation()}
+                                                >
+                                                    <MoreHorizontal className="size-3" />
+                                                </button>
+                                            </Dropdown>
+                                        </div>
+                                        {batchItemByRowId.get(row.id) ? (
+                                            <span className="max-w-14 truncate text-[var(--fs-micro)] leading-3" title={generationBatchItemLabel(batchItemByRowId.get(row.id)!)}>
+                                                {generationBatchItemLabel(batchItemByRowId.get(row.id)!)}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    <CompactDurationInput value={row.durationSeconds} borderColor={theme.node.stroke} onChange={(durationSeconds) => onUpdateRow(row.id, { durationSeconds })} />
+                                    <CompactInput value={row.videoMotionPrompt} placeholder="描述视频运动、镜头和动作" onChange={(value) => onUpdateRow(row.id, { videoMotionPrompt: value })} borderColor={theme.node.stroke} />
+                                    <CompactInput value={row.dialogue} placeholder="台词或旁白" onChange={(value) => onUpdateRow(row.id, { dialogue: value })} borderColor={theme.node.stroke} />
+                                    <div className="flex h-full min-w-0 items-center px-3">
+                                        <StoryboardAssetsCell bindings={row.assetBindings || []} nodes={nodes} onEdit={() => onEditAssets(row.id)} disabled={node.metadata?.locked} />
+                                    </div>
                                 </div>
-                                {batchItemByRowId.get(row.id) ? (
-                                    <span className="max-w-14 truncate text-[var(--fs-micro)] leading-3" title={generationBatchItemLabel(batchItemByRowId.get(row.id)!)}>
-                                        {generationBatchItemLabel(batchItemByRowId.get(row.id)!)}
-                                    </span>
-                                ) : null}
-                            </div>
-                            <CompactDurationInput value={row.durationSeconds} borderColor={theme.node.stroke} onChange={(durationSeconds) => onUpdateRow(row.id, { durationSeconds })} />
-                            <CompactInput value={row.videoMotionPrompt} placeholder="描述视频运动、镜头和动作" onChange={(value) => onUpdateRow(row.id, { videoMotionPrompt: value })} borderColor={theme.node.stroke} />
-                            <CompactInput value={row.dialogue} placeholder="台词或旁白" onChange={(value) => onUpdateRow(row.id, { dialogue: value })} borderColor={theme.node.stroke} />
-                            <div className="flex h-full min-w-0 items-center px-3">
-                                <StoryboardAssetsCell bindings={row.assetBindings || []} nodes={nodes} onEdit={() => onEditAssets(row.id)} disabled={node.metadata?.locked} />
-                            </div>
-                        </div>
-                    ))
+                            );
+                        })}
+                    </div>
                 ) : (
                     <button
                         type="button"
@@ -414,7 +468,9 @@ export function CanvasScriptNodeContent({
                 </div>
                 <RowHandle side="left" top={composerHeight / 2} tone="idle" theme={theme} title="连接文本节点作为项目设定" onPointerDown={(event) => onConnectStart(event, "context", "target")} />
             </div>
-            {rows.map((row, index) => {
+            {renderedItems.map(({ index }) => {
+                const row = rows[index];
+                if (!row) return null;
                 const top = STORYBOARD_HEADER_HEIGHT + index * STORYBOARD_ROW_HEIGHT + STORYBOARD_ROW_HEIGHT / 2 - scrollTop;
                 if (top < STORYBOARD_HEADER_HEIGHT + 4 || top > STORYBOARD_HEADER_HEIGHT + tableHeight - 4) return null;
                 return (

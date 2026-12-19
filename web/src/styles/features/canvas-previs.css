@@ -1,5 +1,105 @@
 /* 3D 预演台 / 世界引擎样式，由预演台按需加载。 */
 
+:root {
+    --previs-sequencer-surface: var(--color-neutral-900);
+    --previs-sequencer-surface-raised: var(--color-neutral-800);
+    --previs-sequencer-border: rgba(255, 255, 255, 0.11);
+    --previs-sequencer-muted: rgba(255, 255, 255, 0.48);
+    --previs-sequencer-grid: rgba(255, 255, 255, 0.055);
+    --previs-dock-surface: rgba(17, 19, 21, 0.92);
+    --previs-dock-fg: rgba(255, 255, 255, 0.62);
+    --previs-dock-fg-strong: rgba(255, 255, 255, 0.96);
+    --previs-dock-active-surface: rgba(255, 255, 255, 0.14);
+    --previs-control-hover: rgba(255, 255, 255, 0.09);
+    --previs-swatch-inset: rgba(0, 0, 0, 0.18);
+
+    /* 编辑器工作台：圆角浮卡舞台底色 + 常亮强调色（明暗两主题同值，避免 workspace-accent 黑白反转）*/
+    --previs-workspace-bg: #0b0d0f;
+    --previs-accent: #4f8cff;
+    --previs-accent-hover: #6ba0ff;
+    --previs-on-accent: #ffffff;
+    --previs-success: #34d399;
+    --previs-warning: #fbbf24;
+    --previs-danger: #f87171;
+    --previs-success-soft: rgba(52, 211, 153, 0.14);
+    --previs-warning-soft: rgba(251, 191, 36, 0.14);
+    --previs-danger-soft: rgba(248, 113, 113, 0.14);
+
+    /* Previs workbench / Sequencer */
+    --previs-sequencer-min-height: 180px;
+    --previs-sequencer-label-width: 208px;
+    --previs-sequencer-row-height: 30px;
+    --previs-sequencer-base-width: 860px;
+    --previs-sequencer-shot-select-width: 144px;
+    --previs-dock-button-size: var(--space-8);
+    --previs-dock-bottom: var(--space-2);
+    --previs-pose-button-height: var(--space-8);
+    --previs-color-swatch-size: var(--space-6);
+}
+
+.dark {
+    --previs-sequencer-surface: #111315;
+    --previs-sequencer-surface-raised: #191c1f;
+    --previs-sequencer-border: rgba(255, 255, 255, 0.11);
+    --previs-sequencer-muted: rgba(255, 255, 255, 0.48);
+    --previs-sequencer-grid: rgba(255, 255, 255, 0.055);
+    --previs-dock-surface: rgba(17, 19, 21, 0.92);
+    --previs-dock-fg: rgba(255, 255, 255, 0.62);
+    --previs-dock-fg-strong: rgba(255, 255, 255, 0.96);
+    --previs-dock-active-surface: rgba(255, 255, 255, 0.14);
+    --previs-control-hover: rgba(255, 255, 255, 0.09);
+    --previs-swatch-inset: rgba(0, 0, 0, 0.18);
+
+    /* 编辑器工作台：圆角浮卡舞台底色 + 常亮强调色（明暗两主题同值，避免 workspace-accent 黑白反转）*/
+    --previs-workspace-bg: #0b0d0f;
+    --previs-accent: #4f8cff;
+    --previs-accent-hover: #6ba0ff;
+    --previs-on-accent: #ffffff;
+    --previs-success: #34d399;
+    --previs-warning: #fbbf24;
+    --previs-danger: #f87171;
+    --previs-success-soft: rgba(52, 211, 153, 0.14);
+    --previs-warning-soft: rgba(251, 191, 36, 0.14);
+    --previs-danger-soft: rgba(248, 113, 113, 0.14);
+}
+
+/* 剪辑工作台：跟随明暗主题的表面（作用域覆盖 previs 常暗 token；canvas 导演工作台全局值不受影响）*/
+.editor-workbench {
+    --previs-sequencer-surface: #fbfcfe;
+    --previs-sequencer-surface-raised: #f1f4f7;
+    --previs-sequencer-border: rgba(15, 23, 42, 0.12);
+    --previs-sequencer-muted: rgba(15, 23, 42, 0.5);
+    --previs-sequencer-grid: rgba(15, 23, 42, 0.07);
+    --previs-dock-surface: rgba(255, 255, 255, 0.96);
+    --previs-dock-fg: rgba(15, 23, 42, 0.62);
+    --previs-dock-fg-strong: rgba(15, 23, 42, 0.94);
+    --previs-dock-active-surface: rgba(15, 23, 42, 0.12);
+    --previs-control-hover: rgba(15, 23, 42, 0.06);
+    --previs-swatch-inset: rgba(0, 0, 0, 0.12);
+    --previs-workspace-bg: #e9edf2;
+}
+.dark .editor-workbench {
+    --previs-sequencer-surface: #111315;
+    --previs-sequencer-surface-raised: #191c1f;
+    --previs-sequencer-border: rgba(255, 255, 255, 0.11);
+    --previs-sequencer-muted: rgba(255, 255, 255, 0.48);
+    --previs-sequencer-grid: rgba(255, 255, 255, 0.055);
+    --previs-dock-surface: rgba(17, 19, 21, 0.92);
+    --previs-dock-fg: rgba(255, 255, 255, 0.62);
+    --previs-dock-fg-strong: rgba(255, 255, 255, 0.96);
+    --previs-dock-active-surface: rgba(255, 255, 255, 0.14);
+    --previs-control-hover: rgba(255, 255, 255, 0.09);
+    --previs-swatch-inset: rgba(0, 0, 0, 0.18);
+    --previs-workspace-bg: #0b0d0f;
+}
+
+/* 全屏编辑：workbench 全屏时铺满视口（背景沿用工作区底色） */
+.editor-workbench:fullscreen {
+    width: 100vw;
+    height: 100vh;
+    background: var(--previs-workspace-bg);
+}
+
 /* 创作入口与空间导航在同一块画布上，避免视觉断层。 */
 
 .previs-sequencer {

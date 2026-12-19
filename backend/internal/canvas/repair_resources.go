@@ -73,6 +73,24 @@ func RepairCanvasResources(db *gorm.DB, apply bool) (CanvasResourceRepairReport,
 					delete(ids, resource.ID)
 				}
 			}
+			if len(ids) > 0 {
+				officialIDs, err := repo.PublishedOfficialResourceIDs(assets.SortedIDs(ids))
+				if err != nil {
+					return report, errors.New("读取官方资源状态失败；未把查询失败视为缺失")
+				}
+				for id := range officialIDs {
+					delete(ids, id)
+				}
+			}
+			if len(ids) > 0 {
+				retainedIDs, err := repo.RetainedCanvasOfficialResourceIDsFromPayload(string(raw), assets.SortedIDs(ids))
+				if err != nil {
+					return report, errors.New("读取历史官方资源状态失败；未把查询失败视为缺失")
+				}
+				for id := range retainedIDs {
+					delete(ids, id)
+				}
+			}
 			if len(ids) == 0 {
 				continue
 			}
@@ -87,6 +105,7 @@ func RepairCanvasResources(db *gorm.DB, apply bool) (CanvasResourceRepairReport,
 			if json.Unmarshal(raw, &payload) != nil || json.Unmarshal(payload["nodes"], &nodes) != nil {
 				issue.Reason = "节点数据无效，需人工核查"
 			} else {
+				removedPreview := false
 				for _, node := range nodes {
 					var metadata map[string]json.RawMessage
 					if json.Unmarshal(node["metadata"], &metadata) != nil || metadata["videoPreview"] == nil {
@@ -100,25 +119,30 @@ func RepairCanvasResources(db *gorm.DB, apply bool) (CanvasResourceRepairReport,
 						if _, missing := ids[ref.ResourceID]; missing {
 							delete(metadata, "videoPreview")
 							node["metadata"], _ = json.Marshal(metadata)
+							removedPreview = true
 							break
 						}
 					}
 				}
-				payload["nodes"], _ = json.Marshal(nodes)
-				repaired, marshalErr := json.Marshal(payload)
-				if marshalErr != nil {
-					return report, marshalErr
-				}
-				if err := svc.ValidateCanvasMediaAssets(project.UserID, repaired); err != nil {
+				if !removedPreview {
 					issue.Reason = "仍有主媒体缺失或素材绑定错误；未修改画布，请恢复有效历史或重新上传"
 				} else {
-					report.Repairable++
-					if apply {
-						if _, err := svc.RepairUserCanvasProject(project.UserID, repaired); err != nil {
-							issue.Reason = "修复保存失败（版本冲突或资源再次变化）；未覆盖，请重新扫描"
-						} else {
-							issue.Repaired = true
-							report.Repaired++
+					payload["nodes"], _ = json.Marshal(nodes)
+					repaired, marshalErr := json.Marshal(payload)
+					if marshalErr != nil {
+						return report, marshalErr
+					}
+					if err := svc.ValidateCanvasMediaAssets(project.UserID, repaired); err != nil {
+						issue.Reason = "仍有主媒体缺失或素材绑定错误；未修改画布，请恢复有效历史或重新上传"
+					} else {
+						report.Repairable++
+						if apply {
+							if _, err := svc.RepairUserCanvasProject(project.UserID, repaired); err != nil {
+								issue.Reason = "修复保存失败（版本冲突或资源再次变化）；未覆盖，请重新扫描"
+							} else {
+								issue.Repaired = true
+								report.Repaired++
+							}
 						}
 					}
 				}

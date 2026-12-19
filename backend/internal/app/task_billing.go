@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"yingce/backend/internal/model"
@@ -24,7 +25,7 @@ type taskBillingRepository interface {
 	RefundBillingOrder(orderID string, errorText string) error
 	MarkBillingUncertain(orderID string, errorText string) error
 	BillingOrder(orderID string) (*model.BillingOrder, error)
-	TaskHasSuccessfulBillableCall(taskID string) (bool, error)
+	BillingOrderHasSuccessfulBillableCall(orderID string) (bool, error)
 }
 
 var (
@@ -149,11 +150,11 @@ func (c *taskBillingCoordinator) BillingFailureRequiresReview(orderID string, ta
 	}
 	if order.BillingMode == "image_usage" {
 		var upstream providerHTTPError
-		if errors.As(err, &upstream) {
+		if errors.As(err, &upstream) && (upstream.StatusCode == 0 || upstream.StatusCode >= http.StatusInternalServerError) {
 			return true
 		}
 	}
-	hasSuccessfulCall, logErr := c.repo.TaskHasSuccessfulBillableCall(taskID)
+	hasSuccessfulCall, logErr := c.repo.BillingOrderHasSuccessfulBillableCall(orderID)
 	return logErr != nil || hasSuccessfulCall
 }
 

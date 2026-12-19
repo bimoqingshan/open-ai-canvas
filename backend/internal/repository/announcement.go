@@ -16,8 +16,8 @@ func (r *Repository) AdminAnnouncements(keyword string, status model.Announcemen
 	var total int64
 	query := r.db.Model(&model.Announcement{})
 	if value := strings.TrimSpace(keyword); value != "" {
-		pattern := "%" + strings.ToLower(value) + "%"
-		query = query.Where("lower(title) LIKE ? OR lower(content) LIKE ?", pattern, pattern)
+		pattern := likeContainsPattern(strings.ToLower(value))
+		query = query.Where("lower(title) LIKE ? ESCAPE '\\' OR lower(content) LIKE ? ESCAPE '\\'", pattern, pattern)
 	}
 	if status == model.AnnouncementStatusActive || status == model.AnnouncementStatusClosed {
 		query = query.Where("status = ?", status)
@@ -96,7 +96,7 @@ func (r *Repository) AdminBannerAnnouncements(keyword string, status string, lim
 	var total int64
 	query := r.db.Model(&model.BannerAnnouncement{})
 	if k := strings.TrimSpace(keyword); k != "" {
-		query = query.Where("title LIKE ?", "%"+k+"%")
+		query = query.Where("lower(title) LIKE ? ESCAPE '\\'", likeContainsPattern(strings.ToLower(k)))
 	}
 	if status == "active" || status == "disabled" {
 		query = query.Where("status = ?", status)

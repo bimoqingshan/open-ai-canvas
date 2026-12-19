@@ -24,7 +24,7 @@ func (r *Repository) CreateFeedback(fb *model.UserFeedback) error {
 
 func (r *Repository) ListFeedbacksByUser(userID string) ([]model.UserFeedback, error) {
 	var list []model.UserFeedback
-	err := r.db.Where("user_id = ?", userID).Order("created_at DESC").Find(&list).Error
+	err := r.db.Where("user_id = ?", userID).Order("created_at DESC").Limit(200).Find(&list).Error
 	return list, err
 }
 
@@ -52,8 +52,8 @@ func (r *Repository) ListAllFeedbacks(filter FeedbackFilter) ([]model.UserFeedba
 		query = query.Where("archived = ?", *filter.Archived)
 	}
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
-		like := "%" + kw + "%"
-		query = query.Where("title LIKE ? OR content LIKE ? OR user_name LIKE ? OR contact LIKE ?", like, like, like, like)
+		like := likeContainsPattern(strings.ToLower(kw))
+		query = query.Where("LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(content) LIKE ? ESCAPE '\\' OR LOWER(user_name) LIKE ? ESCAPE '\\' OR LOWER(contact) LIKE ? ESCAPE '\\'", like, like, like, like)
 	}
 
 	var total int64

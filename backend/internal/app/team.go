@@ -259,6 +259,11 @@ func (s *Service) ResolveTeamInvitation(userID, teamID, invitationID, decision s
 			if !eligible {
 				return Forbidden("账号或所属公司成员资格已失效")
 			}
+			if _, err = tx.TeamMembershipForUser(teamID, userID); err == nil {
+				return teamError(409, "team_already_member", "该用户已是团队成员")
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
 			member := model.TeamMembership{ID: newID(), TeamID: teamID, UserID: userID, Role: model.TeamMember, Status: model.TeamActive}
 			if err = tx.AddTeamMembership(&member); err != nil {
 				return err
@@ -299,6 +304,11 @@ func (s *Service) EndTeamMembership(userID, teamID, targetID string, self bool) 
 			return err
 		}
 		for _, membership := range append(groups, *target) {
+			if membership.TeamID != teamID {
+				if _, err := tx.LockTeam(membership.TeamID); err != nil {
+					return err
+				}
+			}
 			if err := tx.ReclaimDepartingTeamMember(membership.TeamID, membership.ID, userID); err != nil {
 				return err
 			}

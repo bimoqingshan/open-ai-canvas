@@ -35,7 +35,6 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     const [open, setOpen] = useState(false);
     const [creating, setCreating] = useState(false);
     const [querying, setQuerying] = useState(false);
-    const [clock, setClock] = useState(Date.now());
     const idempotencyKey = useRef("");
     const grantedOrderId = useRef("");
     const settlingRef = useRef<{ orderId: string; promise: Promise<void> } | null>(null);
@@ -122,10 +121,19 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
             return false;
         };
 
+        const clearTimer = () => {
+            if (timer !== undefined) {
+                window.clearTimeout(timer);
+                timer = undefined;
+            }
+        };
+
         const scheduleNext = () => {
+            clearTimer();
             if (shouldStopPolling()) return;
+            if (typeof document !== "undefined" && document.hidden) return;
             timer = window.setTimeout(() => {
-                if (shouldStopPolling()) return;
+                if (shouldStopPolling() || (typeof document !== "undefined" && document.hidden)) return;
                 void refresh(orderId, true).then((outcome) => {
                     if (outcome === "ok") consecutiveFailures = 0;
                     else if (outcome === "error") consecutiveFailures += 1;
@@ -134,29 +142,33 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
             }, POLL_INTERVAL_MS);
         };
 
+        const onVisibility = () => {
+            if (document.hidden) {
+                clearTimer();
+                return;
+            }
+            if (shouldStopPolling()) return;
+            void refresh(orderId, true).then((outcome) => {
+                if (outcome === "ok") consecutiveFailures = 0;
+                else if (outcome === "error") consecutiveFailures += 1;
+                scheduleNext();
+            });
+        };
+
         const onAbort = () => {
             active = false;
-            if (timer !== undefined) {
-                window.clearTimeout(timer);
-                timer = undefined;
-            }
+            clearTimer();
         };
         signal?.addEventListener("abort", onAbort, { once: true });
+        document.addEventListener("visibilitychange", onVisibility);
         scheduleNext();
         return () => {
             active = false;
             signal?.removeEventListener("abort", onAbort);
-            if (timer !== undefined) window.clearTimeout(timer);
+            document.removeEventListener("visibilitychange", onVisibility);
+            clearTimer();
         };
     }, [open, order?.id, order?.status, order?.expiresAt]);
-
-    const orderActive = Boolean(open && order && ["created", "pending", "closing"].includes(order.status));
-    useEffect(() => {
-        if (!orderActive) return;
-        setClock(Date.now());
-        const interval = window.setInterval(() => setClock(Date.now()), 1_000);
-        return () => window.clearInterval(interval);
-    }, [orderActive]);
 
     /** 切换商品或支付方式后必须换新的幂等键，否则后端会拒绝“同键不同单”。 */
     const resetIdempotency = () => {
@@ -387,7 +399,7 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
                             {t("account.payment.continuePayment")}
                         </Button>
                     ) : null}
-                    <PaymentStatus order={order} now={clock} />
+                    <PaymentStatus order={order} open={open} />
                 </div>
             ) : null}
         </AppModal>
@@ -396,13 +408,49 @@ export function usePaymentOrderFlow({ onGranted }: { onGranted: (order: PaymentO
     return { order, creating, start, showOrder, resetIdempotency, dialog };
 }
 
-function PaymentStatus({ order, now }: { order: PaymentOrder; now: number }) {
+function PaymentStatus({ order, open }: { order: PaymentOrder; open: boolean }) {
     const { t } = useTranslation();
+    const [now, setNow] = useState(() => Date.now());
+    const expiresMs = Date.parse(order.expiresAt);
+    const shouldTick = open && order.status === "pending" && Number.isFinite(expiresMs);
+
+    useEffect(() => {
+        if (!shouldTick) return;
+        let interval: number | undefined;
+        const stop = () => {
+            if (interval !== undefined) {
+                window.clearInterval(interval);
+                interval = undefined;
+            }
+        };
+        const start = () => {
+            stop();
+            const current = Date.now();
+            setNow(current);
+            if (current >= expiresMs || (typeof document !== "undefined" && document.hidden)) return;
+            interval = window.setInterval(() => {
+                if (typeof document !== "undefined" && document.hidden) return;
+                const tick = Date.now();
+                setNow(tick);
+                if (tick >= expiresMs) stop();
+            }, 1_000);
+        };
+        start();
+        const onVisibility = () => {
+            if (document.hidden) stop();
+            else start();
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            stop();
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
+    }, [expiresMs, shouldTick]);
+
     if (order.status === "credited") return <div className="workspace-wallet-payment-status is-success">{grantedText(order)}</div>;
     if (order.status === "closed") return <div className="workspace-wallet-payment-status">{notGrantedText(order)}</div>;
     if (order.status === "create_failed") return <div className="workspace-wallet-payment-status is-error">{t("account.payment.createCheckoutFailed")}</div>;
     if (order.status === "closing" || order.status === "created") return <div className="workspace-wallet-payment-status">{t(`account.payment.status.${order.status}`)}</div>;
-    const expiresMs = Date.parse(order.expiresAt);
     if (!Number.isFinite(expiresMs)) return null;
     const remaining = Math.max(0, Math.floor((expiresMs - now) / 1000));
     const hours = Math.floor(remaining / 3600);

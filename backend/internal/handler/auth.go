@@ -557,8 +557,11 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	billingOrderID := ""
 	imageUsageBilling := false
 	query := c.Request.URL.Query()
-	for _, key := range []string{"key", "api_key", "access_token", "token"} {
-		query.Del(key)
+	for key := range query {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "key", "api_key", "access_token", "token":
+			query.Del(key)
+		}
 	}
 	target := service.ChannelAPIURLForProtocol(channel.BaseURL, path, protocol)
 	if encodedQuery := query.Encode(); encodedQuery != "" {
@@ -673,8 +676,11 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	binaryStreamed := !streamed && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices &&
 		(strings.HasPrefix(mediaType, "video/") || (strings.HasPrefix(mediaType, "image/") && (!imageUsageBilling || billingOrderID == "" || capability != "image")) || mediaType == "application/octet-stream" || (strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
 	if binaryStreamed && resp.ContentLength > responseLimit {
+		status = model.ApiCallStatusFailed
+		errorText = fmt.Sprintf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB)
 		markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
-		fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
+		logAttempt(nil)
+		fail(c, http.StatusBadGateway, errors.New(errorText))
 		return
 	}
 	var responseBody []byte
@@ -696,8 +702,11 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	}
 	if readErr != nil {
 		if errors.Is(readErr, errRelayPayloadTooLarge) {
+			status = model.ApiCallStatusFailed
+			errorText = fmt.Sprintf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB)
 			markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
-			fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
+			logAttempt(nil)
+			fail(c, http.StatusBadGateway, errors.New(errorText))
 			return
 		}
 		status = model.ApiCallStatusFailed

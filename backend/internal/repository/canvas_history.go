@@ -54,7 +54,7 @@ func (r *Repository) CanvasSnapshot(userID, canvasID, id string) (*model.CanvasS
 type SaveCanvasSnapshotOptions struct {
 	SkipCanonicalize bool
 	KnownBefore      *model.CanvasProject
-	BuildSnapshot    func(before *model.CanvasProject) (*model.CanvasSnapshot, []string, error)
+	BuildSnapshot    func(txRepo *Repository, before *model.CanvasProject) (*model.CanvasSnapshot, []string, error)
 }
 
 // The successful CAS takes the canvas row lock before inspecting the history.
@@ -119,7 +119,7 @@ func (r *Repository) SaveCanvasWithSnapshotWithOptions(project *model.CanvasProj
 				return err
 			}
 			if err != nil || (last.Revision != before.Revision && (force || !last.CreatedAt.After(cutoff))) {
-				built, builtResourceIDs, buildErr := opts.BuildSnapshot(before)
+				built, builtResourceIDs, buildErr := opts.BuildSnapshot(repo, before)
 				if buildErr != nil {
 					return buildErr
 				}

@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -121,15 +122,19 @@ func orderedCanvasObjects(value any) []map[string]any {
 	return values
 }
 
-func unmarshalCanvasObjects(raw json.RawMessage) []map[string]any {
-	if len(raw) == 0 {
-		return nil
+func unmarshalCanvasObjects(raw json.RawMessage) ([]map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return []map[string]any{}, nil
 	}
 	var values []map[string]any
-	if json.Unmarshal(raw, &values) != nil {
-		return nil
+	if err := json.Unmarshal(trimmed, &values); err != nil {
+		return nil, err
 	}
-	return values
+	if values == nil {
+		return []map[string]any{}, nil
+	}
+	return values, nil
 }
 
 func indexCanvasObjects(items []map[string]any) map[string]map[string]any {
@@ -190,7 +195,7 @@ func diffCanvasObject(before, after map[string]any, prefix string) (map[string]j
 		if oldExists && newExists {
 			oldObject, oldOK := oldValue.(map[string]any)
 			newObject, newOK := newValue.(map[string]any)
-			if oldOK && newOK {
+			if oldOK && newOK && !hasDotKey(oldObject) && !hasDotKey(newObject) {
 				nested, nestedBefore := diffCanvasObject(oldObject, newObject, path)
 				for k, v := range nested {
 					patch[k] = v
@@ -218,6 +223,19 @@ func diffCanvasObject(before, after map[string]any, prefix string) (map[string]j
 	return patch, previous
 }
 
+func hasDotKey(m map[string]any) bool {
+	for k := range m {
+		if strings.Contains(k, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func isProtectedNodeIDPath(path string) bool {
+	return path == "id" || strings.HasPrefix(path, "id.")
+}
+
 func validCanvasPathParts(path string) ([]string, bool) {
 	parts := strings.Split(path, ".")
 	if len(parts) == 0 {
@@ -238,15 +256,21 @@ func setCanvasPath(target map[string]any, path string, raw json.RawMessage) erro
 	}
 	current := target
 	for _, part := range parts[:len(parts)-1] {
-		next, ok := current[part].(map[string]any)
-		if !ok {
-			next = map[string]any{}
+		rawNext, exists := current[part]
+		if !exists || rawNext == nil {
+			next := map[string]any{}
 			current[part] = next
+			current = next
+			continue
+		}
+		next, ok := rawNext.(map[string]any)
+		if !ok {
+			return fmt.Errorf("节点字段路径 %q 冲突：中间字段不是对象", path)
 		}
 		current = next
 	}
 	key := parts[len(parts)-1]
-	if string(raw) == "null" {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		delete(current, key)
 		return nil
 	}
@@ -380,7 +404,7 @@ func canvasExpectedValueMatches(actual any, exists bool, expected json.RawMessag
 	if len(expected) == 0 {
 		return true
 	}
-	if string(expected) == "null" {
+	if bytes.Equal(bytes.TrimSpace(expected), []byte("null")) {
 		return !exists || actual == nil
 	}
 	if !exists {
@@ -417,8 +441,35 @@ func withoutCanvasBookkeeping(object map[string]any) map[string]any {
 }
 
 func applyCanvasOperations(payload map[string]json.RawMessage, operations []CanvasOperation) error {
-	nodes := unmarshalCanvasObjects(payload["nodes"])
-	connections := unmarshalCanvasObjects(payload["connections"])
+	_, _, err := applyCanvasOperationsWithCounts(payload, operations)
+	return err
+}
+
+func applyCanvasOperationsWithCounts(payload map[string]json.RawMessage, operations []CanvasOperation) (nodesBefore int, nodesAfter int, err error) {
+	nodes, err := unmarshalCanvasObjects(payload["nodes"])
+	if err != nil {
+		return 0, 0, fmt.Errorf("画布节点列表格式无效：%w", err)
+	}
+	connections, err := unmarshalCanvasObjects(payload["connections"])
+	if err != nil {
+		return 0, 0, fmt.Errorf("画布连接列表格式无效：%w", err)
+	}
+	nodesBefore = len(nodes)
+	if err := applyCanvasOperationsOnObjects(payload, &nodes, &connections, operations); err != nil {
+		return 0, 0, err
+	}
+	payload["nodes"], _ = marshalJSONNoEscape(nodes)
+	payload["connections"], _ = marshalJSONNoEscape(connections)
+	return nodesBefore, len(nodes), nil
+}
+
+func applyCanvasOperationsOnObjects(payload map[string]json.RawMessage, nodesPtr *[]map[string]any, connectionsPtr *[]map[string]any, operations []CanvasOperation) error {
+	nodes := *nodesPtr
+	connections := *connectionsPtr
+	defer func() {
+		*nodesPtr = nodes
+		*connectionsPtr = connections
+	}()
 	nodePos := indexCanvasObjectPositions(nodes)
 	connPos := indexCanvasObjectPositions(connections)
 	lookupNode := func(id string) int {
@@ -469,7 +520,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			}
 			mergeTaskTimestamp := hasTaskIdentityFence(nodes[index], op.Before) && taskTimestampPatchIsMergeable(op.Patch, op.Before)
 			for path, expected := range op.Before {
-				if path == "id" {
+				if isProtectedNodeIDPath(path) {
 					return fmt.Errorf("节点 ID 不可修改")
 				}
 				// updatedAt 只是写入簿记，服务端（Agent/生成回写）会随时刷新它；
@@ -493,7 +544,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			}
 			keys := make([]string, 0, len(op.Patch))
 			for key := range op.Patch {
-				if key == "id" {
+				if isProtectedNodeIDPath(key) {
 					return fmt.Errorf("节点 ID 不可修改")
 				}
 				if !canvasPatchPathCoveredByBefore(op.Before, key) {
@@ -623,7 +674,7 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			if !canvasExpectedValueMatches(current, exists, beforeValue) && !canvasExpectedValueMatches(current, exists, value) {
 				return canvasOperationConflict("画布字段 %q 已被其他写入修改", op.Field)
 			}
-			if string(value) == "null" {
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 				delete(payload, op.Field)
 			} else {
 				payload[op.Field] = append(json.RawMessage(nil), value...)
@@ -632,9 +683,21 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			return fmt.Errorf("不支持的画布操作")
 		}
 	}
-	payload["nodes"], _ = json.Marshal(nodes)
-	payload["connections"], _ = json.Marshal(connections)
 	return nil
+}
+
+func marshalJSONNoEscape(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+	if len(out) > 0 && out[len(out)-1] == '\n' {
+		out = out[:len(out)-1]
+	}
+	return out, nil
 }
 
 func rawJSON(raw json.RawMessage) any {
@@ -649,7 +712,7 @@ func rawJSON(raw json.RawMessage) any {
 }
 
 func jsonRawValue(value any) json.RawMessage {
-	raw, _ := json.Marshal(value)
+	raw, _ := marshalJSONNoEscape(value)
 	return raw
 }
 

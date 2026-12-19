@@ -129,15 +129,36 @@ export default function DatabaseBackupSettingsPage() {
     useEffect(() => {
         if (!hasActive) return;
         let stopped = false;
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            await refreshHistory();
-            if (!stopped) timer = setTimeout(() => void poll(), 5000);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const clearTimer = () => {
+            if (timer !== undefined) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
         };
-        timer = setTimeout(() => void poll(), 3000);
+        const poll = async () => {
+            if (stopped || (typeof document !== "undefined" && document.hidden)) return;
+            await refreshHistory();
+            if (!stopped && !(typeof document !== "undefined" && document.hidden)) {
+                timer = setTimeout(() => void poll(), 5000);
+            }
+        };
+        const onVisibility = () => {
+            if (document.hidden) {
+                clearTimer();
+                return;
+            }
+            clearTimer();
+            void poll();
+        };
+        if (typeof document === "undefined" || !document.hidden) {
+            timer = setTimeout(() => void poll(), 3000);
+        }
+        document.addEventListener("visibilitychange", onVisibility);
         return () => {
             stopped = true;
-            clearTimeout(timer);
+            clearTimer();
+            document.removeEventListener("visibilitychange", onVisibility);
             listController.current?.abort();
         };
     }, [hasActive, refreshHistory, refreshVersion]);
@@ -241,10 +262,11 @@ export default function DatabaseBackupSettingsPage() {
             if (!mounted.current) return;
             if (!blob.size) throw new Error("恢复密钥文件为空，请重新下载");
             saveAs(blob, "yingce-database-backup-recovery-key.txt");
+            readController.current?.abort();
             const controller = new AbortController();
             readController.current = controller;
             const current = await getDatabaseBackupSettings(controller.signal);
-            if (mounted.current) {
+            if (!controller.signal.aborted && mounted.current) {
                 setData((saved) => (saved ? { ...saved, key: current.key } : saved));
                 message.success("已发起密钥下载，请确认文件已保存");
             }

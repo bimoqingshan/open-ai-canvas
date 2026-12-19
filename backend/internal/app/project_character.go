@@ -380,6 +380,28 @@ func (s *Service) ReplaceProjectCharacterRepresentations(userID string, projectI
 	if len(req.Representations) == 0 || len(req.Representations) > 24 {
 		return ProjectCharacterDetail{}, BadAuthRequest("角色形象数量必须在 1 到 24 之间")
 	}
+	resourceIDs := make([]string, 0, len(req.Representations))
+	seenResourceIDs := make(map[string]struct{}, len(req.Representations))
+	for _, input := range req.Representations {
+		rid := strings.TrimSpace(input.ResourceID)
+		if rid == "" {
+			continue
+		}
+		if _, ok := seenResourceIDs[rid]; !ok {
+			seenResourceIDs[rid] = struct{}{}
+			resourceIDs = append(resourceIDs, rid)
+		}
+	}
+	resourcesByID := make(map[string]model.Resource, len(resourceIDs))
+	if len(resourceIDs) > 0 {
+		loaded, loadErr := s.repo.ResourcesForUserIDs(userID, resourceIDs)
+		if loadErr != nil {
+			return ProjectCharacterDetail{}, loadErr
+		}
+		for _, res := range loaded {
+			resourcesByID[res.ID] = res
+		}
+	}
 	roles := make(map[string]struct{}, len(req.Representations))
 	representations := make([]model.AssetRepresentation, 0, len(req.Representations))
 	operationID := newID()
@@ -393,8 +415,8 @@ func (s *Service) ReplaceProjectCharacterRepresentations(userID string, projectI
 		}
 		roles[role] = struct{}{}
 		resourceID := strings.TrimSpace(input.ResourceID)
-		resource, resourceErr := s.repo.ResourceForUser(userID, resourceID)
-		if resourceErr != nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
+		resource, ok := resourcesByID[resourceID]
+		if !ok || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
 			return ProjectCharacterDetail{}, BadAuthRequest("角色形象资源不可用")
 		}
 		metadata, marshalErr := json.Marshal(input.Metadata)
@@ -800,6 +822,28 @@ func (s *Service) characterRepresentationsForInputs(userID string, inputs []Char
 	if len(inputs) == 0 || len(inputs) > 24 {
 		return nil, BadAuthRequest("角色形象数量必须在 1 到 24 之间")
 	}
+	resourceIDs := make([]string, 0, len(inputs))
+	seenResourceIDs := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		rid := strings.TrimSpace(input.ResourceID)
+		if rid == "" {
+			continue
+		}
+		if _, ok := seenResourceIDs[rid]; !ok {
+			seenResourceIDs[rid] = struct{}{}
+			resourceIDs = append(resourceIDs, rid)
+		}
+	}
+	resourcesByID := make(map[string]model.Resource, len(resourceIDs))
+	if len(resourceIDs) > 0 {
+		loaded, loadErr := s.repo.ResourcesForUserIDs(userID, resourceIDs)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		for _, res := range loaded {
+			resourcesByID[res.ID] = res
+		}
+	}
 	roles := make(map[string]struct{}, len(inputs))
 	result := make([]model.AssetRepresentation, 0, len(inputs))
 	for _, input := range inputs {
@@ -812,8 +856,8 @@ func (s *Service) characterRepresentationsForInputs(userID string, inputs []Char
 		}
 		roles[role] = struct{}{}
 		resourceID := strings.TrimSpace(input.ResourceID)
-		resource, err := s.repo.ResourceForUser(userID, resourceID)
-		if err != nil || resource == nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
+		resource, ok := resourcesByID[resourceID]
+		if !ok || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
 			return nil, BadAuthRequest("角色形象资源不可用")
 		}
 		metadata, marshalErr := json.Marshal(input.Metadata)

@@ -121,8 +121,8 @@ func (r *Repository) ListTools(userID string, req tools.ToolListRequest) ([]tool
 		base = base.Where("tools.tag = ?", req.Tag)
 	}
 	if req.Search != "" {
-		keyword := "%" + strings.ToLower(req.Search) + "%"
-		base = base.Where("(LOWER(tools.label) LIKE ? OR LOWER(tools.label_en) LIKE ? OR LOWER(tools.desc) LIKE ?)", keyword, keyword, keyword)
+		keyword := likeContainsPattern(strings.ToLower(req.Search))
+		base = base.Where("(LOWER(tools.label) LIKE ? ESCAPE '\\' OR LOWER(tools.label_en) LIKE ? ESCAPE '\\' OR LOWER(tools.desc) LIKE ? ESCAPE '\\')", keyword, keyword, keyword)
 	}
 
 	var total int64

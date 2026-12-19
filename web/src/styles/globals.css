@@ -184,8 +184,6 @@
 
     /* 画布卡片封面区 - 浅灰衬托内容 */
     --canvas-cover-surface: #f5f5f7;
-    --canvas-icon-surface: #ffffff;
-    --canvas-icon-shadow: 0 1px 2px rgba(20, 20, 32, 0.08), 0 4px 12px rgba(20, 20, 32, 0.08);
 
     /* 画布文件夹：由现有画布语义色派生，封面样式不脱离主题合同。 */
     --canvas-folder-surface: color-mix(in srgb, var(--background) 76%, transparent);
@@ -235,7 +233,6 @@
 
     /* --- 6. Elevation（z-index 14 档，按视觉层划分，见 ADR-001）--- */
     --z-canvas: 0; /* L0 画布底 */
-    --z-canvas-overlay: 5; /* L1 画布覆盖（网格、连线）*/
     --z-node: 10; /* L2 节点层（未选中）*/
     --z-node-active: 20; /* L3 激活节点（选中/拖拽）*/
     --z-node-overlay: 25; /* 节点输入卡片与工具条，低于画布固定工具区 */
@@ -245,7 +242,6 @@
     --z-panel-floating: 80; /* L7 浮动面板（助手/agent/活动任务）*/
     --z-modal: 100; /* L8 对话框 */
     --z-modal-overlay: 110; /* L9 遮罩 */
-    --z-canvas-overlay-active: 150; /* 画布浮层：最后交互的面板 */
     --z-popover: 200; /* L10 弹出层 */
     --z-toast: 500; /* L11 通知 */
     --z-dialog-popover: 1100; /* AntD Modal（1000）之上的设置浮层 */
@@ -260,13 +256,6 @@
     --z-drawer: 300;
     --z-dialog: 400;
     --z-notice: var(--z-toast);
-
-    /* --- 6b. Canvas 浮层定位 inset（画布安全区，对应审计 D2/P0-2）--- */
-    --canvas-inset-x: 16px; /* 浮层水平安全区（dock inset、顶栏 px）*/
-    --canvas-inset-y: 16px; /* 浮层垂直安全区（dock 底部）*/
-    --canvas-topbar-h: 64px; /* 顶部栏高度 */
-    --canvas-topbar-offset: calc(var(--canvas-topbar-h) + 8px); /* 顶栏下方浮层顶部偏移 */
-    --canvas-dock-popover-offset: 50px; /* dock 弹出面板底部偏移 */
 
     /* --- 7. 动效（对应 #99 动效 token）--- */
     /* duration */
@@ -357,9 +346,6 @@
 
 /* infinite 装饰动画在 reduced-motion / no-motion 下降级（对应 #99 三级降级）*/
 @media (prefers-reduced-motion: reduce) {
-    .canvas-connection-comet,
-    .canvas-connection-draft,
-    .canvas-task-progress-shimmer,
     .ai-title-aurora,
     .banner-background-effect-shimmer::before,
     .banner-background-effect-aurora::before,
@@ -371,9 +357,6 @@
         animation-iteration-count: 1;
     }
 }
-.no-motion .canvas-connection-comet,
-.no-motion .canvas-connection-draft,
-.no-motion .canvas-task-progress-shimmer,
 .no-motion .ai-title-aurora,
 .no-motion .banner-background-effect-shimmer::before,
 .no-motion .banner-background-effect-aurora::before,
@@ -735,30 +718,6 @@
     --cn-spatial-elevated: var(--color-neutral-0);
     --cn-spatial-toolbar-border: var(--color-neutral-200);
 
-    --previs-sequencer-surface: var(--color-neutral-900);
-    --previs-sequencer-surface-raised: var(--color-neutral-800);
-    --previs-sequencer-border: rgba(255, 255, 255, 0.11);
-    --previs-sequencer-muted: rgba(255, 255, 255, 0.48);
-    --previs-sequencer-grid: rgba(255, 255, 255, 0.055);
-    --previs-dock-surface: rgba(17, 19, 21, 0.92);
-    --previs-dock-fg: rgba(255, 255, 255, 0.62);
-    --previs-dock-fg-strong: rgba(255, 255, 255, 0.96);
-    --previs-dock-active-surface: rgba(255, 255, 255, 0.14);
-    --previs-control-hover: rgba(255, 255, 255, 0.09);
-    --previs-swatch-inset: rgba(0, 0, 0, 0.18);
-
-    /* 编辑器工作台：圆角浮卡舞台底色 + 常亮强调色（明暗两主题同值，避免 workspace-accent 黑白反转）*/
-    --previs-workspace-bg: #0b0d0f;
-    --previs-accent: #4f8cff;
-    --previs-accent-hover: #6ba0ff;
-    --previs-on-accent: #ffffff;
-    --previs-success: #34d399;
-    --previs-warning: #fbbf24;
-    --previs-danger: #f87171;
-    --previs-success-soft: rgba(52, 211, 153, 0.14);
-    --previs-warning-soft: rgba(251, 191, 36, 0.14);
-    --previs-danger-soft: rgba(248, 113, 113, 0.14);
-
     /* 节点类型色（引用 Primitive 节点色板，对应 #97 决策1 色带方案）*/
     --cn-type-image: var(--palette-node-image);
     --cn-type-video: var(--palette-node-video);
@@ -922,67 +881,6 @@
     --cn-spatial-glow-strong: rgba(125, 162, 255, 0.25);
     --cn-spatial-elevated: var(--color-neutral-900);
     --cn-spatial-toolbar-border: rgba(255, 255, 255, 0.1);
-
-    --previs-sequencer-surface: #111315;
-    --previs-sequencer-surface-raised: #191c1f;
-    --previs-sequencer-border: rgba(255, 255, 255, 0.11);
-    --previs-sequencer-muted: rgba(255, 255, 255, 0.48);
-    --previs-sequencer-grid: rgba(255, 255, 255, 0.055);
-    --previs-dock-surface: rgba(17, 19, 21, 0.92);
-    --previs-dock-fg: rgba(255, 255, 255, 0.62);
-    --previs-dock-fg-strong: rgba(255, 255, 255, 0.96);
-    --previs-dock-active-surface: rgba(255, 255, 255, 0.14);
-    --previs-control-hover: rgba(255, 255, 255, 0.09);
-    --previs-swatch-inset: rgba(0, 0, 0, 0.18);
-
-    /* 编辑器工作台：圆角浮卡舞台底色 + 常亮强调色（明暗两主题同值，避免 workspace-accent 黑白反转）*/
-    --previs-workspace-bg: #0b0d0f;
-    --previs-accent: #4f8cff;
-    --previs-accent-hover: #6ba0ff;
-    --previs-on-accent: #ffffff;
-    --previs-success: #34d399;
-    --previs-warning: #fbbf24;
-    --previs-danger: #f87171;
-    --previs-success-soft: rgba(52, 211, 153, 0.14);
-    --previs-warning-soft: rgba(251, 191, 36, 0.14);
-    --previs-danger-soft: rgba(248, 113, 113, 0.14);
-}
-
-/* 剪辑工作台：跟随明暗主题的表面（作用域覆盖 previs 常暗 token；canvas 导演工作台全局值不受影响）*/
-.editor-workbench {
-    --previs-sequencer-surface: #fbfcfe;
-    --previs-sequencer-surface-raised: #f1f4f7;
-    --previs-sequencer-border: rgba(15, 23, 42, 0.12);
-    --previs-sequencer-muted: rgba(15, 23, 42, 0.5);
-    --previs-sequencer-grid: rgba(15, 23, 42, 0.07);
-    --previs-dock-surface: rgba(255, 255, 255, 0.96);
-    --previs-dock-fg: rgba(15, 23, 42, 0.62);
-    --previs-dock-fg-strong: rgba(15, 23, 42, 0.94);
-    --previs-dock-active-surface: rgba(15, 23, 42, 0.12);
-    --previs-control-hover: rgba(15, 23, 42, 0.06);
-    --previs-swatch-inset: rgba(0, 0, 0, 0.12);
-    --previs-workspace-bg: #e9edf2;
-}
-.dark .editor-workbench {
-    --previs-sequencer-surface: #111315;
-    --previs-sequencer-surface-raised: #191c1f;
-    --previs-sequencer-border: rgba(255, 255, 255, 0.11);
-    --previs-sequencer-muted: rgba(255, 255, 255, 0.48);
-    --previs-sequencer-grid: rgba(255, 255, 255, 0.055);
-    --previs-dock-surface: rgba(17, 19, 21, 0.92);
-    --previs-dock-fg: rgba(255, 255, 255, 0.62);
-    --previs-dock-fg-strong: rgba(255, 255, 255, 0.96);
-    --previs-dock-active-surface: rgba(255, 255, 255, 0.14);
-    --previs-control-hover: rgba(255, 255, 255, 0.09);
-    --previs-swatch-inset: rgba(0, 0, 0, 0.18);
-    --previs-workspace-bg: #0b0d0f;
-}
-
-/* 全屏编辑：workbench 全屏时铺满视口（背景沿用工作区底色） */
-.editor-workbench:fullscreen {
-    width: 100vw;
-    height: 100vh;
-    background: var(--previs-workspace-bg);
 }
 
 .dark {
@@ -1022,8 +920,6 @@
     --card-elevation-hover: none;
 
     --canvas-cover-surface: #17171a;
-    --canvas-icon-surface: #0d0d0d;
-    --canvas-icon-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), 0 4px 12px rgba(0, 0, 0, 0.3);
 
     --canvas-folder-surface: color-mix(in srgb, var(--workspace-surface-strong) 78%, transparent);
     --canvas-folder-surface-strong: color-mix(in srgb, var(--workspace-surface-strong) 92%, transparent);
@@ -1104,10 +1000,6 @@
     --page-topbar-px: var(--space-4);
     --page-topbar-surface: var(--bg-secondary);
     --page-topbar-border: var(--workspace-border);
-    --canvas-topbar-surface: var(--workspace-glass-surface);
-    /* Canvas 创建菜单：固定行高保证图标、徽标和单行标签互不挤占 */
-    --canvas-create-node-height: calc(var(--space-16) + var(--space-3));
-    --canvas-create-resource-height: var(--space-8);
 
     /* Node 组件：节点首先是内容容器，常态不使用卡片投影或发光。 */
     --node-radius: var(--r-lg); /* 12px */
@@ -1119,27 +1011,6 @@
     --node-z-content: 30; /* 节点遮罩层（stacking context 内，见 ADR-001）*/
     --node-z-overlay: 40; /* 节点角标/按钮层 */
     --node-z-handle: 50; /* 节点 resize handle 层 */
-    --canvas-node-media-label-bg: color-mix(in srgb, var(--color-neutral-950) 68%, transparent);
-    --canvas-node-media-label-ink: var(--color-neutral-0);
-
-    /* 节点上下文生成器：一层浮动表面，内部仅靠明度和间距组织信息。 */
-    --canvas-composer-radius: var(--r-2xl);
-    --canvas-composer-surface: var(--workspace-surface-strong);
-    --canvas-composer-control-surface: color-mix(in srgb, var(--foreground) 5%, transparent);
-    --canvas-composer-control-hover: color-mix(in srgb, var(--foreground) 8%, transparent);
-    --canvas-composer-shadow: var(--elevation-card);
-    --canvas-mention-menu-max-height: 320px;
-    --canvas-mention-search-height: 38px;
-    --canvas-mention-item-height: 38px;
-    --canvas-mention-chip-height: 22px;
-    --canvas-mention-chip-preview-size: 18px;
-    --canvas-mention-hover-preview-size: 160px;
-    --canvas-mention-gallery-card-min: 80px;
-    --canvas-mention-gallery-detail-width: 232px;
-    --canvas-mention-chip-gap: 0.12em;
-    --canvas-mention-chip-padding-inline: 0.16em;
-    --canvas-mention-chip-offset-y: 0.14em;
-    --canvas-reference-chip-size: var(--space-16);
 
     /* Modal 组件（对话框，对应 #98 面板层级）*/
     --modal-radius: var(--r-lg);
@@ -1165,20 +1036,6 @@
     --panel-radius-wide-tight: var(--r-wide-tight);
     --loader-z: var(--z-loader);
 
-    /* Previs workbench / Sequencer */
-    --previs-sequencer-min-height: 180px;
-    --previs-sequencer-label-width: 208px;
-    --previs-sequencer-row-height: 30px;
-    --previs-sequencer-base-width: 860px;
-    --previs-sequencer-shot-select-width: 144px;
-    --previs-dock-button-size: var(--space-8);
-    --previs-dock-bottom: var(--space-2);
-    --previs-pose-button-height: var(--space-8);
-    --previs-color-swatch-size: var(--space-6);
-
-    /* Canvas 布局（画布页浮层定位，对应审计 P0-8.1/P1-2.1）*/
-    --canvas-sidebar-width: 232px; /* 项目侧栏宽度（短剧模式）*/
-    --canvas-panel-width: min(332px, calc(100vw - 24px)); /* 浮动面板默认宽度（活动任务等）*/
     --video-segment-preview-max-height: min(46vh, 480px);
 
     /* Prompt 面板（对应 #98 决策2 渐进式三区）*/
@@ -1815,14 +1672,6 @@
         --workspace-nav-active-hover-bg: rgba(255, 255, 255, 0.13);
     }
 
-    /* 画布编辑器保持独立的全屏工作区，但沿用用户端的安全区和控件密度。 */
-    .app-user-workspace.app-spatial-workspace {
-        --canvas-topbar-h: 56px;
-        --canvas-inset-x: 12px;
-        --canvas-inset-y: 12px;
-        --canvas-dock-popover-offset: 46px;
-    }
-
     /* 画布编辑器和管理后台不继承用户端的圆角卡片外壳。 */
     .app-user-workspace .app-workspace-sidebar {
         background: var(--workspace-sidebar);
@@ -2008,31 +1857,6 @@
     }
 
     .canvas-topbar-action:hover:not(:disabled) .app-workspace-credit-gift {
-    }
-
-    @media (max-width: 767px) {
-        .app-user-workspace.app-spatial-workspace {
-            --canvas-topbar-h: 56px;
-            --canvas-inset-x: 12px;
-            --canvas-inset-y: max(12px, env(safe-area-inset-bottom));
-            --canvas-dock-popover-offset: 48px;
-        }
-
-        .canvas-topbar {
-            padding-inline: max(var(--space-2), env(safe-area-inset-left)) max(var(--space-2), env(safe-area-inset-right));
-        }
-
-        .canvas-topbar-project-cluster {
-            max-width: min(260px, calc(100vw - 132px));
-        }
-
-        .canvas-topbar > .canvas-topbar-cluster:last-child {
-            max-width: calc(50vw - 12px);
-        }
-
-        .canvas-topbar-project-context {
-            display: none;
-        }
     }
 
     .app-workspace-main-row {
@@ -2557,202 +2381,6 @@
         box-shadow: none;
     }
 
-    /* === 画布卡片重构（对应 docs/ui-design-system.md）=== */
-    .app-canvas-project-card {
-        min-width: 0;
-        cursor: pointer;
-        color: var(--foreground);
-        transition:
-            transform var(--motion-state) var(--motion-ease-out),
-            background-color var(--motion-state) ease-out;
-    }
-
-    /* 创建卡与内容卡使用相同表面和克制位移。 */
-    .app-canvas-create-card {
-        display: flex;
-        min-width: 0;
-        cursor: pointer;
-        flex-direction: column;
-        align-items: stretch;
-        border: 0;
-        border-radius: var(--r-lg);
-        background: var(--card-surface);
-        padding: 0;
-        color: var(--foreground);
-        text-align: left;
-        transition:
-            transform var(--motion-state) var(--motion-ease-out),
-            background-color var(--motion-state) ease-out;
-    }
-
-    .app-canvas-create-card:hover:not(:disabled),
-    .app-canvas-create-card:focus-visible {
-        background: var(--card-surface-hover);
-    }
-
-    .app-canvas-create-card:active:not(:disabled) {
-        transition-duration: var(--motion-instant);
-    }
-
-    .app-canvas-create-card:focus-visible {
-        outline: 0;
-    }
-
-    .app-canvas-create-preview {
-        display: grid;
-        aspect-ratio: 16 / 9;
-        place-items: center;
-        overflow: hidden;
-        border: 0;
-        border-radius: var(--r-lg) var(--r-lg) 0 0;
-        background: var(--canvas-cover-surface);
-        box-shadow: none;
-    }
-
-    .app-canvas-create-card:hover:not(:disabled) .app-canvas-create-preview,
-    .app-canvas-create-card:focus-visible .app-canvas-create-preview {
-        background: var(--canvas-cover-surface);
-        box-shadow: none;
-    }
-
-    .app-canvas-create-icon {
-        width: 42px;
-        height: 42px;
-        border-radius: var(--r-md);
-        background: var(--canvas-icon-surface);
-        padding: 12px;
-        color: color-mix(in srgb, var(--foreground) 42%, transparent);
-        stroke-width: 1.8;
-        transition: color var(--motion-state) ease-out;
-    }
-
-    .app-canvas-create-card:hover:not(:disabled) .app-canvas-create-icon {
-        color: var(--foreground);
-    }
-
-    .app-canvas-create-title {
-        margin: 16px 16px 0;
-        font-size: var(--fs-heading-lg);
-        font-weight: 600;
-        line-height: 1.25;
-    }
-
-    .app-canvas-create-meta {
-        margin: 8px 16px 16px;
-        color: color-mix(in srgb, var(--foreground) 38%, transparent);
-        font-size: var(--fs-caption);
-    }
-
-    .app-canvas-create-card:disabled {
-        cursor: not-allowed;
-        opacity: 0.5;
-    }
-
-    /* 画布卡片依靠表面明度表达 hover，选中态才显示描边。 */
-    .app-canvas-project-card.is-library {
-        overflow: hidden;
-        border: 0;
-        border-radius: var(--r-lg);
-        background: var(--card-surface);
-        box-shadow: none;
-        content-visibility: auto;
-        contain-intrinsic-size: 0 320px;
-    }
-
-    .app-canvas-project-card.is-library .app-canvas-project-preview {
-        overflow: hidden;
-        border-radius: var(--r-lg) var(--r-lg) 0 0;
-        background: var(--canvas-cover-surface);
-    }
-
-    .app-canvas-project-card.is-library:hover,
-    .app-canvas-project-card.is-library:focus-within {
-        background: var(--card-surface-hover);
-        box-shadow: none;
-    }
-
-    .app-canvas-project-card.is-library:active {
-        transition-duration: var(--motion-instant);
-    }
-
-    .app-canvas-project-card.is-library.is-selected {
-        box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 52%, transparent);
-        border-radius: var(--r-lg);
-    }
-
-    .app-canvas-project-card.is-recent .app-canvas-project-preview {
-        overflow: hidden;
-        border-radius: var(--r-2xl) var(--r-2xl) 0 0;
-        background: var(--workspace-surface-strong);
-        transition:
-            box-shadow 250ms var(--motion-ease-out),
-            transform 250ms var(--motion-ease-out);
-    }
-
-    .app-canvas-project-card.is-recent:hover .app-canvas-project-preview,
-    .app-canvas-project-card.is-recent:focus-within .app-canvas-project-preview {
-        box-shadow: 0 18px 36px color-mix(in srgb, var(--foreground) 13%, transparent);
-    }
-
-    .app-canvas-project-card.is-recent .canvas-project-preview-button {
-        aspect-ratio: 16 / 10;
-    }
-
-    .app-canvas-project-card:hover .canvas-project-media img {
-        filter: saturate(1) contrast(1.04);
-    }
-
-    .app-canvas-project-card:hover .canvas-project-preview-canvas {
-    }
-
-    .canvas-project-select.is-visible,
-    .app-canvas-project-card:hover .canvas-project-select,
-    .app-canvas-project-card:focus-within .canvas-project-select {
-        opacity: 1;
-    }
-
-    .app-canvas-project-body {
-        min-height: 90px;
-        border-radius: 0 0 var(--r-xl) var(--r-xl);
-        background: transparent;
-        padding: 16px 8px 8px;
-        transition: background-color 200ms ease-out;
-    }
-
-    .app-canvas-project-body.is-compact {
-        min-height: 0;
-        padding: 12px 1px 1px;
-    }
-
-    .app-canvas-project-card:hover .app-canvas-project-body {
-        background: transparent;
-    }
-
-    /* Focus状态 - 键盘导航可见 */
-    .app-canvas-project-card:focus:not(:focus-visible) {
-        outline: none;
-        box-shadow: none;
-    }
-
-    .app-canvas-project-card:focus-visible {
-        outline: 2px solid var(--ring);
-        outline-offset: 2px;
-        box-shadow: none;
-    }
-
-    .app-canvas-project-card:hover .canvas-project-actions,
-    .app-canvas-project-card:focus-within .canvas-project-actions,
-    .canvas-project-actions:has(:focus-visible) {
-        opacity: 1;
-        transform: translateY(0);
-    }
-
-    .app-canvas-selection-toolbar {
-        border-color: color-mix(in srgb, var(--workspace-accent) 25%, var(--workspace-border));
-        background: color-mix(in srgb, var(--workspace-accent) 7%, transparent);
-        color: color-mix(in srgb, var(--workspace-accent) 48%, var(--foreground));
-    }
-
     /* 作品库式页面：与画布列表共享浏览节奏，内容优先于边框和工具栏。 */
     .library-page .app-page-header {
         border-bottom: 0;
@@ -3249,17 +2877,6 @@
         }
     }
 
-    @media (max-width: 639px) {
-        .canvas-project-actions {
-            opacity: 1;
-            transform: none;
-        }
-
-        .canvas-project-select {
-            opacity: 1;
-        }
-    }
-
     .app-data-table .ant-table-pagination {
         position: sticky;
         z-index: 10;
@@ -3747,33 +3364,6 @@
         color: var(--control-selected-fg);
     }
 
-    .canvas-control-select.ant-select .ant-select-content,
-    .canvas-control-number.ant-input-number {
-        border-color: rgba(120, 113, 108, 0.32) !important;
-        box-shadow: none !important;
-    }
-
-    .canvas-compact-control.canvas-control-select.ant-select {
-        height: 100%;
-    }
-
-    .canvas-compact-control.canvas-control-select.ant-select .ant-select-content,
-    .canvas-compact-control.canvas-control-number.ant-input-number {
-        height: 100% !important;
-    }
-
-    .canvas-compact-control.canvas-control-select.ant-select .ant-select-content > :first-child {
-        align-items: center;
-        display: flex;
-    }
-
-    .canvas-compact-control.canvas-control-select.ant-select .ant-select-content,
-    .canvas-compact-control.canvas-control-select.ant-select .ant-select-input,
-    .canvas-compact-control.canvas-control-number.ant-input-number .ant-input-number-input {
-        height: 100% !important;
-        line-height: 1 !important;
-    }
-
     .canvas-composer-popover-surface {
         border: 0 !important;
         border-radius: 8px !important;
@@ -3795,16 +3385,6 @@
 
     .canvas-composer-popover-content {
         padding: 0 !important;
-    }
-
-    .canvas-generation-settings-trigger.ant-btn:where(:not(.canvas-node-composer-settings-trigger)):is(:hover, :focus-visible, [aria-expanded="true"]) {
-        background: color-mix(in srgb, var(--workspace-surface-strong) 86%, var(--workspace-accent) 14%) !important;
-        box-shadow: none !important;
-        outline: none !important;
-    }
-
-    html:not(.dark) .canvas-generation-settings-trigger.ant-btn:where(:not(.canvas-node-composer-settings-trigger)):is(:hover, :focus-visible, [aria-expanded="true"]) {
-        background: rgba(15, 23, 42, 0.075) !important;
     }
 
     body.app-spatial-overlays .canvas-composer-popover-surface {
@@ -3871,29 +3451,12 @@
     :where(.ant-btn:not(:disabled)):active {
         transform: none;
     }
-
-    .canvas-node-panel-placement-change {
-        animation: none;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .aceternity-comet-card,
-    .canvas-menu-item,
-    .canvas-node-shell,
-    .canvas-frame-shell,
-    .canvas-folder-preview,
-    .canvas-folder-front,
-    .canvas-folder-front-media > img,
-    .canvas-folder-front-media > video,
-    .canvas-folder-preview-card {
+    .aceternity-comet-card {
         transform: none !important;
         transition-duration: 0.01ms !important;
-    }
-
-    .canvas-connection-comet,
-    .canvas-connection-draft {
-        animation: none;
     }
 }
 

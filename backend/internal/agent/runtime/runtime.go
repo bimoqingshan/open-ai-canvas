@@ -168,9 +168,6 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 
 func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 	defer stdout.Close()
-	defer func() {
-		_ = killRuntimeProcessGroup(cmd)
-	}()
 	readDone := make(chan error, 1)
 	go func() {
 		readDone <- ReadOutput(stdout)
@@ -178,6 +175,17 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 	waitDone := make(chan error, 1)
 	go func() {
 		waitDone <- cmd.Wait()
+	}()
+	// Watch ctx cancellation so grandchildren in the process group are killed
+	// before cmd.Wait() reaps the leader PID (avoiding post-reap PID reuse).
+	killCancelStop := make(chan struct{})
+	defer close(killCancelStop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = killRuntimeProcessGroup(cmd)
+		case <-killCancelStop:
+		}
 	}()
 
 	var lineErr error
@@ -220,7 +228,6 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 		case lineErr = <-readDone:
 			timer.Stop()
 		case <-timer.C:
-			_ = killRuntimeProcessGroup(cmd)
 			_ = stdout.Close()
 			lineErr = <-readDone
 		}

@@ -272,6 +272,9 @@ func streamedJSONAudioCreateResult(body []byte, resultKind string, format string
 			if decodeErr != nil {
 				return CreateResult{}, fmt.Errorf("decode streamed audio data: %w", decodeErr)
 			}
+			if audio.Len()+len(decoded) > maxStreamedJSONAudioBytes {
+				return CreateResult{}, fmt.Errorf("streamed JSON audio decoded bytes exceed %d bytes", maxStreamedJSONAudioBytes)
+			}
 			_, _ = audio.Write(decoded)
 		}
 		if rawUsage := pathValue(frame, "usage"); rawUsage != nil {
@@ -282,7 +285,14 @@ func streamedJSONAudioCreateResult(body []byte, resultKind string, format string
 		return CreateResult{}, fmt.Errorf("streamed JSON audio response contains no audio data")
 	}
 	mimeType := streamedAudioMIMEType(format)
-	reference := MediaReference{DataURL: "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(audio.Bytes()), MIMEType: mimeType}
+	prefix := "data:" + mimeType + ";base64,"
+	var dataURL bytes.Buffer
+	dataURL.Grow(len(prefix) + base64.StdEncoding.EncodedLen(audio.Len()))
+	dataURL.WriteString(prefix)
+	encoder := base64.NewEncoder(base64.StdEncoding, &dataURL)
+	_, _ = encoder.Write(audio.Bytes())
+	_ = encoder.Close()
+	reference := MediaReference{DataURL: dataURL.String(), MIMEType: mimeType}
 	return CreateResult{Status: StatusSucceeded, Result: &Result{Audios: []MediaReference{reference}, Usage: usage}}, nil
 }
 

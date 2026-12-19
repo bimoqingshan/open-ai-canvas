@@ -122,8 +122,8 @@ export function getActiveBanners() {
     return http.get<{ banners: BannerAnnouncement[] }>("/banner-announcements");
 }
 
-export function listAdminBanners(params: AdminBannerListParams = {}) {
-    return http.get<{ banners: BannerAnnouncement[]; total: number; page: number; pageSize: number }>("/admin/banner-announcements", { params });
+export function listAdminBanners(params: AdminBannerListParams = {}, options?: { signal?: AbortSignal }) {
+    return http.get<{ banners: BannerAnnouncement[]; total: number; page: number; pageSize: number }>("/admin/banner-announcements", options?.signal ? { params, signal: options.signal } : { params });
 }
 
 export function createAdminBanner(input: AdminBannerPayload) {

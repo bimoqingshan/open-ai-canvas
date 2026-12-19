@@ -319,7 +319,14 @@ func ValidateSnapshot(snapshot Snapshot) error {
 			return fmt.Errorf("缺少资产定义 %s", value)
 		}
 		if isMediaField(field) {
-			if id := assets.ResourceID(value); id != "" && !files[id] {
+			if field == "resourceId" && strings.HasPrefix(value, "canvas-model:") {
+				modelResourceID := strings.TrimPrefix(value, "canvas-model:")
+				if modelResourceID != "" && !files[modelResourceID] {
+					return fmt.Errorf("缺少媒体文件 %s", modelResourceID)
+				}
+				return nil
+			}
+			if id := assets.ResourceIDForField(field, value); id != "" && !files[id] {
 				return fmt.Errorf("缺少媒体文件 %s", id)
 			}
 			if strings.HasPrefix(value, "blob:") || strings.HasPrefix(value, "data:") || (field == "storageKey" && value != "" && assets.ResourceID(value) == "") {

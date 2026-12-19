@@ -659,44 +659,92 @@ export function useCanvasProjectLifecycle({
         };
     }, [isDraft, projectId, projectLoaded, sessionHydrated, userId]);
 
-    const syncPendingEdits = useCallback(() => {
-        if (pendingEditSyncTimerRef.current) {
-            clearTimeout(pendingEditSyncTimerRef.current);
-            pendingEditSyncTimerRef.current = null;
-        }
-        hasPendingEditSyncRef.current = false;
-        if (!projectLoaded || historyPausedRef.current) return;
-        if (pendingRemoteSyncRef.current) {
-            flushPendingRemoteSync();
-            return;
-        }
-        const durableNodes = canvasPersistentNodes(nodesRef.current, persistentNodesRef.current);
-        persistentNodesRef.current = durableNodes;
-        const snapshot = {
-            nodes: durableNodes,
-            connections: connectionsRef.current,
-            chatSessions: chatSessionsRef.current,
-            activeChatId: activeChatIdRef.current,
-            canvasAppearance: canvasAppearanceRef.current,
-            backgroundMode: backgroundModeRef.current,
-            showImageInfo: showImageInfoRef.current,
-        };
-        if (!observedContentRef.current || sameCanvasHistorySnapshot(observedContentRef.current, snapshot)) return;
-        observedContentRef.current = snapshot;
-        const patch = {
-            nodes: durableNodes,
-            connections: snapshot.connections,
-            chatSessions: snapshot.chatSessions,
-            activeChatId: snapshot.activeChatId,
-            appearance: snapshot.canvasAppearance,
-            backgroundMode: snapshot.backgroundMode,
-            showImageInfo: snapshot.showImageInfo,
-        };
-        const stored = useCanvasStore.getState().projects.find((project) => project.id === projectId);
-        // 远端结果投影到编辑器不是一次本地编辑，避免改写时间戳并触发反向保存。
-        if (stored && sameCanvasPatch(stored, patch)) return;
-        updateProject(projectId, patch);
-    }, [activeChatIdRef, chatSessionsRef, connectionsRef, flushPendingRemoteSync, historyPausedRef, nodesRef, projectId, projectLoaded, updateProject]);
+    const syncPendingEdits = useCallback(
+        (options?: { immediate?: boolean }) => {
+            const immediate = options?.immediate === true;
+            if (pendingEditSyncTimerRef.current) {
+                clearTimeout(pendingEditSyncTimerRef.current);
+                pendingEditSyncTimerRef.current = null;
+            }
+            hasPendingEditSyncRef.current = false;
+            if (!projectLoaded) return;
+            if (!immediate && historyPausedRef.current) return;
+            const pendingRemote = pendingRemoteSyncRef.current;
+            if (pendingRemote) {
+                if (!immediate) {
+                    flushPendingRemoteSync();
+                    return;
+                }
+                pendingRemoteSyncRef.current = null;
+                const durableLocalNodes = canvasPersistentNodes(nodesRef.current, persistentNodesRef.current);
+                persistentNodesRef.current = durableLocalNodes;
+                const localEditor: CanvasProject = {
+                    ...pendingRemote.project,
+                    nodes: durableLocalNodes,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                    activeChatId: activeChatIdRef.current,
+                    appearance: canvasAppearanceRef.current,
+                    backgroundMode: backgroundModeRef.current,
+                    showImageInfo: showImageInfoRef.current,
+                };
+                const merged = pendingRemote.previous ? rebaseCanvasLocalEdits(pendingRemote.previous, pendingRemote.project, localEditor) : localEditor;
+                const fallbackTheme = document.documentElement.classList.contains("dark") ? "dark" : "light";
+                const appearance = merged.appearance ? normalizeCanvasAppearance(merged.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme);
+                const mergedSnapshot: CanvasHistorySnapshot = {
+                    nodes: merged.nodes,
+                    connections: merged.connections,
+                    chatSessions: merged.chatSessions || [],
+                    activeChatId: merged.activeChatId || null,
+                    canvasAppearance: appearance,
+                    backgroundMode: merged.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
+                    showImageInfo: merged.showImageInfo || false,
+                };
+                observedContentRef.current = mergedSnapshot;
+                persistentNodesRef.current = mergedSnapshot.nodes;
+                const mergedPatch = {
+                    nodes: mergedSnapshot.nodes,
+                    connections: mergedSnapshot.connections,
+                    chatSessions: mergedSnapshot.chatSessions,
+                    activeChatId: mergedSnapshot.activeChatId,
+                    appearance: mergedSnapshot.canvasAppearance,
+                    backgroundMode: mergedSnapshot.backgroundMode,
+                    showImageInfo: mergedSnapshot.showImageInfo,
+                };
+                const stored = useCanvasStore.getState().projects.find((project) => project.id === projectId);
+                if (stored && sameCanvasPatch(stored, mergedPatch)) return;
+                updateProject(projectId, mergedPatch);
+                return;
+            }
+            const durableNodes = canvasPersistentNodes(nodesRef.current, persistentNodesRef.current);
+            persistentNodesRef.current = durableNodes;
+            const snapshot = {
+                nodes: durableNodes,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+                activeChatId: activeChatIdRef.current,
+                canvasAppearance: canvasAppearanceRef.current,
+                backgroundMode: backgroundModeRef.current,
+                showImageInfo: showImageInfoRef.current,
+            };
+            if (!observedContentRef.current || sameCanvasHistorySnapshot(observedContentRef.current, snapshot)) return;
+            observedContentRef.current = snapshot;
+            const patch = {
+                nodes: durableNodes,
+                connections: snapshot.connections,
+                chatSessions: snapshot.chatSessions,
+                activeChatId: snapshot.activeChatId,
+                appearance: snapshot.canvasAppearance,
+                backgroundMode: snapshot.backgroundMode,
+                showImageInfo: snapshot.showImageInfo,
+            };
+            const stored = useCanvasStore.getState().projects.find((project) => project.id === projectId);
+            // 远端结果投影到编辑器不是一次本地编辑，避免改写时间戳并触发反向保存。
+            if (stored && sameCanvasPatch(stored, patch)) return;
+            updateProject(projectId, patch);
+        },
+        [activeChatIdRef, chatSessionsRef, connectionsRef, flushPendingRemoteSync, historyPausedRef, nodesRef, projectId, projectLoaded, updateProject],
+    );
 
     useEffect(() => {
         if (!projectLoaded || historyPausedRef.current) return;
@@ -717,12 +765,22 @@ export function useCanvasProjectLifecycle({
     useEffect(() => {
         if (!projectLoaded) return;
         const flushNow = () => {
-            if (pendingEditSyncTimerRef.current || hasPendingEditSyncRef.current) {
+            let flushed = false;
+            if (pendingEditSyncTimerRef.current || hasPendingEditSyncRef.current || pendingRemoteSyncRef.current || historyPausedRef.current) {
                 if (pendingEditSyncTimerRef.current) {
                     clearTimeout(pendingEditSyncTimerRef.current);
                     pendingEditSyncTimerRef.current = null;
                 }
-                syncPendingEdits();
+                syncPendingEdits({ immediate: true });
+                flushed = true;
+            }
+            if (viewportSaveTimerRef.current) {
+                clearTimeout(viewportSaveTimerRef.current);
+                viewportSaveTimerRef.current = null;
+                updateProject(projectId, { viewport: viewportRef.current });
+                flushed = true;
+            }
+            if (flushed) {
                 // Module-level pagehide listener in use-canvas-store.ts runs before this component's
                 // listener in DOM FIFO order, so flush the recovery journal and IndexedDB queue again.
                 flushCanvasPersistenceJournal(getActiveUserScope());
@@ -740,7 +798,7 @@ export function useCanvasProjectLifecycle({
             window.removeEventListener("blur", flushNow);
             document.removeEventListener("visibilitychange", onVisibility);
         };
-    }, [projectLoaded, syncPendingEdits]);
+    }, [historyPausedRef, projectId, projectLoaded, syncPendingEdits, updateProject, viewportRef]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -757,7 +815,9 @@ export function useCanvasProjectLifecycle({
     useEffect(
         () => () => {
             if (!projectLoaded) return;
-            if (pendingEditSyncTimerRef.current || hasPendingEditSyncRef.current) syncPendingEdits();
+            if (pendingEditSyncTimerRef.current || hasPendingEditSyncRef.current || pendingRemoteSyncRef.current || historyPausedRef.current) {
+                syncPendingEdits({ immediate: true });
+            }
             if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
             updateProject(projectId, { viewport: viewportRef.current });
         },

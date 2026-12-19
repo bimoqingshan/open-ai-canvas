@@ -218,6 +218,7 @@ export default function SharedCanvasPage() {
 
     useEffect(() => {
         let active = true;
+        const controller = new AbortController();
         const themeBeforeShare = useCanvasThemeStore.getState().theme;
         let appliedShareTheme: typeof themeBeforeShare | null = null;
         let themeChangedAfterApply = false;
@@ -227,9 +228,9 @@ export default function SharedCanvasPage() {
         setLoading(true);
         setLoadError("");
         setLoadedToken(undefined);
-        getPublicCanvasShare(token)
+        getPublicCanvasShare(token, { signal: controller.signal })
             .then(({ project }) => {
-                if (!active) return;
+                if (!active || controller.signal.aborted) return;
                 setTitle(project.title || "共享画布");
                 setNodes((project.nodes || []).map(ensureMediaNodeMinimumSize));
                 setConnections(project.connections || []);
@@ -244,13 +245,14 @@ export default function SharedCanvasPage() {
                 setLoadedToken(token);
             })
             .catch((error) => {
-                if (active) setLoadError(error instanceof Error ? error.message : "分享链接无效或已失效");
+                if (active && !controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "分享链接无效或已失效");
             })
             .finally(() => {
-                if (active) setLoading(false);
+                if (active && !controller.signal.aborted) setLoading(false);
             });
         return () => {
             active = false;
+            controller.abort();
             unsubscribeTheme();
             if (appliedShareTheme && !themeChangedAfterApply && useCanvasThemeStore.getState().theme === appliedShareTheme) {
                 useCanvasThemeStore.getState().setTheme(themeBeforeShare);

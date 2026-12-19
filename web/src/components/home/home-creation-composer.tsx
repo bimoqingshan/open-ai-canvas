@@ -11,6 +11,7 @@ import { isThinkingLevel, LEGACY_TEXT_THINKING_CONFIG, resolveThinkingLevel, thi
 import type { PromptOptimizerProvider } from "@/lib/plugins/plugin-types";
 import { promptOptimizerPlugin, PROMPT_OPTIMIZER_PLUGIN_ID } from "@/lib/plugins/builtin/prompt-optimizer";
 import { createPluginHostContext } from "@/services/plugin-host";
+import type { CreationReferenceDrop } from "@/pages/create/creation-reference-drop";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { modelOptionName, useConfigStore, useEffectiveConfig, selectableModelsByCapability } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
@@ -120,6 +121,23 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     const [libraryOpen, setLibraryOpen] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [selectedItems, setSelectedItems] = useState<AssetLibraryPickerItem[]>([]);
+    const [referenceDropBusy, setReferenceDropBusy] = useState(false);
+    const [referenceReplacementBusy, setReferenceReplacementBusy] = useState(false);
+    const selectedItemsRef = useRef<AssetLibraryPickerItem[]>(selectedItems);
+    const referenceDropLockRef = useRef(false);
+    const referenceReplacementLockRef = useRef(false);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        selectedItemsRef.current = selectedItems;
+    }, [selectedItems]);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     useEffect(() => {
         if (preferencesHydrated && !modeWasChanged.current && preferences.mode) setMode(preferences.mode);
@@ -261,7 +279,12 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
             .then(({ skills }) => {
                 if (isSkillLibraryAccessCurrent(access)) setAddedSkills(skills);
             })
-            .catch(() => setAddedSkills([]));
+            .catch(() => {
+                if (isSkillLibraryAccessCurrent(access)) {
+                    addedSkillsRequestedRef.current = false;
+                    setAddedSkills([]);
+                }
+            });
     };
 
     const selectMode = (next: CreationMode) => {
@@ -341,17 +364,97 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         setSelectedIds(next.map((item) => item.id));
     };
 
+    const handleReferenceDrop = async (drop: CreationReferenceDrop) => {
+        if (drop.kind !== "files" || !drop.files.length || referenceDropLockRef.current) return;
+        if (maxReferences <= 0) {
+            message.warning(t("create.page.referenceLimitExceeded"));
+            return;
+        }
+        referenceDropLockRef.current = true;
+        setReferenceDropBusy(true);
+        try {
+            const uploadedIds = await uploadLibraryAssets(drop.files);
+            if (!mountedRef.current || !uploadedIds.length) return;
+            const uploadedById = new Map(
+                pickerItemsForAssets(useAssetStore.getState().assets, mode, pickerVideoLimits, kindLabels)
+                    .filter((item) => uploadedIds.includes(item.id))
+                    .map((item) => [item.id, item]),
+            );
+            const orderedUploaded = uploadedIds.flatMap((id) => {
+                const item = uploadedById.get(id);
+                return item ? [item] : [];
+            });
+            if (!orderedUploaded.length) return;
+            const currentItems = selectedItemsRef.current;
+            const existingIds = new Set(currentItems.map((item) => item.id));
+            const merged = [...currentItems, ...orderedUploaded.filter((item) => !existingIds.has(item.id))];
+            const limited = merged.slice(0, maxReferences);
+            if (merged.length > maxReferences) {
+                message.warning(t("create.page.referenceLimitExceeded"));
+            }
+            const nextAttachments = limited.flatMap((item) => {
+                try {
+                    return creationLibrarySelectionToAttachments([item.id], [{ ...item, disabledReason: undefined }], "text");
+                } catch {
+                    return [];
+                }
+            });
+            const reconciled = reconcileCreationAttachmentLimits(nextAttachments, references, {
+                maxImages: mode === "video" ? videoReferenceLimits?.maxImages || 0 : mode === "image" ? imageProfile.references.maxImages : maxReferences,
+                maxVideos: mode === "video" ? videoReferenceLimits?.maxVideos || 0 : mode === "text" ? maxReferences : 0,
+                maxAudios: mode === "video" ? videoReferenceLimits?.maxAudios || 0 : mode === "text" ? maxReferences : 0,
+            });
+            const allowedAttachmentIds = new Set(reconciled.attachments.map((attachment) => attachment.id));
+            const nextItems = limited.filter((item) => allowedAttachmentIds.has(attachmentIdForItem(item)));
+            if (nextItems.length < limited.length) {
+                message.warning(t("create.page.referenceLimitExceeded"));
+            }
+            setSelectedItems(nextItems);
+            setSelectedIds(nextItems.map((item) => item.id));
+        } catch (error) {
+            if (mountedRef.current) {
+                message.error(error instanceof Error ? error.message : t("create.composer.referenceUnreadable"));
+            }
+        } finally {
+            referenceDropLockRef.current = false;
+            if (mountedRef.current) setReferenceDropBusy(false);
+        }
+    };
+
     const replaceReferenceFiles = async (targetAttachmentId: string, files: File[]) => {
-        const target = selectedItems.find((item) => attachmentIdForItem(item) === targetAttachmentId);
+        if (referenceReplacementLockRef.current) return;
+        const target = selectedItemsRef.current.find((item) => attachmentIdForItem(item) === targetAttachmentId);
         if (!target) return;
-        const uploadedIds = await uploadLibraryAssets(files);
-        const uploadedItems = pickerItemsForAssets(useAssetStore.getState().assets, mode, pickerVideoLimits, kindLabels).filter((item) => uploadedIds.includes(item.id));
-        if (!uploadedItems.length) return;
-        const nextItems = selectedItems.filter((item) => item.id !== target.id);
-        const targetIndex = selectedItems.findIndex((item) => item.id === target.id);
-        nextItems.splice(Math.min(targetIndex, nextItems.length), 0, ...uploadedItems);
-        setSelectedItems(nextItems);
-        setSelectedIds(nextItems.map((item) => item.id));
+        referenceReplacementLockRef.current = true;
+        setReferenceReplacementBusy(true);
+        try {
+            const uploadedIds = await uploadLibraryAssets(files);
+            if (!mountedRef.current || !uploadedIds.length) return;
+            const uploadedById = new Map(
+                pickerItemsForAssets(useAssetStore.getState().assets, mode, pickerVideoLimits, kindLabels)
+                    .filter((item) => uploadedIds.includes(item.id))
+                    .map((item) => [item.id, item]),
+            );
+            const uploadedItems = uploadedIds.flatMap((id) => {
+                const item = uploadedById.get(id);
+                return item ? [item] : [];
+            });
+            if (!uploadedItems.length) return;
+            const currentItems = selectedItemsRef.current;
+            const targetIndex = currentItems.findIndex((item) => item.id === target.id);
+            if (targetIndex < 0) return;
+            const nextItems = currentItems.filter((item) => item.id !== target.id);
+            nextItems.splice(Math.min(targetIndex, nextItems.length), 0, ...uploadedItems);
+            setSelectedItems(nextItems);
+            setSelectedIds(nextItems.map((item) => item.id));
+        } catch (error) {
+            if (mountedRef.current) {
+                message.error(error instanceof Error ? error.message : t("create.composer.referenceUnreadable"));
+            }
+        } finally {
+            referenceReplacementLockRef.current = false;
+            if (mountedRef.current) setReferenceReplacementBusy(false);
+        }
     };
 
     const setComposerRatio = (value: string) => {
@@ -418,7 +521,7 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         setPrompt: onPromptChange,
         busy: false,
         generationActive: false,
-        referenceReplacementBusy: false,
+        referenceReplacementBusy,
         attachments,
         referenceImageSize,
         maxReferences,
@@ -470,8 +573,8 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         composerFocusRef: promptRef,
         onPromptFocus: loadAddedSkills,
         onSubmit: start,
-        referenceDropBusy: false,
-        onReferenceDrop: () => undefined,
+        referenceDropBusy,
+        onReferenceDrop: handleReferenceDrop,
     };
 
     return (

@@ -906,21 +906,34 @@ async function recoverCanvasPersistenceJournalLocked(scope: string, name: string
     const journals = readCanvasPersistenceJournals(scope)
         .filter((journal) => journal.name === name)
         .sort((left, right) => left.savedAt.localeCompare(right.savedAt) || left.writerId.localeCompare(right.writerId) || left.token - right.token);
-    const storage = localForageStorageForScope(scope);
-    let durable = parseCanvasStorageDocument(await storage.getItem(name), initial.state.projects);
+    const storage = rawDocumentStorage(scope);
+    let rawDurable = await storage.getItem(name);
+    let durable = parseCanvasStorageDocument(await loadDocument(storage, name, rawDurable), initial.state.projects);
     for (const journal of journals) {
         const rebased = applyCanvasPersistenceJournal(durable, journal);
         await preserveLocalRebaseConflicts(scope, journal.projects, rebased.conflicts);
-        const saved = { ...rebased.document, savedAt: new Date().toISOString(), journalTokens: { ...rebased.document.journalTokens, [journal.writerId]: Math.max(journal.token, durable.journalTokens?.[journal.writerId] ?? 0) } };
-        await storage.setItem(name, serializeCanvasStorageDocument(saved));
+        const saved: CanvasStorageDocument = {
+            ...rebased.document,
+            savedAt: new Date().toISOString(),
+            journalTokens: pruneJournalTokens(rebased.document.journalTokens, journal.writerId, Math.max(journal.token, durable.journalTokens?.[journal.writerId] ?? 0)),
+        };
+        const { state, ...header } = saved;
+        const { index, partSizes } = await saveDocument(storage, name, rawDurable, "projects", state.projects, header, durable.state.projects);
+        rawDurable = index;
+        lastSerializedProjectSizes.set(scope, partSizes);
+        lastCommittedCanvasDocs.set(scope, { digest: index, doc: saved });
         clearCanvasPersistenceJournal(scope, journal.token, journal.writerId);
         recordCanvasNodePersistenceCounts(durable.state.projects, saved.state.projects);
         durable = saved;
     }
-    const projects = durable.state.projects.map(migrateCanvasNodeModel);
-    if (projects.some((project, index) => project !== durable.state.projects[index])) {
+    const previousProjects = durable.state.projects;
+    const projects = previousProjects.map(migrateCanvasNodeModel);
+    if (projects.some((project, index) => project !== previousProjects[index])) {
         durable = { ...durable, state: { projects }, storageRevision: durable.storageRevision + 1, savedAt: new Date().toISOString() };
-        await storage.setItem(name, serializeCanvasStorageDocument(durable));
+        const { state, ...header } = durable;
+        const { index, partSizes } = await saveDocument(storage, name, rawDurable, "projects", state.projects, header, previousProjects);
+        lastSerializedProjectSizes.set(scope, partSizes);
+        lastCommittedCanvasDocs.set(scope, { digest: index, doc: durable });
     }
     failedCanvasJournalRecoveries.delete(scope);
     return durable;

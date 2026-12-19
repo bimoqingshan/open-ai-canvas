@@ -3,8 +3,10 @@ import { AdminModal } from "@/pages/admin/ui/overlays";
 import type { ColumnsType } from "antd/es/table";
 import { Trash2, Edit3, Search } from "lucide-react";
 import dayjs, { type Dayjs } from "dayjs";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 
 import { createAdminBanner, deleteAdminBanner, listAdminBanners, updateAdminBanner, type BannerAnnouncement } from "@/services/api/announcements";
 import {
@@ -20,7 +22,7 @@ import {
 } from "@/lib/announcements/banner-notice";
 import { BannerAnnouncementCountdown, bannerAnnouncementBarStyle } from "@/components/layout/banner-announcement-content";
 import { BANNER_TITLE_MAX_CHARS, bannerTitleCharCount, bannerTitlePlainText, normalizeBannerTitleRuns, type BannerTitleRun } from "@/lib/announcements/banner-title";
-import { AdminDataTable } from "./admin-ui";
+import { AdminDataTable, AdminTableEmpty } from "./admin-ui";
 import { AdminFieldTag, AdminRecordCell, AdminRecordTime } from "../ui/record";
 import { BannerNoticeTypeSelector } from "./banner-notice-type-selector";
 import { BannerNoticePreview, BannerTitleEditor } from "./banner-title-editor";
@@ -48,39 +50,69 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
     const backgroundEffectValue = normalizeBannerBackgroundEffect(Form.useWatch("backgroundEffect", form));
     const [banners, setBanners] = useState<BannerAnnouncement[]>([]);
     const [keyword, setKeyword] = useState("");
+    const debouncedKeyword = useDebouncedValue(keyword);
     const [status, setStatus] = useState<string>("all");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(true);
+    const [listError, setListError] = useState<string | null>(null);
     const [dialog, setDialog] = useState<BannerDialog | null>(null);
     const [titleRuns, setTitleRuns] = useState<BannerTitleRun[]>([]);
     const [noticeType, setNoticeType] = useState<BannerNoticeType>(BANNER_NOTICE_DEFAULT_TYPE);
     const [titleTouched, setTitleTouched] = useState(false);
     const [dirty, setDirty] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const reloadAbortRef = useRef<AbortController | null>(null);
+    const reloadSeqRef = useRef(0);
+    const submittingRef = useRef(false);
+    const togglingIdsRef = useRef(new Set<string>());
 
-    const reload = async (targetPage = page, targetPageSize = pageSize) => {
-        setLoading(true);
-        try {
-            const data = await listAdminBanners({
-                keyword: keyword.trim() || undefined,
-                status: status === "all" ? undefined : status,
-                page: targetPage,
-                pageSize: targetPageSize,
-            });
-            setBanners(data.banners || []);
-            setTotal(data.total || 0);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "读取常驻通知列表失败");
-        } finally {
-            setLoading(false);
-        }
-    };
+    const reload = useCallback(
+        async (targetPage = page, targetPageSize = pageSize, targetKeyword = debouncedKeyword, targetStatus = status) => {
+            reloadAbortRef.current?.abort();
+            const controller = new AbortController();
+            reloadAbortRef.current = controller;
+            const seq = (reloadSeqRef.current += 1);
+            setLoading(true);
+            setListError(null);
+            try {
+                const data = await listAdminBanners(
+                    {
+                        keyword: targetKeyword.trim() || undefined,
+                        status: targetStatus === "all" ? undefined : targetStatus,
+                        page: targetPage,
+                        pageSize: targetPageSize,
+                    },
+                    { signal: controller.signal },
+                );
+                if (controller.signal.aborted || seq !== reloadSeqRef.current) return;
+                setBanners(data.banners || []);
+                setTotal(data.total || 0);
+            } catch (error) {
+                if (controller.signal.aborted || seq !== reloadSeqRef.current || (error instanceof DOMException && error.name === "AbortError")) return;
+                const text = error instanceof Error ? error.message : "读取常驻通知列表失败";
+                setListError(text);
+                message.error(text);
+            } finally {
+                if (seq === reloadSeqRef.current) {
+                    setLoading(false);
+                }
+            }
+        },
+        [debouncedKeyword, message, page, pageSize, status],
+    );
 
     useEffect(() => {
-        void reload(1, pageSize);
-    }, [keyword, status]);
+        setPage(1);
+        void reload(1, pageSize, debouncedKeyword, status);
+    }, [debouncedKeyword, status]);
+
+    useEffect(() => {
+        return () => {
+            reloadAbortRef.current?.abort();
+        };
+    }, []);
 
     const openCreate = useCallback(() => {
         setTitleRuns([]);
@@ -151,6 +183,8 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
     };
 
     const handleToggleStatus = async (banner: BannerAnnouncement, nextStatus: boolean) => {
+        if (togglingIdsRef.current.has(banner.id)) return;
+        togglingIdsRef.current.add(banner.id);
         try {
             const noticeType = normalizeBannerNoticeType(banner.noticeType);
             await updateAdminBanner(banner.id, {
@@ -162,6 +196,7 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
                 backgroundEffect: normalizeBannerBackgroundEffect(banner.backgroundEffect),
                 link: banner.link,
                 status: nextStatus ? "active" : "disabled",
+                sortOrder: banner.sortOrder ?? 0,
                 startsAt: banner.startsAt,
                 endsAt: banner.endsAt,
             });
@@ -170,10 +205,13 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
             void reload(page, pageSize);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "更新状态失败");
+        } finally {
+            togglingIdsRef.current.delete(banner.id);
         }
     };
 
     const handleSubmit = async (values: FormValues) => {
+        if (submittingRef.current) return;
         setTitleTouched(true);
         const runs = normalizeBannerTitleRuns(titleRuns);
         const plain = bannerTitlePlainText(runs).trim();
@@ -191,6 +229,7 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
             message.error("请选择有效的自定义通知条底色");
             return;
         }
+        submittingRef.current = true;
         setSubmitting(true);
         try {
             const startsAt = values.dateRange?.[0] ? values.dateRange[0].toISOString() : undefined;
@@ -222,6 +261,7 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存常驻通知失败");
         } finally {
+            submittingRef.current = false;
             setSubmitting(false);
         }
     };
@@ -328,6 +368,7 @@ export default function AdminBannerAnnouncementsPanel({ createOpen, onCreateOpen
                     setStatus("all");
                     setPage(1);
                 }}
+                empty={<AdminTableEmpty filtered={hasFilters} title={listError ? "常驻通知读取失败" : undefined} description={listError || undefined} action={listError ? <Button onClick={() => void reload(page, pageSize)}>重试</Button> : undefined} />}
                 table={{
                     rowKey: "id",
                     size: "small",

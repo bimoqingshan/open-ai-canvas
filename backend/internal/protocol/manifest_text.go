@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"mime"
 	"net/url"
 	"strings"
@@ -39,7 +40,7 @@ func manifestTextValues(messages []any, request GenerationRequest) ([]any, map[s
 				content = append(content, map[string]any{"type": kind + "_url", kind + "_url": map[string]any{"url": mediaValue(media)}})
 			}
 		}
-		if hasLegacyCurrent {
+		if hasLegacyCurrent && len(messages) > 0 {
 			messages = messages[:len(messages)-1]
 		}
 		messages = append(messages, map[string]any{"role": "user", "content": content})
@@ -60,12 +61,17 @@ func manifestTextValues(messages []any, request GenerationRequest) ([]any, map[s
 	for _, raw := range messages {
 		message, _ := raw.(map[string]any)
 		content := message["content"]
-		encoded, err := json.Marshal(content)
-		if err == nil {
-			err = json.Unmarshal(encoded, &content)
-		}
-		if err != nil {
-			content = map[string]any{"type": "unknown"}
+		switch content.(type) {
+		case string, []any, map[string]any, nil:
+			// Already standard JSON Go types; skip expensive Marshal/Unmarshal round-trip.
+		default:
+			encoded, err := json.Marshal(content)
+			if err == nil {
+				err = json.Unmarshal(encoded, &content)
+			}
+			if err != nil {
+				content = map[string]any{"type": "unknown"}
+			}
 		}
 		parts := make([]any, 0)
 		var text strings.Builder
@@ -169,8 +175,8 @@ func manifestTextPart(value any) map[string]any {
 		if err != nil || !strings.HasPrefix(mediaType, kind+"/") {
 			return part
 		}
-		decoded, err := base64.StdEncoding.Strict().DecodeString(data)
-		if err != nil || len(decoded) == 0 {
+		n, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(data)))
+		if err != nil || n == 0 {
 			return part
 		}
 		part["mimeType"], part["data"], part["format"], part["valid"] = mediaType, data, manifestTextMediaFormat(mediaType), true

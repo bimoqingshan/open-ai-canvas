@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { App, Button, Input } from "antd";
 import { Crosshair, Download, Pencil, Search, Star, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -59,6 +60,7 @@ export function CanvasAssetView({ nodes, onLocate, onEdit, onRename, onPromoteVe
     const query = queryInput.trim().toLowerCase();
     const [selection, setSelection] = useState<Selection>(() => ({ type: "kind", kind: groups.find((group) => group.entries.length)?.kind || "image" }));
     const [expandedKeys, setExpandedKeys] = useState<string[]>(() => groups.filter((group) => group.entries.length).map((group) => `${KIND_PREFIX}${group.kind}`));
+    const treeScrollRef = useRef<HTMLDivElement>(null);
 
     const visibleGroups = useMemo(() => groups.map((group) => ({ ...group, entries: group.entries.filter((entry) => matchesQuery(entry, query)) })), [groups, query]);
     const totalCount = groups.reduce((count, group) => count + group.entries.length, 0);
@@ -125,12 +127,13 @@ export function CanvasAssetView({ nodes, onLocate, onEdit, onRename, onPromoteVe
                         onChange={(event) => setQueryInput(event.target.value)}
                     />
                 </div>
-                <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                <div ref={treeScrollRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
                     <CanvasAssetTree
                         groups={visibleGroups}
                         nodeById={nodeById}
                         selectedKey={selectionKey(selection)}
                         expandedKeys={effectiveExpandedKeys}
+                        scrollElementRef={treeScrollRef}
                         onSelect={(key) => {
                             const next = parseSelectionKey(key);
                             if (!next) return;
@@ -192,6 +195,40 @@ function KindGrid({
     readOnly: boolean;
 }) {
     const { t } = useTranslation();
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const [contentWidth, setContentWidth] = useState(0);
+
+    useEffect(() => {
+        const element = scrollRef.current;
+        if (!element) return;
+        const syncWidth = () => {
+            const next = Math.max(0, element.clientWidth - 40);
+            setContentWidth((current) => (current === next ? current : next));
+        };
+        syncWidth();
+        const observer = new ResizeObserver(syncWidth);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
+
+    const gridGap = 16;
+    const minCardWidth = 176;
+    const columns = contentWidth > 0 ? Math.max(1, Math.floor((contentWidth + gridGap) / (minCardWidth + gridGap))) : 4;
+    const cardWidth = contentWidth > 0 ? (contentWidth - (columns - 1) * gridGap) / columns : minCardWidth;
+    const rowHeight = Math.ceil(cardWidth * 0.75 + 48 + gridGap);
+    const rowCount = Math.ceil(group.entries.length / columns);
+
+    const rowVirtualizer = useVirtualizer({
+        count: rowCount,
+        getScrollElement: () => scrollRef.current,
+        estimateSize: () => rowHeight,
+        overscan: 3,
+    });
+
+    useEffect(() => {
+        rowVirtualizer.measure();
+    }, [columns, rowHeight, rowVirtualizer]);
+
     return (
         <>
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-5">
@@ -199,33 +236,54 @@ function KindGrid({
                 <h2 className="m-0 text-sm font-semibold">{group.label}</h2>
                 <span className="text-xs text-muted-foreground tabular-nums">{group.entries.length}</span>
             </header>
-            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
+            <div ref={scrollRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
                 {group.entries.length ? (
-                    <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4 p-0">
-                        {group.entries.map((entry) => {
-                            const node = nodeById.get(entry.nodeId);
-                            if (!node) return null;
+                    <div className="relative w-full" style={{ height: rowVirtualizer.getTotalSize() }}>
+                        {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                            const startIndex = virtualRow.index * columns;
+                            const rowEntries = group.entries.slice(startIndex, startIndex + columns);
                             return (
-                                <li key={entry.key} className="group relative min-w-0">
-                                    <button
-                                        type="button"
-                                        className="block w-full rounded-[var(--r-lg)] text-left focus-visible:outline-2 focus-visible:outline-offset-2"
-                                        onClick={() => onOpen(entry)}
-                                        onDoubleClick={() => onLocate(entry.nodeId)}
-                                        title={t("canvasA.assetView.cardHint")}
-                                    >
-                                        <span className="block aspect-[4/3] overflow-hidden rounded-[var(--r-lg)] border border-border bg-[var(--workspace-surface)] transition-colors group-hover:border-foreground/30">
-                                            <CanvasAssetThumbnail node={node} kind={entry.kind} />
-                                        </span>
-                                        <span className="mt-2 block truncate text-sm" title={entry.title}>
-                                            {entry.title}
-                                        </span>
-                                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">{assetSubtitle(entry, node)}</span>
-                                    </button>
-                                </li>
+                                <ul
+                                    key={virtualRow.key}
+                                    data-index={virtualRow.index}
+                                    className="m-0 grid list-none p-0"
+                                    style={{
+                                        position: "absolute",
+                                        top: virtualRow.start,
+                                        left: 0,
+                                        right: 0,
+                                        gap: gridGap,
+                                        paddingBottom: gridGap,
+                                        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                                    }}
+                                >
+                                    {rowEntries.map((entry) => {
+                                        const node = nodeById.get(entry.nodeId);
+                                        if (!node) return null;
+                                        return (
+                                            <li key={entry.key} className="group relative min-w-0">
+                                                <button
+                                                    type="button"
+                                                    className="block w-full rounded-[var(--r-lg)] text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+                                                    onClick={() => onOpen(entry)}
+                                                    onDoubleClick={() => onLocate(entry.nodeId)}
+                                                    title={t("canvasA.assetView.cardHint")}
+                                                >
+                                                    <span className="block aspect-[4/3] overflow-hidden rounded-[var(--r-lg)] border border-border bg-[var(--workspace-surface)] transition-colors group-hover:border-foreground/30">
+                                                        <CanvasAssetThumbnail node={node} kind={entry.kind} />
+                                                    </span>
+                                                    <span className="mt-2 block truncate text-sm" title={entry.title}>
+                                                        {entry.title}
+                                                    </span>
+                                                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">{assetSubtitle(entry, node)}</span>
+                                                </button>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
                             );
                         })}
-                    </ul>
+                    </div>
                 ) : (
                     <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground">
                         <span>{totalCount ? t("canvasA.assetView.emptyKind", { kind: group.label }) : t("canvasA.assetView.empty")}</span>

@@ -508,14 +508,7 @@ func canvasValueHasPurgedReference(value any, prefix string, stale map[canvasRes
 }
 
 func canvasResourceIDForField(field, value string) string {
-	switch field {
-	case "storageKey", "content", "previewContent", "drawingPreviewStorageKey", "drawingPreviewUrl", "url", "dataUrl", "coverUrl", "imageUrl", "videoUrl", "audioUrl", "referenceUrl", "referenceUrls", "artifactRef", "providerArtifactRef":
-		return assets.ResourceID(value)
-	case "resourceId", "resourceIds", "sampleResourceId", "referenceResourceId", "referenceResourceIds":
-		return assets.ValidID(value)
-	default:
-		return ""
-	}
+	return assets.ResourceIDForField(field, value)
 }
 
 func joinCanvasReferencePath(parent, child string) string {

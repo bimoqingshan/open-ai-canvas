@@ -36,7 +36,7 @@ func SaveDocumentWithHistory(repo *repository.Repository, before *model.CanvasPr
 		canvasHistoryLimit,
 		force,
 		repository.SaveCanvasSnapshotOptions{
-			BuildSnapshot: func(lockedBefore *model.CanvasProject) (*model.CanvasSnapshot, []string, error) {
+			BuildSnapshot: func(txRepo *repository.Repository, lockedBefore *model.CanvasProject) (*model.CanvasSnapshot, []string, error) {
 				targetBefore := lockedBefore
 				if targetBefore == nil {
 					targetBefore = before
@@ -46,7 +46,7 @@ func SaveDocumentWithHistory(repo *repository.Repository, before *model.CanvasPr
 					return nil, nil, err
 				}
 				if len(resourceIDs) > 0 {
-					resources, err := repo.ResourcesForUserIDs(after.UserID, resourceIDs)
+					resources, err := txRepo.ResourcesForUserIDs(after.UserID, resourceIDs)
 					if err != nil {
 						return nil, nil, err
 					}

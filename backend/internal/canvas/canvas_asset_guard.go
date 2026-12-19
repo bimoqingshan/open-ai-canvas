@@ -236,6 +236,10 @@ func (s *Service) ValidateAssetCanvasReferences(userID string, asset model.Asset
 	if err != nil {
 		return err
 	}
+	assetRefs := map[string]struct{}{}
+	if err := assets.CollectOwnedDocumentReferences(asset.PayloadJSON, assetRefs); err != nil {
+		return err
+	}
 	canvases, err := s.repo.CanvasProjectsContainingText(userID, asset.ID)
 	if err != nil {
 		return err
@@ -249,9 +253,9 @@ func (s *Service) ValidateAssetCanvasReferences(userID string, asset model.Asset
 			if reference.AssetID != asset.ID {
 				continue
 			}
-			candidate := map[string]struct{}{reference.ResourceID: {}}
+			_, inAsset := assetRefs[reference.ResourceID]
 			_, historical := history[asset.ID][reference.ResourceID]
-			if !assets.DocumentReferences(asset.PayloadJSON, candidate) && !historical {
+			if !inAsset && !historical {
 				return kernel.BadAuthRequest("素材仍被画布引用，不能替换为其他云端资源")
 			}
 		}
@@ -268,22 +272,62 @@ func (s *Service) ValidateAssetReplacementCanvasReferences(userID string, replac
 		return err
 	}
 	assetByID := make(map[string]model.Asset, len(replacement))
+	assetRefsByID := make(map[string]map[string]struct{}, len(replacement))
 	for _, asset := range replacement {
 		assetByID[asset.ID] = asset
+		refs := map[string]struct{}{}
+		if err := assets.CollectOwnedDocumentReferences(asset.PayloadJSON, refs); err != nil {
+			return err
+		}
+		assetRefsByID[asset.ID] = refs
 	}
 	return s.repo.ForEachCanvasProject(userID, 16, func(canvas model.CanvasProject) error {
 		references, parseErr := MediaAssetReferences(json.RawMessage(canvas.PayloadJSON))
 		if parseErr != nil {
 			return kernel.BadAuthRequest("已有画布媒体数据无法解析，已停止替换素材库")
 		}
+		var officialCheckIDs []string
 		for _, reference := range references {
+			if reference.AssetID == "" && reference.ResourceID != "" {
+				officialCheckIDs = append(officialCheckIDs, reference.ResourceID)
+			}
+		}
+		officialResources := map[string]bool{}
+		if len(officialCheckIDs) > 0 {
+			published, err := s.repo.PublishedOfficialResourceIDs(officialCheckIDs)
+			if err != nil {
+				return err
+			}
+			for id := range published {
+				officialResources[id] = true
+			}
+			var unresolved []string
+			for _, id := range officialCheckIDs {
+				if !officialResources[id] {
+					unresolved = append(unresolved, id)
+				}
+			}
+			if len(unresolved) > 0 {
+				retained, err := s.repo.RetainedCanvasOfficialResourceIDsFromPayload(canvas.PayloadJSON, unresolved)
+				if err != nil {
+					return err
+				}
+				for id := range retained {
+					officialResources[id] = true
+				}
+			}
+		}
+		for _, reference := range references {
+			if reference.AssetID == "" && officialResources[reference.ResourceID] {
+				continue
+			}
 			asset, exists := assetByID[reference.AssetID]
 			if !exists {
 				return kernel.BadAuthRequest("素材仍被画布引用，不能从素材库移除")
 			}
-			candidate := map[string]struct{}{reference.ResourceID: {}}
+			_, inAsset := assetRefsByID[asset.ID][reference.ResourceID]
 			_, historical := history[asset.ID][reference.ResourceID]
-			if !assets.DocumentReferences(asset.PayloadJSON, candidate) && !historical {
+			if !inAsset && !historical {
 				return kernel.BadAuthRequest("画布媒体与替换后的素材库记录不一致")
 			}
 		}

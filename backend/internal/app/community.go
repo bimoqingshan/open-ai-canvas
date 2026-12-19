@@ -515,7 +515,13 @@ func (s *Service) PublicCommunityWork(id string) (*PublicCommunityWork, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := s.publicCommunityWorkView(*work, publishedAt, creatorAvatars[work.UserID], nil)
+	var videoResource *model.Resource
+	if work.VideoResourceID != "" {
+		if loaded, resErr := s.repo.Resource(work.VideoResourceID); resErr == nil {
+			videoResource = loaded
+		}
+	}
+	view := s.publicCommunityWorkView(*work, publishedAt, creatorAvatars[work.UserID], videoResource)
 	view.CanvasURL, err = s.publicCommunityCanvasURL(*work)
 	if err != nil {
 		return nil, err
@@ -848,7 +854,7 @@ func (s *Service) PreparePublicCreatorChallengePosterContext(ctx context.Context
 		ctx = context.Background()
 	}
 	challenge, err := s.repo.CreatorChallenge(strings.TrimSpace(challengeID))
-	if err != nil {
+	if err != nil || !challenge.Enabled {
 		return nil, NotFound("活动不存在")
 	}
 	if challenge.PosterResourceID == "" {
@@ -977,11 +983,6 @@ func (s *Service) publicCommunityWorkView(work model.CommunityWork, publishedAt 
 		view.CreatorAvatarURL = creatorAvatar.IdentityAvatarURL
 	}
 	resource := preloadedVideo
-	if resource == nil && work.VideoResourceID != "" {
-		if loaded, err := s.repo.Resource(work.VideoResourceID); err == nil {
-			resource = loaded
-		}
-	}
 	if resource != nil {
 		if resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" {
 			view.VideoSources = append(view.VideoSources,

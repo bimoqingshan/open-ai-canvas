@@ -32,7 +32,8 @@ import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-pro
 import { clearVideoAudioProbeCache } from "@/lib/video-poster";
 import { clearCanvasVideoHydrationCache } from "@/services/canvas-video-preview";
 import { clearCanvasResourcePreviewCache } from "@/components/canvas/use-resolved-canvas-resource-references";
-import { clearPrevisPropThumbnailCache } from "@/components/canvas/previs/previs-prop-thumbnails";
+import { CANVAS_NODES_CLIPBOARD_STORAGE_KEY } from "@/constant/canvas";
+import { runSessionCacheCleaners } from "@/lib/session-cache-registry";
 import { clearCloudAgentConversationPersistenceCache } from "@/services/cloud-agent-conversations";
 import { clearProjectAssetSyncRuntimeCaches } from "@/services/project-asset-sync";
 import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
@@ -43,7 +44,7 @@ import { withGenerationConsumersPaused } from "@/services/generation-consumer-li
 import { recordDiagnosticEvent } from "@/services/diagnostics/client-diagnostics";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 
-export const CANVAS_NODES_CLIPBOARD_STORAGE_KEY = "open-ai-canvas:nodes-clipboard";
+export { CANVAS_NODES_CLIPBOARD_STORAGE_KEY };
 
 function clearCanvasNodesClipboard() {
     if (typeof window === "undefined") return;
@@ -113,7 +114,7 @@ function clearSessionCaches() {
     clearCanvasResourcePreviewCache();
     clearProjectAssetSyncRuntimeCaches();
     clearCloudAgentConversationPersistenceCache();
-    clearPrevisPropThumbnailCache();
+    runSessionCacheCleaners();
 }
 
 export function suspendUserSession() {

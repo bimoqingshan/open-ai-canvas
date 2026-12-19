@@ -80,9 +80,9 @@ func (r *Repository) Skills(filter SkillListFilter) ([]model.Skill, int64, error
 		query = query.Where("skills.status = ? AND skills.is_private = ?", model.SkillStatusEnabled, false)
 	}
 	if filter.Search != "" {
-		pattern := "%" + strings.ToLower(filter.Search) + "%"
+		pattern := likeContainsPattern(strings.ToLower(filter.Search))
 		query = query.Joins("LEFT JOIN users skill_owners ON skill_owners.id = skills.owner_id").
-			Where("lower(skills.name) LIKE ? OR lower(skills.description) LIKE ? OR lower(skills.instruction) LIKE ? OR lower(skills.extra_info) LIKE ? OR lower(skills.author_name) LIKE ? OR lower(skill_owners.display_name) LIKE ? OR lower(skill_owners.username) LIKE ?", pattern, pattern, pattern, pattern, pattern, pattern, pattern)
+			Where("lower(skills.name) LIKE ? ESCAPE '\\' OR lower(skills.description) LIKE ? ESCAPE '\\' OR lower(skills.instruction) LIKE ? ESCAPE '\\' OR lower(skills.extra_info) LIKE ? ESCAPE '\\' OR lower(skills.author_name) LIKE ? ESCAPE '\\' OR lower(skill_owners.display_name) LIKE ? ESCAPE '\\' OR lower(skill_owners.username) LIKE ? ESCAPE '\\'", pattern, pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	if filter.Tag != "" {
 		query = query.Where("skills.tag = ?", filter.Tag)
@@ -176,9 +176,9 @@ func (r *Repository) AdminSkills(filter AdminSkillListFilter) ([]model.Skill, in
 		query = query.Where("skills.tag = ?", filter.Tag)
 	}
 	if filter.Keyword != "" {
-		pattern := "%" + strings.ToLower(filter.Keyword) + "%"
+		pattern := likeContainsPattern(strings.ToLower(filter.Keyword))
 		query = query.Joins("LEFT JOIN users skill_owners ON skill_owners.id = skills.owner_id").
-			Where("skills.id = ? OR lower(skills.name) LIKE ? OR lower(skills.description) LIKE ? OR lower(skills.author_name) LIKE ? OR lower(skill_owners.display_name) LIKE ? OR lower(skill_owners.username) LIKE ? OR lower(skills.source_url) LIKE ?",
+			Where("skills.id = ? OR lower(skills.name) LIKE ? ESCAPE '\\' OR lower(skills.description) LIKE ? ESCAPE '\\' OR lower(skills.author_name) LIKE ? ESCAPE '\\' OR lower(skill_owners.display_name) LIKE ? ESCAPE '\\' OR lower(skill_owners.username) LIKE ? ESCAPE '\\' OR lower(skills.source_url) LIKE ? ESCAPE '\\'",
 				filter.Keyword, pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	var total int64

@@ -1,4 +1,3 @@
-import { canonicalize } from "json-canonicalize";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { mergeCanvasText } from "@/lib/canvas/canvas-plain-text-merge";
 
@@ -44,11 +43,34 @@ export function needsCanvasRichTextRebase(baseline: CanvasProject | undefined, r
     return false;
 }
 
-const equal = (a: unknown, b: unknown) => {
-    if (Object.is(a, b)) return true;
+const equal = (a: unknown, b: unknown): boolean => {
+    if (Object.is(a, b)) return typeof a !== "number" || !Number.isNaN(a);
     if (typeof a === "number" && typeof b === "number") return a === b;
     if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-    return canonicalize(a) === canonicalize(b);
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a) && Array.isArray(b)) {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i += 1) {
+            if (!equal(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    let leftDefined = 0;
+    for (const key in left) {
+        if (!Object.prototype.hasOwnProperty.call(left, key)) continue;
+        const lv = left[key];
+        if (lv === undefined) continue;
+        leftDefined += 1;
+        if (!Object.prototype.hasOwnProperty.call(right, key) || !equal(lv, right[key])) return false;
+    }
+    let rightDefined = 0;
+    for (const key in right) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) continue;
+        if (right[key] !== undefined) rightDefined += 1;
+    }
+    return leftDefined === rightDefined;
 };
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const identified = (items: unknown[]): items is { id: string }[] => items.every((item) => record(item) && typeof item.id === "string");

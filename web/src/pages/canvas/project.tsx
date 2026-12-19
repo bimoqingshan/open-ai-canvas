@@ -2749,7 +2749,13 @@ function CanvasViewportPage() {
                             if (contentNode.height < minHeight) handleNodeResize(contentNode.id, contentNode.width, minHeight);
                         }}
                         onConnectStart={(event, rowId, handleType) => handleConnectStart(event, contentNode.id, handleType, rowId === "context" ? "storyboard:context" : `row:${rowId}`)}
-                        onScrollTopChange={(scrollTop) => setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }))}
+                        onScrollTopChange={(scrollTop) => {
+                            const hasRowConnection = connectionsRef.current.some(
+                                (connection) => (connection.fromNodeId === contentNode.id && connection.fromHandleId?.startsWith("row:")) || (connection.toNodeId === contentNode.id && connection.toHandleId?.startsWith("row:")),
+                            );
+                            if (!hasRowConnection) return;
+                            setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }));
+                        }}
                     />
                 </Suspense>
             );

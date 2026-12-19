@@ -2727,4 +2727,148 @@
         min-height: 0;
         object-fit: contain;
     }
+
+    /* 画布编辑器保持独立的全屏工作区，但沿用用户端的安全区和控件密度。 */
+    .app-user-workspace.app-spatial-workspace {
+        --canvas-topbar-h: 56px;
+        --canvas-inset-x: 12px;
+        --canvas-inset-y: 12px;
+        --canvas-dock-popover-offset: 46px;
+    }
+
+    @media (max-width: 767px) {
+        .app-user-workspace.app-spatial-workspace {
+            --canvas-topbar-h: 56px;
+            --canvas-inset-x: 12px;
+            --canvas-inset-y: max(12px, env(safe-area-inset-bottom));
+            --canvas-dock-popover-offset: 48px;
+        }
+
+        .canvas-topbar {
+            padding-inline: max(var(--space-2), env(safe-area-inset-left)) max(var(--space-2), env(safe-area-inset-right));
+        }
+
+        .canvas-topbar-project-cluster {
+            max-width: min(260px, calc(100vw - 132px));
+        }
+
+        .canvas-topbar > .canvas-topbar-cluster:last-child {
+            max-width: calc(50vw - 12px);
+        }
+
+        .canvas-topbar-project-context {
+            display: none;
+        }
+    }
+
+    .canvas-control-select.ant-select .ant-select-content,
+    .canvas-control-number.ant-input-number {
+        border-color: rgba(120, 113, 108, 0.32) !important;
+        box-shadow: none !important;
+    }
+
+    .canvas-compact-control.canvas-control-select.ant-select {
+        height: 100%;
+    }
+
+    .canvas-compact-control.canvas-control-select.ant-select .ant-select-content,
+    .canvas-compact-control.canvas-control-number.ant-input-number {
+        height: 100% !important;
+    }
+
+    .canvas-compact-control.canvas-control-select.ant-select .ant-select-content > :first-child {
+        align-items: center;
+        display: flex;
+    }
+
+    .canvas-compact-control.canvas-control-select.ant-select .ant-select-content,
+    .canvas-compact-control.canvas-control-select.ant-select .ant-select-input,
+    .canvas-compact-control.canvas-control-number.ant-input-number .ant-input-number-input {
+        height: 100% !important;
+        line-height: 1 !important;
+    }
+
+    .canvas-generation-settings-trigger.ant-btn:where(:not(.canvas-node-composer-settings-trigger)):is(:hover, :focus-visible, [aria-expanded="true"]) {
+        background: color-mix(in srgb, var(--workspace-surface-strong) 86%, var(--workspace-accent) 14%) !important;
+        box-shadow: none !important;
+        outline: none !important;
+    }
+
+    html:not(.dark) .canvas-generation-settings-trigger.ant-btn:where(:not(.canvas-node-composer-settings-trigger)):is(:hover, :focus-visible, [aria-expanded="true"]) {
+        background: rgba(15, 23, 42, 0.075) !important;
+    }
+}
+
+:root {
+    --z-canvas-overlay: 5; /* L1 画布覆盖（网格、连线）*/
+    --z-canvas-overlay-active: 150; /* 画布浮层：最后交互的面板 */
+
+    /* --- 6b. Canvas 浮层定位 inset（画布安全区，对应审计 D2/P0-2）--- */
+    --canvas-inset-x: 16px; /* 浮层水平安全区（dock inset、顶栏 px）*/
+    --canvas-inset-y: 16px; /* 浮层垂直安全区（dock 底部）*/
+    --canvas-topbar-h: 64px; /* 顶部栏高度 */
+    --canvas-topbar-offset: calc(var(--canvas-topbar-h) + 8px); /* 顶栏下方浮层顶部偏移 */
+    --canvas-dock-popover-offset: 50px; /* dock 弹出面板底部偏移 */
+
+    --canvas-topbar-surface: var(--workspace-glass-surface);
+    /* Canvas 创建菜单：固定行高保证图标、徽标和单行标签互不挤占 */
+    --canvas-create-node-height: calc(var(--space-16) + var(--space-3));
+    --canvas-create-resource-height: var(--space-8);
+
+    --canvas-node-media-label-bg: color-mix(in srgb, var(--color-neutral-950) 68%, transparent);
+    --canvas-node-media-label-ink: var(--color-neutral-0);
+
+    /* 节点上下文生成器：一层浮动表面，内部仅靠明度和间距组织信息。 */
+    --canvas-composer-radius: var(--r-2xl);
+    --canvas-composer-surface: var(--workspace-surface-strong);
+    --canvas-composer-control-surface: color-mix(in srgb, var(--foreground) 5%, transparent);
+    --canvas-composer-control-hover: color-mix(in srgb, var(--foreground) 8%, transparent);
+    --canvas-composer-shadow: var(--elevation-card);
+    --canvas-mention-menu-max-height: 320px;
+    --canvas-mention-search-height: 38px;
+    --canvas-mention-item-height: 38px;
+    --canvas-mention-chip-height: 22px;
+    --canvas-mention-chip-preview-size: 18px;
+    --canvas-mention-hover-preview-size: 160px;
+    --canvas-mention-gallery-card-min: 80px;
+    --canvas-mention-gallery-detail-width: 232px;
+    --canvas-mention-chip-gap: 0.12em;
+    --canvas-mention-chip-padding-inline: 0.16em;
+    --canvas-mention-chip-offset-y: 0.14em;
+    --canvas-reference-chip-size: var(--space-16);
+
+    /* Canvas 布局（画布页浮层定位，对应审计 P0-8.1/P1-2.1）*/
+    --canvas-sidebar-width: 232px; /* 项目侧栏宽度（短剧模式）*/
+    --canvas-panel-width: min(332px, calc(100vw - 24px)); /* 浮动面板默认宽度（活动任务等）*/
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-connection-comet,
+    .canvas-connection-draft,
+    .canvas-task-progress-shimmer {
+        animation-duration: 0.01ms;
+        animation-iteration-count: 1;
+    }
+
+    .canvas-node-panel-placement-change {
+        animation: none;
+    }
+
+    .canvas-menu-item,
+    .canvas-node-shell,
+    .canvas-frame-shell {
+        transform: none !important;
+        transition-duration: 0.01ms !important;
+    }
+
+    .canvas-connection-comet,
+    .canvas-connection-draft {
+        animation: none;
+    }
+}
+
+.no-motion .canvas-connection-comet,
+.no-motion .canvas-connection-draft,
+.no-motion .canvas-task-progress-shimmer {
+    animation: none;
 }

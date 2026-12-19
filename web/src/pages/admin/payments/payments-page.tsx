@@ -269,9 +269,12 @@ export default function AdminPaymentsPage() {
         }
     };
 
+    const ordersLoadedRef = useRef(false);
+    const runsLoadedRef = useRef(false);
+
     useEffect(() => {
         mountedRef.current = true;
-        void Promise.all([loadBase(), loadOrders(1, orderPageSize), loadRuns(1, runPageSize)]);
+        void loadBase();
         return () => {
             mountedRef.current = false;
             orderRequest.current?.abort();
@@ -279,6 +282,16 @@ export default function AdminPaymentsPage() {
             detailRequest.current?.abort();
         };
     }, []);
+
+    useEffect(() => {
+        if (activeTab === "orders" && !ordersLoadedRef.current) {
+            ordersLoadedRef.current = true;
+            void loadOrders(1, orderPageSize);
+        } else if (activeTab === "reconciliation" && !runsLoadedRef.current) {
+            runsLoadedRef.current = true;
+            void loadRuns(1, runPageSize);
+        }
+    }, [activeTab]);
 
     const refresh = async () => {
         if (activeTab === "orders") await loadOrders();

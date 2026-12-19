@@ -21,7 +21,7 @@ import { AssetRenameModal } from "./asset-rename-modal";
 import { assetGridCardMinWidth, type AssetGridDensity, assetGridDensityOptions, parseAssetGridDensity } from "./asset-grid-density";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Form, Popconfirm, Button, Checkbox, Dropdown, Input, Modal, Space, Tag, Typography, Progress } from "antd";
+import { Alert, App, Form, Popconfirm, Button, Checkbox, Dropdown, Input, Modal, Space, Tag, Typography, Progress } from "antd";
 import { createOfficialAssetRecommendation } from "@/services/api/official-asset-recommendations";
 import { ensureAssetAvailableForRecommendation } from "@/services/user-data-sync";
 import { useNavigate } from "react-router";
@@ -257,6 +257,8 @@ export default function AssetsPage() {
         [assetPageQuery.data?.categoryCounts, useRemotePage, validAssets],
     );
     const [assetSaving, setAssetSaving] = useState(false);
+    const folderSavingRef = useRef(false);
+    const recommendSavingRef = useRef(false);
     const trashCountQuery = useQuery({
         queryKey: [...ASSET_LIBRARY_QUERY_KEY, "trash-count", userId],
         queryFn: ({ signal }) => listRemoteAssetsPage({ page: 1, pageSize: 1, status: "archived", signal }),
@@ -325,19 +327,23 @@ export default function AssetsPage() {
     };
 
     const saveFolder = async () => {
+        if (folderSavingRef.current) return;
         const name = folderName.trim();
         if (!name || !folderEditor) return;
+        const isNew = folderEditor === "new";
+        folderSavingRef.current = true;
         setFolderSaving(true);
         try {
-            if (folderEditor === "new") await createAssetFolder(name);
+            if (isNew) await createAssetFolder(name);
             else await updateAssetFolder(folderEditor.id, name);
             setFolderEditor(null);
             setFolderName("");
             await invalidateAssetLibrary();
-            message.success(folderEditor === "new" ? t("library.assets.folder.created") : t("library.assets.folder.renamed"));
+            message.success(isNew ? t("library.assets.folder.created") : t("library.assets.folder.renamed"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.assets.folder.saveFailed"));
         } finally {
+            folderSavingRef.current = false;
             setFolderSaving(false);
         }
     };
@@ -595,11 +601,12 @@ export default function AssetsPage() {
     };
 
     const submitRecommendation = async () => {
-        if (!recommendAsset) return;
+        if (recommendSavingRef.current || !recommendAsset) return;
         if (!recommendConsent) {
             message.error("请先确认素材使用授权");
             return;
         }
+        recommendSavingRef.current = true;
         setRecommendSaving(true);
         try {
             try {
@@ -612,10 +619,12 @@ export default function AssetsPage() {
             message.success("已提交官方素材推荐，等待管理员审核");
             setRecommendAsset(null);
             setRecommendNote("");
+            setRecommendConsent(false);
             void invalidateAssetLibrary();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "提交官方素材推荐失败");
         } finally {
+            recommendSavingRef.current = false;
             setRecommendSaving(false);
         }
     };
@@ -1104,6 +1113,20 @@ export default function AssetsPage() {
                                     onDelete={() => setBatchDeleteOpen(true)}
                                 />
                             ) : null}
+                            {userId && assetPageQuery.isError && validAssets.length > 0 ? (
+                                <Alert
+                                    type="error"
+                                    showIcon
+                                    className="mb-3"
+                                    title={t("account.layout.state.errorTitle")}
+                                    description={assetPageQuery.error instanceof Error ? assetPageQuery.error.message : t("account.layout.state.errorDescription")}
+                                    action={
+                                        <Button size="small" onClick={() => void assetPageQuery.refetch()}>
+                                            {t("account.layout.state.reload")}
+                                        </Button>
+                                    }
+                                />
+                            ) : null}
                             {userId && assetPageQuery.isLoading && validAssets.length === 0 ? (
                                 <WorkspaceLoadingState />
                             ) : userId && assetPageQuery.isError && validAssets.length === 0 ? (
@@ -1351,7 +1374,7 @@ export default function AssetsPage() {
                 okText={t("common.save")}
                 cancelText={t("common.cancel")}
             >
-                <Input autoFocus value={folderName} maxLength={40} placeholder={t("library.assets.folder.namePlaceholder")} onChange={(event) => setFolderName(event.target.value)} onPressEnter={() => void saveFolder()} />
+                <Input autoFocus disabled={folderSaving} value={folderName} maxLength={40} placeholder={t("library.assets.folder.namePlaceholder")} onChange={(event) => setFolderName(event.target.value)} onPressEnter={() => void saveFolder()} />
             </Modal>
 
             <input ref={assetInputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importAssetZip(event.target.files?.[0])} />

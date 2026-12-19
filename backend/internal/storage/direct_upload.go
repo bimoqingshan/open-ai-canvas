@@ -158,10 +158,14 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 	}
 
 	partSize := DirectS3PartSize(size)
-	partCount := int((size + partSize - 1) / partSize)
-	if partCount > 10_000 {
+	if size <= 0 || partSize <= 0 {
+		return nil, errors.New("上传文件大小无效")
+	}
+	partCount64 := (size-1)/partSize + 1
+	if partCount64 > 10_000 {
 		return nil, errors.New("文件分片数量超出对象存储限制")
 	}
+	partCount := int(partCount64)
 	created, err := client.CreateMultipartUploadWithContext(ctx, &awss3.CreateMultipartUploadInput{
 		Bucket:      aws.String(setting.Bucket),
 		Key:         aws.String(key),
@@ -178,6 +182,16 @@ func InitDirectS3Upload(ctx context.Context, setting Settings, objectKey string,
 	proxyBase := resolvedDirectS3UploadProxyBase(setting)
 	partURLs := make([]string, partCount)
 	for i := 0; i < partCount; i++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), multipartAbortTimeout)
+			_, _ = client.AbortMultipartUploadWithContext(abortCtx, &awss3.AbortMultipartUploadInput{
+				Bucket:   aws.String(setting.Bucket),
+				Key:      aws.String(key),
+				UploadId: aws.String(uploadID),
+			})
+			cancel()
+			return nil, ctxErr
+		}
 		partNum := int64(i + 1)
 		partLen := min(partSize, size-int64(i)*partSize)
 		req, _ := client.UploadPartRequest(&awss3.UploadPartInput{

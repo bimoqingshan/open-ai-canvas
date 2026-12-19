@@ -487,7 +487,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     const imageImportQueue = useRef<{ owner: EcommerceSession; tail: Promise<void>; pending: number } | null>(null);
     const [localBusy, setBusy] = useState(false);
     const busy = localBusy || session.submitting;
-    const draftDiffersFromPlan = useMemo(()=> Boolean(plan && plan.inputSignature !== commerceInputSignature(draft)),[plan?.inputSignature,draft,Boolean(plan)]);
+    const draftDiffersFromPlan = useMemo(() => Boolean(plan && plan.inputSignature !== commerceInputSignature(draft)), [plan?.inputSignature, draft, Boolean(plan)]);
     const [stageMessage, setStage] = useState("");
     const [planningTask, setPlanningTask] = useState<GenerationTask>();
     const [planningSaveError, setPlanningSaveError] = useState(false);
@@ -725,6 +725,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         });
         return () => {
             cancelled = true;
+            restoreController.abort();
         };
     }, [scope, requestedProjectId, requestedFocusId, newWorkspaceId, sourceCanvasId, searchParams.getAll("reference").join("|"), incomingImageModel, restoreVersion]);
 

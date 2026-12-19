@@ -237,9 +237,14 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
     const [taskDetailLoading, setTaskDetailLoading] = useState(false);
     const taskDetailSeqRef = useRef(0);
     const taskDetailAbortRef = useRef<AbortController | null>(null);
+    const projectInvalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
         return () => {
+            if (projectInvalidateTimerRef.current) {
+                clearTimeout(projectInvalidateTimerRef.current);
+                projectInvalidateTimerRef.current = null;
+            }
             taskDetailSeqRef.current += 1;
             taskDetailAbortRef.current?.abort();
             taskDetailAbortRef.current = null;
@@ -333,13 +338,28 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                     if (item.id !== node.id || item.metadata?.taskId !== taskId || (node.metadata?.imageLayerGroup && item.metadata.storageKey !== node.metadata.storageKey)) {
                         return item;
                     }
-                    if (item.metadata?.assetId === result.assetId) return item;
+                    const nextLinkedDomainProjectId = domainProjectId && result.linkedToProject && !result.syncPending ? domainProjectId : item.metadata?.linkedDomainProjectId;
+                    if (item.metadata?.assetId === result.assetId && item.metadata?.linkedDomainProjectId === nextLinkedDomainProjectId) return item;
                     changed = true;
-                    return { ...item, metadata: { ...item.metadata, assetId: result.assetId } };
+                    return {
+                        ...item,
+                        metadata: {
+                            ...item.metadata,
+                            assetId: result.assetId,
+                            ...(nextLinkedDomainProjectId ? { linkedDomainProjectId: nextLinkedDomainProjectId } : {}),
+                        },
+                    };
                 });
                 return changed ? next : current;
             });
-            if (domainProjectId) await queryClient.invalidateQueries({ queryKey: ["project", domainProjectId] });
+            if (domainProjectId) {
+                if (projectInvalidateTimerRef.current) clearTimeout(projectInvalidateTimerRef.current);
+                const targetDomainProjectId = domainProjectId;
+                projectInvalidateTimerRef.current = setTimeout(() => {
+                    projectInvalidateTimerRef.current = null;
+                    void queryClient.invalidateQueries({ queryKey: ["project", targetDomainProjectId] });
+                }, 150);
+            }
             if (result.syncPending) {
                 message.info({
                     key: `canvas-asset-sync:${projectId}`,
@@ -700,8 +720,8 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
         nodes.forEach((node) => {
             const taskId = node.metadata?.taskId;
             if (!taskId || !node.metadata?.content || node.metadata.status !== NODE_STATUS_SUCCESS || (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio)) return;
-            // On personal canvases, skip already-persisted media nodes on open to avoid an N-way sync & re-render storm.
-            if (!domainProjectId && node.metadata.assetId) return;
+            // Skip already-persisted media nodes (and already-linked domain project nodes) to avoid an N-way sync storm on open.
+            if (node.metadata.assetId && (!domainProjectId || node.metadata.linkedDomainProjectId === domainProjectId)) return;
             const saveKey = `${taskId}:${node.id}:${domainProjectId || "personal"}${node.metadata.imageLayerGroup ? `:${node.metadata.storageKey}` : ""}`;
             if (autoSavedTaskIdsRef.current.has(saveKey)) return;
             const failed = autoSaveFailedRef.current.get(saveKey);

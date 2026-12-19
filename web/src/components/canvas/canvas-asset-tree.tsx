@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -29,6 +30,7 @@ type CanvasAssetTreeProps = {
     nodeById: Map<string, CanvasNodeData>;
     selectedKey: string;
     expandedKeys: Set<string>;
+    scrollElementRef?: RefObject<HTMLDivElement | null>;
     onSelect: (key: string) => void;
     onToggle: (key: string, expanded: boolean) => void;
 };
@@ -37,17 +39,46 @@ type CanvasAssetTreeProps = {
  * 资产目录树：类型 → 资产 → 版本。自绘而不是用 AntD Tree，便于和画布浮层的密度、缩略图保持一致；
  * 键盘交互按 WAI-ARIA tree 模式实现（上下移动、左右折叠展开、Enter/空格选中）。
  */
-export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, onSelect, onToggle }: CanvasAssetTreeProps) {
+export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, scrollElementRef, onSelect, onToggle }: CanvasAssetTreeProps) {
     const { t } = useTranslation();
     const rows = useMemo(() => flattenRows(groups, nodeById, expandedKeys), [expandedKeys, groups, nodeById]);
     const [focusedKey, setFocusedKey] = useState("");
     const rowRefs = useRef(new Map<string, HTMLDivElement>());
+    const pendingFocusKeyRef = useRef<string | null>(null);
     const activeKey = rows.some((row) => row.key === focusedKey) ? focusedKey : rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key;
+
+    const rowVirtualizer = useVirtualizer({
+        count: rows.length,
+        getScrollElement: () => scrollElementRef?.current ?? null,
+        estimateSize: (index) => (rows[index]?.level === 1 && index > 0 ? 37 : 33),
+        overscan: 10,
+    });
+    const virtualItems = rowVirtualizer.getVirtualItems();
+
+    useEffect(() => {
+        const pendingKey = pendingFocusKeyRef.current;
+        if (!pendingKey) return;
+        const element = rowRefs.current.get(pendingKey);
+        if (element) {
+            pendingFocusKeyRef.current = null;
+            element.focus();
+        }
+    }, [virtualItems]);
 
     const focusRow = (key: string | undefined) => {
         if (!key) return;
         setFocusedKey(key);
-        rowRefs.current.get(key)?.focus();
+        const mounted = rowRefs.current.get(key);
+        if (mounted) {
+            pendingFocusKeyRef.current = null;
+            mounted.focus();
+            return;
+        }
+        const index = rows.findIndex((row) => row.key === key);
+        if (index >= 0) {
+            pendingFocusKeyRef.current = key;
+            rowVirtualizer.scrollToIndex(index, { align: "auto" });
+        }
     };
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>, row: TreeRow, index: number) => {
@@ -67,46 +98,51 @@ export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, o
     };
 
     return (
-        <div role="tree" aria-label={t("canvasA.assetTree.label")} className="flex flex-col gap-px">
-            {rows.map((row, index) => {
+        <div role="tree" aria-label={t("canvasA.assetTree.label")} className="relative w-full" style={{ height: rowVirtualizer.getTotalSize() }}>
+            {virtualItems.map((virtualRow) => {
+                const index = virtualRow.index;
+                const row = rows[index];
+                if (!row) return null;
                 const selected = row.key === selectedKey;
+                const topGap = row.level === 1 && index > 0 ? 4 : 0;
                 return (
-                    <div
-                        key={row.key}
-                        ref={(element) => {
-                            if (element) rowRefs.current.set(row.key, element);
-                            else rowRefs.current.delete(row.key);
-                        }}
-                        role="treeitem"
-                        aria-level={row.level}
-                        aria-selected={selected}
-                        aria-expanded={row.expandable ? row.expanded : undefined}
-                        tabIndex={row.key === activeKey ? 0 : -1}
-                        className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-[var(--r-md)] pr-2 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-foreground/30 ${selected ? "bg-foreground/10 text-foreground" : "hover:bg-foreground/[.05]"} ${row.muted && !selected ? "text-muted-foreground" : ""} ${row.level === 1 ? "mt-1 font-medium first:mt-0" : ""}`}
-                        style={{ paddingLeft: 4 + (row.level - 1) * 16 }}
-                        onClick={() => {
-                            setFocusedKey(row.key);
-                            onSelect(row.key);
-                        }}
-                        onKeyDown={(event) => handleKeyDown(event, row, index)}
-                    >
-                        <span
-                            className="grid size-5 shrink-0 place-items-center rounded-[var(--r-sm)] text-muted-foreground hover:text-foreground"
-                            aria-hidden="true"
-                            onClick={(event) => {
-                                if (!row.expandable) return;
-                                event.stopPropagation();
-                                onToggle(row.key, !row.expanded);
+                    <div key={row.key} className="absolute left-0 right-0" style={{ top: virtualRow.start, paddingTop: topGap, paddingBottom: 1 }}>
+                        <div
+                            ref={(element) => {
+                                if (element) rowRefs.current.set(row.key, element);
+                                else rowRefs.current.delete(row.key);
                             }}
+                            role="treeitem"
+                            aria-level={row.level}
+                            aria-selected={selected}
+                            aria-expanded={row.expandable ? row.expanded : undefined}
+                            tabIndex={row.key === activeKey ? 0 : -1}
+                            className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-[var(--r-md)] pr-2 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-foreground/30 ${selected ? "bg-foreground/10 text-foreground" : "hover:bg-foreground/[.05]"} ${row.muted && !selected ? "text-muted-foreground" : ""} ${row.level === 1 ? "font-medium" : ""}`}
+                            style={{ paddingLeft: 4 + (row.level - 1) * 16 }}
+                            onClick={() => {
+                                setFocusedKey(row.key);
+                                onSelect(row.key);
+                            }}
+                            onKeyDown={(event) => handleKeyDown(event, row, index)}
                         >
-                            {row.expandable ? <ChevronRight className={`size-3.5 transition-transform motion-reduce:transition-none ${row.expanded ? "rotate-90" : ""}`} /> : null}
-                        </span>
-                        <span className={`grid shrink-0 place-items-center ${selected ? "text-foreground" : "text-muted-foreground"}`}>{row.icon}</span>
-                        <span className="min-w-0 flex-1 truncate" title={row.label}>
-                            {row.label}
-                        </span>
-                        {row.primary ? <Star className="size-3 shrink-0 fill-current text-foreground" aria-label={t("canvasA.assetTree.primaryVersion")} /> : null}
-                        {row.count !== undefined ? <span className={`shrink-0 text-[11px] tabular-nums ${selected ? "text-foreground/70" : "text-muted-foreground/80"}`}>{row.count}</span> : null}
+                            <span
+                                className="grid size-5 shrink-0 place-items-center rounded-[var(--r-sm)] text-muted-foreground hover:text-foreground"
+                                aria-hidden="true"
+                                onClick={(event) => {
+                                    if (!row.expandable) return;
+                                    event.stopPropagation();
+                                    onToggle(row.key, !row.expanded);
+                                }}
+                            >
+                                {row.expandable ? <ChevronRight className={`size-3.5 transition-transform motion-reduce:transition-none ${row.expanded ? "rotate-90" : ""}`} /> : null}
+                            </span>
+                            <span className={`grid shrink-0 place-items-center ${selected ? "text-foreground" : "text-muted-foreground"}`}>{row.icon}</span>
+                            <span className="min-w-0 flex-1 truncate" title={row.label}>
+                                {row.label}
+                            </span>
+                            {row.primary ? <Star className="size-3 shrink-0 fill-current text-foreground" aria-label={t("canvasA.assetTree.primaryVersion")} /> : null}
+                            {row.count !== undefined ? <span className={`shrink-0 text-[11px] tabular-nums ${selected ? "text-foreground/70" : "text-muted-foreground/80"}`}>{row.count}</span> : null}
+                        </div>
                     </div>
                 );
             })}

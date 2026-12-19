@@ -43,6 +43,7 @@ export default function AnalyticsPanel({ users, channels }: Props) {
     const [loading, setLoading] = useState(false);
     const [loadError, setLoadError] = useState("");
     const requestSequence = useRef(0);
+    const analyticsAbortRef = useRef<AbortController | null>(null);
     const [userOptions, setUserOptions] = useState(users);
     const [searchingUsers, setSearchingUsers] = useState(false);
     const userSearchTimerRef = useRef<number | null>(null);
@@ -67,21 +68,26 @@ export default function AnalyticsPanel({ users, channels }: Props) {
     );
 
     const reload = useCallback(async () => {
+        analyticsAbortRef.current?.abort();
+        const controller = new AbortController();
+        analyticsAbortRef.current = controller;
         const sequence = ++requestSequence.current;
         setLoading(true);
         setLoadError("");
-        setData(null);
         try {
-            const analytics = await getAdminAnalytics(filters);
-            if (sequence !== requestSequence.current) return;
+            const analytics = await getAdminAnalytics(filters, { signal: controller.signal });
+            if (controller.signal.aborted || sequence !== requestSequence.current) return;
             setData(analytics);
         } catch (error) {
-            if (sequence !== requestSequence.current) return;
+            if (controller.signal.aborted || sequence !== requestSequence.current || (error instanceof DOMException && error.name === "AbortError")) return;
             const text = error instanceof Error ? error.message : "读取统计数据失败";
             setLoadError(text);
             message.error(text);
         } finally {
-            if (sequence === requestSequence.current) setLoading(false);
+            if (sequence === requestSequence.current) {
+                if (analyticsAbortRef.current === controller) analyticsAbortRef.current = null;
+                setLoading(false);
+            }
         }
     }, [filters, message]);
 
@@ -93,12 +99,15 @@ export default function AnalyticsPanel({ users, channels }: Props) {
         }
         if (rangePreset) next.set("rangePreset", rangePreset);
         else next.delete("rangePreset");
-        setSearchParams(next, { replace: true });
+        if (next.toString() !== searchParams.toString()) {
+            setSearchParams(next, { replace: true });
+        }
         void reload();
         return () => {
             requestSequence.current += 1;
+            analyticsAbortRef.current?.abort();
         };
-    }, [filters, rangePreset]);
+    }, [filters, rangePreset, reload]);
 
     useEffect(() => {
         setModelPage(1);
