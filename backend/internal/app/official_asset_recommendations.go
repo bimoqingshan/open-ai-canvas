@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"gorm.io/gorm"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -149,6 +150,17 @@ func recommendationMediaType(kind string) (string, bool) {
 }
 
 func (s *Service) recommendationResourceID(asset *model.Asset) (string, error) {
+	expectedKind := asset.Kind
+	if asset.Kind == "entity" {
+		expectedKind = "image"
+	}
+	ownedReadyResource := func(id string) bool {
+		if id == "" {
+			return false
+		}
+		resource, resourceErr := s.repo.ResourceForUser(asset.UserID, id)
+		return resourceErr == nil && resource != nil && resource.Status == model.ResourceStatusReady && resource.Kind == expectedKind
+	}
 	versions, reps, err := s.repo.AssetResourceRecords(asset.ID)
 	if err != nil {
 		return "", err
@@ -158,13 +170,13 @@ func (s *Service) recommendationResourceID(asset *model.Asset) (string, error) {
 			continue
 		}
 		for _, rep := range reps {
-			if rep.AssetVersionID == version.ID && rep.ResourceID != "" {
+			if rep.AssetVersionID == version.ID && ownedReadyResource(rep.ResourceID) {
 				return rep.ResourceID, nil
 			}
 		}
 	}
 	for _, rep := range reps {
-		if rep.ResourceID != "" {
+		if ownedReadyResource(rep.ResourceID) {
 			return rep.ResourceID, nil
 		}
 	}
@@ -172,10 +184,8 @@ func (s *Service) recommendationResourceID(asset *model.Asset) (string, error) {
 	// asset_versions/asset_representations rows yet. Their payload still stores
 	// the canonical resource URL/storage key; reuse that resource instead of
 	// forcing a second upload or showing an empty preview in the admin queue.
-	if resourceID := s.payloadResourceID(asset.PayloadJSON); resourceID != "" {
-		if resource, resourceErr := s.repo.Resource(resourceID); resourceErr == nil && resource.Status == model.ResourceStatusReady {
-			return resourceID, nil
-		}
+	if resourceID := s.payloadResourceID(asset.PayloadJSON); ownedReadyResource(resourceID) {
+		return resourceID, nil
 	}
 	return "", BadAuthRequest("素材尚未关联可用资源")
 }
@@ -209,8 +219,13 @@ func (s *Service) payloadResourceID(raw string) string {
 					}
 				}
 			}
-			for _, child := range item {
-				if id := walk(child); id != "" {
+			keys := make([]string, 0, len(item))
+			for key := range item {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				if id := walk(item[key]); id != "" {
 					return id
 				}
 			}
@@ -271,6 +286,10 @@ func (s *Service) CreateOfficialAssetRecommendation(user *model.User, assetID, n
 			return nil, marshalErr
 		}
 		v.SnapshotJSON = string(raw)
+	} else {
+		if _, err := s.recommendationResourceID(asset); err != nil {
+			return nil, err
+		}
 	}
 	return v, s.repo.CreateOfficialAssetRecommendation(v)
 }
@@ -406,6 +425,10 @@ func (s *Service) ResubmitOfficialAssetRecommendation(user *model.User, id, note
 		}
 		raw, err = json.Marshal(snapshot)
 		if err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := s.recommendationResourceID(asset); err != nil {
 			return nil, err
 		}
 	}

@@ -164,7 +164,7 @@ func teamTaskBillingModeAllowed(capability, billingMode string) bool {
 	case "video":
 		return billingMode == "fixed_request" || billingMode == "per_second"
 	case "audio":
-		return billingMode == "fixed_request" || billingMode == "per_second" || billingMode == "token"
+		return billingMode == "fixed_request" || billingMode == "token"
 	default:
 		return false
 	}

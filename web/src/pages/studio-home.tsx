@@ -23,7 +23,6 @@ import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { getActiveUserScope } from "@/lib/user-scope";
-import "@/styles/features/creation-composer.css";
 import "@/pages/studio-home.css";
 
 const PROMPT_FLOW_PATHS = [

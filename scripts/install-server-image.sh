@@ -2,7 +2,8 @@
 
 set -Eeuo pipefail
 
-REPOSITORY_REF="${REPOSITORY_REF:-main}"
+REPOSITORY="${REPOSITORY:-ddcat-ai/open-ai-canvas}"
+REPOSITORY_REF="${REPOSITORY_REF:-}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/open-ai-canvas}"
 CANVAS_HTTP_PORT="${CANVAS_HTTP_PORT:-3000}"
 REQUESTED_IMAGE_TAG="${CANVAS_IMAGE_TAG:-}"
@@ -10,9 +11,23 @@ CANVAS_IMAGE_TAG="${REQUESTED_IMAGE_TAG#v}"
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-ghcr.io/ddcat-ai/open-ai-canvas}"
 CANVAS_BACKEND_IMAGE=""
 CANVAS_WEB_IMAGE=""
+CANVAS_YINGCE_AGENT_IMAGE=""
 COMPOSE_FILE="docker-compose.deploy.yml"
-COMPOSE_URL="${COMPOSE_URL:-https://raw.githubusercontent.com/ddcat-ai/open-ai-canvas/${REPOSITORY_REF}/${COMPOSE_FILE}}"
-UPDATER_INSTALL_URL="${UPDATER_INSTALL_URL:-https://raw.githubusercontent.com/ddcat-ai/open-ai-canvas/${REPOSITORY_REF}/scripts/install-host-updater.sh}"
+COMPOSE_URL="${COMPOSE_URL:-}"
+CHECKSUMS_URL="${CHECKSUMS_URL:-}"
+UPDATER_INSTALL_URL="${UPDATER_INSTALL_URL:-}"
+STAGED_COMPOSE_FILE=""
+STAGED_CHECKSUM_FILE=""
+
+cleanup() {
+    if [[ -n "$STAGED_COMPOSE_FILE" ]]; then
+        rm -f "$STAGED_COMPOSE_FILE"
+    fi
+    if [[ -n "$STAGED_CHECKSUM_FILE" ]]; then
+        rm -f "$STAGED_CHECKSUM_FILE"
+    fi
+}
+trap cleanup EXIT
 
 step() {
     printf '\n==> %s\n' "$1"
@@ -180,12 +195,27 @@ set_env_value() {
     mv "$temporary" "$path"
 }
 
+resolve_release_urls() {
+    local release_tag="v${CANVAS_IMAGE_TAG#v}"
+    REPOSITORY_REF="${REPOSITORY_REF:-$release_tag}"
+    COMPOSE_URL="${COMPOSE_URL:-https://raw.githubusercontent.com/${REPOSITORY}/${REPOSITORY_REF}/${COMPOSE_FILE}}"
+    CHECKSUMS_URL="${CHECKSUMS_URL:-https://github.com/${REPOSITORY}/releases/download/${release_tag}/SHA256SUMS}"
+    UPDATER_INSTALL_URL="${UPDATER_INSTALL_URL:-https://raw.githubusercontent.com/${REPOSITORY}/${REPOSITORY_REF}/scripts/install-host-updater.sh}"
+}
+
 download_compose() {
-    step "下载 GHCR 镜像部署配置"
-    local temporary_file
-    temporary_file="$(mktemp "${INSTALL_DIR}/.docker-compose.deploy.XXXXXX")"
-    curl -fsSL "$COMPOSE_URL" -o "$temporary_file"
-    mv "$temporary_file" "$COMPOSE_FILE"
+    step "下载并校验 GHCR 镜像部署配置"
+    command -v sha256sum >/dev/null 2>&1 || fail "缺少 sha256sum"
+    STAGED_COMPOSE_FILE="$(mktemp "${INSTALL_DIR}/.docker-compose.deploy.XXXXXX")"
+    STAGED_CHECKSUM_FILE="$(mktemp)"
+    curl -fsSL "$COMPOSE_URL" -o "$STAGED_COMPOSE_FILE"
+    curl -fsSL "$CHECKSUMS_URL" -o "$STAGED_CHECKSUM_FILE"
+    local expected
+    expected="$(TARGET_ASSET="$COMPOSE_FILE" awk 'BEGIN { asset=ENVIRON["TARGET_ASSET"] } { name=$2; sub(/^\*/, "", name); if (name == asset) { print $1; exit } }' "$STAGED_CHECKSUM_FILE")"
+    [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "Release 校验清单缺少 ${COMPOSE_FILE}"
+    printf '%s  %s\n' "$expected" "$STAGED_COMPOSE_FILE" | sha256sum -c - >/dev/null || fail "${COMPOSE_FILE} SHA-256 校验失败"
+    rm -f "$STAGED_CHECKSUM_FILE"
+    STAGED_CHECKSUM_FILE=""
 }
 
 install_host_updater() {
@@ -202,7 +232,7 @@ install_host_updater() {
 
 start_services() {
     step "拉取并启动 GHCR 网页与后端镜像"
-    if ! CANVAS_BACKEND_IMAGE="$CANVAS_BACKEND_IMAGE" CANVAS_WEB_IMAGE="$CANVAS_WEB_IMAGE" CANVAS_YINGCE_AGENT_IMAGE="$CANVAS_YINGCE_AGENT_IMAGE" docker compose --env-file .env -f "$COMPOSE_FILE" pull; then
+    if ! CANVAS_BACKEND_IMAGE="$CANVAS_BACKEND_IMAGE" CANVAS_WEB_IMAGE="$CANVAS_WEB_IMAGE" CANVAS_YINGCE_AGENT_IMAGE="$CANVAS_YINGCE_AGENT_IMAGE" docker compose --env-file .env -f "$STAGED_COMPOSE_FILE" pull; then
         fail "GHCR 镜像拉取失败；如果容器包尚未公开，请通过 GHCR_USERNAME 和 GHCR_TOKEN 登录后重试"
     fi
     local backend_digest web_digest agent_digest
@@ -212,6 +242,8 @@ start_services() {
     [[ "$backend_digest" =~ ^${IMAGE_REPOSITORY//\//\/}-backend@sha256:[a-f0-9]{64}$ ]] || fail "后端镜像未返回可验证的仓库 digest"
     [[ "$web_digest" =~ ^${IMAGE_REPOSITORY//\//\/}-web@sha256:[a-f0-9]{64}$ ]] || fail "Web 镜像未返回可验证的仓库 digest"
     [[ "$agent_digest" =~ ^${IMAGE_REPOSITORY//\//\/}-yingce-agent@sha256:[a-f0-9]{64}$ ]] || fail "Agent 镜像未返回可验证的仓库 digest"
+    mv "$STAGED_COMPOSE_FILE" "$COMPOSE_FILE"
+    STAGED_COMPOSE_FILE=""
     set_env_value .env CANVAS_IMAGE_TAG "$CANVAS_IMAGE_TAG"
     set_env_value .env CANVAS_BACKEND_IMAGE "$backend_digest"
     set_env_value .env CANVAS_WEB_IMAGE "$web_digest"
@@ -243,6 +275,7 @@ main() {
     install_docker
     login_ghcr
     prepare_environment
+    resolve_release_urls
     download_compose
     start_services
     install_host_updater

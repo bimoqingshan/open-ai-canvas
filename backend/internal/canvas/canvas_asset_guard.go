@@ -468,6 +468,73 @@ func (s *Service) validateNewWorkspaceBindings(ownerKey string, existing *model.
 	return nil
 }
 
+func (s *Service) validateAssetResourceOwnership(userID string, asset model.Asset, existing *model.Asset) error {
+	refs, err := assets.CollectDocumentResourceReferences(asset.PayloadJSON)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	idSet := make(map[string]struct{}, len(refs))
+	for _, ref := range refs {
+		if ref.ResourceID != "" {
+			idSet[ref.ResourceID] = struct{}{}
+		}
+	}
+	if len(idSet) == 0 {
+		return nil
+	}
+	ids := assets.SortedIDs(idSet)
+	resources, err := s.repo.ResourcesForUserIDs(userID, ids)
+	if err != nil {
+		return err
+	}
+	allowed := make(map[string]struct{}, len(ids))
+	for _, resource := range resources {
+		if resource.Status == model.ResourceStatusReady {
+			allowed[resource.ID] = struct{}{}
+		}
+	}
+	unresolved := make([]string, 0)
+	for _, id := range ids {
+		if _, ok := allowed[id]; !ok {
+			unresolved = append(unresolved, id)
+		}
+	}
+	if len(unresolved) > 0 {
+		published, err := s.repo.PublishedOfficialResourceIDs(unresolved)
+		if err != nil {
+			return err
+		}
+		stillUnresolved := make([]string, 0)
+		for _, id := range unresolved {
+			if published[id] {
+				allowed[id] = struct{}{}
+			} else {
+				stillUnresolved = append(stillUnresolved, id)
+			}
+		}
+		if len(stillUnresolved) > 0 && existing != nil && strings.TrimSpace(existing.PayloadJSON) != "" {
+			retained, err := s.repo.RetainedCanvasOfficialResourceIDsFromPayload(existing.PayloadJSON, stillUnresolved)
+			if err != nil {
+				return err
+			}
+			for _, id := range stillUnresolved {
+				if retained[id] {
+					allowed[id] = struct{}{}
+				}
+			}
+		}
+	}
+	for _, id := range ids {
+		if _, ok := allowed[id]; !ok {
+			return kernel.BadAuthRequest("素材引用的云端资源不存在或无权访问")
+		}
+	}
+	return nil
+}
+
 func firstCanvasResourceID(values ...string) string {
 	for _, value := range values {
 		if resourceID := assets.ResourceID(value); resourceID != "" {

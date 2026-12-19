@@ -49,7 +49,7 @@ func run(ctx context.Context) error {
 		ServiceName:         env("CANVAS_UPDATER_SERVICE_NAME", "open-ai-canvas-updater.service"),
 		SelfUpdate:          envBool("CANVAS_UPDATER_SELF_UPDATE", true),
 		ReleasePublicKey:    strings.TrimSpace(os.Getenv("CANVAS_UPDATER_RELEASE_PUBLIC_KEY")),
-		RequireSignedMirror: !envBool("CANVAS_UPDATER_ALLOW_UNSIGNED_MIRROR", true),
+		RequireSignedMirror: !envBool("CANVAS_UPDATER_ALLOW_UNSIGNED_MIRROR", false),
 	})
 	if err != nil {
 		return err

@@ -287,6 +287,11 @@ func (r *Repository) WithResourceObjectDeletion(resource *model.Resource, remove
 			return err
 		}
 		if object.Status == "deleted" {
+			if resource.ObjectKey != "" && resource.ObjectKey != object.ObjectKey {
+				derived := *resource
+				derived.ObjectID = ""
+				pending = &derived
+			}
 			return nil
 		}
 		locked := tx.Model(&model.ResourceObject{}).Where("id = ? AND status IN ?", objectID, []string{"ready", "deleting"}).Update("updated_at", time.Now())
@@ -301,6 +306,11 @@ func (r *Repository) WithResourceObjectDeletion(resource *model.Resource, remove
 			return err
 		}
 		if object.Status == "deleted" {
+			if resource.ObjectKey != "" && resource.ObjectKey != object.ObjectKey {
+				derived := *resource
+				derived.ObjectID = ""
+				pending = &derived
+			}
 			return nil
 		}
 		source := ResourceFromObject(&object)
@@ -335,6 +345,26 @@ func (r *Repository) WithResourceObjectDeletion(resource *model.Resource, remove
 		return nil
 	}
 	return r.db.Model(&model.ResourceObject{}).Where("id = ? AND status = ?", deletingID, "deleting").Update("status", "deleted").Error
+}
+
+func (r *Repository) OrphanResourceObjects(olderThan time.Time, limit int) ([]model.ResourceObject, error) {
+	if !hasTableCached(r.db, &model.ResourceObject{}) {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	now := time.Now()
+	var objects []model.ResourceObject
+	err := r.db.Model(&model.ResourceObject{}).
+		Where("status IN ? AND updated_at <= ?", []string{"ready", "deleting"}, olderThan).
+		Where("NOT EXISTS (SELECT 1 FROM resources WHERE resources.object_id = resource_objects.id)").
+		Where("NOT EXISTS (SELECT 1 FROM resource_object_pins WHERE resource_object_pins.object_id = resource_objects.id AND resource_object_pins.expires_at > ?)", now).
+		Where("NOT EXISTS (SELECT 1 FROM resource_deletion_jobs WHERE resource_deletion_jobs.object_id = resource_objects.id)").
+		Order("updated_at asc, id asc").
+		Limit(limit).
+		Find(&objects).Error
+	return objects, err
 }
 
 func firstResourceProvider(provider string) string {

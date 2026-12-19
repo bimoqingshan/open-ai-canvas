@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 150
+const CurrentSchemaVersion int64 = 151
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -609,6 +609,60 @@ var upstreamSchemaMigrations = []migration{
 	{version: 148, name: "hot_lookup_and_polling_indexes_v148", checksum: "sha256:hot-lookup-and-polling-indexes-v148-20261219", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV148IndexesConcurrent},
 	{version: 149, name: "storage_usage_and_reference_indexes", checksum: "sha256:storage-usage-and-reference-indexes-v149-20261219", apply: migrateStorageCounters, applyPreTx: migrateStorageIndexes},
 	{version: 150, name: "optimize_storage_usage_triggers", checksum: "sha256:optimize-storage-usage-triggers-v150-20261219", apply: migrateOptimizeStorageCounters},
+	{version: 151, name: "task_list_summary_billing_audio_duration_and_official_asset_indexes", checksum: "sha256:task-summary-billing-audio-official-idx-v151-20261220", apply: migrateV151InTx, applyPreTx: migrateOfficialAssetTrgmIndexes},
+}
+
+func migrateV151InTx(tx *gorm.DB) error {
+	baseTx := tx.Session(&gorm.Session{NewDB: true})
+	if baseTx.Migrator().HasTable(&model.BillingOrder{}) && !baseTx.Migrator().HasColumn(&model.BillingOrder{}, "audio_duration_ms") {
+		if err := baseTx.Migrator().AddColumn(&model.BillingOrder{}, "AudioDurationMs"); err != nil {
+			return err
+		}
+	}
+	if !baseTx.Migrator().HasTable(&model.Task{}) {
+		return nil
+	}
+	if !baseTx.Migrator().HasColumn(&model.Task{}, "list_summary_json") {
+		if err := baseTx.Migrator().AddColumn(&model.Task{}, "ListSummaryJSON"); err != nil {
+			return err
+		}
+	}
+	const batchSize = 200
+	lastID := ""
+	for {
+		var rows []struct {
+			ID         string
+			Type       string
+			InputJSON  string
+			ResultJSON string
+		}
+		if err := baseTx.Session(&gorm.Session{NewDB: true}).
+			Model(&model.Task{}).
+			Select("id", "type", "input_json", "result_json").
+			Where("id > ? AND COALESCE(list_summary_json, '') = ''", lastID).
+			Order("id ASC").
+			Limit(batchSize).
+			Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			summary := model.ComputeTaskListSummaryJSON(row.Type, row.InputJSON, row.ResultJSON)
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).
+				Model(&model.Task{}).
+				Where("id = ?", row.ID).
+				Update("list_summary_json", summary).Error; err != nil {
+				return err
+			}
+			lastID = row.ID
+		}
+		if len(rows) < batchSize {
+			break
+		}
+	}
+	return nil
 }
 
 func migrateIndexHygieneInTx(tx *gorm.DB) error {

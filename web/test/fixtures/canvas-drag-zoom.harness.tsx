@@ -167,14 +167,16 @@ test("触摸节点拖拽通过节点指针事件提交位置", async () => {
         await act(async () => root.render(<Harness />));
         const nodeElement = host.querySelector<HTMLElement>("[data-node-id='touch-node'] .canvas-node-shell")!;
         await act(async () => nodeElement.dispatchEvent(touchPointer("pointerdown", { x: 140, y: 140 })));
-        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBe("true");
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBeUndefined();
         await act(async () => {
             window.dispatchEvent(touchPointer("pointermove", { x: 220, y: 190 }));
             flushFrames();
         });
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBe("true");
         const preview = host.querySelector<HTMLElement>("[data-node-id='touch-node']")!.style.translate;
         expect(preview).toContain("80px");
         await act(async () => window.dispatchEvent(touchPointer("pointerup", { x: 220, y: 190 })));
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBeUndefined();
         expect(written.position).toEqual({ x: 180, y: 150 });
     } finally {
         await act(async () => root.unmount());
@@ -235,7 +237,15 @@ test("跨吸附线时只刷新绘制预览，松手提交最后的位置并清�
         const node = host.querySelector<HTMLElement>("[data-node-id]")!;
         await act(async () => node.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 140, clientY: 140 })));
         const afterDown = commits;
-        for (const clientX of [338, 441, 467, 443]) {
+        await act(async () => {
+            window.dispatchEvent(new dom.MouseEvent("mousemove", { clientX: 338, clientY: 177 }));
+            const pending = [...frames.values()];
+            frames.clear();
+            pending.forEach((callback) => callback(performance.now()));
+        });
+        const afterDragStart = commits;
+        expect(afterDragStart).toBe(afterDown + 1);
+        for (const clientX of [441, 467, 443]) {
             await act(async () => {
                 window.dispatchEvent(new dom.MouseEvent("mousemove", { clientX, clientY: 177 }));
                 const pending = [...frames.values()];
@@ -244,7 +254,7 @@ test("跨吸附线时只刷新绘制预览，松手提交最后的位置并清�
             });
         }
         expect(guides.slice(-4)).toEqual([undefined, 400, undefined, 400]);
-        expect(commits).toBe(afterDown);
+        expect(commits).toBe(afterDragStart);
         await act(async () => window.dispatchEvent(new dom.MouseEvent("mouseup", { clientX: 443, clientY: 177 })));
         expect(written?.[0].position).toEqual({ x: 400, y: 137 });
         expect(node.style.translate).toBe("");
@@ -325,12 +335,13 @@ test.each([0.5, 1.2])("Ctrl+滚轮、多选拖拽和松手在初始缩放 %s 保
         const grab = { x: 20, y: 30 };
         let mouse = { x: 60 + 120 * scale, y: 40 + 190 * scale };
         await act(async () => node.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true, button: 0, clientX: mouse.x, clientY: mouse.y })));
-        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBe("true");
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBeUndefined();
         mouse = { x: mouse.x + 110, y: mouse.y + 77 };
         await act(async () => {
             window.dispatchEvent(new dom.MouseEvent("mousemove", { clientX: mouse.x, clientY: mouse.y }));
             flush();
         });
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBe("true");
         for (const deltaY of [-120, 120, -120]) {
             await act(async () => {
                 const wheel = wheelAt(mouse, deltaY);

@@ -56,8 +56,8 @@ func officialAssetFilteredQuery(query *gorm.DB, filter OfficialAssetPageFilter, 
 		query = query.Where("tags_json LIKE ? ESCAPE '\\'", pattern)
 	}
 	if value := strings.ToLower(strings.TrimSpace(filter.Query)); value != "" {
-		pattern := "%" + value + "%"
-		query = query.Where("LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(tags_json) LIKE ?", pattern, pattern, pattern)
+		pattern := "%" + escapeLikeValue(value) + "%"
+		query = query.Where(`LOWER(title) LIKE ? ESCAPE '\' OR LOWER(description) LIKE ? ESCAPE '\' OR LOWER(tags_json) LIKE ? ESCAPE '\'`, pattern, pattern, pattern)
 	}
 	return query
 }

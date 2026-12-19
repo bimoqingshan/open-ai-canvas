@@ -82,11 +82,40 @@ type streamingAgentParser struct {
 	emit          func(string)
 	emitReasoning func(string)
 	// claudeThinking 按内容块下标收集 Claude thinking / redacted_thinking 原文与签名，供多轮原样回传。
-	claudeThinking map[int]*claudeThinkingBuilder
+	claudeThinking   map[int]*claudeThinkingBuilder
+	maxBytes         int
+	accumulatedBytes int
+}
+
+const (
+	streamingAgentMaxToolCalls      = 512
+	streamingAgentMaxThinkingBlocks = 128
+)
+
+func (p *streamingAgentParser) reserveBytes(n int) bool {
+	if n <= 0 {
+		return p.err == nil
+	}
+	limit := p.maxBytes
+	if limit <= 0 {
+		limit = int(providerBufferedResponseLimit)
+	}
+	if p.accumulatedBytes+n > limit || p.accumulatedBytes > limit-n {
+		p.err = errors.New("上游流式输出超过内存上限")
+		return false
+	}
+	p.accumulatedBytes += n
+	return true
 }
 
 func newStreamingAgentParser(protocol string, emit func(string)) *streamingAgentParser {
-	return &streamingAgentParser{protocol: protocol, toolCalls: map[int]*streamingAgentToolCall{}, toolCallByID: map[string]int{}, emit: emit}
+	return &streamingAgentParser{
+		protocol:     protocol,
+		toolCalls:    map[int]*streamingAgentToolCall{},
+		toolCallByID: map[string]int{},
+		emit:         emit,
+		maxBytes:     int(providerBufferedResponseLimit),
+	}
 }
 
 func newStreamingAgentRequestParser(protocol string, body map[string]any, emit func(string)) *streamingAgentParser {
@@ -187,13 +216,17 @@ func (p *streamingAgentParser) consumeResponsesEvent(eventName string, payload m
 		}
 	case "response.function_call_arguments.delta":
 		index := p.responseToolCallIndex(payload)
-		p.toolCall(index).arguments.WriteString(stringField(payload, "delta"))
+		delta := stringField(payload, "delta")
+		if call := p.toolCall(index); call != nil && p.reserveBytes(len(delta)) {
+			call.arguments.WriteString(delta)
+		}
 	case "response.function_call_arguments.done":
 		index := p.responseToolCallIndex(payload)
 		if arguments := stringField(payload, "arguments"); arguments != "" {
-			call := p.toolCall(index)
-			call.arguments.Reset()
-			call.arguments.WriteString(arguments)
+			if call := p.toolCall(index); call != nil && p.reserveBytes(len(arguments)) {
+				call.arguments.Reset()
+				call.arguments.WriteString(arguments)
+			}
 		}
 	}
 }
@@ -245,14 +278,24 @@ func (p *streamingAgentParser) consumeChatCompletionEvent(payload map[string]int
 			index := intField(tool, "index", fallbackIndex)
 			function, _ := tool["function"].(map[string]interface{})
 			current := p.toolCall(index)
+			if current == nil {
+				return
+			}
 			if id := stringField(tool, "id"); id != "" {
 				current.id = id
 				p.toolCallByID[id] = index
 			}
 			if name := stringField(function, "name"); name != "" {
+				if !p.reserveBytes(len(name)) {
+					return
+				}
 				current.name += name
 			}
-			current.arguments.WriteString(stringField(function, "arguments"))
+			args := stringField(function, "arguments")
+			if !p.reserveBytes(len(args)) {
+				return
+			}
+			current.arguments.WriteString(args)
 		}
 	}
 }
@@ -268,13 +311,33 @@ func (p *streamingAgentParser) consumeClaudeEvent(payload map[string]interface{}
 		case "thinking":
 			thinking := firstRawString(stringField(block, "thinking"), stringField(block, "text"))
 			p.appendReasoning(thinking)
+			if p.err != nil {
+				return
+			}
 			tb := p.claudeThinkingBlock(index, "thinking")
+			if tb == nil {
+				return
+			}
+			if !p.reserveBytes(len(thinking)) {
+				return
+			}
 			tb.thinking.WriteString(thinking)
 			if signature := stringField(block, "signature"); signature != "" {
+				if !p.reserveBytes(len(signature)) {
+					return
+				}
 				tb.signature.WriteString(signature)
 			}
 		case "redacted_thinking":
-			p.claudeThinkingBlock(index, "redacted_thinking").data = stringField(block, "data")
+			tb := p.claudeThinkingBlock(index, "redacted_thinking")
+			if tb == nil {
+				return
+			}
+			data := stringField(block, "data")
+			if !p.reserveBytes(len(data)) {
+				return
+			}
+			tb.data = data
 		case "tool_use":
 			arguments := ""
 			if input := block["input"]; input != nil {
@@ -293,13 +356,24 @@ func (p *streamingAgentParser) consumeClaudeEvent(payload map[string]interface{}
 		if stringField(delta, "type") == "thinking_delta" {
 			thinking := firstRawString(stringField(delta, "thinking"), stringField(delta, "text"))
 			p.appendReasoning(thinking)
-			p.claudeThinkingBlock(index, "thinking").thinking.WriteString(thinking)
+			if p.err != nil {
+				return
+			}
+			if tb := p.claudeThinkingBlock(index, "thinking"); tb != nil && p.reserveBytes(len(thinking)) {
+				tb.thinking.WriteString(thinking)
+			}
 		}
 		if stringField(delta, "type") == "signature_delta" {
-			p.claudeThinkingBlock(index, "thinking").signature.WriteString(stringField(delta, "signature"))
+			sig := stringField(delta, "signature")
+			if tb := p.claudeThinkingBlock(index, "thinking"); tb != nil && p.reserveBytes(len(sig)) {
+				tb.signature.WriteString(sig)
+			}
 		}
 		if stringField(delta, "type") == "input_json_delta" {
-			p.toolCall(index).arguments.WriteString(stringField(delta, "partial_json"))
+			partial := stringField(delta, "partial_json")
+			if call := p.toolCall(index); call != nil && p.reserveBytes(len(partial)) {
+				call.arguments.WriteString(partial)
+			}
 		}
 	case "message_delta":
 		delta, _ := payload["delta"].(map[string]interface{})
@@ -327,6 +401,10 @@ func (p *streamingAgentParser) claudeThinkingBlock(index int, kind string) *clau
 	}
 	block := p.claudeThinking[index]
 	if block == nil {
+		if len(p.claudeThinking) >= streamingAgentMaxThinkingBlocks {
+			p.err = errors.New("上游思考块数量超过上限")
+			return nil
+		}
 		block = &claudeThinkingBuilder{kind: kind}
 		p.claudeThinking[index] = block
 	}
@@ -363,6 +441,9 @@ func (p *streamingAgentParser) appendText(delta string) {
 	if delta == "" {
 		return
 	}
+	if !p.reserveBytes(len(delta)) {
+		return
+	}
 	p.text.WriteString(delta)
 	if p.emit != nil {
 		p.emit(delta)
@@ -371,6 +452,9 @@ func (p *streamingAgentParser) appendText(delta string) {
 
 func (p *streamingAgentParser) appendReasoning(delta string) {
 	if delta == "" {
+		return
+	}
+	if !p.reserveBytes(len(delta)) {
 		return
 	}
 	p.reasoning.WriteString(delta)
@@ -384,6 +468,10 @@ func (p *streamingAgentParser) toolCall(index int) *streamingAgentToolCall {
 		index = 0
 	}
 	if p.toolCalls[index] == nil {
+		if len(p.toolCalls) >= streamingAgentMaxToolCalls {
+			p.err = errors.New("上游工具调用数量超过上限")
+			return nil
+		}
 		p.toolCalls[index] = &streamingAgentToolCall{}
 	}
 	return p.toolCalls[index]
@@ -391,6 +479,12 @@ func (p *streamingAgentParser) toolCall(index int) *streamingAgentToolCall {
 
 func (p *streamingAgentParser) setToolCall(index int, id string, itemID string, name string, arguments string) {
 	call := p.toolCall(index)
+	if call == nil {
+		return
+	}
+	if !p.reserveBytes(len(name) + len(arguments)) {
+		return
+	}
 	call.id, call.itemID, call.name = id, itemID, name
 	call.arguments.Reset()
 	call.arguments.WriteString(arguments)

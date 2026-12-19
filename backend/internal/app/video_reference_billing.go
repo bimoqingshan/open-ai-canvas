@@ -22,6 +22,8 @@ type referenceVideoUsage struct {
 	RecordedKnown  bool
 	// Measure 在后端用 ffprobe 实测全部参考视频的总毫秒数。报价没有实际资源，为 nil。
 	Measure func() (int64, error)
+	// RequireMeasured 为 true 时禁止回退到报价估算默认值（如系统代理路径）。
+	RequireMeasured bool
 }
 
 func referenceVideoUsageFromInput(input map[string]any) referenceVideoUsage {
@@ -58,6 +60,9 @@ func (u referenceVideoUsage) perSecondMillis() (int64, bool, error) {
 			return 0, false, err
 		}
 		return millis, false, nil
+	}
+	if u.RequireMeasured {
+		return 0, false, BadAuthRequest("系统代理请求无法实测参考视频时长，带参考视频计费的视频生成请通过任务接口提交")
 	}
 	if u.RecordedKnown {
 		return u.RecordedMillis, false, nil

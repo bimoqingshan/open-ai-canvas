@@ -207,13 +207,7 @@ class CanvasAudioPlaybackController {
     }
 
     private async resume(nodeId: string) {
-        if (!this.audio || !this.activeSource || this.activeSource.nodeId !== nodeId) return;
-        try {
-            await this.audio.play();
-            if (this.activeSource?.nodeId === nodeId) this.update(nodeId, { phase: "playing", error: undefined });
-        } catch (error) {
-            this.update(nodeId, { phase: "error", error: mediaErrorMessage(error) });
-        }
+        return this.playActive(nodeId, this.generation);
     }
 
     getCurrentTimeMs(nodeId: string): number {

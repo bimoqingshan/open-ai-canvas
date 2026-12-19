@@ -128,6 +128,7 @@ test("writes director fields and the linked ending to the generated video batch 
         setConnections: () => {},
         setRunningNodeId: () => {},
         setDialogNodeId: () => {},
+        message,
     });
 
     expect(upstream).toHaveBeenCalledTimes(1);

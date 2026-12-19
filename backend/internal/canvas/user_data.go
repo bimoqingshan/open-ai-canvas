@@ -202,6 +202,9 @@ func (s *Service) UpsertAssetAs(userID string, raw json.RawMessage, actorID stri
 		if asset.Category == model.AssetCategoryArk && (existing == nil || existing.Category != model.AssetCategoryArk) {
 			return kernel.BadAuthRequest("方舟认证分类由认证结果自动设置，不能手动选择")
 		}
+		if err := s.validateAssetResourceOwnership(userID, asset, existing); err != nil {
+			return err
+		}
 		if existing != nil && existing.PayloadJSON != asset.PayloadJSON {
 			if err := s.ValidateAssetCanvasReferences(userID, asset); err != nil {
 				return err
@@ -273,6 +276,19 @@ func (s *Service) ReplaceUserAssets(userID string, req AssetsSyncRequest) ([]jso
 		totalBytes += int64(len(raw))
 	}
 	err := s.host.WithStorageLock(userID, func() error {
+		existingRows, err := s.repo.Assets(userID)
+		if err != nil {
+			return err
+		}
+		existingByID := make(map[string]*model.Asset, len(existingRows))
+		for i := range existingRows {
+			existingByID[existingRows[i].ID] = &existingRows[i]
+		}
+		for _, item := range assets {
+			if err := s.validateAssetResourceOwnership(userID, item, existingByID[item.ID]); err != nil {
+				return err
+			}
+		}
 		if err := s.ValidateAssetReplacementCanvasReferences(userID, assets); err != nil {
 			return err
 		}

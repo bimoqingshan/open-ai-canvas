@@ -105,19 +105,18 @@ test("visible canvas polls every two seconds after the previous request complete
     expect(f.timers.size).toBe(0);
 });
 
-test("hidden canvases slow to fifteen seconds and foreground resumes immediately", async () => {
+test("hidden canvases pause polling and foreground resumes immediately", async () => {
     const f = fixture();
     await settle();
     f.hidden(true);
-    await f.advance(14999);
+    await f.advance(60000);
     expect(f.calls).toEqual([0]);
-    await f.advance(1);
-    expect(f.calls).toEqual([0, 15000]);
+    expect(f.timers.size).toBe(0);
     f.hidden(false);
     await settle();
-    expect(f.calls).toEqual([0, 15000, 15000]);
+    expect(f.calls).toEqual([0, 60000]);
     await f.advance(2000);
-    expect(f.calls.at(-1)).toBe(17000);
+    expect(f.calls.at(-1)).toBe(62000);
     f.stop();
 });
 

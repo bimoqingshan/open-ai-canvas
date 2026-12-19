@@ -546,7 +546,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	// 按 Token 计费的 Chat Completions 流式请求需要上游最后返回 usage 块；是否属于 Chat Completions
 	// 看实际转发的路径，不看协议 ID，插件协议（deepseek-chat 等）同样能拿到用量结算。
 	clientBody := body
-	if channelModel != nil && channelModel.BillingMode == "token" && service.SystemProxyChatCompletionPath(path) {
+	if service.ChannelModelUsesTokenBilling(channelModel) && service.SystemProxyChatCompletionPath(path) {
 		body, err = service.EnsureChatCompletionStreamUsageRequest(body)
 		if err != nil {
 			fail(c, http.StatusBadRequest, err)
@@ -583,7 +583,14 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		failInternal(c, http.StatusServiceUnavailable, err)
 		return
 	}
-	defer releaseChannel()
+	releasedChannel := false
+	releaseOnce := func() {
+		if !releasedChannel {
+			releasedChannel = true
+			releaseChannel()
+		}
+	}
+	defer releaseOnce()
 	if c.Request.Method == http.MethodPost {
 		contentType := c.GetHeader("Content-Type")
 		order, err := svc.ReserveProxyBillingWithBody(user.ID, channel.ID, strings.TrimPrefix(modelName, "models/"), capability, c.GetHeader("X-Canvas-Scene"), c.GetHeader("X-Idempotency-Key"), proxyRequestVideoSeconds(contentType, body), body, contentType)
@@ -593,7 +600,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		}
 		if order != nil {
 			billingOrderID = order.ID
-			imageUsageBilling = order.BillingMode == "image_usage"
+			imageUsageBilling = order.BillingMode == "image_usage" || order.CostBillingMode == "image_usage"
 			if err := svc.MarkBillingRunning(billingOrderID); err != nil {
 				refundSystemProxyBilling(svc, billingOrderID, "系统渠道请求尚未发出")
 				failService(c, err)
@@ -630,7 +637,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	status := model.ApiCallStatusSucceeded
 	statusCode := 0
 	errorText := ""
-	logAttempt := func(response []byte) error {
+	logAttempt := func(response []byte) (model.ApiCallLog, error) {
 		entry := apiCallLog(user, channel, billingOrderID, capability, protocol, c.Request.Method, path, target, body, c.GetHeader("Content-Type"), status, statusCode, time.Since(startedAt), errorText, concurrencyLimit)
 		entry.APICallProtocol = contract.LogProtocol()
 		return logSystemProxyCall(svc, entry, response)
@@ -664,7 +671,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	streamed := isSystemProxyEventStream(resp)
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	binaryStreamed := !streamed && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices &&
-		(strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "image/") || mediaType == "application/octet-stream" || (strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
+		(strings.HasPrefix(mediaType, "video/") || (strings.HasPrefix(mediaType, "image/") && (!imageUsageBilling || billingOrderID == "" || capability != "image")) || mediaType == "application/octet-stream" || (strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
 	if binaryStreamed && resp.ContentLength > responseLimit {
 		markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
 		fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
@@ -720,10 +727,13 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		}
 		return
 	}
-	logErr := logAttempt(responseBody)
+	releaseOnce()
+	logEntry, logErr := logAttempt(responseBody)
 	if status == model.ApiCallStatusSucceeded {
 		if logErr != nil {
 			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但调用日志写入失败，费用状态待核对")
+		} else if usageErr := svc.RecordProxyImageBillingUsage(logEntry, responseBody); usageErr != nil {
+			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但图片用量记录失败："+usageErr.Error())
 		} else if err := svc.SettleProxyBilling(billingOrderID, capability, responseBody); err != nil {
 			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但积分结算失败："+err.Error())
 		}
@@ -825,13 +835,10 @@ func apiCallLog(user *model.User, channel *model.ModelChannel, billingOrderID st
 	}
 }
 
-func logSystemProxyCall(svc *service.Service, log model.ApiCallLog, responseBody []byte) error {
+func logSystemProxyCall(svc *service.Service, log model.ApiCallLog, responseBody []byte) (model.ApiCallLog, error) {
 	log.ResponseBody = service.SanitizeAPICallPayload(responseBody, "")
 	svc.EnrichAPICallLog(&log, responseBody)
-	if err := svc.LogAPICall(log); err != nil {
-		return err
-	}
-	return svc.RecordProxyImageBillingUsage(log, responseBody)
+	return log, svc.LogAPICall(log)
 }
 
 func readPayloadModel(body []byte) string {

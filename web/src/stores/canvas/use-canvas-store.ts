@@ -6,7 +6,7 @@ import { migrateCanvasNodeModel } from "@/lib/canvas/migrate-canvas-node-model";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
 import { canvasAppearanceForPreset, DEFAULT_CANVAS_BACKGROUND_MODE, NEW_CANVAS_BACKGROUND_MODE, normalizeCanvasAppearance, readCanvasAppearanceDefault, type CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import { parseCanvasStorageDocument, rebaseCanvasProjects, serializeCanvasStorageDocument, type CanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision";
-import { loadDocument, saveDocument } from "@/lib/partitioned-document";
+import { indexOfDocument, loadDocument, saveDocument } from "@/lib/partitioned-document";
 import { rawDocumentStorage, localForageStorageForScope } from "@/lib/localforage-storage";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { DEFAULT_CANVAS_COLOR_THEME, type CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -340,8 +340,25 @@ if (typeof window !== "undefined") {
 }
 
 const writtenCanvasJournalTokens = new Map<string, number>();
-const lastSerializedCanvasDocSizes = new Map<string, number>();
+const lastSerializedProjectSizes = new Map<string, Map<string, number>>();
 const lastCommittedCanvasDocs = new Map<string, { digest: string; doc: CanvasStorageDocument }>();
+
+function estimateChangedProjectsJournalSize(scope: string, beforeProjects: CanvasProject[], afterProjects: CanvasProject[]): number {
+    const before = new Map(beforeProjects.map((project) => [project.id, project]));
+    const after = new Map(afterProjects.map((project) => [project.id, project]));
+    const sizes = lastSerializedProjectSizes.get(scope);
+    let total = 0;
+    const ids = new Set<string>([...before.keys(), ...after.keys()]);
+    for (const id of ids) {
+        if (before.get(id) === after.get(id)) continue;
+        const known = sizes?.get(id);
+        if (known !== undefined) {
+            if (before.has(id)) total += known;
+            if (after.has(id)) total += known;
+        }
+    }
+    return total;
+}
 
 function pruneJournalTokens(tokens: Record<string, number> | undefined, writerId: string, token: number): Record<string, number> {
     const merged: Record<string, number> = { ...(tokens || {}), [writerId]: token };
@@ -576,8 +593,8 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
         const savedAt = new Date().toISOString();
         const savedDocument = { ...rebased.document, savedAt, journalTokens: pruneJournalTokens(durable.journalTokens, canvasJournalWriterId, queued.token) };
         const { state, ...header } = savedDocument;
-        const { index, size } = await saveDocument(storage, queued.name, rawDurable, "projects", state.projects, header, durable.state.projects);
-        lastSerializedCanvasDocSizes.set(scope, size);
+        const { index, partSizes } = await saveDocument(storage, queued.name, rawDurable, "projects", state.projects, header, durable.state.projects);
+        lastSerializedProjectSizes.set(scope, partSizes);
         lastCommittedCanvasDocs.set(scope, { digest: index, doc: savedDocument });
         committed = savedDocument;
         if ((pendingCanvasJournals.get(scope)?.token ?? 0) <= queued.token) {
@@ -639,8 +656,8 @@ export async function loadCanvasStoreDocumentForGeneration(scope: string, fallba
 export async function commitCanvasStoreDocumentForGeneration(scope: string, rawDurable: string | null, previousProjects: CanvasProject[], nextDocument: CanvasStorageDocument) {
     const storage = rawDocumentStorage(scope);
     const { state, ...header } = nextDocument;
-    const { index, size } = await saveDocument(storage, CANVAS_STORE_KEY, rawDurable, "projects", state.projects, header, previousProjects);
-    lastSerializedCanvasDocSizes.set(scope, size);
+    const { index, partSizes } = await saveDocument(storage, CANVAS_STORE_KEY, rawDurable, "projects", state.projects, header, previousProjects);
+    lastSerializedProjectSizes.set(scope, partSizes);
     lastCommittedCanvasDocs.set(scope, { digest: index, doc: nextDocument });
 }
 
@@ -910,6 +927,14 @@ async function recoverCanvasPersistenceJournalLocked(scope: string, name: string
 }
 
 async function recoverCanvasPersistenceJournal(scope: string, name: string, initial: CanvasStorageDocument) {
+    const pendingJournals = readCanvasPersistenceJournals(scope).filter((journal) => journal.name === name);
+    if (pendingJournals.length === 0) {
+        const projects = initial.state.projects.map(migrateCanvasNodeModel);
+        if (!projects.some((project, index) => project !== initial.state.projects[index])) {
+            failedCanvasJournalRecoveries.delete(scope);
+            return initial;
+        }
+    }
     try {
         return await withCanvasStorePersistenceLock(scope, () => recoverCanvasPersistenceJournalLocked(scope, name, initial));
     } catch (error) {
@@ -930,11 +955,13 @@ async function recoverCanvasPersistenceJournal(scope: string, name: string, init
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
         const scope = getActiveUserScope();
-        const storage = localForageStorageForScope(scope);
-        const value = await storage.getItem(name);
-        if (typeof value === "string") {
-            lastSerializedCanvasDocSizes.set(scope, value.length);
+        const rawStorage = rawDocumentStorage(scope);
+        const rawIndex = await rawStorage.getItem(name);
+        const parsedIndex = indexOfDocument(rawIndex);
+        if (parsedIndex?.partsV1) {
+            lastSerializedProjectSizes.set(scope, new Map(parsedIndex.partsV1.map((part) => [part.id, part.size])));
         }
+        const value = await loadDocument(rawStorage, name, rawIndex);
         let document = parseCanvasStorageDocument(value);
         document = await recoverCanvasPersistenceJournal(scope, name, document);
         if (!value && !document.state.projects.length) {
@@ -987,10 +1014,10 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             state: queuedState,
             token,
         });
-        // 若已知最近一次持久化的完整文档已远超 localStorage journal 上限（journal 同时含 baseProjects + projects 两份），
-        // 直接跳过主线程同步 JSON.stringify(journal) 分配，避免大画布每 150ms 触发一次无意义的多 MB 序列化。
-        const lastDocSize = lastSerializedCanvasDocSizes.get(scope) ?? 0;
-        if (lastDocSize <= CANVAS_JOURNAL_MAX_BYTES) {
+        // 按本次变更项目的估算体积决定是否写 localStorage 恢复日志（journal 仅包含变更项目），
+        // 避免大工作区编辑小画布时丢失崩溃恢复日志，也避免编辑超大单画布时触发同步多 MB 序列化。
+        const estimatedJournalSize = estimateChangedProjectsJournalSize(scope, journalBaseProjects, queuedState.projects);
+        if (estimatedJournalSize <= CANVAS_JOURNAL_MAX_BYTES) {
             // 合并高频按键/拖拽后的 localStorage 恢复日志写入（150ms 防抖 + pagehide/hidden 立即刷盘），
             // 避免每次敲字都在主线程同步 JSON.stringify 整张画布并阻塞输入。
             pendingCanvasJournals.set(scope, { scope, name, baseProjects: journalBaseProjects, projects: queuedState.projects, token, baseRevision });
@@ -1031,7 +1058,7 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
     if (scope) {
         clearCanvasJournalTimer(scope);
         pendingCanvasJournals.delete(scope);
-        lastSerializedCanvasDocSizes.delete(scope);
+        lastSerializedProjectSizes.delete(scope);
         lastCommittedCanvasDocs.delete(scope);
         clearCanvasSaveTimer(scope);
         canvasMemoryStates.delete(scope);
@@ -1046,7 +1073,7 @@ export function evictCanvasStoreScopeCaches(scope?: string) {
     }
     for (const key of [...canvasJournalTimers.keys()]) clearCanvasJournalTimer(key);
     pendingCanvasJournals.clear();
-    lastSerializedCanvasDocSizes.clear();
+    lastSerializedProjectSizes.clear();
     lastCommittedCanvasDocs.clear();
     for (const key of [...canvasSaveTimers.keys()]) clearCanvasSaveTimer(key);
     canvasMemoryStates.clear();

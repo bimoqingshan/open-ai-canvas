@@ -1,7 +1,8 @@
 import { ArrowLeft, ArrowRight, ChevronRight, Clock3 } from "lucide-react";
 import { Skeleton } from "antd";
 import { LazyGfmMarkdown } from "@/components/ui/lazy-gfm-markdown";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { Components } from "react-markdown";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 
 import { CANVAS_BASICS_COURSE_ID, CANVAS_BASICS_ROUTE } from "@/lib/tutorials/canvas-basics";
@@ -100,7 +101,7 @@ function AcademyCatalogPage() {
     );
 }
 
-function AcademyCourseCard({ course, tab, brandName }: { course: AcademyCourse; tab: AcademyTab; brandName: string }) {
+const AcademyCourseCard = memo(function AcademyCourseCard({ course, tab, brandName }: { course: AcademyCourse; tab: AcademyTab; brandName: string }) {
     return (
         <Link to={`/linghua/learning/${encodeURIComponent(course.id)}?tab=${encodeURIComponent(tab.id)}`} className="academy-course-card" aria-label={`${course.title.replaceAll("\n", " ")}，${course.featureSummary}`}>
             <span className="academy-course-cover">
@@ -118,7 +119,7 @@ function AcademyCourseCard({ course, tab, brandName }: { course: AcademyCourse; 
             </span>
         </Link>
     );
-}
+});
 
 function AcademyCoursePage({ courseId }: { courseId: string }) {
     const location = useLocation();
@@ -284,23 +285,20 @@ function AcademyPracticeLink({ course }: { course: AcademyCourse }) {
     );
 }
 
-function AcademyMarkdown({ content }: { content: string }) {
-    return (
-        <LazyGfmMarkdown
-            content={content}
-            components={{
-                img: ({ alt, ...props }) => (
-                    <figure>
-                        <img {...props} alt={alt || ""} loading="lazy" />
-                    </figure>
-                ),
-                a: ({ href, children, ...props }) => (
-                    <a {...props} href={href} target={href?.startsWith("http") ? "_blank" : undefined} rel={href?.startsWith("http") ? "noopener noreferrer" : undefined}>
-                        {children}
-                        <ChevronRight className="academy-inline-link-icon" aria-hidden="true" />
-                    </a>
-                ),
-            }}
-        />
-    );
-}
+const ACADEMY_MARKDOWN_COMPONENTS: Components = {
+    img: ({ alt, ...props }) => (
+        <figure>
+            <img {...props} alt={alt || ""} loading="lazy" />
+        </figure>
+    ),
+    a: ({ href, children, ...props }) => (
+        <a {...props} href={href} target={href?.startsWith("http") ? "_blank" : undefined} rel={href?.startsWith("http") ? "noopener noreferrer" : undefined}>
+            {children}
+            <ChevronRight className="academy-inline-link-icon" aria-hidden="true" />
+        </a>
+    ),
+};
+
+const AcademyMarkdown = memo(function AcademyMarkdown({ content }: { content: string }) {
+    return <LazyGfmMarkdown content={content} components={ACADEMY_MARKDOWN_COMPONENTS} />;
+});

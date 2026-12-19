@@ -98,21 +98,42 @@ func IsTrustedForwardedPeer(c *gin.Context) bool {
 	return false
 }
 
-// ForwardedProto returns the leftmost normalized X-Forwarded-Proto ("http" or "https")
+// ForwardedProto returns the rightmost normalized X-Forwarded-Proto ("http" or "https")
 // only when the request comes from a trusted proxy peer.
 func ForwardedProto(c *gin.Context) string {
 	if !IsTrustedForwardedPeer(c) {
 		return ""
 	}
-	raw := c.GetHeader("X-Forwarded-Proto")
-	if raw == "" {
+	values := c.Request.Header.Values("X-Forwarded-Proto")
+	if len(values) == 0 {
 		return ""
 	}
-	first := strings.ToLower(strings.TrimSpace(strings.Split(raw, ",")[0]))
-	if first == "http" || first == "https" {
-		return first
+	raw := values[len(values)-1]
+	parts := strings.Split(raw, ",")
+	last := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
+	if last == "http" || last == "https" {
+		return last
 	}
 	return ""
+}
+
+// ForwardedHost returns the rightmost non-empty X-Forwarded-Host token
+// only when the request comes from a trusted proxy peer.
+func ForwardedHost(c *gin.Context) string {
+	if !IsTrustedForwardedPeer(c) {
+		return ""
+	}
+	values := c.Request.Header.Values("X-Forwarded-Host")
+	if len(values) == 0 {
+		return ""
+	}
+	raw := values[len(values)-1]
+	parts := strings.Split(raw, ",")
+	last := strings.TrimSpace(parts[len(parts)-1])
+	if last == "" || strings.ContainsAny(last, " \t\r\n") {
+		return ""
+	}
+	return last
 }
 
 // RequestIsHTTPS returns true if the request arrived over TLS or via a trusted

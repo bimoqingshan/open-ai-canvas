@@ -428,19 +428,19 @@ export function buildCanvasResourceReferences(
     connections: CanvasConnection[],
     contextNodeId?: string | null,
     targetNodes?: CanvasNodeData[],
-    resolveInput: (nodeId: string, includeSelf?: boolean) => CanvasNodeData[] = buildCanvasResourceInputResolver(nodes, connections),
+    resolveInput?: (nodeId: string, includeSelf?: boolean) => CanvasNodeData[],
     globalLabelByNodeId?: ReadonlyMap<string, string>,
 ) {
-    const contextNodes = contextNodeId ? resolveInput(contextNodeId, true) : [];
+    const contextNodes = contextNodeId ? (resolveInput ?? buildCanvasResourceInputResolver(nodes, connections))(contextNodeId, true) : [];
     const activeByNodeId = new Map(labelResourceNodes(contextNodes, true).map((reference) => [reference.nodeId, reference]));
     if (targetNodes) {
         const labels = globalLabelByNodeId ?? buildCanvasGlobalResourceLabelMap(nodes);
         const sourceNodes = uniqueCanvasNodes([...targetNodes, ...contextNodes]);
         const globalReferences = labelResourceNodes(sourceNodes.filter(isResourceNode), false, { precomputedLabels: labels });
-        return globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
+        return activeByNodeId.size === 0 ? globalReferences : globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
     }
     const globalReferences = labelResourceNodes(nodes, false, globalLabelByNodeId ? { precomputedLabels: globalLabelByNodeId } : undefined);
-    return globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
+    return activeByNodeId.size === 0 ? globalReferences : globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
 }
 
 /** Agent 的 @ 菜单覆盖整个画布，而不是只覆盖可作为生成输入的资源节点。 */

@@ -760,6 +760,9 @@ async function run() {
     } catch (error) {
       if (!pausedForApproval && !terminatedByTool) throw error;
     }
+    if (runAbortController.signal.aborted) {
+      throw runAbortController.signal.reason || new Error("Agent runtime aborted");
+    }
     if (snapshotTimer) {
       clearTimeout(snapshotTimer);
       snapshotTimer = null;
@@ -787,6 +790,9 @@ async function run() {
       snapshotError = null;
     }
     if (snapshotError && !pausedForApproval && !terminatedByTool) throw snapshotError;
+    if (runAbortController.signal.aborted) {
+      throw runAbortController.signal.reason || new Error("Agent runtime aborted");
+    }
     emit("settled", {
       contextUsage: session.getContextUsage(),
       sessionFile,

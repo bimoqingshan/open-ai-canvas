@@ -314,7 +314,7 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 		}
 		for index := range deletableResources {
 			resource := &deletableResources[index]
-			if sharedCounts[resource.ID] > 0 {
+			if resource.ObjectID == "" && sharedCounts[resource.ID] > 0 {
 				continue
 			}
 			physicalObjects[resourceStorageIdentity(resource)] = resource

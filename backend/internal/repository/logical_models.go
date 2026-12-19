@@ -289,7 +289,7 @@ func (r *Repository) SwitchTaskLogicalRoute(taskID string, expectedRouteID strin
 		}
 		updated := tx.Model(&model.Task{}).
 			Where("id = ? AND status = ? AND route_id = ?", taskID, model.TaskStatusRunning, expectedRouteID).
-			Updates(map[string]any{"route_id": routeID, "channel_model_id": channelModelID, "input_json": inputJSON, "protocol_binding_json": binding, "updated_at": time.Now()})
+			Updates(map[string]any{"route_id": routeID, "channel_model_id": channelModelID, "input_json": inputJSON, "list_summary_json": "", "protocol_binding_json": binding, "updated_at": time.Now()})
 		if updated.Error != nil {
 			return updated.Error
 		}

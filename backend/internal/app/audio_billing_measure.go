@@ -64,6 +64,17 @@ func audioReviewError(reason ErrorReason, message string) *AppError {
 }
 
 func (s *Service) settleReviewedAudio(actor *model.User, order *model.BillingOrder, note string) error {
+	if strings.TrimSpace(order.TaskID) == "" {
+		if order.AudioDurationMs <= 0 {
+			return audioReviewError("audio_output_required", "系统代理按秒音频订单缺少已测量的输出时长，无法结算，请执行退款")
+		}
+		audit, err := newAdminAuditEvent(actor, "billing.resolve", "user", order.UserID, "人工核对用户计费订单", map[string]any{"billingOrderId": order.ID, "action": "settle", "note": note, "audioDurationMs": order.AudioDurationMs})
+		if err != nil {
+			return err
+		}
+		err = s.repo.SettleReviewedProxyAudio(order, order.AudioDurationMs, audit, note)
+		return mapAudioReviewError(err)
+	}
 	task, err := s.repo.Task(order.TaskID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return audioReviewError("audio_output_required", "找不到原音频任务")
@@ -71,7 +82,9 @@ func (s *Service) settleReviewedAudio(actor *model.User, order *model.BillingOrd
 	if err != nil {
 		return err
 	}
-	if task.BillingOrderID != order.ID || order.UserID == "" || task.UserID != order.UserID || order.TeamID != "" || order.MembershipID != "" || order.BillingAccountID != model.PersonalCreditAccountID(task.UserID) {
+	payerMismatch := (order.TeamID == "" && (order.MembershipID != "" || order.BillingAccountID != model.PersonalCreditAccountID(task.UserID))) ||
+		(order.TeamID != "" && (order.MembershipID == "" || order.BillingAccountID != model.TeamMemberCreditAccountID(order.MembershipID)))
+	if task.BillingOrderID != order.ID || order.UserID == "" || !billingOrderMatchesTaskOwner(task, order) || payerMismatch {
 		return audioReviewError("audio_order_mismatch", "音频任务与原订单或付款账户不匹配")
 	}
 	if task.Status != model.TaskStatusSucceeded || capabilityFromTaskType(task.Type) != "audio" {
@@ -89,6 +102,10 @@ func (s *Service) settleReviewedAudio(actor *model.User, order *model.BillingOrd
 		return err
 	}
 	err = s.repo.SettleReviewedAudio(order, task, resource, ms, audit, note)
+	return mapAudioReviewError(err)
+}
+
+func mapAudioReviewError(err error) error {
 	switch {
 	case errors.Is(err, repository.ErrBillingChargeLimit):
 		return audioReviewError("billing_charge_limit", "音频实际费用超过本次授权上限")

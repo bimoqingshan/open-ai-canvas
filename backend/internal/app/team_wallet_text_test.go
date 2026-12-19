@@ -30,7 +30,7 @@ func TestTeamTaskBillingModes(t *testing.T) {
 		{"video", "per_second", true},
 		{"video", "image_usage", false},
 		{"audio", "fixed_request", true},
-		{"audio", "per_second", true},
+		{"audio", "per_second", false},
 		{"audio", "token", true},
 		{"audio", "image_usage", false},
 	}

@@ -23,7 +23,7 @@ describe("sidebar checkin offer", () => {
 describe("workspace sidebar checkin card", () => {
     test("collapsed offer uses a centered gift icon instead of a clipped text label", () => {
         const card = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-sidebar-checkin.tsx"), "utf8");
-        const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+        const css = readFileSync(resolve(import.meta.dir, "../src/styles/workspace-shell.css"), "utf8");
         const collapsed = card.slice(card.indexOf("if (collapsed)"), card.indexOf("<aside"));
         expect(collapsed).toContain("<Gift");
         expect(collapsed).toContain("<LoaderCircle");
@@ -37,7 +37,7 @@ describe("workspace sidebar checkin card", () => {
     test("sits above account storage and uses the claim card colors without a light-blue stage", () => {
         const sidebar = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-sidebar-nav.tsx"), "utf8");
         const card = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-sidebar-checkin.tsx"), "utf8");
-        const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+        const css = readFileSync(resolve(import.meta.dir, "../src/styles/workspace-shell.css"), "utf8");
         const checkinIndex = sidebar.indexOf("<WorkspaceSidebarCheckin collapsed={collapsed} />");
         const storageIndex = sidebar.indexOf("<WorkspaceSidebarStorageMeter collapsed={collapsed} />");
         const start = css.indexOf(".app-user-workspace .app-workspace-sidebar-checkin {");

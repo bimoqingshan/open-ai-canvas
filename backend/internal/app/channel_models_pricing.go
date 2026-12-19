@@ -444,13 +444,30 @@ func (s *Service) applyChannelModelPriceTierSummary(item *model.ChannelModel, ti
 	item.CachedTokenPriceMicrocredits = 0
 	item.CacheWriteTokenPriceMicrocredits = 0
 	var summary *model.ChannelModelPriceTier
+	summaryRank := -1
+	tierSummaryRank := func(tier *model.ChannelModelPriceTier) int {
+		enabledConfigured := 0
+		if tier.Enabled && tier.PriceConfigured {
+			enabledConfigured = 3
+		}
+		selector := strings.TrimSpace(tier.SelectorKey)
+		if (selector == "" || selector == "{}") && tier.Resolution == "*" && tier.VideoSeconds == 0 {
+			return enabledConfigured + 2
+		}
+		if tier.Resolution == "*" && tier.VideoSeconds == 0 {
+			return enabledConfigured + 1
+		}
+		return enabledConfigured
+	}
 	for index := range tiers {
 		tier := &tiers[index]
 		if tier.Enabled && tier.PriceConfigured {
 			item.PriceConfigured = true
 		}
-		if summary == nil || (tier.Resolution == "*" && tier.VideoSeconds == 0) {
+		rank := tierSummaryRank(tier)
+		if summary == nil || rank > summaryRank {
 			summary = tier
+			summaryRank = rank
 		}
 	}
 	if summary == nil {

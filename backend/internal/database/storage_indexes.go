@@ -77,6 +77,29 @@ func storageSourceSizeExpr(fields string, prefix string, pg bool) string {
 	return strings.Join(terms, " + ")
 }
 
+func migrateOfficialAssetTrgmIndexes(db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" || !db.Migrator().HasTable("official_assets") {
+		return nil
+	}
+	if err := db.Exec("CREATE EXTENSION IF NOT EXISTS pg_trgm").Error; err != nil {
+		return err
+	}
+	var specs []concurrentIndexSpec
+	for _, field := range []string{"character_snapshot_json", "~title", "~description", "~tags_json"} {
+		col := strings.TrimLeft(field, "~")
+		if !db.Migrator().HasColumn("official_assets", col) {
+			continue
+		}
+		expr, suffix := col, col
+		if field[0] == '~' {
+			expr = "lower(" + col + ")"
+			suffix = "lower_" + col
+		}
+		specs = append(specs, concurrentIndexSpec{"official_assets", "trgm_official_assets_" + suffix, fmt.Sprintf("ON official_assets USING gin (%s gin_trgm_ops)", expr)})
+	}
+	return ensureConcurrentIndexes(db, specs)
+}
+
 func migrateLinghuaCommunityTrgmIndexes(db *gorm.DB) error {
 	if db.Dialector.Name() != "postgres" || !db.Migrator().HasTable("linghua_community_works") {
 		return nil

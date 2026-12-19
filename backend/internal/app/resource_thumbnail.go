@@ -154,7 +154,7 @@ func (s *Service) prepareResourceThumbnail(ctx context.Context, id string) {
 	if err != nil {
 		if ctx.Err() != nil {
 			if stage == "write" {
-				s.cleanupUnreferencedResourceThumbnail(resource)
+				s.cleanupUnreferencedResourceThumbnail(resource, true)
 			}
 			return
 		}
@@ -171,7 +171,7 @@ func (s *Service) prepareResourceThumbnail(ctx context.Context, id string) {
 		slog.Warn("resource thumbnail metadata update failed", "resourceId", id, "error", err)
 	}
 	if !updated && (len(thumbnail.bytes) > 0 || stage == "write") {
-		s.cleanupUnreferencedResourceThumbnail(resource)
+		s.cleanupUnreferencedResourceThumbnail(resource, stage == "write")
 	}
 }
 
@@ -270,7 +270,36 @@ func writeLocalResourceThumbnail(destination string, data []byte) error {
 	return os.Rename(file.Name(), destination)
 }
 
-func (s *Service) cleanupUnreferencedResourceThumbnail(resource *model.Resource) {
+func (s *Service) cleanupUnreferencedResourceThumbnail(resource *model.Resource, failedWrite bool) {
+	if failedWrite {
+		latest, err := s.repo.Resource(resource.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.Warn("resource thumbnail cleanup lookup failed", "resourceId", resource.ID, "error", err)
+			return
+		}
+		thumbKey := assets.ThumbnailObjectKey(resource.ObjectKey)
+		derived := *resource
+		derived.ObjectID = ""
+		derived.ObjectKey = thumbKey
+		if latest != nil {
+			if latest.ThumbnailStatus == model.ThumbnailStatusReady {
+				return
+			}
+			// Parent resource is still live with thumbnail not ready; remove only the derived thumbnail key
+			// without going through parent object deletion refcount checks.
+			if delErr := s.deleteStoredResourceFilesContext(context.Background(), resource.UserID, &derived); delErr != nil {
+				slog.Warn("resource thumbnail failed-write delete failed", "resourceId", resource.ID, "error", delErr)
+			}
+			return
+		}
+		job := resourceObjectDeletionJob(resource.UserID, &derived, thumbKey, time.Now())
+		if err := s.repo.EnqueueResourceDeletionJob(&job); err != nil {
+			slog.Warn("resource thumbnail cleanup enqueue failed", "resourceId", resource.ID, "error", err)
+			return
+		}
+		s.runWorkerTaskContext(func(ctx context.Context) { s.drainResourceDeletionJobsContext(ctx, 1) })
+		return
+	}
 	references, err := s.repo.ResourceStorageReferenceCount(resource, nil)
 	if err != nil {
 		slog.Warn("resource thumbnail cleanup reference check failed", "resourceId", resource.ID, "error", err)
@@ -280,6 +309,8 @@ func (s *Service) cleanupUnreferencedResourceThumbnail(resource *model.Resource)
 		job := resourceObjectDeletionJob(resource.UserID, resource, assets.ThumbnailObjectKey(resource.ObjectKey), time.Now())
 		if err := s.repo.EnqueueResourceDeletionJob(&job); err != nil {
 			slog.Warn("resource thumbnail cleanup enqueue failed", "resourceId", resource.ID, "error", err)
+			return
 		}
+		s.runWorkerTaskContext(func(ctx context.Context) { s.drainResourceDeletionJobsContext(ctx, 1) })
 	}
 }

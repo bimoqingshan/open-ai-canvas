@@ -196,6 +196,12 @@ func (s *Service) ImportResourceURL(userID string, rawURL string, kind string, w
 }
 
 func (s *Service) ImportResourceURLContext(ctx context.Context, userID string, rawURL string, kind string, width int, height int, durationMs int64, uploadIdentity ...string) (*model.Resource, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	uploadKey := normalizedResourceUploadKey(uploadIdentity)
 	existing, err := s.resourceForUploadKey(userID, uploadKey)
 	if err != nil {
@@ -203,6 +209,22 @@ func (s *Service) ImportResourceURLContext(ctx context.Context, userID string, r
 	}
 	if existing != nil && existing.Status == model.ResourceStatusPending {
 		return nil, resourceUploadInProgress()
+	}
+	if existing != nil && existing.Status == model.ResourceStatusReady {
+		probeKind, probeMime, probeSize, ok, probeErr := probeRemoteResourceIdentityWithContext(ctx, rawURL)
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		if ok {
+			checkSize := probeSize
+			if checkSize < 0 {
+				checkSize = existing.Size
+			}
+			if idErr := validateResourceUploadIdentity(existing, probeKind, probeMime, checkSize); idErr != nil {
+				return nil, idErr
+			}
+			return existing, nil
+		}
 	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
@@ -247,10 +269,10 @@ func (s *Service) ImportResourceURLContext(ctx context.Context, userID string, r
 		return nil, err
 	}
 	defer os.Remove(tempPath)
-	return s.storeFetchedResourceFile(userID, existing, uploadKey, fileName, tempPath, size, width, height, durationMs)
+	return s.storeFetchedResourceFile(ctx, userID, existing, uploadKey, fileName, tempPath, size, width, height, durationMs)
 }
 
-func (s *Service) storeFetchedResourceFile(userID string, existing *model.Resource, uploadKey *string, fileName string, tempPath string, size int64, width int, height int, durationMs int64) (*model.Resource, error) {
+func (s *Service) storeFetchedResourceFile(ctx context.Context, userID string, existing *model.Resource, uploadKey *string, fileName string, tempPath string, size int64, width int, height int, durationMs int64) (*model.Resource, error) {
 	file, err := os.Open(tempPath)
 	if err != nil {
 		return nil, err
@@ -273,13 +295,13 @@ func (s *Service) storeFetchedResourceFile(userID string, existing *model.Resour
 		return nil, err
 	}
 	if existing != nil {
-		return s.retryStoredResource(userID, existing, kind, mimeType, size, file)
+		return s.retryStoredResourceWithPurposeContext(ctx, userID, existing, UploadPurposeResource, kind, mimeType, size, durationMs, file)
 	}
 	quotaID, err := s.reserveUserUploadQuota(userID, size)
 	if err != nil {
 		return nil, err
 	}
-	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, quotaID)
+	resource, stored, err := s.storeResourceContext(ctx, userID, kind, fileName, mimeType, size, width, height, durationMs, file, uploadKey, false, quotaID)
 	if err != nil || !stored {
 		s.releaseUserUploadQuota(userID, quotaID)
 	}

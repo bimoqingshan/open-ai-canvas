@@ -148,4 +148,27 @@ describe("canvas audio playback", () => {
         expect(getCanvasAudioPlaybackSnapshot("audio-b").currentTimeMs).toBe(800);
         expect(FakeAudio.instances).toHaveLength(1);
     });
+
+    test("stale resume rejection after switching nodes keeps the old node idle", async () => {
+        await toggleCanvasAudio({ nodeId: "audio-a", content: "data:audio/mpeg;base64,a" });
+        await toggleCanvasAudio({ nodeId: "audio-a", content: "data:audio/mpeg;base64,a" });
+        expect(getCanvasAudioPlaybackSnapshot("audio-a").phase).toBe("paused");
+
+        let rejectResume: ((error: unknown) => void) | undefined;
+        const audio = FakeAudio.instances[0];
+        audio.play = () =>
+            new Promise<void>((_resolve, reject) => {
+                rejectResume = reject;
+            });
+        const resumePromise = toggleCanvasAudio({ nodeId: "audio-a", content: "data:audio/mpeg;base64,a" });
+        audio.play = async () => {
+            audio.paused = false;
+        };
+        await toggleCanvasAudio({ nodeId: "audio-b", content: "data:audio/mpeg;base64,b" });
+        rejectResume?.(new DOMException("interrupted", "AbortError"));
+        await resumePromise;
+
+        expect(getCanvasAudioPlaybackSnapshot("audio-a").phase).toBe("idle");
+        expect(getCanvasAudioPlaybackSnapshot("audio-b").phase).toBe("playing");
+    });
 });

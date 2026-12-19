@@ -76,6 +76,18 @@ func (c *taskBillingCoordinator) RestoreRefundedBilling(orderID string, provider
 	return c.repo.RestoreRefundedBillingOrder(orderID, providerRequestID)
 }
 
+func (c *taskBillingCoordinator) RestoreRefundedBillingWithDuration(orderID string, providerRequestID string, durationMs int64) error {
+	if orderID == "" {
+		return nil
+	}
+	if repo, ok := c.repo.(interface {
+		RestoreRefundedBillingOrderWithDuration(string, string, int64) error
+	}); ok {
+		return repo.RestoreRefundedBillingOrderWithDuration(orderID, providerRequestID, durationMs)
+	}
+	return c.repo.RestoreRefundedBillingOrder(orderID, providerRequestID)
+}
+
 func (c *taskBillingCoordinator) ReReserveRefundedBilling(orderID string) error {
 	if orderID == "" {
 		return nil

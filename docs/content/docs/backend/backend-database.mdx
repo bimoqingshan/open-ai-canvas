@@ -84,6 +84,8 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 主账本 `schema_migrations` 版本 150 优化了 `storage_usage_totals` 触发器：将 7 张统计来源表的 `UPDATE` 触发器限定在 `user_id` 及统计字段上，且在 `user_id` 未变化时改为单次字节差额 upsert（无字节变化则直接跳过），减少心跳更新的双次 TOAST 解压与行锁争用。
 
+主账本 `schema_migrations` 版本 151 包含三项变更：（1）`tasks` 表新增 `list_summary_json` 摘要列并分批回填（空摘要存 `"{}"`），`TasksPage` 列表查询在摘要非空时跳过 `input_json` / `result_json` 大字段读取；（2）`billing_orders` 表新增 `audio_duration_ms` 列，用于保留系统代理按秒音频订单的服务端实测时长，支持 `uncertain` 订单人工核对结算；（3）PostgreSQL 通过 `applyPreTx` 为 `official_assets` 的 `character_snapshot_json`、`lower(title)`、`lower(description)` 和 `lower(tags_json)` 并发创建 `pg_trgm` GIN 索引，消除热门资源鉴权与搜索路径上的全表扫描。
+
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |
 | `linghua_home_carousel_settings` | 管理员维护全站首页轮播配置 | 轮播配置 JSON 和最后更新管理员 ID；不存媒体二进制 |

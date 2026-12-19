@@ -9,7 +9,7 @@ describe("workspace credit mark", () => {
         const credits = readFileSync(resolve(import.meta.dir, "../src/constant/credits.tsx"), "utf8");
         const sharedMark = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-credit-mark.tsx"), "utf8");
         const mark = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-credit-gift-mark.tsx"), "utf8");
-        const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+        const css = readFileSync(resolve(import.meta.dir, "../src/styles/workspace-shell.css"), "utf8");
 
         expect(topBar).toContain('<WorkspaceCreditMark className="is-compact" />');
         expect(topBar).not.toContain("useThemePack()?.creditMark");

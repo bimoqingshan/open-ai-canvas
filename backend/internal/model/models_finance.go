@@ -112,6 +112,7 @@ type BillingOrder struct {
 	ReferenceVideoCount  int           `json:"referenceVideoCount" gorm:"not null;default:0"`
 	ReferenceVideoMillis int64         `json:"referenceVideoMillis" gorm:"not null;default:0"`
 	ReferenceVideoBilled bool          `json:"referenceVideoBilled" gorm:"not null;default:false"`
+	AudioDurationMs      int64         `json:"audioDurationMs,omitempty" gorm:"not null;default:0"`
 	UsageSource          string        `json:"usageSource,omitempty" gorm:"size:32;not null;default:''"`
 	UsageAvailable       bool          `json:"usageAvailable"`
 	Status               BillingStatus `json:"status" gorm:"index;size:24"`

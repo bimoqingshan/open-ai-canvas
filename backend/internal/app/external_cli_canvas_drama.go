@@ -110,13 +110,15 @@ func (s *Service) ExternalCLICreateCanvas(user *model.User, req ExternalCLICreat
 	}
 	var preloadedResources map[string]model.Resource
 	if len(resourceIDs) > 0 {
-		rows, resErr := s.repo.ResourcesForUserIDs(user.ID, resourceIDs)
+		resolved, resErr := s.repo.ResolvedResourcesForUserIDs(user.ID, resourceIDs)
 		if resErr != nil {
 			return nil, resErr
 		}
-		preloadedResources = make(map[string]model.Resource, len(rows))
-		for _, row := range rows {
-			preloadedResources[row.ID] = row
+		preloadedResources = make(map[string]model.Resource, len(resolved))
+		for id, row := range resolved {
+			if row != nil {
+				preloadedResources[id] = *row
+			}
 		}
 	}
 	builtNodes := make([]map[string]any, 0, len(req.Nodes))
@@ -610,6 +612,9 @@ func (s *Service) attachCanvasResourceMetadataWithPreloaded(userID, nodeType, re
 			return NotFound("绑定资源不存在或无权访问：" + resourceID)
 		}
 		res = loaded
+	}
+	if res.Status != model.ResourceStatusReady {
+		return BadAuthRequest("绑定资源尚未就绪：" + resourceID)
 	}
 	meta["resourceId"] = res.ID
 	meta["storageKey"] = "resource:" + res.ID

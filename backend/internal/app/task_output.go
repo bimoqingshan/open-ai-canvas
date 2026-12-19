@@ -130,7 +130,40 @@ func taskSummaryForOutput(task model.Task) TaskSummary {
 	if isContentModerationFailure(task.Error) {
 		errorCode = contentModerationErrorCode
 	}
-	previewURL, previewKind, previewPosterURL := taskMediaPreviewWithPoster(task.ResultJSON, task.Type)
+	var previewURL, previewKind, previewPosterURL string
+	var clientContext *TaskClientContext
+	summaryLoaded := false
+	if task.ListSummaryJSON != "" {
+		var summary model.TaskListSummary
+		if json.Unmarshal([]byte(task.ListSummaryJSON), &summary) == nil {
+			previewURL = summary.PreviewURL
+			previewKind = summary.PreviewKind
+			previewPosterURL = summary.PreviewPosterURL
+			if summary.ClientContext != nil {
+				c := summary.ClientContext
+				clientContext = &TaskClientContext{
+					NodeID:           c.NodeID,
+					AssetTitle:       c.AssetTitle,
+					ConversationID:   c.ConversationID,
+					MessageID:        c.MessageID,
+					BatchID:          c.BatchID,
+					BatchIndex:       c.BatchIndex,
+					BatchCount:       c.BatchCount,
+					DomainProjectID:  c.DomainProjectID,
+					ChapterID:        c.ChapterID,
+					ChapterOperation: c.ChapterOperation,
+					ShotID:           c.ShotID,
+					WorkflowStepID:   c.WorkflowStepID,
+					ArtifactType:     c.ArtifactType,
+				}
+			}
+			summaryLoaded = true
+		}
+	}
+	if !summaryLoaded {
+		previewURL, previewKind, previewPosterURL = taskMediaPreviewWithPoster(task.ResultJSON, task.Type)
+		clientContext = taskClientContext(task.InputJSON)
+	}
 	return TaskSummary{
 		ID:                        task.ID,
 		ProjectID:                 task.ProjectID,
@@ -160,7 +193,7 @@ func taskSummaryForOutput(task model.Task) TaskSummary {
 		CompletedAt:               task.CompletedAt,
 		CreatedAt:                 task.CreatedAt,
 		UpdatedAt:                 task.UpdatedAt,
-		ClientContext:             taskClientContext(task.InputJSON),
+		ClientContext:             clientContext,
 	}
 }
 

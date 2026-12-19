@@ -595,6 +595,7 @@ func (s *Service) storeTaskMediaFile(ctx context.Context, task *model.Task, inde
 
 	committed = true
 	if existing != nil {
+		s.invalidateStorageStatus(task.UserID)
 		s.recordActivity(task.UserID, "resource", 1)
 		s.maybeStartPlaybackTranscode(resource)
 	}

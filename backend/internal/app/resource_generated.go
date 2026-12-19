@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -573,6 +574,54 @@ func downloadRemoteResourceToTempFile(rawURL string, maxBytes int64) (string, st
 func downloadRemoteResourceToTempFileInDir(dir string, rawURL string, maxBytes int64) (string, string, int64, error) {
 	tempPath, _, mimeType, written, err := downloadRemoteResourceToTempFileWithContext(context.Background(), dir, rawURL, maxBytes)
 	return tempPath, mimeType, written, err
+}
+
+// probeRemoteResourceIdentityWithContext fetches at most the first 512 bytes using
+// Range: bytes=0-511 so idempotent retries of already-ready resources verify MIME/size
+// without downloading multi-MB files again.
+func probeRemoteResourceIdentityWithContext(ctx context.Context, rawURL string) (string, string, int64, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	parsed, err := validateRemoteResourceURL(rawURL)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	client := UserMediaHTTPClient(30 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	req.Header.Set("Range", "bytes=0-511")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		return "", "", 0, false, nil
+	}
+	prefix, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	var totalSize int64 = -1
+	if resp.StatusCode == http.StatusPartialContent {
+		if cr := strings.TrimSpace(resp.Header.Get("Content-Range")); cr != "" {
+			if slash := strings.LastIndexByte(cr, '/'); slash >= 0 {
+				if parsedSize, parseErr := strconv.ParseInt(strings.TrimSpace(cr[slash+1:]), 10, 64); parseErr == nil && parsedSize >= 0 {
+					totalSize = parsedSize
+				}
+			}
+		}
+	} else if resp.ContentLength >= 0 {
+		totalSize = resp.ContentLength
+	}
+	mimeType, err := detectUploadedMimeType(bytes.NewReader(prefix))
+	if err != nil {
+		return "", "", totalSize, true, err
+	}
+	return uploadedResourceKind(mimeType), mimeType, totalSize, true, nil
 }
 
 func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string, rawURL string, maxBytes int64) (string, string, string, int64, error) {

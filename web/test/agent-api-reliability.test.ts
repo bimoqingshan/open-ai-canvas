@@ -23,12 +23,16 @@ writeFileSync(
 const api: typeof import("../src/services/api/agent") = await import(join(dir, "agent.ts"));
 const transport = await import(requestPath);
 const storagePath = join(dir, "storage.ts");
-writeFileSync(storagePath, "export const data = new Map(); export const localForageStorageForScope = () => ({ getItem: async (k) => data.get(k) ?? null, setItem: async (k,v) => {data.set(k,v);}, removeItem: async (k) => {data.delete(k);} });");
-writeFileSync(join(dir, "scope.ts"), 'export const getActiveUserScope = () => "test-user";');
+writeFileSync(
+    storagePath,
+    "export const data = new Map(); export const localForageStorageForScope = () => ({ getItem: async (k) => data.get(k) ?? null, setItem: async (k,v) => {data.set(k,v);}, removeItem: async (k) => {data.delete(k);} }); export const rawDocumentStorage = localForageStorageForScope;",
+);
+writeFileSync(join(dir, "scope.ts"), 'export const getActiveUserScope = () => "test-user"; export const scopedStorageKey = (name: string, scope = "test-user") => `${name}::${scope}`;');
 writeFileSync(
     join(dir, "conversations.ts"),
     readFileSync(new URL("services/cloud-agent-conversations.ts", root), "utf8")
         .replace('"@/lib/localforage-storage"', JSON.stringify(storagePath))
+        .replace('"@/lib/partitioned-document"', JSON.stringify(fileURLToPath(new URL("lib/partitioned-document.ts", root))))
         .replace('"@/lib/user-scope"', JSON.stringify(join(dir, "scope.ts")))
         .replace('"@/lib/agent-page-context"', JSON.stringify(fileURLToPath(new URL("lib/agent-page-context.ts", root))))
         .replace('"@/lib/markdown-plain-text"', JSON.stringify(fileURLToPath(new URL("lib/markdown-plain-text.ts", root)))),

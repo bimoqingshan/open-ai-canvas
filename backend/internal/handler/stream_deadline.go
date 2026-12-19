@@ -44,3 +44,19 @@ func (d deadlineWriter) Write(p []byte) (int, error) {
 }
 
 var _ io.Writer = deadlineWriter{}
+
+// deadlineResponseWriter refreshes write deadlines before each Write chunk without
+// implementing io.ReaderFrom so http.ServeContent streams in bounded chunks.
+type deadlineResponseWriter struct {
+	http.ResponseWriter
+	timeout time.Duration
+}
+
+func (d deadlineResponseWriter) Write(p []byte) (int, error) {
+	setStreamWriteDeadline(d.ResponseWriter, d.timeout)
+	return d.ResponseWriter.Write(p)
+}
+
+func (d deadlineResponseWriter) Unwrap() http.ResponseWriter {
+	return d.ResponseWriter
+}

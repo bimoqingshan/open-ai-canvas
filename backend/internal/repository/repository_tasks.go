@@ -272,6 +272,7 @@ func (r *Repository) SaveTaskCompletionWithRegistration(task *model.Task, expect
 	return r.Transaction(func(repo *Repository) error {
 		tx := repo.db
 		storedResultJSON := task.ResultJSON
+		task.ListSummaryJSON = model.ComputeTaskListSummaryJSON(task.Type, task.InputJSON, task.ResultJSON)
 		updated := taskLeaseWriter(tx.Model(&model.Task{}), task.LeaseOwner).
 			Where("id = ? AND status = ?", task.ID, expected).
 			Select("*").Omit("id", "created_at").Updates(task)
@@ -292,7 +293,9 @@ func (r *Repository) SaveTaskCompletionWithRegistration(task *model.Task, expect
 			}
 			// 版本化资产绑定可能补充结果状态；与任务终态在同一事务保存。
 			if task.ResultJSON != storedResultJSON {
-				if err := tx.Model(&model.Task{}).Where("id = ?", task.ID).Update("result_json", task.ResultJSON).Error; err != nil {
+				summary := model.ComputeTaskListSummaryJSON(task.Type, task.InputJSON, task.ResultJSON)
+				task.ListSummaryJSON = summary
+				if err := tx.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{"result_json": task.ResultJSON, "list_summary_json": summary}).Error; err != nil {
 					return err
 				}
 			}
@@ -596,7 +599,7 @@ func (r *Repository) TasksPage(userID string, limit int, projectID string, activ
 		limit = 100
 	}
 	baseQuery := func() *gorm.DB {
-		q := r.db.Select("id, project_id, type, workbench_kind, status, stage, media_stage, CASE WHEN COALESCE(media_recovery_json, '') <> '' THEN 1 ELSE 0 END AS has_media_recovery, progress, prompt, operation, provider, model, input_json, result_json, error, billing_order_id, provider_request_id, provider_cancel_status, provider_cancel_error, provider_cancel_attempts, provider_cancel_requested_at, provider_cancelled_at, attempts, started_at, completed_at, created_at, updated_at").
+		q := r.db.Select("id, project_id, type, workbench_kind, status, stage, media_stage, CASE WHEN COALESCE(media_recovery_json, '') <> '' THEN 1 ELSE 0 END AS has_media_recovery, progress, prompt, operation, provider, model, list_summary_json, CASE WHEN COALESCE(list_summary_json, '') <> '' THEN '' ELSE input_json END AS input_json, CASE WHEN COALESCE(list_summary_json, '') <> '' THEN '' ELSE result_json END AS result_json, error, billing_order_id, provider_request_id, provider_cancel_status, provider_cancel_error, provider_cancel_attempts, provider_cancel_requested_at, provider_cancelled_at, attempts, started_at, completed_at, created_at, updated_at").
 			Where("user_id = ?", userID)
 		if strings.TrimSpace(projectID) != "" {
 			q = q.Where("project_id = ?", strings.TrimSpace(projectID))

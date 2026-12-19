@@ -149,6 +149,12 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 			}
 		})
 	}
+	pendingHandedOff := false
+	defer func() {
+		if !pendingHandedOff {
+			releaseReservedPending()
+		}
+	}()
 	if totalBytes > 0 {
 		policy, policyErr := s.RuntimePolicy()
 		if policyErr != nil {
@@ -227,6 +233,7 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 		})
 		if started {
 			slotHandedOff = true
+			pendingHandedOff = true
 			return discoverCloneStatusFromModel(clone), nil
 		}
 		releaseReservedPending()
@@ -249,6 +256,7 @@ func (s *Service) StartDiscoverCanvasClone(userID string, discoverID string) (Di
 		case <-ctx.Done():
 		}
 	}()
+	pendingHandedOff = true
 	if err := s.executeDiscoverCanvasClone(ctx, userID, discover, clone, orderedResources, reservedPending); err != nil {
 		return DiscoverCloneStatus{}, err
 	}
@@ -536,19 +544,26 @@ func (s *Service) copyDiscoverResource(ctx context.Context, userID string, src m
 
 func (s *Service) cleanupCopiedDiscoverResources(userID string, resources []*model.Resource) {
 	var pendingJobs []model.ResourceDeletionJob
+	deletedAny := false
 	for _, res := range resources {
 		if res == nil {
 			continue
 		}
 		if delErr := s.deleteStoredResourceObject(userID, res); delErr == nil {
-			_ = s.repo.DeleteResource(userID, res.ID)
+			if s.repo.DeleteResource(userID, res.ID) == nil {
+				deletedAny = true
+			}
 			continue
 		}
 		// 物理删除失败时在同一事务内删除 Resource 行并入队异步删除 outbox，防止幽灵记录永久占用账号容量。
 		jobs := resourceDeletionJobs(userID, map[string]*model.Resource{res.ID: res})
 		if err := s.repo.DeleteResourceAndEnqueueDeletionJobs(userID, res.ID, jobs); err == nil {
+			deletedAny = true
 			pendingJobs = append(pendingJobs, jobs...)
 		}
+	}
+	if deletedAny {
+		s.invalidateStorageStatus(userID)
 	}
 	if len(pendingJobs) > 0 {
 		s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(pendingJobs)) })

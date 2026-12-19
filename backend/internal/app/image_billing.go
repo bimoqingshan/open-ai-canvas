@@ -24,16 +24,13 @@ import (
 	"yingce/backend/internal/protocol"
 )
 
-func imageBillingReservation(intent ModelRequestIntent) (int64, int64, error) {
-	if intent.Capability != "image" || intent.Inputs["mask"] > 0 {
-		return 0, 0, BadAuthRequest("图片用量计费需要图片请求，暂不支持蒙版输入计费")
-	}
+func imageRequestedOutputCount(intent ModelRequestIntent) (int64, error) {
 	inputs := int64(intent.Inputs["image"])
 	outputs := int64(1)
-	if value, exists := intent.Options["count"]; exists {
-		count, err := strconv.ParseInt(fmt.Sprint(value), 10, 64)
-		if err != nil || count < 1 {
-			return 0, 0, BadAuthRequest("图片输出张数无效")
+	if value, exists := intent.Options["count"]; exists && value != nil {
+		count, err := parsePositiveImageCount(value)
+		if err != nil {
+			return 0, BadAuthRequest("图片输出张数无效")
 		}
 		outputs = count
 	}
@@ -41,32 +38,66 @@ func imageBillingReservation(intent ModelRequestIntent) (int64, int64, error) {
 		if value, exists := intent.Options[ImageOptionLayerCount]; exists {
 			count, err := strconv.ParseInt(fmt.Sprint(value), 10, 64)
 			if err != nil || count < 3 || count > 6 {
-				return 0, 0, BadAuthRequest("分层生成图层数须为 3 到 6")
+				return 0, BadAuthRequest("分层生成图层数须为 3 到 6")
 			}
 			outputs = count
 		} else {
-			return 0, 0, BadAuthRequest("分层生成缺少图层数")
+			return 0, BadAuthRequest("分层生成缺少图层数")
 		}
-		if value, exists := intent.Options["count"]; exists {
-			count, err := strconv.ParseInt(fmt.Sprint(value), 10, 64)
+		if value, exists := intent.Options["count"]; exists && value != nil {
+			count, err := parsePositiveImageCount(value)
 			if err != nil || count != 1 {
-				return 0, 0, BadAuthRequest("分层生成一次只能生成一组图层")
+				return 0, BadAuthRequest("分层生成一次只能生成一组图层")
 			}
 		}
 	}
 	layers := parseBool(fmt.Sprint(intent.Options["layerDecomposition"]), false)
 	if layers && intent.Operation != ImageOperationLayeredGeneration {
 		if inputs != 1 {
-			return 0, 0, BadAuthRequest("图层拆分必须输入一张图片")
+			return 0, BadAuthRequest("图层拆分必须输入一张图片")
+		}
+		if value, exists := intent.Options["count"]; exists && value != nil {
+			count, err := parsePositiveImageCount(value)
+			if err != nil || count != 1 {
+				return 0, BadAuthRequest("图层拆分一次只能拆分一张图片")
+			}
 		}
 		outputs = 30
-		if value, exists := intent.Options["maxImages"]; exists {
+		if value, exists := intent.Options["maxImages"]; exists && value != nil {
 			count, err := strconv.ParseInt(fmt.Sprint(value), 10, 64)
 			if err != nil || count < 2 || count > 100 {
-				return 0, 0, BadAuthRequest("图层拆分最多输出张数须为 2 到 100")
+				return 0, BadAuthRequest("图层拆分最多输出张数须为 2 到 100")
 			}
 			outputs = count
 		}
+	}
+	if parseBool(fmt.Sprint(intent.Options["sequentialImageGeneration"]), false) {
+		seqMax := int64(15)
+		if value, exists := intent.Options["sequentialMaxImages"]; exists && value != nil {
+			count, err := parsePositiveImageCount(value)
+			if err != nil {
+				return 0, BadAuthRequest("组图最多输出张数无效")
+			}
+			seqMax = count
+		}
+		if seqMax > outputs {
+			outputs = seqMax
+		}
+	}
+	if outputs < 1 || outputs > 128 {
+		return 0, BadAuthRequest("图片用量超出计费范围")
+	}
+	return outputs, nil
+}
+
+func imageBillingReservation(intent ModelRequestIntent) (int64, int64, error) {
+	if intent.Capability != "image" || intent.Inputs["mask"] > 0 {
+		return 0, 0, BadAuthRequest("图片用量计费需要图片请求，暂不支持蒙版输入计费")
+	}
+	inputs := int64(intent.Inputs["image"])
+	outputs, err := imageRequestedOutputCount(intent)
+	if err != nil {
+		return 0, 0, err
 	}
 	if inputs < 0 || inputs > 128 || outputs < 1 || outputs > 128 {
 		return 0, 0, BadAuthRequest("图片用量超出计费范围")
@@ -302,18 +333,23 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 		return ModelRequestIntent{}, err
 	}
 	inputs := 0
-	switch value := payload["image"].(type) {
-	case string:
-		if strings.TrimSpace(value) != "" {
-			inputs = 1
+	countImageInput := func(raw any) int {
+		switch value := raw.(type) {
+		case string:
+			if strings.TrimSpace(value) != "" {
+				return 1
+			}
+		case []any:
+			return len(value)
+		case map[string]any:
+			if len(value) > 0 {
+				return 1
+			}
 		}
-	case []any:
-		inputs = len(value)
+		return 0
 	}
-	if inputs == 0 {
-		if images, ok := payload["images"].([]any); ok {
-			inputs = len(images)
-		}
+	for _, key := range []string{"image", "images", "image_url", "reference_images"} {
+		inputs += countImageInput(payload[key])
 	}
 	if contents, ok := payload["contents"].([]any); ok {
 		for _, item := range contents {
@@ -416,10 +452,74 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 			options["size"] = ratio
 		}
 	}
-	options["layerDecomposition"] = payload["layer_decomposition"]
-	if layerOptions, ok := payload["layer_decomposition_options"].(map[string]any); ok {
-		if value, exists := layerOptions["max_images"]; exists {
+	layerDecomposition := false
+	for _, key := range []string{"layer_decomposition", "layerDecomposition"} {
+		raw, exists := payload[key]
+		if !exists || raw == nil {
+			continue
+		}
+		parsedBool, ok := parseStrictProxyBool(raw)
+		if !ok {
+			return ModelRequestIntent{}, BadAuthRequest("图层拆分参数无效")
+		}
+		if parsedBool {
+			layerDecomposition = true
+		}
+	}
+	if layerDecomposition {
+		options["layerDecomposition"] = true
+	}
+	if rawLayerOptions, exists := payload["layer_decomposition_options"]; exists && rawLayerOptions != nil {
+		layerOptions, ok := rawLayerOptions.(map[string]any)
+		if !ok {
+			return ModelRequestIntent{}, BadAuthRequest("图层拆分选项必须是对象")
+		}
+		if value, exists := layerOptions["max_images"]; exists && value != nil {
 			options["maxImages"] = value
+		}
+	}
+	seqEnabled := false
+	for _, key := range []string{"sequential_image_generation", "sequentialImageGeneration"} {
+		raw, exists := payload[key]
+		if !exists || raw == nil {
+			continue
+		}
+		switch typed := raw.(type) {
+		case bool:
+			if typed {
+				seqEnabled = true
+			}
+		case string:
+			switch strings.ToLower(strings.TrimSpace(typed)) {
+			case "", "disabled", "false":
+			case "auto", "true":
+				seqEnabled = true
+			default:
+				return ModelRequestIntent{}, BadAuthRequest("组图参数 sequential_image_generation 无效")
+			}
+		default:
+			return ModelRequestIntent{}, BadAuthRequest("组图参数 sequential_image_generation 无效")
+		}
+	}
+	var seqMax int64 = 15
+	if rawSeqOptions, exists := payload["sequential_image_generation_options"]; exists && rawSeqOptions != nil {
+		seqOptions, ok := rawSeqOptions.(map[string]any)
+		if !ok {
+			return ModelRequestIntent{}, BadAuthRequest("组图选项必须是对象")
+		}
+		if value, exists := seqOptions["max_images"]; exists && value != nil {
+			parsedMax, parseErr := parsePositiveImageCount(value)
+			if parseErr != nil {
+				return ModelRequestIntent{}, BadAuthRequest("组图最多输出张数无效")
+			}
+			seqMax = parsedMax
+		}
+	}
+	if seqEnabled {
+		options["sequentialImageGeneration"] = true
+		options["sequentialMaxImages"] = seqMax
+		if seqMax > maxCount {
+			options["count"] = seqMax
 		}
 	}
 	inputMap := map[string]int{"image": inputs}
@@ -430,7 +530,28 @@ func imageProxyIntentWithContentType(contentType string, body []byte) (ModelRequ
 	if inputs > 0 {
 		operation = "image_to_image"
 	}
+	if layerDecomposition {
+		operation = ImageOperationDecomposition
+	}
 	return ModelRequestIntent{Capability: "image", Operation: operation, Inputs: inputMap, Options: options}, nil
+}
+
+func parseStrictProxyBool(raw any) (bool, bool) {
+	switch typed := raw.(type) {
+	case bool:
+		return typed, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "true", "1":
+			return true, true
+		case "false", "0", "":
+			return false, true
+		default:
+			return false, false
+		}
+	default:
+		return false, false
+	}
 }
 
 func videoProxyIntentWithContentType(contentType string, body []byte, fallbackSeconds int64) (ModelRequestIntent, error) {
@@ -463,25 +584,25 @@ func videoProxyIntentWithContentType(contentType string, body []byte, fallbackSe
 			}
 			partCount++
 			name := strings.TrimSpace(part.FormName())
-			switch name {
-			case "image", "image[]", "input_reference", "first_frame_image", "last_frame_image", "first_frame", "last_frame":
+			switch {
+			case name == "image" || name == "image[]" || name == "input_reference" || name == "first_frame_image" || name == "last_frame_image" || name == "first_frame" || name == "last_frame":
 				inputs["image"]++
-			case "video", "video[]", "reference_video", "source_video":
+			case name == "video" || name == "video[]" || strings.HasPrefix(name, "video[") || name == "reference_video" || name == "reference_video[]" || name == "reference_videos" || name == "reference_videos[]" || name == "source_video" || name == "video_url" || name == "videoUrl" || name == "referenceVideo" || name == "sourceVideo" || name == "input_video":
 				inputs["video"]++
-			case "resolution", "vquality", "quality", "size":
+			case name == "resolution" || name == "vquality" || name == "quality" || name == "size":
 				raw, _ := io.ReadAll(io.LimitReader(part, 64))
 				if val := strings.TrimSpace(string(raw)); val != "" {
 					if _, exists := options["vquality"]; !exists || name == "resolution" || name == "vquality" {
 						options["vquality"] = val
 					}
 				}
-			case "seconds", "duration":
+			case name == "seconds" || name == "duration":
 				raw, _ := io.ReadAll(io.LimitReader(part, 32))
 				if sec := parsePositiveProxySeconds(string(raw)); sec > maxVideoSeconds {
 					maxVideoSeconds = sec
 					options["videoSeconds"] = sec
 				}
-			case "generate_audio", "generateAudio", "with_audio", "withAudio", "audio":
+			case name == "generate_audio" || name == "generateAudio" || name == "with_audio" || name == "withAudio" || name == "audio":
 				raw, _ := io.ReadAll(io.LimitReader(part, 32))
 				if lower := strings.ToLower(strings.TrimSpace(string(raw))); lower == "true" || lower == "false" {
 					if lower == "true" || options["videoGenerateAudio"] == nil {
@@ -504,24 +625,35 @@ func videoProxyIntentWithContentType(contentType string, body []byte, fallbackSe
 				}
 			case []any:
 				return len(typed)
+			case map[string]any:
+				if len(typed) > 0 {
+					return 1
+				}
 			}
 			return 0
 		}
 		for _, key := range []string{"image", "image_url", "images", "input_reference", "first_frame_image", "last_frame_image", "first_frame", "last_frame", "reference_images"} {
 			inputs["image"] += countMedia(payload[key])
 		}
-		for _, key := range []string{"video", "video_url", "reference_video", "reference_videos", "source_video"} {
+		for _, key := range []string{"video", "video_url", "videoUrl", "videos", "reference_video", "referenceVideo", "reference_videos", "referenceVideos", "source_video", "sourceVideo", "input_video", "inputVideo"} {
 			inputs["video"] += countMedia(payload[key])
 		}
 		if contentList, ok := payload["content"].([]any); ok {
 			for _, item := range contentList {
 				entry, _ := item.(map[string]any)
+				if entry == nil {
+					continue
+				}
 				kind := strings.ToLower(strings.TrimSpace(stringValue(entry["type"])))
 				switch kind {
 				case "image_url", "image":
 					inputs["image"]++
 				case "video_url", "video":
 					inputs["video"]++
+				default:
+					if entry["video_url"] != nil || entry["videoUrl"] != nil {
+						inputs["video"]++
+					}
 				}
 			}
 		}
@@ -622,11 +754,24 @@ func (s *Service) RecordProxyImageBillingUsage(log model.ApiCallLog, responseBod
 		UsageMetadata      map[string]any `json:"usageMetadata"`
 		UsageMetadataSnake map[string]any `json:"usage_metadata"`
 	}
-	var payloads []proxyImagePayload
 	trimmedBody := bytes.TrimSpace(responseBody)
 	if len(trimmedBody) == 0 {
 		return errors.New("empty proxy image response")
 	}
+	if trimmedBody[0] != '{' && trimmedBody[0] != '[' && !bytes.Contains(trimmedBody, []byte("data:")) {
+		if config, _, decodeErr := image.DecodeConfig(bytes.NewReader(responseBody)); decodeErr == nil && config.Width > 0 && config.Height > 0 {
+			usage := &model.ImageBillingUsage{
+				InputImages: order.ImageInputImages,
+				Source:      "provider_and_media",
+				Outputs: []model.ImageOutputUsage{{
+					Width:  int64(config.Width),
+					Height: int64(config.Height),
+				}},
+			}
+			return s.repo.RecordImageBillingUsage(order.ID, usage)
+		}
+	}
+	var payloads []proxyImagePayload
 	switch {
 	case trimmedBody[0] == '[':
 		if err := json.Unmarshal(trimmedBody, &payloads); err != nil {
@@ -718,12 +863,14 @@ func (s *Service) RecordProxyImageBillingUsage(log model.ApiCallLog, responseBod
 	}
 	result.Usage = usage
 	var cfg providerConfig
+	proxyURL := ""
 	if order.ChannelID != "" {
 		if ch, chErr := s.SystemChannel(order.ChannelID); chErr == nil && ch != nil {
 			cfg.ChannelID = ch.ID
 			cfg.BaseURL = ch.BaseURL
 			cfg.APIKey = ch.APIKey
 			cfg.SecretKey = ch.SecretKey
+			proxyURL = ch.ProxyURL
 			if hdrs, hdrErr := ParseOutboundHeadersJSON(ch.HeadersJSON); hdrErr == nil {
 				cfg.Headers = hdrs
 			}
@@ -734,6 +881,15 @@ func (s *Service) RecordProxyImageBillingUsage(log model.ApiCallLog, responseBod
 	}
 	baseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ctx := context.WithValue(baseCtx, providerAnalyticsKey{}, providerAnalyticsContext{Service: s, BillingOrderID: order.ID})
+	ctx := context.WithValue(baseCtx, providerAnalyticsKey{}, providerAnalyticsContext{
+		Service:        s,
+		UserID:         firstNonEmpty(log.UserID, order.UserID),
+		BillingOrderID: order.ID,
+		BillingMode:    order.BillingMode,
+		Capability:     "image",
+		ChannelID:      order.ChannelID,
+		ProxyURL:       proxyURL,
+		Model:          order.Model,
+	})
 	return recordProtocolImageUsage(ctx, canvasGenerationInput{Mode: "image", Config: cfg}, protocol.GenerationRequest{Images: make([]protocol.MediaReference, order.ImageInputImages)}, result)
 }

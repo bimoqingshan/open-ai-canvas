@@ -431,6 +431,22 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 	if err := checkConflictingScalarAliases(root, []string{"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"}, "最大输出 Token"); err != nil {
 		return err
 	}
+	if err := checkConflictingScalarAliases(root, []string{"sequential_image_generation", "sequentialImageGeneration"}, "组图生成"); err != nil {
+		return err
+	}
+	if err := checkConflictingScalarAliases(root, []string{"layer_decomposition", "layerDecomposition"}, "图层拆分"); err != nil {
+		return err
+	}
+	if raw, exists := root["sequential_image_generation_options"]; exists && raw != nil {
+		if _, ok := raw.(map[string]any); !ok {
+			return errors.New("组图选项 sequential_image_generation_options 必须是对象")
+		}
+	}
+	if raw, exists := root["layer_decomposition_options"]; exists && raw != nil {
+		if _, ok := raw.(map[string]any); !ok {
+			return errors.New("图层拆分选项 layer_decomposition_options 必须是对象")
+		}
+	}
 	if root["generationConfig"] != nil && root["generation_config"] != nil {
 		return errors.New("请求包含相互冲突的生成配置参数")
 	}
@@ -512,10 +528,15 @@ func shouldRetainProxyJSONKey(depth int, parentKey string, key string) bool {
 			"resolution", "imageResolution", "image_resolution",
 			"aspect_ratio", "aspectRatio",
 			"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens",
-			"generationConfig", "generation_config":
+			"generationConfig", "generation_config",
+			"sequential_image_generation", "sequentialImageGeneration", "sequential_image_generation_options",
+			"layer_decomposition", "layerDecomposition", "layer_decomposition_options":
 			return true
 		}
 		return false
+	}
+	if depth == 1 && (parentKey == "sequential_image_generation_options" || parentKey == "layer_decomposition_options") {
+		return key == "max_images"
 	}
 	if depth == 1 && (parentKey == "generationConfig" || parentKey == "generation_config") {
 		switch key {
@@ -550,7 +571,7 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int, parentKey string) (any,
 	case '{':
 		seen := make(map[string]struct{})
 		var out map[string]any
-		if depth == 0 || parentKey == "generationConfig" || parentKey == "generation_config" || parentKey == "imageConfig" || parentKey == "image_config" {
+		if depth == 0 || parentKey == "generationConfig" || parentKey == "generation_config" || parentKey == "imageConfig" || parentKey == "image_config" || parentKey == "sequential_image_generation_options" || parentKey == "layer_decomposition_options" {
 			out = make(map[string]any)
 		}
 		for dec.More() {

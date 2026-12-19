@@ -658,6 +658,7 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		return nil, err
 	}
 	clearSession = true
+	s.invalidateStorageStatus(userID)
 	if supersededResource != nil {
 		if delErr := s.deleteSupersededFailedObject(userID, supersededResource); delErr != nil {
 			log.Printf("cleanup superseded failed direct-s3 object failed: key=%s provider=%s err=%v", supersededResource.ObjectKey, supersededResource.Provider, delErr)

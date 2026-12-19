@@ -467,11 +467,8 @@ func matchCORSOrigin(c *gin.Context, origin string, policy corsPolicy) (bool, bo
 		return false, false
 	}
 	requestHost := c.Request.Host
-	trustedProxy := handler.IsTrustedForwardedPeer(c)
-	if trustedProxy {
-		if forwardedHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); forwardedHost != "" {
-			requestHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
-		}
+	if forwardedHost := handler.ForwardedHost(c); forwardedHost != "" {
+		requestHost = forwardedHost
 	}
 	if strings.EqualFold(parsed.Host, strings.TrimSpace(requestHost)) {
 		// 若当前请求通过 HTTPS 或可信反代声明为 HTTPS，则拒绝降级的明文 http 同域来源。

@@ -64,22 +64,27 @@ install_binary() {
     rm -f "$temporary" "$checksum_file"
 }
 
+upsert_env_value() {
+    local key="$1" value="$2" tmp
+    tmp="$(mktemp "${INSTALL_DIR}/.env.XXXXXX")"
+    SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+        BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; done=0 }
+        index($0, key "=") == 1 { print key "=" value; done=1; next }
+        { print }
+        END { if (!done) print key "=" value }
+    ' "${INSTALL_DIR}/.env" > "$tmp"
+    if ! chmod --reference="${INSTALL_DIR}/.env" "$tmp" 2>/dev/null; then
+        chmod 600 "$tmp"
+    fi
+    mv "$tmp" "${INSTALL_DIR}/.env"
+}
+
 ensure_token() {
-    local token temporary
+    local token
     token="$(sed -n 's/^CANVAS_UPDATER_TOKEN=//p' "${INSTALL_DIR}/.env" | tail -n 1)"
     if [[ -z "$token" ]]; then
         token="$(openssl rand -hex 32)"
-        temporary="$(mktemp "${INSTALL_DIR}/.env.XXXXXX")"
-        SET_ENV_TOKEN="$token" awk '
-            BEGIN { token=ENVIRON["SET_ENV_TOKEN"]; updated=0 }
-            index($0, "CANVAS_UPDATER_TOKEN=") == 1 { print "CANVAS_UPDATER_TOKEN=" token; updated=1; next }
-            { print }
-            END { if (!updated) print "CANVAS_UPDATER_TOKEN=" token }
-        ' "${INSTALL_DIR}/.env" > "$temporary"
-        if ! chmod --reference="${INSTALL_DIR}/.env" "$temporary" 2>/dev/null; then
-            chmod 600 "$temporary"
-        fi
-        mv "$temporary" "${INSTALL_DIR}/.env"
+        upsert_env_value CANVAS_UPDATER_TOKEN "$token"
     fi
     [[ ${#token} -ge 32 ]] || fail "CANVAS_UPDATER_TOKEN 长度不足"
     if [[ -z "$SOCKET_GID" ]]; then
@@ -90,17 +95,8 @@ ensure_token() {
     fi
     [[ "$SOCKET_GID" =~ ^[0-9]+$ ]] || fail "HOST_UPDATER_SOCKET_GID 必须是非负整数"
     [[ "$SOCKET_MODE" =~ ^0?[0-7]{3}$ ]] || fail "HOST_UPDATER_SOCKET_MODE 必须是八进制权限（例如 0660）"
-    upsert_env_value() {
-        local key="$1" value="$2" tmp
-        tmp="$(mktemp)"
-        awk -v key="$key" -v value="$value" 'BEGIN { done=0 } $0 ~ ("^" key "=") { print key "=" value; done=1; next } { print } END { if (!done) print key "=" value }' "${INSTALL_DIR}/.env" > "$tmp"
-        chmod 600 "$tmp"
-        mv "$tmp" "${INSTALL_DIR}/.env"
-    }
     upsert_env_value CANVAS_UPDATER_SOCKET_GID "$SOCKET_GID"
-    if [[ "$SOCKET_DIR" != "/run/open-ai-canvas-updater" ]]; then
-        upsert_env_value CANVAS_UPDATER_SOCKET_DIR "$SOCKET_DIR"
-    fi
+    upsert_env_value CANVAS_UPDATER_SOCKET_DIR "$SOCKET_DIR"
     umask 077
     printf 'CANVAS_UPDATER_TOKEN=%s\nCANVAS_UPDATER_INSTALL_DIR=%s\nCANVAS_UPDATER_BACKUP_DIR=%s/backups\nCANVAS_UPDATER_SOCKET=%s/updater.sock\nHOST_UPDATER_SOCKET_MODE=%s\nHOST_UPDATER_SOCKET_GID=%s\n' \
         "$token" "$INSTALL_DIR" "$INSTALL_DIR" "$SOCKET_DIR" "$SOCKET_MODE" "$SOCKET_GID" > "$UPDATER_ENV"
@@ -129,7 +125,10 @@ install_service() {
         'PrivateTmp=true' \
         'ProtectHome=true' \
         'ProtectSystem=full' \
-        "ReadWritePaths=${INSTALL_DIR} /var/lib/open-ai-canvas-updater ${SOCKET_DIR} /usr/local/bin" \
+        'RuntimeDirectory=open-ai-canvas-updater' \
+        'RuntimeDirectoryMode=0750' \
+        'RuntimeDirectoryPreserve=yes' \
+        "ReadWritePaths=${INSTALL_DIR} /var/lib/open-ai-canvas-updater -${SOCKET_DIR} /usr/local/bin" \
         '' \
         '[Install]' \
         'WantedBy=multi-user.target' > "$temporary_service"

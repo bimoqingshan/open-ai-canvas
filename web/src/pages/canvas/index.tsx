@@ -15,7 +15,7 @@ import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceNoResultsState, Wo
 import { CanvasFolderCard } from "@/components/canvas/canvas-folder-card";
 import { CanvasHistoryDrawer } from "@/components/canvas/canvas-history-drawer";
 import { CanvasNodeType } from "@/types/canvas";
-import { canvasDraftNavigationState, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { canvasDraftNavigationState, useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
 import { useCanvasExport } from "@/components/canvas/use-canvas-export";
@@ -27,6 +27,7 @@ import { loadCanvasProjectPage } from "@/lib/workspace-route-modules";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { trackSiteTrafficAction } from "@/services/site-traffic";
 
+const EMPTY_LOCAL_PROJECTS: CanvasProject[] = [];
 const CanvasDeleteProjectsDialog = lazy(() => import("@/components/canvas/canvas-delete-projects-dialog").then((module) => ({ default: module.CanvasDeleteProjectsDialog })));
 
 export default function CanvasPage() {
@@ -44,9 +45,9 @@ export default function CanvasPage() {
     const [loadedProjectCount, setLoadedProjectCount] = useState(50);
     const [openingProjectId, setOpeningProjectId] = useState("");
     const openingProjectIdRef = useRef("");
-    const hydrated = useCanvasStore((state) => state.hydrated);
-    const localProjects = useCanvasStore((state) => state.projects);
     const userId = useUserStore((state) => state.user?.id);
+    const hydrated = useCanvasStore((state) => state.hydrated);
+    const localProjects = useCanvasStore((state) => (userId ? EMPTY_LOCAL_PROJECTS : state.projects));
     const sessionHydrated = useUserStore((state) => state.hydrated);
     const [debouncedKeyword, setDebouncedKeyword] = useState("");
     useEffect(() => {

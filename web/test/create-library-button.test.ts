@@ -77,7 +77,7 @@ describe("creation library button", () => {
         expect(createSource).toContain('setPreviewType(kind === "video" ? "video" : "image")');
         expect(compactSource(createSource)).toContain("<CreationMediaPreviewModal url={previewUrl} type={previewType}");
         expect(canvasSource).toContain("canPreview ? setImagePreview(reference) : onInsert(reference)");
-        expect(canvasSource).toContain("<AntImage");
+        expect(canvasSource).toContain("<ReferenceImageLightbox");
         expect(canvasSource).toContain("onClick={() => onInsert(reference)}");
     });
 

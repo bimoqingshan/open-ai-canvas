@@ -11,7 +11,7 @@ afterEach(() => {
 
 describe("canvas theme ownership", () => {
     test("default workspace aliases share the white semantic background", async () => {
-        const css = await Bun.file(new URL("../src/styles/globals.css", import.meta.url)).text();
+        const css = (await Promise.all([Bun.file(new URL("../src/styles/globals.css", import.meta.url)).text(), Bun.file(new URL("../src/styles/workspace-shell.css", import.meta.url)).text()])).join("\n");
         expect(css.match(/--background:\s*(#[a-f0-9]+);/i)?.[1].toUpperCase()).toBe("#FFFFFF");
         expect(css).toContain("--user-page-bg: var(--background)");
         expect(css).toContain("--workspace-canvas: #f4f4f5");

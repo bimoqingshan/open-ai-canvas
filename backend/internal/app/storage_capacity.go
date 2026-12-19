@@ -164,15 +164,7 @@ func (s *Service) cachedStorageStatus(userID string) (AccountFileStorageUsage, e
 		if err != nil {
 			return nil, err
 		}
-		if hasRedis {
-			if encoded, marshalErr := json.Marshal(*usage); marshalErr == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				_ = s.coordinator.SetValue(ctx, "storage-status:"+userID, string(encoded), storageStatusCacheTTL)
-				cancel()
-			}
-		} else {
-			s.storeStorageStatus(userID, *usage)
-		}
+		s.storeStorageStatus(userID, *usage)
 		return *usage, nil
 	})
 	if err != nil {
@@ -182,6 +174,14 @@ func (s *Service) cachedStorageStatus(userID string) (AccountFileStorageUsage, e
 }
 
 func (s *Service) storeStorageStatus(userID string, value AccountFileStorageUsage) {
+	if s.coordinator != nil && s.coordinator.HasRedis() {
+		if encoded, err := json.Marshal(value); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = s.coordinator.SetValue(ctx, "storage-status:"+userID, string(encoded), storageStatusCacheTTL)
+			cancel()
+		}
+		return
+	}
 	s.storageStatusMu.Lock()
 	defer s.storageStatusMu.Unlock()
 	if s.storageStatusCache == nil {

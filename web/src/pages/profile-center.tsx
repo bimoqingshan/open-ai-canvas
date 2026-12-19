@@ -12,7 +12,7 @@ import { loadProfileSession } from "@/services/profile-session";
 import { getMyCommunityActivity, getMyCommunityWorks, myCommunityActivityKey, myCommunityWorksKey, type CommunityActivityTab, type CommunityWorkRecord } from "@/services/api/community";
 import { listRemoteAssetsPage } from "@/services/api/user-data";
 import { useUserStore } from "@/stores/use-user-store";
-import { communityCanvasProcessUrl } from "./community/community-canvas-url";
+import { safeCommunityCanvasProcessUrl } from "./community/community-canvas-url";
 import "./profile-center.css";
 
 type ProfileTab = "published" | CommunityActivityTab;
@@ -242,7 +242,7 @@ function CommunityActivityPanel({ tab, userId }: { tab: CommunityActivityTab; us
     return (
         <div className="profile-center-published-list profile-center-submission-list">
             {works.map((work) => (
-                <Link key={work.id} to={work.canvasUrl ? communityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin) : `/linghua/community/${encodeURIComponent(work.id)}`} className="profile-center-submission-row">
+                <Link key={work.id} to={safeCommunityCanvasProcessUrl(work.canvasUrl, work.id, window.location.origin) ?? `/linghua/community/${encodeURIComponent(work.id)}`} className="profile-center-submission-row">
                     <Icon className="size-4" aria-hidden="true" />
                     <span className="profile-center-submission-copy">
                         <strong>{work.title}</strong>

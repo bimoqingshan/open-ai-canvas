@@ -469,37 +469,39 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	}
 	var budgetReserved int64
 	var budgetMax int64
+	responseLimit = min(responseLimit, providerBufferedResponseLimit)
 	if sseCollector == nil {
-		responseLimit = min(responseLimit, providerBufferedResponseLimit)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			responseLimit = min(responseLimit, 256<<10)
 		}
-		if resp.ContentLength > responseLimit {
-			err = fmt.Errorf("上游响应超过内存解码上限 %s", formatStorageLimit(responseLimit))
-			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
-			return nil, "", err
-		}
-		if resp.ContentLength > 0 {
+		if resp.ContentLength > 0 && resp.ContentLength <= responseLimit {
 			responseLimit = resp.ContentLength
 		}
 		budgetMax = min(2*responseLimit, providerBufferBudgetMax)
-		initialBudget := budgetMax
-		if resp.ContentLength <= 0 && initialBudget > providerChunkedInitialReserve {
-			// 分块 JSON/控制响应常为数百字节至数 KB；按小额起留并随实际读取扩容，避免把全局并发锁死在 2 个。
-			initialBudget = providerChunkedInitialReserve
+	} else {
+		budgetMax = min(responseLimit, providerBufferBudgetMax)
+	}
+	if resp.ContentLength > responseLimit {
+		err = fmt.Errorf("上游响应超过内存解码上限 %s", formatStorageLimit(responseLimit))
+		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+		return nil, "", err
+	}
+	initialBudget := budgetMax
+	if resp.ContentLength <= 0 && initialBudget > providerChunkedInitialReserve {
+		// 分块 JSON/控制响应常为数百字节至数 KB；按小额起留并随实际读取扩容，避免把全局并发锁死在 2 个。
+		initialBudget = providerChunkedInitialReserve
+	}
+	if initialBudget > 0 {
+		if err := providerBufferBudget.Acquire(req.Context(), initialBudget); err != nil {
+			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
+			return nil, "", err
 		}
-		if initialBudget > 0 {
-			if err := providerBufferBudget.Acquire(req.Context(), initialBudget); err != nil {
-				recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
-				return nil, "", err
+		budgetReserved = initialBudget
+		defer func() {
+			if budgetReserved > 0 {
+				providerBufferBudget.Release(budgetReserved)
 			}
-			budgetReserved = initialBudget
-			defer func() {
-				if budgetReserved > 0 {
-					providerBufferBudget.Release(budgetReserved)
-				}
-			}()
-		}
+		}()
 	}
 	var buffered bytes.Buffer
 	var totalBytes int64
@@ -524,6 +526,15 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			// 流式 SSE 且由 onChunk 实时消费时增量提取首帧、尾帧和 usage 元信息帧，
 			// 避免长流堆积内存或因头部 4 MiB 截断丢失末尾计费用量。
 			if sseCollector != nil {
+				needed := min(totalBytes, budgetMax)
+				if needed > budgetReserved {
+					add := min(max(needed-budgetReserved, providerChunkedReserveStep), budgetMax-budgetReserved)
+					if err := providerBufferBudget.Acquire(req.Context(), add); err != nil {
+						recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), err)
+						return nil, "", err
+					}
+					budgetReserved += add
+				}
 				sseCollector.Feed(chunk[:readCount])
 			} else {
 				needed := min(2*(int64(buffered.Len())+int64(readCount)), budgetMax)

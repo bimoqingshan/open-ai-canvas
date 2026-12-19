@@ -52,7 +52,7 @@ describe("workspace sidebar storage meter", () => {
     test("sits above the signed-in profile and shows used, remaining and total", () => {
         const sidebar = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-sidebar-nav.tsx"), "utf8");
         const meter = readFileSync(resolve(import.meta.dir, "../src/components/layout/workspace-sidebar-storage-meter.tsx"), "utf8");
-        const css = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
+        const css = readFileSync(resolve(import.meta.dir, "../src/styles/workspace-shell.css"), "utf8");
 
         expect(sidebar).toContain("<WorkspaceSidebarStorageMeter collapsed={collapsed} />");
         expect(sidebar).toContain('<div className="app-workspace-sidebar-account">');

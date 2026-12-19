@@ -243,7 +243,7 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 		if strings.TrimSpace(resource.ObjectKey) == "" {
 			continue
 		}
-		if sharedCounts[resource.ID] == 0 {
+		if resource.ObjectID != "" || sharedCounts[resource.ID] == 0 {
 			physicalObjects[resourceStorageIdentity(resource)] = resource
 		}
 	}

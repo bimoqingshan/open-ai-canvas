@@ -4,6 +4,7 @@ import { initialCreativeState, type CreativeAgentState } from "../src/lib/creati
 import { creationRuns, type CreationRun, type CreationSubmission } from "../src/services/api/creation-runs";
 import { applyCanvasOperations, type CanvasSnapshot } from "../src/lib/canvas/canvas-operation-contract";
 import { useUserStore } from "../src/stores/use-user-store";
+import { getActiveUserScope, setActiveUserScope } from "../src/lib/user-scope";
 import { apiClient } from "../src/services/api/request";
 import { invalidateAddedSkillsCache, type AddedSkillReference } from "../src/services/api/skills";
 import { createModelChannel, defaultConfig } from "../src/stores/use-config-store";
@@ -368,7 +369,11 @@ describe("创作控制器恢复", () => {
             heartbeatIntervalMs: 20,
             api: {
                 ...creationRuns,
-                get: async () => ({ run: { id: "run", userId: "u", status: "paused", executionEpoch: 1, executionOwner: "", leaseExpiresAt: "", revision: 1, state: initialCreativeState() as unknown as Record<string, unknown> } as never, submissions: [], messages: [] }),
+                get: async () => ({
+                    run: { id: "run", userId: "u", status: "paused", executionEpoch: 1, executionOwner: "", leaseExpiresAt: "", revision: 1, state: initialCreativeState() as unknown as Record<string, unknown> } as never,
+                    submissions: [],
+                    messages: [],
+                }),
                 claim: async () => {
                     claims++;
                     return { id: "run", userId: "u", status: "paused", executionEpoch: claims, executionOwner: "me", leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), revision: 1 } as never;
@@ -377,8 +382,8 @@ describe("创作控制器恢复", () => {
                     heartbeats++;
                     return { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() } as never;
                 },
-                save: async (_id, input) => ({ id: "run", userId: "u", status: input.status || "paused", executionEpoch: claims, executionOwner: "me", revision: (input.revision || 1) + 1 } as never),
-                release: async () => ({} as never),
+                save: async (_id, input) => ({ id: "run", userId: "u", status: input.status || "paused", executionEpoch: claims, executionOwner: "me", revision: (input.revision || 1) + 1 }) as never,
+                release: async () => ({}) as never,
             },
         });
         try {
@@ -439,5 +444,36 @@ test("普通用户保留已选技能，读取正文后交给规划任务", async
         request.mockRestore();
         invalidateAddedSkillsCache();
         useUserStore.setState({ hydrated: false, user: null });
+    }
+});
+
+test("账号切换后心跳定时器自动停止且不抛出未捕获异常", async () => {
+    const previousScope = getActiveUserScope();
+    setActiveUserScope("scope-a");
+    let heartbeats = 0;
+    const h = harness(initialCreativeState(), "waiting_payment", [], undefined);
+    h.api.heartbeat = async () => {
+        heartbeats += 1;
+        return { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    };
+    const controller = new CreativeAgentController({
+        config: () => ({ ...defaultConfig, channels: [] }),
+        canvas: () => null,
+        onChange: () => undefined,
+        onOpenCanvas: () => undefined,
+        api: h.api,
+        heartbeatIntervalMs: 20,
+        ensureAsset: async () => ({ assetId: "asset", created: false, linkedToProject: false }),
+    });
+    try {
+        await controller.load("run");
+        setActiveUserScope("scope-b");
+        const countAtSwitch = heartbeats;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(heartbeats).toBe(countAtSwitch);
+    } finally {
+        controller.dispose();
+        h.controller.dispose();
+        setActiveUserScope(previousScope);
     }
 });

@@ -297,3 +297,33 @@ func TestCreateTaskRejectsUnprivilegedAgentRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestImageProxySequentialAndLayerDecompositionCounts(t *testing.T) {
+	seqIntent, err := imageProxyIntent([]byte(`{"model":"seedream","prompt":"set","sequential_image_generation":"auto","sequential_image_generation_options":{"max_images":7}}`))
+	if err != nil {
+		t.Fatalf("sequential intent error = %v", err)
+	}
+	qty, err := imageRequestedOutputCount(seqIntent)
+	if err != nil || qty != 7 {
+		t.Fatalf("sequential qty=%d err=%v, want 7", qty, err)
+	}
+	defaultSeqIntent, err := imageProxyIntent([]byte(`{"model":"seedream","prompt":"set","sequential_image_generation":"auto"}`))
+	if err != nil {
+		t.Fatalf("default sequential intent error = %v", err)
+	}
+	qty, err = imageRequestedOutputCount(defaultSeqIntent)
+	if err != nil || qty != 15 {
+		t.Fatalf("default sequential qty=%d err=%v, want 15", qty, err)
+	}
+	layerIntent, err := imageProxyIntent([]byte(`{"model":"seedream","image":"https://example.com/in.png","layer_decomposition":true,"layer_decomposition_options":{"max_images":12}}`))
+	if err != nil {
+		t.Fatalf("layer intent error = %v", err)
+	}
+	if layerIntent.Operation != ImageOperationDecomposition {
+		t.Fatalf("layer operation=%q, want %q", layerIntent.Operation, ImageOperationDecomposition)
+	}
+	qty, err = imageRequestedOutputCount(layerIntent)
+	if err != nil || qty != 12 {
+		t.Fatalf("layer qty=%d err=%v, want 12", qty, err)
+	}
+}

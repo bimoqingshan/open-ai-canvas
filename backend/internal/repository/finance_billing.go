@@ -398,6 +398,47 @@ func (r *Repository) SettleBillingOrder(id string, providerRequestID string) err
 	return r.settleBillingOrder(id, providerRequestID, nil)
 }
 
+func (r *Repository) RecordBillingAudioDuration(id string, durationMs int64) error {
+	if id == "" || durationMs <= 0 {
+		return nil
+	}
+	return r.db.Model(&model.BillingOrder{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"audio_duration_ms": durationMs, "updated_at": time.Now()}).Error
+}
+
+func (r *Repository) SettleReviewedProxyAudio(order *model.BillingOrder, durationMs int64, audit *model.AdminAuditEvent, note string) error {
+	if durationMs <= 0 {
+		return ErrBillingStateConflict
+	}
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		lock := clause.Locking{Strength: "UPDATE"}
+		var currentOrder model.BillingOrder
+		if err := tx.Clauses(lock).First(&currentOrder, "id = ?", order.ID).Error; err != nil {
+			return err
+		}
+		if currentOrder.Status != order.Status || !currentOrder.UpdatedAt.Equal(order.UpdatedAt) || currentOrder.TaskID != "" ||
+			currentOrder.BillingAccountID != order.BillingAccountID || currentOrder.BillingMode != "per_second" || currentOrder.Capability != "audio" ||
+			currentOrder.AudioDurationMs != durationMs {
+			return ErrBillingStateConflict
+		}
+		repo := New(tx)
+		var settleErr error
+		if currentOrder.Status == model.BillingStatusUncertain && currentOrder.RefundedAt != nil {
+			settleErr = repo.RestoreRefundedBillingOrderWithDuration(order.ID, order.ProviderRequestID, durationMs)
+		} else {
+			settleErr = repo.SettleBillingOrderWithAudioDuration(order.ID, order.ProviderRequestID, durationMs)
+		}
+		if settleErr != nil {
+			return settleErr
+		}
+		if err := repo.RecordBillingResolution(order.ID, audit.ActorUserID, note); err != nil {
+			return err
+		}
+		return repo.AppendAdminAudit(audit)
+	})
+}
+
 // Lock the task before its order, as in retry. Measurement happened outside
 // the transaction, so recheck the delivery, payment and object identities.
 func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.Task, resource *model.Resource, durationMs int64, audit *model.AdminAuditEvent, note string) error {
@@ -408,12 +449,21 @@ func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.
 			task.ID, task.UserID, order.ID, model.TaskStatusSucceeded, task.Type, task.RouteRun, task.ResultJSON).First(&original).Error; err != nil {
 			return err
 		}
+		if order.TeamID != "" {
+			if err := lockTeamForBilling(tx, order.ID); err != nil {
+				return err
+			}
+		}
 		var currentOrder model.BillingOrder
 		if err := tx.Clauses(lock).First(&currentOrder, "id = ?", order.ID).Error; err != nil {
 			return err
 		}
-		if currentOrder.Status != order.Status || !currentOrder.UpdatedAt.Equal(order.UpdatedAt) || currentOrder.TaskID != task.ID || currentOrder.UserID != task.UserID ||
-			currentOrder.BillingAccountID != order.BillingAccountID || currentOrder.TeamID != "" || currentOrder.MembershipID != "" || currentOrder.BillingMode != "per_second" || currentOrder.Capability != "audio" {
+		if currentOrder.Status != order.Status || !currentOrder.UpdatedAt.Equal(order.UpdatedAt) || currentOrder.TaskID != task.ID ||
+			currentOrder.BillingAccountID != order.BillingAccountID || currentOrder.TeamID != order.TeamID || currentOrder.MembershipID != order.MembershipID ||
+			currentOrder.BillingMode != "per_second" || currentOrder.Capability != "audio" {
+			return ErrBillingStateConflict
+		}
+		if currentOrder.TeamID == "" && currentOrder.UserID != task.UserID {
 			return ErrBillingStateConflict
 		}
 		var current model.Resource
@@ -425,12 +475,24 @@ func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.
 			return ErrBillingStateConflict
 		}
 		var payer model.CreditAccount
-		if err := tx.Clauses(lock).First(&payer, "id = ? AND kind = ? AND user_id = ?", order.BillingAccountID, model.CreditAccountPersonal, task.UserID).Error; err != nil {
-			return err
+		if currentOrder.TeamID != "" {
+			if err := tx.Clauses(lock).First(&payer, "id = ? AND kind = ? AND team_id = ? AND membership_id = ?", order.BillingAccountID, model.CreditAccountTeamMember, currentOrder.TeamID, currentOrder.MembershipID).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Clauses(lock).First(&payer, "id = ? AND kind = ? AND user_id = ?", order.BillingAccountID, model.CreditAccountPersonal, task.UserID).Error; err != nil {
+				return err
+			}
 		}
 		repo := New(tx)
-		if err := repo.SettleBillingOrderWithAudioDuration(order.ID, order.ProviderRequestID, durationMs); err != nil {
-			return err
+		var settleErr error
+		if currentOrder.Status == model.BillingStatusUncertain && currentOrder.RefundedAt != nil {
+			settleErr = repo.RestoreRefundedBillingOrderWithDuration(order.ID, order.ProviderRequestID, durationMs)
+		} else {
+			settleErr = repo.SettleBillingOrderWithAudioDuration(order.ID, order.ProviderRequestID, durationMs)
+		}
+		if settleErr != nil {
+			return settleErr
 		}
 		if err := repo.RecordBillingResolution(order.ID, audit.ActorUserID, note); err != nil {
 			return err
@@ -727,6 +789,14 @@ func audioBillingAmount(unitPrice int64, quantity int64, multiplierBPS int64) (i
 // The conditional refunded -> settled update keeps concurrent/repeated manual
 // recovery requests idempotent.
 func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID string) error {
+	return r.restoreRefundedBillingOrder(id, providerRequestID, nil)
+}
+
+func (r *Repository) RestoreRefundedBillingOrderWithDuration(id string, providerRequestID string, durationMs int64) error {
+	return r.restoreRefundedBillingOrder(id, providerRequestID, &durationMs)
+}
+
+func (r *Repository) restoreRefundedBillingOrder(id string, providerRequestID string, durationMs *int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockSQLiteBillingWrite(tx); err != nil {
 			return err
@@ -744,14 +814,43 @@ func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID st
 		if order.TeamID != "" {
 			return errors.New("团队订单已退款，恢复作品不能自动重新扣款，请人工核对")
 		}
-		if order.BillingMode != "token" {
+		if order.BillingMode != "token" && !(order.BillingMode == "per_second" && (order.Capability == "audio" || (order.Capability == "video" && durationMs != nil))) {
 			if err := validateBillingChargeLimit(order, order.AmountMicrocredits); err != nil {
 				return err
 			}
 		}
 
 		actual := order.AmountMicrocredits
+		quantity := order.Quantity
+		var measuredQuantity int64
+		hasMeasuredQuantity := false
 		var usage *BillingUsage
+		if order.BillingMode == "per_second" && (order.Capability == "audio" || (order.Capability == "video" && durationMs != nil)) {
+			if durationMs == nil || *durationMs <= 0 {
+				if order.Capability == "audio" {
+					return errors.New("音频实际时长不可用，无法按秒结算")
+				}
+				return errors.New("视频实际时长不可用，无法按秒结算")
+			}
+			qty := (*durationMs + 999) / 1000
+			if order.Capability == "video" && order.ReferenceVideoBilled && order.ReferenceVideoMillis > 0 {
+				qty += (order.ReferenceVideoMillis + 999) / 1000
+			}
+			var err error
+			actual, err = audioBillingAmount(order.UnitPriceMicrocredits, qty, order.MultiplierBasisPoints)
+			if err != nil {
+				return err
+			}
+			if err := validateBillingChargeLimit(order, actual); err != nil {
+				return err
+			}
+			quantity = qty
+			measuredQuantity = qty
+			hasMeasuredQuantity = true
+		} else if durationMs != nil && *durationMs > 0 {
+			measuredQuantity = (*durationMs + 999) / 1000
+			hasMeasuredQuantity = true
+		}
 		if order.BillingMode == imagebilling.Mode {
 			var err error
 			actual, err = imagebilling.Amount(order.ImagePricing, order.ImageUsage, order.MultiplierBasisPoints)
@@ -804,6 +903,15 @@ func (r *Repository) RestoreRefundedBillingOrder(id string, providerRequestID st
 			"settled_at":                   &now,
 			"error":                        "",
 			"updated_at":                   now,
+		}
+		if hasMeasuredQuantity && order.BillingMode == "per_second" {
+			orderUpdates["quantity"] = quantity
+			if durationMs != nil && *durationMs > 0 && order.Capability == "audio" {
+				orderUpdates["audio_duration_ms"] = *durationMs
+			}
+		}
+		if hasMeasuredQuantity && order.CostBillingMode == "per_second" {
+			orderUpdates["cost_quantity"] = measuredQuantity
 		}
 		if providerRequestID != "" {
 			orderUpdates["provider_request_id"] = providerRequestID

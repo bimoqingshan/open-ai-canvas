@@ -352,3 +352,22 @@ func TestNormalizeChannelModelTierSelectorAcceptsResolutionTypo(t *testing.T) {
 		t.Fatalf("selector=%v resolution=%q videoSeconds=%d", selector, resolution, videoSeconds)
 	}
 }
+
+func TestApplyChannelModelPriceTierSummaryPrefersActiveWildcard(t *testing.T) {
+	svc := &Service{}
+	cm := &model.ChannelModel{}
+	tiers := []model.ChannelModelPriceTier{
+		{ID: "default-token", Enabled: true, PriceConfigured: true, SelectorKey: "{}", Resolution: "*", VideoSeconds: 0, BillingMode: "token", InputTokenPriceMicrocredits: 10},
+		{ID: "scoped-fixed", Enabled: true, PriceConfigured: true, SelectorKey: `{"operation":"prompt_optimize"}`, Resolution: "*", VideoSeconds: 0, BillingMode: "fixed_request", UnitPriceMicrocredits: 50},
+		{ID: "disabled-fixed", Enabled: false, PriceConfigured: true, SelectorKey: "{}", Resolution: "*", VideoSeconds: 0, BillingMode: "fixed_request", UnitPriceMicrocredits: 99},
+	}
+	svc.applyChannelModelPriceTierSummary(cm, tiers)
+	if cm.BillingMode != "token" || cm.InputTokenPriceMicrocredits != 10 {
+		t.Fatalf("summary chose BillingMode=%q Input=%d, want token/10", cm.BillingMode, cm.InputTokenPriceMicrocredits)
+	}
+	cm.PriceTiers = []model.ChannelModelPriceTier{tiers[1], tiers[0]}
+	cm.BillingMode = "fixed_request"
+	if !ChannelModelUsesTokenBilling(cm) {
+		t.Fatal("ChannelModelUsesTokenBilling should return true when any enabled+configured tier uses token billing")
+	}
+}

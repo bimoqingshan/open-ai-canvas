@@ -14,6 +14,7 @@ var (
 	CapabilitySpecFromModelCapabilityConfig    = app.CapabilitySpecFromModelCapabilityConfig
 	ChannelAPIURL                              = app.ChannelAPIURL
 	ChannelAPIURLForProtocol                   = app.ChannelAPIURLForProtocol
+	ChannelModelUsesTokenBilling               = app.ChannelModelUsesTokenBilling
 	ChannelSlotFailureDetails                  = app.ChannelSlotFailureDetails
 	ComputePriceConfigured                     = app.ComputePriceConfigured
 	ComputeTierPriceConfigured                 = app.ComputeTierPriceConfigured

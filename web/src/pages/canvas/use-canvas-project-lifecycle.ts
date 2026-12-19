@@ -614,8 +614,12 @@ export function useCanvasProjectLifecycle({
         };
         if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
         void tick();
+        let sawFirstConnect = false;
+        let initialWelcomeInvalidatePending = false;
+        let initialPollStarted = false;
         const stop = startCanvasSyncPolling(
             async (signal) => {
+                initialPollStarted = true;
                 if (scope !== getActiveUserScope()) return;
                 const token = canvasEditLeases.statusToken(projectId);
                 const status = await getCanvasSyncStatus(projectId, signal);
@@ -632,7 +636,18 @@ export function useCanvasProjectLifecycle({
                 listen: (wake) =>
                     subscribeCanvasRealtime(projectId, (state, event) => {
                         const disconnected = connected && !state.connected;
+                        if (!sawFirstConnect && state.connected && event === "connection") {
+                            sawFirstConnect = true;
+                            initialWelcomeInvalidatePending = true;
+                            queueMicrotask(() => {
+                                initialWelcomeInvalidatePending = false;
+                            });
+                        }
                         connected = state.connected;
+                        if (event === "invalidate" && initialWelcomeInvalidatePending) {
+                            initialWelcomeInvalidatePending = false;
+                            if (initialPollStarted) return;
+                        }
                         if (event === "invalidate" || disconnected) wake();
                     }),
             },

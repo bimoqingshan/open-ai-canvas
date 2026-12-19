@@ -38,3 +38,34 @@ func TestPayloadResourceID(t *testing.T) {
 		})
 	}
 }
+
+func TestRecommendationRejectsForeignResourceIDOR(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	victim := &model.User{ID: "victim-oar", Username: "victim-oar", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	attacker := &model.User{ID: "attacker-oar", Username: "attacker-oar", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	for _, u := range []*model.User{victim, attacker} {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	victimRes := &model.Resource{
+		ID: "res-victim-oar", UserID: victim.ID, Kind: "image", Status: model.ResourceStatusReady,
+		Provider: "local", ObjectKey: "users/victim/secret.png", Size: 128,
+	}
+	if err := db.Create(victimRes).Error; err != nil {
+		t.Fatal(err)
+	}
+	attackerAsset := &model.Asset{
+		ID: "asset-attacker-oar", UserID: attacker.ID, Kind: "image", Title: "stolen",
+		Status: model.AssetVersionStatusConfirmed, PayloadJSON: `{"data":{"resourceId":"res-victim-oar"}}`,
+	}
+	if err := db.Create(attackerAsset).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.recommendationResourceID(attackerAsset); err == nil {
+		t.Fatal("recommendationResourceID must reject resource owned by another user")
+	}
+	if _, err := svc.CreateOfficialAssetRecommendation(attacker, attackerAsset.ID, "note", officialRecommendationConsentVersion); err == nil {
+		t.Fatal("CreateOfficialAssetRecommendation must reject asset referencing foreign resource")
+	}
+}

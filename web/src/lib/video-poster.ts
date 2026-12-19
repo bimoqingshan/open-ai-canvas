@@ -164,7 +164,7 @@ export function detectVideoAudioTrack(video: HTMLMediaElement): boolean | undefi
         } catch {
             // Some browsers expose captureStream but reject it for remote media.
         } finally {
-            if (stream) {
+            if (stream && typeof stream.getTracks === "function") {
                 for (const track of stream.getTracks()) {
                     try {
                         track.stop();

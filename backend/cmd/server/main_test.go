@@ -63,9 +63,12 @@ func TestAllowedOriginUsesForwardedHost(t *testing.T) {
 	context, _ := gin.CreateTestContext(httptest.NewRecorder())
 	context.Request = httptest.NewRequest("GET", "http://backend/api/health", nil)
 	context.Request.RemoteAddr = "127.0.0.1:12345"
-	context.Request.Header.Set("X-Forwarded-Host", " canvas.example.com, proxy.internal")
+	context.Request.Header.Set("X-Forwarded-Host", "spoofed.example.com, canvas.example.com")
 	if !allowedOrigin(context, "https://canvas.example.com") {
-		t.Fatal("forwarded public host from trusted proxy should be treated as same-origin")
+		t.Fatal("rightmost forwarded public host from trusted proxy should be treated as same-origin")
+	}
+	if allowedOrigin(context, "https://spoofed.example.com") {
+		t.Fatal("leftmost spoofed forwarded host should be rejected")
 	}
 }
 

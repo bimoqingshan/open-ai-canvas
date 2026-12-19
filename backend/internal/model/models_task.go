@@ -56,6 +56,7 @@ type Task struct {
 	LeaseExpiresAt            *time.Time           `json:"-"`
 	InputJSON                 string               `json:"inputJson" gorm:"type:text"`
 	ResultJSON                string               `json:"resultJson" gorm:"type:text"`
+	ListSummaryJSON           string               `json:"-" gorm:"type:text"`
 	// MediaRecoveryJSON is an encrypted server-only checkpoint, never a public result.
 	MediaRecoveryJSON string     `json:"-" gorm:"type:text"`
 	HasMediaRecovery  bool       `json:"-" gorm:"column:has_media_recovery;->;-:migration"`
@@ -92,6 +93,9 @@ func (t *Task) BeforeCreate(tx *gorm.DB) error {
 		} else {
 			t.CreatedAtEpoch = t.CreatedAt.Unix()
 		}
+	}
+	if t.ListSummaryJSON == "" {
+		t.ListSummaryJSON = ComputeTaskListSummaryJSON(t.Type, t.InputJSON, t.ResultJSON)
 	}
 	return nil
 }

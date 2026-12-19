@@ -544,6 +544,18 @@ func TestValidateLayeredImageResultSupportsStoredResourcesAndRejectsInvalidOnRes
 	fg := encodePNG(0)
 	inputObj := canvasGenerationInput{
 		Mode: "image",
+		Config: providerConfig{
+			CapabilityConfig: &ModelCapabilityConfig{
+				Image: &ImageCapabilityConfig{
+					LayeredGeneration: ImageLayeringCapabilityConfig{
+						Supported:     true,
+						MinLayers:     3,
+						MaxLayers:     6,
+						DefaultLayers: 3,
+					},
+				},
+			},
+		},
 		ImageCapability: &ImageCapabilityConfig{
 			LayeredGeneration: ImageLayeringCapabilityConfig{
 				Supported:     true,
@@ -574,6 +586,39 @@ func TestValidateLayeredImageResultSupportsStoredResourcesAndRejectsInvalidOnRes
 	}
 	if err := s.validateLayeredImageResult(task.UserID, inputObj, validRes); err != nil {
 		t.Fatalf("validateLayeredImageResult rejected stored PNG resources: %v", err)
+	}
+
+	// Verify valid layered task succeeds via resumeTaskMedia (ImageCapability resolved from Config.CapabilityConfig).
+	validResumeTask := &model.Task{ID: newID(), UserID: "media-user", Type: "canvas_image", Operation: ImageOperationLayeredGeneration, Status: model.TaskStatusRunning, InputJSON: string(inputRaw), LeaseOwner: "worker-a", LeaseExpiresAt: &expires, RouteRun: 1, CreatedAt: time.Now()}
+	if err := db.Create(validResumeTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	v1, err := s.stageInlineMedia(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.stageInlineMedia(fg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3, err := s.stageInlineMedia(fg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validCP := &mediaCheckpoint{
+		Mode:      "image",
+		StartedAt: time.Now(),
+		Items: []mediaCheckpointItem{
+			{TempName: v1, MIMEType: "image/png"},
+			{TempName: v2, MIMEType: "image/png"},
+			{TempName: v3, MIMEType: "image/png"},
+		},
+	}
+	if err := s.saveMediaCheckpoint(validResumeTask, validCP, "download"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.resumeTaskMedia(context.Background(), validResumeTask); err != nil {
+		t.Fatalf("expected valid layered resumeTaskMedia to succeed, got %v", err)
 	}
 
 	// Now create an invalid recovery task where foreground layer has NO transparent pixels.
@@ -609,6 +654,9 @@ func TestValidateLayeredImageResultSupportsStoredResourcesAndRejectsInvalidOnRes
 	var recErr *mediaRecoveryError
 	if resumeErr == nil || !errors.As(resumeErr, &recErr) || recErr.retryable {
 		t.Fatalf("expected non-retryable validation failure on resumeTaskMedia, got %v", resumeErr)
+	}
+	if strings.Contains(resumeErr.Error(), "未启用分层生成") {
+		t.Fatalf("expected transparency error instead of missing capability error, got %v", resumeErr)
 	}
 }
 

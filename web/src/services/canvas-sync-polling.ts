@@ -37,15 +37,15 @@ export function startCanvasSyncPolling(poll: (signal: AbortSignal) => Promise<vo
         timer = undefined;
     };
     const schedule = () => {
-        if (stopped || !env.online()) return;
-        const delay = Math.max(env.hidden() ? 15000 : 0, options.interval?.() ?? 2000, failures ? Math.min(30000, 2000 * 2 ** (failures - 1)) : 0);
+        if (stopped || !env.online() || env.hidden()) return;
+        const delay = Math.max(options.interval?.() ?? 2000, failures ? Math.min(30000, 2000 * 2 ** (failures - 1)) : 0);
         timer = env.schedule(() => {
             timer = undefined;
             void run();
         }, delay);
     };
     const run = async () => {
-        if (stopped || active || !env.online()) return;
+        if (stopped || active || !env.online() || env.hidden()) return;
         const controller = new AbortController();
         active = controller;
         try {
@@ -62,7 +62,7 @@ export function startCanvasSyncPolling(poll: (signal: AbortSignal) => Promise<vo
             }
         } finally {
             active = undefined;
-            if (wakePending && !stopped && env.online()) {
+            if (wakePending && !stopped && env.online() && !env.hidden()) {
                 wakePending = false;
                 void run();
             } else schedule();
@@ -78,7 +78,6 @@ export function startCanvasSyncPolling(poll: (signal: AbortSignal) => Promise<vo
         }
         if (env.hidden()) {
             wakePending = false;
-            if (!active) schedule();
             return;
         }
         failures = 0;

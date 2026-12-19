@@ -515,7 +515,9 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Header("Content-Type", "application/json; charset=utf-8")
 		c.Status(http.StatusOK)
-		if err := svc.StreamUserDataSnapshot(c.Request.Context(), c.Writer, ownerKey); err != nil && !errors.Is(err, context.Canceled) {
+		dw := deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}
+		defer clearStreamWriteDeadline(c.Writer)
+		if err := svc.StreamUserDataSnapshot(c.Request.Context(), dw, ownerKey); err != nil && !errors.Is(err, context.Canceled) {
 			_ = c.Error(err)
 			if c.Writer.Written() {
 				panic(http.ErrAbortHandler)

@@ -447,15 +447,15 @@ func (s *Service) resolveBillingOrder(actor *model.User, id string, action strin
 	}
 	switch action {
 	case "settle":
-		if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
-			err = s.taskBilling().RestoreRefundedBilling(id, order.ProviderRequestID)
-			break
-		}
 		if order.BillingMode == "per_second" && order.Capability == "audio" {
 			if err := s.settleReviewedAudio(actor, order, truncateRunes(note, 500)); err != nil {
 				return nil, err
 			}
 			return s.repo.BillingOrder(id)
+		}
+		if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
+			err = s.taskBilling().RestoreRefundedBilling(id, order.ProviderRequestID)
+			break
 		}
 		err = s.SettleBilling(id, order.ProviderRequestID)
 	case "refund":
@@ -619,14 +619,12 @@ func (s *Service) newLogicalModelBillingOrder(userID string, resourceOwnerID str
 		}
 		amount, err = imagebilling.Reserve(logicalModel.ImagePricing, imageInputs, imageOutputs, groupBPS)
 	case "fixed_request":
-		if capability == "image" && intent.Options != nil {
-			if rawCount, exists := intent.Options["count"]; exists && rawCount != nil {
-				count, countErr := parsePositiveImageCount(rawCount)
-				if countErr != nil {
-					return nil, BadAuthRequest("图片输出张数无效")
-				}
-				quantity = count
+		if capability == "image" {
+			count, countErr := imageRequestedOutputCount(intent)
+			if countErr != nil {
+				return nil, countErr
 			}
+			quantity = count
 		}
 		amount, err = creditAmount(logicalModel.UnitPriceMicrocredits, quantity, groupBPS)
 	case "per_second":
@@ -702,11 +700,9 @@ func (s *Service) newLogicalModelBillingOrder(userID string, resourceOwnerID str
 		return nil, err
 	}
 	costRequestedQuantity := requestedBillingQuantity(capability, config)
-	if costTier != nil && costTier.BillingMode == "fixed_request" && capability == "image" && intent.Options != nil {
-		if rawCount, exists := intent.Options["count"]; exists && rawCount != nil {
-			if count, countErr := parsePositiveImageCount(rawCount); countErr == nil && count > 0 {
-				costRequestedQuantity = count
-			}
+	if costTier != nil && costTier.BillingMode == "fixed_request" && capability == "image" {
+		if count, countErr := imageRequestedOutputCount(intent); countErr == nil && count > 0 {
+			costRequestedQuantity = count
 		}
 	}
 	snapshotCreditCost(order, costTier, costRequestedQuantity, tokenEstimate)
@@ -845,14 +841,12 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 			return nil, BadAuthRequest("图片用量计费缺少图片请求规格")
 		}
 	case "fixed_request":
-		if capability == "image" && len(intents) > 0 && intents[0].Options != nil {
-			if rawCount, exists := intents[0].Options["count"]; exists && rawCount != nil {
-				count, countErr := parsePositiveImageCount(rawCount)
-				if countErr != nil {
-					return nil, BadAuthRequest("图片输出张数无效")
-				}
-				quantity = count
+		if capability == "image" && len(intents) > 0 {
+			count, countErr := imageRequestedOutputCount(intents[0])
+			if countErr != nil {
+				return nil, countErr
 			}
+			quantity = count
 		}
 	case "per_second":
 		if (item.Capability != "video" && item.Capability != "audio") || capability != item.Capability {
@@ -890,27 +884,33 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 		if capability == "video" && (tier.InputTokenPriceMicrocredits != 0 || tier.CachedTokenPriceMicrocredits != 0 || tier.CacheWriteTokenPriceMicrocredits != 0) {
 			return nil, BadAuthRequest("视频 Token 仅按视频用量定价，请将输入与缓存价格设为 0")
 		}
-		if capability == "video" && referenceBilled && references.Count > 0 && references.Measure != nil {
-			measuredMillis, measureErr := references.Measure()
-			if measureErr != nil {
-				return nil, measureErr
-			}
-			referenceMillis = measuredMillis
-			updatedVideo, calcErr := videoTokenEstimateWithReferenceMillis(tokenEstimate.Video, measuredMillis, false)
-			if calcErr != nil {
-				return nil, calcErr
-			}
-			if updatedVideo != nil {
-				tokenEstimate.Video = updatedVideo
-				tokenEstimate.OutputTokens = updatedVideo.ReservedTokens
-			}
-			updatedCostVideo, calcErr := videoTokenEstimateWithReferenceMillis(costEstimate.Video, measuredMillis, false)
-			if calcErr != nil {
-				return nil, calcErr
-			}
-			if updatedCostVideo != nil {
-				costEstimate.Video = updatedCostVideo
-				costEstimate.OutputTokens = updatedCostVideo.ReservedTokens
+		if capability == "video" && referenceBilled && references.Count > 0 {
+			if references.Measure == nil {
+				if references.RequireMeasured {
+					return nil, BadAuthRequest("系统代理请求无法实测参考视频时长，带参考视频计费的视频生成请通过任务接口提交")
+				}
+			} else {
+				measuredMillis, measureErr := references.Measure()
+				if measureErr != nil {
+					return nil, measureErr
+				}
+				referenceMillis = measuredMillis
+				updatedVideo, calcErr := videoTokenEstimateWithReferenceMillis(tokenEstimate.Video, measuredMillis, false)
+				if calcErr != nil {
+					return nil, calcErr
+				}
+				if updatedVideo != nil {
+					tokenEstimate.Video = updatedVideo
+					tokenEstimate.OutputTokens = updatedVideo.ReservedTokens
+				}
+				updatedCostVideo, calcErr := videoTokenEstimateWithReferenceMillis(costEstimate.Video, measuredMillis, false)
+				if calcErr != nil {
+					return nil, calcErr
+				}
+				if updatedCostVideo != nil {
+					costEstimate.Video = updatedCostVideo
+					costEstimate.OutputTokens = updatedCostVideo.ReservedTokens
+				}
 			}
 		}
 		quantity = tokenEstimate.InputTokens + tokenEstimate.OutputTokens
@@ -1184,7 +1184,15 @@ func estimateProxyBillingTokens(capability string, modelKey string, body []byte,
 			input["referenceVideos"] = refs
 		}
 		estimate := estimateArkVideoTokens(input)
-		estimate.ReferenceVideos = referenceVideoUsage{Count: refCount}
+		if refCount > 0 {
+			estimate.ReferenceVideos = referenceVideoUsage{
+				Count:           refCount,
+				RequireMeasured: true,
+				Measure: func() (int64, error) {
+					return 0, BadAuthRequest("系统代理请求无法实测参考视频时长，带参考视频计费的视频生成请通过任务接口提交")
+				},
+			}
+		}
 		return estimate
 	}
 	if capability == "audio" && payload != nil {
@@ -1324,7 +1332,13 @@ func (s *Service) SettleProxyBilling(orderID string, capability string, response
 				}
 				return s.SettleBilling(orderID, "")
 			}
-			return s.taskBilling().SettleBillingWithAudioDuration(orderID, "", durationMs)
+			if settleErr := s.taskBilling().SettleBillingWithAudioDuration(orderID, "", durationMs); settleErr != nil {
+				if durationMs > 0 {
+					_ = s.repo.RecordBillingAudioDuration(orderID, durationMs)
+				}
+				return settleErr
+			}
+			return nil
 		}
 	}
 	return s.SettleBilling(orderID, "")

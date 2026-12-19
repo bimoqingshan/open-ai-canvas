@@ -83,6 +83,7 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 			s.cleanupStaleAnnouncementImageDrafts()
 			s.cleanupExpiredArchivedAssetsContext(ctx)
 			s.cleanupDetachedResourcesContext(ctx)
+			s.cleanupOrphanResourceObjectsContext(ctx)
 		})
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
@@ -110,6 +111,7 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 						s.cleanupStaleAnnouncementImageDrafts()
 						s.cleanupExpiredArchivedAssetsContext(ctx)
 						s.cleanupDetachedResourcesContext(ctx)
+						s.cleanupOrphanResourceObjectsContext(ctx)
 					})
 					lastPeriodicCleanup = time.Now()
 				}
@@ -364,7 +366,7 @@ func (s *Service) cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx con
 		if strings.TrimSpace(resource.ObjectKey) == "" {
 			continue
 		}
-		if sharedCounts[resource.ID] == 0 {
+		if resource.ObjectID != "" || sharedCounts[resource.ID] == 0 {
 			physicalObjects[resourceStorageIdentity(resource)] = resource
 		}
 	}
@@ -372,11 +374,48 @@ func (s *Service) cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx con
 	if err := s.repo.DeleteDetachedResources(detached, deletionJobs); err != nil {
 		return err
 	}
+	s.invalidateStorageStatus(userID)
 	slog.Info("detached resource cleanup", "removed", len(detached), "user", userID)
 	if len(deletionJobs) > 0 {
-		s.runWorkerTask(func() { s.drainResourceDeletionJobsContext(ctx, len(deletionJobs)) })
+		s.runWorkerTaskContext(func(workerCtx context.Context) { s.drainResourceDeletionJobsContext(workerCtx, len(deletionJobs)) })
 	}
 	return nil
+}
+
+func (s *Service) cleanupOrphanResourceObjectsContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	const batchSize = 100
+	now := time.Now()
+	orphans, err := s.repo.OrphanResourceObjects(now.Add(-10*time.Minute), batchSize)
+	if err != nil {
+		slog.Warn("orphan resource object scan failed", "error", err)
+		return
+	}
+	if len(orphans) == 0 {
+		return
+	}
+	queued := 0
+	for index := range orphans {
+		if ctx.Err() != nil {
+			break
+		}
+		res := repository.ResourceFromObject(&orphans[index])
+		if res == nil || strings.TrimSpace(res.ObjectKey) == "" {
+			continue
+		}
+		job := resourceObjectDeletionJob("", res, res.ObjectKey, now)
+		if err := s.repo.EnqueueResourceDeletionJob(&job); err != nil {
+			slog.Warn("orphan resource object enqueue failed", "objectId", orphans[index].ID, "error", err)
+			continue
+		}
+		queued++
+	}
+	if queued > 0 {
+		slog.Info("orphan resource object cleanup queued", "count", queued)
+		s.runWorkerTaskContext(func(workerCtx context.Context) { s.drainResourceDeletionJobsContext(workerCtx, queued) })
+	}
 }
 
 func (s *Service) cleanupExpiredArchivedAssets() {

@@ -121,7 +121,7 @@ import {
 } from "@/components/canvas/canvas-short-drama-entry";
 import { resolveCanvasEmptyStateKind } from "@/lib/canvas/canvas-starter";
 import { failedImageBatchChildren, markImageBatchRetrying, reconcileImageBatchRoot, restoreUnsubmittedImageBatchChild } from "@/lib/canvas/canvas-image-batch-retry";
-import { cinematicStoryboardColumns, createCanvasNode, getInputSummary, isHiddenBatchChild, sameNodeSemanticData } from "@/lib/canvas/canvas-project-domain";
+import { cinematicStoryboardColumns, createCanvasNode, getInputSummary, isHiddenBatchChild } from "@/lib/canvas/canvas-project-domain";
 import { buildVideoRemakeDraft } from "@/lib/canvas/canvas-video-remake";
 import { findAvailableGenerationGroupPosition } from "@/lib/canvas/canvas-generation-layout";
 import { COLLAGE_MAX_IMAGES } from "@/lib/canvas/canvas-collage";
@@ -206,6 +206,7 @@ import { ART_CRITIQUE_NODE_TYPE } from "@/lib/art-critique/contracts";
 import { copyImageToSystemClipboard } from "./canvas-clipboard";
 
 const EMPTY_ASSETS: Asset[] = [];
+const EMPTY_AGENT_MENTION_REFERENCES: CanvasResourceReference[] = [];
 const EMPTY_CONNECTIONS: CanvasConnection[] = [];
 
 const CanvasPrevisWorkbench = lazy(() => import("@/components/canvas/previs/canvas-previs-workbench").then((module) => ({ default: module.CanvasPrevisWorkbench })));
@@ -388,14 +389,6 @@ function CanvasViewportPage() {
     const [shortcutRequestNonce, setShortcutRequestNonce] = useState(0);
     const [cinematicAgentEntry, setCinematicAgentEntry] = useState(false);
     const { assistantOpen, closeAgent, openAgent: openAssistant } = useCanvasAssistantVisibility();
-    const agentSemanticNodesRef = useRef(nodes);
-    const agentSemanticNodes = useMemo(() => {
-        const previous = agentSemanticNodesRef.current;
-        const positionOnlyChange = previous.length === nodes.length && nodes.every((node, index) => sameNodeSemanticData(node, previous[index]));
-        if (!positionOnlyChange) agentSemanticNodesRef.current = nodes;
-        return agentSemanticNodesRef.current;
-    }, [nodes]);
-    const agentMentionReferences = useMemo(() => buildCanvasAgentMentionReferences(agentSemanticNodes), [agentSemanticNodes]);
 
     const savedProject = useCanvasStore((state) => state.projects.some((project) => project.id === projectId));
     const { tasks: activeTasks } = useCanvasActiveTasks(projectId, projectLoaded && savedProject);
@@ -554,7 +547,10 @@ function CanvasViewportPage() {
     const sendSelectionToAgent = useCallback(
         (nodeId?: string) => {
             const ids = nodeId ? [nodeId] : Array.from(selectedNodeIdsRef.current);
-            const references = ids.map((id) => agentMentionReferences.find((reference) => reference.nodeId === id)).filter((reference): reference is CanvasResourceReference => Boolean(reference));
+            const idSet = new Set(ids);
+            const targetNodes = nodesRef.current.filter((node) => idSet.has(node.id));
+            const referencesByNodeId = new Map(buildCanvasAgentMentionReferences(targetNodes).map((reference) => [reference.nodeId, reference]));
+            const references = ids.map((id) => referencesByNodeId.get(id)).filter((reference): reference is CanvasResourceReference => Boolean(reference));
             if (!references.length) return;
             if (nodeId && !selectedNodeIdsRef.current.has(nodeId)) {
                 const selection = new Set([nodeId]);
@@ -566,13 +562,13 @@ function CanvasViewportPage() {
             openAgent();
             setContextMenu(null);
         },
-        [agentMentionReferences, openAgent],
+        [openAgent],
     );
 
     const sendImageToPrevisAgent = useCallback(
         (node: CanvasNodeData) => {
             if (node.type !== CanvasNodeType.Image) return;
-            const reference = agentMentionReferences.find((item) => item.nodeId === node.id && item.kind === "image");
+            const reference = buildCanvasAgentMentionReferences([node]).find((item) => item.nodeId === node.id && item.kind === "image");
             if (!reference) {
                 message.warning("这张图片暂时没有可供 Agent 引用的画布资源");
                 return;
@@ -593,7 +589,7 @@ function CanvasViewportPage() {
             openAgent();
             setContextMenu(null);
         },
-        [agentMentionReferences, message, openAgent],
+        [message, openAgent],
     );
     const applyImportedCanvas = useCallback(
         async (importedNodes: CanvasNodeData[], importedConnections: CanvasConnection[]) => {
@@ -1641,6 +1637,7 @@ function CanvasViewportPage() {
         scriptEditorNodeId,
         dialogNodeId,
     });
+    const agentMentionReferences = useMemo(() => (assistantOpen ? buildCanvasAgentMentionReferences(semanticNodes) : EMPTY_AGENT_MENTION_REFERENCES), [assistantOpen, semanticNodes]);
     renderNodeByIdRef.current = nodeById;
     renderHiddenNodeIdsRef.current = renderHiddenNodeIds;
     renderNodeSpatialIndexRef.current = nodeSpatialIndex;
@@ -3115,9 +3112,9 @@ function CanvasViewportPage() {
             canvasId: projectId,
             hasCloudRevision,
             domainProjectId: currentProject?.projectId,
-            canvasNodes: agentSemanticNodes,
+            canvasNodes: semanticNodes,
             runningNodeId,
-            nodeCount: agentSemanticNodes.length,
+            nodeCount: semanticNodes.length,
             selectedNodeIds: agentSelectedNodeIds,
             references: agentMentionReferences,
             prefillRequest: agentPrefillRequest,
@@ -3134,7 +3131,7 @@ function CanvasViewportPage() {
         projectId,
         hasCloudRevision,
         currentProject?.projectId,
-        agentSemanticNodes,
+        semanticNodes,
         runningNodeId,
         agentSelectedNodeIds,
         agentMentionReferences,

@@ -352,7 +352,7 @@ func (s *Service) needsVideoProcessingDurationForSettlement(task model.Task) (bo
 	if err != nil || order == nil {
 		return false, err
 	}
-	if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
+	if order.Status == model.BillingStatusSettled {
 		return false, nil
 	}
 	return order.Capability == "video" && order.BillingMode == "per_second", nil
@@ -395,7 +395,7 @@ func (s *Service) prepareRecoveredVideoBillingDuration(task *model.Task) (int64,
 	if order == nil {
 		return 0, false, &recoveryBillingError{err: fmt.Errorf("任务计费订单不存在：%s", task.BillingOrderID)}
 	}
-	if order.Status == model.BillingStatusSettled || order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
+	if order.Status == model.BillingStatusSettled {
 		return 0, false, nil
 	}
 	if order.Capability != "video" || (order.BillingMode != "per_second" && order.CostBillingMode != "per_second") {
@@ -437,6 +437,12 @@ func (s *Service) settleRecoveredBillingWithCoordinator(billing *taskBillingCoor
 		return nil
 	}
 	if order.Status == model.BillingStatusRefunded || (order.Status == model.BillingStatusUncertain && order.RefundedAt != nil) {
+		if useDuration {
+			if err := billing.RestoreRefundedBillingWithDuration(task.BillingOrderID, providerRequestID, durationMs); err != nil {
+				return &recoveryBillingError{err: err}
+			}
+			return nil
+		}
 		if err := billing.RestoreRefundedBilling(task.BillingOrderID, providerRequestID); err != nil {
 			return &recoveryBillingError{err: err}
 		}

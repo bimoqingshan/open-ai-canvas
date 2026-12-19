@@ -416,3 +416,42 @@ func TestDiscoverCloneUsesS3CopyObjectFastPathAndReleasesPendingStorage(t *testi
 		t.Fatalf("pendingStorage not released after clone: %d", pending)
 	}
 }
+
+func TestStartDiscoverCanvasCloneReleasesPendingStorageOn429(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	admin := &model.User{ID: "discover-429-admin", Username: "discover-429-admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	user := &model.User{ID: "discover-429-user", Username: "discover-429-user", Role: model.UserRoleUser, Status: model.UserStatusActive}
+	for _, u := range []*model.User{admin, user} {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	srcRes := seedLocalTestImageResource(t, svc, admin.ID, []byte("template-bytes-for-429"))
+	srcCanvasPayload := `{"id":"canvas-src-429","title":"429模板","nodes":[{"id":"n1","type":"image","title":"图","position":{"x":0,"y":0},"width":320,"height":240,"metadata":{"storageKey":"resource:` + srcRes.ID + `"}}],"connections":[]}`
+	if err := db.Create(&model.CanvasProject{ID: "canvas-src-429", UserID: admin.ID, Title: "429模板", PayloadJSON: srcCanvasPayload, Revision: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	item, err := svc.AdminCreateDiscoverCanvas(admin, AdminCreateDiscoverCanvasRequest{
+		SourceCanvasID: "canvas-src-429", Title: "429测试", PublishNow: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release1, ok := acquireDiscoverCloneSlot(user.ID)
+	if !ok {
+		t.Fatal("expected first slot")
+	}
+	defer release1()
+	release2, ok := acquireDiscoverCloneSlot(user.ID)
+	if !ok {
+		t.Fatal("expected second slot")
+	}
+	defer release2()
+
+	if _, err := svc.StartDiscoverCanvasClone(user.ID, item.ID); err == nil {
+		t.Fatal("expected 429 error when user clone slots are saturated")
+	}
+	if pending := svc.pendingStorageBytes(user.ID); pending != 0 {
+		t.Fatalf("pendingStorage leaked after 429 rejection: %d", pending)
+	}
+}

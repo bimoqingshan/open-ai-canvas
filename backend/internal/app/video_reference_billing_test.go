@@ -338,3 +338,21 @@ func TestTokenReferenceBillingMeasuresDurationAndRejectsSpoofedDuration(t *testi
 		t.Fatal("expected unmeasured reference video in token mode to be rejected")
 	}
 }
+
+func TestReserveProxyBillingRejectsReferenceVideoWhenBilled(t *testing.T) {
+	svc, db, channel, channelModel, _ := newVideoTokenQuoteFixture(t)
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", channelModel.ID).Update("reference_video_billing", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ChannelModelPriceTier{}).Where("channel_model_id = ?", channelModel.ID).Update("reference_video_output_token_price_microcredits", 32_000_000).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.CreditAccount{ID: model.PersonalCreditAccountID("proxy-ref-user"), UserID: "proxy-ref-user", Kind: model.CreditAccountPersonal, AvailableMicrocredits: 100_000_000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ensureTestUsers(t, db, "proxy-ref-user")
+	body := []byte(`{"model":"` + channelModel.ModelKey + `","referenceVideo":"https://example.com/ref.mp4","seconds":5}`)
+	if _, err := svc.ReserveProxyBillingWithBody("proxy-ref-user", channel.ID, channelModel.ModelKey, "video", "system_proxy", "proxy-ref-1", 5, body, "application/json"); err == nil {
+		t.Fatal("expected system proxy video request with reference video to fail closed when ReferenceVideoBilling is enabled")
+	}
+}

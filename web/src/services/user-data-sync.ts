@@ -412,12 +412,14 @@ async function rebaseCanvas(baseline: CanvasProject | undefined, remote: CanvasP
     return rebaseCanvasEditsWithRichText(baseline, remote, local);
 }
 
-export async function initializeRemoteUserDataSession(userId: string) {
+export async function initializeRemoteUserDataSession(userId: string, options?: { preserveRetryAttempt?: boolean }) {
     const callerEpoch = sessionEpoch;
     const scope = getActiveUserScope();
     await withRemoteUserDataSyncExclusive(async () => {
         if (callerEpoch !== sessionEpoch || scope !== getActiveUserScope()) return;
+        const preservedRetryAttempt = options?.preserveRetryAttempt && activeRemoteUserId === userId ? syncRetryAttempt : 0;
         resetRemoteUserDataSyncState();
+        syncRetryAttempt = preservedRetryAttempt;
         const epoch = sessionEpoch;
         activeRemoteUserId = userId;
         incrementalSession = true;
@@ -1248,7 +1250,7 @@ function scheduleRemoteUserDataHydrationRetry(error: unknown) {
     if (syncTimer) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
         syncTimer = null;
-        const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId) : syncRemoteUserData(activeRemoteUserId);
+        const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId, { preserveRetryAttempt: true }) : syncRemoteUserData(activeRemoteUserId);
         void retry.catch((retryError) => console.warn("云端数据基线自动恢复失败", retryError));
     }, delayMs);
     return true;

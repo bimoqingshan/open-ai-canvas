@@ -176,12 +176,18 @@ export function CanvasNodePromptPanel({
     const [promptOptimizerOpen, setPromptOptimizerOpen] = useState(false);
     const [autoLinkEnabled, setAutoLinkEnabled] = useState(true);
     const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
+    const mentionSearchPrompt = mentionMenuOpen || !prompt.includes("@") ? "" : prompt;
     const shouldResolvePanelReference = useCallback(
-        (reference: CanvasResourceReference) => mentionMenuOpen || reference.active || prompt.includes(reference.label) || (reference.mentionToken ? prompt.includes(reference.mentionToken) : false),
-        [mentionMenuOpen, prompt],
+        (reference: CanvasResourceReference) => {
+            if (mentionMenuOpen || reference.active) return true;
+            if (!mentionSearchPrompt) return false;
+            return mentionSearchPrompt.includes(reference.label) || (reference.mentionToken ? mentionSearchPrompt.includes(reference.mentionToken) : false);
+        },
+        [mentionMenuOpen, mentionSearchPrompt],
     );
     const resolvedMentionReferences = useResolvedCanvasResourceReferences(mentionReferences, { projectId, resolveReference: shouldResolvePanelReference });
-    const promptToolReferences = useMemo(() => parseToolMentionTokens(prompt).map(({ toolId, label, type, icon }) => buildToolMentionReference(toolId, label, type, icon)), [prompt]);
+    const parsedToolMentions = useMemo(() => (prompt.includes("@[tool:") ? parseToolMentionTokens(prompt) : []), [prompt]);
+    const promptToolReferences = useMemo(() => parsedToolMentions.map(({ toolId, label, type, icon }) => buildToolMentionReference(toolId, label, type, icon)), [parsedToolMentions]);
     const textareaReferences = useMemo(() => {
         if (!promptToolReferences.length) return resolvedMentionReferences;
         const existingIds = new Set(resolvedMentionReferences.map((r) => r.id));
@@ -189,13 +195,13 @@ export function CanvasNodePromptPanel({
         return extras.length ? [...resolvedMentionReferences, ...extras] : resolvedMentionReferences;
     }, [resolvedMentionReferences, promptToolReferences]);
     // 当前提示词持有的九宫格工具图标，用于触发按钮回显已选工具。
-    const activeNineGridTool = useMemo(() => parseToolMentionTokens(prompt).find((tool) => tool.type === "nine_grid"), [prompt]);
+    const activeNineGridTool = useMemo(() => parsedToolMentions.find((tool) => tool.type === "nine_grid"), [parsedToolMentions]);
     const activeNineGridIcon = activeNineGridTool?.icon ?? "Grid3x3";
     const selectedPresetPlaceholder = mode === "image" ? imagePresetMenuItems.find((item) => item.toolId === activeNineGridTool?.toolId)?.placeholder : undefined;
-    const activeStyleTool = parseToolMentionTokens(prompt).find((t) => t.type === "style");
-    const activeEffectTool = parseToolMentionTokens(prompt).find((t) => t.type === "effect");
+    const activeStyleTool = useMemo(() => parsedToolMentions.find((t) => t.type === "style"), [parsedToolMentions]);
+    const activeEffectTool = useMemo(() => parsedToolMentions.find((t) => t.type === "effect"), [parsedToolMentions]);
     // 当前提示词持有的运镜工具标签（可多个），用于运镜按钮回显与菜单高亮。
-    const activeMotionTools = useMemo(() => parseToolMentionTokens(prompt).filter((tool) => tool.type === "motion"), [prompt]);
+    const activeMotionTools = useMemo(() => parsedToolMentions.filter((tool) => tool.type === "motion"), [parsedToolMentions]);
     const activeMotionTool = activeMotionTools[0];
     const normalizedSavedPrompt = useMemo(() => normalizeCanvasNodeMentionTokens(savedPrompt, mentionReferences), [mentionReferences, savedPrompt]);
     const activeReferences = resolvedMentionReferences.filter((item) => item.active && item.kind !== "skill" && item.kind !== "tool");

@@ -38,6 +38,13 @@
 .ai-message-markdown > :last-child {
     margin-bottom: 0;
 }
+.ai-message-markdown-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0.75em 0;
+    border-radius: var(--r-md);
+}
 .ai-message-markdown-heading {
     margin: 1.15em 0 0.42em;
     color: inherit;

@@ -209,11 +209,56 @@ func (s *Service) resumeTaskMedia(ctx context.Context, task *model.Task) (map[st
 	}
 	result, err := s.materializeTaskMedia(withProviderAnalytics(ctx, s, *task), task, input.Config, checkpoint)
 	if err == nil && checkpoint.Mode == "image" {
+		if hasLayeredGenerationInput(input) {
+			s.resolveLayeredImageCapability(task, &input)
+		}
 		if valErr := s.validateLayeredImageResult(task.UserID, input, result); valErr != nil {
 			return nil, &mediaRecoveryError{stage: "validate", retryable: false, cause: valErr}
 		}
 	}
 	return result, err
+}
+
+func (s *Service) resolveLayeredImageCapability(task *model.Task, input *canvasGenerationInput) {
+	if input == nil || input.ImageCapability != nil {
+		return
+	}
+	if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Image != nil {
+		input.ImageCapability = input.Config.CapabilityConfig.Image
+		return
+	}
+	if strings.TrimSpace(input.Config.ChannelID) != "" || systemChannelIDFromBaseURL(input.Config.BaseURL) != "" {
+		if resolved, err := s.resolveProviderConfig(input.Config, task); err == nil && resolved.CapabilityConfig != nil && resolved.CapabilityConfig.Image != nil {
+			input.ImageCapability = resolved.CapabilityConfig.Image
+			return
+		}
+		if task != nil && strings.TrimSpace(task.ProtocolBindingJSON) != "" {
+			if binding, err := decodeTaskProtocolBinding(task.ProtocolBindingJSON); err == nil {
+				if profile, decErr := DecodeModelCapabilityConfig(binding.CapabilityConfig); decErr == nil && profile != nil {
+					normalized, _ := NormalizeModelCapabilityConfigForModel(binding.Capability, binding.ProviderID, firstNonEmpty(binding.ProfileModel, binding.UpstreamModel), profile)
+					if normalized != nil && normalized.Image != nil {
+						input.ImageCapability = normalized.Image
+						return
+					}
+				}
+				if cm, cmErr := s.repo.ChannelModelByID(binding.ChannelID, binding.ChannelModelID); cmErr == nil && cm != nil {
+					if profile, decErr := DecodeModelCapabilityConfig(cm.CapabilityConfigJSON); decErr == nil && profile != nil {
+						normalized, _ := NormalizeModelCapabilityConfigForModel(cm.Capability, string(cm.Protocol), firstNonEmpty(cm.ProviderModelKey, cm.ModelKey), profile)
+						if normalized != nil && normalized.Image != nil {
+							input.ImageCapability = normalized.Image
+							return
+						}
+					}
+				}
+			}
+		}
+		return
+	}
+	if strings.TrimSpace(input.Config.InterfaceType) != "" {
+		if profile, err := customMediaCapability("image", input.Config, s.protocolRegistry()); err == nil && profile != nil && profile.Image != nil {
+			input.ImageCapability = profile.Image
+		}
+	}
 }
 
 func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, config providerConfig, checkpoint *mediaCheckpoint) (result map[string]interface{}, err error) {

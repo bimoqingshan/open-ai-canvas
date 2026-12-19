@@ -76,6 +76,7 @@ function buildComponents(isStreaming: boolean): Components {
                 {children}
             </a>
         ),
+        img: ({ alt, ...props }) => <img {...props} alt={alt || ""} className="ai-message-markdown-image" loading="lazy" />,
         hr: (props) => <hr {...props} className="ai-message-markdown-rule" />,
         table: ({ children, ...props }) => (
             <div className="ai-message-markdown-table-wrap">

@@ -155,7 +155,11 @@ export class CreativeAgentController {
         if (this.heartbeat) return;
         const intervalMs = this.options.heartbeatIntervalMs && this.options.heartbeatIntervalMs > 0 ? this.options.heartbeatIntervalMs : 15_000;
         const timer = setInterval(() => {
-            if (this.disposed || !this.run || this.heartbeat !== timer) return;
+            if (this.disposed || this.heartbeat !== timer || this.scope !== getActiveUserScope()) {
+                this.stopHeartbeat();
+                return;
+            }
+            if (!this.run) return;
             if (!this.hasControl) {
                 if (!this.busy && (typeof document === "undefined" || !document.hidden))
                     void this.ensureControl()
@@ -173,8 +177,15 @@ export class CreativeAgentController {
             }
             const signal = this.abort.signal;
             if (signal.aborted) return;
+            let guard: CreationGuard;
+            try {
+                guard = this.guard();
+            } catch {
+                this.stopHeartbeat();
+                return;
+            }
             void this.api
-                .heartbeat(this.run.id, this.guard(), signal)
+                .heartbeat(this.run.id, guard, signal)
                 .then((result) => {
                     if (!this.disposed && this.heartbeat === timer && !signal.aborted && this.run) {
                         this.run = { ...this.run, leaseExpiresAt: result.leaseExpiresAt };

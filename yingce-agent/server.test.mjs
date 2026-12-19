@@ -265,3 +265,61 @@ test("streaming /v1/runs emits runtime_error and releases slot when runtime exit
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("streaming /v1/runs ends response cleanly when runtime exits 0 before stdin streaming", async () => {
+  const root = await mkdtemp(join(tmpdir(), "yingce-agent-early-exit-"));
+  const runtimePath = join(root, "early-exit-runtime.mjs");
+  await writeFile(runtimePath, 'process.stdout.write(\'{"event":"settled"}\\n\', () => process.exit(0));\n');
+  const token = "t".repeat(40);
+  const agent = await createAgentServer({
+    token,
+    runtimePath,
+    runsRoot: join(root, "runs"),
+    allowedBridgeHosts: ["backend"],
+    bodyTimeout: 1000,
+  });
+  const originalCreate = agent.directories.create.bind(agent.directories);
+  agent.directories.create = async () => {
+    const entry = await originalCreate();
+    const originalChildStarted = entry.childStarted.bind(entry);
+    entry.childStarted = async (...args) => {
+      await originalChildStarted(...args);
+      await new Promise(resolve => setTimeout(resolve, 150));
+    };
+    return entry;
+  };
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-yingce-bridge-url": "http://backend:8080/bridge",
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", chunk => chunks.push(chunk));
+          res.once("end", () => resolve({ status: res.statusCode, connection: res.headers.connection, body: Buffer.concat(chunks).toString("utf8") }));
+        },
+      );
+      req.on("error", reject);
+      req.setTimeout(5000, () => req.destroy(new Error("timed out waiting for response end")));
+      req.end("{}");
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.connection, "close");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(agent.gate.active, 0);
+  } finally {
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

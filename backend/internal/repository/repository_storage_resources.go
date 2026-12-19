@@ -264,26 +264,34 @@ func (r *Repository) SaveResourcePlaybackOwned(resource *model.Resource, owner s
 }
 
 func (r *Repository) UpdateResourceThumbnail(source *model.Resource, values map[string]any) (bool, error) {
+	previousStatuses := []string{source.ThumbnailStatus}
+	if values["thumbnail_status"] == model.ThumbnailStatusReady {
+		previousStatuses = append(previousStatuses, model.ThumbnailStatusFailed)
+	}
 	if source.ObjectID != "" {
 		updated := false
 		err := r.db.Transaction(func(tx *gorm.DB) error {
 			if err := lockReadyResourceObject(tx, source.ObjectID); err != nil {
 				return err
 			}
-			legacy := *source
-			legacy.ObjectID = ""
-			var err error
-			updated, err = New(tx).UpdateResourceThumbnail(&legacy, values)
-			if err != nil || !updated {
-				return err
+			result := tx.Model(&model.ResourceObject{}).
+				Where("id = ? AND status = ?", source.ObjectID, "ready").
+				Where("provider = ? AND endpoint = ? AND bucket = ? AND object_key = ?", source.Provider, source.Endpoint, source.Bucket, source.ObjectKey).
+				Where("thumbnail_status IS NULL OR thumbnail_status IN ?", previousStatuses).
+				UpdateColumns(values)
+			if result.Error != nil {
+				return result.Error
 			}
-			return tx.Model(&model.ResourceObject{}).Where("id = ?", source.ObjectID).UpdateColumns(values).Error
+			if result.RowsAffected != 1 {
+				return nil
+			}
+			updated = true
+			return tx.Model(&model.Resource{}).
+				Where("object_id = ? AND status = ?", source.ObjectID, model.ResourceStatusReady).
+				Where("thumbnail_status IS NULL OR thumbnail_status IN ?", previousStatuses).
+				UpdateColumns(values).Error
 		})
 		return updated, err
-	}
-	previousStatuses := []string{source.ThumbnailStatus}
-	if values["thumbnail_status"] == model.ThumbnailStatusReady {
-		previousStatuses = append(previousStatuses, model.ThumbnailStatusFailed)
 	}
 	result := r.db.Model(&model.Resource{}).
 		Where("id = ? AND user_id = ? AND status = ?", source.ID, source.UserID, model.ResourceStatusReady).
@@ -320,14 +328,22 @@ func (r *Repository) Resource(id string) (*model.Resource, error) {
 	return &resource, r.ResolveResourceObject(&resource)
 }
 
-func (r *Repository) ResolvedResourcesByIDs(ids []string) (map[string]*model.Resource, error) {
+func (r *Repository) ResolvedResourcesForUserIDs(userID string, ids []string) (map[string]*model.Resource, error) {
 	result := make(map[string]*model.Resource, len(ids))
-	if len(ids) == 0 {
+	if userID == "" || len(ids) == 0 {
 		return result, nil
 	}
 	var resources []model.Resource
-	if err := r.db.Where("id IN ?", ids).Find(&resources).Error; err != nil {
+	if err := r.db.Where("user_id = ? AND id IN ?", userID, ids).Find(&resources).Error; err != nil {
 		return nil, err
+	}
+	return r.resolveResourceObjectsMap(resources)
+}
+
+func (r *Repository) resolveResourceObjectsMap(resources []model.Resource) (map[string]*model.Resource, error) {
+	result := make(map[string]*model.Resource, len(resources))
+	if len(resources) == 0 {
+		return result, nil
 	}
 	objectIDs := make([]string, 0, len(resources))
 	seenObjects := make(map[string]struct{}, len(resources))
@@ -360,6 +376,18 @@ func (r *Repository) ResolvedResourcesByIDs(ids []string) (map[string]*model.Res
 		result[resource.ID] = &resource
 	}
 	return result, nil
+}
+
+func (r *Repository) ResolvedResourcesByIDs(ids []string) (map[string]*model.Resource, error) {
+	result := make(map[string]*model.Resource, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var resources []model.Resource
+	if err := r.db.Where("id IN ?", ids).Find(&resources).Error; err != nil {
+		return nil, err
+	}
+	return r.resolveResourceObjectsMap(resources)
 }
 
 func (r *Repository) ResourceForUser(userID string, id string) (*model.Resource, error) {
@@ -666,7 +694,9 @@ func (r *Repository) ProtectedLinghuaResourceIDs(resourceIDs []string) (map[stri
 		}
 		if err := r.db.Model(&model.CommunityWork{}).
 			Select("video_resource_id", "cover_resource_id").
-			Where("video_resource_id IN ? OR cover_resource_id IN ?", resourceIDs, resourceIDs).
+			Where("status IN ? AND (video_resource_id IN ? OR cover_resource_id IN ?)",
+				[]model.CommunityWorkStatus{model.CommunityWorkPending, model.CommunityWorkApproved},
+				resourceIDs, resourceIDs).
 			Find(&works).Error; err != nil {
 			return nil, err
 		}

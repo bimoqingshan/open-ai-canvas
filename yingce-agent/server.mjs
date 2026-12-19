@@ -655,6 +655,25 @@ export async function createAgentServer(options = {}) {
             if (childError) throw new AdmissionError(502, childError.message);
             if (earlyResult.code !== 0) throw new AdmissionError(502, `Agent runtime exited with code ${earlyResult.code}`);
             ensureHeadersSent();
+            if (child.stdout && !child.stdout.readableEnded && !child.stdout.destroyed) {
+              await new Promise(resolve => {
+                const done = () => {
+                  child.stdout.off("end", done);
+                  child.stdout.off("close", done);
+                  resolve();
+                };
+                child.stdout.once("end", done);
+                child.stdout.once("close", done);
+                child.stdout.resume();
+              });
+            }
+            if (stdoutLineBuffer.trim()) {
+              const trailing = stdoutLineBuffer.trim();
+              recordRuntimeErrorFromLine(trailing);
+              writeNDJSONLine(trailing);
+              stdoutLineBuffer = "";
+            }
+            if (!response.destroyed && !response.writableEnded) response.end();
             return;
           }
           if (input.sendContinue && !response.destroyed) response.writeContinue();
