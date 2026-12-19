@@ -36,6 +36,8 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
     const [liking, setLiking] = useState(false);
     const [cloneJob, setCloneJob] = useState<DiscoverCloneStatus | null>(null);
     const [cloning, setCloning] = useState(false);
+    const likingRef = useRef(false);
+    const cloningRef = useRef(false);
     const pollTimerRef = useRef<number | null>(null);
     const activeRef = useRef(true);
 
@@ -50,6 +52,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
     const pollAbortRef = useRef<AbortController | null>(null);
     const cancelCloneTracking = () => {
         cloneSessionRef.current += 1;
+        cloningRef.current = false;
         pollAbortRef.current?.abort();
         pollAbortRef.current = null;
         stopPolling();
@@ -100,11 +103,12 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
     const currentItem = detail?.item || item;
 
     const handleLike = async () => {
-        if (!currentItem || liking || adminMode) return;
+        if (!currentItem || liking || likingRef.current || adminMode) return;
         if (!useUserStore.getState().user) {
             openAuth({ preferDialog: true });
             return;
         }
+        likingRef.current = true;
         setLiking(true);
         try {
             const result = await toggleDiscoverCanvasLike(currentItem.id);
@@ -114,6 +118,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
         } catch (error) {
             message.error(error instanceof Error ? error.message : "点赞失败");
         } finally {
+            likingRef.current = false;
             setLiking(false);
         }
     };
@@ -134,6 +139,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
         const nextItem: DiscoverCanvasItem = { ...clonedItem, cloneCount: clonedItem.cloneCount + 1 };
         setDetail((prev) => (prev && prev.item.id === clonedItem.id ? { ...prev, item: nextItem } : prev));
         onItemUpdated?.(nextItem);
+        cloningRef.current = false;
         setCloning(false);
         setCloneJob(null);
         message.success(job.copiedAssetCount > 0 ? `已复刻画布与 ${job.copiedAssetCount} 份素材到你的账号` : "已复刻画布到你的账号");
@@ -142,11 +148,12 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
     };
 
     const handleClone = async () => {
-        if (!currentItem || cloning) return;
+        if (!currentItem || cloning || cloningRef.current) return;
         if (!useUserStore.getState().user) {
             openAuth({ preferDialog: true });
             return;
         }
+        cloningRef.current = true;
         const targetItem = currentItem;
         const sessionId = ++cloneSessionRef.current;
         setCloning(true);
@@ -159,6 +166,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
                 return;
             }
             if (clone.status === "failed") {
+                cloningRef.current = false;
                 setCloning(false);
                 message.error(clone.error || "复刻画布失败");
                 return;
@@ -166,6 +174,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
             stopPolling();
             let pollInFlight = false;
             let pollFinished = false;
+            let consecutivePollErrors = 0;
             pollTimerRef.current = window.setInterval(() => {
                 if (pollInFlight || pollFinished || cloneSessionRef.current !== sessionId) return;
                 pollInFlight = true;
@@ -174,6 +183,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
                 void getDiscoverCloneStatus(clone.cloneId, controller.signal)
                     .then(async ({ clone: latest }) => {
                         if (!activeRef.current || pollFinished || cloneSessionRef.current !== sessionId) return;
+                        consecutivePollErrors = 0;
                         setCloneJob(latest);
                         if (latest.status === "succeeded") {
                             pollFinished = true;
@@ -181,15 +191,19 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
                         } else if (latest.status === "failed") {
                             pollFinished = true;
                             stopPolling();
+                            cloningRef.current = false;
                             setCloning(false);
                             message.error(latest.error || "复刻画布失败");
                         }
                     })
                     .catch((error) => {
                         if (controller.signal.aborted || cloneSessionRef.current !== sessionId) return;
+                        consecutivePollErrors += 1;
+                        if (consecutivePollErrors < 3) return;
                         pollFinished = true;
                         stopPolling();
                         if (!activeRef.current) return;
+                        cloningRef.current = false;
                         setCloning(false);
                         message.error(error instanceof Error ? error.message : "查询复刻进度失败");
                     })
@@ -200,6 +214,7 @@ export function DiscoverPreviewModal({ item, open, adminMode = false, onClose, o
             }, 800);
         } catch (error) {
             if (!activeRef.current || cloneSessionRef.current !== sessionId) return;
+            cloningRef.current = false;
             setCloning(false);
             setCloneJob(null);
             message.error(error instanceof Error ? error.message : "创建同款画布失败");

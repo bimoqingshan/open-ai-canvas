@@ -183,20 +183,46 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
         });
     }, [nodesRef, projectId, setNodes]);
 
+    const activeProjectRef = useRef(projectId);
+    const batchEpochRef = useRef(0);
+    const listTasksControllerRef = useRef<AbortController | null>(null);
+    const consecutivePollErrorsRef = useRef(0);
+    activeProjectRef.current = projectId;
+
     // 仅查询当前画布的活跃任务来安排批次，跨画布并发仍由后端创建任务时原子校验。
     const scheduleWaitingItems = useCallback(async () => {
         if (!projectLoaded || schedulingRef.current) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
         schedulingRef.current = true;
+        const targetProjectId = projectId;
+        const epoch = batchEpochRef.current;
+        const listController = new AbortController();
+        listTasksControllerRef.current?.abort();
+        listTasksControllerRef.current = listController;
         try {
-            const currentNodes = nodesRef.current;
+            const initialNodes = nodesRef.current;
             // 没有当前画布的等待项时无需查询任务中心，避免空画布持续轮询。
-            const hasWaitingItems = currentNodes.some((sourceNode) =>
-                (sourceNode.metadata?.generationBatches || []).some((batch) => batch.projectId === projectId && batch.status !== "completed" && batch.status !== "cancelled" && batch.items.some((item) => item.status === "waiting")),
+            const hasWaitingItems = initialNodes.some((sourceNode) =>
+                (sourceNode.metadata?.generationBatches || []).some((batch) => batch.projectId === targetProjectId && batch.status !== "completed" && batch.status !== "cancelled" && batch.items.some((item) => item.status === "waiting")),
             );
-            if (!hasWaitingItems) return;
+            if (!hasWaitingItems) {
+                consecutivePollErrorsRef.current = 0;
+                return;
+            }
 
-            const tasks = await listGenerationTasks(100, { projectId, activeOnly: true }).catch(() => null);
-            if (!tasks) return;
+            let tasks: Awaited<ReturnType<typeof listGenerationTasks>>;
+            try {
+                tasks = await listGenerationTasks(100, { projectId: targetProjectId, activeOnly: true }, undefined, listController.signal);
+                consecutivePollErrorsRef.current = 0;
+            } catch {
+                if (!listController.signal.aborted) {
+                    consecutivePollErrorsRef.current = Math.min(consecutivePollErrorsRef.current + 1, 6);
+                }
+                return;
+            }
+            if (listController.signal.aborted || activeProjectRef.current !== targetProjectId || batchEpochRef.current !== epoch) return;
+
+            const currentNodes = nodesRef.current;
             const activeTaskCount = tasks.filter((task) => task.status === "queued" || task.status === "running").length;
             const nodeById = new Map(currentNodes.map((node) => [node.id, node]));
             const pendingReservations = [...controllersRef.current.keys()].filter((key) => {
@@ -213,7 +239,7 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
             const candidates: Array<{ batch: CanvasGenerationBatch; item: CanvasGenerationBatchItem; node: CanvasNodeData }> = [];
             for (const sourceNode of currentNodes) {
                 for (const batch of sourceNode.metadata?.generationBatches || []) {
-                    if (batch.projectId !== projectId || batch.status === "completed" || batch.status === "cancelled") continue;
+                    if (batch.projectId !== targetProjectId || batch.status === "completed" || batch.status === "cancelled") continue;
                     let batchAvailableSlots = batch.concurrency ? Math.max(0, batch.concurrency - batch.items.filter((item) => ["submitting", "queued", "running"].includes(item.status)).length) : Number.POSITIVE_INFINITY;
                     for (const item of batch.items) {
                         if (item.status !== "waiting" || availableSlots <= 0 || batchAvailableSlots <= 0) continue;
@@ -260,6 +286,9 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
                 });
             }
         } finally {
+            if (listTasksControllerRef.current === listController) {
+                listTasksControllerRef.current = null;
+            }
             schedulingRef.current = false;
         }
     }, [activeTaskLimit, effectiveConfig, handleGenerateNode, isAiConfigReady, nodesRef, projectId, projectLoaded, reconcileBatches, updateBatch]);
@@ -370,7 +399,12 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
 
     useEffect(() => {
         const controllers = controllersRef.current;
+        batchEpochRef.current += 1;
+        consecutivePollErrorsRef.current = 0;
         return () => {
+            batchEpochRef.current += 1;
+            listTasksControllerRef.current?.abort();
+            listTasksControllerRef.current = null;
             controllers.forEach((controller) => controller.abort());
             controllers.clear();
         };
@@ -383,23 +417,46 @@ export function useCanvasGenerationBatches({ projectId, projectLoaded, nodes, no
 
     useEffect(() => {
         if (!projectLoaded || !hasActiveGenerationBatches) return;
-        const runTick = () => {
-            if (typeof document !== "undefined" && document.hidden) return;
-            reconcileBatches();
-            void scheduleWaitingItems();
+        let stopped = false;
+        let timer = 0;
+        const scheduleNext = () => {
+            window.clearTimeout(timer);
+            if (stopped) return;
+            const errors = consecutivePollErrorsRef.current;
+            const delayMs = errors > 0 ? Math.min(30_000, SCHEDULER_INTERVAL_MS * 2 ** Math.min(errors, 4)) : SCHEDULER_INTERVAL_MS;
+            timer = window.setTimeout(() => void runTick(), delayMs);
         };
-        runTick();
-        const timer = window.setInterval(runTick, SCHEDULER_INTERVAL_MS);
-        const handleVisibility = () => {
-            if (!document.hidden) runTick();
+        const runTick = async () => {
+            if (stopped) return;
+            if ((typeof document !== "undefined" && document.hidden) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+                scheduleNext();
+                return;
+            }
+            reconcileBatches();
+            await scheduleWaitingItems();
+            scheduleNext();
+        };
+        void runTick();
+        const handleResume = () => {
+            if (typeof document !== "undefined" && document.hidden) return;
+            consecutivePollErrorsRef.current = 0;
+            window.clearTimeout(timer);
+            void runTick();
         };
         if (typeof document !== "undefined") {
-            document.addEventListener("visibilitychange", handleVisibility);
+            document.addEventListener("visibilitychange", handleResume);
+        }
+        if (typeof window !== "undefined") {
+            window.addEventListener("online", handleResume);
         }
         return () => {
-            window.clearInterval(timer);
+            stopped = true;
+            window.clearTimeout(timer);
             if (typeof document !== "undefined") {
-                document.removeEventListener("visibilitychange", handleVisibility);
+                document.removeEventListener("visibilitychange", handleResume);
+            }
+            if (typeof window !== "undefined") {
+                window.removeEventListener("online", handleResume);
             }
         };
     }, [hasActiveGenerationBatches, projectLoaded, reconcileBatches, scheduleWaitingItems]);

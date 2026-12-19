@@ -175,7 +175,8 @@ func (s *Service) decorateAPICallLogSummariesWithRepo(repo *repository.Repositor
 			logs[index].UserAccount = user.Username
 		}
 		if logs[index].Billable {
-			if order, exists := billingOrderByID[logs[index].BillingOrderID]; exists && order.UserID == logs[index].UserID {
+			teamID, isTeam := model.TeamIDFromContentKey(logs[index].UserID)
+			if order, exists := billingOrderByID[logs[index].BillingOrderID]; exists && (order.UserID == logs[index].UserID || (isTeam && order.TeamID == teamID)) {
 				logs[index].BillingAvailable = true
 				logs[index].BillingStatus = order.Status
 				if order.ChannelID == logs[index].ChannelID {

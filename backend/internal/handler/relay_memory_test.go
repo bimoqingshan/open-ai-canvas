@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,5 +142,32 @@ func TestLibTVOAuthCallbackRequiresMatchingStateCookie(t *testing.T) {
 	}
 	if !cleared {
 		t.Fatalf("expected %s cookie to be cleared after match", libTVStateCookie)
+	}
+}
+
+func TestResendIfStreamUsageRejectedPreservesLargeBodyWithoutFullBuffering(t *testing.T) {
+	largeErr := bytes.Repeat([]byte("e"), 256<<10)
+	resp := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Body:       io.NopCloser(bytes.NewReader(largeErr)),
+	}
+	resends := 0
+	out, err := resendIfStreamUsageRejected(resp, 1<<20, func() (*http.Response, error) {
+		resends++
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resends != 0 {
+		t.Fatalf("resends = %d, want 0", resends)
+	}
+	full, err := io.ReadAll(out.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = out.Body.Close()
+	if !bytes.Equal(full, largeErr) {
+		t.Fatalf("body len = %d, want %d", len(full), len(largeErr))
 	}
 }

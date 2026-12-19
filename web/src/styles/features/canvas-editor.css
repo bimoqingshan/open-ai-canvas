@@ -2654,4 +2654,77 @@
             padding: 0 var(--space-2);
         }
     }
+
+    [data-canvas-viewport-interacting="true"] .canvas-gen-state::before,
+    [data-canvas-viewport-interacting="true"] .canvas-gen-state::after,
+    [data-canvas-viewport-interacting="true"] .canvas-image-skeleton::after {
+        animation-play-state: paused;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .canvas-gen-state::before,
+        .canvas-gen-state::after,
+        .canvas-image-skeleton::after,
+        .canvas-node-status-chip,
+        .canvas-node-status-chip-dot,
+        .canvas-node-shell[data-generation-reveal="true"] .canvas-image-reveal-sweep {
+            animation: none;
+        }
+
+        .canvas-gen-state::after,
+        .canvas-image-skeleton::after,
+        .canvas-node-shell[data-generation-reveal="true"] .canvas-image-reveal-sweep {
+            display: none;
+        }
+
+        .canvas-node-shell[data-generation-reveal="true"] :is(img, canvas[data-canvas-image-ready]):not([data-canvas-image-ready="false"]) {
+            animation-name: canvas-media-fade;
+        }
+    }
+
+    .no-motion :is(.canvas-gen-state, .canvas-image-skeleton)::before,
+    .no-motion :is(.canvas-gen-state, .canvas-image-skeleton)::after,
+    .no-motion .canvas-node-status-chip,
+    .no-motion .canvas-node-status-chip-dot,
+    .no-motion .canvas-node-shell[data-generation-reveal="true"] :is(img, canvas[data-canvas-image-ready]) {
+        animation: none;
+    }
+
+    /* Modal 关闭后会把焦点还给触发按钮；收窄该按钮的键盘焦点环，避免出现持续的粗灰边。 */
+    .canvas-topbar-import-button:focus-visible {
+        outline: 1px solid color-mix(in srgb, var(--foreground) 55%, transparent) !important;
+        outline-offset: 1px !important;
+        box-shadow: none !important;
+    }
+
+    /* 缩略图按钮覆盖 AntD 的 overflow: visible 重置；网格轨道不被原图尺寸撑开。 */
+    .canvas-batch-thumbnail {
+        overflow: hidden;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .canvas-batch-thumbnail > .cached-resource-image-shell {
+        min-width: 0;
+        min-height: 0;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    /* 版本预览的网格轨道必须可收缩，否则竖图的原始尺寸会撑破固定预览高度。 */
+    .canvas-version-image > .cached-resource-image-shell {
+        min-width: 0;
+        min-height: 0;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .canvas-version-image > img,
+    .canvas-version-image > .cached-resource-image-shell > img {
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+        object-fit: contain;
+    }
 }

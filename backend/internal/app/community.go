@@ -175,6 +175,13 @@ type CommunityVideoSource struct {
 }
 
 func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmission) (*model.CommunityWork, error) {
+	return s.SubmitCommunityWorkContext(context.Background(), actor, req)
+}
+
+func (s *Service) SubmitCommunityWorkContext(ctx context.Context, actor *model.User, req CommunityWorkSubmission) (*model.CommunityWork, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if actor == nil || strings.TrimSpace(actor.ID) == "" {
 		return nil, Unauthorized("请先登录后发布作品")
 	}
@@ -215,9 +222,14 @@ func (s *Service) SubmitCommunityWork(actor *model.User, req CommunityWorkSubmis
 	if err != nil || video.Status != model.ResourceStatusReady || video.Kind != "video" {
 		return nil, BadAuthRequest("请上传已完成且时长不少于 30 秒的视频")
 	}
-	measuredVideo, probeErr := s.probeStoredResourceMedia(context.Background(), video)
+	measuredVideo, probeErr := s.probeStoredResourceMedia(ctx, video)
 	if probeErr != nil || measuredVideo.DurationMs < 30_000 {
 		return nil, BadAuthRequest("请上传已完成且时长不少于 30 秒的视频")
+	}
+	if video.DurationMs <= 0 {
+		if _, updateErr := s.repo.UpdateUnknownResourceDurationMs(actor.ID, video.ID, measuredVideo.DurationMs); updateErr != nil {
+			return nil, fmt.Errorf("更新视频时长失败：%w", updateErr)
+		}
 	}
 	cover, err := s.repo.ResourceForUser(actor.ID, strings.TrimSpace(req.CoverResourceID))
 	if err != nil || cover.Status != model.ResourceStatusReady || cover.Kind != "image" {

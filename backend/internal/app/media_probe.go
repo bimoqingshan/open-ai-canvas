@@ -165,13 +165,31 @@ func (s *Service) probeStoredResourceMediaImpl(ctx context.Context, resource *mo
 	if resource == nil || resource.Status != model.ResourceStatusReady || strings.TrimSpace(resource.ObjectKey) == "" {
 		return mediaProbeInfo{}, errors.New("资源未就绪")
 	}
-	if !mediaProbeAvailable() {
-		return mediaProbeInfo{}, errMediaProbeUnavailable
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if resource.Provider == "local" {
-		return probeMediaFile(ctx, filepath.Join(s.dataDir, "resources", filepath.FromSlash(resource.ObjectKey)))
+		localPath := filepath.Join(s.dataDir, "resources", filepath.FromSlash(resource.ObjectKey))
+		if mediaProbeAvailable() {
+			return probeMediaFile(ctx, localPath)
+		}
+		if f, openErr := os.Open(localPath); openErr == nil {
+			defer f.Close()
+			if stat, statErr := f.Stat(); statErr == nil && stat.Size() > 0 {
+				if durationMs, ok := probeMP4DurationMs(f, stat.Size()); ok && durationMs > 0 {
+					return mediaProbeInfo{DurationMs: durationMs}, nil
+				}
+			}
+		}
+		return mediaProbeInfo{}, errMediaProbeUnavailable
 	}
-	stream, err := s.openResourceRange(resource.UserID, resource, fmt.Sprintf("bytes=0-%d", mediaProbeRemoteHeadBytes-1))
+	if !mediaProbeAvailable() {
+		if durationMs, ok := s.probeRemoteMP4DurationMs(ctx, resource); ok && durationMs > 0 {
+			return mediaProbeInfo{DurationMs: durationMs}, nil
+		}
+		return mediaProbeInfo{}, errMediaProbeUnavailable
+	}
+	stream, err := s.openResourceRangeContext(ctx, resource.UserID, resource, fmt.Sprintf("bytes=0-%d", mediaProbeRemoteHeadBytes-1))
 	if err != nil {
 		return mediaProbeInfo{}, err
 	}
@@ -198,5 +216,81 @@ func (s *Service) probeStoredResourceMediaImpl(ctx context.Context, resource *mo
 	if closeErr != nil {
 		return mediaProbeInfo{}, closeErr
 	}
-	return probeMediaFile(ctx, file.Name())
+	info, probeErr := probeMediaFile(ctx, file.Name())
+	if probeErr != nil && resource.Size > mediaProbeRemoteHeadBytes {
+		if durationMs, ok := s.probeRemoteMP4DurationMs(ctx, resource); ok && durationMs > 0 {
+			return mediaProbeInfo{DurationMs: durationMs}, nil
+		}
+	}
+	return info, probeErr
+}
+
+type resourceRangeReaderAt struct {
+	svc      *Service
+	ctx      context.Context
+	resource *model.Resource
+	cacheOff int64
+	cache    []byte
+	fetches  int
+	maxFetch int
+}
+
+func (r *resourceRangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off < 0 || off >= r.resource.Size {
+		return 0, io.EOF
+	}
+	want := int64(len(p))
+	if off+want > r.resource.Size {
+		want = r.resource.Size - off
+	}
+	if len(r.cache) > 0 && off >= r.cacheOff && off+want <= r.cacheOff+int64(len(r.cache)) {
+		n := copy(p[:want], r.cache[off-r.cacheOff:])
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	if r.fetches >= r.maxFetch {
+		return 0, errors.New("mp4 probe exceeded range fetch limit")
+	}
+	r.fetches++
+	fetchLen := max(want, int64(64<<10))
+	if off+fetchLen > r.resource.Size {
+		fetchLen = r.resource.Size - off
+	}
+	stream, err := r.svc.openResourceRangeContext(r.ctx, r.resource.UserID, r.resource, fmt.Sprintf("bytes=%d-%d", off, off+fetchLen-1))
+	if err != nil {
+		return 0, err
+	}
+	chunk, readErr := io.ReadAll(io.LimitReader(stream.Body, fetchLen))
+	_ = stream.Body.Close()
+	if readErr != nil {
+		return 0, readErr
+	}
+	if len(chunk) == 0 {
+		return 0, io.EOF
+	}
+	r.cacheOff = off
+	r.cache = chunk
+	n := copy(p[:want], chunk)
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (s *Service) probeRemoteMP4DurationMs(ctx context.Context, resource *model.Resource) (int64, bool) {
+	if s == nil || resource == nil || resource.Size <= 0 {
+		return 0, false
+	}
+	reader := &resourceRangeReaderAt{
+		svc:      s,
+		ctx:      ctx,
+		resource: resource,
+		maxFetch: 16,
+	}
+	return probeMP4DurationMs(reader, resource.Size)
 }

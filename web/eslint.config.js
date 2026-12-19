@@ -53,6 +53,14 @@ export default [
                     ],
                 },
             ],
+            "no-restricted-properties": [
+                "error",
+                {
+                    object: "crypto",
+                    property: "randomUUID",
+                    message: "内网 HTTP 部署无 crypto.randomUUID，请使用 @/lib/client-id 的 createClientUUID()。",
+                },
+            ],
             "no-restricted-syntax": [
                 "error",
                 {
@@ -60,6 +68,12 @@ export default [
                     message: confirmMessage,
                 },
             ],
+        },
+    },
+    {
+        files: ["src/lib/client-id.ts", "src/services/user-data-sync.ts", "src/services/diagnostics/client-diagnostics.ts", "test/**/*.{ts,tsx}"],
+        rules: {
+            "no-restricted-properties": "off",
         },
     },
 ];

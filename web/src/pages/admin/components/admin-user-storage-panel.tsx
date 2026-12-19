@@ -15,6 +15,7 @@ export function AdminUserStoragePanel({ userId }: { userId: string }) {
     const [data, setData] = useState<AdminUserStorage | null>(null);
     const [loading, setLoading] = useState(false);
     const [granting, setGranting] = useState(false);
+    const grantingRef = useRef(false);
     const loadSeqRef = useRef(0);
     const mountedRef = useRef(true);
 
@@ -54,7 +55,14 @@ export function AdminUserStoragePanel({ userId }: { userId: string }) {
     }, [userId]);
 
     const grant = async () => {
-        const values = await form.validateFields();
+        if (grantingRef.current) return;
+        let values: GrantFormValues;
+        try {
+            values = await form.validateFields();
+        } catch {
+            return;
+        }
+        grantingRef.current = true;
         setGranting(true);
         try {
             await grantAdminUserStorage(userId, { bytes: values.storageGB * 1024 ** 3, durationDays: values.durationDays || 0, note: values.note?.trim() });
@@ -63,6 +71,7 @@ export function AdminUserStoragePanel({ userId }: { userId: string }) {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "赠送存储空间失败");
         } finally {
+            grantingRef.current = false;
             setGranting(false);
         }
     };

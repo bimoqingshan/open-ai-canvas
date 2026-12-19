@@ -17,7 +17,22 @@ var (
 	ErrArkPortraitSessionClosed = errors.New("认证会话已结束")
 	// ErrArkPortraitGroupTaken 表示同一方舟素材组已登记在其他账号名下。
 	ErrArkPortraitGroupTaken = errors.New("该素材组已被其他账号登记")
+	// ErrArkPortraitHourlyRateExceeded 表示单位时间内真人认证请求过多。
+	ErrArkPortraitHourlyRateExceeded = errors.New("真人认证发起过于频繁，请一小时后再试")
+	// ErrArkPortraitLimitExceeded 表示账号或素材组达到容量上限。
+	ErrArkPortraitLimitExceeded = errors.New("已达到方舟素材组或素材数量上限")
 )
+
+func lockArkPortraitKey(tx *gorm.DB, key string) error {
+	switch tx.Dialector.Name() {
+	case "postgres":
+		return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "ark-portrait:"+key).Error
+	case "sqlite":
+		return tx.Exec("UPDATE ark_portrait_groups SET name = name WHERE 1 = 0").Error
+	default:
+		return gorm.ErrInvalidData
+	}
+}
 
 const (
 	arkPortraitSessionPending = "pending"
@@ -27,6 +42,41 @@ const (
 // CreateArkPortraitSessionWithReservation 在同一事务中冻结素材组费用并登记认证会话；余额不足时两者都不写入。
 func (r *Repository) CreateArkPortraitSessionWithReservation(session *model.ArkPortraitSession, order *model.BillingOrder) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if order != nil {
+			if err := reserveBillingOrder(tx, order); err != nil {
+				return err
+			}
+		}
+		return tx.Create(session).Error
+	})
+}
+
+// CreateArkPortraitSessionWithLimit 在数据库事务锁内校验小时频控与真人组上限后冻结费用并登记会话，兼容多实例部署。
+func (r *Repository) CreateArkPortraitSessionWithLimit(session *model.ArkPortraitSession, order *model.BillingOrder, scope string, maxHourly int, maxRealGroups int, now time.Time) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockArkPortraitKey(tx, "user:"+session.UserID); err != nil {
+			return err
+		}
+		var recent int64
+		if err := tx.Model(&model.ArkPortraitSession{}).Where("user_id = ? AND created_at > ?", session.UserID, now.Add(-time.Hour)).Count(&recent).Error; err != nil {
+			return err
+		}
+		if maxHourly > 0 && recent >= int64(maxHourly) {
+			return ErrArkPortraitHourlyRateExceeded
+		}
+		if scope == "user" && maxRealGroups > 0 {
+			var groups int64
+			if err := tx.Model(&model.ArkPortraitGroup{}).Where("user_id = ? AND scope = ? AND kind = ?", session.UserID, "user", "real").Count(&groups).Error; err != nil {
+				return err
+			}
+			var activeSessions int64
+			if err := tx.Model(&model.ArkPortraitSession{}).Where("user_id = ? AND scope = ? AND status = ? AND expires_at > ?", session.UserID, "user", arkPortraitSessionPending, now).Count(&activeSessions).Error; err != nil {
+				return err
+			}
+			if groups+activeSessions >= int64(maxRealGroups) {
+				return ErrArkPortraitLimitExceeded
+			}
+		}
 		if order != nil {
 			if err := reserveBillingOrder(tx, order); err != nil {
 				return err
@@ -152,8 +202,25 @@ func (r *Repository) CompleteArkPortraitSession(sessionID string, group *model.A
 
 // CreateArkPortraitGroupWithCharge 登记已在方舟创建的素材组，并结算创建前冻结的费用。
 func (r *Repository) CreateArkPortraitGroupWithCharge(group *model.ArkPortraitGroup, settleNote string) (*model.ArkPortraitGroup, error) {
+	return r.CreateArkPortraitGroupWithChargeAndLimit(group, settleNote, 0)
+}
+
+// CreateArkPortraitGroupWithChargeAndLimit 在事务锁内复验虚拟素材组配额后登记并结算冻结费用。
+func (r *Repository) CreateArkPortraitGroupWithChargeAndLimit(group *model.ArkPortraitGroup, settleNote string, maxVirtualGroups int) (*model.ArkPortraitGroup, error) {
 	var registered *model.ArkPortraitGroup
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if maxVirtualGroups > 0 {
+			if err := lockArkPortraitKey(tx, "user:"+group.UserID); err != nil {
+				return err
+			}
+			var count int64
+			if err := tx.Model(&model.ArkPortraitGroup{}).Where("user_id = ? AND scope = ? AND kind = ?", group.UserID, "user", group.Kind).Count(&count).Error; err != nil {
+				return err
+			}
+			if count >= int64(maxVirtualGroups) {
+				return ErrArkPortraitLimitExceeded
+			}
+		}
 		created, err := createArkPortraitGroup(tx, group)
 		if err != nil {
 			return err
@@ -561,6 +628,24 @@ func (r *Repository) CreateArkPortraitAsset(asset *model.ArkPortraitAsset) error
 	return r.db.Create(asset).Error
 }
 
+func (r *Repository) CreateArkPortraitAssetWithLimit(asset *model.ArkPortraitAsset, maxAssets int) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if maxAssets > 0 {
+			if err := lockArkPortraitKey(tx, "group:"+asset.GroupID); err != nil {
+				return err
+			}
+			var count int64
+			if err := tx.Model(&model.ArkPortraitAsset{}).Where("group_id = ?", asset.GroupID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count >= int64(maxAssets) {
+				return ErrArkPortraitLimitExceeded
+			}
+		}
+		return tx.Create(asset).Error
+	})
+}
+
 func (r *Repository) SaveArkPortraitAsset(asset *model.ArkPortraitAsset) error {
 	return r.db.Save(asset).Error
 }
@@ -755,4 +840,32 @@ func (r *Repository) UserImageAssetPayloadsForResource(userID, resourceID string
 		Order("updated_at desc").
 		Pluck("payload_json", &payloads).Error
 	return payloads, err
+}
+
+// ArkPortraitProtectedResourceIDs 返回仍被方舟人像素材（含待审、平台版权 IP、私人组）引用的资源 ID。
+func (r *Repository) ArkPortraitProtectedResourceIDs(resourceIDs []string) (map[string]struct{}, error) {
+	protected := make(map[string]struct{})
+	if len(resourceIDs) == 0 || !hasTableCached(r.db, &model.ArkPortraitAsset{}) {
+		return protected, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(resourceIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(resourceIDs) {
+			end = len(resourceIDs)
+		}
+		var ids []string
+		if err := r.db.Model(&model.ArkPortraitAsset{}).
+			Where("resource_id IN ?", resourceIDs[start:end]).
+			Distinct("resource_id").
+			Pluck("resource_id", &ids).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if id != "" {
+				protected[id] = struct{}{}
+			}
+		}
+	}
+	return protected, nil
 }

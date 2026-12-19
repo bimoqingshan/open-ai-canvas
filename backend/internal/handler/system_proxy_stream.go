@@ -37,8 +37,19 @@ func streamSystemProxyResponse(c *gin.Context, resp *http.Response, responseLimi
 }
 
 func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64, captureFullBody bool) ([]byte, error) {
+	body, release, err := streamSystemProxyResponseWithBudget(c, svc, resp, responseLimit, captureFullBody, globalRelayMemoryBudget)
+	if release != nil {
+		release()
+	}
+	return body, err
+}
+
+func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64, captureFullBody bool, budget *relayMemoryBudget) ([]byte, func(), error) {
+	if budget == nil {
+		budget = globalRelayMemoryBudget
+	}
 	if svc != nil && svc.IsDraining() {
-		return nil, errSystemProxyDraining
+		return nil, func() {}, errSystemProxyDraining
 	}
 	copySystemProxyResponseHeaders(c, resp)
 	// 同时通知镜像内和可能存在的外层 Nginx，不得重新缓冲模型事件流。
@@ -66,6 +77,13 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 	if !captureFullBody {
 		collector = service.NewSSEAuditCollector()
 	}
+	var reserved int64
+	release := func() {
+		if reserved > 0 {
+			budget.release(reserved)
+			reserved = 0
+		}
+	}
 	auditResult := func() []byte {
 		if collector != nil {
 			return collector.AuditBody()
@@ -76,7 +94,8 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 	remaining := responseLimit
 	for {
 		if svc != nil && svc.IsDraining() {
-			return auditResult(), errSystemProxyDraining
+			release()
+			return auditResult(), func() {}, errSystemProxyDraining
 		}
 		readLimit := int64(len(buffer))
 		if remaining < readLimit {
@@ -88,28 +107,57 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 		read, readErr := resp.Body.Read(buffer[:int(readLimit)])
 		if read > 0 {
 			if int64(read) > remaining {
-				return auditResult(), errSystemProxyResponseTooLarge
+				release()
+				return auditResult(), func() {}, errSystemProxyResponseTooLarge
 			}
 			chunk := buffer[:read]
 			if collector != nil {
 				collector.Feed(chunk)
 			} else {
+				nextLen := int64(captured.Len() + read)
+				if nextLen > relayLargeBufferThresholdBytes && nextLen > reserved {
+					step := nextLen - reserved
+					if step < relayReserveStepBytes {
+						step = relayReserveStepBytes
+					}
+					if responseLimit >= 0 && reserved+step > responseLimit {
+						step = responseLimit - reserved
+					}
+					if step > 0 {
+						if !budget.reserve(step) {
+							release()
+							return nil, func() {}, errRelayMemoryBudgetExhausted
+						}
+						reserved += step
+					}
+				}
 				_, _ = captured.Write(chunk)
 			}
 			if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
-				return auditResult(), writeErr
+				release()
+				return auditResult(), func() {}, writeErr
 			}
 			c.Writer.Flush()
 			remaining -= int64(read)
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
-				return auditResult(), nil
+				if collector == nil {
+					actual := int64(captured.Len())
+					if actual <= relayLargeBufferThresholdBytes {
+						release()
+					} else if reserved > actual {
+						budget.release(reserved - actual)
+						reserved = actual
+					}
+				}
+				return auditResult(), release, nil
 			}
+			release()
 			if svc != nil && svc.IsDraining() {
-				return auditResult(), errSystemProxyDraining
+				return auditResult(), func() {}, errSystemProxyDraining
 			}
-			return auditResult(), readErr
+			return auditResult(), func() {}, readErr
 		}
 	}
 }

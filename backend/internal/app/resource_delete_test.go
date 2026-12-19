@@ -699,3 +699,45 @@ func TestDetachedCleanupPreservesCrossAdminAnnouncementImageAndAdvancesCursor(t 
 		t.Fatalf("orphan resource was not cleaned up: count=%d err=%v", count, err)
 	}
 }
+
+func TestDetachedCleanupPreservesArkPortraitAssetResource(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	past := time.Now().Add(-48 * time.Hour)
+	resPortrait := model.Resource{
+		ID: "res-ark-portrait-1", UserID: "user-portrait", Provider: "local",
+		ObjectKey: "portrait.png", Status: model.ResourceStatusReady,
+		CreatedAt: past, UpdatedAt: past,
+	}
+	portrait := model.ArkPortraitAsset{
+		ID: "ark-asset-1", GroupID: "group-1", UserID: "user-portrait",
+		ResourceID: resPortrait.ID, Name: "版权IP", Status: "pending_review",
+	}
+	for _, rec := range []any{&resPortrait, &portrait} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	detached, err := svc.findDetachedCandidates("user-portrait", []model.Resource{resPortrait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detached) != 0 {
+		t.Fatalf("ark portrait resource misclassified as detached: %+v", detached)
+	}
+
+	svc.cleanupDetachedResourcesContext(t.Context())
+
+	var count int64
+	if err := db.Model(&model.Resource{}).Where("id = ?", resPortrait.ID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("ark portrait resource deleted or missing: count=%d err=%v", count, err)
+	}
+
+	result, err := svc.DeleteAdminResources(&model.User{ID: "admin", Role: model.UserRoleAdmin}, AdminResourceDeleteRequest{ResourceIDs: []string{resPortrait.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blocked) != 1 || result.Blocked[0].ID != resPortrait.ID {
+		t.Fatalf("expected DeleteAdminResources to block ark portrait resource, got %+v", result)
+	}
+}

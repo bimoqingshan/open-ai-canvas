@@ -753,6 +753,13 @@ func OssCDNObjectURL(raw string, objectKey string) (string, error) {
 }
 
 func NewOSSRequest(method string, setting Settings, objectKey string, contentType string, body io.Reader) (*http.Request, error) {
+	return NewOSSRequestWithContext(context.Background(), method, setting, objectKey, contentType, body)
+}
+
+func NewOSSRequestWithContext(ctx context.Context, method string, setting Settings, objectKey string, contentType string, body io.Reader) (*http.Request, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	baseURL, err := OssBucketBaseURL(setting)
 	if err != nil {
 		return nil, err
@@ -768,7 +775,7 @@ func NewOSSRequest(method string, setting Settings, objectKey string, contentTyp
 	if body != nil {
 		reqBody = io.NopCloser(body)
 	}
-	req, err := http.NewRequest(method, baseURL.String(), reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, baseURL.String(), reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -818,9 +825,32 @@ func EscapeObjectKey(key string) string {
 	return strings.Join(parts, "/")
 }
 
+type contextRoundTripper struct {
+	base http.RoundTripper
+	ctx  context.Context
+}
+
+func (rt contextRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := rt.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if rt.ctx != nil {
+		req = req.Clone(rt.ctx)
+	}
+	return base.RoundTrip(req)
+}
+
 func DeleteAliyunOSSObject(setting Settings, objectKey string) error {
+	return DeleteAliyunOSSObjectContext(context.Background(), setting, objectKey)
+}
+
+func DeleteAliyunOSSObjectContext(ctx context.Context, setting Settings, objectKey string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	setting = NormalizeSettings(setting)
-	req, err := NewOSSRequest(http.MethodDelete, setting, objectKey, "", nil)
+	req, err := NewOSSRequestWithContext(ctx, http.MethodDelete, setting, objectKey, "", nil)
 	if err != nil {
 		return err
 	}
@@ -837,12 +867,19 @@ func DeleteAliyunOSSObject(setting Settings, objectKey string) error {
 }
 
 func DeleteTencentCOSObject(setting Settings, objectKey string) error {
+	return DeleteTencentCOSObjectContext(context.Background(), setting, objectKey)
+}
+
+func DeleteTencentCOSObjectContext(ctx context.Context, setting Settings, objectKey string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	setting = NormalizeSettings(setting)
 	client, err := NewCOSClient(setting, transferTimeout(setting))
 	if err != nil {
 		return err
 	}
-	resp, err := client.Object.Delete(context.Background(), objectKey)
+	resp, err := client.Object.Delete(ctx, objectKey)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -856,6 +893,13 @@ func DeleteTencentCOSObject(setting Settings, objectKey string) error {
 }
 
 func DeleteQiniuObject(setting Settings, objectKey string) error {
+	return DeleteQiniuObjectContext(context.Background(), setting, objectKey)
+}
+
+func DeleteQiniuObjectContext(ctx context.Context, setting Settings, objectKey string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	setting = NormalizeSettings(setting)
 	if setting.AccessKeyID == "" || setting.AccessKeySecret == "" {
 		return errors.New("七牛云 Kodo 访问密钥不可用")
@@ -865,7 +909,10 @@ func DeleteQiniuObject(setting Settings, objectKey string) error {
 	}
 	mac := qiniuAuth.New(setting.AccessKeyID, setting.AccessKeySecret)
 	qiniuCfg := &qiniuStorage.Config{Region: QiniuRegion(setting.Region), UseHTTPS: true}
-	manager := qiniuStorage.NewBucketManagerEx(mac, qiniuCfg, &qiniuClient.Client{Client: outbound.OutboundHTTPClient(transferTimeout(setting))})
+	httpClient := outbound.OutboundHTTPClient(transferTimeout(setting))
+	clientCopy := *httpClient
+	clientCopy.Transport = contextRoundTripper{base: httpClient.Transport, ctx: ctx}
+	manager := qiniuStorage.NewBucketManagerEx(mac, qiniuCfg, &qiniuClient.Client{Client: &clientCopy})
 	if err := manager.Delete(setting.Bucket, strings.TrimLeft(objectKey, "/")); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such") || strings.Contains(strings.ToLower(err.Error()), "not found") {
 			return nil

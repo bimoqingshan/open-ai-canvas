@@ -110,11 +110,15 @@ func (s *Service) hydrateProviderMedia(userID string, media *providerMedia, poli
 func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string, media *providerMedia, policy providerMediaHydrationPolicy) error {
 	if !strings.HasPrefix(media.StorageKey, "resource:") {
 		value := strings.TrimSpace(media.URL)
+		dataURLValue := strings.TrimSpace(media.DataURL)
+		if dataURLValue != "" && !hasDataURLPrefix(dataURLValue) {
+			return BadAuthRequest("参考素材 dataUrl 仅支持 data: 内嵌数据")
+		}
 		if policy.explicitTransport == "url" {
-			if value == "" || strings.HasPrefix(value, "data:") {
+			if value == "" || hasDataURLPrefix(value) {
 				return errors.New("URL 模式需要已上传素材或公网地址，请先把素材上传到画布")
 			}
-			if !strings.HasPrefix(value, "asset://") {
+			if !strings.HasPrefix(strings.ToLower(value), "asset://") {
 				if _, err := ValidateUserMediaURL(value); err != nil {
 					return err
 				}
@@ -123,7 +127,7 @@ func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string
 			media.DataURL = ""
 			return nil
 		}
-		if value != "" && !strings.HasPrefix(value, "asset://") && !strings.HasPrefix(value, "data:") {
+		if value != "" && !strings.HasPrefix(strings.ToLower(value), "asset://") && !hasDataURLPrefix(value) {
 			normalized, err := validateUserInputMediaURLSyntax(value)
 			if err != nil {
 				return err
@@ -131,13 +135,13 @@ func (s *Service) hydrateProviderMediaContext(ctx context.Context, userID string
 			media.URL = normalized
 		}
 		if policy.forceBase64 {
-			if !strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {
+			if !hasDataURLPrefix(dataURLValue) {
 				return errors.New("Base64 模式需要已上传素材或内嵌数据，请先把外部链接素材上传到画布")
 			}
 			media.URL = ""
 			return nil
 		}
-		if policy.requireURL && strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {
+		if policy.requireURL && hasDataURLPrefix(dataURLValue) {
 			return errors.New("当前 JSON 视频协议的参考素材不能使用内嵌数据，请先上传到对象存储或提供公网素材地址")
 		}
 		return nil

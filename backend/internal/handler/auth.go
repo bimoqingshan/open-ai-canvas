@@ -673,7 +673,10 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	var releaseRespBody func()
 	var readErr error
 	if streamed {
-		responseBody, readErr = streamSystemProxyResponseWithService(c, svc, resp, responseLimit, capability == "image")
+		responseBody, releaseRespBody, readErr = streamSystemProxyResponseWithBudget(c, svc, resp, responseLimit, capability == "image", globalRelayMemoryBudget)
+		if releaseRespBody != nil {
+			defer releaseRespBody()
+		}
 	} else if binaryStreamed {
 		readErr = streamSystemProxyBinaryWithService(c, svc, resp, responseLimit)
 		streamed = true
@@ -732,19 +735,32 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	c.Data(resp.StatusCode, resp.Header.Get("Content-Type"), responseBody)
 }
 
+const maxStreamUsageProbeBytes int64 = 64 << 10
+
 // resendIfStreamUsageRejected 处理严格 schema 上游（如 Mistral）拒收宿主补上的 stream_options：
 // 400/422 且错误里点名该字段时，按浏览器原始请求体重发一次。被拒的请求没有进入生成，不会重复计费；
-// 其他响应原样交回，错误体已读出的部分会放回 Body，后续读取和日志不受影响。
+// 其他响应只预读小窗口用于判断，随后以 MultiReader 拼回原 Body，避免整包二次缓冲。
 func resendIfStreamUsageRejected(resp *http.Response, limit int64, resend func() (*http.Response, error)) (*http.Response, error) {
 	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
 		return resp, nil
 	}
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	_ = resp.Body.Close()
+	probeLimit := maxStreamUsageProbeBytes
+	if limit > 0 && limit+1 < probeLimit {
+		probeLimit = limit + 1
+	}
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, probeLimit))
 	if readErr == nil && service.StreamUsageOptionRejectedResponse(resp.StatusCode, data) {
+		_ = resp.Body.Close()
 		return resend()
 	}
-	resp.Body = io.NopCloser(bytes.NewReader(data))
+	origBody := resp.Body
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(data), origBody),
+		Closer: origBody,
+	}
 	return resp, nil
 }
 

@@ -368,7 +368,7 @@ func manifestRequestValues(request GenerationRequest) map[string]any {
 			AnthropicWireForBaseURL(request.BaseURL)
 	}
 	for _, img := range request.Images {
-		val := defaultValue(img.URL, img.DataURL)
+		val := mediaValue(img)
 		if val == "" {
 			continue
 		}
@@ -385,13 +385,13 @@ func manifestRequestValues(request GenerationRequest) map[string]any {
 		}
 	}
 	for _, vid := range request.Videos {
-		val := defaultValue(vid.URL, vid.DataURL)
+		val := mediaValue(vid)
 		if val != "" {
 			userContent = append(userContent, map[string]any{"type": "video_url", "video_url": map[string]any{"url": val}})
 		}
 	}
 	for _, aud := range request.Audios {
-		val := defaultValue(aud.URL, aud.DataURL)
+		val := mediaValue(aud)
 		if val != "" {
 			userContent = append(userContent, map[string]any{"type": "audio_url", "audio_url": map[string]any{"url": val}})
 		}

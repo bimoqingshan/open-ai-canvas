@@ -2,6 +2,7 @@ import { App, Button, Input, Skeleton } from "antd";
 import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker } from "react-router";
+import { createClientUUID } from "@/lib/client-id";
 
 import { AdminPageFrame } from "@/pages/admin/components/admin-shell";
 import { AdminStatusBadge } from "@/pages/admin/components/admin-ui";
@@ -14,7 +15,7 @@ const MAX_COURSES = 100;
 const MAX_SECTIONS = 40;
 
 function newId(prefix: string) {
-    return `${prefix}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    return `${prefix}-${createClientUUID().replaceAll("-", "").slice(0, 12)}`;
 }
 
 function createSection(): AcademySection {

@@ -271,3 +271,33 @@ func defaultCustomRelayTestPolicy() service.RuntimeRequestPolicy {
 		CustomRelayRequestMB: 32, CustomRelayResponseMB: 32, CustomRelayTimeoutMinutes: 10,
 	}
 }
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestCopyCustomRelayStreamAbortsOnUpstreamErrorOrTruncation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Run("upstream error", func(t *testing.T) {
+		response := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(response)
+		defer func() {
+			if r := recover(); r != http.ErrAbortHandler {
+				t.Fatalf("expected http.ErrAbortHandler panic, got %v", r)
+			}
+		}()
+		copyCustomRelayStream(context, io.MultiReader(strings.NewReader("ok"), failingReader{}), "secret", 1024)
+	})
+	t.Run("truncated past limit", func(t *testing.T) {
+		response := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(response)
+		defer func() {
+			if r := recover(); r != http.ErrAbortHandler {
+				t.Fatalf("expected http.ErrAbortHandler panic, got %v", r)
+			}
+		}()
+		copyCustomRelayStream(context, strings.NewReader("12345"), "secret", 4)
+	})
+}

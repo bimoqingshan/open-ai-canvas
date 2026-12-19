@@ -536,6 +536,8 @@ export async function createAgentServer(options = {}) {
           }
           if (canWriteMore && !signal.aborted) {
             child.stdout.resume();
+          } else if (!canWriteMore) {
+            child.stdout.pause();
           }
         };
         if (!input.stream) {
@@ -544,7 +546,9 @@ export async function createAgentServer(options = {}) {
         const writeNDJSONLine = line => {
           if (!responseHeadersSent) {
             const lineBytes = Buffer.byteLength(line, "utf8");
-            if (pendingStdoutLines.length >= maxPendingStdoutLines || pendingStdoutBytes + lineBytes > maxPendingStdoutBytes) {
+            if (pendingStdoutBytes + lineBytes > maxPendingStdoutBytes * 2) {
+              childError ||= new Error("Agent runtime pre-header stdout exceeded limit");
+              stop();
               return false;
             }
             pendingStdoutLines.push(line);

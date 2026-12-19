@@ -24,7 +24,7 @@ func manifestTextValues(messages []any, request GenerationRequest) ([]any, map[s
 		}{{"image", request.Images}, {"video", request.Videos}, {"audio", request.Audios}}
 		for _, group := range groups {
 			for _, media := range group.media {
-				value := defaultValue(media.URL, media.DataURL)
+				value := mediaValue(media)
 				hasLegacyCurrent = hasLegacyCurrent || value != ""
 				content = append(content, map[string]any{"type": group.kind + "_url", group.kind + "_url": map[string]any{"url": value}})
 			}
@@ -36,7 +36,7 @@ func manifestTextValues(messages []any, request GenerationRequest) ([]any, map[s
 					content = append(content, map[string]any{"type": "unknown"})
 					continue
 				}
-				content = append(content, map[string]any{"type": kind + "_url", kind + "_url": map[string]any{"url": defaultValue(media.URL, media.DataURL)}})
+				content = append(content, map[string]any{"type": kind + "_url", kind + "_url": map[string]any{"url": mediaValue(media)}})
 			}
 		}
 		if hasLegacyCurrent {
@@ -48,7 +48,7 @@ func manifestTextValues(messages []any, request GenerationRequest) ([]any, map[s
 	for _, group := range [][]MediaReference{request.Images, request.Videos, request.Audios, request.Inputs} {
 		for _, media := range group {
 			if media.MIMEType != "" {
-				mediaTypes[defaultValue(media.URL, media.DataURL)] = media.MIMEType
+				mediaTypes[mediaValue(media)] = media.MIMEType
 			}
 		}
 	}

@@ -196,6 +196,14 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 			globalProtected[resourceID] = struct{}{}
 		}
 	}
+	if arkRetained, err := s.repo.ArkPortraitProtectedResourceIDs(candidateIDs); err != nil {
+		log.Printf("detached resource cleanup skipped: ark portrait lookup failed: %v", err)
+		return
+	} else {
+		for resourceID := range arkRetained {
+			globalProtected[resourceID] = struct{}{}
+		}
+	}
 	allUsersSucceeded := true
 	for userID, resources := range byUser {
 		if ctx.Err() != nil {
@@ -268,6 +276,13 @@ func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candi
 			return nil, err
 		}
 		for resourceID := range discoverRetained {
+			referenced[resourceID] = struct{}{}
+		}
+		arkRetained, err := s.repo.ArkPortraitProtectedResourceIDs(resourceIDs)
+		if err != nil {
+			return nil, err
+		}
+		for resourceID := range arkRetained {
 			referenced[resourceID] = struct{}{}
 		}
 	}
@@ -442,7 +457,7 @@ func (s *Service) drainResourceDeletionJobsContext(ctx context.Context, limit in
 					Endpoint: job.Endpoint, Bucket: job.Bucket, StorageSettingID: job.StorageSettingID,
 					ObjectKey: job.ObjectKey,
 				}
-				if err := s.deleteStoredResourceObject(job.UserID, resource); err != nil {
+				if err := s.deleteStoredResourceObjectContext(drainCtx, job.UserID, resource); err != nil {
 					delay := resourceDeletionRetryDelay(job.Attempts)
 					if retryErr := s.repo.RetryResourceDeletionJob(job.ID, owner, err.Error(), time.Now().Add(delay)); retryErr != nil {
 						log.Printf("resource deletion worker retry update failed for %s: %v", job.ID, retryErr)

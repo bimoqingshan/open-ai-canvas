@@ -31,10 +31,12 @@ func communityWorkLikeState(db *gorm.DB, id, userID string) (CommunityWorkLikeSt
 func (r *Repository) SetCommunityWorkLike(id, userID string, liked bool) (CommunityWorkLikeState, error) {
 	var state CommunityWorkLikeState
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		// PostgreSQL serializes these writes with work reviews. SQLite acquires its write lock at the mutation.
+		// PostgreSQL takes a SHARE lock on the work so concurrent likes do not serialize
+		// against each other while still blocking concurrent work moderation/deletion.
+		// SQLite acquires its write lock at the mutation.
 		if r.Dialect() == "postgres" {
 			var work model.CommunityWork
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&work, "id = ? AND status = ?", id, model.CommunityWorkApproved).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Take(&work, "id = ? AND status = ?", id, model.CommunityWorkApproved).Error; err != nil {
 				return err
 			}
 		}

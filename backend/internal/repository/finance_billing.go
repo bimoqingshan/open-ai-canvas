@@ -158,10 +158,17 @@ func (r *Repository) BillingOrdersByTaskIDs(userID string, taskIDs []string) (ma
 		seen[id] = struct{}{}
 		unique = append(unique, id)
 	}
+	teamID, isTeam := model.TeamIDFromContentKey(userID)
 	for start := 0; start < len(unique); start += billingOrderIDChunkSize {
 		end := min(start+billingOrderIDChunkSize, len(unique))
 		var orders []model.BillingOrder
-		if err := r.db.Where("user_id = ? AND task_id IN ?", userID, unique[start:end]).Find(&orders).Error; err != nil {
+		query := r.db.Where("task_id IN ?", unique[start:end])
+		if isTeam {
+			query = query.Where("team_id = ?", teamID)
+		} else {
+			query = query.Where("user_id = ?", userID)
+		}
+		if err := query.Order("created_at ASC, id ASC").Find(&orders).Error; err != nil {
 			return nil, err
 		}
 		for _, order := range orders {

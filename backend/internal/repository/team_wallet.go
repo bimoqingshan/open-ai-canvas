@@ -93,7 +93,8 @@ func (r *Repository) TeamWallet(member *model.TeamMembership, owner bool) (*Team
 }
 
 func (r *Repository) TeamCreditLedger(teamID, membershipID string, limit, offset int) ([]model.CreditLedgerEntry, int64, error) {
-	query := r.db.Model(&model.CreditLedgerEntry{}).Where("team_id = ?", teamID)
+	query := r.db.Model(&model.CreditLedgerEntry{}).
+		Where("team_id = ? AND account_id NOT LIKE ?", teamID, "personal:%")
 	if membershipID != "" {
 		query = query.Where("membership_id = ?", membershipID)
 	}

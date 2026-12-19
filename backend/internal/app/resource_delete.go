@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -148,6 +149,15 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		for _, resourceID := range ownedIDs {
 			if _, exists := linghuaRetained[resourceID]; exists {
 				return BadAuthRequest("素材正在被社区作品或活动海报引用，暂不能删除")
+			}
+		}
+		arkRetained, arkErr := s.repo.ArkPortraitProtectedResourceIDs(ownedIDs)
+		if arkErr != nil {
+			return arkErr
+		}
+		for _, resourceID := range ownedIDs {
+			if _, exists := arkRetained[resourceID]; exists {
+				return BadAuthRequest("素材正在被方舟人像库引用，暂不能删除")
 			}
 		}
 		var snapshot repository.ResourceReferenceSnapshot
@@ -331,7 +341,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	}
 	if len(deletionJobs) > 0 {
 		// 纳入停机等待；排空期间拒绝新 worker 时，已提交的 outbox 留待下次启动处理。
-		s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(deletionJobs)) })
+		s.runWorkerTaskContext(func(ctx context.Context) { s.drainResourceDeletionJobsContext(ctx, len(deletionJobs)) })
 	}
 	return nil
 }
@@ -443,6 +453,13 @@ func resourceStorageIdentity(resource *model.Resource) string {
 }
 
 func (s *Service) deleteStoredResourceObject(userID string, resource *model.Resource) error {
+	return s.deleteStoredResourceObjectContext(context.Background(), userID, resource)
+}
+
+func (s *Service) deleteStoredResourceObjectContext(ctx context.Context, userID string, resource *model.Resource) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if resource == nil {
 		return errors.New("资源记录为空")
 	}
@@ -459,7 +476,7 @@ func (s *Service) deleteStoredResourceObject(userID string, resource *model.Reso
 		return errors.New("资源仍被画布历史版本引用")
 	}
 	return s.repo.WithResourceObjectDeletion(resource, func(original *model.Resource) error {
-		if err := s.deleteStoredResourceFiles(userID, original); err != nil {
+		if err := s.deleteStoredResourceFilesContext(ctx, userID, original); err != nil {
 			return err
 		}
 		if original.ObjectID != "" {
@@ -471,9 +488,12 @@ func (s *Service) deleteStoredResourceObject(userID string, resource *model.Reso
 				if key == "" || key == original.ObjectKey {
 					continue
 				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				variant := *original
 				variant.ObjectKey = key
-				if err := s.deleteStoredResourceFiles(userID, &variant); err != nil {
+				if err := s.deleteStoredResourceFilesContext(ctx, userID, &variant); err != nil {
 					return err
 				}
 			}
@@ -498,6 +518,16 @@ func (s *Service) deleteStoredResourceObject(userID string, resource *model.Reso
 }
 
 func (s *Service) deleteStoredResourceFiles(userID string, resource *model.Resource) error {
+	return s.deleteStoredResourceFilesContext(context.Background(), userID, resource)
+}
+
+func (s *Service) deleteStoredResourceFilesContext(ctx context.Context, userID string, resource *model.Resource) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if resource == nil {
 		return errors.New("资源记录为空")
 	}
@@ -522,31 +552,31 @@ func (s *Service) deleteStoredResourceFiles(userID string, resource *model.Resou
 		if err != nil {
 			return fmt.Errorf("无法读取阿里云 OSS 配置：%w", err)
 		}
-		return deleteAliyunOSSObject(setting, resource.ObjectKey)
+		return deleteAliyunOSSObjectContext(ctx, setting, resource.ObjectKey)
 	case tencentCOSProvider:
 		setting, err := s.ossSettingForResource(userID, resource)
 		if err != nil {
 			return fmt.Errorf("无法读取腾讯云 COS 配置：%w", err)
 		}
-		return deleteTencentCOSObject(setting, resource.ObjectKey)
+		return deleteTencentCOSObjectContext(ctx, setting, resource.ObjectKey)
 	case qiniuKodoProvider:
 		setting, err := s.ossSettingForResource(userID, resource)
 		if err != nil {
 			return fmt.Errorf("无法读取七牛云 Kodo 配置：%w", err)
 		}
-		return deleteQiniuObject(setting, resource.ObjectKey)
+		return deleteQiniuObjectContext(ctx, setting, resource.ObjectKey)
 	case volcengineTOSProvider:
 		setting, err := s.ossSettingForResource(userID, resource)
 		if err != nil {
 			return fmt.Errorf("无法读取火山引擎 TOS 配置：%w", err)
 		}
-		return deleteS3Object(setting, resource.ObjectKey)
+		return deleteS3ObjectContext(ctx, setting, resource.ObjectKey)
 	case s3Provider:
 		setting, err := s.ossSettingForResource(userID, resource)
 		if err != nil {
 			return fmt.Errorf("无法读取 S3 配置：%w", err)
 		}
-		return deleteS3Object(setting, resource.ObjectKey)
+		return deleteS3ObjectContext(ctx, setting, resource.ObjectKey)
 	default:
 		return fmt.Errorf("资源 %s 使用了不支持的存储类型 %q", resource.ID, resource.Provider)
 	}

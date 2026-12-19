@@ -120,13 +120,16 @@ export default function AdminPaymentsPage() {
     const [usdCnyRate, setUsdCnyRate] = useState("");
     const [rateDraft, setRateDraft] = useState("");
     const [currencySaving, setCurrencySaving] = useState(false);
+    const currencySavingRef = useRef(false);
 
     const [providerDrawer, setProviderDrawer] = useState<AdminPaymentProvider>();
     const [providerSaving, setProviderSaving] = useState(false);
+    const providerSavingRef = useRef(false);
     const [providerForm] = Form.useForm<ProviderFormValues>();
 
     const [productDrawer, setProductDrawer] = useState<TopupProduct | null | undefined>();
     const [productSaving, setProductSaving] = useState(false);
+    const productSavingRef = useRef(false);
     const [productForm] = Form.useForm<ProductFormValues>();
     const selectedProductStrategy = Form.useWatch("saleStrategy", productForm) || "unlimited";
     const selectedProductKind = Form.useWatch("kind", productForm) || "credits";
@@ -294,8 +297,14 @@ export default function AdminPaymentsPage() {
     };
 
     const saveProvider = async () => {
-        if (!providerDrawer) return;
-        const values = await providerForm.validateFields();
+        if (!providerDrawer || providerSavingRef.current) return;
+        let values: ProviderFormValues;
+        try {
+            values = await providerForm.validateFields();
+        } catch {
+            return;
+        }
+        providerSavingRef.current = true;
         setProviderSaving(true);
         try {
             await updateAdminPaymentProvider(providerDrawer.id, {
@@ -309,6 +318,7 @@ export default function AdminPaymentsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存支付渠道失败");
         } finally {
+            providerSavingRef.current = false;
             setProviderSaving(false);
         }
     };
@@ -342,8 +352,13 @@ export default function AdminPaymentsPage() {
     };
 
     const saveProduct = async () => {
-        if (productDrawer === undefined) return;
-        const values = await productForm.validateFields();
+        if (productDrawer === undefined || productSavingRef.current) return;
+        let values: ProductFormValues;
+        try {
+            values = await productForm.validateFields();
+        } catch {
+            return;
+        }
         const storage = values.kind === "storage";
         const input = {
             name: values.name.trim(),
@@ -363,6 +378,7 @@ export default function AdminPaymentsPage() {
             saleStartAt: values.saleStartAt?.toISOString(),
             saleEndAt: values.saleEndAt?.toISOString(),
         };
+        productSavingRef.current = true;
         setProductSaving(true);
         try {
             if (productDrawer) await updateAdminTopupProduct(productDrawer.id, input);
@@ -373,13 +389,16 @@ export default function AdminPaymentsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存充值商品失败");
         } finally {
+            productSavingRef.current = false;
             setProductSaving(false);
         }
     };
 
     // 充值设置整体保存：默认货币与汇率一起提交，避免只改一项时清空另一项。
     const savePaymentSettings = async (next: { defaultCurrency: PaymentCurrency; usdCnyRate: string }, successText: string) => {
+        if (currencySavingRef.current) return;
         const previous = { defaultCurrency, usdCnyRate };
+        currencySavingRef.current = true;
         setDefaultCurrency(next.defaultCurrency);
         setCurrencySaving(true);
         try {
@@ -393,6 +412,7 @@ export default function AdminPaymentsPage() {
             setRateDraft(previous.usdCnyRate);
             message.error(error instanceof Error ? error.message : "保存充值设置失败");
         } finally {
+            currencySavingRef.current = false;
             setCurrencySaving(false);
         }
     };
@@ -400,6 +420,7 @@ export default function AdminPaymentsPage() {
     const saveDefaultCurrency = (currency: PaymentCurrency) => savePaymentSettings({ defaultCurrency: currency, usdCnyRate }, `默认充值货币已切换为 ${currency}`);
 
     const saveUsdCnyRate = () => {
+        if (currencySavingRef.current) return;
         const rate = rateDraft.trim();
         if (rate === usdCnyRate) return;
         void savePaymentSettings({ defaultCurrency, usdCnyRate: rate }, rate ? `汇率已更新为 1 USD = ${rate} CNY` : "已清除汇率，跨币种渠道将不可下单");

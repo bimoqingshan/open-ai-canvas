@@ -113,10 +113,10 @@ export default function AccessSettingsPanel() {
     }, [load]);
 
     useEffect(() => {
-        if (loading || !linuxdo || !registration) return;
+        if (loading || !linuxdo) return;
         form.setFieldsValue(toLinuxDOFormValues(linuxdo));
         setDraftLinuxDOEnabled(linuxdo.enabled);
-    }, [form, linuxdo, loading, registration]);
+    }, [form, linuxdo, loading]);
 
     const savingAny = savingLinuxDO || savingRegistration || savingLoginMode || savingAgreement || Boolean(savingEmailPolicy) || wechatSaving || captchaSaving;
     const unsaved = (dirty && !savingLinuxDO) || (agreementDirty && !savingAgreement) || wechatDirty || wechatSaving || captchaDirty || captchaSaving;

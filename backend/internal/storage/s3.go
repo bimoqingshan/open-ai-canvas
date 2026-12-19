@@ -340,12 +340,19 @@ func signedS3ObjectURL(setting Settings, objectKey string, signing objectURLSign
 }
 
 func DeleteS3Object(setting Settings, objectKey string) error {
+	return DeleteS3ObjectContext(context.Background(), setting, objectKey)
+}
+
+func DeleteS3ObjectContext(ctx context.Context, setting Settings, objectKey string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	setting = NormalizeSettings(setting)
 	client, err := NewS3Client(setting, transferTimeout(setting))
 	if err != nil {
 		return err
 	}
-	_, err = client.DeleteObjectWithContext(context.Background(), &awss3.DeleteObjectInput{Bucket: aws.String(setting.Bucket), Key: aws.String(strings.TrimLeft(objectKey, "/"))})
+	_, err = client.DeleteObjectWithContext(ctx, &awss3.DeleteObjectInput{Bucket: aws.String(setting.Bucket), Key: aws.String(strings.TrimLeft(objectKey, "/"))})
 	if requestFailure, ok := err.(awserr.RequestFailure); ok && requestFailure.StatusCode() == http.StatusNotFound {
 		return nil
 	}

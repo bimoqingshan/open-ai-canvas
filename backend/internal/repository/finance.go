@@ -103,8 +103,9 @@ func (r *Repository) CreditLedger(userID string, entryType string, limit int, of
 	if account.ID == "" {
 		account.ID = model.PersonalCreditAccountID(userID)
 	}
+	personalID := model.PersonalCreditAccountID(userID)
 	query := r.db.Model(&model.CreditLedgerEntry{}).
-		Where("user_id = ? AND COALESCE(team_id, '') = '' AND COALESCE(membership_id, '') = '' AND (account_id = ? OR account_id = ? OR account_id = '') AND type <> ?", userID, account.ID, model.PersonalCreditAccountID(userID), model.CreditLedgerReserve)
+		Where("user_id = ? AND (COALESCE(team_id, '') = '' OR (type = ? AND (account_id = ? OR account_id = ?))) AND COALESCE(membership_id, '') = '' AND (account_id = ? OR account_id = ? OR account_id = '') AND type <> ?", userID, model.CreditLedgerTeamTransfer, account.ID, personalID, account.ID, personalID, model.CreditLedgerReserve)
 	switch entryType {
 	case "income":
 		query = query.Where("(type IN ? OR (type = ? AND amount_microcredits > 0))", []model.CreditLedgerType{

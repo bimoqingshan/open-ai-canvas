@@ -288,4 +288,17 @@ func TestValidateArkPortraitReferencesBlocksCrossUserPrivateAssetBinding(t *test
 	if err := svc.validateArkPortraitReferences("other-user", input); err == nil {
 		t.Fatal("other user must be forbidden from referencing another user's private Ark asset")
 	}
+	if err := svc.validateArkPortraitReferences("other-user", &canvasGenerationInput{
+		ReferenceImages: []providerMedia{{DataURL: "ASSET://ark-private-123"}},
+	}); err == nil {
+		t.Fatal("other user must be forbidden from referencing private Ark asset via dataUrl")
+	}
+	if err := svc.validateArkPortraitReferences("other-user", &canvasGenerationInput{
+		Mask: &providerMedia{DataURL: "asset://ark-private-123"},
+	}); err == nil {
+		t.Fatal("other user must be forbidden from referencing private Ark asset via mask.dataUrl")
+	}
+	if err := svc.hydrateProviderMediaContext(context.Background(), "other-user", &providerMedia{DataURL: "asset://ark-private-123"}, providerMediaHydrationPolicy{}); err == nil {
+		t.Fatal("hydrateProviderMediaContext must reject non-data: dataUrl")
+	}
 }

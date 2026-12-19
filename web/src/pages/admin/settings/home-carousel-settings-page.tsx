@@ -2,6 +2,7 @@ import { App, Button, Input, InputNumber, Select, Skeleton } from "antd";
 import { ArrowDown, ArrowUp, ExternalLink, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker } from "react-router";
+import { createClientUUID } from "@/lib/client-id";
 import type { JSONContent } from "@tiptap/core";
 
 import { HomeCarouselRichText } from "@/components/home/home-carousel-rich-text";
@@ -104,7 +105,7 @@ export default function HomeCarouselSettingsPage() {
 
     const addSlide = () => {
         if (draft.slides.length >= MAX_SLIDES) return;
-        const id = crypto.randomUUID().replaceAll("-", "");
+        const id = createClientUUID().replaceAll("-", "");
         const slide: HomeCarouselSlide = {
             id,
             enabled: true,

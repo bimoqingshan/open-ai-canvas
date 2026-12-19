@@ -257,11 +257,6 @@ export function useCanvasSelectionController({
                 draggedRenderNodeIdSet,
                 initialSelectedNodes,
             };
-            historyPausedRef.current = true;
-            nodeDraggingRef.current = true;
-            setIsNodeDragging(true);
-            setDragPreview({ x: 0, y: 0, nodeIds: draggedRenderNodeIdSet });
-            applyCanvasNodeDragPreview(containerRef.current, { x: 0, y: 0, nodeIds: draggedRenderNodeIdSet }, selectionBoundsElementRef.current);
             pendingNodeDragRef.current = { x: 0, y: 0 };
             alignmentContextRef.current = null;
             lastFrameDropCheckRef.current = 0;
@@ -299,11 +294,13 @@ export function useCanvasSelectionController({
             const alignedOffset = alignmentContextRef.current ? calculateNodeAlignment(alignmentContextRef.current, rawOffset, 7 / currentViewport.k).offset : rawOffset;
             const { x: dx, y: dy } = snapCanvasNodeDragOffset(alignedOffset, initialPositions[0], gridSize, snapToGrid);
 
-            historyPausedRef.current = false;
-            nodeDraggingRef.current = false;
-            setIsNodeDragging(false);
-            setDragPreview(null);
-            applyCanvasNodeDragPreview(containerRef.current, null);
+            if (hasMoved) {
+                historyPausedRef.current = false;
+                nodeDraggingRef.current = false;
+                setIsNodeDragging(false);
+                setDragPreview(null);
+                applyCanvasNodeDragPreview(containerRef.current, null);
+            }
             if (!cancelled && hasMoved) {
                 const draggedNodeIds = new Set(dragRef.current.draggedNodeIds);
                 const positioned =
@@ -347,6 +344,12 @@ export function useCanvasSelectionController({
             if (dragPointerIdRef.current !== null && (!("pointerId" in event) || event.pointerId !== dragPointerIdRef.current)) return;
             if (!dragRef.current.hasMoved && (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3)) {
                 dragRef.current.hasMoved = true;
+                historyPausedRef.current = true;
+                nodeDraggingRef.current = true;
+                setIsNodeDragging(true);
+                const preview = { x: 0, y: 0, nodeIds: dragRef.current.draggedRenderNodeIdSet };
+                setDragPreview(preview);
+                applyCanvasNodeDragPreview(containerRef.current, preview, selectionBoundsElementRef.current);
                 alignmentContextRef.current = createNodeAlignmentContext(nodesRef.current, dragRef.current.initialSelectedNodes);
             }
             // 点击时指针常有 1~3px 抖动；未越过拖动阈值前不预览位移，否则对齐吸附会把节点
@@ -372,7 +375,7 @@ export function useCanvasSelectionController({
                 applyCanvasNodeDragPreview(containerRef.current, { ...latest, nodeIds: dragRef.current.draggedRenderNodeIdSet, guides: aligned.guides }, selectionBoundsElementRef.current);
             });
         },
-        [containerRef, gridSize, screenToCanvas, snapToGrid, viewportRef],
+        [containerRef, gridSize, historyPausedRef, screenToCanvas, snapToGrid, viewportRef],
     );
 
     const updateSelectionPreview = useCallback(

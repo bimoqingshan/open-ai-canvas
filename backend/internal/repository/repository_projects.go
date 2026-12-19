@@ -773,6 +773,22 @@ func (r *Repository) AssetVersionForProject(projectID string, versionID string) 
 	return &version, nil
 }
 
+func (r *Repository) AssetVersionsForProject(projectID string, versionIDs []string) ([]model.AssetVersion, error) {
+	if len(versionIDs) == 0 {
+		return nil, nil
+	}
+	var versions []model.AssetVersion
+	err := r.db.Table("asset_versions").
+		Select("asset_versions.*").
+		Joins("JOIN project_asset_links ON project_asset_links.asset_id = asset_versions.asset_id").
+		Where("project_asset_links.project_id = ? AND asset_versions.id IN ?", projectID, versionIDs).
+		Find(&versions).Error
+	if err != nil {
+		return nil, err
+	}
+	return versions, nil
+}
+
 func (r *Repository) CreateAssetVersion(version *model.AssetVersion) error {
 	return r.db.Create(version).Error
 }

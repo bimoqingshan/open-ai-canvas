@@ -632,6 +632,15 @@ func (r *Repository) DramaCast(projectID string, id string) (*model.DramaCast, e
 	return &cast, nil
 }
 
+func (r *Repository) DramaCastsByIDs(projectID string, ids []string) ([]model.DramaCast, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var casts []model.DramaCast
+	err := r.db.Where("project_id = ? AND id IN ?", projectID, ids).Find(&casts).Error
+	return casts, err
+}
+
 func (r *Repository) CreateDramaCasts(casts []model.DramaCast) error {
 	if len(casts) == 0 {
 		return nil
@@ -658,6 +667,15 @@ func (r *Repository) DramaEpisode(projectID string, id string) (*model.DramaEpis
 		return nil, err
 	}
 	return &episode, nil
+}
+
+func (r *Repository) DramaEpisodesByIDs(projectID string, ids []string) ([]model.DramaEpisode, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var episodes []model.DramaEpisode
+	err := r.db.Omit("subtitle_srt").Where("project_id = ? AND id IN ?", projectID, ids).Find(&episodes).Error
+	return episodes, err
 }
 
 type DramaVideoWaitState struct {
@@ -748,6 +766,15 @@ func (r *Repository) AppendDramaEpisodes(production *model.DramaProduction, epis
 func (r *Repository) DramaShots(episodeID string) ([]model.DramaShot, error) {
 	var shots []model.DramaShot
 	err := r.db.Where("episode_id = ?", episodeID).Order("position asc").Find(&shots).Error
+	return shots, err
+}
+
+func (r *Repository) DramaShotsByEpisodeIDs(episodeIDs []string) ([]model.DramaShot, error) {
+	if len(episodeIDs) == 0 {
+		return nil, nil
+	}
+	var shots []model.DramaShot
+	err := r.db.Where("episode_id IN ?", episodeIDs).Order("position asc").Find(&shots).Error
 	return shots, err
 }
 
@@ -1097,6 +1124,19 @@ func (r *Repository) UpdateDramaEpisodeUser(id string, fields map[string]any) er
 	return r.db.Model(&model.DramaEpisode{}).Where("id = ?", id).Updates(fields).Error
 }
 
+func (r *Repository) MarkDramaEpisodesMediaReleased(projectID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.Model(&model.DramaEpisode{}).
+		Where("project_id = ? AND id IN ? AND media_released = ?", projectID, ids, false).
+		Updates(map[string]any{
+			"media_released": true,
+			"revision":       gorm.Expr("revision + 1"),
+			"updated_at":     time.Now(),
+		}).Error
+}
+
 func (r *Repository) ClearDramaEpisodeErrors(projectID string, keepEpisodes []string) error {
 	episodes := r.db.Model(&model.DramaEpisode{}).Where("project_id = ? AND error <> ''", projectID)
 	if len(keepEpisodes) > 0 {
@@ -1111,6 +1151,18 @@ func (r *Repository) UpdateDramaCastIf(id string, allowed []string, fields map[s
 	fields["updated_at"] = time.Now()
 	result := r.db.Model(&model.DramaCast{}).Where("id = ? AND image_status IN ?", id, allowed).Updates(fields)
 	return result.RowsAffected == 1, result.Error
+}
+
+func (r *Repository) QueueDramaCastsIf(projectID string, ids []string, allowed []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.Model(&model.DramaCast{}).
+		Where("project_id = ? AND id IN ? AND image_status IN ?", projectID, ids, allowed).
+		Updates(map[string]any{
+			"image_status": model.DramaMediaQueued,
+			"updated_at":   time.Now(),
+		}).Error
 }
 
 // ApplyDramaScript 写入一集的新镜头；revision 不为 nil 时要求集版本未变。

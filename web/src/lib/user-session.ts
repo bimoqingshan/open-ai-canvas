@@ -28,6 +28,7 @@ import { clearAllUploadPreviews } from "@/services/canvas-upload-preview";
 import { clearCanvasColorGradeCache } from "@/lib/canvas/canvas-color-grade";
 import { clearCanvasImageLoaderCaches } from "@/services/canvas-image-loader";
 import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-probe";
+import { clearVideoAudioProbeCache } from "@/lib/video-poster";
 import { clearCanvasVideoHydrationCache } from "@/services/canvas-video-preview";
 import { clearProjectAssetSyncRuntimeCaches } from "@/services/project-asset-sync";
 import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
@@ -83,6 +84,7 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             clearCanvasColorGradeCache();
             clearCanvasImageLoaderCaches();
             clearAudioSampleRateProbeCache();
+            clearVideoAudioProbeCache();
             clearCanvasVideoHydrationCache();
             clearProjectAssetSyncRuntimeCaches();
             setActiveUserScope(userId, expectedSession);

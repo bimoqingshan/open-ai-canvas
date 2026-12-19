@@ -1,5 +1,5 @@
 import { App, Button, Form, Input, InputNumber } from "antd";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { formatCredits } from "@/constant/credits";
 import type { AdminUser } from "@/services/api/auth";
@@ -23,6 +23,7 @@ export function UserCreditAdjustModal({ user, onClose, onAdjusted }: { user: Adm
     const [form] = Form.useForm<AdjustValues>();
     const [pending, setPending] = useState<AdjustValues | null>(null);
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
 
     useEffect(() => {
         if (!user) return;
@@ -32,13 +33,25 @@ export function UserCreditAdjustModal({ user, onClose, onAdjusted }: { user: Adm
 
     const review = async () => {
         if (!user) return;
-        const values = await form.validateFields();
+        let values: AdjustValues;
+        try {
+            values = await form.validateFields();
+        } catch {
+            return;
+        }
         const amount = Number(values.amount);
-        if (!amount) {
+        if (!Number.isFinite(amount) || amount === 0) {
             message.error("积分变化不能为 0");
             return;
         }
-        if (user.availableMicrocredits + toMicrocredits(amount) < 0) {
+        let deltaMicrocredits: number;
+        try {
+            deltaMicrocredits = toMicrocredits(amount);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "积分变化超出可处理范围");
+            return;
+        }
+        if (user.availableMicrocredits + deltaMicrocredits < 0) {
             message.error("扣减后可用积分不能低于 0");
             return;
         }
@@ -46,7 +59,8 @@ export function UserCreditAdjustModal({ user, onClose, onAdjusted }: { user: Adm
     };
 
     const apply = async () => {
-        if (!user || !pending) return;
+        if (!user || !pending || savingRef.current) return;
+        savingRef.current = true;
         setSaving(true);
         try {
             const result = await adjustAdminUserCredits(user.id, { amountMicrocredits: toMicrocredits(pending.amount), note: pending.note });
@@ -58,6 +72,7 @@ export function UserCreditAdjustModal({ user, onClose, onAdjusted }: { user: Adm
             // 结果不确定时不自动重试，保留核对内容让管理员先刷新列表确认。
             message.error(error instanceof Error ? error.message : "调整积分失败，请刷新列表核对余额后再操作");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };

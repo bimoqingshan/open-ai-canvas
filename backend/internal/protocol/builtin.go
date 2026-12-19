@@ -763,7 +763,17 @@ func compactMap(body map[string]any) map[string]any {
 	return result
 }
 
-func mediaValue(media MediaReference) string { return defaultValue(media.URL, media.DataURL) }
+func mediaDataURL(media MediaReference) string {
+	trimmed := strings.TrimSpace(media.DataURL)
+	if len(trimmed) >= len("data:") && strings.EqualFold(trimmed[:len("data:")], "data:") {
+		return trimmed
+	}
+	return ""
+}
+
+func mediaValue(media MediaReference) string {
+	return defaultValue(strings.TrimSpace(media.URL), mediaDataURL(media))
+}
 
 func mediaRole(media MediaReference, fallback string) string {
 	return defaultValue(strings.TrimSpace(media.Role), fallback)

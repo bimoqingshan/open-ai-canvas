@@ -235,6 +235,16 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
     const [taskDetail, setTaskDetail] = useState<GenerationTask | null>(null);
     const [taskDetailLogs, setTaskDetailLogs] = useState<TaskLog[]>([]);
     const [taskDetailLoading, setTaskDetailLoading] = useState(false);
+    const taskDetailSeqRef = useRef(0);
+    const taskDetailAbortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        return () => {
+            taskDetailSeqRef.current += 1;
+            taskDetailAbortRef.current?.abort();
+            taskDetailAbortRef.current = null;
+        };
+    }, []);
 
     const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController()) => {
         const previous = generationRequestsRef.current.get(targetNodeId);
@@ -252,6 +262,10 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
         async (node: CanvasNodeData) => {
             const taskId = node.metadata?.taskId;
             if (!taskId) return;
+            taskDetailAbortRef.current?.abort();
+            const controller = new AbortController();
+            taskDetailAbortRef.current = controller;
+            const requestSeq = ++taskDetailSeqRef.current;
             setTaskDetailLoading(true);
             setTaskDetailLogs([]);
             setTaskDetail({
@@ -266,13 +280,18 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                 updatedAt: node.metadata?.taskUpdatedAt || new Date().toISOString(),
             });
             try {
-                const [task, logs] = await Promise.all([queryGenerationTask(taskId), listTaskLogs(taskId)]);
+                const [task, logs] = await Promise.all([queryGenerationTask(taskId, { signal: controller.signal }), listTaskLogs(taskId, { signal: controller.signal })]);
+                if (controller.signal.aborted || requestSeq !== taskDetailSeqRef.current) return;
                 setTaskDetail(task);
                 setTaskDetailLogs(logs);
             } catch (error) {
+                if (controller.signal.aborted || requestSeq !== taskDetailSeqRef.current) return;
                 message.error(error instanceof Error ? error.message : translate("canvasPage.taskRecovery.detailFailed"));
             } finally {
-                setTaskDetailLoading(false);
+                if (requestSeq === taskDetailSeqRef.current) {
+                    if (taskDetailAbortRef.current === controller) taskDetailAbortRef.current = null;
+                    setTaskDetailLoading(false);
+                }
             }
         },
         [message],

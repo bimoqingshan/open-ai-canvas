@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { Button } from "antd";
+import { createClientUUID } from "@/lib/client-id";
 import { AudioLines, Captions, Copy, Diamond, Film, Magnet, Music2, PictureInPicture2, Plus, Redo2, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { CUT_FPS, clipOffsetAt, cutInsertionTime, cutTimecode, type cutLayout, type CutAudioLayer, type CutCue, type CutEdit, type CutMusic, type CutOverlay } from "@/lib/drama/episode-cut";
 import { formatClock } from "../drama-shared";
@@ -115,7 +116,7 @@ export function CutTimeline({
                 </button>
                 <Button size="small" type="text" icon={<Undo2 />} aria-label="撤销" title="撤销（Ctrl / ⌘ + Z）" aria-keyshortcuts="Control+z Meta+z" disabled={!canUndo || disabled} onClick={undo} />
                 <Button size="small" type="text" icon={<Redo2 />} aria-label="重做" title="重做（Ctrl / ⌘ + Shift + Z）" aria-keyshortcuts="Control+Shift+z Meta+Shift+z Control+y" disabled={!canRedo || disabled} onClick={redo} />
-                <Button size="small" type="text" icon={<Copy />} aria-label="复制片段" title="复制片段" disabled={!active || disabled} onClick={() => active && onChange({ type: "duplicate", id: active.clip.id, newId: crypto.randomUUID() })} />
+                <Button size="small" type="text" icon={<Copy />} aria-label="复制片段" title="复制片段" disabled={!active || disabled} onClick={() => active && onChange({ type: "duplicate", id: active.clip.id, newId: createClientUUID() })} />
                 <CutSplitTools active={active} position={position} disabled={disabled} onSeek={onSeek} onChange={onChange} />
                 <CutTitleCardTool
                     atMs={insertionTime}

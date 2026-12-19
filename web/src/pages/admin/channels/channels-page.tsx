@@ -83,6 +83,7 @@ export default function ChannelsPage() {
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [editingChannel, setEditingChannel] = useState<ModelChannel | null>(null);
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
     const [duplicatingChannelId, setDuplicatingChannelId] = useState<string | null>(null);
     const [wizardOpen, setWizardOpen] = useState(false);
     useEffect(() => {
@@ -243,7 +244,13 @@ export default function ChannelsPage() {
     };
 
     const save = async () => {
-        const values = await form.validateFields();
+        if (savingRef.current) return;
+        let values: ChannelFormValues;
+        try {
+            values = await form.validateFields();
+        } catch {
+            return;
+        }
         const headerError = validateChannelHeaders(values.headers);
         if (headerError) {
             message.error(headerError);
@@ -253,6 +260,7 @@ export default function ChannelsPage() {
             message.error("请填写 API Key 或 Access Key");
             return;
         }
+        savingRef.current = true;
         setSaving(true);
         try {
             const payload = adminChannelSavePayload(values);
@@ -268,6 +276,7 @@ export default function ChannelsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存系统渠道失败");
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };

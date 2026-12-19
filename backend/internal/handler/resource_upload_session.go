@@ -42,6 +42,9 @@ const (
 type chunkedUploadSession struct {
 	mu               sync.Mutex
 	closed           bool
+	completing       bool
+	aborted          bool
+	cancelComplete   context.CancelFunc
 	shared           bool
 	release          func() error
 	abortRemote      func() error
@@ -366,6 +369,10 @@ func removeExpiredChunkSessions() {
 	chunkUploadSessions.Lock()
 	for id, sess := range chunkUploadSessions.m {
 		if now.Sub(sess.CreatedAt) > chunkUploadTTL && sess.mu.TryLock() {
+			if sess.completing {
+				sess.mu.Unlock()
+				continue
+			}
 			sess.closed = true
 			delete(chunkUploadSessions.m, id)
 			sess.mu.Unlock()
@@ -423,7 +430,7 @@ func sweepExpiredSharedChunkDirs(svc *service.Service) {
 						return
 					}
 					defer sess.mu.Unlock()
-					if sess.closed {
+					if sess.closed || sess.completing {
 						return
 					}
 				}
@@ -459,6 +466,11 @@ func loadChunkSession(svc *service.Service, id string) *chunkedUploadSession {
 	chunkUploadSessions.Lock()
 	sess := chunkUploadSessions.m[id]
 	if sess != nil && time.Since(sess.CreatedAt) > chunkUploadTTL && sess.mu.TryLock() {
+		if sess.completing {
+			sess.mu.Unlock()
+			chunkUploadSessions.Unlock()
+			return sess
+		}
 		sess.closed = true
 		delete(chunkUploadSessions.m, id)
 		sess.mu.Unlock()
@@ -486,6 +498,21 @@ func loadChunkSession(svc *service.Service, id string) *chunkedUploadSession {
 
 func dropChunkSession(id string) {
 	dropChunkSessionWithAbort(id, false)
+}
+
+func finishDropChunkSession(session *chunkedUploadSession, id string) {
+	if session != nil {
+		session.mu.Lock()
+		session.closed = true
+		session.mu.Unlock()
+	}
+	chunkUploadSessions.Lock()
+	sess := chunkUploadSessions.m[id]
+	if sess != nil {
+		delete(chunkUploadSessions.m, id)
+	}
+	chunkUploadSessions.Unlock()
+	cleanupDetachedChunkSession(sess, false)
 }
 
 func dropChunkSessionWithAbort(id string, abortRemote bool) {
@@ -838,7 +865,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		session.mu.Lock()
-		if session.closed || time.Since(session.CreatedAt) >= chunkUploadTTL {
+		if session.closed || session.aborted || session.completing || time.Since(session.CreatedAt) >= chunkUploadTTL {
 			session.mu.Unlock()
 			_ = os.Remove(tmpPath)
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
@@ -924,11 +951,27 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		session.mu.Lock()
-		defer session.mu.Unlock()
-		if session.closed || time.Since(session.CreatedAt) >= chunkUploadTTL {
+		if session.closed || session.aborted || time.Since(session.CreatedAt) >= chunkUploadTTL {
+			session.mu.Unlock()
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 			return
 		}
+		if session.completing {
+			session.mu.Unlock()
+			failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
+			return
+		}
+		completeCtx, cancelComplete := context.WithCancel(c.Request.Context())
+		session.completing = true
+		session.cancelComplete = cancelComplete
+		session.mu.Unlock()
+		defer func() {
+			cancelComplete()
+			session.mu.Lock()
+			session.completing = false
+			session.cancelComplete = nil
+			session.mu.Unlock()
+		}()
 
 		if session.Mode == chunkUploadModeDirectS3 {
 			var completeReq struct {
@@ -941,7 +984,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				}
 			}
-			resource, svcErr := svc.CompleteDirectS3ResourceUpload(c.Request.Context(), ownerKey, session.ID, service.DirectS3CompleteInput{
+			resource, svcErr := svc.CompleteDirectS3ResourceUpload(completeCtx, ownerKey, session.ID, service.DirectS3CompleteInput{
 				FileName:          session.FileName,
 				Kind:              session.Kind,
 				MimeType:          session.MimeType,
@@ -961,7 +1004,9 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 				ExpectedPartCount: session.ChunkCount,
 				Parts:             completeReq.Parts,
 			})
+			session.mu.Lock()
 			detachChunkSession(id)
+			session.mu.Unlock()
 			if svcErr != nil {
 				failService(c, svcErr)
 				return
@@ -971,7 +1016,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 
 		if session.Mode != chunkUploadModeDirectS3 && svc != nil {
-			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(c.Request.Context(), id)
+			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(completeCtx, id)
 			if lockErr != nil {
 				failService(c, lockErr)
 				return
@@ -979,7 +1024,9 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			defer unlockDist()
 			if session.shared {
 				if _, statErr := os.Stat(filepath.Join(session.Dir, "session.json")); errors.Is(statErr, os.ErrNotExist) {
+					session.mu.Lock()
 					detachChunkSession(id)
+					session.mu.Unlock()
 					fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 					return
 				}
@@ -998,9 +1045,9 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		total := int64(0)
 		for i := 0; i < session.ChunkCount; i++ {
-			if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+			if ctxErr := completeCtx.Err(); ctxErr != nil {
 				_ = merged.Close()
-				dropChunkSession(id)
+				finishDropChunkSession(session, id)
 				failService(c, ctxErr)
 				return
 			}
@@ -1008,7 +1055,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			part, openErr := os.Open(chunkPath)
 			if openErr != nil {
 				_ = merged.Close()
-				dropChunkSession(id)
+				finishDropChunkSession(session, id)
 				failService(c, openErr)
 				return
 			}
@@ -1016,7 +1063,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			_ = part.Close()
 			if copyErr != nil {
 				_ = merged.Close()
-				dropChunkSession(id)
+				finishDropChunkSession(session, id)
 				failService(c, copyErr)
 				return
 			}
@@ -1024,25 +1071,26 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			total += n
 		}
 		if closeErr := merged.Close(); closeErr != nil {
-			dropChunkSession(id)
+			finishDropChunkSession(session, id)
 			failService(c, closeErr)
 			return
 		}
 		if total != session.Size {
-			dropChunkSession(id)
+			finishDropChunkSession(session, id)
 			fail(c, http.StatusBadRequest, fmt.Errorf("上传文件不完整，请重新导入"))
 			return
 		}
 		fh, err := os.Open(mergedPath)
 		if err != nil {
-			dropChunkSession(id)
+			finishDropChunkSession(session, id)
 			failService(c, err)
 			return
 		}
-		defer fh.Close()
-		resource, svcErr := svc.UploadReservedResourceFileWithPurposeContext(c.Request.Context(), ownerKey, session.ID, session.Purpose, session.FileName, session.Size, session.Kind, session.Width, session.Height, session.DurationMs, fh, session.IdempotencyKey)
+		resource, svcErr := svc.UploadReservedResourceFileWithPurposeContext(completeCtx, ownerKey, session.ID, session.Purpose, session.FileName, session.Size, session.Kind, session.Width, session.Height, session.DurationMs, fh, session.IdempotencyKey)
+		// 先关闭句柄再清理会话目录，避免 NFS/非 POSIX 卷上删除仍打开文件产生 EBUSY/.nfs* 残留。
+		_ = fh.Close()
 		// 无论成败都结束会话：失败时前端会整传重试，不需要保留残片。
-		dropChunkSession(id)
+		finishDropChunkSession(session, id)
 		if svcErr != nil {
 			failService(c, svcErr)
 			return
@@ -1077,7 +1125,16 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		session.mu.Lock()
-		defer session.mu.Unlock()
+		if session.completing {
+			session.aborted = true
+			if session.cancelComplete != nil {
+				session.cancelComplete()
+			}
+			session.mu.Unlock()
+			failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
+			return
+		}
+		session.mu.Unlock()
 		if session.shared && svc != nil {
 			lockCtx, cancel := context.WithTimeout(c.Request.Context(), 500*time.Millisecond)
 			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(lockCtx, id)
@@ -1092,7 +1149,14 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			}
 			defer unlockDist()
 		}
-		dropChunkSessionWithAbort(id, true)
+		session.mu.Lock()
+		session.aborted = true
+		session.closed = true
+		session.mu.Unlock()
+		chunkUploadSessions.Lock()
+		delete(chunkUploadSessions.m, id)
+		chunkUploadSessions.Unlock()
+		cleanupDetachedChunkSession(session, true)
 		ok(c, gin.H{"aborted": true})
 	})
 }

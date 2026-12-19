@@ -142,3 +142,34 @@ func TestSystemProxyEventStreamCompactsNonImageAuditBodyAndRetainsUsage(t *testi
 		t.Fatalf("EnrichAPICallLog() = %#v", log)
 	}
 }
+
+func TestSystemProxyImageEventStreamEnforcesRelayMemoryBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	budget := newRelayMemoryBudget(6 << 20)
+
+	var body bytes.Buffer
+	chunk := "data: " + strings.Repeat("x", 512<<10) + "\n\n"
+	for body.Len() < 8<<20 {
+		body.WriteString(chunk)
+	}
+
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/ai/system/channel/images/generations", nil)
+	upstream := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(&body),
+	}
+
+	_, release, err := streamSystemProxyResponseWithBudget(context, nil, upstream, 16<<20, true, budget)
+	if release != nil {
+		release()
+	}
+	if !errors.Is(err, errRelayMemoryBudgetExhausted) {
+		t.Fatalf("err = %v, want errRelayMemoryBudgetExhausted", err)
+	}
+	if budget.currentUsed() != 0 {
+		t.Fatalf("budget leaked after exhaustion: used=%d", budget.currentUsed())
+	}
+}

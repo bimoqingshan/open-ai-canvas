@@ -34,7 +34,7 @@ import {
     Store,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { PageHeader, PaginationBar, WorkspacePage } from "@/components/layout/workspace-page";
@@ -130,6 +130,8 @@ export default function SkillsPage() {
     const [reloadKey, setReloadKey] = useState(0);
     const [activeSkill, setActiveSkill] = useState<Skill | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
+    const detailRequestSeqRef = useRef(0);
+    const mutatingIdsRef = useRef<Set<string>>(new Set());
     const [mutatingID, setMutatingID] = useState("");
     const [editorOpen, setEditorOpen] = useState(false);
     const [installOpen, setInstallOpen] = useState(false);
@@ -211,6 +213,7 @@ export default function SkillsPage() {
     }, [reloadKey, countsKey]);
 
     useEffect(() => {
+        if (!isLibraryScope) return;
         let cancelled = false;
         setLibraryCategoryError("");
         listSkillLibraryCategories(libraryCategoryScope)
@@ -226,7 +229,7 @@ export default function SkillsPage() {
         return () => {
             cancelled = true;
         };
-    }, [libraryCategoryScope, reloadKey]);
+    }, [isLibraryScope, libraryCategoryScope, reloadKey]);
 
     const curationRoots = curation?.enabled ? (curation.roots || []).filter((root) => root.enabled !== false) : [];
     const browseCategories: (SkillCategory & { iconKey?: string })[] = curation?.enabled ? curationRoots.map((root) => ({ value: root.id, label: root.name, iconKey: root.iconKey })) : categories;
@@ -259,17 +262,22 @@ export default function SkillsPage() {
     }, []);
 
     const openSkill = async (skill: Skill) => {
+        const requestSeq = ++detailRequestSeqRef.current;
         setActiveSkill(skill);
         setDetailLoading(true);
         try {
             const result = await getSkill(skill.skillId);
+            if (requestSeq !== detailRequestSeqRef.current) return;
             setActiveSkill(result.skill);
             patchSkill(result.skill);
         } catch (error) {
+            if (requestSeq !== detailRequestSeqRef.current) return;
             message.error(error instanceof Error ? error.message : "技能详情加载失败");
             setActiveSkill(null);
         } finally {
-            setDetailLoading(false);
+            if (requestSeq === detailRequestSeqRef.current) {
+                setDetailLoading(false);
+            }
         }
     };
 
@@ -302,7 +310,8 @@ export default function SkillsPage() {
     };
 
     const toggleAdded = async (skill: Skill) => {
-        if (skill.isOwner) return;
+        if (skill.isOwner || mutatingIdsRef.current.has(skill.skillId)) return;
+        mutatingIdsRef.current.add(skill.skillId);
         setMutatingID(skill.skillId);
         try {
             const result = skill.isAdded ? await removeSkill(skill.skillId) : await addSkill(skill.skillId);
@@ -313,11 +322,14 @@ export default function SkillsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "技能状态更新失败");
         } finally {
+            mutatingIdsRef.current.delete(skill.skillId);
             setMutatingID("");
         }
     };
 
     const toggleLiked = async (skill: Skill) => {
+        if (mutatingIdsRef.current.has(skill.skillId)) return;
+        mutatingIdsRef.current.add(skill.skillId);
         setMutatingID(skill.skillId);
         try {
             const result = skill.isLike ? await unlikeSkill(skill.skillId) : await likeSkill(skill.skillId);
@@ -328,12 +340,14 @@ export default function SkillsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "收藏状态更新失败");
         } finally {
+            mutatingIdsRef.current.delete(skill.skillId);
             setMutatingID("");
         }
     };
 
     const synchronizeSkill = async (skill: Skill) => {
-        if (!isAdmin) return;
+        if (!isAdmin || mutatingIdsRef.current.has(skill.skillId)) return;
+        mutatingIdsRef.current.add(skill.skillId);
         setMutatingID(skill.skillId);
         try {
             const result = await syncSkill(skill.skillId);
@@ -343,6 +357,7 @@ export default function SkillsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "GitHub 技能同步失败");
         } finally {
+            mutatingIdsRef.current.delete(skill.skillId);
             setMutatingID("");
         }
     };
@@ -413,6 +428,8 @@ export default function SkillsPage() {
     };
 
     const assignLibraryCategory = async (skill: Skill, categoryId: string) => {
+        if (mutatingIdsRef.current.has(skill.skillId)) return;
+        mutatingIdsRef.current.add(skill.skillId);
         setMutatingID(skill.skillId);
         try {
             const result = await setSkillLibraryCategory(skill.skillId, categoryId);
@@ -422,6 +439,7 @@ export default function SkillsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "技能归类失败");
         } finally {
+            mutatingIdsRef.current.delete(skill.skillId);
             setMutatingID("");
         }
     };

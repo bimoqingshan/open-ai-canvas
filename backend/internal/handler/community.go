@@ -151,7 +151,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
-		work, err := svc.SubmitCommunityWork(user, req)
+		work, err := svc.SubmitCommunityWorkContext(c.Request.Context(), user, req)
 		if err != nil {
 			failService(c, err)
 			return

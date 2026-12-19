@@ -1,5 +1,6 @@
 import { App, Alert, Button, Progress, Radio } from "antd";
 import { useEffect, useRef, useState } from "react";
+import { createClientUUID } from "@/lib/client-id";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -26,7 +27,7 @@ export default function CanvasTransferDialogs() {
     const [targetMode, setTargetMode] = useState<"new" | "merge">("new");
     const [resumable, setResumable] = useState<TransferImportStatus[]>([]);
     const controller = useRef<AbortController | null>(null);
-    const requestId = useRef(crypto.randomUUID());
+    const requestId = useRef(createClientUUID());
     const input = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -72,7 +73,7 @@ export default function CanvasTransferDialogs() {
         setLabel("");
         setBusy(false);
         setTargetMode(request.target?.canvasId ? "merge" : "new");
-        requestId.current = crypto.randomUUID();
+        requestId.current = createClientUUID();
         if (request.file) {
             setBusy(true);
             setLabel("正在检查画布包…");

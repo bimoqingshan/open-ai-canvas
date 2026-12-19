@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Select } from "antd";
 import { Link } from "react-router";
 import { AppModal } from "@/components/ui/product/app-modal";
+import { createClientUUID } from "@/lib/client-id";
 import { teamKeys } from "@/lib/team-query-keys";
 import { listTeams, type TeamAssetPublicationResult } from "@/services/api/teams";
 import { createPersonalAssetPublication } from "@/services/team-asset-publication";
@@ -19,7 +20,7 @@ export function TeamAssetShareModal({ assetIds, onClose }: { assetIds: readonly 
     const publish = useMutation({
         mutationFn: async () => {
             if (!teamId) throw new Error("请选择目标团队");
-            operation.current ??= createPersonalAssetPublication(teamId, remainingIds, crypto.randomUUID());
+            operation.current ??= createPersonalAssetPublication(teamId, remainingIds, createClientUUID());
             return operation.current();
         },
         onSuccess: async (next) => {

@@ -9,6 +9,8 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+
+	"gorm.io/gorm"
 )
 
 type CreateProjectShotRequest struct {
@@ -137,6 +139,9 @@ func (s *Service) ReplaceProjectUnitShots(userID string, projectID string, unitI
 	shots := make([]model.Shot, 0, len(req.Shots))
 	revisions := make([]model.ShotRevision, 0, len(req.Shots))
 	references := make([]model.ShotAssetReference, 0)
+	allVersionIDs := make([]string, 0)
+	seenAllVersions := make(map[string]struct{})
+	shotVersionIDs := make([][]string, len(req.Shots))
 	for position, input := range req.Shots {
 		title := strings.TrimSpace(input.Title)
 		description := strings.TrimSpace(input.Description)
@@ -160,11 +165,33 @@ func (s *Service) ReplaceProjectUnitShots(userID string, projectID string, unitI
 			if len(seenVersions) >= 6 {
 				return nil, BadAuthRequest("单个分镜最多引用 6 个资产版本")
 			}
-			if _, err := s.repo.AssetVersionForProject(projectID, versionID); err != nil {
-				return nil, err
-			}
 			seenVersions[versionID] = true
-			references = append(references, model.ShotAssetReference{ID: newID(), ShotID: shotID, AssetVersionID: versionID, Role: "reference", Status: "linked", CreatedAt: now})
+			shotVersionIDs[position] = append(shotVersionIDs[position], versionID)
+			if _, ok := seenAllVersions[versionID]; !ok {
+				seenAllVersions[versionID] = struct{}{}
+				allVersionIDs = append(allVersionIDs, versionID)
+			}
+		}
+	}
+	if len(allVersionIDs) > 0 {
+		versions, err := s.repo.AssetVersionsForProject(projectID, allVersionIDs)
+		if err != nil {
+			return nil, err
+		}
+		validVersions := make(map[string]struct{}, len(versions))
+		for _, v := range versions {
+			validVersions[v.ID] = struct{}{}
+		}
+		for _, versionID := range allVersionIDs {
+			if _, ok := validVersions[versionID]; !ok {
+				return nil, gorm.ErrRecordNotFound
+			}
+		}
+		for position, versionIDs := range shotVersionIDs {
+			shotID := shots[position].ID
+			for _, versionID := range versionIDs {
+				references = append(references, model.ShotAssetReference{ID: newID(), ShotID: shotID, AssetVersionID: versionID, Role: "reference", Status: "linked", CreatedAt: now})
+			}
 		}
 	}
 	// 章节级重生成是一个整体写操作，旧镜头与引用必须和新镜头在同一事务中替换。

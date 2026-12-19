@@ -1330,26 +1330,36 @@ func releaseDramaEpisodes(repo *repository.Repository, projectID string, episode
 	if len(episodeIDs) == 0 {
 		return nil
 	}
-	casts := map[string]bool{}
+	episodes, err := repo.DramaEpisodesByIDs(projectID, episodeIDs)
+	if err != nil {
+		return err
+	}
+	episodesByID := make(map[string]model.DramaEpisode, len(episodes))
+	for _, episode := range episodes {
+		episodesByID[episode.ID] = episode
+	}
+	releaseIDs := make([]string, 0, len(episodeIDs))
 	for _, id := range episodeIDs {
-		episode, err := repo.DramaEpisode(projectID, id)
-		if err != nil {
-			return err
+		episode, ok := episodesByID[id]
+		if !ok {
+			return gorm.ErrRecordNotFound
 		}
 		if episode.RewriteReviewRequired {
 			return BadAuthRequest("请先确认本集重写后的全部提示词，再放行视频")
 		}
 		if !episode.MediaReleased {
-			if err := repo.UpdateDramaEpisodeUser(episode.ID, map[string]any{"media_released": true}); err != nil {
-				return err
-			}
+			releaseIDs = append(releaseIDs, episode.ID)
 		}
-		shots, err := repo.DramaShots(episode.ID)
-		if err != nil {
-			return err
-		}
-		collectDramaShotCasts(casts, shots, nil)
 	}
+	if err := repo.MarkDramaEpisodesMediaReleased(projectID, releaseIDs); err != nil {
+		return err
+	}
+	shots, err := repo.DramaShotsByEpisodeIDs(episodeIDs)
+	if err != nil {
+		return err
+	}
+	casts := map[string]bool{}
+	collectDramaShotCasts(casts, shots, nil)
 	return queueDramaShotReferenceImages(repo, projectID, casts)
 }
 
@@ -1367,21 +1377,37 @@ func collectDramaShotCasts(casts map[string]bool, shots []model.DramaShot, index
 }
 
 func queueDramaShotReferenceImages(repo *repository.Repository, projectID string, casts map[string]bool) error {
+	if len(casts) == 0 {
+		return nil
+	}
+	castIDs := make([]string, 0, len(casts))
 	for castID := range casts {
-		cast, err := repo.DramaCast(projectID, castID)
-		if err != nil {
-			return err
+		castIDs = append(castIDs, castID)
+	}
+	loadedCasts, err := repo.DramaCastsByIDs(projectID, castIDs)
+	if err != nil {
+		return err
+	}
+	castsByID := make(map[string]model.DramaCast, len(loadedCasts))
+	for _, cast := range loadedCasts {
+		castsByID[cast.ID] = cast
+	}
+	queueIDs := make([]string, 0, len(castIDs))
+	for _, castID := range castIDs {
+		cast, ok := castsByID[castID]
+		if !ok {
+			return gorm.ErrRecordNotFound
 		}
 		// 没有外貌或外形描述时不排队参考图，避免只凭名字和画风生成撞脸形象。
-		if cast.Locked || !dramaCastHasImageBrief(*cast) {
+		if cast.Locked || !dramaCastHasImageBrief(cast) {
 			continue
 		}
-		// 空串=从未请求，draft=造型已保存待生成；已生成、失败或锁定的保持原状。
-		if _, err := repo.UpdateDramaCastIf(castID, []string{"", model.DramaMediaDraft}, map[string]any{"image_status": model.DramaMediaQueued}); err != nil {
-			return err
+		if cast.ImageStatus == "" || cast.ImageStatus == model.DramaMediaDraft {
+			queueIDs = append(queueIDs, cast.ID)
 		}
 	}
-	return nil
+	// 空串=从未请求，draft=造型已保存待生成；已生成、失败或锁定的保持原状。
+	return repo.QueueDramaCastsIf(projectID, queueIDs, []string{"", model.DramaMediaDraft})
 }
 
 // queueUnrequestedDramaCastImages 把作品里尚未请求的参考图（含草稿造型）排进队列。
@@ -1391,15 +1417,16 @@ func queueUnrequestedDramaCastImages(repo *repository.Repository, projectID stri
 	if err != nil {
 		return err
 	}
+	queueIDs := make([]string, 0, len(casts))
 	for _, cast := range casts {
 		if cast.Locked || !dramaCastHasImageBrief(cast) {
 			continue
 		}
-		if _, err := repo.UpdateDramaCastIf(cast.ID, []string{"", model.DramaMediaDraft}, map[string]any{"image_status": model.DramaMediaQueued}); err != nil {
-			return err
+		if cast.ImageStatus == "" || cast.ImageStatus == model.DramaMediaDraft {
+			queueIDs = append(queueIDs, cast.ID)
 		}
 	}
-	return nil
+	return repo.QueueDramaCastsIf(projectID, queueIDs, []string{"", model.DramaMediaDraft})
 }
 
 // recoverFailedDramaCastImage 若该设定最近一次失败作业对应的任务仍有作品恢复检查点，

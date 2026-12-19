@@ -488,6 +488,9 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			}
 			if onChunk != nil && streamErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				streamErr = onChunk(mimeType, chunk[:readCount])
+				if streamErr != nil {
+					break
+				}
 			}
 		}
 		if errors.Is(readErr, io.EOF) {

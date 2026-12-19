@@ -4,7 +4,7 @@ import { Select } from "@/components/ui/base/select";
 import { Switch } from "@/components/ui/base/switch";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { FileArchive, FileText, GitBranch, UploadCloud } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { fallbackSkillCategories } from "@/pages/skills/skill-catalog";
 import { installGitHubSkill, installSkillUpload, type Skill } from "@/services/api/skills";
@@ -58,6 +58,7 @@ export function SkillInstallModal({ open, onClose, onInstalled, onManualCreate }
     const [mode, setMode] = useState<InstallMode>("markdown");
     const [fileList, setFileList] = useState<UploadFile[]>([]);
     const [installing, setInstalling] = useState(false);
+    const installingRef = useRef(false);
 
     useEffect(() => {
         if (!open) return;
@@ -67,12 +68,19 @@ export function SkillInstallModal({ open, onClose, onInstalled, onManualCreate }
     }, [form, open]);
 
     const install = async () => {
-        const values = await form.validateFields();
+        if (installingRef.current) return;
+        let values: InstallFormValues;
+        try {
+            values = await form.validateFields();
+        } catch {
+            return;
+        }
         const file = fileList[0]?.originFileObj;
         if (mode !== "github" && !file) {
             message.warning(`请选择一个 ${mode === "zip" ? "ZIP 技能包" : "Markdown 文件"}`);
             return;
         }
+        installingRef.current = true;
         setInstalling(true);
         try {
             const result =
@@ -98,6 +106,7 @@ export function SkillInstallModal({ open, onClose, onInstalled, onManualCreate }
         } catch (error) {
             message.error(error instanceof Error ? error.message : "技能安装失败");
         } finally {
+            installingRef.current = false;
             setInstalling(false);
         }
     };

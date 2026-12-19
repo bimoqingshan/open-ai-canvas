@@ -21,6 +21,7 @@ const eagleDefaultBaseURL = "http://127.0.0.1:41595"
 var eagleHTTPClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	transport.ResponseHeaderTimeout = 30 * time.Second
 	return &http.Client{
 		Timeout:       2 * time.Minute,
 		Transport:     transport,
@@ -139,7 +140,7 @@ func (s *Service) EagleLibrary(rawBaseURL string) (*EagleLibrary, error) {
 			} `json:"library"`
 		} `json:"data"`
 	}
-	if err := eagleJSONRequest(http.MethodGet, baseURL, "/api/library/info", nil, &response); err != nil {
+	if err := eagleJSONRequest(context.Background(), http.MethodGet, baseURL, "/api/library/info", nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Status != "success" {
@@ -180,7 +181,7 @@ func (s *Service) EagleItems(rawBaseURL string, query EagleItemQuery) ([]EagleIt
 		Status string      `json:"status"`
 		Data   []EagleItem `json:"data"`
 	}
-	if err := eagleJSONRequest(http.MethodGet, baseURL, "/api/item/list?"+params.Encode(), nil, &response); err != nil {
+	if err := eagleJSONRequest(context.Background(), http.MethodGet, baseURL, "/api/item/list?"+params.Encode(), nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Status != "success" {
@@ -211,7 +212,7 @@ func (s *Service) OpenEagleItemFile(rawBaseURL string, itemID string) (*EagleFil
 		Data   string `json:"data"`
 	}
 	pathQuery := "/api/item/thumbnail?id=" + url.QueryEscape(itemID)
-	if err := eagleJSONRequest(http.MethodGet, baseURL, pathQuery, nil, &response); err != nil {
+	if err := eagleJSONRequest(context.Background(), http.MethodGet, baseURL, pathQuery, nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Status != "success" || strings.TrimSpace(response.Data) == "" {
@@ -261,7 +262,7 @@ func (s *Service) AddEagleItem(rawBaseURL string, request EagleAddItemRequest) (
 		Status string           `json:"status"`
 		Data   EagleCreatedItem `json:"data"`
 	}
-	if err := eagleJSONRequest(http.MethodPost, baseURL, "/api/item/addFromURL", request, &response); err != nil {
+	if err := eagleJSONRequest(context.Background(), http.MethodPost, baseURL, "/api/item/addFromURL", request, &response); err != nil {
 		return nil, err
 	}
 	if response.Status != "success" {
@@ -301,7 +302,7 @@ func (s *Service) CreateEagleFolder(rawBaseURL string, name string, parentID str
 	var response struct {
 		Status string `json:"status"`
 	}
-	if err := eagleJSONRequest(http.MethodPost, baseURL, "/api/folder/create", payload, &response); err != nil {
+	if err := eagleJSONRequest(context.Background(), http.MethodPost, baseURL, "/api/folder/create", payload, &response); err != nil {
 		return err
 	}
 	if response.Status != "success" {
@@ -330,7 +331,12 @@ func validateEagleBaseURL(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-func eagleJSONRequest(method string, baseURL *url.URL, endpoint string, payload any, target any) error {
+const maxEagleJSONResponseBytes int64 = 32 << 20
+
+func eagleJSONRequest(ctx context.Context, method string, baseURL *url.URL, endpoint string, payload any, target any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	requestURL := *baseURL
 	endpointURL, err := url.Parse(endpoint)
 	if err != nil || endpointURL.IsAbs() || endpointURL.Host != "" || endpointURL.Path == "" {
@@ -346,7 +352,7 @@ func eagleJSONRequest(method string, baseURL *url.URL, endpoint string, payload 
 		}
 		body = strings.NewReader(string(encoded))
 	}
-	request, err := http.NewRequestWithContext(context.Background(), method, requestURL.String(), body)
+	request, err := http.NewRequestWithContext(ctx, method, requestURL.String(), body)
 	if err != nil {
 		return err
 	}
@@ -366,7 +372,7 @@ func eagleJSONRequest(method string, baseURL *url.URL, endpoint string, payload 
 		}
 		return fmt.Errorf("Eagle API 返回 HTTP %d", response.StatusCode)
 	}
-	if err := json.NewDecoder(response.Body).Decode(target); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxEagleJSONResponseBytes)).Decode(target); err != nil {
 		return errors.New("Eagle API 返回了无法解析的数据")
 	}
 	return nil

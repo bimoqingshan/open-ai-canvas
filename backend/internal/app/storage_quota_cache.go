@@ -204,12 +204,14 @@ func (s *Service) cachedTaskStorageUsage(repo *repository.Repository, userID str
 	now := time.Now()
 	taskBytesLimit := gigabytes(policy.TaskDataGB)
 	positiveBytes := max(incomingBytes, int64(0))
+	hasRedis := s != nil && s.coordinator != nil && s.coordinator.HasRedis()
 	if s != nil && policy.TaskCount >= 20 && policy.APICallLogCount >= 20 && taskBytesLimit > 0 && positiveBytes < taskBytesLimit/10 {
 		if usage, scannedAt, ok := s.storageUsageCache.getTaskWithMeta(userID, now); ok {
 			below85 := (usage.TaskCount+1)*100 < policy.TaskCount*85 &&
 				(usage.APICallCount+1)*100 < policy.APICallLogCount*85 &&
 				(usage.TaskBytes+positiveBytes)*100 < taskBytesLimit*85
-			nearLimitFresh := positiveBytes < taskBytesLimit/20 &&
+			nearLimitFresh := !hasRedis &&
+				positiveBytes < taskBytesLimit/20 &&
 				now.Sub(scannedAt) < storageUsageNearLimitCacheTTL &&
 				(usage.TaskCount+1)*100 < policy.TaskCount*98 &&
 				(usage.APICallCount+1)*100 < policy.APICallLogCount*98 &&
@@ -247,12 +249,14 @@ func (s *Service) cachedStructuredStorageUsageWithPopulate(repo *repository.Repo
 	now := time.Now()
 	structuredLimit := megabytes(policy.StructuredDataMB)
 	positiveDelta := max(deltaBytes, int64(0))
+	hasRedis := s != nil && s.coordinator != nil && s.coordinator.HasRedis()
 	if s != nil && policy.AssetCount >= 20 && policy.CanvasCount >= 20 && policy.StructuredDataMB >= 10 && structuredLimit > 0 && positiveDelta < structuredLimit/10 {
 		if usage, scannedAt, ok := s.storageUsageCache.getStructuredWithMeta(userID, now); ok {
 			below85 := (usage.AssetCount+1)*100 < policy.AssetCount*85 &&
 				(usage.CanvasCount+1)*100 < policy.CanvasCount*85 &&
 				(structuredBytes(usage)+positiveDelta)*100 < structuredLimit*85
-			nearLimitFresh := positiveDelta < structuredLimit/20 &&
+			nearLimitFresh := !hasRedis &&
+				positiveDelta < structuredLimit/20 &&
 				now.Sub(scannedAt) < storageUsageNearLimitCacheTTL &&
 				(usage.AssetCount+1)*100 < policy.AssetCount*98 &&
 				(usage.CanvasCount+1)*100 < policy.CanvasCount*98 &&

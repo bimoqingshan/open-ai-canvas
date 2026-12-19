@@ -306,7 +306,7 @@ func multipartReferences(body map[string]any, files []RequestFilePart) (videoWir
 	wire := videoWirePrompt{body: body, key: "prompt"}
 	for _, file := range files {
 		if file.Name == "input_reference" || file.Name == "input_reference[]" {
-			wire.slots = append(wire.slots, videoImageSlot{value: defaultValue(file.Reference.URL, file.Reference.DataURL), mediaID: file.Reference.ID})
+			wire.slots = append(wire.slots, videoImageSlot{value: mediaValue(file.Reference), mediaID: file.Reference.ID})
 		}
 	}
 	return wire, nil

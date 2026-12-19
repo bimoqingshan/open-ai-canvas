@@ -1029,12 +1029,15 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         if (!observesCloudHistory || !historyHydrated || !pendingHydrated || !userId || hydratedAccount.current !== `${userId}:${accountScope}`) return;
         let active = true;
         let refreshing = false;
+        let consecutiveErrors = 0;
+        let stoppedForAuth = false;
         let timer: ReturnType<typeof setTimeout>;
         const controller = new AbortController();
         setCloudHistoryReady(false);
         // 后台轮询（定时、回到前台、恢复联网）不切换加载状态：每 4 秒一次的两次重渲染会让面板和画布周期性掉帧。
         const refresh = async (background = false) => {
-            if (!active || refreshing || !accountIsCurrent()) return;
+            if (!active || refreshing || stoppedForAuth || !accountIsCurrent()) return;
+            if (typeof navigator !== "undefined" && navigator.onLine === false) return;
             refreshing = true;
             if (!background) setCloudHistoryLoading(true);
             try {
@@ -1043,6 +1046,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 const selectedId = selected ? cloudAgentConversationServerId(selected) : undefined;
                 const remote = await refreshCloudAgentConversations({ canvasId: cloudHistoryCanvasId, observedConversationIds: selectedId ? [selectedId] : [], existing: cache, scope: accountScope, signal: controller.signal });
                 if (!active || !accountIsCurrent() || cloudLiveState.current.canvasId !== canvasId) return;
+                consecutiveErrors = 0;
                 const live = cloudLiveState.current;
                 const updates = remote.filter((item) => !cache.includes(item));
                 const merged = updates.length ? mergeCloudAgentConversations(conversationSnapshots.current, updates) : conversationSnapshots.current;
@@ -1106,16 +1110,27 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                     setRestoredModel(candidate.model || null);
                 }
             } catch (cause) {
+                if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+                    stoppedForAuth = true;
+                } else if (!controller.signal.aborted) {
+                    consecutiveErrors += 1;
+                }
                 if (active && !controller.signal.aborted && accountIsCurrent()) setCloudHistoryError(cause instanceof Error ? cause.message : "云端对话暂时无法读取");
             } finally {
                 refreshing = false;
                 if (active) {
                     if (!background) setCloudHistoryLoading(false);
                     clearTimeout(timer);
-                    // 后台标签页不轮询；回到前台由 visibilitychange 立即补一次并恢复定时。
-                    timer = setTimeout(() => {
-                        if (document.visibilityState !== "hidden") void refresh(true);
-                    }, 4000);
+                    // 后台标签页、鉴权失效或断网时不空转；回到前台/恢复联网由监听器补拉。
+                    if (!stoppedForAuth && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+                        const live = cloudLiveState.current;
+                        const hasActiveRun = live.busy || Boolean(live.run && ["queued", "running", "cancelling"].includes(live.run.status)) || Boolean(pendingSubmission.current) || live.outboxCount > 0;
+                        const baseDelay = hasActiveRun ? 4000 : 25_000;
+                        const nextDelay = consecutiveErrors > 0 ? Math.min(60_000, baseDelay * 2 ** Math.min(consecutiveErrors, 4)) : baseDelay;
+                        timer = setTimeout(() => {
+                            if (document.visibilityState !== "hidden" && (typeof navigator === "undefined" || navigator.onLine !== false)) void refresh(true);
+                        }, nextDelay);
+                    }
                 }
             }
         };

@@ -737,3 +737,62 @@ func TestRetryStoredResourceRespectsCommunityPurposeLimitAndCleansUpOnCommitErro
 		t.Fatalf("expected newly stored physical file to be cleaned up after commit failure, statErr=%v", statErr)
 	}
 }
+
+func TestSubmitCommunityWorkBackfillsUnknownDurationMs(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.User{},
+		&model.CanvasProject{},
+		&model.CanvasShare{},
+		&model.Resource{},
+		&model.CommunityWork{},
+		&model.CreatorChallenge{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	actor := &model.User{ID: "creator-backfill", Username: "creator_bf", Role: "user", Status: "active"}
+	project := &model.CanvasProject{ID: "canvas-bf", UserID: actor.ID, Title: "回填时长画布"}
+	video := &model.Resource{
+		ID: "res-video-0", UserID: actor.ID, Kind: "video", Status: model.ResourceStatusReady,
+		Provider: "local", ObjectKey: "users/creator-backfill/video/v.mp4", MimeType: "video/mp4",
+		Size: 9 << 20, DurationMs: 0,
+	}
+	cover := &model.Resource{
+		ID: "res-cover-0", UserID: actor.ID, Kind: "image", Status: model.ResourceStatusReady,
+		Provider: "local", ObjectKey: "users/creator-backfill/image/c.png", MimeType: "image/png",
+		Size: 1024,
+	}
+	for _, rec := range []any{actor, project, video, cover} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	StubStoredResourceMediaDurationForTest(t, 45_000)
+
+	work, err := svc.SubmitCommunityWorkContext(context.Background(), actor, CommunityWorkSubmission{
+		CanvasProjectID: project.ID,
+		VideoResourceID: video.ID,
+		CoverResourceID: cover.ID,
+		Title:           "非 faststart 视频作品",
+		Description:     "验证未回填时长或 >8MB 非 faststart 视频可正常投稿",
+		TermsAccepted:   true,
+	})
+	if err != nil {
+		t.Fatalf("SubmitCommunityWorkContext() error = %v", err)
+	}
+	if work == nil || work.VideoResourceID != video.ID {
+		t.Fatalf("unexpected work: %+v", work)
+	}
+	var updated model.Resource
+	if err := db.First(&updated, "id = ?", video.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updated.DurationMs != 45_000 {
+		t.Fatalf("updated DurationMs = %d, want 45000", updated.DurationMs)
+	}
+}

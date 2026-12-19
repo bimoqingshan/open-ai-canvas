@@ -172,4 +172,26 @@ func TestTeamWorkspaceTaskQuoteExecutionAndReplay(t *testing.T) {
 	if _, err := svc.TeamWorkspaceTask("worker", "team", req, false); err == nil {
 		t.Fatal("idempotent request changed")
 	}
+
+	// Verify hydrateTaskSummaries and decorateAPICallLogSummariesWithRepo surface billing for team tasks.
+	summaries, err := svc.hydrateTaskSummaries(model.TeamContentKey("team"), []model.Task{*saved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].Billing == nil || summaries[0].Billing.Status != model.BillingStatusSettled {
+		t.Fatalf("team task billing missing in hydrateTaskSummaries: %+v", summaries)
+	}
+	apiLogs := []model.ApiCallLog{{
+		ID:             "log-team-1",
+		UserID:         model.TeamContentKey("team"),
+		ChannelID:      order.ChannelID,
+		Billable:       true,
+		BillingOrderID: order.ID,
+	}}
+	if err := svc.decorateAPICallLogSummariesWithRepo(svc.repo, apiLogs); err != nil {
+		t.Fatal(err)
+	}
+	if !apiLogs[0].BillingAvailable || apiLogs[0].BillingStatus != model.BillingStatusSettled {
+		t.Fatalf("team task billing missing in admin API call log: %+v", apiLogs[0])
+	}
 }

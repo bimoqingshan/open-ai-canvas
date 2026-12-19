@@ -147,3 +147,65 @@ process.stdout.write(JSON.stringify({ event: "done", envBridge: process.env.YING
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("pre-header stdout buffering preserves >64 NDJSON lines without dropping events", async () => {
+  const root = await mkdtemp(join(tmpdir(), "yingce-server-preheader-"));
+  const runtimePath = join(root, "burst-runtime.mjs");
+  await writeFile(
+    runtimePath,
+    `
+let out = "";
+for (let i = 0; i < 120; i++) {
+  out += JSON.stringify({ event: "log", seq: i }) + "\\n";
+}
+process.stdout.write(out);
+for await (const _ of process.stdin) {}
+process.stdout.write(JSON.stringify({ event: "done" }) + "\\n");
+`,
+  );
+  const token = "u".repeat(32);
+  const agent = await createAgentServer({
+    token,
+    runtimePath,
+    tempRoot: join(root, "runs"),
+    allowedBridgeHosts: "backend,127.0.0.1",
+    bodyTimeout: 5000,
+  });
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    const responseText = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-yingce-bridge-url": "http://backend:8080/bridge",
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", c => chunks.push(c));
+          res.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        },
+      );
+      req.on("error", reject);
+      req.write('{"bridgeURL":"http://backend:8080/bridge",');
+      setTimeout(() => {
+        req.end('"done":true}');
+      }, 80);
+    });
+    const events = responseText.trim().split("\n").map(line => JSON.parse(line));
+    const seqs = events.filter(e => e.event === "log").map(e => e.seq);
+    assert.equal(seqs.length, 120);
+    for (let i = 0; i < 120; i++) assert.equal(seqs[i], i);
+    assert.equal(events.at(-1).event, "done");
+  } finally {
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

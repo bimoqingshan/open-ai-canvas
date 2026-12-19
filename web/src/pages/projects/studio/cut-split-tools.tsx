@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button, InputNumber, Popover, Space } from "antd";
 import { Columns3, Scissors } from "lucide-react";
+import { createClientUUID } from "@/lib/client-id";
 import { canSplitClip, cutTimecode, maxEqualCutParts, type CutClip, type CutEdit } from "@/lib/drama/episode-cut";
 
 export function CutSplitTools({ active, position, disabled, onSeek, onChange }: { active?: { clip: CutClip; start: number; end: number }; position: number; disabled: boolean; onSeek: (ms: number) => void; onChange: (edit: CutEdit) => void }) {
@@ -11,7 +12,7 @@ export function CutSplitTools({ active, position, disabled, onSeek, onChange }: 
     const offset = active ? position - active.start : 0;
     function splitEqually() {
         if (disabled || !active || !canConfirm) return;
-        onChange({ type: "splitEqual", id: active.clip.id, newIds: Array.from({ length: parts - 1 }, () => crypto.randomUUID()) });
+        onChange({ type: "splitEqual", id: active.clip.id, newIds: Array.from({ length: parts - 1 }, () => createClientUUID()) });
         setOpen(false);
     }
     return (
@@ -21,7 +22,7 @@ export function CutSplitTools({ active, position, disabled, onSeek, onChange }: 
                 title="在播放头拆分（Ctrl / ⌘ + B）"
                 aria-keyshortcuts="Control+b Meta+b"
                 disabled={disabled || !active || !canSplitClip(active.clip, offset)}
-                onClick={() => active && onChange({ type: "split", id: active.clip.id, offsetMs: offset, newId: crypto.randomUUID() })}
+                onClick={() => active && onChange({ type: "split", id: active.clip.id, offsetMs: offset, newId: createClientUUID() })}
             >
                 拆分
             </Button>

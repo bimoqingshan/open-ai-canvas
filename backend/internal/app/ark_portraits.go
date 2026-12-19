@@ -482,31 +482,11 @@ func (s *Service) createArkPortraitSession(ctx context.Context, actor *model.Use
 	if !arkPortraitStatePattern.MatchString(session.State) {
 		return nil, errors.New("生成真人认证凭据失败")
 	}
-	// 先在每用户互斥锁内完成频控、组数上限检查与会话/冻结落库，防止并发突破 RealGroupLimit。
+	// 先在独立事务锁内完成频控、组数上限检查与会话/冻结落库，防止并发突破 RealGroupLimit，同时不阻塞用户任务/画布存储锁。
 	if err := func() error {
+		unlock := s.lockUserStorage("ark-portrait-session:" + actor.ID)
+		defer unlock()
 		if scope == arkGroupScopeUser {
-			unlock := s.lockUserStorage(actor.ID)
-			defer unlock()
-		}
-		recent, err := s.repo.CountRecentArkPortraitSessions(actor.ID, now.Add(-time.Hour))
-		if err != nil {
-			return err
-		}
-		if recent >= maxArkPortraitSessionsPerHour {
-			return RateLimited("真人认证发起过于频繁，请一小时后再试")
-		}
-		if scope == arkGroupScopeUser {
-			groups, err := s.repo.CountArkPortraitUserGroups(actor.ID, arkGroupKindReal)
-			if err != nil {
-				return err
-			}
-			sessions, err := s.repo.CountActiveArkPortraitUserSessions(actor.ID, now)
-			if err != nil {
-				return err
-			}
-			if groups+sessions >= int64(setting.RealGroupLimit) {
-				return BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个真人素材组（含认证中的会话）", setting.RealGroupLimit))
-			}
 			price, err := s.arkGroupCharge(setting, arkGroupKindReal)
 			if err != nil {
 				return err
@@ -517,7 +497,13 @@ func (s *Service) createArkPortraitSession(ctx context.Context, actor *model.Use
 			}
 		}
 		// 先登记会话并冻结费用，再调用方舟；方舟失败时退回冻结积分并把会话标记失败。
-		if err := s.repo.CreateArkPortraitSessionWithReservation(session, order); err != nil {
+		if err := s.repo.CreateArkPortraitSessionWithLimit(session, order, scope, maxArkPortraitSessionsPerHour, setting.RealGroupLimit, now); err != nil {
+			if errors.Is(err, repository.ErrArkPortraitHourlyRateExceeded) {
+				return RateLimited("真人认证发起过于频繁，请一小时后再试")
+			}
+			if errors.Is(err, repository.ErrArkPortraitLimitExceeded) {
+				return BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个真人素材组（含认证中的会话）", setting.RealGroupLimit))
+			}
 			if errors.Is(err, repository.ErrInsufficientCredits) && order != nil {
 				return insufficientArkCredits(order.AmountMicrocredits)
 			}
@@ -715,6 +701,15 @@ func (s *Service) completeArkPortraitSession(ctx context.Context, session *model
 	return registered, err
 }
 
+func extractArkAssetID(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("asset://") || !strings.EqualFold(trimmed[:len("asset://")], "asset://") {
+		return "", false
+	}
+	id := strings.TrimSpace(trimmed[len("asset://"):])
+	return id, id != ""
+}
+
 // validateArkPortraitReferences 校验生成任务引用的方舟素材 ID：素材组都在平台的同一方舟账号下，
 // 仅靠方舟侧无法区分本系统内的用户。他人个人组、未授权的平台组和已过期的真人组都拒绝；
 // 未登记的素材 ID（方舟公共虚拟人像或其他来源）不受限制。
@@ -723,12 +718,24 @@ func (s *Service) validateArkPortraitReferences(userID string, input *canvasGene
 		return nil
 	}
 	ids := make([]string, 0)
-	for _, group := range [][]providerMedia{input.ReferenceImages, input.ReferenceVideos, input.ReferenceAudios} {
-		for _, reference := range group {
-			if id, ok := strings.CutPrefix(strings.TrimSpace(reference.URL), "asset://"); ok && strings.TrimSpace(id) != "" {
-				ids = append(ids, strings.TrimSpace(id))
+	seen := make(map[string]struct{})
+	appendRef := func(reference providerMedia) {
+		for _, candidate := range []string{reference.URL, reference.DataURL} {
+			if id, ok := extractArkAssetID(candidate); ok {
+				if _, exists := seen[id]; !exists {
+					seen[id] = struct{}{}
+					ids = append(ids, id)
+				}
 			}
 		}
+	}
+	for _, group := range [][]providerMedia{input.ReferenceImages, input.ReferenceVideos, input.ReferenceAudios} {
+		for _, reference := range group {
+			appendRef(reference)
+		}
+	}
+	if input.Mask != nil {
+		appendRef(*input.Mask)
 	}
 	if len(ids) == 0 {
 		return nil

@@ -48,15 +48,6 @@ func (s *Service) CreateArkVirtualGroup(ctx context.Context, actor *model.User, 
 	if !setting.VirtualEnabled {
 		return nil, Forbidden("管理员尚未开放虚拟素材组")
 	}
-	unlock := s.lockUserStorage(actor.ID)
-	defer unlock()
-	count, err := s.repo.CountArkPortraitUserGroups(actor.ID, arkGroupKindVirtual)
-	if err != nil {
-		return nil, err
-	}
-	if count >= int64(setting.VirtualGroupLimit) {
-		return nil, BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个虚拟素材组", setting.VirtualGroupLimit))
-	}
 	price, err := s.arkGroupCharge(setting, arkGroupKindVirtual)
 	if err != nil {
 		return nil, err
@@ -65,15 +56,29 @@ func (s *Service) CreateArkVirtualGroup(ctx context.Context, actor *model.User, 
 		ID: newID(), UserID: actor.ID, Kind: arkGroupKindVirtual, Scope: arkGroupScopeUser, Name: input.Name, Description: input.Description,
 		Site: setting.Site, Region: setting.Region, ProjectName: setting.ProjectName, Source: arkGroupSourceCreated,
 	}
-	if price > 0 {
-		order := arkGroupBillingOrder(actor.ID, "group:"+group.ID, arkGroupKindVirtual, price)
-		if err := s.repo.ReserveBillingOrder(order); err != nil {
-			if errors.Is(err, repository.ErrInsufficientCredits) {
-				return nil, insufficientArkCredits(price)
-			}
-			return nil, err
+	if err := func() error {
+		unlock := s.lockUserStorage("ark-portrait-group:" + actor.ID)
+		defer unlock()
+		count, err := s.repo.CountArkPortraitUserGroups(actor.ID, arkGroupKindVirtual)
+		if err != nil {
+			return err
 		}
-		group.BillingOrderID = order.ID
+		if count >= int64(setting.VirtualGroupLimit) {
+			return BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个虚拟素材组", setting.VirtualGroupLimit))
+		}
+		if price > 0 {
+			order := arkGroupBillingOrder(actor.ID, "group:"+group.ID, arkGroupKindVirtual, price)
+			if err := s.repo.ReserveBillingOrder(order); err != nil {
+				if errors.Is(err, repository.ErrInsufficientCredits) {
+					return insufficientArkCredits(price)
+				}
+				return err
+			}
+			group.BillingOrderID = order.ID
+		}
+		return nil
+	}(); err != nil {
+		return nil, err
 	}
 	refund := func(note string, cause error) (*ArkPortraitGroupView, error) {
 		if group.BillingOrderID != "" {
@@ -88,11 +93,14 @@ func (s *Service) CreateArkVirtualGroup(ctx context.Context, actor *model.User, 
 		return refund("创建虚拟素材组失败，冻结积分已退回", err)
 	}
 	group.GroupID = groupID
-	registered, err := s.repo.CreateArkPortraitGroupWithCharge(group, arkGroupSettleNote(arkGroupKindVirtual, input.Name))
+	registered, err := s.repo.CreateArkPortraitGroupWithChargeAndLimit(group, arkGroupSettleNote(arkGroupKindVirtual, input.Name), setting.VirtualGroupLimit)
 	if err != nil {
 		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		_, _ = callArkPrivateAssetAPI(cleanupCtx, setting, "DeleteAssetGroup", map[string]interface{}{"Id": groupID, "ProjectName": setting.ProjectName})
 		cancelCleanup()
+		if errors.Is(err, repository.ErrArkPortraitLimitExceeded) {
+			return refund("创建虚拟素材组超出上限，冻结积分已退回", BadAuthRequest(fmt.Sprintf("每个账号最多创建 %d 个虚拟素材组", setting.VirtualGroupLimit)))
+		}
 		return refund("登记虚拟素材组失败，冻结积分已退回", err)
 	}
 	view := arkPortraitGroupView(*registered, setting, time.Now())
@@ -199,18 +207,25 @@ func (s *Service) CreateArkPortraitAsset(ctx context.Context, actor *model.User,
 	if err != nil {
 		return nil, err
 	}
-	unlock := s.lockUserStorage("ark-group:" + group.ID)
-	defer unlock()
-	resource, err := s.arkUploadableResource(actor.ID, group, setting, input.ResourceID)
-	if err != nil {
+	var resource *model.Resource
+	if err := func() error {
+		unlock := s.lockUserStorage("ark-group:" + group.ID)
+		defer unlock()
+		var validateErr error
+		resource, validateErr = s.arkUploadableResource(actor.ID, group, setting, input.ResourceID)
+		if validateErr != nil {
+			return validateErr
+		}
+		if libraryAssetID := strings.TrimSpace(input.LibraryAssetID); libraryAssetID != "" {
+			if err := s.validateArkLibrarySubmission(actor.ID, libraryAssetID, resource.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
 		return nil, err
 	}
 	libraryAssetID := strings.TrimSpace(input.LibraryAssetID)
-	if libraryAssetID != "" {
-		if err := s.validateArkLibrarySubmission(actor.ID, libraryAssetID, resource.ID); err != nil {
-			return nil, err
-		}
-	}
 	asset := &model.ArkPortraitAsset{
 		ID: newID(), UserID: actor.ID, GroupID: group.ID, ResourceID: resource.ID, AssetType: "Image",
 		Name: truncateRunes(firstNonEmpty(strings.TrimSpace(input.Name), "portrait-"+resource.ID), 120), Status: arkPortraitAssetPendingReview,
@@ -221,7 +236,15 @@ func (s *Service) CreateArkPortraitAsset(ctx context.Context, actor *model.User,
 			return nil, err
 		}
 	}
-	if err := s.repo.CreateArkPortraitAsset(asset); err != nil {
+	if err := s.repo.CreateArkPortraitAssetWithLimit(asset, maxArkPortraitAssetsPerGroup); err != nil {
+		if asset.ArkAssetID != "" {
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			_, _ = callArkPrivateAssetAPI(cleanupCtx, setting, "DeleteAsset", map[string]interface{}{"Id": asset.ArkAssetID, "ProjectName": setting.ProjectName})
+			cancelCleanup()
+		}
+		if errors.Is(err, repository.ErrArkPortraitLimitExceeded) {
+			return nil, BadAuthRequest(fmt.Sprintf("每个素材组最多 %d 份素材", maxArkPortraitAssetsPerGroup))
+		}
 		return nil, err
 	}
 	view := arkPortraitAssetView(*asset)

@@ -428,6 +428,10 @@ func (s *Service) runWorkerTask(fn func()) bool {
 	return s.backgroundWorkers().GoTask(fn)
 }
 
+func (s *Service) runWorkerTaskContext(fn func(context.Context)) bool {
+	return s.backgroundWorkers().GoTaskContext(fn)
+}
+
 func channelModelNames(channel model.ModelChannel) []string {
 	models := []string{}
 	_ = json.Unmarshal([]byte(channel.ModelsJSON), &models)
@@ -477,9 +481,29 @@ func (s *Service) TasksPageWithOptions(userID string, options TaskListOptions) (
 }
 
 func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]TaskSummary, error) {
-	orders, err := s.repo.BillingOrdersByTaskIDs(userID, taskBillingTaskIDs(tasks))
+	orderIDs := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		if task.BillingOrderID != "" {
+			orderIDs = append(orderIDs, task.BillingOrderID)
+		}
+	}
+	ordersByID, err := s.repo.BillingOrdersByIDs(orderIDs)
 	if err != nil {
 		return nil, err
+	}
+	teamID, isTeam := model.TeamIDFromContentKey(userID)
+	orders := make(map[string]model.BillingOrder, len(tasks))
+	for _, task := range tasks {
+		if task.BillingOrderID == "" {
+			continue
+		}
+		order, exists := ordersByID[task.BillingOrderID]
+		if !exists {
+			continue
+		}
+		if order.UserID == userID || (isTeam && order.TeamID == teamID) {
+			orders[task.ID] = order
+		}
 	}
 	// Active task lists are the primary source for the canvas cancel affordance.
 	// The worker may have already logged an upstream request while the task row

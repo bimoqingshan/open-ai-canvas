@@ -1,3 +1,4 @@
+import { createClientUUID } from "@/lib/client-id";
 import { parseSrt, serializeSrtEntries } from "@/lib/timeline/srt-parser";
 import { CUT_FPS, cutLayout, type CutCue, type EpisodeCut } from "./episode-cut";
 
@@ -30,7 +31,7 @@ export function importCutSrt(source: string, current: CutCue[], duration: number
     if (!entries.length || entries.length !== text.split(/\r?\n\s*\r?\n/).length) throw new Error("无法读取完整 SRT，请检查序号、时间码与字幕文本");
     return editedCueTrack(
         current,
-        entries.map(({ startMs, endMs, text }) => ({ id: crypto.randomUUID(), startMs, endMs, text })),
+        entries.map(({ startMs, endMs, text }) => ({ id: createClientUUID(), startMs, endMs, text })),
         duration,
     );
 }

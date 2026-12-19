@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -485,6 +487,11 @@ func (s *Service) startCloudAgentPi(userID, runID string) {
 			}
 			s.piRunnerWg.Done()
 		}()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.handleCloudAgentGoroutinePanic("cloud_agent_pi_session", userID, runID, rec)
+			}
+		}()
 
 		if err := s.runCloudAgentPiSession(ctx, userID, runID); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[Agent] session failed run=%s: %v", runID, err)
@@ -607,6 +614,11 @@ func (s *Service) startApprovedCloudAgentMediaWaiter(userID, runID, mediaTaskID 
 			s.approvedMediaMu.Unlock()
 			s.approvedMediaWg.Done()
 		}()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.handleCloudAgentGoroutinePanic("cloud_agent_approved_media_waiter", userID, runID, rec)
+			}
+		}()
 
 		if err := s.finishApprovedCloudAgentMedia(ctx, userID, runID, mediaTaskID); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[Agent] approved media resume failed run=%s: %v", runID, err)
@@ -647,6 +659,13 @@ func (s *Service) closeApprovedCloudAgentMediaWaitersContext(ctx context.Context
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+func (s *Service) handleCloudAgentGoroutinePanic(scope, userID, runID string, recovered any) {
+	slog.Error("cloud agent worker panic recovered", "scope", scope, "runId", runID, "panic", recovered, "stack", string(debug.Stack()))
+	if runID != "" && userID != "" {
+		s.failPiRunner(runID, userID, errors.New("Agent 执行遇到内部异常，请重试"))
 	}
 }
 

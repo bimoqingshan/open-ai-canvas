@@ -127,6 +127,7 @@ func requireNoDeleteResourceReferences(tx *gorm.DB, current []model.Resource, re
 		query string
 	}{
 		{&model.Announcement{}, "image_resource_id IN ?"},
+		{&model.ArkPortraitAsset{}, "resource_id IN ?"},
 		{&model.AssetRepresentation{}, "resource_id IN ?"},
 		{&model.CreationConversationResource{}, "resource_id IN ?"},
 		{&model.VoiceProfile{}, "sample_resource_id IN ?"},

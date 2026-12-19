@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Input, InputNumber } from "antd";
+import { createClientUUID } from "@/lib/client-id";
 import { createStore, useStore } from "zustand";
 import { ArrowDownToLine, ArrowLeft, ArrowRight, CheckCheck, ChevronRight, FileVideo, Film, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Ratio, SkipBack, SkipForward, StepBack, StepForward, Upload } from "lucide-react";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
@@ -190,7 +191,7 @@ export function FinalView({
             assertCurrentUserSession(editor.session);
             const fileName = `${fileBase}-${format === "storyboard" ? "分镜版" : "剪辑版"}.mp4`;
             downloadCutFile(blob, fileName);
-            if (episode.stage === "render" || episode.stage === "done") setExported({ blob, fileName, revision: episode.revision, durationMs, uploadKey: crypto.randomUUID() });
+            if (episode.stage === "render" || episode.stage === "done") setExported({ blob, fileName, revision: episode.revision, durationMs, uploadKey: createClientUUID() });
             else void message.success(`已在本机导出 ${fileName}`);
         });
     }
@@ -227,13 +228,13 @@ export function FinalView({
             signal.throwIfAborted();
             assertCurrentUserSession(editor.session);
             if (kind === "audio") change({ type: "music", music: { asset, startMs: dropTime ?? 0, volume: 0.5 } });
-            else if (kind === "voice" || kind === "ambience") change({ type: "audioLayer", layer: { id: crypto.randomUUID(), role: kind, asset, startMs: dropTime ?? (position < duration ? position : 0), volume: kind === "voice" ? 1 : 0.35 } });
+            else if (kind === "voice" || kind === "ambience") change({ type: "audioLayer", layer: { id: createClientUUID(), role: kind, asset, startMs: dropTime ?? (position < duration ? position : 0), volume: kind === "voice" ? 1 : 0.35 } });
             else if (kind === "overlay") {
                 const startMs = dropTime ?? (position < duration ? position : 0);
                 change({ type: "overlay", overlay: { asset, startMs, durationMs: Math.min(duration - startMs, asset.durationMs), corner: "tr", scale: 0.35 } });
                 seek(startMs);
             } else {
-                change({ type: "append", clip: wholeClip(asset, crypto.randomUUID()) });
+                change({ type: "append", clip: wholeClip(asset, createClientUUID()) });
                 seek(duration);
             }
             setPanel(mediaType === "audio" ? "audio" : kind === "overlay" ? "overlay" : "picture");
@@ -260,7 +261,7 @@ export function FinalView({
                     if (key === "b" && !event.shiftKey && active) {
                         event.preventDefault();
                         const offsetMs = position - active.start;
-                        if (!event.repeat && canSplitClip(active.clip, offsetMs)) change({ type: "split", id: active.clip.id, offsetMs, newId: crypto.randomUUID() });
+                        if (!event.repeat && canSplitClip(active.clip, offsetMs)) change({ type: "split", id: active.clip.id, offsetMs, newId: createClientUUID() });
                     } else if (key === "z" || (key === "y" && !event.shiftKey)) {
                         event.preventDefault();
                         const redo = event.shiftKey || key === "y";
@@ -598,7 +599,7 @@ export function FinalView({
                                                     {asset.name}
                                                     <small>{formatClock(asset.durationMs)}</small>
                                                 </span>
-                                                <Button size="small" type="text" disabled={disabled} aria-label={`追加${asset.name}`} icon={<Plus />} onClick={() => change({ type: "append", clip: wholeClip(asset, crypto.randomUUID()) })} />
+                                                <Button size="small" type="text" disabled={disabled} aria-label={`追加${asset.name}`} icon={<Plus />} onClick={() => change({ type: "append", clip: wholeClip(asset, createClientUUID()) })} />
                                             </div>
                                         ))}
                                         {!editor.assets.length && <p>{editor.measuring ? "正在读取本集镜头…" : "本集暂无就绪视频，可导入本机素材。"}</p>}
@@ -753,7 +754,7 @@ export function FinalView({
                         onUndo={() => history("undo")}
                         onImport={() => videoInput.current?.click()}
                         onDropFiles={(files) => (files.length === 1 ? importFile(files[0], "video") : fail("请一次拖入一个视频，后续片段可用「导入视频」追加。"))}
-                        onAdd={(asset) => change({ type: "append", clip: wholeClip(asset, crypto.randomUUID()) })}
+                        onAdd={(asset) => change({ type: "append", clip: wholeClip(asset, createClientUUID()) })}
                         onOpenStudio={onOpenStudio}
                         onOpenSegment={onOpenSegment}
                     />
@@ -786,7 +787,7 @@ export function FinalView({
                                 signal.throwIfAborted();
                                 const asset = await importCutFile(file, editor.key);
                                 signal.throwIfAborted();
-                                change({ type: "insert", atMs, clip: wholeClip(asset, crypto.randomUUID()), rightId: crypto.randomUUID() });
+                                change({ type: "insert", atMs, clip: wholeClip(asset, createClientUUID()), rightId: createClientUUID() });
                                 seek(atMs);
                                 setDock("timeline");
                             });

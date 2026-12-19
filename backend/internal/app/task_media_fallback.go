@@ -74,6 +74,18 @@ func (b *storageBreaker) record(key string, err error) {
 	now := time.Now()
 	state := b.states[key]
 	if state == nil {
+		for k, entry := range b.states {
+			if (entry.openUntil.IsZero() || !now.Before(entry.openUntil)) &&
+				(len(entry.failures) == 0 || now.Sub(entry.failures[len(entry.failures)-1]) >= storageBreakerWindow) {
+				delete(b.states, k)
+			}
+		}
+		for len(b.states) >= 512 {
+			for k := range b.states {
+				delete(b.states, k)
+				break
+			}
+		}
 		state = &storageBreakerState{}
 		b.states[key] = state
 	}
@@ -196,7 +208,9 @@ func (s *Service) taskMediaObjectWriter(parentCtx context.Context, task *model.T
 		ctx, cancel := context.WithTimeout(parentCtx, budget)
 		defer cancel()
 		etag, err := s.storeTaskMediaObjectContext(ctx, resource, body)
-		mediaStorageBreaker.record(key, err)
+		if refusal == nil {
+			mediaStorageBreaker.record(key, err)
+		}
 		if err == nil {
 			return etag, nil
 		}

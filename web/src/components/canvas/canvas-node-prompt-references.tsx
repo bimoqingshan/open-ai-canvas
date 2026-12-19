@@ -1,10 +1,11 @@
 // 节点提示词面板的参考素材区：已连接参考的缩略图货架、自动 @ 引用工具与拖拽排序。
 
-import { Image as AntImage, Popover } from "antd";
+import { Popover } from "antd";
 import { AtSign, FileText, GripVertical, ImageIcon, Link2, Maximize2, Music2, Pencil, Plus, SlidersHorizontal, UserRound, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 import { CanvasNodeType } from "@/types/canvas";
 import type { CanvasTheme } from "./canvas-node-prompt-panel";
@@ -269,22 +270,29 @@ export function ConnectedReferenceShelf({
                     ) : null}
                 </div>
             </div>
-            {imagePreview?.previewUrl ? (
-                <AntImage
-                    src={imagePreview.previewUrl}
-                    alt={imagePreview.title || imagePreview.label}
-                    style={{ display: "none" }}
-                    preview={{
-                        open: true,
-                        movable: true,
-                        minScale: 0.5,
-                        maxScale: 12,
-                        scaleStep: 0.25,
-                        onOpenChange: (open) => !open && setImagePreview(null),
-                    }}
-                />
-            ) : null}
+            {imagePreview?.previewUrl ? <ReferenceImageLightbox src={imagePreview.previewUrl} alt={imagePreview.title || imagePreview.label} onClose={() => setImagePreview(null)} /> : null}
         </>
+    );
+}
+
+function ReferenceImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") onClose();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [onClose]);
+
+    if (typeof document === "undefined") return null;
+    return createPortal(
+        <div role="dialog" aria-modal="true" aria-label={alt || "图片预览"} className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs" onClick={onClose}>
+            <button type="button" aria-label="关闭预览" onClick={onClose} className="absolute right-5 top-5 flex size-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25">
+                <X className="size-5" />
+            </button>
+            <img src={src} alt={alt} className="max-h-[88vh] max-w-[90vw] rounded-lg object-contain shadow-2xl" onClick={(event) => event.stopPropagation()} />
+        </div>,
+        document.body,
     );
 }
 

@@ -218,6 +218,9 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     const [measuredRatios, setMeasuredRatios] = useState<Record<string, number>>({});
     const [busy, setBusy] = useState(false);
     const [busyTaskIds, setBusyTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+    const submittingRef = useRef(false);
+    const busyTaskIdsRef = useRef<Set<string>>(new Set());
+    const retryingBatchKeysRef = useRef<Set<string>>(new Set());
     const [viewer, setViewer] = useState<{ batchKey: string; outputKey: string } | null>(null);
     const [filter, setFilter] = useState<GalleryFilter>("all");
     const [query, setQuery] = useState("");
@@ -1104,6 +1107,8 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     };
 
     const runBatchSubmission = async (batchId: string, indices: number[]) => {
+        if (submittingRef.current) return;
+        submittingRef.current = true;
         setBusy(true);
         updateLocalBatch(batchId, (batch) => ({ ...batch, submitting: true, error: undefined, states: batch.states.map((state, index) => (indices.includes(index) ? "pending" : state)) }));
         let created = 0;
@@ -1128,6 +1133,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             }
         } finally {
             updateLocalBatch(batchId, (batch) => ({ ...batch, submitting: false }));
+            submittingRef.current = false;
             setBusy(false);
             pollKickRef.current();
         }
@@ -1138,7 +1144,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     };
 
     const submit = async () => {
-        if (busy) return;
+        if (busy || submittingRef.current) return;
         const request = buildBatchRequest();
         if (typeof request === "string") {
             message.warning(request);
@@ -1190,6 +1196,8 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     };
 
     const cancelTask = async (task: GenerationTask, notify = true) => {
+        if (busyTaskIdsRef.current.has(task.id)) return;
+        busyTaskIdsRef.current.add(task.id);
         markTaskBusy(task.id, true);
         try {
             applyTaskUpdate(await cancelGenerationTask(task.id));
@@ -1197,11 +1205,14 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         } catch (error) {
             message.error(errorMessage(error, "取消任务失败"));
         } finally {
+            busyTaskIdsRef.current.delete(task.id);
             markTaskBusy(task.id, false);
         }
     };
 
     const retryTask = async (task: GenerationTask, notify = true) => {
+        if (busyTaskIdsRef.current.has(task.id)) return false;
+        busyTaskIdsRef.current.add(task.id);
         markTaskBusy(task.id, true);
         try {
             applyTaskUpdate(await retryGenerationTask(task.id));
@@ -1212,6 +1223,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             message.error(errorMessage(error, "重新生成失败"));
             return false;
         } finally {
+            busyTaskIdsRef.current.delete(task.id);
             markTaskBusy(task.id, false);
         }
     };
@@ -1376,17 +1388,23 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             });
         },
         retryFailed: async (batch) => {
-            const failed = batch.tasks.filter((task) => task.status === "failed" || task.status === "cancelled");
-            let retried = 0;
-            for (const task of failed) {
-                if (!(await retryTask(task, false))) break;
-                retried += 1;
+            if (retryingBatchKeysRef.current.has(batch.key)) return;
+            retryingBatchKeysRef.current.add(batch.key);
+            try {
+                const failed = batch.tasks.filter((task) => task.status === "failed" || task.status === "cancelled");
+                let retried = 0;
+                for (const task of failed) {
+                    if (!(await retryTask(task, false))) break;
+                    retried += 1;
+                }
+                if (retried) message.success(`已重新提交 ${retried} 个任务`);
+            } finally {
+                retryingBatchKeysRef.current.delete(batch.key);
             }
-            if (retried) message.success(`已重新提交 ${retried} 个任务`);
         },
         resume: (batch) => {
             const local = localBatchesRef.current.find((item) => `batch:${item.id}` === batch.key);
-            if (!local || local.submitting || busy) return;
+            if (!local || local.submitting || busy || submittingRef.current) return;
             const indices = local.states.flatMap((state, index) => (state === "failed" || state === "pending" ? [index] : []));
             if (indices.length) void runBatchSubmission(local.id, indices);
         },

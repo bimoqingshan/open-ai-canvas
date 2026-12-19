@@ -58,6 +58,7 @@ type Task struct {
 	ResultJSON                string               `json:"resultJson" gorm:"type:text"`
 	// MediaRecoveryJSON is an encrypted server-only checkpoint, never a public result.
 	MediaRecoveryJSON string     `json:"-" gorm:"type:text"`
+	HasMediaRecovery  bool       `json:"-" gorm:"column:has_media_recovery;->;-:migration"`
 	MediaStage        string     `json:"mediaStage,omitempty" gorm:"size:24"`
 	CanRecoverMedia   bool       `json:"canRecoverMedia,omitempty" gorm:"-"`
 	TextDraft         string     `json:"textDraft,omitempty" gorm:"type:text"`

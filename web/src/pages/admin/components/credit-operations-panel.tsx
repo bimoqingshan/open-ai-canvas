@@ -65,6 +65,10 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
     const ordersRequestRef = useRef(0);
     const userSearchRequestRef = useRef(0);
     const policyLoadedRef = useRef(false);
+    const savingPolicyRef = useRef(false);
+    const stoppingGiftsRef = useRef(false);
+    const adjustingRef = useRef(false);
+    const resolvingRef = useRef(false);
     const selectedAdjustmentUserId = Form.useWatch("userId", adjustmentForm);
 
     const selectedAdjustmentUser = adjustmentUsers.find((user) => user.id === selectedAdjustmentUserId);
@@ -177,6 +181,8 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
             }
             modelMultiplierBasisPoints[model] = Math.round(multiplier * 10_000);
         }
+        if (savingPolicyRef.current) return false;
+        savingPolicyRef.current = true;
         setSavingPolicy(true);
         try {
             const result = await updateAdminCreditPolicy({
@@ -197,6 +203,7 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
             message.error(error instanceof Error ? error.message : "保存积分策略失败");
             return false;
         } finally {
+            savingPolicyRef.current = false;
             setSavingPolicy(false);
         }
     };
@@ -214,8 +221,9 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
     };
 
     const stopGiftsNow = async () => {
-        if (!policy || !policyLoaded || loadingPolicy || savingPolicy || stoppingGifts) return;
+        if (!policy || !policyLoaded || loadingPolicy || savingPolicy || stoppingGifts || stoppingGiftsRef.current) return;
         if (policy.signupBonusMicrocredits === 0 && policy.checkinBonusMicrocredits === 0) return;
+        stoppingGiftsRef.current = true;
         setPendingPolicy(null);
         setLoadingPolicy(true);
         setPolicyLoaded(false);
@@ -250,6 +258,7 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
         } catch (error) {
             message.error(error instanceof Error ? error.message : "停止注册和签到赠送失败");
         } finally {
+            stoppingGiftsRef.current = false;
             setLoadingPolicy(false);
             setStoppingGifts(false);
         }
@@ -276,7 +285,8 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
     };
 
     const applyAdjustment = async () => {
-        if (!pendingAdjustment) return;
+        if (!pendingAdjustment || adjustingRef.current) return;
+        adjustingRef.current = true;
         setAdjusting(true);
         try {
             const result = await adjustAdminUserCredits(pendingAdjustment.userId, {
@@ -301,12 +311,13 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
         } catch (error) {
             message.error(error instanceof Error ? error.message : "调整积分失败");
         } finally {
+            adjustingRef.current = false;
             setAdjusting(false);
         }
     };
 
     const resolveBilling = async () => {
-        if (!resolutionTarget) return;
+        if (!resolutionTarget || resolvingRef.current) return;
         let values: ResolutionFormValues;
         try {
             values = await resolutionForm.validateFields();
@@ -314,6 +325,7 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
             return;
         }
         const note = values.note.trim();
+        resolvingRef.current = true;
         setResolving(true);
         try {
             if (resolutionTarget.kind === "single") {
@@ -343,6 +355,7 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
         } catch (error) {
             message.error(error instanceof Error ? error.message : "处理计费订单失败");
         } finally {
+            resolvingRef.current = false;
             setResolving(false);
         }
     };

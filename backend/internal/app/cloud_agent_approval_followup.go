@@ -79,6 +79,11 @@ func (s *Service) startCloudAgentApprovalFollowUp(userID, runID, approvalID stri
 	go func() {
 		defer s.approvalFollowUpWg.Done()
 		defer s.releaseCloudAgentApprovalFollowUp(key)
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.handleCloudAgentGoroutinePanic("cloud_agent_approval_followup", userID, runID, rec)
+			}
+		}()
 		if err := s.continueApprovedCloudAgentCall(userID, runID, approvalID); err != nil {
 			log.Printf("[Agent] approval follow-up failed run=%s: %v", runID, err)
 			s.failPiRunner(runID, userID, errors.New(cloudAgentUserFailureMessage(runID, err)))

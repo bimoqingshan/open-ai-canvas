@@ -17,6 +17,7 @@ import { AgentPageActivity } from "@/components/layout/agent-page-activity";
 import { getFeatureAvailability } from "@/services/api/auth";
 import "@/styles/workspace-product.css";
 import "@/styles/workspace-menus.css";
+import "@/styles/workspace-shell.css";
 
 const workspaceTheme = getWorkspaceAntThemeConfig();
 const WORKSPACE_SELECT_CONFIG = { classNames: { popup: { root: "workspace-quiet-popup" } } };

@@ -176,8 +176,19 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 		}
 		c.Header("Content-Type", mediaType)
 		c.Status(resp.StatusCode)
-		if _, err := io.Copy(c.Writer, io.LimitReader(resp.Body, responseLimit)); err != nil {
-			_ = err
+		writer := &trackingResponseWriter{w: c.Writer}
+		written, copyErr := io.Copy(writer, io.LimitReader(resp.Body, responseLimit))
+		if writer.err != nil {
+			return
+		}
+		if copyErr != nil {
+			panic(http.ErrAbortHandler)
+		}
+		if written == responseLimit {
+			var extra [1]byte
+			if n, probeErr := resp.Body.Read(extra[:]); n > 0 || (probeErr != nil && !errors.Is(probeErr, io.EOF)) {
+				panic(http.ErrAbortHandler)
+			}
 		}
 		return
 	}
@@ -241,17 +252,31 @@ func interceptedRelayText(svc *service.Service, raw string) string {
 	return svc.InterceptResponseText(raw)
 }
 
+type trackingResponseWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (t *trackingResponseWriter) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if err != nil {
+		t.err = err
+	}
+	return n, err
+}
+
 func copyCustomRelayStream(c *gin.Context, source io.Reader, apiKey string, maxBytes int64) {
 	redactor := newRelayStreamRedactor(apiKey)
 	buffer := make([]byte, 32<<10)
 	var written int64
+	var upstreamErr error
 	for written < maxBytes {
-		read, err := source.Read(buffer)
+		chunkCap := len(buffer)
+		if remaining := maxBytes - written; int64(chunkCap) > remaining {
+			chunkCap = int(remaining)
+		}
+		read, err := source.Read(buffer[:chunkCap])
 		if read > 0 {
-			remaining := maxBytes - written
-			if int64(read) > remaining {
-				read = int(remaining)
-			}
 			chunk := redactor.Push(buffer[:read], false)
 			if len(chunk) > 0 {
 				if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
@@ -262,11 +287,25 @@ func copyCustomRelayStream(c *gin.Context, source io.Reader, apiKey string, maxB
 			written += int64(read)
 		}
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				upstreamErr = err
+			}
 			break
 		}
 	}
+	if upstreamErr != nil {
+		panic(http.ErrAbortHandler)
+	}
+	if written == maxBytes {
+		var extra [1]byte
+		if n, probeErr := source.Read(extra[:]); n > 0 || (probeErr != nil && !errors.Is(probeErr, io.EOF)) {
+			panic(http.ErrAbortHandler)
+		}
+	}
 	if tail := redactor.Push(nil, true); len(tail) > 0 {
-		_, _ = c.Writer.Write(tail)
+		if _, writeErr := c.Writer.Write(tail); writeErr != nil {
+			return
+		}
 		c.Writer.Flush()
 	}
 }

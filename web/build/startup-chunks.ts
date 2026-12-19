@@ -147,7 +147,7 @@ export function startupChunks(): Plugin {
                                 !startupModules.has(id) &&
                                 !entryModules.has(id) &&
                                 !welcomeModules.has(id) &&
-                                /[\\/]src[\\/](?:constant|types)[\\/]/.test(id),
+                                /[\\/]src[\\/](?:constant|types|lib[\\/]canvas)[\\/]/.test(id),
                             priority: 1.8,
                             minSize: 0,
                             includeDependenciesRecursively: false,

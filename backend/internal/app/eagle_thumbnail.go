@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"mime"
 	"net/http"
@@ -26,7 +27,7 @@ func (s *Service) OpenEagleItemThumbnail(rawBaseURL string, itemID string) (*Eag
 		Status string `json:"status"`
 		Data   string `json:"data"`
 	}
-	if err := eagleJSONRequest(http.MethodGet, baseURL, "/api/item/thumbnail?id="+url.QueryEscape(itemID), nil, &response); err != nil {
+	if err := eagleJSONRequest(context.Background(), http.MethodGet, baseURL, "/api/item/thumbnail?id="+url.QueryEscape(itemID), nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Status != "success" || strings.TrimSpace(response.Data) == "" {

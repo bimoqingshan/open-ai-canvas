@@ -300,3 +300,32 @@ func TestTeamWalletLateSettlementReturnsUnusedHoldToPool(t *testing.T) {
 	requireTeamBalance(t, repo, model.TeamPoolCreditAccountID("team"), 950, 0)
 	requireTeamBalance(t, repo, model.PersonalCreditAccountID("member"), 500, 0)
 }
+
+func TestTeamFundAndWithdrawLedgerScopesStayClean(t *testing.T) {
+	repo, _ := newTeamWalletTestRepo(t)
+	if _, err := repo.TransferTeamCredits("owner", "team", "", "fund", 600, "fund-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.TransferTeamCredits("owner", "team", "", "withdraw", 200, "withdraw-1"); err != nil {
+		t.Fatal(err)
+	}
+	personalEntries, personalTotal, err := repo.CreditLedger("owner", "", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if personalTotal != 2 || len(personalEntries) != 2 {
+		t.Fatalf("personal CreditLedger = total:%d entries:%+v, want 2 team_transfer entries", personalTotal, personalEntries)
+	}
+	teamEntries, teamTotal, err := repo.TeamCreditLedger("team", "", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if teamTotal != 2 || len(teamEntries) != 2 {
+		t.Fatalf("TeamCreditLedger = total:%d entries:%+v, want 2 pool-side entries", teamTotal, teamEntries)
+	}
+	for _, entry := range teamEntries {
+		if entry.AccountID != model.TeamPoolCreditAccountID("team") {
+			t.Fatalf("unexpected non-pool entry in TeamCreditLedger: %+v", entry)
+		}
+	}
+}

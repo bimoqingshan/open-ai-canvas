@@ -194,6 +194,26 @@ func (s *Service) DeleteAdminResources(actor *model.User, req AdminResourceDelet
 			blockedByID[resourceID] = blocked
 		}
 	}
+	arkProtected, err := s.repo.ArkPortraitProtectedResourceIDs(resourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, resourceID := range resourceIDs {
+		if _, exists := resourcesByID[resourceID]; !exists {
+			continue
+		}
+		if _, ok := arkProtected[resourceID]; ok {
+			blocked := blockedByID[resourceID]
+			blocked.ID = resourceID
+			blocked.Reason = "资源仍被业务数据引用"
+			blocked.References = appendUniqueAdminResourceReference(blocked.References, AdminResourceReferenceView{
+				Kind:  "方舟人像",
+				ID:    resourceID,
+				Title: "方舟人像或平台版权素材引用",
+			})
+			blockedByID[resourceID] = blocked
+		}
+	}
 
 	deletable := make([]model.Resource, 0, len(resources))
 	deletableIDs := make([]string, 0, len(resources))

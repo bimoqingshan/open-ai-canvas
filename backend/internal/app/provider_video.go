@@ -603,11 +603,11 @@ func videoFrameImageURLs(input canvasGenerationInput, imageURLs []string) ([]str
 
 func mediaReferenceURL(media providerMedia) (string, error) {
 	value := strings.TrimSpace(media.URL)
-	if isPublicMediaURL(value) || strings.HasPrefix(value, "asset://") || strings.HasPrefix(value, "data:") {
+	if isPublicMediaURL(value) || strings.HasPrefix(strings.ToLower(value), "asset://") || hasDataURLPrefix(value) {
 		return value, nil
 	}
 	value = strings.TrimSpace(media.DataURL)
-	if value != "" {
+	if hasDataURLPrefix(value) {
 		return value, nil
 	}
 	return "", errors.New("参考素材需要公网 URL、asset:// 素材 ID 或 data URL")

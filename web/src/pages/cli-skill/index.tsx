@@ -94,6 +94,8 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
         staleTime: 60_000,
     });
 
+    const creatingRef = useRef(false);
+
     const createMutation = useMutation({
         mutationFn: createExternalToken,
         onSuccess: (result) => {
@@ -108,6 +110,9 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
         },
         onError: (err) => {
             message.error(err instanceof Error ? err.message : "创建密钥失败");
+        },
+        onSettled: () => {
+            creatingRef.current = false;
         },
     });
 
@@ -194,6 +199,7 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
     };
 
     const handleCreateSubmit = () => {
+        if (creatingRef.current || createMutation.isPending) return;
         const trimmed = tokenName.trim();
         if (!trimmed) {
             message.warning("请先填写密钥名称");
@@ -203,6 +209,7 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
             message.warning("请至少选择一个权限范围");
             return;
         }
+        creatingRef.current = true;
         createMutation.mutate({
             name: trimmed,
             scopes: selectedScopes,

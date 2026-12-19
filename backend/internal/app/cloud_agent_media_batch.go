@@ -713,6 +713,11 @@ func (s *Service) startCloudAgentMediaBatchRunner(userID, runID string) {
 			s.approvedMediaMu.Unlock()
 			s.approvedMediaWg.Done()
 		}()
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.handleCloudAgentGoroutinePanic("cloud_agent_media_batch", userID, runID, rec)
+			}
+		}()
 		if err := s.runCloudAgentMediaBatch(ctx, userID, runID); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[Agent] media batch runner failed run=%s: %v", runID, err)
 			s.failPiRunner(runID, userID, errors.New(cloudAgentUserFailureMessage(runID, err)))

@@ -116,6 +116,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         });
     };
     const submittingTaskRef = useRef(false);
+    const pollKickRef = useRef<(() => void) | null>(null);
     const [createOpen, setCreateOpen] = useState(false);
     const [creating, setCreating] = useState(false);
     const statusFilter = taskStatusFilter(searchParams.get("status"));
@@ -226,6 +227,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             if (activatedAny) {
                 setStatusFilter("active");
                 setPage(1);
+                pollKickRef.current?.();
             }
         } finally {
             setRetryingGroup("");
@@ -374,7 +376,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             window.clearTimeout(timer);
             if (stopped || document.hidden || taskPollStateRef.current.terminalAuthError) return;
             const { consecutiveErrors } = taskPollStateRef.current;
-            const hasActiveTasks = items.some((task) => task.status === "queued" || task.status === "running");
+            const hasActiveTasks = items.some((task) => task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled");
             if (!hasActiveTasks && consecutiveErrors === 0) return;
             const delayMs = consecutiveErrors > 0 ? Math.min(60_000, 10_000 * 2 ** Math.min(consecutiveErrors - 1, 3)) : 10_000;
             timer = window.setTimeout(() => void poll(false), delayMs);
@@ -408,10 +410,15 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             if (document.hidden || taskPollStateRef.current.terminalAuthError) return;
             void poll(false);
         };
+        pollKickRef.current = () => {
+            if (stopped || document.hidden || taskPollStateRef.current.terminalAuthError) return;
+            void poll(false);
+        };
         void poll(true);
         document.addEventListener("visibilitychange", handleVisibility);
         return () => {
             stopped = true;
+            pollKickRef.current = null;
             controller.abort();
             window.clearTimeout(timer);
             document.removeEventListener("visibilitychange", handleVisibility);
@@ -427,9 +434,10 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             const next = currentTask.status === "queued" || currentTask.status === "running" || currentTask.status === "succeeded" ? currentTask : savingMedia ? await recoverGenerationTaskMedia(id) : await retryGenerationTask(id);
             setTasks((items) => items.map((item) => (item.id === id ? next : item)));
             setDetailTask((current) => (current?.id === id ? { ...current, ...next } : current));
-            if ((options?.switchToActive ?? true) && (next.status === "queued" || next.status === "running")) {
+            if ((options?.switchToActive ?? true) && next.status !== "succeeded" && next.status !== "failed" && next.status !== "cancelled") {
                 setStatusFilter("active");
                 setPage(1);
+                pollKickRef.current?.();
             }
             message.success(next.status === "succeeded" ? t("library.tasks.page.taskCompleted") : savingMedia ? t("library.tasks.page.recoveringMedia") : t("library.tasks.page.taskQueued"));
             return next;
@@ -503,6 +511,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                 setPage(1);
                 setCreateOpen(false);
                 form.resetFields();
+                pollKickRef.current?.();
                 message.success(t("library.tasks.page.created"));
             } catch (error) {
                 message.error(error instanceof Error ? error.message : t("library.tasks.page.createFailed"));

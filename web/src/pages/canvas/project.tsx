@@ -56,7 +56,7 @@ import { ArrowLeftRight } from "lucide-react";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { getNodeSpec } from "@/constant/canvas";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
-import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
+const LazyCanvasConfigNodePanel = lazy(() => import("@/components/canvas/canvas-config-node-panel").then((module) => ({ default: module.CanvasConfigNodePanel })));
 import { CanvasActiveTaskPanel } from "@/components/canvas/canvas-active-task-panel";
 import { canvasStoryboardToDramaSource } from "@/lib/canvas/drama-canvas-projection";
 import { CanvasCharacterReferenceNodeContent } from "@/components/canvas/canvas-character-reference-node";
@@ -2591,6 +2591,7 @@ function CanvasViewportPage() {
                             setConnections,
                             setRunningNodeId,
                             setDialogNodeId,
+                            message,
                         });
                     }}
                 />
@@ -2762,18 +2763,20 @@ function CanvasViewportPage() {
             );
         }
         return (
-            <CanvasConfigNodePanel
-                node={contentNode}
-                isRunning={isCanvasNodeGenerating(contentNode, runningNodeId)}
-                inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
-                onConfigChange={handleConfigNodeChange}
-                onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
-                onGenerate={(nodeId) => {
-                    const target = nodesRef.current.find((item) => item.id === nodeId);
-                    void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
-                }}
-                workspaceMode={workspaceMode}
-            />
+            <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">正在加载配置…</div>}>
+                <LazyCanvasConfigNodePanel
+                    node={contentNode}
+                    isRunning={isCanvasNodeGenerating(contentNode, runningNodeId)}
+                    inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
+                    onConfigChange={handleConfigNodeChange}
+                    onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
+                    onGenerate={(nodeId) => {
+                        const target = nodesRef.current.find((item) => item.id === nodeId);
+                        void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
+                    }}
+                    workspaceMode={workspaceMode}
+                />
+            </Suspense>
         );
     };
     const renderCanvasNodeContent = useCallback((contentNode: CanvasNodeData) => renderCanvasNodeContentImplRef.current(contentNode), []);

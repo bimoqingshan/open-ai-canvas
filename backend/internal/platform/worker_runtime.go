@@ -58,11 +58,16 @@ func (r *Worker) GoLoop(fn func(context.Context)) bool {
 }
 
 func (r *Worker) GoTask(fn func()) bool {
+	return r.GoTaskContext(func(context.Context) { fn() })
+}
+
+func (r *Worker) GoTaskContext(fn func(context.Context)) bool {
 	r.mu.Lock()
 	if !r.started || r.draining.Load() {
 		r.mu.Unlock()
 		return false
 	}
+	ctx := r.ctx
 	r.wg.Add(1)
 	r.activeTasks.Add(1)
 	r.mu.Unlock()
@@ -74,7 +79,7 @@ func (r *Worker) GoTask(fn func()) bool {
 				slog.Error("worker task panic recovered", "panic", rec, "stack", string(debug.Stack()))
 			}
 		}()
-		fn()
+		fn(ctx)
 	}()
 	return true
 }

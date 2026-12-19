@@ -10,13 +10,32 @@ const HEAD_BYTES = 128 * 1024;
 const MAX_HEAD_BYTES = 4 * 1024 * 1024;
 const MAX_CONCURRENT_PROBES = 2;
 const MAX_CACHED_AUDIO_PROBES = 256;
+const NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const results = new Map<string, Promise<number | undefined>>();
+const negativeResults = new Map<string, number>();
+const inFlightControllers = new Map<string, { controller: AbortController; callers: number }>();
 let running = 0;
 const waiting: Array<() => void> = [];
 
-async function withProbeSlot<T>(task: () => Promise<T>) {
-    if (running >= MAX_CONCURRENT_PROBES) await new Promise<void>((resolve) => waiting.push(resolve));
+async function withProbeSlot<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+    if (signal?.aborted) return undefined;
+    if (running >= MAX_CONCURRENT_PROBES) {
+        const acquired = await new Promise<boolean>((resolve) => {
+            const onAbort = () => {
+                const index = waiting.indexOf(grant);
+                if (index >= 0) waiting.splice(index, 1);
+                resolve(false);
+            };
+            const grant = () => {
+                signal?.removeEventListener("abort", onAbort);
+                resolve(true);
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            waiting.push(grant);
+        });
+        if (!acquired || signal?.aborted) return undefined;
+    }
     running += 1;
     try {
         return await task();
@@ -26,13 +45,14 @@ async function withProbeSlot<T>(task: () => Promise<T>) {
     }
 }
 
-async function readHead(url: string, credentials: RequestCredentials, maxBytes: number, sessionSignal?: AbortSignal) {
+async function readHead(url: string, credentials: RequestCredentials, maxBytes: number, sessionSignal?: AbortSignal, probeSignal?: AbortSignal) {
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => controller.abort(), 20_000);
-    const abortOnSession = () => controller.abort();
-    sessionSignal?.addEventListener("abort", abortOnSession, { once: true });
+    const abort = () => controller.abort();
+    sessionSignal?.addEventListener("abort", abort, { once: true });
+    probeSignal?.addEventListener("abort", abort, { once: true });
     try {
-        if (sessionSignal?.aborted) return new Uint8Array();
+        if (sessionSignal?.aborted || probeSignal?.aborted) return new Uint8Array();
         const response = await fetch(url, { credentials, mode: "cors", signal: controller.signal });
         if (!response.ok || !response.body) return new Uint8Array();
         const reader = response.body.getReader();
@@ -58,34 +78,68 @@ async function readHead(url: string, credentials: RequestCredentials, maxBytes: 
         }
         return head;
     } finally {
-        sessionSignal?.removeEventListener("abort", abortOnSession);
+        sessionSignal?.removeEventListener("abort", abort);
+        probeSignal?.removeEventListener("abort", abort);
         globalThis.clearTimeout(timer);
         controller.abort();
     }
 }
 
-async function probe(storageKey: string | undefined, url: string, session: UserSessionSnapshot) {
-    if (session.signal.aborted) return undefined;
+async function probe(storageKey: string | undefined, url: string, session: UserSessionSnapshot, probeSignal: AbortSignal) {
+    if (session.signal.aborted || probeSignal.aborted) return undefined;
     let source = url;
     let credentials: RequestCredentials = "same-origin";
     if (resourceIdFromStorageKey(storageKey)) {
         const access = await getResourceAccess(storageKey, "browser-process");
-        if (session.signal.aborted) return undefined;
+        if (session.signal.aborted || probeSignal.aborted) return undefined;
         source = resolveResourceAccessURL(access.url);
         // 与 getResourceBlob 一致：平台本地/代理地址带会话 Cookie，公开/CDN/对象存储签名地址不带。
         credentials = (access.delivery === "platform-local" || access.delivery === "platform-proxy") && !access.url.includes("/public/resources/") ? "include" : "omit";
     }
-    if (!source || session.signal.aborted) return undefined;
-    let head = await readHead(source, credentials, HEAD_BYTES, session.signal);
+    if (!source || session.signal.aborted || probeSignal.aborted) return undefined;
+    let head = await readHead(source, credentials, HEAD_BYTES, session.signal, probeSignal);
     const tagLength = id3TagLength(head);
-    if (tagLength + 16 * 1024 > head.length && tagLength + 16 * 1024 <= MAX_HEAD_BYTES && head.length >= HEAD_BYTES && !session.signal.aborted) {
-        head = await readHead(source, credentials, tagLength + 16 * 1024, session.signal);
+    if (tagLength + 16 * 1024 > head.length && tagLength + 16 * 1024 <= MAX_HEAD_BYTES && head.length >= HEAD_BYTES && !session.signal.aborted && !probeSignal.aborted) {
+        head = await readHead(source, credentials, tagLength + 16 * 1024, session.signal, probeSignal);
     }
     return parseAudioSampleRate(head);
 }
 
+function attachSharedCaller(key: string, callerSignal?: AbortSignal): { promiseWrapper: <T>(p: Promise<T | undefined>) => Promise<T | undefined> } {
+    const entry = inFlightControllers.get(key);
+    if (!entry) {
+        return { promiseWrapper: (p) => (callerSignal?.aborted ? Promise.resolve(undefined) : p) };
+    }
+    entry.callers += 1;
+    let settled = false;
+    let detached = false;
+    const detach = () => {
+        if (detached) return;
+        detached = true;
+        entry.callers -= 1;
+        if (!settled && entry.callers <= 0 && inFlightControllers.get(key) === entry) {
+            entry.controller.abort();
+        }
+    };
+    const onAbort = () => detach();
+    if (callerSignal?.aborted) {
+        detach();
+        return { promiseWrapper: () => Promise.resolve(undefined) };
+    }
+    callerSignal?.addEventListener("abort", onAbort, { once: true });
+    return {
+        promiseWrapper: (p) =>
+            p.finally(() => {
+                settled = true;
+                callerSignal?.removeEventListener("abort", onAbort);
+                detach();
+            }),
+    };
+}
+
 /** 读取音频素材的源采样率（Hz）；格式不支持、文件头不在开头或读取失败时返回 undefined。 */
-export function probeAudioSampleRate(storageKey: string | undefined, url: string) {
+export function probeAudioSampleRate(storageKey: string | undefined, url: string, signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.resolve(undefined);
     let session: UserSessionSnapshot;
     try {
         session = captureUserSession();
@@ -93,20 +147,47 @@ export function probeAudioSampleRate(storageKey: string | undefined, url: string
         return Promise.resolve(undefined);
     }
     const key = `${session.scope}:${storageKey || url}`;
+    const negativeExpiresAt = negativeResults.get(key);
+    if (negativeExpiresAt !== undefined) {
+        if (Date.now() < negativeExpiresAt) {
+            return Promise.resolve(undefined);
+        }
+        negativeResults.delete(key);
+    }
     const cached = results.get(key);
     if (cached) {
         results.delete(key);
         results.set(key, cached);
-        return cached;
+        return attachSharedCaller(key, signal).promiseWrapper(cached);
     }
-    const pending = withProbeSlot(() => probe(storageKey, url, session))
+    const entry = { controller: new AbortController(), callers: 0 };
+    inFlightControllers.set(key, entry);
+    const pending = withProbeSlot(() => probe(storageKey, url, session, entry.controller.signal), entry.controller.signal)
         .then((rate) => {
-            if (rate === undefined && results.get(key) === pending) results.delete(key);
+            if (rate === undefined) {
+                if (results.get(key) === pending) results.delete(key);
+                if (!entry.controller.signal.aborted && !session.signal.aborted) {
+                    negativeResults.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
+                    while (negativeResults.size > MAX_CACHED_AUDIO_PROBES) {
+                        const oldest = negativeResults.keys().next().value;
+                        if (oldest === undefined) break;
+                        negativeResults.delete(oldest);
+                    }
+                }
+            }
             return rate;
         })
         .catch(() => {
             if (results.get(key) === pending) results.delete(key);
+            if (!entry.controller.signal.aborted && !session.signal.aborted) {
+                negativeResults.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
+            }
             return undefined;
+        })
+        .finally(() => {
+            if (inFlightControllers.get(key) === entry) {
+                inFlightControllers.delete(key);
+            }
         });
     results.set(key, pending);
     while (results.size > MAX_CACHED_AUDIO_PROBES) {
@@ -114,9 +195,14 @@ export function probeAudioSampleRate(storageKey: string | undefined, url: string
         if (oldest === undefined) break;
         results.delete(oldest);
     }
-    return pending;
+    return attachSharedCaller(key, signal).promiseWrapper(pending);
 }
 
 export function clearAudioSampleRateProbeCache() {
+    for (const entry of inFlightControllers.values()) {
+        entry.controller.abort();
+    }
+    inFlightControllers.clear();
     results.clear();
+    negativeResults.clear();
 }

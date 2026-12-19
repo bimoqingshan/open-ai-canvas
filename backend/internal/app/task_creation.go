@@ -164,6 +164,9 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if containsInlineMediaDataURL(normalizedInput) {
 		return nil, BadAuthRequest("任务输入不能包含内嵌媒体，请先上传到资源存储")
 	}
+	if containsNonDataMediaDataURL(normalizedInput) {
+		return nil, BadAuthRequest("参考素材 dataUrl 仅支持 data: 内嵌数据")
+	}
 	// 前端自管的文本持久化任务：直连模型生成、增量上报 text-deltas，不排入 worker 队列生成。
 	if isTextReplayTaskRequest(normalizedInput) {
 		if req.creationPrepare != nil {
@@ -508,6 +511,50 @@ func normalizeTaskInput(input map[string]any) (map[string]any, error) {
 		normalized["canvasSnapshot"] = compactPersistedValue(snapshot)
 	}
 	return normalized, nil
+}
+
+func hasDataURLPrefix(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return len(trimmed) >= len("data:") && strings.EqualFold(trimmed[:len("data:")], "data:")
+}
+
+func containsNonDataMediaDataURL(input map[string]any) bool {
+	if input == nil {
+		return false
+	}
+	checkMedia := func(item any) bool {
+		media, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		raw, ok := media["dataUrl"].(string)
+		if !ok {
+			return false
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || hasDataURLPrefix(trimmed) {
+			return false
+		}
+		// 兼容旧客户端在已上传 resource: 节点上附带同源相对路径 /api/resources/... 的形态：由服务端清理，不放行任意协议。
+		storageKey, _ := media["storageKey"].(string)
+		if strings.HasPrefix(strings.TrimSpace(storageKey), "resource:") && strings.HasPrefix(trimmed, "/api/resources/") {
+			delete(media, "dataUrl")
+			return false
+		}
+		return true
+	}
+	for _, key := range []string{"referenceImages", "referenceVideos", "referenceAudios"} {
+		items, ok := input[key].([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			if checkMedia(item) {
+				return true
+			}
+		}
+	}
+	return checkMedia(input["mask"])
 }
 
 func taskInputRequestsLayeredGeneration(input map[string]any) (bool, error) {

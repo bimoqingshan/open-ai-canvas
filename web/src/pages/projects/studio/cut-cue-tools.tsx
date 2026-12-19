@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Button, Input, InputNumber, Select } from "antd";
 import { Download, Plus, Trash2, Upload } from "lucide-react";
+import { createClientUUID } from "@/lib/client-id";
 import { cutSrt, editedCueTrack, importCutSrt } from "@/lib/drama/cut-captions";
 import { cutTimecode, type CutCue } from "@/lib/drama/episode-cut";
 import { downloadCutFile } from "@/services/drama-cut-media";
@@ -34,7 +35,7 @@ export function CutCueTools({
     const busy = disabled || importing;
     function save() {
         try {
-            const cue = { id: selected?.id ?? crypto.randomUUID(), startMs, endMs, text: text.trim() };
+            const cue = { id: selected?.id ?? createClientUUID(), startMs, endMs, text: text.trim() };
             const next = editedCueTrack(cues, [cue], duration);
             onChange(next);
             onSelect(startMs, cue.id);

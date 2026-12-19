@@ -3,7 +3,7 @@
 // 纯展示组件，数据与操作回调由素材库页面传入。
 
 import { Dropdown, type MenuProps } from "antd";
-import { memo, type MouseEvent } from "react";
+import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
 import { AlertTriangle, AudioLines, Box, Clock3, Copy, Download, FileText, FolderOpen, MoreHorizontal, PencilLine, Play, RotateCcw, Send, ShieldAlert, ShieldCheck, ShieldX, Trash2 } from "lucide-react";
 import { AssetLibraryCard, AssetLibraryCardMedia } from "@/components/assets/asset-library-card";
 import { type AssetKind } from "@/stores/use-asset-store";
@@ -266,10 +266,31 @@ function ArkCoverBadge({ asset, progress }: { asset: LibraryAsset; progress?: Ar
 
 /** 音频摘要：时长 + 源采样率。采样率需要读取文件头，读到之前只显示时长。 */
 function AudioAssetSummary({ asset }: { asset: LibraryAsset & { kind: "audio" } }) {
-    const sampleRate = useAudioSampleRate(asset.data.storageKey, asset.data.url);
+    const summaryRef = useRef<HTMLDivElement>(null);
+    const [inViewport, setInViewport] = useState(false);
+    useEffect(() => {
+        if (inViewport) return;
+        const element = summaryRef.current;
+        if (!element || typeof IntersectionObserver === "undefined") {
+            setInViewport(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                    setInViewport(true);
+                    observer.disconnect();
+                }
+            },
+            { rootMargin: "200px" },
+        );
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [inViewport]);
+    const sampleRate = useAudioSampleRate(asset.data.storageKey, asset.data.url, inViewport);
     const summary = assetSummary(asset, sampleRate);
     return (
-        <div className="asset-collection-summary mt-1 truncate tabular-nums" title={assetSummaryDetail(asset, sampleRate)}>
+        <div ref={summaryRef} className="asset-collection-summary mt-1 truncate tabular-nums" title={assetSummaryDetail(asset, sampleRate)}>
             {summary}
         </div>
     );

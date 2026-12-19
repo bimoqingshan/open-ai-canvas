@@ -14,8 +14,8 @@ import type { ColumnsType } from "antd/es/table";
 import { AudioLines, Box, CloudUpload, Eye, Image as ImageIcon, Pencil, RefreshCw, Search, Trash2, Video } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { CachedResourceImage } from "@/components/cached-resource-image";
-import { resourceFileUrl, uploadResourceFile } from "@/services/api/resources";
+import { adminResourceFileUrl } from "@/services/api/admin-storage";
+import { uploadResourceFile } from "@/services/api/resources";
 import { ASSET_CATEGORY_OPTIONS, assetCategoryLabel, normalizeAssetCategory } from "@/lib/asset-category";
 import { cn } from "@/lib/utils";
 import { Select } from "@/components/ui/base/select";
@@ -334,11 +334,9 @@ export default function AdminOfficialAssetsPage() {
             width: 96,
             render: (_, record) => (
                 <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-md bg-muted">
-                    <CachedResourceImage
-                        storageKey={record.coverStorageKey}
+                    <AdminOfficialThumb
+                        resourceId={coverResourceId(record)}
                         alt={record.title}
-                        eager
-                        decoding="async"
                         className="h-full w-full object-cover"
                         fallback={<div className="grid h-full w-full place-items-center text-foreground/40">{mediaTypeIcon(record.mediaType)}</div>}
                     />
@@ -615,6 +613,8 @@ export default function AdminOfficialAssetsPage() {
                                 options={[
                                     { value: "image", label: "图片" },
                                     { value: "video", label: "视频" },
+                                    { value: "audio", label: "音频" },
+                                    { value: "entity", label: "主体" },
                                 ]}
                             />
                         </Form.Item>
@@ -696,16 +696,15 @@ export default function AdminOfficialAssetsPage() {
                         </div>
                         <div className="overflow-hidden rounded-lg bg-muted max-[959px]:order-first">
                             {preview.mediaType === "video" ? (
-                                <video className="max-h-[70dvh] w-full" controls preload="metadata" src={resourceFileUrl(preview.resourceId)} />
+                                <video className="max-h-[70dvh] w-full" controls preload="metadata" src={adminResourceFileUrl(preview.resourceId)} />
                             ) : preview.mediaType === "audio" ? (
                                 <div className="grid min-h-32 place-items-center p-6">
-                                    <audio className="w-full" controls preload="metadata" src={resourceFileUrl(preview.resourceId)} />
+                                    <audio className="w-full" controls preload="metadata" src={adminResourceFileUrl(preview.resourceId)} />
                                 </div>
                             ) : (
-                                <CachedResourceImage
-                                    storageKey={preview.coverStorageKey}
+                                <AdminOfficialThumb
+                                    resourceId={coverResourceId(preview)}
                                     alt={preview.title}
-                                    eager
                                     className="max-h-[70dvh] w-full object-contain"
                                     fallback={
                                         <div className="grid h-48 place-items-center text-foreground/40">
@@ -722,10 +721,36 @@ export default function AdminOfficialAssetsPage() {
     );
 }
 
+function coverResourceId(asset: Pick<OfficialAsset, "coverStorageKey" | "resourceId">): string {
+    const key = asset.coverStorageKey?.trim() || "";
+    if (key.startsWith("resource:")) return key.slice("resource:".length);
+    return asset.resourceId;
+}
+
+function AdminOfficialThumb({ resourceId, alt, className, fallback }: { resourceId: string; alt: string; className: string; fallback: React.ReactNode }) {
+    const [failed, setFailed] = useState(false);
+    useEffect(() => setFailed(false), [resourceId]);
+    if (!resourceId || failed) return <>{fallback}</>;
+    return <img src={adminResourceFileUrl(resourceId)} alt={alt} loading="lazy" decoding="async" className={className} onError={() => setFailed(true)} />;
+}
+
 function SortOrderCell({ value, disabled, onSave }: { value: number; disabled: boolean; onSave: (next: number) => Promise<void> }) {
     const [current, setCurrent] = useState(value);
-    useEffect(() => setCurrent(value), [value]);
-    return (
-        <InputNumber min={0} value={current} disabled={disabled} aria-label="排序" className="w-20" onChange={(next) => setCurrent(typeof next === "number" ? next : value)} onBlur={() => void onSave(current)} onPressEnter={() => void onSave(current)} />
-    );
+    const savingRef = useRef(false);
+    const lastCommittedRef = useRef(value);
+    useEffect(() => {
+        setCurrent(value);
+        lastCommittedRef.current = value;
+    }, [value]);
+    const commit = async () => {
+        if (disabled || savingRef.current || current === lastCommittedRef.current) return;
+        savingRef.current = true;
+        try {
+            await onSave(current);
+            lastCommittedRef.current = current;
+        } finally {
+            savingRef.current = false;
+        }
+    };
+    return <InputNumber min={0} value={current} disabled={disabled} aria-label="排序" className="w-20" onChange={(next) => setCurrent(typeof next === "number" ? next : value)} onBlur={() => void commit()} onPressEnter={() => void commit()} />;
 }
