@@ -44,6 +44,8 @@ type Service struct {
 	billingAutoRefund        billingAutoRefundScan
 	storageMu                keyedMutex
 	directUploadCompleteMu   keyedMutex
+	paymentRetryMu           keyedMutex
+	projectReconcileAt       sync.Map
 	pendingStorageMu         sync.Mutex
 	detachedCleanupMu        sync.Mutex
 	detachedCleanupAfterAt   time.Time

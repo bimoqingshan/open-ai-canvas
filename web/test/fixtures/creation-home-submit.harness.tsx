@@ -96,6 +96,8 @@ test("首页交接与创作页提交保留请求参数，且仅显式提交计�
             channels: [
                 createModelChannel({ id: "demo", scope: "system", interfaceType: "chat-completion", models: ["text-model"], modelCosts: [{ model: "text-model", capability: "text", unitPriceMicrocredits: 0 }] }),
                 createModelChannel({ id: "demo-image", scope: "system", interfaceType: "gemini-image", models: ["image-model"], modelCosts: [{ model: "image-model", capability: "image", unitPriceMicrocredits: 0 }] }),
+                createModelChannel({ id: "demo-ark-video", scope: "system", interfaceType: "volcengine-ark-video", models: ["seedance-2.0"], modelCosts: [{ model: "seedance-2.0", capability: "video", unitPriceMicrocredits: 0 }] }),
+                createModelChannel({ id: "demo-veo-video", scope: "system", interfaceType: "gemini-veo", models: ["veo-3"], modelCosts: [{ model: "veo-3", capability: "video", unitPriceMicrocredits: 0 }] }),
             ],
         },
     });
@@ -224,6 +226,59 @@ test("首页交接与创作页提交保留请求参数，且仅显式提交计�
         expect(requests[4]).toMatchObject({ type: "canvas_image", model: "demo-image::image-model", input: { config: { size: "9:16" }, referenceImages: [{ storageKey: "resource:reference" }], metadata: { conversationId: imageConversationId } } });
         await flushTraffic();
         expect(submissionActions()).toEqual(["creation_submit_text", "creation_submit_text", "creation_submit_text", "creation_submit_image"]);
+
+        await act(async () => router.navigate(-1));
+        await act(async () =>
+            router.navigate("/create", {
+                state: queueHomeCreation("test-user", {
+                    prompt: "参考角色图片生成视频",
+                    mode: "video",
+                    model: "demo-ark-video::seedance-2.0",
+                    attachments: [{ id: "asset:video-ref", name: "参考图", type: "image/png", url: "/reference.png", previewUrl: "/reference.png", storageKey: "resource:video-ref" }],
+                    references: [],
+                    settings: { ratio: "16:9", seconds: "5", quality: "auto", videoQuality: "720", count: "1", imageResolution: "auto", imageParameters: "{}" },
+                    textStreaming: true,
+                    textThinking: "off",
+                }),
+            }),
+        );
+        await waitFor(() => requests.length === 6);
+        expect(requests[5]).toMatchObject({
+            type: "canvas_video",
+            operation: "reference_to_video",
+            model: "demo-ark-video::seedance-2.0",
+            input: {
+                referenceImages: [{ storageKey: "resource:video-ref" }],
+                metadata: { videoEditOperation: "reference_to_video" },
+            },
+        });
+        expect(requests[5].input?.referenceImages?.[0]?.role).not.toBe("first_frame");
+
+        await act(async () => router.navigate(-1));
+        await act(async () =>
+            router.navigate("/create", {
+                state: queueHomeCreation("test-user", {
+                    prompt: "仅支持图生视频的模型回退",
+                    mode: "video",
+                    model: "demo-veo-video::veo-3",
+                    attachments: [{ id: "asset:veo-ref", name: "参考图", type: "image/png", url: "/reference.png", previewUrl: "/reference.png", storageKey: "resource:veo-ref" }],
+                    references: [],
+                    settings: { ratio: "16:9", seconds: "6", quality: "auto", videoQuality: "720", count: "1", imageResolution: "auto", imageParameters: "{}" },
+                    textStreaming: true,
+                    textThinking: "off",
+                }),
+            }),
+        );
+        await waitFor(() => requests.length === 7);
+        expect(requests[6]).toMatchObject({
+            type: "canvas_video",
+            operation: "image_to_video",
+            model: "demo-veo-video::veo-3",
+            input: {
+                referenceImages: [{ storageKey: "resource:veo-ref" }],
+                metadata: { videoEditOperation: "image_to_video" },
+            },
+        });
     } finally {
         stopTraffic();
         apiClient.interceptors.request.eject(trafficInterceptor);

@@ -1,5 +1,6 @@
 import "@/styles/features/canvas-folder.css";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -28,7 +29,84 @@ import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { trackSiteTrafficAction } from "@/services/site-traffic";
 
 const EMPTY_LOCAL_PROJECTS: CanvasProject[] = [];
+const VIRTUALIZE_CANVAS_GRID_THRESHOLD = 40;
 const CanvasDeleteProjectsDialog = lazy(() => import("@/components/canvas/canvas-delete-projects-dialog").then((module) => ({ default: module.CanvasDeleteProjectsDialog })));
+
+function VirtualizedCanvasGrid({
+    projects,
+    gridClassName,
+    projectNames,
+    openingProjectId,
+    onOpen,
+    onPrefetch,
+}: {
+    projects: CanvasLibrarySummary[];
+    gridClassName: string;
+    projectNames: Map<string, string>;
+    openingProjectId: string;
+    onOpen: (id: string) => void;
+    onPrefetch: () => void;
+}) {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const probeRef = useRef<HTMLDivElement>(null);
+    const [columns, setColumns] = useState(4);
+    const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+    const [rowGap, setRowGap] = useState(28);
+
+    useEffect(() => {
+        const node = containerRef.current;
+        if (!node) return;
+        setScrollEl(node.closest<HTMLElement>(".app-workspace-scroll"));
+        const measure = () => {
+            const probe = probeRef.current;
+            if (!probe) return;
+            const style = window.getComputedStyle(probe);
+            const cols = style.gridTemplateColumns.split(" ").filter(Boolean).length;
+            const gap = Number.parseFloat(style.rowGap);
+            if (cols > 0) setColumns(cols);
+            if (Number.isFinite(gap) && gap >= 0) setRowGap(gap);
+        };
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, []);
+
+    const rowCount = Math.ceil(projects.length / columns);
+    const virtualizer = useVirtualizer({
+        count: rowCount,
+        getScrollElement: () => scrollEl,
+        estimateSize: () => 260 + rowGap,
+        overscan: 3,
+    });
+
+    return (
+        <div ref={containerRef} className="relative mt-4 w-full">
+            <div ref={probeRef} aria-hidden className={gridClassName} style={{ position: "absolute", insetInline: 0, height: 0, overflow: "hidden", visibility: "hidden", pointerEvents: "none" }} />
+            <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+                {virtualizer.getVirtualItems().map((row) => {
+                    const start = row.index * columns;
+                    const items = projects.slice(start, start + columns);
+                    return (
+                        <div key={row.key} data-index={row.index} ref={virtualizer.measureElement} className={gridClassName} style={{ position: "absolute", top: 0, left: 0, width: "100%", paddingBottom: rowGap, transform: `translateY(${row.start}px)` }}>
+                            {items.map((project) => (
+                                <CanvasFolderCard
+                                    key={project.id}
+                                    project={project}
+                                    projectName={project.projectId ? projectNames.get(project.projectId) || "未同步项目" : undefined}
+                                    onOpen={onOpen}
+                                    onPrefetch={onPrefetch}
+                                    opening={openingProjectId === project.id}
+                                />
+                            ))}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -283,18 +361,29 @@ export default function CanvasPage() {
                     <WorkspaceLoadingState label="正在恢复画布" detail="读取本地缓存与账号同步状态" />
                 ) : visibleProjects.length ? (
                     <>
-                        <CollectionGrid className={`canvas-collection-grid${libraryQuery.isFetching && !libraryQuery.isPlaceholderData ? " is-stale" : ""}`}>
-                            {visibleProjects.map((project) => (
-                                <CanvasFolderCard
-                                    key={project.id}
-                                    project={project}
-                                    projectName={project.projectId ? projectNames.get(project.projectId) || "未同步项目" : undefined}
-                                    onOpen={enterProject}
-                                    onPrefetch={preloadProject}
-                                    opening={openingProjectId === project.id}
-                                />
-                            ))}
-                        </CollectionGrid>
+                        {visibleProjects.length > VIRTUALIZE_CANVAS_GRID_THRESHOLD ? (
+                            <VirtualizedCanvasGrid
+                                projects={visibleProjects}
+                                gridClassName={`canvas-collection-grid${libraryQuery.isFetching && !libraryQuery.isPlaceholderData ? " is-stale" : ""}`}
+                                projectNames={projectNames}
+                                openingProjectId={openingProjectId}
+                                onOpen={enterProject}
+                                onPrefetch={preloadProject}
+                            />
+                        ) : (
+                            <CollectionGrid className={`canvas-collection-grid${libraryQuery.isFetching && !libraryQuery.isPlaceholderData ? " is-stale" : ""}`}>
+                                {visibleProjects.map((project) => (
+                                    <CanvasFolderCard
+                                        key={project.id}
+                                        project={project}
+                                        projectName={project.projectId ? projectNames.get(project.projectId) || "未同步项目" : undefined}
+                                        onOpen={enterProject}
+                                        onPrefetch={preloadProject}
+                                        opening={openingProjectId === project.id}
+                                    />
+                                ))}
+                            </CollectionGrid>
+                        )}
                         {libraryQuery.isError ? (
                             <p role="status" className="mt-3 text-center text-xs text-foreground/55">
                                 {libraryQuery.error instanceof Error ? libraryQuery.error.message : "正在显示上次缓存的画布列表"}

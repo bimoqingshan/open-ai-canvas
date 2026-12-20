@@ -66,6 +66,18 @@ func validateCloudAgentVideoFramePatch(node map[string]any, nodes, edges []map[s
 			return cloudAgentFieldError("patch."+key, "invalid_value", "首尾帧必须选择已连接到该视频节点的图片；请先建立引用连线")
 		}
 	}
+	meta, _ := node["metadata"].(map[string]any)
+	effectiveFrame := func(key string) string {
+		if raw, changed := patch[key]; changed {
+			return strings.TrimSpace(stringValue(raw))
+		}
+		return strings.TrimSpace(stringValue(meta[key]))
+	}
+	startFrame := effectiveFrame("videoStartFrameNodeId")
+	endFrame := effectiveFrame("videoEndFrameNodeId")
+	if startFrame != "" && startFrame == endFrame {
+		return cloudAgentFieldError("patch.videoEndFrameNodeId", "invalid_value", "首帧和尾帧不能使用同一张图片")
+	}
 	return nil
 }
 

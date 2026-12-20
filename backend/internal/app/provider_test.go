@@ -2477,7 +2477,7 @@ func TestVolcengineArkVideoProtocolUsesContentTaskAndDownloadsResult(t *testing.
 				return
 			}
 			wantTypes := []string{"text", "image_url", "video_url", "audio_url"}
-			wantRoles := []string{"", "first_frame", "reference_video", "reference_audio"}
+			wantRoles := []string{"", "reference_image", "reference_video", "reference_audio"}
 			for index, item := range content {
 				entry, _ := item.(map[string]interface{})
 				if entry["type"] != wantTypes[index] || (wantRoles[index] != "" && entry["role"] != wantRoles[index]) {
@@ -2505,7 +2505,7 @@ func TestVolcengineArkVideoProtocolUsesContentTaskAndDownloadsResult(t *testing.
 		ReferenceImages: []providerMedia{{ID: "start", URL: server.URL + "/reference.png"}},
 		ReferenceVideos: []providerMedia{{ID: "motion", URL: server.URL + "/reference.mp4"}},
 		ReferenceAudios: []providerMedia{{ID: "music", URL: server.URL + "/reference.mp3"}},
-		Metadata:        map[string]interface{}{"videoStartFrameNodeId": "start"},
+		Metadata:        map[string]interface{}{"videoEditOperation": "reference_to_video", "videoStartFrameNodeId": "start"},
 	})
 	if err != nil {
 		t.Fatalf("runVideoTask() error = %v", err)

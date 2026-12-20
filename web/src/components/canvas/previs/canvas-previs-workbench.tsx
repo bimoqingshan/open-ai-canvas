@@ -445,7 +445,7 @@ export function CanvasPrevisWorkbench({
             stagedRef.current?.end("commit");
             const current = draftRef.current;
             if (!current) return;
-            setHistory((items) => [...items.slice(-49), structuredClone(current)]);
+            setHistory((items) => [...items.slice(-49), current]);
             setFuture([]);
             // 所有提交（gizmo、检查器、快捷键、模板）都过一遍落地规则，演员不可能再沉到地下。
             writeAndPublish(touchPrevisScene(groundPrevisScene(updater(current)).scene));
@@ -543,14 +543,14 @@ export function CanvasPrevisWorkbench({
         const previous = history.at(-1);
         if (!previous || !draft) return;
         setHistory((items) => items.slice(0, -1));
-        setFuture((items) => [structuredClone(draft), ...items].slice(0, 50));
+        setFuture((items) => [draft, ...items].slice(0, 50));
         writeAndPublish(previous);
     };
     const redo = () => {
         const next = future[0];
         if (!next || !draft) return;
         setFuture((items) => items.slice(1));
-        setHistory((items) => [...items, structuredClone(draft)].slice(-50));
+        setHistory((items) => [...items, draft].slice(-50));
         writeAndPublish(next);
     };
 

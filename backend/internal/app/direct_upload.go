@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gabriel-vasile/mimetype"
@@ -398,15 +399,48 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	}
 	unlockLocal := s.directUploadCompleteMu.Lock(reservationID)
 	defer unlockLocal()
+	var leaseLost atomic.Bool
 	if s.coordinator != nil && s.coordinator.HasRedis() {
-		releaseCoord, acquired, coordErr := s.coordinator.Acquire(ctx, "direct-upload:complete:"+reservationID, 1, 2*time.Minute)
+		const completeLeaseTTL = 2 * time.Minute
+		lease, acquired, coordErr := s.coordinator.AcquireLease(ctx, "direct-upload:complete:"+reservationID, 1, completeLeaseTTL)
 		if coordErr != nil {
 			return nil, WrapAppError(http.StatusServiceUnavailable, "上传确认协调服务暂时不可用，请稍后重试", coordErr)
 		}
 		if !acquired {
 			return nil, resourceUploadInProgress()
 		}
-		defer releaseCoord()
+		var completeCancel context.CancelFunc
+		ctx, completeCancel = context.WithCancel(ctx)
+		done := make(chan struct{})
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					renewCtx, renewCancel := context.WithTimeout(ctx, 5*time.Second)
+					err := lease.Renew(renewCtx)
+					renewCancel()
+					if err != nil {
+						leaseLost.Store(true)
+						completeCancel()
+						return
+					}
+				}
+			}
+		}()
+		defer func() {
+			completeCancel()
+			close(done)
+			<-stopped
+			lease.Release()
+		}()
 	}
 	if input.RequirePersistedSession {
 		// 拿锁后复查持久化直传会话仍存在，防止并发 /complete、DELETE 或回退清理竞态重复绑定同一 S3 ObjectKey。
@@ -578,6 +612,9 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 		durationMs = probedDurationMs
 	}
 
+	if leaseLost.Load() {
+		return nil, WrapAppError(http.StatusServiceUnavailable, "上传确认租约已失效，请稍后重试", errors.New("direct upload complete lease lost"))
+	}
 	uploadKey := normalizedResourceUploadKey([]string{input.IdempotencyKey})
 	existing, lookupErr := s.resourceForUploadKey(userID, uploadKey)
 	if lookupErr != nil {

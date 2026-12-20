@@ -90,9 +90,19 @@ func TestCloudAgentBoardBuildUsesCurrentExitAndBoundReferences(t *testing.T) {
 	})
 	doc = build(true, true)
 	rows = readRows(doc)
-	video := inspect(doc, stringValue(rows[1]["videoNodeId"]), "video")
-	if video.Prompt != "乙拆信。\n落幅：乙读完信。\n承接上镜："+blueExit || !slices.Equal(video.ReferenceNodeIDs, []string{"hero", "cat", frameID}) || video.VideoStartFrameNodeID != frameID {
+	videoID := stringValue(rows[1]["videoNodeId"])
+	video := inspect(doc, videoID, "video")
+	if video.Prompt != "乙拆信。\n落幅：乙读完信。\n承接上镜："+blueExit || !slices.Equal(video.ReferenceNodeIDs, []string{frameID}) || video.VideoStartFrameNodeID != frameID {
 		t.Fatalf("wrong second video prompt or frame bindings: %q %v %q", video.Prompt, video.ReferenceNodeIDs, video.VideoStartFrameNodeID)
+	}
+	var connectedSources []string
+	for _, edge := range creationMaps(doc["connections"]) {
+		if stringValue(edge["toNodeId"]) == videoID && stringValue(edge["fromHandleId"]) == "" {
+			connectedSources = append(connectedSources, stringValue(edge["fromNodeId"]))
+		}
+	}
+	if !slices.Equal(connectedSources, []string{"hero", "cat", frameID}) {
+		t.Fatalf("wrong incoming canvas edges for board video: %v", connectedSources)
 	}
 	if kept := inspect(doc, stringValue(rows[1]["imageNodeId"]), "image"); kept.NodeID != frameID || kept.Prompt != frame.Prompt {
 		t.Fatalf("board replaced existing keyframe: %s %q", kept.NodeID, kept.Prompt)

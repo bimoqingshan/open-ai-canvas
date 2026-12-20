@@ -544,7 +544,7 @@ export function useCanvasGenerationRetry({
                     return;
                 }
                 if (node.type === CanvasNodeType.Video) {
-                    const videoGenerationMetadata = buildVideoGenerationMetadata(node, videoContext, generationConfig);
+                    const videoGenerationMetadata = buildVideoGenerationMetadata(sourceNode.type === CanvasNodeType.Config ? sourceNode : node, videoContext, generationConfig);
                     setNodes((current) =>
                         current.map((item) =>
                             item.id === node.id

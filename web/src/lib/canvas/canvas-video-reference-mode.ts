@@ -1,18 +1,15 @@
-import { inferVideoOperation, type ModelInputSummary } from "@/lib/model-selection";
+import { type ModelInputSummary } from "@/lib/model-selection";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoReferenceMode } from "@/types/canvas";
 import { isCanvasWorkflowProvider } from "./canvas-workflow";
 
-export function usesProjectedVideoReferences(node: CanvasNodeData | undefined) {
-    const metadata = node?.metadata;
-    return metadata?.dramaRef?.kind === "segment" && !metadata.videoReferenceMode && Boolean(metadata.videoStartFrameNodeId || metadata.videoEndFrameNodeId);
-}
-
 export function canvasVideoReferenceMode(node: CanvasNodeData | undefined, hasMedia: boolean): CanvasVideoReferenceMode | undefined {
-    if (node?.type !== CanvasNodeType.Video || isCanvasWorkflowProvider(node.metadata)) return undefined;
+    const isVideoTarget =
+        node?.type === CanvasNodeType.Video ||
+        (node?.type === CanvasNodeType.Config && node.metadata?.generationMode === "video");
+    if (!isVideoTarget || isCanvasWorkflowProvider(node.metadata)) return undefined;
     const { videoReferenceMode, videoEditOperation, videoStartFrameNodeId, videoEndFrameNodeId } = node.metadata ?? {};
     if (videoEditOperation && !["text_to_video", "reference_to_video", "image_to_video", "audio_to_video"].includes(videoEditOperation)) return undefined;
     if (videoReferenceMode === "frames" || videoReferenceMode === "text") return videoReferenceMode;
-    if (usesProjectedVideoReferences(node)) return "all";
     if (!videoReferenceMode && videoEditOperation !== "reference_to_video" && (videoStartFrameNodeId || videoEndFrameNodeId)) return "frames";
     return hasMedia ? "all" : "text";
 }
@@ -21,7 +18,6 @@ export function canvasVideoOperation(node: CanvasNodeData | undefined, input: Mo
     const hasVisual = input.imageCount + input.characterCount + input.videoCount > 0;
     const mode = canvasVideoReferenceMode(node, hasVisual || input.audioCount > 0);
     if (!mode) return node?.metadata?.videoEditOperation;
-    if (usesProjectedVideoReferences(node)) return inferVideoOperation(input);
     return videoReferenceOperation(mode, hasVisual);
 }
 

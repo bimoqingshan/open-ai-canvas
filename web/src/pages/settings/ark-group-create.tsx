@@ -12,6 +12,7 @@ import { currentLocale } from "@/i18n";
 import { arkGroupPrice, formatArkTime } from "@/lib/ark-assets";
 import { cn } from "@/lib/utils";
 import { cancelArkPortraitSession, checkArkPortraitSession, createArkPortraitSession, createArkVirtualGroup, getArkPortraitSession, type ArkAssetConfig, type ArkPortraitSession } from "@/services/api/ark-portraits";
+import { isTerminalPollError } from "@/lib/poll-backoff";
 
 type ComposerProps = { config: ArkAssetConfig; onCancel: () => void };
 
@@ -34,7 +35,7 @@ export function ArkRealGroupComposer({ config, resume, onCancel, onVerified, onS
         queryKey: ["ark-portrait-session", session?.id],
         queryFn: ({ signal }) => getArkPortraitSession(session!.id, signal),
         enabled: Boolean(session?.id && session.status === "pending"),
-        refetchInterval: 3_000,
+        refetchInterval: (query) => (isTerminalPollError(query.state.error) ? false : 3_000),
     });
 
     useEffect(() => {

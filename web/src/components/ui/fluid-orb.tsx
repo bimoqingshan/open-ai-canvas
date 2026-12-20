@@ -104,7 +104,16 @@ void main() {
 
 export function FluidOrb({ size = 56, color = "#6d5dfc", className }: FluidOrbProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const glRef = useRef<{ gl: WebGLRenderingContext; colorUniform: WebGLUniformLocation | null } | null>(null);
+    const initialColorRef = useRef(color);
     const [fallback, setFallback] = useState(false);
+
+    useEffect(() => {
+        const current = glRef.current;
+        if (!current) return;
+        const [red, green, blue] = hexToRgb(color);
+        current.gl.uniform3f(current.colorUniform, red / 255, green / 255, blue / 255);
+    }, [color]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -155,7 +164,8 @@ export function FluidOrb({ size = 56, color = "#6d5dfc", className }: FluidOrbPr
             const resolution = gl.getUniformLocation(program, "u_resolution");
             const time = gl.getUniformLocation(program, "u_time");
             const colorUniform = gl.getUniformLocation(program, "u_color");
-            const [red, green, blue] = hexToRgb(color);
+            glRef.current = { gl, colorUniform };
+            const [red, green, blue] = hexToRgb(initialColorRef.current);
             gl.uniform3f(colorUniform, red / 255, green / 255, blue / 255);
 
             const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -186,16 +196,22 @@ export function FluidOrb({ size = 56, color = "#6d5dfc", className }: FluidOrbPr
                 window.cancelAnimationFrame(frame);
                 frame = visible && document.visibilityState !== "hidden" ? window.requestAnimationFrame(render) : 0;
             };
-            const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(([entry]) => {
-                cssWidth = entry.contentRect.width;
-                cssHeight = entry.contentRect.height;
-                if (motionPreference.matches) schedule();
-            });
+            const resizeObserver =
+                typeof ResizeObserver === "undefined"
+                    ? null
+                    : new ResizeObserver(([entry]) => {
+                          cssWidth = entry.contentRect.width;
+                          cssHeight = entry.contentRect.height;
+                          if (motionPreference.matches) schedule();
+                      });
             resizeObserver?.observe(canvas);
-            const visibilityObserver = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
-                visible = entry.isIntersecting;
-                schedule();
-            });
+            const visibilityObserver =
+                typeof IntersectionObserver === "undefined"
+                    ? null
+                    : new IntersectionObserver(([entry]) => {
+                          visible = entry.isIntersecting;
+                          schedule();
+                      });
             visibilityObserver?.observe(canvas);
             document.addEventListener("visibilitychange", schedule);
             motionPreference.addEventListener("change", schedule);
@@ -212,24 +228,34 @@ export function FluidOrb({ size = 56, color = "#6d5dfc", className }: FluidOrbPr
         }
 
         return () => {
+            glRef.current = null;
             window.cancelAnimationFrame(frame);
             removeMotionListener();
             if (buffer) gl.deleteBuffer(buffer);
             if (program) gl.deleteProgram(program);
             if (vertexShader) gl.deleteShader(vertexShader);
             if (fragmentShader) gl.deleteShader(fragmentShader);
+            gl.getExtension("WEBGL_lose_context")?.loseContext();
         };
-    }, [color]);
+    }, []);
 
-    return <span className={cn("fluid-orb", fallback && "is-fallback", className)} style={{ width: size, height: size, "--fluid-orb-color": color } as CSSProperties} aria-hidden="true">
-        <canvas ref={canvasRef} />
-        {fallback ? <span className="fluid-orb-fallback" /> : null}
-    </span>;
+    return (
+        <span className={cn("fluid-orb", fallback && "is-fallback", className)} style={{ width: size, height: size, "--fluid-orb-color": color } as CSSProperties} aria-hidden="true">
+            <canvas ref={canvasRef} />
+            {fallback ? <span className="fluid-orb-fallback" /> : null}
+        </span>
+    );
 }
 
 function hexToRgb(value: string): [number, number, number] {
     const normalized = value.trim().replace(/^#/, "");
-    const expanded = normalized.length === 3 ? normalized.split("").map((item) => item + item).join("") : normalized;
+    const expanded =
+        normalized.length === 3
+            ? normalized
+                  .split("")
+                  .map((item) => item + item)
+                  .join("")
+            : normalized;
     const parsed = Number.parseInt(expanded, 16);
     if (!Number.isFinite(parsed) || expanded.length !== 6) return [109, 93, 252];
     return [(parsed >> 16) & 255, (parsed >> 8) & 255, parsed & 255];

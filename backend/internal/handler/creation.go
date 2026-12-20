@@ -1,8 +1,10 @@
 package handler
 
 import (
-	"github.com/gin-gonic/gin"
 	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
 
@@ -39,9 +41,15 @@ func RegisterCreationRoutes(r *gin.RouterGroup, svc *service.Service) {
 				return
 			}
 			bodyLimit := int64(2 << 20)
+			if action == "create" || action == "execute" {
+				policy, available := loadRuntimePolicy(c, svc)
+				if !available || !enforceServiceRateLimit(c, svc, "tasks:"+user.ID, policy.Request.TaskCreatePerMinute, time.Minute) {
+					return
+				}
+			}
 			if action == "commit" {
 				policy, available := loadRuntimePolicy(c, svc)
-				if !available {
+				if !available || !enforceServiceRateLimit(c, svc, "canvas-write:"+user.ID, policy.Request.CanvasWritePerMinute, time.Minute) {
 					return
 				}
 				bodyLimit = (policy.Resource.StructuredDataMB + 1) << 20

@@ -1,0 +1,29 @@
+.hover-border-gradient-ring::before {
+    content: "";
+    position: absolute;
+    inset: -60%;
+    background: conic-gradient(from 0deg, transparent 0deg, transparent 220deg, color-mix(in srgb, var(--user-ink) 38%, transparent) 290deg, transparent 360deg);
+    animation: hover-border-gradient-spin calc(var(--hbg-duration, 2.2s) * 4) linear infinite;
+    animation-direction: var(--hbg-direction, normal);
+    will-change: transform;
+}
+
+.hover-border-gradient:hover .hover-border-gradient-ring::before {
+    background: color-mix(in srgb, var(--user-ink) 22%, transparent);
+    animation-play-state: paused;
+}
+
+@keyframes hover-border-gradient-spin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .hover-border-gradient-ring::before {
+        display: none;
+    }
+}

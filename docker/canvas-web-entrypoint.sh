@@ -26,6 +26,17 @@ if [ "$(id -u)" -eq 0 ] && command -v su-exec >/dev/null 2>&1; then
             # 资源发布、灵感基线与反代配置均降权为 nginx:nginx 执行；
             # 随后 nginx master 以最小权限打开 /dev/stdout、/dev/stderr 日志并按 user nginx; 派生无特权 worker。
             su-exec nginx:nginx "$0" --prepare-only
+            nginx_workers=${CANVAS_NGINX_WORKERS:-2}
+            case "$nginx_workers" in
+                ''|*[!0-9]*|0) echo 'Invalid CANVAS_NGINX_WORKERS' >&2; exit 1 ;;
+            esac
+            if [ "$nginx_workers" -gt 16 ]; then
+                echo 'CANVAS_NGINX_WORKERS must be <= 16' >&2
+                exit 1
+            fi
+            if [ -w /etc/nginx/nginx.conf ]; then
+                sed -i -E "s,worker_processes[[:space:]]+[^;]+;,worker_processes ${nginx_workers};," /etc/nginx/nginx.conf
+            fi
             exec nginx -g 'daemon off;'
             ;;
         *)

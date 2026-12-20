@@ -44,7 +44,7 @@ describe("workbench 接入时间轴关键帧删除", () => {
     test("删除走 commit，因此进历史、可撤销、并触发 canonical 保存", () => {
         // commit 自身的语义：入历史 + writeAndPublish（coordinator 保存 + 镜像项目）。
         const commit = slice(workbench, "const commit = useCallback", "/** 暂存型手势");
-        expect(commit).toContain("setHistory((items) => [...items.slice(-49), structuredClone(current)]);");
+        expect(commit).toContain("setHistory((items) => [...items.slice(-49), current]);");
         // 提交前统一过落地规则（previs-grounding），仍然是同一条 writeAndPublish 通道。
         expect(commit).toContain("writeAndPublish(touchPrevisScene(groundPrevisScene(updater(current)).scene));");
     });

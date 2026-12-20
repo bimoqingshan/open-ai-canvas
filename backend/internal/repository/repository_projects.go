@@ -17,9 +17,11 @@ import (
 // ErrProjectNameConflict 表示同一用户下的项目名称已被占用。
 var ErrProjectNameConflict = errors.New("project name conflict")
 
+const maxUnpaginatedProjects = 500
+
 func (r *Repository) Projects(userID string) ([]model.Project, error) {
 	var projects []model.Project
-	err := r.db.Where("user_id = ?", userID).Order("updated_at desc").Find(&projects).Error
+	err := r.db.Where("user_id = ?", userID).Order("updated_at desc").Limit(maxUnpaginatedProjects).Find(&projects).Error
 	return projects, err
 }
 

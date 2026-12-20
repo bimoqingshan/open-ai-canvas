@@ -505,6 +505,130 @@ func TestValidateVolcengineArkFullModalReferenceRejectsTextAndAudioOnly(t *testi
 	}
 }
 
+func TestValidateVideoTaskEnforcesStrictFrameReferences(t *testing.T) {
+	profile := DefaultModelCapabilityConfigForModel("volcengine-ark-video", "doubao-seedance-2-0-260128").Video
+	baseCfg := providerConfig{InterfaceType: "volcengine-ark-video", VideoSeconds: "6", Size: "16:9", VQuality: "720p"}
+	img := func(id, role string) providerMedia {
+		return providerMedia{ID: id, Role: role, URL: "https://example.com/" + id + ".png"}
+	}
+	vid := providerMedia{ID: "clip", URL: "https://example.com/clip.mp4"}
+	aud := providerMedia{ID: "voice", URL: "https://example.com/voice.mp3"}
+
+	for _, tc := range []struct {
+		name string
+		in   canvasGenerationInput
+		fail bool
+	}{
+		{
+			name: "valid first and last frame",
+			in: canvasGenerationInput{
+				Prompt:          "transition",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first", ""), img("last", "")},
+				Metadata:        map[string]any{"videoEditOperation": "image_to_video", "videoStartFrameNodeId": "first", "videoEndFrameNodeId": "last"},
+			},
+		},
+		{
+			name: "valid single first frame",
+			in: canvasGenerationInput{
+				Prompt:          "animate",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first", "first_frame")},
+				Metadata:        map[string]any{"videoEditOperation": "image_to_video", "videoStartFrameNodeId": "first"},
+			},
+		},
+		{
+			name: "rejects i2v with three images",
+			in: canvasGenerationInput{
+				Prompt:          "too many",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first", ""), img("last", ""), img("extra", "")},
+				Metadata:        map[string]any{"videoEditOperation": "image_to_video"},
+			},
+			fail: true,
+		},
+		{
+			name: "rejects frame id mixed with extra image",
+			in: canvasGenerationInput{
+				Prompt:          "mixed",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first", ""), img("extra", "")},
+				Metadata:        map[string]any{"videoStartFrameNodeId": "first"},
+			},
+			fail: true,
+		},
+		{
+			name: "rejects frame id mixed with video or audio",
+			in: canvasGenerationInput{
+				Prompt:          "mixed media",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first", "")},
+				ReferenceVideos: []providerMedia{vid},
+				Metadata:        map[string]any{"videoStartFrameNodeId": "first"},
+			},
+			fail: true,
+		},
+		{
+			name: "rejects frame id mixed with audio",
+			in: canvasGenerationInput{
+				Prompt:          "mixed audio",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first", "")},
+				ReferenceAudios: []providerMedia{aud},
+				Metadata:        map[string]any{"videoStartFrameNodeId": "first"},
+			},
+			fail: true,
+		},
+		{
+			name: "rejects same node as start and end frame",
+			in: canvasGenerationInput{
+				Prompt:          "dup",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("same", "")},
+				Metadata:        map[string]any{"videoStartFrameNodeId": "same", "videoEndFrameNodeId": "same"},
+			},
+			fail: true,
+		},
+		{
+			name: "rejects missing configured frame",
+			in: canvasGenerationInput{
+				Prompt:          "missing",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("last", "")},
+				Metadata:        map[string]any{"videoStartFrameNodeId": "first", "videoEndFrameNodeId": "last"},
+			},
+			fail: true,
+		},
+		{
+			name: "allows reference_to_video multimodal refs",
+			in: canvasGenerationInput{
+				Prompt:          "omni",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("a", ""), img("b", ""), img("c", "")},
+				ReferenceVideos: []providerMedia{vid},
+				ReferenceAudios: []providerMedia{aud},
+				Metadata:        map[string]any{"videoEditOperation": "reference_to_video"},
+			},
+		},
+		{
+			name: "exempts drama_production continuation",
+			in: canvasGenerationInput{
+				Prompt:          "drama",
+				Config:          baseCfg,
+				ReferenceImages: []providerMedia{img("first-frame", "first_frame"), img("actor", "reference_image")},
+				Metadata:        map[string]any{"source": "drama_production", "videoEditOperation": "image_to_video", "videoStartFrameNodeId": "first-frame"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateVideoTask(profile, tc.in)
+			if (err != nil) != tc.fail {
+				t.Fatalf("validateVideoTask() err = %v, want fail=%v", err, tc.fail)
+			}
+		})
+	}
+}
+
 func TestCapabilitySpecFromModelCapabilityConfigRestoresLegacyWildcardImageSizes(t *testing.T) {
 	config := &ModelCapabilityConfig{
 		Version: 1,

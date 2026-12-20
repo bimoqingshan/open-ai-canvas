@@ -56,6 +56,8 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 RUN apk add --no-cache su-exec \
     && sed -i -E 's,pid[[:space:]]+/[^;]+;,pid /tmp/nginx.pid;,' /etc/nginx/nginx.conf \
+    && sed -i -E 's,worker_processes[[:space:]]+[^;]+;,worker_processes 2;,' /etc/nginx/nginx.conf \
+    && (grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf || sed -i '1i worker_rlimit_nofile 8192;' /etc/nginx/nginx.conf) \
     && sed -i -E 's,worker_connections[[:space:]]+[0-9]+;,worker_connections 4096;,' /etc/nginx/nginx.conf \
     && grep -q 'text/markdown' /etc/nginx/mime.types || sed -i -E 's,^[[:space:]]*text/plain[[:space:]]+txt;,    text/plain                                       txt;\n    text/markdown                                    md;,' /etc/nginx/mime.types \
     && mkdir -p /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html \

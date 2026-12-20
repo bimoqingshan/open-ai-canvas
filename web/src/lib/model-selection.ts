@@ -23,6 +23,8 @@ export type ModelRequirements = {
     /** 图片显式操作（如 layered_generation）；未设置时沿用文生图/图生图推断。 */
     operation?: string;
     videoOperation?: string;
+    /** 无显式首尾帧选择器的入口（首页 / 灵感广场）：纯图片优先全能参考，仅支持图生视频的模型回退为 image_to_video。 */
+    videoReferenceFallback?: boolean;
     videoSeconds?: string;
     imageSize?: string;
     options?: Record<string, unknown>;
@@ -162,7 +164,7 @@ export function modelCompatibilityError(config: AiConfig, model: string, require
         if (visualInputCount > profile.references.maxImages) return `最多支持 ${profile.references.maxImages} 张参考图`;
         if (input.videoCount > profile.references.maxVideos) return `最多支持 ${profile.references.maxVideos} 个参考视频`;
         if (input.audioCount > profile.references.maxAudios) return `最多支持 ${profile.references.maxAudios} 个参考音频`;
-        const operation = resolveVideoOperation(input, requirements.videoOperation);
+        const operation = resolveVideoOperationForOperations(input, profile.operations, requirements.videoOperation, requirements.videoReferenceFallback);
         if (operation !== "concat" && !profile.operations.includes(operation)) return `不支持${videoOperationLabel(operation)}`;
         return "";
     }
@@ -262,7 +264,7 @@ function logicalModelCompatibilityError(spec: NonNullable<NonNullable<AiConfig["
         if (!constraint && count > 0) return `不支持${kind}输入`;
         if (constraint && (count < constraint.min || count > constraint.max)) return `${kind}输入需为 ${constraint.min}-${constraint.max} 个`;
     }
-    const operation = requirements.capability === "video" && input ? resolveVideoOperation(input, requirements.videoOperation) : requirements.videoOperation;
+    const operation = requirements.capability === "video" && input ? resolveVideoOperationForOperations(input, spec.operations, requirements.videoOperation, requirements.videoReferenceFallback) : requirements.videoOperation;
     if (operation && spec.operations?.length && !spec.operations.includes(operation)) return "不支持当前生成模式";
     // 图片创作状态也会携带全局默认视频时长；这个字段只对视频模型有意义，
     // 不能把它拼进图片逻辑模型的能力匹配，否则图片模型会被误判为“不支持当前时长”。
@@ -504,6 +506,31 @@ export function resolveVideoOperation(input: ModelInputSummary, storedOperation?
     if (storedOperation === "reference_to_video" && input.imageCount + input.characterCount > 0) return storedOperation;
     if (storedOperation && !["text_to_video", "image_to_video", "audio_to_video", "extend", "reference_to_video"].includes(storedOperation)) return storedOperation;
     return inferVideoOperation(input);
+}
+
+export function resolveVideoOperationForOperations(input: ModelInputSummary, operations?: readonly string[], storedOperation?: string, allowImageFallback = false) {
+    const operation = resolveVideoOperation(input, storedOperation);
+    if (!allowImageFallback || storedOperation || operation !== "reference_to_video") return operation;
+    const visualInputCount = input.imageCount + input.characterCount;
+    if (input.videoCount > 0 || visualInputCount === 0 || visualInputCount > 2) return operation;
+    if (!operations?.length || operations.includes("reference_to_video")) return operation;
+    if (operations.includes("image_to_video")) return "image_to_video";
+    return operation;
+}
+
+export function resolveVideoOperationForModel(config: AiConfig, model: string, input: ModelInputSummary, storedOperation?: string, allowImageFallback = false) {
+    const channel = resolveModelChannel(config, model);
+    const logicalCost = channel.modelCosts?.find((item) => item.model === modelOptionName(model));
+    const logicalSpecs = logicalCost?.logicalCapabilityProfiles?.length ? logicalCost.logicalCapabilityProfiles : logicalCost?.logicalCapabilitySpec ? [logicalCost.logicalCapabilitySpec] : [];
+    if (logicalSpecs.length) {
+        const base = resolveVideoOperation(input, storedOperation);
+        const visualInputCount = input.imageCount + input.characterCount;
+        if (!allowImageFallback || storedOperation || base !== "reference_to_video" || input.videoCount > 0 || visualInputCount === 0 || visualInputCount > 2) return base;
+        if (logicalSpecs.some((spec) => !spec.operations?.length || spec.operations.includes("reference_to_video"))) return "reference_to_video";
+        if (logicalSpecs.some((spec) => spec.operations?.includes("image_to_video"))) return "image_to_video";
+        return base;
+    }
+    return resolveVideoOperationForOperations(input, modelCapabilityConfigFor(config, model).video?.operations, storedOperation, allowImageFallback);
 }
 
 function videoOperationLabel(operation: string) {

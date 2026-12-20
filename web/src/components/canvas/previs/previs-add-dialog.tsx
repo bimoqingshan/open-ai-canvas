@@ -24,7 +24,7 @@ import {
     type PrevisCameraPreset,
     type PrevisLightPreset,
 } from "@/lib/canvas/previs/previs-add-catalog";
-import { buildPrevisMannequin, loadPrevisMannequinTemplate, resolvePrevisMannequinProfile } from "@/lib/canvas/previs/previs-mannequin";
+import { buildPrevisMannequin, loadPrevisMannequinTemplate, previsMannequinProfileKey, resolvePrevisMannequinProfile } from "@/lib/canvas/previs/previs-mannequin";
 import { evaluatePrevisActorPose } from "@/lib/canvas/previs/previs-motion";
 import { previsVerticalFov } from "@/lib/canvas/previs/previs-optics";
 import type { PrevisCamera, PrevisLight, PrevisObject, PrevisPose, PrevisPropParams, PrevisTransform } from "@/types/previs";
@@ -474,10 +474,11 @@ function PreviewMannequin({ actor, ghost = false }: { actor: Pick<PrevisObject, 
         };
     }, []);
     const profile = resolvePrevisMannequinProfile(actor.archetype || "adult", actor.actorProfile);
+    const profileKey = previsMannequinProfileKey(actor.archetype, profile);
     const mannequin = useMemo(
         () => (template ? buildPrevisMannequin({ template, archetype: actor.archetype, profile, color: actor.color, castShadow: true, receiveShadow: false }) : null),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [template, actor.archetype, JSON.stringify(profile)],
+        [template, profileKey],
     );
     useEffect(() => () => mannequin?.dispose(), [mannequin]);
     useEffect(() => {

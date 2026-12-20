@@ -25,7 +25,7 @@ import { producedModelCandidateForGeneration } from "@/lib/canvas/produced-model
 import { ensureMediaNodeMinimumSize } from "@/lib/canvas/canvas-node-size";
 import { interruptFileUpload } from "@/lib/canvas/canvas-file-upload";
 import { isCanvasWorkflowProvider, resolveCanvasWorkflowProvider } from "@/lib/canvas/canvas-workflow";
-import { canvasVideoOperation, canvasVideoReferenceMode, usesProjectedVideoReferences } from "./canvas-video-reference-mode";
+import { canvasVideoOperation, canvasVideoReferenceMode } from "./canvas-video-reference-mode";
 import { videoRemakeInputIssue } from "./canvas-video-regeneration";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasImageGenerationType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoEditOperation } from "@/types/canvas";
@@ -368,9 +368,18 @@ export function buildVideoGenerationMetadata(
     if (remakeIssue) throw new Error(remakeIssue);
     const workflowVideo = node?.type === CanvasNodeType.Config && (config?.taskWorkflowProvider === "runninghub" || isCanvasWorkflowProvider(metadata));
     const videoMode = canvasVideoReferenceMode(node, referenceImageIds.size > 0);
-    const useFrames = !workflowVideo && (videoMode === undefined || videoMode === "frames" || usesProjectedVideoReferences(node));
+    const useFrames = !workflowVideo && videoMode === "frames";
     const startFrame = useFrames ? requireConnectedVideoFrame(metadata?.videoStartFrameNodeId, "首帧", referenceImageIds) : undefined;
     const endFrame = useFrames ? requireConnectedVideoFrame(metadata?.videoEndFrameNodeId, "尾帧", referenceImageIds) : undefined;
+    if (startFrame && startFrame === endFrame) throw new Error("首帧和尾帧不能使用同一张图片");
+    if (startFrame || endFrame) {
+        const allowedFrameIds = new Set([startFrame, endFrame].filter((id): id is string => Boolean(id)));
+        const hasExtraMedia =
+            (context?.referenceImages || []).some((image) => !allowedFrameIds.has(image.id)) ||
+            Boolean(context?.referenceVideos?.length) ||
+            Boolean(context?.referenceAudios?.length);
+        if (hasExtraMedia) throw new Error("首尾帧模式仅允许提交首尾帧图片，请移除多余参考素材或切换到全能参考");
+    }
     return {
         ...(config ? generationWorkflowMetadata(config) : {}),
         videoEditOperation: resolveVideoEditOperation(node, context),

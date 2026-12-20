@@ -210,10 +210,32 @@ function safeSessionStorageRemove(key: string): void {
         // 浏览器隐私模式或配额受限时忽略回执清理异常。
     }
 }
-const mergeTaskAssets = (incoming: GenerationTask, previous?: GenerationTask): GenerationTask => ({
-    ...incoming,
-    outputs: incoming.outputs?.map((output) => ({ ...output, materializedAssetId: output.materializedAssetId || previous?.outputs?.find((item) => item.outputIndex === output.outputIndex)?.materializedAssetId })) || previous?.outputs,
-});
+const sameTaskSnapshot = (left: GenerationTask | undefined, right: GenerationTask): boolean => {
+    if (!left) return false;
+    if (left === right) return true;
+    if (left.id !== right.id || left.status !== right.status || left.updatedAt !== right.updatedAt || left.progress !== right.progress || left.stage !== right.stage || left.error !== right.error || left.resultJson !== right.resultJson) {
+        return false;
+    }
+    const leftOutputs = left.outputs;
+    const rightOutputs = right.outputs;
+    if (leftOutputs === rightOutputs) return true;
+    if (!leftOutputs || !rightOutputs || leftOutputs.length !== rightOutputs.length) return false;
+    return leftOutputs.every(
+        (item, index) =>
+            item.outputIndex === rightOutputs[index].outputIndex &&
+            item.mediaType === rightOutputs[index].mediaType &&
+            item.providerArtifactRef === rightOutputs[index].providerArtifactRef &&
+            item.materializedAssetId === rightOutputs[index].materializedAssetId &&
+            item.materializationErrorCode === rightOutputs[index].materializationErrorCode,
+    );
+};
+const mergeTaskAssets = (incoming: GenerationTask, previous?: GenerationTask): GenerationTask => {
+    const merged: GenerationTask = {
+        ...incoming,
+        outputs: incoming.outputs?.map((output) => ({ ...output, materializedAssetId: output.materializedAssetId || previous?.outputs?.find((item) => item.outputIndex === output.outputIndex)?.materializedAssetId })) || previous?.outputs,
+    };
+    return sameTaskSnapshot(previous, merged) ? previous! : merged;
+};
 
 export default function EcommercePage() {
     const scope = useUserStore((state) => state.user?.id) || getActiveUserScope();
@@ -246,7 +268,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     const hydrated = useRef(false);
     const [restoring, setRestoring] = useState(true);
     const [cacheError, setCacheError] = useState("");
-    const isCurrent = (owner: EcommerceSession) => mounted.current && sessionRef.current === owner && getActiveUserScope() === scope;
+    const isCurrent = useCallback((owner: EcommerceSession) => mounted.current && sessionRef.current === owner && getActiveUserScope() === scope, [scope]);
     const activateSession = (owner: EcommerceSession) => {
         if (sessionRef.current !== owner) {
             uploadLock.current = false;
@@ -449,11 +471,12 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         [preparedDownload],
     );
     const downloadReady = (value: EcommerceDownload) => {
+        if (!mounted.current) return;
         setDownloadError("");
         setPreparedDownload({ url: URL.createObjectURL(value.blob), fileName: value.fileName });
     };
     const downloadFailed = (cause: unknown) => {
-        if (cause instanceof Error && cause.name === "AbortError") return;
+        if (!mounted.current || (cause instanceof Error && cause.name === "AbortError")) return;
         setDownloadError(errorText(cause));
         message.error(errorText(cause));
     };
@@ -793,7 +816,11 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         if (!taskIds.length) return;
         return subscribeGenerationTasks(taskIds, (task) => {
             if (!isCurrent(session)) return;
-            setTasks((current) => ({ ...current, [task.id]: mergeTaskAssets(task, current[task.id]) }));
+            setTasks((current) => {
+                const previous = current[task.id];
+                const merged = mergeTaskAssets(task, previous);
+                return merged === previous ? current : { ...current, [task.id]: merged };
+            });
         });
     }, [taskIds.join("|"), isCurrent, session]);
     useEffect(() => {
@@ -986,17 +1013,16 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setPlanningTask(task);
             if (terminal(task.status)) void settlePlanningTask(task, draft);
         };
-        void queryGenerationTask(id)
-            .then(receive)
-            .catch((cause) => {
+        const unsubscribe = subscribeGenerationTasks([id], receive, {
+            onError: (cause) => {
                 if (!cancelled && isCurrent(session)) setStage(errorText(cause));
-            });
-        const unsubscribe = subscribeGenerationTasks([id], receive);
+            },
+        });
         return () => {
             cancelled = true;
             unsubscribe();
         };
-    }, [draft.planningTaskId, plan, settlePlanningTask, session]);
+    }, [draft.planningTaskId, plan, settlePlanningTask, session, isCurrent]);
 
     useEffect(() => {
         if (!draft.directionsTaskId || draft.creativeDirectionId || restoring) return;
@@ -1054,20 +1080,19 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 setStage(`分析结果读取失败：${errorText(cause)}`);
             }
         };
-        void queryGenerationTask(draft.directionsTaskId)
-            .then(receive)
-            .catch((cause) => {
+        const unsubscribe = subscribeGenerationTasks([draft.directionsTaskId], receive, {
+            onError: (cause) => {
                 if (!cancelled && isCurrent(session)) {
                     setDirectionsStatus("idle");
                     setStage(`暂时无法查询分析进度：${errorText(cause)}。任务回执已保留，请返回项目重试`);
                 }
-            });
-        const unsubscribe = subscribeGenerationTasks([draft.directionsTaskId], receive);
+            },
+        });
         return () => {
             cancelled = true;
             unsubscribe();
         };
-    }, [draft.directionsTaskId, draft.creativeDirectionId, session, restoring]);
+    }, [draft.directionsTaskId, draft.creativeDirectionId, session, restoring, isCurrent]);
 
     const quoteSignature = commerceQuoteSignature(draft, plan, requestedCount);
     const quoteRef = useRef(quote);

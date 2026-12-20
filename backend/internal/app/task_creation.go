@@ -1,10 +1,13 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 
 	"yingce/backend/internal/model"
@@ -210,6 +213,49 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 		workbenchKind = workbenchKindFromTaskInput(normalizedInput, taskType)
 	}
 	task := model.Task{ID: newID(), UserID: userID, TraceID: req.TraceID, RequestID: req.RequestID, ProjectID: req.ProjectID, Type: taskType, WorkbenchKind: workbenchKind, Status: model.TaskStatusQueued, Stage: "等待队列调度", Progress: 5, Prompt: prompt, Operation: req.Operation, Provider: req.Provider, Model: req.Model}
+	if req.admission == nil && req.creationPrepare == nil {
+		if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
+			if len(key) > 160 {
+				return nil, BadAuthRequest("幂等标识长度不能超过 160 个字符")
+			}
+			identity := sha256.Sum256([]byte("personal\x00" + ownerKey + "\x00" + key))
+			task.ID = hex.EncodeToString(identity[:16])
+			canonical, marshalErr := json.Marshal(struct {
+				Type           string         `json:"type"`
+				Operation      string         `json:"operation"`
+				Prompt         string         `json:"prompt"`
+				ProjectID      string         `json:"projectId"`
+				LogicalModelID string         `json:"logicalModelId"`
+				Provider       string         `json:"provider"`
+				Model          string         `json:"model"`
+				WorkbenchKind  string         `json:"workbenchKind"`
+				Input          map[string]any `json:"input"`
+			}{
+				Type:           taskType,
+				Operation:      req.Operation,
+				Prompt:         prompt,
+				ProjectID:      req.ProjectID,
+				LogicalModelID: req.LogicalModelID,
+				Provider:       req.Provider,
+				Model:          req.Model,
+				WorkbenchKind:  workbenchKind,
+				Input:          normalizedInput,
+			})
+			if marshalErr != nil {
+				return nil, fmt.Errorf("序列化任务幂等摘要失败：%w", marshalErr)
+			}
+			sum := sha256.Sum256(canonical)
+			task.SubmissionHash = hex.EncodeToString(sum[:])
+			if saved, lookupErr := s.repo.TaskForUser(ownerKey, task.ID); lookupErr == nil {
+				if saved.SubmissionHash != task.SubmissionHash {
+					return nil, NewAppError(http.StatusConflict, "同一幂等标识已用于不同的生成参数")
+				}
+				return taskForOutput(*saved), nil
+			} else if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				return nil, lookupErr
+			}
+		}
+	}
 	var selected *model.ChannelModel
 	if routed != nil {
 		selected = &routed.ChannelModel
@@ -299,6 +345,14 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 		task.BillingOrderID = billingOrder.ID
 	}
 	err = s.createTaskWithinStorageQuota(&task, billingOrder, policy)
+	if err != nil && task.SubmissionHash != "" {
+		if saved, lookupErr := s.repo.TaskForUser(ownerKey, task.ID); lookupErr == nil {
+			if saved.SubmissionHash != task.SubmissionHash {
+				return nil, NewAppError(http.StatusConflict, "同一幂等标识已用于不同的生成参数")
+			}
+			return taskForOutput(*saved), nil
+		}
+	}
 	if errors.Is(err, repository.ErrActiveTaskLimit) {
 		return nil, BadAuthRequest(fmt.Sprintf("同时排队或运行的任务最多 %d 个，请等待已有任务完成", policy.Task.ActiveTaskLimit))
 	}

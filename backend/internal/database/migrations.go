@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion int64 = 153
+const CurrentSchemaVersion int64 = 154
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -613,6 +613,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 151, name: "task_list_summary_billing_audio_duration_and_official_asset_indexes", checksum: "sha256:task-summary-billing-audio-official-idx-v151-20261220", apply: migrateV151InTx, applyPreTx: migrateOfficialAssetTrgmIndexes},
 	{version: 152, name: "official_asset_resources_index_table", checksum: "sha256:official-asset-resources-v152-20261220", apply: migrateV152InTx},
 	{version: 153, name: "payment_orders_composite_indexes_v153", checksum: "sha256:payment-orders-composite-indexes-v153-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migratePaymentOrderCompositeIndexesV153},
+	{version: 154, name: "tasks_and_cloud_agent_partial_indexes_v154", checksum: "sha256:tasks-and-cloud-agent-partial-indexes-v154-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateTaskAndCloudAgentPartialIndexesV154},
 }
 
 func migrateV152InTx(tx *gorm.DB) error {

@@ -93,6 +93,14 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "archive-export:"+user.ID, 10, time.Minute) {
+			return
+		}
+		releaseSlot, acquired := acquireUserExportSlot(c, "archive-export:"+user.ID, 2)
+		if !acquired {
+			return
+		}
+		defer releaseSlot()
 		ids := c.QueryArray("resourceId")
 		if c.Request.Method == http.MethodPost {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)

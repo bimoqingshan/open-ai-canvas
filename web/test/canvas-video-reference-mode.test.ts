@@ -64,9 +64,68 @@ describe("画布视频提示词模式与实际任务", () => {
         expect(canvasVideoReferenceMode(videoNode({ videoEditOperation: "inpaint" }), true)).toBeUndefined();
     });
 
-    test("短剧投送的普通参考与续接帧共存，直到用户显式切换模式", async () => {
+    test("短剧投送的剧情段视频节点同样严格区分首尾帧与全能参考", async () => {
         const metadata: CanvasNodeMetadata = { videoStartFrameNodeId: "previous", videoEditOperation: "image_to_video", dramaRef: { kind: "segment", id: "segment", projectId: "drama" } };
-        expect((await prepare(metadata, ["cast", "previous"], "参考 @图片1")).task).toMatchObject({ operation: "image_to_video", input: { referenceImages: [{ id: "cast" }, { id: "previous" }], metadata: { videoStartFrameNodeId: "previous" } } });
-        expect((await prepare({ ...metadata, videoReferenceMode: "frames" }, ["cast", "previous"])).ids).toEqual(["previous"]);
+        expect((await prepare(metadata, ["cast", "previous"])).ids).toEqual(["previous"]);
+        await expect(prepare(metadata, ["cast", "previous"], "参考 @图片1")).rejects.toThrow("首尾帧以外");
+        expect((await prepare({ ...metadata, videoEditOperation: "reference_to_video" }, ["cast", "previous"], "参考 @图片1")).task).toMatchObject({
+            operation: "reference_to_video",
+            input: { referenceImages: [{ id: "cast" }, { id: "previous" }], metadata: { videoStartFrameNodeId: undefined } },
+        });
+        expect((await prepare({ ...metadata, videoReferenceMode: "all" }, ["cast", "previous"], "参考 @图片1")).task).toMatchObject({
+            operation: "reference_to_video",
+            input: { referenceImages: [{ id: "cast" }, { id: "previous" }], metadata: { videoStartFrameNodeId: undefined } },
+        });
+    });
+
+    test("视频 Config 节点同样收紧为只发送首尾帧图片", async () => {
+        const source: CanvasNodeData = {
+            id: "cfg-video",
+            type: CanvasNodeType.Config,
+            title: "视频配置",
+            position: { x: 0, y: 0 },
+            width: 240,
+            height: 135,
+            metadata: { generationMode: "video", videoStartFrameNodeId: "start", videoEndFrameNodeId: "end" },
+        };
+        const img = (id: string): CanvasNodeData => ({ ...source, id, type: CanvasNodeType.Image, metadata: { storageKey: `resource:${id}`, content: `https://media.example/${id}.png` } });
+        const clip: CanvasNodeData = { ...source, id: "clip", type: CanvasNodeType.Video, metadata: { storageKey: "resource:clip", content: "https://media.example/clip.mp4" } };
+        const audio: CanvasNodeData = { ...source, id: "voice", type: CanvasNodeType.Audio, metadata: { storageKey: "resource:voice", content: "https://media.example/voice.mp3" } };
+        const nodes = [img("extra"), img("start"), img("end"), clip, audio, source];
+        const connections = ["extra", "start", "end", "clip", "voice"].map((id) => ({ id: `to-${id}`, fromNodeId: id, toNodeId: source.id }));
+        const context = buildNodeGenerationContext(source.id, nodes, connections, "过渡镜头", [], true);
+        expect(context.referenceImages.map((image) => image.id)).toEqual(["start", "end"]);
+        expect(context.referenceVideos).toEqual([]);
+        expect(context.referenceAudios).toEqual([]);
+        expect(() => buildNodeGenerationContext(source.id, nodes, connections, "参考 @图片1", [], true)).toThrow("首尾帧以外");
+        const task = await prepareBackendGenerationTask({ mode: "video", config, prompt: context.prompt, referenceImages: context.referenceImages, metadata: buildVideoGenerationMetadata(source, context, config) });
+        expect(task).toMatchObject({ operation: "image_to_video", input: { referenceImages: [{ id: "start" }, { id: "end" }], metadata: { videoStartFrameNodeId: "start", videoEndFrameNodeId: "end" } } });
+
+        const allSource: CanvasNodeData = { ...source, metadata: { generationMode: "video" } };
+        const allContext = buildNodeGenerationContext(allSource.id, [...nodes.slice(0, -1), allSource], connections, "全能参考", [], true);
+        expect(allContext.referenceImages.map((image) => image.id)).toEqual(["extra", "start", "end"]);
+        expect(allContext.referenceVideos.map((video) => video.id)).toEqual(["clip"]);
+        expect(allContext.referenceAudios.map((item) => item.id)).toEqual(["voice"]);
+        const allTask = await prepareBackendGenerationTask({
+            mode: "video",
+            config,
+            prompt: allContext.prompt,
+            referenceImages: allContext.referenceImages,
+            referenceVideos: allContext.referenceVideos,
+            referenceAudios: allContext.referenceAudios,
+            metadata: buildVideoGenerationMetadata(allSource, allContext, config),
+        });
+        expect(allTask).toMatchObject({ operation: "reference_to_video", input: { metadata: { videoStartFrameNodeId: undefined, videoEndFrameNodeId: undefined } } });
+    });
+
+    test("buildVideoGenerationMetadata 拒绝首尾帧混入多余图片、视频或音频", () => {
+        const source = videoNode({ videoReferenceMode: "frames", videoStartFrameNodeId: "start" });
+        const image = (id: string) => ({ id, name: `${id}.png`, type: "image/png", dataUrl: "", storageKey: `resource:${id}` });
+        const video = { id: "clip", name: "clip.mp4", type: "video/mp4", url: "", storageKey: "resource:clip" };
+        const audio = { id: "voice", name: "voice.mp3", type: "audio/mpeg", url: "", storageKey: "resource:voice" };
+        expect(() => buildVideoGenerationMetadata(source, { referenceImages: [image("start"), image("extra")], referenceVideos: [], referenceAudios: [] }, config)).toThrow("仅允许提交首尾帧图片");
+        expect(() => buildVideoGenerationMetadata(source, { referenceImages: [image("start")], referenceVideos: [video], referenceAudios: [] }, config)).toThrow("仅允许提交首尾帧图片");
+        expect(() => buildVideoGenerationMetadata(source, { referenceImages: [image("start")], referenceVideos: [], referenceAudios: [audio] }, config)).toThrow("仅允许提交首尾帧图片");
+        expect(() => buildVideoGenerationMetadata(videoNode({ videoReferenceMode: "frames", videoStartFrameNodeId: "same", videoEndFrameNodeId: "same" }), { referenceImages: [image("same")], referenceVideos: [], referenceAudios: [] }, config)).toThrow("同一张");
     });
 });

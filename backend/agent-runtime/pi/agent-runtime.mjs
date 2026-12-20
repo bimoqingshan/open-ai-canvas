@@ -684,7 +684,7 @@ async function run() {
             if (epoch !== snapshotEpoch) return;
             // Only ship complete JSONL lines (ending at '\n') so a partial read never splits a multi-byte UTF-8 rune.
             const newlineIdx = totalRead > 0 ? buf.lastIndexOf(0x0a, totalRead - 1) : -1;
-            const sendLen = totalRead === deltaLen ? totalRead : newlineIdx + 1;
+            const sendLen = newlineIdx >= 0 ? newlineIdx + 1 : 0;
             if (sendLen > 0) {
               const sessionJSONLDelta = buf.subarray(0, sendLen).toString("utf8");
               const res = await postEvent({

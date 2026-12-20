@@ -21,8 +21,8 @@ export type CanvasAudioPlaybackSnapshot = {
 
 type Listener = () => void;
 
-const EMPTY_SNAPSHOT = (nodeId: string): CanvasAudioPlaybackSnapshot => ({
-    nodeId,
+const IDLE_SNAPSHOT: CanvasAudioPlaybackSnapshot = Object.freeze({
+    nodeId: null,
     phase: "idle",
     currentTimeMs: 0,
     durationMs: 0,
@@ -38,11 +38,7 @@ class CanvasAudioPlaybackController {
     private readonly listeners = new Map<string, Set<Listener>>();
 
     getSnapshot(nodeId: string) {
-        const existing = this.snapshots.get(nodeId);
-        if (existing) return existing;
-        const snapshot = EMPTY_SNAPSHOT(nodeId);
-        this.snapshots.set(nodeId, snapshot);
-        return snapshot;
+        return this.snapshots.get(nodeId) ?? IDLE_SNAPSHOT;
     }
 
     subscribeNode(nodeId: string, listener: Listener) {

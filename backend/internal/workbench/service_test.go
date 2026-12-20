@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -207,5 +208,22 @@ func TestWorkbenchTaskAcceptsSystemChannelWithoutLogicalModel(t *testing.T) {
 	}
 	if _, err := s.ResolveTask("user", TaskInput{Kind: KindImage, Prompt: "missing model identity", Model: "image-model"}); err == nil {
 		t.Fatal("expected rejection when neither logical model nor channel is selected")
+	}
+}
+
+type failingResourceAccessIssuer struct{}
+
+func (failingResourceAccessIssuer) WorkbenchResourceAccess(resourceID string) (string, error) {
+	return "", errors.New("missing resource: " + resourceID)
+}
+
+func TestAttachToolMediaDegradesGracefullyOnMissingIconAndCover(t *testing.T) {
+	s := &Service{access: failingResourceAccessIssuer{}}
+	view := &ToolView{ID: "tool-1", IconResourceID: "icon-missing", CoverResourceID: "cover-missing"}
+	if err := s.attachToolMedia(view); err != nil {
+		t.Fatalf("attachToolMedia should degrade gracefully instead of failing catalog: %v", err)
+	}
+	if view.IconURL != "" || view.CoverURL != "" {
+		t.Fatalf("expected empty URLs on access failure, got icon=%q cover=%q", view.IconURL, view.CoverURL)
 	}
 }

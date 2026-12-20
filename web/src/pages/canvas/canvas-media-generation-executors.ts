@@ -89,7 +89,13 @@ export async function executeVideoGeneration({
             videoDraftError: undefined,
             videoReferenceMode:
                 sourceNode?.metadata?.videoReferenceMode ??
-                (sourceNode?.type === CanvasNodeType.Video && videoGenerationMetadata.videoEditOperation === "reference_to_video" && !videoGenerationMetadata.videoStartFrameNodeId && !videoGenerationMetadata.videoEndFrameNodeId ? "all" : undefined),
+                (sourceNode?.type === CanvasNodeType.Video
+                    ? videoGenerationMetadata.videoStartFrameNodeId || videoGenerationMetadata.videoEndFrameNodeId
+                        ? "frames"
+                        : videoGenerationMetadata.videoEditOperation === "reference_to_video"
+                          ? "all"
+                          : undefined
+                    : undefined),
             ...styleMetadata,
             ...skillMetadata,
         },

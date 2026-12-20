@@ -546,7 +546,14 @@ func (s *Service) taskBillingOrderForOwner(userID string, resourceOwnerID string
 	scene := taskBillingScene(task)
 	intent := ModelRequestIntentFromTaskInput(input, task.Type, task.Operation)
 	priceTierID, _ := config["priceTierId"].(string)
-	return s.newBillingOrderWithPriceTier(userID, task.ID, "task:"+task.ID+":"+newID(), channelID, modelKey, capability, scene, requestedBillingQuantity(capability, config), s.estimateTaskBilling(resourceOwnerID, input, capability), strings.TrimSpace(priceTierID), intent)
+	return s.newBillingOrderWithPriceTier(userID, task.ID, taskBillingOrderIdempotencyKey(task), channelID, modelKey, capability, scene, requestedBillingQuantity(capability, config), s.estimateTaskBilling(resourceOwnerID, input, capability), strings.TrimSpace(priceTierID), intent)
+}
+
+func taskBillingOrderIdempotencyKey(task *model.Task) string {
+	if task != nil && task.SubmissionHash != "" {
+		return "task:" + task.ID
+	}
+	return "task:" + task.ID + ":" + newID()
 }
 
 func taskBillingScene(task *model.Task) string {
@@ -583,7 +590,7 @@ func (s *Service) newLogicalModelBillingOrder(userID string, resourceOwnerID str
 	if logicalModel.PricePolicy == "channel" {
 		intent := ModelRequestIntentFromTaskInput(input, task.Type, task.Operation)
 		priceTierID, _ := config["priceTierId"].(string)
-		order, priceErr := s.newBillingOrderWithPriceTier(userID, task.ID, "task:"+task.ID+":"+newID(), channelModel.ChannelID, channelModel.ModelKey, capability, taskBillingScene(task), requestedBillingQuantity(capability, config), s.estimateTaskBilling(resourceOwnerID, input, capability), strings.TrimSpace(priceTierID), intent)
+		order, priceErr := s.newBillingOrderWithPriceTier(userID, task.ID, taskBillingOrderIdempotencyKey(task), channelModel.ChannelID, channelModel.ModelKey, capability, taskBillingScene(task), requestedBillingQuantity(capability, config), s.estimateTaskBilling(resourceOwnerID, input, capability), strings.TrimSpace(priceTierID), intent)
 		if priceErr != nil {
 			return nil, priceErr
 		}
@@ -675,7 +682,7 @@ func (s *Service) newLogicalModelBillingOrder(userID string, resourceOwnerID str
 		videoFormulaTokens = tokenEstimate.Video.FormulaTokens
 	}
 	order := &model.BillingOrder{
-		ID: newID(), UserID: userID, IdempotencyKey: "task:" + task.ID + ":" + newID(), TaskID: task.ID,
+		ID: newID(), UserID: userID, IdempotencyKey: taskBillingOrderIdempotencyKey(task), TaskID: task.ID,
 		ChannelID: channelModel.ChannelID, ChannelModelID: channelModel.ID, Model: logicalModel.Code, Capability: capability,
 		Scene: truncateRunes(taskBillingScene(task), 80), BillingMode: logicalModel.BillingMode, PriceVersion: int64(revision.Version),
 		UnitPriceMicrocredits: logicalModel.UnitPriceMicrocredits, MultiplierBasisPoints: groupBPS, Quantity: quantity, AmountMicrocredits: amount,

@@ -53,6 +53,19 @@ func cloudAgentGenerationSpec(a cloudAgentMediaArgs, refs map[string]any, resolv
 			return contract.GenerationSpec{}, cloudAgentFieldError(frame.field, "invalid_value", "首尾帧仅用于视频，必须选择 referenceNodeIds 中的真实图片节点")
 		}
 	}
+	if a.VideoStartFrameNodeID != "" && a.VideoStartFrameNodeID == a.VideoEndFrameNodeID {
+		return contract.GenerationSpec{}, cloudAgentFieldError("videoEndFrameNodeId", "invalid_value", "首帧和尾帧不能使用同一张图片")
+	}
+	if a.VideoStartFrameNodeID != "" || a.VideoEndFrameNodeID != "" {
+		if len(a.ReferenceTransientIDs) > 0 {
+			return contract.GenerationSpec{}, cloudAgentFieldError("referenceTransientIds", "invalid_value", "首尾帧模式仅允许传入首尾帧图片，不能附加其他参考素材")
+		}
+		for _, id := range a.ReferenceNodeIDs {
+			if id != a.VideoStartFrameNodeID && id != a.VideoEndFrameNodeID {
+				return contract.GenerationSpec{}, cloudAgentFieldError("referenceNodeIds", "invalid_value", "首尾帧模式仅允许传入首尾帧图片，请移除 referenceNodeIds 中的其他参考素材，或取消首尾帧改为全能参考")
+			}
+		}
+	}
 	for _, id := range a.ReferenceNodeIDs {
 		binding, exists := byID[id]
 		if !exists {

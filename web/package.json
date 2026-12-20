@@ -18,7 +18,6 @@
         "lint": "eslint src test"
     },
     "dependencies": {
-        "@ant-design/icons": "^6.3.2",
         "@ant-design/x": "^2.9.0",
         "@codemirror/lang-json": "^6.0.2",
         "@excalidraw/excalidraw": "0.18.1",
@@ -76,7 +75,6 @@
         "recharts": "^3.9.2",
         "remark-gfm": "^4.0.1",
         "shiki": "3.23.0",
-        "streamdown": "^2.5.0",
         "tailwind-merge": "^3.6.0",
         "three": "^0.185.1",
         "tldraw": "5.2.5",

@@ -1,9 +1,20 @@
-import { Streamdown, type Components } from "streamdown";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { memo, useMemo } from "react";
 import { AiMessageCodeBlock } from "./ai-message-code-block";
 
-import "streamdown/styles.css";
 import "@/styles/features/ai-markdown.css";
+
+const REMARK_PLUGINS = [remarkGfm];
+
+/** Close dangling triple-backtick code fences while streaming so blocks render cleanly mid-stream. */
+function closeIncompleteCodeFence(source: string): string {
+    const matches = source.match(/^ {0,3}(`{3,}|~{3,})/gm);
+    if (!matches || matches.length % 2 === 0) return source;
+    const lastFence = matches[matches.length - 1].trimStart();
+    const char = lastFence[0];
+    return `${source}\n${char.repeat(lastFence.length)}`;
+}
 
 type AIMessageMarkdownProps = {
     children: string;
@@ -102,25 +113,18 @@ function buildComponents(isStreaming: boolean): Components {
 const staticComponents = buildComponents(false);
 const streamingComponents = buildComponents(true);
 
-export const AIMessageMarkdown = memo(function AIMessageMarkdown({ children, isStreaming = false, streamingAnimation = "word", className = "", components }: AIMessageMarkdownProps) {
+export const AIMessageMarkdown = memo(function AIMessageMarkdown({ children, isStreaming = false, className = "", components }: AIMessageMarkdownProps) {
     const mergedComponents = useMemo(() => {
         const base = isStreaming ? streamingComponents : staticComponents;
         return components ? { ...base, ...components } : base;
     }, [components, isStreaming]);
+    const content = useMemo(() => (isStreaming ? closeIncompleteCodeFence(children) : children), [children, isStreaming]);
     if (!children.trim()) return null;
     return (
-        <Streamdown
-            className={`ai-message-markdown ${isStreaming ? "ai-message-markdown-streaming" : ""} ${className}`.trim()}
-            mode="streaming"
-            dir="auto"
-            isAnimating={isStreaming}
-            animated={isStreaming && streamingAnimation !== "none" ? { animation: "fadeIn", duration: streamingAnimation === "char" ? 120 : 140, sep: streamingAnimation, stagger: streamingAnimation === "char" ? 16 : 8 } : false}
-            parseIncompleteMarkdown
-            skipHtml
-            lineNumbers={false}
-            components={mergedComponents}
-        >
-            {children}
-        </Streamdown>
+        <div className={`ai-message-markdown ${isStreaming ? "ai-message-markdown-streaming" : ""} ${className}`.trim()} dir="auto">
+            <ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml components={mergedComponents}>
+                {content}
+            </ReactMarkdown>
+        </div>
     );
 });

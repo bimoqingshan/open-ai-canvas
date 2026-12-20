@@ -90,6 +90,8 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 主账本 `schema_migrations` 版本 153 为 `payment_orders` 新增复合索引 `idx_payment_orders_user_kind_status_ends (user_id, product_kind, status, membership_ends_at)` 与 `idx_payment_orders_status_queried (status, last_queried_at, created_at)`，优化有效会员周期校验与待支付订单轮询查询。
 
+主账本 `schema_migrations` 版本 154 通过 `applyPreTx` 并发创建两条部分索引：`tasks` 表的 `idx_tasks_pending_media_checkpoint (id, updated_at) WHERE media_recovery_json IS NOT NULL AND media_recovery_json <> '' AND status IN ('queued', 'running', 'failed')` 优化暂存媒体清理扫描，`cloud_agent_executions` 表的 `idx_cloud_agent_executions_active_recovery (id) WHERE status IN ('running', 'queued') OR cleanup_pending = true` 优化每 3 秒一次的全局活跃 Agent 恢复轮询。
+
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |
 | `linghua_home_carousel_settings` | 管理员维护全站首页轮播配置 | 轮播配置 JSON 和最后更新管理员 ID；不存媒体二进制 |

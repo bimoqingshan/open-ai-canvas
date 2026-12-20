@@ -454,6 +454,69 @@ func validateVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInp
 	return validateRegularVideoTask(profile, input)
 }
 
+func hasVideoFrameImageRole(images []providerMedia) bool {
+	for _, image := range images {
+		if image.Role == "first_frame" || image.Role == "last_frame" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateVideoFrameReferences(operation string, input canvasGenerationInput) error {
+	if metadataString(input.Metadata, "source") == "drama_production" || input.videoOperation() == "reference_to_video" {
+		return nil
+	}
+	startFrameID := metadataString(input.Metadata, "videoStartFrameNodeId")
+	endFrameID := metadataString(input.Metadata, "videoEndFrameNodeId")
+	hasExplicitFrames := startFrameID != "" || endFrameID != "" || hasVideoFrameImageRole(input.ReferenceImages)
+	strictFrameMode := hasExplicitFrames || input.videoOperation() == "image_to_video"
+	if !strictFrameMode {
+		return nil
+	}
+	if startFrameID != "" && startFrameID == endFrameID {
+		return newModelCapabilityArgumentError("referenceNodeIds", "invalid_combination", BadAuthRequest("首帧和尾帧不能使用同一张图片"))
+	}
+	if len(input.ReferenceVideos) > 0 || len(input.ReferenceAudios) > 0 {
+		return newModelCapabilityArgumentError("referenceNodeIds", "invalid_combination", BadAuthRequest("首尾帧模式仅支持首尾帧图片，不能同时提交参考视频或参考音频"))
+	}
+	if len(input.ReferenceImages) > 2 {
+		return newModelCapabilityArgumentError("referenceNodeIds", "item_count", BadAuthRequest(fmt.Sprintf("首尾帧模式最多发送 2 张图片（首帧、尾帧），当前有 %d 张", len(input.ReferenceImages))))
+	}
+	if !hasExplicitFrames {
+		return nil
+	}
+	var firstCount, lastCount int
+	var foundStart, foundEnd bool
+	for _, image := range input.ReferenceImages {
+		if startFrameID != "" && image.ID == startFrameID {
+			foundStart = true
+		}
+		if endFrameID != "" && image.ID == endFrameID {
+			foundEnd = true
+		}
+		role := videoImageRole(input, image)
+		switch role {
+		case "first_frame":
+			firstCount++
+		case "last_frame":
+			lastCount++
+		default:
+			return newModelCapabilityArgumentError("referenceNodeIds", "invalid_combination", BadAuthRequest("首尾帧模式仅允许提交首尾帧图片，请移除多余参考图片或切换到全能参考"))
+		}
+	}
+	if firstCount > 1 || lastCount > 1 {
+		return newModelCapabilityArgumentError("referenceNodeIds", "invalid_combination", BadAuthRequest("首帧和尾帧各只能指定 1 张图片"))
+	}
+	if startFrameID != "" && !foundStart {
+		return newModelCapabilityArgumentError("referenceNodeIds", "invalid_value", BadAuthRequest("已配置的首帧参考图未包含在视频请求中"))
+	}
+	if endFrameID != "" && !foundEnd {
+		return newModelCapabilityArgumentError("referenceNodeIds", "invalid_value", BadAuthRequest("已配置的尾帧参考图未包含在视频请求中"))
+	}
+	return nil
+}
+
 func validateRegularVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInput) error {
 	if err := validateModelPromptLength("视频", input.Prompt, profile.References.PromptMaxChars); err != nil {
 		return err
@@ -465,6 +528,9 @@ func validateRegularVideoTask(profile *VideoCapabilityConfig, input canvasGenera
 		} else {
 			operation = profile.DefaultOperation
 		}
+	}
+	if err := validateVideoFrameReferences(operation, input); err != nil {
+		return err
 	}
 	if capacity := profile.maxImagesFor(operation); len(input.ReferenceImages) > capacity {
 		return newModelCapabilityArgumentError("referenceNodeIds", "item_count", BadAuthRequest(fmt.Sprintf("当前视频模型在 %s 模式最多发送 %d 张图片，当前有 %d 张", operation, capacity, len(input.ReferenceImages))))

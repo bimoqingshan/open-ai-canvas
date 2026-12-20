@@ -131,7 +131,18 @@ function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, limit: numbe
 
 const resourceCache = new Map<string, RemoteResource>();
 const resourceRequests = new Map<string, Promise<RemoteResource>>();
+const MAX_MISSING_RESOURCE_IDS = 2000;
+const MAX_REFRESH_EPOCHS = 2000;
 const missingResourceIds = new Set<string>();
+function addMissingResourceId(cacheKey: string) {
+    missingResourceIds.delete(cacheKey);
+    missingResourceIds.add(cacheKey);
+    while (missingResourceIds.size > MAX_MISSING_RESOURCE_IDS) {
+        const oldest = missingResourceIds.values().next().value;
+        if (oldest === undefined) break;
+        missingResourceIds.delete(oldest);
+    }
+}
 export type ResourceAccessPurpose = "display" | "copy" | "download" | "browser-process" | "provider-input" | "ecommerce-export";
 export type ResourceAccessVariant = "original" | "playback" | "thumbnail";
 export type ResourceAccess = {
@@ -855,7 +866,7 @@ export function getResource(id: string): Promise<RemoteResource> {
         })
         .catch((error) => {
             assertResourceRequestCurrent(generation, scope);
-            if (error instanceof ApiError && error.status === 404) missingResourceIds.add(cacheKey);
+            if (error instanceof ApiError && error.status === 404) addMissingResourceId(cacheKey);
             throw error;
         })
         .finally(() => {
@@ -987,7 +998,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
         const inFlightRefresh = accessRequests.get(key);
         if (inFlightRefresh) return inFlightRefresh;
         const refreshEpoch = (accessRefreshEpochs.get(key) ?? 0) + 1;
-        accessRefreshEpochs.set(key, refreshEpoch);
+        setBoundedMapEntry(accessRefreshEpochs, key, refreshEpoch, MAX_REFRESH_EPOCHS);
         accessCache.delete(key);
         const previous = nonForcedAccessRequests.get(key);
         let promise!: Promise<ResourceAccess>;
@@ -1025,7 +1036,7 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
     if (pendingRefresh) return pendingRefresh;
     const pending = nonForcedAccessRequests.get(key);
     if (pending?.promise) return pending.promise;
-    const request: {promise?: Promise<ResourceAccess>; refresh?: Promise<ResourceAccess>} = {};
+    const request: { promise?: Promise<ResourceAccess>; refresh?: Promise<ResourceAccess> } = {};
     const refreshEpoch = accessRefreshEpochs.get(key) ?? 0;
     let promise!: Promise<ResourceAccess>;
     promise = (async () => {

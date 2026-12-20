@@ -278,13 +278,36 @@ func cloudAgentMediaBatchItemArgs(doc map[string]any, args cloudAgentMediaBatchA
 	}
 	if args.Mode == "video" {
 		meta, _ := node["metadata"].(map[string]any)
-		for _, frame := range []struct {
-			id     string
-			target *string
-		}{{stringValue(meta["videoStartFrameNodeId"]), &a.VideoStartFrameNodeID}, {stringValue(meta["videoEndFrameNodeId"]), &a.VideoEndFrameNodeID}} {
-			if frame.id != "" && cloudAgentContainsString(a.ReferenceNodeIDs, frame.id) {
-				*frame.target = frame.id
+		refMode := strings.TrimSpace(stringValue(meta["videoReferenceMode"]))
+		editOp := strings.TrimSpace(stringValue(meta["videoEditOperation"]))
+		startFrame := strings.TrimSpace(stringValue(meta["videoStartFrameNodeId"]))
+		endFrame := strings.TrimSpace(stringValue(meta["videoEndFrameNodeId"]))
+		switch {
+		case refMode == "text":
+			a.ReferenceNodeIDs = []string{}
+		case refMode == "all" || (refMode == "" && editOp == "reference_to_video"):
+			// Keep all collected ReferenceNodeIDs and leave frame IDs empty.
+		case refMode == "frames" || (refMode == "" && editOp != "reference_to_video" && (startFrame != "" || endFrame != "")):
+			if refMode == "frames" && startFrame == "" {
+				return cloudAgentMediaArgs{}, cloudAgentFieldError(field("nodeId"), "invalid_value", "首尾帧模式缺少首帧图片，请先设置 videoStartFrameNodeId")
 			}
+			if startFrame != "" && startFrame == endFrame {
+				return cloudAgentMediaArgs{}, cloudAgentFieldError(field("nodeId"), "invalid_value", "首帧和尾帧不能使用同一张图片")
+			}
+			frameIDs := make([]string, 0, 2)
+			for _, id := range []string{startFrame, endFrame} {
+				if id == "" {
+					continue
+				}
+				frameNode := nodes[id]
+				if frameNode == nil || stringValue(frameNode["type"]) != "image" || !cloudAgentContainsString(a.ReferenceNodeIDs, id) {
+					return cloudAgentMediaArgs{}, cloudAgentFieldError(field("nodeId"), "invalid_value", "已配置的首帧或尾帧图片已断开或不可用，请重新选择")
+				}
+				frameIDs = append(frameIDs, id)
+			}
+			a.VideoStartFrameNodeID = startFrame
+			a.VideoEndFrameNodeID = endFrame
+			a.ReferenceNodeIDs = frameIDs
 		}
 	}
 	return a, nil

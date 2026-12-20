@@ -421,13 +421,24 @@ beforeEach(async () => {
         if (!task) throw new Error("task missing");
         return structuredClone(task);
     });
-    spyOn(taskApi, "subscribeGenerationTasks").mockImplementation((ids, listener) => {
+    spyOn(taskApi, "subscribeGenerationTasks").mockImplementation((ids, listener, options) => {
+        let active = true;
         for (const id of ids) {
             const subscribers = observers.get(id) || new Set();
             subscribers.add(listener);
             observers.set(id, subscribers);
+            // Match the real subscription service contract: issue an initial query for each observed task.
+            void taskApi
+                .queryGenerationTask(id)
+                .then((task) => {
+                    if (active) listener(task);
+                })
+                .catch((error) => {
+                    if (active) options?.onError?.(error, id);
+                });
         }
         return () => {
+            active = false;
             for (const id of ids) observers.get(id)?.delete(listener);
         };
     });

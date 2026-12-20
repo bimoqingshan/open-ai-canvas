@@ -82,21 +82,21 @@ export function getRemoteUserDataSnapshot() {
     return http.get<RemoteUserDataSnapshot>("/user-data/snapshot", { timeout: 15_000 }).then((snapshot) => ({ ...snapshot, projects: snapshot.projects.map(normalizeRemoteCanvasProject) }));
 }
 
-async function readSummaries(url:string, field:"assets"|"projects") {
-    const summaries:RemoteUserDataSummary[]=[];
-    let after: string|undefined;
+async function readSummaries(url: string, field: "assets" | "projects") {
+    const summaries: RemoteUserDataSummary[] = [];
+    let after: string | undefined;
     do {
-        const page: { assets?:RemoteUserDataSummary[]; projects?:RemoteUserDataSummary[]; next?:string } = await http.get(url,{params:after?{after}:undefined});
+        const page: { assets?: RemoteUserDataSummary[]; projects?: RemoteUserDataSummary[]; next?: string } = await http.get(url, { params: after ? { after } : undefined });
         const batch = page[field];
         if (!Array.isArray(batch)) throw new Error("云端摘要响应无效");
         summaries.push(...batch);
-        after=page.next;
-    } while(after);
+        after = page.next;
+    } while (after);
     return summaries;
 }
 
 export async function listRemoteAssets() {
-    return {assets:await readSummaries("/assets","assets")};
+    return { assets: await readSummaries("/assets", "assets") };
 }
 
 export function listRemoteAssetsPage(options: { page: number; pageSize: number; kind?: string; category?: string; folderId?: string; uncategorized?: boolean; status?: string; query?: string; signal?: AbortSignal }) {
@@ -115,8 +115,8 @@ export function listRemoteAssetsPage(options: { page: number; pageSize: number; 
     });
 }
 
-export function listAssetFolders() {
-    return http.get<{ folders: AssetFolder[] }>("/asset-folders");
+export function listAssetFolders(signal?: AbortSignal) {
+    return http.get<{ folders: AssetFolder[] }>("/asset-folders", { signal });
 }
 
 export function createAssetFolder(name: string) {
@@ -156,7 +156,7 @@ export function deleteRemoteAssets(ids: string[]) {
 }
 
 export async function listRemoteCanvasProjects() {
-    return {projects:await readSummaries("/canvas-projects","projects")};
+    return { projects: await readSummaries("/canvas-projects", "projects") };
 }
 
 function normalizeRemoteCanvasProject(project: CanvasProject): CanvasProject {

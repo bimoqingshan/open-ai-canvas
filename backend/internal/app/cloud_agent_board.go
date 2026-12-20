@@ -361,6 +361,8 @@ func prepareCloudAgentBuildBoard(repo *repository.Repository, userID, canvasID s
 						metadata := mediaMetadata("video", prompt)
 						if keyframeID := firstNonEmpty(stringValue(row["imageNodeId"]), keyframeOfRow[rowID]); keyframeID != "" {
 							metadata["videoStartFrameNodeId"] = keyframeID
+							metadata["videoReferenceMode"] = "frames"
+							metadata["videoEditOperation"] = "image_to_video"
 						}
 						node := newNode(id, "video", shot+" · 视频", x, videoY, cloudAgentBoardShotWidth, cloudAgentBoardShotHeight, metadata)
 						if frameID != "" {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"yingce/backend/internal/canvas/capability"
@@ -29,24 +30,27 @@ func TestCloudAgentVideoFrameToolSchema(t *testing.T) {
 
 func TestCloudAgentVideoFrameGenerationValidation(t *testing.T) {
 	refs := map[string]any{
-		"referenceImages": []map[string]any{{"id": "first"}, {"id": "last"}},
+		"referenceImages": []map[string]any{{"id": "first"}, {"id": "last"}, {"id": "extra"}},
 		"referenceVideos": []map[string]any{{"id": "clip"}},
 	}
-	base := cloudAgentMediaArgs{Mode: "video", ChannelID: "channel", ChannelModelKey: "video", ReferenceNodeIDs: []string{"last", "first", "clip"}, VideoStartFrameNodeID: "first", VideoEndFrameNodeID: "last"}
+	base := cloudAgentMediaArgs{Mode: "video", ChannelID: "channel", ChannelModelKey: "video", ReferenceNodeIDs: []string{"last", "first"}, VideoStartFrameNodeID: "first", VideoEndFrameNodeID: "last"}
 	for _, test := range []struct {
 		name string
 		edit func(*cloudAgentMediaArgs)
 		fail bool
 	}{
 		{"明确首尾帧", func(*cloudAgentMediaArgs) {}, false},
-		{"仅首帧", func(a *cloudAgentMediaArgs) { a.VideoEndFrameNodeID = "" }, false},
-		{"仅尾帧", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = "" }, false},
-		{"普通参考", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID, a.VideoEndFrameNodeID = "", "" }, false},
+		{"仅首帧", func(a *cloudAgentMediaArgs) { a.VideoEndFrameNodeID = ""; a.ReferenceNodeIDs = []string{"first"} }, false},
+		{"仅尾帧", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = ""; a.ReferenceNodeIDs = []string{"last"} }, false},
+		{"普通参考", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID, a.VideoEndFrameNodeID = "", ""; a.ReferenceNodeIDs = []string{"last", "first", "clip"} }, false},
+		{"混入多余视频", func(a *cloudAgentMediaArgs) { a.ReferenceNodeIDs = []string{"last", "first", "clip"} }, true},
+		{"混入多余图片", func(a *cloudAgentMediaArgs) { a.ReferenceNodeIDs = []string{"last", "first", "extra"} }, true},
+		{"混入临时参考图", func(a *cloudAgentMediaArgs) { a.ReferenceTransientIDs = []string{"tmp-1"} }, true},
 		{"缺失节点", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = "missing" }, true},
-		{"非图片", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = "clip" }, true},
+		{"非图片", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = "clip"; a.ReferenceNodeIDs = []string{"last", "clip"} }, true},
 		{"未选为参考", func(a *cloudAgentMediaArgs) { a.ReferenceNodeIDs = []string{"last"} }, true},
 		{"非视频模式", func(a *cloudAgentMediaArgs) { a.Mode = "image" }, true},
-		{"同一节点", func(a *cloudAgentMediaArgs) { a.VideoEndFrameNodeID = "first" }, false},
+		{"同一节点", func(a *cloudAgentMediaArgs) { a.VideoEndFrameNodeID = "first"; a.ReferenceNodeIDs = []string{"first"} }, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a := base
@@ -65,6 +69,7 @@ func TestCloudAgentVideoFrameCanvasEditing(t *testing.T) {
 		connected, fail   bool
 	}{
 		{"设置首尾帧", "video", "first", true, false},
+		{"同一张首尾帧", "video", "last", true, true},
 		{"取消选择", "video", "", false, false},
 		{"未连接", "video", "first", false, true},
 		{"不存在", "video", "missing", true, true},
@@ -105,4 +110,107 @@ func TestCloudAgentVideoFrameCanvasEditing(t *testing.T) {
 			t.Fatalf("%s 不应接受视频帧参数", kind)
 		}
 	}
+}
+
+func TestCloudAgentMediaBatchVideoFrameFiltering(t *testing.T) {
+	makeDoc := func(meta map[string]any) map[string]any {
+		targetMeta := map[string]any{"status": "idle"}
+		for key, value := range meta {
+			targetMeta[key] = value
+		}
+		return map[string]any{
+			"nodes": []any{
+				map[string]any{"id": "extra-img", "type": "image", "metadata": map[string]any{}},
+				map[string]any{"id": "first", "type": "image", "metadata": map[string]any{}},
+				map[string]any{"id": "last", "type": "image", "metadata": map[string]any{}},
+				map[string]any{"id": "clip", "type": "video", "metadata": map[string]any{}},
+				map[string]any{"id": "voice", "type": "audio", "metadata": map[string]any{}},
+				map[string]any{"id": "target", "type": "video", "metadata": targetMeta},
+			},
+			"connections": []any{
+				map[string]any{"id": "e1", "fromNodeId": "extra-img", "toNodeId": "target"},
+				map[string]any{"id": "e2", "fromNodeId": "first", "toNodeId": "target"},
+				map[string]any{"id": "e3", "fromNodeId": "last", "toNodeId": "target"},
+				map[string]any{"id": "e4", "fromNodeId": "clip", "toNodeId": "target"},
+				map[string]any{"id": "e5", "fromNodeId": "voice", "toNodeId": "target"},
+			},
+		}
+	}
+	batchArgs := cloudAgentMediaBatchArgs{
+		Mode: "video",
+		Items: []struct {
+			NodeID      string                      `json:"nodeId"`
+			Prompt      string                      `json:"prompt"`
+			Duration    int                         `json:"durationSeconds"`
+			VideoTarget *cloudAgentDramaVideoTarget `json:"videoTarget,omitempty"`
+		}{{NodeID: "target", Prompt: "镜头过渡"}},
+	}
+
+	t.Run("explicit frames filter extra media", func(t *testing.T) {
+		got, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{
+			"videoReferenceMode":    "frames",
+			"videoStartFrameNodeId": "first",
+			"videoEndFrameNodeId":   "last",
+		}), batchArgs, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.VideoStartFrameNodeID != "first" || got.VideoEndFrameNodeID != "last" || len(got.ReferenceNodeIDs) != 2 || got.ReferenceNodeIDs[0] != "first" || got.ReferenceNodeIDs[1] != "last" {
+			t.Fatalf("unexpected filtered args: %+v", got)
+		}
+	})
+
+	t.Run("implicit frames filter extra media", func(t *testing.T) {
+		got, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{
+			"videoStartFrameNodeId": "first",
+		}), batchArgs, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.VideoStartFrameNodeID != "first" || got.VideoEndFrameNodeID != "" || len(got.ReferenceNodeIDs) != 1 || got.ReferenceNodeIDs[0] != "first" {
+			t.Fatalf("unexpected filtered args: %+v", got)
+		}
+	})
+
+	t.Run("all mode drops frame ids and keeps all refs", func(t *testing.T) {
+		got, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{
+			"videoReferenceMode":    "all",
+			"videoStartFrameNodeId": "first",
+			"videoEndFrameNodeId":   "last",
+		}), batchArgs, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.VideoStartFrameNodeID != "" || got.VideoEndFrameNodeID != "" || len(got.ReferenceNodeIDs) != 5 {
+			t.Fatalf("unexpected all mode args: %+v", got)
+		}
+	})
+
+	t.Run("text mode clears all refs and frame ids", func(t *testing.T) {
+		got, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{
+			"videoReferenceMode":    "text",
+			"videoStartFrameNodeId": "first",
+		}), batchArgs, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.VideoStartFrameNodeID != "" || got.VideoEndFrameNodeID != "" || len(got.ReferenceNodeIDs) != 0 {
+			t.Fatalf("unexpected text mode args: %+v", got)
+		}
+	})
+
+	t.Run("missing start frame in explicit frames mode fails", func(t *testing.T) {
+		if _, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{"videoReferenceMode": "frames", "videoEndFrameNodeId": "last"}), batchArgs, 0); err == nil || !strings.Contains(err.Error(), "缺少首帧") {
+			t.Fatalf("expected missing start frame error, got: %v", err)
+		}
+	})
+
+	t.Run("disconnected or duplicate frame fails", func(t *testing.T) {
+		if _, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{"videoReferenceMode": "frames", "videoStartFrameNodeId": "missing"}), batchArgs, 0); err == nil || !strings.Contains(err.Error(), "已断开") {
+			t.Fatalf("expected disconnected frame error, got: %v", err)
+		}
+		if _, err := cloudAgentMediaBatchItemArgs(makeDoc(map[string]any{"videoReferenceMode": "frames", "videoStartFrameNodeId": "first", "videoEndFrameNodeId": "first"}), batchArgs, 0); err == nil || !strings.Contains(err.Error(), "同一张") {
+			t.Fatalf("expected duplicate frame error, got: %v", err)
+		}
+	})
 }

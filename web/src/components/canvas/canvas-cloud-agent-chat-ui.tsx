@@ -13,7 +13,7 @@ import { AgentMemoryUpdateCard, AgentSkillSuggestionCard } from "./canvas-cloud-
 import { AgentReplyOptionCards } from "./canvas-agent-reply-options";
 import { extractAgentReplyOptions, type AgentReplyOptions } from "@/lib/canvas/agent-reply-options";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import type { Components } from "streamdown";
+import type { Components } from "react-markdown";
 import {
     agentPageReceiptTools,
     agentToolCategory,

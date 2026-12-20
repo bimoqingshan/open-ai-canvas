@@ -254,6 +254,20 @@ func (r *Repository) SetPaymentOrderCreateFailure(id, message string) error {
 	}).Error
 }
 
+// UpdatePaymentOrderProviderConfigForRetry pins a failed-create order (with no checkout issued yet)
+// to the latest active provider config before retrying checkout creation, keeping NotifyURL and webhook
+// validation consistent.
+func (r *Repository) UpdatePaymentOrderProviderConfigForRetry(id, providerConfigID string, providerConfigVersion int64) (bool, error) {
+	tx := r.db.Model(&model.PaymentOrder{}).
+		Where("id = ? AND status = ? AND checkout_value = ''", id, model.PaymentOrderCreateFailed).
+		Updates(map[string]any{
+			"provider_config_id":      providerConfigID,
+			"provider_config_version": providerConfigVersion,
+			"updated_at":              time.Now(),
+		})
+	return tx.RowsAffected == 1, tx.Error
+}
+
 func (r *Repository) PaymentOrderForUser(userID, id string) (*model.PaymentOrder, error) {
 	var order model.PaymentOrder
 	return &order, r.db.First(&order, "id = ? AND user_id = ?", strings.TrimSpace(id), strings.TrimSpace(userID)).Error

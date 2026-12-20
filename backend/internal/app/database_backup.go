@@ -306,7 +306,6 @@ func (s *Service) runDatabaseBackupTick(ctx context.Context) error {
 		return err
 	}
 	jobCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	done := make(chan struct{})
 	stopped := make(chan struct{})
 	var leaseLost atomic.Bool
@@ -322,7 +321,10 @@ func (s *Service) runDatabaseBackupTick(ctx context.Context) error {
 			case <-jobCtx.Done():
 				return
 			case <-ticker.C:
-				if err := lease.Renew(jobCtx); err != nil {
+				renewCtx, renewCancel := context.WithTimeout(jobCtx, 5*time.Second)
+				err := lease.Renew(renewCtx)
+				renewCancel()
+				if err != nil {
 					leaseLost.Store(true)
 					cancel()
 					return
@@ -330,7 +332,9 @@ func (s *Service) runDatabaseBackupTick(ctx context.Context) error {
 				if jobFinished.Load() {
 					continue
 				}
-				ok, err := s.repo.WithContext(jobCtx).RenewDatabaseBackup(job.ID, s.workerID, time.Now().UTC(), databaseBackupLeaseTTL)
+				dbRenewCtx, dbRenewCancel := context.WithTimeout(jobCtx, 5*time.Second)
+				ok, err := s.repo.WithContext(dbRenewCtx).RenewDatabaseBackup(job.ID, s.workerID, time.Now().UTC(), databaseBackupLeaseTTL)
+				dbRenewCancel()
 				if err != nil || !ok {
 					leaseLost.Store(true)
 					cancel()
@@ -339,7 +343,8 @@ func (s *Service) runDatabaseBackupTick(ctx context.Context) error {
 			}
 		}
 	}()
-	defer func() { close(done); <-stopped }()
+	// Cancel jobCtx before waiting on <-stopped so an in-flight renewal cannot stall shutdown.
+	defer func() { cancel(); close(done); <-stopped }()
 	err = s.executeDatabaseBackup(jobCtx, job)
 	status, detail := "succeeded", ""
 	latest, readErr := s.repo.DatabaseBackup(job.ID)

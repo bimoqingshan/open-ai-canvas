@@ -140,7 +140,11 @@ export default function ChannelsPage() {
         );
     };
 
+    const reloadAbortRef = useRef<AbortController | null>(null);
     const reload = async (propagateError = false) => {
+        reloadAbortRef.current?.abort();
+        const controller = new AbortController();
+        reloadAbortRef.current = controller;
         const sequence = ++requestSequence.current;
         setLoading(true);
         setLoadError("");
@@ -149,32 +153,36 @@ export default function ChannelsPage() {
             const result = await listAdminChannels({ page: 1, pageSize: 100 });
             const nextChannels = [...result.channels];
             for (let page = 2; nextChannels.length < result.total; page += 1) {
-                if (sequence !== requestSequence.current) return;
+                if (controller.signal.aborted || sequence !== requestSequence.current) return;
                 const next = await listAdminChannels({ page, pageSize: 100 });
                 if (!next.channels.length) throw new Error("渠道列表发生变化，请重新加载");
                 nextChannels.push(...next.channels);
             }
-            if (sequence !== requestSequence.current) return;
+            if (controller.signal.aborted || sequence !== requestSequence.current) return;
             setChannels(Array.from(new Map(nextChannels.map((channel) => [channel.id, channel])).values()));
             const siteResult = await listAdminChannelWebsites();
-            if (sequence === requestSequence.current) setWebsites(siteResult.websites);
+            if (!controller.signal.aborted && sequence === requestSequence.current) setWebsites(siteResult.websites);
         } catch (error) {
-            if (sequence === requestSequence.current) setLoadError(error instanceof Error ? error.message : "读取渠道列表失败");
+            if (!controller.signal.aborted && sequence === requestSequence.current) setLoadError(error instanceof Error ? error.message : "读取渠道列表失败");
             if (propagateError) throw error;
         } finally {
             if (sequence === requestSequence.current) setLoading(false);
         }
     };
 
+    const changedHandlerRef = useRef<() => void>(() => undefined);
+    changedHandlerRef.current = () => {
+        void reload();
+        void syncChannels().catch((cause) => message.error(cause instanceof Error ? cause.message : "渠道状态刷新失败"));
+    };
+
     useEffect(() => {
         void reload();
-        const changed = () => {
-            void reload();
-            void syncChannels().catch((cause) => message.error(cause instanceof Error ? cause.message : "渠道状态刷新失败"));
-        };
+        const changed = () => changedHandlerRef.current();
         window.addEventListener(AGENT_CHANNELS_CHANGED, changed);
         return () => {
             window.removeEventListener(AGENT_CHANNELS_CHANGED, changed);
+            reloadAbortRef.current?.abort();
             requestSequence.current += 1;
         };
     }, []);
@@ -320,7 +328,7 @@ export default function ChannelsPage() {
             link.href = url;
             link.download = target ? `system-channel-${target.name}-${stamp}.json` : `system-channels-${stamp}.json`;
             link.click();
-            URL.revokeObjectURL(url);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
             message.success(`已导出 ${exported.channels.length} 个渠道（不含密钥）`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "导出系统渠道失败");

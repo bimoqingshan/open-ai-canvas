@@ -7,6 +7,7 @@ import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { dramaSummaryQuery } from "@/lib/drama/drama-summary-query";
 import { dramaIsWorking } from "@/lib/drama/use-drama-cast";
 import { getDramaEpisode, type DramaCast, type DramaEpisodeDetail, type DramaEpisodeRow, type DramaSummary } from "@/services/api/drama";
+import { isTerminalPollError } from "@/lib/poll-backoff";
 import { encodeDramaCanvasFocus, openDramaCanvasPath, type DramaCanvasEditor, type DramaCanvasFocus } from "@/services/drama-canvas";
 
 export { dramaKeys };
@@ -17,7 +18,8 @@ export function useDramaSummary(projectId: string) {
     return useQuery({
         ...dramaSummaryQuery(projectId),
         enabled: Boolean(projectId),
-        refetchInterval: ({ state: { data } }) => {
+        refetchInterval: ({ state: { data, error } }) => {
+            if (isTerminalPollError(error)) return false;
             const queuedRewrite = data?.jobCounts.queued && data.episodes.some((episode) => episode.rewriteReviewRequired && (episode.stage === "script" || episode.stage === "prompts"));
             return dramaIsWorking(data) || queuedRewrite ? 3_000 : false;
         },
@@ -46,7 +48,7 @@ export function useDramaEpisode(projectId: string, episode: DramaEpisodeRow | un
         enabled: Boolean(projectId && episodeId),
         placeholderData: (previous) => (previous?.episode.id === episodeId ? previous : undefined),
         staleTime: 2_000,
-        refetchInterval: ({ state: { data } }) => episodePollInterval(data, active),
+        refetchInterval: ({ state: { data, error } }) => (isTerminalPollError(error) ? false : episodePollInterval(data, active)),
         refetchIntervalInBackground: false,
     });
     const progressKey = episode

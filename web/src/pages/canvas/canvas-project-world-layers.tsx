@@ -379,7 +379,21 @@ const BatchConnectionTails = memo(function BatchConnectionTails(props: BatchConn
     );
 });
 
-function BatchConnectionTail({ item, top, scroll, fromScrollTop, fromBatchScroll, active }: { item: CanvasDisplayConnection; top: number; scroll?: BatchScroll; fromScrollTop: number; fromBatchScroll?: BatchScroll; active: boolean }) {
+const BatchConnectionTail = memo(function BatchConnectionTail({
+    item,
+    top,
+    scroll,
+    fromScrollTop,
+    fromBatchScroll,
+    active,
+}: {
+    item: CanvasDisplayConnection;
+    top: number;
+    scroll?: BatchScroll;
+    fromScrollTop: number;
+    fromBatchScroll?: BatchScroll;
+    active: boolean;
+}) {
     const { t } = useTranslation();
     const theme = canvasThemes[useActiveTheme()];
     const from = useCanvasVisualNode(item.from);
@@ -399,7 +413,7 @@ function BatchConnectionTail({ item, top, scroll, fromScrollTop, fromBatchScroll
             ) : null}
         </g>
     );
-}
+});
 
 function BatchConnectionHandle({ count, active, onPointerDown }: { count: number; active: boolean; onPointerDown: (event: ReactPointerEvent) => void }) {
     const { t } = useTranslation();

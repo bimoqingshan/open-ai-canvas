@@ -191,3 +191,36 @@ func TestStuckCloudAgentWithZeroEventsAndMissingTaskIsTerminated(t *testing.T) {
 		t.Fatalf("status=%s, want failed", after.Status)
 	}
 }
+
+func TestStuckDetectionSkipsRunWithOldEventsAndSucceededActiveTask(t *testing.T) {
+	s, db, a := agentMediaFixture(t)
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	run, state := agentMediaRun(t, s, a, "request_approval", "stuck-advanceable")
+	done := &model.Task{
+		ID: "succeeded-active-task", UserID: "user", ProjectID: "agent-canvas",
+		Type: "canvas_text", Status: model.TaskStatusSucceeded,
+		CreatedAt: time.Now().Add(-10 * time.Minute), UpdatedAt: time.Now(),
+	}
+	if err := db.Create(done).Error; err != nil {
+		t.Fatal(err)
+	}
+	state.ActiveTaskID = done.ID
+	state.TaskIDs = append(state.TaskIDs, done.ID)
+	state.MediaTaskID, state.StoryboardTaskID = "", ""
+	state.event(run.ID, "assistant_message", map[string]any{"text": "慢推理完成前"})
+	state.Events[len(state.Events)-1].CreatedAt = time.Now().Add(-10 * time.Minute)
+	if err := s.repo.MutateCloudAgent("user", run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+		return cloudAgentSave(current, &state)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.repo.CloudAgent("user", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.terminateStuckCloudAgent(run) {
+		t.Fatal("已成功完成的 ActiveTaskID 可继续推进，即使历史事件超过 5 分钟也不能误杀")
+	}
+}

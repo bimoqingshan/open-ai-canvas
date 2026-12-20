@@ -144,23 +144,42 @@ func (s *Service) summarizeProjects(userID string, projects []model.Project) ([]
 	return result, nil
 }
 
+const projectDetailReconcileInterval = 60 * time.Second
+
+func (s *Service) shouldRunProjectDetailReconcile(projectID string) bool {
+	if s == nil || projectID == "" {
+		return false
+	}
+	now := time.Now()
+	if prev, ok := s.projectReconcileAt.Load(projectID); ok {
+		if ts, valid := prev.(time.Time); valid && now.Sub(ts) < projectDetailReconcileInterval {
+			return false
+		}
+	}
+	s.projectReconcileAt.Store(projectID, now)
+	return true
+}
+
 func (s *Service) ProjectDetail(userID string, id string) (ProjectDetail, error) {
 	project, err := s.repo.ProjectForUser(userID, id)
 	if err != nil {
 		return ProjectDetail{}, err
 	}
 	// 项目读取允许降级修复：旧任务可能已成功持久化图片，但浏览器刷新中断了角色版本绑定。
-	if s.reconcileCharacterTurnaroundTasks(userID, project.ID) {
-		project, err = s.repo.ProjectForUser(userID, id)
-		if err != nil {
-			return ProjectDetail{}, err
+	// 按项目节流，避免高频 GET /projects/:id 反复触发 tasks.input_json LIKE 扫描。
+	if s.shouldRunProjectDetailReconcile(project.ID) {
+		if s.reconcileCharacterTurnaroundTasks(userID, project.ID) {
+			project, err = s.repo.ProjectForUser(userID, id)
+			if err != nil {
+				return ProjectDetail{}, err
+			}
 		}
-	}
-	if hasWorkflows, wfErr := s.repo.ProjectHasWorkflows(project.ID); wfErr == nil && hasWorkflows {
-		if tasks, tasksErr := s.repo.SuccessfulWorkflowTasksForProject(userID, project.ID); tasksErr == nil {
-			for _, task := range tasks {
-				if err := s.RegisterTaskOutputFromTask(task); err != nil {
-					_ = s.log(userID, task.ID, "error", "项目读取时工作流产物补偿失败", err.Error())
+		if hasWorkflows, wfErr := s.repo.ProjectHasWorkflows(project.ID); wfErr == nil && hasWorkflows {
+			if tasks, tasksErr := s.repo.SuccessfulWorkflowTasksForProject(userID, project.ID); tasksErr == nil {
+				for _, task := range tasks {
+					if err := s.RegisterTaskOutputFromTask(task); err != nil {
+						_ = s.log(userID, task.ID, "error", "项目读取时工作流产物补偿失败", err.Error())
+					}
 				}
 			}
 		}

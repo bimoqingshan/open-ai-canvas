@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -437,16 +438,18 @@ func (s *Service) attachToolMedia(view *ToolView) error {
 	if view.IconResourceID != "" {
 		url, err := s.access.WorkbenchResourceAccess(view.IconResourceID)
 		if err != nil {
-			return err
+			slog.Warn("workbench tool icon resource access failed", "tool_id", view.ID, "resource_id", view.IconResourceID, "error", err)
+		} else {
+			view.IconURL = url
 		}
-		view.IconURL = url
 	}
 	if view.CoverResourceID != "" {
 		url, err := s.access.WorkbenchResourceAccess(view.CoverResourceID)
 		if err != nil {
-			return err
+			slog.Warn("workbench tool cover resource access failed", "tool_id", view.ID, "resource_id", view.CoverResourceID, "error", err)
+		} else {
+			view.CoverURL = url
 		}
-		view.CoverURL = url
 	}
 	for index := range view.InputContract.Slots {
 		slot := &view.InputContract.Slots[index]

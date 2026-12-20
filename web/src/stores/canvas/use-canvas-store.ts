@@ -331,12 +331,17 @@ if (typeof window !== "undefined") {
         // 大画布（>450KB）超出 localStorage journal 上限，离开页面前必须立即触发 IndexedDB 落盘以免丢失 400ms 防抖内的编辑。
         if (queuedCanvasPersists.size > 0) void flushCanvasStorePersistence().catch(() => undefined);
     };
+    const onVisibilityChange = () => {
+        if (document.visibilityState === "hidden") flushOnPageLeave();
+    };
     window.addEventListener("pagehide", flushOnPageLeave);
     if (typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", () => {
-            if (document.visibilityState === "hidden") flushOnPageLeave();
-        });
+        document.addEventListener("visibilitychange", onVisibilityChange);
     }
+    import.meta.hot?.dispose(() => {
+        window.removeEventListener("pagehide", flushOnPageLeave);
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+    });
 }
 
 const writtenCanvasJournalTokens = new Map<string, number>();
@@ -717,8 +722,19 @@ function hasUnconfirmedGenerationKey(localKeys?: string[], durableKeys?: string[
     return Boolean(localKeys?.some((key) => !durableKeys?.includes(key)));
 }
 
+function isViewportTransform(value: unknown): value is { x: number; y: number; k: number } {
+    return Boolean(
+        value && typeof value === "object" && "x" in value && "y" in value && "k" in value && typeof (value as { x: unknown }).x === "number" && typeof (value as { y: unknown }).y === "number" && typeof (value as { k: unknown }).k === "number",
+    );
+}
+
 function samePersistenceValue(left: unknown, right: unknown) {
-    return left === right || JSON.stringify(left) === JSON.stringify(right);
+    if (left === right) return true;
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+    if (isViewportTransform(left) && isViewportTransform(right)) {
+        return left.x === right.x && left.y === right.y && left.k === right.k;
+    }
+    return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function rollbackGenerationValue(previous: unknown, attempted: unknown, live: unknown, durable: unknown): unknown {

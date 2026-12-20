@@ -13,6 +13,7 @@ import { AppModal } from "@/components/ui/product/app-modal/app-modal";
 import { normalizeCanvasNodeMentionTokens, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
 import { createClientUUID } from "@/lib/client-id";
+import { isAuthPollError, nextPollBackoffMs } from "@/lib/poll-backoff";
 import { togglePromptPhrase } from "@/lib/prompt-phrases";
 import { imageQualityLabel } from "@/lib/image-quality";
 import { imageResolutionUsesQuality } from "@/lib/image-size-presets";
@@ -471,10 +472,10 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     // ---------- 任务列表轮询 ----------
     const loadFailedRef = useRef(false);
     const loadTasks = useCallback(
-        async (signal?: AbortSignal) => {
+        async (signal?: AbortSignal): Promise<{ ok: boolean; authError?: boolean }> => {
             try {
                 const result = await listWorkbenchTasks(kind, 100, false, signal);
-                if (signal?.aborted) return null;
+                if (signal?.aborted) return { ok: true };
                 loadFailedRef.current = false;
                 setTasks((current) => {
                     if (current.length === result.length && current.every((item, i) => item.id === result[i].id && item.updatedAt === result[i].updatedAt && item.status === result[i].status)) {
@@ -486,12 +487,12 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                         return prev && prev.updatedAt === next.updatedAt && prev.status === next.status ? prev : next;
                     });
                 });
-                return result;
+                return { ok: true };
             } catch (error) {
-                if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) return null;
+                if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) return { ok: true };
                 if (!loadFailedRef.current) message.error(errorMessage(error, "作品列表加载失败"));
                 loadFailedRef.current = true;
-                return null;
+                return { ok: false, authError: isAuthPollError(error) };
             } finally {
                 if (!signal?.aborted) setTasksLoading(false);
             }
@@ -507,40 +508,48 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         let stopped = false;
         let running = false;
         let pendingRefresh = false;
+        let authStopped = false;
+        let failures = 0;
         let timer = 0;
         const controller = new AbortController();
         const schedule = (delay: number) => {
             window.clearTimeout(timer);
-            if (stopped || document.hidden) return;
+            if (stopped || authStopped || document.hidden) return;
             timer = window.setTimeout(() => void poll(), delay);
         };
         const poll = async () => {
-            if (stopped) return;
+            if (stopped || authStopped) return;
             if (running) {
                 pendingRefresh = true;
                 return;
             }
             running = true;
+            let outcome: { ok: boolean; authError?: boolean } = { ok: true };
             try {
-                await loadTasks(controller.signal);
+                outcome = await loadTasks(controller.signal);
             } finally {
                 running = false;
-                if (!stopped) {
+                if (outcome.authError) {
+                    authStopped = true;
+                } else {
+                    failures = outcome.ok ? 0 : failures + 1;
+                }
+                if (!stopped && !authStopped) {
                     if (pendingRefresh) {
                         pendingRefresh = false;
                         schedule(0);
-                    } else if (!document.hidden) {
-                        schedule(hasActiveWorkRef.current ? 4000 : 30000);
+                    } else if (!document.hidden && hasActiveWorkRef.current) {
+                        schedule(nextPollBackoffMs(failures, 4000, 60_000));
                     }
                 }
             }
         };
         pollKickRef.current = () => {
-            if (!stopped && !document.hidden) schedule(600);
+            if (!stopped && !authStopped && !document.hidden) schedule(600);
         };
         void poll();
         const onVisible = () => {
-            if (!document.hidden && !stopped) schedule(0);
+            if (!document.hidden && !stopped && !authStopped && hasActiveWorkRef.current) schedule(0);
         };
         document.addEventListener("visibilitychange", onVisible);
         return () => {
@@ -1009,12 +1018,21 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         setPresetPending(null);
         setPrompt("");
         setCount(1);
-        if (kind === "image") rememberImageSettings({ count: "1" });
-        setRatio(kind === "image" ? imageProfile?.size.default || "1:1" : videoProfile?.defaultRatio || "16:9");
-        setQuality(imageProfile?.quality.default || "auto");
-        setImageResolution(imageProfile?.resolution.default || "auto");
-        setSeconds(String(videoProfile?.duration.default || 6));
-        setVideoQuality((videoProfile?.defaultResolution || "720p").replace(/p$/i, ""));
+        const defaultRatio = kind === "image" ? imageProfile?.size.default || "1:1" : videoProfile?.defaultRatio || "16:9";
+        const defaultQuality = imageProfile?.quality.default || "auto";
+        const defaultResolution = imageProfile?.resolution.default || "auto";
+        const defaultSeconds = String(videoProfile?.duration.default || 6);
+        const defaultVideoQuality = (videoProfile?.defaultResolution || "720p").replace(/p$/i, "");
+        if (kind === "image") {
+            rememberImageSettings({ count: "1", ratio: defaultRatio, quality: defaultQuality, imageResolution: defaultResolution });
+        } else {
+            rememberVideoSettings({ ratio: defaultRatio, seconds: defaultSeconds, videoQuality: defaultVideoQuality });
+        }
+        setRatio(defaultRatio);
+        setQuality(defaultQuality);
+        setImageResolution(defaultResolution);
+        setSeconds(defaultSeconds);
+        setVideoQuality(defaultVideoQuality);
         const params = new URLSearchParams(searchParams);
         params.delete("tool");
         params.delete("preset");
@@ -1235,15 +1253,21 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         );
     };
 
-    const cancelTask = async (task: GenerationTask, notify = true) => {
-        if (busyTaskIdsRef.current.has(task.id)) return;
+    const restoreSeqRef = useRef(0);
+    const restoreAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => () => restoreAbortRef.current?.abort(), []);
+
+    const cancelTask = async (task: GenerationTask, notify = true): Promise<boolean> => {
+        if (busyTaskIdsRef.current.has(task.id)) return false;
         busyTaskIdsRef.current.add(task.id);
         markTaskBusy(task.id, true);
         try {
             applyTaskUpdate(await cancelGenerationTask(task.id));
             if (notify) message.success("任务已取消");
+            return true;
         } catch (error) {
-            message.error(errorMessage(error, "取消任务失败"));
+            if (notify) message.error(errorMessage(error, "取消任务失败"));
+            return false;
         } finally {
             busyTaskIdsRef.current.delete(task.id);
             markTaskBusy(task.id, false);
@@ -1271,19 +1295,44 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     const restoreBatch = async (batch: GalleryBatch, sourceTask?: GenerationTask) => {
         const first = sourceTask || batch.tasks[0];
         if (!first) return;
+        const seq = ++restoreSeqRef.current;
+        restoreAbortRef.current?.abort();
+        const controller = new AbortController();
+        restoreAbortRef.current = controller;
+        const isStale = () => controller.signal.aborted || seq !== restoreSeqRef.current;
         let detail = details[first.id];
         if (!detail?.inputJson) {
             try {
-                detail = await queryGenerationTask(first.id);
+                detail = await queryGenerationTask(first.id, { signal: controller.signal });
+                if (isStale()) return;
                 setDetails((current) => ({ ...current, [first.id]: detail! }));
             } catch (error) {
+                if (isStale()) return;
                 message.error(errorMessage(error, "参数读取失败"));
                 return;
             }
         }
+        if (isStale()) return;
         const snapshot = workbenchTaskSnapshot(detail);
         if (!snapshot || snapshot.kind !== kind) {
             message.warning("这组作品没有可复用的参数");
+            return;
+        }
+        const restoredReferences = await Promise.all(
+            snapshot.references.map(async (reference, index): Promise<WorkbenchReference> => ({
+                id: createClientUUID(),
+                name: `${mediaLabel(reference.kind)} ${index + 1}`,
+                kind: reference.kind,
+                resourceId: reference.resourceId,
+                previewUrl: (await resolveWorkbenchResourceURL(reference.resourceId, reference.kind === "image" ? "thumbnail" : "original")) || "",
+                progress: 100,
+                uploading: false,
+                role: reference.role || "reference",
+                ...(reference.slotKey ? { slotKey: reference.slotKey } : {}),
+            })),
+        );
+        if (isStale()) {
+            restoredReferences.forEach(revokeReferencePreview);
             return;
         }
         const restoredTool = snapshot.toolId ? tools.find((item) => item.id === snapshot.toolId) || null : null;
@@ -1321,19 +1370,6 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         setPrompt(detail.prompt || first.prompt || "");
         setUploadSlotKey(undefined);
         referencesRef.current.forEach(revokeReferencePreview);
-        const restoredReferences = await Promise.all(
-            snapshot.references.map(async (reference, index): Promise<WorkbenchReference> => ({
-                id: createClientUUID(),
-                name: `${mediaLabel(reference.kind)} ${index + 1}`,
-                kind: reference.kind,
-                resourceId: reference.resourceId,
-                previewUrl: (await resolveWorkbenchResourceURL(reference.resourceId, reference.kind === "image" ? "thumbnail" : "original")) || "",
-                progress: 100,
-                uploading: false,
-                role: reference.role || "reference",
-                ...(reference.slotKey ? { slotKey: reference.slotKey } : {}),
-            })),
-        );
         setReferences(restoredReferences);
         const params = new URLSearchParams(searchParams);
         if (restoredTool) params.set("tool", restoredTool.id);
@@ -1422,8 +1458,13 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                 cancelText: "返回",
                 okButtonProps: { danger: true },
                 onOk: async () => {
-                    for (const task of active) await cancelTask(task, false);
-                    message.success("已取消未完成的任务");
+                    let cancelled = 0;
+                    for (const task of active) {
+                        if (await cancelTask(task, false)) cancelled += 1;
+                    }
+                    if (cancelled === active.length) message.success("已取消未完成的任务");
+                    else if (cancelled > 0) message.warning(`已取消 ${cancelled}/${active.length} 个任务，其余任务取消失败`);
+                    else message.error("取消任务失败，请稍后重试");
                 },
             });
         },

@@ -430,19 +430,26 @@ export function useCanvasRenderModel({
         return map;
     }, [canvasResourceReferences]);
     const skillMentionReferences = useMemo(() => buildSkillMentionReferences(addedSkills), [addedSkills]);
+    const toolMentionRefsCacheRef = useRef<WeakMap<CanvasNodeData, ReturnType<typeof buildToolMentionReference>[]>>(new WeakMap());
     const toolMentionReferencesByNodeId = useMemo(() => {
+        const cache = toolMentionRefsCacheRef.current;
         const map = new Map<string, ReturnType<typeof buildToolMentionReference>[]>();
         for (const node of semanticNodes) {
-            const text = nodeGenerationPrompt(node);
-            const tokens = parseToolMentionTokens(text);
-            if (!tokens.length) continue;
-            const seen = new Set<string>();
-            const refs: ReturnType<typeof buildToolMentionReference>[] = [];
-            for (const { type, toolId, label, icon } of tokens) {
-                const identity = `${type}:${toolId}`;
-                if (seen.has(identity)) continue;
-                seen.add(identity);
-                refs.push(buildToolMentionReference(toolId, label, type, icon));
+            let refs = cache.get(node);
+            if (!refs) {
+                const text = nodeGenerationPrompt(node);
+                const tokens = parseToolMentionTokens(text);
+                refs = [];
+                if (tokens.length) {
+                    const seen = new Set<string>();
+                    for (const { type, toolId, label, icon } of tokens) {
+                        const identity = `${type}:${toolId}`;
+                        if (seen.has(identity)) continue;
+                        seen.add(identity);
+                        refs.push(buildToolMentionReference(toolId, label, type, icon));
+                    }
+                }
+                cache.set(node, refs);
             }
             if (refs.length) map.set(node.id, refs);
         }

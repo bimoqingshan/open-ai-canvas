@@ -1270,6 +1270,10 @@ func applyCloudAgentMediaNodeToDocument(repo *repository.Repository, userID stri
 	meta["status"], meta["agentDraftRunId"], meta["referenceNodeIds"] = "idle", a.DraftRunID, a.ReferenceNodeIDs
 	if a.Mode == "video" {
 		meta["videoStartFrameNodeId"], meta["videoEndFrameNodeId"] = a.VideoStartFrameNodeID, a.VideoEndFrameNodeID
+		if a.VideoStartFrameNodeID != "" || a.VideoEndFrameNodeID != "" {
+			meta["videoReferenceMode"] = "frames"
+			meta["videoEditOperation"] = "image_to_video"
+		}
 		if a.dramaVideo != nil {
 			meta["dramaRef"] = a.dramaVideo.Binding
 		}

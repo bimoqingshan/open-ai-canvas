@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -18,6 +19,9 @@ func RegisterTapNowRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		if user == nil {
 			failService(c, service.Unauthorized("请先登录"))
+			return
+		}
+		if policy, available := loadRuntimePolicy(c, svc); !available || !enforceServiceRateLimit(c, svc, "resource-import:"+user.ID, policy.Request.ResourceImportPerMinute, time.Minute) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)

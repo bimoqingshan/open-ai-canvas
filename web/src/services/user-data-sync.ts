@@ -1044,33 +1044,40 @@ export async function syncRemoteUserData(userId?: string | null) {
 export function installRemoteUserDataAutoSync() {
     if (subscriptionsInstalled) return;
     subscriptionsInstalled = true;
+    const onOnline = () => {
+        syncRetryAttempt = 0;
+        const shouldResume = syncRetryDeferred;
+        syncRetryDeferred = false;
+        if (remoteUserDataPhase === "ready") {
+            if (shouldResume || pendingCanvasMutations.size > 0 || syncQueued || autoSyncQueued) scheduleRemoteUserDataSync();
+            else scheduleRemoteUserDataSync();
+        } else if (activeRemoteUserId && remoteUserDataPhase === "failed") {
+            const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId) : syncRemoteUserData(activeRemoteUserId);
+            void retry.catch(() => undefined);
+        }
+    };
+    const onVisibilityChange = () => {
+        if (document.visibilityState !== "visible") return;
+        syncRetryAttempt = 0;
+        const shouldResume = syncRetryDeferred;
+        syncRetryDeferred = false;
+        if (remoteUserDataPhase === "ready" && (shouldResume || pendingCanvasMutations.size > 0 || syncQueued || autoSyncQueued)) scheduleRemoteUserDataSync();
+        else if (activeRemoteUserId && remoteUserDataPhase === "failed" && shouldResume) {
+            const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId) : syncRemoteUserData(activeRemoteUserId);
+            void retry.catch(() => undefined);
+        }
+    };
     if (typeof window !== "undefined") {
-        window.addEventListener("online", () => {
-            syncRetryAttempt = 0;
-            const shouldResume = syncRetryDeferred;
-            syncRetryDeferred = false;
-            if (remoteUserDataPhase === "ready") {
-                if (shouldResume || pendingCanvasMutations.size > 0 || syncQueued || autoSyncQueued) scheduleRemoteUserDataSync();
-                else scheduleRemoteUserDataSync();
-            } else if (activeRemoteUserId && remoteUserDataPhase === "failed") {
-                const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId) : syncRemoteUserData(activeRemoteUserId);
-                void retry.catch(() => undefined);
-            }
-        });
+        window.addEventListener("online", onOnline);
     }
     if (typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", () => {
-            if (document.visibilityState !== "visible") return;
-            syncRetryAttempt = 0;
-            const shouldResume = syncRetryDeferred;
-            syncRetryDeferred = false;
-            if (remoteUserDataPhase === "ready" && (shouldResume || pendingCanvasMutations.size > 0 || syncQueued || autoSyncQueued)) scheduleRemoteUserDataSync();
-            else if (activeRemoteUserId && remoteUserDataPhase === "failed" && shouldResume) {
-                const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId) : syncRemoteUserData(activeRemoteUserId);
-                void retry.catch(() => undefined);
-            }
-        });
+        document.addEventListener("visibilitychange", onVisibilityChange);
     }
+    import.meta.hot?.dispose(() => {
+        if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+        subscriptionsInstalled = false;
+    });
     useCanvasStore.subscribe((state, previous) => {
         if (suppressAutoSyncDepth > 0) return;
         if (state.projects === previous.projects) return;

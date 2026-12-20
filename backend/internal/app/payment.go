@@ -171,20 +171,81 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 	providerID := strings.TrimSpace(request.ProviderID)
 	requestedMethod := strings.ToLower(strings.TrimSpace(request.Method))
 	retryCheckout := func(target *model.PaymentOrder) (*PaymentOrderView, error) {
+		unlock := s.paymentRetryMu.Lock(target.ID)
+		defer unlock()
+		fresh, err := s.repo.PaymentOrder(target.ID)
+		if err != nil {
+			return nil, err
+		}
+		target = fresh
+		if target.Status != model.PaymentOrderCreateFailed || target.CheckoutValue != "" || !time.Now().Before(target.ExpiresAt) {
+			view := paymentOrderView(*target)
+			return &view, nil
+		}
+		product, err := s.repo.TopupProduct(target.ProductID)
+		if err != nil || !product.Enabled {
+			return nil, BadAuthRequest("充值商品不存在或已停用")
+		}
+		if product.Kind == model.TopupProductKindMembership {
+			if request.MembershipVersion != product.UpdatedAt.Format(time.RFC3339Nano) {
+				return nil, BadAuthRequest("会员卡配置已变更，请重新打开钱包查看后购买")
+			}
+		}
+		if topupProductKind(product.Kind) == model.TopupProductKindCredits || (product.Kind == model.TopupProductKindMembership && product.CreditsMicrocredits > 0) {
+			if err := s.RequireFeature(FeatureCredits); err != nil {
+				return nil, err
+			}
+		}
 		provider, ok := s.currentPaymentRegistry().Get(target.ProviderID)
 		if !ok {
 			return nil, BadAuthRequest("未知支付渠道")
 		}
-		_, config, err := s.paymentProviderView(provider.Descriptor())
+		view, config, err := s.paymentProviderView(provider.Descriptor())
 		if err != nil {
 			return nil, err
 		}
-		if config == nil {
+		if !view.Enabled || !view.Configured || config == nil {
 			return nil, Forbidden("支付渠道未启用或尚未配置")
+		}
+		// Before issuing a new checkout, query the pinned config if available so an
+		// ambiguous prior attempt cannot turn into a duplicate order.
+		if pinnedProvider, _, pinnedValues, pinnedErr := s.paymentRuntimeForOrder(target); pinnedErr == nil {
+			if providerResult, queryErr := pinnedProvider.QueryOrder(ctx, pinnedValues, payment.QueryRequest{MerchantOrderNo: target.MerchantOrderNo}); queryErr == nil {
+				if strings.TrimSpace(providerResult.MerchantOrderNo) != target.MerchantOrderNo {
+					return nil, repository.ErrPaymentEvidenceMismatch
+				}
+				_ = s.repo.RecordPaymentQuery(target.ID, providerResult.ProviderStatus)
+				updated, applyErr := s.applyPaymentResult(target.ProviderID, providerResult)
+				if applyErr != nil {
+					return nil, applyErr
+				}
+				if providerResult.Paid || providerResult.Closed {
+					orderView := paymentOrderView(*updated)
+					return &orderView, nil
+				}
+			} else if !errors.Is(queryErr, payment.ErrOrderNotFound) && !isUnsupportedPaymentProviderError(queryErr) {
+				return nil, WrapAppError(http.StatusBadGateway, "重试支付下单前查单失败，请稍后重试", queryErr)
+			}
 		}
 		values, err := s.decryptPaymentConfig(config)
 		if err != nil {
 			return nil, err
+		}
+		if target.ProviderConfigID != config.ID || target.ProviderConfigVersion != config.Version {
+			updated, updateErr := s.repo.UpdatePaymentOrderProviderConfigForRetry(target.ID, config.ID, config.Version)
+			if updateErr != nil {
+				return nil, updateErr
+			}
+			if !updated {
+				reloaded, reloadErr := s.repo.PaymentOrder(target.ID)
+				if reloadErr != nil {
+					return nil, reloadErr
+				}
+				orderView := paymentOrderView(*reloaded)
+				return &orderView, nil
+			}
+			target.ProviderConfigID = config.ID
+			target.ProviderConfigVersion = config.Version
 		}
 		checkout, err := provider.CreateOrder(ctx, values, paymentCreateRequest(target, target.ProductName, values, config.ID))
 		if err != nil {
@@ -199,8 +260,8 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 		if err != nil {
 			return nil, err
 		}
-		view := paymentOrderView(*refreshed)
-		return &view, nil
+		orderView := paymentOrderView(*refreshed)
+		return &orderView, nil
 	}
 	if existing, err := s.repo.PaymentOrderByIdempotency(actor.ID, idempotencyKey); err == nil {
 		// 留空方式由服务端自动选定，重试时不视为冲突；显式换了方式则必须换幂等键。
@@ -564,9 +625,11 @@ func (s *Service) processPaymentNotification(notification *model.PaymentNotifica
 			if _, err := s.applyPaymentResult(notification.ProviderID, result); err != nil {
 				return err
 			}
-			return s.repo.CompletePaymentNotification(notification.ID)
 		}
-		return errors.New("支付通知不是成功状态")
+		// Non-terminal verified notifications (e.g. WAIT_BUYER_PAY) carry an immutable
+		// snapshot; completing them avoids burning 20 guaranteed-failing retries while
+		// settlement proceeds via later paid callbacks or QueryOrder.
+		return s.repo.CompletePaymentNotification(notification.ID)
 	}
 	if _, err := s.applyPaymentResult(notification.ProviderID, result); err != nil {
 		return err

@@ -1,12 +1,48 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+var (
+	exportSlotsMu sync.Mutex
+	exportSlots   = make(map[string]int)
+)
+
+// acquireUserExportSlot caps concurrent multi-GB archive exports per user within the process.
+func acquireUserExportSlot(c *gin.Context, key string, limit int) (func(), bool) {
+	if limit <= 0 {
+		limit = 2
+	}
+	exportSlotsMu.Lock()
+	active := exportSlots[key]
+	if active >= limit {
+		exportSlotsMu.Unlock()
+		failService(c, service.RateLimited(fmt.Sprintf("同时进行的导出任务已达上限（%d 个），请等待完成后重试", limit)))
+		return nil, false
+	}
+	exportSlots[key] = active + 1
+	exportSlotsMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			exportSlotsMu.Lock()
+			if next := exportSlots[key] - 1; next <= 0 {
+				delete(exportSlots, key)
+			} else {
+				exportSlots[key] = next
+			}
+			exportSlotsMu.Unlock()
+		})
+	}, true
+}
 
 func RegisterMCPRoutes(api *gin.RouterGroup, svc *service.Service) {
 	for _, scope := range []struct {
@@ -47,6 +83,9 @@ func RegisterMCPRoutes(api *gin.RouterGroup, svc *service.Service) {
 				failService(c, err)
 				return
 			}
+			if !enforceServiceRateLimit(c, svc, "mcp-save:"+actor.ID, 15, time.Minute) {
+				return
+			}
 			var input service.MCPConnectionInput
 			if err := decodeAgentJSON(c, &input, 128<<10); err != nil {
 				fail(c, http.StatusBadRequest, err)
@@ -77,6 +116,9 @@ func RegisterMCPRoutes(api *gin.RouterGroup, svc *service.Service) {
 			actor, err := currentUser(c, svc)
 			if err != nil {
 				failService(c, err)
+				return
+			}
+			if !enforceServiceRateLimit(c, svc, "mcp-test:"+actor.ID, 10, time.Minute) {
 				return
 			}
 			view, err := svc.TestMCPConnection(c.Request.Context(), actor, c.Param("id"), admin)

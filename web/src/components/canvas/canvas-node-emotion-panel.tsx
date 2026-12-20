@@ -259,6 +259,13 @@ const emotionCanvasProps = {
 };
 function EmotionHeadPreview({ preset }: { preset: CanvasEmotionPreset }) {
     const theme = canvasThemes[useActiveTheme()];
+    useEffect(() => {
+        return () => {
+            sharedEmotionKtx2Loader?.dispose();
+            sharedEmotionKtx2Loader = null;
+            useLoader.clear(GLTFLoader, "/canvas/models/facecap.glb");
+        };
+    }, []);
     return (
         <div className="relative overflow-hidden rounded-[var(--r-lg)] border" style={{ background: "#26272a", borderColor: theme.toolbar.border }}>
             <Canvas frameloop="demand" {...emotionCanvasProps}>

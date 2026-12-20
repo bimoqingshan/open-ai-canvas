@@ -1285,3 +1285,19 @@ func TestMigrationV153PaymentOrdersCompositeIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrationV154TaskAndCloudAgentPartialIndexes(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-v154-partial-indexes?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasIndex(&model.Task{}, "idx_tasks_pending_media_checkpoint") {
+		t.Fatal("expected tasks index idx_tasks_pending_media_checkpoint after MigrateSchema")
+	}
+	if !db.Migrator().HasIndex(&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_recovery") {
+		t.Fatal("expected cloud_agent_executions index idx_cloud_agent_executions_active_recovery after MigrateSchema")
+	}
+}

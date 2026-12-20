@@ -1,8 +1,22 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
+
 type AudioContextConstructor = typeof AudioContext;
 
 let audioContext: AudioContext | null = null;
 let unlockInstalled = false;
 let suspendTimer: ReturnType<typeof setTimeout> | undefined;
+
+registerSessionCacheCleaner(() => {
+    if (suspendTimer) {
+        clearTimeout(suspendTimer);
+        suspendTimer = undefined;
+    }
+    if (audioContext) {
+        const ctx = audioContext;
+        audioContext = null;
+        void ctx.close().catch(() => undefined);
+    }
+});
 
 function audioContextConstructor(): AudioContextConstructor | undefined {
     if (typeof window === "undefined") return undefined;

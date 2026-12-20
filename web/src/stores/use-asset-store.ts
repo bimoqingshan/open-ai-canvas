@@ -6,8 +6,8 @@ import type { AssetCategory } from "@/lib/asset-category";
 import { parseAssetRecord } from "@/lib/asset-record";
 import { parseAssetStorageDocumentRecovering, rebaseAssetSnapshot, serializeAssetStorageDocument, type AssetStorageDocument } from "@/lib/asset-storage-revision";
 import { parseCanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision";
-import {loadDocument,saveDocument} from "@/lib/partitioned-document";
-import { rawDocumentStorage,localForageStorageForScope } from "@/lib/localforage-storage";
+import { loadDocument, saveDocument } from "@/lib/partitioned-document";
+import { rawDocumentStorage, localForageStorageForScope } from "@/lib/localforage-storage";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
 import { cleanupUnusedImages, collectImageStorageKeys, resolveImageUrl, uploadImage } from "@/services/image-storage";
@@ -150,7 +150,8 @@ function clearAssetPersistTimer(scope: string) {
 }
 
 export function evictAssetStoreScopeCaches(scope?: string) {
-    if(scope)committedAssets.delete(scope);else committedAssets.clear();
+    if (scope) committedAssets.delete(scope);
+    else committedAssets.clear();
     if (scope) {
         clearAssetPersistTimer(scope);
         assetMemoryStates.delete(scope);
@@ -193,7 +194,7 @@ export function withAssetStorePersistenceSuppressed<T>(operation: () => T) {
     }
 }
 
-const committedAssets = new Map<string,{index:string;document:AssetStorageDocument}>();
+const committedAssets = new Map<string, { index: string; document: AssetStorageDocument }>();
 async function commitPendingAssetStorePersistenceLocked(scope: string) {
     const storage = rawDocumentStorage(scope);
     let committed: AssetStorageDocument | null = null;
@@ -205,9 +206,9 @@ async function commitPendingAssetStorePersistenceLocked(scope: string) {
 
         // 读取旧版本时允许隔离历史坏记录；真正写回前，queued.assets 已经由 persistAssetState 严格校验。
         // 这样既不会用伪造默认值掩盖坏数据，也不会让一条旧记录阻断整库的后续写入。
-        const raw=await storage.getItem(queued.name);
-        const cached=committedAssets.get(scope);
-        const recovery = cached && cached.index===raw ? {document:cached.document,invalid:[]} : parseAssetStorageDocumentRecovering(await loadDocument(storage,queued.name,raw), queued.baseAssets);
+        const raw = await storage.getItem(queued.name);
+        const cached = committedAssets.get(scope);
+        const recovery = cached && cached.index === raw ? { document: cached.document, invalid: [] } : parseAssetStorageDocumentRecovering(await loadDocument(storage, queued.name, raw), queued.baseAssets);
         if (recovery.invalid.length) {
             console.warn("素材本地缓存包含无法恢复的历史记录，写回时将隔离这些记录", {
                 scope,
@@ -221,9 +222,9 @@ async function commitPendingAssetStorePersistenceLocked(scope: string) {
             localAssets: queued.assets,
             baseRevision: queued.baseRevision,
         });
-        const {state,...header}=rebased;
-        const {index}=await saveDocument(storage,queued.name,raw,"assets",state.assets,header,durable.state.assets);
-        committedAssets.set(scope,{index,document:rebased});
+        const { state, ...header } = rebased;
+        const { index } = await saveDocument(storage, queued.name, raw, "assets", state.assets, header, durable.state.assets);
+        committedAssets.set(scope, { index, document: rebased });
         committed = rebased;
         recordAssetStorageDocument(scope, rebased);
 
@@ -372,11 +373,13 @@ export async function flushAssetStorePersistence() {
 }
 
 if (typeof window !== "undefined") {
-    window.addEventListener("pagehide", () => {
+    const onPageHide = () => {
         if (assetPersistTimers.size || queuedAssetPersists.size) {
             void flushAssetStorePersistence().catch(() => undefined);
         }
-    });
+    };
+    window.addEventListener("pagehide", onPageHide);
+    import.meta.hot?.dispose(() => window.removeEventListener("pagehide", onPageHide));
 }
 
 const assetStorage: PersistStorage<AssetStore> = {

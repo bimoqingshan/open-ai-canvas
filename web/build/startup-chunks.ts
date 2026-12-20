@@ -137,7 +137,7 @@ export function startupChunks(): Plugin {
                         },
                         {
                             name: "canvas-shared-lib",
-                            // 仅合并被画布编辑器与其它懒路由共享的纯常量/类型模块，避免拉入跨路由循环依赖与重型画布服务。
+                            // 仅合并被画布编辑器与其它懒路由共享的纯常量/类型模块，按入口集合隔离避免跨路由泄漏。
                             test: (id) =>
                                 isSrcJsId(id) &&
                                 canvasProjectModules.has(id) &&
@@ -151,11 +151,13 @@ export function startupChunks(): Plugin {
                                 !/[\\/]src[\\/]lib[\\/]canvas[\\/]previs[\\/]/.test(id),
                             priority: 1.8,
                             minSize: 0,
+                            entriesAware: true,
+                            entriesAwareMergeThreshold: 24 * 1024,
                             includeDependenciesRecursively: false,
                         },
                         {
                             name: "canvas-shared-ui",
-                            // 收拢被画布编辑器与其它懒路由共同引用的小型共享 UI/工具模块，消除 /canvas/:id 首屏数十个 sub-10KB 微包碎片。
+                            // 收拢被画布编辑器与其它懒路由共同引用的小型共享 UI/工具模块，排除重型视频播放器并按入口隔离。
                             test: (id) =>
                                 isSrcJsId(id) &&
                                 canvasProjectModules.has(id) &&
@@ -166,9 +168,11 @@ export function startupChunks(): Plugin {
                                 !entryModules.has(id) &&
                                 !welcomeModules.has(id) &&
                                 !/[\\/]src[\\/](?:lib|components)[\\/]canvas[\\/]previs[\\/]/.test(id) &&
-                                !/[\\/]src[\\/]components[\\/]canvas[\\/](?:canvas-cloud-agent-panel|canvas-prompt-optimizer-drawer)\.tsx$/.test(id),
+                                !/[\\/]src[\\/]components[\\/](?:video-player\.tsx$|canvas[\\/](?:canvas-cloud-agent-panel|canvas-prompt-optimizer-drawer)\.tsx$)/.test(id),
                             priority: 1.6,
                             minSize: 0,
+                            entriesAware: true,
+                            entriesAwareMergeThreshold: 24 * 1024,
                             includeDependenciesRecursively: false,
                         },
                     ],

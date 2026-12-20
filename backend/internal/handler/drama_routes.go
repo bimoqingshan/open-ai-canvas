@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -336,6 +337,14 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "archive-export:"+user.ID, 10, time.Minute) {
+			return
+		}
+		releaseSlot, acquired := acquireUserExportSlot(c, "archive-export:"+user.ID, 2)
+		if !acquired {
+			return
+		}
+		defer releaseSlot()
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		archive, err := svc.PrepareDramaJianyingDraft(user.ID, c.Param("id"), c.Param("episodeId"), service.DramaJianyingDraftRequest{DraftRoot: c.PostForm("draftRoot"), Captions: c.PostForm("captions") == "1", Revision: c.PostForm("revision"), AllowIncomplete: c.PostForm("allowIncomplete") == "1", AllowStale: c.PostForm("allowStale") == "1"})
 		if err != nil {
@@ -351,6 +360,14 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
+		if !enforceServiceRateLimit(c, svc, "archive-export:"+user.ID, 10, time.Minute) {
+			return
+		}
+		releaseSlot, acquired := acquireUserExportSlot(c, "archive-export:"+user.ID, 2)
+		if !acquired {
+			return
+		}
+		defer releaseSlot()
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		archive, err := svc.PrepareDramaAssetPackage(user.ID, c.Param("id"), service.DramaAssetPackageRequest{EpisodeIDs: c.PostFormArray("episodeId"), Media: c.PostForm("media") == "1", Prompts: c.PostForm("prompts") == "1"})
 		if err != nil {

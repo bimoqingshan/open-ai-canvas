@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { PaymentCheckoutCode } from "@/components/payment-checkout-code";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { cancelArkPortraitSession, checkArkPortraitSession, createAdminArkGroup, createAdminArkSession, getArkPortraitSession, type ArkGroupKind, type ArkPortraitSession } from "@/services/api/ark-portraits";
+import { isTerminalPollError } from "@/lib/poll-backoff";
 import { AdminModal } from "../../ui/overlays";
 import { AdminSegmented, Callout, Switch } from "../../ui/controls";
 import { ARK_KIND_LABEL, formatArkAdminDate } from "./ark-admin-shared";
@@ -47,7 +48,7 @@ export function ArkAdminCreateModal({ open, resume, onClose, onCreated }: { open
         queryKey: ["admin-ark-session", session?.id],
         queryFn: ({ signal }) => getArkPortraitSession(session!.id, signal),
         enabled: open && session?.status === "pending",
-        refetchInterval: 3_000,
+        refetchInterval: (query) => (isTerminalPollError(query.state.error) ? false : 3_000),
     });
 
     useEffect(() => {

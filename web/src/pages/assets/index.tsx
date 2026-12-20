@@ -121,6 +121,8 @@ const ASSET_LIBRARY_QUERY_KEY = ["asset-library"] as const;
 const ASSET_FOLDER_QUERY_KEY = ["asset-folders"] as const;
 type AssetFolderFilter = "all" | "uncategorized" | string;
 
+const EMPTY_ASSETS: LibraryAsset[] = [];
+
 export default function AssetsPage() {
     const { message } = App.useApp();
     const { t } = useTranslation();
@@ -133,11 +135,9 @@ export default function AssetsPage() {
     const imageInputRef = useRef<HTMLInputElement>(null);
     const assetInputRef = useRef<HTMLInputElement>(null);
     const modelInputRef = useRef<HTMLInputElement>(null);
-    const assets = useAssetStore((state) => state.assets);
-    const addAsset = useAssetStore((state) => state.addAsset);
-
-    const updateAsset = useAssetStore((state) => state.updateAsset);
     const userId = useUserStore((state) => state.user?.id || "");
+    const addAsset = useAssetStore((state) => state.addAsset);
+    const updateAsset = useAssetStore((state) => state.updateAsset);
     const teamsEnabled = useUserStore((state) => state.features.teamsEnabled) && !workspaceTeamId;
     const retentionDays = useUserStore((state) => (workspaceTeamId ? 0 : (state.runtimeLimits.recycleBinRetentionDays ?? 30)));
     // 方舟审核由服务端定时刷新；有审核中的素材时降频轮询概览，让认证角标跟上结果。
@@ -190,8 +190,8 @@ export default function AssetsPage() {
     const debouncedKeyword = useDebouncedValue(keyword.trim(), 250);
 
     const foldersQuery = useQuery({
-        queryKey: ASSET_FOLDER_QUERY_KEY,
-        queryFn: () => listAssetFolders(),
+        queryKey: [...ASSET_FOLDER_QUERY_KEY, userId],
+        queryFn: ({ signal }) => listAssetFolders(signal),
         enabled: Boolean(userId),
     });
     const folders = foldersQuery.data?.folders || [];
@@ -219,8 +219,9 @@ export default function AssetsPage() {
     const remoteTotal = assetPageQuery.data?.total ?? 0;
     const remoteReady = assetPageQuery.isSuccess && assetPageQuery.data !== undefined;
     const remotePageHasItems = remoteReady && remoteTotal > 0 && remotePageAssets.length > 0;
-    const activeAssets = useMemo(() => assets.filter((asset) => asset.status !== "archived"), [assets]);
-    const trashAssets = useMemo(() => assets.filter((asset) => asset.status === "archived"), [assets]);
+    const storeAssets = useAssetStore((state) => (userId && remotePageHasItems ? EMPTY_ASSETS : state.assets));
+    const activeAssets = useMemo(() => storeAssets.filter((asset) => asset.status !== "archived"), [storeAssets]);
+    const trashAssets = useMemo(() => storeAssets.filter((asset) => asset.status === "archived"), [storeAssets]);
     const validAssets = viewMode === "trash" ? trashAssets : activeAssets;
     const filteredAssets = useMemo(() => {
         if (remotePageHasItems) return [];
@@ -737,12 +738,12 @@ export default function AssetsPage() {
             setSelectedIds([]);
             selectionAnchor.current = undefined;
             message.success(t("library.assets.trash.emptied", { count: deletedCount }));
-            void invalidateAssetLibrary();
         } catch (error) {
             const reason = error instanceof Error ? error.message : t("library.assets.trash.emptyFailed");
             if (deletedCount) message.warning(t("library.assets.trash.partial", { count: deletedCount, reason }));
             else message.error(reason);
         } finally {
+            if (deletedCount > 0) void invalidateAssetLibrary();
             setBatchWorking(false);
         }
     };

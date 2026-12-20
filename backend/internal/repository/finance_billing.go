@@ -298,6 +298,32 @@ func billingUsage(db *gorm.DB, orderID string) (*BillingUsage, error) {
 	return &BillingUsage{InputTokens: log.InputTokens, OutputTokens: log.OutputTokens, CachedTokens: log.CachedTokens, CacheWriteTokens: log.CacheWriteTokens}, nil
 }
 
+func sumCreateBillingUsage(db *gorm.DB, orderID string) (*BillingUsage, error) {
+	var row struct {
+		Count            int64
+		InputTokens      int64
+		OutputTokens     int64
+		CachedTokens     int64
+		CacheWriteTokens int64
+	}
+	err := db.Model(&model.ApiCallLog{}).
+		Select("COUNT(*) AS count, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cached_tokens), 0) AS cached_tokens, COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens").
+		Where("billing_order_id = ? AND status = ? AND usage_available = ? AND request_kind = ?", orderID, model.ApiCallStatusSucceeded, true, "create").
+		Scan(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	if row.Count == 0 {
+		return billingUsage(db, orderID)
+	}
+	return &BillingUsage{
+		InputTokens:      row.InputTokens,
+		OutputTokens:     row.OutputTokens,
+		CachedTokens:     row.CachedTokens,
+		CacheWriteTokens: row.CacheWriteTokens,
+	}, nil
+}
+
 const (
 	billingUsageSourceProvider     = "provider"
 	billingUsageSourceVideoFormula = "video_formula"
@@ -309,7 +335,15 @@ func tokenSettlementUsage(db *gorm.DB, order model.BillingOrder) (*BillingUsage,
 	if order.Capability == "video" && order.ReferenceVideoCount > 0 && !order.ReferenceVideoBilled && order.VideoFormulaTokens > 0 {
 		return &BillingUsage{OutputTokens: order.VideoFormulaTokens}, billingUsageSourceVideoFormula, nil
 	}
-	usage, err := billingUsage(db, order.ID)
+	var (
+		usage *BillingUsage
+		err   error
+	)
+	if order.Capability == "text" {
+		usage, err = sumCreateBillingUsage(db, order.ID)
+	} else {
+		usage, err = billingUsage(db, order.ID)
+	}
 	if err != nil && !errors.Is(err, ErrBillingUsageUnavailable) {
 		return nil, "", err
 	}

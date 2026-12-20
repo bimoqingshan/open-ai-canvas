@@ -212,14 +212,24 @@ export default function AgentMemoryPane({ compact = false }: { compact?: boolean
     const [editorOpen, setEditorOpen] = useState(false);
     const [historyOpen, setHistoryOpen] = useState(false);
     const seqRef = useRef(0);
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            seqRef.current += 1;
+        };
+    }, []);
 
-    const applyDoc = useCallback(async (next: AgentMemoryDocument) => {
+    const applyDoc = useCallback(async (next: AgentMemoryDocument, seq?: number) => {
+        if (!mountedRef.current || (seq !== undefined && seq !== seqRef.current)) return;
         setDoc(next);
         if (!next.pendingCount) {
             setPending([]);
             return;
         }
         const data = await listAgentMemoryRevisions("pending", 20);
+        if (!mountedRef.current || (seq !== undefined && seq !== seqRef.current)) return;
         setPending(data.revisions || []);
     }, []);
 
@@ -228,13 +238,13 @@ export default function AgentMemoryPane({ compact = false }: { compact?: boolean
         setLoading(true);
         try {
             const next = await getAgentMemory();
-            if (seq !== seqRef.current) return;
+            if (!mountedRef.current || seq !== seqRef.current) return;
             setLoadError("");
-            await applyDoc(next);
+            await applyDoc(next, seq);
         } catch (error) {
-            if (seq === seqRef.current) setLoadError(errorText(error, translate("account.settings.memory.loadFailed")));
+            if (mountedRef.current && seq === seqRef.current) setLoadError(errorText(error, translate("account.settings.memory.loadFailed")));
         } finally {
-            if (seq === seqRef.current) setLoading(false);
+            if (mountedRef.current && seq === seqRef.current) setLoading(false);
         }
     }, [applyDoc]);
 
@@ -262,9 +272,14 @@ export default function AgentMemoryPane({ compact = false }: { compact?: boolean
             okText: t("common.delete"),
             okButtonProps: { danger: true },
             onOk: async () => {
-                const entries = doc.entries.filter((entry) => entry.id !== entryId).map((entry) => ({ id: entry.id, section: entry.section, text: entry.text }));
-                await applyDoc(await saveAgentMemory(doc.revision, entries));
-                message.success(t("account.settings.memory.deleted"));
+                try {
+                    const entries = doc.entries.filter((entry) => entry.id !== entryId).map((entry) => ({ id: entry.id, section: entry.section, text: entry.text }));
+                    await applyDoc(await saveAgentMemory(doc.revision, entries));
+                    message.success(t("account.settings.memory.deleted"));
+                } catch (error) {
+                    message.error(errorText(error, t("account.settings.memory.saveFailed")));
+                    throw error;
+                }
             },
         });
     };
@@ -290,7 +305,7 @@ export default function AgentMemoryPane({ compact = false }: { compact?: boolean
             link.href = url;
             link.download = `agent-lessons-${bundle.exportedAt.slice(0, 10)}.json`;
             link.click();
-            URL.revokeObjectURL(url);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         } catch (error) {
             message.error(errorText(error, t("account.settings.memory.exportFailed")));
         }
@@ -411,8 +426,8 @@ export default function AgentMemoryPane({ compact = false }: { compact?: boolean
                     </Button>
                 </p>
             )}
-            <MemoryEditor open={editorOpen} doc={doc} onClose={() => setEditorOpen(false)} onSaved={(next) => void applyDoc(next)} />
-            <MemoryHistory open={historyOpen} onClose={() => setHistoryOpen(false)} onChanged={(next) => void applyDoc(next)} />
+            <MemoryEditor open={editorOpen} doc={doc} onClose={() => setEditorOpen(false)} onSaved={(next) => void applyDoc(next).catch((error) => message.error(errorText(error, t("account.settings.memory.loadFailed"))))} />
+            <MemoryHistory open={historyOpen} onClose={() => setHistoryOpen(false)} onChanged={(next) => void applyDoc(next).catch((error) => message.error(errorText(error, t("account.settings.memory.loadFailed"))))} />
         </div>
     );
 }

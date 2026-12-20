@@ -166,6 +166,9 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, service.Unauthorized("请先登录"))
 			return
 		}
+		if policy, available := loadRuntimePolicy(c, svc); !available || !enforceServiceRateLimit(c, svc, "resource-import:"+user.ID, policy.Request.ResourceImportPerMinute, time.Minute) {
+			return
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.LibTVImportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {

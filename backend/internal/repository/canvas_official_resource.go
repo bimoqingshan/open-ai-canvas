@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
@@ -317,50 +318,102 @@ func (r *Repository) isRetainedUnpublishedOfficialResource(resourceID string) (b
 	return false, nil
 }
 
-// CanvasReferencedResourcesForUser scans userID's canvases once and returns the subset
-// of resourceIDs referenced in any canvas payload, stopping early once all IDs are found.
+// CanvasReferencedResourcesForUser finds the subset of resourceIDs referenced in
+// userID's canvases using chunked SQL LIKE pre-filtering (matching PostgreSQL's
+// pg_trgm GIN index on payload_json) and keyset pagination instead of OFFSET.
 func (r *Repository) CanvasReferencedResourcesForUser(userID string, resourceIDs []string) (map[string]bool, error) {
 	result := make(map[string]bool, len(resourceIDs))
 	userID = strings.TrimSpace(userID)
 	if userID == "" || len(resourceIDs) == 0 {
 		return result, nil
 	}
+	unique := make([]string, 0, len(resourceIDs))
 	remaining := make(map[string]struct{}, len(resourceIDs))
 	for _, id := range resourceIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			remaining[trimmed] = struct{}{}
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
 		}
+		if _, exists := remaining[trimmed]; exists {
+			continue
+		}
+		remaining[trimmed] = struct{}{}
+		unique = append(unique, trimmed)
 	}
-	if len(remaining) == 0 {
+	if len(unique) == 0 {
 		return result, nil
 	}
+	const idChunkSize = 20
 	const batchSize = 10
-	for offset := 0; len(remaining) > 0; offset += batchSize {
-		var canvases []model.CanvasProject
-		if err := r.db.Select("id", "payload_json").
-			Where("user_id = ?", userID).
-			Order("updated_at desc").
-			Limit(batchSize).
-			Offset(offset).
-			Find(&canvases).Error; err != nil {
-			return nil, err
+	for start := 0; start < len(unique); start += idChunkSize {
+		end := start + idChunkSize
+		if end > len(unique) {
+			end = len(unique)
 		}
-		for _, canvas := range canvases {
-			for id := range remaining {
-				if !strings.Contains(canvas.PayloadJSON, id) {
-					continue
-				}
-				if assets.DocumentReferences(canvas.PayloadJSON, map[string]struct{}{id: {}}) {
-					result[id] = true
-					delete(remaining, id)
-				}
-			}
-			if len(remaining) == 0 {
-				return result, nil
+		chunk := make([]string, 0, end-start)
+		for _, id := range unique[start:end] {
+			if _, stillNeeded := remaining[id]; stillNeeded {
+				chunk = append(chunk, id)
 			}
 		}
-		if len(canvases) < batchSize {
-			break
+		if len(chunk) == 0 {
+			continue
+		}
+		clauses := make([]string, 0, len(chunk))
+		args := make([]any, 0, len(chunk))
+		for _, id := range chunk {
+			clauses = append(clauses, "payload_json LIKE ? ESCAPE '\\'")
+			args = append(args, "%"+escapeLikeValue(id)+"%")
+		}
+		likeExpr := "(" + strings.Join(clauses, " OR ") + ")"
+		var cursorTime time.Time
+		var cursorID string
+		hasCursor := false
+		for {
+			stillNeeded := false
+			for _, id := range chunk {
+				if _, ok := remaining[id]; ok {
+					stillNeeded = true
+					break
+				}
+			}
+			if !stillNeeded {
+				break
+			}
+			query := r.db.Select("id", "updated_at", "payload_json").
+				Where("user_id = ?", userID).
+				Where(likeExpr, args...)
+			if hasCursor {
+				query = query.Where("(updated_at < ? OR (updated_at = ? AND id < ?))", cursorTime, cursorTime, cursorID)
+			}
+			var canvases []model.CanvasProject
+			if err := query.Order("updated_at desc, id desc").Limit(batchSize).Find(&canvases).Error; err != nil {
+				return nil, err
+			}
+			for _, canvas := range canvases {
+				for _, id := range chunk {
+					if _, ok := remaining[id]; !ok {
+						continue
+					}
+					if !strings.Contains(canvas.PayloadJSON, id) {
+						continue
+					}
+					if assets.DocumentReferences(canvas.PayloadJSON, map[string]struct{}{id: {}}) {
+						result[id] = true
+						delete(remaining, id)
+					}
+				}
+			}
+			if len(canvases) < batchSize {
+				break
+			}
+			last := canvases[len(canvases)-1]
+			cursorTime = last.UpdatedAt
+			cursorID = last.ID
+			hasCursor = true
+		}
+		if len(remaining) == 0 {
+			return result, nil
 		}
 	}
 	return result, nil

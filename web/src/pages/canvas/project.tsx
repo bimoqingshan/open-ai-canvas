@@ -27,7 +27,6 @@ import { getResource, getResourceAccess, resolveResourceAccessURL, resourceFileU
 import { uploadImage } from "@/services/image-storage";
 import { imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import copyToClipboard from "copy-to-clipboard";
-import { saveAs } from "file-saver";
 import { serializeSrtEntries } from "@/lib/timeline/srt-parser";
 import { nanoid } from "nanoid";
 import {
@@ -3113,15 +3112,31 @@ function CanvasViewportPage() {
     // 草稿也需要绑定 Agent 的发送目标，服务端确认的画布版本从 1 开始。
     const publishAgentCanvas = useGlobalAgentStore((state) => state.setCanvas);
     const hasCloudRevision = (currentProject?.revision ?? 0) > 0;
+    const lastPublishedAgentCanvasRef = useRef<{
+        canvasId: string;
+        hasCloudRevision: boolean;
+        domainProjectId?: string;
+        canvasNodes: typeof semanticNodes;
+        runningNodeId: typeof runningNodeId;
+        selectedNodeIds: typeof agentSelectedNodeIds;
+        references: typeof agentMentionReferences;
+        prefillRequest: typeof agentPrefillRequest;
+        onFocusNode: typeof handleAgentFocusNode;
+        insertAgentFiles: typeof insertAgentFiles;
+        insertAgentText: typeof insertAgentText;
+        insertAgentMarkdown: typeof insertAgentMarkdown;
+        insertAgentAssets: typeof insertAgentAssets;
+        insertAgentImageAsset: typeof insertAgentImageAsset;
+        discardAgentNodes: typeof discardAgentNodes;
+    } | null>(null);
     useEffect(() => {
         if (!projectLoaded || !projectId) return;
-        publishAgentCanvas({
+        const next = {
             canvasId: projectId,
             hasCloudRevision,
             domainProjectId: currentProject?.projectId,
             canvasNodes: semanticNodes,
             runningNodeId,
-            nodeCount: semanticNodes.length,
             selectedNodeIds: agentSelectedNodeIds,
             references: agentMentionReferences,
             prefillRequest: agentPrefillRequest,
@@ -3132,7 +3147,31 @@ function CanvasViewportPage() {
             insertAgentAssets,
             insertAgentImageAsset,
             discardAgentNodes,
-        });
+        };
+        const prev = lastPublishedAgentCanvasRef.current;
+        if (
+            prev &&
+            prev.canvasId === next.canvasId &&
+            prev.hasCloudRevision === next.hasCloudRevision &&
+            prev.domainProjectId === next.domainProjectId &&
+            prev.canvasNodes === next.canvasNodes &&
+            prev.runningNodeId === next.runningNodeId &&
+            prev.selectedNodeIds.length === next.selectedNodeIds.length &&
+            prev.selectedNodeIds.every((id, i) => id === next.selectedNodeIds[i]) &&
+            prev.references === next.references &&
+            prev.prefillRequest === next.prefillRequest &&
+            prev.onFocusNode === next.onFocusNode &&
+            prev.insertAgentFiles === next.insertAgentFiles &&
+            prev.insertAgentText === next.insertAgentText &&
+            prev.insertAgentMarkdown === next.insertAgentMarkdown &&
+            prev.insertAgentAssets === next.insertAgentAssets &&
+            prev.insertAgentImageAsset === next.insertAgentImageAsset &&
+            prev.discardAgentNodes === next.discardAgentNodes
+        ) {
+            return;
+        }
+        lastPublishedAgentCanvasRef.current = next;
+        publishAgentCanvas({ ...next, nodeCount: semanticNodes.length });
     }, [
         projectLoaded,
         projectId,
@@ -3155,6 +3194,7 @@ function CanvasViewportPage() {
     // 离开画布（卸载或切换到另一个画布）时撤回上下文：之后的对话轮次不再绑定这个画布。
     useEffect(() => {
         return () => {
+            lastPublishedAgentCanvasRef.current = null;
             const current = useGlobalAgentStore.getState().canvas;
             if (current?.canvasId === projectId) useGlobalAgentStore.getState().setCanvas(null);
         };
@@ -3818,7 +3858,11 @@ function CanvasViewportPage() {
                                 onDownload={downloadNodeImage}
                                 onDownloadSubtitles={(node) => {
                                     const entries = node.metadata?.subtitleEntries;
-                                    if (entries?.length) saveAs(new Blob([serializeSrtEntries(entries)], { type: "application/x-subrip;charset=utf-8" }), `${node.title || "字幕"}.srt`);
+                                    if (entries?.length) {
+                                        const blob = new Blob([serializeSrtEntries(entries)], { type: "application/x-subrip;charset=utf-8" });
+                                        const fileName = `${node.title || "字幕"}.srt`;
+                                        void import("file-saver").then(({ saveAs }) => saveAs(blob, fileName));
+                                    }
                                 }}
                                 onSaveAsset={(node) => void saveNodeAsset(node)}
                                 onAnnotate={(node) => setAnnotationNodeId(node.id)}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Alert, App, Button, Input, Skeleton, Tabs, Typography } from "antd";
 import { AdminEmpty, AdminStatusBadge } from "@/pages/admin/components/admin-ui";
 import { AdminDrawer } from "@/pages/admin/ui/overlays";
@@ -17,9 +17,20 @@ export function ApiLogDetailDrawer({ logId, onClose, onLogUpdated }: { logId: st
     const [providerRequestId, setProviderRequestId] = useState("");
     const [videoURL, setVideoURL] = useState("");
     const [resultText, setResultText] = useState("");
+    const activeLogIdRef = useRef<string | null>(logId);
+    const mountedRef = useRef(true);
+    activeLogIdRef.current = logId;
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+    const isStillActive = (targetId: string) => mountedRef.current && activeLogIdRef.current === targetId;
 
     const refresh = async (id: string) => {
         const refreshed = await getAdminApiLog(id);
+        if (!isStillActive(id)) return refreshed.log;
         setLog(refreshed.log);
         setProviderRequestId(refreshed.log.providerRequestId || "");
         onLogUpdated?.(refreshed.log);
@@ -48,11 +59,13 @@ export function ApiLogDetailDrawer({ logId, onClose, onLogUpdated }: { logId: st
 
     const runQuery = async () => {
         if (!log) return;
+        const targetId = log.id;
         setQuerying(true);
         setResultText("");
         try {
-            const result = await queryAdminApiLogTask(log.id, providerRequestId.trim() || undefined);
-            await refresh(log.id);
+            const result = await queryAdminApiLogTask(targetId, providerRequestId.trim() || undefined);
+            await refresh(targetId);
+            if (!isStillActive(targetId)) return;
             if (result.recovered) {
                 window.dispatchEvent(new CustomEvent("wallet:updated"));
                 setResultText(result.billingSettled ? "查询成功，视频已转存并完成结算。" : "视频已转存，计费状态待核对。");
@@ -61,42 +74,46 @@ export function ApiLogDetailDrawer({ logId, onClose, onLogUpdated }: { logId: st
                 setResultText(`上游仍在生成中${result.providerStatus ? `（${result.providerStatus}）` : ""}，暂不扣费。`);
             }
         } catch (error) {
-            setResultText(error instanceof Error ? error.message : "查询上游任务失败");
+            if (isStillActive(targetId)) setResultText(error instanceof Error ? error.message : "查询上游任务失败");
         } finally {
-            setQuerying(false);
+            if (isStillActive(targetId)) setQuerying(false);
         }
     };
 
     const runURLRecovery = async () => {
         if (!log || !videoURL.trim()) return;
+        const targetId = log.id;
         setQuerying(true);
         setResultText("");
         try {
-            const result = await recoverAdminApiLogVideoByURL(log.id, videoURL.trim(), providerRequestId.trim() || undefined);
-            await refresh(log.id);
+            const result = await recoverAdminApiLogVideoByURL(targetId, videoURL.trim(), providerRequestId.trim() || undefined);
+            await refresh(targetId);
+            if (!isStillActive(targetId)) return;
             window.dispatchEvent(new CustomEvent("wallet:updated"));
             setResultText(result.billingSettled ? "视频已转存并完成结算。" : "视频已转存，计费状态待核对。");
             message.success("视频转存成功");
         } catch (error) {
-            setResultText(error instanceof Error ? error.message : "视频转存失败");
+            if (isStillActive(targetId)) setResultText(error instanceof Error ? error.message : "视频转存失败");
         } finally {
-            setQuerying(false);
+            if (isStillActive(targetId)) setQuerying(false);
         }
     };
 
     const runMediaRecovery = async (refundedBilling?: "charge" | "waive") => {
         if (!log) return;
+        const targetId = log.id;
         setQuerying(true);
         setResultText("");
         try {
-            await recoverAdminApiLogTaskMedia(log.id, refundedBilling);
-            await refresh(log.id);
+            await recoverAdminApiLogTaskMedia(targetId, refundedBilling);
+            await refresh(targetId);
+            if (!isStillActive(targetId)) return;
             setResultText("已重新排队保存作品。对象存储仍不可用时会先保存到服务器，稍后自动同步。");
             message.success("已重新排队保存作品");
         } catch (error) {
-            setResultText(error instanceof Error ? error.message : "恢复作品保存失败");
+            if (isStillActive(targetId)) setResultText(error instanceof Error ? error.message : "恢复作品保存失败");
         } finally {
-            setQuerying(false);
+            if (isStillActive(targetId)) setQuerying(false);
         }
     };
 

@@ -6,6 +6,7 @@ import { saveAs } from "file-saver";
 import { Switch } from "@/pages/admin/ui/controls";
 import { Select } from "@/components/ui/base/select";
 import { getS3PresetHints, S3_PRESET_OPTIONS, type OSSProvider, type S3Preset } from "@/lib/oss-settings";
+import { isAuthPollError, nextPollBackoffMs } from "@/lib/poll-backoff";
 import { AdminPageFrame } from "../components/admin-shell";
 import { AdminStatusBadge, AdminTableEmpty, SettingsSectionCard } from "../components/admin-ui";
 import { accessKeyIdLabel, accessKeySecretLabel, storageProviderLabel } from "./storage-settings-model";
@@ -64,7 +65,7 @@ export default function DatabaseBackupSettingsPage() {
     const mounted = useRef(false);
     const actionRef = useRef(false);
     const readController = useRef<AbortController | null>(null);
-    const listRequest = useRef<Promise<void> | null>(null);
+    const listRequest = useRef<Promise<boolean | "auth"> | null>(null);
     const listController = useRef<AbortController | null>(null);
     const [form] = Form.useForm<DatabaseBackupDraft>();
     const dirty = Boolean(data && draft && JSON.stringify(draft) !== JSON.stringify(draftFrom(data)));
@@ -73,19 +74,23 @@ export default function DatabaseBackupSettingsPage() {
     const hasActive = items.some(active);
 
     const refreshHistory = useCallback(() => {
-        if (actionRef.current) return Promise.resolve();
+        if (actionRef.current) return Promise.resolve(true);
         if (listRequest.current) return listRequest.current;
         const controller = new AbortController();
         listController.current = controller;
         const pending = listDatabaseBackups(controller.signal)
             .then((result) => {
-                if (controller.signal.aborted || !mounted.current) return;
+                if (controller.signal.aborted || !mounted.current) return true;
                 setItems(result.items);
                 setData((current) => (current ? { ...current, nextRunAt: result.nextRunAt } : current));
                 setHistoryError("");
+                return true;
             })
             .catch((cause) => {
-                if (!controller.signal.aborted && mounted.current) setHistoryError(cause instanceof Error ? cause.message : "读取备份记录失败");
+                if (controller.signal.aborted || !mounted.current) return true;
+                setHistoryError(cause instanceof Error ? cause.message : "读取备份记录失败");
+                if (isAuthPollError(cause)) return "auth";
+                return false;
             })
             .finally(() => {
                 if (listRequest.current === pending) listRequest.current = null;
@@ -136,11 +141,18 @@ export default function DatabaseBackupSettingsPage() {
                 timer = undefined;
             }
         };
+        let failures = 0;
+        let authStopped = false;
         const poll = async () => {
-            if (stopped || (typeof document !== "undefined" && document.hidden)) return;
-            await refreshHistory();
+            if (stopped || authStopped || (typeof document !== "undefined" && document.hidden)) return;
+            const outcome = await refreshHistory();
+            if (outcome === "auth") {
+                authStopped = true;
+                return;
+            }
+            failures = outcome === false ? failures + 1 : 0;
             if (!stopped && !(typeof document !== "undefined" && document.hidden)) {
-                timer = setTimeout(() => void poll(), 5000);
+                timer = setTimeout(() => void poll(), nextPollBackoffMs(failures, 5000, 60_000));
             }
         };
         const onVisibility = () => {

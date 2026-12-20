@@ -161,16 +161,19 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         [selectedItems],
     );
     const hasPrompt = Boolean(prompt.trim());
-    const modelRequirements = useMemo<ModelRequirements>(
-        () => ({
+    const modelRequirements = useMemo<ModelRequirements>(() => {
+        const imageCount = attachments.filter((item) => creationAttachmentKind(item) === "image").length;
+        return {
             capability: mode,
             input: {
                 textCount: hasPrompt ? 1 : 0,
-                imageCount: attachments.filter((item) => creationAttachmentKind(item) === "image").length,
+                imageCount,
+                referenceImageCount: mode === "video" ? imageCount : undefined,
                 videoCount: attachments.filter((item) => creationAttachmentKind(item) === "video").length,
                 audioCount: attachments.filter((item) => creationAttachmentKind(item) === "audio").length,
                 characterCount: 0,
             },
+            videoReferenceFallback: mode === "video" ? true : undefined,
             videoSeconds: mode === "video" ? seconds : undefined,
             imageSize: mode === "image" ? ratio : undefined,
             options:
@@ -185,9 +188,8 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
                     : mode === "video"
                       ? { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality }
                       : {},
-        }),
-        [attachments, config, count, hasPrompt, imageParameters, imageResolution, mode, preferredModel, quality, ratio, seconds, videoQuality],
-    );
+        };
+    }, [attachments, config, count, hasPrompt, imageParameters, imageResolution, mode, preferredModel, quality, ratio, seconds, videoQuality]);
     const selectedModel = resolveCompatibleModel(config, preferredModel, modelRequirements) || preferredModel;
     const textThinkingConfig = mode === "text" ? modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG : undefined;
     const textThinkingLevels = useMemo(() => thinkingLevelsFor(textThinkingConfig), [textThinkingConfig]);

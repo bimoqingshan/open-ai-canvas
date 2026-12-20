@@ -2916,18 +2916,52 @@ function PrevisBoneGizmo({ bone, onCommit, onChange, onTransforming }: { bone: O
     return <TransformControls object={bone} mode="rotate" size={0.55} onObjectChange={onChange} onMouseDown={() => transaction.begin()} onMouseUp={() => transaction.end("commit")} />;
 }
 
-// 所有 19 个骨骼控制点共享同一套静态几何体与材质实例，切换选中角色时零 GPU 对象分配/销毁开销。
-const BONE_VISIBLE_GEOMETRY = new SphereGeometry(1, 12, 8);
-const BONE_HIT_GEOMETRY = new SphereGeometry(1, 8, 6);
-const BONE_MATERIAL_SELECTED = new MeshBasicMaterial({ color: "#ffcc00", depthTest: false, transparent: true, opacity: 1 });
-const BONE_MATERIAL_DIMMED = new MeshBasicMaterial({ color: "#78a9ff", depthTest: false, transparent: true, opacity: 0.14 });
-const BONE_MATERIAL_NORMAL = new MeshBasicMaterial({ color: "#78a9ff", depthTest: false, transparent: true, opacity: 0.68 });
-const BONE_MATERIAL_HIT = new MeshBasicMaterial({ transparent: true, opacity: 0, depthTest: false });
+// 所有 19 个骨骼控制点共享同一套静态几何体与材质实例，按引用计数在最后一个控制点卸载时释放 GPU 资源。
+type BoneSharedResources = {
+    visibleGeometry: SphereGeometry;
+    hitGeometry: SphereGeometry;
+    selectedMaterial: MeshBasicMaterial;
+    dimmedMaterial: MeshBasicMaterial;
+    normalMaterial: MeshBasicMaterial;
+    hitMaterial: MeshBasicMaterial;
+};
+let sharedBoneResources: BoneSharedResources | null = null;
+let sharedBoneRefCount = 0;
+
+function acquireBoneResources(): BoneSharedResources {
+    sharedBoneRefCount += 1;
+    if (!sharedBoneResources) {
+        sharedBoneResources = {
+            visibleGeometry: new SphereGeometry(1, 12, 8),
+            hitGeometry: new SphereGeometry(1, 8, 6),
+            selectedMaterial: new MeshBasicMaterial({ color: "#ffcc00", depthTest: false, transparent: true, opacity: 1 }),
+            dimmedMaterial: new MeshBasicMaterial({ color: "#78a9ff", depthTest: false, transparent: true, opacity: 0.14 }),
+            normalMaterial: new MeshBasicMaterial({ color: "#78a9ff", depthTest: false, transparent: true, opacity: 0.68 }),
+            hitMaterial: new MeshBasicMaterial({ transparent: true, opacity: 0, depthTest: false }),
+        };
+    }
+    return sharedBoneResources;
+}
+
+function releaseBoneResources() {
+    sharedBoneRefCount = Math.max(0, sharedBoneRefCount - 1);
+    if (sharedBoneRefCount === 0 && sharedBoneResources) {
+        sharedBoneResources.visibleGeometry.dispose();
+        sharedBoneResources.hitGeometry.dispose();
+        sharedBoneResources.selectedMaterial.dispose();
+        sharedBoneResources.dimmedMaterial.dispose();
+        sharedBoneResources.normalMaterial.dispose();
+        sharedBoneResources.hitMaterial.dispose();
+        sharedBoneResources = null;
+    }
+}
 
 function BoneController({ bone, selected, dimmed, onSelect }: { bone: Object3D | undefined; selected: boolean; dimmed: boolean; onSelect: () => void }) {
     const ref = useRef<Group>(null);
     const visibleRef = useRef<Mesh>(null);
     const hitRef = useRef<Mesh>(null);
+    const resources = useMemo(() => acquireBoneResources(), []);
+    useEffect(() => () => releaseBoneResources(), []);
     const world = useMemo(() => new Vector3(), []);
     const local = useMemo(() => new Vector3(), []);
     const cameraWorld = useMemo(() => new Vector3(), []);
@@ -2953,12 +2987,12 @@ function BoneController({ bone, selected, dimmed, onSelect }: { bone: Object3D |
         event.stopPropagation();
         onSelect();
     };
-    const visibleMaterial = selected ? BONE_MATERIAL_SELECTED : dimmed ? BONE_MATERIAL_DIMMED : BONE_MATERIAL_NORMAL;
+    const visibleMaterial = selected ? resources.selectedMaterial : dimmed ? resources.dimmedMaterial : resources.normalMaterial;
     return (
         <group ref={ref} userData={{ previsCaptureExclude: true }}>
-            <mesh ref={visibleRef} geometry={BONE_VISIBLE_GEOMETRY} material={visibleMaterial} onPointerDown={handlePointerDown} frustumCulled={false} />
+            <mesh ref={visibleRef} geometry={resources.visibleGeometry} material={visibleMaterial} onPointerDown={handlePointerDown} frustumCulled={false} />
             {/* 可视点保持小尺寸，透明球只负责提供稳定的点击面积。 */}
-            <mesh ref={hitRef} geometry={BONE_HIT_GEOMETRY} material={BONE_MATERIAL_HIT} onPointerDown={handlePointerDown} frustumCulled={false} />
+            <mesh ref={hitRef} geometry={resources.hitGeometry} material={resources.hitMaterial} onPointerDown={handlePointerDown} frustumCulled={false} />
         </group>
     );
 }

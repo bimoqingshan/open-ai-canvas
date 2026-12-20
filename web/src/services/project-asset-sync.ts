@@ -410,7 +410,9 @@ async function resumePendingCanvasProjectAssetLinks(scope = getActiveUserScope()
 
 subscribeRemoteUserDataReady(() => resumePendingCanvasProjectAssetLinks());
 if (typeof window !== "undefined") {
-    window.addEventListener("online", () => retryPendingCanvasProjectAssetLinks());
+    const onOnline = () => retryPendingCanvasProjectAssetLinks();
+    window.addEventListener("online", onOnline);
+    import.meta.hot?.dispose(() => window.removeEventListener("online", onOnline));
 }
 
 async function syncAssetToProject(assetId: string, domainProjectId: string, category?: AssetCategory, folderId?: string, signal?: AbortSignal) {

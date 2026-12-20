@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"runtime/debug"
@@ -936,7 +937,7 @@ func (s *Service) CancelEcommerceAgent(userID, runID string) (*EcommerceAgentTas
 	}
 	return s.EcommerceAgentTask(userID, runID)
 }
-func (s *Service) SaveEcommerceAgentCanvas(userID, projectID string, canvas ecommerceagent.PosterCanvas) (*model.EcommerceAgentCanvasVersion, error) {
+func (s *Service) SaveEcommerceAgentCanvas(userID, projectID string, canvas ecommerceagent.PosterCanvas, expectedVersion ...int) (*model.EcommerceAgentCanvasVersion, error) {
 	if err := s.RequireFeature(FeatureEcommerce); err != nil {
 		return nil, err
 	}
@@ -950,7 +951,11 @@ func (s *Service) SaveEcommerceAgentCanvas(userID, projectID string, canvas ecom
 	if len(encoded) > 2<<20 {
 		return nil, ecommerceErr("INVALID_INPUT", "画布超过 2 MB")
 	}
-	return s.repo.SaveEcommerceAgentCanvas(userID, projectID, string(encoded))
+	saved, err := s.repo.SaveEcommerceAgentCanvas(userID, projectID, string(encoded), expectedVersion...)
+	if errors.Is(err, repository.ErrCreationConflict) {
+		return nil, NewAppError(http.StatusConflict, "画布已被更新，请刷新后重试")
+	}
+	return saved, err
 }
 func (s *Service) EcommerceAgentCanvas(userID, projectID string) (*EcommerceAgentCanvasView, error) {
 	versions, err := s.repo.EcommerceAgentCanvas(userID, projectID)

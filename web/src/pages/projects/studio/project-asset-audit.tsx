@@ -8,6 +8,7 @@ import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceNoResultsState, Wo
 import { buildDramaAssetUsage, type DramaAssetUsage, type DramaAssetUsageKind, type DramaShotAssetUsage } from "@/lib/drama/asset-usage";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { getDramaEpisode, type DramaCast, type DramaEpisodeRow } from "@/services/api/drama";
+import { isTerminalPollError } from "@/lib/poll-backoff";
 import { formatDuration, MediaThumb } from "../drama-shared";
 import "./asset-kind.css";
 import "./project-asset-audit.css";
@@ -108,7 +109,7 @@ export function ProjectAssetAudit({ projectId, episodes, cast, activeEpisodeId, 
         queryFn: ({ signal }) => getDramaEpisode(projectId, episodeId, signal),
         enabled: Boolean(projectId && episodeId),
         staleTime: 2_000,
-        refetchInterval: selected && ["script", "prompts", "video", "render"].includes(selected.stage) ? 4_000 : false,
+        refetchInterval: (query) => (isTerminalPollError(query.state.error) ? false : selected && ["script", "prompts", "video", "render"].includes(selected.stage) ? 4_000 : false),
         refetchIntervalInBackground: false,
     });
     const detail = query.data?.episode.id === episodeId ? query.data : undefined;

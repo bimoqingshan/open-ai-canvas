@@ -13,6 +13,7 @@ import { CollectionToolbar } from "@/components/layout/collection-toolbar";
 import { PageHeader, PaginationBar, WorkspacePage } from "@/components/layout/workspace-page";
 import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceNoResultsState } from "@/components/layout/workspace-state";
 import { deleteDrama, listDramas, type DramaListItem, type DramaStatus } from "@/services/api/drama";
+import { isTerminalPollError } from "@/lib/poll-backoff";
 
 import { formatCredits, MediaThumb, STATUS_LABEL } from "./drama-shared";
 import { dramaSummaryQuery } from "@/lib/drama/drama-summary-query";
@@ -47,7 +48,7 @@ export default function DramaListPage() {
         queryKey: ["dramas", { page, pageSize, search, status }],
         queryFn: ({ signal }) => listDramas({ page, pageSize, q: search || undefined, status: status === "all" ? undefined : status }, signal),
         placeholderData: keepPreviousData,
-        refetchInterval: (state) => (state.state.data?.items.some((item) => item.status === "running") ? 8_000 : false),
+        refetchInterval: (state) => (isTerminalPollError(state.state.error) ? false : state.state.data?.items.some((item) => item.status === "running") ? 8_000 : false),
     });
     const remove = useMutation({
         mutationFn: deleteDrama,

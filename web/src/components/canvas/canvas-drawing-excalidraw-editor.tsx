@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef } from "react";
+import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef } from "react";
 import { Excalidraw, exportToBlob, getNonDeletedElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
@@ -51,7 +51,21 @@ export const CanvasDrawingExcalidrawEditor = forwardRef<CanvasDrawingEditorHandl
         [],
     );
 
-    const initialData = snapshot && typeof snapshot === "object" ? { ...(snapshot as ExcalidrawInitialDataState), scrollToContent: true } : { elements: [], appState: { viewBackgroundColor: "#ffffff" }, files: {}, scrollToContent: true };
+    const initialData = useMemo<ExcalidrawInitialDataState>(
+        () => (snapshot && typeof snapshot === "object" ? { ...(snapshot as ExcalidrawInitialDataState), scrollToContent: true } : { elements: [], appState: { viewBackgroundColor: "#ffffff" }, files: {}, scrollToContent: true }),
+        [snapshot],
+    );
+    const handleExcalidrawAPI = useCallback((api: ExcalidrawImperativeAPI) => {
+        apiRef.current = api;
+    }, []);
+    const handleChange = useCallback(() => {
+        const api = apiRef.current;
+        if (!api || initializedRef.current) return;
+        // 场景恢复会重置工具，首次 onChange 才表示恢复完成。
+        initializedRef.current = true;
+        api.setActiveTool({ type: "freedraw" });
+        onReady();
+    }, [onReady]);
 
     return (
         <Excalidraw
@@ -59,17 +73,8 @@ export const CanvasDrawingExcalidrawEditor = forwardRef<CanvasDrawingEditorHandl
             langCode={EXCALIDRAW_LANG_CODES[currentLocale()]}
             theme={colorScheme}
             autoFocus
-            excalidrawAPI={(api) => {
-                apiRef.current = api;
-            }}
-            onChange={() => {
-                const api = apiRef.current;
-                if (!api || initializedRef.current) return;
-                // 场景恢复会重置工具，首次 onChange 才表示恢复完成。
-                initializedRef.current = true;
-                api.setActiveTool({ type: "freedraw" });
-                onReady();
-            }}
+            excalidrawAPI={handleExcalidrawAPI}
+            onChange={handleChange}
             UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false } }}
         />
     );

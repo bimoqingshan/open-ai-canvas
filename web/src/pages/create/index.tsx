@@ -24,7 +24,7 @@ import { useExternalAssetSources } from "@/hooks/use-external-asset-sources";
 import { LEGACY_TEXT_THINKING_CONFIG, isThinkingLevel, resolveThinkingLevel, thinkingLevelsFor, type ThinkingLevel, type ThinkingRequest } from "@/lib/text-thinking";
 import { modelCapabilityConfigFor, videoDurationAllowed, videoDurationOptions } from "@/lib/model-capabilities";
 import { preserveImageSettings as normalizeImageValue, mediaSettingIssues } from "@/lib/media-settings";
-import { inferVideoOperation, modelGroupReferenceLimits, resolveCompatibleModel, mergedImageCapabilityConfig, type ModelRequirements } from "@/lib/model-selection";
+import { modelGroupReferenceLimits, resolveCompatibleModel, resolveVideoOperationForModel, mergedImageCapabilityConfig, type ModelRequirements } from "@/lib/model-selection";
 import type { BackendGenerationResult } from "@/services/api/generation-task";
 import type { Skill } from "@/services/api/skills";
 import type { GenerationTask } from "@/services/api/task-center";
@@ -289,16 +289,19 @@ export default function CreatePage() {
     );
     const preferredModel = homeSubmission?.model ?? (mode === "text" ? config.textModel : mode === "image" ? config.imageModel : mode === "audio" ? config.audioModel : config.videoModel);
     const hasPrompt = Boolean(prompt.trim());
-    const modelRequirements = useMemo<ModelRequirements>(
-        () => ({
+    const modelRequirements = useMemo<ModelRequirements>(() => {
+        const imageCount = attachments.filter(isImageAttachment).length;
+        return {
             capability: mode,
             input: {
                 textCount: hasPrompt ? 1 : 0,
-                imageCount: attachments.filter(isImageAttachment).length,
+                imageCount,
+                referenceImageCount: mode === "video" ? imageCount : undefined,
                 videoCount: attachments.filter(isVideoAttachment).length,
                 audioCount: attachments.filter((attachment) => creationAttachmentKind(attachment) === "audio").length,
                 characterCount: 0,
             },
+            videoReferenceFallback: mode === "video" ? true : undefined,
             videoSeconds: mode === "video" ? seconds : undefined,
             imageSize: mode === "image" ? ratio : undefined,
             options:
@@ -313,9 +316,8 @@ export default function CreatePage() {
                     : mode === "video"
                       ? { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality }
                       : {},
-        }),
-        [attachments, config, preferredModel, count, hasPrompt, imageResolution, imageParameters, mode, quality, ratio, seconds, videoQuality],
-    );
+        };
+    }, [attachments, config, preferredModel, count, hasPrompt, imageResolution, imageParameters, mode, quality, ratio, seconds, videoQuality]);
     const selectedModel = resolveCompatibleModel(config, preferredModel, modelRequirements) || preferredModel;
     const generationConfig = useMemo(
         () =>
@@ -768,20 +770,31 @@ export default function CreatePage() {
         void loadCreationRuntime()
             .then((runtime) => {
                 if (cancelled) return;
-                unsubscribe = runtime.subscribeGenerationTasks(recoverableTaskIds, (task) => {
-                    applyChain = applyChain.then(() => applyTasks([task])).catch(warnSync);
-                }, { onError(error, taskId) {
-                    applyChain = applyChain.then(() => {
-                        if (cancelled) return;
-                        setConversations(current => current.map(conversation => ({
-                            ...conversation,
-                            messages: conversation.messages.map(message =>
-                                message.role === "assistant" && message.taskIds?.includes(taskId) && (message.status === "pending" || message.status === "streaming")
-                                    ? { ...message, status: "error" as const, errorKind: "task" as const, error: generationErrorMessage(error), syncInterrupted: true }
-                                    : message),
-                        })));
-                    }).catch(warnSync);
-                } });
+                unsubscribe = runtime.subscribeGenerationTasks(
+                    recoverableTaskIds,
+                    (task) => {
+                        applyChain = applyChain.then(() => applyTasks([task])).catch(warnSync);
+                    },
+                    {
+                        onError(error, taskId) {
+                            applyChain = applyChain
+                                .then(() => {
+                                    if (cancelled) return;
+                                    setConversations((current) =>
+                                        current.map((conversation) => ({
+                                            ...conversation,
+                                            messages: conversation.messages.map((message) =>
+                                                message.role === "assistant" && message.taskIds?.includes(taskId) && (message.status === "pending" || message.status === "streaming")
+                                                    ? { ...message, status: "error" as const, errorKind: "task" as const, error: generationErrorMessage(error), syncInterrupted: true }
+                                                    : message,
+                                            ),
+                                        })),
+                                    );
+                                })
+                                .catch(warnSync);
+                        },
+                    },
+                );
             })
             .catch(warnSync);
         return () => {
@@ -928,8 +941,9 @@ export default function CreatePage() {
             })),
         [externalAssetSources.items, mode, videoReferenceLimits],
     );
-    const libraryItems = useMemo<AssetLibraryPickerItem[]>(
-        () => [
+    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => {
+        if (!libraryOpen) return [];
+        return [
             ...assets
                 .filter((asset) => (asset.kind === "image" || asset.kind === "video" || asset.kind === "audio") && (!workspaceTeamId || mode === "audio" || asset.kind !== "audio"))
                 .map((asset) => ({
@@ -943,9 +957,8 @@ export default function CreatePage() {
                     disabledReason: creationLibraryDisabledReason(mode, asset.kind, videoReferenceLimits, Boolean(workspaceTeamId)),
                 })),
             ...externalLibraryItems,
-        ],
-        [assets, externalLibraryItems, mode, videoReferenceLimits],
-    );
+        ];
+    }, [assets, externalLibraryItems, libraryOpen, mode, t, videoReferenceLimits, workspaceTeamId]);
     const uploadCreationAsset = async (file: File) => {
         const { uploadImage, uploadMediaFile } = await loadCreationRuntime();
         if (file.type.startsWith("video/")) {
@@ -1211,13 +1224,20 @@ export default function CreatePage() {
         const references = selectedCreationReferences(text, mentionReferences);
         // 后端对图片和视频使用不同的参考字段；这里先拆分，避免媒体类型在写入任务时被误判。
         const { referenceImages, referenceVideos, referenceAudios } = splitCreationAttachments(attachments);
-        const videoOperation = inferVideoOperation({
-            textCount: text ? 1 : 0,
-            imageCount: referenceImages.length,
-            videoCount: referenceVideos.length,
-            audioCount: referenceAudios.length,
-            characterCount: 0,
-        });
+        const videoOperation = resolveVideoOperationForModel(
+            config,
+            selectedModel,
+            {
+                textCount: text ? 1 : 0,
+                imageCount: referenceImages.length,
+                referenceImageCount: referenceImages.length,
+                videoCount: referenceVideos.length,
+                audioCount: referenceAudios.length,
+                characterCount: 0,
+            },
+            undefined,
+            true,
+        );
         const skillReferences = hasSkillLibraryAccess() ? references.flatMap((reference) => (reference.skill ? [reference.skill] : [])) : [];
         const submitSession = historySessionRef.current;
         const submitScope = getActiveUserScope();

@@ -26,11 +26,11 @@ func (s *Service) terminateStuckCloudAgent(run *model.CloudAgentExecution) bool 
 	if s.cloudAgentHasLiveWork(run, &state) {
 		return false
 	}
+	if s.cloudAgentHasAdvanceableTask(run, &state) {
+		return false
+	}
 	last := cloudAgentLastEventAt(&state)
 	if last.IsZero() {
-		if s.cloudAgentHasAdvanceableTask(run, &state) {
-			return false
-		}
 		last = run.UpdatedAt
 	}
 	if last.IsZero() {
@@ -75,14 +75,22 @@ func (s *Service) cloudAgentHasLiveWork(run *model.CloudAgentExecution, state *c
 }
 
 func (s *Service) cloudAgentHasAdvanceableTask(run *model.CloudAgentExecution, state *cloudAgentRuntime) bool {
-	if s == nil || s.repo == nil || run == nil || state == nil || state.ActiveTaskID == "" {
+	if s == nil || s.repo == nil || run == nil || state == nil {
 		return false
 	}
-	task, err := s.repo.TaskForUser(run.UserID, state.ActiveTaskID)
-	if err != nil {
-		return false
+	for _, taskID := range []string{state.ActiveTaskID, state.MediaTaskID, state.StoryboardTaskID} {
+		if taskID == "" {
+			continue
+		}
+		task, err := s.repo.TaskForUser(run.UserID, taskID)
+		if err != nil {
+			continue
+		}
+		if task.Status == model.TaskStatusSucceeded {
+			return true
+		}
 	}
-	return task.Status == model.TaskStatusSucceeded
+	return false
 }
 
 func cloudAgentLastEventAt(state *cloudAgentRuntime) time.Time {

@@ -223,7 +223,7 @@ func settleEcommerceAgentOrder(tx *gorm.DB, run *model.EcommerceAgentRun, succes
 	return nil
 }
 
-func (r *Repository) SaveEcommerceAgentCanvas(userID, projectID, canvasJSON string) (*model.EcommerceAgentCanvasVersion, error) {
+func (r *Repository) SaveEcommerceAgentCanvas(userID, projectID, canvasJSON string, expectedVersion ...int) (*model.EcommerceAgentCanvasVersion, error) {
 	var saved model.EcommerceAgentCanvasVersion
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var project model.EcommerceProject
@@ -233,6 +233,9 @@ func (r *Repository) SaveEcommerceAgentCanvas(userID, projectID, canvasJSON stri
 		var latest int64
 		if err := tx.Model(&model.EcommerceAgentCanvasVersion{}).Where("project_id = ? AND user_id = ?", projectID, userID).Select("coalesce(max(version), 0)").Scan(&latest).Error; err != nil {
 			return err
+		}
+		if len(expectedVersion) > 0 && latest != int64(expectedVersion[0]) {
+			return ErrCreationConflict
 		}
 		saved = model.EcommerceAgentCanvasVersion{ID: newRepositoryID(), UserID: userID, ProjectID: projectID, Version: latest + 1, CanvasJSON: canvasJSON}
 		if err := tx.Create(&saved).Error; err != nil {

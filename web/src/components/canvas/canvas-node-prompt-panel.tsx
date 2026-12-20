@@ -18,7 +18,7 @@ import { CreditSymbol, requestCreditCost } from "@/constant/credits";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { modelQuoteDescription, modelQuoteRequest } from "@/lib/model-pricing";
 import { modelCompatibilityError, modelRequestOptions, type ModelRequirements } from "@/lib/model-selection";
-import { canvasVideoFrameIssue, canvasVideoOperation, canvasVideoReferenceMode, usesProjectedVideoReferences, videoMediaMentionIssue, videoReferenceOperation } from "@/lib/canvas/canvas-video-reference-mode";
+import { canvasVideoFrameIssue, canvasVideoOperation, canvasVideoReferenceMode, videoMediaMentionIssue, videoReferenceOperation } from "@/lib/canvas/canvas-video-reference-mode";
 import { videoRemakeInputIssue } from "@/lib/canvas/canvas-video-regeneration";
 import { useGenerationBatchLimit, batchQuoteTotal } from "@/lib/generation-batch-limit";
 import { getGenerationCount } from "@/lib/canvas/canvas-project-generation";
@@ -214,6 +214,11 @@ export function CanvasNodePromptPanel({
     const videoMode = canvasVideoReferenceMode(node, hasMedia);
     const videoFrameOptions = activeReferences.filter((item) => item.kind === "image");
     const frameIds = [node.metadata?.videoStartFrameNodeId, node.metadata?.videoEndFrameNodeId];
+    const selectedFrameIds = frameIds.filter((id): id is string => Boolean(id));
+    const ignoredFrameReferenceCount =
+        videoMode === "frames"
+            ? inputReferences.filter((item) => item.kind !== "text" && !(item.kind === "image" && selectedFrameIds.includes(item.nodeId))).length
+            : 0;
     const usedReferences = videoMode === "text" || videoMode === "frames" ? inputReferences.filter((item) => item.kind === "text" || (videoMode === "frames" && item.kind === "image" && frameIds.includes(item.nodeId))) : inputReferences;
     const inputSummary = {
         textCount: (prompt.trim() ? 1 : 0) + usedReferences.filter((item) => item.kind === "text").length,
@@ -481,7 +486,7 @@ export function CanvasNodePromptPanel({
     };
 
     const changeVideoMode = (next: CanvasVideoReferenceMode) => {
-        if (next === videoMode && !usesProjectedVideoReferences(node)) return;
+        if (next === videoMode) return;
         const operation = videoReferenceOperation(
             next,
             inputReferences.some((item) => item.kind === "image" || item.kind === "video" || item.kind === "character"),
@@ -948,7 +953,7 @@ export function CanvasNodePromptPanel({
                 {!expanded && <PromptResizeHandle height={height} min={bounds.min} max={bounds.max} onResize={setManualPromptHeight} />}
                 {videoMode === "frames" && (
                     <div className="canvas-node-composer-parameters shrink-0">
-                        <CanvasVideoPromptTools metadata={node.metadata} frameOptions={videoFrameOptions} singleFrame={singleFrame} disabled={Boolean(node.metadata?.locked) || isRunning} onMetadataChange={(patch) => onConfigChange(node.id, patch)} />
+                        <CanvasVideoPromptTools metadata={node.metadata} frameOptions={videoFrameOptions} singleFrame={singleFrame} ignoredReferenceCount={ignoredFrameReferenceCount} disabled={Boolean(node.metadata?.locked) || isRunning} onMetadataChange={(patch) => onConfigChange(node.id, patch)} />
                     </div>
                 )}
                 {teamGenerationIssue ? (

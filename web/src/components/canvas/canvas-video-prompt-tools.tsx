@@ -28,6 +28,7 @@ type CanvasVideoPromptToolsProps = {
     onMetadataChange: (patch: Partial<CanvasNodeMetadata>) => void;
     referenceMode?: "frames" | "all";
     referenceSummary?: { imageCount: number; videoCount: number; audioCount: number };
+    ignoredReferenceCount?: number;
     disabled?: boolean;
 };
 
@@ -37,7 +38,7 @@ const MENU_MARGIN = 8;
 const MENU_ITEM_HEIGHT = 28;
 const CONTROL_TEXT_STYLE: CSSProperties = { fontFamily: "inherit", fontSize: 11, fontWeight: 400, letterSpacing: 0, lineHeight: 1 };
 
-export function CanvasVideoPromptTools({ metadata, frameOptions, onMetadataChange, referenceMode = "frames", referenceSummary, singleFrame, disabled }: CanvasVideoPromptToolsProps) {
+export function CanvasVideoPromptTools({ metadata, frameOptions, onMetadataChange, referenceMode = "frames", referenceSummary, ignoredReferenceCount, singleFrame, disabled }: CanvasVideoPromptToolsProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useActiveTheme()];
     const startFrame = metadata?.videoStartFrameNodeId || EMPTY_FRAME_VALUE;
@@ -77,38 +78,45 @@ export function CanvasVideoPromptTools({ metadata, frameOptions, onMetadataChang
     if (!frameOptions.length) return null;
 
     return (
-        <div className="canvas-video-frame-pair" data-canvas-no-zoom onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-            <FrameMenu
-                label={t("canvasC.videoPromptTools.startFrame")}
-                value={startFrame}
-                options={frameOptions.filter((item) => item.nodeId !== endFrame)}
-                theme={theme}
-                disabled={disabled}
-                onChange={(value) => setFrame("videoStartFrameNodeId", value)}
-            />
-            {!singleFrame && (
-                <button
-                    type="button"
-                    className="canvas-video-frame-swap"
-                    title={t("canvasC.videoPromptTools.swap")}
-                    aria-label={t("canvasC.videoPromptTools.swap")}
-                    disabled={disabled || !frameOptions.some((item) => item.nodeId === startFrame) || !frameOptions.some((item) => item.nodeId === endFrame)}
-                    onClick={() => onMetadataChange({ videoStartFrameNodeId: endFrame, videoEndFrameNodeId: startFrame })}
-                >
-                    <ArrowLeftRight aria-hidden />
-                </button>
-            )}
-            {(!singleFrame || endFrame !== EMPTY_FRAME_VALUE) && (
+        <>
+            <div className="canvas-video-frame-pair" data-canvas-no-zoom onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                 <FrameMenu
-                    label={t("canvasC.videoPromptTools.endFrame")}
-                    value={endFrame}
-                    options={singleFrame ? [] : frameOptions.filter((item) => item.nodeId !== startFrame)}
+                    label={t("canvasC.videoPromptTools.startFrame")}
+                    value={startFrame}
+                    options={frameOptions.filter((item) => item.nodeId !== endFrame)}
                     theme={theme}
                     disabled={disabled}
-                    onChange={(value) => setFrame("videoEndFrameNodeId", value)}
+                    onChange={(value) => setFrame("videoStartFrameNodeId", value)}
                 />
-            )}
-        </div>
+                {!singleFrame && (
+                    <button
+                        type="button"
+                        className="canvas-video-frame-swap"
+                        title={t("canvasC.videoPromptTools.swap")}
+                        aria-label={t("canvasC.videoPromptTools.swap")}
+                        disabled={disabled || !frameOptions.some((item) => item.nodeId === startFrame) || !frameOptions.some((item) => item.nodeId === endFrame)}
+                        onClick={() => onMetadataChange({ videoStartFrameNodeId: endFrame, videoEndFrameNodeId: startFrame })}
+                    >
+                        <ArrowLeftRight aria-hidden />
+                    </button>
+                )}
+                {(!singleFrame || endFrame !== EMPTY_FRAME_VALUE) && (
+                    <FrameMenu
+                        label={t("canvasC.videoPromptTools.endFrame")}
+                        value={endFrame}
+                        options={singleFrame ? [] : frameOptions.filter((item) => item.nodeId !== startFrame)}
+                        theme={theme}
+                        disabled={disabled}
+                        onChange={(value) => setFrame("videoEndFrameNodeId", value)}
+                    />
+                )}
+            </div>
+            {ignoredReferenceCount && ignoredReferenceCount > 0 ? (
+                <span className="mt-1 block px-2 text-[var(--fs-micro)]" style={{ color: theme.node.muted }}>
+                    仅提交所选首尾帧，其余 {ignoredReferenceCount} 项已连接参考素材不会发送
+                </span>
+            ) : null}
+        </>
     );
 }
 

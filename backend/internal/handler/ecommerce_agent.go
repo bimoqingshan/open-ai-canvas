@@ -386,14 +386,19 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 		var req struct {
-			ProjectID    string                      `json:"projectId"`
-			PosterCanvas ecommerceagent.PosterCanvas `json:"posterCanvas"`
+			ProjectID       string                      `json:"projectId"`
+			PosterCanvas    ecommerceagent.PosterCanvas `json:"posterCanvas"`
+			ExpectedVersion *int                        `json:"expectedVersion"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
-		version, err := svc.SaveEcommerceAgentCanvas(user.ID, req.ProjectID, req.PosterCanvas)
+		var expected []int
+		if req.ExpectedVersion != nil {
+			expected = []int{*req.ExpectedVersion}
+		}
+		version, err := svc.SaveEcommerceAgentCanvas(user.ID, req.ProjectID, req.PosterCanvas, expected...)
 		if err != nil {
 			ecommerceAgentFailure(c, err)
 			return
