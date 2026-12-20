@@ -1,5 +1,7 @@
 import { modelCapabilityConfigFor, normalizeImageValue, type ImageCapabilityConfig } from "@/lib/model-capabilities";
 import { systemModelQuoteRequest } from "@/lib/model-pricing";
+import { getActiveUserScope } from "@/lib/user-scope";
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { createGenerationTask, queryGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import { parseBackendGenerationResult, prepareBackendGenerationTask } from "@/services/api/generation-task";
 import { quoteModel } from "@/services/api/logical-models";
@@ -366,7 +368,7 @@ export async function submitCommerceImages(config: Config, draft: EcommerceDraft
         if (!profile.size.values.includes(planned.ratio) || (profile.resolution.supported && !profile.resolution.values.includes(planned.resolution))) throw new Error(`第 ${index + 1} 张的比例或分辨率不受支持`);
         const image = { ...planned, ratio: commerceGenerationRatio(config, draft, planned) };
         const parameters = commerceImageParameters(profile, image.ratio, image.resolution);
-        return [{ image, index, refs, parameters, receiptKey: `ecommerce-task:${project.id}:${image.id}` }];
+        return [{ image, index, refs, parameters, receiptKey: ecommerceTaskReceiptKey(project.id, image.id) }];
     });
     const outcomes: Array<{ task: GenerationTask; receiptKey: string } | { failed: true; receiptKey: string; error: unknown } | undefined> = Array(nextPlan.images.length);
     let cursor = 0;
@@ -377,7 +379,7 @@ export async function submitCommerceImages(config: Config, draft: EcommerceDraft
                 if (!item) return;
                 const { image, index, refs, parameters, receiptKey } = item;
                 try {
-                    const priorTaskId = sessionStorage.getItem(receiptKey);
+                    const priorTaskId = safeSessionStorageGet(receiptKey);
                     const task = priorTaskId
                         ? await queryGenerationTask(priorTaskId)
                         : await createWorkbenchTask({
@@ -388,7 +390,7 @@ export async function submitCommerceImages(config: Config, draft: EcommerceDraft
                               parameters,
                               references: refs.map((ref) => ({ resourceId: ref.resourceId, kind: "image" as const, role: "reference" as const })),
                           });
-                    sessionStorage.setItem(receiptKey, task.id);
+                    safeSessionStorageSet(receiptKey, task.id);
                     outcomes[index] = { task, receiptKey };
                 } catch (error) {
                     outcomes[index] = { failed: true, receiptKey, error };
@@ -410,8 +412,53 @@ export async function submitCommerceImages(config: Config, draft: EcommerceDraft
         };
         current = await saveEcommerceProject(current, draft, nextPlan);
         onSaved(current, nextPlan);
-        for (const item of completed) sessionStorage.removeItem(item.receiptKey);
+        for (const item of completed) safeSessionStorageRemove(item.receiptKey);
     }
     if (failure) throw failure.error;
     return { project: current, plan: nextPlan };
 }
+
+const ECOMMERCE_TASK_RECEIPT_PREFIX = "ecommerce-task:";
+
+function ecommerceTaskReceiptKey(projectId: string, imageId: string) {
+    const scope = getActiveUserScope() || "anonymous";
+    return `${ECOMMERCE_TASK_RECEIPT_PREFIX}${scope}:${projectId}:${imageId}`;
+}
+
+function safeSessionStorageGet(key: string) {
+    try {
+        return typeof window !== "undefined" ? window.sessionStorage.getItem(key) : null;
+    } catch {
+        return null;
+    }
+}
+
+function safeSessionStorageSet(key: string, value: string) {
+    try {
+        if (typeof window !== "undefined") window.sessionStorage.setItem(key, value);
+    } catch {
+        // 隐私模式或存储配额不足时忽略本地回执缓存，绝不丢弃已扣费创建的任务。
+    }
+}
+
+function safeSessionStorageRemove(key: string) {
+    try {
+        if (typeof window !== "undefined") window.sessionStorage.removeItem(key);
+    } catch {
+        // 同上。
+    }
+}
+
+registerSessionCacheCleaner(() => {
+    try {
+        if (typeof window === "undefined") return;
+        const keys: string[] = [];
+        for (let i = 0; i < window.sessionStorage.length; i++) {
+            const key = window.sessionStorage.key(i);
+            if (key?.startsWith(ECOMMERCE_TASK_RECEIPT_PREFIX)) keys.push(key);
+        }
+        for (const key of keys) window.sessionStorage.removeItem(key);
+    } catch {
+        // 忽略受限环境下的 sessionStorage 异常。
+    }
+});

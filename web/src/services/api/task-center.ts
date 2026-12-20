@@ -771,8 +771,14 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
                 if (event.event === "delta") {
                     const sequence = numberValue(payload.sequence) || event.id || 0;
                     if (sequence <= lastEventId) return;
-                    if (lastEventId === 0 && sequence === 1) fullText = "";
                     const content = typeof payload.content === "string" ? payload.content : "";
+                    if (lastEventId === 0) {
+                        // 从游标 0 建立文本流时，服务端从最早保留的增量开始重放；
+                        // 无论首帧序号是否为 1，都不能把重放增量直接拼在已有 textDraft 后导致文本重复。
+                        if (sequence === 1 || (content && fullText.includes(content))) {
+                            fullText = "";
+                        }
+                    }
                     lastEventId = sequence;
                     if (!content) return;
                     fullText += content;

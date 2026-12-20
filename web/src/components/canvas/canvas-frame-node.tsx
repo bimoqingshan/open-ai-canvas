@@ -6,7 +6,6 @@ import { ChevronDown, ChevronRight, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { CachedResourceImage } from "@/components/cached-resource-image";
-import { CometCard } from "@/components/ui/aceternity/comet-card";
 import { CanvasFolderPreview } from "@/components/canvas/canvas-folder-preview";
 import { CanvasVideoPreviewImage } from "@/components/canvas/canvas-video-preview-image";
 import { FRAME_HEADER_HEIGHT, FRAME_PADDING, isCanvasFolderNode } from "@/lib/canvas/canvas-frame";
@@ -255,92 +254,92 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
                 onHoverEnd?.(data.id);
             }}
         >
-            {/* 帧节点同样禁用指针跟随 3D 位移，hover 使用 CSS 静态抬升 */}
-            <CometCard
-                containerClassName="h-full w-full"
-                className={folder && collapsed ? "canvas-folder-shell overflow-visible" : `canvas-frame-shell overflow-hidden rounded-[var(--dock-radius)] border${folder ? " canvas-folder-expanded" : ""}`}
-                disabled
-                data-canvas-frame-hover-locked={!collapsed || editing || Boolean(dragOffset) || scale < FRAME_HOVER_LOCK_MIN_SCALE ? "true" : "false"}
-                style={{
-                    background: folder && collapsed ? "transparent" : active ? theme.frame.activeFill : theme.frame.fill,
-                    borderColor: folder && collapsed ? "transparent" : active ? theme.frame.activeStroke : theme.frame.stroke,
-                    borderWidth: folder && collapsed ? 0 : `calc(1px * var(--canvas-live-inverse-scale, ${1 / Math.max(scale, 0.05)}))`,
-                    boxShadow: !fullDetail || (folder && collapsed) ? "none" : isSelected ? `0 0 0 ${1 / Math.max(scale, 0.05)}px ${theme.frame.activeStroke}33, 0 24px 72px ${theme.spatial.shadow}` : `0 18px 54px ${theme.spatial.shadow}`,
-                }}
-            >
-                {!fullDetail ? (
-                    <div className="flex h-full items-center justify-center rounded-[var(--node-radius)]" style={{ background: theme.frame.fill, color: theme.node.text }}>
-                        {data.title} · {childNodes.length}
-                    </div>
-                ) : folder && collapsed ? (
-                    // 素材库目录是单一事实源；画布节点只负责浏览和调用，避免本地改名后被同步结果覆盖。
-                    <CanvasFolderPreview
-                        data={data}
-                        childNodes={childNodes}
-                        active={active}
-                        isDropTarget={isDropTarget}
-                        readOnly={readOnly || linkedFolder}
-                        onToggleCollapsed={onToggleCollapsed}
-                        onTitleChange={onTitleChange}
-                        onStyleChange={onFolderStyleChange}
-                        onThemeChange={onFolderThemeChange}
-                    />
-                ) : (
-                    <>
-                        <div className="pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-2" style={{ height: FRAME_HEADER_HEIGHT, color: theme.node.text }}>
-                            <button
-                                type="button"
-                                className="grid size-8 shrink-0 place-items-center rounded-md transition-colors hover:bg-black/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 dark:hover:bg-white/10"
-                                style={{ outlineColor: theme.frame.activeStroke }}
-                                aria-label={collapsed ? t("canvasB.frameNode.expandBoard") : t("canvasB.frameNode.collapseBoard")}
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    onToggleCollapsed(data.id);
-                                }}
-                            >
-                                {collapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
-                            </button>
-                            {editing ? (
-                                <input
-                                    autoFocus
-                                    className="h-7 min-w-0 flex-1 rounded border bg-transparent px-2 text-sm font-semibold outline-none"
-                                    style={{ borderColor: theme.frame.activeStroke, color: theme.node.text }}
-                                    value={title}
-                                    onChange={(event) => setTitle(event.target.value)}
-                                    onBlur={commitTitle}
-                                    onMouseDown={(event) => event.stopPropagation()}
-                                    onKeyDown={(event) => {
-                                        if (event.key === "Enter") commitTitle();
-                                        if (event.key === "Escape") {
-                                            setTitle(data.title);
-                                            setEditing(false);
-                                        }
-                                    }}
-                                />
-                            ) : (
+            {/* 帧节点无需 3D 指针位移，直接用轻量 div 容器替代 CometCard，省去 11 个 motion Hook 开销 */}
+            <div className="h-full w-full">
+                <div
+                    className={`relative h-full w-full ${folder && collapsed ? "canvas-folder-shell overflow-visible" : `canvas-frame-shell overflow-hidden rounded-[var(--dock-radius)] border${folder ? " canvas-folder-expanded" : ""}`}`}
+                    data-canvas-frame-hover-locked={!collapsed || editing || Boolean(dragOffset) || scale < FRAME_HOVER_LOCK_MIN_SCALE ? "true" : "false"}
+                    style={{
+                        background: folder && collapsed ? "transparent" : active ? theme.frame.activeFill : theme.frame.fill,
+                        borderColor: folder && collapsed ? "transparent" : active ? theme.frame.activeStroke : theme.frame.stroke,
+                        borderWidth: folder && collapsed ? 0 : `calc(1px * var(--canvas-live-inverse-scale, ${1 / Math.max(scale, 0.05)}))`,
+                        boxShadow: !fullDetail || (folder && collapsed) ? "none" : isSelected ? `0 0 0 ${1 / Math.max(scale, 0.05)}px ${theme.frame.activeStroke}33, 0 24px 72px ${theme.spatial.shadow}` : `0 18px 54px ${theme.spatial.shadow}`,
+                    }}
+                >
+                    {!fullDetail ? (
+                        <div className="flex h-full items-center justify-center rounded-[var(--node-radius)]" style={{ background: theme.frame.fill, color: theme.node.text }}>
+                            {data.title} · {childNodes.length}
+                        </div>
+                    ) : folder && collapsed ? (
+                        // 素材库目录是单一事实源；画布节点只负责浏览和调用，避免本地改名后被同步结果覆盖。
+                        <CanvasFolderPreview
+                            data={data}
+                            childNodes={childNodes}
+                            active={active}
+                            isDropTarget={isDropTarget}
+                            readOnly={readOnly || linkedFolder}
+                            onToggleCollapsed={onToggleCollapsed}
+                            onTitleChange={onTitleChange}
+                            onStyleChange={onFolderStyleChange}
+                            onThemeChange={onFolderThemeChange}
+                        />
+                    ) : (
+                        <>
+                            <div className="pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-2" style={{ height: FRAME_HEADER_HEIGHT, color: theme.node.text }}>
                                 <button
                                     type="button"
-                                    className="min-w-0 truncate text-left text-sm font-semibold"
-                                    title={data.title}
-                                    onDoubleClick={(event) => {
+                                    className="grid size-8 shrink-0 place-items-center rounded-md transition-colors hover:bg-black/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 dark:hover:bg-white/10"
+                                    style={{ outlineColor: theme.frame.activeStroke }}
+                                    aria-label={collapsed ? t("canvasB.frameNode.expandBoard") : t("canvasB.frameNode.collapseBoard")}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={(event) => {
                                         event.stopPropagation();
-                                        if (readOnly) return;
-                                        setEditing(true);
+                                        onToggleCollapsed(data.id);
                                     }}
                                 >
-                                    {data.title}
+                                    {collapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
                                 </button>
-                            )}
-                            <span className="ml-auto shrink-0 pr-1 text-[var(--fs-label)] tabular-nums" style={{ color: theme.node.muted }}>
-                                {childNodes.length}
-                            </span>
-                        </div>
+                                {editing ? (
+                                    <input
+                                        autoFocus
+                                        className="h-7 min-w-0 flex-1 rounded border bg-transparent px-2 text-sm font-semibold outline-none"
+                                        style={{ borderColor: theme.frame.activeStroke, color: theme.node.text }}
+                                        value={title}
+                                        onChange={(event) => setTitle(event.target.value)}
+                                        onBlur={commitTitle}
+                                        onMouseDown={(event) => event.stopPropagation()}
+                                        onKeyDown={(event) => {
+                                            if (event.key === "Enter") commitTitle();
+                                            if (event.key === "Escape") {
+                                                setTitle(data.title);
+                                                setEditing(false);
+                                            }
+                                        }}
+                                    />
+                                ) : (
+                                    <button
+                                        type="button"
+                                        className="min-w-0 truncate text-left text-sm font-semibold"
+                                        title={data.title}
+                                        onDoubleClick={(event) => {
+                                            event.stopPropagation();
+                                            if (readOnly) return;
+                                            setEditing(true);
+                                        }}
+                                    >
+                                        {data.title}
+                                    </button>
+                                )}
+                                <span className="ml-auto shrink-0 pr-1 text-[var(--fs-label)] tabular-nums" style={{ color: theme.node.muted }}>
+                                    {childNodes.length}
+                                </span>
+                            </div>
 
-                        {collapsed ? <FramePreview nodes={childNodes} frame={data} theme={theme} /> : null}
-                    </>
-                )}
-            </CometCard>
+                            {collapsed ? <FramePreview nodes={childNodes} frame={data} theme={theme} /> : null}
+                        </>
+                    )}
+                </div>
+            </div>
             {!readOnly && !collapsed && isSelected && !data.metadata?.locked ? (
                 <>
                     <ResizeHandle corner="top-left" scale={scale} theme={theme} onMouseDown={startResize} />

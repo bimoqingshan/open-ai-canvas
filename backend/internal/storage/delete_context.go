@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"strings"
 
-	"yingce/backend/internal/outbound"
-
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
 	awss3 "github.com/aws/aws-sdk-go/service/s3"
@@ -74,7 +72,7 @@ func DeleteOSSObjectContext(ctx context.Context, setting Settings, objectKey str
 	if err != nil {
 		return err
 	}
-	response, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req)
+	response, err := storageHTTPClient(setting, transferTimeout(setting)).Do(req)
 	if err != nil {
 		return err
 	}

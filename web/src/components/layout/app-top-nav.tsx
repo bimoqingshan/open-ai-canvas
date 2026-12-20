@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 
 import { BannerAnnouncementsSlider } from "@/components/layout/banner-announcements-slider";
 import { GuideOnboardingPopover } from "@/components/layout/guide-onboarding-popover";
-import { ModelSetupGuide } from "@/components/layout/model-setup-guide";
 import { WorkspaceSidebarNav } from "@/components/layout/workspace-sidebar-nav";
 import { readWorkspaceSidebarCollapsed, writeWorkspaceSidebarCollapsed } from "@/components/layout/workspace-sidebar-state";
 import { WorkspaceTopBar } from "@/components/layout/workspace-top-bar";
@@ -18,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { isSpatialWorkbenchPath, workspacePagePath } from "@/lib/workspace-routes";
 
 const WorkspaceCommandPalette = lazy(() => import("@/components/layout/workspace-command-palette").then((module) => ({ default: module.WorkspaceCommandPalette })));
+const ModelSetupGuide = lazy(() => import("@/components/layout/model-setup-guide").then((module) => ({ default: module.ModelSetupGuide })));
 
 export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const { t } = useTranslation();
@@ -134,7 +134,11 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
             <WorkspaceStorageLimitNotice />
             <GenerationSuccessNotifier />
             <GuideOnboardingPopover hidden={hideChrome || episodeCut || pathname.startsWith("/teams")} />
-            <ModelSetupGuide hidden={episodeCut || pathname === "/login" || pathname === "/register" || pathname.startsWith("/admin") || pathname.startsWith("/teams")} />
+            {!(episodeCut || pathname === "/login" || pathname === "/register" || pathname.startsWith("/admin") || pathname.startsWith("/teams")) ? (
+                <Suspense fallback={null}>
+                    <ModelSetupGuide />
+                </Suspense>
+            ) : null}
         </>
     );
 }

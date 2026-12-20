@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { isGuestWorkspacePath } from "../src/lib/guest-workspace";
-import { DEFAULT_HOME_CAROUSEL } from "../src/lib/home-carousel";
+import { DEFAULT_HOME_CAROUSEL, normalizeHomeCarousel } from "../src/lib/home-carousel";
 import { workspacePageTitleKey } from "../src/lib/workspace-page-title";
 import { CANVAS_BASICS_CHAPTERS, CANVAS_BASICS_COVER_URL, CANVAS_BASICS_EPISODES, CANVAS_BASICS_ROUTE, formatTutorialDuration } from "../src/lib/tutorials/canvas-basics";
 import { computeGuidePopoverLayout, getNextUnwatchedEpisodeId, isCanvasBasicsCompleted, isGuideOnboardingEligiblePath } from "../src/lib/tutorials/guide-onboarding";
@@ -18,6 +18,18 @@ describe("canvas basics tutorial setup", () => {
         expect(slide?.posterUrl).toBe(CANVAS_BASICS_COVER_URL);
         expect(slide?.actionUrl).toBe(CANVAS_BASICS_ROUTE);
         expect(DEFAULT_HOME_CAROUSEL.regionRefs.support).toContain("canvas-basics");
+
+        const normalized = normalizeHomeCarousel({
+            ...DEFAULT_HOME_CAROUSEL,
+            slides: DEFAULT_HOME_CAROUSEL.slides.map((item) => ({
+                ...item,
+                posterUrl: item.posterUrl.replace(/\.webp$/, ".jpg"),
+            })),
+        });
+        for (const item of normalized.slides) {
+            expect(item.posterUrl.endsWith(".webp")).toBe(true);
+            expect(existsSync(resolve(PUBLIC_DIR, item.posterUrl.slice(1)))).toBe(true);
+        }
     });
 
     test("guide route is accessible to guest visitors and sets proper title key", () => {

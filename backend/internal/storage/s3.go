@@ -40,6 +40,7 @@ type s3ClientCacheKey struct {
 	forcePathStyle  bool
 	disableSSL      bool
 	timeout         time.Duration
+	userScoped      bool
 }
 
 type storageHostCacheKey struct {
@@ -157,6 +158,7 @@ func NewS3Client(setting Settings, timeout time.Duration) (*awss3.S3, error) {
 		forcePathStyle:  forcePathStyle,
 		disableSSL:      disableSSL,
 		timeout:         timeout,
+		userScoped:      setting.UserScoped,
 	}
 	s3ClientCacheMu.RLock()
 	cached := s3ClientCache[cacheKey]
@@ -167,9 +169,9 @@ func NewS3Client(setting Settings, timeout time.Duration) (*awss3.S3, error) {
 
 	var httpClient *http.Client
 	if timeout <= 0 {
-		httpClient = outbound.OutboundStreamingHTTPClient()
+		httpClient = storageStreamingHTTPClient(setting)
 	} else {
-		httpClient = outbound.OutboundHTTPClient(timeout)
+		httpClient = storageHTTPClient(setting, timeout)
 	}
 	config := aws.NewConfig().
 		WithRegion(setting.Region).

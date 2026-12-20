@@ -318,6 +318,9 @@ func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candi
 	}
 	detached := make([]model.Resource, 0, len(candidates))
 	for _, resource := range candidates {
+		if resource.Kind == "live2d" || resource.Kind == agentAvatarBundleResourceKind {
+			continue
+		}
 		if _, exists := referenced[resource.ID]; !exists {
 			detached = append(detached, resource)
 		}

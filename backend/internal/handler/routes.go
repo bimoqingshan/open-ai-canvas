@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -378,6 +379,31 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 	if svc != nil {
 		drainCh = svc.DrainSignal()
 	}
+	isRetryableReplayErr := func(err error) bool {
+		if err == nil || c.Request.Context().Err() != nil {
+			return false
+		}
+		var appErr *service.AppError
+		if errors.As(err, &appErr) && appErr.Retryable {
+			return true
+		}
+		return errors.Is(err, context.DeadlineExceeded)
+	}
+	const maxConsecutiveRetryableReplayErrors = 8
+	retryableErrors := 0
+	backoffReplay := func() bool {
+		delay := time.Duration(250+retryableErrors*150) * time.Millisecond
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-c.Request.Context().Done():
+			return false
+		case <-drainCh:
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
 	for {
 		if c.Request.Context().Err() != nil || (svc != nil && svc.IsDraining()) {
 			return
@@ -391,9 +417,17 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 		if replay.HasMore && svc != nil && len(replay.Deltas) > 0 {
 			next, err := svc.CachedTaskTextReplay(c.Request.Context(), userID, taskID, after)
 			if err != nil {
+				if isRetryableReplayErr(err) && retryableErrors < maxConsecutiveRetryableReplayErrors {
+					retryableErrors++
+					if !backoffReplay() {
+						return
+					}
+					continue
+				}
 				_ = writeTaskTextSSE(c, "error", 0, map[string]string{"message": "任务文本流不可用"})
 				return
 			}
+			retryableErrors = 0
 			if next.Status != lastStatus || next.Stage != lastStage || next.Progress != lastProgress {
 				if err := writeTaskTextSSE(c, "progress", 0, map[string]any{"status": next.Status, "stage": next.Stage, "progress": next.Progress}); err != nil {
 					return
@@ -434,9 +468,17 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 		}
 		next, err := svc.CachedTaskTextReplay(c.Request.Context(), userID, taskID, after)
 		if err != nil {
+			if isRetryableReplayErr(err) && retryableErrors < maxConsecutiveRetryableReplayErrors {
+				retryableErrors++
+				if !backoffReplay() {
+					return
+				}
+				continue
+			}
 			_ = writeTaskTextSSE(c, "error", 0, map[string]string{"message": "任务文本流不可用"})
 			return
 		}
+		retryableErrors = 0
 		if next.Status != lastStatus || next.Stage != lastStage || next.Progress != lastProgress {
 			if err := writeTaskTextSSE(c, "progress", 0, map[string]any{"status": next.Status, "stage": next.Stage, "progress": next.Progress}); err != nil {
 				return

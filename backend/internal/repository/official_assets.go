@@ -77,23 +77,37 @@ func (r *Repository) OfficialAssetsPage(page int, pageSize int, filter OfficialA
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	err := query.Order("sort_order ASC, updated_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&assets).Error
+	err := query.Omit("CharacterSnapshotJSON").Order("sort_order ASC, updated_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&assets).Error
 	return assets, total, err
 }
 
 // OfficialAssetFacets 返回官方素材的媒体类型与分类计数，
-// 与分页查询用同一过滤口径（publishedOnly 决定是否只统计已发布）。
+// 合并为单次 GROUP BY 扫描，与分页查询用同一过滤口径。
 func (r *Repository) OfficialAssetFacets(publishedOnly bool) ([]UserAssetFacetRow, []UserAssetFacetRow, error) {
-	base := func() *gorm.DB {
-		return officialAssetFilteredQuery(r.db.Model(&model.OfficialAsset{}), OfficialAssetPageFilter{}, publishedOnly)
+	var combined []struct {
+		MediaType string `gorm:"column:media_type"`
+		Category  string `gorm:"column:category"`
+		Count     int64  `gorm:"column:count"`
 	}
-	var mediaTypeRows []UserAssetFacetRow
-	if err := base().Select("media_type AS key, COUNT(*) AS count").Group("media_type").Scan(&mediaTypeRows).Error; err != nil {
+	if err := officialAssetFilteredQuery(r.db.Model(&model.OfficialAsset{}), OfficialAssetPageFilter{}, publishedOnly).
+		Select("media_type, category, COUNT(*) AS count").
+		Group("media_type, category").
+		Scan(&combined).Error; err != nil {
 		return nil, nil, err
 	}
-	var categoryRows []UserAssetFacetRow
-	if err := base().Select("category AS key, COUNT(*) AS count").Group("category").Scan(&categoryRows).Error; err != nil {
-		return nil, nil, err
+	mediaCounts := make(map[string]int64)
+	categoryCounts := make(map[string]int64)
+	for _, row := range combined {
+		mediaCounts[row.MediaType] += row.Count
+		categoryCounts[row.Category] += row.Count
+	}
+	mediaTypeRows := make([]UserAssetFacetRow, 0, len(mediaCounts))
+	for key, count := range mediaCounts {
+		mediaTypeRows = append(mediaTypeRows, UserAssetFacetRow{Key: key, Count: count})
+	}
+	categoryRows := make([]UserAssetFacetRow, 0, len(categoryCounts))
+	for key, count := range categoryCounts {
+		categoryRows = append(categoryRows, UserAssetFacetRow{Key: key, Count: count})
 	}
 	return mediaTypeRows, categoryRows, nil
 }

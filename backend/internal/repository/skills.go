@@ -23,6 +23,7 @@ type SkillListFilter struct {
 	Sort                  string
 	Limit                 int
 	Offset                int
+	OmitInstruction       bool
 }
 
 type SkillMetrics struct {
@@ -115,8 +116,30 @@ func (r *Repository) Skills(filter SkillListFilter) ([]model.Skill, int64, error
 		order = "(skills.initial_added_count + COALESCE(skill_added_metrics.added_count, 0)) desc, skills.updated_at desc"
 	}
 	var skills []model.Skill
-	err := query.Select("skills.*").Order(order + ", skills.id").Limit(filter.Limit).Offset(filter.Offset).Find(&skills).Error
+	listQuery := query.Select("skills.*")
+	if filter.OmitInstruction {
+		listQuery = query.Omit("instruction")
+	}
+	err := listQuery.Order(order + ", skills.id").Limit(filter.Limit).Offset(filter.Offset).Find(&skills).Error
 	return skills, total, err
+}
+
+// AddedSkillsLite returns lightweight fields for a user's own and added skills without
+// running a redundant COUNT(*), loading instruction markdown blobs, or joining marketplace metrics.
+func (r *Repository) AddedSkillsLite(userID string, limit int) ([]model.Skill, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	var skills []model.Skill
+	err := r.db.Model(&model.Skill{}).
+		Scopes(readableSkills).
+		Joins("LEFT JOIN user_skill_states ON user_skill_states.skill_id = skills.id AND user_skill_states.user_id = ?", userID).
+		Where("skills.owner_id = ? OR (user_skill_states.added = ? AND skills.is_private = ?)", userID, true, false).
+		Select("skills.id", "skills.owner_id", "skills.name", "skills.description", "skills.tag", "skills.current_version_id", "skills.version_label", "skills.updated_at").
+		Order("skills.sort_weight desc, skills.updated_at desc, skills.id").
+		Limit(limit).
+		Find(&skills).Error
+	return skills, err
 }
 
 func (r *Repository) Skill(id string) (*model.Skill, error) {

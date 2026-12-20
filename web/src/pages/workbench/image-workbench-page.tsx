@@ -798,7 +798,11 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             used.set(slot.key, (used.get(slot.key) || 0) + 1);
             kept.push({ ...reference, slotKey: slot.key });
         }
-        dropped.forEach(revokeReferencePreview);
+        dropped.forEach((reference) => {
+            uploadControllersRef.current.get(reference.id)?.abort();
+            uploadControllersRef.current.delete(reference.id);
+            revokeReferencePreview(reference);
+        });
         setReferences(kept);
         if (dropped.length) message.info(`${dropped.length} 个素材不适用于${next ? `“${next.name}”` : "自由创作"}，已移除`);
     };
@@ -1382,6 +1386,8 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         setPresetPending(null);
         setPrompt(detail.prompt || first.prompt || "");
         setUploadSlotKey(undefined);
+        uploadControllersRef.current.forEach((controller) => controller.abort());
+        uploadControllersRef.current.clear();
         referencesRef.current.forEach(revokeReferencePreview);
         setReferences(restoredReferences);
         const params = new URLSearchParams(searchParams);

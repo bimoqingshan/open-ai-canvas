@@ -112,6 +112,16 @@ func (r *Repository) BillingOrder(id string) (*model.BillingOrder, error) {
 const billingOrderIDChunkSize = 500
 
 func (r *Repository) BillingOrdersByIDs(ids []string) (map[string]model.BillingOrder, error) {
+	return r.billingOrdersByIDs(ids, false)
+}
+
+// SettledBillingOrderFinanceByIDs fetches only settled orders and omits unused large
+// pricing/error text columns so analytics scans stay memory- and I/O-bounded.
+func (r *Repository) SettledBillingOrderFinanceByIDs(ids []string) (map[string]model.BillingOrder, error) {
+	return r.billingOrdersByIDs(ids, true)
+}
+
+func (r *Repository) billingOrdersByIDs(ids []string, settledFinanceOnly bool) (map[string]model.BillingOrder, error) {
 	result := make(map[string]model.BillingOrder, len(ids))
 	if len(ids) == 0 {
 		return result, nil
@@ -131,7 +141,12 @@ func (r *Repository) BillingOrdersByIDs(ids []string) (map[string]model.BillingO
 	for start := 0; start < len(unique); start += billingOrderIDChunkSize {
 		end := min(start+billingOrderIDChunkSize, len(unique))
 		var orders []model.BillingOrder
-		if err := r.db.Where("id IN ?", unique[start:end]).Find(&orders).Error; err != nil {
+		query := r.db.Where("id IN ?", unique[start:end])
+		if settledFinanceOnly {
+			query = query.Where("status = ?", model.BillingStatusSettled).
+				Omit("error", "price_selector_json", "token_price_rules_json", "image_pricing_json")
+		}
+		if err := query.Find(&orders).Error; err != nil {
 			return nil, err
 		}
 		for _, order := range orders {

@@ -365,36 +365,50 @@ func (s *Service) ensureArkPrivateAssetGroup(ctx context.Context, settingRecord 
 	if strings.TrimSpace(setting.DefaultGroupID) != "" {
 		return setting.DefaultGroupID, nil
 	}
-	s.arkAssetGroupMu.Lock()
-	defer s.arkAssetGroupMu.Unlock()
-	if latest, err := s.repo.SystemSetting(arkPrivateAssetSettingKey); err == nil && latest != nil && strings.TrimSpace(latest.ValueJSON) != "" {
-		var parsed arkPrivateAssetSettingValue
-		if json.Unmarshal([]byte(latest.ValueJSON), &parsed) == nil && strings.TrimSpace(parsed.DefaultGroupID) != "" {
-			setting.DefaultGroupID = strings.TrimSpace(parsed.DefaultGroupID)
-			return setting.DefaultGroupID, nil
+	ch := s.arkAssetGroupFlight.DoChan("ark-default-group", func() (any, error) {
+		if latest, err := s.repo.SystemSetting(arkPrivateAssetSettingKey); err == nil && latest != nil && strings.TrimSpace(latest.ValueJSON) != "" {
+			var parsed arkPrivateAssetSettingValue
+			if json.Unmarshal([]byte(latest.ValueJSON), &parsed) == nil && strings.TrimSpace(parsed.DefaultGroupID) != "" {
+				return strings.TrimSpace(parsed.DefaultGroupID), nil
+			}
 		}
-	}
-	response, err := callArkPrivateAssetAPI(ctx, *setting, "CreateAssetGroup", map[string]interface{}{
-		"Name":        "ark-private-assets",
-		"Description": "自动导入的方舟可信素材",
-		"GroupType":   arkPrivateAssetGroupType,
-		"ProjectName": setting.ProjectName,
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		response, err := callArkPrivateAssetAPI(callCtx, *setting, "CreateAssetGroup", map[string]interface{}{
+			"Name":        "ark-private-assets",
+			"Description": "自动导入的方舟可信素材",
+			"GroupType":   arkPrivateAssetGroupType,
+			"ProjectName": setting.ProjectName,
+		})
+		if err != nil {
+			return "", fmt.Errorf("创建方舟素材组失败：%w", err)
+		}
+		groupID := arkPrivateAssetResponseField(response, "GroupId", "GroupID", "group_id", "Id", "ID", "id")
+		if groupID == "" {
+			return "", errors.New("方舟素材库没有返回素材组 ID")
+		}
+		updated := *setting
+		updated.DefaultGroupID = groupID
+		record := settingRecord
+		if record == nil {
+			record = &model.SystemSetting{Key: arkPrivateAssetSettingKey}
+		}
+		if err := s.saveArkPrivateAssetSetting(record, updated); err != nil {
+			return "", err
+		}
+		return groupID, nil
 	})
-	if err != nil {
-		return "", fmt.Errorf("创建方舟素材组失败：%w", err)
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		groupID, _ := res.Val.(string)
+		setting.DefaultGroupID = groupID
+		return groupID, nil
 	}
-	groupID := arkPrivateAssetResponseField(response, "GroupId", "GroupID", "group_id", "Id", "ID", "id")
-	if groupID == "" {
-		return "", errors.New("方舟素材库没有返回素材组 ID")
-	}
-	setting.DefaultGroupID = groupID
-	if settingRecord == nil {
-		settingRecord = &model.SystemSetting{Key: arkPrivateAssetSettingKey}
-	}
-	if err := s.saveArkPrivateAssetSetting(settingRecord, *setting); err != nil {
-		return "", err
-	}
-	return groupID, nil
 }
 
 // shouldRetryArkPrivateAssetBinding 判断失败的素材绑定能否安全重试。

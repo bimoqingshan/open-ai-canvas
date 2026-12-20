@@ -674,7 +674,15 @@ func (r *Repository) ResourceCleanupReadyCandidatesAfter(readyBefore time.Time, 
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	query := r.db.Where("status = ? AND created_at <= ?", model.ResourceStatusReady, readyBefore)
+	// Personal Live2D models and agent avatar bundles are referenced by client-side
+	// personal appearance preferences without a dedicated server-side reference table;
+	// exclude them from automated 24h detached-resource cleanup so user avatars are not wiped.
+	query := r.db.Where(
+		"status = ? AND created_at <= ? AND kind NOT IN ?",
+		model.ResourceStatusReady,
+		readyBefore,
+		[]string{"live2d", "agent-avatar-bundle"},
+	)
 	if !afterCreatedAt.IsZero() {
 		query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", afterCreatedAt, afterCreatedAt, afterID)
 	}

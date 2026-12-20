@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
@@ -259,6 +260,18 @@ func (s *Service) validateLayeredImageResult(userID string, input canvasGenerati
 		if resource.Size > maxLayeredPNGBytes {
 			return nil, errors.New("分层图片体积超过处理上限")
 		}
+		budgetSize := resource.Size
+		if budgetSize <= 0 {
+			budgetSize = 4 << 20
+		}
+		budget := min(budgetSize, providerBufferBudgetMax)
+		acquireCtx, cancelAcquire := context.WithTimeout(context.Background(), 30*time.Second)
+		acqErr := providerBufferBudget.Acquire(acquireCtx, budget)
+		cancelAcquire()
+		if acqErr != nil {
+			return nil, fmt.Errorf("第 %d 张图层内存预算不足，请稍后重试", index+1)
+		}
+		defer providerBufferBudget.Release(budget)
 		stream, err := s.openResourceRange(userID, resource, "")
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 张图层读取失败", index+1)
@@ -285,6 +298,7 @@ func validateLayeredImageResultWithLoader(input canvasGenerationInput, result ma
 	if len(images) != layerCount {
 		return fmt.Errorf("分层生成应返回 %d 张独立图片，实际收到 %d 张", layerCount, len(images))
 	}
+	const maxLayeredPNGBytes = 64 << 20
 	var canvas image.Rectangle
 	var totalPixels int64
 	for index, item := range images {
@@ -294,6 +308,9 @@ func validateLayeredImageResultWithLoader(input canvasGenerationInput, result ma
 			metadata, encoded, found := strings.Cut(dataURL, ",")
 			if !found || !strings.EqualFold(metadata, "data:image/png;base64") {
 				return fmt.Errorf("第 %d 张图层不是 PNG Data URL", index+1)
+			}
+			if int64(base64.StdEncoding.DecodedLen(len(encoded))) > maxLayeredPNGBytes {
+				return errors.New("分层图片体积超过处理上限")
 			}
 			var decodeErr error
 			raw, decodeErr = base64.StdEncoding.DecodeString(encoded)
@@ -318,7 +335,15 @@ func validateLayeredImageResultWithLoader(input canvasGenerationInput, result ma
 		if pngCfg.Width <= 0 || pngCfg.Height <= 0 || cfgPixels > 16_777_216 || totalPixels+cfgPixels > 67_108_864 {
 			return errors.New("分层图片像素量超过处理上限")
 		}
+		decodeBudget := min(max(cfgPixels*4, int64(1<<20)), providerBufferBudgetMax)
+		decodeCtx, cancelDecode := context.WithTimeout(context.Background(), 30*time.Second)
+		acqErr := providerBufferBudget.Acquire(decodeCtx, decodeBudget)
+		cancelDecode()
+		if acqErr != nil {
+			return fmt.Errorf("第 %d 张图层解码内存预算不足，请稍后重试", index+1)
+		}
 		decoded, decodeErr := png.Decode(bytes.NewReader(raw))
+		providerBufferBudget.Release(decodeBudget)
 		if decodeErr != nil {
 			return fmt.Errorf("第 %d 张图层不是有效 PNG", index+1)
 		}

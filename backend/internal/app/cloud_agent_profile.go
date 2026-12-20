@@ -116,7 +116,7 @@ func (s *Service) UpdateCloudAgentProfile(userID string, req AgentProfileRequest
 		}
 	}
 	if req.Scope == model.AgentProfileScopeCanvas {
-		canvas, err := s.repo.CanvasProjectForUser(userID, canvasID)
+		canvas, err := s.repo.CanvasProjectMetadataForUser(userID, canvasID)
 		if err != nil {
 			return AgentProfileView{}, err
 		}
@@ -166,7 +166,7 @@ func (s *Service) cloudAgentProfileView(userID, projectID, canvasID string) (Age
 		}
 	}
 	if canvasID != "" {
-		canvas, err := s.repo.CanvasProjectForUser(userID, canvasID)
+		canvas, err := s.repo.CanvasProjectMetadataForUser(userID, canvasID)
 		if err != nil {
 			// 新建画布首次保存前只在浏览器里，这里查不到是正常状态，不是服务端故障。
 			if errors.Is(err, gorm.ErrRecordNotFound) {

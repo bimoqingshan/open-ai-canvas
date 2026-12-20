@@ -273,8 +273,26 @@ func recordCallbackSignature(headers http.Header, now time.Time) bool {
 				delete(callbackNonce.entries, k)
 			}
 		}
+		// Never wipe the entire replay map at once; evict only the oldest expiring entries
+		// so recently observed valid callbacks remain protected against immediate replay.
 		if len(callbackNonce.entries) >= callbackReplayMaxEntries {
-			clear(callbackNonce.entries)
+			evictTarget := callbackReplayMaxEntries / 10
+			if evictTarget < 1 {
+				evictTarget = 1
+			}
+			for i := 0; i < evictTarget && len(callbackNonce.entries) > 0; i++ {
+				var oldestKey string
+				var oldestExp time.Time
+				for k, exp := range callbackNonce.entries {
+					if oldestKey == "" || exp.Before(oldestExp) {
+						oldestKey = k
+						oldestExp = exp
+					}
+				}
+				if oldestKey != "" {
+					delete(callbackNonce.entries, oldestKey)
+				}
+			}
 		}
 	}
 	callbackNonce.entries[key] = now.Add(callbackReplayTTL)

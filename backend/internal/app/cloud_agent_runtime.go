@@ -116,6 +116,12 @@ type cloudAgentApproval struct {
 	Reason    string                    `json:"reason,omitempty"`
 }
 
+type cloudAgentPiModelReceipt struct {
+	InputHash string         `json:"inputHash"`
+	TaskID    string         `json:"taskId"`
+	Response  map[string]any `json:"response"`
+}
+
 type cloudAgentRuntime struct {
 	RuntimeRunID   string                   `json:"-"`
 	Request        CloudAgentRequest        `json:"request"`
@@ -171,6 +177,7 @@ type cloudAgentRuntime struct {
 	PendingInterjections           []cloudAgentInterjection                `json:"pendingInterjections,omitempty"`
 	PendingPageObservation         *cloudAgentPageObservation              `json:"pendingPageObservation,omitempty"`
 	PiResumePrompt                 string                                  `json:"piResumePrompt,omitempty"`
+	PiLastModelReceipt             *cloudAgentPiModelReceipt               `json:"piLastModelReceipt,omitempty"`
 	TransientReferences            map[string]cloudAgentTransientReference `json:"transientReferences,omitempty"`
 	InterjectionIDs                []string                                `json:"interjectionIds,omitempty"`
 	// 已送达插话正文的 SHA-256 指纹（有界）。运行时投影回写 canonical 时不带

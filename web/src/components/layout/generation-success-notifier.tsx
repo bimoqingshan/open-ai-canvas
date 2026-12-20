@@ -10,7 +10,6 @@ import { queryGenerationTask, type GenerationTask } from "@/services/api/task-ce
 import { forgetGenerationTask, staleActiveGenerationTaskIds, subscribeGenerationTaskSuccess } from "@/services/generation-completion-tracker";
 import { installNotificationAudioUnlock, playGenerationSuccessSound } from "@/services/notification-sound";
 import { remindHiddenTab } from "@/services/tab-attention";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useNotificationPreferencesStore } from "@/stores/use-notification-preferences-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -47,13 +46,20 @@ export function GenerationSuccessNotifier() {
         let awayTasks: GenerationTask[] = [];
         let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
-        const show = (tasks: GenerationTask[], away: boolean) => {
+        const show = async (tasks: GenerationTask[], away: boolean) => {
             const first = tasks[0];
             if (!first) return;
-            const projects = useCanvasStore.getState().projects;
             const canvasIds = new Set(tasks.map((task) => task.projectId || ""));
-            const canvasId = canvasIds.size === 1 && first.projectId && projects.some((project) => project.id === first.projectId) ? first.projectId : "";
-            const canvasTitle = canvasId ? projects.find((project) => project.id === canvasId)?.title?.trim() || translate("nav.pageTitles.canvas") : "";
+            let canvasId = "";
+            let canvasTitle = "";
+            if (canvasIds.size === 1 && first.projectId) {
+                const { useCanvasStore } = await import("@/stores/canvas/use-canvas-store");
+                const matched = useCanvasStore.getState().projects.find((project) => project.id === first.projectId);
+                if (matched) {
+                    canvasId = first.projectId;
+                    canvasTitle = matched.title?.trim() || translate("nav.pageTitles.canvas");
+                }
+            }
             const current = pathnameRef.current;
             const taskCenterPath = !workspaceTeamId && taskCenterEnabledRef.current ? "/tasks" : "";
             const target = canvasId ? workspacePath(`/canvas/${encodeURIComponent(canvasId)}`) : taskCenterPath;

@@ -143,6 +143,13 @@ func (r *Repository) SaveEcommerceAgentResult(userID, runID, briefJSON, copyJSON
 // FinishEcommerceAgentRun closes the existing credit reservation exactly once.
 // Only persisted successful pages count toward the charge.
 func (r *Repository) FinishEcommerceAgentRun(userID, runID, status, errorCode string) (*model.EcommerceAgentRun, error) {
+	return r.FinishEcommerceAgentRunWithBilling(userID, runID, status, errorCode, false, "")
+}
+
+// FinishEcommerceAgentRunWithBilling closes the run and either settles/refunds
+// based on persisted completed pages or marks the billing order uncertain when
+// live paid upstream calls were cancelled/timed out in flight.
+func (r *Repository) FinishEcommerceAgentRunWithBilling(userID, runID, status, errorCode string, markUncertain bool, uncertainReason string) (*model.EcommerceAgentRun, error) {
 	var finished model.EcommerceAgentRun
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND id = ?", userID, runID).First(&finished).Error; err != nil {
@@ -159,7 +166,15 @@ func (r *Repository) FinishEcommerceAgentRun(userID, runID, status, errorCode st
 			return errors.New("ecommerce page count exceeds reservation")
 		}
 		if finished.BillingOrderID != "" {
-			if successes == 0 {
+			if markUncertain {
+				reason := strings.TrimSpace(uncertainReason)
+				if reason == "" {
+					reason = "电商出图取消时存在在途上游请求，费用待核对"
+				}
+				if err := (&Repository{db: tx}).MarkBillingUncertain(finished.BillingOrderID, reason); err != nil {
+					return err
+				}
+			} else if successes == 0 {
 				if err := (&Repository{db: tx}).RefundBillingOrder(finished.BillingOrderID, status); err != nil {
 					return err
 				}

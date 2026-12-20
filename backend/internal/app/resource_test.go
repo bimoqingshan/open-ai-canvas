@@ -959,7 +959,7 @@ func TestUpdateOSSSettingRequiresLocalServerAddress(t *testing.T) {
 }
 
 func TestActiveResourceOSSSettingPrefersUserVersion(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	svc := newResourceTestService(t)
@@ -982,7 +982,7 @@ func TestActiveResourceOSSSettingPrefersUserVersion(t *testing.T) {
 }
 
 func TestUserOSSSettingVersionsKeepHistoricalSecrets(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	svc := newResourceTestService(t)
@@ -1027,7 +1027,7 @@ func newResourceTestService(t *testing.T) *Service {
 }
 
 func TestPersonalOSSSettingIsBlockedWhenPlatformDisablesIt(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	svc := newResourceTestService(t)

@@ -44,6 +44,9 @@ func (s *Service) AdminChannelWebsites(actor *model.User) ([]AdminChannelWebsite
 	}
 	result := make([]AdminChannelWebsite, 0, len(rows))
 	for _, row := range rows {
+		if err := s.decryptChannelWebsiteSecrets(&row); err != nil {
+			return nil, err
+		}
 		headers, err := ParseOutboundHeadersJSON(row.HeadersJSON)
 		if err != nil {
 			return nil, err
@@ -109,6 +112,9 @@ func (s *Service) SaveAdminChannelWebsite(actor *model.User, id string, req Chan
 		if err != nil {
 			return nil, err
 		}
+		if err := s.decryptChannelWebsiteSecrets(previous); err != nil {
+			return nil, err
+		}
 		if req.ExpectedUpdatedAt.IsZero() {
 			return nil, BadAuthRequest("缺少网站版本，请刷新后重试")
 		}
@@ -121,6 +127,10 @@ func (s *Service) SaveAdminChannelWebsite(actor *model.User, id string, req Chan
 	site := model.ChannelWebsite{ID: id, Scope: model.ChannelScopeSystem, Name: strings.TrimSpace(req.Name), BaseURL: baseURL, APIFormat: format, ProxyURL: proxy, HeadersJSON: headersJSON}
 	if id == "" {
 		site.ID = uuid.NewString()
+	}
+	plainSite := site
+	if err := s.encryptChannelWebsiteSecrets(&site); err != nil {
+		return nil, err
 	}
 	count := 0
 	err = s.repo.Transaction(func(repo *repository.Repository) error {
@@ -158,6 +168,9 @@ func (s *Service) SaveAdminChannelWebsite(actor *model.User, id string, req Chan
 			if fresh.WebsiteID != id {
 				continue
 			}
+			if err := s.decryptSystemChannelSecrets(fresh); err != nil {
+				return err
+			}
 			headers, err := ParseOutboundHeadersJSON(fresh.HeadersJSON)
 			if err != nil {
 				return err
@@ -166,7 +179,10 @@ func (s *Service) SaveAdminChannelWebsite(actor *model.User, id string, req Chan
 			if err != nil {
 				return err
 			}
-			fresh.BaseURL, fresh.APIFormat, fresh.ProxyURL = site.BaseURL, site.APIFormat, site.ProxyURL
+			fresh.BaseURL, fresh.APIFormat, fresh.ProxyURL = plainSite.BaseURL, plainSite.APIFormat, plainSite.ProxyURL
+			if err := s.encryptSystemChannelSecrets(fresh); err != nil {
+				return err
+			}
 			if err := repo.SaveSystemChannelVersion(fresh, fresh.UpdatedAt); err != nil {
 				return err
 			}
@@ -180,7 +196,9 @@ func (s *Service) SaveAdminChannelWebsite(actor *model.User, id string, req Chan
 	}
 	s.invalidateRouteCatalog()
 	headers, _ := ParseOutboundHeadersJSON(headersJSON)
-	return &AdminChannelWebsite{ChannelWebsite: site, Headers: headers, KeyCount: count}, nil
+	plainSite.CreatedAt = site.CreatedAt
+	plainSite.UpdatedAt = site.UpdatedAt
+	return &AdminChannelWebsite{ChannelWebsite: plainSite, Headers: headers, KeyCount: count}, nil
 }
 
 func (s *Service) DeleteAdminChannelWebsite(actor *model.User, id string) error {

@@ -3,6 +3,7 @@ package skills
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -178,6 +179,7 @@ func (s *Service) Skills(userID string, req SkillListRequest) (*SkillList, error
 		Sort:                 req.Sort,
 		Limit:                req.PageSize,
 		Offset:               (req.Page - 1) * req.PageSize,
+		OmitInstruction:      true,
 	})
 	if err != nil {
 		return nil, err
@@ -205,20 +207,41 @@ func (s *Service) AddedSkills(userID string) ([]AddedSkillReference, error) {
 	if err := s.RequireSkillAccess(userID); err != nil {
 		return nil, err
 	}
-	rows, _, err := s.repo.Skills(repository.SkillListFilter{UserID: userID, Scope: "mine", Sort: "updated", Limit: -1})
+	rows, err := s.repo.AddedSkillsLite(userID, 500)
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.skillItems(userID, rows, false)
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	states, err := s.repo.UserSkillStatesBySkillIDs(userID, ids)
 	if err != nil {
 		return nil, err
 	}
-	references := make([]AddedSkillReference, 0, len(items))
-	for _, item := range items {
+	stateBySkillID := make(map[string]model.UserSkillState, len(states))
+	for _, state := range states {
+		stateBySkillID[state.SkillID] = state
+	}
+	references := make([]AddedSkillReference, 0, len(rows))
+	for _, row := range rows {
+		state := stateBySkillID[row.ID]
+		isOwner := row.OwnerID == userID
+		agentMode := ""
+		if state.Added || isOwner {
+			agentMode = NormalizeSkillAgentMode(state.AgentMode)
+		}
 		references = append(references, AddedSkillReference{
-			SkillID: item.SkillID, SkillName: item.SkillName, Description: item.Description,
-			VersionID: item.VersionID, Version: item.Version, Tag: item.Tag,
-			IsLike: item.IsLike, IsAdded: item.IsAdded, IsOwner: item.IsOwner, AgentMode: item.AgentMode,
+			SkillID:     row.ID,
+			SkillName:   row.Name,
+			Description: row.Description,
+			VersionID:   row.CurrentVersionID,
+			Version:     row.VersionLabel,
+			Tag:         row.Tag,
+			IsLike:      state.Liked,
+			IsAdded:     isOwner || state.Added,
+			IsOwner:     isOwner,
+			AgentMode:   agentMode,
 		})
 	}
 	return references, nil
@@ -298,10 +321,36 @@ func (s *Service) DeleteSkill(userID string, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.repo.DeleteSkill(skill.ID); err != nil {
+	return s.deleteSkillFilesAtomically(skill.ID, func() error {
+		return s.repo.DeleteSkill(skill.ID)
+	})
+}
+
+// deleteSkillFilesAtomically moves the skill package directory aside before committing DB deletion,
+// restoring it if the DB transaction fails and logging without failing the request if post-commit unlink fails.
+func (s *Service) deleteSkillFilesAtomically(skillID string, deleteDB func() error) error {
+	pkgDir := filepath.Join(s.dataDir, "skill-packages", skillID)
+	stagedDir := ""
+	if _, statErr := os.Stat(pkgDir); statErr == nil {
+		candidate := pkgDir + ".deleting." + kernel.NewID()
+		if renameErr := os.Rename(pkgDir, candidate); renameErr == nil {
+			stagedDir = candidate
+		}
+	}
+	if err := deleteDB(); err != nil {
+		if stagedDir != "" {
+			_ = os.Rename(stagedDir, pkgDir)
+		}
 		return err
 	}
-	return os.RemoveAll(filepath.Join(s.dataDir, "skill-packages", skill.ID))
+	target := pkgDir
+	if stagedDir != "" {
+		target = stagedDir
+	}
+	if err := os.RemoveAll(target); err != nil {
+		slog.Warn("skills: failed to remove deleted skill package directory", "skillId", skillID, "path", target, "error", err)
+	}
+	return nil
 }
 
 func (s *Service) DeleteBuiltinSkill(actor *model.User, id string) error {
@@ -329,10 +378,9 @@ func (s *Service) DeleteBuiltinSkill(actor *model.User, id string) error {
 	if skill.SourceType != "builtin" && skill.Source != 3 {
 		return ErrNotBuiltinSkill
 	}
-	if err := s.repo.DeleteBuiltinSkill(id, actor.ID); err != nil {
-		return err
-	}
-	return os.RemoveAll(filepath.Join(s.dataDir, "skill-packages", id))
+	return s.deleteSkillFilesAtomically(id, func() error {
+		return s.repo.DeleteBuiltinSkill(id, actor.ID)
+	})
 }
 
 func (s *Service) SetSkillAdded(userID string, id string, added bool) (*SkillItem, error) {

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -753,35 +755,45 @@ func hasUserAssetPageFilters(c *gin.Context) bool {
 	return false
 }
 
+var canvasProjectGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+var (
+	canvasProjectJSONPrefix = []byte(`{"code":0,"data":{"project":`)
+	canvasProjectJSONSuffix = []byte(`},"msg":"ok"}`)
+)
+
 func okCanvasProject(c *gin.Context, project json.RawMessage) {
-	payload, err := json.Marshal(gin.H{
-		"code": service.CodeOK,
-		"data": gin.H{"project": project},
-		"msg":  "ok",
-	})
-	if err != nil {
-		failInternal(c, http.StatusInternalServerError, err)
-		return
+	trimmed := bytes.TrimSpace(project)
+	if len(trimmed) == 0 {
+		trimmed = []byte("null")
 	}
-	if len(payload) >= 1024 && acceptsGzip(c.GetHeader("Accept-Encoding")) {
-		var compressed bytes.Buffer
-		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
-		if err != nil {
-			failInternal(c, http.StatusInternalServerError, err)
-			return
-		}
-		_, writeErr := writer.Write(payload)
-		closeErr := writer.Close()
-		if writeErr != nil || closeErr != nil {
-			failInternal(c, http.StatusInternalServerError, errors.Join(writeErr, closeErr))
-			return
-		}
+	totalLen := len(canvasProjectJSONPrefix) + len(trimmed) + len(canvasProjectJSONSuffix)
+	if totalLen >= 1024 && acceptsGzip(c.GetHeader("Accept-Encoding")) {
 		c.Header("Content-Encoding", "gzip")
-		c.Header("Content-Length", strconv.Itoa(compressed.Len()))
-		c.Data(http.StatusOK, "application/json; charset=utf-8", compressed.Bytes())
+		c.Header("Vary", "Accept-Encoding")
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		c.Status(http.StatusOK)
+		writer := canvasProjectGzipPool.Get().(*gzip.Writer)
+		writer.Reset(c.Writer)
+		_, _ = writer.Write(canvasProjectJSONPrefix)
+		_, _ = writer.Write(trimmed)
+		_, _ = writer.Write(canvasProjectJSONSuffix)
+		_ = writer.Close()
+		writer.Reset(io.Discard)
+		canvasProjectGzipPool.Put(writer)
 		return
 	}
-	c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Header("Content-Length", strconv.Itoa(totalLen))
+	c.Status(http.StatusOK)
+	_, _ = c.Writer.Write(canvasProjectJSONPrefix)
+	_, _ = c.Writer.Write(trimmed)
+	_, _ = c.Writer.Write(canvasProjectJSONSuffix)
 }
 
 func acceptsGzip(header string) bool {

@@ -5,11 +5,32 @@ import (
 	"errors"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"regexp"
 	"strings"
 	"yingce/backend/internal/model"
 )
 
-var ErrOfficialResourceReferenced = errors.New("resource is referenced by official assets")
+var (
+	ErrOfficialResourceReferenced = errors.New("resource is referenced by official assets")
+	payloadResourceRefRe          = regexp.MustCompile(`resource:([A-Za-z0-9_-]{8,128})`)
+)
+
+func extractResourceIDsFromPayloadJSON(raw string) []string {
+	if !strings.Contains(raw, "resource:") {
+		return nil
+	}
+	matches := payloadResourceRefRe.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) > 1 && m[1] != "" {
+			ids = append(ids, m[1])
+		}
+	}
+	return ids
+}
 
 // OfficialRecommendationResourceIDs returns resources retained by pending or
 // published character snapshots. Malformed snapshots must fail closed.
@@ -52,13 +73,34 @@ func (r *Repository) OfficialRecommendationResourceIDs(resourceIDs ...string) (m
 	}
 	loadChunk := func(chunk []string) error {
 		var recommendations []model.OfficialAssetRecommendation
-		recQuery := r.db.Select("snapshot_json").Where("status IN ? AND snapshot_json <> ?", []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}, "")
+		pendingStatuses := []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}
+		recQuery := r.db.Select("snapshot_json").Where("status IN ? AND snapshot_json <> ?", pendingStatuses, "")
 		if len(chunk) > 0 {
 			cond, args := whereColumnsLikePatterns([]string{"snapshot_json"}, chunk)
 			recQuery = recQuery.Where(cond, args...)
 		}
 		if err := recQuery.Find(&recommendations).Error; err != nil {
 			return err
+		}
+		// 非角色卡（图片/视频/音频）待审推荐不保存 snapshot_json，通过其关联资产的 payload_json 保护底层资源不被提前删除。
+		if hasTableCached(r.db, &model.Asset{}) {
+			var pendingNonEntityAssets []model.Asset
+			assetQuery := r.db.Model(&model.Asset{}).
+				Select("assets.payload_json").
+				Joins("INNER JOIN official_asset_recommendations ON official_asset_recommendations.asset_id = assets.id AND official_asset_recommendations.submitter_id = assets.user_id").
+				Where("official_asset_recommendations.status IN ? AND official_asset_recommendations.snapshot_json = ?", pendingStatuses, "")
+			if len(chunk) > 0 {
+				cond, args := whereColumnsLikePatterns([]string{"assets.payload_json"}, chunk)
+				assetQuery = assetQuery.Where(cond, args...)
+			}
+			if err := assetQuery.Find(&pendingNonEntityAssets).Error; err != nil {
+				return err
+			}
+			for _, asset := range pendingNonEntityAssets {
+				for _, rid := range extractResourceIDsFromPayloadJSON(asset.PayloadJSON) {
+					result[rid] = struct{}{}
+				}
+			}
 		}
 		var official []model.OfficialAsset
 		officialQuery := r.db.Select("resource_id", "character_snapshot_json").Where("deleted_at IS NULL")

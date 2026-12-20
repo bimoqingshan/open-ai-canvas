@@ -116,24 +116,25 @@ export async function listWorkbenchTools(kind: WorkbenchKind, signal?: AbortSign
     const tools = await Promise.all(
         response.tools.map(async (tool) => ({
             ...tool,
-            iconUrl: tool.iconUrl || (tool.iconResourceId ? await resourceDisplayUrl(tool.iconResourceId) : undefined),
-            coverUrl: tool.coverUrl || (tool.coverResourceId ? await resourceDisplayUrl(tool.coverResourceId) : undefined),
+            iconUrl: tool.iconUrl || (tool.iconResourceId ? await resolveWorkbenchResourceURL(tool.iconResourceId, "thumbnail", signal) : undefined),
+            coverUrl: tool.coverUrl || (tool.coverResourceId ? await resolveWorkbenchResourceURL(tool.coverResourceId, "thumbnail", signal) : undefined),
             presets: Array.isArray(tool.presets) ? tool.presets.filter((preset) => preset.enabled !== false) : [],
         })),
     );
     return { tools };
 }
 
-async function resourceDisplayUrl(resourceId: string, variant: "thumbnail" | "original" = "thumbnail") {
-    const access = await getResourceAccess(resourceStorageKey(resourceId), "display", variant);
+async function resourceDisplayUrl(resourceId: string, variant: "thumbnail" | "original" = "thumbnail", signal?: AbortSignal) {
+    const access = await getResourceAccess(resourceStorageKey(resourceId), "display", variant, "", { signal });
     return resolveResourceAccessURL(access.url);
 }
 
-export async function resolveWorkbenchResourceURL(resourceId?: string, variant: "thumbnail" | "original" = "thumbnail") {
+export async function resolveWorkbenchResourceURL(resourceId?: string, variant: "thumbnail" | "original" = "thumbnail", signal?: AbortSignal) {
     if (!resourceId?.trim()) return undefined;
     try {
-        return await resourceDisplayUrl(resourceId.trim(), variant);
-    } catch {
+        return await resourceDisplayUrl(resourceId.trim(), variant, signal);
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
         return undefined;
     }
 }

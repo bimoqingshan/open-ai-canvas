@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -122,6 +123,19 @@ func extractPackage(contents []byte, output string) error {
 		}
 		if err := os.WriteFile(path, data, 0644); err != nil {
 			return err
+		}
+		if isCatalog && len(data) > 1024 {
+			var gzBuf bytes.Buffer
+			gzWriter, gzErr := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+			if gzErr == nil {
+				_, wErr := gzWriter.Write(data)
+				cErr := gzWriter.Close()
+				if wErr == nil && cErr == nil {
+					if err := os.WriteFile(path+".gz", gzBuf.Bytes(), 0644); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	for name, found := range catalogs {

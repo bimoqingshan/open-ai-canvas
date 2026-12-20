@@ -151,10 +151,13 @@ func TestDuplicateSystemChannelCopiesSecretsModelsAndPriceTiers(t *testing.T) {
 	if err := db.First(&stored, "id = ?", copied.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasPrefix(stored.HeadersJSON, encryptedSettingPrefix) {
+		t.Fatalf("expected copied channel headers to be encrypted at rest, got %q", stored.HeadersJSON)
+	}
 	if err := svc.decryptSystemChannelSecrets(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored.APIKey != "source-key" || stored.SecretKey != "source-secret" || stored.HeadersJSON != source.HeadersJSON {
+	if stored.APIKey != "source-key" || stored.SecretKey != "source-secret" || stored.HeadersJSON != `[{"name":"X-Tenant","value":"tenant-a"}]` {
 		t.Fatalf("copied channel connection = %#v", stored)
 	}
 

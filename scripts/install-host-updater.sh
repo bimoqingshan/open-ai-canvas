@@ -10,6 +10,20 @@ SOCKET_GID="${HOST_UPDATER_SOCKET_GID:-}"
 UPDATER_BIN="/usr/local/bin/open-ai-canvas-host-updater"
 UPDATER_ENV="/etc/open-ai-canvas-updater.env"
 UPDATER_SERVICE="/etc/systemd/system/open-ai-canvas-updater.service"
+UPDATER_DOCKER_CONFIG="${CANVAS_UPDATER_DOCKER_CONFIG:-/var/lib/open-ai-canvas-updater/docker}"
+TEMP_FILES=()
+
+cleanup() {
+    local file
+    for file in "${TEMP_FILES[@]}"; do
+        [[ -n "$file" && -e "$file" ]] && rm -f "$file" || true
+    done
+}
+trap cleanup EXIT
+
+register_temp() {
+    TEMP_FILES+=("$1")
+}
 
 fail() {
     printf 'Host Updater 安装失败：%s\n' "$1" >&2
@@ -55,6 +69,8 @@ install_binary() {
     asset="open-ai-canvas-host-updater-linux-${arch}"
     temporary="$(mktemp)"
     checksum_file="$(mktemp)"
+    register_temp "$temporary"
+    register_temp "$checksum_file"
     curl -fsSL "https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/${asset}" -o "$temporary"
     curl -fsSL "https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/SHA256SUMS" -o "$checksum_file"
     expected="$(TARGET_ASSET="$asset" awk 'BEGIN { asset=ENVIRON["TARGET_ASSET"] } { name=$2; sub(/^\*/, "", name); if (name == asset) { print $1; exit } }' "$checksum_file")"
@@ -68,6 +84,7 @@ upsert_env_file() {
     local target="$1" key="$2" value="$3" tmp dir
     dir="$(dirname "$target")"
     tmp="$(mktemp "${dir}/.$(basename "$target").XXXXXX")"
+    register_temp "$tmp"
     if [[ -f "$target" ]]; then
         SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
             BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; done=0 }
@@ -117,18 +134,32 @@ ensure_token() {
     upsert_env_file "$UPDATER_ENV" CANVAS_UPDATER_SOCKET "${SOCKET_DIR}/updater.sock"
     upsert_env_file "$UPDATER_ENV" HOST_UPDATER_SOCKET_MODE "$SOCKET_MODE"
     upsert_env_file "$UPDATER_ENV" HOST_UPDATER_SOCKET_GID "$SOCKET_GID"
+    upsert_env_file "$UPDATER_ENV" DOCKER_CONFIG "$UPDATER_DOCKER_CONFIG"
     chmod 0600 "$UPDATER_ENV"
+}
+
+sync_docker_credentials() {
+    install -d -m 0700 /var/lib/open-ai-canvas-updater "$UPDATER_DOCKER_CONFIG"
+    # ProtectHome=true hides /root inside the updater unit; sync root's GHCR Docker auth
+    # into the updater state directory so manifest inspect and compose pull remain authenticated.
+    if [[ -f /root/.docker/config.json ]]; then
+        if [[ ! -f "${UPDATER_DOCKER_CONFIG}/config.json" || /root/.docker/config.json -nt "${UPDATER_DOCKER_CONFIG}/config.json" ]]; then
+            install -m 0600 /root/.docker/config.json "${UPDATER_DOCKER_CONFIG}/config.json"
+        fi
+    fi
 }
 
 install_service() {
     local temporary_service runtime_dir=""
     install -d -m 0750 "$SOCKET_DIR"
     chown "0:${SOCKET_GID}" "$SOCKET_DIR"
-    install -d -m 0700 /var/lib/open-ai-canvas-updater "${INSTALL_DIR}/backups"
+    install -d -m 0700 /var/lib/open-ai-canvas-updater "$UPDATER_DOCKER_CONFIG" "${INSTALL_DIR}/backups"
+    sync_docker_credentials
     if [[ "$SOCKET_DIR" == /run/* ]]; then
         runtime_dir="${SOCKET_DIR#/run/}"
     fi
     temporary_service="$(mktemp)"
+    register_temp "$temporary_service"
     printf '%s\n' \
         '[Unit]' \
         'Description=Open AI Canvas Host Updater' \

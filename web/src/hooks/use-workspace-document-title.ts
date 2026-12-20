@@ -6,7 +6,6 @@ import { useLocation } from "react-router";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { workspacePageTitleKey } from "@/lib/workspace-page-title";
 import type { DramaSummary } from "@/services/api/drama";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useDocumentTitleStore } from "@/stores/use-document-title-store";
 
 /**
@@ -18,7 +17,7 @@ export function useWorkspaceDocumentTitle() {
     const { pathname, search } = useLocation();
     const [slug, id] = pathname.split("/").filter(Boolean);
     const canvasId = slug === "canvas" ? id || "" : "";
-    const canvasTitle = useCanvasStore((state) => (canvasId ? state.projects.find((project) => project.id === canvasId)?.title?.trim() || "" : ""));
+    const canvasTitle = useDocumentTitleStore((state) => (canvasId && state.activeCanvasId === canvasId ? state.activeCanvasTitle.trim() : ""));
     const dramaProjectId = slug === "projects" && id && id !== "new" ? id : "";
     const dramaName = useCachedDramaProjectName(dramaProjectId);
     const titleKey = workspacePageTitleKey(pathname);

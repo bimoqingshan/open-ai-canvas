@@ -96,6 +96,12 @@ func TestChannelWebsiteKeysUpdateAndIsolation(t *testing.T) {
 	if err := db.First(&stored, "id = ?", a.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(stored.HeadersJSON, "private-a") {
+		t.Fatal("channel headers stored in plaintext in database")
+	}
+	if err := svc.decryptSystemChannelSecrets(&stored); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(stored.HeadersJSON, "private-a") || !strings.Contains(stored.HeadersJSON, "2023-06-01") || stored.BaseURL != "http://127.0.0.1:18486/tenant" {
 		t.Fatal("website update dropped private headers or missed child")
 	}

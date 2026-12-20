@@ -2,6 +2,7 @@ import { App } from "antd";
 import { useState } from "react";
 
 import { useAuthEntry } from "@/hooks/use-auth-entry";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { logout } from "@/services/api/auth";
 import { setExplicitLogoutInProgress } from "@/services/api/request";
 
@@ -19,7 +20,16 @@ export function useWorkspaceLogout() {
         setLoggingOut(true);
         setExplicitLogoutInProgress(true);
         try {
+            const activeScope = getActiveUserScope();
             await logout();
+            if (activeScope && typeof window !== "undefined") {
+                try {
+                    // 显式退出时移除本地明文保存的第三方渠道密钥，避免共享设备残留。
+                    window.localStorage.removeItem(`ai-canvas-config:${activeScope}`);
+                } catch {
+                    // 存储被禁用时忽略。
+                }
+            }
             const { applyUserSession } = await import("@/lib/user-session");
             await applyUserSession({ user: null });
             message.success("已退出登录");

@@ -2630,8 +2630,8 @@
         transition: none !important;
     }
 
-    /* 平移时优先保证世界层合成，暂时关闭每个媒体卡片的滤镜和阴影绘制。 */
-    [data-canvas-viewport-interacting="true"] :where(.canvas-node-shell, .canvas-frame-shell, .canvas-folder-preview, .canvas-folder-front, .aceternity-comet-card) {
+    /* 平移时优先保证世界层合成，暂时关闭每个媒体卡片与文件夹封面的滤镜和阴影绘制。 */
+    [data-canvas-viewport-interacting="true"] :where(.canvas-node-shell, .canvas-frame-shell, .canvas-folder-preview, .canvas-folder-front, .canvas-folder-front-media > :is(img, video), .aceternity-comet-card) {
         box-shadow: none !important;
         filter: none !important;
         backdrop-filter: none !important;

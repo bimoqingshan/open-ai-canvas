@@ -92,7 +92,7 @@ func (s *Service) taskProjectStyleProfile(userID string, canvasOrProjectID strin
 	if id == "" {
 		return "", "", false, nil
 	}
-	if canvas, err := s.repo.CanvasProjectForUser(userID, id); err == nil {
+	if canvas, err := s.repo.CanvasProjectMetadataForUser(userID, id); err == nil {
 		if strings.TrimSpace(canvas.ProjectID) == "" {
 			return "", "", false, nil
 		}

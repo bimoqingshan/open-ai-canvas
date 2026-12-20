@@ -211,3 +211,57 @@ func TestCloneHomeCarouselConfigDeepCopiesDetailContent(t *testing.T) {
 		t.Fatal("cloneHomeCarouselConfig did not deep-copy Slide.DetailContent")
 	}
 }
+
+func TestHomeCarouselNormalizesLegacyJPGStaticPostersToWebP(t *testing.T) {
+	svc, admin := newHomeCarouselTestService(t)
+
+	// Default config uses .webp for canvas-basics cover.
+	def, err := svc.PublicHomeCarousel()
+	if err != nil {
+		t.Fatalf("PublicHomeCarousel default failed: %v", err)
+	}
+	for _, slide := range def.Slides {
+		if strings.HasSuffix(slide.PosterURL, ".jpg") {
+			t.Fatalf("default slide %s still points to legacy .jpg: %s", slide.ID, slide.PosterURL)
+		}
+	}
+
+	// Legacy .jpg paths persisted directly in DB are normalized when read.
+	legacySlide := validHomeCarouselSlide("legacy")
+	legacySlide.PosterURL = "/short-drama-styles/cyberpunk-neon.jpg"
+	tutorialSlide := validHomeCarouselSlide("canvas-basics")
+	tutorialSlide.PosterURL = "/tutorials/canvas-basics/cover.jpg"
+	externalSlide := validHomeCarouselSlide("ext")
+	externalSlide.PosterURL = "https://cdn.example.com/custom.jpg"
+	raw, err := json.Marshal(HomeCarouselConfig{
+		AutoplayEnabled: true,
+		IntervalMS:      6500,
+		Slides:          []HomeCarouselSlide{legacySlide, tutorialSlide, externalSlide},
+		RegionRefs:      HomeCarouselRegionRefs{Primary: []string{"legacy"}, Banner: []string{"canvas-basics"}, Support: []string{"ext"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.SaveHomeCarouselSetting(&model.HomeCarouselSetting{ID: "home", ConfigJSON: string(raw), UpdatedBy: admin.ID}); err != nil {
+		t.Fatal(err)
+	}
+	svc.invalidateHomeCarouselConfigCache()
+
+	loaded, err := svc.PublicHomeCarousel()
+	if err != nil {
+		t.Fatalf("PublicHomeCarousel legacy load failed: %v", err)
+	}
+	gotByID := map[string]string{}
+	for _, s := range loaded.Slides {
+		gotByID[s.ID] = s.PosterURL
+	}
+	if gotByID["legacy"] != "/short-drama-styles/cyberpunk-neon.webp" {
+		t.Fatalf("legacy posterUrl = %q, want .webp", gotByID["legacy"])
+	}
+	if gotByID["canvas-basics"] != "/tutorials/canvas-basics/cover.webp" {
+		t.Fatalf("canvas-basics posterUrl = %q, want .webp", gotByID["canvas-basics"])
+	}
+	if gotByID["ext"] != "https://cdn.example.com/custom.jpg" {
+		t.Fatalf("external posterUrl = %q, want unchanged", gotByID["ext"])
+	}
+}

@@ -1,8 +1,8 @@
 import { dirname, resolve } from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 import { startupChunks } from "./build/startup-chunks";
 import { antdDirectImports } from "./build/antd-direct-imports";
@@ -16,9 +16,34 @@ const appVersion = process.env.CANVAS_BUILD_VERSION?.trim() || readFileSync(reso
 const buildCommit = process.env.CANVAS_BUILD_COMMIT?.trim() || process.env.VITE_BUILD_COMMIT?.trim() || "unknown";
 const buildTime = process.env.CANVAS_BUILD_TIME?.trim() || process.env.VITE_BUILD_TIME?.trim() || "unknown";
 const apiProxyTarget = process.env.VITE_API_PROXY_TARGET?.trim() || "http://127.0.0.1:8080";
+const LEGACY_WEBP_FALLBACK_RE = /^\/(short-drama-styles|home-banner|tutorials\/canvas-basics(?:\/(?:chapters|posters))?)\/([a-zA-Z0-9_-]+)\.jpg(\?.*)?$/;
+
+// 与 nginx.conf 保持一致：开发/预览服务器中将旧数据库或缓存残留的 .jpg 静态图透明回落到 .webp。
+function legacyWebpFallback(rootDir: string): Plugin {
+    const publicDir = resolve(rootDir, "public");
+    const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
+        const match = typeof req.url === "string" ? LEGACY_WEBP_FALLBACK_RE.exec(req.url) : null;
+        if (match) {
+            const [, dir, name, query = ""] = match;
+            if (!existsSync(resolve(publicDir, dir, `${name}.jpg`)) && existsSync(resolve(publicDir, dir, `${name}.webp`))) {
+                req.url = `/${dir}/${name}.webp${query}`;
+            }
+        }
+        next();
+    };
+    return {
+        name: "legacy-webp-fallback",
+        configureServer(server) {
+            server.middlewares.use(rewrite);
+        },
+        configurePreviewServer(server) {
+            server.middlewares.use(rewrite);
+        },
+    };
+}
 
 export default defineConfig({
-    plugins: [react(), antdDirectImports(webDir), resilientPreload(), startupChunks(), inspirationContent(webDir), changelogContent(webDir), modelLogoLoaders(webDir)],
+    plugins: [react(), legacyWebpFallback(webDir), antdDirectImports(webDir), resilientPreload(), startupChunks(), inspirationContent(webDir), changelogContent(webDir), modelLogoLoaders(webDir)],
     worker: { format: "es" },
     define: {
         __APP_VERSION__: JSON.stringify(appVersion),

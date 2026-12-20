@@ -60,18 +60,21 @@ const (
 
 // Presence is ephemeral; cursor and drag messages never enter the database.
 type RealtimeHub struct {
-	mu           sync.RWMutex
-	closed       bool
-	ctx          context.Context
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
-	closeOnce    sync.Once
-	rooms        map[string]map[string]*RealtimeSession
-	roomSubs     map[string]*roomSubscription
-	perUserCount map[string]int
-	helloSlots   chan struct{}
-	redis        *redis.Client
-	id           string
+	mu              sync.RWMutex
+	subMu           sync.Mutex
+	closed          bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	closeOnce       sync.Once
+	rooms           map[string]map[string]*RealtimeSession
+	sharedSub       *roomSubscription
+	subscribedRooms map[string]bool
+	subWaiters      map[string][]chan struct{}
+	perUserCount    map[string]int
+	helloSlots      chan struct{}
+	redis           *redis.Client
+	id              string
 }
 
 type RealtimeSession struct {
@@ -90,14 +93,15 @@ type RealtimeSession struct {
 func NewRealtimeHub(client *redis.Client) *RealtimeHub {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &RealtimeHub{
-		ctx:          ctx,
-		cancel:       cancel,
-		rooms:        make(map[string]map[string]*RealtimeSession),
-		roomSubs:     make(map[string]*roomSubscription),
-		perUserCount: make(map[string]int),
-		helloSlots:   make(chan struct{}, maxHelloReplyWorkers),
-		redis:        client,
-		id:           kernel.NewID(),
+		ctx:             ctx,
+		cancel:          cancel,
+		rooms:           make(map[string]map[string]*RealtimeSession),
+		subscribedRooms: make(map[string]bool),
+		subWaiters:      make(map[string][]chan struct{}),
+		perUserCount:    make(map[string]int),
+		helloSlots:      make(chan struct{}, maxHelloReplyWorkers),
+		redis:           client,
+		id:              kernel.NewID(),
 	}
 }
 
@@ -136,18 +140,22 @@ func (h *RealtimeHub) Close() {
 				sessions = append(sessions, session)
 			}
 		}
-		subs := make([]*roomSubscription, 0, len(h.roomSubs))
-		for room, sub := range h.roomSubs {
-			subs = append(subs, sub)
-			delete(h.roomSubs, room)
+		shared := h.sharedSub
+		h.sharedSub = nil
+		clear(h.subscribedRooms)
+		for room, waiters := range h.subWaiters {
+			for _, ch := range waiters {
+				close(ch)
+			}
+			delete(h.subWaiters, room)
 		}
 		h.mu.Unlock()
 		for _, session := range sessions {
 			session.cancel()
 		}
-		for _, sub := range subs {
-			sub.cancel()
-			_ = sub.pubsub.Close()
+		if shared != nil {
+			shared.cancel()
+			_ = shared.pubsub.Close()
 		}
 		h.wg.Wait()
 	})
@@ -169,100 +177,58 @@ func (h *RealtimeHub) Open(ctx context.Context, userID, canvasID string) (*Realt
 			return nil, nil, err
 		}
 	}
-	var createdSub *roomSubscription
-	var discardSub *roomSubscription
+	if h.redis != nil {
+		if err := h.ensureRoomSubscribed(ctx, s.room); err != nil {
+			cancel()
+			s.releaseDeviceNumber()
+			return nil, nil, err
+		}
+	}
 	var peers []CanvasPresence
-	startRoomReceiver := false
-	for {
-		h.mu.Lock()
-		if h.closed {
-			h.mu.Unlock()
-			if createdSub != nil {
-				createdSub.cancel()
-				_ = createdSub.pubsub.Close()
-			}
-			cancel()
-			if h.redis != nil {
-				s.releaseDeviceNumber()
-			}
-			return nil, nil, errors.New("画布实时服务正在关闭")
-		}
-		if len(h.rooms[s.room]) >= 64 || (userID != "" && h.perUserCount[userID] >= maxRealtimeSessionsPerUser) {
-			h.mu.Unlock()
-			if createdSub != nil {
-				createdSub.cancel()
-				_ = createdSub.pubsub.Close()
-			}
-			cancel()
-			if h.redis != nil {
-				s.releaseDeviceNumber()
-			}
-			return nil, nil, errors.New("此画布打开的窗口过多")
-		}
-		if h.redis != nil && h.roomSubs[s.room] == nil && createdSub == nil {
-			h.mu.Unlock()
-			subCtx, subCancel := context.WithCancel(h.hubContext())
-			pubsub := h.redis.Subscribe(subCtx, s.room)
-			ready, stop := context.WithTimeout(ctx, 3*time.Second)
-			_, err := pubsub.Receive(ready)
-			stop()
-			if err != nil {
-				subCancel()
-				_ = pubsub.Close()
-				cancel()
-				s.releaseDeviceNumber()
-				return nil, nil, err
-			}
-			createdSub = &roomSubscription{ctx: subCtx, cancel: subCancel, pubsub: pubsub}
-			continue
-		}
-		if createdSub != nil {
-			if h.roomSubs[s.room] == nil {
-				h.roomSubs[s.room] = createdSub
-				startRoomReceiver = true
-			} else {
-				// 延迟到释放全局锁后再关闭冗余 Redis PubSub，避免网络 IO 阻塞全站房间操作。
-				discardSub = createdSub
-				createdSub = nil
-			}
-		}
-		if h.rooms[s.room] == nil {
-			h.rooms[s.room] = make(map[string]*RealtimeSession)
-		}
-		peers = make([]CanvasPresence, 0, len(h.rooms[s.room])+1)
-		used := make(map[int]bool)
-		for _, existing := range h.rooms[s.room] {
-			peer := existing.Snapshot()
-			peers = append(peers, peer)
-			used[peer.Number] = true
-		}
-		if h.redis == nil {
-			s.peer.Number = 1
-			for used[s.peer.Number] {
-				s.peer.Number++
-			}
-		}
-		h.rooms[s.room][s.peer.ID] = s
-		if userID != "" {
-			if h.perUserCount == nil {
-				h.perUserCount = make(map[string]int)
-			}
-			h.perUserCount[userID]++
-		}
-		peers = append(peers, s.Snapshot())
-		if startRoomReceiver {
-			h.wg.Add(1)
-		}
+	h.mu.Lock()
+	if h.closed {
 		h.mu.Unlock()
-		break
+		cancel()
+		if h.redis != nil {
+			s.releaseDeviceNumber()
+			h.unsubscribeRoomIfEmpty(s.room)
+		}
+		return nil, nil, errors.New("画布实时服务正在关闭")
 	}
-	if discardSub != nil {
-		discardSub.cancel()
-		_ = discardSub.pubsub.Close()
+	if len(h.rooms[s.room]) >= 64 || (userID != "" && h.perUserCount[userID] >= maxRealtimeSessionsPerUser) {
+		h.mu.Unlock()
+		cancel()
+		if h.redis != nil {
+			s.releaseDeviceNumber()
+			h.unsubscribeRoomIfEmpty(s.room)
+		}
+		return nil, nil, errors.New("此画布打开的窗口过多")
 	}
-	if startRoomReceiver {
-		go h.receiveRoom(s.room, createdSub)
+	if h.rooms[s.room] == nil {
+		h.rooms[s.room] = make(map[string]*RealtimeSession)
 	}
+	peers = make([]CanvasPresence, 0, len(h.rooms[s.room])+1)
+	used := make(map[int]bool)
+	for _, existing := range h.rooms[s.room] {
+		peer := existing.Snapshot()
+		peers = append(peers, peer)
+		used[peer.Number] = true
+	}
+	if h.redis == nil {
+		s.peer.Number = 1
+		for used[s.peer.Number] {
+			s.peer.Number++
+		}
+	}
+	h.rooms[s.room][s.peer.ID] = s
+	if userID != "" {
+		if h.perUserCount == nil {
+			h.perUserCount = make(map[string]int)
+		}
+		h.perUserCount[userID]++
+	}
+	peers = append(peers, s.Snapshot())
+	h.mu.Unlock()
 	peer := s.Snapshot()
 	h.publish(s.room, RealtimeEvent{Type: "peer", Peer: &peer})
 	// Other instances answer with their participants, including idle cursors.
@@ -327,9 +293,126 @@ func (h *RealtimeHub) publish(room string, event RealtimeEvent) {
 	}
 }
 
-// receiveRoom 为整个画布房间复用单条 Redis PubSub 订阅，避免每个 WS 连接独占一条 Redis 连接；
-// 收到远端 hello 时按房间统一广播本实例在线成员，消除 O(N^2) 广播放大。
-func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
+// ensureRoomSubscribed 将所有画布房间多路复用到单条共享 Redis PubSub 连接上，
+// 避免每个活跃房间独占一条 Redis TCP 连接与接收协程。
+func (h *RealtimeHub) ensureRoomSubscribed(ctx context.Context, room string) error {
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return errors.New("画布实时服务正在关闭")
+	}
+	if h.sharedSub != nil && h.subscribedRooms[room] {
+		h.mu.Unlock()
+		return nil
+	}
+	shared := h.sharedSub
+	h.mu.Unlock()
+
+	if shared == nil {
+		subCtx, subCancel := context.WithCancel(h.hubContext())
+		pubsub := h.redis.Subscribe(subCtx, room)
+		ready, stop := context.WithTimeout(ctx, 3*time.Second)
+		_, err := pubsub.Receive(ready)
+		stop()
+		if err != nil {
+			subCancel()
+			_ = pubsub.Close()
+			return err
+		}
+		created := &roomSubscription{ctx: subCtx, cancel: subCancel, pubsub: pubsub}
+		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			subCancel()
+			_ = pubsub.Close()
+			return errors.New("画布实时服务正在关闭")
+		}
+		h.sharedSub = created
+		h.subscribedRooms[room] = true
+		h.wg.Add(1)
+		h.mu.Unlock()
+		go h.receiveSharedPubSub(created)
+		return nil
+	}
+
+	waiter := make(chan struct{})
+	h.mu.Lock()
+	if h.closed || h.sharedSub != shared {
+		h.mu.Unlock()
+		return errors.New("画布实时订阅已重置，请重试")
+	}
+	if h.subscribedRooms[room] {
+		h.mu.Unlock()
+		return nil
+	}
+	h.subWaiters[room] = append(h.subWaiters[room], waiter)
+	h.mu.Unlock()
+
+	ready, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := shared.pubsub.Subscribe(ready, room); err != nil {
+		h.removeSubWaiter(room, waiter)
+		return err
+	}
+	select {
+	case <-waiter:
+		h.mu.RLock()
+		ok := !h.closed && h.sharedSub == shared && h.subscribedRooms[room]
+		h.mu.RUnlock()
+		if !ok {
+			return errors.New("画布实时订阅连接已断开")
+		}
+		return nil
+	case <-ready.Done():
+		h.removeSubWaiter(room, waiter)
+		return ready.Err()
+	}
+}
+
+func (h *RealtimeHub) removeSubWaiter(room string, target chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	waiters := h.subWaiters[room]
+	for i, ch := range waiters {
+		if ch == target {
+			waiters = append(waiters[:i], waiters[i+1:]...)
+			break
+		}
+	}
+	if len(waiters) == 0 {
+		delete(h.subWaiters, room)
+	} else {
+		h.subWaiters[room] = waiters
+	}
+}
+
+func (h *RealtimeHub) unsubscribeRoomIfEmpty(room string) {
+	if h.redis == nil {
+		return
+	}
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+
+	h.mu.Lock()
+	if len(h.rooms[room]) > 0 || h.sharedSub == nil || !h.subscribedRooms[room] {
+		h.mu.Unlock()
+		return
+	}
+	shared := h.sharedSub
+	delete(h.subscribedRooms, room)
+	h.mu.Unlock()
+
+	unsubCtx, cancel := context.WithTimeout(h.hubContext(), time.Second)
+	defer cancel()
+	_ = shared.pubsub.Unsubscribe(unsubCtx, room)
+}
+
+// receiveSharedPubSub 通过单条共享 Redis PubSub 连接接收所有房间消息，
+// 按 message.Channel 分发，并在收到远端 hello 时按房间统一广播本实例在线成员。
+func (h *RealtimeHub) receiveSharedPubSub(sub *roomSubscription) {
 	defer h.wg.Done()
 	defer func() {
 		sub.cancel()
@@ -340,58 +423,86 @@ func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
 		subCtx = h.hubContext()
 	}
 	for {
-		message, err := sub.pubsub.ReceiveMessage(subCtx)
+		raw, err := sub.pubsub.Receive(subCtx)
 		if err != nil {
+			var toCancel []*RealtimeSession
 			h.mu.Lock()
-			if h.roomSubs[room] == sub {
-				delete(h.roomSubs, room)
-				for _, session := range h.rooms[room] {
-					session.cancel()
+			if h.sharedSub == sub {
+				h.sharedSub = nil
+				clear(h.subscribedRooms)
+				for room, waiters := range h.subWaiters {
+					for _, ch := range waiters {
+						close(ch)
+					}
+					delete(h.subWaiters, room)
+				}
+				for _, members := range h.rooms {
+					for _, session := range members {
+						toCancel = append(toCancel, session)
+					}
 				}
 			}
 			h.mu.Unlock()
+			for _, session := range toCancel {
+				session.cancel()
+			}
 			return
 		}
-		var event realtimeEnvelope
-		if json.Unmarshal([]byte(message.Payload), &event) != nil || event.Source == h.id {
-			continue
-		}
-		if event.Type == "hello" {
-			h.mu.RLock()
-			snapshots := make([]CanvasPresence, 0, len(h.rooms[room]))
-			for _, session := range h.rooms[room] {
-				snapshots = append(snapshots, session.Snapshot())
-			}
-			h.mu.RUnlock()
-			if len(snapshots) > 0 {
-				reply := realtimeEnvelope{
-					RealtimeEvent: RealtimeEvent{Type: "peers_snapshot"},
-					Source:        h.id,
-					TargetPeerID:  event.PeerID,
-					Peers:         snapshots,
+		switch msg := raw.(type) {
+		case *redis.Subscription:
+			if msg.Kind == "subscribe" {
+				h.mu.Lock()
+				if h.sharedSub == sub {
+					h.subscribedRooms[msg.Channel] = true
+					for _, ch := range h.subWaiters[msg.Channel] {
+						close(ch)
+					}
+					delete(h.subWaiters, msg.Channel)
 				}
-				if h.helloSlots != nil {
-					select {
-					case h.helloSlots <- struct{}{}:
-						h.wg.Add(1)
-						go func(env realtimeEnvelope) {
-							defer func() {
-								<-h.helloSlots
-								h.wg.Done()
-							}()
-							h.publishEnvelopeRemoteOnly(subCtx, room, env)
-						}(reply)
-					default:
-						// Backpressure fallback: publish inline instead of spawning unbounded goroutines.
+				h.mu.Unlock()
+			}
+		case *redis.Message:
+			room := msg.Channel
+			var event realtimeEnvelope
+			if json.Unmarshal([]byte(msg.Payload), &event) != nil || event.Source == h.id {
+				continue
+			}
+			if event.Type == "hello" {
+				h.mu.RLock()
+				snapshots := make([]CanvasPresence, 0, len(h.rooms[room]))
+				for _, session := range h.rooms[room] {
+					snapshots = append(snapshots, session.Snapshot())
+				}
+				h.mu.RUnlock()
+				if len(snapshots) > 0 {
+					reply := realtimeEnvelope{
+						RealtimeEvent: RealtimeEvent{Type: "peers_snapshot"},
+						Source:        h.id,
+						TargetPeerID:  event.PeerID,
+						Peers:         snapshots,
+					}
+					if h.helloSlots != nil {
+						select {
+						case h.helloSlots <- struct{}{}:
+							h.wg.Add(1)
+							go func(targetRoom string, env realtimeEnvelope) {
+								defer func() {
+									<-h.helloSlots
+									h.wg.Done()
+								}()
+								h.publishEnvelopeRemoteOnly(subCtx, targetRoom, env)
+							}(room, reply)
+						default:
+							h.publishEnvelopeRemoteOnly(subCtx, room, reply)
+						}
+					} else {
 						h.publishEnvelopeRemoteOnly(subCtx, room, reply)
 					}
-				} else {
-					h.publishEnvelopeRemoteOnly(subCtx, room, reply)
 				}
+				continue
 			}
-			continue
+			h.deliverEnvelope(room, event)
 		}
-		h.deliverEnvelope(room, event)
 	}
 }
 
@@ -467,7 +578,7 @@ func (s *RealtimeSession) Close() {
 		if s.hub.redis != nil {
 			s.releaseDeviceNumber()
 		}
-		var subToClose *roomSubscription
+		roomEmpty := false
 		s.hub.mu.Lock()
 		if _, existed := s.hub.rooms[s.room][s.peer.ID]; existed {
 			delete(s.hub.rooms[s.room], s.peer.ID)
@@ -481,13 +592,11 @@ func (s *RealtimeSession) Close() {
 		}
 		if len(s.hub.rooms[s.room]) == 0 {
 			delete(s.hub.rooms, s.room)
-			subToClose = s.hub.roomSubs[s.room]
-			delete(s.hub.roomSubs, s.room)
+			roomEmpty = true
 		}
 		s.hub.mu.Unlock()
-		if subToClose != nil {
-			subToClose.cancel()
-			_ = subToClose.pubsub.Close()
+		if roomEmpty {
+			s.hub.unsubscribeRoomIfEmpty(s.room)
 		}
 		s.hub.publish(s.room, RealtimeEvent{Type: "leave", PeerID: s.peer.ID})
 	})

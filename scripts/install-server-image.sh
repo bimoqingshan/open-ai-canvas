@@ -104,6 +104,10 @@ login_ghcr() {
         step "登录 GitHub Container Registry"
         # token 只通过 stdin 交给 Docker，避免出现在命令参数和进程列表中。
         printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
+        # 同步写入独立目录供启用 ProtectHome=true 的 Host Updater 读取。
+        local updater_docker_dir="${CANVAS_UPDATER_DOCKER_CONFIG:-/var/lib/open-ai-canvas-updater/docker}"
+        install -d -m 0700 /var/lib/open-ai-canvas-updater "$updater_docker_dir"
+        printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG="$updater_docker_dir" docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
     fi
 }
 

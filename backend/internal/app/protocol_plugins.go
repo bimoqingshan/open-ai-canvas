@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -955,7 +956,10 @@ func (c *pluginRuntime) installLocked(data []byte, fileName string, checks ...fu
 		return pluginInstallResult{}, err
 	}
 	if len(newRecord.History) == 0 && exists && existing.PackagePath != "" && existing.PackagePath != filepath.Base(packagePath) {
-		_ = os.Remove(filepath.Join(c.packageDir, filepath.Base(existing.PackagePath)))
+		oldPkg := filepath.Join(c.packageDir, filepath.Base(existing.PackagePath))
+		if err := os.Remove(oldPkg); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("protocol plugin: failed to remove replaced package", "path", oldPkg, "error", err)
+		}
 	}
 	for _, item := range c.list() {
 		if item.Manifest.ID == manifest.Metadata.ID {
@@ -1097,7 +1101,10 @@ func (c *pluginRuntime) uninstall(id string) error {
 		return err
 	}
 	if !retained && record.PackagePath != "" {
-		_ = os.Remove(filepath.Join(c.packageDir, filepath.Base(record.PackagePath)))
+		pkgPath := filepath.Join(c.packageDir, filepath.Base(record.PackagePath))
+		if err := os.Remove(pkgPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("protocol plugin: failed to remove uninstalled package", "path", pkgPath, "error", err)
+		}
 	}
 	return nil
 }

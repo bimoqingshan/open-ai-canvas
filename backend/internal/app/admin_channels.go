@@ -110,6 +110,9 @@ func (s *Service) CreateSystemChannel(actor *model.User, req ChannelRequest) (*P
 		if siteErr != nil {
 			return nil, siteErr
 		}
+		if err := s.decryptChannelWebsiteSecrets(website); err != nil {
+			return nil, err
+		}
 		req.BaseURL, req.APIFormat, req.ProxyURL = website.BaseURL, &website.APIFormat, &website.ProxyURL
 		public, parseErr := ParseOutboundHeadersJSON(website.HeadersJSON)
 		if parseErr != nil {
@@ -126,12 +129,16 @@ func (s *Service) CreateSystemChannel(actor *model.User, req ChannelRequest) (*P
 		return nil, err
 	}
 	channel.WebsiteID = req.WebsiteID
+	plain := channel
 	if err := s.encryptSystemChannelSecrets(&channel); err != nil {
 		return nil, err
 	}
 	if err := s.saveChannelWithMediaTransport(&channel, actor.ID, req.MediaTransport, true); err != nil {
 		return nil, err
 	}
+	plain.WebsiteID = channel.WebsiteID
+	plain.CreatedAt = channel.CreatedAt
+	plain.UpdatedAt = channel.UpdatedAt
 	if err := s.syncInitialChannelModels(&channel, req.Models); err != nil {
 		return nil, err
 	}
@@ -140,7 +147,7 @@ func (s *Service) CreateSystemChannel(actor *model.User, req ChannelRequest) (*P
 	if err != nil {
 		return nil, err
 	}
-	public := publicChannel(channel, true, items)
+	public := publicChannel(plain, true, items)
 	if err := s.decorateChannelMediaTransport(&public); err != nil {
 		return nil, err
 	}
@@ -176,6 +183,7 @@ func (s *Service) DuplicateSystemChannel(actor *model.User, id string) (*PublicM
 	channel.CreatedAt = time.Time{}
 	channel.UpdatedAt = time.Time{}
 	channel.DeletedAt = gorm.DeletedAt{}
+	plain := channel
 	if err := s.encryptSystemChannelSecrets(&channel); err != nil {
 		return nil, err
 	}
@@ -227,7 +235,9 @@ func (s *Service) DuplicateSystemChannel(actor *model.User, id string) (*PublicM
 	if err != nil {
 		return nil, err
 	}
-	public := publicChannel(channel, true, items)
+	plain.CreatedAt = channel.CreatedAt
+	plain.UpdatedAt = channel.UpdatedAt
+	public := publicChannel(plain, true, items)
 	if err := s.decorateChannelMediaTransport(&public); err != nil {
 		return nil, err
 	}
@@ -285,6 +295,7 @@ func (s *Service) UpdateSystemChannel(actor *model.User, id string, req ChannelR
 	if req.SecretKey == "" {
 		next.SecretKey = channel.SecretKey
 	}
+	plain := next
 	if err := s.encryptSystemChannelSecrets(&next); err != nil {
 		return nil, err
 	}
@@ -294,6 +305,8 @@ func (s *Service) UpdateSystemChannel(actor *model.User, id string, req ChannelR
 		}
 		return nil, err
 	}
+	plain.WebsiteID = next.WebsiteID
+	plain.UpdatedAt = next.UpdatedAt
 	if updateModels {
 		if err := s.syncInitialChannelModels(&next, req.Models); err != nil {
 			return nil, err
@@ -304,7 +317,7 @@ func (s *Service) UpdateSystemChannel(actor *model.User, id string, req ChannelR
 	if err != nil {
 		return nil, err
 	}
-	public := publicChannel(next, true, items)
+	public := publicChannel(plain, true, items)
 	if err := s.decorateChannelMediaTransport(&public); err != nil {
 		return nil, err
 	}
@@ -320,8 +333,21 @@ func (s *Service) encryptSystemChannelSecrets(channel *model.ModelChannel) error
 	if err != nil {
 		return err
 	}
+	proxyURL, err := s.encryptSettingSecret(channel.ProxyURL)
+	if err != nil {
+		return err
+	}
+	headersJSON := channel.HeadersJSON
+	if strings.TrimSpace(headersJSON) != "" && headersJSON != "[]" {
+		headersJSON, err = s.encryptSettingSecret(headersJSON)
+		if err != nil {
+			return err
+		}
+	}
 	channel.APIKey = apiKey
 	channel.SecretKey = secretKey
+	channel.ProxyURL = proxyURL
+	channel.HeadersJSON = headersJSON
 	return nil
 }
 
@@ -334,8 +360,42 @@ func (s *Service) decryptSystemChannelSecrets(channel *model.ModelChannel) error
 	if err != nil {
 		return err
 	}
+	proxyURL, err := s.decryptSettingSecret(channel.ProxyURL)
+	if err != nil {
+		return err
+	}
+	headersJSON, err := s.decryptSettingSecret(channel.HeadersJSON)
+	if err != nil {
+		return err
+	}
 	channel.APIKey = apiKey
 	channel.SecretKey = secretKey
+	channel.ProxyURL = proxyURL
+	channel.HeadersJSON = headersJSON
+	return nil
+}
+
+func (s *Service) encryptChannelWebsiteSecrets(site *model.ChannelWebsite) error {
+	if site == nil || strings.TrimSpace(site.ProxyURL) == "" {
+		return nil
+	}
+	encrypted, err := s.encryptSettingSecret(site.ProxyURL)
+	if err != nil {
+		return err
+	}
+	site.ProxyURL = encrypted
+	return nil
+}
+
+func (s *Service) decryptChannelWebsiteSecrets(site *model.ChannelWebsite) error {
+	if site == nil || strings.TrimSpace(site.ProxyURL) == "" {
+		return nil
+	}
+	plain, err := s.decryptSettingSecret(site.ProxyURL)
+	if err != nil {
+		return err
+	}
+	site.ProxyURL = plain
 	return nil
 }
 

@@ -4,8 +4,6 @@ package skills
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -214,15 +212,13 @@ func (s *Service) AdminDeleteSkill(actor *model.User, id string) (*model.Skill, 
 	if err != nil {
 		return nil, err
 	}
-	if isBuiltinSkill(skill) {
-		err = s.repo.DeleteBuiltinSkill(skill.ID, actor.ID)
-	} else {
-		err = s.repo.DeleteSkill(skill.ID)
-	}
+	err = s.deleteSkillFilesAtomically(skill.ID, func() error {
+		if isBuiltinSkill(skill) {
+			return s.repo.DeleteBuiltinSkill(skill.ID, actor.ID)
+		}
+		return s.repo.DeleteSkill(skill.ID)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := os.RemoveAll(filepath.Join(s.dataDir, "skill-packages", skill.ID)); err != nil {
 		return nil, err
 	}
 	return skill, nil

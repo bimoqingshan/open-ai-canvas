@@ -113,7 +113,7 @@ func (s *Service) UpdateOSSSetting(actor *model.User, req OSSSettingRequest) (*P
 	if err != nil {
 		return nil, err
 	}
-	next, err := ossSettingFromRequest(req, currentValue)
+	next, err := ossSettingFromRequestWithScope("user", req, currentValue)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (s *Service) UpdateUserOSSSetting(actor *model.User, req OSSSettingRequest)
 	if err != nil {
 		return nil, err
 	}
-	next, err := ossSettingFromRequest(req, currentValue)
+	next, err := ossSettingFromRequestWithScope("user", req, currentValue)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +313,8 @@ func (s *Service) userOSSSettingValue(setting *model.UserOSSSetting) (ossSetting
 		return ossSettingValue{}, err
 	}
 	value.Enabled = setting.Enabled
+	value.UserScoped = true
+	value.Delivery.AllowPrivateProxy = false
 	return normalizeOSSSetting(value), nil
 }
 
@@ -518,6 +520,12 @@ func (s *Service) protectTaskSecrets(value interface{}) error {
 				}
 				continue
 			}
+			if key == "headers" {
+				if err := s.protectTaskHeaders(child); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := s.protectTaskSecrets(child); err != nil {
 				return err
 			}
@@ -526,6 +534,45 @@ func (s *Service) protectTaskSecrets(value interface{}) error {
 		for _, child := range item {
 			if err := s.protectTaskSecrets(child); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) protectTaskHeaders(value interface{}) error {
+	switch headers := value.(type) {
+	case map[string]interface{}:
+		for name, raw := range headers {
+			if !isSensitiveTaskHeader(name) {
+				continue
+			}
+			secret, _ := raw.(string)
+			if secret != "" && !strings.HasPrefix(secret, encryptedSettingPrefix) {
+				encrypted, err := s.encryptSettingSecret(secret)
+				if err != nil {
+					return err
+				}
+				headers[name] = encrypted
+			}
+		}
+	case []interface{}:
+		for _, entry := range headers {
+			row, ok := entry.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			name, _ := row["name"].(string)
+			if !isSensitiveTaskHeader(name) {
+				continue
+			}
+			secret, _ := row["value"].(string)
+			if secret != "" && !strings.HasPrefix(secret, encryptedSettingPrefix) {
+				encrypted, err := s.encryptSettingSecret(secret)
+				if err != nil {
+					return err
+				}
+				row["value"] = encrypted
 			}
 		}
 	}
@@ -562,6 +609,12 @@ func (s *Service) decryptTaskSecrets(value interface{}) error {
 				}
 				continue
 			}
+			if key == "headers" {
+				if err := s.decryptTaskHeaders(child); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := s.decryptTaskSecrets(child); err != nil {
 				return err
 			}
@@ -576,16 +629,90 @@ func (s *Service) decryptTaskSecrets(value interface{}) error {
 	return nil
 }
 
+func (s *Service) decryptTaskHeaders(value interface{}) error {
+	switch headers := value.(type) {
+	case map[string]interface{}:
+		for name, raw := range headers {
+			secret, _ := raw.(string)
+			if strings.HasPrefix(secret, encryptedSettingPrefix) {
+				plain, err := s.decryptSettingSecret(secret)
+				if err != nil {
+					return err
+				}
+				headers[name] = plain
+			}
+		}
+	case []interface{}:
+		for _, entry := range headers {
+			row, ok := entry.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			secret, _ := row["value"].(string)
+			if strings.HasPrefix(secret, encryptedSettingPrefix) {
+				plain, err := s.decryptSettingSecret(secret)
+				if err != nil {
+					return err
+				}
+				row["value"] = plain
+			}
+		}
+	}
+	return nil
+}
+
 func isTaskSecretField(key string) bool {
 	switch key {
-	case "apiKey", "secretKey", "runningHubWalletApiKey", "runningHubUploadApiKey":
+	case "apiKey", "secretKey", "proxyUrl", "runningHubWalletApiKey", "runningHubUploadApiKey":
 		return true
 	default:
 		return false
 	}
 }
 
+func isSensitiveTaskHeader(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	for _, token := range []string{"authorization", "cookie", "key", "secret", "token", "signature", "credential", "passwd", "password"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateOSSBucketName(bucket string) error {
+	if bucket == "" || len(bucket) > 63 || strings.Contains(bucket, "..") {
+		return BadAuthRequest("对象存储 Bucket 名称格式无效")
+	}
+	for i := 0; i < len(bucket); i++ {
+		c := bucket[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 || i == len(bucket)-1 {
+			if !isAlnum {
+				return BadAuthRequest("对象存储 Bucket 名称必须以字母或数字开头和结尾")
+			}
+			continue
+		}
+		if !isAlnum && c != '-' && c != '.' && c != '_' {
+			return BadAuthRequest("对象存储 Bucket 名称仅允许包含字母、数字、连字符、下划线和点号")
+		}
+	}
+	return nil
+}
+
 func ossSettingFromRequest(req OSSSettingRequest, current ossSettingValue) (ossSettingValue, error) {
+	return ossSettingFromRequestWithScope("platform", req, current)
+}
+
+func ossSettingFromRequestWithScope(scope string, req OSSSettingRequest, current ossSettingValue) (ossSettingValue, error) {
+	userScoped := scope == "user"
+	allowPrivateProxy := req.AllowPrivateProxy
+	if userScoped {
+		allowPrivateProxy = false
+	}
 	next := normalizeOSSSetting(ossSettingValue{
 		Enabled:         req.Enabled,
 		Provider:        strings.TrimSpace(req.Provider),
@@ -601,7 +728,8 @@ func ossSettingFromRequest(req OSSSettingRequest, current ossSettingValue) (ossS
 		PathStyle:       req.PathStyle,
 		SessionToken:    strings.TrimSpace(req.SessionToken),
 		AllowUserS3:     req.AllowUserS3,
-		Delivery:        storage.DeliverySettings{CDNAuthMode: strings.ToLower(strings.TrimSpace(req.CDNAuthMode)), RequireCDN: req.RequireCDN, AllowPrivateProxy: req.AllowPrivateProxy},
+		UserScoped:      userScoped,
+		Delivery:        storage.DeliverySettings{CDNAuthMode: strings.ToLower(strings.TrimSpace(req.CDNAuthMode)), RequireCDN: req.RequireCDN, AllowPrivateProxy: allowPrivateProxy},
 	})
 	if next.Delivery.CDNAuthMode != "" && next.Delivery.CDNAuthMode != "public" && next.Delivery.CDNAuthMode != "qiniu" {
 		return next, BadAuthRequest("CDN 鉴权方式无效，仅支持 public 或 qiniu")
@@ -633,6 +761,9 @@ func ossSettingFromRequest(req OSSSettingRequest, current ossSettingValue) (ossS
 		if next.Bucket == "" {
 			return next, BadAuthRequest("请填写对象存储 Bucket")
 		}
+		if err := validateOSSBucketName(next.Bucket); err != nil {
+			return next, err
+		}
 		if next.Endpoint == "" {
 			if next.Provider == tencentCOSProvider {
 				return next, BadAuthRequest("请填写腾讯云 COS Region 或 Endpoint")
@@ -657,7 +788,17 @@ func ossSettingFromRequest(req OSSSettingRequest, current ossSettingValue) (ossS
 			}
 		}
 		var endpointErr error
-		if next.Provider == s3Provider || next.Provider == volcengineTOSProvider {
+		if userScoped {
+			// 用户个人对象存储严格按用户级 SSRF 边界校验：忽略全局私网放行开关，
+			// 仅放行 CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS 精确列出的主机，且非放行主机强制 HTTPS。
+			parsed, err := ValidateCustomRelayURL(next.Endpoint)
+			if err != nil {
+				endpointErr = err
+			} else if (next.Provider == s3Provider || next.Provider == volcengineTOSProvider) &&
+				(parsed.RawQuery != "" || strings.Trim(parsed.Path, "/") != "") {
+				endpointErr = BadAuthRequest("对象存储 Endpoint 必须是服务根 URL，不能包含认证信息、路径、查询参数或片段")
+			}
+		} else if next.Provider == s3Provider || next.Provider == volcengineTOSProvider {
 			_, endpointErr = validateStorageEndpoint(next.Endpoint)
 		} else {
 			_, endpointErr = ValidateOutboundURL(next.Endpoint)
@@ -669,7 +810,11 @@ func ossSettingFromRequest(req OSSSettingRequest, current ossSettingValue) (ossS
 			if _, err := ossCDNBaseURL(next.CDNBaseURL); err != nil {
 				return next, BadAuthRequest(err.Error())
 			}
-			if _, err := ValidateOutboundURL(next.CDNBaseURL); err != nil {
+			if userScoped {
+				if _, err := ValidateCustomRelayURL(next.CDNBaseURL); err != nil {
+					return next, err
+				}
+			} else if _, err := ValidateOutboundURL(next.CDNBaseURL); err != nil {
 				return next, err
 			}
 		}

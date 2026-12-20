@@ -204,8 +204,9 @@ func (s *Service) RegisterTaskOutput(userID string, projectID string, stepID str
 		return model.WorkflowStepInstance{}, err
 	}
 	canvasID := strings.TrimSpace(req.CanvasID)
+	validatedCanvasID := ""
 	if task.ProjectID != projectID {
-		canvas, canvasErr := s.repo.CanvasProjectForUser(userID, task.ProjectID)
+		canvas, canvasErr := s.repo.CanvasProjectMetadataForUser(userID, task.ProjectID)
 		if canvasErr != nil || canvas.ProjectID != projectID {
 			return model.WorkflowStepInstance{}, BadAuthRequest("任务不属于当前项目")
 		}
@@ -213,9 +214,10 @@ func (s *Service) RegisterTaskOutput(userID string, projectID string, stepID str
 			return model.WorkflowStepInstance{}, BadAuthRequest("任务画布与产物画布不一致")
 		}
 		canvasID = canvas.ID
+		validatedCanvasID = canvas.ID
 	}
-	if canvasID != "" {
-		canvas, canvasErr := s.repo.CanvasProjectForUser(userID, canvasID)
+	if canvasID != "" && canvasID != validatedCanvasID {
+		canvas, canvasErr := s.repo.CanvasProjectMetadataForUser(userID, canvasID)
 		if canvasErr != nil || canvas.ProjectID != projectID {
 			return model.WorkflowStepInstance{}, BadAuthRequest("画布不属于当前项目")
 		}

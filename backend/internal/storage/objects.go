@@ -52,6 +52,20 @@ func errorBodyLimit(setting Settings) int64 {
 	setting = NormalizeSettings(setting)
 	return setting.Runtime.ErrorBodyLimit
 }
+func storageHTTPClient(setting Settings, timeout time.Duration) *http.Client {
+	if setting.UserScoped {
+		return outbound.UserMediaHTTPClient(timeout)
+	}
+	return outbound.OutboundHTTPClient(timeout)
+}
+
+func storageStreamingHTTPClient(setting Settings) *http.Client {
+	if setting.UserScoped {
+		return outbound.UserMediaStreamingHTTPClient()
+	}
+	return outbound.OutboundStreamingHTTPClient()
+}
+
 func PutOSSObject(setting Settings, objectKey string, mimeType string, size int64, body io.Reader) (string, error) {
 	return PutOSSObjectContext(context.Background(), setting, objectKey, mimeType, size, body)
 }
@@ -88,7 +102,7 @@ func putAliyunOSSObject(ctx context.Context, setting Settings, objectKey string,
 	if size > 0 {
 		req.ContentLength = size
 	}
-	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req)
+	resp, err := storageHTTPClient(setting, transferTimeout(setting)).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -171,7 +185,7 @@ func getCDNObjectRange(ctx context.Context, setting Settings, objectKey string, 
 		req.Header.Set("Range", rangeHeader)
 	}
 	outbound.ApplyDefaultOutboundHeaders(req)
-	resp, err := outbound.OutboundStreamingHTTPClient().Do(req)
+	resp, err := storageStreamingHTTPClient(setting).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("CDN 读取失败：%w", err)
 	}
@@ -196,7 +210,7 @@ func getAliyunOSSObjectRange(ctx context.Context, setting Settings, objectKey st
 	if rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
 	}
-	resp, err := outbound.OutboundStreamingHTTPClient().Do(req.WithContext(ctx))
+	resp, err := storageStreamingHTTPClient(setting).Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -424,8 +438,8 @@ func putQiniuObject(ctx context.Context, setting Settings, objectKey string, mim
 	config := qiniuStorage.NewConfig()
 	config.Region = QiniuRegion(setting.Region)
 	config.UpHost = strings.TrimRight(setting.Endpoint, "/")
-	// 使用受 SSRF 拨号校验与超时约束的 OutboundHTTPClient，避免绕过出站防护。
-	uploader := qiniuStorage.NewFormUploaderEx(config, &qiniuClient.Client{Client: outbound.OutboundHTTPClient(timeout)})
+	// 使用受 SSRF 拨号校验与超时约束的出站客户端；用户个人存储强制禁用环境变量代理。
+	uploader := qiniuStorage.NewFormUploaderEx(config, &qiniuClient.Client{Client: storageHTTPClient(setting, timeout)})
 	policy := qiniuStorage.PutPolicy{Scope: setting.Bucket + ":" + strings.TrimLeft(objectKey, "/"), Expires: 3600}
 	token := policy.UploadToken(qiniuAuth.New(setting.AccessKeyID, setting.AccessKeySecret))
 	ret := qiniuStorage.PutRet{}
@@ -481,7 +495,7 @@ func getQiniuObjectRange(ctx context.Context, setting Settings, objectKey string
 		req.Header.Set("Range", rangeHeader)
 	}
 	outbound.ApplyDefaultOutboundHeaders(req)
-	resp, err := outbound.OutboundStreamingHTTPClient().Do(req)
+	resp, err := storageStreamingHTTPClient(setting).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("七牛云 Kodo 读取失败：%w", err)
 	}
@@ -656,6 +670,7 @@ type cosClientCacheKey struct {
 	accessKeyID     string
 	accessKeySecret string
 	timeout         time.Duration
+	userScoped      bool
 }
 
 const cosClientCacheMaxEntries = 64
@@ -676,6 +691,7 @@ func NewCOSClient(setting Settings, timeout time.Duration) (*cos.Client, error) 
 		accessKeyID:     setting.AccessKeyID,
 		accessKeySecret: setting.AccessKeySecret,
 		timeout:         timeout,
+		userScoped:      setting.UserScoped,
 	}
 	cosClientCacheMu.RLock()
 	cached := cosClientCache[cacheKey]
@@ -685,9 +701,9 @@ func NewCOSClient(setting Settings, timeout time.Duration) (*cos.Client, error) 
 	}
 	var httpClient *http.Client
 	if timeout <= 0 {
-		httpClient = outbound.OutboundStreamingHTTPClient()
+		httpClient = storageStreamingHTTPClient(setting)
 	} else {
-		httpClient = outbound.OutboundHTTPClient(timeout)
+		httpClient = storageHTTPClient(setting, timeout)
 	}
 	httpClient.Transport = &cos.AuthorizationTransport{SecretID: setting.AccessKeyID, SecretKey: setting.AccessKeySecret, Transport: httpClient.Transport}
 	client := cos.NewClient(&cos.BaseURL{BucketURL: bucketURL}, httpClient)
@@ -870,7 +886,7 @@ func DeleteAliyunOSSObjectContext(ctx context.Context, setting Settings, objectK
 	if err != nil {
 		return err
 	}
-	resp, err := outbound.OutboundHTTPClient(transferTimeout(setting)).Do(req)
+	resp, err := storageHTTPClient(setting, transferTimeout(setting)).Do(req)
 	if err != nil {
 		return fmt.Errorf("删除阿里云 OSS 对象失败：%w", err)
 	}
@@ -925,7 +941,7 @@ func DeleteQiniuObjectContext(ctx context.Context, setting Settings, objectKey s
 	}
 	mac := qiniuAuth.New(setting.AccessKeyID, setting.AccessKeySecret)
 	qiniuCfg := &qiniuStorage.Config{Region: QiniuRegion(setting.Region), UseHTTPS: true}
-	httpClient := outbound.OutboundHTTPClient(transferTimeout(setting))
+	httpClient := storageHTTPClient(setting, transferTimeout(setting))
 	clientCopy := *httpClient
 	clientCopy.Transport = contextRoundTripper{base: httpClient.Transport, ctx: ctx}
 	manager := qiniuStorage.NewBucketManagerEx(mac, qiniuCfg, &qiniuClient.Client{Client: &clientCopy})

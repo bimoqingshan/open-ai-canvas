@@ -60,7 +60,7 @@ func (s *Service) TestUserOSSSetting(actor *model.User, req OSSSettingRequest) (
 
 func (s *Service) testOSSSetting(scope string, ownerID string, actorID string, req OSSSettingRequest, current ossSettingValue) (*OSSConnectionTestResult, error) {
 	req.Enabled = true
-	value, err := ossSettingFromRequest(req, current)
+	value, err := ossSettingFromRequestWithScope(scope, req, current)
 	if err != nil {
 		return nil, err
 	}

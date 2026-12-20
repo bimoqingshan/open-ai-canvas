@@ -1,4 +1,4 @@
-import { canonicalize } from "json-canonicalize";
+import { sameJsonValue } from "@/lib/canvas/canvas-content";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 const pollingFields: (keyof CanvasNodeMetadata)[] = [
@@ -20,7 +20,6 @@ const pollingFields: (keyof CanvasNodeMetadata)[] = [
     "failedPromptFingerprint",
 ];
 const projections = new WeakMap<CanvasNodeData, CanvasNodeData>();
-const serialized = new WeakMap<CanvasNodeData, string>();
 
 function persistentNode(node: CanvasNodeData) {
     const cached = projections.get(node);
@@ -36,15 +35,6 @@ function persistentNode(node: CanvasNodeData) {
     return next;
 }
 
-function serialize(node: CanvasNodeData) {
-    let value = serialized.get(node);
-    if (value === undefined) {
-        value = canonicalize(node);
-        serialized.set(node, value);
-    }
-    return value;
-}
-
 /** Keep task identity and edits durable; recover live progress from the task API. */
 export function canvasPersistentNodes(nodes: CanvasNodeData[], previous: CanvasNodeData[] = []): CanvasNodeData[] {
     if (nodes === previous) return nodes;
@@ -52,7 +42,7 @@ export function canvasPersistentNodes(nodes: CanvasNodeData[], previous: CanvasN
     const next = nodes.map((node) => {
         const projected = persistentNode(node);
         const old = previousById.get(node.id);
-        return old && (old === projected || serialize(old) === serialize(projected)) ? old : projected;
+        return old && (old === projected || sameJsonValue(old, projected)) ? old : projected;
     });
     return previous.length === next.length && next.every((node, index) => node === previous[index]) ? previous : next;
 }

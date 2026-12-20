@@ -289,6 +289,18 @@ func (s *Service) HandleFeishuCallback(body []byte, headers http.Header) (challe
 	if err != nil {
 		return "", nil, false, kernel.NewAppError(http.StatusUnauthorized, err.Error())
 	}
+	if config.EncryptKey != "" && s.coordinator != nil {
+		sigRaw := strings.TrimSpace(headers.Get("X-Lark-Request-Timestamp")) + "\x00" +
+			strings.TrimSpace(headers.Get("X-Lark-Request-Nonce")) + "\x00" +
+			strings.ToLower(strings.TrimSpace(headers.Get("X-Lark-Signature")))
+		sigDigest := sha256.Sum256([]byte(sigRaw))
+		replayCtx, cancelReplay := context.WithTimeout(context.Background(), 2*time.Second)
+		allowed, replayErr := s.coordinator.Allow(replayCtx, "feishu-callback-replay:"+hex.EncodeToString(sigDigest[:]), 1, 5*time.Minute)
+		cancelReplay()
+		if replayErr == nil && !allowed {
+			return "", nil, false, kernel.NewAppError(http.StatusUnauthorized, "飞书回调签名重放，已拒绝")
+		}
+	}
 	if result.Challenge != "" {
 		return result.Challenge, nil, false, nil
 	}

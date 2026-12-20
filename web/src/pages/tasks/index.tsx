@@ -140,6 +140,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     }, [groupPreferenceKey, viewPreferenceKey]);
     const [retryingGroup, setRetryingGroup] = useState("");
     const [detailTask, setDetailTask] = useState<GenerationTask | null>(null);
+    const detailTaskIdRef = useRef<string | null>(null);
+    detailTaskIdRef.current = detailTask?.id || null;
     const [detailLoading, setDetailLoading] = useState(false);
     const [taskLogs, setTaskLogs] = useState<TaskLog[]>([]);
     const [logsLoading, setLogsLoading] = useState(false);
@@ -482,14 +484,21 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         addActingId(task.id);
         try {
             const result = await queryFailedVideoProviderTask(task.id);
+            const isStillSelected = () => detailTaskIdRef.current === task.id;
             if (!result.recovered) {
-                setTaskLogs(await listTaskLogs(task.id));
+                if (isStillSelected()) {
+                    const logs = await listTaskLogs(task.id);
+                    if (isStillSelected()) setTaskLogs(logs);
+                }
                 message.info(result.providerStatus ? t("library.tasks.page.upstreamPendingWithStatus", { status: result.providerStatus }) : t("library.tasks.page.upstreamPending"));
                 return;
             }
-            setDetailTask(result.task);
+            if (isStillSelected()) setDetailTask(result.task);
             setTasks((items) => items.map((item) => (item.id === task.id ? { ...item, ...result.task } : item)));
-            setTaskLogs(await listTaskLogs(task.id));
+            if (isStillSelected()) {
+                const logs = await listTaskLogs(task.id);
+                if (isStillSelected()) setTaskLogs(logs);
+            }
             await syncGenerationTaskToCanvasStore(result.task);
             void loadTasks(false);
             if (result.billingSettled) message.success(t("library.tasks.page.upstreamRecoveredSettled"));

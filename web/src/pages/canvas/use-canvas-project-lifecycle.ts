@@ -702,6 +702,33 @@ export function useCanvasProjectLifecycle({
                 };
                 observedContentRef.current = mergedSnapshot;
                 persistentNodesRef.current = mergedSnapshot.nodes;
+                if (mountedRef.current) {
+                    nodesRef.current = mergedSnapshot.nodes;
+                    connectionsRef.current = mergedSnapshot.connections;
+                    chatSessionsRef.current = mergedSnapshot.chatSessions;
+                    activeChatIdRef.current = mergedSnapshot.activeChatId;
+                    canvasAppearanceRef.current = mergedSnapshot.canvasAppearance;
+                    backgroundModeRef.current = mergedSnapshot.backgroundMode;
+                    showImageInfoRef.current = mergedSnapshot.showImageInfo;
+                    if (syncRemoteHistoryRef.current) {
+                        syncRemoteHistoryRef.current(mergedSnapshot.nodes, mergedSnapshot.connections, {
+                            chatSessions: mergedSnapshot.chatSessions,
+                            activeChatId: mergedSnapshot.activeChatId,
+                            canvasAppearance: mergedSnapshot.canvasAppearance,
+                            backgroundMode: mergedSnapshot.backgroundMode,
+                            showImageInfo: mergedSnapshot.showImageInfo,
+                        });
+                    } else {
+                        resetHistory(mergedSnapshot);
+                    }
+                    setNodes(mergedSnapshot.nodes);
+                    setConnections(mergedSnapshot.connections);
+                    setChatSessions(mergedSnapshot.chatSessions);
+                    setActiveChatId(mergedSnapshot.activeChatId);
+                    setCanvasAppearance(mergedSnapshot.canvasAppearance);
+                    setBackgroundMode(mergedSnapshot.backgroundMode);
+                    setShowImageInfo(mergedSnapshot.showImageInfo);
+                }
                 const mergedPatch = {
                     nodes: mergedSnapshot.nodes,
                     connections: mergedSnapshot.connections,

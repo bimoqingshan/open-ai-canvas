@@ -1,4 +1,5 @@
 .git
+.github
 .idea
 .cursor
 .playwright-mcp
@@ -9,6 +10,9 @@
 **/._*
 .DS_Store
 **/.DS_Store
+assets
+scripts
+tools
 docs
 docs2
 data

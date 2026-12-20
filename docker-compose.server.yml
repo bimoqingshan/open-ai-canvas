@@ -53,7 +53,7 @@ services:
     environment:
       CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
       CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}
-      CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
+      CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:?请配置 Redis 密码}
     command:
       - sh
       - -c

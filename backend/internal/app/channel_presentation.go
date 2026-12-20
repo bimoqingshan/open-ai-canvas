@@ -28,6 +28,9 @@ func (s *Service) updateChannelPresentation(id string, req ChannelRequest) (*Pub
 	if err != nil {
 		return nil, err
 	}
+	if err := s.decryptSystemChannelSecrets(channel); err != nil {
+		return nil, err
+	}
 	items, err := s.repo.ChannelModels(id, true)
 	if err != nil {
 		return nil, err

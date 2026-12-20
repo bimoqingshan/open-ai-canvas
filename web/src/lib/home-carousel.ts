@@ -94,7 +94,7 @@ export const DEFAULT_HOME_CAROUSEL: HomeCarouselConfig = {
             title: "画布入门教程",
             description: "13 节短视频带你从零上手无限画布，跑通完整创作流程。",
             videoUrl: "/tutorials/canvas-basics/00-intro.mp4",
-            posterUrl: "/tutorials/canvas-basics/cover.jpg",
+            posterUrl: "/tutorials/canvas-basics/cover.webp",
             altText: "画布入门视频教程封面",
             detailEnabled: false,
             detailTitle: "",
@@ -121,6 +121,14 @@ export const DEFAULT_HOME_CAROUSEL: HomeCarouselConfig = {
     ],
 };
 
+const LEGACY_WEBP_CAROUSEL_ASSET_PATTERN = /^\/(short-drama-styles|home-banner|tutorials\/canvas-basics(?:\/(?:chapters|posters))?)\/([a-zA-Z0-9_-]+)\.jpg$/;
+
+export function normalizeHomeCarouselAssetUrl(value?: string | null) {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    const match = LEGACY_WEBP_CAROUSEL_ASSET_PATTERN.exec(trimmed);
+    return match ? `/${match[1]}/${match[2]}.webp` : trimmed;
+}
+
 export function normalizeHomeCarousel(value?: Partial<HomeCarouselConfig> | null): HomeCarouselConfig {
     const slides = Array.isArray(value?.slides) ? value.slides : DEFAULT_HOME_CAROUSEL.slides;
     const slideIds = new Set(slides.map((slide) => slide.id));
@@ -143,12 +151,17 @@ export function normalizeHomeCarousel(value?: Partial<HomeCarouselConfig> | null
             banner: normalizeRefs(configuredRefs?.banner, hasConfiguredRefs ? [] : bannerFallback),
             support: normalizeRefs(configuredRefs?.support, hasConfiguredRefs ? [] : supportFallback),
         },
-        slides: slides.map((slide, index) => ({
-            ...DEFAULT_HOME_CAROUSEL.slides[index % DEFAULT_HOME_CAROUSEL.slides.length],
-            ...slide,
-            eyebrow: typeof slide?.eyebrow === "string" ? slide.eyebrow : "",
-            detailContent: isDocument(slide?.detailContent) ? structuredClone(slide.detailContent) : structuredClone(EMPTY_HOME_CAROUSEL_DOCUMENT),
-        })),
+        slides: slides.map((slide, index) => {
+            const fallback = DEFAULT_HOME_CAROUSEL.slides[index % DEFAULT_HOME_CAROUSEL.slides.length];
+            const posterUrl = normalizeHomeCarouselAssetUrl(slide?.posterUrl ?? fallback.posterUrl);
+            return {
+                ...fallback,
+                ...slide,
+                posterUrl,
+                eyebrow: typeof slide?.eyebrow === "string" ? slide.eyebrow : "",
+                detailContent: isDocument(slide?.detailContent) ? structuredClone(slide.detailContent) : structuredClone(EMPTY_HOME_CAROUSEL_DOCUMENT),
+            };
+        }),
     };
 }
 

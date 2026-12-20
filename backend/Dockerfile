@@ -89,6 +89,7 @@ FROM alpine:3.22 AS runtime-slim
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
 RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client tini \
+    && rm -rf /usr/local/lib/node_modules/npm /opt/yarn* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
     && addgroup -S -g 10001 app \
     && adduser -S -u 10001 -G app app
 
@@ -114,6 +115,7 @@ FROM node:22.19-alpine AS runtime-embedded
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
 RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client tini \
+    && rm -rf /usr/local/lib/node_modules/npm /opt/yarn* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
     && addgroup -S -g 10001 app \
     && adduser -S -u 10001 -G app app
 

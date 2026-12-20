@@ -488,15 +488,20 @@ func (s *Service) decodeDataURL(value string) (string, []byte, error) {
 		return "", nil, fmt.Errorf("%w：格式无效", errInvalidGeneratedDataURL)
 	}
 	mimeType := strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64")
-	data, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", nil, fmt.Errorf("%w：base64 解码失败：%v", errInvalidGeneratedDataURL, err)
-	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return "", nil, err
 	}
-	if int64(len(data)) > megabytes(policy.Resource.GeneratedFileMB) {
+	maxBytes := megabytes(policy.Resource.GeneratedFileMB)
+	estimated := int64(base64.StdEncoding.DecodedLen(len(encoded)))
+	if estimated > maxBytes {
+		return "", nil, fmt.Errorf("单个生成资源超过 %dMB", policy.Resource.GeneratedFileMB)
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w：base64 解码失败：%v", errInvalidGeneratedDataURL, err)
+	}
+	if int64(len(data)) > maxBytes {
 		return "", nil, fmt.Errorf("单个生成资源超过 %dMB", policy.Resource.GeneratedFileMB)
 	}
 	return mimeType, data, nil

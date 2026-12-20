@@ -2,7 +2,7 @@ import { App, Button, Dropdown, Popconfirm } from "antd";
 import { useTranslation } from "react-i18next";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { Check, ChevronDown, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LibraryBig, LoaderCircle, Music2, Puzzle, RotateCcw, Search, Trash2, Upload, UserRound, Video, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useUserStore } from "@/stores/use-user-store";
 import { workspaceTeamId } from "@/lib/workspace-routes";
@@ -381,6 +381,13 @@ export function AssetLibraryPickerModal({
         return base.filter((item) => pickerItemMediaKind(item) === kind);
     }, [includeLocalItemsWithRemote, importedPickerItems, localItems, mediaKind, remoteKind, pluginItems, useRemoteItems, remoteItems, source]);
     const activeSourceItems = useMemo(() => sourceItems.filter((item) => !item.archived), [sourceItems]);
+    const folderCountById = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const item of activeSourceItems) {
+            if (item.folderId) counts.set(item.folderId, (counts.get(item.folderId) || 0) + 1);
+        }
+        return counts;
+    }, [activeSourceItems]);
     const archivedItems = useMemo(() => sourceItems.filter((item) => item.archived), [sourceItems]);
     const mediaKindOptions = useMemo(() => (remoteKind ? [] : Array.from(new Set(mediaKinds))), [mediaKinds, remoteKind]);
     const sourceFolders = source === "plugin" ? folders : [];
@@ -740,7 +747,7 @@ export function AssetLibraryPickerModal({
                                     <span className="assets-filter-item-label">{t("library.picker.allFolders")}</span>
                                     <span className="assets-filter-count">{sourceItems.length}</span>
                                 </button>
-                                {renderPickerFolders(sourceFolders, activeSourceItems, folderId, setFolderId)}
+                                {renderPickerFolders(sourceFolders, folderCountById, folderId, setFolderId)}
                             </>
                         ) : null}
                         {showCategories ? (
@@ -1030,7 +1037,7 @@ function OfficialPickerCard({ item, importing, onImport, projectId }: { item: Of
 
 type PickerMediaState = "loading" | "loaded" | "error";
 
-function PickerCard({ item, categoryLabel, selected, onToggle }: { item: AssetLibraryPickerItem; categoryLabel?: string; selected: boolean; onToggle: () => void }) {
+const PickerCard = memo(function PickerCard({ item, categoryLabel, selected, onToggle }: { item: AssetLibraryPickerItem; categoryLabel?: string; selected: boolean; onToggle: () => void }) {
     const { t } = useTranslation();
     const disabled = Boolean(item.disabledReason);
     const hasImage = Boolean(item.imageUrl || item.imageStorageKey);
@@ -1091,7 +1098,7 @@ function PickerCard({ item, categoryLabel, selected, onToggle }: { item: AssetLi
             ) : null}
         </AssetLibraryCard>
     );
-}
+});
 
 function PickerCardSkeleton() {
     return (
@@ -1115,7 +1122,7 @@ function PickerThumb({ item }: { item: AssetLibraryPickerItem }) {
     return <CachedResourceImage variant="thumbnail" storageKey={storageKey} src={src} alt="" loading="lazy" decoding="async" draggable={false} fallback={fallback} loadingFallback={null} />;
 }
 
-function renderPickerFolders(folders: AssetLibraryPickerFolder[], items: AssetLibraryPickerItem[], selectedId: string, onSelect: (folderId: string) => void, parentId = "", depth = 0, visited: ReadonlySet<string> = new Set()): ReactNode {
+function renderPickerFolders(folders: AssetLibraryPickerFolder[], folderCountById: ReadonlyMap<string, number>, selectedId: string, onSelect: (folderId: string) => void, parentId = "", depth = 0, visited: ReadonlySet<string> = new Set()): ReactNode {
     if (depth >= 8) return null;
     return folders
         .filter((folder) => (folder.parentId || "") === parentId && !visited.has(folder.id))
@@ -1133,9 +1140,9 @@ function renderPickerFolders(folders: AssetLibraryPickerFolder[], items: AssetLi
                         <span className="assets-filter-item-label" title={folder.name}>
                             {folder.name}
                         </span>
-                        <span className="assets-filter-count">{items.filter((item) => item.folderId === folder.id).length}</span>
+                        <span className="assets-filter-count">{folderCountById.get(folder.id) || 0}</span>
                     </button>
-                    {renderPickerFolders(folders, items, selectedId, onSelect, folder.id, depth + 1, nextVisited)}
+                    {renderPickerFolders(folders, folderCountById, selectedId, onSelect, folder.id, depth + 1, nextVisited)}
                 </span>
             );
         });

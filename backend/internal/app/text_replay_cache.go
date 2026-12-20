@@ -26,7 +26,7 @@ type analyticsCacheKey struct {
 func (s *Service) initReadCaches() {
 	s.readCachesOnce.Do(func() {
 		s.concurrencyReadCache = platform.NewBoundedReadCache[string, platform.RuntimeTaskPolicy](1, 1024, 1, 2*time.Second)
-		s.textReplayReadCache = platform.NewBoundedReadCache[textReplayCacheKey, *TextReplayResult](256, 8<<20, 8, 750*time.Millisecond)
+		s.textReplayReadCache = platform.NewBoundedReadCache[textReplayCacheKey, *TextReplayResult](1024, 16<<20, 64, 600*time.Millisecond)
 		s.routeVersionReadCache = platform.NewBoundedReadCache[string, int64](1, 1024, 1, 250*time.Millisecond)
 		s.analyticsReadCache = platform.NewBoundedReadCache[analyticsCacheKey, *AnalyticsOverview](32, 16<<20, 4, 20*time.Second)
 	})

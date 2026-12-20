@@ -14,7 +14,7 @@
  * 只读取 Git 状态，不修改工作区、暂存区或分支；工作区有未提交改动时，格式检查用临时提交对象覆盖它们。
  */
 import { spawn, spawnSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.join(ROOT, "web");
 const BACKEND = path.join(ROOT, "backend");
 const PI_RUNTIME = path.join(BACKEND, "agent-runtime", "pi");
+const YINGCE_AGENT = path.join(ROOT, "yingce-agent");
 const LOG_DIR = path.join(ROOT, ".local", "cache", "verify");
 const TASK_TIMEOUT_MS = 25 * 60 * 1000;
 
@@ -75,7 +76,8 @@ function lines(text) {
 
 /** 工作区快照提交：用临时索引收录已跟踪和未忽略的新文件，不改动真实暂存区和分支。 */
 function snapshotCommit() {
-    const index = path.join(tmpdir(), `verify-index-${process.pid}`);
+    const tempDir = mkdtempSync(path.join(tmpdir(), "verify-index-"));
+    const index = path.join(tempDir, "index");
     const env = { GIT_INDEX_FILE: index };
     try {
         git(["read-tree", "HEAD"], env);
@@ -83,7 +85,7 @@ function snapshotCommit() {
         const tree = git(["write-tree"], env);
         return git(["commit-tree", tree, "-p", "HEAD", "-m", "verify-before-push snapshot"]);
     } finally {
-        rmSync(index, { force: true });
+        rmSync(tempDir, { recursive: true, force: true });
     }
 }
 
@@ -93,7 +95,7 @@ const dirty = lines(git(["status", "--porcelain"]));
 const changed = [...new Set([...lines(git(["diff", "--name-only", base])), ...lines(git(["ls-files", "--others", "--exclude-standard"]))])];
 const workflowChanged = changed.some((file) => file.startsWith(".github/workflows/") || file.startsWith("scripts/verify-before-push"));
 const wantWeb = options.only ? options.only === "web" : options.all || workflowChanged || changed.some((file) => file.startsWith("web/"));
-const wantBackend = options.only ? options.only === "backend" : options.all || workflowChanged || changed.some((file) => file.startsWith("backend/") || file.startsWith(".github/scripts/"));
+const wantBackend = options.only ? options.only === "backend" : options.all || workflowChanged || changed.some((file) => file.startsWith("backend/") || file.startsWith("yingce-agent/") || file.startsWith(".github/scripts/"));
 const formatHead = dirty.length ? snapshotCommit() : git(["rev-parse", "HEAD"]);
 
 console.log(`基准 ${options.base} @ ${base.slice(0, 8)}，相对基准改动 ${changed.length} 个文件${dirty.length ? `（含 ${dirty.length} 个未提交改动）` : ""}`);
@@ -135,6 +137,12 @@ if (wantBackend) {
         process.exit(1);
     }
     tasks.push({ name: "backend:pi-runtime", cwd: PI_RUNTIME, cmd: "node", args: ["--test", ...readdirSync(PI_RUNTIME).filter((file) => file.endsWith(".test.mjs")).sort()], weight: 50 });
+    if (existsSync(YINGCE_AGENT)) {
+        const agentTests = readdirSync(YINGCE_AGENT).filter((file) => file.endsWith(".test.mjs")).sort();
+        if (agentTests.length > 0) {
+            tasks.push({ name: "backend:yingce-agent", cwd: YINGCE_AGENT, cmd: "node", args: ["--test", ...agentTests], weight: 40 });
+        }
+    }
     tasks.push({
         name: "backend:gofmt",
         cwd: BACKEND,
@@ -147,7 +155,12 @@ if (wantBackend) {
         tasks.push({ name: "backend:agent-lint", cwd: BACKEND, cmd: "golangci-lint", args: ["run", "--config=.golangci.yml", "./internal/agent/..."], weight: 60 });
     } else notCovered.push("Agent 静态检查 golangci-lint v2.5.0（本机未安装；Agent 架构测试已包含在 backend:test-rest）");
     const appPackage = "yingce/backend/internal/app";
-    const otherPackages = lines(spawnSync("go", ["list", "./..."], { cwd: BACKEND, encoding: "utf8" }).stdout).filter((pkg) => pkg !== appPackage);
+    const goList = spawnSync("go", ["list", "./..."], { cwd: BACKEND, encoding: "utf8" });
+    if (goList.status !== 0) {
+        console.error(`✗ go list ./... 失败：\n${goList.stderr || goList.stdout}`);
+        process.exit(1);
+    }
+    const otherPackages = lines(goList.stdout).filter((pkg) => pkg !== appPackage);
     tasks.push({ name: "backend:test-rest", cwd: BACKEND, cmd: "go", args: ["test", "-timeout=20m", ...otherPackages], weight: 100 });
     // 与 CI 相同：internal/app 的顶层用例按名字排序后轮转分片，子用例跟随顶层用例。
     tasks.push({ name: "backend:list-app", cwd: BACKEND, cmd: "go", args: ["test", "-list", ".", "./internal/app"], weight: 200 });

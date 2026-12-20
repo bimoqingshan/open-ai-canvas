@@ -302,6 +302,21 @@ func (r *Repository) isRetainedUnpublishedOfficialResource(resourceID string) (b
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
+	if hasTableCached(r.db, &model.OfficialAssetResource{}) {
+		var hit int
+		if err := r.db.Model(&model.OfficialAssetResource{}).
+			Select("1").
+			Joins("INNER JOIN official_assets ON official_assets.id = official_asset_resources.official_asset_id").
+			Where("official_asset_resources.resource_id = ? AND official_assets.status = ? AND official_assets.published_at IS NOT NULL AND official_assets.deleted_at IS NULL",
+				strings.TrimSpace(resourceID), model.OfficialAssetStatusUnpublished).
+			Limit(1).
+			Scan(&hit).Error; err != nil {
+			return false, err
+		}
+		if hit == 1 {
+			return true, nil
+		}
+	}
 	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(resourceID)
 	var candidates []model.OfficialAsset
 	if err := r.db.Select("character_snapshot_json").
@@ -420,35 +435,18 @@ func (r *Repository) CanvasReferencedResourcesForUser(userID string, resourceIDs
 }
 
 // CanvasReferencesResourceForUser checks whether any canvas owned by userID references
-// resourceID without loading all matching multi-MB payload_json blobs into memory at once.
+// resourceID using keyset-paginated batch scanning instead of OFFSET pagination.
 func (r *Repository) CanvasReferencesResourceForUser(userID, resourceID string) (bool, error) {
 	userID = strings.TrimSpace(userID)
 	resourceID = strings.TrimSpace(resourceID)
 	if userID == "" || resourceID == "" {
 		return false, nil
 	}
-	escaped := escapeLikeValue(resourceID)
-	resourceSet := map[string]struct{}{resourceID: {}}
-	const batchSize = 10
-	for offset := 0; ; offset += batchSize {
-		var canvases []model.CanvasProject
-		if err := r.db.Select("id", "payload_json").
-			Where("user_id = ? AND payload_json LIKE ? ESCAPE '\\'", userID, "%"+escaped+"%").
-			Order("updated_at desc").
-			Limit(batchSize).
-			Offset(offset).
-			Find(&canvases).Error; err != nil {
-			return false, err
-		}
-		for _, canvas := range canvases {
-			if assets.DocumentReferences(canvas.PayloadJSON, resourceSet) {
-				return true, nil
-			}
-		}
-		if len(canvases) < batchSize {
-			return false, nil
-		}
+	matched, err := r.CanvasReferencedResourcesForUser(userID, []string{resourceID})
+	if err != nil {
+		return false, err
 	}
+	return matched[resourceID], nil
 }
 
 // RetainedOfficialResourceByUser is used only for reading an existing canvas

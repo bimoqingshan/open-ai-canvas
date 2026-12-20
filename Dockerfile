@@ -18,10 +18,10 @@ COPY web/bootstrap ./bootstrap
 COPY web/scripts/inspiration-content.mjs ./scripts/inspiration-content.mjs
 RUN bun scripts/inspiration-content.mjs prepare --package /opt/canvas-inspiration-content/inspiration-content-v1.zip \
     && cd /opt/canvas-inspiration-content && sha256sum inspiration-content-v1.zip > SHA256SUMS
+COPY web/public ./public
 COPY VERSION /app/VERSION
 COPY CHANGELOG.md /app/CHANGELOG.md
 COPY README.md /app/README.md
-COPY assets/user-* /app/assets/
 COPY web ./
 COPY backend/internal/ecommerceagent/platform_knowledge.json /app/backend/internal/ecommerceagent/platform_knowledge.json
 COPY backend/internal/app/appearance_theme_packs.json /app/backend/internal/app/appearance_theme_packs.json
@@ -59,7 +59,7 @@ RUN apk add --no-cache su-exec \
     && sed -i -E 's,worker_processes[[:space:]]+[^;]+;,worker_processes 2;,' /etc/nginx/nginx.conf \
     && (grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf || sed -i '1i worker_rlimit_nofile 8192;' /etc/nginx/nginx.conf) \
     && sed -i -E 's,worker_connections[[:space:]]+[0-9]+;,worker_connections 4096;,' /etc/nginx/nginx.conf \
-    && grep -q 'text/markdown' /etc/nginx/mime.types || sed -i -E 's,^[[:space:]]*text/plain[[:space:]]+txt;,    text/plain                                       txt;\n    text/markdown                                    md;,' /etc/nginx/mime.types \
+    && (grep -q 'text/markdown' /etc/nginx/mime.types || sed -i -E 's,^[[:space:]]*text/plain[[:space:]]+txt;,    text/plain                                       txt;\n    text/markdown                                    md;,' /etc/nginx/mime.types) \
     && mkdir -p /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html \
     && touch /etc/nginx/canvas-runtime/trusted-proxies-realip.inc /etc/nginx/canvas-runtime/trusted-proxies-geo.inc \
     && chown -R nginx:nginx /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html

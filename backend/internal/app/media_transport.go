@@ -99,11 +99,28 @@ func (s *Service) saveChannelWithMediaTransport(channel *model.ModelChannel, act
 			if lockErr != nil {
 				return lockErr
 			}
-			if !channelMatchesWebsite(*channel, *website) {
+			plainChannel := *channel
+			if decErr := s.decryptSystemChannelSecrets(&plainChannel); decErr != nil {
+				return decErr
+			}
+			plainWebsite := *website
+			if decErr := s.decryptChannelWebsiteSecrets(&plainWebsite); decErr != nil {
+				return decErr
+			}
+			if !channelMatchesWebsite(plainChannel, plainWebsite) {
 				return BadAuthRequest("网站连接已更新，请刷新后重试")
 			}
-		} else if err = repo.EnsureChannelWebsite(channel); err != nil {
-			return err
+		} else {
+			websiteSeed := *channel
+			if plainHeaders, decErr := s.decryptSettingSecret(websiteSeed.HeadersJSON); decErr != nil {
+				return decErr
+			} else {
+				websiteSeed.HeadersJSON = plainHeaders
+			}
+			if err = repo.EnsureChannelWebsite(&websiteSeed); err != nil {
+				return err
+			}
+			channel.WebsiteID = websiteSeed.WebsiteID
 		}
 		if create {
 			err = repo.Create(channel)

@@ -482,6 +482,9 @@ func (s *Service) ImportOfficialAssetToLibrary(userID string, officialAssetID st
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return OfficialAssetImportResult{}, err
 	}
+	if official.MediaType == model.OfficialAssetMediaTypeEntity {
+		return OfficialAssetImportResult{}, BadAuthRequest("官方角色卡暂不支持直接作为普通素材导入")
+	}
 	resource, err := s.repo.Resource(official.ResourceID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -489,7 +492,7 @@ func (s *Service) ImportOfficialAssetToLibrary(userID string, officialAssetID st
 		}
 		return OfficialAssetImportResult{}, err
 	}
-	if resource.Kind != official.MediaType {
+	if resource.Kind != expectedOfficialAssetResourceKind(official.MediaType) {
 		return OfficialAssetImportResult{}, NotFound("官方素材不存在")
 	}
 	asset, version, representation, err := buildImportedAsset(userID, *official, resource)
@@ -562,6 +565,9 @@ func (s *Service) ImportOfficialAssetToProject(userID string, projectID string, 
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return OfficialAssetImportResult{}, err
 	}
+	if official.MediaType == model.OfficialAssetMediaTypeEntity {
+		return OfficialAssetImportResult{}, BadAuthRequest("官方角色卡暂不支持直接作为普通素材导入")
+	}
 	resource, err := s.repo.Resource(official.ResourceID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -569,7 +575,7 @@ func (s *Service) ImportOfficialAssetToProject(userID string, projectID string, 
 		}
 		return OfficialAssetImportResult{}, err
 	}
-	if resource.Kind != official.MediaType {
+	if resource.Kind != expectedOfficialAssetResourceKind(official.MediaType) {
 		return OfficialAssetImportResult{}, NotFound("官方素材不存在")
 	}
 	asset, version, representation, err := buildImportedAsset(userID, *official, resource)
@@ -654,10 +660,15 @@ func (s *Service) AdminOfficialAssetDetail(actor *model.User, id string) (Offici
 	return officialAssetDetail(*asset, resource, false)
 }
 
+func expectedOfficialAssetResourceKind(mediaType string) string {
+	if mediaType == model.OfficialAssetMediaTypeEntity {
+		return "image"
+	}
+	return mediaType
+}
+
 // validateOfficialAssetResource 校验官方素材引用的 Resource 存在且
-// 其 Kind 与 mediaType 一致。待 Mac 核对：v1692 是否要求 Resource
-// 必须为 Ready 态——草案只要求存在与 Kind 一致，本步骤按草案实现，
-// 不额外加 Ready 校验。
+// 其 Kind 与 mediaType 所需资源类型一致（角色卡 entity 对应的封面资源类型为 image）。
 func (s *Service) validateOfficialAssetResource(resourceID string, mediaType string) (*model.Resource, error) {
 	resource, err := s.repo.Resource(strings.TrimSpace(resourceID))
 	if err != nil {
@@ -666,7 +677,7 @@ func (s *Service) validateOfficialAssetResource(resourceID string, mediaType str
 		}
 		return nil, err
 	}
-	if resource.Kind != mediaType {
+	if resource.Kind != expectedOfficialAssetResourceKind(mediaType) {
 		return nil, BadAuthRequest("资源类型与官方素材类型不一致")
 	}
 	return resource, nil

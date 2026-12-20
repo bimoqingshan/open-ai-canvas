@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +13,25 @@ import (
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 )
+
+var legacyHomeCarouselWebpAssetExpr = regexp.MustCompile(`^/(short-drama-styles|home-banner|tutorials/canvas-basics(?:/(?:chapters|posters))?)/([a-zA-Z0-9_-]+)\.jpg$`)
+
+func normalizeHomeCarouselLegacyAssetURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if match := legacyHomeCarouselWebpAssetExpr.FindStringSubmatch(trimmed); len(match) == 3 {
+		return "/" + match[1] + "/" + match[2] + ".webp"
+	}
+	return trimmed
+}
+
+func normalizeHomeCarouselConfigAssets(config *HomeCarouselConfig) {
+	if config == nil {
+		return
+	}
+	for i := range config.Slides {
+		config.Slides[i].PosterURL = normalizeHomeCarouselLegacyAssetURL(config.Slides[i].PosterURL)
+	}
+}
 
 const (
 	maxHomeCarouselDetailContentBytes     = 64 << 10
@@ -110,7 +130,7 @@ func (s *Service) UpdateAdminHomeCarousel(actor *model.User, config HomeCarousel
 		config.Slides[i].ActionLabel = strings.TrimSpace(config.Slides[i].ActionLabel)
 		config.Slides[i].ActionURL = strings.TrimSpace(config.Slides[i].ActionURL)
 		config.Slides[i].VideoURL = strings.TrimSpace(config.Slides[i].VideoURL)
-		config.Slides[i].PosterURL = strings.TrimSpace(config.Slides[i].PosterURL)
+		config.Slides[i].PosterURL = normalizeHomeCarouselLegacyAssetURL(config.Slides[i].PosterURL)
 		slide := config.Slides[i]
 		if _, exists := slidesByID[slide.ID]; slide.ID == "" || len(slide.ID) > 80 || exists ||
 			slide.Title == "" || utf8.RuneCountInString(slide.Title) > 200 ||
@@ -231,6 +251,7 @@ func (s *Service) homeCarouselConfigFresh() (HomeCarouselConfig, error) {
 	} else if err := json.Unmarshal([]byte(setting.ConfigJSON), &config); err != nil {
 		return HomeCarouselConfig{}, err
 	}
+	normalizeHomeCarouselConfigAssets(&config)
 	copyVal := cloneHomeCarouselConfig(config)
 	s.homeCarouselMu.Lock()
 	s.homeCarouselCache = &copyVal
@@ -243,7 +264,7 @@ func defaultHomeCarouselConfig() HomeCarouselConfig {
 	newSlide := func(id, title, description, videoURL, posterURL, altText string) HomeCarouselSlide {
 		return HomeCarouselSlide{ID: id, Enabled: true, Title: title, Description: description, VideoURL: videoURL, PosterURL: posterURL, AltText: altText, DetailContent: json.RawMessage(`{"type":"doc","content":[]}`), DetailButtonLabel: "了解详情", ActionLabel: "开始创作", ActionURL: "/create"}
 	}
-	canvasBasics := newSlide("canvas-basics", "画布入门教程", "13 节短视频带你从零上手无限画布，跑通完整创作流程。", "/tutorials/canvas-basics/00-intro.mp4", "/tutorials/canvas-basics/cover.jpg", "画布入门视频教程封面")
+	canvasBasics := newSlide("canvas-basics", "画布入门教程", "13 节短视频带你从零上手无限画布，跑通完整创作流程。", "/tutorials/canvas-basics/00-intro.mp4", "/tutorials/canvas-basics/cover.webp", "画布入门视频教程封面")
 	canvasBasics.ActionLabel = "开始学习"
 	canvasBasics.ActionURL = "/linghua/guide"
 	return HomeCarouselConfig{

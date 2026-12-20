@@ -78,7 +78,9 @@ sync_source() {
     if [[ -d "$INSTALL_DIR/.git" ]]; then
         cd "$INSTALL_DIR"
         [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "$INSTALL_DIR 存在本地代码改动，请先处理后再更新"
-        git pull --ff-only origin "$REPOSITORY_REF"
+        # 支持从分支或 tag 切换到任意新分支/tag（detached HEAD 也能安全更新）。
+        git fetch --depth 1 origin "$REPOSITORY_REF"
+        git checkout --detach FETCH_HEAD
         return
     fi
 

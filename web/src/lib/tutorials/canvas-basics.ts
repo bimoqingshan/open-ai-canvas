@@ -31,7 +31,7 @@ export function resolveTutorialAssetUrl(path: string): string {
     return `${TUTORIAL_CDN_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-export const CANVAS_BASICS_COVER_URL = resolveTutorialAssetUrl("/tutorials/canvas-basics/cover.jpg");
+export const CANVAS_BASICS_COVER_URL = resolveTutorialAssetUrl("/tutorials/canvas-basics/cover.webp");
 
 export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
     [
@@ -46,7 +46,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "看清楚画布长什么样，再动手：画布、节点、连线，五步走完就是一条片子。",
             durationSeconds: 60,
             videoUrl: "/tutorials/canvas-basics/00-intro.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/00-intro.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/00-intro.webp",
         },
         {
             id: "01-1-create-canvas",
@@ -59,7 +59,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "这一节学完，你会新建画布、修改名称，并随时在工作区找回来。",
             durationSeconds: 67,
             videoUrl: "/tutorials/canvas-basics/01-1-create-canvas.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/01-1-create-canvas.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/01-1-create-canvas.webp",
         },
         {
             id: "01-2-five-nodes",
@@ -72,7 +72,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "快速认识文本、表格、图片、视频、音频五类核心节点，一个方块只做一件事。",
             durationSeconds: 51,
             videoUrl: "/tutorials/canvas-basics/01-2-five-nodes.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/01-2-five-nodes.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/01-2-five-nodes.webp",
         },
         {
             id: "01-3-connect-nodes",
@@ -85,7 +85,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "理解节点间的连线逻辑——连线决定下游节点读取哪些上游信息。",
             durationSeconds: 45,
             videoUrl: "/tutorials/canvas-basics/01-3-connect-nodes.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/01-3-connect-nodes.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/01-3-connect-nodes.webp",
         },
         {
             id: "01-4-zoom-pan-reset",
@@ -98,7 +98,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "画布无限大，学会缩放视图、拖动画布以及一键回到全部节点。",
             durationSeconds: 45,
             videoUrl: "/tutorials/canvas-basics/01-4-zoom-pan-reset.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/01-4-zoom-pan-reset.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/01-4-zoom-pan-reset.webp",
         },
         {
             id: "02-1-choose-style",
@@ -111,7 +111,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "一条片子从头到尾只用一种视觉基调，先定好画风再往下展开。",
             durationSeconds: 54,
             videoUrl: "/tutorials/canvas-basics/02-1-choose-style.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/02-1-choose-style.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/02-1-choose-style.webp",
         },
         {
             id: "02-2-write-synopsis",
@@ -124,7 +124,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "用三句话把核心情节说清楚，为后续拆解分镜表提供明确上下文。",
             durationSeconds: 60,
             videoUrl: "/tutorials/canvas-basics/02-2-write-synopsis.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/02-2-write-synopsis.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/02-2-write-synopsis.webp",
         },
         {
             id: "02-3-generate-storyboard",
@@ -137,7 +137,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "把画风与故事梗概连进分镜表，一镜一行、五列说清每个镜头。",
             durationSeconds: 70,
             videoUrl: "/tutorials/canvas-basics/02-3-generate-storyboard.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/02-3-generate-storyboard.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/02-3-generate-storyboard.webp",
         },
         {
             id: "02-4-generate-frames",
@@ -150,7 +150,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "先出图再出视频，逐镜确认构图、人物和光影是否符合预期。",
             durationSeconds: 62,
             videoUrl: "/tutorials/canvas-basics/02-4-generate-frames.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/02-4-generate-frames.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/02-4-generate-frames.webp",
         },
         {
             id: "03-1-image-to-video",
@@ -163,7 +163,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "想让视频精准对准这一镜，先把分镜图连上并加入参考素材。",
             durationSeconds: 58,
             videoUrl: "/tutorials/canvas-basics/03-1-image-to-video.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/03-1-image-to-video.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/03-1-image-to-video.webp",
         },
         {
             id: "03-2-camera-duration",
@@ -176,7 +176,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "画面怎么动、节奏怎么控，用清晰的提示词与时长参数精准表达。",
             durationSeconds: 55,
             videoUrl: "/tutorials/canvas-basics/03-2-camera-duration.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/03-2-camera-duration.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/03-2-camera-duration.webp",
         },
         {
             id: "03-3-voice-sfx",
@@ -189,7 +189,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "声音也是画布上的一个方块，为画面补齐台词配音与氛围音效。",
             durationSeconds: 57,
             videoUrl: "/tutorials/canvas-basics/03-3-voice-sfx.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/03-3-voice-sfx.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/03-3-voice-sfx.webp",
         },
         {
             id: "05-cleanup-canvas",
@@ -202,7 +202,7 @@ export const CANVAS_BASICS_EPISODES: CanvasTutorialEpisode[] = (
             subtitle: "节点越做越多也不怕，掌握三招快速整理布局、保持画布清晰有序。",
             durationSeconds: 48,
             videoUrl: "/tutorials/canvas-basics/05-cleanup-canvas.mp4",
-            posterUrl: "/tutorials/canvas-basics/posters/05-cleanup-canvas.jpg",
+            posterUrl: "/tutorials/canvas-basics/posters/05-cleanup-canvas.webp",
         },
     ] as CanvasTutorialEpisode[]
 ).map((episode) => ({
@@ -218,7 +218,7 @@ export const CANVAS_BASICS_CHAPTERS: CanvasTutorialChapter[] = (
             badge: "先导",
             title: "画布能帮你做什么",
             description: "60 秒全局俯瞰无限画布：认识节点与连线协作方式，看清从想法到成片的五步路径。",
-            coverUrl: "/tutorials/canvas-basics/chapters/ch-intro.jpg",
+            coverUrl: "/tutorials/canvas-basics/chapters/ch-intro.webp",
             episodeIds: ["00-intro"],
         },
         {
@@ -226,7 +226,7 @@ export const CANVAS_BASICS_CHAPTERS: CanvasTutorialChapter[] = (
             badge: "第一章",
             title: "上手画布",
             description: "从新建第一张画布开始，掌握五种基础节点、连线传参以及缩放平移找回视图的基本功。",
-            coverUrl: "/tutorials/canvas-basics/chapters/ch-01.jpg",
+            coverUrl: "/tutorials/canvas-basics/chapters/ch-01.webp",
             episodeIds: ["01-1-create-canvas", "01-2-five-nodes", "01-3-connect-nodes", "01-4-zoom-pan-reset"],
         },
         {
@@ -234,7 +234,7 @@ export const CANVAS_BASICS_CHAPTERS: CanvasTutorialChapter[] = (
             badge: "第二章",
             title: "第一次生成",
             description: "用一个完整案例跑通前四步：定画风、写故事梗概、生成结构化分镜表并产出稳定分镜图。",
-            coverUrl: "/tutorials/canvas-basics/chapters/ch-02.jpg",
+            coverUrl: "/tutorials/canvas-basics/chapters/ch-02.webp",
             episodeIds: ["02-1-choose-style", "02-2-write-synopsis", "02-3-generate-storyboard", "02-4-generate-frames"],
         },
         {
@@ -242,7 +242,7 @@ export const CANVAS_BASICS_CHAPTERS: CanvasTutorialChapter[] = (
             badge: "第三章",
             title: "让画面动起来",
             description: "把分镜图连入视频节点，控制运镜节奏与镜头时长，再搭配配音与音效完成视听输出。",
-            coverUrl: "/tutorials/canvas-basics/chapters/ch-03.jpg",
+            coverUrl: "/tutorials/canvas-basics/chapters/ch-03.webp",
             episodeIds: ["03-1-image-to-video", "03-2-camera-duration", "03-3-voice-sfx"],
         },
         {
@@ -250,7 +250,7 @@ export const CANVAS_BASICS_CHAPTERS: CanvasTutorialChapter[] = (
             badge: "收尾",
             title: "画布乱了怎么办",
             description: "项目做大、节点变多时的三招实用整理技巧，让整张创作画布始终一目了然。",
-            coverUrl: "/tutorials/canvas-basics/chapters/ch-05.jpg",
+            coverUrl: "/tutorials/canvas-basics/chapters/ch-05.webp",
             episodeIds: ["05-cleanup-canvas"],
         },
     ] as CanvasTutorialChapter[]

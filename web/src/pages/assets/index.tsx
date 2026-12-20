@@ -259,6 +259,7 @@ export default function AssetsPage() {
     );
     const [assetSaving, setAssetSaving] = useState(false);
     const folderSavingRef = useRef(false);
+    const assetSavingRef = useRef(false);
     const recommendSavingRef = useRef(false);
     const trashCountQuery = useQuery({
         queryKey: [...ASSET_LIBRARY_QUERY_KEY, "trash-count", userId],
@@ -440,7 +441,8 @@ export default function AssetsPage() {
     };
 
     const saveAsset = async () => {
-        if (assetSaving || imageUploading) return;
+        if (assetSavingRef.current || assetSaving || imageUploading) return;
+        assetSavingRef.current = true;
         setAssetSaving(true);
         try {
             const values = await form.validateFields();
@@ -507,6 +509,7 @@ export default function AssetsPage() {
             }
             setIsAssetOpen(false);
         } finally {
+            assetSavingRef.current = false;
             setAssetSaving(false);
         }
     };

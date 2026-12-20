@@ -2,12 +2,12 @@ import readmeMarkdown from "../../../../README.md?raw";
 
 import { parseContributors } from "./contributors-parse";
 
-const contributorAvatarModules = import.meta.glob("../../../../assets/user-*", {
-    eager: true,
-    import: "default",
-    query: "?url",
-}) as Record<string, string>;
-
 export type { WelcomeContributor } from "./contributors-parse";
 
-export const welcomeContributors = parseContributors(readmeMarkdown, (avatarPath) => contributorAvatarModules[`../../../../${avatarPath}`]);
+function resolveContributorAvatar(avatarPath: string) {
+    const match = avatarPath.match(/(?:^|\/)(user-[^/]+)\.[^./]+$/i);
+    if (!match) return undefined;
+    return `/welcome/contributors/${encodeURIComponent(match[1])}.webp`;
+}
+
+export const welcomeContributors = parseContributors(readmeMarkdown, resolveContributorAvatar);

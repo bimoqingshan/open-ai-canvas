@@ -65,6 +65,7 @@ func (s *Service) handleMessageEnd(userID, runID string, data map[string]any) (a
 			fresh.ProcessedMessageIDs = appendBoundedID(fresh.ProcessedMessageIDs, messageID, 64)
 		}
 		fresh.PiAssistantResponses++
+		fresh.PiLastModelReceipt = nil
 		count = fresh.PiAssistantResponses
 	}); err != nil {
 		return nil, err

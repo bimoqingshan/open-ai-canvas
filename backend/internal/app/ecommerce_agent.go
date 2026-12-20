@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -617,17 +618,51 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 	unregisterCancel := s.registerActiveTask(runID, cancel)
 	runLease, leaseErr := s.acquireEcommerceRunLease(workCtx, userID, runID)
 	type result struct {
-		page       ecommerceagent.Page
-		resourceID string
-		latency    int64
+		page              ecommerceagent.Page
+		resourceID        string
+		latency           int64
+		dispatchedLive    bool
+		cancelledInFlight bool
 	}
 	results := make(chan result, cfg.MaxConcurrent)
 	var pollWG sync.WaitGroup
 	var workerWG sync.WaitGroup
 	finished := false
+	persisted := make([]bool, len(pages))
+	var persistedMu sync.Mutex
+	var uncertainLiveBilling atomic.Bool
+	persistLiveResult := func(item result) {
+		if item.cancelledInFlight {
+			uncertainLiveBilling.Store(true)
+		}
+		if item.dispatchedLive && item.page.URL != "" {
+			page := item.page
+			idx := page.Index - 1
+			persistedMu.Lock()
+			already := idx >= 0 && idx < len(persisted) && persisted[idx]
+			persistedMu.Unlock()
+			if !already {
+				row := &model.EcommerceAgentPage{ID: newID(), RunID: runID, Index: page.Index, Role: page.Role, Title: page.Title, Headline: page.Headline, Prompt: page.Prompt, URL: page.URL, Status: "completed", Error: "", Ratio: page.AspectRatio, NeedText: page.NeedText, LatencyMs: item.latency}
+				if saveErr := s.repo.SaveEcommerceAgentPage(userID, row); saveErr == nil {
+					persistedMu.Lock()
+					if idx >= 0 && idx < len(persisted) {
+						persisted[idx] = true
+						pages[idx] = page
+					}
+					persistedMu.Unlock()
+					return
+				}
+				uncertainLiveBilling.Store(true)
+			}
+		}
+		if item.resourceID != "" {
+			s.discardUnpersistedEcommerceResource(userID, item.resourceID)
+		}
+	}
 	defer func() {
 		// Capture pre-existing cancellation/timeout before triggering shutdown cancel(),
-		// then wait for all workers and discard any unpersisted uploads before billing settlement.
+		// then wait for all workers. Already-completed live upstream outputs are persisted
+		// rather than discarded, and in-flight cancelled live upstream calls mark billing uncertain.
 		preCancelErr := workCtx.Err()
 		cancel()
 		drainDone := make(chan struct{})
@@ -639,9 +674,7 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 				}
 			}()
 			for item := range results {
-				if item.resourceID != "" {
-					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
-				}
+				persistLiveResult(item)
 			}
 		}()
 		workerWG.Wait()
@@ -657,7 +690,11 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 					status, code = "cancelled", "CANCELLED"
 				}
 			}
-			_, _ = s.repo.FinishEcommerceAgentRun(userID, runID, status, code)
+			_, _ = s.repo.FinishEcommerceAgentRunWithBilling(
+				userID, runID, status, code,
+				uncertainLiveBilling.Load(),
+				"电商出图取消或中断时存在在途上游生图请求，费用状态待核对",
+			)
 		}
 		unregisterCancel()
 		s.releaseEcommerceRunLease(runLease)
@@ -748,7 +785,6 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		}
 	}
 	next, active, done := 0, 0, 0
-	persisted := make([]bool, len(pages))
 	launch := func(index int) {
 		page := pages[index]
 		workerWG.Add(1)
@@ -758,24 +794,34 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 				if rec := recover(); rec != nil {
 					slog.Error("ecommerce page worker panic recovered", "userId", userID, "runId", runID, "index", index, "panic", rec, "stack", string(debug.Stack()))
 					page.Error = "出图失败，请重试"
-					results <- result{page: page, latency: 0}
+					results <- result{page: page, latency: 0, dispatchedLive: cfg.Mode != "mock", cancelledInFlight: cfg.Mode != "mock"}
 				}
 			}()
 			start := time.Now()
 			var resourceID string
+			dispatchedLive := false
+			cancelledInFlight := false
 			page.Prompt = ecommerceImagePrompt(page, p, req.Brand, analysis.Brief, selected)
 			if cfg.Mode == "mock" {
 				page.URL = ecommerceagent.MockImage(page, analysis.Brief.Category)
 			} else {
+				dispatchedLive = true
 				data, upstreamURL, e := s.ecommerceImage(workCtx, cfg, runID, page.Prompt, page.AspectRatio, mime, reference, unit)
 				if e == nil {
-					page.URL, resourceID, e = s.ecommerceAgentGeneratedURL(workCtx, userID, data, upstreamURL, page.AspectRatio)
+					// Use a detached bounded context for saving already-generated upstream bytes
+					// so a client SSE disconnect right after upstream completion does not discard paid media.
+					saveCtx, cancelSave := context.WithTimeout(context.Background(), 30*time.Second)
+					page.URL, resourceID, e = s.ecommerceAgentGeneratedURL(saveCtx, userID, data, upstreamURL, page.AspectRatio)
+					cancelSave()
 				}
 				if e != nil {
+					if workCtx.Err() != nil {
+						cancelledInFlight = true
+					}
 					page.Error = "出图失败，请重试"
 				}
 			}
-			results <- result{page: page, resourceID: resourceID, latency: time.Since(start).Milliseconds()}
+			results <- result{page: page, resourceID: resourceID, latency: time.Since(start).Milliseconds(), dispatchedLive: dispatchedLive, cancelledInFlight: cancelledInFlight}
 		}()
 	}
 	for done < len(pages) {
@@ -792,14 +838,15 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			for active > 0 {
 				item := <-results
 				active--
-				if item.resourceID != "" {
-					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
-				}
+				persistLiveResult(item)
 			}
 			done = len(pages)
 		case item := <-results:
 			active--
 			done++
+			if item.cancelledInFlight {
+				uncertainLiveBilling.Store(true)
+			}
 			page := item.page
 			status := "failed"
 			if page.URL != "" {
@@ -807,13 +854,18 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 			}
 			row := &model.EcommerceAgentPage{ID: newID(), RunID: runID, Index: page.Index, Role: page.Role, Title: page.Title, Headline: page.Headline, Prompt: page.Prompt, URL: page.URL, Status: status, Error: page.Error, Ratio: page.AspectRatio, NeedText: page.NeedText, LatencyMs: item.latency}
 			if saveErr := s.repo.SaveEcommerceAgentPage(userID, row); saveErr != nil {
+				if item.dispatchedLive && page.URL != "" {
+					uncertainLiveBilling.Store(true)
+				}
 				if item.resourceID != "" {
 					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
 				}
 				return nil, saveErr
 			}
+			persistedMu.Lock()
 			persisted[page.Index-1] = true
 			pages[page.Index-1] = page
+			persistedMu.Unlock()
 			if emitErr := emit(ecommerceagent.Event{Event: "iteration_completed", Data: map[string]any{"page": page, "progress": float64(done) / float64(len(pages))}}); emitErr != nil {
 				return nil, emitErr
 			}

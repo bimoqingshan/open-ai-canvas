@@ -153,7 +153,7 @@ func (s *Service) CreateCreationRun(userID string, req CreationRequest) (*Creati
 		return nil, err
 	}
 	if req.CanvasID != "" {
-		if _, err := s.repo.CanvasProjectForUser(userID, req.CanvasID); err != nil {
+		if _, err := s.repo.CanvasProjectMetadataForUser(userID, req.CanvasID); err != nil {
 			return nil, creationError(err)
 		}
 	}

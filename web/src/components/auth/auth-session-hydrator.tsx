@@ -22,7 +22,7 @@ export function AuthSessionHydrator({ children }: { children: ReactNode }) {
     useEffect(() => {
         let cancelled = false;
         let recovery = 0;
-        const restore = async (externalChange: boolean) => {
+        const restore = async (externalChange: boolean, abortRetries = 0) => {
             const current = ++recovery;
             const isCurrent = () => !cancelled && current === recovery;
             const startedAt = performance.now();
@@ -82,17 +82,22 @@ export function AuthSessionHydrator({ children }: { children: ReactNode }) {
                 });
                 if (payload.user) preloadWorkspaceRoute(window.location.pathname);
             } catch (error) {
-                if (isCurrent() && !(error instanceof DOMException && error.name === "AbortError")) {
-                    const failure = error instanceof PageResourceError ? error : isBackendUnavailable(error) ? "unavailable" : phase;
-                    setRecoveryFailed(failure);
-                    recordDiagnosticEvent({
-                        category: "navigation",
-                        level: "warning",
-                        code: failure === "session" ? "startup.auth_session_failed" : "startup.workspace_init_failed",
-                        message: failure === "session" ? "认证会话恢复失败，等待重试" : "工作区初始化失败，等待重试",
-                        durationMs: performance.now() - startedAt,
-                    });
+                if (!isCurrent()) return;
+                if (error instanceof DOMException && error.name === "AbortError") {
+                    if (abortRetries < 3) {
+                        void restore(externalChange, abortRetries + 1);
+                        return;
+                    }
                 }
+                const failure = error instanceof PageResourceError ? error : isBackendUnavailable(error) ? "unavailable" : phase;
+                setRecoveryFailed(failure);
+                recordDiagnosticEvent({
+                    category: "navigation",
+                    level: "warning",
+                    code: failure === "session" ? "startup.auth_session_failed" : "startup.workspace_init_failed",
+                    message: failure === "session" ? "认证会话恢复失败，等待重试" : "工作区初始化失败，等待重试",
+                    durationMs: performance.now() - startedAt,
+                });
             }
         };
         const unsubscribe = subscribeUserSessionInvalidation(() => void restore(true));

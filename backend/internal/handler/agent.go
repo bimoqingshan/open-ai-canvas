@@ -482,7 +482,23 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
 		c.Header("X-Accel-Buffering", "no")
-		ticker := time.NewTicker(time.Second)
+		const (
+			activePollInterval  = time.Second
+			waitingPollInterval = 5 * time.Second
+		)
+		pollIntervalFor := func(status string, idleSince time.Time) time.Duration {
+			if status == "waiting_approval" || status == "waiting_user" {
+				return waitingPollInterval
+			}
+			if time.Since(idleSince) >= 15*time.Second {
+				return 2 * time.Second
+			}
+			return activePollInterval
+		}
+		lastStatus := run.Status
+		lastChange := time.Now()
+		currentInterval := pollIntervalFor(lastStatus, lastChange)
+		ticker := time.NewTicker(currentInterval)
 		defer ticker.Stop()
 		revision := run.Revision
 		lastWrite := time.Now()
@@ -537,6 +553,8 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				}
 				lastWrite = time.Now()
+				lastChange = lastWrite
+				lastStatus = run.Status
 				revision = run.Revision
 				if terminal && !run.CleanupPending {
 					return
@@ -549,6 +567,10 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				}
 				c.Writer.Flush()
 				lastWrite = time.Now()
+			}
+			if nextInterval := pollIntervalFor(lastStatus, lastChange); nextInterval != currentInterval {
+				ticker.Reset(nextInterval)
+				currentInterval = nextInterval
 			}
 			select {
 			case <-c.Request.Context().Done():

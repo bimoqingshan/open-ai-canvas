@@ -7,6 +7,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,8 +197,29 @@ func (e *cloudAgentPiOutputLimitError) Error() string {
 }
 
 // runCloudAgentModelStep 调度并等待一次模型步骤；第二个返回值表示失败是否值得重试。
+func cloudAgentPiModelInputHash(messages []map[string]any, thinkingLevel string, compactionSummary bool) string {
+	payload, err := json.Marshal(struct {
+		Messages          []map[string]any `json:"messages"`
+		ThinkingLevel     string           `json:"thinkingLevel,omitempty"`
+		CompactionSummary bool             `json:"compactionSummary,omitempty"`
+	}{
+		Messages:          messages,
+		ThinkingLevel:     strings.TrimSpace(thinkingLevel),
+		CompactionSummary: compactionSummary,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
 func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID string, messages []map[string]any, thinkingLevel string, correction ...map[string]any) (any, bool, error) {
 	compactionSummary := cloudAgentPiCompactionSummaryRequest(messages)
+	var inputHash string
+	if !compactionSummary && len(correction) == 0 {
+		inputHash = cloudAgentPiModelInputHash(messages, thinkingLevel, compactionSummary)
+	}
 	// 运行时发起 /model 的同时会并发推送事件（message_start、session_snapshot 等），
 	// 这些事件也会推进运行 revision。调度模型步骤是 CAS 写入：冲突时重新读取
 	// 最新状态再调度，而不是把整轮判失败。冲突时事务整体回滚，不会产生任务或扣费。
@@ -231,6 +254,14 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 		// 批次在后台执行时同理：结束后由执行器写入回执并用恢复提示词续跑。
 		if cloudAgentMediaBatchActive(&state) {
 			return nil, false, errCloudAgentAwaitingApproval
+		}
+		// 远端流瞬态断线重试幂等重放：若本轮完全相同的输入已经完成模型步骤并提交检查点，
+		// 只是运行时来不及落库 session_snapshot 就断流，直接重放已计费结果而不重开任务。
+		if inputHash != "" && state.ActiveTaskID == "" && state.PiLastModelReceipt != nil && state.PiLastModelReceipt.InputHash == inputHash && len(state.PiLastModelReceipt.Response) > 0 {
+			return state.PiLastModelReceipt.Response, false, nil
+		}
+		if state.PiLastModelReceipt != nil && inputHash != "" && state.PiLastModelReceipt.InputHash != inputHash {
+			state.PiLastModelReceipt = nil
 		}
 		// 重启恢复：上一个运行时进程已为这一步建好模型任务（可能已经出结果），
 		// 只是没来得及把结果交回就退出了。运行时对 /model 串行调用，此时仍挂着的
@@ -441,30 +472,6 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 	if compactionSummary {
 		finishText, finishReasoning = "", cloudAgentStepReasoning{}
 	}
-	if !compactionSummary {
-		invalid, structural := cloudAgentBatchInvalidCalls(result.ToolCalls)
-		if len(invalid) > 0 && (structural || state.InvalidArgumentSteps >= cloudAgentInvalidArgumentStepLimit) {
-			// 结构类问题（ID 无效/重复、工具名无效）按 ID 配对纠偏会产生歧义，连续多批
-			// 参数无效说明模型无法自我修正：两者都保持既有整步拒绝语义，
-			// 释放任务避免重启后的 run 卡在无效 active task 上。
-			if releaseErr := s.finishCloudAgentPiModelStep(userID, runID, task.ID, "", cloudAgentStepReasoning{}); releaseErr != nil {
-				return nil, false, releaseErr
-			}
-			if structural {
-				return nil, false, fmt.Errorf("invalid Pi tool calls: %w", validateCloudAgentCalls(result.ToolCalls))
-			}
-			return nil, false, fmt.Errorf("invalid Pi tool calls: 模型连续 %d 批工具调用未通过参数校验", cloudAgentInvalidArgumentStepLimit)
-		}
-		if len(invalid) > 0 {
-			if err := s.finishCloudAgentPiModelStepWithInvalidCalls(userID, runID, task.ID, finishText, finishReasoning, result.ToolCalls, invalid); err != nil {
-				return nil, false, err
-			}
-		} else if err := s.finishCloudAgentPiModelStep(userID, runID, task.ID, finishText, finishReasoning, result.ToolCalls); err != nil {
-			return nil, false, err
-		}
-	} else if err := s.finishCloudAgentPiModelStep(userID, runID, task.ID, "", cloudAgentStepReasoning{}); err != nil {
-		return nil, false, err
-	}
 	delivered := map[string]any{"text": result.Text, "reasoning": result.Reasoning, "toolCalls": runtimeToolCalls(result.ToolCalls)}
 	if usage, available, usageErr := s.repo.APICallLogUsageForTask(userID, task.ID); usageErr != nil {
 		log.Printf("[Agent] Pi model usage unavailable run=%s task=%s: %v", runID, task.ID, usageErr)
@@ -486,6 +493,38 @@ func (s *Service) runCloudAgentModelStep(ctx context.Context, userID, runID stri
 	}
 	if len(steeringMessages) > 0 {
 		delivered["steeringMessages"] = steeringMessages
+	}
+	var receipt *cloudAgentPiModelReceipt
+	if inputHash != "" {
+		receipt = &cloudAgentPiModelReceipt{
+			InputHash: inputHash,
+			TaskID:    task.ID,
+			Response:  delivered,
+		}
+	}
+	if !compactionSummary {
+		invalid, structural := cloudAgentBatchInvalidCalls(result.ToolCalls)
+		if len(invalid) > 0 && (structural || state.InvalidArgumentSteps >= cloudAgentInvalidArgumentStepLimit) {
+			// 结构类问题（ID 无效/重复、工具名无效）按 ID 配对纠偏会产生歧义，连续多批
+			// 参数无效说明模型无法自我修正：两者都保持既有整步拒绝语义，
+			// 释放任务避免重启后的 run 卡在无效 active task 上。
+			if releaseErr := s.finishCloudAgentPiModelStep(userID, runID, task.ID, "", cloudAgentStepReasoning{}); releaseErr != nil {
+				return nil, false, releaseErr
+			}
+			if structural {
+				return nil, false, fmt.Errorf("invalid Pi tool calls: %w", validateCloudAgentCalls(result.ToolCalls))
+			}
+			return nil, false, fmt.Errorf("invalid Pi tool calls: 模型连续 %d 批工具调用未通过参数校验", cloudAgentInvalidArgumentStepLimit)
+		}
+		if len(invalid) > 0 {
+			if err := s.finishCloudAgentPiModelStepWithInvalidCallsReceipt(userID, runID, task.ID, finishText, finishReasoning, result.ToolCalls, invalid, receipt); err != nil {
+				return nil, false, err
+			}
+		} else if err := s.finishCloudAgentPiModelStepWithReceipt(userID, runID, task.ID, finishText, finishReasoning, receipt, result.ToolCalls); err != nil {
+			return nil, false, err
+		}
+	} else if err := s.finishCloudAgentPiModelStep(userID, runID, task.ID, "", cloudAgentStepReasoning{}); err != nil {
+		return nil, false, err
 	}
 	return delivered, false, nil
 }
@@ -739,6 +778,10 @@ func (s *Service) cloudAgentModelTaskRetryable(taskID string) bool {
 // calls 只在普通会话模型调用中传入；压缩摘要调用不应污染普通 canonical 历史、工具批次或步数。
 // 不释放 ActiveTaskID 的话，completeCloudAgentPiRun 会一直认为还有任务在跑。
 func (s *Service) finishCloudAgentPiModelStep(userID, runID, taskID, text string, reasoning cloudAgentStepReasoning, callBatches ...[]cloudAgentCall) error {
+	return s.finishCloudAgentPiModelStepWithReceipt(userID, runID, taskID, text, reasoning, nil, callBatches...)
+}
+
+func (s *Service) finishCloudAgentPiModelStepWithReceipt(userID, runID, taskID, text string, reasoning cloudAgentStepReasoning, receipt *cloudAgentPiModelReceipt, callBatches ...[]cloudAgentCall) error {
 	var calls []cloudAgentCall
 	if len(callBatches) > 0 {
 		calls = callBatches[0]
@@ -761,6 +804,7 @@ func (s *Service) finishCloudAgentPiModelStep(userID, runID, taskID, text string
 			}
 			fresh.ActiveTaskID = ""
 			fresh.ActiveTextDraft = ""
+			fresh.PiLastModelReceipt = receipt
 			if len(callBatches) > 0 {
 				// 一批全部有效的调用意味着模型回到了正常输出轨道，参数纠偏计数清零。
 				fresh.InvalidArgumentSteps = 0
@@ -805,6 +849,10 @@ func (s *Service) finishCloudAgentPiModelStep(userID, runID, taskID, text string
 // 指引拆分重试），有效调用照常进入执行批次；assistant 消息保留全部调用，canonical 的
 // 调用/结果配对保持完整。连续 cloudAgentInvalidArgumentStepLimit 批无效才回到硬失败。
 func (s *Service) finishCloudAgentPiModelStepWithInvalidCalls(userID, runID, taskID, text string, reasoning cloudAgentStepReasoning, calls []cloudAgentCall, invalid map[int]string) error {
+	return s.finishCloudAgentPiModelStepWithInvalidCallsReceipt(userID, runID, taskID, text, reasoning, calls, invalid, nil)
+}
+
+func (s *Service) finishCloudAgentPiModelStepWithInvalidCallsReceipt(userID, runID, taskID, text string, reasoning cloudAgentStepReasoning, calls []cloudAgentCall, invalid map[int]string, receipt *cloudAgentPiModelReceipt) error {
 	valid := make([]cloudAgentCall, 0, len(calls))
 	for index, call := range calls {
 		if _, rejected := invalid[index]; !rejected {
@@ -826,6 +874,7 @@ func (s *Service) finishCloudAgentPiModelStepWithInvalidCalls(userID, runID, tas
 			}
 			fresh.ActiveTaskID = ""
 			fresh.ActiveTextDraft = ""
+			fresh.PiLastModelReceipt = receipt
 			fresh.InvalidArgumentSteps++
 			if reasoning.Text != "" {
 				fresh.event(runID, "reasoning_message", map[string]any{"messageId": taskID + ":reasoning", "text": truncateRunes(reasoning.Text, 8000)})

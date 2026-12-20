@@ -66,10 +66,16 @@ export const AgentLauncher = memo(function AgentLauncher({
     const avatarState = agentAvatarStateForRunStatus(status);
     const assetScope = appearance.avatarAssetScope ?? "public";
     const bundleManifestURL = appearance.avatarBundleResourceId ? agentAvatarBundleFileURL(appearance.avatarBundleResourceId, "avatar.json", assetScope, appearanceRevision) : "/doll/avatar.json";
+    const [launcherHovered, setLauncherHovered] = useState(false);
+    // 默认内置形象在空闲且未悬停时不创建 WebGL2 上下文、不拉取循环视频，直接展示静态 WebP 海报。
+    const builtinIdlePosterOnly = !themeCapsule && appearance.avatarType === "bundle" && !appearance.avatarBundleResourceId && avatarState === "idle" && !approvalPending && !launcherHovered;
     const [bundleManifestState, setBundleManifestState] = useState<{ url: string; manifest: AgentAvatarBundleManifest | null } | null>(null);
     useEffect(() => {
         if (themeCapsule || appearance.avatarType !== "bundle") {
             setBundleManifestState(null);
+            return;
+        }
+        if (builtinIdlePosterOnly) {
             return;
         }
         const controller = new AbortController();
@@ -85,14 +91,14 @@ export const AgentLauncher = memo(function AgentLauncher({
             }
         })();
         return () => controller.abort();
-    }, [appearance.avatarType, bundleManifestURL, themeCapsule]);
+    }, [appearance.avatarType, builtinIdlePosterOnly, bundleManifestURL, themeCapsule]);
     const currentBundleManifestState = bundleManifestState?.url === bundleManifestURL ? bundleManifestState : null;
     const bundleManifest = currentBundleManifestState?.manifest ?? null;
-    const bundleManifestLoading = !themeCapsule && appearance.avatarType === "bundle" && currentBundleManifestState === null;
+    const bundleManifestLoading = !themeCapsule && !builtinIdlePosterOnly && appearance.avatarType === "bundle" && currentBundleManifestState === null;
     const clip = bundleManifest ? agentAvatarClipForState(appearance, avatarState, bundleManifest) : "";
     const clipFile = bundleManifest?.clips[clip] || "";
     const mediaURL =
-        !themeCapsule && appearance.avatarType === "bundle" && clipFile
+        !themeCapsule && !builtinIdlePosterOnly && appearance.avatarType === "bundle" && clipFile
             ? appearance.avatarBundleResourceId
                 ? agentAvatarBundleFileURL(appearance.avatarBundleResourceId, clipFile, assetScope, appearanceRevision)
                 : `/doll/${encodeURIComponent(clipFile)}`
@@ -131,9 +137,9 @@ export const AgentLauncher = memo(function AgentLauncher({
     const media = Boolean(mediaURL && !mediaError);
     // 动作切换保留上一帧，只在首次加载或更换动画包时展示占位。
     const avatarLoading = !collapsed && (bundleManifestLoading || !appearanceResolved || (media && readyBundleURL !== bundleManifestURL));
-    const showBuiltinPoster = appearanceResolved && !collapsed && appearance.avatarType === "bundle" && !appearance.avatarBundleResourceId && (bundleManifestLoading || media);
+    const showBuiltinPoster = appearanceResolved && !collapsed && appearance.avatarType === "bundle" && !appearance.avatarBundleResourceId && (builtinIdlePosterOnly || bundleManifestLoading || media);
     const aspectRatio = live ? 0.75 : bundleManifest ? bundleManifest.width / bundleManifest.height : appearance.avatarType === "bundle" ? 480 / 432 : 1;
-    const largeAvatar = live || media || bundleManifestLoading;
+    const largeAvatar = live || media || bundleManifestLoading || builtinIdlePosterOnly;
     const pathname = workspacePagePath(useLocation().pathname);
     const inCanvasEditor = Boolean(matchPath("/canvas/:id", pathname));
     // 正文距右边缘 20px，额外留出滚动条和拖动热区。
@@ -181,6 +187,10 @@ export const AgentLauncher = memo(function AgentLauncher({
                 onClick={onClick}
                 onKeyDown={onKeyDown}
                 onDoubleClick={onDoubleClick}
+                onPointerEnter={() => setLauncherHovered(true)}
+                onPointerLeave={() => setLauncherHovered(false)}
+                onFocus={() => setLauncherHovered(true)}
+                onBlur={() => setLauncherHovered(false)}
                 whileHover={reducedMotion || dragging ? undefined : { scale: 1.035 }}
                 whileTap={reducedMotion || dragging ? undefined : { scale: 0.96 }}
                 transition={{ duration: reducedMotion ? 0 : 0.18 }}
@@ -215,7 +225,7 @@ export const AgentLauncher = memo(function AgentLauncher({
                         onReady={() => setReadyBundleURL(bundleManifestURL)}
                         onError={() => setMediaError(true)}
                     />
-                ) : bundleManifestLoading ? null : (
+                ) : builtinIdlePosterOnly || bundleManifestLoading ? null : (
                     <AgentOrb state={agentOrbStateForAvatar(avatarState)} size={orbSize} color="#7164f6" />
                 )}
                 {avatarLoading ? (

@@ -18,7 +18,7 @@ import { queueHomeCreation, type HomeCreationDraft } from "@/pages/create/creati
 const CreationRecentCanvases = lazy(() => import("@/pages/create/creation-recent-canvases").then((module) => ({ default: module.CreationRecentCanvases })));
 import { getCommunityWorks, type PublicCommunityWork } from "@/services/api/community";
 import { getPublicHomeCarousel } from "@/services/api/home-carousel";
-import { DEFAULT_HOME_CAROUSEL } from "@/lib/home-carousel";
+import { DEFAULT_HOME_CAROUSEL, normalizeHomeCarousel } from "@/lib/home-carousel";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
@@ -76,7 +76,7 @@ export default function StudioHomePage() {
         staleTime: 30_000,
     });
     const homeCarouselQuery = useQuery({ queryKey: ["public-home-carousel"], queryFn: getPublicHomeCarousel, staleTime: 60_000 });
-    const homeCarousel = homeCarouselQuery.data?.homeCarousel || DEFAULT_HOME_CAROUSEL;
+    const homeCarousel = useMemo(() => (homeCarouselQuery.data?.homeCarousel ? normalizeHomeCarousel(homeCarouselQuery.data.homeCarousel) : DEFAULT_HOME_CAROUSEL), [homeCarouselQuery.data?.homeCarousel]);
 
     useEffect(
         () => () => {

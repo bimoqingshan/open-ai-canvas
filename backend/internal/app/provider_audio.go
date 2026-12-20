@@ -132,12 +132,12 @@ func asyncAudioResult(ctx context.Context, config providerConfig, id string, sta
 	var mimeType string
 	var err error
 	if strings.HasPrefix(resultURL, "data:") {
-		mimeType, data, err = decodeProviderDataURL(resultURL)
-		if err == nil {
-			limit, limitErr := providerGeneratedFileLimit(ctx)
-			if limitErr != nil {
-				err = limitErr
-			} else if int64(len(data)) > limit {
+		limit, limitErr := providerGeneratedFileLimit(ctx)
+		if limitErr != nil {
+			err = limitErr
+		} else {
+			mimeType, data, err = decodeProviderDataURLWithLimit(resultURL, limit)
+			if err == nil && int64(len(data)) > limit {
 				err = fmt.Errorf("异步音频结果超过 %s 限制", formatStorageLimit(limit))
 			}
 		}
@@ -178,9 +178,16 @@ func asyncAudioErrorMessage(state map[string]interface{}) string {
 }
 
 func decodeProviderDataURL(value string) (string, []byte, error) {
+	return decodeProviderDataURLWithLimit(value, 0)
+}
+
+func decodeProviderDataURLWithLimit(value string, maxBytes int64) (string, []byte, error) {
 	header, encoded, ok := strings.Cut(value, ",")
 	if !ok || !strings.HasPrefix(header, "data:") || !strings.HasSuffix(strings.ToLower(header), ";base64") {
 		return "", nil, errors.New("data URL 格式无效")
+	}
+	if maxBytes > 0 && int64(base64.StdEncoding.DecodedLen(len(encoded))) > maxBytes {
+		return "", nil, fmt.Errorf("异步音频结果超过 %s 限制", formatStorageLimit(maxBytes))
 	}
 	mimeType := strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64")
 	data, err := base64.StdEncoding.DecodeString(encoded)

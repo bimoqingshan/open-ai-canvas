@@ -274,7 +274,7 @@ func validateCloudAgentPreparedAdmission(repo *repository.Repository, userID str
 		return cloudAgentStaleApprovalError("画布生成依赖已变化，请重新读取画布后再申请审批；未提交任务", "reread_canvas")
 	}
 	if len(prepared.CharacterVersions) > 0 {
-		canvas, err := repo.CanvasProjectForUser(userID, task.ProjectID)
+		canvas, err := repo.CanvasProjectMetadataForUser(userID, task.ProjectID)
 		if err != nil {
 			return err
 		}

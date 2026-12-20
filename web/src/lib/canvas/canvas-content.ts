@@ -30,7 +30,7 @@ function isPlainObject(value: object): value is Record<string, unknown> {
  * 与 RFC 8785 json-canonicalize 等价的结构比较：忽略对象中值为 undefined 的键，
  * 数组中的 undefined 视作 null，在首个差异字段处立即短路，避免无界缓存整颗节点的序列化字符串。
  */
-function sameJsonValue(left: unknown, right: unknown): boolean {
+export function sameJsonValue(left: unknown, right: unknown): boolean {
     if (left === right) return true;
     if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
         if (typeof left === "number" && typeof right === "number" && Number.isNaN(left) && Number.isNaN(right)) return true;

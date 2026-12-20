@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion int64 = 158
+const CurrentSchemaVersion int64 = 159
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -618,6 +618,56 @@ var upstreamSchemaMigrations = []migration{
 	{version: 156, name: "api_call_log_resources_and_agent_login_indexes_v156", checksum: "sha256:api-call-log-resources-agent-login-idx-v156-20261220", apply: migrateV156InTx, applyPreTx: migrateV156PreTxIndexes},
 	{version: 157, name: "drop_redundant_legacy_indexes_v157", checksum: "sha256:drop-redundant-legacy-indexes-v157-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateDropRedundantIndexesV157},
 	{version: 158, name: "billing_ecommerce_and_text_delta_composite_indexes_v158", checksum: "sha256:billing-ecommerce-text-delta-composite-indexes-v158-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV158CompositeIndexes},
+	{version: 159, name: "hot_query_composite_indexes_and_tasks_trim_v159", checksum: "sha256:hot-query-composite-indexes-tasks-trim-v159-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV159CompositeIndexesAndTrim},
+}
+
+func migrateV159CompositeIndexesAndTrim(db *gorm.DB) error {
+	var specs []concurrentIndexSpec
+	if hasAllColumns(db, &model.User{}, "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{
+			entity: &model.User{},
+			name:   "idx_users_created_id",
+			body:   "ON users (created_at DESC, id DESC)",
+		})
+	}
+	if hasAllColumns(db, &model.EmailVerificationCode{}, "email", "purpose", "created_at", "used_at") {
+		specs = append(specs, concurrentIndexSpec{
+			entity: &model.EmailVerificationCode{},
+			name:   "idx_email_verification_codes_active_lookup",
+			body:   "ON email_verification_codes (email, purpose, created_at DESC) WHERE used_at IS NULL",
+		})
+	}
+	if hasAllColumns(db, &model.UserIdentity{}, "user_id", "provider", "created_at", "id") {
+		specs = append(specs, concurrentIndexSpec{
+			entity: &model.UserIdentity{},
+			name:   "idx_user_identities_user_provider_created",
+			body:   "ON user_identities (user_id, provider, created_at, id)",
+		})
+	}
+	if hasAllColumns(db, &model.ResourceObjectPin{}, "owner_id", "expires_at") {
+		specs = append(specs, concurrentIndexSpec{
+			entity: &model.ResourceObjectPin{},
+			name:   "idx_resource_object_pins_owner_expires",
+			body:   "ON resource_object_pins (owner_id, expires_at)",
+		})
+	}
+	if hasAllColumns(db, &model.UserDailyActivity{}, "day", "id") {
+		specs = append(specs, concurrentIndexSpec{
+			entity: &model.UserDailyActivity{},
+			name:   "idx_user_daily_activities_day_id",
+			body:   "ON user_daily_activities (day, id)",
+		})
+	}
+	if len(specs) > 0 {
+		if err := ensureConcurrentIndexes(db, specs); err != nil {
+			return err
+		}
+	}
+	// On PostgreSQL, task time queries use created_at and idx_tasks_created_epoch_id already covers created_at_epoch.
+	if db.Dialector.Name() == "postgres" {
+		return dropIndexesSafely(db, []string{"idx_tasks_created_epoch"})
+	}
+	return nil
 }
 
 func migrateV158CompositeIndexes(db *gorm.DB) error {

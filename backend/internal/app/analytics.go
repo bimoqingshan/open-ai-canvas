@@ -591,16 +591,20 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 		for id := range billableOrderIDSet {
 			orderIDs = append(orderIDs, id)
 		}
-		records := make(map[string]analyticsFinancialRecord, len(orderIDs))
+		seenLogIDs := make(map[string]struct{}, len(orderIDs))
 		for start := 0; start < len(orderIDs); start += analyticsBillingChunkLen {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			end := min(start+analyticsBillingChunkLen, len(orderIDs))
-			orders, err := repo.BillingOrdersByIDs(orderIDs[start:end])
+			orders, err := repo.SettledBillingOrderFinanceByIDs(orderIDs[start:end])
 			if err != nil {
 				return nil, err
 			}
+			if len(orders) == 0 {
+				continue
+			}
+			chunkRecords := make(map[string]analyticsFinancialRecord, len(orders))
 			for _, order := range orders {
 				if order.Status != model.BillingStatusSettled {
 					continue
@@ -609,11 +613,15 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 				if !exists {
 					continue
 				}
+				if _, dup := seenLogIDs[candidate.id]; dup {
+					continue
+				}
+				seenLogIDs[candidate.id] = struct{}{}
 				cost, err := billingCreditCost(order)
 				if err != nil {
 					return nil, err
 				}
-				records[candidate.id] = analyticsFinancialRecord{
+				chunkRecords[candidate.id] = analyticsFinancialRecord{
 					Log: model.ApiCallLog{
 						ID:         candidate.id,
 						Model:      candidate.model,
@@ -624,8 +632,10 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 					Cost:    cost,
 				}
 			}
+			if len(chunkRecords) > 0 {
+				applyAnalyticsFinance(result, chunkRecords)
+			}
 		}
-		applyAnalyticsFinance(result, records)
 	}
 	return result, nil
 }

@@ -50,6 +50,7 @@ import { flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use
 import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
 import { useCanvasThemeStore, useCanvasThemeScope } from "@/stores/canvas/use-canvas-theme-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useDocumentTitleStore } from "@/stores/use-document-title-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { App, Button } from "antd";
 import { ArrowLeftRight } from "lucide-react";
@@ -338,18 +339,38 @@ function CanvasViewportPage() {
     const [snapToGrid, setSnapToGrid] = useState(false);
     const [agentFollowCamera] = useState(readCanvasAgentCameraFollow);
     const [projectLoaded, setProjectLoaded] = useState(false);
-    useLayoutEffect(() => {
-        if (!projectLoaded) return;
+    const hasBatchTablesOrHandles = useMemo(() => nodes.some((node) => Boolean(node.metadata?.batchTable)) || connections.some((connection) => Boolean(parseBatchCellHandle(connection.toHandleId))), [nodes, connections]);
+    const batchTableVersionIdsRef = useRef(new WeakMap<object, number>());
+    const batchTableVersionSeqRef = useRef(0);
+    const batchSyncKey = useMemo(() => {
+        if (!hasBatchTablesOrHandles) return "";
+        // 仅追踪批量表对象引用、非位置属性及连线变化，拖拽任意无关节点不触发重算。
+        const nodeSig = nodes
+            .map((node) => {
+                const bt = node.metadata?.batchTable;
+                if (bt) {
+                    let version = batchTableVersionIdsRef.current.get(bt);
+                    if (version === undefined) {
+                        version = ++batchTableVersionSeqRef.current;
+                        batchTableVersionIdsRef.current.set(bt, version);
+                    }
+                    return `${node.id}:bt:${version}`;
+                }
+                return `${node.id}:${node.type}:${node.title}:${node.metadata?.content?.length ?? 0}:${node.metadata?.storageKey ?? ""}`;
+            })
+            .join("|");
+        const connSig = connections.map((c) => `${c.id}:${c.fromNodeId}:${c.toNodeId}:${c.toHandleId || ""}`).join("|");
+        return `${nodeSig}#${connSig}`;
+    }, [hasBatchTablesOrHandles, nodes, connections]);
+    useEffect(() => {
+        if (!projectLoaded || !batchSyncKey) return;
         const currentNodes = nodesRef.current;
         const currentConnections = connectionsRef.current;
-        if (!currentNodes.some((node) => node.metadata?.batchTable) && !currentConnections.some((connection) => parseBatchCellHandle(connection.toHandleId))) {
-            return;
-        }
         const nextNodes = syncBatchColumnReferences(currentNodes, currentConnections);
         const nextConnections = reconcileBatchCellConnections(nextNodes, currentConnections);
         if (nextNodes !== currentNodes) setNodes(nextNodes);
         if (nextConnections !== currentConnections) setConnections(nextConnections);
-    }, [projectLoaded, nodes, connections, setNodes, setConnections]);
+    }, [projectLoaded, batchSyncKey, setNodes, setConnections]);
     const workspaceMode: CanvasWorkspaceMode = "professional";
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [shareModalOpen, setShareModalOpen] = useState(false);
@@ -2058,6 +2079,11 @@ function CanvasViewportPage() {
         },
     });
 
+    useEffect(() => {
+        useDocumentTitleStore.getState().setActiveCanvasTitle(projectId, currentProject?.title?.trim() || "");
+    }, [currentProject?.title, projectId]);
+    useEffect(() => () => useDocumentTitleStore.getState().setActiveCanvasTitle("", ""), []);
+
     const startTitleEditing = useCallback(() => {
         setTitleDraft(currentProject?.title || "未命名画布");
         setTitleEditing(true);
@@ -3426,132 +3452,7 @@ function CanvasViewportPage() {
             canvasTool,
         ],
     );
-    if (!projectLoaded && loadError)
-        return (
-            <main className="flex h-full flex-col items-center justify-center gap-4">
-                <p role="alert">{loadError}</p>
-                <Button onClick={retryLoad}>重新加载</Button>
-                <Link to={workspacePath("/canvas")}>返回画布库</Link>
-            </main>
-        );
-    if (!projectLoaded) return <CanvasRefreshShell />;
-
-    const projectHeading = (
-        <CanvasProjectHeading
-            view={canvasView}
-            onViewChange={changeCanvasView}
-            title={currentProject?.title || "未命名画布"}
-            titleDraft={titleDraft}
-            isTitleEditing={titleEditing}
-            onTitleDraftChange={setTitleDraft}
-            onStartTitleEditing={startTitleEditing}
-            onFinishTitleEditing={finishTitleEditing}
-            onCancelTitleEditing={() => setTitleEditing(false)}
-            canUndo={historyState.canUndo}
-            canRedo={historyState.canRedo}
-            onCreateProject={createAndOpenProject}
-            onDeleteProject={deleteCurrentProject}
-            onSave={() => void saveCanvasProject({ requireRemote: false })}
-            onImportImage={() => handleUploadRequest()}
-            onUndo={undoCanvas}
-            onRedo={redoCanvas}
-            onImportLibTV={workspaceTeamId ? undefined : () => setLibTVImportOpen(true)}
-            onImportTapNow={workspaceTeamId ? undefined : () => setTapNowImportOpen(true)}
-            onImportJimeng={workspaceTeamId ? undefined : () => setJimengImportOpen(true)}
-            onImportCanvas={
-                transferAccess.allowed
-                    ? () => {
-                          const x = (size.width / 2 - viewport.x) / viewport.k;
-                          const y = (size.height / 2 - viewport.y) / viewport.k;
-                          useCanvasTransferStore.getState().openImport({ target: { canvasId: projectId, revision: currentProject?.revision, x, y } });
-                      }
-                    : undefined
-            }
-            syncIcon={<CanvasSyncStatus projectId={projectId} onFocusNode={handleAgentFocusNode} />}
-            onOpenSearch={() => setNodeSearchOpen(true)}
-            projectContext={
-                shortDramaEnabled && currentProject?.projectId
-                    ? {
-                          ...canvasContext,
-                          projectId: currentProject.projectId,
-                          projectName: drama.summary?.project.name || linkedProjectQuery.data?.project.name || currentProject.title,
-                          ...(drama.active ? { kind: "drama" as const } : {}),
-                      }
-                    : undefined
-            }
-        />
-    );
-
-    const toolbarHandlersRef = useRef({
-        addImage: () => createNode(CanvasNodeType.Image),
-        addVideo: () => createNode(CanvasNodeType.Video),
-        addAudio: () => createNode(CanvasNodeType.Audio),
-        addText: () => createNode(CanvasNodeType.Text),
-        chooseStyle: () => setStylePickerOpen(true),
-        addScript: () => createNode(CanvasNodeType.Script),
-        addFrame: () => createNode(CanvasNodeType.Frame),
-        addDrawing: () => createNode(CanvasNodeType.Drawing),
-        addExtensionNode: (type: Parameters<typeof createNode>[0]) => createNode(type),
-        addWorkflow: () => createNode(CanvasNodeType.Config),
-        openPrevis: () => createPrevisShot("empty"),
-        upload: () => handleUploadRequest(),
-        deleteSelected: () => deleteNodes(new Set(selectedNodeIds)),
-        clear: () => setClearConfirmOpen(true),
-        openWorkspace: () => setWorkspaceOpen((value) => !value),
-        openMyAssets: () => {
-            openAssetsAtPosition();
-        },
-        openProjectCharacters: () => openCharacterLibrary(),
-        openPoseLibrary: () => openPoseLibrary(),
-        rotateImage: (node: CanvasNodeData, direction: Parameters<typeof rotateImageNode>[1]) => void rotateImageNode(node.id, direction),
-        createEditCopy: (node: CanvasNodeData) => duplicateNode(node.id, "linked-copy"),
-        info: (node: CanvasNodeData) => (node.metadata?.workflowKind === "character" && (node.metadata.characterAssetId || node.metadata.officialAssetId) ? openTextNodeEditor(node) : setInfoNodeId(node.id)),
-        decreaseFont: (node: CanvasNodeData) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2)),
-        increaseFont: (node: CanvasNodeData) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2)),
-        toggleDialog: (node: CanvasNodeData) => setDialogNodeId((current) => (current === node.id ? null : node.id)),
-        uploadNode: (node: CanvasNodeData) => handleUploadRequest(node.id),
-        downloadSubtitles: (node: CanvasNodeData) => {
-            const entries = node.metadata?.subtitleEntries;
-            if (entries?.length) {
-                const blob = new Blob([serializeSrtEntries(entries)], { type: "application/x-subrip;charset=utf-8" });
-                const fileName = `${node.title || "字幕"}.srt`;
-                void import("file-saver").then(({ saveAs }) => saveAs(blob, fileName));
-            }
-        },
-        saveAsset: (node: CanvasNodeData) => void saveNodeAsset(node),
-        annotate: (node: CanvasNodeData) => setAnnotationNodeId(node.id),
-        regionEdit: (node: CanvasNodeData) => setRegionEditNodeId(node.id),
-        emotion: (node: CanvasNodeData) => {
-            setDialogNodeId(null);
-            setEmotionNodeId((current) => (current === node.id ? null : node.id));
-        },
-        crop: (node: CanvasNodeData) => setCropNodeId(node.id),
-        split: (node: CanvasNodeData, params: Parameters<typeof splitImageNode>[1]) => void splitImageNode(node, params),
-        upscale: (node: CanvasNodeData) => setUpscaleNodeId(node.id),
-        superResolve: (node: CanvasNodeData) => setSuperResolveNodeId(node.id),
-        angle: (node: CanvasNodeData) => {
-            setDialogNodeId(null);
-            setAngleNodeId((current) => (current === node.id ? null : node.id));
-        },
-        lighting: (node: CanvasNodeData) => {
-            setDialogNodeId(null);
-            setLightingNodeId((current) => (current === node.id ? null : node.id));
-        },
-        viewImage: (node: CanvasNodeData) => setPreviewNodeId(node.id),
-        extractAudioFromVideo: (node: CanvasNodeData) => void extractAudioFromVideo(node),
-        upgradeVideoDraft: (node: CanvasNodeData) => {
-            setDialogNodeId(node.id);
-            setVideoDraftFinalNodeId(node.id);
-        },
-        enhanceVideo: (node: CanvasNodeData) => openVideoProcessing(node, "enhance"),
-        depthVideo: (node: CanvasNodeData) => openVideoProcessing(node, "depth"),
-        versions: (node: CanvasNodeData) => setMediaVersionNodeId(node.id),
-        nineGrid: (node: CanvasNodeData, id: Parameters<typeof generateNineGridNode>[1], label: Parameters<typeof generateNineGridNode>[2], icon: Parameters<typeof generateNineGridNode>[3]) => void generateNineGridNode(node, id, label, icon),
-        toggleFreeResize: (node: CanvasNodeData) => toggleNodeFreeResize(node.id),
-        toggleLocked: (node: CanvasNodeData) => toggleNodeLocked(node.id),
-        deleteNode: (node: CanvasNodeData) => deleteNodes(new Set([node.id])),
-    });
-    toolbarHandlersRef.current = {
+    const toolbarHandlers = {
         addImage: () => createNode(CanvasNodeType.Image),
         addVideo: () => createNode(CanvasNodeType.Video),
         addAudio: () => createNode(CanvasNodeType.Audio),
@@ -3620,6 +3521,8 @@ function CanvasViewportPage() {
         toggleLocked: (node: CanvasNodeData) => toggleNodeLocked(node.id),
         deleteNode: (node: CanvasNodeData) => deleteNodes(new Set([node.id])),
     };
+    const toolbarHandlersRef = useRef(toolbarHandlers);
+    toolbarHandlersRef.current = toolbarHandlers;
     const stableToolbarHandlers = useMemo(
         () => ({
             addImage: () => toolbarHandlersRef.current.addImage(),
@@ -3671,6 +3574,62 @@ function CanvasViewportPage() {
             deleteNode: (node: CanvasNodeData) => toolbarHandlersRef.current.deleteNode(node),
         }),
         [],
+    );
+
+    if (!projectLoaded && loadError)
+        return (
+            <main className="flex h-full flex-col items-center justify-center gap-4">
+                <p role="alert">{loadError}</p>
+                <Button onClick={retryLoad}>重新加载</Button>
+                <Link to={workspacePath("/canvas")}>返回画布库</Link>
+            </main>
+        );
+    if (!projectLoaded) return <CanvasRefreshShell />;
+
+    const projectHeading = (
+        <CanvasProjectHeading
+            view={canvasView}
+            onViewChange={changeCanvasView}
+            title={currentProject?.title || "未命名画布"}
+            titleDraft={titleDraft}
+            isTitleEditing={titleEditing}
+            onTitleDraftChange={setTitleDraft}
+            onStartTitleEditing={startTitleEditing}
+            onFinishTitleEditing={finishTitleEditing}
+            onCancelTitleEditing={() => setTitleEditing(false)}
+            canUndo={historyState.canUndo}
+            canRedo={historyState.canRedo}
+            onCreateProject={createAndOpenProject}
+            onDeleteProject={deleteCurrentProject}
+            onSave={() => void saveCanvasProject({ requireRemote: false })}
+            onImportImage={() => handleUploadRequest()}
+            onUndo={undoCanvas}
+            onRedo={redoCanvas}
+            onImportLibTV={workspaceTeamId ? undefined : () => setLibTVImportOpen(true)}
+            onImportTapNow={workspaceTeamId ? undefined : () => setTapNowImportOpen(true)}
+            onImportJimeng={workspaceTeamId ? undefined : () => setJimengImportOpen(true)}
+            onImportCanvas={
+                transferAccess.allowed
+                    ? () => {
+                          const x = (size.width / 2 - viewport.x) / viewport.k;
+                          const y = (size.height / 2 - viewport.y) / viewport.k;
+                          useCanvasTransferStore.getState().openImport({ target: { canvasId: projectId, revision: currentProject?.revision, x, y } });
+                      }
+                    : undefined
+            }
+            syncIcon={<CanvasSyncStatus projectId={projectId} onFocusNode={handleAgentFocusNode} />}
+            onOpenSearch={() => setNodeSearchOpen(true)}
+            projectContext={
+                shortDramaEnabled && currentProject?.projectId
+                    ? {
+                          ...canvasContext,
+                          projectId: currentProject.projectId,
+                          projectName: drama.summary?.project.name || linkedProjectQuery.data?.project.name || currentProject.title,
+                          ...(drama.active ? { kind: "drama" as const } : {}),
+                      }
+                    : undefined
+            }
+        />
     );
 
     return (

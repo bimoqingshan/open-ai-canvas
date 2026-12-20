@@ -654,7 +654,10 @@ export default function CreatePage() {
                 if (mountedRef.current && isSkillLibraryAccessCurrent(access)) setAddedSkills(skills);
             })
             .catch(() => {
-                if (mountedRef.current) setAddedSkills([]);
+                if (mountedRef.current && isSkillLibraryAccessCurrent(access)) {
+                    addedSkillsRequestedRef.current = false;
+                    setAddedSkills([]);
+                }
             });
     }, []);
 

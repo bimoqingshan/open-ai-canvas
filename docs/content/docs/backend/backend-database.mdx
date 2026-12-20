@@ -100,6 +100,8 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 主账本 `schema_migrations` 版本 158 通过 `applyPreTx` 幂等并发创建 4 条复合索引：`billing_orders` 的 `idx_billing_orders_status_updated (status, updated_at)`、`ecommerce_agent_runs` 的 `idx_ecommerce_agent_runs_status_updated (status, updated_at)` 与 `idx_ecommerce_agent_runs_user_project_created (user_id, project_id, created_at DESC, id DESC)`，以及 `task_text_delta` 的 `idx_task_text_delta_user_bytes (user_id, byte_count)`，覆盖账单超时扫描、电商运行恢复与列表分页以及按用户聚合文本增量字节数的热点路径。
 
+主账本 `schema_migrations` 版本 159 通过 `applyPreTx` 幂等并发创建 5 条热点查询复合索引：`users` 的 `idx_users_created_id (created_at DESC, id DESC)`、`email_verification_codes` 的 `idx_email_verification_codes_active_lookup (email, purpose, created_at DESC) WHERE used_at IS NULL`、`user_identities` 的 `idx_user_identities_user_provider_created (user_id, provider, created_at, id)`、`resource_object_pins` 的 `idx_resource_object_pins_owner_expires (owner_id, expires_at)` 以及 `user_daily_activities` 的 `idx_user_daily_activities_day_id (day, id)`；并在 PostgreSQL 下并发清理已被 `idx_tasks_created_epoch_id` 前缀覆盖的 `idx_tasks_created_epoch`。
+
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |
 | `linghua_home_carousel_settings` | 管理员维护全站首页轮播配置 | 轮播配置 JSON 和最后更新管理员 ID；不存媒体二进制 |
