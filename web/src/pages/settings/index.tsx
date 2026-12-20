@@ -13,7 +13,7 @@ import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { ChannelSettingsPane, channelValidationError, focusInvalidChannelField, isChannelReady } from "./channel-settings-pane";
 import { ModelDefaultGrid } from "./model-default-grid";
-import { PromptPreferencesPane } from "./prompt-preferences-pane";
+const PromptPreferencesPane = lazy(() => import("./prompt-preferences-pane").then((module) => ({ default: module.PromptPreferencesPane })));
 import DiagnosticsPanel from "./diagnostics-panel";
 import AgentMemoryPane from "./agent-memory-pane";
 const RunningHubSettingsPane = lazy(() => import("./runninghub-settings-pane").then((module) => ({ default: module.RunningHubSettingsPane })));
@@ -180,7 +180,9 @@ export default function SettingsPage({ embeddedSection }: { embeddedSection?: Co
                         <h2>{t("settings.sections.prompts.label")}</h2>
                     </div>
                 </div>
-                <PromptPreferencesPane />
+                <Suspense fallback={null}>
+                    <PromptPreferencesPane />
+                </Suspense>
             </SettingsPane>
         ),
         "agent-memory": (

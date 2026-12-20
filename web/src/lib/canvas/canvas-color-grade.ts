@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { resourceFileUrl, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import type { ReferenceImage } from "@/types/image";
 
@@ -104,3 +105,5 @@ export async function resolveCanvasColorGradeReference(image: ReferenceImage): P
         throw new Error(error instanceof Error ? `调色参考图生成失败：${error.message}` : "调色参考图生成失败");
     }
 }
+
+registerSessionCacheCleaner(clearCanvasColorGradeCache);

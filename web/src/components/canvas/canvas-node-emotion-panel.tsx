@@ -202,7 +202,9 @@ function EmotionPad({ preset, onChange }: { preset: CanvasEmotionPreset; onChang
                 onPointerUp={(event) => {
                     setDragging(false);
                     setPointer(null);
-                    event.currentTarget.releasePointerCapture(event.pointerId);
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                        event.currentTarget.releasePointerCapture(event.pointerId);
+                    }
                 }}
                 onPointerCancel={() => {
                     setDragging(false);
@@ -250,10 +252,10 @@ function EmotionPad({ preset, onChange }: { preset: CanvasEmotionPreset; onChang
     );
 }
 
-const emotionCanvasProps={
- dpr:[1,1.5] as [number,number],
- camera:{fov:38,near:0.1,far:20,position:[0,0,4.15] as [number,number,number]},
- gl:{antialias:true,alpha:false,powerPreference:"high-performance" as const},
+const emotionCanvasProps = {
+    dpr: [1, 1.5] as [number, number],
+    camera: { fov: 38, near: 0.1, far: 20, position: [0, 0, 4.15] as [number, number, number] },
+    gl: { antialias: true, alpha: false, powerPreference: "high-performance" as const },
 };
 function EmotionHeadPreview({ preset }: { preset: CanvasEmotionPreset }) {
     const theme = canvasThemes[useActiveTheme()];
@@ -299,8 +301,11 @@ function EmotionFaceModel({ preset }: { preset: CanvasEmotionPreset }) {
     });
     const invalidate = useThree((state) => state.invalidate);
     const reducedMotion = useReducedMotion();
-    useEffect(()=>{sharedEmotionKtx2Loader?.dispose(); sharedEmotionKtx2Loader=null;},[gltf]);
- const model = useMemo(() => createMannequinModel(gltf.scene), [gltf.scene]);
+    useEffect(() => {
+        sharedEmotionKtx2Loader?.dispose();
+        sharedEmotionKtx2Loader = null;
+    }, [gltf]);
+    const model = useMemo(() => createMannequinModel(gltf.scene), [gltf.scene]);
     const animationRef = useRef<number | null>(null);
 
     useEffect(() => {

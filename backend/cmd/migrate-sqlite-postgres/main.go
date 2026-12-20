@@ -559,6 +559,7 @@ func migrations() []tableMigration {
 		migrateTable[model.ExternalAccessToken]("linghua_external_access_tokens"),
 		migrateTable[model.DirectUploadSession]("linghua_direct_upload_sessions"),
 		migrateTable[model.OfficialAsset]("official_assets"),
+		migrateTable[model.OfficialAssetResource]("official_asset_resources"),
 		migrateTable[model.OfficialAssetImport]("official_asset_imports"),
 		migrateTable[model.OfficialAssetRecommendation]("official_asset_recommendations"),
 		migrateTable[model.PoseLibrarySource]("pose_library_sources"),

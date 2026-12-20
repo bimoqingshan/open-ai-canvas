@@ -14,7 +14,7 @@ if [ "$(id -u)" -eq 0 ] && command -v su-exec >/dev/null 2>&1; then
     mkdir -p "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx
     for dir in "$html_dir" /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx; do
         dir_owner=$(stat -c '%U:%G' "$dir" 2>/dev/null || echo "")
-        if [ "$dir_owner" != "nginx:nginx" ] || { [ "$dir" = "$html_dir" ] && [ -f "$html_dir/.canvas-release-id" ] && [ "$(stat -c '%U:%G' "$html_dir/.canvas-release-id" 2>/dev/null || echo "")" != "nginx:nginx" ]; }; then
+        if [ "$dir_owner" != "nginx:nginx" ] || { [ "$dir" = "$html_dir" ] && { { [ -f "$html_dir/.canvas-release-id" ] && [ "$(stat -c '%U:%G' "$html_dir/.canvas-release-id" 2>/dev/null || echo "")" != "nginx:nginx" ]; } || { [ -d "$html_dir/.canvas-inspirations" ] && [ "$(stat -c '%U:%G' "$html_dir/.canvas-inspirations" 2>/dev/null || echo "")" != "nginx:nginx" ]; } || { [ -d "$html_dir/assets" ] && [ "$(stat -c '%U:%G' "$html_dir/assets" 2>/dev/null || echo "")" != "nginx:nginx" ]; }; }; }; then
             find "$dir" ! -type l \( ! -user nginx -o ! -group nginx \) -exec chown nginx:nginx {} + 2>/dev/null || chown -R nginx:nginx "$dir"
         fi
     done
@@ -102,15 +102,32 @@ if test "$skip_publish" -eq 0; then
         test -d "$release_dir/assets"
         (cd "$release_dir" && find assets -type f | LC_ALL=C sort) > "$stage/.canvas-assets"
 
-        # Publish only new/changed files through staging so restarts and minor upgrades avoid copying ~330MB unnecessarily.
-        (cd "$release_dir" && find . -type f ! -path './index.html' ! -path './.canvas-release-id') > "$stage/.canvas-release-files"
+        # Publish only new/changed files through staging. When build-time SHA-256 manifests exist,
+        # diff manifests directly instead of spawning cmp -s on ~178MB of static files.
+        manifest_file="$release_dir/.canvas-release-manifest"
+        prev_manifest_file="$html_dir/.canvas-release-manifest"
+        (cd "$release_dir" && find . -type f ! -path './index.html' ! -path './.canvas-release-id' ! -path './.canvas-release-manifest') > "$stage/.canvas-release-files"
         mkdir -p "$stage/payload"
+        use_manifest=0
+        if test -s "$manifest_file" && test -s "$prev_manifest_file"; then
+            use_manifest=1
+            awk 'NR==FNR{prev[$2]=$1; next} {if (prev[$2] != $1) print $2}' "$prev_manifest_file" "$manifest_file" > "$stage/.canvas-changed-files"
+            awk 'NR==FNR{curr[$2]=1; next} {if (!curr[$2] && $2 !~ /^\.\/assets\// && $2 != "./index.html" && $2 != "./.canvas-release-id" && $2 != "./.canvas-release-manifest") print $2}' "$manifest_file" "$prev_manifest_file" > "$stage/.canvas-obsolete-files"
+        fi
         last_stage_dir=''
         while IFS= read -r rel_dot; do
             relative=${rel_dot#./}
             src="$release_dir/$relative"
             dst="$html_dir/$relative"
-            if test -f "$dst" && cmp -s "$src" "$dst"; then
+            skip_copy=0
+            if test "$use_manifest" -eq 1; then
+                if test -f "$dst" && ! grep -Fxq "$rel_dot" "$stage/.canvas-changed-files"; then
+                    skip_copy=1
+                fi
+            elif test -f "$dst" && cmp -s "$src" "$dst"; then
+                skip_copy=1
+            fi
+            if test "$skip_copy" -eq 1; then
                 case "$relative" in
                     assets/*) touch "$dst" ;;
                 esac
@@ -163,9 +180,22 @@ if test "$skip_publish" -eq 0; then
         cp "$release_dir/index.html" "$stage/index.html"
         mv -f "$stage/index.html" "$html_dir/index.html"
         mv -f "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"
+        if test -f "$manifest_file"; then
+            cp "$manifest_file" "$stage/.canvas-release-manifest"
+            mv -f "$stage/.canvas-release-manifest" "$prev_manifest_file"
+        fi
         if test -f "$release_id_file"; then
             cp "$release_id_file" "$stage/.canvas-release-id"
             mv -f "$stage/.canvas-release-id" "$html_id_file"
+        fi
+        if test -s "$stage/.canvas-obsolete-files"; then
+            while IFS= read -r old_rel; do
+                old_path=${old_rel#./}
+                case "$old_path" in
+                    ""|*..*|.canvas-*|assets/*|index.html) continue ;;
+                esac
+                rm -f "$html_dir/$old_path" "$html_dir/$old_path.gz"
+            done < "$stage/.canvas-obsolete-files"
         fi
 
         # Retain current + previous builds unconditionally, and older chunks for 7 days.

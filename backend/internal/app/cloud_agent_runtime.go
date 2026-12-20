@@ -180,7 +180,9 @@ type cloudAgentRuntime struct {
 	// PiAssistantResponses counts successful assistant message_end events from
 	// the Pi runtime. Completion must not be inferred from a clean Node exit:
 	// a provider/session error can otherwise be reported as a successful run.
-	PiAssistantResponses int `json:"piAssistantResponses,omitempty"`
+	PiAssistantResponses int      `json:"piAssistantResponses,omitempty"`
+	ProcessedMessageIDs  []string `json:"processedMessageIds,omitempty"`
+	ProcessedCompactions []string `json:"processedCompactions,omitempty"`
 	// MemoryWriteCalls / SkillRecommendations 是本轮记忆写入与技能推荐的次数上限计数；
 	// MarketSuggestions 是技能市场检索返回过的候选，skill_recommend 只能从中选择。
 	MemoryWriteCalls     int                          `json:"memoryWriteCalls,omitempty"`

@@ -183,6 +183,7 @@ func Models() []any {
 		&model.DramaSegment{},
 		&model.DramaJob{},
 		&model.EcommerceRound{},
+		&model.OfficialAssetResource{},
 	}...)
 }
 

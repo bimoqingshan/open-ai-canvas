@@ -54,13 +54,17 @@ func declarativeProtocolPollPolicy(mode string, intervalSeconds int) videoPollPo
 }
 
 // asyncPollTransientRetriesEnv 是可选设置：非视频声明式异步任务（图片、音频）轮询遇到暂时性错误时，
-// 允许连续重试的次数，退避从轮询间隔起倍增、封顶 4 倍。默认 0，保持现有 fail-fast 行为。
+// 允许连续重试的次数，退避从轮询间隔起倍增、封顶 4 倍。默认 3 次避免单次上游 429/5xx 误杀已扣费任务。
 const asyncPollTransientRetriesEnv = "CANVAS_ASYNC_POLL_TRANSIENT_RETRIES"
 
 func asyncPollTransientRetries() int {
-	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(asyncPollTransientRetriesEnv)))
-	if err != nil || value <= 0 {
-		return 0
+	raw := strings.TrimSpace(os.Getenv(asyncPollTransientRetriesEnv))
+	if raw == "" {
+		return 3
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return 3
 	}
 	return min(value, 10)
 }

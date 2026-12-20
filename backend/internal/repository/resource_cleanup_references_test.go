@@ -76,4 +76,22 @@ func TestCheckUserDocumentDeleteReferencesEdgeCases(t *testing.T) {
 			t.Fatalf("expected %s to match", target)
 		}
 	}
+
+	// Bare resourceId field and query-string /api/resources/<id>?... URLs must match.
+	if err := db.Create(&model.Asset{
+		ID: "asset-bare-id", UserID: userID, Kind: "image", Title: "B",
+		PayloadJSON: `{"resourceId":"res-bare-field","url":"/api/resources/res-query?download=1"}`,
+		CreatedAt:   now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("create bare-id asset: %v", err)
+	}
+	for _, target := range []string{"res-bare-field", "res-query"} {
+		hit, checkErr := checkUserDocumentDeleteReferences(db, userID, []string{target})
+		if checkErr != nil {
+			t.Fatalf("checkUserDocumentDeleteReferences(%s): %v", target, checkErr)
+		}
+		if !hit {
+			t.Fatalf("expected %s to match", target)
+		}
+	}
 }

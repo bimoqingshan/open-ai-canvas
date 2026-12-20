@@ -1,4 +1,4 @@
-import { useState, type PointerEvent } from "react";
+import { memo, useState, type PointerEvent } from "react";
 import { Volume2, VolumeX } from "lucide-react";
 import { CUT_FPS, MIN_CUT_MS, cutTimecode, type cutLayout, type CutClip, type CutEdit } from "@/lib/drama/episode-cut";
 import { formatClock } from "../drama-shared";
@@ -77,7 +77,7 @@ function destination(layout: Layout, from: number, time: number) {
     return { from, to, start: to > from ? layout[to].end - length : layout[to].start };
 }
 
-export function CutPictureLane({ layout, activeId, storageKey, ...props }: CutLaneProps & { layout: Layout; activeId?: string; storageKey: string }) {
+export const CutPictureLane = memo(function CutPictureLane({ layout, activeId, storageKey, ...props }: CutLaneProps & { layout: Layout; activeId?: string; storageKey: string }) {
     const { duration, disabled, onSeek, onChange } = props;
     const gesture = useCutTrackDrag(disabled);
     const [slot, setSlot] = useState<ReturnType<typeof destination> | null>(null);
@@ -170,4 +170,4 @@ export function CutPictureLane({ layout, activeId, storageKey, ...props }: CutLa
             )}
         </div>
     );
-}
+});

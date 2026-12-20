@@ -1,3 +1,5 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
+
 export type CapturedVideoPoster = {
     width: number;
     height: number;
@@ -381,3 +383,5 @@ function readFourcc(bytes: Uint8Array, offset: number) {
 function abortError() {
     return new DOMException("Video poster capture aborted", "AbortError");
 }
+
+registerSessionCacheCleaner(clearVideoAudioProbeCache);

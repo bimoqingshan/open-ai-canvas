@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { getResourceBlob, isResourceUrl, resourceIdFromStorageKey } from "@/services/api/resources";
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
 import { resolveAudioSource, type CanvasAudioSource } from "@/services/canvas-audio-playback";
@@ -200,3 +201,5 @@ export async function loadAudioWaveform(source: CanvasAudioSource, barCount = AU
     waveformInFlight.set(key, promise);
     return promise;
 }
+
+registerSessionCacheCleaner(clearWaveformMemoryCache);

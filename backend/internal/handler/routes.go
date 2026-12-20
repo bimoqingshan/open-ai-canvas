@@ -413,8 +413,11 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 			return
 		case <-heartbeatTicker.C:
 			if svc != nil {
-				if _, err := currentContentKey(c, svc); err != nil {
-					return
+				if lastCheck, ok := c.Get("__sse_last_auth_check"); !ok || time.Since(lastCheck.(time.Time)) >= time.Minute {
+					if _, err := currentContentKey(c, svc); err != nil {
+						return
+					}
+					c.Set("__sse_last_auth_check", time.Now())
 				}
 			}
 			setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
@@ -425,6 +428,7 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 			if c.Request.Context().Err() != nil {
 				return
 			}
+			continue
 		case <-pollTicker.C:
 		}
 		next, err := svc.CachedTaskTextReplay(c.Request.Context(), userID, taskID, after)

@@ -1,5 +1,6 @@
 import { Bone, Color, ConeGeometry, CylinderGeometry, Group, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3, type BufferGeometry, type SkinnedMesh } from "three";
-import { GLTFLoader, SkeletonUtils } from "three-stdlib";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 
 import { previsActorProfileForArchetype } from "@/lib/canvas/previs/previs-scene";
 import { PREVIS_MANNEQUIN_BONES, type PrevisEvaluatedPose, type PrevisMannequinBone } from "@/lib/canvas/previs/previs-motion";

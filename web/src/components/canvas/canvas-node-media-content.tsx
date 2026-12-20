@@ -226,7 +226,7 @@ export function VideoNodeContent({ node, theme, viewportScale, mediaActive = fal
                             node={node}
                             alt={`${node.title || "视频"} 静态预览`}
                             loading="eager"
-                            decoding="sync"
+                            decoding="async"
                             draggable={false}
                             className="absolute inset-0 size-full select-none object-contain"
                             loadingFallback={<LoaderCircle className="size-5 animate-spin text-white/55" />}
@@ -373,7 +373,7 @@ export function InactiveVideoPreview({ node, theme, viewportScale, onPlay }: Pic
                         viewportScale={viewportScale}
                         alt={`${node.title || "视频"} 静态预览`}
                         loading="lazy"
-                        decoding="sync"
+                        decoding="async"
                         draggable={false}
                         className="pointer-events-none size-full select-none object-contain"
                         loadingFallback={<LoaderCircle className="size-5 animate-spin text-white/55" />}

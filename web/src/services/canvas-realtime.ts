@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { apiBaseURL } from "@/services/api/request";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { canvasRealtimeURL, createCanvasRealtimeClient, type CanvasRealtimeEvent, type CanvasRealtimeSnapshot, type PresenceNode, type PresencePoint } from "./canvas-realtime-client";
@@ -50,3 +51,5 @@ export function closeAllCanvasRealtimeClients() {
         clients.delete(key);
     }
 }
+
+registerSessionCacheCleaner(closeAllCanvasRealtimeClients);

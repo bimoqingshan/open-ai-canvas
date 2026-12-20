@@ -237,11 +237,9 @@ func validDatabaseBackupObject(value ossSettingValue, key string) bool {
 	return path.Dir(key) == path.Join(value.PathPrefix, ".yingce-database-backups") && backupObjectName.MatchString(path.Base(key)) && !strings.Contains(key, "\\")
 }
 
-func backupTransferSettings(ctx context.Context, value ossSettingValue) ossSettingValue {
+func backupTransferSettings(_ context.Context, value ossSettingValue) ossSettingValue {
+	// Keep TransferTimeout coarse so S3/COS client caches hit; request ctx enforces the exact deadline.
 	value.Runtime.TransferTimeout = time.Hour
-	if deadline, ok := ctx.Deadline(); ok {
-		value.Runtime.TransferTimeout = max(time.Until(deadline), time.Second)
-	}
 	return value
 }
 
@@ -323,6 +321,8 @@ func (r *backupRateReader) Read(p []byte) (int, error) {
 }
 
 func (r *backupRateReader) Seek(offset int64, whence int) (int64, error) {
+	// Reset rate timer on seek so local SigV4 pre-hashing does not carry delay into the upload pass.
+	r.next = time.Time{}
 	return r.source.Seek(offset, whence)
 }
 

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AudioLines, FileText, Image as ImageIcon, LoaderCircle, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { AIMessageMarkdown } from "@/components/ai/ai-message-markdown";
+const AIMessageMarkdown = lazy(() => import("@/components/ai/ai-message-markdown").then((module) => ({ default: module.AIMessageMarkdown })));
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import type { CanvasAssetKind } from "@/lib/canvas/canvas-asset-catalog";
 import { isResourceUrl } from "@/services/api/resources";
@@ -75,7 +75,9 @@ export function CanvasAssetPreview({ node, kind }: { node: CanvasNodeData; kind:
     if (kind === "markdown") {
         return (
             <div className="thin-scrollbar size-full overflow-y-auto px-6 py-5 text-sm">
-                <AIMessageMarkdown>{canvasAssetText(node) || " "}</AIMessageMarkdown>
+                <Suspense fallback={<pre className="whitespace-pre-wrap text-sm">{canvasAssetText(node) || " "}</pre>}>
+                    <AIMessageMarkdown>{canvasAssetText(node) || " "}</AIMessageMarkdown>
+                </Suspense>
             </div>
         );
     }

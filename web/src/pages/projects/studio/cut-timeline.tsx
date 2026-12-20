@@ -1,4 +1,5 @@
-import { Fragment, useState } from "react";
+import { Fragment, memo, useState } from "react";
+import { useStore, type StoreApi } from "zustand";
 import { Button } from "antd";
 import { createClientUUID } from "@/lib/client-id";
 import { AudioLines, Captions, Copy, Diamond, Film, Magnet, Music2, PictureInPicture2, Plus, Redo2, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
@@ -11,11 +12,12 @@ import { CutTimedBlock, CutWaveform } from "./cut-track-block";
 
 type Layout = ReturnType<typeof cutLayout>;
 
-export function CutTimeline({
+export const CutTimeline = memo(function CutTimeline({
     storageKey,
     layout,
     active,
     position,
+    headStore,
     duration,
     music,
     layers,
@@ -43,6 +45,7 @@ export function CutTimeline({
     layout: Layout;
     active?: Layout[number];
     position: number;
+    headStore?: StoreApi<number>;
     duration: number;
     music: CutMusic | null;
     layers?: CutAudioLayer[];
@@ -151,7 +154,11 @@ export function CutTimeline({
                                 <span key={time}>{formatClock(time)}</span>
                             ))}
                         </div>
-                        <input data-cut-playhead type="range" aria-label="时间线播放头" min={0} max={duration || 1} step={1} value={position} disabled={!duration || disabled} onChange={(event) => onSeek(Number(event.target.value))} />
+                        {headStore ? (
+                            <LivePlayheadRange headStore={headStore} duration={duration} disabled={!duration || disabled} onSeek={onSeek} />
+                        ) : (
+                            <input data-cut-playhead type="range" aria-label="时间线播放头" min={0} max={duration || 1} step={1} value={position} disabled={!duration || disabled} onChange={(event) => onSeek(Number(event.target.value))} />
+                        )}
                     </div>
                     <div className="cut-lane-title">
                         <Film />
@@ -327,11 +334,23 @@ export function CutTimeline({
                     ))}
                     {duration > 0 && (
                         <div aria-hidden className="cut-cursor-track">
-                            <i style={{ left: `${(100 * position) / duration}%` }} />
+                            {headStore ? <LiveCutCursor headStore={headStore} duration={duration} /> : <i style={{ left: `${(100 * position) / duration}%` }} />}
                         </div>
                     )}
                 </div>
             </div>
         </section>
     );
+});
+
+function LiveCutCursor({ headStore, duration }: { headStore: StoreApi<number>; duration: number }) {
+    const live = useStore(headStore);
+    const clamped = Math.max(0, Math.min(duration, live));
+    return <i style={{ left: `${(100 * clamped) / duration}%` }} />;
+}
+
+function LivePlayheadRange({ headStore, duration, disabled, onSeek }: { headStore: StoreApi<number>; duration: number; disabled: boolean; onSeek: (ms: number) => void }) {
+    const live = useStore(headStore);
+    const clamped = Math.max(0, Math.min(duration, live));
+    return <input data-cut-playhead type="range" aria-label="时间线播放头" min={0} max={duration || 1} step={1} value={clamped} disabled={disabled} onChange={(event) => onSeek(Number(event.target.value))} />;
 }

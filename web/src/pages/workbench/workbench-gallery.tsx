@@ -1,6 +1,6 @@
 import { Button, Dropdown, Input } from "antd";
 import { ArrowRight, CircleAlert, Clapperboard, Copy, Download, Ellipsis, ImageOff, ImagePlus, LoaderCircle, Maximize2, Play, RefreshCw, RotateCcw, Search, SquarePen, X } from "lucide-react";
-import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
 import { SegmentedControl } from "@/components/ui/base/segmented-control/segmented-control";
@@ -410,7 +410,7 @@ const BatchCard = memo(function BatchCard({ batch, kind, actions, busyTaskIds }:
     );
 });
 
-export function WorkbenchGallery({
+export const WorkbenchGallery = memo(function WorkbenchGallery({
     kind,
     batches,
     loading,
@@ -441,16 +441,20 @@ export function WorkbenchGallery({
     onOpenLibrary: () => void;
     onChooseTool: (tool: WorkbenchTool) => void;
 }) {
-    const visible = batches.filter((batch) => galleryBatchMatches(batch, filter, query));
+    const visible = useMemo(() => batches.filter((batch) => galleryBatchMatches(batch, filter, query)), [batches, filter, query]);
     // 筛选计数按批次统计，与筛选结果一致；生成中的作品数单独按张 / 条显示。
-    const totals = batches.reduce(
-        (sum, batch) => ({
-            outputs: sum.outputs + batch.outputs.length,
-            generating: sum.generating + batch.counts.active,
-            activeBatches: sum.activeBatches + (galleryBatchMatches(batch, "active", "") ? 1 : 0),
-            failedBatches: sum.failedBatches + (galleryBatchMatches(batch, "failed", "") ? 1 : 0),
-        }),
-        { outputs: 0, generating: 0, activeBatches: 0, failedBatches: 0 },
+    const totals = useMemo(
+        () =>
+            batches.reduce(
+                (sum, batch) => ({
+                    outputs: sum.outputs + batch.outputs.length,
+                    generating: sum.generating + batch.counts.active,
+                    activeBatches: sum.activeBatches + (galleryBatchMatches(batch, "active", "") ? 1 : 0),
+                    failedBatches: sum.failedBatches + (galleryBatchMatches(batch, "failed", "") ? 1 : 0),
+                }),
+                { outputs: 0, generating: 0, activeBatches: 0, failedBatches: 0 },
+            ),
+        [batches],
     );
     const unit = kind === "image" ? "张" : "条";
     return (
@@ -551,4 +555,4 @@ export function WorkbenchGallery({
             </div>
         </section>
     );
-}
+});

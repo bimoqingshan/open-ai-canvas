@@ -32,7 +32,7 @@ export const CutWaveform = memo(function CutWaveform({ asset, storageKey, from, 
     );
 });
 
-export function CutTimedBlock({
+export const CutTimedBlock = memo(function CutTimedBlock({
     start,
     length,
     duration,
@@ -99,4 +99,4 @@ export function CutTimedBlock({
             {preview !== null && <output>{cutTimecode(preview)}</output>}
         </button>
     );
-}
+});

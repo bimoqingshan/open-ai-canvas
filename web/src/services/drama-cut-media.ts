@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import localforage from "localforage";
 import { createClientUUID } from "@/lib/client-id";
 import { getResourceAccess, resolveResourceAccessURL } from "@/services/api/resources";
@@ -67,7 +68,7 @@ async function putCutMediaItem(cacheKey: string, value: unknown) {
 
 const pendingWrites = new Map<string, Promise<EpisodeCut>>();
 export async function readCutDraft(key: string) {
-    await pendingWrites.get(key);
+    await pendingWrites.get(key)?.catch(() => undefined);
     return drafts.getItem<EpisodeCut>(key);
 }
 export async function writeCutDraft(key: string, cut: EpisodeCut) {
@@ -163,3 +164,8 @@ export function downloadCutFile(blob: Blob, name: string) {
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
+
+registerSessionCacheCleaner(() => {
+    thumbnailJobs.clear();
+    waveformJobs.clear();
+});

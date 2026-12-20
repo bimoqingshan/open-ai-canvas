@@ -26,22 +26,57 @@ func DocumentReferencedIDs(raw string, resourceIDs map[string]struct{}) map[stri
 	if len(resourceIDs) == 0 {
 		return matched
 	}
-	references, err := CollectDocumentResourceReferences(raw)
-	if err != nil {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return matched
+	}
+	var value any
+	if err := json.Unmarshal([]byte(trimmed), &value); err != nil {
 		// A few read models store a URL directly rather than a JSON string.
-		if id := ResourceID(strings.TrimSpace(raw)); id != "" {
+		if id := ResourceID(trimmed); id != "" {
 			if _, exists := resourceIDs[id]; exists {
 				matched[id] = struct{}{}
 			}
 		}
 		return matched
 	}
-	for _, reference := range references {
-		if _, exists := resourceIDs[reference.ResourceID]; exists {
-			matched[reference.ResourceID] = struct{}{}
+	if scalar, ok := value.(string); ok {
+		if id := ResourceID(scalar); id != "" {
+			if _, exists := resourceIDs[id]; exists {
+				matched[id] = struct{}{}
+			}
+		}
+		return matched
+	}
+	walkMatchedReferenceIDs(value, "", resourceIDs, matched)
+	return matched
+}
+
+func walkMatchedReferenceIDs(value any, parentKey string, resourceIDs map[string]struct{}, matched map[string]struct{}) {
+	switch item := value.(type) {
+	case map[string]any:
+		for key, child := range item {
+			if text, ok := child.(string); ok {
+				if resourceID := ResourceIDForField(key, text); resourceID != "" {
+					if _, exists := resourceIDs[resourceID]; exists {
+						matched[resourceID] = struct{}{}
+					}
+				}
+				continue
+			}
+			walkMatchedReferenceIDs(child, key, resourceIDs, matched)
+		}
+	case []any:
+		for _, child := range item {
+			walkMatchedReferenceIDs(child, parentKey, resourceIDs, matched)
+		}
+	case string:
+		if resourceID := ResourceIDForField(parentKey, item); resourceID != "" {
+			if _, exists := resourceIDs[resourceID]; exists {
+				matched[resourceID] = struct{}{}
+			}
 		}
 	}
-	return matched
 }
 
 // CollectOwnedDocumentReferences is kept as the compatibility API used by the

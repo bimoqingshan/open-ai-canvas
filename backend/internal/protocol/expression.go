@@ -8,9 +8,37 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"yingce/backend/internal/outbound"
 )
+
+var (
+	manifestRegexCacheMu sync.RWMutex
+	manifestRegexCache   = make(map[string]*regexp.Regexp)
+)
+
+const maxManifestRegexCacheEntries = 256
+
+func compileCachedManifestRegex(pattern string) (*regexp.Regexp, error) {
+	manifestRegexCacheMu.RLock()
+	cached, ok := manifestRegexCache[pattern]
+	manifestRegexCacheMu.RUnlock()
+	if ok {
+		return cached, nil
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	manifestRegexCacheMu.Lock()
+	if len(manifestRegexCache) >= maxManifestRegexCacheEntries {
+		clear(manifestRegexCache)
+	}
+	manifestRegexCache[pattern] = compiled
+	manifestRegexCacheMu.Unlock()
+	return compiled, nil
+}
 
 // Manifest expressions are JSON values with a deliberately small set of
 // $-prefixed operators. They can construct provider payloads without running
@@ -277,7 +305,7 @@ func evaluateManifestOperator(operator string, operand any, env map[string]any) 
 		if !ok || pattern == "" {
 			return nil, fmt.Errorf("$countMatches requires a literal pattern")
 		}
-		match, err := regexp.Compile(pattern)
+		match, err := compileCachedManifestRegex(pattern)
 		if err != nil {
 			return nil, err
 		}
@@ -527,10 +555,11 @@ func evaluateManifestComparison(operator string, operand any, env map[string]any
 	case "$lte":
 		return manifestFloat(left) <= manifestFloat(right), nil
 	case "$in":
+		leftJSON, _ := json.Marshal(left)
+		leftStr := string(leftJSON)
 		for _, item := range manifestArray(right) {
-			leftJSON, _ := json.Marshal(left)
 			itemJSON, _ := json.Marshal(item)
-			if string(leftJSON) == string(itemJSON) {
+			if leftStr == string(itemJSON) {
 				return true, nil
 			}
 		}

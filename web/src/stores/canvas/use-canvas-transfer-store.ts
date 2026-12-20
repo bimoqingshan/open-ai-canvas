@@ -1,3 +1,4 @@
+import { registerSessionMemoryResetter } from "@/lib/session-cache-registry";
 import { create } from "zustand";
 import type { CanvasTransferMode, TransferTarget } from "@/services/api/canvas-transfer";
 
@@ -36,3 +37,8 @@ export const useCanvasTransferStore = create<TransferState>((set, get) => ({
     openImport: (request) => set({ importRequest: request }),
     closeImport: () => set({ importRequest: null }),
 }));
+
+registerSessionMemoryResetter(() => {
+    useCanvasTransferStore.getState().resolveExport(null);
+    useCanvasTransferStore.getState().closeImport();
+});

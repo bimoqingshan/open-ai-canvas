@@ -73,12 +73,21 @@ func runAsyncAudioTask(ctx context.Context, input canvasGenerationInput, body ma
 			return asyncAudioResult(ctx, input.Config, id, state, format)
 		}
 	}
+	transientFailures := 0
 	for deadline := providerPollingDeadline(ctx); time.Now().Before(deadline); {
 		state = map[string]interface{}{}
 		pollCtx := withProviderRequestKind(ctx, "poll")
 		if err := getJSON(pollCtx, input.Config, "/audio/tasks/"+escapeProviderTaskIDPathSegment(id), &state); err != nil {
+			if retry, _ := retryableVideoPollError(ctx, err); retry && transientFailures < 3 {
+				transientFailures++
+				if sleepErr := sleepContext(ctx, transientPollRetryDelay(2500*time.Millisecond, transientFailures, 0)); sleepErr != nil {
+					return nil, sleepErr
+				}
+				continue
+			}
 			return nil, err
 		}
+		transientFailures = 0
 		state = asyncAudioPayload(state)
 		if asyncAudioSucceeded(state) {
 			return asyncAudioResult(ctx, input.Config, id, state, format)

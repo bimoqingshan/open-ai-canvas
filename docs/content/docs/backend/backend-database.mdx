@@ -86,6 +86,8 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 主账本 `schema_migrations` 版本 151 包含三项变更：（1）`tasks` 表新增 `list_summary_json` 摘要列并分批回填（空摘要存 `"{}"`），`TasksPage` 列表查询在摘要非空时跳过 `input_json` / `result_json` 大字段读取；（2）`billing_orders` 表新增 `audio_duration_ms` 列，用于保留系统代理按秒音频订单的服务端实测时长，支持 `uncertain` 订单人工核对结算；（3）PostgreSQL 通过 `applyPreTx` 为 `official_assets` 的 `character_snapshot_json`、`lower(title)`、`lower(description)` 和 `lower(tags_json)` 并发创建 `pg_trgm` GIN 索引，消除热门资源鉴权与搜索路径上的全表扫描。
 
+主账本 `schema_migrations` 版本 152 新增 `official_asset_resources(official_asset_id, resource_id)` 规范化引用关联表（复合主键 + `idx_official_asset_resources_resource_id`）并分批回填存量未删除官方素材的主 `resource_id` 及 `character_snapshot_json` 内的全部资源引用 ID，使资源鉴权与批量访问查询摆脱对 `character_snapshot_json` 的 `LIKE '%...%'` 扫描。
+
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |
 | `linghua_home_carousel_settings` | 管理员维护全站首页轮播配置 | 轮播配置 JSON 和最后更新管理员 ID；不存媒体二进制 |

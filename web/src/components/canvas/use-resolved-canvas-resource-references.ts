@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -223,3 +224,5 @@ function blobToDataUrl(blob: Blob) {
         reader.readAsDataURL(blob);
     });
 }
+
+registerSessionCacheCleaner(clearCanvasResourcePreviewCache);

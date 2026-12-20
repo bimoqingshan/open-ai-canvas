@@ -335,35 +335,84 @@ func customRelayAPIKey(value string) (string, error) {
 }
 
 func redactRelaySecret(body []byte, apiKey string) []byte {
-	if apiKey == "" {
+	return redactRelaySecrets(body, []string{apiKey})
+}
+
+func normalizeRelaySecrets(secrets []string) [][]byte {
+	if len(secrets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(secrets))
+	out := make([][]byte, 0, len(secrets))
+	for _, raw := range secrets {
+		s := strings.TrimSpace(raw)
+		if len(s) < 6 {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, []byte(s))
+	}
+	// Replace longer secrets before shorter substrings (e.g. "Bearer tok" before "tok").
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && len(out[j]) > len(out[j-1]); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+func redactRelaySecrets(body []byte, secrets []string) []byte {
+	items := normalizeRelaySecrets(secrets)
+	if len(items) == 0 || len(body) == 0 {
 		return body
 	}
-	return bytes.ReplaceAll(body, []byte(apiKey), []byte("[REDACTED]"))
+	redacted := body
+	for _, secret := range items {
+		redacted = bytes.ReplaceAll(redacted, secret, []byte("[REDACTED]"))
+	}
+	return redacted
 }
 
 type relayStreamRedactor struct {
-	secret  []byte
+	secrets [][]byte
 	pending []byte
 }
 
 func newRelayStreamRedactor(secret string) *relayStreamRedactor {
-	return &relayStreamRedactor{secret: []byte(secret)}
+	if strings.TrimSpace(secret) == "" {
+		return &relayStreamRedactor{}
+	}
+	return &relayStreamRedactor{secrets: [][]byte{[]byte(secret)}}
+}
+
+func newRelayMultiStreamRedactor(secrets []string) *relayStreamRedactor {
+	return &relayStreamRedactor{secrets: normalizeRelaySecrets(secrets)}
 }
 
 func (r *relayStreamRedactor) Push(chunk []byte, final bool) []byte {
 	r.pending = append(r.pending, chunk...)
-	if len(r.secret) == 0 {
+	if len(r.secrets) == 0 {
 		result := append([]byte(nil), r.pending...)
 		r.pending = r.pending[:0]
 		return result
 	}
-	r.pending = bytes.ReplaceAll(r.pending, r.secret, []byte("[REDACTED]"))
+	for _, secret := range r.secrets {
+		r.pending = bytes.ReplaceAll(r.pending, secret, []byte("[REDACTED]"))
+	}
 	if final {
 		result := append([]byte(nil), r.pending...)
 		r.pending = r.pending[:0]
 		return result
 	}
-	keep := relaySecretPrefixSuffixLength(r.pending, r.secret)
+	keep := 0
+	for _, secret := range r.secrets {
+		if k := relaySecretPrefixSuffixLength(r.pending, secret); k > keep {
+			keep = k
+		}
+	}
 	cut := len(r.pending) - keep
 	result := append([]byte(nil), r.pending[:cut]...)
 	r.pending = append(r.pending[:0], r.pending[cut:]...)

@@ -469,6 +469,14 @@ func retryableProtocolMediaDownload(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var httpErr *providerHTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == 429 || httpErr.StatusCode >= 500) {
+		return true
+	}
+	var httpErrVal providerHTTPError
+	if errors.As(err, &httpErrVal) && (httpErrVal.StatusCode == 429 || httpErrVal.StatusCode >= 500) {
+		return true
+	}
 	var networkError net.Error
 	if errors.As(err, &networkError) && (networkError.Timeout() || networkError.Temporary()) {
 		return true

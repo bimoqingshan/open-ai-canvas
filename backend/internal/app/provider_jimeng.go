@@ -58,6 +58,10 @@ func runVolcengineJiMengImageTask(ctx context.Context, input canvasGenerationInp
 	if len(input.ReferenceImages) > 0 {
 		images := make([]string, 0, len(input.ReferenceImages))
 		for _, image := range input.ReferenceImages {
+			if rawB64, _, ok := extractDataURLBase64(image); ok {
+				images = append(images, rawB64)
+				continue
+			}
 			raw, _, err := mediaBytes(image)
 			if err != nil {
 				return nil, fmt.Errorf("读取即梦参考图失败：%w", err)
@@ -71,11 +75,20 @@ func runVolcengineJiMengImageTask(ctx context.Context, input canvasGenerationInp
 	if err != nil {
 		return nil, err
 	}
+	transientFailures := 0
 	for deadline := providerPollingDeadline(ctx); time.Now().Before(deadline); {
 		result, err := pollJiMengTask(ctx, input.Config, taskID, `{"return_url":true}`)
 		if err != nil {
+			if retry, _ := retryableVideoPollError(ctx, err); retry && transientFailures < 3 {
+				transientFailures++
+				if sleepErr := sleepContext(ctx, transientPollRetryDelay(3*time.Second, transientFailures, 0)); sleepErr != nil {
+					return nil, sleepErr
+				}
+				continue
+			}
 			return nil, err
 		}
+		transientFailures = 0
 		switch strings.ToLower(strings.TrimSpace(result.Data.Status)) {
 		case "done":
 			images, err := jiMengImageDataURLs(ctx, result)
@@ -181,11 +194,12 @@ func jiMengImageDataURLs(ctx context.Context, payload jiMengResponse) ([]string,
 		images = append(images, dataURL(normalizedMediaMimeType(mimeType, data), data))
 	}
 	for _, encoded := range payload.Data.BinaryDataBase64 {
-		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+		trimmed := strings.TrimSpace(encoded)
+		mimeType, err := sniffBase64MediaMimeType("image/png", trimmed)
 		if err != nil {
 			return nil, err
 		}
-		images = append(images, dataURL(normalizedMediaMimeType("image/png", data), data))
+		images = append(images, "data:"+mimeType+";base64,"+trimmed)
 	}
 	if len(images) == 0 {
 		return nil, errors.New("任务已完成但没有返回图片")

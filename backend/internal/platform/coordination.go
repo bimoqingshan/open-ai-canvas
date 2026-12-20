@@ -74,6 +74,7 @@ type localCircuitEntry struct {
 
 type Coordinator struct {
 	redis         *redis.Client
+	rateRedis     *redis.Client
 	instanceID    string
 	localMu       sync.Mutex
 	localRate     map[string]localRateEntry
@@ -136,6 +137,18 @@ func NewCoordinator(dialect string) (*Coordinator, error) {
 	if err := coordinator.redis.Ping(ctx).Err(); err != nil {
 		return coordinator, fmt.Errorf("Redis 不可用：%w", err)
 	}
+	if rateRedisURL := strings.TrimSpace(os.Getenv("REDIS_RATE_URL")); rateRedisURL != "" && rateRedisURL != redisURL {
+		rateOptions, rateErr := parseRedisOptions(rateRedisURL, os.Getenv("CANVAS_REDIS_PASSWORD"))
+		if rateErr != nil {
+			return coordinator, rateErr
+		}
+		rateOptions.MaxRetries = -1
+		rateOptions.ContextTimeoutEnabled = true
+		coordinator.rateRedis = redis.NewClient(rateOptions)
+		if err := coordinator.rateRedis.Ping(ctx).Err(); err != nil {
+			return coordinator, fmt.Errorf("限流 Redis 不可用：%w", err)
+		}
+	}
 	return coordinator, nil
 }
 
@@ -156,10 +169,22 @@ func NewCoordinatorWithRedis(client *redis.Client, instanceID string) *Coordinat
 }
 
 func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
-	if c.redis != nil {
-		count, err := fixedWindowScript.Run(ctx, c.redis, []string{"canvas:rate:" + key}, window.Milliseconds(), limit).Int64()
+	rateClient := c.rateRedis
+	if rateClient == nil {
+		rateClient = c.redis
+	}
+	if rateClient != nil {
+		count, err := fixedWindowScript.Run(ctx, rateClient, []string{"canvas:rate:" + key}, window.Milliseconds(), limit).Int64()
+		if err != nil && strings.Contains(err.Error(), "OOM") {
+			log.Printf("[coordinator] Redis OOM on rate limit key=%s, degrading to bounded local rate limiter: %v", key, err)
+			return c.allowLocal(key, limit, window)
+		}
 		return count <= int64(limit), err
 	}
+	return c.allowLocal(key, limit, window)
+}
+
+func (c *Coordinator) allowLocal(key string, limit int, window time.Duration) (bool, error) {
 	c.localMu.Lock()
 	defer c.localMu.Unlock()
 	now := time.Now()

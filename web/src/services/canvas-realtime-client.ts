@@ -164,9 +164,19 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
                 lastPayload = undefined;
                 emit("connection");
                 if (!welcomed) emit("invalidate");
-                else refresh = schedule(() => {
-                    if (!stopped && socket === current && state.connected) emit("invalidate");
-                }, (options.random ?? Math.random)() * 1200);
+                else {
+                    if (refresh !== undefined) {
+                        clear(refresh);
+                        refresh = undefined;
+                    }
+                    refresh = schedule(
+                        () => {
+                            refresh = undefined;
+                            if (!stopped && socket === current && state.connected) emit("invalidate");
+                        },
+                        (options.random ?? Math.random)() * 1200,
+                    );
+                }
                 welcomed = true;
                 flush();
             } else if (event.type === "peer" && validPeer(event.peer)) {
@@ -189,6 +199,10 @@ export function createCanvasRealtimeClient(options: { url: string; socket?: (url
             peers.clear();
             if (sending !== undefined) clear(sending);
             sending = undefined;
+            if (refresh !== undefined) {
+                clear(refresh);
+                refresh = undefined;
+            }
             if (event.code === 1008) {
                 stopped = true;
                 detachEnvironmentListeners();

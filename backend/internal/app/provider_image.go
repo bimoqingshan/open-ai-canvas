@@ -405,6 +405,57 @@ func validateOpenAIImageInput(input canvasGenerationInput) error {
 	return nil
 }
 
+func extractDataURLBase64(media providerMedia) (string, string, bool) {
+	raw := strings.TrimSpace(media.DataURL)
+	if !strings.HasPrefix(strings.ToLower(raw), "data:") {
+		return "", "", false
+	}
+	comma := strings.IndexByte(raw, ',')
+	if comma <= 5 {
+		return "", "", false
+	}
+	header := raw[5:comma]
+	if !strings.HasSuffix(strings.ToLower(header), ";base64") {
+		return "", "", false
+	}
+	mimeType := strings.TrimSpace(header[:len(header)-len(";base64")])
+	if mimeType == "" {
+		mimeType = strings.TrimSpace(media.MimeType)
+	}
+	payload := strings.TrimSpace(raw[comma+1:])
+	if payload == "" || strings.ContainsAny(payload, "\r\n ") {
+		return "", "", false
+	}
+	if _, err := sniffBase64MediaMimeType(mimeType, payload); err != nil {
+		return "", "", false
+	}
+	if mimeType == "" {
+		mimeType, _ = sniffBase64MediaMimeType("application/octet-stream", payload)
+	}
+	return payload, mimeType, true
+}
+
+func sniffBase64MediaMimeType(fallback, encoded string) (string, error) {
+	encoded = strings.TrimSpace(encoded)
+	if encoded == "" {
+		return "", errors.New("empty base64 payload")
+	}
+	// Decode only the first 512 bytes (~684 base64 chars, rounded to a 4-char quantum) for MIME sniffing.
+	sampleLen := len(encoded)
+	if sampleLen > 700 {
+		sampleLen = 700
+	}
+	sampleLen -= sampleLen % 4
+	if sampleLen < 4 {
+		sampleLen = len(encoded)
+	}
+	headerBytes, err := base64.StdEncoding.DecodeString(encoded[:sampleLen])
+	if err != nil {
+		return "", err
+	}
+	return normalizedMediaMimeType(fallback, headerBytes), nil
+}
+
 func runGeminiImageTask(ctx context.Context, input canvasGenerationInput) (map[string]interface{}, error) {
 	if input.Mask != nil {
 		return nil, errors.New("Gemini Images 不支持蒙版编辑，请移除蒙版后重试")
@@ -418,6 +469,10 @@ func runGeminiImageTask(ctx context.Context, input canvasGenerationInput) (map[s
 		parts = append(parts, geminiImageContentPart{Text: prompt})
 	}
 	for _, image := range input.ReferenceImages {
+		if rawB64, mimeType, ok := extractDataURLBase64(image); ok && strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+			parts = append(parts, geminiImageContentPart{InlineData: &geminiImageInlineData{MIMEType: mimeType, Data: rawB64}})
+			continue
+		}
 		raw, mimeType, err := geminiImageBytes(image)
 		if err != nil {
 			return nil, fmt.Errorf("读取 Gemini Images 参考图失败：%w", err)
@@ -553,11 +608,11 @@ func geminiImageDataURLs(payload map[string]interface{}) ([]map[string]string, e
 				if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 					return nil, fmt.Errorf("Gemini Images 返回了非图片 MIME 类型：%s", mimeType)
 				}
-				decoded, err := base64.StdEncoding.DecodeString(data)
-				if err != nil {
+				trimmed := strings.TrimSpace(data)
+				if _, err := sniffBase64MediaMimeType(mimeType, trimmed); err != nil {
 					return nil, fmt.Errorf("Gemini Images 返回的图片数据无效：%w", err)
 				}
-				images = append(images, map[string]string{"dataUrl": dataURL(mimeType, decoded)})
+				images = append(images, map[string]string{"dataUrl": "data:" + mimeType + ";base64," + trimmed})
 				continue
 			}
 			fileData, _ := part["fileData"].(map[string]interface{})

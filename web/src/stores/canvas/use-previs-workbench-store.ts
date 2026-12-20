@@ -1,3 +1,4 @@
+import { registerSessionMemoryResetter } from "@/lib/session-cache-registry";
 import { create } from "zustand";
 
 import { PREVIS_DEFAULT_MODE, previsModeCapabilities, resolvePrevisModeTransition, type PrevisMode } from "@/lib/canvas/previs/previs-modes";
@@ -72,3 +73,5 @@ export const usePrevisWorkbenchStore = create<PrevisWorkbenchStore>((set) => ({
     setSequencerVisible: (sequencerVisible) => set({ sequencerVisible }),
     reset: () => set(initialState),
 }));
+
+registerSessionMemoryResetter(() => usePrevisWorkbenchStore.getState().reset());

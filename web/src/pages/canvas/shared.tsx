@@ -1,5 +1,5 @@
 import "@/styles/features/canvas-editor.css";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { App, Button } from "antd";
 import { Clapperboard, Eye, FileText, Image as ImageIcon, LockKeyhole, LogIn, Send, Share2, Video } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router";
@@ -14,7 +14,7 @@ import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasCharacterReferenceNodeContent } from "@/components/canvas/canvas-character-reference-node";
 import { CanvasCharacterReferenceModal } from "@/components/canvas/canvas-character-reference-modal";
 import { CanvasBatchTableNodeContent } from "@/components/canvas/canvas-batch-table-node";
-import { CanvasAssetView } from "@/components/canvas/canvas-asset-view";
+const CanvasAssetView = lazy(() => import("@/components/canvas/canvas-asset-view").then((module) => ({ default: module.CanvasAssetView })));
 import { CanvasNodeActionContext } from "@/components/canvas/canvas-node-action-context";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { CanvasViewport } from "@/components/canvas/canvas-viewport";
@@ -617,7 +617,9 @@ export default function SharedCanvasPage() {
 
                 {canvasView === "assets" ? (
                     <div className={`canvas-asset-view-layer absolute bottom-0 left-0 right-0 ${embed ? "top-0" : "top-16"} z-[var(--z-panel-floating)] flex min-h-0`}>
-                        <CanvasAssetView nodes={nodes} readOnly onLocate={locateSharedAsset} onRename={() => undefined} onPromoteVersion={() => undefined} onDownloadMedia={downloadSharedAsset} onUpload={() => undefined} />
+                        <Suspense fallback={null}>
+                            <CanvasAssetView nodes={nodes} readOnly onLocate={locateSharedAsset} onRename={() => undefined} onPromoteVersion={() => undefined} onDownloadMedia={downloadSharedAsset} onUpload={() => undefined} />
+                        </Suspense>
                     </div>
                 ) : null}
 

@@ -173,3 +173,79 @@ func TestSystemProxyImageEventStreamEnforcesRelayMemoryBudget(t *testing.T) {
 		t.Fatalf("budget leaked after exhaustion: used=%d", budget.currentUsed())
 	}
 }
+
+func TestSystemProxyEventStreamRedactsSecretsAcrossChunks(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	secret := "sk-live-super-secret-987654"
+	headerTok := "custom-header-token-xyz123"
+	reader, writer := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(writer, "data: {\"err\":\"echo sk-live-super-")
+		time.Sleep(10 * time.Millisecond)
+		_, _ = io.WriteString(writer, "secret-987654 and Bearer "+headerTok+"\"}\n\n")
+		_ = writer.Close()
+	}()
+
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/ai/system/channel/chat/completions", nil)
+	upstream := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       reader,
+	}
+
+	secrets := collectSystemProxySecrets(
+		&model.ModelChannel{APIKey: secret},
+		[]service.OutboundHeader{{Name: "Authorization", Value: "Bearer " + headerTok}},
+	)
+	auditBody, release, err := streamSystemProxyResponseWithBudget(context, nil, upstream, 1<<20, true, globalRelayMemoryBudget, secrets...)
+	if release != nil {
+		release()
+	}
+	if err != nil {
+		t.Fatalf("streamSystemProxyResponseWithBudget() error = %v", err)
+	}
+	out := response.Body.String()
+	if strings.Contains(out, secret) || strings.Contains(out, headerTok) {
+		t.Fatalf("stream leaked secret: %q", out)
+	}
+	if !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in output: %q", out)
+	}
+	if strings.Contains(string(auditBody), secret) || strings.Contains(string(auditBody), headerTok) {
+		t.Fatalf("audit body leaked secret: %q", string(auditBody))
+	}
+}
+
+func TestSafeSystemProxyContentTypeAndBinaryAllowlist(t *testing.T) {
+	cases := []struct {
+		raw  string
+		body []byte
+		want string
+	}{
+		{"text/html; charset=utf-8", []byte("<script>alert(1)</script>"), "text/plain; charset=utf-8"},
+		{"image/svg+xml", []byte("<svg onload=alert(1)/>"), "text/plain; charset=utf-8"},
+		{"application/xhtml+xml", []byte("<html></html>"), "text/plain; charset=utf-8"},
+		{"text/html", []byte(`{"error":"bad"}`), "application/json; charset=utf-8"},
+		{"application/json; charset=utf-8", []byte(`{"ok":true}`), "application/json; charset=utf-8"},
+		{"application/problem+json", []byte(`{"title":"err"}`), "application/problem+json"},
+		{"text/event-stream", nil, "text/event-stream"},
+		{"image/png", nil, "image/png"},
+		{"video/mp4", nil, "video/mp4"},
+		{"audio/mpeg", nil, "audio/mpeg"},
+		{"application/pdf", nil, "application/pdf"},
+	}
+	for _, tc := range cases {
+		got := safeSystemProxyContentType(tc.raw, tc.body)
+		if got != tc.want {
+			t.Fatalf("safeSystemProxyContentType(%q, %q) = %q, want %q", tc.raw, tc.body, got, tc.want)
+		}
+	}
+	if isSafeSystemProxyBinaryType("image/svg+xml") || isSafeSystemProxyBinaryType("text/html") {
+		t.Fatalf("svg/html must not be allowed as binary stream")
+	}
+	if !isSafeSystemProxyBinaryType("image/png") || !isSafeSystemProxyBinaryType("video/mp4") {
+		t.Fatalf("png/mp4 should be allowed as binary stream")
+	}
+}

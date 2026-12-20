@@ -1275,6 +1275,15 @@ func (r *Repository) DeleteAssetsAndResourcesBefore(userID string, assetIDs []st
 			}
 		}
 		if len(resourceIDs) > 0 {
+			if hasTableCached(tx, &model.ArkPortraitAsset{}) {
+				matched, err := hasAnyMatchingRow(tx.Model(&model.ArkPortraitAsset{}).Where("resource_id IN ?", resourceIDs))
+				if err != nil {
+					return err
+				}
+				if matched {
+					return ErrResourceCleanupStillReferenced
+				}
+			}
 			if hasTableCached(tx, &model.Announcement{}) {
 				matched, err := hasAnyMatchingRow(tx.Model(&model.Announcement{}).Where("image_resource_id IN ?", resourceIDs))
 				if err != nil {
@@ -1393,7 +1402,7 @@ func hasAnyRemainingAssetResourceReference(tx *gorm.DB, userID string, excluding
 		if len(excludingAssetIDs) > 0 {
 			query = query.Where("id NOT IN ?", excludingAssetIDs)
 		}
-		matched, err := hasAnyMatchingRow(query.Where(cond, args...))
+		matched, err := hasVerifiedDocumentDeleteReference(query.Where(cond, args...), "payload_json", resourceIDs[start:end])
 		if err != nil || matched {
 			return matched, err
 		}

@@ -115,11 +115,59 @@ func (r *Repository) TransferTeamCredits(actorID, teamID, membershipID, operatio
 	requestHash := hex.EncodeToString(hash[:])
 	var result *TeamCreditTransferResult
 	err := r.Transaction(func(tx *Repository) error {
-		team, err := tx.LockTeam(teamID)
-		if err != nil {
-			return err
+		var team, parentTeam *model.Team
+		var err error
+		if tx.db.Dialector.Name() == "postgres" {
+			var meta struct {
+				ParentID string
+			}
+			if err := tx.db.Model(&model.Team{}).Select("parent_id").Where("id = ?", teamID).First(&meta).Error; err != nil {
+				return err
+			}
+			if meta.ParentID != "" && meta.ParentID != teamID {
+				firstID, secondID := teamID, meta.ParentID
+				if secondID < firstID {
+					firstID, secondID = secondID, firstID
+				}
+				first, lockErr := tx.LockTeam(firstID)
+				if lockErr != nil {
+					return lockErr
+				}
+				second, lockErr := tx.LockTeam(secondID)
+				if lockErr != nil {
+					return lockErr
+				}
+				if firstID == teamID {
+					team, parentTeam = first, second
+				} else {
+					parentTeam, team = first, second
+				}
+			} else {
+				team, err = tx.LockTeam(teamID)
+				if err != nil {
+					return err
+				}
+			}
+		} else {
+			// On SQLite acquire write lock immediately before reading parent_id to avoid deferred read->write SQLITE_BUSY upgrades.
+			team, err = tx.LockTeam(teamID)
+			if err != nil {
+				return err
+			}
+			if team.ParentID != "" && team.ParentID != teamID {
+				parentTeam, err = tx.LockTeam(team.ParentID)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if team.Status != "active" || team.OwnerUserID != actorID {
+			return ErrTeamWalletForbidden
+		}
+		if parentTeam != nil && parentTeam.Status != "active" {
+			return ErrTeamWalletForbidden
+		}
+		if team.ParentID != "" && team.ParentID != teamID && (parentTeam == nil || parentTeam.ID != team.ParentID) {
 			return ErrTeamWalletForbidden
 		}
 		member, err := tx.TeamMembershipForUser(teamID, actorID)

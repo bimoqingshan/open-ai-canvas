@@ -611,6 +611,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 			}
 		}
 	}
+	proxySecrets := collectSystemProxySecrets(channel, channelHeaders)
 	newUpstreamRequest := func(payload []byte) (*http.Request, error) {
 		upstreamReq, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, validatedTarget.String(), bytes.NewReader(payload))
 		if err != nil {
@@ -673,7 +674,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	}
 	streamed := isSystemProxyEventStream(resp)
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	binaryStreamed := !streamed && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices &&
+	binaryStreamed := !streamed && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && isSafeSystemProxyBinaryType(mediaType) &&
 		(strings.HasPrefix(mediaType, "video/") || (strings.HasPrefix(mediaType, "image/") && (!imageUsageBilling || billingOrderID == "" || capability != "image")) || mediaType == "application/octet-stream" || (strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
 	if binaryStreamed && resp.ContentLength > responseLimit {
 		status = model.ApiCallStatusFailed
@@ -687,7 +688,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	var releaseRespBody func()
 	var readErr error
 	if streamed {
-		responseBody, releaseRespBody, readErr = streamSystemProxyResponseWithBudget(c, svc, resp, responseLimit, capability == "image", globalRelayMemoryBudget)
+		responseBody, releaseRespBody, readErr = streamSystemProxyResponseWithBudget(c, svc, resp, responseLimit, capability == "image", globalRelayMemoryBudget, proxySecrets...)
 		if releaseRespBody != nil {
 			defer releaseRespBody()
 		}
@@ -698,6 +699,9 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		responseBody, releaseRespBody, readErr = readRelayPayloadWithBudget(resp.Body, resp.ContentLength, responseLimit, nil)
 		if releaseRespBody != nil {
 			defer releaseRespBody()
+		}
+		if readErr == nil {
+			responseBody = redactRelaySecrets(responseBody, proxySecrets)
 		}
 	}
 	if readErr != nil {
@@ -757,7 +761,41 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		return
 	}
 	copySystemProxyResponseHeaders(c, resp)
-	c.Data(resp.StatusCode, resp.Header.Get("Content-Type"), responseBody)
+	safeContentType := safeSystemProxyContentType(resp.Header.Get("Content-Type"), responseBody)
+	c.Data(resp.StatusCode, safeContentType, responseBody)
+}
+
+func collectSystemProxySecrets(channel *model.ModelChannel, headers []service.OutboundHeader) []string {
+	var secrets []string
+	if channel != nil {
+		if key := strings.TrimSpace(channel.APIKey); key != "" {
+			secrets = append(secrets, key)
+		}
+		if secret := strings.TrimSpace(channel.SecretKey); secret != "" {
+			secrets = append(secrets, secret)
+		}
+	}
+	for _, header := range headers {
+		lower := strings.ToLower(strings.TrimSpace(header.Name))
+		if !strings.Contains(lower, "authorization") &&
+			!strings.Contains(lower, "key") &&
+			!strings.Contains(lower, "secret") &&
+			!strings.Contains(lower, "token") &&
+			!strings.Contains(lower, "cookie") {
+			continue
+		}
+		value := strings.TrimSpace(header.Value)
+		if value == "" {
+			continue
+		}
+		secrets = append(secrets, value)
+		if scheme, token, found := strings.Cut(value, " "); found && strings.EqualFold(strings.TrimSpace(scheme), "bearer") {
+			if tok := strings.TrimSpace(token); tok != "" {
+				secrets = append(secrets, tok)
+			}
+		}
+	}
+	return secrets
 }
 
 const maxStreamUsageProbeBytes int64 = 64 << 10
@@ -861,8 +899,31 @@ func readPayloadModel(body []byte) string {
 	return ""
 }
 
+const currentUserContextKey = "__canvas_cached_current_user"
+
+type cachedCurrentUserResult struct {
+	user *model.User
+	err  error
+}
+
 func currentUser(c *gin.Context, svc *service.Service) (*model.User, error) {
+	if c != nil {
+		if raw, exists := c.Get(currentUserContextKey); exists {
+			if cached, ok := raw.(cachedCurrentUserResult); ok {
+				if cached.err != nil {
+					return nil, cached.err
+				}
+				if expected := c.GetHeader("X-Canvas-Expected-User"); expected != "" && cached.user != nil && expected != cached.user.ID {
+					return nil, service.Forbidden("账号已切换，请重新加载后重试")
+				}
+				return cached.user, nil
+			}
+		}
+	}
 	user, err := svc.CurrentUser(sessionCookie(c))
+	if c != nil {
+		c.Set(currentUserContextKey, cachedCurrentUserResult{user: user, err: err})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -883,6 +944,9 @@ func passwordResetRateLimitSubject(value string) string {
 }
 
 func setSessionCookie(c *gin.Context, value string, maxAge int) {
+	if c != nil && c.Keys != nil {
+		delete(c.Keys, currentUserContextKey)
+	}
 	secure := RequestIsHTTPS(c)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     service.SessionCookieName,

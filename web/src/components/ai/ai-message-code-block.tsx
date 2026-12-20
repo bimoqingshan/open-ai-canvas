@@ -168,6 +168,8 @@ export function AiMessageCodeBlock({ children, className, isStreaming = false, .
         };
     }, [codeText, language, isStreaming]);
 
+    useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
     const handleCopy = () => {
         const payload = codeText.trimEnd();
         void navigator.clipboard?.writeText(payload).catch(() => {});

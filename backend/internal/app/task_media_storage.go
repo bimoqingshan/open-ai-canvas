@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -135,6 +136,8 @@ func (s *Service) createMediaStagingTemp(prefix string, reserve int64) (*os.File
 }
 
 // createMediaStagingTempInDir is used by package-level download helpers without a *Service receiver.
+var lastMediaStagingScanAt atomic.Int64
+
 func createMediaStagingTempInDir(dir, prefix string, reserve int64) (*os.File, error) {
 	if strings.TrimSpace(dir) == "" {
 		return os.CreateTemp("", prefix)
@@ -142,36 +145,41 @@ func createMediaStagingTempInDir(dir, prefix string, reserve int64) (*os.File, e
 	if reserve <= 0 {
 		reserve = mediaStagingChunkedInitialReserve
 	}
-	mediaStagingMu.Lock()
-	defer mediaStagingMu.Unlock()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var used int64
-	for _, entry := range entries {
-		if !isMediaStagingTempFile(entry.Name()) || !entry.Type().IsRegular() {
-			continue
+	now := time.Now().UnixNano()
+	last := lastMediaStagingScanAt.Load()
+	if last == 0 || now-last >= int64(60*time.Second) {
+		if lastMediaStagingScanAt.CompareAndSwap(last, now) {
+			mediaStagingMu.Lock()
+			entries, err := os.ReadDir(dir)
+			var used int64
+			if err == nil {
+				for _, entry := range entries {
+					if !isMediaStagingTempFile(entry.Name()) || !entry.Type().IsRegular() {
+						continue
+					}
+					info, infoErr := entry.Info()
+					if infoErr != nil {
+						continue
+					}
+					age := time.Since(info.ModTime())
+					if age > mediaStagingRetainedTTL || (!strings.HasPrefix(entry.Name(), "result-") && age > mediaStagingTTL) {
+						_ = os.Remove(filepath.Join(dir, entry.Name()))
+						continue
+					}
+					used += info.Size()
+				}
+			}
+			mediaStagingMu.Unlock()
+			if reserve > mediaStagingBudget {
+				reserve = mediaStagingBudget
+			}
+			if err == nil && used > mediaStagingBudget-reserve {
+				return nil, errMediaStagingFull
+			}
 		}
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			continue
-		}
-		age := time.Since(info.ModTime())
-		if age > mediaStagingRetainedTTL || (!strings.HasPrefix(entry.Name(), "result-") && age > mediaStagingTTL) {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
-			continue
-		}
-		used += info.Size()
-	}
-	if reserve > mediaStagingBudget {
-		reserve = mediaStagingBudget
-	}
-	if used > mediaStagingBudget-reserve {
-		return nil, errMediaStagingFull
 	}
 	return os.CreateTemp(dir, prefix)
 }

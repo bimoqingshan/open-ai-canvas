@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -250,40 +252,48 @@ func (s *Service) AdminBatchQueryFailedVideoTasks(ctx context.Context, actor *mo
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				if err := ctx.Err(); err != nil {
-					result.Items[job.index] = ProviderTaskRecoveryItem{LogID: job.id, Error: err.Error()}
-					continue
-				}
-				item := ProviderTaskRecoveryItem{LogID: job.id}
-				log, logErr := s.repo.APICallLog(job.id)
-				if logErr != nil {
-					item.Error = logErr.Error()
-					_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询视频任务失败", map[string]any{"apiCallLogId": job.id, "outcome": "failed", "error": item.Error})
-					result.Items[job.index] = item
-					continue
-				}
-				if log.Capability != "video" {
-					item.Error = "跳过：不是视频请求明细"
-					_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询跳过非视频请求", map[string]any{"apiCallLogId": job.id, "outcome": "skipped", "error": item.Error})
-					result.Items[job.index] = item
-					continue
-				}
-				if log.TaskID != "" {
-					key := [3]string{log.UserID, log.TaskID, log.ProviderRequestID}
-					if _, duplicate := scheduled.LoadOrStore(key, true); duplicate {
-						item.Error = "跳过：同一视频任务已在本批查询"
-						_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询跳过重复的视频任务", map[string]any{"apiCallLogId": job.id, "taskId": log.TaskID, "outcome": "skipped"})
-						result.Items[job.index] = item
-						continue
+				func(job recoveryJob) {
+					defer func() {
+						if rec := recover(); rec != nil {
+							slog.Error("admin batch video recovery panic recovered", "logId", job.id, "panic", rec, "stack", string(debug.Stack()))
+							result.Items[job.index] = ProviderTaskRecoveryItem{LogID: job.id, Error: fmt.Sprintf("内部异常：%v", rec)}
+						}
+					}()
+					if err := ctx.Err(); err != nil {
+						result.Items[job.index] = ProviderTaskRecoveryItem{LogID: job.id, Error: err.Error()}
+						return
 					}
-				}
-				queryResult, queryErr := s.AdminQueryFailedVideoTask(ctx, actor, job.id, "")
-				if queryErr != nil {
-					item.Error = queryErr.Error()
-				} else {
-					item.Recovered, item.ProviderStatus = queryResult.Recovered, queryResult.ProviderStatus
-				}
-				result.Items[job.index] = item
+					item := ProviderTaskRecoveryItem{LogID: job.id}
+					log, logErr := s.repo.APICallLog(job.id)
+					if logErr != nil {
+						item.Error = logErr.Error()
+						_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询视频任务失败", map[string]any{"apiCallLogId": job.id, "outcome": "failed", "error": item.Error})
+						result.Items[job.index] = item
+						return
+					}
+					if log.Capability != "video" {
+						item.Error = "跳过：不是视频请求明细"
+						_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询跳过非视频请求", map[string]any{"apiCallLogId": job.id, "outcome": "skipped", "error": item.Error})
+						result.Items[job.index] = item
+						return
+					}
+					if log.TaskID != "" {
+						key := [3]string{log.UserID, log.TaskID, log.ProviderRequestID}
+						if _, duplicate := scheduled.LoadOrStore(key, true); duplicate {
+							item.Error = "跳过：同一视频任务已在本批查询"
+							_ = s.appendAdminAudit(actor, "api_log.query_provider_task", "api_call_log", job.id, "批量查询跳过重复的视频任务", map[string]any{"apiCallLogId": job.id, "taskId": log.TaskID, "outcome": "skipped"})
+							result.Items[job.index] = item
+							return
+						}
+					}
+					queryResult, queryErr := s.AdminQueryFailedVideoTask(ctx, actor, job.id, "")
+					if queryErr != nil {
+						item.Error = queryErr.Error()
+					} else {
+						item.Recovered, item.ProviderStatus = queryResult.Recovered, queryResult.ProviderStatus
+					}
+					result.Items[job.index] = item
+				}(job)
 			}
 		}()
 	}

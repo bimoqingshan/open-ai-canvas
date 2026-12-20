@@ -7,10 +7,6 @@ import { appQueryClient } from "@/lib/query-client";
 import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, scopedLocalStorage, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/lib/user-scope";
 import { evictCanvasStoreScopeCaches, flushCanvasStorePersistence, useCanvasStore, withCanvasStorePersistenceSuppressed } from "@/stores/canvas/use-canvas-store";
 import { useCanvasHistoryStore } from "@/stores/canvas/use-canvas-history-store";
-import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
-import { usePrevisWorkbenchStore } from "@/stores/canvas/use-previs-workbench-store";
-import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
-import { clearEcommerceSessionCachesSync, flushAndClearEcommerceSessionCaches } from "@/services/ecommerce-session";
 import { evictAssetStoreScopeCaches, flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
 import { clearPendingPersistedModelSelection, CONFIG_STORE_KEY, defaultConfig, normalizeConfigSnapshot, useConfigStore, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
@@ -25,21 +21,8 @@ import { initializeRemoteUserDataSession, installRemoteUserDataAutoSync, registe
 import { clearCreationConversationSnapshot } from "@/services/creation-conversation-snapshot";
 import { clearResourceAccessCache } from "@/services/api/resources";
 import { clearResourceBlobCache } from "@/services/resource-blob-cache";
-import { clearAllUploadPreviews } from "@/services/canvas-upload-preview";
-import { clearCanvasColorGradeCache } from "@/lib/canvas/canvas-color-grade";
-import { clearCanvasImageLoaderCaches } from "@/services/canvas-image-loader";
-import { clearAudioSampleRateProbeCache } from "@/services/audio-sample-rate-probe";
-import { clearVideoAudioProbeCache } from "@/lib/video-poster";
-import { clearCanvasVideoHydrationCache } from "@/services/canvas-video-preview";
-import { clearCanvasResourcePreviewCache } from "@/components/canvas/use-resolved-canvas-resource-references";
 import { CANVAS_NODES_CLIPBOARD_STORAGE_KEY } from "@/constant/canvas";
-import { runSessionCacheCleaners } from "@/lib/session-cache-registry";
-import { clearCloudAgentConversationPersistenceCache } from "@/services/cloud-agent-conversations";
-import { clearProjectAssetSyncRuntimeCaches } from "@/services/project-asset-sync";
-import { closeAllCanvasRealtimeClients } from "@/services/canvas-realtime";
-import { canvasAudioPlayback } from "@/services/canvas-audio-playback";
-import { clearWaveformMemoryCache } from "@/lib/canvas/canvas-audio-waveform";
-import { clearSyncRecoveryCopies } from "@/lib/canvas/sync-recovery";
+import { runSessionCacheCleaners, runSessionCacheFlushers, runSessionMemoryResetters } from "@/lib/session-cache-registry";
 import { withGenerationConsumersPaused } from "@/services/generation-consumer-lifecycle";
 import { recordDiagnosticEvent } from "@/services/diagnostics/client-diagnostics";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
@@ -66,7 +49,7 @@ function clearCanvasNodesClipboard() {
 export async function switchUserStorageScope(userId?: string | null, expectedSession = captureUserSession(true), isCurrent = () => true) {
     return withGenerationConsumersPaused(async () => {
         return withRemoteUserDataSyncExclusive(async () => {
-            const flushResults = await Promise.allSettled([flushCanvasStorePersistence(), flushAssetStorePersistence(), flushAndClearEcommerceSessionCaches()]);
+            const flushResults = [...(await Promise.allSettled([flushCanvasStorePersistence(), flushAssetStorePersistence()])), ...(await runSessionCacheFlushers())];
             for (const result of flushResults) {
                 if (result.status === "rejected") {
                     console.warn("切换账号或登出前刷新本地持久化失败，将继续清理旧会话状态", result.reason);
@@ -96,24 +79,11 @@ function resetModelCatalog() {
 
 function clearSessionCaches() {
     resetGenerationCompletionTracker();
-    closeAllCanvasRealtimeClients();
-    canvasAudioPlayback.resetAll();
-    clearWaveformMemoryCache();
-    clearSyncRecoveryCopies();
     clearCanvasNodesClipboard();
     evictCanvasStoreScopeCaches();
     evictAssetStoreScopeCaches();
     clearResourceAccessCache();
     clearResourceBlobCache();
-    clearAllUploadPreviews();
-    clearCanvasColorGradeCache();
-    clearCanvasImageLoaderCaches();
-    clearAudioSampleRateProbeCache();
-    clearVideoAudioProbeCache();
-    clearCanvasVideoHydrationCache();
-    clearCanvasResourcePreviewCache();
-    clearProjectAssetSyncRuntimeCaches();
-    clearCloudAgentConversationPersistenceCache();
     runSessionCacheCleaners();
 }
 
@@ -126,7 +96,6 @@ export function suspendUserSession() {
     resetRemoteUserDataSync();
     clearCreationConversationSnapshot();
     clearSessionCaches();
-    clearEcommerceSessionCachesSync();
     withCanvasStorePersistenceSuppressed(() =>
         withAssetStorePersistenceSuppressed(() =>
             withUserScopedPersistenceSuppressed(() => {
@@ -225,10 +194,7 @@ function resetUserScopedMemory() {
     useInspirationStore.setState({ hydrated: false, custom: [], overrides: {}, hidden: [], favorites: [] });
     // 全局 Agent、画布 UI 选择、预演台与导入导出状态属于账号会话，切换账号必须清空。
     useGlobalAgentStore.getState().reset();
-    useCanvasUiStore.setState({ editingProjectId: null, editingProjectTitle: "", selectedProjectIds: [], deleteProjectIds: [] });
-    usePrevisWorkbenchStore.getState().reset();
-    useCanvasTransferStore.getState().resolveExport(null);
-    useCanvasTransferStore.getState().closeImport();
+    runSessionMemoryResetters();
 }
 
 async function hydrateUserSessionData(payload: AuthSessionPayload, generation: number, configHydration: Promise<void>) {

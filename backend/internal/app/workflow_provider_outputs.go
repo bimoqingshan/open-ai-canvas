@@ -99,7 +99,7 @@ func (s *Service) pollRunningHubWorkflowLegacy(ctx context.Context, config provi
 		if err != nil {
 			consecutivePollErrors++
 			if consecutivePollErrors < 3 && retryableProtocolMediaDownload(err) {
-				if sleepErr := sleepContext(ctx, 2*time.Second); sleepErr != nil {
+				if sleepErr := sleepContext(ctx, transientPollRetryDelay(2*time.Second, consecutivePollErrors, 0)); sleepErr != nil {
 					return nil, sleepErr
 				}
 				continue

@@ -197,3 +197,58 @@ type OfficialAssetImport struct {
 }
 
 func (OfficialAssetImport) TableName() string { return "official_asset_imports" }
+
+// OfficialAssetResource indexes every resource ID referenced by an official asset
+// (primary resource_id plus character_snapshot_json entries) so resource access checks
+// avoid leading-wildcard LIKE scans on character_snapshot_json.
+type OfficialAssetResource struct {
+	OfficialAssetID string `json:"officialAssetId" gorm:"primaryKey;size:36"`
+	ResourceID      string `json:"resourceId" gorm:"primaryKey;size:80;index:idx_official_asset_resources_resource_id"`
+}
+
+func (OfficialAssetResource) TableName() string { return "official_asset_resources" }
+
+// ExtractOfficialAssetResourceIDs extracts the deduplicated set of resource IDs
+// referenced by an official asset's primary ResourceID and CharacterSnapshotJSON.
+func ExtractOfficialAssetResourceIDs(primaryResourceID, characterSnapshotJSON string) []string {
+	seen := make(map[string]struct{}, 4)
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return
+		}
+		seen[id] = struct{}{}
+	}
+	add(primaryResourceID)
+	if raw := strings.TrimSpace(characterSnapshotJSON); raw != "" {
+		var snapshot struct {
+			Images []struct {
+				ResourceID string `json:"resourceId"`
+			} `json:"images"`
+			Representations []struct {
+				ResourceID string `json:"resourceId"`
+			} `json:"representations"`
+			Voice *struct {
+				Profile struct {
+					SampleResourceID string `json:"sampleResourceId"`
+				} `json:"profile"`
+			} `json:"voice"`
+		}
+		if err := json.Unmarshal([]byte(raw), &snapshot); err == nil {
+			for _, item := range snapshot.Images {
+				add(item.ResourceID)
+			}
+			for _, item := range snapshot.Representations {
+				add(item.ResourceID)
+			}
+			if snapshot.Voice != nil {
+				add(snapshot.Voice.Profile.SampleResourceID)
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	return out
+}

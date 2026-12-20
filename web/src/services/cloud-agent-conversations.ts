@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { localForageStorageForScope, rawDocumentStorage } from "@/lib/localforage-storage";
 import { saveDocument } from "@/lib/partitioned-document";
 import { markdownPlainText } from "@/lib/markdown-plain-text";
@@ -271,3 +272,5 @@ function isDraftPrefill(value: unknown): value is CloudAgentDraftPrefill {
         (candidate.canvasReferenceNodeId === undefined || typeof candidate.canvasReferenceNodeId === "string")
     );
 }
+
+registerSessionCacheCleaner(clearCloudAgentConversationPersistenceCache);

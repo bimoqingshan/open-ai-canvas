@@ -1075,7 +1075,10 @@ func (r *Repository) DramaProductionsForUser(userID string, projectIDs []string)
 	if len(projectIDs) == 0 {
 		return map[string]model.DramaProduction{}, nil
 	}
-	if err := r.db.Where("user_id = ? AND project_id IN ?", userID, projectIDs).Find(&productions).Error; err != nil {
+	if err := r.db.
+		Select("project_id, status, stage, pause_reason, settings_json, CASE WHEN COALESCE(draft_json, '') <> '' THEN '1' ELSE '' END AS draft_json").
+		Where("user_id = ? AND project_id IN ?", userID, projectIDs).
+		Find(&productions).Error; err != nil {
 		return nil, err
 	}
 	result := make(map[string]model.DramaProduction, len(productions))

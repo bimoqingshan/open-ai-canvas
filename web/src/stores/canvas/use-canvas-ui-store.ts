@@ -1,3 +1,4 @@
+import { registerSessionMemoryResetter } from "@/lib/session-cache-registry";
 import { create } from "zustand";
 
 type ProjectId = string;
@@ -59,3 +60,5 @@ export const useCanvasUiStore = create<CanvasUiStore>((set) => ({
         set((state) => ({ selectedProjectIds: dropProjects(state.selectedProjectIds, ids) }));
     },
 }));
+
+registerSessionMemoryResetter(() => useCanvasUiStore.setState({ editingProjectId: null, editingProjectTitle: "", selectedProjectIds: [], deleteProjectIds: [] }));

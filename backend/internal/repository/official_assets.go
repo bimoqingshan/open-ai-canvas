@@ -108,6 +108,24 @@ func (r *Repository) OfficialAssetByID(id string) (*model.OfficialAsset, error) 
 	return &asset, nil
 }
 
+func syncOfficialAssetResourcesTx(tx *gorm.DB, officialAssetID, primaryResourceID, characterSnapshotJSON string) error {
+	if !hasTableCached(tx, &model.OfficialAssetResource{}) {
+		return nil
+	}
+	if err := tx.Where("official_asset_id = ?", officialAssetID).Delete(&model.OfficialAssetResource{}).Error; err != nil {
+		return err
+	}
+	resIDs := model.ExtractOfficialAssetResourceIDs(primaryResourceID, characterSnapshotJSON)
+	if len(resIDs) == 0 {
+		return nil
+	}
+	rows := make([]model.OfficialAssetResource, 0, len(resIDs))
+	for _, resID := range resIDs {
+		rows = append(rows, model.OfficialAssetResource{OfficialAssetID: officialAssetID, ResourceID: resID})
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
+}
+
 // OfficialAssetByResourceID 按底层 Resource 反查官方素材。
 // 资源访问层用它识别“属于官方素材库、但不属于当前用户”的共享资源。
 func (r *Repository) OfficialAssetByResourceID(resourceID string) (*model.OfficialAsset, error) {
@@ -117,6 +135,20 @@ func (r *Repository) OfficialAssetByResourceID(resourceID string) (*model.Offici
 		return &asset, nil
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
+	}
+	if hasTableCached(r.db, &model.OfficialAssetResource{}) {
+		err := r.db.Table("official_assets").
+			Select("official_assets.*").
+			Joins("JOIN official_asset_resources ON official_asset_resources.official_asset_id = official_assets.id").
+			Where("official_asset_resources.resource_id = ? AND official_assets.deleted_at IS NULL", id).
+			First(&asset).Error
+		if err == nil {
+			return &asset, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		return nil, gorm.ErrRecordNotFound
 	}
 	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(id)
 	var candidates []model.OfficialAsset
@@ -132,6 +164,91 @@ func (r *Repository) OfficialAssetByResourceID(resourceID string) (*model.Offici
 	return nil, gorm.ErrRecordNotFound
 }
 
+// OfficialAssetsByResourceIDs batch-resolves official assets referencing any of the given resource IDs.
+func (r *Repository) OfficialAssetsByResourceIDs(resourceIDs []string) (map[string]model.OfficialAsset, error) {
+	result := make(map[string]model.OfficialAsset, len(resourceIDs))
+	if len(resourceIDs) == 0 {
+		return result, nil
+	}
+	var direct []model.OfficialAsset
+	if err := r.db.Where("resource_id IN ? AND deleted_at IS NULL", resourceIDs).Find(&direct).Error; err != nil {
+		return nil, err
+	}
+	for _, asset := range direct {
+		result[asset.ResourceID] = asset
+	}
+	remaining := make([]string, 0, len(resourceIDs))
+	for _, id := range resourceIDs {
+		if _, ok := result[id]; !ok {
+			remaining = append(remaining, id)
+		}
+	}
+	if len(remaining) == 0 {
+		return result, nil
+	}
+	if hasTableCached(r.db, &model.OfficialAssetResource{}) {
+		type joinedRow struct {
+			model.OfficialAsset
+			RefResourceID string `gorm:"column:ref_resource_id"`
+		}
+		var rows []joinedRow
+		if err := r.db.Table("official_assets").
+			Select("official_assets.*, official_asset_resources.resource_id AS ref_resource_id").
+			Joins("JOIN official_asset_resources ON official_asset_resources.official_asset_id = official_assets.id").
+			Where("official_asset_resources.resource_id IN ? AND official_assets.deleted_at IS NULL", remaining).
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if _, exists := result[row.RefResourceID]; !exists {
+				result[row.RefResourceID] = row.OfficialAsset
+			}
+		}
+		return result, nil
+	}
+	want := make(map[string]struct{}, len(remaining))
+	for _, id := range remaining {
+		want[id] = struct{}{}
+	}
+	if err := forEachPatternChunk(remaining, func(chunk []string) error {
+		cond, args := whereColumnsLikePatterns([]string{"character_snapshot_json"}, chunk)
+		var candidates []model.OfficialAsset
+		if err := r.db.Where("deleted_at IS NULL AND character_snapshot_json <> ''").Where(cond, args...).Find(&candidates).Error; err != nil {
+			return err
+		}
+		for _, candidate := range candidates {
+			for _, id := range officialCharacterSnapshotMatchedIDs(candidate.CharacterSnapshotJSON, want) {
+				if _, exists := result[id]; !exists {
+					result[id] = candidate
+					delete(want, id)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// OfficialAssetImportedIDsByUser returns the subset of officialAssetIDs already imported by userID.
+func (r *Repository) OfficialAssetImportedIDsByUser(officialAssetIDs []string, userID string) (map[string]bool, error) {
+	result := make(map[string]bool, len(officialAssetIDs))
+	if len(officialAssetIDs) == 0 || strings.TrimSpace(userID) == "" {
+		return result, nil
+	}
+	var ids []string
+	if err := r.db.Model(&model.OfficialAssetImport{}).
+		Where("official_asset_id IN ? AND scope = ? AND owner_id = ?", officialAssetIDs, model.OfficialAssetImportScopeLibrary, strings.TrimSpace(userID)).
+		Pluck("official_asset_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		result[id] = true
+	}
+	return result, nil
+}
+
 // OfficialAssetImportedByUser 判断用户是否已经导入过某份官方素材。
 // 已导入副本在官方素材下架后仍须保持可读。
 func (r *Repository) OfficialAssetImportedByUser(officialAssetID string, userID string) (bool, error) {
@@ -144,21 +261,53 @@ func (r *Repository) OfficialAssetImportedByUser(officialAssetID string, userID 
 
 // CreateOfficialAsset 插入一行官方素材。
 func (r *Repository) CreateOfficialAsset(asset *model.OfficialAsset) error {
-	return r.db.Create(asset).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(asset).Error; err != nil {
+			return err
+		}
+		return syncOfficialAssetResourcesTx(tx, asset.ID, asset.ResourceID, asset.CharacterSnapshotJSON)
+	})
 }
 
 // UpdateOfficialAssetFields 按字段更新一行官方素材（不含 status 流转专用的
 // published_at 语义——调用方把要改的字段连同 updated_at 一起放进 fields）。
 // 返回实际影响行数；0 表示该行不存在或已被软删，调用方应按不存在处理。
 func (r *Repository) UpdateOfficialAssetFields(id string, fields map[string]any) (int64, error) {
-	result := r.db.Model(&model.OfficialAsset{}).Where("id = ? AND deleted_at IS NULL", strings.TrimSpace(id)).Updates(fields)
-	return result.RowsAffected, result.Error
+	trimmedID := strings.TrimSpace(id)
+	_, touchesRes := fields["resource_id"]
+	_, touchesSnap := fields["character_snapshot_json"]
+	var affected int64
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.OfficialAsset{}).Where("id = ? AND deleted_at IS NULL", trimmedID).Updates(fields)
+		if result.Error != nil {
+			return result.Error
+		}
+		affected = result.RowsAffected
+		if affected > 0 && (touchesRes || touchesSnap) {
+			var updated model.OfficialAsset
+			if err := tx.Select("id", "resource_id", "character_snapshot_json").First(&updated, "id = ?", trimmedID).Error; err != nil {
+				return err
+			}
+			return syncOfficialAssetResourcesTx(tx, updated.ID, updated.ResourceID, updated.CharacterSnapshotJSON)
+		}
+		return nil
+	})
+	return affected, err
 }
 
 // SoftDeleteOfficialAsset 软删除一行官方素材（置 deleted_at）。
 // 只删尚未软删的行；已发布/已下架的删除拦截在 service 层，不在这里判断。
 func (r *Repository) SoftDeleteOfficialAsset(id string, now time.Time) error {
-	return r.db.Model(&model.OfficialAsset{}).Where("id = ? AND deleted_at IS NULL", strings.TrimSpace(id)).Update("deleted_at", now).Error
+	trimmedID := strings.TrimSpace(id)
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.OfficialAsset{}).Where("id = ? AND deleted_at IS NULL", trimmedID).Update("deleted_at", now).Error; err != nil {
+			return err
+		}
+		if hasTableCached(tx, &model.OfficialAssetResource{}) {
+			return tx.Where("official_asset_id = ?", trimmedID).Delete(&model.OfficialAssetResource{}).Error
+		}
+		return nil
+	})
 }
 
 // OfficialAssetImportCount 返回引用某官方素材的导入记录数，

@@ -1668,21 +1668,22 @@ function CanvasViewportPage() {
     useEffect(() => {
         if (!mentionReferencesByNodeId.size) return;
         setNodes((current) => {
-            let changed = false;
-            const next = current.map((node) => {
-                const savedPrompt = node.metadata?.composerContent ?? node.metadata?.prompt;
-                if (!savedPrompt?.includes("@[node:")) return node;
+            let next: typeof current | null = null;
+            for (let i = 0; i < current.length; i += 1) {
+                const node = current[i];
                 const references = mentionReferencesByNodeId.get(node.id);
-                if (!references?.length) return node;
+                if (!references?.length) continue;
+                const savedPrompt = node.metadata?.composerContent ?? node.metadata?.prompt;
+                if (!savedPrompt?.includes("@[node:")) continue;
                 const normalizedPrompt = normalizeCanvasNodeMentionTokens(savedPrompt, references);
-                if (normalizedPrompt === savedPrompt) return node;
-                changed = true;
-                return {
+                if (normalizedPrompt === savedPrompt) continue;
+                if (!next) next = current.slice();
+                next[i] = {
                     ...node,
                     metadata: node.metadata?.composerContent !== undefined ? { ...node.metadata, composerContent: normalizedPrompt } : { ...node.metadata, prompt: normalizedPrompt },
                 };
-            });
-            return changed ? next : current;
+            }
+            return next ?? current;
         });
     }, [mentionReferencesByNodeId, setNodes]);
     const dialogNode = dialogNodeId ? nodeById.get(dialogNodeId) || null : null;

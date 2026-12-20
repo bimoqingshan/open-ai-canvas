@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { canvasNodeToAsset, declaredCanvasNodeAssetCategory, findCanvasNodeAsset, requiresMaterializedCanvasAsset, type CanvasAssetSource } from "@/lib/canvas/canvas-node-asset";
 import { canvasVideoAssetPreviewUrl } from "@/lib/canvas/canvas-media-preview";
 import { readImageMeta } from "@/lib/image-utils";
@@ -919,3 +920,5 @@ export function generationTaskMaterializedStorageKeys(task: GenerationTask): str
         return output.providerArtifactRef ? [output.providerArtifactRef] : [];
     });
 }
+
+registerSessionCacheCleaner(clearProjectAssetSyncRuntimeCaches);

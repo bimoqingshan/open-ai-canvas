@@ -1,3 +1,5 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
+
 // 上传中节点的本地预览地址只保存在当前页面内存里。
 // 不写入节点 metadata：blob: 地址一旦进入画布数据会被同步到服务端，刷新或换设备后即失效。
 // thumb：磨砂底图的 data URL；生成失败时为 THUMB_FAILED，预览组件据此直接显示清晰原图。
@@ -106,3 +108,5 @@ function drawThumb(source: CanvasImageSource, width: number, height: number) {
         return "";
     }
 }
+
+registerSessionCacheCleaner(clearAllUploadPreviews);

@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { id3TagLength, parseAudioSampleRate } from "@/lib/audio-sample-rate";
 import { captureUserSession, getActiveUserScope, type UserSessionSnapshot } from "@/lib/user-scope";
 import { getResourceAccess, resolveResourceAccessURL, resourceIdFromStorageKey } from "@/services/api/resources";
@@ -206,3 +207,5 @@ export function clearAudioSampleRateProbeCache() {
     results.clear();
     negativeResults.clear();
 }
+
+registerSessionCacheCleaner(clearAudioSampleRateProbeCache);

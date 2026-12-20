@@ -1,6 +1,7 @@
 package hostupdate
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -522,10 +523,45 @@ func (m *Manager) restorePreviousVersion(targetVersion string, backup Backup) er
 	if err := m.restoreBackendData(backup); err != nil {
 		return err
 	}
+	if err := m.flushRedisState(targetVersion); err != nil {
+		m.mu.Lock()
+		m.appendLogLocked(PhaseRollingBack, fmt.Sprintf("回滚清理 Redis 缓存失败（已继续）：%v", err))
+		m.mu.Unlock()
+	}
 	if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "up", "-d", "--pull", "never", "--remove-orphans", "--wait", "--wait-timeout", "600"); err != nil {
 		return err
 	}
 	return m.verifyHealthy(targetVersion)
+}
+
+func (m *Manager) flushRedisState(targetVersion string) error {
+	values, err := readEnvFile(m.envPath())
+	if err != nil {
+		return nil
+	}
+	args := []string{
+		"compose",
+		"--project-name", composeProjectName(m.config.InstallDir),
+		"--env-file", m.envPath(),
+		"-f", m.composePath(),
+		"exec", "-T", "redis", "redis-cli",
+	}
+	environment := []string{"CANVAS_IMAGE_TAG=" + strings.TrimPrefix(targetVersion, "v")}
+	if password := strings.TrimSpace(values["CANVAS_REDIS_PASSWORD"]); password != "" {
+		args = append(args, "--no-auth-warning")
+		environment = append(environment, "REDISCLI_AUTH="+password)
+	}
+	args = append(args, "FLUSHDB")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	if err := m.runner.Run(ctx, "docker", args, environment, io.Discard, &stderr); err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return fmt.Errorf("%s: %w", detail, err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) snapshotLocked() Status {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -350,11 +351,17 @@ func protocolRequestBody(ctx context.Context, config providerConfig, spec protoc
 				}
 			}
 		}
+		var totalFileBytes int64
 		for _, file := range spec.Files {
 			data, detectedMIME, err := protocolInputMediaBytes(ctx, file.Reference)
 			if err != nil {
 				_ = writer.Close()
 				return nil, "", fmt.Errorf("读取 multipart 文件 %s 失败：%w", file.Name, err)
+			}
+			totalFileBytes += int64(len(data))
+			if totalFileBytes > maxInlineBase64ReferenceBytes*4 {
+				_ = writer.Close()
+				return nil, "", errors.New("multipart 上传总体积超过允许上限")
 			}
 			filename := safeProtocolFilename(file.Filename)
 			mimeType := strings.TrimSpace(file.MIMEType)

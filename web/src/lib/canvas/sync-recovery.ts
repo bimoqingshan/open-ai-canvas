@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 
 export type MissingCanvasResource = { resourceId: string; nodeId?: string; path?: string; history: boolean };
@@ -203,3 +204,5 @@ export function clearSyncRecoveryCopies(scope?: string) {
 export function syncRecoveryCopies(scope: string) {
     return Object.fromEntries(recoveryCopies.get(scope) || []);
 }
+
+registerSessionCacheCleaner(() => clearSyncRecoveryCopies());

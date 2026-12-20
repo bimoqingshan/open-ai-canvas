@@ -51,8 +51,17 @@ const BOX = new BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
 /** indices：实例序号 → 布景展开结果里的序号；只有建筑、植物等可拆出的道具实例才有。 */
 type InstanceRecord = { mesh: InstancedMesh; walkers?: PrevisLayoutPerson[]; indices?: number[] };
 
+const scratchPos = new Vector3();
+const scratchQuat = new Quaternion();
+const scratchEuler = new Euler();
+const scratchScale = new Vector3();
+
 function composeMatrix(target: Matrix4, x: number, y: number, z: number, rotationY: number, sx: number, sy = sx, sz = sx) {
-    return target.compose(new Vector3(x, y, z), new Quaternion().setFromEuler(new Euler(0, rotationY, 0)), new Vector3(sx, sy, sz));
+    scratchPos.set(x, y, z);
+    scratchEuler.set(0, rotationY, 0);
+    scratchQuat.setFromEuler(scratchEuler);
+    scratchScale.set(sx, sy, sz);
+    return target.compose(scratchPos, scratchQuat, scratchScale);
 }
 
 /** 路人来回走 8m：三角波位移，掉头时朝向翻转。 */
@@ -163,7 +172,13 @@ export function PrevisLayoutVisual({ object, selected, playhead, onPickInstance 
     const removedKey = layout?.removed?.join(",") ?? "";
     const records = useMemo(() => (plan ? buildLayoutMeshes(plan, new Set(removedKey ? removedKey.split(",").map(Number) : [])) : []), [plan, removedKey]);
     const groupRef = useRef<Group>(null);
-    useEffect(() => () => records.forEach(({ mesh }) => mesh.dispose()), [records]);
+    useEffect(
+        () => () => {
+            if (document.body.style.cursor === "pointer") document.body.style.cursor = "";
+            records.forEach(({ mesh }) => mesh.dispose());
+        },
+        [records],
+    );
 
     const walkers = useMemo(() => records.filter((record) => record.walkers), [records]);
     const updateWalkers = useMemo(() => {
@@ -201,9 +216,9 @@ export function PrevisLayoutVisual({ object, selected, playhead, onPickInstance 
     const outline = useMemo(() => {
         if (!layout) return null;
         const height = previsLayoutHeight(layout);
-        const box=new BoxGeometry(layout.size,height,layout.size).translate(0,height/2,0);
- const edges=new EdgesGeometry(box);
- box.dispose();
+        const box = new BoxGeometry(layout.size, height, layout.size).translate(0, height / 2, 0);
+        const edges = new EdgesGeometry(box);
+        box.dispose();
         const line = new LineSegments(edges, new LineBasicMaterial({ color: "#ffb020", transparent: true, opacity: 0.85 }));
         line.userData.previsCaptureExclude = true;
         return line;

@@ -491,7 +491,14 @@ func (m *Manager) verifyImagesWithChecksums(images deploymentImages, checksums [
 		}
 		if len(checksums) > 0 {
 			expectedHex, checkErr := releaseChecksum(checksums, entry.name+".image.digest")
-			if checkErr == nil && actualHex != expectedHex {
+			if checkErr != nil {
+				m.mu.Lock()
+				imageSource := m.state.Sources.ImageSource
+				m.mu.Unlock()
+				if strings.TrimSpace(m.config.ReleasePublicKey) != "" || imageSource == "nju" {
+					return deploymentImages{}, fmt.Errorf("目标 Release 缺少 %s 镜像摘要校验项：%w", entry.name, checkErr)
+				}
+			} else if actualHex != expectedHex {
 				return deploymentImages{}, fmt.Errorf("目标镜像 %s 摘要校验失败：期望 sha256:%s，实际 sha256:%s", entry.name, expectedHex, actualHex)
 			}
 		}
@@ -864,7 +871,19 @@ func (m *Manager) healthURL() string {
 	if err != nil {
 		return "http://127.0.0.1:3000/api/health/ready"
 	}
-	return "http://127.0.0.1:" + firstNonEmpty(values["CANVAS_HTTP_PORT"], "3000") + "/api/health/ready"
+	host := strings.TrimSpace(values["CANVAS_BIND_HOST"])
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = "127.0.0.1"
+	default:
+		trimmed := strings.Trim(host, "[]")
+		if strings.Contains(trimmed, ":") {
+			host = "[" + trimmed + "]"
+		} else {
+			host = trimmed
+		}
+	}
+	return "http://" + host + ":" + firstNonEmpty(values["CANVAS_HTTP_PORT"], "3000") + "/api/health/ready"
 }
 
 func (m *Manager) checkHealthOnce(healthURL, targetVersion string) error {

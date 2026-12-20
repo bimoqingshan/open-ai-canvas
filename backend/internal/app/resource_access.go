@@ -82,11 +82,14 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 			}
 		}
 		if len(missingIDs) > 0 {
+			unresolvedMissing := make([]string, 0, len(missingIDs))
 			if publishedOfficial, pubErr := s.repo.PublishedOfficialResourceIDs(missingIDs); pubErr == nil {
 				officialIDs := make([]string, 0, len(publishedOfficial))
 				for _, id := range missingIDs {
 					if publishedOfficial[id] {
 						officialIDs = append(officialIDs, id)
+					} else {
+						unresolvedMissing = append(unresolvedMissing, id)
 					}
 				}
 				if len(officialIDs) > 0 {
@@ -95,6 +98,48 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 							if res != nil {
 								byID[id] = res
 								preloadedResolvedResources[id] = struct{}{}
+							}
+						}
+					}
+				}
+			} else {
+				unresolvedMissing = missingIDs
+			}
+			// Batch-check unpublished/imported official assets to avoid N+1 LIKE scans inside the result loop.
+			if len(unresolvedMissing) > 0 && readErr == nil {
+				if resolvedUnpublished, offErr := s.repo.ResolvedResourcesByIDs(unresolvedMissing); offErr == nil {
+					readyIDs := make([]string, 0, len(resolvedUnpublished))
+					for _, id := range unresolvedMissing {
+						if res := resolvedUnpublished[id]; res != nil && res.Status == model.ResourceStatusReady {
+							readyIDs = append(readyIDs, id)
+						}
+					}
+					if len(readyIDs) > 0 {
+						if officialByRes, mapErr := s.repo.OfficialAssetsByResourceIDs(readyIDs); mapErr == nil && len(officialByRes) > 0 {
+							officialAssetIDs := make([]string, 0, len(officialByRes))
+							seenOfficial := make(map[string]struct{}, len(officialByRes))
+							for _, oa := range officialByRes {
+								if _, ok := seenOfficial[oa.ID]; !ok {
+									seenOfficial[oa.ID] = struct{}{}
+									officialAssetIDs = append(officialAssetIDs, oa.ID)
+								}
+							}
+							importedMap, _ := s.repo.OfficialAssetImportedIDsByUser(officialAssetIDs, userID)
+							for _, id := range readyIDs {
+								oa, ok := officialByRes[id]
+								if !ok {
+									continue
+								}
+								allowed := oa.Status == model.OfficialAssetStatusPublished || importedMap[oa.ID]
+								if !allowed && oa.Status == model.OfficialAssetStatusUnpublished && oa.PublishedAt != nil {
+									if okRef, refErr := s.repo.CanvasReferencesResourceForUser(userID, id); refErr == nil && okRef {
+										allowed = true
+									}
+								}
+								if allowed {
+									byID[id] = resolvedUnpublished[id]
+									preloadedResolvedResources[id] = struct{}{}
+								}
 							}
 						}
 					}
@@ -155,7 +200,7 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 		}
 		resource, err := byID[item.ResourceID], readErr
 		if err == nil && resource == nil {
-			resource, err = s.officialResourceForUser(userID, item.ResourceID)
+			err = gorm.ErrRecordNotFound
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			err = NotFound("资源不存在或不可访问")

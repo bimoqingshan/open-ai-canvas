@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Agent, setGlobalDispatcher } from "undici";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -627,6 +627,8 @@ async function run() {
     telemetryQueue.length = 0;
     if (timedOut) telemetryAbortController.abort(new Error("telemetry drain timed out"));
   };
+  let lastSnapshotOffset = 0;
+  let lastSnapshotInode = 0;
   const enqueueSessionSnapshot = (force = false) => {
     if (snapshotQueued) return;
     const now = Date.now();
@@ -652,6 +654,43 @@ async function run() {
         snapshotQueued = false;
         const sessionFile = sessionManager.getSessionFile();
         if (!sessionFile) return;
+        let info;
+        try {
+          info = await stat(sessionFile);
+        } catch (error) {
+          if (error?.code === "ENOENT") return;
+          throw error;
+        }
+        const canSendDelta = lastSnapshotOffset > 0 && info.ino === lastSnapshotInode && info.size >= lastSnapshotOffset;
+        if (canSendDelta && info.size === lastSnapshotOffset) {
+          lastSnapshotAt = Date.now();
+          return;
+        }
+        const contextUsage = session.getContextUsage();
+        if (canSendDelta) {
+          const deltaLen = info.size - lastSnapshotOffset;
+          const handle = await open(sessionFile, "r");
+          try {
+            const buf = Buffer.allocUnsafe(deltaLen);
+            const { bytesRead } = await handle.read(buf, 0, deltaLen, lastSnapshotOffset);
+            const sessionJSONLDelta = buf.subarray(0, bytesRead).toString("utf8");
+            const baseOffset = lastSnapshotOffset;
+            const res = await postEvent({
+              type: "session_snapshot",
+              mode: "delta",
+              baseOffset,
+              sessionJSONLDelta,
+              contextUsage,
+            });
+            lastSnapshotAt = Date.now();
+            if (!res?.needFull) {
+              lastSnapshotOffset = baseOffset + bytesRead;
+              return;
+            }
+          } finally {
+            await handle.close();
+          }
+        }
         let sessionJSONL;
         try {
           sessionJSONL = await readFile(sessionFile, "utf8");
@@ -660,11 +699,13 @@ async function run() {
           throw error;
         }
         lastSnapshotAt = Date.now();
-        return postEvent({
+        await postEvent({
           type: "session_snapshot",
           sessionJSONL,
-          contextUsage: session.getContextUsage(),
+          contextUsage,
         });
+        lastSnapshotOffset = Buffer.byteLength(sessionJSONL, "utf8");
+        lastSnapshotInode = info.ino;
       })
       .catch((error) => {
         if (!snapshotError) snapshotError = error;
@@ -685,11 +726,8 @@ async function run() {
         });
       }
     } else if (event.type === "message_delta") {
-      enqueueTelemetryEvent({
-        type: "message_delta",
-        delta: event.delta,
-        messageId: event.messageId,
-      });
+      // Streaming deltas are already delivered directly by Go assistant_delta SSE; skip forwarding dead message_delta rows.
+      return;
     } else if (event.type === "message_end") {
       const message = event.message;
       if (message?.role === "toolResult" && message.isError && !pausedForApproval && !executedToolCalls.has(message.toolCallId)) {
@@ -714,6 +752,7 @@ async function run() {
       runtimeError = null;
       enqueueEvent({
         type: "message_end",
+        messageId: event.messageId || message.id || crypto.randomUUID(),
         message,
         contextUsage: session.getContextUsage(),
       });
@@ -723,6 +762,7 @@ async function run() {
       // Persist the compaction entry before reporting it to the server. If event
       // delivery fails, the summary and retained tail are still recoverable.
       if (event.type === "compaction_start") activeCompaction = { id: crypto.randomUUID(), phase: "summarizing" };
+      else lastSnapshotOffset = 0;
       const compaction = activeCompaction;
       if (event.type === "compaction_end" && compaction) compaction.phase = "closing";
       if (event.type === "compaction_end") enqueueSessionSnapshot(true);

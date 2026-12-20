@@ -230,8 +230,9 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "../dist/open-ai-canvas-host-updater-linux-$arch" ./cmd/host-updater
           done
           cp ../docker-compose.deploy.yml ../dist/docker-compose.deploy.yml
+          cp ../scripts/install-host-updater.sh ../dist/install-host-updater.sh
           cd ../dist
-          sha256sum open-ai-canvas-host-updater-linux-* docker-compose.deploy.yml > SHA256SUMS
+          sha256sum open-ai-canvas-host-updater-linux-* docker-compose.deploy.yml install-host-updater.sh > SHA256SUMS
       - name: Prepare release notes
         shell: bash
         run: |
@@ -258,6 +259,7 @@ jobs:
           assets=(
             dist/open-ai-canvas-host-updater-linux-amd64
             dist/open-ai-canvas-host-updater-linux-arm64
+            dist/install-host-updater.sh
             dist/SHA256SUMS
             docker-compose.deploy.yml
           )

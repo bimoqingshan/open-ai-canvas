@@ -12,7 +12,10 @@ import (
 
 // referenceVideoQuoteFallbackMillis 是报价阶段不知道参考视频时长时的预估总时长，与视频 Token
 // 估算的上限口径一致。真实任务按秒计费时不使用它，必须由后端实测。
-const referenceVideoQuoteFallbackMillis int64 = 15_000
+const (
+	referenceVideoQuoteFallbackMillis int64 = 15_000
+	maxBillingReferenceVideos               = 16
+)
 
 // referenceVideoUsage 描述一次视频请求挂载的参考视频。RecordedMillis 来自任务输入中资源库
 // 记录的 durationMs（客户端上传时提供），只用于报价预估和账单展示；按秒计费必须调用 Measure。
@@ -72,11 +75,15 @@ func (u referenceVideoUsage) perSecondMillis() (int64, bool, error) {
 
 // estimateTaskBilling 在任务计费路径上补充参考视频实测能力；报价路径直接使用 estimateTaskBillingTokens。
 func (s *Service) estimateTaskBilling(userID string, input map[string]any, capability string) tokenBillingEstimate {
+	return s.estimateTaskBillingContext(context.Background(), userID, input, capability)
+}
+
+func (s *Service) estimateTaskBillingContext(ctx context.Context, userID string, input map[string]any, capability string) tokenBillingEstimate {
 	estimate := estimateTaskBillingTokens(input, capability)
 	if capability == "video" && estimate.ReferenceVideos.Count > 0 {
 		references := input["referenceVideos"]
 		estimate.ReferenceVideos.Measure = func() (int64, error) {
-			return s.measureReferenceVideoMillis(userID, references)
+			return s.measureReferenceVideoMillis(ctx, userID, references)
 		}
 	}
 	return estimate
@@ -84,28 +91,43 @@ func (s *Service) estimateTaskBilling(userID string, input map[string]any, capab
 
 // measureReferenceVideoMillis 用 ffprobe 测量参考视频总时长。任何一个参考视频测不出来都拒绝提交，
 // 不按默认值或客户端声明的时长扣费。
-func (s *Service) measureReferenceVideoMillis(userID string, raw any) (int64, error) {
+func (s *Service) measureReferenceVideoMillis(ctx context.Context, userID string, raw any) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	references, _ := raw.([]any)
+	if len(references) > maxBillingReferenceVideos {
+		return 0, BadAuthRequest(fmt.Sprintf("参考视频数量超过上限（最多 %d 个）", maxBillingReferenceVideos))
+	}
+	probedDuration := make(map[string]int64, len(references))
 	var total int64
 	for index, rawReference := range references {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		media, _ := rawReference.(map[string]any)
 		resourceID := referenceVideoResourceID(media)
 		if resourceID == "" {
 			return 0, BadAuthRequest(fmt.Sprintf("第 %d 个参考视频未保存到资源库，无法测量时长，暂不能按秒计费提交", index+1))
 		}
-		resource, err := s.repo.ResourceForUser(userID, resourceID)
-		if err != nil || resource == nil || resource.Status != model.ResourceStatusReady {
-			return 0, BadAuthRequest(fmt.Sprintf("第 %d 个参考视频不存在或尚未就绪，无法测量时长", index+1))
+		durationMs, cached := probedDuration[resourceID]
+		if !cached {
+			resource, err := s.repo.ResourceForUser(userID, resourceID)
+			if err != nil || resource == nil || resource.Status != model.ResourceStatusReady {
+				return 0, BadAuthRequest(fmt.Sprintf("第 %d 个参考视频不存在或尚未就绪，无法测量时长", index+1))
+			}
+			// probeStoredResourceMedia 自带 ffprobe 超时和远程读取看门狗。
+			info, probeErr := s.probeStoredResourceMedia(ctx, resource)
+			if probeErr != nil || info.DurationMs <= 0 {
+				return 0, BadAuthRequest(fmt.Sprintf("第 %d 个参考视频时长无法测量，暂不能按秒计费提交，请重新上传后再试", index+1))
+			}
+			durationMs = info.DurationMs
+			probedDuration[resourceID] = durationMs
 		}
-		// probeStoredResourceMedia 自带 ffprobe 超时和远程读取看门狗。
-		info, probeErr := s.probeStoredResourceMedia(context.Background(), resource)
-		if probeErr != nil || info.DurationMs <= 0 {
-			return 0, BadAuthRequest(fmt.Sprintf("第 %d 个参考视频时长无法测量，暂不能按秒计费提交，请重新上传后再试", index+1))
-		}
-		if info.DurationMs > math.MaxInt64-total {
+		if durationMs > math.MaxInt64-total {
 			return 0, BadAuthRequest("参考视频总时长超出计费范围")
 		}
-		total += info.DurationMs
+		total += durationMs
 	}
 	return total, nil
 }

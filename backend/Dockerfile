@@ -20,7 +20,12 @@ COPY backend/cmd/payment-alipay ./backend/cmd/payment-alipay
 COPY backend/cmd/payment-xunhupay ./backend/cmd/payment-xunhupay
 COPY backend/cmd/payment-zhifufm ./backend/cmd/payment-zhifufm
 COPY backend/cmd/payment-epay ./backend/cmd/payment-epay
-COPY plugin-packages ./plugin-packages
+COPY plugin-packages/build-packages.sh plugin-packages/verify-payment-packages.sh plugin-packages/embed-documentation.mjs ./plugin-packages/
+COPY plugin-packages/official-payment-wechat-native ./plugin-packages/official-payment-wechat-native
+COPY plugin-packages/official-payment-alipay-page ./plugin-packages/official-payment-alipay-page
+COPY plugin-packages/official-payment-xunhupay ./plugin-packages/official-payment-xunhupay
+COPY plugin-packages/official-payment-zhifufm ./plugin-packages/official-payment-zhifufm
+COPY plugin-packages/official-payment-epay ./plugin-packages/official-payment-epay
 ARG TARGETOS
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build set -eu; \
@@ -82,7 +87,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
 FROM alpine:3.22 AS runtime-slim
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
-RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client \
+RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client tini \
     && addgroup -S -g 10001 app \
     && adduser -S -u 10001 -G app app
 
@@ -95,17 +100,19 @@ RUN mkdir -p /data && chown -R app:app /data
 COPY --from=backend-build /out/yingce-backend /usr/local/bin/yingce-backend
 COPY --from=backend-build /out/migrate-schema /usr/local/bin/migrate-schema
 COPY --from=backend-build /out/migrate-sqlite-postgres /usr/local/bin/migrate-sqlite-postgres
+COPY plugin-packages/*.yingce-plugin /app/plugin-packages/
 COPY --from=payment-package-smoke /app/plugin-packages/*.yingce-plugin /app/plugin-packages/
 
 USER app
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8080/api/health/ready >/dev/null || exit 1
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["yingce-backend"]
 
 FROM node:22.19-alpine AS runtime-embedded
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
-RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client \
+RUN apk add --no-cache ca-certificates tzdata wget ffmpeg postgresql17-client tini \
     && addgroup -S -g 10001 app \
     && adduser -S -u 10001 -G app app
 
@@ -118,6 +125,7 @@ RUN mkdir -p /data && chown -R app:app /data
 COPY --from=backend-build /out/yingce-backend /usr/local/bin/yingce-backend
 COPY --from=backend-build /out/migrate-schema /usr/local/bin/migrate-schema
 COPY --from=backend-build /out/migrate-sqlite-postgres /usr/local/bin/migrate-sqlite-postgres
+COPY plugin-packages/*.yingce-plugin /app/plugin-packages/
 COPY --from=payment-package-smoke /app/plugin-packages/*.yingce-plugin /app/plugin-packages/
 COPY --from=pi-runtime-deps /app/backend/agent-runtime/pi/node_modules /app/backend/agent-runtime/pi/node_modules
 COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json /app/backend/agent-runtime/pi/
@@ -126,4 +134,5 @@ COPY backend/agent-runtime/pi/agent-runtime.mjs /app/backend/agent-runtime/pi/ag
 USER app
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8080/api/health/ready >/dev/null || exit 1
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["yingce-backend"]

@@ -30,6 +30,11 @@ func multipartUploadPartSizeForObject(size int64) int64 {
 	if size <= multipartUploadPartSize {
 		return multipartUploadMinPartSize
 	}
+	const maxMultipartParts int64 = 10_000
+	minForCount := (size + maxMultipartParts - 1) / maxMultipartParts
+	if minForCount > multipartUploadPartSize {
+		return minForCount
+	}
 	return multipartUploadPartSize
 }
 
@@ -101,6 +106,9 @@ func putCOSMultipartObject(ctx context.Context, setting Settings, objectKey stri
 	}()
 
 	partCount := multipartUploadPartCount(size)
+	if partCount > 10_000 {
+		return "", fmt.Errorf("object requires %d multipart parts, exceeding 10000 limit", partCount)
+	}
 	partSize := multipartUploadPartSizeForObject(size)
 	parts := make([]cos.Object, partCount)
 	group, partCtx := errgroup.WithContext(ctx)

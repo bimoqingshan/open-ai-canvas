@@ -64,19 +64,29 @@ install_binary() {
     rm -f "$temporary" "$checksum_file"
 }
 
-upsert_env_value() {
-    local key="$1" value="$2" tmp
-    tmp="$(mktemp "${INSTALL_DIR}/.env.XXXXXX")"
-    SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
-        BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; done=0 }
-        index($0, key "=") == 1 { print key "=" value; done=1; next }
-        { print }
-        END { if (!done) print key "=" value }
-    ' "${INSTALL_DIR}/.env" > "$tmp"
-    if ! chmod --reference="${INSTALL_DIR}/.env" "$tmp" 2>/dev/null; then
+upsert_env_file() {
+    local target="$1" key="$2" value="$3" tmp dir
+    dir="$(dirname "$target")"
+    tmp="$(mktemp "${dir}/.$(basename "$target").XXXXXX")"
+    if [[ -f "$target" ]]; then
+        SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+            BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; done=0 }
+            index($0, key "=") == 1 { print key "=" value; done=1; next }
+            { print }
+            END { if (!done) print key "=" value }
+        ' "$target" > "$tmp"
+        if ! chmod --reference="$target" "$tmp" 2>/dev/null; then
+            chmod 600 "$tmp"
+        fi
+    else
+        printf '%s=%s\n' "$key" "$value" > "$tmp"
         chmod 600 "$tmp"
     fi
-    mv "$tmp" "${INSTALL_DIR}/.env"
+    mv "$tmp" "$target"
+}
+
+upsert_env_value() {
+    upsert_env_file "${INSTALL_DIR}/.env" "$1" "$2"
 }
 
 ensure_token() {
@@ -98,15 +108,26 @@ ensure_token() {
     upsert_env_value CANVAS_UPDATER_SOCKET_GID "$SOCKET_GID"
     upsert_env_value CANVAS_UPDATER_SOCKET_DIR "$SOCKET_DIR"
     umask 077
-    printf 'CANVAS_UPDATER_TOKEN=%s\nCANVAS_UPDATER_INSTALL_DIR=%s\nCANVAS_UPDATER_BACKUP_DIR=%s/backups\nCANVAS_UPDATER_SOCKET=%s/updater.sock\nHOST_UPDATER_SOCKET_MODE=%s\nHOST_UPDATER_SOCKET_GID=%s\n' \
-        "$token" "$INSTALL_DIR" "$INSTALL_DIR" "$SOCKET_DIR" "$SOCKET_MODE" "$SOCKET_GID" > "$UPDATER_ENV"
+    if [[ ! -f "$UPDATER_ENV" ]]; then
+        install -m 0600 /dev/null "$UPDATER_ENV"
+    fi
+    upsert_env_file "$UPDATER_ENV" CANVAS_UPDATER_TOKEN "$token"
+    upsert_env_file "$UPDATER_ENV" CANVAS_UPDATER_INSTALL_DIR "$INSTALL_DIR"
+    upsert_env_file "$UPDATER_ENV" CANVAS_UPDATER_BACKUP_DIR "${INSTALL_DIR}/backups"
+    upsert_env_file "$UPDATER_ENV" CANVAS_UPDATER_SOCKET "${SOCKET_DIR}/updater.sock"
+    upsert_env_file "$UPDATER_ENV" HOST_UPDATER_SOCKET_MODE "$SOCKET_MODE"
+    upsert_env_file "$UPDATER_ENV" HOST_UPDATER_SOCKET_GID "$SOCKET_GID"
+    chmod 0600 "$UPDATER_ENV"
 }
 
 install_service() {
-    local temporary_service
+    local temporary_service runtime_dir=""
     install -d -m 0750 "$SOCKET_DIR"
     chown "0:${SOCKET_GID}" "$SOCKET_DIR"
     install -d -m 0700 /var/lib/open-ai-canvas-updater "${INSTALL_DIR}/backups"
+    if [[ "$SOCKET_DIR" == /run/* ]]; then
+        runtime_dir="${SOCKET_DIR#/run/}"
+    fi
     temporary_service="$(mktemp)"
     printf '%s\n' \
         '[Unit]' \
@@ -124,18 +145,22 @@ install_service() {
         'NoNewPrivileges=true' \
         'PrivateTmp=true' \
         'ProtectHome=true' \
-        'ProtectSystem=full' \
-        'RuntimeDirectory=open-ai-canvas-updater' \
-        'RuntimeDirectoryMode=0750' \
-        'RuntimeDirectoryPreserve=yes' \
+        'ProtectSystem=full' > "$temporary_service"
+    if [[ -n "$runtime_dir" ]]; then
+        printf '%s\n' \
+            "RuntimeDirectory=${runtime_dir}" \
+            'RuntimeDirectoryMode=0750' \
+            'RuntimeDirectoryPreserve=yes' >> "$temporary_service"
+    fi
+    printf '%s\n' \
         "ReadWritePaths=${INSTALL_DIR} /var/lib/open-ai-canvas-updater -${SOCKET_DIR} /usr/local/bin" \
         '' \
         '[Install]' \
-        'WantedBy=multi-user.target' > "$temporary_service"
+        'WantedBy=multi-user.target' >> "$temporary_service"
     install -m 0644 "$temporary_service" "$UPDATER_SERVICE"
     rm -f "$temporary_service"
     systemctl daemon-reload
-    systemctl enable --now open-ai-canvas-updater.service
+    systemctl enable open-ai-canvas-updater.service
     systemctl restart open-ai-canvas-updater.service
 }
 

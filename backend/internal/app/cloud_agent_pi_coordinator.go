@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math/rand/v2"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+	"yingce/backend/internal/agent/yingceagent"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
@@ -826,6 +828,21 @@ func (s *Service) recoverCloudAgentPiRunners() {
 			return
 		}
 
+		mediaTaskIDs := make([]string, 0, len(headers))
+		for _, header := range headers {
+			if cloudAgentRunTerminal(header.Status) && header.CleanupPending && header.MediaTaskID != "" {
+				mediaTaskIDs = append(mediaTaskIDs, header.MediaTaskID)
+			}
+		}
+		mediaTaskStatuses := make(map[string]model.TaskStatus, len(mediaTaskIDs))
+		if len(mediaTaskIDs) > 0 {
+			if tasks, taskErr := s.repo.TasksByIDs(mediaTaskIDs); taskErr == nil {
+				for _, task := range tasks {
+					mediaTaskStatuses[task.ID] = task.Status
+				}
+			}
+		}
+
 		for _, header := range headers {
 			cursor = header.ID
 			if cloudAgentRunTerminal(header.Status) {
@@ -833,7 +850,7 @@ func (s *Service) recoverCloudAgentPiRunners() {
 				// exits. The terminal branch never starts a model/session again.
 				if header.CleanupPending && !s.isCloudAgentRunTrackedInMemory(header.ID, header.MediaTaskID) && !s.hasAnyActiveCloudAgentLease(context.Background(), header.ID, header.MediaTaskID) {
 					if header.MediaTaskID != "" {
-						if status, statusErr := s.repo.TaskStatus(header.MediaTaskID); statusErr == nil && (status == model.TaskStatusQueued || status == model.TaskStatusRunning) {
+						if status, ok := mediaTaskStatuses[header.MediaTaskID]; ok && (status == model.TaskStatusQueued || status == model.TaskStatusRunning) {
 							continue
 						}
 					}
@@ -1033,9 +1050,9 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		request.Prompt = firstNonEmpty(runtimeState.PiResumePrompt, state.Request.Prompt)
 	}
 
-	// 7. 运行 Pi 会话
+	// 7. 运行 Pi 会话（对远端 yingce-agent 瞬态 429/502/503/断流做最多 3 次带抖动重试，绝不回退内嵌 Node）
 	var pausedForApproval atomic.Bool
-	err = runCloudAgentPi(sessionCtx, request, cloudAgentPiBridge{
+	bridge := cloudAgentPiBridge{
 		Model: func(callCtx context.Context, payload map[string]json.RawMessage) (any, error) {
 			result, err := s.cloudAgentPiModel(callCtx, userID, runID, payload)
 			// A model request can encounter durable approval state before the runtime
@@ -1056,7 +1073,34 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		Event: func(callCtx context.Context, payload map[string]json.RawMessage) (any, error) {
 			return s.cloudAgentPiEvent(callCtx, userID, runID, payload)
 		},
-	})
+	}
+	for attempt := 0; attempt <= 3; attempt++ {
+		err = runCloudAgentPi(sessionCtx, request, bridge)
+		if err == nil || leaseLost.Load() || pausedForApproval.Load() || ctx.Err() != nil {
+			break
+		}
+		var transient *yingceagent.TransientError
+		if !errors.As(err, &transient) || attempt == 3 {
+			break
+		}
+		if s.cloudAgentRunPausedForInput(userID, runID) {
+			break
+		}
+		wait := transient.RetryAfter
+		if wait <= 0 {
+			wait = time.Duration(1<<attempt) * time.Second
+		}
+		wait += time.Duration(rand.Int64N(int64(500 * time.Millisecond)))
+		log.Printf("[Agent] transient remote failure run=%s attempt=%d/%d retry_in=%s: %v", runID, attempt+1, 3, wait, err)
+		timer := time.NewTimer(wait)
+		select {
+		case <-sessionCtx.Done():
+			timer.Stop()
+			err = sessionCtx.Err()
+			attempt = 3
+		case <-timer.C:
+		}
+	}
 	if err != nil {
 		if leaseLost.Load() {
 			return context.Canceled

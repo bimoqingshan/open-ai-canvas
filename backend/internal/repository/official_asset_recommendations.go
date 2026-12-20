@@ -156,6 +156,9 @@ func (r *Repository) ApproveOfficialAssetRecommendation(id string, official *mod
 		if err := tx.Create(official).Error; err != nil {
 			return err
 		}
+		if err := syncOfficialAssetResourcesTx(tx, official.ID, official.ResourceID, official.CharacterSnapshotJSON); err != nil {
+			return err
+		}
 		result := tx.Model(&model.OfficialAssetRecommendation{}).
 			Where("id = ? AND status IN ?", id, []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}).
 			Updates(fields)

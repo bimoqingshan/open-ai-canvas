@@ -38,6 +38,7 @@ type Service struct {
 	dataDir                  string
 	cancelMu                 sync.Mutex
 	registrationMu           sync.Mutex
+	arkAssetGroupMu          sync.Mutex
 	emailCodeMu              sync.Mutex
 	redeemBatchMu            sync.Mutex
 	billingAutoRefund        billingAutoRefundScan

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"yingce/backend/internal/service"
 
@@ -117,6 +118,9 @@ func DefaultRequestBodyLimitMiddleware(defaultLimit int64) gin.HandlerFunc {
 				return
 			}
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultLimit)
+			rc := http.NewResponseController(c.Writer)
+			_ = rc.SetReadDeadline(time.Now().Add(30 * time.Second))
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
 		}
 		c.Next()
 	}

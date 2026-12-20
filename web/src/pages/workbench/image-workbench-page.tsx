@@ -476,7 +476,16 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                 const result = await listWorkbenchTasks(kind, 100, false, signal);
                 if (signal?.aborted) return null;
                 loadFailedRef.current = false;
-                setTasks(result);
+                setTasks((current) => {
+                    if (current.length === result.length && current.every((item, i) => item.id === result[i].id && item.updatedAt === result[i].updatedAt && item.status === result[i].status)) {
+                        return current;
+                    }
+                    const prevById = new Map(current.map((item) => [item.id, item]));
+                    return result.map((next) => {
+                        const prev = prevById.get(next.id);
+                        return prev && prev.updatedAt === next.updatedAt && prev.status === next.status ? prev : next;
+                    });
+                });
                 return result;
             } catch (error) {
                 if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) return null;

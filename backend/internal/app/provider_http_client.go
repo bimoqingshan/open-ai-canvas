@@ -422,7 +422,7 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		}
 	}
 	strictUserRelay := strictUserRelayFromContext(req.Context())
-	if _, hasAnalytics := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); hasAnalytics && channelID == "" && strings.TrimSpace(channelProxyURL) == "" {
+	if meta, hasAnalytics := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); hasAnalytics && meta.Service != nil && channelID == "" && strings.TrimSpace(channelProxyURL) == "" {
 		strictUserRelay = true
 	}
 	if strictUserRelay && strings.TrimSpace(channelProxyURL) == "" {
@@ -652,7 +652,7 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 		}
 	}
 	strictUserRelay := strictUserRelayFromContext(req.Context())
-	if _, hasAnalytics := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); hasAnalytics && channelID == "" && strings.TrimSpace(channelProxyURL) == "" {
+	if meta, hasAnalytics := req.Context().Value(providerAnalyticsKey{}).(providerAnalyticsContext); hasAnalytics && meta.Service != nil && channelID == "" && strings.TrimSpace(channelProxyURL) == "" {
 		strictUserRelay = true
 	}
 	if strictUserRelay && strings.TrimSpace(channelProxyURL) == "" {

@@ -125,26 +125,39 @@ export function CastPanel({
     useEffect(() => {
         if (focusedKind) setKind((current) => (focusedParent ? (current === "character" ? current : "look") : focusedKind));
     }, [focusId, focusedKind, focusedParent]);
-    const bases = cast.filter((item) => !item.parentId);
-    const kindItems = kind === "look" ? cast.filter((item) => item.parentId) : bases.filter((item) => item.kind === kind);
-    const baseCategory = new Map(bases.map((item) => [item.id, item.category || ""]));
+    const { bases, kindItems, baseCategory, categories, ofKind, failed, filters, list } = useMemo(() => {
+        const nextBases = cast.filter((item) => !item.parentId);
+        const nextKindItems = kind === "look" ? cast.filter((item) => item.parentId) : nextBases.filter((item) => item.kind === kind);
+        const nextBaseCategory = new Map(nextBases.map((item) => [item.id, item.category || ""]));
+        const categoryOf = (item: DramaCast) => nextBaseCategory.get(item.parentId || item.id) || "";
+        const nextCategories = castCategories(kind === "look" ? "character" : kind, nextBases);
+        const nextOfKind = category === undefined ? nextKindItems : nextKindItems.filter((item) => categoryOf(item) === category);
+        const nextFailed = cast.filter((item) => item.imageStatus === "failed").length;
+        const count = (predicate: (item: DramaCast) => boolean) => nextOfKind.filter(predicate).length;
+        const nextFilters: Array<[CastFilter, string, number]> = [
+            ["all", "全部", nextOfKind.length],
+            ["failed", "失败", count((item) => item.imageStatus === "failed")],
+            ["busy", "生成中", count((item) => mediaBusy(item.imageStatus))],
+            ["locked", "已锁定", count((item) => item.locked)],
+        ];
+        const nextList = nextOfKind.filter((item) => {
+            if (filter === "failed") return item.imageStatus === "failed";
+            if (filter === "busy") return mediaBusy(item.imageStatus);
+            if (filter === "locked") return item.locked;
+            return true;
+        });
+        return {
+            bases: nextBases,
+            kindItems: nextKindItems,
+            baseCategory: nextBaseCategory,
+            categories: nextCategories,
+            ofKind: nextOfKind,
+            failed: nextFailed,
+            filters: nextFilters,
+            list: nextList,
+        };
+    }, [cast, kind, category, filter]);
     const categoryOf = (item: DramaCast) => baseCategory.get(item.parentId || item.id) || "";
-    const categories = castCategories(kind === "look" ? "character" : kind, bases);
-    const ofKind = category === undefined ? kindItems : kindItems.filter((item) => categoryOf(item) === category);
-    const failed = cast.filter((item) => item.imageStatus === "failed").length;
-    const count = (predicate: (item: DramaCast) => boolean) => ofKind.filter(predicate).length;
-    const filters: Array<[CastFilter, string, number]> = [
-        ["all", "全部", ofKind.length],
-        ["failed", "失败", count((item) => item.imageStatus === "failed")],
-        ["busy", "生成中", count((item) => mediaBusy(item.imageStatus))],
-        ["locked", "已锁定", count((item) => item.locked)],
-    ];
-    const list = ofKind.filter((item) => {
-        if (filter === "failed") return item.imageStatus === "failed";
-        if (filter === "busy") return mediaBusy(item.imageStatus);
-        if (filter === "locked") return item.locked;
-        return true;
-    });
     const active = focusId ? cast.find((item) => item.id === focusId) : undefined;
     const kindRatio = castRatio(kind === "look" ? "character" : kind, ratios);
     const tabLabel = (value: CastTab) => (value === "look" ? "造型" : CAST_KIND_LABEL[value]);

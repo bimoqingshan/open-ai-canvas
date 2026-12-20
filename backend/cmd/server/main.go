@@ -229,6 +229,8 @@ func run(ctx context.Context) error {
 		totalBudget -= 10 * time.Second
 	}
 	shutdownDeadline := time.Now().Add(totalBudget)
+	tailReserve := min(15*time.Second, totalBudget/3)
+	workerDeadline := shutdownDeadline.Add(-tailReserve)
 	stageBudget := func(capDuration time.Duration, floor time.Duration) time.Duration {
 		remaining := time.Until(shutdownDeadline)
 		if remaining <= 0 {
@@ -259,7 +261,7 @@ func run(ctx context.Context) error {
 		shutdownFailures = append(shutdownFailures, fmt.Errorf("等待云端 Agent 运行退出：%w", err))
 	}
 	handler.ShutdownChunkUploadSessions()
-	workerCtx, workerCancel := context.WithDeadline(context.Background(), shutdownDeadline)
+	workerCtx, workerCancel := context.WithDeadline(context.Background(), workerDeadline)
 	defer workerCancel()
 	if err := svc.StopWorker(workerCtx); err != nil {
 		// 停机预算耗尽仍有在途任务时主动取消其上下文，并短时等待取消收尾落库后再关闭 DB/Redis。

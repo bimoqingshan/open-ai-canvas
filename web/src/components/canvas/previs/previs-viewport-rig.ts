@@ -2,7 +2,7 @@
 
 import { Bone, Box3, Camera, Color, type Material, Mesh, Object3D, OrthographicCamera, PerspectiveCamera, Quaternion, ShaderMaterial, Vector3 } from "three";
 import { disposePrevisMaterials } from "@/lib/canvas/previs/previs-resources";
-import { type PrevisHumanoidBone, type PrevisObject, type PrevisQuat, type PrevisRig } from "@/types/previs";
+import { type PrevisBoneKeyframe, type PrevisBoneTrack, type PrevisHumanoidBone, type PrevisObject, type PrevisQuat, type PrevisRig } from "@/types/previs";
 import { previsPoseBoneDeltas } from "@/lib/canvas/previs/previs-scene";
 import { resolvePrevisBoneRotation } from "@/lib/canvas/previs/previs-animation-semantics";
 
@@ -210,30 +210,73 @@ export function normalizeBoneName(name: string) {
     return name.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+const cachedBoneNodes = new WeakMap<Object3D, Map<string, Object3D>>();
+const cachedBoneTracks = new WeakMap<PrevisBoneTrack[], Map<string, PrevisBoneKeyframe[]>>();
+const scratchQuat = new Quaternion();
+const scratchDeltaQuat = new Quaternion();
+const scratchMotionQuat: PrevisQuat = [0, 0, 0, 1];
+
+function modelBoneMap(model: Object3D): Map<string, Object3D> {
+    const existing = cachedBoneNodes.get(model);
+    if (existing) return existing;
+    const map = new Map<string, Object3D>();
+    model.traverse((node) => {
+        if (node.name && !map.has(node.name)) map.set(node.name, node);
+    });
+    cachedBoneNodes.set(model, map);
+    return map;
+}
+
+function indexedBoneTracks(tracks?: PrevisBoneTrack[]): Map<string, PrevisBoneKeyframe[]> | null {
+    if (!tracks?.length) return null;
+    const existing = cachedBoneTracks.get(tracks);
+    if (existing) return existing;
+    const map = new Map<string, PrevisBoneKeyframe[]>();
+    for (const track of tracks) {
+        if (track.bone && track.keyframes?.length) map.set(track.bone, track.keyframes);
+    }
+    cachedBoneTracks.set(tracks, map);
+    return map;
+}
+
 export function applyPrevisBoneTracks(model: Object3D, object: PrevisObject, playhead: number, rig: PrevisRig | null, restRotations: Partial<Record<PrevisHumanoidBone, PrevisQuat>>, hasActiveMotion: boolean) {
     if (!rig) return;
+    const nodes = modelBoneMap(model);
+    const tracks = indexedBoneTracks(object.boneTracks);
     const poseDeltas = hasActiveMotion ? {} : previsPoseBoneDeltas(object.pose || "stand");
-    Object.entries(rig.boneMap).forEach(([bone, name]) => {
-        const target = name ? model.getObjectByName(name) : null;
-        if (!target) return;
+    for (const [bone, name] of Object.entries(rig.boneMap)) {
+        const target = name ? nodes.get(name) : undefined;
+        if (!target) continue;
         const humanoidBone = bone as PrevisHumanoidBone;
         // hasActiveMotion 时 mixer 已写入 target.quaternion，直接作为动作层输入。
+        if (hasActiveMotion) {
+            scratchMotionQuat[0] = target.quaternion.x;
+            scratchMotionQuat[1] = target.quaternion.y;
+            scratchMotionQuat[2] = target.quaternion.z;
+            scratchMotionQuat[3] = target.quaternion.w;
+        }
         const rotation = resolvePrevisBoneRotation({
-            motion: hasActiveMotion ? (target.quaternion.toArray() as PrevisQuat) : null,
+            motion: hasActiveMotion ? scratchMotionQuat : null,
             rest: hasActiveMotion ? null : restRotations[humanoidBone] || null,
             poseDelta: hasActiveMotion ? null : poseDeltas[humanoidBone] || null,
             override: object.boneOverrides?.[humanoidBone] || null,
-            keyframes: object.boneTracks?.find((item) => item.bone === bone)?.keyframes || null,
+            keyframes: tracks?.get(bone) || null,
             time: playhead,
         });
         if (rotation) {
-            target.quaternion.copy(new Quaternion(...rotation));
-            return;
+            target.quaternion.set(rotation[0], rotation[1], rotation[2], rotation[3]);
+            continue;
         }
-        if (hasActiveMotion) return;
+        if (hasActiveMotion) continue;
         const rest = restRotations[humanoidBone];
-        if (rest) target.quaternion.copy(new Quaternion(...rest));
+        if (rest) {
+            scratchQuat.set(rest[0], rest[1], rest[2], rest[3]);
+            target.quaternion.copy(scratchQuat);
+        }
         const delta = poseDeltas[humanoidBone];
-        if (delta) target.quaternion.multiply(new Quaternion(...delta));
-    });
+        if (delta) {
+            scratchDeltaQuat.set(delta[0], delta[1], delta[2], delta[3]);
+            target.quaternion.multiply(scratchDeltaQuat);
+        }
+    }
 }

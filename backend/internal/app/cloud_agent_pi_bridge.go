@@ -631,6 +631,14 @@ func cloudAgentToolContentIsError(content string) bool {
 // cloudAgentPiEvent 事件桥接。Node 端事件是平铺字段（{type, message, ...}），
 // 不是 {type, data}；这里把整个 payload 作为事件数据交给处理器。
 func (s *Service) cloudAgentPiEvent(ctx context.Context, userID, runID string, payload map[string]json.RawMessage) (any, error) {
+	// Fast-path session_snapshot to avoid double-decoding multi-MB JSONL into map[string]any.
+	if rawType, ok := payload["type"]; ok {
+		var fastType string
+		if json.Unmarshal(rawType, &fastType) == nil && fastType == "session_snapshot" {
+			res, err := s.handlePiSessionSnapshotRaw(userID, runID, payload)
+			return res, wrapBridgeError(err)
+		}
+	}
 	data := map[string]any{}
 	for key, raw := range payload {
 		var value any
@@ -672,6 +680,22 @@ func (s *Service) cloudAgentPiEvent(ctx context.Context, userID, runID string, p
 		kind, eventPayload, ok := cloudAgentPiCompactionEvent(eventType, data)
 		if !ok {
 			return map[string]any{"ok": true}, nil
+		}
+		if compactionID := strings.TrimSpace(stringField(data, "compactionId")); compactionID != "" {
+			dedupKey := eventType + ":" + compactionID
+			var duplicate bool
+			if err := s.mutateCloudAgentRuntimeState(userID, runID, func(fresh *cloudAgentRuntime) {
+				if containsBoundedID(fresh.ProcessedCompactions, dedupKey) {
+					duplicate = true
+					return
+				}
+				fresh.ProcessedCompactions = appendBoundedID(fresh.ProcessedCompactions, dedupKey, 64)
+			}); err != nil {
+				return nil, wrapBridgeError(err)
+			}
+			if duplicate {
+				return map[string]any{"ok": true, "duplicate": true}, nil
+			}
 		}
 		if err := s.broadcastAgentEvent(userID, runID, kind, eventPayload); err != nil {
 			return nil, wrapBridgeError(err)
@@ -734,6 +758,62 @@ func cloudAgentPiCompactionEvent(eventType string, data map[string]any) (string,
 	default:
 		return "", nil, false
 	}
+}
+
+func (s *Service) handlePiSessionSnapshotRaw(userID, runID string, payload map[string]json.RawMessage) (any, error) {
+	var req struct {
+		Mode              string `json:"mode"`
+		BaseOffset        int    `json:"baseOffset"`
+		SessionJSONL      string `json:"sessionJSONL"`
+		SessionJSONLDelta string `json:"sessionJSONLDelta"`
+	}
+	if raw, ok := payload["mode"]; ok {
+		_ = json.Unmarshal(raw, &req.Mode)
+	}
+	if raw, ok := payload["baseOffset"]; ok {
+		_ = json.Unmarshal(raw, &req.BaseOffset)
+	}
+	if raw, ok := payload["sessionJSONL"]; ok {
+		_ = json.Unmarshal(raw, &req.SessionJSONL)
+	}
+	if raw, ok := payload["sessionJSONLDelta"]; ok {
+		_ = json.Unmarshal(raw, &req.SessionJSONLDelta)
+	}
+	if req.Mode == "delta" {
+		return s.handlePiSessionSnapshotDelta(userID, runID, req.BaseOffset, req.SessionJSONLDelta)
+	}
+	return s.handlePiSessionSnapshot(userID, runID, map[string]any{"sessionJSONL": req.SessionJSONL})
+}
+
+func (s *Service) handlePiSessionSnapshotDelta(userID, runID string, baseOffset int, delta string) (any, error) {
+	if baseOffset < 0 || delta == "" {
+		return map[string]any{"ok": true, "needFull": true}, nil
+	}
+	for attempt := 0; attempt < 4; attempt++ {
+		existing, err := s.repo.CloudAgentPiSession(userID, runID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return map[string]any{"ok": true, "needFull": true}, nil
+			}
+			return nil, err
+		}
+		if len(existing.SessionJSONL) != baseOffset {
+			return map[string]any{"ok": true, "needFull": true}, nil
+		}
+		err = s.repo.SaveCloudAgentPiSession(&model.CloudAgentPiSession{
+			RunID:        runID,
+			UserID:       userID,
+			SessionJSONL: existing.SessionJSONL + delta,
+			UpdatedAt:    time.Now(),
+		}, existing.Revision)
+		if err == nil {
+			return map[string]any{"ok": true}, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("save Agent session delta: %w", repository.ErrCreationConflict)
 }
 
 // handlePiSessionSnapshot 持久化 Pi 原生会话 JSONL，用于审批恢复和续轮。

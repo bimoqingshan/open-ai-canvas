@@ -160,20 +160,77 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("yingce-agent returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(detail)))
+		return remoteHTTPStatusError(response)
 	}
 	// 流式保活看门狗：yingce-agent 每 20s 发送 NDJSON 心跳；若超过空闲上限无任何数据则主动断开，
 	// 并明确向上游返回 DeadlineExceeded（避免与用户主动取消的 context.Canceled 混淆导致运行卡死在 running）。
 	idleReader := newIdleDeadlineReader(response.Body, remoteStreamIdleTimeout, cancelRun)
 	defer idleReader.Stop()
-	if err := agentruntime.ReadOutput(idleReader); err != nil {
-		if idleReader.TimedOut() && ctx.Err() == nil {
-			return fmt.Errorf("yingce-agent stream idle timeout (%s): %w", remoteStreamIdleTimeout, context.DeadlineExceeded)
+	return wrapRemoteStreamError(ctx, idleReader, agentruntime.ReadOutput(idleReader))
+}
+
+func remoteHTTPStatusError(response *http.Response) error {
+	detail, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+	err := fmt.Errorf("yingce-agent returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(detail)))
+	switch response.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable:
+		return &TransientError{
+			Err:        err,
+			StatusCode: response.StatusCode,
+			RetryAfter: parseRetryAfterHeader(response.Header.Get("Retry-After")),
 		}
+	default:
 		return err
 	}
-	return nil
+}
+
+func wrapRemoteStreamError(ctx context.Context, idleReader *idleDeadlineReader, err error) error {
+	if err == nil {
+		return nil
+	}
+	if idleReader.TimedOut() && ctx.Err() == nil {
+		return &TransientError{Err: fmt.Errorf("yingce-agent stream idle timeout (%s): %w", remoteStreamIdleTimeout, context.DeadlineExceeded)}
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) && ctx.Err() == nil {
+		return &TransientError{Err: err}
+	}
+	return err
+}
+
+// TransientError marks remote yingce-agent failures that are safe to retry with backoff.
+type TransientError struct {
+	Err        error
+	StatusCode int
+	RetryAfter time.Duration
+}
+
+func (e *TransientError) Error() string { return e.Err.Error() }
+func (e *TransientError) Unwrap() error { return e.Err }
+func (e *TransientError) Retryable() bool {
+	return true
+}
+
+func parseRetryAfterHeader(raw string) time.Duration {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		if seconds > 60 {
+			seconds = 60
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		wait := time.Until(when)
+		if wait > 0 {
+			if wait > 60*time.Second {
+				return 60 * time.Second
+			}
+			return wait
+		}
+	}
+	return 0
 }
 
 var remoteStreamIdleTimeout = 2 * time.Minute

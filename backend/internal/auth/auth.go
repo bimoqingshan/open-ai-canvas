@@ -208,10 +208,21 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 		}
 	}
 	s.registrationMu.Lock()
-	defer s.registrationMu.Unlock()
+	regLocked := true
+	unlockReg := func() {
+		if regLocked {
+			regLocked = false
+			s.registrationMu.Unlock()
+		}
+	}
+	defer unlockReg()
 	count, err := s.repo.UserCount()
 	if err != nil {
 		return nil, err
+	}
+	if count > 0 {
+		// Once bootstrapped, DB unique indexes and lockRegistrationEmail guard concurrent registrations.
+		unlockReg()
 	}
 	var verifiedCode *model.EmailVerificationCode
 	var verification *model.AuthVerification

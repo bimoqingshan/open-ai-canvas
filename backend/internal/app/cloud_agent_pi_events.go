@@ -24,24 +24,12 @@ func (s *Service) handleMessageStart(userID, runID string, data map[string]any) 
 	return map[string]any{"ok": true}, nil
 }
 
-// handleMessageDelta 处理消息增量事件
-func (s *Service) handleMessageDelta(userID, runID string, data map[string]any) (any, error) {
-	delta, _ := data["delta"].(string)
-	messageID, _ := data["messageId"].(string)
-	slog.Debug("agent message_delta", "run", runID, "message_id", messageID, "len", len(delta))
-
-	// 推送实时增量到前端
-	if err := s.broadcastAgentEvent(userID, runID, "message_delta", map[string]any{
-		"delta":     delta,
-		"messageId": messageID,
-	}); err != nil {
-		slog.Warn("agent message_delta broadcast failed", "run", runID, "error", err)
-	}
-
-	return map[string]any{"ok": true}, nil
+// handleMessageDelta 处理消息增量事件（前端实时增量已由 Go assistant_delta 推送，此处不再落库写空行）。
+func (s *Service) handleMessageDelta(_ string, _ string, _ map[string]any) (any, error) {
+	return map[string]any{"ok": true, "ignored": true}, nil
 }
 
-// handleMessageEnd 处理消息结束事件（关键修复点）
+// handleMessageEnd 处理消息结束事件（按 messageId 幂等去重，防止 /event 重试双倍计数）。
 func (s *Service) handleMessageEnd(userID, runID string, data map[string]any) (any, error) {
 	slog.Debug("agent message_end", "run", runID, "role", data["role"])
 
@@ -58,17 +46,52 @@ func (s *Service) handleMessageEnd(userID, runID string, data map[string]any) (a
 		return map[string]any{"ok": true, "ignored": true, "reason": "non-assistant role: " + role}, nil
 	}
 
+	messageID, _ := data["messageId"].(string)
+	if messageID == "" {
+		if msg, ok := data["message"].(map[string]any); ok {
+			messageID, _ = msg["id"].(string)
+		}
+	}
 	var count int
+	var duplicate bool
 	if err := s.mutateCloudAgentRuntimeState(userID, runID, func(fresh *cloudAgentRuntime) {
 		fresh.IsGenerating = false
+		if messageID != "" && containsBoundedID(fresh.ProcessedMessageIDs, messageID) {
+			duplicate = true
+			count = fresh.PiAssistantResponses
+			return
+		}
+		if messageID != "" {
+			fresh.ProcessedMessageIDs = appendBoundedID(fresh.ProcessedMessageIDs, messageID, 64)
+		}
 		fresh.PiAssistantResponses++
 		count = fresh.PiAssistantResponses
 	}); err != nil {
 		return nil, err
 	}
+	if duplicate {
+		return map[string]any{"ok": true, "duplicate": true, "assistantResponses": count}, nil
+	}
 
 	slog.Debug("agent assistant response completed", "run", runID, "count", count)
 	return map[string]any{"ok": true, "assistantResponses": count}, nil
+}
+
+func containsBoundedID(ids []string, target string) bool {
+	for _, id := range ids {
+		if id == target {
+			return true
+		}
+	}
+	return false
+}
+
+func appendBoundedID(ids []string, value string, maxLen int) []string {
+	ids = append(ids, value)
+	if len(ids) > maxLen {
+		ids = append([]string(nil), ids[len(ids)-maxLen:]...)
+	}
+	return ids
 }
 
 // handleError 处理错误事件

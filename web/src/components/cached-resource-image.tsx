@@ -106,9 +106,14 @@ export function CachedResourceImage({ storageKey, src = "", fallback = null, loa
             try {
                 await prepareCanvasImage(candidate, controller.signal);
             } catch (error) {
+                if (controller.signal.aborted || !isCurrent() || (error instanceof DOMException && error.name === "AbortError")) return;
                 if (!remoteResource || variant !== "thumbnail") {
-                    if (candidate !== src && src) await prepareCanvasImage(src, controller.signal);
-                    else throw error;
+                    if (candidate !== src && src) {
+                        await prepareCanvasImage(src, controller.signal);
+                        candidate = src;
+                    } else {
+                        throw error;
+                    }
                 } else {
                     const access = await getResourceAccess(storageKey, "display", "original");
                     const originalURL = resolveResourceAccessURL(access.url);

@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -82,6 +84,15 @@ func (s *Service) hydrateGenerationMediaContext(ctx context.Context, userID stri
 		wg.Add(1)
 		go func(item hydrationWork) {
 			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("provider media hydration panic recovered", "userId", userID, "panic", rec, "stack", string(debug.Stack()))
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("准备参考媒体发生内部异常：%v", rec)
+						cancel()
+					})
+				}
+			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()

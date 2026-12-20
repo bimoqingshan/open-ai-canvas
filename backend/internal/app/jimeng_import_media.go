@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +108,14 @@ func (s *Service) storeJimengImportMedia(ctx context.Context, userID, canvasProj
 		go func(item *JimengImportMediaItem, media JimengMedia) {
 			defer wait.Done()
 			defer func() { <-slots }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("jimeng media import panic recovered", "projectId", req.ProjectID, "resourceId", media.ResourceID, "panic", rec, "stack", string(debug.Stack()))
+					item.Resource = nil
+					item.Error = "媒体导入发生内部异常，请重试"
+					item.Retryable = true
+				}
+			}()
 			item.Resource, item.Error, item.Retryable = s.downloadJimengMedia(ctx, userID, req.ProjectID, media)
 		}(&items[index], *entry.Media)
 	}

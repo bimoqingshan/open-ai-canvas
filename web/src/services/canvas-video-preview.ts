@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { captureVideoPoster } from "@/lib/video-poster";
@@ -201,3 +202,5 @@ function throwIfAborted(signal?: AbortSignal) {
 function abortError() {
     return new DOMException("Canvas video preview hydration aborted", "AbortError");
 }
+
+registerSessionCacheCleaner(clearCanvasVideoHydrationCache);

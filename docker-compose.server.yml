@@ -6,6 +6,18 @@ services:
       - postgres
       - -c
       - max_connections=${CANVAS_POSTGRES_MAX_CONNECTIONS:-200}
+      - -c
+      - shared_buffers=${CANVAS_POSTGRES_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${CANVAS_POSTGRES_EFFECTIVE_CACHE_SIZE:-1536MB}
+      - -c
+      - work_mem=${CANVAS_POSTGRES_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${CANVAS_POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - checkpoint_completion_target=0.9
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-open_ai_canvas}
       POSTGRES_USER: ${POSTGRES_USER:-open_ai_canvas}
@@ -13,7 +25,7 @@ services:
     volumes:
       - ${CANVAS_POSTGRES_DATA_PATH:-postgres-data}:/var/lib/postgresql/data
     mem_limit: ${CANVAS_POSTGRES_MEMORY_LIMIT:-2g}
-    shm_size: ${CANVAS_POSTGRES_SHM_SIZE:-256m}
+    shm_size: ${CANVAS_POSTGRES_SHM_SIZE:-512m}
     pids_limit: ${CANVAS_POSTGRES_PIDS_LIMIT:-512}
     logging:
       driver: json-file

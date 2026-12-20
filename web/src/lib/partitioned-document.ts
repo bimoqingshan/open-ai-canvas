@@ -12,7 +12,7 @@ export function indexOfDocument(value: string | null) {
     return value?.startsWith(prefix) ? (JSON.parse(value) as Index) : null;
 }
 
-export async function loadDocument(storage: StateStorage, name: string, raw: string | null): Promise<string | null> {
+export async function loadDocument(storage: StateStorage, name: string, raw: string | null, retries = 5): Promise<string | null> {
     const index = indexOfDocument(raw);
     if (!index) return raw;
     const records = await Promise.all(
@@ -27,7 +27,7 @@ export async function loadDocument(storage: StateStorage, name: string, raw: str
     if (records.includes(null)) {
         // 另一标签页可能已在读取过程中提交新索引并回收了旧分片。
         const current = await storage.getItem(name);
-        if (current !== raw) return loadDocument(storage, name, current);
+        if (current !== raw && retries > 0) return loadDocument(storage, name, current, retries - 1);
         throw new Error("本地文档缺少分片，已停止覆盖");
     }
     const data = { [index.field]: records };
@@ -53,8 +53,10 @@ export async function removeDocumentParts(storage: StateStorage, name: string, r
 // 调用方持有原有的跨标签页写锁。先写不可变分片，再以一次索引替换提交整份文档。
 export async function saveDocument(storage: StateStorage, name: string, raw: string | null, field: Collection, items: Item[], header: Record<string, unknown>, previous?: Item[]) {
     const old = indexOfDocument(raw);
-    const prior = new Map(old?.partsV1.map((part, i) => [part.id, { part, item: previous?.[i] }]));
+    const previousById = new Map(previous?.map((item) => [item.id, item]));
+    const prior = new Map(old?.partsV1.map((part) => [part.id, { part, item: previousById.get(part.id) }]));
     const added: string[] = [];
+    const pendingWrites: Array<{ key: string; value: string }> = [];
     const parts: Part[] = [];
     let size = 0;
     try {
@@ -73,9 +75,27 @@ export async function saveDocument(storage: StateStorage, name: string, raw: str
                 continue;
             }
             const key = nanoid();
-            await storage.setItem(name + ":part:" + key, value);
-            added.push(key);
+            pendingWrites.push({ key, value });
             parts.push({ id: item.id, key, size: value.length });
+        }
+        const writeBatchSize = 16;
+        for (let i = 0; i < pendingWrites.length; i += writeBatchSize) {
+            const batch = pendingWrites.slice(i, i + writeBatchSize);
+            const results = await Promise.allSettled(
+                batch.map(async ({ key, value }) => {
+                    await storage.setItem(name + ":part:" + key, value);
+                    return key;
+                }),
+            );
+            let firstError: unknown;
+            for (const result of results) {
+                if (result.status === "fulfilled") {
+                    added.push(result.value);
+                } else if (firstError === undefined) {
+                    firstError = result.reason;
+                }
+            }
+            if (firstError !== undefined) throw firstError;
         }
         const index = JSON.stringify({ partsV1: parts, field, header } satisfies Index);
         await storage.setItem(name, index);

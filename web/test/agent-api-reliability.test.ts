@@ -31,6 +31,7 @@ writeFileSync(join(dir, "scope.ts"), 'export const getActiveUserScope = () => "t
 writeFileSync(
     join(dir, "conversations.ts"),
     readFileSync(new URL("services/cloud-agent-conversations.ts", root), "utf8")
+        .replace('"@/lib/session-cache-registry"', JSON.stringify(fileURLToPath(new URL("lib/session-cache-registry.ts", root))))
         .replace('"@/lib/localforage-storage"', JSON.stringify(storagePath))
         .replace('"@/lib/partitioned-document"', JSON.stringify(fileURLToPath(new URL("lib/partitioned-document.ts", root))))
         .replace('"@/lib/user-scope"', JSON.stringify(join(dir, "scope.ts")))

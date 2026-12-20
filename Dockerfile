@@ -21,7 +21,7 @@ RUN bun scripts/inspiration-content.mjs prepare --package /opt/canvas-inspiratio
 COPY VERSION /app/VERSION
 COPY CHANGELOG.md /app/CHANGELOG.md
 COPY README.md /app/README.md
-COPY assets /app/assets
+COPY assets/user-* /app/assets/
 COPY web ./
 COPY backend/internal/ecommerceagent/platform_knowledge.json /app/backend/internal/ecommerceagent/platform_knowledge.json
 COPY backend/internal/app/appearance_theme_packs.json /app/backend/internal/app/appearance_theme_packs.json
@@ -45,9 +45,9 @@ FROM nginx:1.27.5-alpine
 ARG INSPIRATION_CONTENT_REPOSITORY=ddcat-ai/open-ai-canvas
 RUN printf '%s\n' "$INSPIRATION_CONTENT_REPOSITORY" > /opt/canvas-inspiration-repository
 COPY --from=web-build /app/web/dist /opt/canvas-release
-RUN find /opt/canvas-release -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.json' \) -size +1024c \
+RUN find /opt/canvas-release -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.json' -o -name '*.md' \) -size +1024c \
         -exec sh -c 'for f; do gzip -9 -c "$f" > "$f.gz"; done' _ {} + \
-    && (cd /opt/canvas-release && find . -type f ! -name '.canvas-release-id' | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum | awk '{print $1}' > /opt/canvas-release/.canvas-release-id)
+    && (cd /opt/canvas-release && find . -type f ! -name '.canvas-release-id' ! -name '.canvas-release-manifest' | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done > /opt/canvas-release/.canvas-release-manifest && awk '{print}' /opt/canvas-release/.canvas-release-manifest | sha256sum | awk '{print $1}' > /opt/canvas-release/.canvas-release-id)
 COPY --from=web-build /opt/canvas-inspiration-content /opt/canvas-inspiration-content
 COPY --from=inspiration-installer /out/canvas-inspiration-store /usr/local/bin/canvas-inspiration-store
 COPY --chmod=755 docker/canvas-web-entrypoint.sh /usr/local/bin/canvas-web-entrypoint
@@ -56,8 +56,8 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 RUN apk add --no-cache su-exec \
     && sed -i -E 's,pid[[:space:]]+/[^;]+;,pid /tmp/nginx.pid;,' /etc/nginx/nginx.conf \
-    && sed -i -E 's,^[[:space:]]*worker_processes[[:space:]]+auto;,worker_processes 2;,' /etc/nginx/nginx.conf \
     && sed -i -E 's,worker_connections[[:space:]]+[0-9]+;,worker_connections 4096;,' /etc/nginx/nginx.conf \
+    && grep -q 'text/markdown' /etc/nginx/mime.types || sed -i -E 's,^[[:space:]]*text/plain[[:space:]]+txt;,    text/plain                                       txt;\n    text/markdown                                    md;,' /etc/nginx/mime.types \
     && mkdir -p /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html \
     && touch /etc/nginx/canvas-runtime/trusted-proxies-realip.inc /etc/nginx/canvas-runtime/trusted-proxies-geo.inc \
     && chown -R nginx:nginx /etc/nginx/canvas-runtime /var/cache/nginx /var/log/nginx /usr/share/nginx/html

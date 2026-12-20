@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -168,66 +169,51 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 
 func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 	defer stdout.Close()
-	readDone := make(chan error, 1)
+	pgid := 0
+	if cmd != nil && cmd.Process != nil {
+		pgid = cmd.Process.Pid
+	}
+	var reaped atomic.Bool
+	readDone, waitDone := make(chan error, 1), make(chan error, 1)
+	go func() { readDone <- ReadOutput(stdout) }()
 	go func() {
-		readDone <- ReadOutput(stdout)
+		err := cmd.Wait()
+		reaped.Store(true)
+		waitDone <- err
 	}()
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- cmd.Wait()
-	}()
-	// Watch ctx cancellation so grandchildren in the process group are killed
-	// before cmd.Wait() reaps the leader PID (avoiding post-reap PID reuse).
-	killCancelStop := make(chan struct{})
-	defer close(killCancelStop)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = killRuntimeProcessGroup(cmd)
-		case <-killCancelStop:
+	// Graceful cancellation relies on cmd.Cancel (SIGTERM) + cmd.WaitDelay; avoid signalling reused PIDs after reap.
+	signalGroup := func(kill bool) {
+		if pgid <= 0 || reaped.Load() {
+			return
 		}
-	}()
-
-	var lineErr error
-	var waitErr error
+		if kill {
+			_ = killRuntimeProcessGroupByPID(pgid)
+		} else {
+			_ = terminateRuntimeProcessGroupByPID(pgid)
+		}
+	}
+	grace := cmd.WaitDelay
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	var lineErr, waitErr error
 	select {
 	case lineErr = <-readDone:
-		grace := cmd.WaitDelay
-		if grace <= 0 {
-			grace = 5 * time.Second
-		}
 		if lineErr != nil {
-			_ = killRuntimeProcessGroup(cmd)
+			signalGroup(true)
 			waitErr = <-waitDone
 		} else {
-			// Guard against a child that closes stdout but hangs during exit instead of blocking up to maxAgentRunDuration.
-			timer := time.NewTimer(grace)
-			select {
-			case waitErr = <-waitDone:
-				timer.Stop()
-			case <-timer.C:
-				_ = terminateRuntimeProcessGroup(cmd)
-				killTimer := time.NewTimer(grace)
-				select {
-				case waitErr = <-waitDone:
-					killTimer.Stop()
-				case <-killTimer.C:
-					_ = killRuntimeProcessGroup(cmd)
-					waitErr = <-waitDone
-				}
-			}
+			waitErr = waitChildAfterEOF(waitDone, grace, func() { signalGroup(false) }, func() { signalGroup(true) })
 		}
 	case waitErr = <-waitDone:
-		// 子进程已退出但孙进程仍可能继承 stdout 写端导致管道不 EOF；超过 WaitDelay 后强杀进程组并关闭管道。
-		grace := cmd.WaitDelay
-		if grace <= 0 {
-			grace = 5 * time.Second
-		}
 		timer := time.NewTimer(grace)
 		select {
 		case lineErr = <-readDone:
 			timer.Stop()
 		case <-timer.C:
+			if pgid > 0 {
+				_ = killRuntimeProcessGroupByPID(pgid)
+			}
 			_ = stdout.Close()
 			lineErr = <-readDone
 		}

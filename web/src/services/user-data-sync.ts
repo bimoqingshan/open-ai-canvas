@@ -891,6 +891,7 @@ async function loadReferencedAssets(ids: Iterable<string>, refresh = false) {
 }
 
 export async function loadAssetsForUse(ids: Iterable<string>, options?: { refresh?: boolean }) {
+    await waitForBackgroundSessionInit();
     const epoch = sessionEpoch;
     const requestedIds = [...new Set(ids)];
     await withRemoteUserDataSyncExclusive(async () => {
@@ -1269,6 +1270,7 @@ export function localSavedRemotePendingMessage(localAction: string, error: unkno
 }
 
 export async function createCanvasProjectWithRemoteSync(title: string, projectId?: string, initialContent?: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId">>) {
+    await waitForBackgroundSessionInit();
     const id = useCanvasStore.getState().createProject(title, projectId);
     if (initialContent) useCanvasStore.getState().updateProject(id, initialContent);
     remoteDeletedProjects.delete(id);
@@ -1287,6 +1289,7 @@ export async function createCanvasProjectWithRemoteSync(title: string, projectId
  * 避免本机再用旧时间戳触发冗余回写与 AssetSyncConflictError 冲突副本风暴。
  */
 export async function acknowledgeRemoteAssetFolderChange(assetIds: readonly string[], folderId?: string) {
+    await waitForBackgroundSessionInit();
     const uniqueIds = [...new Set(assetIds.map((id) => id.trim()).filter(Boolean))];
     if (!uniqueIds.length) return;
     const epoch = sessionEpoch;
@@ -1356,6 +1359,7 @@ export async function deleteAssetWithRemoteSync(id: string) {
 }
 
 export async function deleteAssetsWithRemoteSync(ids: string[]) {
+    await waitForBackgroundSessionInit();
     const epoch = sessionEpoch;
     if (!ids.length || ids.length > 1000) throw new Error("每次请选择 1–1000 个素材删除");
     const assetIds = [...new Set(ids.map((id) => id.trim()))];
@@ -1515,7 +1519,8 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
 }
 
 /** Persist asset records without replaying unrelated pending canvas edits. */
-export function saveRemoteAssetsNow() {
+export async function saveRemoteAssetsNow() {
+    await waitForBackgroundSessionInit();
     const epoch = sessionEpoch;
     if (!activeRemoteUserId) throw new Error("云端同步会话尚未建立，当前素材已保留在本地");
     requireRemoteUserDataBaseline();
@@ -1527,7 +1532,8 @@ export function saveRemoteAssetsNow() {
 }
 
 /** Explicitly save a selected local-only asset before submitting it for review. */
-export function ensureAssetAvailableForRecommendation(assetId: string) {
+export async function ensureAssetAvailableForRecommendation(assetId: string) {
+    await waitForBackgroundSessionInit();
     const epoch = sessionEpoch;
     if (!activeRemoteUserId) throw new Error("请先登录后再推荐素材");
     requireRemoteUserDataBaseline();

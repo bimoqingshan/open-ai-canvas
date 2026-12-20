@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
@@ -232,19 +233,57 @@ func whereDocumentDeleteIDsMatch(dialect, col string, ids []string) (string, []a
 		strposExpr = col + ` LIKE ? ESCAPE '\'`
 	}
 	clauses := make([]string, 0, len(ids))
-	args := make([]any, 0, len(ids)*4)
-	perIDClause := "(" + col + " = ? OR " + strposExpr + " OR " + strposExpr + " OR " + strposExpr + ")"
+	args := make([]any, 0, len(ids))
 	for _, id := range ids {
-		bareKey := "resource:" + id
-		clauses = append(clauses, perIDClause)
-		args = append(args, bareKey, bareKey+`"`, "/api/resources/"+id+"/", "/workspace/resources/"+id+"/")
+		clauses = append(clauses, strposExpr)
 		if dialect == "postgres" {
-			for i := len(args) - 3; i < len(args); i++ {
-				args[i] = likeContainsPattern(args[i].(string))
-			}
+			args = append(args, likeContainsPattern(id))
+		} else {
+			args = append(args, id)
 		}
 	}
 	return "(" + strings.Join(clauses, " OR ") + ")", args
+}
+
+func hasVerifiedDocumentDeleteReference(query *gorm.DB, col string, ids []string) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
+	}
+	targetSet := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			targetSet[id] = struct{}{}
+		}
+	}
+	if len(targetSet) == 0 {
+		return false, nil
+	}
+	rows, err := query.Select(col).Rows()
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw *string
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		if raw == nil || *raw == "" {
+			continue
+		}
+		if assets.DocumentReferences(*raw, targetSet) {
+			return true, nil
+		}
+		if strings.Contains(*raw, "/workspace/resources/") {
+			for id := range targetSet {
+				prefix := "/workspace/resources/" + id
+				if strings.Contains(*raw, prefix+"/") || strings.Contains(*raw, prefix+"?") || strings.Contains(*raw, prefix+`"`) || strings.HasSuffix(*raw, prefix) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, rows.Err()
 }
 
 func checkUserDocumentDeleteReferences(tx *gorm.DB, userID string, resourceIDs []string) (bool, error) {
@@ -258,36 +297,44 @@ func checkUserDocumentDeleteReferences(tx *gorm.DB, userID string, resourceIDs [
 		chunk := resourceIDs[start:end]
 
 		cond, args := whereDocumentDeleteIDsMatch(dialect, "payload_json", chunk)
-		if matched, err := hasAnyMatchingRow(tx.Model(&model.Asset{}).Where("user_id = ?", userID).Where(cond, args...)); err != nil || matched {
+		if matched, err := hasVerifiedDocumentDeleteReference(tx.Model(&model.Asset{}).Where("user_id = ?", userID).Where(cond, args...), "payload_json", chunk); err != nil || matched {
 			return matched, err
 		}
-		if matched, err := hasAnyMatchingRow(tx.Model(&model.CanvasProject{}).Where("user_id = ?", userID).Where(cond, args...)); err != nil || matched {
+		if matched, err := hasVerifiedDocumentDeleteReference(tx.Model(&model.CanvasProject{}).Where("user_id = ?", userID).Where(cond, args...), "payload_json", chunk); err != nil || matched {
 			return matched, err
 		}
 		if hasTableCached(tx, &model.UserFeedback{}) {
 			fbCond, fbArgs := whereDocumentDeleteIDsMatch(dialect, "attachments", chunk)
-			if matched, err := hasAnyMatchingRow(tx.Model(&model.UserFeedback{}).Where("user_id = ? AND attachments <> ? AND attachments <> ?", userID, "", "[]").Where(fbCond, fbArgs...)); err != nil || matched {
+			if matched, err := hasVerifiedDocumentDeleteReference(tx.Model(&model.UserFeedback{}).Where("user_id = ? AND attachments <> ? AND attachments <> ?", userID, "", "[]").Where(fbCond, fbArgs...), "attachments", chunk); err != nil || matched {
 				return matched, err
 			}
 		}
 		if hasTableCached(tx, &model.EcommerceAgentRun{}) {
-			runCond, runArgs := whereDocumentDeleteIDsMatch(dialect, "CAST(canvas_json AS TEXT)", chunk)
-			if matched, err := hasAnyMatchingRow(tx.Model(&model.EcommerceAgentRun{}).Where("user_id = ?", userID).Where(runCond, runArgs...)); err != nil || matched {
+			canvasCol := "CAST(canvas_json AS TEXT)"
+			if dialect == "postgres" {
+				canvasCol = "(canvas_json::text)"
+			}
+			runCond, runArgs := whereDocumentDeleteIDsMatch(dialect, canvasCol, chunk)
+			if matched, err := hasVerifiedDocumentDeleteReference(tx.Model(&model.EcommerceAgentRun{}).Where("user_id = ?", userID).Where(runCond, runArgs...), canvasCol, chunk); err != nil || matched {
 				return matched, err
 			}
 		}
 		if hasTableCached(tx, &model.EcommerceAgentPage{}) && hasTableCached(tx, &model.EcommerceAgentRun{}) {
 			pageCond, pageArgs := whereDocumentDeleteIDsMatch(dialect, "ecommerce_agent_pages.url", chunk)
-			if matched, err := hasAnyMatchingRow(tx.Table("ecommerce_agent_pages").
+			if matched, err := hasVerifiedDocumentDeleteReference(tx.Table("ecommerce_agent_pages").
 				Joins("JOIN ecommerce_agent_runs ON ecommerce_agent_runs.id = ecommerce_agent_pages.run_id").
 				Where("ecommerce_agent_runs.user_id = ? AND ecommerce_agent_pages.url <> ?", userID, "").
-				Where(pageCond, pageArgs...)); err != nil || matched {
+				Where(pageCond, pageArgs...), "ecommerce_agent_pages.url", chunk); err != nil || matched {
 				return matched, err
 			}
 		}
 		if hasTableCached(tx, &model.EcommerceAgentCanvasVersion{}) {
-			verCond, verArgs := whereDocumentDeleteIDsMatch(dialect, "CAST(canvas_json AS TEXT)", chunk)
-			if matched, err := hasAnyMatchingRow(tx.Model(&model.EcommerceAgentCanvasVersion{}).Where("user_id = ?", userID).Where(verCond, verArgs...)); err != nil || matched {
+			canvasCol := "CAST(canvas_json AS TEXT)"
+			if dialect == "postgres" {
+				canvasCol = "(canvas_json::text)"
+			}
+			verCond, verArgs := whereDocumentDeleteIDsMatch(dialect, canvasCol, chunk)
+			if matched, err := hasVerifiedDocumentDeleteReference(tx.Model(&model.EcommerceAgentCanvasVersion{}).Where("user_id = ?", userID).Where(verCond, verArgs...), canvasCol, chunk); err != nil || matched {
 				return matched, err
 			}
 		}

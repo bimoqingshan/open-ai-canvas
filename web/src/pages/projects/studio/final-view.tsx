@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Input, InputNumber } from "antd";
 import { createClientUUID } from "@/lib/client-id";
-import { createStore, useStore } from "zustand";
+import { createStore, useStore, type StoreApi } from "zustand";
 import { ArrowDownToLine, ArrowLeft, ArrowRight, CheckCheck, ChevronRight, FileVideo, Film, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Ratio, SkipBack, SkipForward, StepBack, StepForward, Upload } from "lucide-react";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
@@ -67,8 +67,14 @@ export function FinalView({
     const layout = useMemo(() => cutLayout(cut.clips), [cut.clips]);
     const duration = layout.at(-1)?.end ?? 0;
     const [head, setHead] = useState(0);
+    const [headStore] = useState(() => createStore<number>(() => 0));
     const [seekSerial, setSeekSerial] = useState(0);
     const [playing, setPlaying] = useState(false);
+    useEffect(() => {
+        if (!playing) {
+            setHead(headStore.getState());
+        }
+    }, [playing, headStore]);
     const [framingPreview, setFramingPreview] = useState<CutFraming | null>(null);
     const [dock, setDock] = useState<"timeline" | "properties">("timeline");
     const [cueTarget, setCueTarget] = useState<{ id?: string; startMs: number; serial: number }>({ startMs: 0, serial: 0 });
@@ -101,16 +107,20 @@ export function FinalView({
     const loadingCut = !hasVideo && (editor.readingDraft || (!editor.hasDraft && editor.measuring));
     const saveLabel = !busy && !reviewing && (editor.measuring && !editor.hasDraft && duration > 0 ? `正在读取镜头 ${editor.assets.length} / ${editor.sources.length}` : editor.storageStatus);
     function seek(ms: number) {
+        const clamped = Math.max(0, Math.min(duration, ms));
         setFramingPreview(null);
         setPreviewChoice("cut");
         setPlaying(false);
-        setHead(Math.max(0, Math.min(duration, ms)));
+        headStore.setState(clamped);
+        setHead(clamped);
         setSeekSerial((current) => current + 1);
     }
     function togglePlayback() {
         if (!duration || disabled) return;
         setPreviewChoice("cut");
-        if (!playing && position >= duration) seek(0);
+        const live = Math.min(headStore.getState(), duration);
+        if (!playing && live >= duration) seek(0);
+        else if (playing) setHead(live);
         setPlaying(!playing);
     }
     function openCaptions(time: number, id?: string) {
@@ -472,9 +482,20 @@ export function FinalView({
                                     clips={cut.clips}
                                     index={index}
                                     overlay={cut.overlay}
-                                    onTime={setHead}
+                                    onTime={(ms) => {
+                                        headStore.setState(ms);
+                                        const nextCueId = cues.find((item) => item.startMs <= ms && ms < item.endMs)?.id;
+                                        const overlay = cut.overlay;
+                                        const prevOverlayVisible = Boolean(overlay && position >= overlay.startMs && position < overlay.startMs + overlay.durationMs);
+                                        const nextOverlayVisible = Boolean(overlay && ms >= overlay.startMs && ms < overlay.startMs + overlay.durationMs);
+                                        const hasAnimatedFraming = (active?.clip.framingKeys?.length ?? 0) > 1;
+                                        if (hasAnimatedFraming || nextCueId !== cue?.id || nextOverlayVisible !== prevOverlayVisible) {
+                                            setHead(ms);
+                                        }
+                                    }}
                                     onEnd={() => {
                                         if (active) {
+                                            headStore.setState(active.end);
                                             setHead(active.end);
                                             if (active.end >= duration) setPlaying(false);
                                         }
@@ -485,7 +506,7 @@ export function FinalView({
                             {!reviewing && (
                                 <div className="cut-transport">
                                     <span className="cut-time cut-timecode" title={`时：分：秒：帧，每秒 ${CUT_FPS} 帧`}>
-                                        {cutTimecode(position)}
+                                        <LiveCutTimecode headStore={headStore} duration={duration} />
                                         <span> / {cutTimecode(duration)}</span>
                                         <small>{CUT_FPS} fps</small>
                                     </span>
@@ -775,6 +796,7 @@ export function FinalView({
                         layout={layout}
                         active={reviewing ? undefined : active}
                         position={position}
+                        headStore={headStore}
                         duration={duration}
                         music={cut.music}
                         layers={cut.audioLayers}
@@ -889,4 +911,9 @@ export function FinalView({
             )}
         </section>
     );
+}
+
+function LiveCutTimecode({ headStore, duration }: { headStore: StoreApi<number>; duration: number }) {
+    const live = useStore(headStore);
+    return <>{cutTimecode(Math.min(live, duration))}</>;
 }

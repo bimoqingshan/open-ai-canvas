@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -219,18 +220,21 @@ func ecommerceRequestWithProtocol(ctx context.Context, endpoint, key string, tim
 		}
 		resp, err := outbound.OutboundHTTPClient(timeout).Do(req)
 		if err == nil {
-			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+			const maxEcommerceRespBytes = 16 << 20
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxEcommerceRespBytes+1))
 			resp.Body.Close()
 			cancel()
 			if readErr != nil {
-				return nil, resp.StatusCode, readErr
-			}
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				last = readErr
+			} else if len(data) > maxEcommerceRespBytes {
+				return nil, resp.StatusCode, fmt.Errorf("上游响应超过 %d MiB 限制", maxEcommerceRespBytes>>20)
+			} else if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return data, resp.StatusCode, nil
-			}
-			last = fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
-			if resp.StatusCode < 500 && resp.StatusCode != 429 {
-				return nil, resp.StatusCode, last
+			} else {
+				last = fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
+				if resp.StatusCode < 500 && resp.StatusCode != 429 {
+					return nil, resp.StatusCode, last
+				}
 			}
 		} else {
 			cancel()
@@ -240,7 +244,8 @@ func ecommerceRequestWithProtocol(ctx context.Context, endpoint, key string, tim
 			return nil, 0, ctx.Err()
 		}
 		if attempt+1 < attempts {
-			timer := time.NewTimer(time.Duration(400<<attempt) * time.Millisecond)
+			wait := time.Duration(400<<attempt)*time.Millisecond + time.Duration(rand.Int64N(int64(250*time.Millisecond)))
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

@@ -93,7 +93,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { type PrevisPathDragPoint, type PrevisPathMenuTarget, type PrevisViewportHandle } from "@/components/canvas/previs/previs-viewport";
 import { PrevisPathMenu } from "./previs-path-menu";
 import { transferPrevisPathToActor, type PrevisPathCameraMode, type PrevisPathSource } from "@/lib/canvas/previs/previs-path-transfer";
-import { transcodeVideoToMp4 } from "@/lib/canvas/canvas-video-merge";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { type PrevisTransaction, createPrevisTransaction, installPrevisTerminalListeners } from "@/lib/canvas/previs/previs-gesture-transaction";
 import { movePrevisPathKeyframe } from "@/lib/canvas/previs/previs-path";
@@ -1126,17 +1125,18 @@ export function CanvasPrevisWorkbench({
     };
 
     /** 浏览器录到的 WebM 在浏览器里转成固定帧率、裁到镜头时长的 MP4；转码进度显示在按钮上。 */
-    const recordingToMp4 = (recorded: Blob, shot: PrevisShot, signal?: AbortSignal) =>
-        recorded.type === "video/mp4"
-            ? Promise.resolve(recorded)
-            : transcodeVideoToMp4(recorded, {
-                  fps: shot.fps,
-                  duration: shot.duration,
-                  signal,
-                  onProgress: ({ phase, progress }) => {
-                      if (!signal?.aborted) setOutputStage(phase === "loading" ? "加载转码组件…" : `转码 ${progress}%`);
-                  },
-              });
+    const recordingToMp4 = async (recorded: Blob, shot: PrevisShot, signal?: AbortSignal) => {
+        if (recorded.type === "video/mp4") return recorded;
+        const { transcodeVideoToMp4 } = await import("@/lib/canvas/canvas-video-merge");
+        return transcodeVideoToMp4(recorded, {
+            fps: shot.fps,
+            duration: shot.duration,
+            signal,
+            onProgress: ({ phase, progress }) => {
+                if (!signal?.aborted) setOutputStage(phase === "loading" ? "加载转码组件…" : `转码 ${progress}%`);
+            },
+        });
+    };
 
     /**
      * 输出流程：先从同一快照截构图，再实时录制；录制期间场景必须不变（帧是按实时草稿渲染的）。

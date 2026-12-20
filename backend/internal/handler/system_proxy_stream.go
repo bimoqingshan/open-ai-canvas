@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -23,8 +24,48 @@ func isSystemProxyEventStream(resp *http.Response) bool {
 	return err == nil && strings.EqualFold(mediaType, "text/event-stream")
 }
 
+func safeSystemProxyContentType(raw string, body []byte) string {
+	mediaType, params, err := mime.ParseMediaType(raw)
+	if err != nil {
+		if len(body) > 0 && json.Valid(body) {
+			return "application/json; charset=utf-8"
+		}
+		return "text/plain; charset=utf-8"
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	if mt == "text/event-stream" ||
+		mt == "application/json" ||
+		strings.HasSuffix(mt, "+json") ||
+		mt == "text/plain" ||
+		mt == "application/octet-stream" ||
+		mt == "application/pdf" ||
+		strings.HasPrefix(mt, "video/") ||
+		strings.HasPrefix(mt, "audio/") ||
+		(strings.HasPrefix(mt, "image/") && !strings.Contains(mt, "svg") && !strings.Contains(mt, "html") && !strings.Contains(mt, "xml")) {
+		if formatted := mime.FormatMediaType(mt, params); formatted != "" {
+			return formatted
+		}
+		return mt
+	}
+	if len(body) > 0 && json.Valid(body) {
+		return "application/json; charset=utf-8"
+	}
+	return "text/plain; charset=utf-8"
+}
+
+func isSafeSystemProxyBinaryType(mediaType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	if strings.Contains(mt, "svg") || strings.Contains(mt, "html") || strings.Contains(mt, "xml") {
+		return false
+	}
+	return strings.HasPrefix(mt, "video/") || strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "audio/") || mt == "application/octet-stream"
+}
+
 func copySystemProxyResponseHeaders(c *gin.Context, resp *http.Response) {
-	for _, key := range []string{"Content-Type", "Cache-Control", "Content-Disposition"} {
+	if value := resp.Header.Get("Content-Type"); value != "" {
+		c.Header("Content-Type", safeSystemProxyContentType(value, nil))
+	}
+	for _, key := range []string{"Cache-Control", "Content-Disposition"} {
 		if value := resp.Header.Get(key); value != "" {
 			c.Header(key, value)
 		}
@@ -44,7 +85,7 @@ func streamSystemProxyResponseWithService(c *gin.Context, svc *service.Service, 
 	return body, err
 }
 
-func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64, captureFullBody bool, budget *relayMemoryBudget) ([]byte, func(), error) {
+func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, resp *http.Response, responseLimit int64, captureFullBody bool, budget *relayMemoryBudget, secrets ...string) ([]byte, func(), error) {
 	if budget == nil {
 		budget = globalRelayMemoryBudget
 	}
@@ -90,6 +131,7 @@ func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, r
 		}
 		return captured.Bytes()
 	}
+	redactor := newRelayMultiStreamRedactor(secrets)
 	buffer := make([]byte, 32<<10)
 	remaining := responseLimit
 	for {
@@ -110,39 +152,54 @@ func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, r
 				release()
 				return auditResult(), func() {}, errSystemProxyResponseTooLarge
 			}
-			chunk := buffer[:read]
-			if collector != nil {
-				collector.Feed(chunk)
-			} else {
-				nextLen := int64(captured.Len() + read)
-				if nextLen > relayLargeBufferThresholdBytes && nextLen > reserved {
-					step := nextLen - reserved
-					if step < relayReserveStepBytes {
-						step = relayReserveStepBytes
-					}
-					if responseLimit >= 0 && reserved+step > responseLimit {
-						step = responseLimit - reserved
-					}
-					if step > 0 {
-						if !budget.reserve(step) {
-							release()
-							return nil, func() {}, errRelayMemoryBudgetExhausted
+			chunk := redactor.Push(buffer[:read], false)
+			if len(chunk) > 0 {
+				if collector != nil {
+					collector.Feed(chunk)
+				} else {
+					nextLen := int64(captured.Len() + len(chunk))
+					if nextLen > relayLargeBufferThresholdBytes && nextLen > reserved {
+						step := nextLen - reserved
+						if step < relayReserveStepBytes {
+							step = relayReserveStepBytes
 						}
-						reserved += step
+						if responseLimit >= 0 && reserved+step > responseLimit {
+							step = responseLimit - reserved
+						}
+						if step > 0 {
+							if !budget.reserve(step) {
+								release()
+								return nil, func() {}, errRelayMemoryBudgetExhausted
+							}
+							reserved += step
+						}
 					}
+					_, _ = captured.Write(chunk)
 				}
-				_, _ = captured.Write(chunk)
+				setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
+				if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
+					release()
+					return auditResult(), func() {}, writeErr
+				}
+				c.Writer.Flush()
 			}
-			setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
-			if _, writeErr := c.Writer.Write(chunk); writeErr != nil {
-				release()
-				return auditResult(), func() {}, writeErr
-			}
-			c.Writer.Flush()
 			remaining -= int64(read)
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
+				if tail := redactor.Push(nil, true); len(tail) > 0 {
+					if collector != nil {
+						collector.Feed(tail)
+					} else {
+						_, _ = captured.Write(tail)
+					}
+					setStreamWriteDeadline(c.Writer, defaultStreamWriteTimeout)
+					if _, writeErr := c.Writer.Write(tail); writeErr != nil {
+						release()
+						return auditResult(), func() {}, writeErr
+					}
+					c.Writer.Flush()
+				}
 				if collector == nil {
 					actual := int64(captured.Len())
 					if actual <= relayLargeBufferThresholdBytes {

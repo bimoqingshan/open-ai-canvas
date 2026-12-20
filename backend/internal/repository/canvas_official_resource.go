@@ -71,6 +71,15 @@ func (r *Repository) PublishedOfficialResource(id string) (bool, error) {
 	if count > 0 {
 		return true, nil
 	}
+	if hasTableCached(r.db, &model.OfficialAssetResource{}) {
+		if err := r.db.Table("official_assets").
+			Joins("JOIN official_asset_resources ON official_asset_resources.official_asset_id = official_assets.id").
+			Where("official_asset_resources.resource_id = ? AND official_assets.status = ? AND official_assets.deleted_at IS NULL", id, model.OfficialAssetStatusPublished).
+			Count(&count).Error; err != nil {
+			return false, err
+		}
+		return count > 0, nil
+	}
 	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(id)
 	var candidates []model.OfficialAsset
 	if err := r.db.Select("character_snapshot_json").Where("status = ? AND deleted_at IS NULL AND character_snapshot_json LIKE ? ESCAPE '\\'", model.OfficialAssetStatusPublished, "%"+escaped+"%").Find(&candidates).Error; err != nil {
@@ -118,6 +127,24 @@ func (r *Repository) PublishedOfficialResourceIDs(ids []string) (map[string]bool
 		}
 	}
 	if len(remaining) == 0 {
+		return result, nil
+	}
+	if hasTableCached(r.db, &model.OfficialAssetResource{}) {
+		remainingIDs := make([]string, 0, len(remaining))
+		for id := range remaining {
+			remainingIDs = append(remainingIDs, id)
+		}
+		var indexedIDs []string
+		if err := r.db.Table("official_asset_resources").
+			Joins("JOIN official_assets ON official_assets.id = official_asset_resources.official_asset_id").
+			Where("official_asset_resources.resource_id IN ? AND official_assets.status = ? AND official_assets.deleted_at IS NULL", remainingIDs, model.OfficialAssetStatusPublished).
+			Distinct("official_asset_resources.resource_id").
+			Pluck("official_asset_resources.resource_id", &indexedIDs).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range indexedIDs {
+			result[id] = true
+		}
 		return result, nil
 	}
 	if err := r.matchOfficialCharacterSnapshots(model.OfficialAssetStatusPublished, false, remaining, result); err != nil {

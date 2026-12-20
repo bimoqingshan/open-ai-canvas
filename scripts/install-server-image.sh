@@ -18,6 +18,7 @@ CHECKSUMS_URL="${CHECKSUMS_URL:-}"
 UPDATER_INSTALL_URL="${UPDATER_INSTALL_URL:-}"
 STAGED_COMPOSE_FILE=""
 STAGED_CHECKSUM_FILE=""
+STAGED_UPDATER_INSTALLER=""
 
 cleanup() {
     if [[ -n "$STAGED_COMPOSE_FILE" ]]; then
@@ -25,6 +26,9 @@ cleanup() {
     fi
     if [[ -n "$STAGED_CHECKSUM_FILE" ]]; then
         rm -f "$STAGED_CHECKSUM_FILE"
+    fi
+    if [[ -n "$STAGED_UPDATER_INSTALLER" ]]; then
+        rm -f "$STAGED_UPDATER_INSTALLER"
     fi
 }
 trap cleanup EXIT
@@ -110,6 +114,8 @@ prepare_environment() {
             [[ "$configured_http_port" =~ ^[0-9]+$ ]] || fail ".env 中的 CANVAS_HTTP_PORT 无效"
             ((configured_http_port >= 1 && configured_http_port <= 65535)) || fail ".env 中的 CANVAS_HTTP_PORT 无效"
             CANVAS_HTTP_PORT="$configured_http_port"
+        else
+            set_env_value .env CANVAS_HTTP_PORT "$CANVAS_HTTP_PORT"
         fi
 
         local configured_image_tag
@@ -214,17 +220,29 @@ download_compose() {
     expected="$(TARGET_ASSET="$COMPOSE_FILE" awk 'BEGIN { asset=ENVIRON["TARGET_ASSET"] } { name=$2; sub(/^\*/, "", name); if (name == asset) { print $1; exit } }' "$STAGED_CHECKSUM_FILE")"
     [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "Release 校验清单缺少 ${COMPOSE_FILE}"
     printf '%s  %s\n' "$expected" "$STAGED_COMPOSE_FILE" | sha256sum -c - >/dev/null || fail "${COMPOSE_FILE} SHA-256 校验失败"
-    rm -f "$STAGED_CHECKSUM_FILE"
-    STAGED_CHECKSUM_FILE=""
 }
 
 install_host_updater() {
     step "安装宿主机在线更新服务"
-    local installer
-    installer="$(mktemp)"
-    curl -fsSL "$UPDATER_INSTALL_URL" -o "$installer"
-    INSTALL_DIR="$INSTALL_DIR" bash "$installer"
-    rm -f "$installer"
+    STAGED_UPDATER_INSTALLER="$(mktemp)"
+    curl -fsSL "$UPDATER_INSTALL_URL" -o "$STAGED_UPDATER_INSTALLER"
+    local expected=""
+    if [[ -n "$STAGED_CHECKSUM_FILE" && -f "$STAGED_CHECKSUM_FILE" ]]; then
+        expected="$(awk '{ name=$2; sub(/^\*/, "", name); if (name == "install-host-updater.sh" || name == "scripts/install-host-updater.sh") { print $1; exit } }' "$STAGED_CHECKSUM_FILE")"
+    fi
+    if [[ -n "$expected" ]]; then
+        [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "Release 校验清单中的 install-host-updater.sh 校验值无效"
+        printf '%s  %s\n' "$expected" "$STAGED_UPDATER_INSTALLER" | sha256sum -c - >/dev/null || fail "install-host-updater.sh SHA-256 校验失败"
+    elif [[ "${ALLOW_UNVERIFIED_UPDATER_INSTALL:-0}" != "1" ]]; then
+        fail "Release 校验清单缺少 install-host-updater.sh 校验值；如确需继续请显式设置 ALLOW_UNVERIFIED_UPDATER_INSTALL=1"
+    fi
+    INSTALL_DIR="$INSTALL_DIR" bash "$STAGED_UPDATER_INSTALLER"
+    rm -f "$STAGED_UPDATER_INSTALLER"
+    STAGED_UPDATER_INSTALLER=""
+    if [[ -n "$STAGED_CHECKSUM_FILE" ]]; then
+        rm -f "$STAGED_CHECKSUM_FILE"
+        STAGED_CHECKSUM_FILE=""
+    fi
 
     step "重建 backend 以启用在线更新"
     docker compose --env-file .env -f "$COMPOSE_FILE" up -d --no-deps --force-recreate --wait --wait-timeout 600 backend

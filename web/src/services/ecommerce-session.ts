@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner, registerSessionCacheFlusher } from "@/lib/session-cache-registry";
 import { createClientUUID } from "@/lib/client-id";
 import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { getActiveUserScope, scopedStorageKey } from "@/lib/user-scope";
@@ -379,3 +380,6 @@ export function createEcommerceSession(scope: string, initialProject?: Ecommerce
 }
 
 export type EcommerceSession = ReturnType<typeof createEcommerceSession>;
+
+registerSessionCacheFlusher(flushAndClearEcommerceSessionCaches);
+registerSessionCacheCleaner(clearEcommerceSessionCachesSync);

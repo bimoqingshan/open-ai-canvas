@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -477,13 +479,23 @@ func (s *Service) discardUnpersistedEcommerceResource(userID, resourceID string)
 			s.runWorkerTask(func() { s.drainResourceDeletionJobs(len(deletionJobs)) })
 		}
 		return
-	} else if errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+	} else if !isEcommerceMissingTableError(err) {
+		slog.Warn("discard unpersisted ecommerce resource deferred to cleanup worker", "userId", userID, "resourceId", resourceID, "error", err)
 		return
 	}
-	// Fallback for minimal test schemas that do not migrate full outbox/cleanup tables.
+	// Fallback only for minimal test schemas that do not migrate full outbox/cleanup tables.
 	if err := s.repo.DeleteResource(userID, resourceID); err == nil && len(physicalObjects) > 0 {
 		_ = s.deleteStoredResourceFiles(userID, res)
 	}
+}
+
+func isEcommerceMissingTableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		(strings.Contains(msg, "relation ") && strings.Contains(msg, " does not exist"))
 }
 
 func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req ecommerceagent.Request, emit func(ecommerceagent.Event) error) (view *EcommerceAgentTaskView, err error) {
@@ -620,6 +632,11 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		drainDone := make(chan struct{})
 		go func() {
 			defer close(drainDone)
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("ecommerce drain results panic recovered", "userId", userID, "runId", runID, "panic", rec, "stack", string(debug.Stack()))
+				}
+			}()
 			for item := range results {
 				if item.resourceID != "" {
 					s.discardUnpersistedEcommerceResource(userID, item.resourceID)
@@ -650,6 +667,12 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 	pollWG.Add(1)
 	go func() {
 		defer pollWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("ecommerce run poll panic recovered", "userId", userID, "runId", runID, "panic", rec, "stack", string(debug.Stack()))
+				cancel()
+			}
+		}()
 		pollTicker := time.NewTicker(2 * time.Second)
 		heartbeatTicker := time.NewTicker(30 * time.Second)
 		defer pollTicker.Stop()
@@ -730,6 +753,13 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		workerWG.Add(1)
 		go func() {
 			defer workerWG.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("ecommerce page worker panic recovered", "userId", userID, "runId", runID, "index", index, "panic", rec, "stack", string(debug.Stack()))
+					page.Error = "出图失败，请重试"
+					results <- result{page: page, latency: 0}
+				}
+			}()
 			start := time.Now()
 			var resourceID string
 			page.Prompt = ecommerceImagePrompt(page, p, req.Brand, analysis.Brief, selected)

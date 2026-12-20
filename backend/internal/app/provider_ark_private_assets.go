@@ -349,6 +349,15 @@ func (s *Service) ensureArkPrivateAssetGroup(ctx context.Context, settingRecord 
 	if strings.TrimSpace(setting.DefaultGroupID) != "" {
 		return setting.DefaultGroupID, nil
 	}
+	s.arkAssetGroupMu.Lock()
+	defer s.arkAssetGroupMu.Unlock()
+	if latest, err := s.repo.SystemSetting(arkPrivateAssetSettingKey); err == nil && latest != nil && strings.TrimSpace(latest.ValueJSON) != "" {
+		var parsed arkPrivateAssetSettingValue
+		if json.Unmarshal([]byte(latest.ValueJSON), &parsed) == nil && strings.TrimSpace(parsed.DefaultGroupID) != "" {
+			setting.DefaultGroupID = strings.TrimSpace(parsed.DefaultGroupID)
+			return setting.DefaultGroupID, nil
+		}
+	}
 	response, err := callArkPrivateAssetAPI(ctx, *setting, "CreateAssetGroup", map[string]interface{}{
 		"Name":        "ark-private-assets",
 		"Description": "自动导入的方舟可信素材",
@@ -396,6 +405,7 @@ func shouldResumeArkPrivateAssetPolling(binding *model.ArkPrivateAssetBinding) b
 
 func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.ArkPrivateAssetBinding, setting *arkPrivateAssetSettingValue) (string, error) {
 	deadline := time.Now().Add(arkPrivateAssetPollLimit)
+	transientFailures := 0
 	for time.Now().Before(deadline) {
 		switch strings.ToLower(strings.TrimSpace(binding.Status)) {
 		case arkPrivateAssetStatusLive:
@@ -412,8 +422,16 @@ func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.Ark
 				"ProjectName": setting.ProjectName,
 			})
 			if err != nil {
+				if retry, _ := retryableVideoPollError(ctx, err); retry && transientFailures < 3 {
+					transientFailures++
+					if sleepErr := sleepContext(ctx, transientPollRetryDelay(2*time.Second, transientFailures, 0)); sleepErr != nil {
+						return "", sleepErr
+					}
+					continue
+				}
 				return "", fmt.Errorf("查询方舟可信素材审核状态失败：%w", err)
 			}
+			transientFailures = 0
 			status := strings.ToLower(arkPrivateAssetResponseField(response, "Status", "status"))
 			switch status {
 			case "active":

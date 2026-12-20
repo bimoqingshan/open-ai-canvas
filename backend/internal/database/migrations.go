@@ -12,9 +12,10 @@ import (
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion int64 = 151
+const CurrentSchemaVersion int64 = 152
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -610,6 +611,54 @@ var upstreamSchemaMigrations = []migration{
 	{version: 149, name: "storage_usage_and_reference_indexes", checksum: "sha256:storage-usage-and-reference-indexes-v149-20261219", apply: migrateStorageCounters, applyPreTx: migrateStorageIndexes},
 	{version: 150, name: "optimize_storage_usage_triggers", checksum: "sha256:optimize-storage-usage-triggers-v150-20261219", apply: migrateOptimizeStorageCounters},
 	{version: 151, name: "task_list_summary_billing_audio_duration_and_official_asset_indexes", checksum: "sha256:task-summary-billing-audio-official-idx-v151-20261220", apply: migrateV151InTx, applyPreTx: migrateOfficialAssetTrgmIndexes},
+	{version: 152, name: "official_asset_resources_index_table", checksum: "sha256:official-asset-resources-v152-20261220", apply: migrateV152InTx},
+}
+
+func migrateV152InTx(tx *gorm.DB) error {
+	baseTx := tx.Session(&gorm.Session{NewDB: true})
+	if err := baseTx.AutoMigrate(&model.OfficialAssetResource{}); err != nil {
+		return err
+	}
+	if !baseTx.Migrator().HasTable(&model.OfficialAsset{}) {
+		return nil
+	}
+	const batchSize = 200
+	lastID := ""
+	for {
+		var assets []struct {
+			ID                    string
+			ResourceID            string
+			CharacterSnapshotJSON string
+		}
+		if err := baseTx.Session(&gorm.Session{NewDB: true}).
+			Model(&model.OfficialAsset{}).
+			Select("id", "resource_id", "character_snapshot_json").
+			Where("id > ? AND deleted_at IS NULL", lastID).
+			Order("id ASC").
+			Limit(batchSize).
+			Scan(&assets).Error; err != nil {
+			return err
+		}
+		if len(assets) == 0 {
+			break
+		}
+		var rows []model.OfficialAssetResource
+		for _, a := range assets {
+			for _, resID := range model.ExtractOfficialAssetResourceIDs(a.ResourceID, a.CharacterSnapshotJSON) {
+				rows = append(rows, model.OfficialAssetResource{OfficialAssetID: a.ID, ResourceID: resID})
+			}
+			lastID = a.ID
+		}
+		if len(rows) > 0 {
+			if err := baseTx.Session(&gorm.Session{NewDB: true}).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, 500).Error; err != nil {
+				return err
+			}
+		}
+		if len(assets) < batchSize {
+			break
+		}
+	}
+	return nil
 }
 
 func migrateV151InTx(tx *gorm.DB) error {

@@ -1,3 +1,4 @@
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { getResourceAccess, resolveResourceAccessURL, resourceIdFromStorageKey } from "@/services/api/resources";
 
 export type CanvasAudioSource = {
@@ -322,3 +323,5 @@ export const pauseCanvasAudio = (nodeId?: string) => canvasAudioPlayback.pause(n
 export const stopCanvasAudio = (nodeId?: string) => canvasAudioPlayback.stop(nodeId);
 export const seekCanvasAudio = (nodeId: string, timeMs: number, source?: CanvasAudioSource) => canvasAudioPlayback.seek(nodeId, timeMs, source);
 export const getCanvasAudioCurrentTimeMs = (nodeId: string) => canvasAudioPlayback.getCurrentTimeMs(nodeId);
+
+registerSessionCacheCleaner(() => canvasAudioPlayback.resetAll());

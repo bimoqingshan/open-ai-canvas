@@ -532,6 +532,8 @@ func (r *Repository) AdminModelHealthSummary(filter PublicModelAvailabilityFilte
 			Where("api_call_logs.model <> ''").
 			Where("api_call_logs.request_kind = ?", "create").
 			Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed}).
+			Order("api_call_logs.created_at DESC").
+			Limit(20000).
 			Scan(&durRows).Error; err != nil {
 			return nil, err
 		}

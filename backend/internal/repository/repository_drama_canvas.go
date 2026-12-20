@@ -208,20 +208,44 @@ func (r *Repository) DramaResourceReferences(userID string, resourceIDs []string
 	if len(resourceIDs) == 0 {
 		return references, nil
 	}
+	wanted := make(map[string]struct{}, len(resourceIDs))
+	for _, id := range resourceIDs {
+		if id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	projects := r.db.Model(&model.DramaProduction{}).Select("project_id").Where("user_id = ?", userID)
 	for start := 0; start < len(resourceIDs); start += 400 {
 		end := min(start+400, len(resourceIDs))
-		chunk, err := r.dramaResourceReferences(userID, resourceIDs[start:end])
+		chunk, err := r.dramaResourceReferences(projects, resourceIDs[start:end])
 		if err != nil {
 			return nil, err
 		}
 		references = append(references, chunk...)
 	}
+	// Scan reference_images_json once outside the chunk loop instead of re-reading every segment per 400-ID chunk.
+	var refSegments []model.DramaSegment
+	if err := r.db.Select("id", "reference_images_json").
+		Where("project_id IN (?) AND reference_images_json IS NOT NULL AND reference_images_json <> '' AND reference_images_json <> '[]' AND reference_images_json <> 'null'", projects).
+		Find(&refSegments).Error; err != nil {
+		return nil, err
+	}
+	for _, segment := range refSegments {
+		var images []model.DramaReferenceImage
+		if err := json.Unmarshal([]byte(segment.ReferenceImagesJSON), &images); err != nil {
+			return nil, err
+		}
+		for _, image := range images {
+			if _, ok := wanted[image.ResourceID]; ok && image.ResourceID != "" {
+				references = append(references, ResourceDirectReference{Kind: DramaResourceReferenceKind, ID: segment.ID, Title: "剧情段", ResourceID: image.ResourceID})
+			}
+		}
+	}
 	return references, nil
 }
 
-func (r *Repository) dramaResourceReferences(userID string, resourceIDs []string) ([]ResourceDirectReference, error) {
+func (r *Repository) dramaResourceReferences(projects *gorm.DB, resourceIDs []string) ([]ResourceDirectReference, error) {
 	references := []ResourceDirectReference{}
-	projects := r.db.Model(&model.DramaProduction{}).Select("project_id").Where("user_id = ?", userID)
 	var casts []model.DramaCast
 	if err := r.db.Select("id", "name", "image_resource_id", "voice_sample_resource_id").Where("project_id IN (?) AND (image_resource_id IN ? OR voice_sample_resource_id IN ?)", projects, resourceIDs, resourceIDs).Find(&casts).Error; err != nil {
 		return nil, err
@@ -234,8 +258,8 @@ func (r *Repository) dramaResourceReferences(userID string, resourceIDs []string
 		}
 	}
 	var segments []model.DramaSegment
-	if err := r.db.Select("id", "segment_index", "video_resource_id", "tail_frame_resource_id", "reference_images_json").
-		Where("project_id IN (?) AND (video_resource_id IN ? OR tail_frame_resource_id IN ? OR (reference_images_json IS NOT NULL AND reference_images_json <> '' AND reference_images_json <> '[]' AND reference_images_json <> 'null'))", projects, resourceIDs, resourceIDs).Find(&segments).Error; err != nil {
+	if err := r.db.Select("id", "segment_index", "video_resource_id", "tail_frame_resource_id").
+		Where("project_id IN (?) AND (video_resource_id IN ? OR tail_frame_resource_id IN ?)", projects, resourceIDs, resourceIDs).Find(&segments).Error; err != nil {
 		return nil, err
 	}
 	wanted := make(map[string]struct{}, len(resourceIDs))
@@ -243,17 +267,7 @@ func (r *Repository) dramaResourceReferences(userID string, resourceIDs []string
 		wanted[id] = struct{}{}
 	}
 	for _, segment := range segments {
-		ids := []string{segment.VideoResourceID, segment.TailFrameResourceID}
-		var images []model.DramaReferenceImage
-		if segment.ReferenceImagesJSON != "" {
-			if err := json.Unmarshal([]byte(segment.ReferenceImagesJSON), &images); err != nil {
-				return nil, err
-			}
-		}
-		for _, image := range images {
-			ids = append(ids, image.ResourceID)
-		}
-		for _, id := range ids {
+		for _, id := range []string{segment.VideoResourceID, segment.TailFrameResourceID} {
 			if _, ok := wanted[id]; ok && id != "" {
 				references = append(references, ResourceDirectReference{Kind: DramaResourceReferenceKind, ID: segment.ID, Title: "剧情段", ResourceID: id})
 			}
