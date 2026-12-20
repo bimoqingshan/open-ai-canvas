@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,6 +189,7 @@ func TestDatabaseBackupRateReaderPreservesSeekAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	reader := &backupRateReader{source: bytes.NewReader([]byte("abcdef")), ctx: ctx, bytesPerSecond: 1024}
 	var seeker io.ReadSeeker = reader
+	var readerAt io.ReaderAt = reader
 	if _, err := seeker.Seek(2, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
@@ -194,9 +197,82 @@ func TestDatabaseBackupRateReaderPreservesSeekAndCancellation(t *testing.T) {
 	if n, err := seeker.Read(buf); err != nil || n != 2 || string(buf) != "cd" {
 		t.Fatal("seekable stream failed")
 	}
+	atBuf := make([]byte, 3)
+	if n, err := readerAt.ReadAt(atBuf, 1); err != nil || n != 3 || string(atBuf) != "bcd" {
+		t.Fatalf("readerAt failed: n=%d buf=%q err=%v", n, atBuf, err)
+	}
 	cancel()
 	if _, err := reader.Read(buf); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel ignored: %v", err)
+	}
+	if _, err := readerAt.ReadAt(atBuf, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("readerAt cancel ignored: %v", err)
+	}
+}
+
+func TestDatabaseBackupLargeUploadUsesS3Multipart(t *testing.T) {
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	svc, _, _ := newDatabaseBackupTestService(t)
+	payload := bytes.Repeat([]byte("backup-chunk-data!"), (7<<20)/len("backup-chunk-data!")+1)
+	var (
+		mu        sync.Mutex
+		initiated bool
+		completed bool
+		parts     = map[string]int{}
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/bucket/prefix/.yingce-database-backups/large-id.zip.age" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		query := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost && query.Has("uploads"):
+			mu.Lock()
+			initiated = true
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><Bucket>bucket</Bucket><Key>prefix/.yingce-database-backups/large-id.zip.age</Key><UploadId>up-1</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && query.Get("uploadId") == "up-1":
+			n, _ := io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			parts[query.Get("partNumber")] = int(n)
+			mu.Unlock()
+			w.Header().Set("ETag", `"part-etag-`+query.Get("partNumber")+`"`)
+		case r.Method == http.MethodPost && query.Get("uploadId") == "up-1":
+			_, _ = io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			completed = true
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><ETag>"multipart-etag"</ETag></CompleteMultipartUploadResult>`)
+		case r.Method == http.MethodGet:
+			w.Header().Set("Content-Range", "bytes 0-0/"+strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+		default:
+			t.Errorf("unexpected request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	location, err := svc.freezeDatabaseBackupLocation(context.Background(), ossSettingValue{Enabled: true, Provider: s3Provider, Endpoint: server.URL, Region: "us-east-1", Bucket: "bucket", PathPrefix: "prefix", AccessKeyID: "id", AccessKeySecret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "large-id.zip.age")
+	if err := os.WriteFile(filename, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := "prefix/.yingce-database-backups/large-id.zip.age"
+	if err := svc.uploadDatabaseBackup(context.Background(), location.ID, key, filename, 100); err != nil {
+		t.Fatalf("large multipart backup upload failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !initiated || !completed || len(parts) != 2 || parts["1"]+parts["2"] != len(payload) {
+		t.Fatalf("expected 2-part multipart upload, initiated=%v completed=%v parts=%v total=%d", initiated, completed, parts, len(payload))
 	}
 }
 

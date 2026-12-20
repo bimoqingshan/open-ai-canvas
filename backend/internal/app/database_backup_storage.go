@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -237,10 +238,22 @@ func validDatabaseBackupObject(value ossSettingValue, key string) bool {
 	return path.Dir(key) == path.Join(value.PathPrefix, ".yingce-database-backups") && backupObjectName.MatchString(path.Base(key)) && !strings.Contains(key, "\\")
 }
 
-func backupTransferSettings(_ context.Context, value ossSettingValue) ossSettingValue {
+func backupTransferSettings(_ context.Context, value ossSettingValue, multipart bool) ossSettingValue {
 	// Keep TransferTimeout coarse so S3/COS client caches hit; request ctx enforces the exact deadline.
-	value.Runtime.TransferTimeout = time.Hour
+	if multipart {
+		// Multipart uploads transfer 5 MiB per request; bound each part request while ctx enforces job timeout.
+		value.Runtime.TransferTimeout = 10 * time.Minute
+		return value
+	}
+	value.Runtime.TransferTimeout = 24 * time.Hour
 	return value
+}
+
+func backupUsesMultipartUpload(provider string, size int64) bool {
+	if size < 6<<20 {
+		return false
+	}
+	return provider == s3Provider || provider == volcengineTOSProvider || provider == tencentCOSProvider
 }
 
 func (s *Service) uploadDatabaseBackup(ctx context.Context, locationID, objectKey, filePath string, maxRateMiB int) error {
@@ -263,9 +276,9 @@ func (s *Service) uploadDatabaseBackup(ctx context.Context, locationID, objectKe
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 4<<30 {
 		return BadAuthRequest("备份文件无效或超过单文件 4 GiB 上限")
 	}
-	value = backupTransferSettings(ctx, value)
+	value = backupTransferSettings(ctx, value, backupUsesMultipartUpload(value.Provider, info.Size()))
 	reader := &backupRateReader{source: file, ctx: ctx, bytesPerSecond: int64(max(1, maxRateMiB)) << 20}
-	if _, err := storage.PutOSSObjectContext(ctx, value, objectKey, "application/octet-stream", info.Size(), reader); err != nil {
+	if _, err := storage.PutMediaObjectContext(ctx, value, objectKey, "application/octet-stream", info.Size(), reader); err != nil {
 		return err
 	}
 	// 回源核对对象总长度，不把整个备份重新下载或缓冲进内存。
@@ -291,12 +304,42 @@ func (s *Service) uploadDatabaseBackup(ctx context.Context, locationID, objectKe
 	return nil
 }
 
-// 保留 ReadSeeker，避免 S3 SDK 把完整备份缓冲到内存。
+// 保留 ReadSeeker 与 ReaderAt，支持大备份并行分片上传且不把完整备份缓冲到内存。
 type backupRateReader struct {
 	source         io.ReadSeeker
 	ctx            context.Context
 	bytesPerSecond int64
+	mu             sync.Mutex
 	next           time.Time
+}
+
+func (r *backupRateReader) wait(n int) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if r.bytesPerSecond <= 0 || n <= 0 {
+		return nil
+	}
+	r.mu.Lock()
+	now := time.Now()
+	slot := r.next
+	if slot.Before(now) {
+		slot = now
+	}
+	r.next = slot.Add(time.Duration(n) * time.Second / time.Duration(r.bytesPerSecond))
+	wait := slot.Sub(now)
+	r.mu.Unlock()
+	if wait <= 0 {
+		return r.ctx.Err()
+	}
+	timer := time.NewTimer(wait)
+	select {
+	case <-r.ctx.Done():
+		timer.Stop()
+		return r.ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (r *backupRateReader) Read(p []byte) (int, error) {
@@ -306,23 +349,40 @@ func (r *backupRateReader) Read(p []byte) (int, error) {
 	if len(p) > 64<<10 {
 		p = p[:64<<10]
 	}
-	if wait := time.Until(r.next); wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-r.ctx.Done():
-			timer.Stop()
-			return 0, r.ctx.Err()
-		case <-timer.C:
+	if err := r.wait(len(p)); err != nil {
+		return 0, err
+	}
+	return r.source.Read(p)
+}
+
+func (r *backupRateReader) ReadAt(p []byte, off int64) (int, error) {
+	readerAt, ok := r.source.(io.ReaderAt)
+	if !ok {
+		return 0, errors.New("backup source does not support ReaderAt")
+	}
+	total := 0
+	for total < len(p) {
+		if err := r.ctx.Err(); err != nil {
+			return total, err
+		}
+		end := min(total+64<<10, len(p))
+		if err := r.wait(end - total); err != nil {
+			return total, err
+		}
+		n, err := readerAt.ReadAt(p[total:end], off+int64(total))
+		total += n
+		if err != nil {
+			return total, err
 		}
 	}
-	n, err := r.source.Read(p)
-	r.next = time.Now().Add(time.Duration(n) * time.Second / time.Duration(r.bytesPerSecond))
-	return n, err
+	return total, nil
 }
 
 func (r *backupRateReader) Seek(offset int64, whence int) (int64, error) {
 	// Reset rate timer on seek so local SigV4 pre-hashing does not carry delay into the upload pass.
+	r.mu.Lock()
 	r.next = time.Time{}
+	r.mu.Unlock()
 	return r.source.Seek(offset, whence)
 }
 
@@ -334,7 +394,7 @@ func (s *Service) downloadDatabaseBackupObject(ctx context.Context, locationID, 
 	if !validDatabaseBackupObject(value, objectKey) {
 		return nil, 0, BadAuthRequest("备份对象路径无效")
 	}
-	stream, err := storage.GetOriginObjectRangeContext(ctx, backupTransferSettings(ctx, value), objectKey, "")
+	stream, err := storage.GetOriginObjectRangeContext(ctx, backupTransferSettings(ctx, value, false), objectKey, "")
 	if err != nil {
 		return nil, 0, err
 	}

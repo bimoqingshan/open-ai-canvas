@@ -22,7 +22,10 @@ import (
 // cannot overlap even though pg_dump runs in its own read-only connection.
 const migrationLockID int64 = 73123910420260830
 
-var pgVersionPattern = regexp.MustCompile(`PostgreSQL\)\s+(\d+)`)
+var (
+	pgVersionPattern           = regexp.MustCompile(`PostgreSQL\)\s+(\d+)`)
+	errDumpCompressUnsupported = errors.New("pg_dump compression method unsupported")
+)
 
 func postgresCapability(ctx context.Context, source Source) (string, error) {
 	if _, err := postgresEnvironment(source.DSN); err != nil {
@@ -81,13 +84,35 @@ func snapshotPostgres(ctx context.Context, source Source, filename string, rate 
 			_ = connection.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
+	if err := runPostgresDump(ctx, binary, environment, filename, rate, "zstd:1"); errors.Is(err, errDumpCompressUnsupported) {
+		_ = os.Remove(filename)
+		if err := runPostgresDump(ctx, binary, environment, filename, rate, "gzip:1"); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	restore := filepath.Join(filepath.Dir(binary), strings.Replace(filepath.Base(binary), "pg_dump", "pg_restore", 1))
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	check := exec.CommandContext(checkCtx, restore, "--list", filename)
+	check.Stdout, check.Stderr = io.Discard, io.Discard
+	check.Env = environment
+	check.WaitDelay = 2 * time.Second
+	if err := check.Run(); err != nil {
+		return errors.New("PostgreSQL 备份目录校验失败，请检查同版本 pg_restore 是否可用")
+	}
+	return nil
+}
+
+func runPostgresDump(ctx context.Context, binary string, environment []string, filename string, rate int64, compress string) error {
 	file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return errors.New("无法创建 PostgreSQL 备份文件")
 	}
 	defer file.Close()
 	writer := &boundedWriter{ctx: ctx, target: file, max: MaxArtifactBytes, rate: rate}
-	command := exec.CommandContext(ctx, binary, "--format=custom", "--compress=0", "--lock-wait-timeout=2s", "--no-password")
+	command := exec.CommandContext(ctx, binary, "--format=custom", "--compress="+compress, "--lock-wait-timeout=2s", "--no-password")
 	command.Env = environment
 	command.Stdout = writer
 	// pg_dump diagnostics may contain connection strings, usernames or SQL data.
@@ -100,6 +125,9 @@ func snapshotPostgres(ctx context.Context, source Source, filename string, rate 
 		if writer.failure != nil {
 			return writer.failure
 		}
+		if writer.written == 0 && compress != "gzip:1" {
+			return errDumpCompressUnsupported
+		}
 		return errors.New("PostgreSQL 导出失败，请检查客户端版本、数据库权限和锁等待情况")
 	}
 	if writer.written < 5 {
@@ -110,16 +138,6 @@ func snapshotPostgres(ctx context.Context, source Source, filename string, rate 
 	}
 	if err := file.Close(); err != nil {
 		return errors.New("PostgreSQL 备份关闭失败")
-	}
-	restore := filepath.Join(filepath.Dir(binary), strings.Replace(filepath.Base(binary), "pg_dump", "pg_restore", 1))
-	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	check := exec.CommandContext(checkCtx, restore, "--list", filename)
-	check.Stdout, check.Stderr = io.Discard, io.Discard
-	check.Env = environment
-	check.WaitDelay = 2 * time.Second
-	if err := check.Run(); err != nil {
-		return errors.New("PostgreSQL 备份目录校验失败，请检查同版本 pg_restore 是否可用")
 	}
 	return nil
 }

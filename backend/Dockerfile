@@ -21,7 +21,7 @@ COPY backend/cmd/payment-alipay ./backend/cmd/payment-alipay
 COPY backend/cmd/payment-xunhupay ./backend/cmd/payment-xunhupay
 COPY backend/cmd/payment-zhifufm ./backend/cmd/payment-zhifufm
 COPY backend/cmd/payment-epay ./backend/cmd/payment-epay
-COPY plugin-packages/build-packages.sh plugin-packages/verify-payment-packages.sh plugin-packages/embed-documentation.mjs ./plugin-packages/
+COPY plugin-packages/build-packages.sh plugin-packages/verify-payment-packages.sh plugin-packages/embed-documentation.mjs plugin-packages/package-directories.mjs ./plugin-packages/
 COPY plugin-packages/official-payment-wechat-native ./plugin-packages/official-payment-wechat-native
 COPY plugin-packages/official-payment-alipay-page ./plugin-packages/official-payment-alipay-page
 COPY plugin-packages/official-payment-xunhupay ./plugin-packages/official-payment-xunhupay

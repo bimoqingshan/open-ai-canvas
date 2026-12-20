@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -363,10 +364,25 @@ func (s *Service) runDatabaseBackupTick(ctx context.Context) error {
 	}()
 	// Cancel jobCtx before waiting on <-stopped so an in-flight renewal cannot stall shutdown.
 	defer func() { cancel(); close(done); <-stopped }()
+	execStarted := time.Now()
 	err = s.executeDatabaseBackup(jobCtx, job)
 	status, detail := "succeeded", ""
 	latest, readErr := s.repo.DatabaseBackup(job.ID)
 	if err != nil {
+		stage := "exporting"
+		var size int64
+		if readErr == nil {
+			stage, size = latest.Status, latest.Size
+		}
+		slog.Warn("database backup failed",
+			"job_id", job.ID,
+			"stage", stage,
+			"size_bytes", size,
+			"duration_ms", time.Since(execStarted).Milliseconds(),
+			"timed_out", errors.Is(err, context.DeadlineExceeded),
+			"cancelled", errors.Is(err, context.Canceled),
+			"error_type", fmt.Sprintf("%T", err),
+		)
 		status, detail = "failed", "备份未完成，请检查数据库工具、存储连接、磁盘空间及超时设置"
 		if readErr == nil && latest.Status == "uploading" {
 			detail = "对象存储上传或上传校验失败，新生成的本地密文已保留；请检查目标权限、网络与配额"
