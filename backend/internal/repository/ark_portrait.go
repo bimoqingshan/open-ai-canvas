@@ -650,6 +650,38 @@ func (r *Repository) SaveArkPortraitAsset(asset *model.ArkPortraitAsset) error {
 	return r.db.Save(asset).Error
 }
 
+func (r *Repository) ClaimArkPortraitAssetForReview(id, fromStatus, toStatus string) (bool, error) {
+	result := r.db.Model(&model.ArkPortraitAsset{}).
+		Where("id = ? AND status = ?", id, fromStatus).
+		Updates(map[string]any{"status": toStatus, "updated_at": time.Now()})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+func (r *Repository) RevertArkPortraitAssetReviewClaim(id, fromStatus, toStatus string) error {
+	return r.db.Model(&model.ArkPortraitAsset{}).
+		Where("id = ? AND status = ? AND ark_asset_id = ''", id, fromStatus).
+		Updates(map[string]any{"status": toStatus, "updated_at": time.Now()}).Error
+}
+
+func (r *Repository) RejectArkPortraitAsset(id, reason, reviewedBy string, reviewedAt time.Time) (bool, error) {
+	result := r.db.Model(&model.ArkPortraitAsset{}).
+		Where("id = ? AND status = ?", id, "pending_review").
+		Updates(map[string]any{
+			"status":      "rejected",
+			"error":       reason,
+			"reviewed_by": reviewedBy,
+			"reviewed_at": reviewedAt,
+			"updated_at":  reviewedAt,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *Repository) ArkPortraitAsset(id string) (*model.ArkPortraitAsset, error) {
 	var asset model.ArkPortraitAsset
 	if err := r.db.First(&asset, "id = ?", id).Error; err != nil {

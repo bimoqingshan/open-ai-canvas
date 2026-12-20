@@ -72,11 +72,12 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
     const captcha = useAuthCaptcha(settings?.captcha, pending ? `register:${registerMethod || "password"}` : `login:${method}`);
     const methodLabel = (value: LoginMethod) => (value === "password" ? t("auth.login.password") : value === "sms" ? t("auth.login.smsTab") : t("auth.login.emailTab"));
 
+    const retryCountdownActive = retryCountdown > 0;
     useEffect(() => {
-        if (retryCountdown <= 0) return;
+        if (!retryCountdownActive) return;
         const timer = window.setInterval(() => setRetryCountdown((value) => Math.max(0, value - 1)), 1000);
         return () => window.clearInterval(timer);
-    }, [retryCountdown]);
+    }, [retryCountdownActive]);
 
     useEffect(() => {
         if (createdAccount) recoveryNoticeRef.current?.focus();

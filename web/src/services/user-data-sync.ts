@@ -1050,7 +1050,6 @@ export function installRemoteUserDataAutoSync() {
         syncRetryDeferred = false;
         if (remoteUserDataPhase === "ready") {
             if (shouldResume || pendingCanvasMutations.size > 0 || syncQueued || autoSyncQueued) scheduleRemoteUserDataSync();
-            else scheduleRemoteUserDataSync();
         } else if (activeRemoteUserId && remoteUserDataPhase === "failed") {
             const retry = incrementalSession ? initializeRemoteUserDataSession(activeRemoteUserId) : syncRemoteUserData(activeRemoteUserId);
             void retry.catch(() => undefined);

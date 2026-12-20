@@ -472,6 +472,12 @@ func (s *Service) RefreshPaymentCheckout(ctx context.Context, actor *model.User,
 	if err != nil {
 		return nil, err
 	}
+	unlock := s.paymentRetryMu.Lock(order.ID)
+	defer unlock()
+	order, err = s.repo.PaymentOrderForUser(actor.ID, id)
+	if err != nil {
+		return nil, err
+	}
 	if (order.CheckoutMode != "qr_code" && order.CheckoutMode != "redirect") || (order.Status != model.PaymentOrderPending && order.Status != model.PaymentOrderCreateFailed) || !order.ExpiresAt.After(time.Now()) {
 		return nil, BadAuthRequest("支付订单当前不能刷新收银台")
 	}
@@ -493,7 +499,7 @@ func (s *Service) RefreshPaymentCheckout(ctx context.Context, actor *model.User,
 			view := paymentOrderView(*updated)
 			return &view, nil
 		}
-	} else if !errors.Is(queryErr, payment.ErrOrderNotFound) {
+	} else if !errors.Is(queryErr, payment.ErrOrderNotFound) && !isUnsupportedPaymentProviderError(queryErr) {
 		return nil, WrapAppError(http.StatusBadGateway, "刷新支付收银台前查单失败，请稍后重试", queryErr)
 	}
 	checkout, err := provider.CreateOrder(ctx, values, paymentCreateRequest(order, order.ProductName, values, config.ID))

@@ -14,8 +14,8 @@ type CloudAgentHistoryCursor struct {
 	ID        string    `json:"id"`
 }
 
-const cloudAgentConversationIdentity = "COALESCE(NULLIF(conversation_id, ''), id)"
-const cloudAgentConversationMatch = "(conversation_id = ? OR (conversation_id = '' AND id = ?))"
+const cloudAgentConversationIdentity = "conversation_id"
+const cloudAgentConversationMatch = "conversation_id = ?"
 
 // Only control columns are needed for directory polling; never hydrate journals.
 const cloudAgentHistoryColumns = "id, user_id, conversation_id, parent_id, title, canvas_id, status, revision, cleanup_pending, created_at, updated_at"

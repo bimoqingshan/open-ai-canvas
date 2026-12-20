@@ -129,6 +129,9 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 		"HOME=" + directory.path,
 		"TMPDIR=" + directory.path,
 	}
+	if eventTimeout := strings.TrimSpace(os.Getenv("YINGCE_AGENT_EVENT_TIMEOUT_MS")); eventTimeout != "" {
+		cmd.Env = append(cmd.Env, "YINGCE_AGENT_EVENT_TIMEOUT_MS="+eventTimeout)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open Agent runtime input: %w", err)
@@ -137,8 +140,9 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	if err != nil {
 		return fmt.Errorf("open Agent runtime output: %w", err)
 	}
+	stderrLimit := &boundedStderrWriter{dst: os.Stderr, limit: 2 << 20}
 	cmd.Stdout = stdoutW
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderrLimit
 	if err := cmd.Start(); err != nil {
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
@@ -196,6 +200,8 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 	if grace <= 0 {
 		grace = 5 * time.Second
 	}
+	stopCancelWatch := watchCancelProcessGroup(ctx, grace, &reaped, signalGroup)
+	defer stopCancelWatch()
 	var lineErr, waitErr error
 	select {
 	case lineErr = <-readDone:
@@ -211,9 +217,7 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 		case lineErr = <-readDone:
 			timer.Stop()
 		case <-timer.C:
-			if pgid > 0 {
-				_ = killRuntimeProcessGroupByPID(pgid)
-			}
+			// Never signal -pgid after cmd.Wait() has reaped the leader (PID reuse hazard).
 			_ = stdout.Close()
 			lineErr = <-readDone
 		}
@@ -326,11 +330,12 @@ func StartBridgeContext(ctx context.Context, listenAddr, advertiseHost string, b
 					activeHandlers.Wait()
 					close(handlersDone)
 				}()
-				drainTimer := time.NewTimer(2 * time.Second)
+				drainTimer := time.NewTimer(bridgeCloseGrace)
 				select {
 				case <-handlersDone:
 					drainTimer.Stop()
 				case <-drainTimer.C:
+					slog.Warn("Agent bridge handlers did not finish draining before timeout", "timeout", bridgeCloseGrace)
 				}
 				<-serveDone
 			})

@@ -134,7 +134,7 @@ export async function collectSiteTraffic(events: readonly SiteTrafficEvent[], op
         };
     });
     // XHR 会默认携带当前页 Referer；仅本采集请求用统一 http 的 fetch adapter 去掉路径和分享 token。
-    const result = await http.post<SiteTrafficCollectResult>("/traffic/events", { events: payload }, { signal: options.signal, timeout: 8000, adapter: "fetch", fetchOptions: { referrerPolicy: "no-referrer" } });
+    const result = await http.post<SiteTrafficCollectResult>("/traffic/events", { events: payload }, { signal: options.signal, timeout: 8000, adapter: "fetch", fetchOptions: { referrerPolicy: "no-referrer", keepalive: true } });
     if (!result || !isCount(result.accepted) || result.accepted > events.length) throw new TypeError("访问统计采集响应无效");
     return result;
 }

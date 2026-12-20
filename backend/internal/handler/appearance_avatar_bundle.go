@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +11,8 @@ import (
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/service"
 )
+
+var appearanceStreamSlots = make(chan struct{}, 32)
 
 func registerAgentAvatarBundleRoutes(r *gin.RouterGroup, svc *service.Service) {
 	upload := func(admin bool) gin.HandlerFunc {
@@ -73,6 +74,18 @@ func registerAgentAvatarBundleRoutes(r *gin.RouterGroup, svc *service.Service) {
 					}
 				}
 			}
+			if scope == "public" {
+				if !enforceRateLimit(c, "public-appearance-avatar:"+c.ClientIP(), 120, time.Minute) {
+					return
+				}
+			}
+			select {
+			case appearanceStreamSlots <- struct{}{}:
+				defer func() { <-appearanceStreamSlots }()
+			default:
+				c.Status(http.StatusTooManyRequests)
+				return
+			}
 			name := strings.TrimPrefix(c.Param("file"), "/")
 			var stream *service.AppearanceAssetStream
 			var err error
@@ -95,7 +108,7 @@ func registerAgentAvatarBundleRoutes(r *gin.RouterGroup, svc *service.Service) {
 				c.Header("Cache-Control", "public, max-age=31536000, immutable")
 			}
 			if stream.Seeker != nil {
-				http.ServeContent(c.Writer, c.Request, name, time.Time{}, stream.Seeker)
+				http.ServeContent(deadlineResponseWriter{ResponseWriter: c.Writer, timeout: defaultStreamWriteTimeout}, c.Request, name, time.Time{}, stream.Seeker)
 				return
 			}
 			serveStreamedAppearanceAsset(c, stream)
@@ -106,43 +119,17 @@ func registerAgentAvatarBundleRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/appearance/avatar/:id/*file", serve("personal"))
 }
 
-// serveStreamedAppearanceAsset streams Deflate-compressed ZIP entries without
-// buffering 64-128 MiB in heap while still honoring single-range HTTP 206
-// requests required by HTML5 <video> playback.
+// serveStreamedAppearanceAsset streams non-seekable Deflate-compressed ZIP entries
+// without buffering 64-128 MiB in heap. Arbitrary Range seeks are disabled so
+// unauthenticated callers cannot trigger repeated CPU-heavy Deflate decompression.
 func serveStreamedAppearanceAsset(c *gin.Context, stream *service.AppearanceAssetStream) {
-	if stream.Size >= 0 {
-		c.Header("Accept-Ranges", "bytes")
-	}
-	if rangeHeader := strings.TrimSpace(c.GetHeader("Range")); rangeHeader != "" && stream.Size > 0 {
-		start, end, matched, unsatisfiable := parseSingleByteRange(rangeHeader, stream.Size)
-		if unsatisfiable {
-			c.Header("Content-Range", fmt.Sprintf("bytes */%d", stream.Size))
-			c.Status(http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-		if matched {
-			if start > 0 {
-				if _, err := io.CopyN(io.Discard, stream.Body, start); err != nil {
-					c.Status(http.StatusInternalServerError)
-					return
-				}
-			}
-			length := end - start + 1
-			c.Header("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, stream.Size))
-			c.Header("Content-Length", strconv.FormatInt(length, 10))
-			c.Status(http.StatusPartialContent)
-			if c.Request.Method != http.MethodHead {
-				_, _ = io.CopyN(c.Writer, stream.Body, length)
-			}
-			return
-		}
-	}
+	c.Header("Accept-Ranges", "none")
 	if stream.Size >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(stream.Size, 10))
 	}
 	c.Status(http.StatusOK)
 	if c.Request.Method != http.MethodHead {
-		_, _ = io.Copy(c.Writer, stream.Body)
+		_, _ = io.Copy(deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}, stream.Body)
 	}
 }
 

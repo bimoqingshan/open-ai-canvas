@@ -92,6 +92,10 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 主账本 `schema_migrations` 版本 154 通过 `applyPreTx` 并发创建两条部分索引：`tasks` 表的 `idx_tasks_pending_media_checkpoint (id, updated_at) WHERE media_recovery_json IS NOT NULL AND media_recovery_json <> '' AND status IN ('queued', 'running', 'failed')` 优化暂存媒体清理扫描，`cloud_agent_executions` 表的 `idx_cloud_agent_executions_active_recovery (id) WHERE status IN ('running', 'queued') OR cleanup_pending = true` 优化每 3 秒一次的全局活跃 Agent 恢复轮询。
 
+主账本 `schema_migrations` 版本 155 为 `users` 表新增 `canonical_email` 列并分批回填存量邮箱的规范化值，同时建立非唯一部分索引 `idx_users_canonical_email_nonempty (canonical_email) WHERE canonical_email <> ''`（保留历史上共享同一 Gmail 别名邮箱的存量账号兼容性），将 Gmail 注册/换绑判重从全表扫描降为 O(log N)；并删除与 `idx_assets_status_updated_id` 完全重复的 `idx_assets_expired_page`。
+
+主账本 `schema_migrations` 版本 156 新增 `api_call_log_resources(api_call_log_id, user_id, resource_id)` 规范化引用关联表（复合主键 + `resource_id` / `(user_id, resource_id)` 索引）并分批回填存量视频 `create` 日志的 `generation_content_json` 资源引用，消除资源删除事务内对大文本列的 `LIKE '%...%'` 扫描；同时回填 `cloud_agent_executions` 空 `conversation_id = id`，并通过 `applyPreTx` 并发创建 `idx_cloud_agent_executions_user_conv_created`、`idx_cloud_agent_executions_user_completed_updated` 与 `idx_login_logs_created_id` 索引（压缩查询继续复用既有的 `idx_cloud_agent_executions_compact_user` / `idx_cloud_agent_executions_compact_global`）。
+
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |
 | `linghua_home_carousel_settings` | 管理员维护全站首页轮播配置 | 轮播配置 JSON 和最后更新管理员 ID；不存媒体二进制 |

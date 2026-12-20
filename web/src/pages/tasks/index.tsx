@@ -234,23 +234,46 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
         }
     };
 
+    const taskActionsRef = useRef({
+        openTaskDetail: (task: GenerationTask) => {
+            void openTaskDetail(task);
+        },
+        retryTask: (taskId: string) => {
+            void runAction(taskId);
+        },
+        previewTask: (task: GenerationTask) => {
+            if (task.previewUrl) setMediaPreview({ url: task.previewUrl, kind: task.previewKind === "video" ? "video" : "image", title: task.prompt || formatTaskKind(task) });
+        },
+    });
+    taskActionsRef.current.openTaskDetail = (task) => {
+        void openTaskDetail(task);
+    };
+    taskActionsRef.current.retryTask = (taskId) => {
+        void runAction(taskId);
+    };
+    taskActionsRef.current.previewTask = (task) => {
+        if (task.previewUrl) setMediaPreview({ url: task.previewUrl, kind: task.previewKind === "video" ? "video" : "image", title: task.prompt || formatTaskKind(task) });
+    };
     const renderTaskRow = (task: GenerationTask) => (
-        <TaskListRow
-            key={task.id}
-            task={task}
-            canvasById={canvasById}
-            projectNameById={domainProjectNameById}
-            effectiveConfig={effectiveConfig}
-            creditsEnabled={creditsEnabled}
-            actingId={actingIds.has(task.id) ? task.id : ""}
-            onOpen={() => void openTaskDetail(task)}
-            onRetry={() => void runAction(task.id)}
-            onPreview={() => task.previewUrl && setMediaPreview({ url: task.previewUrl, kind: task.previewKind === "video" ? "video" : "image", title: task.prompt || formatTaskKind(task) })}
-        />
+        <div key={task.id} style={{ contentVisibility: "auto", containIntrinsicSize: "auto 76px" }}>
+            <TaskListRow
+                task={task}
+                canvasById={canvasById}
+                projectNameById={domainProjectNameById}
+                effectiveConfig={effectiveConfig}
+                creditsEnabled={creditsEnabled}
+                actingId={actingIds.has(task.id) ? task.id : ""}
+                onOpen={() => taskActionsRef.current.openTaskDetail(task)}
+                onRetry={() => taskActionsRef.current.retryTask(task.id)}
+                onPreview={() => taskActionsRef.current.previewTask(task)}
+            />
+        </div>
     );
 
     const renderTaskGridCard = (task: GenerationTask) => (
-        <TaskGridCard key={task.id} task={task} effectiveConfig={effectiveConfig} actingId={actingIds.has(task.id) ? task.id : ""} onOpen={() => void openTaskDetail(task)} onRetry={() => void runAction(task.id)} />
+        <div key={task.id} style={{ contentVisibility: "auto", containIntrinsicSize: "240px 260px" }}>
+            <TaskGridCard task={task} effectiveConfig={effectiveConfig} actingId={actingIds.has(task.id) ? task.id : ""} onOpen={() => taskActionsRef.current.openTaskDetail(task)} onRetry={() => taskActionsRef.current.retryTask(task.id)} />
+        </div>
     );
 
     useEffect(() => {

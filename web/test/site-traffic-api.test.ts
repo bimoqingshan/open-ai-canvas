@@ -107,7 +107,7 @@ describe("site traffic API contract", () => {
             expect(config.signal?.aborted).toBe(false);
             expect(config.timeout).toBe(8000);
             expect(config.adapter).toBe("fetch");
-            expect(config.fetchOptions).toEqual({ referrerPolicy: "no-referrer" });
+            expect(config.fetchOptions).toEqual({ referrerPolicy: "no-referrer", keepalive: true });
             expect(apiClient.defaults.withCredentials).toBe(true);
             expect(config.withCredentials).not.toBe(false);
             expect(config.data).toEqual({ events: [event, { ...event, type: "action", action: "new_canvas" }] });

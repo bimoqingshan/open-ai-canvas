@@ -390,8 +390,14 @@ func (s *Service) ClearAdminRuntimeCache(ctx context.Context, actor *model.User,
 	result := &AdminCacheClearResult{Scope: "runtime", ClearedAt: time.Now(), Groups: make([]AdminCacheClearGroupResult, 0, len(runtimeCacheDefinitions))}
 	if s.coordinator != nil {
 		if s.coordinator.HasRedis() {
+			primaryRedis := s.coordinator.Redis()
+			rateRedis := s.coordinator.RateRedis()
 			for _, definition := range runtimeCacheDefinitions {
-				deleted, err := deleteRedisKeysByPattern(ctx, s.coordinator.Redis(), definition.pattern)
+				targetRedis := primaryRedis
+				if definition.id == "rateLimits" && rateRedis != nil && rateRedis != primaryRedis {
+					targetRedis = rateRedis
+				}
+				deleted, err := deleteRedisKeysByPattern(ctx, targetRedis, definition.pattern)
 				if err != nil {
 					return nil, errors.New("清理 Redis 运行时缓存失败")
 				}
@@ -408,23 +414,25 @@ func (s *Service) ClearAdminRuntimeCache(ctx context.Context, actor *model.User,
 	result.MemoryEntries += s.concurrencyReadCache.ClearAndCount()
 	result.MemoryEntries += s.textReplayReadCache.ClearAndCount()
 	result.MemoryEntries += s.routeVersionReadCache.ClearAndCount()
+	if s.analyticsReadCache != nil {
+		result.MemoryEntries += s.analyticsReadCache.ClearAndCount()
+	}
+	result.MemoryEntries += s.storageUsageCache.clearAndCount()
+	s.storageStatusMu.Lock()
+	result.MemoryEntries += len(s.storageStatusCache)
+	s.storageStatusCache = nil
+	s.storageStatusMu.Unlock()
 	s.routeHealthMu.Lock()
 	result.MemoryEntries += len(s.routeHealthBlocked)
 	s.routeHealthBlocked = make(map[string]time.Time)
 	s.routeHealthMu.Unlock()
-	// 与路由目录刷新保持同一加锁顺序，避免清理动作和回源刷新并发写入重试状态。
-	s.routeCatalogRefreshMu.Lock()
-	s.routeCatalogMu.Lock()
+	// Bump distributed route catalog version and clear local route/user-group/system catalogs.
+	s.routeCatalogMu.RLock()
 	if s.routeCatalog != nil {
 		result.MemoryEntries++
 	}
-	s.routeCatalog = nil
-	s.routeCatalogVersion = 0
-	s.routeCatalogRetryAt = time.Time{}
-	s.routeCatalogRefreshError = nil
-	s.routeCatalogMu.Unlock()
-	s.routeCatalogRefreshMu.Unlock()
-	s.invalidateSystemCatalog()
+	s.routeCatalogMu.RUnlock()
+	s.invalidateUserGroups()
 	s.invalidateAdminSystemPerformanceCache()
 	if err := s.appendAdminAudit(actor, "system.runtime_cache.clear", "system", "runtime-cache", "清理安全运行时缓存", map[string]any{"deletedKeys": result.DeletedKeys, "memoryEntries": result.MemoryEntries}); err != nil {
 		return nil, err

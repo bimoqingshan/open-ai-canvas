@@ -134,18 +134,31 @@ func (r *Repository) CleanupTaskTextDeltas(now time.Time) (int64, error) {
 			if err := tx.Select("id", "status", "text_draft").Where("id IN ?", taskIDs).Find(&tasks).Error; err != nil {
 				return err
 			}
+			var draftTaskIDs []string
 			for i := range tasks {
 				task := &tasks[i]
-				if task.TextDraft != "" || (task.Status != model.TaskStatusFailed && task.Status != model.TaskStatusCancelled) {
-					continue
+				if task.TextDraft == "" && (task.Status == model.TaskStatusFailed || task.Status == model.TaskStatusCancelled) {
+					draftTaskIDs = append(draftTaskIDs, task.ID)
 				}
-				var items []model.TaskTextDelta
-				if err := tx.Select("content").Where("task_id = ?", task.ID).Order("sequence asc").Find(&items).Error; err != nil {
+			}
+			if len(draftTaskIDs) > 0 {
+				var allItems []model.TaskTextDelta
+				if err := tx.Select("task_id", "content", "sequence").Where("task_id IN ?", draftTaskIDs).Order("task_id asc, sequence asc").Find(&allItems).Error; err != nil {
 					return err
 				}
-				task.TextDraft = joinTextDeltas(items)
-				if err := tx.Model(task).Update("text_draft", task.TextDraft).Error; err != nil {
-					return err
+				deltasByTask := make(map[string][]model.TaskTextDelta, len(draftTaskIDs))
+				for _, item := range allItems {
+					deltasByTask[item.TaskID] = append(deltasByTask[item.TaskID], item)
+				}
+				for i := range tasks {
+					task := &tasks[i]
+					if task.TextDraft != "" || (task.Status != model.TaskStatusFailed && task.Status != model.TaskStatusCancelled) {
+						continue
+					}
+					task.TextDraft = joinTextDeltas(deltasByTask[task.ID])
+					if err := tx.Model(task).Update("text_draft", task.TextDraft).Error; err != nil {
+						return err
+					}
 				}
 			}
 			result := tx.Where("task_id IN ? AND expires_at <= ?", taskIDs, now).Delete(&model.TaskTextDelta{})

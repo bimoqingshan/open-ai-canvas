@@ -50,9 +50,20 @@ func (r *Repository) AssetResourceRecords(assetID string) ([]model.AssetVersion,
 }
 
 func (r *Repository) AssetVersionsForAssets(assetIDs []string) ([]model.AssetVersion, error) {
-	var versions []model.AssetVersion
-	err := r.db.Where("asset_id IN ?", assetIDs).Find(&versions).Error
-	return versions, err
+	if len(assetIDs) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 500
+	versions := make([]model.AssetVersion, 0, len(assetIDs))
+	for start := 0; start < len(assetIDs); start += chunkSize {
+		end := min(start+chunkSize, len(assetIDs))
+		var chunk []model.AssetVersion
+		if err := r.db.Where("asset_id IN ?", assetIDs[start:end]).Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		versions = append(versions, chunk...)
+	}
+	return versions, nil
 }
 
 func (r *Repository) AssetsResourceRecords(assetIDs []string) ([]model.AssetVersion, []model.AssetRepresentation, error) {
@@ -67,9 +78,15 @@ func (r *Repository) AssetsResourceRecords(assetIDs []string) ([]model.AssetVers
 	for _, version := range versions {
 		versionIDs = append(versionIDs, version.ID)
 	}
-	var representations []model.AssetRepresentation
-	if err := r.db.Where("asset_version_id IN ?", versionIDs).Find(&representations).Error; err != nil {
-		return nil, nil, err
+	const chunkSize = 500
+	representations := make([]model.AssetRepresentation, 0, len(versionIDs))
+	for start := 0; start < len(versionIDs); start += chunkSize {
+		end := min(start+chunkSize, len(versionIDs))
+		var chunk []model.AssetRepresentation
+		if err := r.db.Where("asset_version_id IN ?", versionIDs[start:end]).Find(&chunk).Error; err != nil {
+			return nil, nil, err
+		}
+		representations = append(representations, chunk...)
 	}
 	return versions, representations, nil
 }

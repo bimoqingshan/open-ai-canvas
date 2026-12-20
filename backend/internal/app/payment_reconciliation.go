@@ -117,15 +117,20 @@ func (s *Service) runPaymentReconciliation(ctx context.Context, actor *model.Use
 		if batchErr != nil {
 			return s.failPaymentReconciliation(run, batchErr)
 		}
-		for i := start; i < end; i++ {
-			item := &items[i]
-			if err := s.checkPaymentReconciliationItem(ctx, repo, item, ordersByMerchant); err != nil {
-				return s.failPaymentReconciliation(run, err)
+		if txErr := repo.Transaction(func(txRepo *repository.Repository) error {
+			for i := start; i < end; i++ {
+				item := &items[i]
+				if err := s.checkPaymentReconciliationItem(ctx, txRepo, item, ordersByMerchant); err != nil {
+					return err
+				}
+				item.Detail = truncateRunes(item.Detail, 1000)
+				if err := txRepo.SavePaymentReconciliationItem(run, item); err != nil {
+					return err
+				}
 			}
-			item.Detail = truncateRunes(item.Detail, 1000)
-			if err := repo.SavePaymentReconciliationItem(run, item); err != nil {
-				return s.failPaymentReconciliation(run, err)
-			}
+			return nil
+		}); txErr != nil {
+			return s.failPaymentReconciliation(run, txErr)
 		}
 	}
 	if err := repo.FinishPaymentReconciliation(run, ""); err != nil {

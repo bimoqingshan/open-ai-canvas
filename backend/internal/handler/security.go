@@ -405,6 +405,7 @@ type proxyJSONMetadata struct {
 	parsed       bool
 	model        string
 	videoSeconds int64
+	stream       bool
 }
 
 func validateProxyJSONParams(contentType string, body []byte) error {
@@ -433,6 +434,9 @@ func inspectProxyJSONParams(contentType string, body []byte) (proxyJSONMetadata,
 	meta.parsed = true
 	if modelVal, ok := root["model"].(string); ok {
 		meta.model = strings.TrimSpace(modelVal)
+	}
+	if streamVal, ok := root["stream"].(bool); ok {
+		meta.stream = streamVal
 	}
 	for _, key := range []string{"seconds", "duration"} {
 		value, exists := root[key]
@@ -551,7 +555,7 @@ func parseStrictJSONObject(raw []byte) (map[string]any, error) {
 func shouldRetainProxyJSONKey(depth int, parentKey string, key string) bool {
 	if depth == 0 {
 		switch key {
-		case "model", "seconds", "duration", "n", "count", "candidateCount", "candidate_count",
+		case "model", "stream", "seconds", "duration", "n", "count", "candidateCount", "candidate_count",
 			"resolution", "imageResolution", "image_resolution",
 			"aspect_ratio", "aspectRatio",
 			"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens",

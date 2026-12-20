@@ -55,7 +55,7 @@ writeFileSync(join(process.env.YINGCE_AGENT_RUN_DIR, "ready"), "private session"
 				if mode == "cancel" {
 					cancel()
 				} else {
-					raw, err := os.ReadFile(filepath.Join(directory, runDirectoryMarker))
+					raw, err := os.ReadFile(runMarkerPath(directory))
 					if err != nil {
 						t.Fatal(err)
 					}

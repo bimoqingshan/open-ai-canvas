@@ -699,13 +699,10 @@ func (r *Repository) filteredAPICallLogQuery(filter APICallLogFilter) *gorm.DB {
 	}
 	if value := strings.TrimSpace(filter.Keyword); value != "" {
 		pattern := likeContainsPattern(strings.ToLower(value))
-		query = query.
-			Joins("LEFT JOIN users ON users.id = api_call_logs.user_id").
-			Joins("LEFT JOIN model_channels ON model_channels.id = api_call_logs.channel_id").
-			Where(
-				`lower(api_call_logs.user_id) LIKE ? ESCAPE '\' OR lower(users.username) LIKE ? ESCAPE '\' OR lower(users.display_name) LIKE ? ESCAPE '\' OR lower(api_call_logs.channel_id) LIKE ? ESCAPE '\' OR lower(model_channels.name) LIKE ? ESCAPE '\' OR lower(api_call_logs.model) LIKE ? ESCAPE '\' OR lower(api_call_logs.path) LIKE ? ESCAPE '\' OR lower(api_call_logs.provider_request_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.error_code) LIKE ? ESCAPE '\' OR lower(api_call_logs.error) LIKE ? ESCAPE '\'`,
-				pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
-			)
+		query = query.Where(
+			`lower(api_call_logs.user_id) LIKE ? ESCAPE '\' OR api_call_logs.user_id IN (SELECT id FROM users WHERE lower(username) LIKE ? ESCAPE '\' OR lower(display_name) LIKE ? ESCAPE '\') OR lower(api_call_logs.channel_id) LIKE ? ESCAPE '\' OR api_call_logs.channel_id IN (SELECT id FROM model_channels WHERE lower(name) LIKE ? ESCAPE '\') OR lower(api_call_logs.model) LIKE ? ESCAPE '\' OR lower(api_call_logs.path) LIKE ? ESCAPE '\' OR lower(api_call_logs.provider_request_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.error_code) LIKE ? ESCAPE '\' OR lower(api_call_logs.error) LIKE ? ESCAPE '\'`,
+			pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
+		)
 	}
 	if filter.Status != "" {
 		query = query.Where("api_call_logs.status = ?", filter.Status)

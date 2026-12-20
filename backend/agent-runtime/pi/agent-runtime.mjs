@@ -484,11 +484,6 @@ async function run() {
   let snapshotQueued = false;
   let lastSnapshotAt = 0;
   let snapshotTimer = null;
-  const MAX_TELEMETRY_QUEUE = 64;
-  const telemetryQueue = [];
-  let telemetryWorkerPromise = null;
-  let telemetryClosing = false;
-  const telemetryAbortController = new AbortController();
   const sleep = (ms, signal) => new Promise((resolve) => {
     if (signal?.aborted) {
       resolve();
@@ -507,8 +502,6 @@ async function run() {
   const NON_FATAL_TELEMETRY_EVENTS = new Set([
     "message_start",
     "message_delta",
-    "compaction_start",
-    "compaction_end",
     "thinking_start",
     "thinking_delta",
     "thinking_end",
@@ -525,7 +518,8 @@ async function run() {
   const RETRYABLE_EVENT_TYPES = new Set(["message_end", "session_snapshot", "tool_validation_failed", "approval_requested", "compaction_start", "compaction_end"]);
   const isRetryableBridgeError = (error, payload) => {
     if (!RETRYABLE_EVENT_TYPES.has(payload?.type)) return false;
-    if (error?.name === "AbortError" || error?.name === "TimeoutError") return false;
+    if (error?.name === "AbortError") return false;
+    if (error?.name === "TimeoutError") return !runAbortController.signal.aborted;
     if (typeof error?.status === "number") {
       return error.status === 409 || error.status === 429 || error.status >= 500;
     }
@@ -560,72 +554,69 @@ async function run() {
     eventChain.current = pending;
     return pending;
   };
-  const tryCoalesceDelta = (prev, next) => {
-    if (!prev || !next || prev.type !== "message_delta" || next.type !== "message_delta") return null;
-    if (prev.messageId !== next.messageId) return null;
-    if (typeof prev.delta === "string" && typeof next.delta === "string") {
-      return { ...prev, delta: prev.delta + next.delta };
+  const MAX_SNAPSHOT_CHUNK_BYTES = 12 * 1024 * 1024;
+  const uploadFullSessionSnapshotChunked = async (sessionFile, contextUsage) => {
+    let handle;
+    try {
+      handle = await open(sessionFile, "r");
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
     }
-    if (prev.delta && next.delta && typeof prev.delta === "object" && typeof next.delta === "object" && prev.delta.type === next.delta.type) {
-      if (typeof prev.delta.delta === "string" && typeof next.delta.delta === "string") {
-        return { ...prev, delta: { ...prev.delta, delta: prev.delta.delta + next.delta.delta } };
+    try {
+      const info = await handle.stat();
+      if (info.size === 0) return { bytes: 0, ino: info.ino };
+      if (info.size <= MAX_SNAPSHOT_CHUNK_BYTES) {
+        const sessionJSONL = await handle.readFile("utf8");
+        lastSnapshotAt = Date.now();
+        await postEvent({ type: "session_snapshot", sessionJSONL, contextUsage });
+        return { bytes: Buffer.byteLength(sessionJSONL, "utf8"), ino: info.ino };
       }
-      if (typeof prev.delta.text === "string" && typeof next.delta.text === "string") {
-        return { ...prev, delta: { ...prev.delta, text: prev.delta.text + next.delta.text } };
-      }
-    }
-    return null;
-  };
-  const pumpTelemetry = () => {
-    if (telemetryWorkerPromise) return telemetryWorkerPromise;
-    const telemetrySignal = combineAbortSignals(runAbortController.signal, telemetryAbortController.signal);
-    telemetryWorkerPromise = (async () => {
-      while (telemetryQueue.length > 0 && !telemetrySignal.aborted && !telemetryClosing) {
-        const nextPayload = telemetryQueue.shift();
-        try {
-          await postEvent(nextPayload, telemetrySignal);
-        } catch {
-          // Non-fatal telemetry failure never poisons subsequent events or run settlement.
+      const chunkBuf = Buffer.allocUnsafe(MAX_SNAPSHOT_CHUNK_BYTES);
+      let offset = 0;
+      let isFirst = true;
+      while (offset < info.size) {
+        const readLimit = Math.min(MAX_SNAPSHOT_CHUNK_BYTES, info.size - offset);
+        const { bytesRead } = await handle.read(chunkBuf, 0, readLimit, offset);
+        if (bytesRead === 0) break;
+        let sendLen = bytesRead;
+        if (offset + bytesRead < info.size) {
+          const lastNewline = chunkBuf.lastIndexOf(0x0a, bytesRead - 1);
+          if (lastNewline >= 0) {
+            sendLen = lastNewline + 1;
+          } else {
+            while (sendLen > 0 && (chunkBuf[sendLen - 1] & 0xc0) === 0x80) sendLen -= 1;
+            if (sendLen > 0 && (chunkBuf[sendLen - 1] & 0x80) !== 0) {
+              const lead = chunkBuf[sendLen - 1];
+              const expectedLen = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 1;
+              if (expectedLen > 1) sendLen -= 1;
+            }
+          }
         }
+        if (sendLen === 0) sendLen = bytesRead;
+        const text = chunkBuf.subarray(0, sendLen).toString("utf8");
+        lastSnapshotAt = Date.now();
+        if (isFirst) {
+          await postEvent({ type: "session_snapshot", sessionJSONL: text, contextUsage });
+          isFirst = false;
+        } else {
+          const res = await postEvent({
+            type: "session_snapshot",
+            mode: "delta",
+            baseOffset: offset,
+            sessionJSONLDelta: text,
+            contextUsage,
+          });
+          if (res?.needFull) {
+            throw new Error("chunked session_snapshot delta rejected by bridge");
+          }
+        }
+        offset += sendLen;
       }
-    })().finally(() => {
-      telemetryWorkerPromise = null;
-      if (telemetryQueue.length > 0 && !telemetrySignal.aborted && !telemetryClosing) {
-        pumpTelemetry();
-      }
-    });
-    return telemetryWorkerPromise;
-  };
-  const enqueueTelemetryEvent = (payload) => {
-    if (runAbortController.signal.aborted || telemetryClosing) return;
-    const tail = telemetryQueue[telemetryQueue.length - 1];
-    const merged = tryCoalesceDelta(tail, payload);
-    if (merged) {
-      telemetryQueue[telemetryQueue.length - 1] = merged;
-      return;
+      return { bytes: offset, ino: info.ino };
+    } finally {
+      await handle.close();
     }
-    if (telemetryQueue.length >= MAX_TELEMETRY_QUEUE) {
-      const dropIdx = telemetryQueue.findIndex((item) => item?.type === "message_delta");
-      telemetryQueue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
-    }
-    telemetryQueue.push(payload);
-    pumpTelemetry();
-  };
-  const drainTelemetry = async (timeoutMs = 2000) => {
-    if (!telemetryWorkerPromise && telemetryQueue.length === 0) return;
-    let timedOut = true;
-    await Promise.race([
-      pumpTelemetry().then(() => {
-        timedOut = false;
-      }),
-      new Promise((resolve) => {
-        const timer = setTimeout(resolve, timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-    telemetryClosing = true;
-    telemetryQueue.length = 0;
-    if (timedOut) telemetryAbortController.abort(new Error("telemetry drain timed out"));
   };
   let lastSnapshotOffset = 0;
   let lastSnapshotInode = 0;
@@ -708,22 +699,10 @@ async function run() {
             await handle.close();
           }
         }
-        let sessionJSONL;
-        try {
-          sessionJSONL = await readFile(sessionFile, "utf8");
-        } catch (error) {
-          if (error?.code === "ENOENT") return;
-          throw error;
-        }
-        lastSnapshotAt = Date.now();
-        await postEvent({
-          type: "session_snapshot",
-          sessionJSONL,
-          contextUsage,
-        });
-        if (epoch === snapshotEpoch) {
-          lastSnapshotOffset = Buffer.byteLength(sessionJSONL, "utf8");
-          lastSnapshotInode = info.ino;
+        const uploaded = await uploadFullSessionSnapshotChunked(sessionFile, contextUsage);
+        if (uploaded && epoch === snapshotEpoch) {
+          lastSnapshotOffset = uploaded.bytes;
+          lastSnapshotInode = uploaded.ino;
         }
       })
       .catch((error) => {
@@ -831,27 +810,18 @@ async function run() {
       snapshotTimer = null;
     }
     await eventChain.current;
-    await drainTelemetry(2000);
-    if (eventChainError) throw eventChainError;
+    if (eventChainError && !pausedForApproval && !terminatedByTool) throw eventChainError;
     if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
     if (sessionFile) {
       enqueueSessionSnapshot(true);
       await eventChain.current;
-      // 如果增量同步未能推进到文件末尾（如从未成功落库），退回一次全量快照兜底。
+      // 如果增量同步未能推进到文件末尾（如从未成功落库），退回分片全量快照兜底。
       if (lastSnapshotOffset === 0) {
-        let sessionJSONL = "";
-        try {
-          sessionJSONL = await readFile(sessionFile, "utf8");
-        } catch (error) {
-          if (error?.code !== "ENOENT") throw error;
-        }
-        if (sessionJSONL) {
-          await postEvent({
-            type: "session_snapshot",
-            sessionJSONL,
-            contextUsage: session.getContextUsage(),
-          });
+        const uploaded = await uploadFullSessionSnapshotChunked(sessionFile, session.getContextUsage());
+        if (uploaded) {
+          lastSnapshotOffset = uploaded.bytes;
+          lastSnapshotInode = uploaded.ino;
           snapshotError = null;
         }
       } else {
@@ -864,13 +834,10 @@ async function run() {
         if (info && info.size === lastSnapshotOffset && info.ino === lastSnapshotInode) {
           snapshotError = null;
         } else if (info) {
-          const sessionJSONL = await readFile(sessionFile, "utf8");
-          if (sessionJSONL) {
-            await postEvent({
-              type: "session_snapshot",
-              sessionJSONL,
-              contextUsage: session.getContextUsage(),
-            });
+          const uploaded = await uploadFullSessionSnapshotChunked(sessionFile, session.getContextUsage());
+          if (uploaded) {
+            lastSnapshotOffset = uploaded.bytes;
+            lastSnapshotInode = uploaded.ino;
             snapshotError = null;
           }
         }

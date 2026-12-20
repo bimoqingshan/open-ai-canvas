@@ -776,8 +776,12 @@ func (s *Service) ReserveProxyBillingWithBody(userID string, channelID string, m
 	if capability == "audio" && quantity <= 0 {
 		quantity = 1
 	}
-	tokenEstimate := estimateProxyBillingTokens(capability, modelKey, requestBody, quantity, intents)
-	order, err := s.newBillingOrderWithPriceTier(userID, "", "proxy:"+idempotencyKey, channelID, modelKey, capability, sanitizeProxyBillingScene(scene), quantity, tokenEstimate, "", intents...)
+	var tokenEstimateFn func() tokenBillingEstimate
+	estimateFn := func() tokenBillingEstimate {
+		return estimateProxyBillingTokens(capability, modelKey, requestBody, quantity, intents)
+	}
+	tokenEstimateFn = estimateFn
+	order, err := s.newBillingOrderWithPriceTierAtLazy(time.Now(), userID, "", "proxy:"+idempotencyKey, channelID, modelKey, capability, sanitizeProxyBillingScene(scene), quantity, tokenEstimateFn, "", intents...)
 	if err != nil {
 		return nil, err
 	}
@@ -805,6 +809,10 @@ func (s *Service) newBillingOrderWithPriceTier(userID string, taskID string, ide
 // newBillingOrderWithPriceTierAt 用 pricedAt 判定分时 Token 规则的时段；新订单传当前时间，
 // 同一任务换供应线路时传原订单的创建时间，保证时段在任务创建时锁定。
 func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID string, taskID string, idempotencyKey string, channelID string, modelKey string, capability string, scene string, requestedQuantity int64, tokenEstimate tokenBillingEstimate, priceTierID string, intents ...ModelRequestIntent) (*model.BillingOrder, error) {
+	return s.newBillingOrderWithPriceTierAtLazy(pricedAt, userID, taskID, idempotencyKey, channelID, modelKey, capability, scene, requestedQuantity, func() tokenBillingEstimate { return tokenEstimate }, priceTierID, intents...)
+}
+
+func (s *Service) newBillingOrderWithPriceTierAtLazy(pricedAt time.Time, userID string, taskID string, idempotencyKey string, channelID string, modelKey string, capability string, scene string, requestedQuantity int64, tokenEstimateFn func() tokenBillingEstimate, priceTierID string, intents ...ModelRequestIntent) (*model.BillingOrder, error) {
 	item, err := s.repo.ChannelModelByKey(channelID, modelKey)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, BadAuthRequest("当前模型暂时不可用，请重新选择")
@@ -818,6 +826,10 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 	}
 	if tier == nil {
 		return nil, BadAuthRequest("当前模型尚未配置所选规格的用户积分价格")
+	}
+	var tokenEstimate tokenBillingEstimate
+	if tokenEstimateFn != nil && (tier.BillingMode == "token" || (capability == "video" && item.Capability == "video")) {
+		tokenEstimate = tokenEstimateFn()
 	}
 	quantity := int64(1)
 	amount := int64(0)
@@ -1205,7 +1217,7 @@ func estimateProxyBillingTokens(capability string, modelKey string, body []byte,
 }
 
 func estimatedTokens(value []byte) int64 {
-	count := int64((len([]rune(string(value))) + 3) / 4)
+	count := int64((utf8.RuneCount(value) + 3) / 4)
 	if count < 1 {
 		return 1
 	}

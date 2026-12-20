@@ -950,7 +950,9 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
         setResolved((previous) => (previous.identity === identity ? { ...previous, url: previous.url || localUrl, loading: true, failed: false } : { identity, url: localUrl, loading: true }));
         const load = async (refresh = false) => {
             try {
-                const access = sharedImagePath ? await getPublicCanvasThumbnailAccess(sharedImagePath, controller.signal) : await getResourceAccess(storageKey, "display", variant, "", refresh ? { forceRefresh: true } : undefined);
+                const access = sharedImagePath
+                    ? await getPublicCanvasThumbnailAccess(sharedImagePath, controller.signal)
+                    : await getResourceAccess(storageKey, "display", variant, "", { ...(refresh ? { forceRefresh: true } : {}), signal: controller.signal });
                 if (cancelled) return;
                 const delayMs = computeRetryDelayMs(access);
                 const thumbnailPending = access.fallbackReason === "thumbnail_processing" || access.fallbackReason === "thumbnail_queue_full";

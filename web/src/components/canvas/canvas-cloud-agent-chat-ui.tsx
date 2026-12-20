@@ -1363,12 +1363,15 @@ export function AgentQuestionBar({
         return () => observer.disconnect();
     }, [question.questionId, isForm, updateScrollEdges]);
 
+    const fieldsRef = useRef(fields);
+    fieldsRef.current = fields;
     useEffect(() => {
-        setValues(Object.fromEntries(fields.map((field) => [field.id, fieldDefaultValue(field)])));
+        const currentFields = fieldsRef.current;
+        setValues(Object.fromEntries(currentFields.map((field) => [field.id, fieldDefaultValue(field)])));
         setCustomFields({});
         setAdditionalNotes("");
         setValidation("");
-    }, [question.questionId, fields]);
+    }, [question.questionId]);
 
     const submitForm = (useDefaults = false) => {
         const answers = useDefaults ? Object.fromEntries(fields.map((field) => [field.id, fieldDefaultValue(field)])) : values;

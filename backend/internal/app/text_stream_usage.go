@@ -42,7 +42,7 @@ func EnsureChatCompletionStreamUsageRequest(data []byte) ([]byte, error) {
 
 func ensureChatCompletionStreamUsage(payload map[string]any) error {
 	options := map[string]any{}
-	if value, exists := payload["stream_options"]; exists {
+	if value, exists := payload["stream_options"]; exists && value != nil {
 		var ok bool
 		options, ok = value.(map[string]any)
 		if !ok {

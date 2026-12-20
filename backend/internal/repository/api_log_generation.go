@@ -5,11 +5,31 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"yingce/backend/internal/model"
 )
 
 const APICallLogResourceReferenceKind = "请求生成内容"
+
+func (r *Repository) SyncAPICallLogResources(log *model.ApiCallLog) error {
+	if log == nil || log.ID == "" || !hasTableCached(r.db, &model.APICallLogResource{}) {
+		return nil
+	}
+	resIDs := model.ExtractAPICallLogResourceIDs(log.GenerationContentJSON)
+	if len(resIDs) == 0 {
+		return nil
+	}
+	rows := make([]model.APICallLogResource, 0, len(resIDs))
+	for _, resID := range resIDs {
+		rows = append(rows, model.APICallLogResource{
+			APICallLogID: log.ID,
+			UserID:       log.UserID,
+			ResourceID:   resID,
+		})
+	}
+	return r.db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, 200).Error
+}
 
 // Snapshot references are owned by the log, so normal log retention/deletion
 // releases them without retaining credentials or a second resource index.
@@ -52,6 +72,26 @@ func (r *Repository) apiCallLogResourceReferences(userIDs []string, resourceIDs 
 	candidates := make(map[string]bool, len(resourceIDs))
 	for _, id := range resourceIDs {
 		candidates[id] = true
+	}
+	if hasTableCached(r.db, &model.APICallLogResource{}) {
+		const chunkSize = 500
+		for start := 0; start < len(resourceIDs); start += chunkSize {
+			end := min(start+chunkSize, len(resourceIDs))
+			var links []model.APICallLogResource
+			q := r.db.Model(&model.APICallLogResource{}).Where("resource_id IN ?", resourceIDs[start:end])
+			if len(userIDs) == 1 {
+				q = q.Where("user_id = ?", userIDs[0])
+			} else if len(userIDs) > 1 {
+				q = q.Where("user_id IN ?", userIDs)
+			}
+			if err := q.Find(&links).Error; err != nil {
+				return nil, err
+			}
+			for _, link := range links {
+				result = append(result, ResourceDirectReference{Kind: APICallLogResourceReferenceKind, ID: link.APICallLogID, Title: "视频请求原始媒体", ResourceID: link.ResourceID})
+			}
+		}
+		return result, nil
 	}
 	var logs []model.ApiCallLog
 	query := r.db.Select("id", "generation_content_json").Where("capability = ? AND request_kind = ? AND generation_content_json <> ''", "video", "create")

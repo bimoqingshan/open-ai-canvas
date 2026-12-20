@@ -240,6 +240,18 @@ func (r *Repository) ReclaimStaleArkPrivateAssetBinding(id string, staleBefore t
 	return result.RowsAffected == 1, nil
 }
 
+func (r *Repository) ClaimRetryableArkPrivateAssetBinding(id, fromStatus, toStatus string, requireEmptyArkID bool) (bool, error) {
+	query := r.db.Model(&model.ArkPrivateAssetBinding{}).Where("id = ? AND status = ?", id, fromStatus)
+	if requireEmptyArkID {
+		query = query.Where("ark_asset_id = ''")
+	}
+	result := query.Updates(map[string]any{"status": toStatus, "error": "", "updated_at": time.Now()})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *Repository) DeleteSystemSetting(key string) error {
 	if err := r.db.Delete(&model.SystemSetting{}, "key = ?", key).Error; err != nil {
 		return err

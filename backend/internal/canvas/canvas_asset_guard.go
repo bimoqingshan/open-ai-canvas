@@ -39,9 +39,15 @@ func (s *Service) validateCanvasMediaAssetsWithCache(userID string, raw json.Raw
 		}
 		canvasID = identity.ID
 	}
-	references, err := MediaAssetReferences(raw)
-	if err != nil {
-		return kernel.BadAuthRequest("画布媒体数据格式错误")
+	var references []MediaAssetReference
+	var err error
+	if cache != nil && cache.currentMediaAssetRefs != nil {
+		references = cache.currentMediaAssetRefs
+	} else {
+		references, err = MediaAssetReferences(raw)
+		if err != nil {
+			return kernel.BadAuthRequest("画布媒体数据格式错误")
+		}
 	}
 	var allResourceReferences []assets.DocumentResourceReference
 	if cache != nil && cache.currentResourceRefs != nil {

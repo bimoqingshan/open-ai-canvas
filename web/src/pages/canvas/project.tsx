@@ -3464,6 +3464,197 @@ function CanvasViewportPage() {
         />
     );
 
+    const toolbarHandlersRef = useRef({
+        addImage: () => createNode(CanvasNodeType.Image),
+        addVideo: () => createNode(CanvasNodeType.Video),
+        addAudio: () => createNode(CanvasNodeType.Audio),
+        addText: () => createNode(CanvasNodeType.Text),
+        chooseStyle: () => setStylePickerOpen(true),
+        addScript: () => createNode(CanvasNodeType.Script),
+        addFrame: () => createNode(CanvasNodeType.Frame),
+        addDrawing: () => createNode(CanvasNodeType.Drawing),
+        addExtensionNode: (type: Parameters<typeof createNode>[0]) => createNode(type),
+        addWorkflow: () => createNode(CanvasNodeType.Config),
+        openPrevis: () => createPrevisShot("empty"),
+        upload: () => handleUploadRequest(),
+        deleteSelected: () => deleteNodes(new Set(selectedNodeIds)),
+        clear: () => setClearConfirmOpen(true),
+        openWorkspace: () => setWorkspaceOpen((value) => !value),
+        openMyAssets: () => {
+            openAssetsAtPosition();
+        },
+        openProjectCharacters: () => openCharacterLibrary(),
+        openPoseLibrary: () => openPoseLibrary(),
+        rotateImage: (node: CanvasNodeData, direction: Parameters<typeof rotateImageNode>[1]) => void rotateImageNode(node.id, direction),
+        createEditCopy: (node: CanvasNodeData) => duplicateNode(node.id, "linked-copy"),
+        info: (node: CanvasNodeData) => (node.metadata?.workflowKind === "character" && (node.metadata.characterAssetId || node.metadata.officialAssetId) ? openTextNodeEditor(node) : setInfoNodeId(node.id)),
+        decreaseFont: (node: CanvasNodeData) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2)),
+        increaseFont: (node: CanvasNodeData) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2)),
+        toggleDialog: (node: CanvasNodeData) => setDialogNodeId((current) => (current === node.id ? null : node.id)),
+        uploadNode: (node: CanvasNodeData) => handleUploadRequest(node.id),
+        downloadSubtitles: (node: CanvasNodeData) => {
+            const entries = node.metadata?.subtitleEntries;
+            if (entries?.length) {
+                const blob = new Blob([serializeSrtEntries(entries)], { type: "application/x-subrip;charset=utf-8" });
+                const fileName = `${node.title || "字幕"}.srt`;
+                void import("file-saver").then(({ saveAs }) => saveAs(blob, fileName));
+            }
+        },
+        saveAsset: (node: CanvasNodeData) => void saveNodeAsset(node),
+        annotate: (node: CanvasNodeData) => setAnnotationNodeId(node.id),
+        regionEdit: (node: CanvasNodeData) => setRegionEditNodeId(node.id),
+        emotion: (node: CanvasNodeData) => {
+            setDialogNodeId(null);
+            setEmotionNodeId((current) => (current === node.id ? null : node.id));
+        },
+        crop: (node: CanvasNodeData) => setCropNodeId(node.id),
+        split: (node: CanvasNodeData, params: Parameters<typeof splitImageNode>[1]) => void splitImageNode(node, params),
+        upscale: (node: CanvasNodeData) => setUpscaleNodeId(node.id),
+        superResolve: (node: CanvasNodeData) => setSuperResolveNodeId(node.id),
+        angle: (node: CanvasNodeData) => {
+            setDialogNodeId(null);
+            setAngleNodeId((current) => (current === node.id ? null : node.id));
+        },
+        lighting: (node: CanvasNodeData) => {
+            setDialogNodeId(null);
+            setLightingNodeId((current) => (current === node.id ? null : node.id));
+        },
+        viewImage: (node: CanvasNodeData) => setPreviewNodeId(node.id),
+        extractAudioFromVideo: (node: CanvasNodeData) => void extractAudioFromVideo(node),
+        upgradeVideoDraft: (node: CanvasNodeData) => {
+            setDialogNodeId(node.id);
+            setVideoDraftFinalNodeId(node.id);
+        },
+        enhanceVideo: (node: CanvasNodeData) => openVideoProcessing(node, "enhance"),
+        depthVideo: (node: CanvasNodeData) => openVideoProcessing(node, "depth"),
+        versions: (node: CanvasNodeData) => setMediaVersionNodeId(node.id),
+        nineGrid: (node: CanvasNodeData, id: Parameters<typeof generateNineGridNode>[1], label: Parameters<typeof generateNineGridNode>[2], icon: Parameters<typeof generateNineGridNode>[3]) => void generateNineGridNode(node, id, label, icon),
+        toggleFreeResize: (node: CanvasNodeData) => toggleNodeFreeResize(node.id),
+        toggleLocked: (node: CanvasNodeData) => toggleNodeLocked(node.id),
+        deleteNode: (node: CanvasNodeData) => deleteNodes(new Set([node.id])),
+    });
+    toolbarHandlersRef.current = {
+        addImage: () => createNode(CanvasNodeType.Image),
+        addVideo: () => createNode(CanvasNodeType.Video),
+        addAudio: () => createNode(CanvasNodeType.Audio),
+        addText: () => createNode(CanvasNodeType.Text),
+        chooseStyle: () => setStylePickerOpen(true),
+        addScript: () => createNode(CanvasNodeType.Script),
+        addFrame: () => createNode(CanvasNodeType.Frame),
+        addDrawing: () => createNode(CanvasNodeType.Drawing),
+        addExtensionNode: (type: Parameters<typeof createNode>[0]) => createNode(type),
+        addWorkflow: () => createNode(CanvasNodeType.Config),
+        openPrevis: () => createPrevisShot("empty"),
+        upload: () => handleUploadRequest(),
+        deleteSelected: () => deleteNodes(new Set(selectedNodeIds)),
+        clear: () => setClearConfirmOpen(true),
+        openWorkspace: () => setWorkspaceOpen((value) => !value),
+        openMyAssets: () => {
+            openAssetsAtPosition();
+        },
+        openProjectCharacters: () => openCharacterLibrary(),
+        openPoseLibrary: () => openPoseLibrary(),
+        rotateImage: (node: CanvasNodeData, direction: Parameters<typeof rotateImageNode>[1]) => void rotateImageNode(node.id, direction),
+        createEditCopy: (node: CanvasNodeData) => duplicateNode(node.id, "linked-copy"),
+        info: (node: CanvasNodeData) => (node.metadata?.workflowKind === "character" && (node.metadata.characterAssetId || node.metadata.officialAssetId) ? openTextNodeEditor(node) : setInfoNodeId(node.id)),
+        decreaseFont: (node: CanvasNodeData) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2)),
+        increaseFont: (node: CanvasNodeData) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2)),
+        toggleDialog: (node: CanvasNodeData) => setDialogNodeId((current) => (current === node.id ? null : node.id)),
+        uploadNode: (node: CanvasNodeData) => handleUploadRequest(node.id),
+        downloadSubtitles: (node: CanvasNodeData) => {
+            const entries = node.metadata?.subtitleEntries;
+            if (entries?.length) {
+                const blob = new Blob([serializeSrtEntries(entries)], { type: "application/x-subrip;charset=utf-8" });
+                const fileName = `${node.title || "字幕"}.srt`;
+                void import("file-saver").then(({ saveAs }) => saveAs(blob, fileName));
+            }
+        },
+        saveAsset: (node: CanvasNodeData) => void saveNodeAsset(node),
+        annotate: (node: CanvasNodeData) => setAnnotationNodeId(node.id),
+        regionEdit: (node: CanvasNodeData) => setRegionEditNodeId(node.id),
+        emotion: (node: CanvasNodeData) => {
+            setDialogNodeId(null);
+            setEmotionNodeId((current) => (current === node.id ? null : node.id));
+        },
+        crop: (node: CanvasNodeData) => setCropNodeId(node.id),
+        split: (node: CanvasNodeData, params: Parameters<typeof splitImageNode>[1]) => void splitImageNode(node, params),
+        upscale: (node: CanvasNodeData) => setUpscaleNodeId(node.id),
+        superResolve: (node: CanvasNodeData) => setSuperResolveNodeId(node.id),
+        angle: (node: CanvasNodeData) => {
+            setDialogNodeId(null);
+            setAngleNodeId((current) => (current === node.id ? null : node.id));
+        },
+        lighting: (node: CanvasNodeData) => {
+            setDialogNodeId(null);
+            setLightingNodeId((current) => (current === node.id ? null : node.id));
+        },
+        viewImage: (node: CanvasNodeData) => setPreviewNodeId(node.id),
+        extractAudioFromVideo: (node: CanvasNodeData) => void extractAudioFromVideo(node),
+        upgradeVideoDraft: (node: CanvasNodeData) => {
+            setDialogNodeId(node.id);
+            setVideoDraftFinalNodeId(node.id);
+        },
+        enhanceVideo: (node: CanvasNodeData) => openVideoProcessing(node, "enhance"),
+        depthVideo: (node: CanvasNodeData) => openVideoProcessing(node, "depth"),
+        versions: (node: CanvasNodeData) => setMediaVersionNodeId(node.id),
+        nineGrid: (node: CanvasNodeData, id: Parameters<typeof generateNineGridNode>[1], label: Parameters<typeof generateNineGridNode>[2], icon: Parameters<typeof generateNineGridNode>[3]) => void generateNineGridNode(node, id, label, icon),
+        toggleFreeResize: (node: CanvasNodeData) => toggleNodeFreeResize(node.id),
+        toggleLocked: (node: CanvasNodeData) => toggleNodeLocked(node.id),
+        deleteNode: (node: CanvasNodeData) => deleteNodes(new Set([node.id])),
+    };
+    const stableToolbarHandlers = useMemo(
+        () => ({
+            addImage: () => toolbarHandlersRef.current.addImage(),
+            addVideo: () => toolbarHandlersRef.current.addVideo(),
+            addAudio: () => toolbarHandlersRef.current.addAudio(),
+            addText: () => toolbarHandlersRef.current.addText(),
+            chooseStyle: () => toolbarHandlersRef.current.chooseStyle(),
+            addScript: () => toolbarHandlersRef.current.addScript(),
+            addFrame: () => toolbarHandlersRef.current.addFrame(),
+            addDrawing: () => toolbarHandlersRef.current.addDrawing(),
+            addExtensionNode: (type: Parameters<typeof createNode>[0]) => toolbarHandlersRef.current.addExtensionNode(type),
+            addWorkflow: () => toolbarHandlersRef.current.addWorkflow(),
+            openPrevis: () => toolbarHandlersRef.current.openPrevis(),
+            upload: () => toolbarHandlersRef.current.upload(),
+            deleteSelected: () => toolbarHandlersRef.current.deleteSelected(),
+            clear: () => toolbarHandlersRef.current.clear(),
+            openWorkspace: () => toolbarHandlersRef.current.openWorkspace(),
+            openMyAssets: () => toolbarHandlersRef.current.openMyAssets(),
+            openProjectCharacters: () => toolbarHandlersRef.current.openProjectCharacters(),
+            openPoseLibrary: () => toolbarHandlersRef.current.openPoseLibrary(),
+            rotateImage: (node: CanvasNodeData, direction: Parameters<typeof rotateImageNode>[1]) => toolbarHandlersRef.current.rotateImage(node, direction),
+            createEditCopy: (node: CanvasNodeData) => toolbarHandlersRef.current.createEditCopy(node),
+            info: (node: CanvasNodeData) => toolbarHandlersRef.current.info(node),
+            decreaseFont: (node: CanvasNodeData) => toolbarHandlersRef.current.decreaseFont(node),
+            increaseFont: (node: CanvasNodeData) => toolbarHandlersRef.current.increaseFont(node),
+            toggleDialog: (node: CanvasNodeData) => toolbarHandlersRef.current.toggleDialog(node),
+            uploadNode: (node: CanvasNodeData) => toolbarHandlersRef.current.uploadNode(node),
+            downloadSubtitles: (node: CanvasNodeData) => toolbarHandlersRef.current.downloadSubtitles(node),
+            saveAsset: (node: CanvasNodeData) => toolbarHandlersRef.current.saveAsset(node),
+            annotate: (node: CanvasNodeData) => toolbarHandlersRef.current.annotate(node),
+            regionEdit: (node: CanvasNodeData) => toolbarHandlersRef.current.regionEdit(node),
+            emotion: (node: CanvasNodeData) => toolbarHandlersRef.current.emotion(node),
+            crop: (node: CanvasNodeData) => toolbarHandlersRef.current.crop(node),
+            split: (node: CanvasNodeData, params: Parameters<typeof splitImageNode>[1]) => toolbarHandlersRef.current.split(node, params),
+            upscale: (node: CanvasNodeData) => toolbarHandlersRef.current.upscale(node),
+            superResolve: (node: CanvasNodeData) => toolbarHandlersRef.current.superResolve(node),
+            angle: (node: CanvasNodeData) => toolbarHandlersRef.current.angle(node),
+            lighting: (node: CanvasNodeData) => toolbarHandlersRef.current.lighting(node),
+            viewImage: (node: CanvasNodeData) => toolbarHandlersRef.current.viewImage(node),
+            extractAudioFromVideo: (node: CanvasNodeData) => toolbarHandlersRef.current.extractAudioFromVideo(node),
+            upgradeVideoDraft: (node: CanvasNodeData) => toolbarHandlersRef.current.upgradeVideoDraft(node),
+            enhanceVideo: (node: CanvasNodeData) => toolbarHandlersRef.current.enhanceVideo(node),
+            depthVideo: (node: CanvasNodeData) => toolbarHandlersRef.current.depthVideo(node),
+            versions: (node: CanvasNodeData) => toolbarHandlersRef.current.versions(node),
+            nineGrid: (node: CanvasNodeData, id: Parameters<typeof generateNineGridNode>[1], label: Parameters<typeof generateNineGridNode>[2], icon: Parameters<typeof generateNineGridNode>[3]) =>
+                toolbarHandlersRef.current.nineGrid(node, id, label, icon),
+            toggleFreeResize: (node: CanvasNodeData) => toolbarHandlersRef.current.toggleFreeResize(node),
+            toggleLocked: (node: CanvasNodeData) => toolbarHandlersRef.current.toggleLocked(node),
+            deleteNode: (node: CanvasNodeData) => toolbarHandlersRef.current.deleteNode(node),
+        }),
+        [],
+    );
+
     return (
         <CanvasNodeResizeMotionProvider key={projectId} nodes={candidateNodes}>
             <a
@@ -3652,34 +3843,32 @@ function CanvasViewportPage() {
                                             appearance={canvasAppearance}
                                             backgroundMode={backgroundMode}
                                             showImageInfo={showImageInfo}
-                                            onAddImage={() => createNode(CanvasNodeType.Image)}
-                                            onAddVideo={() => createNode(CanvasNodeType.Video)}
-                                            onAddAudio={() => createNode(CanvasNodeType.Audio)}
-                                            onAddText={() => createNode(CanvasNodeType.Text)}
-                                            onChooseStyle={() => setStylePickerOpen(true)}
-                                            onAddScript={() => createNode(CanvasNodeType.Script)}
-                                            onAddFrame={() => createNode(CanvasNodeType.Frame)}
+                                            onAddImage={stableToolbarHandlers.addImage}
+                                            onAddVideo={stableToolbarHandlers.addVideo}
+                                            onAddAudio={stableToolbarHandlers.addAudio}
+                                            onAddText={stableToolbarHandlers.addText}
+                                            onChooseStyle={stableToolbarHandlers.chooseStyle}
+                                            onAddScript={stableToolbarHandlers.addScript}
+                                            onAddFrame={stableToolbarHandlers.addFrame}
                                             onAddFolder={createFolder}
-                                            onAddDrawing={() => createNode(CanvasNodeType.Drawing)}
-                                            onAddExtensionNode={(type) => createNode(type)}
-                                            onAddWorkflow={() => createNode(CanvasNodeType.Config)}
-                                            onOpenPrevis={() => createPrevisShot("empty")}
+                                            onAddDrawing={stableToolbarHandlers.addDrawing}
+                                            onAddExtensionNode={stableToolbarHandlers.addExtensionNode}
+                                            onAddWorkflow={stableToolbarHandlers.addWorkflow}
+                                            onOpenPrevis={stableToolbarHandlers.openPrevis}
                                             onUndo={undoCanvas}
                                             onRedo={redoCanvas}
-                                            onUpload={() => handleUploadRequest()}
-                                            onDelete={() => deleteNodes(new Set(selectedNodeIds))}
-                                            onClear={() => setClearConfirmOpen(true)}
+                                            onUpload={stableToolbarHandlers.upload}
+                                            onDelete={stableToolbarHandlers.deleteSelected}
+                                            onClear={stableToolbarHandlers.clear}
                                             onDeselect={deselectCanvas}
                                             onAppearanceChange={applyCanvasAppearance}
                                             onSaveAppearanceDefault={saveCanvasAppearanceDefault}
                                             onBackgroundModeChange={setBackgroundMode}
                                             onShowImageInfoChange={setShowImageInfo}
-                                            onOpenWorkspace={() => setWorkspaceOpen((value) => !value)}
-                                            onOpenMyAssets={() => {
-                                                openAssetsAtPosition();
-                                            }}
-                                            onOpenProjectCharacters={workspaceTeamId ? undefined : () => openCharacterLibrary()}
-                                            onOpenPoseLibrary={() => openPoseLibrary()}
+                                            onOpenWorkspace={stableToolbarHandlers.openWorkspace}
+                                            onOpenMyAssets={stableToolbarHandlers.openMyAssets}
+                                            onOpenProjectCharacters={workspaceTeamId ? undefined : stableToolbarHandlers.openProjectCharacters}
+                                            onOpenPoseLibrary={stableToolbarHandlers.openPoseLibrary}
                                             dockPlacement={focusMode ? "bottom" : "left"}
                                             compact={dramaCanvas}
                                         />
@@ -3842,78 +4031,59 @@ function CanvasViewportPage() {
                             {audioStem.task ? <CanvasAudioStemTask task={audioStem.task} onCancel={audioStem.cancel} onRetry={audioStem.retry} onDismiss={audioStem.dismissTask} onView={focusCanvasNode} /> : null}
                             <CanvasNodeToolbar
                                 onSeparateAudio={audioStem.open}
-                                onRotateImage={(node, direction) => void rotateImageNode(node.id, direction)}
-                                onCreateEditCopy={(node) => duplicateNode(node.id, "linked-copy")}
+                                onRotateImage={stableToolbarHandlers.rotateImage}
+                                onCreateEditCopy={stableToolbarHandlers.createEditCopy}
                                 rotatingImage={rotatingNodeId !== null}
                                 node={isCanvasNodeMoving || deferDragOverlays || nodeImageSettingsOpen || emotionNodeId || angleNodeId ? null : toolbarNode}
                                 workspaceMode={workspaceMode}
                                 viewport={viewport}
                                 containerRef={containerRef}
-                                onInfo={(node) => (node.metadata?.workflowKind === "character" && (node.metadata.characterAssetId || node.metadata.officialAssetId) ? openTextNodeEditor(node) : setInfoNodeId(node.id))}
+                                onInfo={stableToolbarHandlers.info}
                                 onEditText={openTextNodeEditor}
-                                onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
-                                onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
-                                onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
+                                onDecreaseFont={stableToolbarHandlers.decreaseFont}
+                                onIncreaseFont={stableToolbarHandlers.increaseFont}
+                                onToggleDialog={stableToolbarHandlers.toggleDialog}
                                 onGenerateImage={generateImageFromTextNode}
-                                onUpload={(node) => handleUploadRequest(node.id)}
+                                onUpload={stableToolbarHandlers.uploadNode}
                                 onDownload={downloadNodeImage}
-                                onDownloadSubtitles={(node) => {
-                                    const entries = node.metadata?.subtitleEntries;
-                                    if (entries?.length) {
-                                        const blob = new Blob([serializeSrtEntries(entries)], { type: "application/x-subrip;charset=utf-8" });
-                                        const fileName = `${node.title || "字幕"}.srt`;
-                                        void import("file-saver").then(({ saveAs }) => saveAs(blob, fileName));
-                                    }
-                                }}
-                                onSaveAsset={(node) => void saveNodeAsset(node)}
-                                onAnnotate={(node) => setAnnotationNodeId(node.id)}
+                                onDownloadSubtitles={stableToolbarHandlers.downloadSubtitles}
+                                onSaveAsset={stableToolbarHandlers.saveAsset}
+                                onAnnotate={stableToolbarHandlers.annotate}
                                 onAnnotationEdit={openAnnotationEditNode}
-                                onRegionEdit={(node) => setRegionEditNodeId(node.id)}
+                                onRegionEdit={stableToolbarHandlers.regionEdit}
                                 onRemoveBackground={openBackgroundRemoval}
                                 onLayerDecomposition={openLayerDecomposition}
                                 onTextEdit={openTextEditNode}
-                                onEmotion={(node) => {
-                                    setDialogNodeId(null);
-                                    setEmotionNodeId((current) => (current === node.id ? null : node.id));
-                                }}
+                                onEmotion={stableToolbarHandlers.emotion}
                                 onPortraitTexture={openPortraitTextureEditor}
-                                onCrop={(node) => setCropNodeId(node.id)}
-                                onSplit={(node, params) => void splitImageNode(node, params)}
-                                onUpscale={(node) => setUpscaleNodeId(node.id)}
-                                onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
-                                onAngle={(node) => {
-                                    setDialogNodeId(null);
-                                    setAngleNodeId((current) => (current === node.id ? null : node.id));
-                                }}
-                                onLighting={(node) => {
-                                    setDialogNodeId(null);
-                                    setLightingNodeId((current) => (current === node.id ? null : node.id));
-                                }}
+                                onCrop={stableToolbarHandlers.crop}
+                                onSplit={stableToolbarHandlers.split}
+                                onUpscale={stableToolbarHandlers.upscale}
+                                onSuperResolve={stableToolbarHandlers.superResolve}
+                                onAngle={stableToolbarHandlers.angle}
+                                onLighting={stableToolbarHandlers.lighting}
                                 onPanorama={openPanoramaConfig}
                                 onPrevis={sendImageToPrevisAgent}
-                                onViewImage={(node) => setPreviewNodeId(node.id)}
+                                onViewImage={stableToolbarHandlers.viewImage}
                                 onExtractVideoFrames={openVideoFrameExtractor}
-                                onExtractAudioFromVideo={(node) => void extractAudioFromVideo(node)}
-                                onUpgradeVideoDraft={(node) => {
-                                    setDialogNodeId(node.id);
-                                    setVideoDraftFinalNodeId(node.id);
-                                }}
+                                onExtractAudioFromVideo={stableToolbarHandlers.extractAudioFromVideo}
+                                onUpgradeVideoDraft={stableToolbarHandlers.upgradeVideoDraft}
                                 onRemakeVideo={remakeVideo}
                                 onTrimVideoSegments={openVideoSegmentExtractor}
-                                onEnhanceVideo={videoProcessingModels.enhance.length ? (node) => openVideoProcessing(node, "enhance") : undefined}
-                                onDepthVideo={videoProcessingModels.depth.length ? (node) => openVideoProcessing(node, "depth") : undefined}
-                                onVersions={(node) => setMediaVersionNodeId(node.id)}
+                                onEnhanceVideo={videoProcessingModels.enhance.length ? stableToolbarHandlers.enhanceVideo : undefined}
+                                onDepthVideo={videoProcessingModels.depth.length ? stableToolbarHandlers.depthVideo : undefined}
+                                onVersions={stableToolbarHandlers.versions}
                                 onAdoptToDrama={drama.active ? drama.openAdopt : undefined}
                                 onRefreshFromDrama={toolbarNode && drama.staleNodeIds.has(toolbarNode.id) ? drama.refreshNode : undefined}
                                 extractingVideoFrames={toolbarNode?.id === extractingVideoFramesNodeId}
                                 extractingAudio={segmentRunningMode === "audio"}
                                 trimmingVideo={segmentRunningMode === "video"}
-                                onNineGrid={(node, id, label, icon) => void generateNineGridNode(node, id, label, icon)}
+                                onNineGrid={stableToolbarHandlers.nineGrid}
                                 onReversePrompt={createImageReversePromptNodes}
                                 onRetry={retryCanvasNode}
-                                onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
-                                onToggleLocked={(node) => toggleNodeLocked(node.id)}
-                                onDelete={(node) => deleteNodes(new Set([node.id]))}
+                                onToggleFreeResize={stableToolbarHandlers.toggleFreeResize}
+                                onToggleLocked={stableToolbarHandlers.toggleLocked}
+                                onDelete={stableToolbarHandlers.deleteNode}
                             />
 
                             {isMiniMapOpen && !focusMode ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} canvasContainerRef={containerRef} onViewportPreviewChange={previewViewport} onViewportChange={handleViewportChange} /> : null}

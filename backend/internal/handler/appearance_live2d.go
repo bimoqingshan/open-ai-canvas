@@ -71,6 +71,18 @@ func registerLive2DRoutes(r *gin.RouterGroup, svc *service.Service) {
 					}
 				}
 			}
+			if scope == "public" {
+				if !enforceRateLimit(c, "public-appearance-live2d:"+c.ClientIP(), 120, time.Minute) {
+					return
+				}
+			}
+			select {
+			case appearanceStreamSlots <- struct{}{}:
+				defer func() { <-appearanceStreamSlots }()
+			default:
+				c.Status(http.StatusTooManyRequests)
+				return
+			}
 			var stream *service.AppearanceAssetStream
 			var err error
 			name := strings.TrimPrefix(c.Param("file"), "/")
@@ -92,7 +104,7 @@ func registerLive2DRoutes(r *gin.RouterGroup, svc *service.Service) {
 				c.Header("Content-Length", strconv.FormatInt(stream.Size, 10))
 			}
 			c.Status(http.StatusOK)
-			_, _ = io.Copy(c.Writer, stream.Body)
+			_, _ = io.Copy(deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}, stream.Body)
 		}
 	}
 	r.GET("/public/appearance/live2d/:id/*file", serve("public"))

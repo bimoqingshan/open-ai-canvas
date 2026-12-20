@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"yingce/backend/internal/emailidentity"
 	"yingce/backend/internal/model"
 )
 
@@ -127,7 +128,7 @@ func (r *Repository) ChangeProfileEmail(expected *model.User, session *model.Aut
 		if result.RowsAffected != 1 {
 			return ErrVerificationInvalid
 		}
-		result = tx.Model(&model.User{}).Where("id = ? AND password_hash = ? AND status = ?", expected.ID, expected.PasswordHash, model.UserStatusActive).Updates(map[string]any{"email": v.Email, "email_verified_at": now, "updated_at": now})
+		result = tx.Model(&model.User{}).Where("id = ? AND password_hash = ? AND status = ?", expected.ID, expected.PasswordHash, model.UserStatusActive).Updates(map[string]any{"email": v.Email, "canonical_email": emailidentity.Canonical(v.Email), "email_verified_at": now, "updated_at": now})
 		if result.Error != nil {
 			return result.Error
 		}

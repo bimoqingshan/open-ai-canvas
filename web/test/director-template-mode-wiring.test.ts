@@ -40,7 +40,8 @@ describe("新建场景的模板参数显式传入", () => {
 
     test("画布新建入口直接建空白场景，不弹模板选择、不塞默认演员", () => {
         expect(project).toContain('onOpenPrevis: () => createPrevisShot("empty")');
-        expect(project).toContain('onOpenPrevis={() => createPrevisShot("empty")}');
+        expect(project).toContain("onOpenPrevis={stableToolbarHandlers.openPrevis}");
+        expect(project).toContain('openPrevis: () => createPrevisShot("empty")');
         expect(project).toContain('onOpenPrevis={(position) => createPrevisShot("empty", position)}');
         expect(project).not.toContain("setPrevisTemplateRequest");
         expect(project).not.toContain("CanvasPrevisTemplateModal");
@@ -170,7 +171,7 @@ describe("模式接线", () => {
     });
 
     test("store 的 setMode 走 resolvePrevisModeTransition，清理不靠组件自觉", () => {
-        expect(store).toContain("setMode: (mode) => set((state) => resolvePrevisModeTransition({ mode, playing: state.playing, autoKey: state.autoKey, renderMode: state.renderMode })),");
+        expect(store).toContain("const transition = resolvePrevisModeTransition({ mode, playing: state.playing, autoKey: state.autoKey, renderMode: state.renderMode });");
     });
 
     test("mode 不写进 PrevisScene：类型文件里没有 mode 字段", () => {

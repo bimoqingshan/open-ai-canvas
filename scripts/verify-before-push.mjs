@@ -199,7 +199,16 @@ function killTree(child) {
         process.kill(-child.pid, "SIGTERM");
     } catch {
         // 进程组已经退出。
+        return;
     }
+    const forceTimer = setTimeout(() => {
+        try {
+            process.kill(-child.pid, "SIGKILL");
+        } catch {
+            // 进程组已经退出。
+        }
+    }, 3000);
+    forceTimer.unref?.();
 }
 
 function seconds(ms) {
@@ -208,12 +217,18 @@ function seconds(ms) {
 
 function runTask(task) {
     return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+        };
         const logPath = path.join(LOG_DIR, `${task.name.replace(/[:/]/g, "-")}.log`);
         let args = task.args || [];
         try {
             if (task.build) args = task.build().args;
         } catch (error) {
-            resolve({ ok: false, ms: 0, logPath, reason: error.message });
+            finish({ ok: false, ms: 0, logPath, reason: error.message });
             return;
         }
         const log = createWriteStream(logPath);
@@ -232,14 +247,22 @@ function runTask(task) {
             collect(`\n[verify] 超过 ${TASK_TIMEOUT_MS / 60000} 分钟，已终止\n`);
             killTree(child);
         }, TASK_TIMEOUT_MS);
-        child.on("error", (error) => collect(`\n[verify] 无法启动 ${task.cmd}：${error.message}\n`));
+        child.on("error", (error) => {
+            clearTimeout(timer);
+            running.delete(task.name);
+            const msg = `无法启动 ${task.cmd}：${error.message}`;
+            collect(`\n[verify] ${msg}\n`);
+            log.end();
+            outputs.set(task.name, output);
+            finish({ ok: false, ms: Date.now() - startedAt, logPath, reason: msg, output });
+        });
         child.on("close", (code) => {
             clearTimeout(timer);
             running.delete(task.name);
             log.end();
             outputs.set(task.name, output);
             const reason = code !== 0 ? `退出码 ${code}` : task.check ? task.check(output) : "";
-            resolve({ ok: !reason, ms: Date.now() - startedAt, logPath, reason, output });
+            finish({ ok: !reason, ms: Date.now() - startedAt, logPath, reason, output });
         });
     });
 }

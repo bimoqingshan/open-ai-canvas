@@ -1004,10 +1004,13 @@ func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, in
 	} else {
 		args = append(args, "-sseof", "-1", "-i", input)
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, append(args, "-an", "-update", "1", "-y", output)...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-hide_banner", "-loglevel", "error"}, append(args, "-an", "-update", "1", "-y", output)...)...)
 	hideCommandWindow(cmd)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		detail := strings.TrimSpace(string(out))
+	tail := newTailBuffer(64 << 10)
+	cmd.Stdout = tail
+	cmd.Stderr = tail
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(tail.String())
 		if detail == "" {
 			detail = err.Error()
 		}

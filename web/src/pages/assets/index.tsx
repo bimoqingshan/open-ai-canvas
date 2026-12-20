@@ -1157,18 +1157,19 @@ export default function AssetsPage() {
                                     ) : (
                                         <CollectionGrid className="library-grid assets-library-grid" style={{ "--collection-grid-min-width": `${assetGridCardMinWidth[gridDensity]}px` } as React.CSSProperties}>
                                             {visibleAssets.map((asset) => (
-                                                <MemoAssetCardItem
-                                                    key={asset.id}
-                                                    asset={asset}
-                                                    selected={selectedIdSet.has(asset.id)}
-                                                    selectionMode={selectionMode}
-                                                    isTrash={viewMode === "trash"}
-                                                    retentionDays={retentionDays}
-                                                    folderOptions={folderSelectOptions}
-                                                    canRecommend={!workspaceTeamId}
-                                                    arkProgress={arkEnabled ? arkProgress.get(asset.id) : undefined}
-                                                    actionsRef={assetCardActionsRef}
-                                                />
+                                                <div key={asset.id} style={{ contentVisibility: "auto", containIntrinsicSize: "240px 280px" }}>
+                                                    <MemoAssetCardItem
+                                                        asset={asset}
+                                                        selected={selectedIdSet.has(asset.id)}
+                                                        selectionMode={selectionMode}
+                                                        isTrash={viewMode === "trash"}
+                                                        retentionDays={retentionDays}
+                                                        folderOptions={folderSelectOptions}
+                                                        canRecommend={!workspaceTeamId}
+                                                        arkProgress={arkEnabled ? arkProgress.get(asset.id) : undefined}
+                                                        actionsRef={assetCardActionsRef}
+                                                    />
+                                                </div>
                                             ))}
                                         </CollectionGrid>
                                     )}

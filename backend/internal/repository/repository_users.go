@@ -174,7 +174,22 @@ func (r *Repository) DeleteAuthSession(id string) error {
 }
 
 func (r *Repository) DeleteExpiredAuthSessions() error {
-	return r.db.Delete(&model.AuthSession{}, "expires_at <= ?", time.Now()).Error
+	now := time.Now().UTC()
+	for {
+		var ids []string
+		if err := r.db.Model(&model.AuthSession{}).Where("expires_at <= ?", now).Limit(500).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := r.db.Where("id IN ?", ids).Delete(&model.AuthSession{}).Error; err != nil {
+			return err
+		}
+		if len(ids) < 500 {
+			return nil
+		}
+	}
 }
 
 func (r *Repository) DeleteUserAuthSessions(userID string) error {

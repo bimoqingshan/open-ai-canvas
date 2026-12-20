@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { IconButton } from "@/components/ui/base/buttons";
 import { Tooltip } from "@/components/ui/base/tooltip";
 import { ChevronRight, Eye, FolderKanban, Play, RotateCcw } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { memo, useState, type MouseEvent } from "react";
 
 import { MediaPreview } from "@/components/media-preview";
 import { generationErrorMessage } from "@/lib/generation-error";
@@ -15,7 +15,7 @@ import { TaskVideoThumbnail } from "./task-video-thumbnail";
 import { progressFillStyle } from "@/lib/progress-fill";
 
 /** 列表行：缩略图 / 标题与状态 / 时间 / 积分 / 操作。点行内空白处也能打开详情，键盘走标题按钮。 */
-export function TaskListRow({
+export const TaskListRow = memo(function TaskListRow({
     task,
     canvasById,
     projectNameById,
@@ -110,7 +110,7 @@ export function TaskListRow({
             </div>
         </article>
     );
-}
+});
 
 function TaskPreviewThumbnail({ task, onOpen }: { task: GenerationTask; onOpen: () => void }) {
     const { t } = useTranslation();

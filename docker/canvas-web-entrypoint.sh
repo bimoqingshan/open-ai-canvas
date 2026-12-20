@@ -122,7 +122,7 @@ if test "$skip_publish" -eq 0; then
         use_manifest=0
         if test -s "$manifest_file" && test -s "$prev_manifest_file"; then
             use_manifest=1
-            (cd "$html_dir" && find . -type f ! -path './.canvas-stage.*' ! -path './index.html' ! -path './.canvas-release-id' ! -path './.canvas-release-manifest') > "$stage/.canvas-existing-files"
+            (cd "$html_dir" && find . -path './.canvas-inspirations' -prune -o -type f ! -path './.canvas-stage.*' ! -path './index.html' ! -path './.canvas-release-id' ! -path './.canvas-release-manifest' -print) > "$stage/.canvas-existing-files"
             awk '
                 NR==FNR { prev[$2]=$1; next }
                 FILENAME==ARGV[2] { exists[$0]=1; next }
@@ -133,24 +133,28 @@ if test "$skip_publish" -eq 0; then
         if test "$use_manifest" -eq 1; then
             # Fast incremental publish: copy only changed/missing files and batch-touch assets.
             if test -s "$stage/.canvas-changed-files"; then
-                (cd "$release_dir" && tar -cf - -T "$stage/.canvas-changed-files") | (cd "$stage/payload" && tar -xf -)
+                (cd "$release_dir" && tar -cf "$stage/payload.tar" -T "$stage/.canvas-changed-files")
+                (cd "$stage/payload" && tar -xf "$stage/payload.tar")
+                rm -f "$stage/payload.tar"
                 last_dst_dir=''
                 while IFS= read -r rel_dot; do
                     relative=${rel_dot#./}
                     staged="$stage/payload/$relative"
                     dst="$html_dir/$relative"
-                    if test -f "$staged"; then
-                        case "$relative" in
-                            */*)
-                                rel_dir=${relative%/*}
-                                if test "$rel_dir" != "$last_dst_dir"; then
-                                    mkdir -p "$html_dir/$rel_dir"
-                                    last_dst_dir=$rel_dir
-                                fi
-                                ;;
-                        esac
-                        mv -f "$staged" "$dst"
+                    if ! test -f "$staged"; then
+                        echo "missing staged web release file: $relative" >&2
+                        exit 1
                     fi
+                    case "$relative" in
+                        */*)
+                            rel_dir=${relative%/*}
+                            if test "$rel_dir" != "$last_dst_dir"; then
+                                mkdir -p "$html_dir/$rel_dir"
+                                last_dst_dir=$rel_dir
+                            fi
+                            ;;
+                    esac
+                    mv -f "$staged" "$dst"
                 done < "$stage/.canvas-changed-files"
             fi
             if test -s "$stage/.canvas-assets"; then
@@ -168,7 +172,9 @@ if test "$skip_publish" -eq 0; then
             fi
         elif test ! -s "$prev_manifest_file" && test ! -f "$html_dir/index.html"; then
             # Fresh volume publish: stream release payload in one pass instead of thousands of cp/mv forks.
-            (cd "$release_dir" && tar -cf - --exclude='./index.html' --exclude='./.canvas-release-id' --exclude='./.canvas-release-manifest' .) | (cd "$html_dir" && tar -xf -)
+            (cd "$release_dir" && tar -cf "$stage/payload.tar" --exclude='./index.html' --exclude='./.canvas-release-id' --exclude='./.canvas-release-manifest' .)
+            (cd "$html_dir" && tar -xf "$stage/payload.tar")
+            rm -f "$stage/payload.tar"
             if test -s "$stage/.canvas-assets"; then
                 (cd "$html_dir" && tr '\n' '\0' < "$stage/.canvas-assets" | xargs -0 -r touch)
             fi
@@ -184,24 +190,28 @@ if test "$skip_publish" -eq 0; then
                 fi
             done < "$stage/.canvas-release-files"
             if test -s "$stage/.canvas-fallback-copy"; then
-                (cd "$release_dir" && tar -cf - -T "$stage/.canvas-fallback-copy") | (cd "$stage/payload" && tar -xf -)
+                (cd "$release_dir" && tar -cf "$stage/payload.tar" -T "$stage/.canvas-fallback-copy")
+                (cd "$stage/payload" && tar -xf "$stage/payload.tar")
+                rm -f "$stage/payload.tar"
                 last_dst_dir=''
                 while IFS= read -r rel_dot; do
                     relative=${rel_dot#./}
                     staged="$stage/payload/$relative"
                     dst="$html_dir/$relative"
-                    if test -f "$staged"; then
-                        case "$relative" in
-                            */*)
-                                rel_dir=${relative%/*}
-                                if test "$rel_dir" != "$last_dst_dir"; then
-                                    mkdir -p "$html_dir/$rel_dir"
-                                    last_dst_dir=$rel_dir
-                                fi
-                                ;;
-                        esac
-                        mv -f "$staged" "$dst"
+                    if ! test -f "$staged"; then
+                        echo "missing staged web release file: $relative" >&2
+                        exit 1
                     fi
+                    case "$relative" in
+                        */*)
+                            rel_dir=${relative%/*}
+                            if test "$rel_dir" != "$last_dst_dir"; then
+                                mkdir -p "$html_dir/$rel_dir"
+                                last_dst_dir=$rel_dir
+                            fi
+                            ;;
+                    esac
+                    mv -f "$staged" "$dst"
                 done < "$stage/.canvas-fallback-copy"
             fi
             if test -s "$stage/.canvas-assets"; then

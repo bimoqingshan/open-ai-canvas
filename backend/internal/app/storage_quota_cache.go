@@ -35,6 +35,15 @@ type userStorageUsageCache struct {
 	structured map[string]cachedStructuredStorageEntry
 }
 
+func (c *userStorageUsageCache) clearAndCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := len(c.task) + len(c.structured)
+	c.task = nil
+	c.structured = nil
+	return count
+}
+
 func (c *userStorageUsageCache) getTask(userID string, now time.Time) (repository.UserStorageUsage, bool) {
 	usage, _, ok := c.getTaskWithMeta(userID, now)
 	return usage, ok
@@ -225,7 +234,7 @@ func (s *Service) cachedTaskStorageUsage(repo *repository.Repository, userID str
 	if err != nil {
 		return usage, err
 	}
-	if s != nil {
+	if s != nil && !hasRedis {
 		s.storageUsageCache.setTask(userID, usage, now)
 	}
 	return usage, nil
@@ -270,7 +279,7 @@ func (s *Service) cachedStructuredStorageUsageWithPopulate(repo *repository.Repo
 	if err != nil {
 		return usage, false, err
 	}
-	if s != nil && populateCache {
+	if s != nil && !hasRedis && populateCache {
 		s.storageUsageCache.setStructured(userID, usage, now)
 	}
 	return usage, false, nil

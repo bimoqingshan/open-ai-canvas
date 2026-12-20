@@ -673,7 +673,7 @@ func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string
 	if reserve <= 0 {
 		reserve = min(maxBytes, mediaStagingChunkedInitialReserve)
 	}
-	tmpFile, err := createMediaStagingTempInDir(dir, "canvas-remote-resource-*", reserve)
+	tmpFile, stagingRes, err := createMediaStagingTempInDirWithReservation(dir, "canvas-remote-resource-*", reserve, mediaStagingBudget)
 	if err != nil {
 		return "", "", "", 0, err
 	}
@@ -683,6 +683,9 @@ func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string
 		_ = tmpFile.Close()
 		if cleanupTemp {
 			_ = os.Remove(tempPath)
+		}
+		if stagingRes != nil {
+			stagingRes.release()
 		}
 	}()
 	var sniffBuf [512]byte

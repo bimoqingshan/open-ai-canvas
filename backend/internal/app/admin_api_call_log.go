@@ -115,6 +115,11 @@ func (s *Service) logAPICallWithLeaseOwner(log model.ApiCallLog, leaseOwner stri
 	if err := s.repo.Create(&log); err != nil {
 		return err
 	}
+	if log.Capability == "video" && log.RequestKind == "create" && log.GenerationContentJSON != "" {
+		if syncErr := s.repo.SyncAPICallLogResources(&log); syncErr != nil {
+			stdlog.Printf("sync api_call_log_resources failed: log_id=%s error=%v", log.ID, syncErr)
+		}
+	}
 	s.storageUsageCache.bumpTask(log.UserID, 0, 1, incomingBytes)
 	return nil
 }

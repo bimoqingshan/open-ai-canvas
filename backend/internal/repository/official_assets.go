@@ -51,9 +51,9 @@ func officialAssetFilteredQuery(query *gorm.DB, filter OfficialAssetPageFilter, 
 	if value := strings.TrimSpace(filter.Category); value != "" {
 		query = query.Where("category = ?", value)
 	}
-	if value := strings.TrimSpace(filter.Tag); value != "" {
+	if value := strings.ToLower(strings.TrimSpace(filter.Tag)); value != "" {
 		pattern := `%"` + escapeLikeValue(value) + `"%`
-		query = query.Where("tags_json LIKE ? ESCAPE '\\'", pattern)
+		query = query.Where("LOWER(tags_json) LIKE ? ESCAPE '\\'", pattern)
 	}
 	if value := strings.ToLower(strings.TrimSpace(filter.Query)); value != "" {
 		pattern := "%" + escapeLikeValue(value) + "%"

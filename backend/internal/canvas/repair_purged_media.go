@@ -24,9 +24,10 @@ type canvasMediaAssetReferenceKey struct {
 }
 
 type canvasRepairCache struct {
-	currentResourceRefs []assets.DocumentResourceReference
-	resourceByID        map[string]model.Resource
-	ownedAssetsByID     map[string]model.Asset
+	currentResourceRefs   []assets.DocumentResourceReference
+	currentMediaAssetRefs []MediaAssetReference
+	resourceByID          map[string]model.Resource
+	ownedAssetsByID       map[string]model.Asset
 }
 
 // Only references that survived at the same path from the persisted document
@@ -144,6 +145,9 @@ func (s *Service) rebindDeletedCanvasAssets(userID string, before, candidate jso
 		if err != nil {
 			return false, err
 		}
+	}
+	if cache != nil {
+		cache.currentMediaAssetRefs = current
 	}
 	assetIDs := make(map[string]struct{})
 	for _, reference := range current {

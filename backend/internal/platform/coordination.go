@@ -174,6 +174,16 @@ func NewCoordinatorWithRedis(client *redis.Client, instanceID string) *Coordinat
 	}
 }
 
+func (c *Coordinator) RateRedis() *redis.Client {
+	if c == nil {
+		return nil
+	}
+	if c.rateRedis != nil {
+		return c.rateRedis
+	}
+	return c.redis
+}
+
 func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
 	rateClient := c.rateRedis
 	if rateClient == nil {

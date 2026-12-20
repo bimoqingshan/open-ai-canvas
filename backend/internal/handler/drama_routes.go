@@ -43,7 +43,8 @@ func streamDramaArchive(c *gin.Context, svc *service.Service, userID string, arc
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
 	c.Writer.Flush()
-	if err := svc.WriteDramaArchive(c.Request.Context(), userID, archive, c.Writer); err != nil {
+	dw := deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}
+	if err := svc.WriteDramaArchive(c.Request.Context(), userID, archive, dw); err != nil {
 		slog.Warn("drama archive download interrupted", "error", err)
 		if !errors.Is(err, context.Canceled) {
 			panic(http.ErrAbortHandler)

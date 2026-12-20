@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	agentruntime "yingce/backend/internal/agent/runtime"
@@ -156,6 +157,9 @@ func Run(ctx context.Context, endpoint, serviceToken, bridgeHost string, request
 	}
 	response, err := remoteClient.Do(httpRequest)
 	if err != nil {
+		if ctx.Err() == nil && isRetryableTransportError(err) {
+			return &TransientError{Err: fmt.Errorf("call yingce-agent: %w", err)}
+		}
 		return fmt.Errorf("call yingce-agent: %w", err)
 	}
 	defer response.Body.Close()
@@ -195,6 +199,21 @@ func wrapRemoteStreamError(ctx context.Context, idleReader *idleDeadlineReader, 
 		return &TransientError{Err: err}
 	}
 	return err
+}
+
+func isRetryableTransportError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "read") {
+		return true
+	}
+	return false
 }
 
 // TransientError marks remote yingce-agent failures that are safe to retry with backoff.

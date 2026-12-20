@@ -231,8 +231,8 @@ func (r *Repository) AdminBillingOrders(status string, keyword string, limit int
 	}
 	if value := strings.TrimSpace(keyword); value != "" {
 		pattern := likeContainsPattern(strings.ToLower(value))
-		query = query.Joins("LEFT JOIN users ON users.id = billing_orders.user_id").Where(
-			`lower(billing_orders.model) LIKE ? ESCAPE '\' OR lower(billing_orders.scene) LIKE ? ESCAPE '\' OR lower(billing_orders.provider_request_id) LIKE ? ESCAPE '\' OR lower(users.username) LIKE ? ESCAPE '\' OR lower(users.display_name) LIKE ? ESCAPE '\'`,
+		query = query.Where(
+			`lower(billing_orders.model) LIKE ? ESCAPE '\' OR lower(billing_orders.scene) LIKE ? ESCAPE '\' OR lower(billing_orders.provider_request_id) LIKE ? ESCAPE '\' OR billing_orders.user_id IN (SELECT id FROM users WHERE lower(username) LIKE ? ESCAPE '\' OR lower(display_name) LIKE ? ESCAPE '\')`,
 			pattern, pattern, pattern, pattern, pattern,
 		)
 	}

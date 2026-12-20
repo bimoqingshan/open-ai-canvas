@@ -438,6 +438,7 @@ export async function createAgentServer(options = {}) {
         UV_THREADPOOL_SIZE: "2",
         YINGCE_AGENT_RUN_DIR: directory.path,
         HOME: directory.path, TMPDIR: directory.path,
+        ...(process.env.YINGCE_AGENT_EVENT_TIMEOUT_MS ? { YINGCE_AGENT_EVENT_TIMEOUT_MS: process.env.YINGCE_AGENT_EVENT_TIMEOUT_MS } : {}),
       };
       if (input.bridgeURL) env.YINGCE_AGENT_BRIDGE_URL = input.bridgeURL;
       child = spawn(process.execPath, [`--max-old-space-size=${memoryMB}`, "--v8-pool-size=2", runtimePath], {
@@ -508,16 +509,24 @@ export async function createAgentServer(options = {}) {
       });
       child.once("exit", () => {
         if (exitSettled || !child.pid) return;
-        // If the child exited but stdio FDs stay open (e.g. a grandchild inherited stdout/stderr),
-        // tear down the process group after a brief drain window so 'close' settles cleanly.
-        exitGraceTimer = setTimeout(() => {
-          if (!exitSettled) {
-            child.stdout.resume();
-            child.stderr.resume();
-            terminateProcessGroup();
-          }
-        }, Math.min(killGrace, 1000));
-        exitGraceTimer.unref();
+        // If stdout is paused due to downstream backpressure, wait for 'drain' instead of
+        // resuming early or signalling a potentially reused PGID after child reap.
+        const schedulePostExitClose = () => {
+          if (exitSettled || child.stdout.isPaused() || child.stdout.readableEnded) return;
+          clearTimeout(exitGraceTimer);
+          exitGraceTimer = setTimeout(() => {
+            if (!exitSettled && !child.stdout.isPaused() && !child.stdout.readableEnded) {
+              child.stderr.resume();
+              terminateProcessGroup();
+            }
+          }, Math.min(killGrace, 1000));
+          exitGraceTimer.unref();
+        };
+        if (child.stdout.isPaused()) {
+          response.once("drain", schedulePostExitClose);
+        } else {
+          schedulePostExitClose();
+        }
       });
       // 子进程在写出 runtime_error 后提前关闭 stdin/退出时，向 stdin 写入大请求体会触发 EPIPE；
       // 忽略 EPIPE/ERR_STREAM_DESTROYED，交由 stdout 排空与 exit 状态决定最终错误，避免覆盖结构化 runtime_error。

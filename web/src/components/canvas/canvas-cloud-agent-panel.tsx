@@ -481,10 +481,18 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     }, []);
     // ⌘/Ctrl+J：任何页面打开 Agent 并把光标放进输入框；焦点已在 Agent 里时收起。
     useEffect(() => {
+        let focusTimer: number | undefined;
+        const clearFocusTimer = () => {
+            if (focusTimer !== undefined) {
+                window.clearTimeout(focusTimer);
+                focusTimer = undefined;
+            }
+        };
         const focusComposer = (attempt = 0) => {
+            clearFocusTimer();
             const input = document.querySelector<HTMLElement>('.canvas-agent-panel [aria-label="Agent 输入"]');
             if (input) input.focus();
-            else if (attempt < 10) window.setTimeout(() => focusComposer(attempt + 1), 50);
+            else if (attempt < 10) focusTimer = window.setTimeout(() => focusComposer(attempt + 1), 50);
         };
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key.toLowerCase() !== "j" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.isComposing) return;
@@ -492,6 +500,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             const store = useGlobalAgentStore.getState();
             const panel = document.querySelector(".canvas-agent-panel");
             if (store.open && panel?.contains(document.activeElement)) {
+                clearFocusTimer();
                 store.closeAgent();
                 return;
             }
@@ -500,7 +509,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             focusComposer();
         };
         window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
+        return () => {
+            clearFocusTimer();
+            window.removeEventListener("keydown", onKeyDown);
+        };
     }, []);
     const panelLayout = useAgentPanelLayout(dock);
     const lastSeqRef = useRef(0);
@@ -3443,6 +3455,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                     ) : null}
                                     {pendingQuestion ? (
                                         <AgentQuestionBar
+                                            key={pendingQuestion.questionId}
                                             question={pendingQuestion}
                                             theme={theme}
                                             disabled={otherAgentRunning || approvalSubmitting || connectionStatus !== "connected"}

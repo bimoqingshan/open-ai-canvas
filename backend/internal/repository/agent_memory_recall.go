@@ -103,16 +103,35 @@ func (r *Repository) CloudAgentRecentEventsForRuns(userID string, runs []model.C
 	for _, record := range records {
 		result[record.RunID] = append(result[record.RunID], record)
 	}
+	missingRuns := make(map[string]model.CloudAgentExecution)
+	missingRunIDs := make([]string, 0)
 	for _, run := range runs {
-		if len(result[run.ID]) > 0 {
+		if len(result[run.ID]) > 0 || run.ID == "" {
 			continue
 		}
-		archived, archErr := r.CloudAgentEventRecordsBefore(userID, run.ID, run.EventCount+1, perRunLimit)
-		if archErr != nil {
-			return nil, archErr
+		if _, exists := missingRuns[run.ID]; exists {
+			continue
 		}
-		if len(archived) > 0 {
-			result[run.ID] = archived
+		missingRuns[run.ID] = run
+		missingRunIDs = append(missingRunIDs, run.ID)
+	}
+	if len(missingRunIDs) > 0 {
+		archives, archErr := r.cloudAgentHistoryArchives(userID, missingRunIDs)
+		if !cloudAgentHistoryArchiveUnavailable(archErr) {
+			if archErr != nil {
+				return nil, archErr
+			}
+			for _, runID := range missingRunIDs {
+				payload, ok := archives[runID]
+				if !ok || len(payload.Events) == 0 {
+					continue
+				}
+				events := payload.Events
+				if len(events) > perRunLimit {
+					events = events[len(events)-perRunLimit:]
+				}
+				result[runID] = events
+			}
 		}
 	}
 	return result, nil

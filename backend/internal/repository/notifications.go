@@ -5,6 +5,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"time"
+	"yingce/backend/internal/emailidentity"
 	"yingce/backend/internal/model"
 )
 
@@ -54,11 +55,12 @@ func (r *Repository) ReserveNotificationLimits(limits []NotificationLimit, now t
 
 func (r *Repository) CreateAuthVerification(v *model.AuthVerification, limits []NotificationLimit) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		// These rows contain contact data; retain only the short-lived verification window.
-		if err := tx.Where("expires_at < ?", time.Now()).Delete(&model.AuthVerification{}).Error; err != nil {
+		// These rows contain contact data; prune a bounded batch per request to avoid lock contention during OTP bursts.
+		now := time.Now()
+		if err := tx.Where("id IN (?)", tx.Model(&model.AuthVerification{}).Select("id").Where("expires_at < ?", now).Limit(200)).Delete(&model.AuthVerification{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("expires_at < ?", time.Now()).Delete(&model.NotificationQuota{}).Error; err != nil {
+		if err := tx.Where("key IN (?)", tx.Model(&model.NotificationQuota{}).Select("key").Where("expires_at < ?", now).Limit(200)).Delete(&model.NotificationQuota{}).Error; err != nil {
 			return err
 		}
 		if err := reserveNotificationLimits(tx, limits, v.CreatedAt); err != nil {
@@ -142,7 +144,7 @@ func (r *Repository) CompleteAuthVerification(v *model.AuthVerification, bind bo
 		updates := map[string]any{"updated_at": now}
 		if bind {
 			if v.Email != "" {
-				updates["email"], updates["email_verified_at"] = v.Email, now
+				updates["email"], updates["canonical_email"], updates["email_verified_at"] = v.Email, emailidentity.Canonical(v.Email), now
 			}
 			if v.Phone != "" {
 				updates["phone"], updates["phone_verified_at"] = v.Phone, now

@@ -242,7 +242,7 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 				conflicts = append(conflicts, "metadata")
 			} else {
 				if metadata.CanvasID != "" {
-					if _, err := repo.CanvasProjectForUser(userID, metadata.CanvasID); err != nil {
+					if _, err := repo.CanvasProjectMetadataForUser(userID, metadata.CanvasID); err != nil {
 						return BadAuthRequest("关联画布不存在或无权访问")
 					}
 				}
@@ -252,28 +252,104 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 				changed = true
 			}
 		}
-		messages, err := repo.CreationConversationMessages(userID, id)
+		totalCount, totalBytes, sequence, err := repo.CreationConversationMessageStats(userID, id)
 		if err != nil {
 			return err
 		}
-		byID := map[string]model.CreationConversationMessage{}
-		totalBytes := 0
-		var sequence int64
-		for _, item := range messages {
-			byID[item.ID] = item
-			totalBytes += len(item.PayloadJSON)
-			if item.Sequence > sequence {
-				sequence = item.Sequence
-			}
-		}
-		seen := map[string]bool{}
+		seen := make(map[string]bool, len(req.Messages))
+		reqIDs := make([]string, 0, len(req.Messages))
 		for _, item := range req.Messages {
 			if !historyID.MatchString(item.ID) || item.Revision < 0 || seen[item.ID] {
 				return BadAuthRequest("无效或重复的消息 ID")
 			}
 			seen[item.ID] = true
+			reqIDs = append(reqIDs, item.ID)
+		}
+		existingMsgs, err := repo.CreationConversationMessagesByIDs(userID, id, reqIDs)
+		if err != nil {
+			return err
+		}
+		byID := make(map[string]model.CreationConversationMessage, len(existingMsgs))
+		for _, item := range existingMsgs {
+			byID[item.ID] = item
+		}
+		// Pre-validate payloads and collect all referenced resource/task IDs across the batch
+		// so we acquire resources FOR UPDATE once in global sorted ID order (avoiding deadlocks & N+1).
+		type preparedMsg struct {
+			payload   string
+			resources []string
+			taskIDs   []string
+			created   time.Time
+		}
+		prepared := make(map[string]preparedMsg, len(req.Messages))
+		allResourceSet := map[string]struct{}{}
+		allTaskSet := map[string]struct{}{}
+		for _, item := range req.Messages {
 			old := byID[item.ID]
-			if old.Revision == 0 && len(byID) >= 5000 {
+			if old.Revision == 0 && totalCount >= 5000 {
+				return BadAuthRequest("创作对话已达到历史容量上限")
+			}
+			if old.Deleted || item.Deleted {
+				continue
+			}
+			payload, resources, created, pErr := historyPayload(item.Data, item.ID)
+			if pErr != nil {
+				return pErr
+			}
+			var taskIDs []string
+			if tasks, ok := item.Data["taskIds"].([]any); ok && len(tasks) > 0 {
+				taskIDs = make([]string, 0, len(tasks))
+				for _, taskID := range tasks {
+					idStr := historyString(taskID)
+					if idStr == "" {
+						return BadAuthRequest("关联任务不存在或无权访问")
+					}
+					taskIDs = append(taskIDs, idStr)
+				}
+			}
+			prepared[item.ID] = preparedMsg{payload: payload, resources: resources, taskIDs: taskIDs, created: created}
+			if old.PayloadJSON == payload || old.Revision != item.Revision {
+				continue
+			}
+			for _, resID := range resources {
+				allResourceSet[resID] = struct{}{}
+			}
+			for _, taskID := range taskIDs {
+				allTaskSet[taskID] = struct{}{}
+			}
+		}
+		var ownedResources map[string]model.Resource
+		if len(allResourceSet) > 0 {
+			sortedResourceIDs := make([]string, 0, len(allResourceSet))
+			for resID := range allResourceSet {
+				sortedResourceIDs = append(sortedResourceIDs, resID)
+			}
+			sort.Strings(sortedResourceIDs)
+			ownedList, resErr := repo.CreationHistoryResources(userID, sortedResourceIDs)
+			if resErr != nil {
+				return resErr
+			}
+			ownedResources = make(map[string]model.Resource, len(ownedList))
+			for _, resource := range ownedList {
+				ownedResources[resource.ID] = resource
+			}
+		}
+		var ownedTasks map[string]struct{}
+		if len(allTaskSet) > 0 {
+			sortedTaskIDs := make([]string, 0, len(allTaskSet))
+			for taskID := range allTaskSet {
+				sortedTaskIDs = append(sortedTaskIDs, taskID)
+			}
+			sort.Strings(sortedTaskIDs)
+			var taskErr error
+			ownedTasks, taskErr = repo.OwnedTaskIDSet(userID, sortedTaskIDs)
+			if taskErr != nil {
+				return taskErr
+			}
+		}
+		for _, item := range req.Messages {
+			old := byID[item.ID]
+			if old.Revision == 0 && totalCount >= 5000 {
 				return BadAuthRequest("创作对话已达到历史容量上限")
 			}
 			if old.Deleted {
@@ -293,7 +369,7 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 				old.UserID, old.ConversationID, old.ID = userID, id, item.ID
 				old.Revision++
 				old.Deleted = true
-				totalBytes -= len(old.PayloadJSON)
+				totalBytes -= int64(len(old.PayloadJSON))
 				old.PayloadJSON = ""
 				if err := repo.SaveCreationConversationMessage(&old, nil); err != nil {
 					return err
@@ -302,11 +378,8 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 				changed = true
 				continue
 			}
-			payload, resources, created, err := historyPayload(item.Data, item.ID)
-			if err != nil {
-				return err
-			}
-			if old.PayloadJSON == payload {
+			pm := prepared[item.ID]
+			if old.PayloadJSON == pm.payload {
 				continue
 			}
 			if old.Revision != item.Revision {
@@ -323,50 +396,34 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 					continue
 				}
 			}
-			owned, err := repo.CreationHistoryResources(userID, resources)
-			if err != nil {
-				return err
-			}
-			if len(owned) != len(resources) {
-				return BadAuthRequest("消息引用的资源不存在或无权访问")
-			}
-			for _, resource := range owned {
+			for _, resID := range pm.resources {
+				resource, exists := ownedResources[resID]
+				if !exists {
+					return BadAuthRequest("消息引用的资源不存在或无权访问")
+				}
 				if resource.Status != model.ResourceStatusReady {
 					return BadAuthRequest("消息引用的资源尚不可用")
 				}
 			}
-			if tasks, ok := item.Data["taskIds"].([]any); ok && len(tasks) > 0 {
-				taskIDs := make([]string, 0, len(tasks))
-				for _, taskID := range tasks {
-					idStr := historyString(taskID)
-					if idStr == "" {
-						return BadAuthRequest("关联任务不存在或无权访问")
-					}
-					taskIDs = append(taskIDs, idStr)
-				}
-				ownedTasks, taskErr := repo.OwnedTaskIDSet(userID, taskIDs)
-				if taskErr != nil {
-					return taskErr
-				}
-				for _, idStr := range taskIDs {
-					if _, exists := ownedTasks[idStr]; !exists {
-						return BadAuthRequest("关联任务不存在或无权访问")
-					}
+			for _, idStr := range pm.taskIDs {
+				if _, exists := ownedTasks[idStr]; !exists {
+					return BadAuthRequest("关联任务不存在或无权访问")
 				}
 			}
-			totalBytes += len(payload) - len(old.PayloadJSON)
-			if totalBytes > 16<<20 || (old.Revision == 0 && len(byID) >= 5000) {
+			totalBytes += int64(len(pm.payload) - len(old.PayloadJSON))
+			if totalBytes > 16<<20 || (old.Revision == 0 && totalCount >= 5000) {
 				return BadAuthRequest("创作对话已达到历史容量上限")
 			}
-			message := model.CreationConversationMessage{UserID: userID, ConversationID: id, ID: item.ID, Revision: old.Revision + 1, PayloadJSON: payload, CreatedAt: created}
+			message := model.CreationConversationMessage{UserID: userID, ConversationID: id, ID: item.ID, Revision: old.Revision + 1, PayloadJSON: pm.payload, CreatedAt: pm.created}
 			if old.Revision > 0 {
 				message.CreatedAt = old.CreatedAt
 				message.Sequence = old.Sequence
 			} else {
 				sequence++
 				message.Sequence = sequence
+				totalCount++
 			}
-			if err := repo.SaveCreationConversationMessage(&message, resources); err != nil {
+			if err := repo.SaveCreationConversationMessage(&message, pm.resources); err != nil {
 				return err
 			}
 			byID[item.ID] = message
@@ -376,36 +433,31 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 			row.Revision++
 			row.UpdatedAt = time.Now().UTC()
 		}
-		// Build the response directly from the already-loaded & mutated snapshot map
-		// instead of re-reading up to 5,000 messages from the database inside the write tx.
-		ordered := make([]model.CreationConversationMessage, 0, len(byID))
-		for _, msg := range byID {
-			ordered = append(ordered, msg)
-		}
-		sort.Slice(ordered, func(i, j int) bool {
-			if ordered[i].Sequence != ordered[j].Sequence {
-				return ordered[i].Sequence < ordered[j].Sequence
-			}
-			return ordered[i].ID < ordered[j].ID
-		})
-		detail := &CreationHistoryDetail{
+		result = &CreationHistoryDetail{
 			CreationConversation: *row,
-			Messages:             make([]CreationHistoryMessage, 0, len(ordered)),
+			Messages:             []CreationHistoryMessage{},
 			Conflicts:            conflicts,
 		}
-		if !row.Deleted {
-			for _, message := range ordered {
-				data := map[string]any{}
-				if !message.Deleted {
-					if err := json.Unmarshal([]byte(message.PayloadJSON), &data); err != nil {
-						return err
-					}
-				}
-				detail.Messages = append(detail.Messages, CreationHistoryMessage{ID: message.ID, Revision: message.Revision, Data: data, Deleted: message.Deleted})
-			}
-		}
-		result = detail
 		return nil
 	})
-	return result, err
+	if err != nil || result == nil {
+		return result, err
+	}
+	if !result.Deleted {
+		ordered, loadErr := s.repo.CreationConversationMessages(userID, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		result.Messages = make([]CreationHistoryMessage, 0, len(ordered))
+		for _, message := range ordered {
+			data := map[string]any{}
+			if !message.Deleted {
+				if unmarshalErr := json.Unmarshal([]byte(message.PayloadJSON), &data); unmarshalErr != nil {
+					return nil, unmarshalErr
+				}
+			}
+			result.Messages = append(result.Messages, CreationHistoryMessage{ID: message.ID, Revision: message.Revision, Data: data, Deleted: message.Deleted})
+		}
+	}
+	return result, nil
 }

@@ -549,7 +549,16 @@ func (s *Service) approveArkAsset(ctx context.Context, actor *model.User, settin
 	if arkGroupExpired(*group, time.Now()) {
 		return errors.New("真人素材组授权已过期")
 	}
+	claimed, err := s.repo.ClaimArkPortraitAssetForReview(asset.ID, arkPortraitAssetPendingReview, arkPortraitAssetProcessing)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return errors.New("该素材已处理，请刷新列表")
+	}
+	asset.Status = arkPortraitAssetProcessing
 	if err := s.submitArkPortraitAsset(ctx, setting, *group, asset, resource); err != nil {
+		_ = s.repo.RevertArkPortraitAssetReviewClaim(asset.ID, arkPortraitAssetProcessing, arkPortraitAssetPendingReview)
 		return err
 	}
 	now := time.Now()
@@ -582,9 +591,13 @@ func (s *Service) AdminRejectArkAssets(actor *model.User, ids []string, reason s
 			result.Failed = append(result.Failed, AdminArkReviewFailed{ID: asset.ID, Error: "该素材已处理，请刷新列表"})
 			continue
 		}
-		asset.Status, asset.Error, asset.ReviewedBy, asset.ReviewedAt = arkPortraitAssetRejected, reason, actor.ID, &now
-		if err := s.repo.SaveArkPortraitAsset(asset); err != nil {
+		rejected, err := s.repo.RejectArkPortraitAsset(asset.ID, reason, actor.ID, now)
+		if err != nil {
 			return nil, err
+		}
+		if !rejected {
+			result.Failed = append(result.Failed, AdminArkReviewFailed{ID: asset.ID, Error: "该素材已处理，请刷新列表"})
+			continue
 		}
 		result.Succeeded = append(result.Succeeded, asset.ID)
 	}

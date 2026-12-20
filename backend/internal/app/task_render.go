@@ -81,12 +81,15 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 	case <-ctx.Done():
 		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", "等待渲染资源超时或任务已结束")
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-threads", "2"}, args...)...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-hide_banner", "-loglevel", "error", "-threads", "2"}, args...)...)
 	hideCommandWindow(cmd)
 	cmd.Dir = workDir
-	output, runErr := cmd.CombinedOutput()
+	tail := newTailBuffer(64 << 10)
+	cmd.Stdout = tail
+	cmd.Stderr = tail
+	runErr := cmd.Run()
 	if runErr != nil {
-		detail := tailRunes(strings.TrimSpace(string(output)), 400)
+		detail := tailRunes(strings.TrimSpace(tail.String()), 400)
 		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", fmt.Sprintf("ffmpeg 渲染失败：%s", detail))
 	}
 

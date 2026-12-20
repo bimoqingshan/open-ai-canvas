@@ -2,7 +2,6 @@ package repository
 
 import (
 	"errors"
-	"strings"
 
 	"yingce/backend/internal/emailidentity"
 	"yingce/backend/internal/kernel"
@@ -13,35 +12,14 @@ import (
 
 var ErrBootstrapAdminExists = errors.New("bootstrap admin already exists")
 
-// CheckEmailAvailable compares legacy rows without rewriting their login address.
+// CheckEmailAvailable compares canonical mailbox equivalence using the indexed canonical_email column.
 func (r *Repository) CheckEmailAvailable(email, ownID string) error {
 	if email == "" {
 		return nil
 	}
 	canonicalEmail := emailidentity.Canonical(email)
-	normalized := strings.ToLower(strings.TrimSpace(email))
 	var count int64
-	if !strings.HasSuffix(canonicalEmail, "@gmail.com") {
-		// Non-Gmail addresses match idx_users_email_nonempty directly (O(log N) lookup).
-		if err := r.db.Model(&model.User{}).Where("id <> ? AND lower(email) = ?", ownID, normalized).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return kernel.BadAuthRequest("邮箱已被注册")
-		}
-		return nil
-	}
-	value := "lower(trim(email))"
-	local := "split_part(" + value + ",'@',1)"
-	if r.Dialect() == "sqlite" {
-		local = "substr(" + value + ",1,instr(" + value + ",'@')-1)"
-	}
-	untagged := "split_part(" + local + ",'+',1)"
-	if r.Dialect() == "sqlite" {
-		untagged = "CASE WHEN instr(" + local + ",'+') > 0 THEN substr(" + local + ",1,instr(" + local + ",'+')-1) ELSE " + local + " END"
-	}
-	canonical := "CASE WHEN " + value + " LIKE '%@gmail.com' OR " + value + " LIKE '%@googlemail.com' THEN replace((" + untagged + "),'.','') || '@gmail.com' ELSE " + value + " END"
-	if err := r.db.Model(&model.User{}).Where("id <> ? AND (lower(email) LIKE '%@gmail.com' OR lower(email) LIKE '%@googlemail.com') AND ("+canonical+") = ?", ownID, canonicalEmail).Count(&count).Error; err != nil {
+	if err := r.db.Model(&model.User{}).Where("id <> ? AND canonical_email = ?", ownID, canonicalEmail).Count(&count).Error; err != nil {
 		return err
 	}
 	if count > 0 {

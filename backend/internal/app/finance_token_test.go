@@ -225,6 +225,19 @@ func TestEnsureChatCompletionStreamUsageRequest(t *testing.T) {
 	if options["include_usage"] != true || options["custom"] != true {
 		t.Fatalf("stream_options = %#v", options)
 	}
+
+	nullData, err := EnsureChatCompletionStreamUsageRequest([]byte(`{"model":"gpt-test","stream":true,"stream_options":null}`))
+	if err != nil {
+		t.Fatalf("EnsureChatCompletionStreamUsageRequest(stream_options:null) error = %v", err)
+	}
+	var nullPayload map[string]any
+	if err := json.Unmarshal(nullData, &nullPayload); err != nil {
+		t.Fatalf("json.Unmarshal(nullData) error = %v", err)
+	}
+	nullOptions, _ := nullPayload["stream_options"].(map[string]any)
+	if nullOptions["include_usage"] != true {
+		t.Fatalf("null stream_options = %#v", nullOptions)
+	}
 }
 
 func TestSSEAuditCollectorRetainsUsageBeyondFourMiB(t *testing.T) {

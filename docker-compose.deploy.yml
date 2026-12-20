@@ -39,6 +39,8 @@ services:
       start_period: 10s
     networks:
       - internal
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 60s
@@ -56,6 +58,9 @@ services:
       - |
         umask 077
         conf=/tmp/redis.conf
+        case "$${CANVAS_REDIS_MAXMEMORY:-512mb}$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}$${CANVAS_REDIS_PASSWORD:-}" in
+          *$$'\n'*|*$$'\r'*) echo "invalid newline in redis configuration" >&2; exit 1 ;;
+        esac
         {
           printf 'appendonly yes\nappendfsync everysec\nmaxmemory %s\nmaxmemory-policy %s\n' "$${CANVAS_REDIS_MAXMEMORY:-512mb}" "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"
           if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
@@ -78,8 +83,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 60s
     networks:
       - internal
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 60s
@@ -268,6 +276,12 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/healthz >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     restart: unless-stopped
     stop_grace_period: ${CANVAS_WEB_STOP_GRACE_PERIOD:-30s}
 

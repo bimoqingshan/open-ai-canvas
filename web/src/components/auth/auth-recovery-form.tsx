@@ -93,11 +93,12 @@ function EmailRecoveryForm({ settings, onViewChange }: RecoveryProps) {
     // 配置读取失败时不预先禁用，由找回接口给出真实结果。
     const emailDisabled = settings?.emailEnabled === false;
 
+    const countdownActive = countdown > 0;
     useEffect(() => {
-        if (countdown <= 0) return;
+        if (!countdownActive) return;
         const timer = window.setInterval(() => setCountdown((value) => Math.max(0, value - 1)), 1000);
         return () => window.clearInterval(timer);
-    }, [countdown]);
+    }, [countdownActive]);
 
     const sendCode = async (advance: boolean) => {
         if (sendingRef.current || countdown > 0 || captcha.busy) return;

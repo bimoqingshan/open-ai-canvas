@@ -43,7 +43,9 @@ type chunkedUploadSession struct {
 	mu               sync.Mutex
 	closed           bool
 	completing       bool
+	deleting         bool
 	aborted          bool
+	cleanupOnce      sync.Once
 	cancelComplete   context.CancelFunc
 	shared           bool
 	release          func() error
@@ -508,19 +510,21 @@ func cleanupDetachedChunkSession(sess *chunkedUploadSession, abortRemote bool) {
 	if sess == nil {
 		return
 	}
-	if abortRemote && sess.abortRemote != nil {
-		if err := sess.abortRemote(); err != nil {
-			log.Printf("abort direct upload session failed: %v", err)
+	sess.cleanupOnce.Do(func() {
+		if abortRemote && sess.abortRemote != nil {
+			if err := sess.abortRemote(); err != nil {
+				log.Printf("abort direct upload session failed: %v", err)
+			}
 		}
-	}
-	if sess.release != nil {
-		if err := sess.release(); err != nil {
-			log.Printf("release upload session failed: %v", err)
+		if sess.release != nil {
+			if err := sess.release(); err != nil {
+				log.Printf("release upload session failed: %v", err)
+			}
 		}
-	}
-	if sess.Dir != "" {
-		_ = os.RemoveAll(sess.Dir)
-	}
+		if sess.Dir != "" {
+			_ = os.RemoveAll(sess.Dir)
+		}
+	})
 }
 
 func removeExpiredChunkSessions() {
@@ -726,6 +730,9 @@ func finishDropChunkSession(session *chunkedUploadSession, id string) {
 		delete(chunkUploadSessions.m, id)
 	}
 	chunkUploadSessions.Unlock()
+	if sess == nil {
+		sess = session
+	}
 	cleanupDetachedChunkSession(sess, false)
 }
 
@@ -987,7 +994,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Purpose:         purpose,
 			CanvasProjectID: spec.CanvasProjectID,
 			FileName:        req.FileName,
-			Kind:            req.Kind,
+			Kind:            normalizedKind,
 			MimeType:        spec.MimeType,
 			Size:            req.Size,
 			Width:           req.Width,
@@ -1192,7 +1199,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusNotFound, fmt.Errorf("上传会话不存在或已过期，请重新导入"))
 			return
 		}
-		if session.completing {
+		if session.completing || session.deleting {
 			session.mu.Unlock()
 			failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
 			return
@@ -1347,12 +1354,21 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
 			return
 		}
+		if session.deleting {
+			session.mu.Unlock()
+			ok(c, gin.H{"aborted": true})
+			return
+		}
+		session.deleting = true
 		session.mu.Unlock()
 		if session.shared && svc != nil {
 			lockCtx, cancel := context.WithTimeout(c.Request.Context(), 500*time.Millisecond)
 			unlockDist, lockErr := svc.AcquireChunkUploadCompleteLock(lockCtx, id)
 			cancel()
 			if lockErr != nil {
+				session.mu.Lock()
+				session.deleting = false
+				session.mu.Unlock()
 				if errors.Is(lockErr, context.DeadlineExceeded) {
 					failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
 				} else {
@@ -1363,6 +1379,16 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			defer unlockDist()
 		}
 		session.mu.Lock()
+		if session.completing {
+			session.deleting = false
+			session.aborted = true
+			if session.cancelComplete != nil {
+				session.cancelComplete()
+			}
+			session.mu.Unlock()
+			failService(c, service.NewAppError(http.StatusConflict, "上传合并正在进行中，请稍后重试"))
+			return
+		}
 		session.aborted = true
 		session.closed = true
 		session.mu.Unlock()

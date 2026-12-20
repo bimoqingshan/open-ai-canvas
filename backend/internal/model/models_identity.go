@@ -1,11 +1,17 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+	"yingce/backend/internal/emailidentity"
+)
 
 type User struct {
 	ID              string     `json:"id" gorm:"primaryKey;size:36"`
 	Username        string     `json:"username" gorm:"uniqueIndex;size:80"`
 	Email           string     `json:"email,omitempty" gorm:"size:160"`
+	CanonicalEmail  string     `json:"-" gorm:"size:160;default:''"`
 	Phone           string     `json:"phone,omitempty" gorm:"size:24"`
 	EmailVerifiedAt *time.Time `json:"emailVerifiedAt,omitempty"`
 	PhoneVerifiedAt *time.Time `json:"phoneVerifiedAt,omitempty"`
@@ -24,6 +30,11 @@ type User struct {
 	LastLoginAt     *time.Time `json:"lastLoginAt"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
+}
+
+func (u *User) BeforeSave(*gorm.DB) error {
+	u.CanonicalEmail = emailidentity.Canonical(u.Email)
+	return nil
 }
 
 type AuthSession struct {

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -36,7 +37,9 @@ var userGroupCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 type userGroupState struct {
 	mu       sync.RWMutex
 	snapshot *userGroupSnapshot
+	version  int64
 	at       time.Time
+	sf       singleflight.Group
 }
 
 type userGroupSnapshot struct {
@@ -146,49 +149,67 @@ func (s *Service) EnsureDefaultUserGroup() error {
 func (s *Service) invalidateUserGroups() {
 	s.userGroups.mu.Lock()
 	s.userGroups.snapshot = nil
+	s.userGroups.version = 0
 	s.userGroups.mu.Unlock()
+	s.invalidateRouteCatalog()
 }
 
 func (s *Service) userGroupSnapshot() (*userGroupSnapshot, error) {
+	version := s.currentRouteCatalogVersion()
 	s.userGroups.mu.RLock()
-	if s.userGroups.snapshot != nil && time.Since(s.userGroups.at) < userGroupCacheTTL {
+	if s.userGroups.snapshot != nil && time.Since(s.userGroups.at) < userGroupCacheTTL && s.userGroups.version == version {
 		snapshot := s.userGroups.snapshot
 		s.userGroups.mu.RUnlock()
 		return snapshot, nil
 	}
 	s.userGroups.mu.RUnlock()
-	groups, err := s.repo.UserGroups()
+	val, err, _ := s.userGroups.sf.Do("user-groups", func() (any, error) {
+		currentVersion := s.currentRouteCatalogVersion()
+		s.userGroups.mu.RLock()
+		if s.userGroups.snapshot != nil && time.Since(s.userGroups.at) < userGroupCacheTTL && s.userGroups.version == currentVersion {
+			snapshot := s.userGroups.snapshot
+			s.userGroups.mu.RUnlock()
+			return snapshot, nil
+		}
+		s.userGroups.mu.RUnlock()
+		groups, err := s.repo.UserGroups()
+		if err != nil {
+			return nil, err
+		}
+		bindings, err := s.repo.UserGroupChannels()
+		if err != nil {
+			return nil, err
+		}
+		snapshot := &userGroupSnapshot{byCode: make(map[string]*resolvedUserGroup, len(groups))}
+		byID := make(map[string]*resolvedUserGroup, len(groups))
+		for _, group := range groups {
+			overrides, decodeErr := decodeUserGroupOverrides(group.ModelOverridesJSON)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			resolved := &resolvedUserGroup{UserGroup: group, channels: map[string]bool{}, overrides: make(map[string]model.UserGroupModelOverride, len(overrides))}
+			for _, item := range overrides {
+				resolved.overrides[item.ModelKey] = item
+			}
+			snapshot.byCode[group.Code] = resolved
+			byID[group.ID] = resolved
+		}
+		for _, binding := range bindings {
+			if group := byID[binding.GroupID]; group != nil {
+				group.channels[binding.ChannelID] = true
+			}
+		}
+		s.userGroups.mu.Lock()
+		s.userGroups.snapshot = snapshot
+		s.userGroups.version = currentVersion
+		s.userGroups.at = time.Now()
+		s.userGroups.mu.Unlock()
+		return snapshot, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	bindings, err := s.repo.UserGroupChannels()
-	if err != nil {
-		return nil, err
-	}
-	snapshot := &userGroupSnapshot{byCode: make(map[string]*resolvedUserGroup, len(groups))}
-	byID := make(map[string]*resolvedUserGroup, len(groups))
-	for _, group := range groups {
-		overrides, decodeErr := decodeUserGroupOverrides(group.ModelOverridesJSON)
-		if decodeErr != nil {
-			return nil, decodeErr
-		}
-		resolved := &resolvedUserGroup{UserGroup: group, channels: map[string]bool{}, overrides: make(map[string]model.UserGroupModelOverride, len(overrides))}
-		for _, item := range overrides {
-			resolved.overrides[item.ModelKey] = item
-		}
-		snapshot.byCode[group.Code] = resolved
-		byID[group.ID] = resolved
-	}
-	for _, binding := range bindings {
-		if group := byID[binding.GroupID]; group != nil {
-			group.channels[binding.ChannelID] = true
-		}
-	}
-	s.userGroups.mu.Lock()
-	s.userGroups.snapshot = snapshot
-	s.userGroups.at = time.Now()
-	s.userGroups.mu.Unlock()
-	return snapshot, nil
+	return val.(*userGroupSnapshot), nil
 }
 
 func decodeUserGroupOverrides(raw string) ([]model.UserGroupModelOverride, error) {

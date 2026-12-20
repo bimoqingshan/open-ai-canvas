@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Button } from "antd";
 import { useTranslation } from "react-i18next";
 import { Tooltip } from "@/components/ui/base/tooltip";
@@ -12,7 +13,7 @@ import { TaskVideoThumbnail } from "./task-video-thumbnail";
 import { progressFillStyle } from "@/lib/progress-fill";
 
 /** 网格卡片：封面上叠状态；运行中在封面底部显示进度，失败在封面上给出原因。整卡点击打开详情。 */
-export function TaskGridCard({ task, effectiveConfig, actingId, onOpen, onRetry }: { task: GenerationTask; effectiveConfig: AiConfig; actingId: string; onOpen: () => void; onRetry: () => void }) {
+export const TaskGridCard = memo(function TaskGridCard({ task, effectiveConfig, actingId, onOpen, onRetry }: { task: GenerationTask; effectiveConfig: AiConfig; actingId: string; onOpen: () => void; onRetry: () => void }) {
     const { t } = useTranslation();
     const active = isTaskActive(task);
     const failed = isTaskFailed(task);
@@ -80,4 +81,4 @@ export function TaskGridCard({ task, effectiveConfig, actingId, onOpen, onRetry 
             <button type="button" className="task-center-card-hit" title={task.prompt} aria-label={task.prompt || t("library.tasks.row.untitled")} onClick={onOpen} />
         </article>
     );
-}
+});

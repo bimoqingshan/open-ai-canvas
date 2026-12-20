@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -125,13 +126,21 @@ func createRunDirectory() (*runDirectory, error) {
 	return directory, nil
 }
 
+func runMarkerPath(runPath string) string {
+	return filepath.Join(filepath.Dir(runPath), ".meta", filepath.Base(runPath)+".json")
+}
+
 func (d *runDirectory) writeOwner() error {
 	value, err := json.Marshal(d.owner)
 	if err != nil {
 		return err
 	}
-	temporary := filepath.Join(d.path, runDirectoryMarker+".tmp")
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	markerPath := runMarkerPath(d.path)
+	if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
+		return err
+	}
+	temporary := markerPath + ".tmp"
+	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -140,7 +149,7 @@ func (d *runDirectory) writeOwner() error {
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		return err
 	}
-	return os.Rename(temporary, filepath.Join(d.path, runDirectoryMarker))
+	return os.Rename(temporary, markerPath)
 }
 
 func (d *runDirectory) childStarted(pid int) error {
@@ -152,6 +161,9 @@ func (d *runDirectory) cleanup() {
 	if err := removeRunTree(d.path); err != nil {
 		slog.Error("Agent run directory cleanup failed", "error", err)
 	}
+	markerPath := runMarkerPath(d.path)
+	_ = os.Remove(markerPath)
+	_ = os.Remove(filepath.Dir(markerPath))
 	activeRunDirectories.Delete(d.path)
 }
 
@@ -191,40 +203,69 @@ func sweepRunDirectoriesLocked(root string, now time.Time) error {
 	return nil
 }
 
+func readOrphanMarker(path, markerPath string) (runDirectoryOwner, bool, bool, error) {
+	file, err := openMarkerNoFollow(markerPath)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		// Legacy fallback for run dirs created before .meta/ marker isolation.
+		file, err = openMarkerNoFollow(filepath.Join(path, runDirectoryMarker))
+	}
+	if err != nil {
+		return runDirectoryOwner{}, false, errors.Is(err, os.ErrNotExist), err
+	}
+	defer file.Close()
+	markerInfo, err := file.Stat()
+	if err != nil {
+		return runDirectoryOwner{}, false, false, err
+	}
+	if !markerInfo.Mode().IsRegular() || markerInfo.Mode().Perm()&0o077 != 0 || markerInfo.Size() > 1024 {
+		return runDirectoryOwner{}, false, true, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 1025))
+	if err != nil {
+		return runDirectoryOwner{}, false, false, err
+	}
+	if len(raw) > 1024 {
+		return runDirectoryOwner{}, false, true, nil
+	}
+	owner, ok := parseRunDirectoryOwner(raw)
+	if !ok {
+		return runDirectoryOwner{}, false, true, nil
+	}
+	return owner, true, false, nil
+}
+
 func removeOrphanRunDirectory(path string, now time.Time, ttl time.Duration) error {
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !directoryOwnedByCurrentUser(info) {
 		return err
 	}
-	markerPath := filepath.Join(path, runDirectoryMarker)
-	markerInfo, err := os.Lstat(markerPath)
+	markerPath := runMarkerPath(path)
+	cleanupMeta := func() {
+		_ = os.Remove(markerPath)
+		_ = os.Remove(filepath.Dir(markerPath))
+	}
+	owner, valid, allowTTLReclaim, err := readOrphanMarker(path, markerPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && now.Sub(info.ModTime()) >= ttl {
+		if allowTTLReclaim && now.Sub(info.ModTime()) >= ttl {
+			cleanupMeta()
 			return removeDirectoryIfInactive(path)
 		}
 		return err
 	}
-	if !markerInfo.Mode().IsRegular() || markerInfo.Mode().Perm()&0o077 != 0 || markerInfo.Size() > 1024 {
-		if now.Sub(info.ModTime()) >= ttl {
+	if !valid {
+		if allowTTLReclaim && now.Sub(info.ModTime()) >= ttl {
+			cleanupMeta()
 			return removeDirectoryIfInactive(path)
 		}
 		return nil
 	}
-	raw, err := os.ReadFile(markerPath)
-	if err != nil {
-		return err
-	}
-	owner, ok := parseRunDirectoryOwner(raw)
-	if !ok {
-		// 残缺或损坏标记超过 TTL 后兜底回收，避免崩溃残留目录长期占用临时空间。
-		if now.Sub(info.ModTime()) >= ttl {
-			return removeDirectoryIfInactive(path)
-		}
-		return nil
+	if owner.CreatedAt > now.UnixMilli()+60_000 {
+		owner.CreatedAt = info.ModTime().UnixMilli()
 	}
 	if !orphanOwnerReadyForRemoval(owner, now, ttl) {
 		return nil
 	}
+	cleanupMeta()
 	return removeDirectoryIfInactive(path)
 }
 

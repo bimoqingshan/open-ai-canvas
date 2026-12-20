@@ -184,6 +184,7 @@ func Models() []any {
 		&model.DramaJob{},
 		&model.EcommerceRound{},
 		&model.OfficialAssetResource{},
+		&model.APICallLogResource{},
 	}...)
 }
 

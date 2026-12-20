@@ -253,11 +253,19 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 		if shouldResumeArkPrivateAssetPolling(binding) {
 			// 素材已创建成功，只是旧版 GetAsset 参数错误导致轮询失败；恢复轮询，
 			// 不重新上传素材，也不会创建重复的方舟资产。
+			claimed, claimErr := s.repo.ClaimRetryableArkPrivateAssetBinding(binding.ID, binding.Status, arkPrivateAssetStatusWait, false)
+			if claimErr != nil {
+				return "", claimErr
+			}
+			if !claimed {
+				latest, latestErr := s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName)
+				if latestErr != nil {
+					return "", latestErr
+				}
+				return s.waitForArkPrivateAsset(ctx, latest, setting)
+			}
 			binding.Status = arkPrivateAssetStatusWait
 			binding.Error = ""
-			if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-				return "", err
-			}
 			return s.waitForArkPrivateAsset(ctx, binding, setting)
 		}
 		if strings.EqualFold(strings.TrimSpace(binding.Status), arkPrivateAssetStatusNew) && strings.TrimSpace(binding.ArkAssetID) == "" && time.Since(binding.UpdatedAt) >= arkPrivateAssetCreatingStaleAfter {
@@ -278,11 +286,19 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 		} else {
 			// 早期字段解析未识别方舟返回的 Id。仅重试尚未创建素材或素材组的记录，
 			// 审核拒绝等真实业务失败仍保持终态，避免重复上传。
+			claimed, claimErr := s.repo.ClaimRetryableArkPrivateAssetBinding(binding.ID, binding.Status, arkPrivateAssetStatusNew, true)
+			if claimErr != nil {
+				return "", claimErr
+			}
+			if !claimed {
+				latest, latestErr := s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName)
+				if latestErr != nil {
+					return "", latestErr
+				}
+				return s.waitForArkPrivateAsset(ctx, latest, setting)
+			}
 			binding.Status = arkPrivateAssetStatusNew
 			binding.Error = ""
-			if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-				return "", err
-			}
 		}
 	}
 	if err != nil {

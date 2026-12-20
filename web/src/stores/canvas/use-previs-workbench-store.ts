@@ -17,6 +17,7 @@ type PrevisWorkbenchStore = {
     transformMode: PrevisToolMode;
     renderMode: PrevisRenderMode;
     playhead: number;
+    settledPlayhead: number;
     playing: boolean;
     autoKey: boolean;
     sequencerHeight: number;
@@ -49,6 +50,7 @@ const initialState = {
     transformMode: "select" as PrevisToolMode,
     renderMode: "beauty" as const,
     playhead: 0,
+    settledPlayhead: 0,
     playing: false,
     autoKey: false,
     sequencerHeight: 300,
@@ -60,14 +62,18 @@ export const usePrevisWorkbenchStore = create<PrevisWorkbenchStore>((set) => ({
     setSelectedObjectId: (selectedObjectId) => set({ selectedObjectId, selectedBone: null, selectedLightId: null }),
     setSelectedBone: (selectedBone) => set({ selectedBone }),
     setSelectedLightId: (selectedLightId) => set({ selectedLightId, selectedObjectId: null, selectedBone: null }),
-    setMode: (mode) => set((state) => resolvePrevisModeTransition({ mode, playing: state.playing, autoKey: state.autoKey, renderMode: state.renderMode })),
+    setMode: (mode) =>
+        set((state) => {
+            const transition = resolvePrevisModeTransition({ mode, playing: state.playing, autoKey: state.autoKey, renderMode: state.renderMode });
+            return transition.playing === false && state.playing ? { ...transition, settledPlayhead: state.playhead } : transition;
+        }),
     setViewMode: (viewMode) => set({ viewMode }),
     setTransformMode: (transformMode) => set({ transformMode }),
     // 夹在 store 层而不是只在 UI 层过滤：dock 与顶栏是两条路径，
     // 只挡其中一条迟早会漏（本轮就漏过一次：dock 的「骨骼视图」在摆场模式仍可点）。
     setRenderMode: (renderMode) => set((state) => (previsModeCapabilities(state.mode).renderModes.includes(renderMode) ? { renderMode } : {})),
-    setPlayhead: (playhead) => set({ playhead }),
-    setPlaying: (playing) => set({ playing }),
+    setPlayhead: (playhead) => set((state) => (state.playing ? { playhead } : { playhead, settledPlayhead: playhead })),
+    setPlaying: (playing) => set((state) => (playing ? { playing } : { playing, settledPlayhead: state.playhead })),
     setAutoKey: (autoKey) => set({ autoKey }),
     setSequencerHeight: (sequencerHeight) => set({ sequencerHeight: Math.max(180, Math.min(620, sequencerHeight)) }),
     setSequencerVisible: (sequencerVisible) => set({ sequencerVisible }),

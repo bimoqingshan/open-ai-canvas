@@ -1301,3 +1301,89 @@ func TestMigrationV154TaskAndCloudAgentPartialIndexes(t *testing.T) {
 		t.Fatal("expected cloud_agent_executions index idx_cloud_agent_executions_active_recovery after MigrateSchema")
 	}
 }
+
+func TestMigrationV155CanonicalEmailAndDropDupIndex(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-v155-canonical-email?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasColumn(&model.User{}, "canonical_email") {
+		t.Fatal("expected users.canonical_email column after MigrateSchema")
+	}
+	if !db.Migrator().HasIndex(&model.User{}, "idx_users_canonical_email_nonempty") {
+		t.Fatal("expected users index idx_users_canonical_email_nonempty after MigrateSchema")
+	}
+	if db.Migrator().HasIndex(&model.Asset{}, "idx_assets_expired_page") {
+		t.Fatal("expected duplicate index idx_assets_expired_page to be dropped after MigrateSchema")
+	}
+	user := model.User{ID: "u-canon-1", Username: "canon1", Email: "A.B+tag@googlemail.com", Status: model.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	var stored model.User
+	if err := db.First(&stored, "id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.CanonicalEmail != "ab@gmail.com" {
+		t.Fatalf("canonical_email = %q, want ab@gmail.com", stored.CanonicalEmail)
+	}
+	if err := db.Exec("UPDATE users SET canonical_email = '' WHERE id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateCanonicalEmailAndCleanupAssetIndexV155(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&stored, "id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.CanonicalEmail != "ab@gmail.com" {
+		t.Fatalf("backfilled canonical_email = %q, want ab@gmail.com", stored.CanonicalEmail)
+	}
+}
+
+func TestMigrationV156APICallLogResourcesAndIndexes(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-v156-log-resources?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasTable(&model.APICallLogResource{}) {
+		t.Fatal("expected api_call_log_resources table after MigrateSchema")
+	}
+	for _, indexName := range []string{
+		"idx_cloud_agent_executions_user_conv_created",
+		"idx_cloud_agent_executions_user_completed_updated",
+	} {
+		if !db.Migrator().HasIndex(&model.CloudAgentExecution{}, indexName) {
+			t.Fatalf("expected cloud_agent_executions index %s after MigrateSchema", indexName)
+		}
+	}
+	if !db.Migrator().HasIndex(&model.LoginLog{}, "idx_login_logs_created_id") {
+		t.Fatal("expected login_logs index idx_login_logs_created_id after MigrateSchema")
+	}
+	logRow := model.ApiCallLog{
+		ID:                    "v156-log-1",
+		UserID:                "u1",
+		Capability:            "video",
+		RequestKind:           "create",
+		GenerationContentJSON: `{"version":1,"references":[{"resourceId":"res-1"},{"resourceId":"res-2"}]}`,
+	}
+	if err := db.Create(&logRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateV156InTx(db); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&model.APICallLogResource{}).Where("api_call_log_id = ? AND resource_id IN ?", logRow.ID, []string{"res-1", "res-2"}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("api_call_log_resources count = %d, want 2", count)
+	}
+}

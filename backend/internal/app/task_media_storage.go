@@ -87,6 +87,8 @@ type mediaStagingReservation struct {
 	mu       sync.Mutex
 	reserved int64
 	budget   int64
+	fileName string
+	dir      string
 	released bool
 }
 
@@ -118,11 +120,18 @@ func (r *mediaStagingReservation) growTo(totalNeeded int64) error {
 	delta := totalNeeded - r.reserved
 	step := max(delta, mediaStagingChunkedInitialReserve)
 	mediaStagingMu.Lock()
+	baseline := mediaStagingBaseline.Load()
+	if baseline+mediaStagingInFlight+delta > r.budget && r.dir != "" && baseline > 0 {
+		mediaStagingMu.Unlock()
+		scanMediaStagingDir(r.dir, true)
+		mediaStagingMu.Lock()
+		baseline = mediaStagingBaseline.Load()
+	}
 	defer mediaStagingMu.Unlock()
-	if mediaStagingInFlight+delta > r.budget {
+	if baseline+mediaStagingInFlight+delta > r.budget {
 		return errMediaStagingFull
 	}
-	if mediaStagingInFlight+step > r.budget {
+	if baseline+mediaStagingInFlight+step > r.budget {
 		step = delta
 	}
 	mediaStagingInFlight += step
@@ -140,13 +149,18 @@ func (r *mediaStagingReservation) release() {
 		return
 	}
 	amount := r.reserved
+	fileName := r.fileName
 	r.reserved = 0
+	r.fileName = ""
 	r.released = true
 	r.mu.Unlock()
 	mediaStagingMu.Lock()
 	mediaStagingInFlight -= amount
 	if mediaStagingInFlight < 0 {
 		mediaStagingInFlight = 0
+	}
+	if fileName != "" {
+		delete(mediaStagingActive, fileName)
 	}
 	mediaStagingMu.Unlock()
 }
@@ -226,10 +240,67 @@ func (s *Service) createMediaStagingTemp(prefix string, reserve int64) (*os.File
 
 // createMediaStagingTempInDir is used by package-level download helpers without a *Service receiver.
 var (
-	lastMediaStagingScanAt atomic.Int64
-	lastMediaStagingDir    string
-	mediaStagingBaseline   atomic.Int64
+	lastMediaStagingScanAt  atomic.Int64
+	lastMediaStagingDir     string
+	mediaStagingBaseline    atomic.Int64
+	mediaStagingScanRunning atomic.Bool
+	mediaStagingActive      = make(map[string]struct{})
 )
+
+func scanMediaStagingDir(dir string, force bool) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	now := time.Now().UnixNano()
+	last := lastMediaStagingScanAt.Load()
+	mediaStagingMu.Lock()
+	dirChanged := lastMediaStagingDir != dir
+	mediaStagingMu.Unlock()
+	if !force && !dirChanged && last != 0 && now-last < int64(60*time.Second) {
+		return
+	}
+	if !mediaStagingScanRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer mediaStagingScanRunning.Store(false)
+	mediaStagingMu.Lock()
+	activeSnapshot := make(map[string]struct{}, len(mediaStagingActive))
+	for name := range mediaStagingActive {
+		activeSnapshot[name] = struct{}{}
+	}
+	mediaStagingMu.Unlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var used int64
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isMediaStagingTempFile(name) {
+			continue
+		}
+		if _, active := activeSnapshot[name]; active {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		age := time.Since(info.ModTime())
+		if age > mediaStagingRetainedTTL || (!strings.HasPrefix(name, "result-") && age > mediaStagingTTL) {
+			_ = os.RemoveAll(filepath.Join(dir, name))
+			continue
+		}
+		if entry.Type().IsRegular() {
+			used += info.Size()
+		}
+	}
+	mediaStagingMu.Lock()
+	lastMediaStagingDir = dir
+	mediaStagingBaseline.Store(used)
+	lastMediaStagingScanAt.Store(time.Now().UnixNano())
+	mediaStagingMu.Unlock()
+}
 
 func createMediaStagingTempInDir(dir, prefix string, reserve int64) (*os.File, error) {
 	file, res, err := createMediaStagingTempInDirWithReservation(dir, prefix, reserve, mediaStagingBudget)
@@ -259,56 +330,35 @@ func createMediaStagingTempInDirWithReservation(dir, prefix string, reserve, bud
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, nil, err
 	}
-	now := time.Now().UnixNano()
-	last := lastMediaStagingScanAt.Load()
-	mediaStagingMu.Lock()
-	dirChanged := lastMediaStagingDir != dir
-	mediaStagingMu.Unlock()
-	if dirChanged || last == 0 || now-last >= int64(60*time.Second) {
-		if dirChanged || lastMediaStagingScanAt.CompareAndSwap(last, now) {
-			mediaStagingMu.Lock()
-			entries, err := os.ReadDir(dir)
-			var used int64
-			if err == nil {
-				for _, entry := range entries {
-					if !isMediaStagingTempFile(entry.Name()) {
-						continue
-					}
-					info, infoErr := entry.Info()
-					if infoErr != nil {
-						continue
-					}
-					age := time.Since(info.ModTime())
-					if age > mediaStagingRetainedTTL || (!strings.HasPrefix(entry.Name(), "result-") && age > mediaStagingTTL) {
-						_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
-						continue
-					}
-					if entry.Type().IsRegular() {
-						used += info.Size()
-					}
-				}
-				lastMediaStagingDir = dir
-				mediaStagingBaseline.Store(used)
-				lastMediaStagingScanAt.Store(now)
-			}
-			mediaStagingMu.Unlock()
-		}
-	}
-	// Enforce baseline + in-flight reservations on EVERY allocation (never skipped by the 60s scan throttle).
+	scanMediaStagingDir(dir, false)
+	// Enforce baseline (orphan files only) + in-flight reservations on EVERY allocation.
 	mediaStagingMu.Lock()
 	baseline := mediaStagingBaseline.Load()
+	if baseline+mediaStagingInFlight+reserve > budget && baseline > 0 {
+		mediaStagingMu.Unlock()
+		scanMediaStagingDir(dir, true)
+		mediaStagingMu.Lock()
+		baseline = mediaStagingBaseline.Load()
+	}
 	if baseline+mediaStagingInFlight+reserve > budget {
 		mediaStagingMu.Unlock()
 		return nil, nil, errMediaStagingFull
 	}
 	mediaStagingInFlight += reserve
 	mediaStagingMu.Unlock()
-	res := &mediaStagingReservation{reserved: reserve, budget: budget}
+	res := &mediaStagingReservation{reserved: reserve, budget: budget, dir: dir}
 	file, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		res.release()
 		return nil, nil, err
 	}
+	fileName := filepath.Base(file.Name())
+	res.mu.Lock()
+	res.fileName = fileName
+	res.mu.Unlock()
+	mediaStagingMu.Lock()
+	mediaStagingActive[fileName] = struct{}{}
+	mediaStagingMu.Unlock()
 	return file, res, nil
 }
 

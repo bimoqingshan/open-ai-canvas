@@ -505,7 +505,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if !jsonMeta.parsed {
 		bodyModel = proxyRequestModel(contentType, body)
 	}
-	modelName := proxyRequestModelForPath(path, contentType, body)
+	var modelName string
 	if jsonMeta.parsed {
 		modelName = jsonMeta.model
 		if matches := geminiGeneratePath.FindStringSubmatch(path); len(matches) == 3 {
@@ -513,6 +513,8 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 				modelName = strings.TrimPrefix(strings.TrimSpace(decoded), "models/")
 			}
 		}
+	} else {
+		modelName = proxyRequestModelForPath(path, contentType, body)
 	}
 	if modelName == "" && c.Request.Method == http.MethodGet && path == "/agnesapi" {
 		modelName = strings.TrimSpace(c.Query("model_name"))
@@ -560,7 +562,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	// 按 Token 计费的 Chat Completions 流式请求需要上游最后返回 usage 块；是否属于 Chat Completions
 	// 看实际转发的路径，不看协议 ID，插件协议（deepseek-chat 等）同样能拿到用量结算。
 	clientBody := body
-	if service.ChannelModelUsesTokenBilling(channelModel) && service.SystemProxyChatCompletionPath(path) {
+	if service.ChannelModelUsesTokenBilling(channelModel) && service.SystemProxyChatCompletionPath(path) && (!jsonMeta.parsed || jsonMeta.stream) {
 		body, err = service.EnsureChatCompletionStreamUsageRequest(body)
 		if err != nil {
 			fail(c, http.StatusBadRequest, err)
@@ -594,7 +596,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	// 同步代理与后台任务必须共享渠道槽位，否则两条入口会共同超过供应商并发上限。
 	releaseChannel, concurrencyLimit, err := svc.AcquireChannelSlot(c.Request.Context(), channel.ID, "", 36*time.Minute)
 	if err != nil {
-		log := apiCallLog(user, channel, billingOrderID, capability, protocol, c.Request.Method, path, target, body, c.GetHeader("Content-Type"), model.ApiCallStatusFailed, 0, time.Since(startedAt), err.Error(), concurrencyLimit)
+		log := apiCallLog(user, channel, billingOrderID, capability, protocol, c.Request.Method, path, target, body, c.GetHeader("Content-Type"), modelName, model.ApiCallStatusFailed, 0, time.Since(startedAt), err.Error(), concurrencyLimit)
 		log.ErrorCode, log.Error = service.ChannelSlotFailureDetails(err)
 		logSystemProxyCall(svc, log, nil)
 		failInternal(c, http.StatusServiceUnavailable, err)
@@ -659,7 +661,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	statusCode := 0
 	errorText := ""
 	logAttempt := func(response []byte) (model.ApiCallLog, error) {
-		entry := apiCallLog(user, channel, billingOrderID, capability, protocol, c.Request.Method, path, target, body, c.GetHeader("Content-Type"), status, statusCode, time.Since(startedAt), errorText, concurrencyLimit)
+		entry := apiCallLog(user, channel, billingOrderID, capability, protocol, c.Request.Method, path, target, body, c.GetHeader("Content-Type"), modelName, status, statusCode, time.Since(startedAt), errorText, concurrencyLimit)
 		entry.APICallProtocol = contract.LogProtocol()
 		return logSystemProxyCall(svc, entry, response)
 	}
@@ -692,7 +694,10 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	streamed := isSystemProxyEventStream(resp)
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	binaryStreamed := !streamed && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && isSafeSystemProxyBinaryType(mediaType) &&
-		(strings.HasPrefix(mediaType, "video/") || (strings.HasPrefix(mediaType, "image/") && (!imageUsageBilling || billingOrderID == "" || capability != "image")) || mediaType == "application/octet-stream" || (strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
+		(strings.HasPrefix(mediaType, "video/") ||
+			(strings.HasPrefix(mediaType, "image/") && (!imageUsageBilling || billingOrderID == "" || capability != "image")) ||
+			(mediaType == "application/octet-stream" && (billingOrderID == "" || (capability != "audio" && (!imageUsageBilling || capability != "image")))) ||
+			(strings.HasPrefix(mediaType, "audio/") && (billingOrderID == "" || capability != "audio")))
 	if binaryStreamed && resp.ContentLength > responseLimit {
 		status = model.ApiCallStatusFailed
 		errorText = fmt.Sprintf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB)
@@ -864,7 +869,7 @@ func markSystemProxyBillingUncertain(svc *service.Service, billingOrderID string
 	}
 }
 
-func apiCallLog(user *model.User, channel *model.ModelChannel, billingOrderID string, capability string, protocol model.ChannelInterfaceType, method string, path string, target string, body []byte, contentType string, status model.ApiCallStatus, statusCode int, duration time.Duration, errorText string, concurrencyLimit int) model.ApiCallLog {
+func apiCallLog(user *model.User, channel *model.ModelChannel, billingOrderID string, capability string, protocol model.ChannelInterfaceType, method string, path string, target string, body []byte, contentType string, modelName string, status model.ApiCallStatus, statusCode int, duration time.Duration, errorText string, concurrencyLimit int) model.ApiCallLog {
 	requestKind := "create"
 	apiFormat := "openai"
 	if protocol == model.ChannelInterfaceGeminiVeo || protocol == model.ChannelInterfaceGeminiImage {
@@ -875,6 +880,10 @@ func apiCallLog(user *model.User, channel *model.ModelChannel, billingOrderID st
 		if strings.HasSuffix(strings.TrimRight(path, "/"), "/content") {
 			requestKind = "download"
 		}
+	}
+	resolvedModel := strings.TrimSpace(modelName)
+	if resolvedModel == "" && len(body) > 0 {
+		resolvedModel = readPayloadModel(body)
 	}
 	return model.ApiCallLog{
 		UserID:             user.ID,
@@ -887,7 +896,7 @@ func apiCallLog(user *model.User, channel *model.ModelChannel, billingOrderID st
 		APIFormat:          apiFormat,
 		Method:             method,
 		Path:               path,
-		Model:              readPayloadModel(body),
+		Model:              resolvedModel,
 		Status:             status,
 		StatusCode:         statusCode,
 		DurationMs:         duration.Milliseconds(),

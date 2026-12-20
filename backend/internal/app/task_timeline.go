@@ -197,11 +197,27 @@ func prepareWhisperWavInDir(ctx context.Context, stagingDir string, reader io.Re
 			stagingDir = ""
 		}
 	}
+	var stagingRes *mediaStagingReservation
+	if stagingDir != "" {
+		var resErr error
+		stagingRes, resErr = acquireMediaStagingReservation(mediaStagingChunkedInitialReserve, mediaStagingBudget)
+		if resErr != nil {
+			return "", nil, resErr
+		}
+	}
 	tmpDir, err := os.MkdirTemp(stagingDir, "yingce-whisper-*")
 	if err != nil {
+		if stagingRes != nil {
+			stagingRes.release()
+		}
 		return "", nil, fmt.Errorf("创建临时目录失败: %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	cleanup := func() {
+		_ = os.RemoveAll(tmpDir)
+		if stagingRes != nil {
+			stagingRes.release()
+		}
+	}
 	inPath := filepath.Join(tmpDir, "input"+extForMime(mime))
 	inFile, err := os.Create(inPath)
 	if err != nil {
@@ -225,12 +241,15 @@ func prepareWhisperWavInDir(ctx context.Context, stagingDir string, reader io.Re
 		cleanup()
 		return "", nil, ctx.Err()
 	}
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-y", "-threads", "2", "-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "2", "-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)
 	hideCommandWindow(cmd)
-	output, runErr := cmd.CombinedOutput()
+	tail := newTailBuffer(64 << 10)
+	cmd.Stdout = tail
+	cmd.Stderr = tail
+	runErr := cmd.Run()
 	if runErr != nil {
 		cleanup()
-		detail := tailRunes(strings.TrimSpace(string(output)), 400)
+		detail := tailRunes(strings.TrimSpace(tail.String()), 400)
 		return "", nil, fmt.Errorf("音频预处理失败（ffmpeg）: %s", detail)
 	}
 	return wavPath, cleanup, nil

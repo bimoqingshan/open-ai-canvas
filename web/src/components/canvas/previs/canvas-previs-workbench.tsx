@@ -1,4 +1,5 @@
 import "@/styles/features/canvas-previs.css";
+import { useShallow } from "zustand/react/shallow";
 import { cameraMoveOptions, poseEditBones, BoneRotationFields, shotSizeOptions, ObjectInspector, LightInspector, ShotInspector } from "./previs-inspectors";
 import { snapPrevisTime, advancePrevisPlayhead, resolvePrevisKeyframeRecord, resolvePrevisObjectTransformEdit, resolvePrevisCameraAlignment } from "@/lib/canvas/previs/previs-animation-semantics";
 import { evaluatePrevisCamera } from "@/lib/canvas/previs/previs-camera-moves";
@@ -234,12 +235,8 @@ export function CanvasPrevisWorkbench({
     const transformMode = usePrevisWorkbenchStore((state) => state.transformMode);
     const renderMode = usePrevisWorkbenchStore((state) => state.renderMode);
     // 播放态由 3D 视口 useFrame 与时间轴叶子读数直接订阅 store.playhead，
-    // 根工作台只在非播放态（暂停/拖拽时间轴）跟随 playhead 落定，避免 24–60 FPS 全树 React 重渲染。
-    const settledPlayheadRef = useRef(usePrevisWorkbenchStore.getState().playhead);
-    const playhead = usePrevisWorkbenchStore((state) => {
-        if (!state.playing) settledPlayheadRef.current = state.playhead;
-        return settledPlayheadRef.current;
-    });
+    // 根工作台只在非播放态（暂停/拖拽时间轴）跟随 settledPlayhead 落定，避免 24–60 FPS 全树 React 重渲染。
+    const playhead = usePrevisWorkbenchStore((state) => state.settledPlayhead);
     const playing = usePrevisWorkbenchStore((state) => state.playing);
     const selectedBone = usePrevisWorkbenchStore((state) => state.selectedBone);
     const autoKey = usePrevisWorkbenchStore((state) => state.autoKey);
@@ -286,9 +283,8 @@ export function CanvasPrevisWorkbench({
         },
         [setSelectedBone, setSelectedLightId, setSelectedObjectId, setViewMode],
     );
-    const assets = useAssetStore((state) => state.assets);
+    const modelAssets = useAssetStore(useShallow((state) => state.assets.filter((asset): asset is ModelAsset => asset.kind === "model")));
     const addAsset = useAssetStore((state) => state.addAsset);
-    const modelAssets = useMemo(() => assets.filter((asset): asset is ModelAsset => asset.kind === "model"), [assets]);
 
     const capabilities = previsModeCapabilities(mode);
     const renderModeOptions = PREVIS_RENDER_MODE_LABELS.filter((option) => capabilities.renderModes.includes(option.value));

@@ -80,12 +80,17 @@ export class RunDirectories {
 
   async create() {
     const path = await mkdtemp(join(this.root, "run-"));
+    const runName = path.split(/[\\/]/).pop();
+    const metaDir = join(this.root, ".meta");
+    const markerPath = join(metaDir, `${runName}.json`);
     this.active.add(path);
     const marker = { version: 1, instanceId: this.instanceId, parentPID: process.pid, childPID: 0, createdAt: Date.now() };
     try {
-      await writeFile(join(path, markerName), JSON.stringify(marker), { mode: 0o600, flag: "wx" });
+      await mkdir(metaDir, { recursive: true, mode: 0o700 });
+      await writeFile(markerPath, JSON.stringify(marker), { mode: 0o600, flag: "wx" });
     } catch (error) {
       this.active.delete(path);
+      await rm(markerPath, { force: true }).catch(() => {});
       await rm(path, { recursive: true, force: true });
       throw error;
     }
@@ -93,12 +98,14 @@ export class RunDirectories {
       path,
       childStarted: async pid => {
         marker.childPID = pid;
-        await writeFile(join(path, `${markerName}.tmp`), JSON.stringify(marker), { mode: 0o600, flag: "wx" });
-        await rename(join(path, `${markerName}.tmp`), join(path, markerName));
+        const tmpPath = `${markerPath}.tmp`;
+        await writeFile(tmpPath, JSON.stringify(marker), { mode: 0o600, flag: "w" });
+        await rename(tmpPath, markerPath);
       },
       cleanup: async () => {
         try {
           await this.removeDir(path);
+          await rm(markerPath, { force: true }).catch(() => {});
         } catch (error) {
           this.onError("Agent run directory cleanup failed", error);
         } finally {
@@ -115,19 +122,28 @@ export class RunDirectories {
   }
 
   async sweepOnce(now) {
+    const metaDir = join(this.root, ".meta");
     for (const entry of await readdir(this.root, { withFileTypes: true })) {
       if (!/^run-[A-Za-z0-9]+$/.test(entry.name) || !entry.isDirectory() || entry.isSymbolicLink()) continue;
       const path = join(this.root, entry.name);
       if (this.active.has(path)) continue;
+      const metaMarkerPath = join(metaDir, `${entry.name}.json`);
       let handle;
       try {
         const info = await lstat(path);
         if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && info.uid !== process.getuid())) continue;
-        handle = await open(join(path, markerName), constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          handle = await open(metaMarkerPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+        } catch (openErr) {
+          if (openErr.code !== "ENOENT") throw openErr;
+          // Legacy fallback for run dirs created before .meta/ marker isolation.
+          handle = await open(join(path, markerName), constants.O_RDONLY | constants.O_NOFOLLOW);
+        }
         const markerInfo = await handle.stat();
         if (!markerInfo.isFile() || markerInfo.size > 1024 || (markerInfo.mode & 0o077)) {
           if (now - info.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
             await this.removeDir(path);
+            await rm(metaMarkerPath, { force: true }).catch(() => {});
           }
           continue;
         }
@@ -135,20 +151,26 @@ export class RunDirectories {
         if (marker.version !== 1 || !Number.isSafeInteger(marker.createdAt)) {
           if (now - info.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
             await this.removeDir(path);
+            await rm(metaMarkerPath, { force: true }).catch(() => {});
           }
           continue;
         }
+        // Clamp future-dated or tampered timestamps so they cannot defeat stalePidOverride.
+        const effectiveCreatedAt = marker.createdAt > now + 60_000 ? info.mtimeMs : marker.createdAt;
         // 重启后或本实例已结束但清理失败的残留目录若已无存活进程，立刻回收，避免 512MiB tmpfs 滞留 24 小时。
         const fromPreviousInstance = typeof marker.instanceId === "string" && marker.instanceId !== this.instanceId;
         const sameInstanceInactive = marker.instanceId === this.instanceId;
         const deadExternalParent = Number.isSafeInteger(marker.parentPID) && marker.parentPID > 0 && marker.parentPID !== process.pid && !processAlive(marker.parentPID);
-        if (!fromPreviousInstance && !sameInstanceInactive && !deadExternalParent && now - marker.createdAt < this.orphanTTL) continue;
-        const stalePidOverride = now - marker.createdAt >= Math.max(this.orphanTTL, 2 * this.maxRunMs);
+        if (!fromPreviousInstance && !sameInstanceInactive && !deadExternalParent && now - effectiveCreatedAt < this.orphanTTL) continue;
+        const stalePidOverride = now - effectiveCreatedAt >= Math.max(this.orphanTTL, 2 * this.maxRunMs);
         if (!stalePidOverride) {
           if (marker.parentPID !== process.pid && processAlive(marker.parentPID)) continue;
           if (marker.childPID && processAlive(marker.childPID)) continue;
         }
-        if (!this.active.has(path)) await this.removeDir(path);
+        if (!this.active.has(path)) {
+          await this.removeDir(path);
+          await rm(metaMarkerPath, { force: true }).catch(() => {});
+        }
       } catch (error) {
         if (error.code === "ENOENT" || error instanceof SyntaxError) {
           // 进程在 mkdtemp 与写入标记之间崩溃时可能残留无标记/残缺标记目录，超期后按目录 mtime 兜底回收。
@@ -156,6 +178,7 @@ export class RunDirectories {
             const dirInfo = await lstat(path);
             if (dirInfo.isDirectory() && !dirInfo.isSymbolicLink() && (!process.getuid || dirInfo.uid === process.getuid()) && now - dirInfo.mtimeMs >= this.orphanTTL && !this.active.has(path)) {
               await this.removeDir(path);
+              await rm(metaMarkerPath, { force: true }).catch(() => {});
             }
           } catch {}
         } else if (error.code !== "ELOOP") {

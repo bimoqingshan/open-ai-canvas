@@ -2,6 +2,15 @@
 
 set -Eeuo pipefail
 
+TEMP_FILES=()
+cleanup_temp_files() {
+    local file
+    for file in "${TEMP_FILES[@]:-}"; do
+        [[ -n "$file" ]] && rm -f "$file"
+    done
+}
+trap cleanup_temp_files EXIT
+
 REPOSITORY_URL="${REPOSITORY_URL:-https://github.com/ddcat-ai/open-ai-canvas.git}"
 REPOSITORY_REF="${REPOSITORY_REF:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/open-ai-canvas}"
@@ -50,6 +59,7 @@ install_docker() {
     step "安装 Docker 和 Docker Compose"
     local installer
     installer="$(mktemp)"
+    TEMP_FILES+=("$installer")
     curl -fsSL https://get.docker.com -o "$installer"
     sh "$installer"
     rm -f "$installer"
@@ -86,6 +96,7 @@ set_env_value() {
     local value="$3"
     local temporary
     temporary="$(mktemp "${path}.XXXXXX")"
+    TEMP_FILES+=("$temporary")
     SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
         BEGIN { key=ENVIRON["SET_ENV_KEY"]; value=ENVIRON["SET_ENV_VALUE"]; updated=0 }
         index($0, key "=") == 1 { print key "=" value; updated=1; next }
@@ -123,7 +134,9 @@ prepare_environment() {
         if ! grep -Eq '^CANVAS_YINGCE_AGENT_IMAGE=.+$' .env; then
             set_env_value .env CANVAS_YINGCE_AGENT_IMAGE open-ai-canvas-yingce-agent:server
         fi
-        if ! grep -Eq '^REDIS_URL=.+$' .env && ! grep -Eq '^CANVAS_REDIS_PASSWORD=.{16,}$' .env; then
+        local existing_redis_url
+        existing_redis_url="$(sed -n 's/^REDIS_URL=//p' .env | tail -n 1)"
+        if { [[ -z "$existing_redis_url" ]] || [[ "$existing_redis_url" =~ ^rediss?://redis(:[0-9]+)?(/|$) ]]; } && ! grep -Eq '^CANVAS_REDIS_PASSWORD=.{16,}$' .env; then
             set_env_value .env CANVAS_REDIS_PASSWORD "$(openssl rand -hex 32)"
         fi
         local existing_agent_token existing_updater_token
@@ -145,8 +158,9 @@ prepare_environment() {
     if [[ "$bind_host" == "127.0.0.1" && -z "$trusted_proxies" ]]; then
         trusted_proxies="172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
     fi
-    umask 077
-    cat >.env <<EOF
+    (
+        umask 077
+        cat >.env <<EOF
 POSTGRES_DB=open_ai_canvas
 POSTGRES_USER=open_ai_canvas
 POSTGRES_PASSWORD=${database_password}
@@ -165,6 +179,7 @@ CANVAS_ALLOW_PRIVATE_UPSTREAMS=false
 CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS=
 CANVAS_CORS_ORIGINS=
 EOF
+    )
 }
 
 start_services() {

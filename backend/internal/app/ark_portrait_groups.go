@@ -352,7 +352,7 @@ func (s *Service) RefreshArkPortraitAsset(ctx context.Context, actor *model.User
 	if err != nil {
 		return nil, err
 	}
-	if asset.Status == arkPortraitAssetProcessing {
+	if asset.Status == arkPortraitAssetProcessing && strings.TrimSpace(asset.ArkAssetID) != "" {
 		setting, err := s.arkCredentialSetting()
 		if err != nil {
 			return nil, err
