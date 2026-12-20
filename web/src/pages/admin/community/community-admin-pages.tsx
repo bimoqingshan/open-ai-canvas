@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type Key } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Input, Modal, Select, Switch, Tag } from "antd";
+import { App, Button, Input, Modal, Select, Switch, Tag, Tooltip } from "antd";
 import type { TableProps } from "antd";
 import { ArrowDown, ArrowUp, Check, ImagePlus, Pencil, Plus, X } from "lucide-react";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -131,7 +131,7 @@ export function AdminCommunityWorksPage() {
     };
 
     const moveWork = async (work: AdminCommunityWork, direction: -1 | 1) => {
-        if (!categoryFilter || status !== "approved" || savingRef.current) return;
+        if (!categoryFilter || status !== "approved" || Boolean(debouncedKeyword) || savingRef.current) return;
         savingRef.current = true;
         setSaving(true);
         try {
@@ -202,14 +202,16 @@ export function AdminCommunityWorksPage() {
             render: (_, work, index) => {
                 if (status !== "approved" || !categoryFilter) return "—";
                 const works = query.data?.works || [];
+                const searchActive = Boolean(debouncedKeyword);
                 const atFirst = page === 1 && index === 0;
                 const atLast = page * 20 >= (query.data?.total || 0) && index === works.length - 1;
-                return (
+                const actions = (
                     <div className="admin-community-order-actions">
-                        <Button type="text" size="small" aria-label="上移作品" disabled={atFirst || saving} icon={<ArrowUp className="size-3.5" />} onClick={() => void moveWork(work, -1)} />
-                        <Button type="text" size="small" aria-label="下移作品" disabled={atLast || saving} icon={<ArrowDown className="size-3.5" />} onClick={() => void moveWork(work, 1)} />
+                        <Button type="text" size="small" aria-label="上移作品" disabled={searchActive || atFirst || saving} icon={<ArrowUp className="size-3.5" />} onClick={() => void moveWork(work, -1)} />
+                        <Button type="text" size="small" aria-label="下移作品" disabled={searchActive || atLast || saving} icon={<ArrowDown className="size-3.5" />} onClick={() => void moveWork(work, 1)} />
                     </div>
                 );
+                return searchActive ? <Tooltip title="请先清空搜索筛选后再调整作品顺序">{actions}</Tooltip> : actions;
             },
         },
         {

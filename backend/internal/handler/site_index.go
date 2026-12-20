@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -148,15 +149,23 @@ func RegisterSiteIndexRoutes(r *gin.Engine, svc *service.Service) {
 	template := &indexTemplate{path: path}
 	appearanceCache := &siteAppearanceCache{}
 	serve := func(c *gin.Context) { serveSiteIndex(c, svc, template, appearanceCache) }
+	brandIcon := func(c *gin.Context) { serveBrandIcon(c, svc, appearanceCache) }
 	r.GET("/", serve)
+	r.HEAD("/", serve)
 	r.GET("/index.html", serve)
-	r.GET("/brand-icon", func(c *gin.Context) { serveBrandIcon(c, svc, appearanceCache) })
+	r.HEAD("/index.html", serve)
+	r.GET("/brand-icon", brandIcon)
+	r.HEAD("/brand-icon", brandIcon)
 }
 
 func serveSiteIndex(c *gin.Context, svc *service.Service, template *indexTemplate, cache *siteAppearanceCache) {
 	body, modified, size, err := template.load()
 	if err != nil {
 		// 后端看不到前端产物时交给新的逻辑：nginx 对 5xx 回落到静态 index.html。
+		if c.Request.Method == http.MethodHead {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
 		c.String(http.StatusServiceUnavailable, "站点页面暂不可用")
 		return
 	}
@@ -181,7 +190,14 @@ func serveSiteIndex(c *gin.Context, svc *service.Service, template *indexTemplat
 		return
 	}
 	block := renderSiteMetadata(origin, canonicalPath, appearance)
-	c.Data(http.StatusOK, "text/html; charset=utf-8", replaceSiteMetadata(body, block))
+	rendered := replaceSiteMetadata(body, block)
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", "text/html; charset=utf-8")
+		c.Header("Content-Length", strconv.Itoa(len(rendered)))
+		c.Status(http.StatusOK)
+		return
+	}
+	c.Data(http.StatusOK, "text/html; charset=utf-8", rendered)
 }
 
 func siteIndexETag(modified time.Time, size int64, origin string, path string, appearance *service.PublicAppearanceSetting) string {

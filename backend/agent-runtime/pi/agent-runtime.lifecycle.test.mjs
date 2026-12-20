@@ -9,6 +9,7 @@ import test from "node:test";
 import { createAgentServer, validateBridgeURL } from "../../../yingce-agent/server.mjs";
 import { RunDirectories } from "../../../yingce-agent/run-directories.mjs";
 import { SessionAdmission } from "../../../yingce-agent/session-admission.mjs";
+import { createBridgeDispatcher, createSafeBridgeLookup, isBlockedBridgeIP, validateBridgeURL as validateRuntimeBridgeURL } from "./agent-runtime.mjs";
 
 const token = "test-".repeat(8);
 const runtime = fileURLToPath(new URL("./agent-runtime.mjs", import.meta.url));
@@ -472,4 +473,112 @@ test("runtime rejects wildcard and modifier platform tool names before enabling 
     assert.equal(code, 1, `expected failure for tool name ${badName}: ${output}`);
     assert.match(output, /Invalid platform tool name/);
   }
+});
+
+test("agent-runtime dial-time IP validation rejects IMDS and link-local IPs while allowing local/private bridge hosts", async t => {
+  const blockedIPs = [
+    "169.254.169.254",
+    "169.254.0.1",
+    "169.254.255.254",
+    "100.100.100.200",
+    "fe80::1",
+    "fe90::1234",
+    "febf::ffff",
+    "fe80::1%eth0",
+    "::ffff:169.254.169.254",
+    "::ffff:a9fe:a9fe",
+    "::ffff:100.100.100.200",
+    "::ffff:6464:64c8",
+    "0:0:0:0:0:ffff:a9fe:a9fe",
+    "fd00:ec2::254",
+  ];
+  for (const ip of blockedIPs) {
+    assert.equal(isBlockedBridgeIP(ip), true, `expected blocked IP: ${ip}`);
+  }
+
+  const allowedIPs = [
+    "127.0.0.1",
+    "::1",
+    "10.0.0.5",
+    "172.18.0.5",
+    "192.168.1.5",
+    "::ffff:127.0.0.1",
+    "::ffff:172.18.0.5",
+    "fd00::1",
+  ];
+  for (const ip of allowedIPs) {
+    assert.equal(isBlockedBridgeIP(ip), false, `expected allowed IP: ${ip}`);
+  }
+
+  // Literal blocked IPs rejected by validateBridgeURL before dialing.
+  for (const badURL of [
+    "http://169.254.169.254/latest/meta-data",
+    "http://100.100.100.200/latest/meta-data",
+    "http://[fe80::1]:8080/",
+    "http://[::ffff:169.254.169.254]/",
+    "http://[::ffff:100.100.100.200]/",
+  ]) {
+    assert.throws(() => validateRuntimeBridgeURL(badURL), /bridge IP is not allowed/i, badURL);
+  }
+  assert.doesNotThrow(() => validateRuntimeBridgeURL("http://127.0.0.1:8080/bridge"));
+  assert.doesNotThrow(() => validateRuntimeBridgeURL("http://[::1]:8080/bridge"));
+  assert.doesNotThrow(() => validateRuntimeBridgeURL("http://172.18.0.5:8080/bridge"));
+
+  // Dial-time lookup rejects DNS rebinding to blocked IPs (single and all:true modes).
+  for (const ip of ["169.254.169.254", "100.100.100.200", "fe80::1", "::ffff:169.254.169.254", "::ffff:100.100.100.200"]) {
+    const family = ip.includes(":") ? 6 : 4;
+    const singleLookup = createSafeBridgeLookup((_host, _opts, cb) => cb(null, ip, family));
+    await assert.rejects(
+      new Promise((resolve, reject) => singleLookup("rebind.internal", {}, (err, addr) => (err ? reject(err) : resolve(addr)))),
+      /bridge IP is not allowed/i,
+    );
+    const multiLookup = createSafeBridgeLookup((_host, _opts, cb) => cb(null, [{ address: "127.0.0.1", family: 4 }, { address: ip, family }]));
+    await assert.rejects(
+      new Promise((resolve, reject) => multiLookup("rebind.internal", { all: true }, (err, list) => (err ? reject(err) : resolve(list)))),
+      /bridge IP is not allowed/i,
+    );
+  }
+
+  // Dial-time lookup via undici Agent rejects rebinding to IMDS and allows 127.0.0.1.
+  const bridge = createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise(resolve => bridge.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { bridge.closeAllConnections(); await new Promise(resolve => bridge.close(resolve)); });
+
+  const allowedDispatcher = createBridgeDispatcher((_host, opts, cb) => {
+    if (opts?.all) cb(null, [{ address: "127.0.0.1", family: 4 }]);
+    else cb(null, "127.0.0.1", 4);
+  });
+  const blockedDispatcher = createBridgeDispatcher((_host, opts, cb) => {
+    if (opts?.all) cb(null, [{ address: "169.254.169.254", family: 4 }]);
+    else cb(null, "169.254.169.254", 4);
+  });
+  t.after(async () => {
+    await allowedDispatcher.close();
+    await blockedDispatcher.close();
+  });
+
+  const okRes = await fetch(`http://backend.internal:${bridge.address().port}/ping`, { dispatcher: allowedDispatcher });
+  assert.equal(okRes.status, 200);
+  await assert.rejects(
+    fetch(`http://imds.internal:${bridge.address().port}/latest/meta-data`, { dispatcher: blockedDispatcher }),
+    error => /bridge IP is not allowed/i.test(error?.cause?.message || error?.message || ""),
+  );
+
+  // Spawned agent-runtime rejects literal IMDS bridgeURL cleanly via runtime_error.
+  const runDir = await mkdtemp(join(tmpdir(), "agent-imds-block-"));
+  t.after(() => rm(runDir, { recursive: true, force: true }));
+  const child = spawn(process.execPath, [runtime], {
+    env: { PATH: process.env.PATH, NODE_ENV: "production", PI_OFFLINE: "1", YINGCE_AGENT_RUN_DIR: runDir, HOME: runDir, TMPDIR: runDir },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.on("data", chunk => { output += chunk; });
+  child.stderr.resume();
+  const exited = new Promise(resolve => child.once("close", resolve));
+  child.stdin.end(JSON.stringify({ bridgeURL: "http://169.254.169.254/latest/meta-data", bridgeToken: "test", model: { id: "test" }, prompt: "hi" }));
+  assert.equal(await exited, 1);
+  assert.match(output, /bridge IP is not allowed/i);
 });

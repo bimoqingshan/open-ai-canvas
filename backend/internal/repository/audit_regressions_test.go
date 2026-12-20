@@ -346,9 +346,14 @@ func TestV137PartialIndexesUsedByHotQueries(t *testing.T) {
 		`SELECT id FROM cloud_agent_executions INDEXED BY idx_cloud_agent_executions_active_scan WHERE (status IN ('running', 'queued', 'waiting_user') OR cleanup_pending = true) AND id > ? ORDER BY id LIMIT 50`,
 		"",
 	)
+	// v157 dropped redundant idx_tasks_pending_media_recovery because v154's
+	// idx_tasks_pending_media_checkpoint (id, updated_at) strictly subsumes it with the same predicate.
+	if db.Migrator().HasIndex(&model.Task{}, "idx_tasks_pending_media_recovery") {
+		t.Fatal("expected redundant idx_tasks_pending_media_recovery to be dropped by v157")
+	}
 	assertUsesIndex(
-		"idx_tasks_pending_media_recovery",
-		`SELECT id FROM tasks INDEXED BY idx_tasks_pending_media_recovery WHERE status IN ('queued', 'running', 'failed') AND media_recovery_json IS NOT NULL AND media_recovery_json <> '' AND updated_at >= ? ORDER BY id ASC LIMIT 500`,
+		"idx_tasks_pending_media_checkpoint",
+		`SELECT id FROM tasks INDEXED BY idx_tasks_pending_media_checkpoint WHERE status IN ('queued', 'running', 'failed') AND media_recovery_json IS NOT NULL AND media_recovery_json <> '' AND updated_at >= ? ORDER BY id ASC LIMIT 500`,
 		time.Now().Add(-time.Hour),
 	)
 }

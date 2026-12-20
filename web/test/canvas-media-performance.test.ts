@@ -144,7 +144,7 @@ describe("large canvas media rendering", () => {
 
     test("coalesces forced access refreshes already in flight", () => {
         expect(resourceApiSource).toContain("const inFlightRefresh = accessRequests.get(key);");
-        expect(resourceApiSource).toContain("if (inFlightRefresh) return inFlightRefresh;");
+        expect(resourceApiSource).toContain("if (inFlightRefresh) return attachInFlightCaller(inFlightRefresh, fetchOptions.signal);");
     });
 
     test("reuses a cached full video Blob for poster capture before requesting playback access", () => {

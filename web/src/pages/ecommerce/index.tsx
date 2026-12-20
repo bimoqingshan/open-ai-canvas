@@ -2254,7 +2254,13 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     };
     const beginConfirmedGeneration = (action = confirmAction) => {
         setConfirmOpen(false);
-        if (skipConfirm) localStorage.setItem(`ecommerce-confirm-skip:${scope}`, "1");
+        if (skipConfirm) {
+            try {
+                localStorage.setItem(`ecommerce-confirm-skip:${scope}`, "1");
+            } catch {
+                /* Confirmation skip preference is optional when storage is unavailable. */
+            }
+        }
         // 发送后立即清空输入框（提示词与参考图），不等服务端回执。
         // 没有被受理（校验未通过或提交失败）且用户还没改动输入时，恢复原内容方便重试。
         const submittedDraft = draftRef.current;
@@ -2290,7 +2296,13 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 message.error("当前配置尚未完成服务端报价，请稍后重试");
                 return;
             }
-            if (localStorage.getItem(`ecommerce-confirm-skip:${scope}`) === "1") {
+            let skipConfirmation = false;
+            try {
+                skipConfirmation = localStorage.getItem(`ecommerce-confirm-skip:${scope}`) === "1";
+            } catch {
+                skipConfirmation = false;
+            }
+            if (skipConfirmation) {
                 beginConfirmedGeneration(action);
                 return;
             }

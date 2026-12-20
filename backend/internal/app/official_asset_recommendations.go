@@ -67,11 +67,21 @@ func (s *Service) characterRecommendationSnapshot(asset *model.Asset) (*characte
 	if len(snapshot.Definition) == 0 {
 		snapshot.PartialReasons = append(snapshot.PartialReasons, "角色卡版本资料不存在")
 	}
+	repResourceIDs := make([]string, 0, len(reps))
 	for _, rep := range reps {
 		if rep.AssetVersionID == asset.PrimaryVersionID && rep.ResourceID != "" {
-			resource, resourceErr := s.repo.ResourceForUser(asset.UserID, rep.ResourceID)
+			repResourceIDs = append(repResourceIDs, rep.ResourceID)
+		}
+	}
+	resourcesByID, err := loadResolvedResourcesForUserIDs(s.repo, asset.UserID, repResourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, rep := range reps {
+		if rep.AssetVersionID == asset.PrimaryVersionID && rep.ResourceID != "" {
+			resource := resourcesByID[rep.ResourceID]
 			item := characterRepresentationSnapshot{ID: rep.ID, ResourceID: rep.ResourceID, MediaType: rep.MediaType, Role: rep.Role, Status: "ready"}
-			if resourceErr != nil || resource == nil || resource.Status != model.ResourceStatusReady || resource.Kind != "image" {
+			if resource == nil || resource.Status != model.ResourceStatusReady || resource.Kind != "image" {
 				item.Status = "partial"
 				item.FailureReason = "关联图片不可用"
 				snapshot.PartialReasons = append(snapshot.PartialReasons, item.Role+"："+item.FailureReason)
@@ -154,16 +164,30 @@ func (s *Service) recommendationResourceID(asset *model.Asset) (string, error) {
 	if asset.Kind == "entity" {
 		expectedKind = "image"
 	}
+	versions, reps, err := s.repo.AssetResourceRecords(asset.ID)
+	if err != nil {
+		return "", err
+	}
+	payloadResourceID := s.payloadResourceID(asset.PayloadJSON)
+	candidateIDs := make([]string, 0, len(reps)+1)
+	for _, rep := range reps {
+		if rep.ResourceID != "" {
+			candidateIDs = append(candidateIDs, rep.ResourceID)
+		}
+	}
+	if payloadResourceID != "" {
+		candidateIDs = append(candidateIDs, payloadResourceID)
+	}
+	resourcesByID, err := loadResolvedResourcesForUserIDs(s.repo, asset.UserID, candidateIDs)
+	if err != nil {
+		return "", err
+	}
 	ownedReadyResource := func(id string) bool {
 		if id == "" {
 			return false
 		}
-		resource, resourceErr := s.repo.ResourceForUser(asset.UserID, id)
-		return resourceErr == nil && resource != nil && resource.Status == model.ResourceStatusReady && resource.Kind == expectedKind
-	}
-	versions, reps, err := s.repo.AssetResourceRecords(asset.ID)
-	if err != nil {
-		return "", err
+		resource := resourcesByID[id]
+		return resource != nil && resource.Status == model.ResourceStatusReady && resource.Kind == expectedKind
 	}
 	for _, version := range versions {
 		if version.ID != asset.PrimaryVersionID {
@@ -184,8 +208,8 @@ func (s *Service) recommendationResourceID(asset *model.Asset) (string, error) {
 	// asset_versions/asset_representations rows yet. Their payload still stores
 	// the canonical resource URL/storage key; reuse that resource instead of
 	// forcing a second upload or showing an empty preview in the admin queue.
-	if resourceID := s.payloadResourceID(asset.PayloadJSON); ownedReadyResource(resourceID) {
-		return resourceID, nil
+	if ownedReadyResource(payloadResourceID) {
+		return payloadResourceID, nil
 	}
 	return "", BadAuthRequest("素材尚未关联可用资源")
 }

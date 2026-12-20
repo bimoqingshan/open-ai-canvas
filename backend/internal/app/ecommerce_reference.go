@@ -115,6 +115,16 @@ func (s *Service) validateEcommerceReferencePlan(userID string, draft EcommerceD
 		references[reference.ResourceID] = index
 	}
 	detail := draft.ReferenceMode == "detail"
+	screenResourceIDs := make([]string, 0, len(plan.Images))
+	for _, image := range plan.Images {
+		if image.ReferenceScreen != nil && image.ReferenceScreen.ResourceID != "" {
+			screenResourceIDs = append(screenResourceIDs, image.ReferenceScreen.ResourceID)
+		}
+	}
+	screenResourcesByID, err := loadResolvedResourcesForUserIDs(s.repo, userID, screenResourceIDs)
+	if err != nil {
+		return err
+	}
 	previousBottom := 0.0
 	groupIndex := -1
 	for index, image := range plan.Images {
@@ -156,8 +166,8 @@ func (s *Service) validateEcommerceReferencePlan(userID string, draft EcommerceD
 			previousBottom = screen.Bottom
 		}
 		if screen.ResourceID != "" {
-			resource, err := s.repo.ResourceForUser(userID, screen.ResourceID)
-			if err != nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
+			resource := screenResourcesByID[screen.ResourceID]
+			if resource == nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady {
 				return BadAuthRequest(fmt.Sprintf("第%d屏的裁剪图片不存在或不属于当前用户", index+1))
 			}
 		}

@@ -117,13 +117,52 @@ func (s *Service) dramaExportResource(userID string, id string, kind string) *mo
 		return nil
 	}
 	resource, err := s.repo.ResourceForUser(userID, id)
-	if err != nil || resource.Status != model.ResourceStatusReady {
+	if err != nil {
+		return nil
+	}
+	return filterDramaExportResource(resource, kind)
+}
+
+func filterDramaExportResource(resource *model.Resource, kind string) *model.Resource {
+	if resource == nil || resource.Status != model.ResourceStatusReady {
 		return nil
 	}
 	if resource.Kind != kind && !strings.HasPrefix(resource.MimeType, kind+"/") {
 		return nil
 	}
 	return resource
+}
+
+func (s *Service) dramaExportResourcesBatch(userID string, ids []string) (map[string]*model.Resource, error) {
+	result := make(map[string]*model.Resource)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	const chunkSize = 400
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		batch, err := s.repo.ResourcesForUserIDs(userID, unique[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for i := range batch {
+			res := batch[i]
+			result[res.ID] = &res
+		}
+	}
+	return result, nil
 }
 
 func dramaResourceExtension(resource *model.Resource, fallback string) string {
@@ -434,9 +473,6 @@ func (s *Service) PrepareDramaAssetPackage(userID, projectID string, req DramaAs
 	if err != nil {
 		return nil, err
 	}
-	if err := s.packDramaCasts(userID, project.ID, root, casts, req, archive, &manifest); err != nil {
-		return nil, err
-	}
 	seen := map[string]bool{}
 	episodeIDs := make([]string, 0, len(req.EpisodeIDs))
 	for _, rawID := range req.EpisodeIDs {
@@ -459,8 +495,80 @@ func (s *Service) PrepareDramaAssetPackage(userID, projectID string, req DramaAs
 		episodes = loaded
 	}
 	sort.Slice(episodes, func(i, j int) bool { return episodes[i].Number < episodes[j].Number })
+
+	shotsByEpisode := make(map[string][]model.DramaShot, len(episodes))
+	segmentsByEpisode := make(map[string][]model.DramaSegment, len(episodes))
+	if len(episodes) > 0 {
+		allShots, err := s.repo.DramaShotsByEpisodeIDs(episodeIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, shot := range allShots {
+			shotsByEpisode[shot.EpisodeID] = append(shotsByEpisode[shot.EpisodeID], shot)
+		}
+		allSegments, err := s.repo.DramaSegmentsByEpisodeIDs(episodeIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, segment := range allSegments {
+			segmentsByEpisode[segment.EpisodeID] = append(segmentsByEpisode[segment.EpisodeID], segment)
+		}
+	}
+
+	castTakesByOwner := make(map[string][]model.DramaTake)
+	if req.Prompts && len(casts) > 0 {
+		castIDs := make([]string, 0, len(casts))
+		for _, cast := range casts {
+			if dramaCastKindFolder[cast.Kind] != "" && cast.ImageResourceID != "" {
+				castIDs = append(castIDs, cast.ID)
+			}
+		}
+		if len(castIDs) > 0 {
+			allTakes, err := s.repo.DramaTakesByCastIDs(project.ID, castIDs)
+			if err != nil {
+				return nil, err
+			}
+			for _, take := range allTakes {
+				castTakesByOwner[take.OwnerID] = append(castTakesByOwner[take.OwnerID], take)
+			}
+		}
+	}
+
+	var resourcesByID map[string]*model.Resource
+	if req.Media {
+		resourceIDs := make([]string, 0, len(casts)*2+len(episodes)*4)
+		for _, cast := range casts {
+			if dramaCastKindFolder[cast.Kind] == "" {
+				continue
+			}
+			if strings.TrimSpace(cast.ImageResourceID) != "" {
+				resourceIDs = append(resourceIDs, cast.ImageResourceID)
+			}
+			if strings.TrimSpace(cast.VoiceSampleResourceID) != "" {
+				resourceIDs = append(resourceIDs, cast.VoiceSampleResourceID)
+			}
+		}
+		for _, episode := range episodes {
+			if strings.TrimSpace(episode.FinalResourceID) != "" {
+				resourceIDs = append(resourceIDs, episode.FinalResourceID)
+			}
+			for _, segment := range segmentsByEpisode[episode.ID] {
+				if segment.VideoResourceID != "" && (segment.VideoStatus == model.DramaMediaReady || segment.VideoStatus == model.DramaMediaStale) {
+					resourceIDs = append(resourceIDs, segment.VideoResourceID)
+				}
+			}
+		}
+		resourcesByID, err = s.dramaExportResourcesBatch(userID, resourceIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.packDramaCasts(root, casts, castTakesByOwner, resourcesByID, req, archive, &manifest); err != nil {
+		return nil, err
+	}
 	for _, episode := range episodes {
-		if err := s.packDramaEpisode(userID, root, episode, req, archive, &manifest); err != nil {
+		if err := s.packDramaEpisode(root, episode, shotsByEpisode[episode.ID], segmentsByEpisode[episode.ID], resourcesByID, req, archive, &manifest); err != nil {
 			return nil, err
 		}
 	}
@@ -474,7 +582,7 @@ func (s *Service) PrepareDramaAssetPackage(userID, projectID string, req DramaAs
 	return archive, nil
 }
 
-func (s *Service) packDramaCasts(userID, projectID, root string, casts []model.DramaCast, req DramaAssetPackageRequest, archive *DramaArchive, manifest *dramaAssetManifest) error {
+func (s *Service) packDramaCasts(root string, casts []model.DramaCast, takesByOwner map[string][]model.DramaTake, resourcesByID map[string]*model.Resource, req DramaAssetPackageRequest, archive *DramaArchive, manifest *dramaAssetManifest) error {
 	names := make(map[string]string, len(casts))
 	for _, cast := range casts {
 		names[cast.ID] = cast.Name
@@ -500,13 +608,13 @@ func (s *Service) packDramaCasts(userID, projectID, root string, casts []model.D
 		counters[cast.Kind]++
 		base := fmt.Sprintf("%s/设定/%s/%02d-%s", root, folder, counters[cast.Kind], jianying.SafeName(label, "设定", 60))
 		if req.Media {
-			if resource := s.dramaExportResource(userID, cast.ImageResourceID, "image"); resource != nil {
+			if resource := filterDramaExportResource(resourcesByID[cast.ImageResourceID], "image"); resource != nil {
 				item.Image = base + dramaResourceExtension(resource, ".png")
 				if err := archive.addResource(item.Image, resource); err != nil {
 					return err
 				}
 			}
-			if resource := s.dramaExportResource(userID, cast.VoiceSampleResourceID, "audio"); resource != nil {
+			if resource := filterDramaExportResource(resourcesByID[cast.VoiceSampleResourceID], "audio"); resource != nil {
 				item.VoiceSample = base + "-声音样本" + dramaResourceExtension(resource, ".mp3")
 				if err := archive.addResource(item.VoiceSample, resource); err != nil {
 					return err
@@ -514,7 +622,7 @@ func (s *Service) packDramaCasts(userID, projectID, root string, casts []model.D
 			}
 		}
 		if req.Prompts {
-			item.ImagePrompt = s.dramaCastImagePrompt(projectID, cast)
+			item.ImagePrompt = dramaCastImagePromptFromTakes(cast, takesByOwner[cast.ID])
 			fmt.Fprintf(&prompts, "\n## %s · %s\n", folder, label)
 			for _, line := range [][2]string{{"身份", cast.Role}, {"简介", cast.Description}, {"外观", cast.Appearance}, {"声线", cast.VoiceInstructions}, {"参考图提示词", item.ImagePrompt}} {
 				if text := strings.TrimSpace(line[1]); text != "" {
@@ -530,16 +638,15 @@ func (s *Service) packDramaCasts(userID, projectID, root string, casts []model.D
 	return nil
 }
 
-// dramaCastImagePrompt 取当前参考图那一版的生成提示词；上传或画布采用的图没有生图提示词时返回空。
-func (s *Service) dramaCastImagePrompt(projectID string, cast model.DramaCast) string {
+// dramaCastImagePromptFromTakes 取当前参考图那一版的生成提示词；上传或画布采用的图没有生图提示词时返回空。
+func dramaCastImagePromptFromTakes(cast model.DramaCast, takes []model.DramaTake) string {
 	if cast.ImageResourceID == "" {
 		return ""
 	}
-	takes, err := s.repo.DramaTakes(projectID, cast.ID, "cast", 50)
-	if err != nil {
-		return ""
-	}
-	for _, take := range takes {
+	for i, take := range takes {
+		if i >= 50 {
+			break
+		}
 		if take.ResourceID == cast.ImageResourceID {
 			prompt := strings.TrimSpace(take.Prompt)
 			if prompt == dramaTakeUploadPrompt || prompt == dramaTakeCanvasPrompt {
@@ -551,17 +658,9 @@ func (s *Service) dramaCastImagePrompt(projectID string, cast model.DramaCast) s
 	return ""
 }
 
-func (s *Service) packDramaEpisode(userID, root string, episode model.DramaEpisode, req DramaAssetPackageRequest, archive *DramaArchive, manifest *dramaAssetManifest) error {
-	shots, err := s.repo.DramaShots(episode.ID)
-	if err != nil {
-		return err
-	}
+func (s *Service) packDramaEpisode(root string, episode model.DramaEpisode, shots []model.DramaShot, segments []model.DramaSegment, resourcesByID map[string]*model.Resource, req DramaAssetPackageRequest, archive *DramaArchive, manifest *dramaAssetManifest) error {
 	if len(shots) == 0 {
 		return BadAuthRequest(fmt.Sprintf("第 %d 集还没有拆解分镜，不能打包", episode.Number))
-	}
-	segments, err := s.repo.DramaSegments(episode.ID)
-	if err != nil {
-		return err
 	}
 	folder := fmt.Sprintf("%s/第%02d集-%s", root, episode.Number, jianying.SafeName(episode.Title, "未命名", 40))
 	item := dramaAssetEpisode{Number: episode.Number, Title: episode.Title, Synopsis: episode.Synopsis, Segments: []dramaAssetSegment{}, Shots: []dramaAssetShot{}}
@@ -588,7 +687,7 @@ func (s *Service) packDramaEpisode(userID, root string, episode model.DramaEpiso
 		title := dramaSegmentTitle(segmentShots, index)
 		entry := dramaAssetSegment{Index: index, Title: title, Seconds: segment.VideoSeconds}
 		if req.Media && segment.VideoResourceID != "" && (segment.VideoStatus == model.DramaMediaReady || segment.VideoStatus == model.DramaMediaStale) {
-			if resource := s.dramaExportResource(userID, segment.VideoResourceID, "video"); resource != nil {
+			if resource := filterDramaExportResource(resourcesByID[segment.VideoResourceID], "video"); resource != nil {
 				entry.Video = fmt.Sprintf("%s/剧情段/%02d-%s%s", folder, index+1, jianying.SafeName(title, "剧情段", 40), dramaResourceExtension(resource, ".mp4"))
 				if err := archive.addResource(entry.Video, resource); err != nil {
 					return err
@@ -625,7 +724,7 @@ func (s *Service) packDramaEpisode(userID, root string, episode model.DramaEpiso
 		item.Segments = append(item.Segments, entry)
 	}
 	if req.Media && episode.FinalResourceID != "" {
-		if resource := s.dramaExportResource(userID, episode.FinalResourceID, "video"); resource != nil {
+		if resource := filterDramaExportResource(resourcesByID[episode.FinalResourceID], "video"); resource != nil {
 			item.Final = folder + "/成片" + dramaResourceExtension(resource, ".mp4")
 			if err := archive.addResource(item.Final, resource); err != nil {
 				return err

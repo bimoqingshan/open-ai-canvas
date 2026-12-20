@@ -1,4 +1,4 @@
-import { Input } from "antd";
+import { App, Input } from "antd";
 import { Check, ImagePlus, Loader2, Pause, Play, Search, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -132,26 +132,91 @@ export function CharacterImageLibrary({ currentResourceId, busyKey, canvasTitles
     );
 }
 
+function isAbortError(error: unknown) {
+    return typeof error === "object" && error !== null && "name" in error && (error as { name?: unknown }).name === "AbortError";
+}
+
+function stopAudio(audio: HTMLAudioElement | null) {
+    if (!audio) return;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    if (typeof audio.removeAttribute === "function") audio.removeAttribute("src");
+    else audio.src = "";
+    if (typeof audio.load === "function") audio.load();
+}
+
 /** 共用一个播放器试听，避免每行一个原生控件把列表挤乱。 */
 function useAudition() {
+    const { message } = App.useApp();
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const requestSeqRef = useRef(0);
+    const abortControllerRef = useRef<AbortController | null>(null);
     const [playing, setPlaying] = useState("");
-    useEffect(() => () => audioRef.current?.pause(), []);
+
+    const cancelActive = () => {
+        requestSeqRef.current += 1;
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        stopAudio(audioRef.current);
+        audioRef.current = null;
+    };
+
+    useEffect(() => () => cancelActive(), []);
+
     const toggle = async (resourceId: string, storageKey?: string) => {
-        const audio = audioRef.current || (audioRef.current = new Audio());
         if (playing === resourceId) {
-            audio.pause();
+            cancelActive();
             setPlaying("");
             return;
         }
-        audio.pause();
+        cancelActive();
+        const seq = requestSeqRef.current;
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
         setPlaying(resourceId);
+        let audio: HTMLAudioElement | null = null;
+        let errorReported = false;
+        const reportError = (text: string) => {
+            if (errorReported) return;
+            errorReported = true;
+            message.error(text);
+        };
         try {
-            audio.src = resolveResourceAccessURL((await getResourceAccess(storageKey, "display", "playback")).url);
-            audio.onended = () => setPlaying("");
+            const access = await getResourceAccess(storageKey, "display", "playback", "", { signal: controller.signal });
+            if (requestSeqRef.current !== seq) return;
+            audio = new Audio();
+            audioRef.current = audio;
+            audio.src = resolveResourceAccessURL(access.url);
+            audio.onended = () => {
+                if (requestSeqRef.current !== seq) return;
+                setPlaying("");
+            };
+            audio.onerror = () => {
+                if (requestSeqRef.current !== seq) return;
+                setPlaying("");
+                reportError("音频播放失败，请重试");
+            };
             await audio.play();
-        } catch {
+            if (requestSeqRef.current !== seq) {
+                stopAudio(audio);
+                return;
+            }
+        } catch (error) {
+            if (requestSeqRef.current !== seq) {
+                stopAudio(audio);
+                return;
+            }
+            stopAudio(audio);
+            if (audioRef.current === audio) audioRef.current = null;
             setPlaying("");
+            if (!isAbortError(error)) {
+                reportError(error instanceof Error ? error.message : "音频播放失败");
+            }
+        } finally {
+            if (abortControllerRef.current === controller) {
+                abortControllerRef.current = null;
+            }
         }
     };
     return { playing, toggle };

@@ -109,6 +109,7 @@ export class RunDirectories {
       }
       this.active.delete(path);
       await rm(markerPath, { force: true }).catch(() => {});
+      await rm(`${markerPath}.tmp`, { force: true }).catch(() => {});
       await rm(path, { recursive: true, force: true });
       throw error;
     }
@@ -121,11 +122,17 @@ export class RunDirectories {
       childStarted: async pid => {
         marker.childPID = pid;
         const tmpPath = `${markerPath}.tmp`;
-        await writeFile(tmpPath, JSON.stringify(marker), { mode: 0o600, flag: "w" });
-        await rename(tmpPath, markerPath);
+        try {
+          await writeFile(tmpPath, JSON.stringify(marker), { mode: 0o600, flag: "w" });
+          await rename(tmpPath, markerPath);
+        } catch (error) {
+          await rm(tmpPath, { force: true }).catch(() => {});
+          throw error;
+        }
       },
       cleanup: async () => {
         try {
+          await rm(`${markerPath}.tmp`, { force: true }).catch(() => {});
           await this.removeDir(path);
           await rm(markerPath, { force: true }).catch(() => {});
         } catch (error) {
@@ -208,6 +215,50 @@ export class RunDirectories {
         }
       } finally {
         await handle?.close();
+      }
+    }
+    await this.sweepMetaDirectory(metaDir, now);
+  }
+
+  async sweepMetaDirectory(metaDir, now) {
+    let entries;
+    try {
+      entries = await readdir(metaDir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        this.onError("Agent orphan metadata scan failed", error);
+      }
+      return;
+    }
+    const tmpGraceMs = 60_000;
+    for (const entry of entries) {
+      const match = /^(run-[A-Za-z0-9]+)\.json(\.tmp)?$/.exec(entry.name);
+      if (!match || entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const runName = match[1];
+      const isTmp = Boolean(match[2]);
+      const runPath = join(this.root, runName);
+      if (this.active.has(runPath)) continue;
+      const metaPath = join(metaDir, entry.name);
+      try {
+        const metaInfo = await lstat(metaPath);
+        if (!metaInfo.isFile() || metaInfo.isSymbolicLink() || (process.getuid && metaInfo.uid !== process.getuid())) continue;
+        let runExists = true;
+        try {
+          await lstat(runPath);
+        } catch (error) {
+          if (error?.code !== "ENOENT") continue;
+          runExists = false;
+        }
+        if (runExists) {
+          if (!isTmp || now - metaInfo.mtimeMs < tmpGraceMs) continue;
+        }
+        if (!this.active.has(runPath)) {
+          await rm(metaPath, { force: true });
+        }
+      } catch (error) {
+        if (error?.code !== "ENOENT") {
+          this.onError("Agent orphan metadata file was retained after cleanup failure", error);
+        }
       }
     }
   }

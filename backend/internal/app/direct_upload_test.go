@@ -312,6 +312,156 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 	}
 }
 
+func TestCompleteDirectS3UploadEnqueuesDeletionOutboxWhenSupersededDeleteFails(t *testing.T) {
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.StorageLocation{},
+		&model.UserOSSSetting{},
+		&model.Resource{},
+		&model.ResourceObject{},
+		&model.CanvasSnapshotResource{},
+		&model.ResourceDeletionJob{},
+		&model.UploadReservation{},
+		&model.UserDailyUploadUsage{},
+		&model.UserStorageGrant{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+
+	pngPayload := []byte{
+		0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+	}
+	failDelete := true
+	deleteCalls := 0
+	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.Header().Set("Content-Length", strconv.Itoa(len(pngPayload)))
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("ETag", `"direct-etag-outbox"`)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			w.Header().Set("Content-Length", strconv.Itoa(len(pngPayload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(pngPayload)
+		case http.MethodDelete:
+			deleteCalls++
+			if failDelete {
+				http.Error(w, "oss unavailable", http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	defer s3Server.Close()
+
+	ossCfg := storage.Settings{
+		Enabled:         true,
+		Provider:        "s3",
+		Region:          "cn-nb2",
+		Endpoint:        s3Server.URL,
+		Bucket:          "linghua",
+		AccessKeyID:     "ak",
+		AccessKeySecret: "sk",
+		PathStyle:       true,
+	}
+	encodedOSS, err := json.Marshal(ossCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.StorageLocation{
+		ID:        "loc-outbox",
+		Scope:     "platform",
+		Provider:  "s3",
+		ValueJSON: string(encodedOSS),
+		Active:    true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	userID := "retry-user-outbox"
+	idemKey := "local-file-retry-outbox"
+	uploadKey := normalizedResourceUploadKey([]string{idemKey})
+	failedRow := &model.Resource{
+		ID:               "res-failed-outbox",
+		UserID:           userID,
+		Kind:             "image",
+		Status:           model.ResourceStatusFailed,
+		Provider:         "s3",
+		Endpoint:         s3Server.URL,
+		Bucket:           "linghua",
+		StorageSettingID: "loc-outbox",
+		ObjectKey:        "old/superseded-fail.png",
+		MimeType:         "image/png",
+		Size:             int64(len(pngPayload)),
+		UploadKey:        uploadKey,
+		Error:            "previous failure",
+	}
+	if err := db.Create(failedRow).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.ReserveChunkUploadSession(userID, "sess-direct-outbox", int64(len(pngPayload)), time.Now().Add(time.Hour), 32); err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-outbox", DirectS3CompleteInput{
+		FileName:         "retry.png",
+		Kind:             "image",
+		MimeType:         "image/png",
+		Size:             int64(len(pngPayload)),
+		IdempotencyKey:   idemKey,
+		Purpose:          UploadPurposeResource,
+		StorageSettingID: "loc-outbox",
+		Provider:         "s3",
+		Endpoint:         s3Server.URL,
+		Bucket:           "linghua",
+		ObjectKey:        "new/retry-outbox.png",
+		Multipart:        false,
+	})
+	if err != nil {
+		t.Fatalf("expected upload completion to succeed even when superseded delete fails, got: %v", err)
+	}
+	if res.ID != failedRow.ID || res.ObjectKey != "new/retry-outbox.png" || deleteCalls != 1 {
+		t.Fatalf("unexpected resource=%+v deleteCalls=%d", res, deleteCalls)
+	}
+
+	var jobs []model.ResourceDeletionJob
+	if err := db.Find(&jobs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 enqueued ResourceDeletionJob, got %d", len(jobs))
+	}
+	if jobs[0].ObjectKey != "old/superseded-fail.png" || jobs[0].Provider != "s3" || jobs[0].Bucket != "linghua" || jobs[0].StorageSettingID != "loc-outbox" || jobs[0].UserID != userID {
+		t.Fatalf("unexpected outbox job: %+v", jobs[0])
+	}
+
+	// Draining outbox after OSS recovery deletes the superseded object and clears the job.
+	failDelete = false
+	svc.drainResourceDeletionJobs(1)
+	if deleteCalls != 2 {
+		t.Fatalf("expected outbox retry DELETE, got %d total calls", deleteCalls)
+	}
+	var remaining int64
+	if err := db.Model(&model.ResourceDeletionJob{}).Count(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected outbox to be drained, remaining=%d", remaining)
+	}
+}
+
 func makeSyntheticMP4Bytes(timescale, duration uint32, mdatSize int, moovAtTail bool) []byte {
 	ftyp := make([]byte, 24)
 	binary.BigEndian.PutUint32(ftyp[0:4], 24)

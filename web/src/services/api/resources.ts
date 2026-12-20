@@ -191,6 +191,7 @@ type InFlightAccessRequest = {
     unabortable: boolean;
     settled: boolean;
     refresh?: Promise<ResourceAccess>;
+    onAbort?: () => void;
 };
 const accessRequests = new Map<string, InFlightAccessRequest>();
 const nonForcedAccessRequests = new Map<string, InFlightAccessRequest>();
@@ -1051,6 +1052,7 @@ function attachInFlightCaller(entry: InFlightAccessRequest, signal?: AbortSignal
         const onAbort = () => {
             if (!detach()) return;
             if (!entry.settled && !entry.unabortable && entry.activeWaiters <= 0) {
+                entry.onAbort?.();
                 entry.controller.abort();
             }
             reject(resourceAccessAbortError());
@@ -1090,6 +1092,10 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
             activeWaiters: 0,
             unabortable: false,
             settled: false,
+            onAbort: () => {
+                if (accessRequests.get(key) === entry) accessRequests.delete(key);
+                if (previous?.refresh === entry.promise) previous.refresh = undefined;
+            },
         };
         entry.promise = (async () => {
             try {
@@ -1136,6 +1142,9 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
         activeWaiters: 0,
         unabortable: false,
         settled: false,
+        onAbort: () => {
+            if (nonForcedAccessRequests.get(key) === request) nonForcedAccessRequests.delete(key);
+        },
     };
     request.promise = (async () => {
         try {

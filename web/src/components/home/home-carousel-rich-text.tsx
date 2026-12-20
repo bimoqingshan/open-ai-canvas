@@ -64,7 +64,10 @@ function renderText(node: JSONContent) {
 
 export function safeHomeCarouselHref(value: string) {
     const href = value.trim();
-    if (href.startsWith("/") && !href.startsWith("//")) return href;
+    if (!href || /[\u0000-\u001f\u007f]/.test(href)) return "";
+    if (href.startsWith("/")) {
+        return !href.startsWith("//") && !href.includes("\\") ? href : "";
+    }
     try {
         const parsed = new URL(href);
         return parsed.protocol === "https:" && !parsed.username && !parsed.password ? parsed.href : "";

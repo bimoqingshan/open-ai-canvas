@@ -1,12 +1,15 @@
 package app
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"yingce/backend/internal/model"
 )
+
+const maxNavigationMenuItems = 30
 
 var navigationMenuIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
@@ -100,6 +103,9 @@ func (s *Service) SaveAdminNavigationMenu(actor *model.User, inputs []Navigation
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
+	if len(inputs) > maxNavigationMenuItems {
+		return nil, BadAuthRequest(fmt.Sprintf("导航菜单最多配置 %d 项", maxNavigationMenuItems))
+	}
 	currentItems, err := s.repo.NavigationMenuItems(false)
 	if err != nil {
 		return nil, err
@@ -110,6 +116,7 @@ func (s *Service) SaveAdminNavigationMenu(actor *model.User, inputs []Navigation
 	}
 	items := make([]model.NavigationMenuItem, 0, len(inputs))
 	seen := make(map[string]struct{}, len(inputs))
+	totalCount := len(currentByID)
 	now := time.Now().UTC()
 	for _, input := range inputs {
 		item, err := normalizeNavigationMenuItem(input)
@@ -128,6 +135,10 @@ func (s *Service) SaveAdminNavigationMenu(actor *model.User, inputs []Navigation
 			item.BuiltIn = current.BuiltIn
 			item.CreatedAt = current.CreatedAt
 		} else {
+			totalCount++
+			if totalCount > maxNavigationMenuItems {
+				return nil, BadAuthRequest(fmt.Sprintf("导航菜单最多配置 %d 项", maxNavigationMenuItems))
+			}
 			item.CreatedAt = now
 		}
 		item.UpdatedAt = now
@@ -201,7 +212,7 @@ func normalizeNavigationMenuItem(input NavigationMenuItemInput) (*model.Navigati
 		card.Title = strings.TrimSpace(card.Title)
 		card.Description = strings.TrimSpace(card.Description)
 		card.ImageURL = strings.TrimSpace(card.ImageURL)
-		if card.Title == "" || len([]rune(card.Title)) > 80 || len([]rune(card.Description)) > 240 || len(card.ImageURL) > 2048 || (card.ImageURL != "" && (strings.HasPrefix(card.ImageURL, "//") || (!strings.HasPrefix(card.ImageURL, "/") && !strings.HasPrefix(card.ImageURL, "https://") && !strings.HasPrefix(card.ImageURL, "http://")))) {
+		if card.Title == "" || len([]rune(card.Title)) > 80 || len([]rune(card.Description)) > 240 || !validNavigationContactImageURL(card.ImageURL) {
 			return nil, BadAuthRequest("联系我们卡片内容无效")
 		}
 	}
@@ -216,4 +227,14 @@ func normalizeNavigationMenuItem(input NavigationMenuItemInput) (*model.Navigati
 		Enabled:      input.Enabled,
 		ContactCards: input.ContactCards,
 	}, nil
+}
+
+func validNavigationContactImageURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if len(raw) > 2048 || hasBackslashOrControl(raw) || strings.HasPrefix(raw, "//") {
+		return false
+	}
+	return strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://")
 }

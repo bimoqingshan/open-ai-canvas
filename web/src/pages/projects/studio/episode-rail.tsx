@@ -99,7 +99,13 @@ export function EpisodeRail({
     const hasMenu = Boolean(onRename || onRewrite || onInsert || onDelete);
     const [filter, setFilter] = useState<Filter>("all");
     const [query, setQuery] = useState("");
-    const [matrix, setMatrix] = useState(() => localStorage.getItem("drama-rail-matrix") === "1");
+    const [matrix, setMatrix] = useState(() => {
+        try {
+            return localStorage.getItem("drama-rail-matrix") === "1";
+        } catch {
+            return false;
+        }
+    });
     const deferredQuery = useDeferredValue(query.trim());
     const listRef = useRef<HTMLDivElement>(null);
     const counts = useMemo(() => Object.fromEntries(FILTERS.map((item) => [item.key, episodes.filter((episode) => matchesFilter(episode, item.key)).length])) as Record<Filter, number>, [episodes]);
@@ -116,7 +122,11 @@ export function EpisodeRail({
     const currentIndex = visible.findIndex((episode) => episode.id === currentId);
 
     useEffect(() => {
-        localStorage.setItem("drama-rail-matrix", matrix ? "1" : "0");
+        try {
+            localStorage.setItem("drama-rail-matrix", matrix ? "1" : "0");
+        } catch {
+            /* Rail view preference is optional when storage is unavailable. */
+        }
     }, [matrix]);
     // 切换集时让当前集保持在可视范围内，长列表里不会“丢失”位置。
     useEffect(() => {

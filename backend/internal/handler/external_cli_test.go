@@ -587,4 +587,111 @@ func TestExternalCLIAndMCPModelPricing(t *testing.T) {
 		t.Fatalf("parse linghua://models resource json failed: %v", err)
 	}
 	assertPricingPayload("MCP linghua://models", resourcePayload)
+
+	// 4. GET /api/linghua/cli/whoami defaults to including modelCounts, while includeModelCounts=0 skips catalog evaluation.
+	whoamiDefaultReq := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/whoami", nil)
+	whoamiDefaultReq.Header.Set("Authorization", "Bearer "+plainToken)
+	whoamiDefaultRec := httptest.NewRecorder()
+	router.ServeHTTP(whoamiDefaultRec, whoamiDefaultReq)
+	if whoamiDefaultRec.Code != http.StatusOK {
+		t.Fatalf("default whoami failed: %d %s", whoamiDefaultRec.Code, whoamiDefaultRec.Body.String())
+	}
+	var whoamiDefaultEnv map[string]any
+	_ = json.Unmarshal(whoamiDefaultRec.Body.Bytes(), &whoamiDefaultEnv)
+	defaultCounts := whoamiDefaultEnv["data"].(map[string]any)["modelCounts"].(map[string]any)
+	if defaultCounts["image"] != float64(1) {
+		t.Fatalf("expected default whoami modelCounts.image=1, got %#v", defaultCounts)
+	}
+
+	whoamiSkipReq := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/whoami?includeModelCounts=0", nil)
+	whoamiSkipReq.Header.Set("Authorization", "Bearer "+plainToken)
+	whoamiSkipRec := httptest.NewRecorder()
+	router.ServeHTTP(whoamiSkipRec, whoamiSkipReq)
+	if whoamiSkipRec.Code != http.StatusOK {
+		t.Fatalf("whoami includeModelCounts=0 failed: %d %s", whoamiSkipRec.Code, whoamiSkipRec.Body.String())
+	}
+	var whoamiSkipEnv map[string]any
+	_ = json.Unmarshal(whoamiSkipRec.Body.Bytes(), &whoamiSkipEnv)
+	skipCounts := whoamiSkipEnv["data"].(map[string]any)["modelCounts"].(map[string]any)
+	if skipCounts["image"] != float64(0) {
+		t.Fatalf("expected includeModelCounts=0 whoami modelCounts.image=0, got %#v", skipCounts)
+	}
+}
+
+func TestExternalCLIDownloadRateLimitAndBoundedBundleCache(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("CANVAS_PUBLIC_BASE_URL", "")
+
+	// Reset cache before and after test.
+	resetCache := func() {
+		externalBundleCache.mu.Lock()
+		externalBundleCache.entries = make(map[string][]byte)
+		externalBundleCache.order = nil
+		externalBundleCache.mu.Unlock()
+	}
+	resetCache()
+	t.Cleanup(resetCache)
+
+	// 1. Even with CANVAS_PUBLIC_BASE_URL unset, skill-bundle.zip is cached and bounded to externalBundleCacheMaxEntries (32).
+	first, err := cachedExternalSkillBundleZip("https://host-0.example.com", "LingHuaTV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := cachedExternalSkillBundleZip("https://host-0.example.com", "LingHuaTV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("expected cached skill-bundle.zip payload slice to be reused when CANVAS_PUBLIC_BASE_URL is unset")
+	}
+	for i := 1; i < externalBundleCacheMaxEntries+10; i++ {
+		if _, err := cachedExternalSkillBundleZip("https://host-"+string(rune('a'+(i%26)))+strings.Repeat("x", i%5)+".example.com/"+time.Duration(i).String(), "LingHuaTV"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	externalBundleCache.mu.Lock()
+	entryCount := len(externalBundleCache.entries)
+	orderCount := len(externalBundleCache.order)
+	externalBundleCache.mu.Unlock()
+	if entryCount > externalBundleCacheMaxEntries || orderCount > externalBundleCacheMaxEntries {
+		t.Fatalf("bundle cache exceeded max entries %d: entries=%d order=%d", externalBundleCacheMaxEntries, entryCount, orderCount)
+	}
+
+	// 2. /linghua/cli/download/* enforces IP-based rate limit.
+	dir := t.TempDir()
+	db, err := database.Open(database.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(repository.New(db), dir)
+	t.Cleanup(func() { _ = svc.Close() })
+	router := gin.New()
+	RegisterExternalCLIRoutes(router.Group("/api"), svc)
+
+	for i := 0; i < 120; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/download/skill.md", nil)
+		req.RemoteAddr = "10.9.8.7:4321"
+		req.Host = "linghua.example.com"
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("download request %d status=%d, want 200", i+1, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/download/skill-bundle.zip", nil)
+	req.RemoteAddr = "10.9.8.7:4321"
+	req.Host = "linghua.example.com"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("121st download request status=%d, want 429", rec.Code)
+	}
 }

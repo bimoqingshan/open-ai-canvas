@@ -1,17 +1,110 @@
+import { lookup as dnsLookup } from "node:dns";
+import { realpathSync } from "node:fs";
 import { lstat, mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isIP } from "node:net";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Agent, setGlobalDispatcher } from "undici";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
-// Node 自带 undici 的 header/body 超时默认 300 秒，短于文本任务 8 分钟和视频任务 60 分钟。
-// 设为 0 后只由 Go 侧任务期限取消 bridge；这里不再提前切断仍在排队或生成中的步骤。
-setGlobalDispatcher(new Agent({
-  connectTimeout: 30_000,
-  headersTimeout: 0,
-  bodyTimeout: 0,
-}));
+function extractIPv4FromMappedIPv6(ip) {
+  const lower = ip.toLowerCase();
+  const hexMatch = /^(?:0*:){0,5}:?ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1], 16);
+    const lo = parseInt(hexMatch[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  const dottedMatch = /^(?:0*:){0,5}:?ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (dottedMatch) {
+    const parts = dottedMatch.slice(1).map(Number);
+    if (parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return parts;
+  }
+  return null;
+}
+
+function isBlockedBridgeIPv4Octets(parts) {
+  if (parts.length !== 4) return false;
+  const [a, b, c, d] = parts;
+  // Reject 169.254.0.0/16 (AWS/GCP/Azure link-local & IMDS) and 100.100.100.200 (Alibaba Cloud IMDS).
+  return (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200);
+}
+
+export function isBlockedBridgeIP(rawHost) {
+  let host = String(rawHost ?? "").trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  const zoneIdx = host.indexOf("%");
+  if (zoneIdx >= 0) host = host.slice(0, zoneIdx);
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split(".").map(Number);
+    return isBlockedBridgeIPv4Octets(parts);
+  }
+  if (ipVersion === 6) {
+    const mapped = extractIPv4FromMappedIPv6(host);
+    if (mapped && isBlockedBridgeIPv4Octets(mapped)) return true;
+    // Block AWS IPv6 IMDS explicitly.
+    if (host === "fd00:ec2::254") return true;
+    // RFC 4291 IPv6 link-local unicast fe80::/10 (fe80:: through febf::).
+    const first = host.split(":")[0];
+    if (/^[0-9a-f]{1,4}$/.test(first)) {
+      const value = parseInt(first, 16);
+      if ((value & 0xffc0) === 0xfe80) return true;
+    }
+  }
+  return false;
+}
+
+export function createSafeBridgeLookup(resolver = dnsLookup) {
+  return function safeBridgeLookup(hostname, options, callback) {
+    let opts = options;
+    let cb = callback;
+    if (typeof opts === "function") {
+      cb = opts;
+      opts = {};
+    }
+    if (isBlockedBridgeIP(hostname)) {
+      cb(new Error(`Agent runtime bridge IP is not allowed: ${hostname}`));
+      return;
+    }
+    resolver(hostname, opts ?? {}, (err, addressOrList, family) => {
+      if (err) {
+        cb(err);
+        return;
+      }
+      if (Array.isArray(addressOrList)) {
+        for (const entry of addressOrList) {
+          if (isBlockedBridgeIP(entry?.address)) {
+            cb(new Error(`Agent runtime bridge IP is not allowed: ${entry.address}`));
+            return;
+          }
+        }
+        cb(null, addressOrList);
+        return;
+      }
+      if (isBlockedBridgeIP(addressOrList)) {
+        cb(new Error(`Agent runtime bridge IP is not allowed: ${addressOrList}`));
+        return;
+      }
+      cb(null, addressOrList, family);
+    });
+  };
+}
+
+export function createBridgeDispatcher(resolver = dnsLookup) {
+  // Node 自带 undici 的 header/body 超时默认 300 秒，短于文本任务 8 分钟和视频任务 60 分钟。
+  // 设为 0 后只由 Go 侧任务期限取消 bridge；这里不再提前切断仍在排队或生成中的步骤。
+  return new Agent({
+    connectTimeout: 30_000,
+    headersTimeout: 0,
+    bodyTimeout: 0,
+    connect: {
+      lookup: createSafeBridgeLookup(resolver),
+    },
+  });
+}
 
 const providerID = "yingce";
 const api = "openai-completions";
@@ -25,7 +118,7 @@ function resolveEventBridgeTimeoutMs() {
 
 const eventBridgeTimeoutMs = resolveEventBridgeTimeoutMs();
 
-function validateBridgeURL(rawURL) {
+export function validateBridgeURL(rawURL) {
   let parsed;
   try {
     parsed = new URL(rawURL);
@@ -37,6 +130,9 @@ function validateBridgeURL(rawURL) {
   }
   if (parsed.username !== "" || parsed.password !== "") {
     throw new Error("Agent runtime bridgeURL must not contain credentials");
+  }
+  if (isBlockedBridgeIP(parsed.hostname)) {
+    throw new Error(`Agent runtime bridge IP is not allowed: ${parsed.hostname}`);
   }
   return parsed;
 }
@@ -913,7 +1009,19 @@ async function run() {
   }
 }
 
-run().catch((error) => {
-  emit("runtime_error", { message: error instanceof Error ? error.message : String(error) });
-  process.exitCode = 1;
-});
+function isMainEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isMainEntry()) {
+  setGlobalDispatcher(createBridgeDispatcher());
+  run().catch((error) => {
+    emit("runtime_error", { message: error instanceof Error ? error.message : String(error) });
+    process.exitCode = 1;
+  });
+}

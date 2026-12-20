@@ -669,13 +669,47 @@ func (r *Repository) DramaEpisode(projectID string, id string) (*model.DramaEpis
 	return &episode, nil
 }
 
+const (
+	dramaBatchQueryChunkSize = 400
+	maxDramaQueryPage        = 100000
+	defaultDramaPageSize     = 24
+	maxDramaQueryPageSize    = 100
+)
+
+func uniqueNonEmptyStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if _, dup := seen[value]; dup {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
+}
+
 func (r *Repository) DramaEpisodesByIDs(projectID string, ids []string) ([]model.DramaEpisode, error) {
-	if len(ids) == 0 {
+	uniqueIDs := uniqueNonEmptyStrings(ids)
+	if len(uniqueIDs) == 0 {
 		return nil, nil
 	}
-	var episodes []model.DramaEpisode
-	err := r.db.Omit("subtitle_srt").Where("project_id = ? AND id IN ?", projectID, ids).Find(&episodes).Error
-	return episodes, err
+	episodes := make([]model.DramaEpisode, 0, len(uniqueIDs))
+	for start := 0; start < len(uniqueIDs); start += dramaBatchQueryChunkSize {
+		end := min(start+dramaBatchQueryChunkSize, len(uniqueIDs))
+		var chunk []model.DramaEpisode
+		if err := r.db.Omit("subtitle_srt").Where("project_id = ? AND id IN ?", projectID, uniqueIDs[start:end]).Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		episodes = append(episodes, chunk...)
+	}
+	return episodes, nil
 }
 
 type DramaVideoWaitState struct {
@@ -770,12 +804,54 @@ func (r *Repository) DramaShots(episodeID string) ([]model.DramaShot, error) {
 }
 
 func (r *Repository) DramaShotsByEpisodeIDs(episodeIDs []string) ([]model.DramaShot, error) {
-	if len(episodeIDs) == 0 {
+	uniqueIDs := uniqueNonEmptyStrings(episodeIDs)
+	if len(uniqueIDs) == 0 {
 		return nil, nil
 	}
 	var shots []model.DramaShot
-	err := r.db.Where("episode_id IN ?", episodeIDs).Order("position asc").Find(&shots).Error
-	return shots, err
+	for start := 0; start < len(uniqueIDs); start += dramaBatchQueryChunkSize {
+		end := min(start+dramaBatchQueryChunkSize, len(uniqueIDs))
+		var chunk []model.DramaShot
+		if err := r.db.Where("episode_id IN ?", uniqueIDs[start:end]).Order("position asc").Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		shots = append(shots, chunk...)
+	}
+	return shots, nil
+}
+
+func (r *Repository) DramaSegmentsByEpisodeIDs(episodeIDs []string) ([]model.DramaSegment, error) {
+	uniqueIDs := uniqueNonEmptyStrings(episodeIDs)
+	if len(uniqueIDs) == 0 {
+		return nil, nil
+	}
+	var segments []model.DramaSegment
+	for start := 0; start < len(uniqueIDs); start += dramaBatchQueryChunkSize {
+		end := min(start+dramaBatchQueryChunkSize, len(uniqueIDs))
+		var chunk []model.DramaSegment
+		if err := r.db.Where("episode_id IN ?", uniqueIDs[start:end]).Order("episode_id asc, segment_index asc").Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		segments = append(segments, chunk...)
+	}
+	return segments, nil
+}
+
+func (r *Repository) DramaTakesByCastIDs(projectID string, castIDs []string) ([]model.DramaTake, error) {
+	uniqueIDs := uniqueNonEmptyStrings(castIDs)
+	if len(uniqueIDs) == 0 {
+		return nil, nil
+	}
+	var takes []model.DramaTake
+	for start := 0; start < len(uniqueIDs); start += dramaBatchQueryChunkSize {
+		end := min(start+dramaBatchQueryChunkSize, len(uniqueIDs))
+		var chunk []model.DramaTake
+		if err := r.db.Where("project_id = ? AND kind = ? AND owner_id IN ?", projectID, "cast", uniqueIDs[start:end]).Order("version desc").Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		takes = append(takes, chunk...)
+	}
+	return takes, nil
 }
 
 func (r *Repository) DramaShot(projectID string, id string) (*model.DramaShot, error) {
@@ -1034,6 +1110,16 @@ func (r *Repository) LatestFailedDramaCastImageJob(projectID, castID string) (*m
 // AttentionDramaShots 返回需要人工处理的失败镜头，供“待处理”收件箱使用。
 
 func (r *Repository) DramaProjectsPage(userID string, search string, status string, page int, pageSize int) ([]model.Project, int64, error) {
+	if page < 1 {
+		page = 1
+	} else if page > maxDramaQueryPage {
+		page = maxDramaQueryPage
+	}
+	if pageSize < 1 {
+		pageSize = defaultDramaPageSize
+	} else if pageSize > maxDramaQueryPageSize {
+		pageSize = maxDramaQueryPageSize
+	}
 	query := r.db.Model(&model.Project{}).
 		Joins("JOIN drama_productions ON drama_productions.project_id = projects.id").
 		Where("projects.user_id = ?", userID)
@@ -1047,8 +1133,9 @@ func (r *Repository) DramaProjectsPage(userID string, search string, status stri
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
+	offset := int64(page-1) * int64(pageSize)
 	var projects []model.Project
-	err := query.Select("projects.*").Order("projects.updated_at desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error
+	err := query.Select("projects.*").Order("projects.updated_at desc").Offset(int(offset)).Limit(pageSize).Find(&projects).Error
 	return projects, total, err
 }
 

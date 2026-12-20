@@ -434,6 +434,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                                                     uploadControllersRef.current.video?.abort();
                                                     uploadControllersRef.current.video = null;
                                                     uploadSeqRef.current.video += 1;
+                                                    replacePreviewUrl("video", "");
                                                     setVideo(emptyUpload);
                                                     if (videoInput.current) videoInput.current.value = "";
                                                 }

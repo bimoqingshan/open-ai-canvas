@@ -267,9 +267,11 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
                 <div className="home-hero__mosaic-media" aria-hidden="true">
                     {isMain && !reducedMotion && itemVideo ? (
                         <HeroAmbientVideo key={item.id} src={itemVideo} poster={itemPoster || undefined} paused={pageHidden || Boolean(detailSlide)} />
-                    ) : (
-                        <motion.img key={item.id} src={itemPoster || undefined} alt="" initial={false} animate={{ opacity: 1 }} />
-                    )}
+                    ) : itemPoster ? (
+                        <motion.img key={item.id} src={itemPoster} alt="" initial={false} animate={{ opacity: 1 }} />
+                    ) : itemVideo ? (
+                        <HeroAmbientVideo key={item.id} src={itemVideo} paused={reducedMotion === true || pageHidden || Boolean(detailSlide)} />
+                    ) : null}
                 </div>
                 {isMain ? renderDots(regionSlides.primary, primaryCarousel, t("create.home.heroMainLabel"), "home-hero__dots--primary") : null}
                 <div className="home-hero__mosaic-shade" aria-hidden="true" />

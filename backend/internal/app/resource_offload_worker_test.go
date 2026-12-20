@@ -172,3 +172,104 @@ func TestCompleteResourceOffloadSwitchAtomicallyRecordsPlaybackKey(t *testing.T)
 		t.Fatalf("updated job = %#v", updatedJob)
 	}
 }
+
+func TestCancelResourceOffloadEnqueuesDeletionOutboxOnOSSFailure(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.UserOSSSetting{},
+		&model.StorageLocation{},
+		&model.Resource{},
+		&model.ResourceObject{},
+		&model.CanvasSnapshotResource{},
+		&model.ResourceOffloadJob{},
+		&model.ResourceDeletionJob{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db), dataDir: t.TempDir()}
+
+	failDelete := true
+	deleteCalls := 0
+	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleteCalls++
+			if failDelete {
+				http.Error(w, "temporary oss failure", http.StatusForbidden)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer s3Server.Close()
+
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	encodedOSS, err := json.Marshal(ossSettingValue{
+		Enabled:         true,
+		Provider:        "s3",
+		Region:          "us-east-1",
+		Endpoint:        s3Server.URL,
+		Bucket:          "orphan-bucket",
+		AccessKeyID:     "ak",
+		AccessKeySecret: "sk",
+		PathStyle:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.StorageLocation{
+		ID:        "loc-fail-1",
+		Scope:     "platform",
+		Provider:  "s3",
+		ValueJSON: string(encodedOSS),
+		Active:    true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	job := model.ResourceOffloadJob{
+		ID:                     "job-fail-delete",
+		ResourceID:             "deleted-res-fail",
+		UserID:                 "user-1",
+		LocalObjectKey:         "local/deleted-fail.mp4",
+		TargetProvider:         "s3",
+		TargetEndpoint:         s3Server.URL,
+		TargetBucket:           "orphan-bucket",
+		TargetStorageSettingID: "loc-fail-1",
+		TargetObjectKey:        "objects/orphan-fail.mp4",
+		Status:                 model.ResourceOffloadStatusProcessing,
+		LeaseOwner:             "worker-1",
+	}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc.processResourceOffloadJob(context.Background(), &job, "worker-1", map[string]bool{})
+	if deleteCalls != 1 {
+		t.Fatalf("expected 1 DELETE attempt during cancel, got %d", deleteCalls)
+	}
+	var outbox []model.ResourceDeletionJob
+	if err := db.Find(&outbox).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(outbox) != 1 {
+		t.Fatalf("expected 1 enqueued ResourceDeletionJob, got %d", len(outbox))
+	}
+	if outbox[0].ObjectKey != job.TargetObjectKey || outbox[0].Provider != "s3" || outbox[0].Bucket != "orphan-bucket" || outbox[0].StorageSettingID != "loc-fail-1" || outbox[0].UserID != "user-1" || outbox[0].ResourceID != job.ResourceID {
+		t.Fatalf("unexpected outbox job: %+v", outbox[0])
+	}
+
+	// Once OSS recovers, draining the outbox retries and completes cleanup.
+	failDelete = false
+	svc.drainResourceDeletionJobs(1)
+	if deleteCalls != 2 {
+		t.Fatalf("expected outbox worker retry DELETE, got %d total calls", deleteCalls)
+	}
+	var remaining int64
+	if err := db.Model(&model.ResourceDeletionJob{}).Count(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected outbox to be drained, remaining=%d", remaining)
+	}
+}

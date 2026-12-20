@@ -1,7 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { forwardRef, useEffect, useState, type CSSProperties, type FocusEvent, type MouseEvent, type ReactNode } from "react";
 
-import { Tooltip } from "@/components/ui/base/tooltip/tooltip";
+import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { translate } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { aceternityMotion } from "@/lib/aceternity-motion";
@@ -263,7 +263,7 @@ function DockCommandButton({ command, compact, showLabel, nativeTitle, motionEna
 
     return (
         <span className="relative inline-flex shrink-0">
-            <Tooltip title={portalTooltip ? command.label : undefined} placement={tooltipPlacement}>
+            <AntTooltip title={portalTooltip ? command.label : undefined} placement={tooltipPlacement}>
                 <motion.button
                     type="button"
                     aria-label={command.label}
@@ -287,7 +287,7 @@ function DockCommandButton({ command, compact, showLabel, nativeTitle, motionEna
                 >
                     <span className={cn("grid place-items-center", command.wide ? "h-4 w-full" : compact ? "size-[15px]" : "size-4")}>{command.icon}</span>
                 </motion.button>
-            </Tooltip>
+            </AntTooltip>
             {!nativeTitle && !portalTooltip ? <DockTooltip show={tooltip.visible && !command.disabled} label={command.label} compact={compact} /> : null}
         </span>
     );
@@ -323,7 +323,7 @@ function DockSwitch({ entry, compact, showLabel, nativeTitle, motionEnabled, por
                 const showTooltip = !portalTooltip && !labeled && !nativeTitle && (hoveredId === option.id || focusedId === option.id);
                 return (
                     <span key={option.id} className="relative inline-flex shrink-0">
-                        <Tooltip title={portalTooltip ? option.label : undefined} placement={tooltipPlacement}>
+                        <AntTooltip title={portalTooltip ? option.label : undefined} placement={tooltipPlacement}>
                             <button
                                 type="button"
                                 role="radio"
@@ -359,7 +359,7 @@ function DockSwitch({ entry, compact, showLabel, nativeTitle, motionEnabled, por
                                 <span className={cn("relative z-[1] grid shrink-0 place-items-center", compact ? "size-[15px]" : "size-4")}>{option.icon}</span>
                                 {labeled ? <span className="relative z-[1] shrink-0 whitespace-nowrap text-[length:var(--fs-micro)] font-semibold leading-none">{option.displayLabel || option.label}</span> : null}
                             </button>
-                        </Tooltip>
+                        </AntTooltip>
                         <DockTooltip show={showTooltip} label={option.label} compact={compact} />
                     </span>
                 );

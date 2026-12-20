@@ -315,6 +315,37 @@ func (s *Service) cloudAgentImageReferences(userID string, req CloudAgentRequest
 		return nil, err
 	}
 	drop := max(0, count-limits.MaxImages)
+	resourceIDs := make([]string, 0, min(count, limits.MaxImages))
+	skip := drop
+collectResources:
+	for _, message := range canonical.Messages {
+		parts, ok := message["content"].([]any)
+		if !ok {
+			continue
+		}
+		for _, value := range parts {
+			part, _ := value.(map[string]any)
+			if stringField(part, "type") != "image_url" {
+				continue
+			}
+			if skip > 0 {
+				skip--
+				continue
+			}
+			image, _ := part["image_url"].(map[string]any)
+			key := stringField(image, "url")
+			if !strings.HasPrefix(key, "resource:") {
+				break collectResources
+			}
+			if id := strings.TrimPrefix(key, "resource:"); id != "" {
+				resourceIDs = append(resourceIDs, id)
+			}
+		}
+	}
+	resourcesByID, err := loadResolvedResourcesForUserIDs(s.repo, userID, resourceIDs)
+	if err != nil {
+		return nil, err
+	}
 	refs := make([]providerMedia, 0, min(count, limits.MaxImages))
 	seen := map[string]bool{}
 	canonical.Messages = append([]map[string]any(nil), canonical.Messages...)
@@ -341,8 +372,8 @@ func (s *Service) cloudAgentImageReferences(userID string, req CloudAgentRequest
 				return nil, BadAuthRequest("看图记录不是账号资源引用，请重新发起本轮对话")
 			}
 			if !seen[key] {
-				resource, readErr := s.repo.ResourceForUser(userID, strings.TrimPrefix(key, "resource:"))
-				if readErr != nil || resource.Status != "ready" || !strings.HasPrefix(strings.ToLower(resource.MimeType), "image/") {
+				resource := resourcesByID[strings.TrimPrefix(key, "resource:")]
+				if resource == nil || resource.Status != "ready" || !strings.HasPrefix(strings.ToLower(resource.MimeType), "image/") {
 					return nil, BadAuthRequest("看图资源不可用、尚未就绪或不属于当前用户")
 				}
 				if resource.Size < 0 {

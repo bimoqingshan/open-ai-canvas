@@ -2,7 +2,6 @@ import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { loadCanvasDrawingPreview } from "@/lib/canvas/canvas-drawing-storage";
 import { getResourceAccess, resolveResourceAccessURL, resourceIdFromStorageKey } from "@/services/api/resources";
 import { resolveImageUrl } from "@/services/image-storage";
 import { translate } from "@/i18n";
@@ -115,13 +114,17 @@ export function useResolvedCanvasResourceReferences(references: CanvasResourceRe
     useEffect(() => {
         if (!resolvePreviews || !requests.length) return;
         let cancelled = false;
-        void Promise.all(
-            requests.map(async ({ reference, identity }) => ({
-                id: reference.id,
-                identity,
-                url: await resolveReferencePreview(reference, identity, projectId),
-            })),
-        ).then((resolved) => {
+        const needsDrawingStorage = Boolean(projectId) && requests.some(({ reference }) => Boolean(reference.drawingId));
+        void (async () => {
+            const loadDrawingPreview = needsDrawingStorage ? await import("@/lib/canvas/canvas-drawing-storage").then((module) => module.loadCanvasDrawingPreview).catch(() => undefined) : undefined;
+            if (cancelled) return;
+            const resolved = await Promise.all(
+                requests.map(async ({ reference, identity }) => ({
+                    id: reference.id,
+                    identity,
+                    url: await resolveReferencePreview(reference, identity, projectId, loadDrawingPreview),
+                })),
+            );
             if (cancelled) return;
             setResolvedById((current) => {
                 let changed = false;
@@ -133,7 +136,7 @@ export function useResolvedCanvasResourceReferences(references: CanvasResourceRe
                 });
                 return changed ? next : current;
             });
-        });
+        })();
         return () => {
             cancelled = true;
         };
@@ -170,7 +173,7 @@ function previewIdentity(reference: CanvasResourceReference, projectId?: string)
     return `${reference.kind}:${storageKey}`;
 }
 
-function resolveReferencePreview(reference: CanvasResourceReference, identity: string, projectId?: string) {
+function resolveReferencePreview(reference: CanvasResourceReference, identity: string, projectId?: string, loadDrawingPreview?: (projectId: string, drawingId: string) => Promise<Blob | null>) {
     const cacheKey = scopedPreviewKey(identity);
     const cached = previewPromiseCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -185,7 +188,7 @@ function resolveReferencePreview(reference: CanvasResourceReference, identity: s
     if (reference.drawingId && projectId) {
         // 绘图预览按修订号区分且是本地 data URL，仅保留最新修订避免内存无限增长。
         drawingPrefix = scopedPreviewKey(`drawing:${projectId}:${reference.drawingId}:`);
-        resolving = loadCanvasDrawingPreview(projectId, reference.drawingId).then((preview) => (preview ? blobToDataUrl(preview) : ""));
+        resolving = loadDrawingPreview ? loadDrawingPreview(projectId, reference.drawingId).then((preview) => (preview ? blobToDataUrl(preview) : "")) : Promise.resolve("");
         expiresAt = Number.POSITIVE_INFINITY;
     } else {
         const storageKey = reference.kind === "video" ? reference.previewStorageKey : reference.storageKey;

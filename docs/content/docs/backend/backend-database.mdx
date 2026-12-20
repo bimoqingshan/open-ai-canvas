@@ -96,6 +96,10 @@ Linghua 独立迁移账本 `linghua_schema_migrations` 的版本 1 新增社区�
 
 主账本 `schema_migrations` 版本 156 新增 `api_call_log_resources(api_call_log_id, user_id, resource_id)` 规范化引用关联表（复合主键 + `resource_id` / `(user_id, resource_id)` 索引）并分批回填存量视频 `create` 日志的 `generation_content_json` 资源引用，消除资源删除事务内对大文本列的 `LIKE '%...%'` 扫描；同时回填 `cloud_agent_executions` 空 `conversation_id = id`，并通过 `applyPreTx` 并发创建 `idx_cloud_agent_executions_user_conv_created`、`idx_cloud_agent_executions_user_completed_updated` 与 `idx_login_logs_created_id` 索引（压缩查询继续复用既有的 `idx_cloud_agent_executions_compact_user` / `idx_cloud_agent_executions_compact_global`）。
 
+主账本 `schema_migrations` 版本 157 清理被既有复合或部分索引严格覆盖的冗余旧索引：`idx_tasks_pending_media_recovery`（由版本 154 的 `idx_tasks_pending_media_checkpoint` 替代）、`idx_task_logs_user_task` 与 `idx_payment_orders_user_status`。
+
+主账本 `schema_migrations` 版本 158 通过 `applyPreTx` 幂等并发创建 4 条复合索引：`billing_orders` 的 `idx_billing_orders_status_updated (status, updated_at)`、`ecommerce_agent_runs` 的 `idx_ecommerce_agent_runs_status_updated (status, updated_at)` 与 `idx_ecommerce_agent_runs_user_project_created (user_id, project_id, created_at DESC, id DESC)`，以及 `task_text_delta` 的 `idx_task_text_delta_user_bytes (user_id, byte_count)`，覆盖账单超时扫描、电商运行恢复与列表分页以及按用户聚合文本增量字节数的热点路径。
+
 | 表 | 所有者与关联 | 保留边界 |
 | --- | --- | --- |
 | `linghua_home_carousel_settings` | 管理员维护全站首页轮播配置 | 轮播配置 JSON 和最后更新管理员 ID；不存媒体二进制 |

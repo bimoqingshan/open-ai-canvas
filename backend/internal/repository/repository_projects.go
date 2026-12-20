@@ -17,7 +17,13 @@ import (
 // ErrProjectNameConflict 表示同一用户下的项目名称已被占用。
 var ErrProjectNameConflict = errors.New("project name conflict")
 
-const maxUnpaginatedProjects = 500
+const (
+	maxUnpaginatedProjects       = 500
+	maxProjectQueryPage          = 100000
+	defaultProjectPageSize       = 40
+	maxProjectQueryPageSize      = 100
+	projectSummaryBatchChunkSize = 400
+)
 
 func (r *Repository) Projects(userID string) ([]model.Project, error) {
 	var projects []model.Project
@@ -26,13 +32,24 @@ func (r *Repository) Projects(userID string) ([]model.Project, error) {
 }
 
 func (r *Repository) ProjectsPage(userID string, page int, pageSize int) ([]model.Project, int64, error) {
+	if page < 1 {
+		page = 1
+	} else if page > maxProjectQueryPage {
+		page = maxProjectQueryPage
+	}
+	if pageSize < 1 {
+		pageSize = defaultProjectPageSize
+	} else if pageSize > maxProjectQueryPageSize {
+		pageSize = maxProjectQueryPageSize
+	}
 	var projects []model.Project
 	var total int64
 	query := r.db.Model(&model.Project{}).Where("user_id = ?", userID)
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := query.Order("updated_at desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error; err != nil {
+	offset := int64(page-1) * int64(pageSize)
+	if err := query.Order("updated_at desc").Offset(int(offset)).Limit(pageSize).Find(&projects).Error; err != nil {
 		return nil, 0, err
 	}
 	return projects, total, nil
@@ -216,60 +233,126 @@ type ProjectSummaryCounts struct {
 }
 
 func (r *Repository) ProjectSummaryCountsBatch(userID string, projectIDs []string) (ProjectSummaryCounts, error) {
+	uniqueIDs := uniqueNonEmptyStrings(projectIDs)
 	counts := ProjectSummaryCounts{
-		UnitCounts:          make(map[string]int, len(projectIDs)),
-		CompletedUnitCounts: make(map[string]int, len(projectIDs)),
-		CanvasCounts:        make(map[string]int, len(projectIDs)),
-		AssetCounts:         make(map[string]int64, len(projectIDs)),
+		UnitCounts:          make(map[string]int, len(uniqueIDs)),
+		CompletedUnitCounts: make(map[string]int, len(uniqueIDs)),
+		CanvasCounts:        make(map[string]int, len(uniqueIDs)),
+		AssetCounts:         make(map[string]int64, len(uniqueIDs)),
 	}
-	if len(projectIDs) == 0 {
+	if len(uniqueIDs) == 0 {
 		return counts, nil
 	}
-	var unitRows []struct {
-		ProjectID string
-		Total     int
-		Completed int
-	}
-	if err := r.db.Model(&model.ProjectUnit{}).
-		Select("project_id, COUNT(*) AS total, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed", model.ProjectUnitStatusCompleted).
-		Where("project_id IN ?", projectIDs).
-		Group("project_id").
-		Scan(&unitRows).Error; err != nil {
-		return counts, err
-	}
-	for _, row := range unitRows {
-		counts.UnitCounts[row.ProjectID] = row.Total
-		counts.CompletedUnitCounts[row.ProjectID] = row.Completed
-	}
-	var canvasRows []struct {
-		ProjectID string
-		Total     int
-	}
-	if err := r.db.Model(&model.CanvasProject{}).
-		Select("project_id, COUNT(*) AS total").
-		Where("user_id = ? AND project_id IN ?", userID, projectIDs).
-		Group("project_id").
-		Scan(&canvasRows).Error; err != nil {
-		return counts, err
-	}
-	for _, row := range canvasRows {
-		counts.CanvasCounts[row.ProjectID] = row.Total
-	}
-	var assetRows []struct {
-		ProjectID string
-		Total     int64
-	}
-	if err := r.db.Model(&model.ProjectAssetLink{}).
-		Select("project_id, COUNT(*) AS total").
-		Where("project_id IN ?", projectIDs).
-		Group("project_id").
-		Scan(&assetRows).Error; err != nil {
-		return counts, err
-	}
-	for _, row := range assetRows {
-		counts.AssetCounts[row.ProjectID] = row.Total
+	for start := 0; start < len(uniqueIDs); start += projectSummaryBatchChunkSize {
+		end := min(start+projectSummaryBatchChunkSize, len(uniqueIDs))
+		chunk := uniqueIDs[start:end]
+		var unitRows []struct {
+			ProjectID string
+			Total     int
+			Completed int
+		}
+		if err := r.db.Model(&model.ProjectUnit{}).
+			Select("project_id, COUNT(*) AS total, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed", model.ProjectUnitStatusCompleted).
+			Where("project_id IN ?", chunk).
+			Group("project_id").
+			Scan(&unitRows).Error; err != nil {
+			return counts, err
+		}
+		for _, row := range unitRows {
+			counts.UnitCounts[row.ProjectID] = row.Total
+			counts.CompletedUnitCounts[row.ProjectID] = row.Completed
+		}
+		var canvasRows []struct {
+			ProjectID string
+			Total     int
+		}
+		if err := r.db.Model(&model.CanvasProject{}).
+			Select("project_id, COUNT(*) AS total").
+			Where("user_id = ? AND project_id IN ?", userID, chunk).
+			Group("project_id").
+			Scan(&canvasRows).Error; err != nil {
+			return counts, err
+		}
+		for _, row := range canvasRows {
+			counts.CanvasCounts[row.ProjectID] = row.Total
+		}
+		var assetRows []struct {
+			ProjectID string
+			Total     int64
+		}
+		if err := r.db.Model(&model.ProjectAssetLink{}).
+			Select("project_id, COUNT(*) AS total").
+			Where("project_id IN ?", chunk).
+			Group("project_id").
+			Scan(&assetRows).Error; err != nil {
+			return counts, err
+		}
+		for _, row := range assetRows {
+			counts.AssetCounts[row.ProjectID] = row.Total
+		}
 	}
 	return counts, nil
+}
+
+func (r *Repository) ExistingProjectUnitIDs(projectID string, ids []string) (map[string]struct{}, error) {
+	uniqueIDs := uniqueNonEmptyStrings(ids)
+	found := make(map[string]struct{}, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return found, nil
+	}
+	for start := 0; start < len(uniqueIDs); start += projectSummaryBatchChunkSize {
+		end := min(start+projectSummaryBatchChunkSize, len(uniqueIDs))
+		var matched []string
+		if err := r.db.Model(&model.ProjectUnit{}).
+			Where("project_id = ? AND id IN ?", projectID, uniqueIDs[start:end]).
+			Pluck("id", &matched).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range matched {
+			found[id] = struct{}{}
+		}
+	}
+	return found, nil
+}
+
+func (r *Repository) ProjectUnitsByIDs(projectID string, ids []string) (map[string]model.ProjectUnit, error) {
+	uniqueIDs := uniqueNonEmptyStrings(ids)
+	unitsByID := make(map[string]model.ProjectUnit, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return unitsByID, nil
+	}
+	for start := 0; start < len(uniqueIDs); start += projectSummaryBatchChunkSize {
+		end := min(start+projectSummaryBatchChunkSize, len(uniqueIDs))
+		var batch []model.ProjectUnit
+		if err := r.db.Where("project_id = ? AND id IN ?", projectID, uniqueIDs[start:end]).Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		for _, unit := range batch {
+			unitsByID[unit.ID] = unit
+		}
+	}
+	return unitsByID, nil
+}
+
+func (r *Repository) ExistingProjectShotIDs(projectID string, ids []string) (map[string]struct{}, error) {
+	uniqueIDs := uniqueNonEmptyStrings(ids)
+	found := make(map[string]struct{}, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return found, nil
+	}
+	for start := 0; start < len(uniqueIDs); start += projectSummaryBatchChunkSize {
+		end := min(start+projectSummaryBatchChunkSize, len(uniqueIDs))
+		var matched []string
+		if err := r.db.Model(&model.Shot{}).
+			Where("project_id = ? AND id IN ?", projectID, uniqueIDs[start:end]).
+			Pluck("id", &matched).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range matched {
+			found[id] = struct{}{}
+		}
+	}
+	return found, nil
 }
 
 func (r *Repository) CreateProjectUnit(unit *model.ProjectUnit) error {

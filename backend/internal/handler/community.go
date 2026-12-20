@@ -32,6 +32,9 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 
 	r.GET("/public/linghua/community/categories", func(c *gin.Context) {
+		if !enforceServiceRateLimit(c, svc, "public-community-categories:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
 		categories, err := svc.PublicCommunityCategories()
 		if err != nil {
 			failService(c, err)
@@ -41,6 +44,9 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 
 	r.GET("/public/linghua/community/works/:id", func(c *gin.Context) {
+		if !enforceServiceRateLimit(c, svc, "public-community-work:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
 		work, err := svc.PublicCommunityWork(c.Param("id"))
 		if err != nil {
 			failService(c, err)
@@ -92,6 +98,9 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 
 	r.GET("/public/linghua/community/challenges", func(c *gin.Context) {
+		if !enforceServiceRateLimit(c, svc, "public-community-challenges:"+c.ClientIP(), 120, time.Minute) {
+			return
+		}
 		challenges, err := svc.CreatorChallengeList()
 		if err != nil {
 			failService(c, err)
@@ -101,6 +110,9 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 
 	r.GET("/public/linghua/community/challenges/:id/poster", func(c *gin.Context) {
+		if !enforceServiceRateLimit(c, svc, "public-community-challenge-poster:"+c.ClientIP(), 300, time.Minute) {
+			return
+		}
 		delivery, err := svc.PreparePublicCreatorChallengePosterContext(c.Request.Context(), c.Param("id"), c.GetHeader("Range"), resourceAccessOptions(c))
 		if err != nil {
 			failService(c, err)

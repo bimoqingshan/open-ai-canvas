@@ -162,3 +162,56 @@ func TestCommunityActivityRoutes(t *testing.T) {
 	call(http.MethodGet, publicLike, "", "", http.StatusNotFound, nil)
 	assertList("/my-likes", author, 0)
 }
+
+func TestPublicCommunityEndpointsRateLimited(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	db, err := database.Open(database.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := database.MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(repository.New(db), dir)
+	t.Cleanup(func() { _ = svc.Close() })
+	router := gin.New()
+	RegisterCommunityRoutes(router.Group("/api"), svc)
+
+	cases := []struct {
+		name  string
+		path  string
+		ip    string
+		limit int
+	}{
+		{"categories", "/api/public/linghua/community/categories", "10.0.0.1:1000", 120},
+		{"work-detail", "/api/public/linghua/community/works/missing-work", "10.0.0.2:1000", 120},
+		{"challenges", "/api/public/linghua/community/challenges", "10.0.0.3:1000", 120},
+		{"challenge-poster", "/api/public/linghua/community/challenges/missing/poster", "10.0.0.4:1000", 300},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := 0; i < tc.limit; i++ {
+				req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+				req.RemoteAddr = tc.ip
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code == http.StatusTooManyRequests {
+					t.Fatalf("%s rate limited early at request %d", tc.path, i+1)
+				}
+			}
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.RemoteAddr = tc.ip
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("%s request %d status=%d, want 429", tc.path, tc.limit+1, rec.Code)
+			}
+		})
+	}
+}

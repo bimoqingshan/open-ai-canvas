@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { Components } from "react-markdown";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { LazyGfmMarkdown } from "@/components/ui/lazy-gfm-markdown";
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ExternalLink, Grid2X2, Play, Search, Share2, Trophy } from "lucide-react";
@@ -543,25 +544,24 @@ function ChallengeCard({ challenge, poster, dateLine }: { challenge: CreatorChal
     );
 }
 
+const CHALLENGE_MARKDOWN_COMPONENTS: Components = {
+    a: ({ children, href }) => (
+        <a href={href} target="_blank" rel="noreferrer noopener">
+            {children}
+        </a>
+    ),
+    table: ({ children }) => (
+        <div className="community-challenge__table-wrap">
+            <table>{children}</table>
+        </div>
+    ),
+    img: ({ src, alt }) => (!isLocalChallengeImage(src) || alt === "活动主视觉" ? null : <img className={alt === "客服二维码" ? "community-challenge__qr" : undefined} src={src} alt={alt || ""} loading="lazy" />),
+};
+
 function ChallengeMarkdown({ source }: { source: string }) {
     return (
         <div className="community-challenge__details">
-            <LazyGfmMarkdown
-                content={source}
-                components={{
-                    a: ({ children, href }) => (
-                        <a href={href} target="_blank" rel="noreferrer noopener">
-                            {children}
-                        </a>
-                    ),
-                    table: ({ children }) => (
-                        <div className="community-challenge__table-wrap">
-                            <table>{children}</table>
-                        </div>
-                    ),
-                    img: ({ src, alt }) => (!isLocalChallengeImage(src) || alt === "活动主视觉" ? null : <img className={alt === "客服二维码" ? "community-challenge__qr" : undefined} src={src} alt={alt || ""} loading="lazy" />),
-                }}
-            />
+            <LazyGfmMarkdown content={source} components={CHALLENGE_MARKDOWN_COMPONENTS} />
         </div>
     );
 }
@@ -571,8 +571,8 @@ function getChallengePoster(description: string) {
     return match && isLocalChallengeImage(match[1]) ? match[1] : undefined;
 }
 
-function isLocalChallengeImage(src?: string) {
-    return Boolean(src && src.startsWith("/") && !src.startsWith("//"));
+export function isLocalChallengeImage(src?: string) {
+    return Boolean(src && src.startsWith("/") && !src.startsWith("//") && !/[\u0000-\u001f\u007f\\]/.test(src));
 }
 
 function getChallengePrizeSummary(description: string) {

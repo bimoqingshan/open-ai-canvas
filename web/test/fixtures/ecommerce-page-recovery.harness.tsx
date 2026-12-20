@@ -1360,7 +1360,7 @@ describe("真实电商页面生命周期", () => {
             promptBox.click();
         });
         expect(document.activeElement).toBe(host.querySelector('textarea[aria-label="电商创作输入"]'));
-        expect(host.querySelector(".commerce-example-preview img")?.getAttribute("src")).toBe("/commerce/examples/diffuser-white-v1.png");
+        expect(host.querySelector(".commerce-example-preview img")?.getAttribute("src")).toBe("/commerce/examples/diffuser-white-v1.webp");
         const row = host.querySelector(".ecs-product-slot .commerce-reference-list")!;
         expect(row.firstElementChild?.classList.contains("commerce-reference-add")).toBe(true);
         expect(row.querySelectorAll(".commerce-reference-item")).toHaveLength(2);

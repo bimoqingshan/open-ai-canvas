@@ -213,3 +213,45 @@ test("account changes hide drafts belonging to the previous user", () => {
     expect(useCanvasStore.getState().projects).toHaveLength(0);
     setActiveUserScope(scope);
 });
+
+test("queued edit arriving during an in-flight persist rebases and commits cleanly without tautological durableMatchesLocal", async () => {
+    const store = useCanvasStore.getState();
+    const id = store.createProject("Initial");
+    store.updateProject(id, { nodes: [node("n1", { content: "v1" }), node("n2", { content: "keep" })] });
+    await flushCanvasStorePersistence();
+
+    const baseSetItem = localforage.setItem;
+    let firstWriteStarted!: () => void;
+    let releaseFirstWrite!: () => void;
+    const firstWriteStartedPromise = new Promise<void>((resolve) => {
+        firstWriteStarted = resolve;
+    });
+    const releaseFirstWritePromise = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+    });
+    let interceptedFirstWrite = false;
+    localforage.setItem = (async (key: string, value: unknown) => {
+        if (!interceptedFirstWrite) {
+            interceptedFirstWrite = true;
+            firstWriteStarted();
+            await releaseFirstWritePromise;
+        }
+        return baseSetItem(key, value);
+    }) as typeof localforage.setItem;
+
+    // First edit starts committing and pauses inside saveDocument.
+    store.updateProject(id, { nodes: [node("n1", { content: "v2" }), node("n2", { content: "keep" })] });
+    const firstFlush = flushCanvasStorePersistence();
+    await firstWriteStartedPromise;
+
+    // Second edit arrives while the first write is still in flight; exercises the rebase-latest branch.
+    store.updateProject(id, { nodes: [node("n1", { content: "v3" }), node("n2", { content: "keep" }), node("n3", { content: "added" })] });
+    releaseFirstWrite();
+    await firstFlush;
+
+    withCanvasStorePersistenceSuppressed(() => useCanvasStore.setState({ projects: [], drafts: {} }));
+    await useCanvasStore.persist.rehydrate();
+    const restored = useCanvasStore.getState().projects.find((project) => project.id === id);
+    expect(restored?.nodes.map((item) => item.id)).toEqual(["n1", "n2", "n3"]);
+    expect(restored?.nodes.find((item) => item.id === "n1")?.metadata?.content).toBe("v3");
+});

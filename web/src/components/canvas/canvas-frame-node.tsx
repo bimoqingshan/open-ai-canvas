@@ -17,6 +17,30 @@ import { CanvasNodeType, type CanvasFolderStyle, type CanvasFolderTheme, type Ca
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
+const FRAME_HOVER_LOCK_MIN_SCALE = 0.32;
+
+type CanvasFrameNodeProps = {
+    data: CanvasNodeData;
+    dragOffset?: Position;
+    childNodes: CanvasNodeData[];
+    renderLOD?: CanvasNodeRenderLOD;
+    scale: number;
+    isSelected: boolean;
+    isDropTarget: boolean;
+    onMouseDown: (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => void;
+    onResize: (nodeId: string, width: number, height: number, position?: Position) => void;
+    onResizeStart?: () => void;
+    onResizeEnd?: () => void;
+    onToggleCollapsed: (nodeId: string) => void;
+    onFolderStyleChange: (nodeId: string, style: CanvasFolderStyle) => void;
+    onFolderThemeChange?: (nodeId: string, theme: CanvasFolderTheme) => void;
+    onTitleChange: (nodeId: string, title: string) => void;
+    onContextMenu: (event: ReactMouseEvent, nodeId: string) => void;
+    readOnly?: boolean;
+    onHoverStart?: (nodeId: string) => void;
+    onHoverEnd?: (nodeId: string) => void;
+};
+
 export const CanvasFrameNode = React.memo(function CanvasFrameNode({
     data,
     renderLOD = "full",
@@ -37,27 +61,7 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
     readOnly = false,
     onHoverStart,
     onHoverEnd,
-}: {
-    data: CanvasNodeData;
-    dragOffset?: Position;
-    childNodes: CanvasNodeData[];
-    renderLOD?: CanvasNodeRenderLOD;
-    scale: number;
-    isSelected: boolean;
-    isDropTarget: boolean;
-    onMouseDown: (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => void;
-    onResize: (nodeId: string, width: number, height: number, position?: Position) => void;
-    onResizeStart?: () => void;
-    onResizeEnd?: () => void;
-    onToggleCollapsed: (nodeId: string) => void;
-    onFolderStyleChange: (nodeId: string, style: CanvasFolderStyle) => void;
-    onFolderThemeChange?: (nodeId: string, theme: CanvasFolderTheme) => void;
-    onTitleChange: (nodeId: string, title: string) => void;
-    onContextMenu: (event: ReactMouseEvent, nodeId: string) => void;
-    readOnly?: boolean;
-    onHoverStart?: (nodeId: string) => void;
-    onHoverEnd?: (nodeId: string) => void;
-}) {
+}: CanvasFrameNodeProps) {
     const theme = canvasThemes[useActiveTheme()];
     const collapsed = Boolean(data.metadata?.frame?.collapsed);
     const folder = isCanvasFolderNode(data);
@@ -256,11 +260,11 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
                 containerClassName="h-full w-full"
                 className={folder && collapsed ? "canvas-folder-shell overflow-visible" : `canvas-frame-shell overflow-hidden rounded-[var(--dock-radius)] border${folder ? " canvas-folder-expanded" : ""}`}
                 disabled
-                data-canvas-frame-hover-locked={!collapsed || editing || Boolean(dragOffset) || scale < 0.32 ? "true" : "false"}
+                data-canvas-frame-hover-locked={!collapsed || editing || Boolean(dragOffset) || scale < FRAME_HOVER_LOCK_MIN_SCALE ? "true" : "false"}
                 style={{
                     background: folder && collapsed ? "transparent" : active ? theme.frame.activeFill : theme.frame.fill,
                     borderColor: folder && collapsed ? "transparent" : active ? theme.frame.activeStroke : theme.frame.stroke,
-                    borderWidth: folder && collapsed ? 0 : 1 / Math.max(scale, 0.05),
+                    borderWidth: folder && collapsed ? 0 : `calc(1px * var(--canvas-live-inverse-scale, ${1 / Math.max(scale, 0.05)}))`,
                     boxShadow: !fullDetail || (folder && collapsed) ? "none" : isSelected ? `0 0 0 ${1 / Math.max(scale, 0.05)}px ${theme.frame.activeStroke}33, 0 24px 72px ${theme.spatial.shadow}` : `0 18px 54px ${theme.spatial.shadow}`,
                 }}
             >
@@ -347,7 +351,42 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
             ) : null}
         </div>
     );
-});
+}, areCanvasFrameNodePropsEqual);
+
+function areCanvasFrameNodeScalesEquivalent(previous: CanvasFrameNodeProps, next: CanvasFrameNodeProps) {
+    if (previous.scale === next.scale) return true;
+    // 选中背板需要精确 scale 支持角点缩放拖拽；未选中背板的边框宽度通过 --canvas-live-inverse-scale 同步，
+    // 仅在跨过悬停锁定阈值时才需要触发 React 重渲染。
+    if (previous.isSelected || next.isSelected) return false;
+    if (previous.scale < FRAME_HOVER_LOCK_MIN_SCALE !== next.scale < FRAME_HOVER_LOCK_MIN_SCALE) return false;
+    return true;
+}
+
+function areCanvasFrameNodePropsEqual(previous: CanvasFrameNodeProps, next: CanvasFrameNodeProps) {
+    return (
+        previous.data === next.data &&
+        previous.renderLOD === next.renderLOD &&
+        Boolean(previous.dragOffset) === Boolean(next.dragOffset) &&
+        previous.dragOffset?.x === next.dragOffset?.x &&
+        previous.dragOffset?.y === next.dragOffset?.y &&
+        previous.childNodes === next.childNodes &&
+        areCanvasFrameNodeScalesEquivalent(previous, next) &&
+        previous.isSelected === next.isSelected &&
+        previous.isDropTarget === next.isDropTarget &&
+        previous.readOnly === next.readOnly &&
+        previous.onMouseDown === next.onMouseDown &&
+        previous.onResize === next.onResize &&
+        previous.onResizeStart === next.onResizeStart &&
+        previous.onResizeEnd === next.onResizeEnd &&
+        previous.onToggleCollapsed === next.onToggleCollapsed &&
+        previous.onFolderStyleChange === next.onFolderStyleChange &&
+        previous.onFolderThemeChange === next.onFolderThemeChange &&
+        previous.onTitleChange === next.onTitleChange &&
+        previous.onContextMenu === next.onContextMenu &&
+        previous.onHoverStart === next.onHoverStart &&
+        previous.onHoverEnd === next.onHoverEnd
+    );
+}
 
 function FramePreview({ nodes, frame, theme }: { nodes: CanvasNodeData[]; frame: CanvasNodeData; theme: CanvasTheme }) {
     const { t } = useTranslation();

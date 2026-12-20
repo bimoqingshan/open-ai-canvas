@@ -108,6 +108,7 @@ func (s *Service) ListProjects(userID string) ([]ProjectSummary, error) {
 }
 
 func (s *Service) ListProjectsPage(userID string, page int, pageSize int) (ProjectListPage, error) {
+	page, pageSize = normalizeProjectPage(page, pageSize, 100)
 	projects, total, err := s.repo.ProjectsPage(userID, page, pageSize)
 	if err != nil {
 		return ProjectListPage{}, err
@@ -116,7 +117,7 @@ func (s *Service) ListProjectsPage(userID string, page int, pageSize int) (Proje
 	if err != nil {
 		return ProjectListPage{}, err
 	}
-	return ProjectListPage{Projects: result, Page: page, PageSize: pageSize, Total: total, HasMore: int64(page*pageSize) < total}, nil
+	return ProjectListPage{Projects: result, Page: page, PageSize: pageSize, Total: total, HasMore: int64(page)*int64(pageSize) < total}, nil
 }
 
 func (s *Service) summarizeProjects(userID string, projects []model.Project) ([]ProjectSummary, error) {

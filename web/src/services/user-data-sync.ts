@@ -75,6 +75,7 @@ let acknowledgedProjects = new Map<string, CanvasProject>();
 const knownBaselineIds = new Set<string>();
 const removedBaselineIds = new Set<string>();
 const baselineLoadPromises = new Map<string, Promise<CanvasProject | undefined>>();
+const initialLocalBaselines = new Map<string, CanvasProject>();
 type PendingCanvasMutation = CanvasMutationBatchState & {
     projectId: string;
     missingResources?: MissingCanvasResource[];
@@ -292,15 +293,20 @@ async function loadSingleConfirmedCanvasBaseline(id: string, expectedEpoch = ses
                 }
             }
             if (!project) {
-                const local = useCanvasStore.getState().projects.find((item) => item.id === id);
-                if (local?.remoteContentHash) {
-                    const hash = await canvasContentHash(local);
+                const candidate = initialLocalBaselines.get(id) ?? useCanvasStore.getState().projects.find((item) => item.id === id);
+                if (candidate?.remoteContentHash) {
+                    const hash = await canvasContentHash(candidate);
                     if (expectedScope !== getActiveUserScope() || expectedEpoch !== sessionEpoch) return undefined;
-                    if (local.remoteContentHash === hash) project = local;
+                    if (candidate.remoteContentHash === hash) {
+                        knownBaselineIds.add(id);
+                        project = candidate;
+                    }
                 }
+                initialLocalBaselines.delete(id);
             }
             if (project && expectedScope === getActiveUserScope() && expectedEpoch === sessionEpoch) {
                 acknowledgedProjects.set(id, project);
+                initialLocalBaselines.delete(id);
                 return project;
             }
             return undefined;
@@ -315,7 +321,7 @@ async function loadSingleConfirmedCanvasBaseline(id: string, expectedEpoch = ses
 async function ensureConfirmedCanvasBaseline(id: string): Promise<CanvasProject | undefined> {
     const existing = acknowledgedProjects.get(id);
     if (existing) return existing;
-    if (!knownBaselineIds.has(id)) {
+    if (!knownBaselineIds.has(id) && !initialLocalBaselines.has(id)) {
         const local = useCanvasStore.getState().projects.find((item) => item.id === id);
         if (!local?.remoteContentHash) return undefined;
     }
@@ -326,7 +332,7 @@ async function ensureConfirmedCanvasBaselines(ids: Iterable<string>) {
     const pending: Promise<CanvasProject | undefined>[] = [];
     for (const id of new Set(ids)) {
         if (!id || acknowledgedProjects.has(id)) continue;
-        if (!knownBaselineIds.has(id)) {
+        if (!knownBaselineIds.has(id) && !initialLocalBaselines.has(id)) {
             const local = useCanvasStore.getState().projects.find((item) => item.id === id);
             if (!local?.remoteContentHash) continue;
         }
@@ -433,6 +439,12 @@ export async function initializeRemoteUserDataSession(userId: string, options?: 
             }
             await loadConfirmedCanvasBaselines({ all: false, onlyIds: eagerBaselineIds });
             if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
+            // 启动阶段保留未编辑的本地快照引用而不立即计算哈希；首次保存/rebase 时按需验证 remoteContentHash，
+            // 避免用户先编辑后再保存时丢失可信基线。
+            for (const project of useCanvasStore.getState().projects) {
+                if (acknowledgedProjects.has(project.id) || pendingCanvasMutations.has(project.id) || !project.remoteContentHash) continue;
+                initialLocalBaselines.set(project.id, project);
+            }
             for (const pending of pendingCanvasMutations.values()) {
                 if (pending.baseline) {
                     knownBaselineIds.add(pending.projectId);
@@ -1109,6 +1121,7 @@ export function resetRemoteUserDataSyncState() {
     knownBaselineIds.clear();
     removedBaselineIds.clear();
     baselineLoadPromises.clear();
+    initialLocalBaselines.clear();
     unbasedProjects.clear();
     syncFirstQueuedAt = 0;
     pendingCanvasMutations.clear();
@@ -1407,6 +1420,7 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
                     await deleteRemoteCanvasProject(id);
                     if (epoch !== sessionEpoch) throw new Error("账号已切换，请刷新原账号画布列表确认删除结果");
                     acknowledgedProjects.delete(id);
+                    initialLocalBaselines.delete(id);
                     knownBaselineIds.delete(id);
                     removedBaselineIds.add(id);
                     remoteDeletedProjects.delete(id);

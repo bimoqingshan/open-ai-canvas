@@ -352,6 +352,7 @@ func taskTextEventCursor(c *gin.Context) (int64, error) {
 }
 
 func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, taskID string, after int64, replay *service.TextReplayResult) {
+	defer clearStreamWriteDeadline(c.Writer)
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-transform")
 	c.Header("Connection", "keep-alive")

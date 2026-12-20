@@ -112,6 +112,7 @@ prepare_environment() {
     cd "$INSTALL_DIR"
 
     if [[ -f .env ]]; then
+        chmod 600 .env
         grep -Eq '^POSTGRES_PASSWORD=.+$' .env || fail "现有 .env 缺少 POSTGRES_PASSWORD"
         grep -Eq '^DATABASE_URL=.+$' .env || fail "现有 .env 缺少 DATABASE_URL"
 
@@ -192,6 +193,7 @@ CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS=
 CANVAS_CORS_ORIGINS=
 EOF
     )
+    chmod 600 .env
 }
 
 set_env_value() {
@@ -207,9 +209,7 @@ set_env_value() {
         { print }
         END { if (!updated) print key "=" value }
     ' "$path" > "$temporary"
-    if ! chmod --reference="$path" "$temporary" 2>/dev/null; then
-        chmod 600 "$temporary"
-    fi
+    chmod 600 "$temporary"
     mv "$temporary" "$path"
 }
 

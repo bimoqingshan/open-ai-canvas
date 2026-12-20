@@ -20,6 +20,10 @@ import (
 const runDirectoryMarker = ".yingce-run.json"
 
 var runDirectoryName = regexp.MustCompile(`^run-[A-Za-z0-9]+$`)
+var runMetaFileName = regexp.MustCompile(`^(run-[A-Za-z0-9]+)\.json(\.tmp)?$`)
+
+const orphanMetaTmpGrace = time.Minute
+
 var activeRunDirectories sync.Map
 var startedRunSweeps sync.Map
 var runSweepMu sync.Mutex
@@ -120,6 +124,8 @@ func createRunDirectory() (*runDirectory, error) {
 	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, InstanceID: runtimeInstanceID, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}}
 	if err := directory.writeOwner(); err != nil {
 		activeRunDirectories.Delete(path)
+		_ = os.Remove(runMarkerPath(path))
+		_ = os.Remove(runMarkerPath(path) + ".tmp")
 		_ = os.RemoveAll(path)
 		return nil, err
 	}
@@ -147,9 +153,14 @@ func (d *runDirectory) writeOwner() error {
 	_, writeErr := file.Write(value)
 	closeErr := file.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(temporary)
 		return err
 	}
-	return os.Rename(temporary, markerPath)
+	if err := os.Rename(temporary, markerPath); err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
+	return nil
 }
 
 func (d *runDirectory) childStarted(pid int) error {
@@ -158,10 +169,12 @@ func (d *runDirectory) childStarted(pid int) error {
 }
 
 func (d *runDirectory) cleanup() {
+	markerPath := runMarkerPath(d.path)
+	_ = os.Remove(markerPath + ".tmp")
 	if err := removeRunTree(d.path); err != nil {
 		slog.Error("Agent run directory cleanup failed", "error", err)
 	} else {
-		_ = os.Remove(runMarkerPath(d.path))
+		_ = os.Remove(markerPath)
 	}
 	activeRunDirectories.Delete(d.path)
 }
@@ -199,7 +212,54 @@ func sweepRunDirectoriesLocked(root string, now time.Time) error {
 			slog.Warn("Agent orphan directory retained after cleanup failure", "error", err)
 		}
 	}
+	sweepOrphanMetaMarkers(root, now)
 	return nil
+}
+
+func sweepOrphanMetaMarkers(root string, now time.Time) {
+	metaDir := filepath.Join(root, ".meta")
+	entries, err := os.ReadDir(metaDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("Agent orphan metadata scan failed", "error", err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		matches := runMetaFileName.FindStringSubmatch(entry.Name())
+		if matches == nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		runName := matches[1]
+		isTmp := matches[2] != ""
+		runPath := filepath.Join(root, runName)
+		if _, active := activeRunDirectories.Load(runPath); active {
+			continue
+		}
+		metaPath := filepath.Join(metaDir, entry.Name())
+		metaInfo, err := os.Lstat(metaPath)
+		if err != nil || !metaInfo.Mode().IsRegular() || metaInfo.Mode()&os.ModeSymlink != 0 || !directoryOwnedByCurrentUser(metaInfo) {
+			continue
+		}
+		runExists := true
+		if _, statErr := os.Lstat(runPath); statErr != nil {
+			if !errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			runExists = false
+		}
+		if runExists {
+			if !isTmp || now.Sub(metaInfo.ModTime()) < orphanMetaTmpGrace {
+				continue
+			}
+		}
+		if _, active := activeRunDirectories.Load(runPath); active {
+			continue
+		}
+		if err := os.Remove(metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("Agent orphan metadata file retained after cleanup failure", "error", err)
+		}
+	}
 }
 
 func readOrphanMarker(path, markerPath string) (runDirectoryOwner, bool, bool, error) {
@@ -241,6 +301,7 @@ func removeOrphanRunDirectory(path string, now time.Time, ttl time.Duration) err
 	markerPath := runMarkerPath(path)
 	cleanupMeta := func() {
 		_ = os.Remove(markerPath)
+		_ = os.Remove(markerPath + ".tmp")
 	}
 	removeAndClean := func() error {
 		if err := removeDirectoryIfInactive(path); err != nil {

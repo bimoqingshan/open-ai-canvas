@@ -258,12 +258,20 @@ func (s *Service) cancelResourceOffload(job *model.ResourceOffloadJob, owner str
 			s.retryResourceOffload(job, owner, "reference_check_failed", refErr.Error())
 			return
 		}
-		if !referenced {
+		if !referenced && strings.TrimSpace(job.TargetObjectKey) != "" {
 			target := &model.Resource{ID: job.ResourceID, UserID: job.UserID, Provider: job.TargetProvider, Endpoint: job.TargetEndpoint, Bucket: job.TargetBucket, StorageSettingID: job.TargetStorageSettingID, ObjectKey: job.TargetObjectKey}
-			if setting, err := s.ossSettingForResource(job.UserID, target); err == nil {
-				if err := deleteOSSObject(s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey); err != nil {
-					slog.Warn("resource offload target cleanup failed", "jobId", job.ID, "error", err)
+			enqueueTargetDeletion := func(logMsg string, err error) {
+				slog.Warn(logMsg, "jobId", job.ID, "error", err)
+				deletionJob := resourceObjectDeletionJob(job.UserID, target, job.TargetObjectKey, time.Now())
+				deletionJob.LastError = err.Error()
+				if enqueueErr := s.repo.EnqueueResourceDeletionJob(&deletionJob); enqueueErr != nil {
+					slog.Warn("resource offload target deletion outbox enqueue failed", "jobId", job.ID, "error", enqueueErr)
 				}
+			}
+			if setting, err := s.ossSettingForResource(job.UserID, target); err != nil {
+				enqueueTargetDeletion("resource offload target setting lookup failed", err)
+			} else if err := deleteOSSObject(s.storageSettingWithRuntimePolicy(setting), job.TargetObjectKey); err != nil {
+				enqueueTargetDeletion("resource offload target cleanup failed", err)
 			}
 		}
 	}

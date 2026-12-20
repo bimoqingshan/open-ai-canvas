@@ -1585,6 +1585,7 @@ function CanvasViewportPage() {
         displayConnections,
         queryGesturePreview,
         frameChildrenById,
+        layoutNodes,
         infoNode,
         regionEditNode,
         imageEditNode,
@@ -2640,6 +2641,7 @@ function CanvasViewportPage() {
     const customContentTokenCacheRef = useRef(new Map<string, readonly unknown[]>());
     const customContentTokenById = useMemo(() => {
         const previsSceneById = currentProject?.previsScenes?.length ? new Map(currentProject.previsScenes.map((scene) => [scene.id, scene])) : null;
+        let semanticNodeById: Map<string, CanvasNodeData> | null = null;
         const nextCache = new Map<string, readonly unknown[]>();
         const map = new Map<string, readonly unknown[]>();
         const sameTuple = (a: readonly unknown[] | undefined, b: readonly unknown[]) => Boolean(a && a.length === b.length && a.every((item, index) => item === b[index]));
@@ -2651,7 +2653,29 @@ function CanvasViewportPage() {
             } else if (node.type === CanvasNodeType.Script) {
                 rawTuple = [storyboardPipelineByNodeId.get(node.id), workspaceMode];
             } else if (node.type === CanvasNodeType.BatchTable) {
-                rawTuple = [batchTableConnections, theme];
+                semanticNodeById ??= new Map(semanticNodes.map((item) => [item.id, item]));
+                const batchTuple: unknown[] = [batchTableConnections, theme, visibleGenerationBatch(node)];
+                const referencedIds = new Set<string>();
+                for (const connection of batchTableConnections) {
+                    if (connection.toNodeId === node.id && connection.relation !== "batch-output") {
+                        referencedIds.add(connection.fromNodeId);
+                    }
+                }
+                for (const row of node.metadata?.batchTable?.rows || []) {
+                    for (const inputId of row.inputNodeIds) {
+                        if (inputId) referencedIds.add(inputId);
+                    }
+                    if (row.textNodeIds) {
+                        for (const textId of row.textNodeIds) {
+                            if (textId) referencedIds.add(textId);
+                        }
+                    }
+                    if (row.outputNodeId) referencedIds.add(row.outputNodeId);
+                }
+                for (const referencedId of referencedIds) {
+                    batchTuple.push(referencedId, semanticNodeById.get(referencedId));
+                }
+                rawTuple = batchTuple;
             } else if (node.metadata?.previsSceneId) {
                 rawTuple = [previsSceneById?.get(node.metadata.previsSceneId) || null, workspaceMode];
             }
@@ -3807,6 +3831,7 @@ function CanvasViewportPage() {
                                         query={queryGesturePreview}
                                         connections={displayConnections}
                                         interactionChannel={interactionChannel}
+                                        hideNodeConnections={hideNodeConnections}
                                         filterConnections={filterSceneConnections}
                                     >
                                         {renderViewport}
@@ -4088,7 +4113,7 @@ function CanvasViewportPage() {
                                 onDelete={stableToolbarHandlers.deleteNode}
                             />
 
-                            {isMiniMapOpen && !focusMode ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} canvasContainerRef={containerRef} onViewportPreviewChange={previewViewport} onViewportChange={handleViewportChange} /> : null}
+                            {isMiniMapOpen && !focusMode ? <Minimap nodes={layoutNodes} viewport={viewport} viewportSize={size} canvasContainerRef={containerRef} onViewportPreviewChange={previewViewport} onViewportChange={handleViewportChange} /> : null}
 
                             {!focusMode ? (
                                 <CanvasOverlayLayerContainer

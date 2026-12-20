@@ -314,6 +314,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			stream.Close()
 			close(stop)
 			heartbeatWG.Wait()
+			clearStreamWriteDeadline(c.Writer)
 		}()
 		go func() {
 			defer heartbeatWG.Done()

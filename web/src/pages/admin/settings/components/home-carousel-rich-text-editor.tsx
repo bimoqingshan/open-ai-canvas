@@ -6,7 +6,7 @@ import { StarterKit } from "@tiptap/starter-kit";
 import type { JSONContent } from "@tiptap/core";
 import { Bold, Heading2, Italic, Link2, List, ListOrdered, Quote, Strikethrough, Unlink } from "lucide-react";
 import { Button, Input } from "antd";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { safeHomeCarouselHref } from "@/components/home/home-carousel-rich-text";
 import { EMPTY_HOME_CAROUSEL_DOCUMENT } from "@/lib/home-carousel";
@@ -16,6 +16,7 @@ const MAX_CHARS = 4000;
 export function HomeCarouselRichTextEditor({ value, disabled, onChange }: { value: JSONContent; disabled: boolean; onChange: (value: JSONContent) => void }) {
     const [linkOpen, setLinkOpen] = useState(false);
     const [linkValue, setLinkValue] = useState("");
+    const lastEmittedRef = useRef<JSONContent | null>(value);
     const editor = useEditor({
         immediatelyRender: false,
         editable: !disabled,
@@ -29,7 +30,11 @@ export function HomeCarouselRichTextEditor({ value, disabled, onChange }: { valu
             Placeholder.configure({ placeholder: "输入详情内容，可使用标题、列表和安全链接" }),
         ],
         content: value || EMPTY_HOME_CAROUSEL_DOCUMENT,
-        onUpdate: ({ editor: activeEditor }) => onChange(activeEditor.getJSON()),
+        onUpdate: ({ editor: activeEditor }) => {
+            const next = activeEditor.getJSON();
+            lastEmittedRef.current = next;
+            onChange(next);
+        },
     });
 
     useEffect(() => {
@@ -39,9 +44,12 @@ export function HomeCarouselRichTextEditor({ value, disabled, onChange }: { valu
 
     useEffect(() => {
         if (!editor) return;
+        if (value === lastEmittedRef.current) return;
+        const nextDoc = value || EMPTY_HOME_CAROUSEL_DOCUMENT;
         const current = JSON.stringify(editor.getJSON());
-        const next = JSON.stringify(value || EMPTY_HOME_CAROUSEL_DOCUMENT);
-        if (current !== next) editor.commands.setContent(value || EMPTY_HOME_CAROUSEL_DOCUMENT, { emitUpdate: false });
+        const next = JSON.stringify(nextDoc);
+        if (current !== next) editor.commands.setContent(nextDoc, { emitUpdate: false });
+        lastEmittedRef.current = value;
     }, [editor, value]);
 
     const applyLink = () => {

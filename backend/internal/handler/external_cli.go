@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,9 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type externalBundleCacheEntry struct {
-	payload []byte
-}
+const externalBundleCacheMaxEntries = 32
 
 var externalBundleCache = struct {
 	mu      sync.Mutex
@@ -30,10 +27,6 @@ var externalBundleCache = struct {
 }
 
 func cachedExternalSkillBundleZip(origin string, brand string) ([]byte, error) {
-	if strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL")) == "" {
-		// 未固定公网基址时跳过跨请求缓存，防止恶意 Host 头频繁击穿并清空缓存。
-		return buildExternalSkillBundleZip(origin, brand)
-	}
 	key := origin + "\x00" + brand
 	externalBundleCache.mu.Lock()
 	if payload, ok := externalBundleCache.entries[key]; ok {
@@ -49,7 +42,7 @@ func cachedExternalSkillBundleZip(origin string, brand string) ([]byte, error) {
 
 	externalBundleCache.mu.Lock()
 	if _, exists := externalBundleCache.entries[key]; !exists {
-		if len(externalBundleCache.order) >= 16 {
+		if len(externalBundleCache.order) >= externalBundleCacheMaxEntries {
 			oldest := externalBundleCache.order[0]
 			externalBundleCache.order = externalBundleCache.order[1:]
 			delete(externalBundleCache.entries, oldest)
@@ -65,7 +58,13 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 	group := r.Group("/linghua/cli")
 
 	// 1. 可公开下载的 CLI 脚本、安装脚本与标准 Agent Skill 包（动态注入当前站点域名与品牌名）。
-	downloads := group.Group("/download")
+	downloads := group.Group("/download", func(c *gin.Context) {
+		if !enforceServiceRateLimit(c, svc, "external-cli-download:"+c.ClientIP(), 120, time.Minute) {
+			c.Abort()
+			return
+		}
+		c.Next()
+	})
 	downloads.GET("/cli.mjs", func(c *gin.Context) {
 		origin := requestOrigin(c)
 		addVaryHeader(c, "Host")
@@ -187,7 +186,9 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		result, err := svc.ExternalCLIWhoAmI(user, token, requestOrigin(c))
+		rawInclude := strings.TrimSpace(c.Query("includeModelCounts"))
+		includeModelCounts := rawInclude != "0" && !strings.EqualFold(rawInclude, "false")
+		result, err := svc.ExternalCLIWhoAmIWithOptions(user, token, requestOrigin(c), includeModelCounts)
 		if err != nil {
 			failService(c, err)
 			return

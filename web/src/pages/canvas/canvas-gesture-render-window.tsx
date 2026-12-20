@@ -19,6 +19,8 @@ function screenBounds(view: ViewportTransform, size: CanvasViewportSize, padding
 
 const EMPTY_BATCH_SCROLL: Record<string, BatchScroll> = {};
 const NOOP_SUBSCRIBE = () => () => {};
+const RETURN_NULL = () => null;
+const RETURN_EMPTY_BATCH_SCROLL = () => EMPTY_BATCH_SCROLL;
 
 export function CanvasGestureRenderWindow({
     containerRef,
@@ -27,6 +29,7 @@ export function CanvasGestureRenderWindow({
     query,
     connections,
     interactionChannel,
+    hideNodeConnections = false,
     filterConnections,
     children,
 }: {
@@ -36,11 +39,12 @@ export function CanvasGestureRenderWindow({
     query: Query;
     connections: CanvasDisplayConnection[];
     interactionChannel?: CanvasInteractionChannel;
+    hideNodeConnections?: boolean;
     filterConnections: (entries: CanvasDisplayConnection[], hoveredNodeId: string | null, batchScrollById: Record<string, BatchScroll>) => CanvasDisplayConnection[];
     children: (nodes: CanvasNodeData[], connections: CanvasDisplayConnection[]) => ReactNode;
 }) {
-    const hoveredNodeId = useSyncExternalStore(interactionChannel ? interactionChannel.subscribeHoveredNodeId : NOOP_SUBSCRIBE, interactionChannel ? interactionChannel.getHoveredNodeId : () => null);
-    const batchScrollById = useSyncExternalStore(interactionChannel ? interactionChannel.subscribeBatchScroll : NOOP_SUBSCRIBE, interactionChannel ? interactionChannel.getBatchScrollById : () => EMPTY_BATCH_SCROLL);
+    const hoveredNodeId = useSyncExternalStore(hideNodeConnections && interactionChannel ? interactionChannel.subscribeHoveredNodeId : NOOP_SUBSCRIBE, hideNodeConnections && interactionChannel ? interactionChannel.getHoveredNodeId : RETURN_NULL);
+    const batchScrollById = useSyncExternalStore(interactionChannel ? interactionChannel.subscribeBatchScroll : NOOP_SUBSCRIBE, interactionChannel ? interactionChannel.getBatchScrollById : RETURN_EMPTY_BATCH_SCROLL);
     const [snapshot, setSnapshot] = useState<{ viewport: ViewportTransform; preview: Preview } | null>(null);
     const latest = useRef<ViewportTransform | null>(null);
     const queryRef = useRef(query);
@@ -108,9 +112,15 @@ export function CanvasGestureRenderWindow({
             stopGesture();
         };
     }, [containerRef, size, viewport]);
-    const visibleConnections = useMemo(
-        () => filterConnections(preview.connections.length ? [...connections, ...preview.connections] : connections, hoveredNodeId, batchScrollById),
-        [batchScrollById, connections, filterConnections, hoveredNodeId, preview.connections],
-    );
+    const visibleConnectionsRef = useRef<CanvasDisplayConnection[]>([]);
+    const visibleConnections = useMemo(() => {
+        const next = filterConnections(preview.connections.length ? [...connections, ...preview.connections] : connections, hoveredNodeId, batchScrollById);
+        const previous = visibleConnectionsRef.current;
+        if (previous.length === next.length && next.every((entry, index) => entry === previous[index])) {
+            return previous;
+        }
+        visibleConnectionsRef.current = next;
+        return next;
+    }, [batchScrollById, connections, filterConnections, hoveredNodeId, preview.connections]);
     return useMemo(() => children(preview.nodes, visibleConnections), [children, preview.nodes, visibleConnections]);
 }

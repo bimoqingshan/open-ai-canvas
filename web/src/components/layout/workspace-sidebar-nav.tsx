@@ -35,7 +35,7 @@ import type { TFunction } from "i18next";
 
 import { BrandLogoFrame } from "@/components/brand/brand-logo";
 import { Kbd } from "@/components/ui/base/kbd";
-import { Tooltip } from "@/components/ui/base/tooltip";
+import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { useWorkspaceLogout } from "@/hooks/use-workspace-logout";
 import { aceternityMotion } from "@/lib/aceternity-motion";
@@ -413,7 +413,7 @@ function NavItem({
             onFocusCapture={!mobile && hasChildren ? (event) => openSubmenu(event.currentTarget) : undefined}
         >
             {linkTo ? (
-                <Tooltip title={collapsed ? item.title : undefined} placement="right" delay={250} className="workspace-nav-tooltip" triggerClassName="w-full">
+                <AntTooltip title={collapsed ? item.title : undefined} placement="right" mouseEnterDelay={0.25} classNames={{ root: "workspace-nav-tooltip" }}>
                     <Link
                         to={linkTo}
                         viewTransition
@@ -431,9 +431,9 @@ function NavItem({
                         {activePill}
                         {rowContent}
                     </Link>
-                </Tooltip>
+                </AntTooltip>
             ) : (
-                <Tooltip title={collapsed ? item.title : undefined} placement="right" delay={250} className="workspace-nav-tooltip" triggerClassName="w-full">
+                <AntTooltip title={collapsed ? item.title : undefined} placement="right" mouseEnterDelay={0.25} classNames={{ root: "workspace-nav-tooltip" }}>
                     <button
                         type="button"
                         className={rowClassName}
@@ -447,7 +447,7 @@ function NavItem({
                         {activePill}
                         {rowContent}
                     </button>
-                </Tooltip>
+                </AntTooltip>
             )}
             {mobile && !collapsed && submenuItems ? <div className="flex flex-col gap-0.5 ps-4">{submenuItems}</div> : submenu}
         </div>

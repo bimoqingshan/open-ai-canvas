@@ -30,8 +30,8 @@ export function CommunityWorkDetailModal({ work, onClose, onSelectWork }: Commun
     activeWorkIdRef.current = work?.id ?? null;
 
     const relatedQuery = useQuery({
-        queryKey: ["public-community-work-related", work?.categoryId || "all", work?.id],
-        queryFn: ({ signal }) => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }, { signal }),
+        queryKey: ["public-community-work-related", work?.categoryId || "all"],
+        queryFn: ({ signal }) => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 16 }, { signal }),
         enabled: Boolean(work),
         staleTime: 30_000,
     });

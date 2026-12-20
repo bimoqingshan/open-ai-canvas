@@ -1264,34 +1264,34 @@ func (r *Repository) DeleteAssetsAndResourcesBefore(userID string, assetIDs []st
 			}
 		}
 		txRepo := New(tx)
-		retained, err := txRepo.OfficialRecommendationResourceIDs(resourceIDs...)
-		if err != nil {
-			return err
-		}
-		for _, resourceID := range resourceIDs {
-			if _, exists := retained[resourceID]; exists {
-				return ErrOfficialResourceReferenced
-			}
-		}
-		discoverRetained, err := txRepo.DiscoverProtectedResourceIDs(resourceIDs...)
-		if err != nil {
-			return err
-		}
-		for _, resourceID := range resourceIDs {
-			if _, exists := discoverRetained[resourceID]; exists {
-				return ErrDiscoverResourceReferenced
-			}
-		}
-		linghuaRetained, err := txRepo.ProtectedLinghuaResourceIDs(resourceIDs)
-		if err != nil {
-			return err
-		}
-		for _, resourceID := range resourceIDs {
-			if _, exists := linghuaRetained[resourceID]; exists {
-				return ErrLinghuaResourceReferenced
-			}
-		}
 		if len(resourceIDs) > 0 {
+			retained, err := txRepo.OfficialRecommendationResourceIDs(resourceIDs...)
+			if err != nil {
+				return err
+			}
+			for _, resourceID := range resourceIDs {
+				if _, exists := retained[resourceID]; exists {
+					return ErrOfficialResourceReferenced
+				}
+			}
+			discoverRetained, err := txRepo.DiscoverProtectedResourceIDs(resourceIDs...)
+			if err != nil {
+				return err
+			}
+			for _, resourceID := range resourceIDs {
+				if _, exists := discoverRetained[resourceID]; exists {
+					return ErrDiscoverResourceReferenced
+				}
+			}
+			linghuaRetained, err := txRepo.ProtectedLinghuaResourceIDs(resourceIDs)
+			if err != nil {
+				return err
+			}
+			for _, resourceID := range resourceIDs {
+				if _, exists := linghuaRetained[resourceID]; exists {
+					return ErrLinghuaResourceReferenced
+				}
+			}
 			if hasTableCached(tx, &model.ArkPortraitAsset{}) {
 				matched, err := hasAnyMatchingRow(tx.Model(&model.ArkPortraitAsset{}).Where("resource_id IN ?", resourceIDs))
 				if err != nil {

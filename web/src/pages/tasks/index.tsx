@@ -51,9 +51,9 @@ import "./tasks-page.css";
 type TaskKindFilter = "all" | "text" | "image" | "video";
 type TaskViewMode = "list" | "grid";
 
-function preferenceKeys() {
-    const userId = useUserStore.getState().user?.id ?? "anon";
-    return { view: `task-center-view.${userId}`, group: `task-center-group.${userId}` };
+function preferenceKeys(userId?: string | null) {
+    const scope = userId ?? "anon";
+    return { view: `task-center-view.${scope}`, group: `task-center-group.${scope}` };
 }
 
 function readTaskPreference(key: string, fallback: string): string {
@@ -93,10 +93,11 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
             }),
         [projectSummariesKey],
     );
+    const userId = useUserStore((state) => state.user?.id);
     const shortDramaEnabled = useUserStore((state) => state.features.shortDramaEnabled);
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const [form] = Form.useForm<CreateTaskInput & { operation: string }>();
-    const { view: viewPreferenceKey, group: groupPreferenceKey } = preferenceKeys();
+    const { view: viewPreferenceKey, group: groupPreferenceKey } = preferenceKeys(userId);
     const [domainProjects, setDomainProjects] = useState<ProjectSummary[]>([]);
     const [loading, setLoading] = useState(false);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -133,6 +134,10 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     const [pageSize, setPageSize] = useState(20);
     const [viewMode, setViewMode] = useState<TaskViewMode>(() => (readTaskPreference(viewPreferenceKey, "list") === "grid" ? "grid" : "list"));
     const [groupEnabled, setGroupEnabled] = useState<boolean>(() => readTaskPreference(groupPreferenceKey, "0") === "1");
+    useEffect(() => {
+        setViewMode(readTaskPreference(viewPreferenceKey, "list") === "grid" ? "grid" : "list");
+        setGroupEnabled(readTaskPreference(groupPreferenceKey, "0") === "1");
+    }, [groupPreferenceKey, viewPreferenceKey]);
     const [retryingGroup, setRetryingGroup] = useState("");
     const [detailTask, setDetailTask] = useState<GenerationTask | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
@@ -574,6 +579,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                         meta={
                             <span className="app-projects-header-meta">
                                 {t("library.tasks.page.taskCount", { count: taskStats.total })} · {t("library.tasks.filter.today")} {taskStats.today}
+                                {tasks.length >= 200 ? <span className="ml-1.5 inline-flex items-center rounded-full border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-normal text-foreground/65">仅展示最近 200 条任务</span> : null}
                             </span>
                         }
                         actions={

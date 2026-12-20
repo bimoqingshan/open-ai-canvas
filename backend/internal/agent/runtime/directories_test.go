@@ -149,3 +149,98 @@ func TestOrphanCleanupPreservesActiveOwnersAndSymlinks(t *testing.T) {
 		}
 	}
 }
+
+func TestOrphanMetaMarkerCleanup(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runs")
+	t.Setenv("YINGCE_AGENT_TEMP_DIR", root)
+	active, err := createRunDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaDir := filepath.Join(filepath.Dir(active.path), ".meta")
+	activeMarker := runMarkerPath(active.path)
+	activeTmp := activeMarker + ".tmp"
+	if err := os.WriteFile(activeTmp, []byte(`{"partial":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	orphanJSON := filepath.Join(metaDir, "run-orphanjson.json")
+	orphanTmp := filepath.Join(metaDir, "run-orphantmp.json.tmp")
+	if err := os.WriteFile(orphanJSON, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanTmp, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	liveOwner, err := json.Marshal(runDirectoryOwner{
+		Version:   1,
+		ParentPID: os.Getpid(),
+		ChildPID:  os.Getpid(),
+		CreatedAt: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	liveFreshDir := filepath.Join(filepath.Dir(active.path), "run-livefresh")
+	if err := os.Mkdir(liveFreshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	liveFreshMarker := filepath.Join(metaDir, "run-livefresh.json")
+	liveFreshTmp := liveFreshMarker + ".tmp"
+	if err := os.WriteFile(liveFreshMarker, liveOwner, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveFreshTmp, []byte(`{"writing":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	liveStaleDir := filepath.Join(filepath.Dir(active.path), "run-livestale")
+	if err := os.Mkdir(liveStaleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	liveStaleMarker := filepath.Join(metaDir, "run-livestale.json")
+	liveStaleTmp := liveStaleMarker + ".tmp"
+	if err := os.WriteFile(liveStaleMarker, liveOwner, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveStaleTmp, []byte(`{"stale":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(liveStaleTmp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkMeta := filepath.Join(metaDir, "run-symlinked.json")
+	if err := os.Symlink(outsideFile, symlinkMeta); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sweepRunDirectories(root, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, removed := range []string{orphanJSON, orphanTmp, liveStaleTmp} {
+		if _, err := os.Lstat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected orphan metadata file to be removed (%s): %v", removed, err)
+		}
+	}
+	for _, kept := range []string{activeMarker, activeTmp, liveFreshMarker, liveFreshTmp, liveStaleMarker, symlinkMeta, outsideFile} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Fatalf("expected protected metadata file to remain (%s): %v", kept, err)
+		}
+	}
+
+	active.cleanup()
+	for _, cleaned := range []string{activeMarker, activeTmp} {
+		if _, err := os.Lstat(cleaned); !os.IsNotExist(err) {
+			t.Fatalf("expected cleanup() to remove %s: %v", cleaned, err)
+		}
+	}
+}

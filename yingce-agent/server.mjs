@@ -368,8 +368,18 @@ function sendError(response, error) {
   response.end(JSON.stringify({ error: error.message }));
 }
 
+export function shouldSignalProcessGroup({ child, childExited, exitSettled }) {
+  if (!child || !child.pid || exitSettled) return false;
+  if (!childExited) return true;
+  // Once libuv has reaped child.pid (childExited === true), the OS can reuse the PID.
+  // Only signal -child.pid post-exit if a grandchild is demonstrably holding stdout or stderr open.
+  const stdoutOpen = Boolean(child.stdout && !child.stdout.readableEnded && !child.stdout.destroyed && !child.stdout.closed);
+  const stderrOpen = Boolean(child.stderr && !child.stderr.readableEnded && !child.stderr.destroyed && !child.stderr.closed);
+  return stdoutOpen || stderrOpen;
+}
+
 export async function createAgentServer(options = {}) {
-  const serviceToken = options.token ?? process.env.YINGCE_AGENT_TOKEN ?? "";
+  const serviceToken = String(options.token ?? options.serviceToken ?? process.env.YINGCE_AGENT_TOKEN ?? "").trim();
   if (serviceToken.length < 32) throw new Error("YINGCE_AGENT_TOKEN must contain at least 32 characters");
   const runtimePath = options.runtimePath ?? process.env.YINGCE_AGENT_RUNTIME ?? "/app/agent-runtime/agent-runtime.mjs";
   const memoryMB = positiveInt(options.memoryMB ?? process.env.NODE_MAX_OLD_SPACE_SIZE, 512, 8192);
@@ -410,25 +420,29 @@ export async function createAgentServer(options = {}) {
     let runTimer;
     let exited;
     let exitSettled = false;
+    let childExited = false;
     let onStderrData;
+    const canSignalProcessGroup = () => shouldSignalProcessGroup({ child, childExited, exitSettled });
     const killProcessGroup = sig => {
-      if (!child || !child.pid) return;
+      if (!canSignalProcessGroup()) return;
       try {
         process.kill(-child.pid, sig);
       } catch {
-        try {
-          child.kill(sig);
-        } catch {
-          // Process already exited.
+        if (!childExited) {
+          try {
+            child.kill(sig);
+          } catch {
+            // Process already exited.
+          }
         }
       }
     };
     const terminateProcessGroup = () => {
-      if (!child || !child.pid || exitSettled) return;
+      if (!canSignalProcessGroup()) return;
       killProcessGroup("SIGTERM");
       killTimer ||= setTimeout(() => {
-        if (!exitSettled) killProcessGroup("SIGKILL");
-      }, killGrace);
+        if (canSignalProcessGroup()) killProcessGroup("SIGKILL");
+      }, childExited ? Math.min(killGrace, 1000) : killGrace);
       killTimer.unref();
     };
     try {
@@ -507,7 +521,7 @@ export async function createAgentServer(options = {}) {
           finish({ code: null, exitSignal: null });
         });
       });
-      let childExited = false;
+      let responseHeadersSent = false;
       let onPostExitDrain = null;
       let schedulePostExitClose = null;
       child.once("exit", () => {
@@ -516,9 +530,11 @@ export async function createAgentServer(options = {}) {
         // If stdout is paused due to downstream backpressure, wait for 'drain' only when
         // response headers are already sent (otherwise ensureHeadersSent triggers it).
         if (schedulePostExitClose) {
-          if (child.stdout.isPaused() && onPostExitDrain) {
-            response.once("drain", onPostExitDrain);
-          } else if (!child.stdout.isPaused()) {
+          if (child.stdout.isPaused()) {
+            if (responseHeadersSent && onPostExitDrain) {
+              response.once("drain", onPostExitDrain);
+            }
+          } else {
             schedulePostExitClose();
           }
         }
@@ -537,20 +553,32 @@ export async function createAgentServer(options = {}) {
           await exited;
           throw new AdmissionError(499, "Agent request cancelled");
         }
-        let responseHeadersSent = false;
         let closeAfterResponse = false;
+        let drainingEarlyExit = false;
         schedulePostExitClose = () => {
-          if (exitSettled || child.stdout.isPaused() || child.stdout.readableEnded) return;
+          if (exitSettled || child.stdout.isPaused() || !canSignalProcessGroup()) return;
           clearTimeout(exitGraceTimer);
           exitGraceTimer = setTimeout(() => {
-            if (!exitSettled && !child.stdout.isPaused() && !child.stdout.readableEnded) {
+            if (!exitSettled && !child.stdout.isPaused() && canSignalProcessGroup()) {
               child.stderr.resume();
               terminateProcessGroup();
             }
           }, Math.min(killGrace, 1000));
           exitGraceTimer.unref();
         };
-        onPostExitDrain = () => { schedulePostExitClose(); };
+        onPostExitDrain = () => {
+          if (!signal.aborted) child.stdout.resume();
+          schedulePostExitClose();
+        };
+        if (childExited && !exitSettled) {
+          if (child.stdout.isPaused()) {
+            if (responseHeadersSent && onPostExitDrain) {
+              response.once("drain", onPostExitDrain);
+            }
+          } else {
+            schedulePostExitClose();
+          }
+        }
         const ensureHeadersSent = () => {
           if (responseHeadersSent || response.destroyed) return;
           responseHeadersSent = true;
@@ -592,6 +620,15 @@ export async function createAgentServer(options = {}) {
           if (!responseHeadersSent) {
             const lineBytes = Buffer.byteLength(line, "utf8");
             if (pendingStdoutBytes + lineBytes > maxPendingStdoutBytes * 2) {
+              if (drainingEarlyExit && !childError) {
+                ensureHeadersSent();
+                if (response.destroyed || response.writableEnded) return true;
+                try {
+                  return response.write(`${line}\n`);
+                } catch {
+                  return true;
+                }
+              }
               childError ||= new Error("Agent runtime pre-header stdout exceeded limit");
               stop();
               return false;
@@ -651,7 +688,14 @@ export async function createAgentServer(options = {}) {
             start = nl + 1;
             if (!line) continue;
             recordRuntimeErrorFromLine(line);
-            if (!writeNDJSONLine(line)) canContinue = false;
+            if (!writeNDJSONLine(line)) {
+              if (drainingEarlyExit && !responseHeadersSent && !childError) {
+                ensureHeadersSent();
+                canContinue = !child.stdout.isPaused();
+              } else {
+                canContinue = false;
+              }
+            }
             if (childError) return;
           }
           if (!canContinue) child.stdout.pause();
@@ -691,8 +735,14 @@ export async function createAgentServer(options = {}) {
         if (input.stream) {
           const handleEarlyExitBeforeHeaders = async () => {
             closeAfterResponse = true;
+            drainingEarlyExit = true;
+            if (!childError && child.stdout?.isPaused()) {
+              ensureHeadersSent();
+            } else if (child.stdout && !child.stdout.readableEnded && !child.stdout.destroyed) {
+              child.stdout.resume();
+            }
             const earlyResult = await exited;
-            if (childError) throw new AdmissionError(502, childError.message);
+            if (childError) throw responseHeadersSent ? childError : new AdmissionError(502, childError.message);
             if (child.stdout && !child.stdout.readableEnded && !child.stdout.destroyed) {
               await new Promise(resolve => {
                 const done = () => {
@@ -706,8 +756,10 @@ export async function createAgentServer(options = {}) {
               });
             }
             flushTrailingStdoutLine();
+            if (childError) throw responseHeadersSent ? childError : new AdmissionError(502, childError.message);
             if (earlyResult.code !== 0 && !signal.aborted && !sawRuntimeError) {
-              throw new AdmissionError(502, `Agent runtime exited ${earlyResult.exitSignal || `with code ${earlyResult.code}`}`);
+              const message = `Agent runtime exited ${earlyResult.exitSignal || `with code ${earlyResult.code}`}`;
+              throw responseHeadersSent ? new Error(message) : new AdmissionError(502, message);
             }
             ensureHeadersSent();
             if (!response.destroyed && !response.writableEnded) response.end();

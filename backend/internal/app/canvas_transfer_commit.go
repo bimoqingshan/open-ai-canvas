@@ -6,12 +6,45 @@ import (
 	"fmt"
 	"time"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/canvas"
 	"yingce/backend/internal/canvastransfer"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+const resourceBatchChunkSize = 400
+
+func loadResolvedResourcesForUserIDs(repo *repository.Repository, userID string, ids []string) (map[string]*model.Resource, error) {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	result := make(map[string]*model.Resource, len(unique))
+	if len(unique) == 0 {
+		return result, nil
+	}
+	for start := 0; start < len(unique); start += resourceBatchChunkSize {
+		end := min(start+resourceBatchChunkSize, len(unique))
+		batch, err := repo.ResolvedResourcesForUserIDs(userID, unique[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for resID, res := range batch {
+			result[resID] = res
+		}
+	}
+	return result, nil
+}
 
 func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string) (CanvasTransferImportStatus, error) {
 	var result CanvasTransferImportStatus
@@ -98,14 +131,24 @@ func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string
 				}
 			}
 		} else {
+			resourceIDs := make([]string, 0, len(snapshot.Files))
+			for _, file := range snapshot.Files {
+				if resourceID := uploaded[file.ID]; resourceID != "" {
+					resourceIDs = append(resourceIDs, resourceID)
+				}
+			}
+			resourcesByID, err := loadResolvedResourcesForUserIDs(tx, userID, resourceIDs)
+			if err != nil {
+				return err
+			}
 			for _, file := range snapshot.Files {
 				resourceID := uploaded[file.ID]
 				if resourceID == "" {
 					return BadAuthRequest("仍有媒体文件未上传，请继续导入")
 				}
-				resource, err := tx.ResourceForUser(userID, resourceID)
-				if err != nil {
-					return err
+				resource := resourcesByID[resourceID]
+				if resource == nil {
+					return gorm.ErrRecordNotFound
 				}
 				if resource.Status != model.ResourceStatusReady || resource.Size != file.Bytes {
 					return BadAuthRequest("上传资源未就绪")

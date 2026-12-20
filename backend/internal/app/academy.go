@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"strings"
@@ -25,8 +26,10 @@ const (
 )
 
 var (
-	academyIDPattern        = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-	academyMarkdownLinkExpr = regexp.MustCompile(`!?\[[^\]]*\]\(([^)]+)\)`)
+	academyIDPattern            = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	academyMarkdownLinkExpr     = regexp.MustCompile(`!?\[[^\]]*\]\(([^)]+)\)`)
+	academyMarkdownRefLinkExpr  = regexp.MustCompile(`(?m)^\s*\[[^\]]+\]:\s*(?:<([^>\r\n]+)>|([^\s]+))`)
+	academyMarkdownAutolinkExpr = regexp.MustCompile(`<([a-zA-Z][a-zA-Z0-9+.-]*:[^>\s]+)>`)
 )
 
 type AcademyConfig struct {
@@ -311,7 +314,7 @@ func (s *Service) UpdateAcademyConfig(actor *model.User, value AcademyConfig) (*
 		"before": academyAuditSummary(before),
 		"after":  academyAuditSummary(value),
 	}); err != nil {
-		return nil, err
+		slog.Warn("academy config audit log failed", "settingId", setting.ID, "actorId", actor.ID, "error", err)
 	}
 	return &value, nil
 }
@@ -484,19 +487,49 @@ func validateAcademyConfig(value AcademyConfig) error {
 }
 
 func validateAcademyMarkdownLinks(content string) error {
+	const invalidLinkMsg = "正文链接和图片只允许站内路径或 HTTPS 地址"
 	for _, match := range academyMarkdownLinkExpr.FindAllStringSubmatch(content, -1) {
 		value := strings.TrimSpace(strings.SplitN(match[1], " ", 2)[0])
 		value = strings.Trim(value, "<>")
 		if !validAcademyURL(value, true) {
-			return errors.New("正文链接和图片只允许站内路径或 HTTPS 地址")
+			return errors.New(invalidLinkMsg)
+		}
+	}
+	for _, match := range academyMarkdownRefLinkExpr.FindAllStringSubmatch(content, -1) {
+		dest := match[1]
+		if dest == "" {
+			dest = match[2]
+		}
+		dest = strings.TrimSpace(dest)
+		if !validAcademyURL(dest, false) {
+			return errors.New(invalidLinkMsg)
+		}
+	}
+	for _, match := range academyMarkdownAutolinkExpr.FindAllStringSubmatch(content, -1) {
+		dest := strings.TrimSpace(match[1])
+		if !validAcademyURL(dest, false) {
+			return errors.New(invalidLinkMsg)
 		}
 	}
 	return nil
 }
 
+func hasBackslashOrControl(value string) bool {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b == '\\' || b < 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validAcademyURL(value string, allowEmpty bool) bool {
 	if value == "" {
 		return allowEmpty
+	}
+	if hasBackslashOrControl(value) {
+		return false
 	}
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.User != nil {

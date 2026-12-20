@@ -180,52 +180,52 @@ func (s *Service) cleanupDetachedResourcesContext(ctx context.Context) {
 		seen[r.ID] = struct{}{}
 		candidates = append(candidates, r)
 	}
-	byUser := map[string][]model.Resource{}
-	for _, resource := range candidates {
-		byUser[resource.UserID] = append(byUser[resource.UserID], resource)
-	}
-	candidateIDs := make([]string, 0, len(candidates))
-	for _, resource := range candidates {
-		candidateIDs = append(candidateIDs, resource.ID)
-	}
-	globalProtected := map[string]struct{}{}
-	if retained, err := s.repo.OfficialRecommendationResourceIDs(candidateIDs...); err != nil {
-		log.Printf("detached resource cleanup skipped: official recommendations lookup failed: %v", err)
-		return
-	} else {
-		for resourceID := range retained {
-			globalProtected[resourceID] = struct{}{}
-		}
-	}
-	if discoverRetained, err := s.repo.DiscoverProtectedResourceIDs(candidateIDs...); err != nil {
-		log.Printf("detached resource cleanup skipped: discover protected lookup failed: %v", err)
-		return
-	} else {
-		for resourceID := range discoverRetained {
-			globalProtected[resourceID] = struct{}{}
-		}
-	}
-	if arkRetained, err := s.repo.ArkPortraitProtectedResourceIDs(candidateIDs); err != nil {
-		log.Printf("detached resource cleanup skipped: ark portrait lookup failed: %v", err)
-		return
-	} else {
-		for resourceID := range arkRetained {
-			globalProtected[resourceID] = struct{}{}
-		}
-	}
 	allUsersSucceeded := true
-	for userID, resources := range byUser {
-		if ctx.Err() != nil {
-			allUsersSucceeded = false
-			break
+	if len(candidates) > 0 {
+		byUser := map[string][]model.Resource{}
+		candidateIDs := make([]string, 0, len(candidates))
+		for _, resource := range candidates {
+			byUser[resource.UserID] = append(byUser[resource.UserID], resource)
+			candidateIDs = append(candidateIDs, resource.ID)
 		}
-		if err := s.cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx, userID, resources, globalProtected); err != nil {
-			if errors.Is(err, repository.ErrResourceCleanupStillReferenced) || errors.Is(err, repository.ErrResourceCleanupSetChanged) {
-				log.Printf("detached resource cleanup skipped contended batch for user %s: %v", userID, err)
-				continue
+		globalProtected := map[string]struct{}{}
+		if retained, err := s.repo.OfficialRecommendationResourceIDs(candidateIDs...); err != nil {
+			log.Printf("detached resource cleanup skipped: official recommendations lookup failed: %v", err)
+			return
+		} else {
+			for resourceID := range retained {
+				globalProtected[resourceID] = struct{}{}
 			}
-			allUsersSucceeded = false
-			log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
+		}
+		if discoverRetained, err := s.repo.DiscoverProtectedResourceIDs(candidateIDs...); err != nil {
+			log.Printf("detached resource cleanup skipped: discover protected lookup failed: %v", err)
+			return
+		} else {
+			for resourceID := range discoverRetained {
+				globalProtected[resourceID] = struct{}{}
+			}
+		}
+		if arkRetained, err := s.repo.ArkPortraitProtectedResourceIDs(candidateIDs); err != nil {
+			log.Printf("detached resource cleanup skipped: ark portrait lookup failed: %v", err)
+			return
+		} else {
+			for resourceID := range arkRetained {
+				globalProtected[resourceID] = struct{}{}
+			}
+		}
+		for userID, resources := range byUser {
+			if ctx.Err() != nil {
+				allUsersSucceeded = false
+				break
+			}
+			if err := s.cleanupDetachedUserResourcesWithGlobalProtectedContext(ctx, userID, resources, globalProtected); err != nil {
+				if errors.Is(err, repository.ErrResourceCleanupStillReferenced) || errors.Is(err, repository.ErrResourceCleanupSetChanged) {
+					log.Printf("detached resource cleanup skipped contended batch for user %s: %v", userID, err)
+					continue
+				}
+				allUsersSucceeded = false
+				log.Printf("detached resource cleanup failed for user %s: %v", userID, err)
+			}
 		}
 	}
 	if readyErr == nil && allUsersSucceeded {
@@ -255,6 +255,9 @@ func (s *Service) findDetachedCandidates(userID string, candidates []model.Resou
 }
 
 func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candidates []model.Resource, preloadedGlobalProtected map[string]struct{}) ([]model.Resource, error) {
+	if len(candidates) == 0 {
+		return []model.Resource{}, nil
+	}
 	resourceIDs := make([]string, 0, len(candidates))
 	candidateSet := make(map[string]struct{}, len(candidates))
 	for _, resource := range candidates {
@@ -295,14 +298,8 @@ func (s *Service) findDetachedCandidatesWithGlobalProtected(userID string, candi
 			referenced[resourceID] = struct{}{}
 		}
 	}
-	linghuaRetained, err := s.repo.ProtectedLinghuaResourceIDs(resourceIDs)
-	if err != nil {
-		return nil, err
-	}
-	for resourceID := range linghuaRetained {
-		referenced[resourceID] = struct{}{}
-	}
 	// Site assets are global references and are not part of a user's canvas snapshot.
+	// ProtectedLinghuaResourceIDs is already included in snapshot.Direct by ResourceReferenceSnapshot.
 	for resourceID := range s.appearanceResourceReferences(resourceIDs) {
 		referenced[resourceID] = struct{}{}
 	}

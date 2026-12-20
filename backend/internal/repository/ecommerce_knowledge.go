@@ -59,6 +59,52 @@ func (r *Repository) EcommerceKnowledgeByIDs(ids []string) ([]model.EcommerceKno
 	return result, err
 }
 
+const maxEcommerceKnowledgeSearchTerms = 12
+
+var ecommerceKnowledgeZhEnMappings = []struct{ zh, en string }{
+	{"耳机", "headphone"}, {"奶瓶", "baby bottle"}, {"洗面奶", "facial cleanser"}, {"连衣裙", "dress"},
+	{"女装", "clothing"}, {"沙发", "sofa"}, {"珠宝", "jewelry"}, {"咖啡", "coffee"},
+	{"手表", "watch"}, {"手机", "mobile phone"}, {"玩具", "toy"}, {"灯具", "lighting"},
+	{"宠物", "pet"}, {"电脑", "computer"}, {"鞋", "shoe"}, {"箱包", "bag"},
+	{"香水", "perfume"}, {"口红", "lipstick"}, {"文具", "stationery"}, {"园艺", "garden"},
+}
+
+func normalizeEcommerceKnowledgeSearchTerms(query string) []string {
+	rawTerms := make([]string, 0, maxEcommerceKnowledgeSearchTerms)
+	for _, mapping := range ecommerceKnowledgeZhEnMappings {
+		if strings.Contains(query, mapping.zh) {
+			rawTerms = append(rawTerms, mapping.en)
+		}
+	}
+	rawTerms = append(rawTerms, strings.FieldsFunc(strings.ToLower(query), func(ch rune) bool {
+		return ch == ' ' || ch == '\n' || ch == ',' || ch == '，' || ch == '。' || ch == '；'
+	})...)
+
+	replacer := strings.NewReplacer("%", "", "_", "")
+	seen := make(map[string]struct{}, maxEcommerceKnowledgeSearchTerms)
+	normalized := make([]string, 0, maxEcommerceKnowledgeSearchTerms)
+	for _, raw := range rawTerms {
+		rawLen := len([]rune(raw))
+		if rawLen < 2 || rawLen > 80 {
+			continue
+		}
+		// Treat query text as data even when it contains SQL LIKE metacharacters.
+		term := strings.TrimSpace(replacer.Replace(raw))
+		if len([]rune(term)) < 2 {
+			continue
+		}
+		if _, dup := seen[term]; dup {
+			continue
+		}
+		seen[term] = struct{}{}
+		normalized = append(normalized, term)
+		if len(normalized) >= maxEcommerceKnowledgeSearchTerms {
+			break
+		}
+	}
+	return normalized
+}
+
 func (r *Repository) SearchEcommerceKnowledgeEntries(category, query string) ([]model.EcommerceKnowledgeEntry, error) {
 	var entries []model.EcommerceKnowledgeEntry
 	now := time.Now().UTC()
@@ -73,24 +119,9 @@ func (r *Repository) SearchEcommerceKnowledgeEntries(category, query string) ([]
 	if category == "general" {
 		return entries, nil
 	}
-	terms := strings.FieldsFunc(strings.ToLower(query), func(ch rune) bool {
-		return ch == ' ' || ch == '\n' || ch == ',' || ch == '，' || ch == '。' || ch == '；'
-	})
-	for _, mapping := range []struct{ zh, en string }{{"耳机", "headphone"}, {"奶瓶", "baby bottle"}, {"洗面奶", "facial cleanser"}, {"连衣裙", "dress"}, {"女装", "clothing"}, {"沙发", "sofa"}, {"珠宝", "jewelry"}, {"咖啡", "coffee"}, {"手表", "watch"}, {"手机", "mobile phone"}, {"玩具", "toy"}, {"灯具", "lighting"}, {"宠物", "pet"}, {"电脑", "computer"}, {"鞋", "shoe"}, {"箱包", "bag"}, {"香水", "perfume"}, {"口红", "lipstick"}, {"文具", "stationery"}, {"园艺", "garden"}} {
-		if strings.Contains(query, mapping.zh) {
-			terms = append(terms, mapping.en)
-		}
-	}
+	terms := normalizeEcommerceKnowledgeSearchTerms(query)
 	matched := make([]model.EcommerceKnowledgeEntry, 0, 32)
 	for _, term := range terms {
-		if len([]rune(term)) < 2 || len([]rune(term)) > 80 {
-			continue
-		}
-		// Treat query text as data even when it contains SQL LIKE metacharacters.
-		term = strings.NewReplacer("%", "", "_", "").Replace(term)
-		if term == "" {
-			continue
-		}
 		var found []model.EcommerceKnowledgeEntry
 		like := "%" + term + "%"
 		if err := base().Where("category = ? AND (LOWER(title) LIKE ? OR LOWER(tags_json) LIKE ? OR LOWER(content_json) LIKE ? OR LOWER(platforms_json) LIKE ?)", category, like, like, like, like).

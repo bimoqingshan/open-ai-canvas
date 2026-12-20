@@ -92,6 +92,7 @@ func streamSystemProxyResponseWithBudget(c *gin.Context, svc *service.Service, r
 	if svc != nil && svc.IsDraining() {
 		return nil, func() {}, errSystemProxyDraining
 	}
+	defer clearStreamWriteDeadline(c.Writer)
 	copySystemProxyResponseHeaders(c, resp)
 	// 同时通知镜像内和可能存在的外层 Nginx，不得重新缓冲模型事件流。
 	c.Header("Cache-Control", "no-cache, no-store, no-transform")
@@ -224,6 +225,7 @@ func streamSystemProxyBinaryWithService(c *gin.Context, svc *service.Service, re
 	if svc != nil && svc.IsDraining() {
 		return errSystemProxyDraining
 	}
+	defer clearStreamWriteDeadline(c.Writer)
 	copySystemProxyResponseHeaders(c, resp)
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(resp.StatusCode)

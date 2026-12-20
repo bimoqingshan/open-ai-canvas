@@ -90,7 +90,13 @@ export default function DramaStudioPage() {
     const navigate = useNavigate();
     const { message, modal, notification } = App.useApp();
     const [batchSettings, setBatchSettings] = useState(false);
-    const [boardLayout, setBoardLayout] = useState<"pipeline" | "grid">(() => (localStorage.getItem("drama-board-layout") === "grid" ? "grid" : "pipeline"));
+    const [boardLayout, setBoardLayout] = useState<"pipeline" | "grid">(() => {
+        try {
+            return localStorage.getItem("drama-board-layout") === "grid" ? "grid" : "pipeline";
+        } catch {
+            return "pipeline";
+        }
+    });
     const [searchParams, setSearchParams] = useSearchParams();
     const tab = (["board", "script", "final"].includes(searchParams.get("tab") || "") ? searchParams.get("tab") : "board") as Tab;
     const shotParam = searchParams.get("shot") || "";
@@ -680,7 +686,11 @@ export default function DramaStudioPage() {
             value={boardLayout}
             onChange={(value) => {
                 setBoardLayout(value);
-                localStorage.setItem("drama-board-layout", value);
+                try {
+                    localStorage.setItem("drama-board-layout", value);
+                } catch {
+                    /* Layout preference is optional when storage is unavailable. */
+                }
             }}
             options={[
                 { value: "pipeline", label: "流水线" },

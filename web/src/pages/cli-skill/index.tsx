@@ -11,7 +11,6 @@ import {
     EXTERNAL_SCOPE_OPTIONS,
     externalCLIDownloadUrls,
     getExternalCLIModels,
-    getExternalCLIWhoAmI,
     listExternalTokens,
     revokeExternalToken,
     verifyExternalCLIToken,
@@ -22,6 +21,7 @@ import {
     type ExternalMCPVerifyResult,
     type ExternalScope,
 } from "@/services/api/cli-skill";
+import { http } from "@/services/api/request";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { CliSkillGuideSection, CodeSnippet } from "./guide-section";
@@ -82,7 +82,7 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
 
     const whoamiQuery = useQuery({
         queryKey: ["external-cli-whoami", userId],
-        queryFn: ({ signal }) => getExternalCLIWhoAmI(signal),
+        queryFn: ({ signal }) => http.get<ExternalCLIWhoAmI>("/linghua/cli/whoami", { params: { includeModelCounts: "0" }, signal }),
         enabled: Boolean(userId),
         staleTime: 30_000,
     });
@@ -178,7 +178,7 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
     const tokens = tokensQuery.data?.items || [];
     const activeTokenCount = tokens.filter((item) => item.status === "active").length;
     const totalModels = modelsQuery.data?.total ?? 0;
-    const modelCounts = modelsQuery.data?.counts || whoamiQuery.data?.modelCounts || {};
+    const modelCounts = modelsQuery.data?.counts || {};
 
     const sampleImageModel = useMemo(() => modelsQuery.data?.models.find((item) => item.capability === "image" && item.available)?.modelKey, [modelsQuery.data?.models]);
     const sampleVideoModel = useMemo(() => modelsQuery.data?.models.find((item) => item.capability === "video" && item.available)?.modelKey, [modelsQuery.data?.models]);

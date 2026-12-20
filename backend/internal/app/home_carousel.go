@@ -1,14 +1,23 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+)
+
+const (
+	maxHomeCarouselDetailContentBytes     = 64 << 10
+	maxHomeCarouselDetailContentDepth     = 20
+	maxHomeCarouselDetailContentTextRunes = 4000
+	maxHomeCarouselURLBytes               = 2048
 )
 
 type HomeCarouselConfig struct {
@@ -90,34 +99,60 @@ func (s *Service) UpdateAdminHomeCarousel(actor *model.User, config HomeCarousel
 	if config.IntervalMS < 3000 || config.IntervalMS > 15000 || len(config.Slides) == 0 || len(config.Slides) > 8 {
 		return HomeCarouselConfig{}, BadAuthRequest("首页轮播配置无效")
 	}
-	ids := make(map[string]bool, len(config.Slides))
+	slidesByID := make(map[string]HomeCarouselSlide, len(config.Slides))
 	for i := range config.Slides {
 		config.Slides[i].Eyebrow = strings.TrimSpace(config.Slides[i].Eyebrow)
+		config.Slides[i].Title = strings.TrimSpace(config.Slides[i].Title)
+		config.Slides[i].Description = strings.TrimSpace(config.Slides[i].Description)
+		config.Slides[i].AltText = strings.TrimSpace(config.Slides[i].AltText)
+		config.Slides[i].DetailTitle = strings.TrimSpace(config.Slides[i].DetailTitle)
+		config.Slides[i].DetailButtonLabel = strings.TrimSpace(config.Slides[i].DetailButtonLabel)
+		config.Slides[i].ActionLabel = strings.TrimSpace(config.Slides[i].ActionLabel)
 		config.Slides[i].ActionURL = strings.TrimSpace(config.Slides[i].ActionURL)
 		config.Slides[i].VideoURL = strings.TrimSpace(config.Slides[i].VideoURL)
 		config.Slides[i].PosterURL = strings.TrimSpace(config.Slides[i].PosterURL)
 		slide := config.Slides[i]
-		if slide.ID == "" || len(slide.ID) > 80 || ids[slide.ID] || strings.TrimSpace(slide.Title) == "" || len([]rune(slide.Eyebrow)) > 24 || (slide.VideoURL == "" && slide.PosterURL == "") {
+		if _, exists := slidesByID[slide.ID]; slide.ID == "" || len(slide.ID) > 80 || exists ||
+			slide.Title == "" || utf8.RuneCountInString(slide.Title) > 200 ||
+			utf8.RuneCountInString(slide.Eyebrow) > 24 ||
+			utf8.RuneCountInString(slide.Description) > 1000 ||
+			utf8.RuneCountInString(slide.AltText) > 200 ||
+			utf8.RuneCountInString(slide.DetailTitle) > 200 ||
+			utf8.RuneCountInString(slide.DetailButtonLabel) > 80 ||
+			utf8.RuneCountInString(slide.ActionLabel) > 80 ||
+			(slide.VideoURL == "" && slide.PosterURL == "") {
 			return HomeCarouselConfig{}, BadAuthRequest("首页轮播项目无效")
 		}
-		if !isSafeCarouselURL(slide.ActionURL) || !isSafeCarouselURL(slide.VideoURL) || !isSafeCarouselURL(slide.PosterURL) {
-			return HomeCarouselConfig{}, BadAuthRequest("首页轮播链接必须为相对路径或 http/https 地址")
+		if len(slide.ActionURL) > maxHomeCarouselURLBytes || len(slide.VideoURL) > maxHomeCarouselURLBytes || len(slide.PosterURL) > maxHomeCarouselURLBytes ||
+			!isSafeCarouselURL(slide.ActionURL) || !isSafeCarouselURL(slide.VideoURL) || !isSafeCarouselURL(slide.PosterURL) {
+			return HomeCarouselConfig{}, BadAuthRequest("首页轮播链接必须为相对路径或 https 地址")
 		}
-		ids[slide.ID] = true
+		if err := validateHomeCarouselDetailContent(slide.DetailContent); err != nil {
+			return HomeCarouselConfig{}, err
+		}
+		slidesByID[slide.ID] = slide
 	}
 	for _, id := range config.RegionRefs.Primary {
-		if !ids[id] {
+		if _, ok := slidesByID[id]; !ok {
 			return HomeCarouselConfig{}, BadAuthRequest("首页轮播引用了不存在的项目")
 		}
 	}
 	for _, id := range config.RegionRefs.Banner {
-		if !ids[id] {
+		slide, ok := slidesByID[id]
+		if !ok {
 			return HomeCarouselConfig{}, BadAuthRequest("首页横幅引用了不存在的项目")
+		}
+		if slide.PosterURL == "" {
+			return HomeCarouselConfig{}, BadAuthRequest("首页横幅和精选项目必须配置封面图")
 		}
 	}
 	for _, id := range config.RegionRefs.Support {
-		if !ids[id] {
+		slide, ok := slidesByID[id]
+		if !ok {
 			return HomeCarouselConfig{}, BadAuthRequest("首页精选引用了不存在的项目")
+		}
+		if slide.PosterURL == "" {
+			return HomeCarouselConfig{}, BadAuthRequest("首页横幅和精选项目必须配置封面图")
 		}
 	}
 	if len(config.RegionRefs.Primary) == 0 {
@@ -139,7 +174,10 @@ const homeCarouselCacheTTL = 30 * time.Second
 
 func cloneHomeCarouselConfig(config HomeCarouselConfig) HomeCarouselConfig {
 	slides := make([]HomeCarouselSlide, len(config.Slides))
-	copy(slides, config.Slides)
+	for i, slide := range config.Slides {
+		slide.DetailContent = bytes.Clone(slide.DetailContent)
+		slides[i] = slide
+	}
 	config.Slides = slides
 	config.RegionRefs.Primary = append([]string(nil), config.RegionRefs.Primary...)
 	config.RegionRefs.Banner = append([]string(nil), config.RegionRefs.Banner...)
@@ -296,15 +334,94 @@ func isSafeCarouselURL(raw string) bool {
 	if raw == "" {
 		return true
 	}
-	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
-		return true
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return false
+		}
+	}
+	if strings.HasPrefix(raw, "/") {
+		return !strings.HasPrefix(raw, "//") && !strings.Contains(raw, "\\")
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-	return (scheme == "http" || scheme == "https") && parsed.Host != ""
+	return strings.EqualFold(parsed.Scheme, "https") && parsed.Hostname() != "" && parsed.User == nil
+}
+
+func validateHomeCarouselDetailContent(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if len(trimmed) > maxHomeCarouselDetailContentBytes {
+		return BadAuthRequest("首页轮播详情内容不能超过 64KB")
+	}
+	var root map[string]any
+	if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
+		return BadAuthRequest("首页轮播详情内容格式无效")
+	}
+	if docType, _ := root["type"].(string); docType != "doc" {
+		return BadAuthRequest("首页轮播详情内容格式无效")
+	}
+	textRunes := 0
+	var walk func(node map[string]any, depth int) error
+	walk = func(node map[string]any, depth int) error {
+		if depth > maxHomeCarouselDetailContentDepth {
+			return BadAuthRequest("首页轮播详情内容层级过深")
+		}
+		nodeType, ok := node["type"].(string)
+		if !ok || strings.TrimSpace(nodeType) == "" {
+			return BadAuthRequest("首页轮播详情内容格式无效")
+		}
+		if textVal, hasText := node["text"]; hasText && textVal != nil {
+			text, ok := textVal.(string)
+			if !ok {
+				return BadAuthRequest("首页轮播详情内容格式无效")
+			}
+			textRunes += utf8.RuneCountInString(text)
+			if textRunes > maxHomeCarouselDetailContentTextRunes {
+				return BadAuthRequest("首页轮播详情内容不能超过 4000 个字")
+			}
+		}
+		if marksVal, hasMarks := node["marks"]; hasMarks && marksVal != nil {
+			marks, ok := marksVal.([]any)
+			if !ok {
+				return BadAuthRequest("首页轮播详情内容格式无效")
+			}
+			for _, item := range marks {
+				mark, ok := item.(map[string]any)
+				if !ok {
+					return BadAuthRequest("首页轮播详情内容格式无效")
+				}
+				if markType, _ := mark["type"].(string); markType == "link" {
+					attrs, _ := mark["attrs"].(map[string]any)
+					hrefRaw, _ := attrs["href"].(string)
+					href := strings.TrimSpace(hrefRaw)
+					if href == "" || len(href) > maxHomeCarouselURLBytes || !isSafeCarouselURL(href) {
+						return BadAuthRequest("首页轮播详情链接必须为相对路径或 https 地址")
+					}
+				}
+			}
+		}
+		if contentVal, hasContent := node["content"]; hasContent && contentVal != nil {
+			children, ok := contentVal.([]any)
+			if !ok {
+				return BadAuthRequest("首页轮播详情内容格式无效")
+			}
+			for _, childItem := range children {
+				child, ok := childItem.(map[string]any)
+				if !ok {
+					return BadAuthRequest("首页轮播详情内容格式无效")
+				}
+				if err := walk(child, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(root, 0)
 }
 
 func (s *Service) learningSquareConfig() (LearningSquareConfig, error) {

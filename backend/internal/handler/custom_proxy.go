@@ -150,6 +150,7 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 			fail(c, http.StatusServiceUnavailable, errors.New("服务正在重启，请稍后重试"))
 			return
 		}
+		defer clearStreamWriteDeadline(c.Writer)
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(resp.StatusCode)
@@ -175,6 +176,7 @@ func writeCustomRelayResponse(c *gin.Context, svc *service.Service, resp *http.R
 			fail(c, http.StatusBadGateway, errors.New(userFacingRelayError(svc, errors.New("自定义渠道上游返回了过大的媒体文件"))))
 			return
 		}
+		defer clearStreamWriteDeadline(c.Writer)
 		c.Header("Content-Type", mediaType)
 		c.Status(resp.StatusCode)
 		if svc != nil {
@@ -269,6 +271,7 @@ func (t relayResponseWriter) Write(p []byte) (int, error) {
 }
 
 func copyCustomRelayStream(c *gin.Context, source io.Reader, apiKey string, maxBytes int64) {
+	defer clearStreamWriteDeadline(c.Writer)
 	writer := relayResponseWriter{c.Writer}
 	redactor := newRelayStreamRedactor(apiKey)
 	buffer := make([]byte, 32<<10)

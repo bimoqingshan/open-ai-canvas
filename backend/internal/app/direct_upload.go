@@ -704,6 +704,19 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	if supersededResource != nil {
 		if delErr := s.deleteSupersededFailedObject(userID, supersededResource); delErr != nil {
 			log.Printf("cleanup superseded failed direct-s3 object failed: key=%s provider=%s err=%v", supersededResource.ObjectKey, supersededResource.Provider, delErr)
+			if strings.TrimSpace(supersededResource.ObjectKey) != "" {
+				outboxTarget := *supersededResource
+				outboxTarget.ObjectID = ""
+				if strings.TrimSpace(outboxTarget.Provider) == "" || strings.EqualFold(strings.TrimSpace(outboxTarget.Provider), "local") {
+					// Avoid deleting fallback local playback (<resourceID>.mp4) now owned by the reused ready resource.
+					outboxTarget.ID = ""
+				}
+				deletionJob := resourceObjectDeletionJob(userID, &outboxTarget, outboxTarget.ObjectKey, time.Now())
+				deletionJob.LastError = delErr.Error()
+				if enqueueErr := s.repo.EnqueueResourceDeletionJob(&deletionJob); enqueueErr != nil {
+					log.Printf("enqueue superseded failed direct-s3 deletion job failed: key=%s provider=%s err=%v", outboxTarget.ObjectKey, outboxTarget.Provider, enqueueErr)
+				}
+			}
 		}
 	}
 	s.recordActivity(userID, "resource", 1)

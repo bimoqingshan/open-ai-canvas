@@ -62,9 +62,17 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
 
         const track = () => {
             // Layout is measured only on entry/resize/scroll, never on pointer or viewport frames.
+            let measureFrame: number | undefined;
             const measure = () => {
                 bounds = container.getBoundingClientRect();
                 requestPaint();
+            };
+            const scheduleMeasure = () => {
+                if (measureFrame !== undefined) return;
+                measureFrame = requestAnimationFrame(() => {
+                    measureFrame = undefined;
+                    measure();
+                });
             };
             measure();
             let indexedNodes: CanvasNodeData[] | undefined;
@@ -111,15 +119,16 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
                 viewport = view;
                 requestPaint();
             });
-            const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+            const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(scheduleMeasure);
             resize?.observe(container);
             container.addEventListener("pointermove", pointer, { capture: true, passive: true });
             container.addEventListener("pointerleave", leave);
             window.addEventListener("pointermove", outside, { passive: true });
-            window.addEventListener("resize", measure, { passive: true });
-            // Canvas scroll notifications are synthetic viewport events, not layout changes.
+            window.addEventListener("resize", scheduleMeasure, { passive: true });
+            // Canvas scroll notifications and inner panel scrolls cannot move container's own rect.
             const scroll = (event: Event) => {
-                if (event.target !== container) measure();
+                if (event.target === container || (event.target instanceof Node && container.contains(event.target))) return;
+                scheduleMeasure();
             };
             window.addEventListener("scroll", scroll, { capture: true, passive: true });
             window.addEventListener("blur", clear);
@@ -127,13 +136,17 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
             document.addEventListener("visibilitychange", visibility);
             return () => {
                 clear();
+                if (measureFrame !== undefined) {
+                    cancelAnimationFrame(measureFrame);
+                    measureFrame = undefined;
+                }
                 resize?.disconnect();
                 unsubscribeDrag();
                 unsubscribeViewport();
                 container.removeEventListener("pointermove", pointer, true);
                 container.removeEventListener("pointerleave", leave);
                 window.removeEventListener("pointermove", outside);
-                window.removeEventListener("resize", measure);
+                window.removeEventListener("resize", scheduleMeasure);
                 window.removeEventListener("scroll", scroll, true);
                 window.removeEventListener("blur", clear);
                 window.removeEventListener("pointercancel", clear);

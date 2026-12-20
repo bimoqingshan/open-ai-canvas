@@ -54,8 +54,10 @@ function moveItem<T>(items: T[], index: number, direction: -1 | 1) {
 
 export default function AcademySettingsPage() {
     const { message, modal } = App.useApp();
-    const [baseline, setBaseline] = useState<AcademyConfig | null>(null);
+    const [loaded, setLoaded] = useState(false);
+    const [dirty, setDirty] = useState(false);
     const [draft, setDraft] = useState<AcademyConfig>({ enabled: true, title: "学习广场", tabs: [] });
+    const [tagsInputDraft, setTagsInputDraft] = useState<{ courseId: string; raw: string } | null>(null);
     const [selectedTabId, setSelectedTabId] = useState("");
     const [selectedCourseId, setSelectedCourseId] = useState("");
     const [selectedSectionId, setSelectedSectionId] = useState("");
@@ -70,8 +72,6 @@ export default function AcademySettingsPage() {
     selectedTabIdRef.current = selectedTabId;
     selectedCourseIdRef.current = selectedCourseId;
 
-    const baselineJson = useMemo(() => (baseline ? JSON.stringify(baseline) : ""), [baseline]);
-    const dirty = useMemo(() => Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson, [baselineJson, draft]);
     const blocker = useBlocker(dirty && !saving);
     const selectedTab = useMemo(() => draft.tabs.find((tab) => tab.id === selectedTabId) || draft.tabs[0], [draft.tabs, selectedTabId]);
     const selectedCourse = useMemo(() => selectedTab?.courses.find((course) => course.id === selectedCourseId) || selectedTab?.courses[0], [selectedTab, selectedCourseId]);
@@ -86,8 +86,10 @@ export default function AcademySettingsPage() {
             try {
                 const next = await getAdminAcademyConfig();
                 if (version !== requestVersion.current) return;
-                setBaseline(structuredClone(next));
                 setDraft(next);
+                setLoaded(true);
+                setDirty(false);
+                setTagsInputDraft(null);
                 setSelectedTabId((current) => (next.tabs.some((tab) => tab.id === current) ? current : next.tabs[0]?.id || ""));
                 const firstTab = next.tabs.find((tab) => tab.id === selectedTabIdRef.current) || next.tabs[0];
                 setSelectedCourseId((current) => (firstTab?.courses.some((course) => course.id === current) ? current : firstTab?.courses[0]?.id || ""));
@@ -145,8 +147,10 @@ export default function AcademySettingsPage() {
         return () => window.removeEventListener("beforeunload", beforeUnload);
     }, [dirty, saving]);
 
-    const [tagsInputDraft, setTagsInputDraft] = useState<{ courseId: string; raw: string } | null>(null);
-    const patchDraft = (update: (current: AcademyConfig) => AcademyConfig) => setDraft((current) => update(current));
+    const patchDraft = (update: (current: AcademyConfig) => AcademyConfig) => {
+        setDirty(true);
+        setDraft((current) => update(current));
+    };
     const patchTab = (patch: Partial<AcademyTab>) => {
         if (!selectedTab) return;
         patchDraft((current) => ({ ...current, tabs: current.tabs.map((tab) => (tab.id === selectedTab.id ? { ...tab, ...patch } : tab)) }));
@@ -226,19 +230,32 @@ export default function AcademySettingsPage() {
     const moveTab = (direction: -1 | 1) => {
         if (!selectedTab) return;
         const index = draft.tabs.findIndex((tab) => tab.id === selectedTab.id);
-        patchDraft((current) => ({ ...current, tabs: moveItem(current.tabs, index, direction) }));
+        const nextTabs = moveItem(draft.tabs, index, direction);
+        if (nextTabs === draft.tabs) return;
+        patchDraft((current) => ({
+            ...current,
+            tabs: moveItem(
+                current.tabs,
+                current.tabs.findIndex((tab) => tab.id === selectedTab.id),
+                direction,
+            ),
+        }));
     };
 
     const moveCourse = (direction: -1 | 1) => {
         if (!selectedTab || !selectedCourse) return;
         const index = selectedTab.courses.findIndex((course) => course.id === selectedCourse.id);
-        patchTab({ courses: moveItem(selectedTab.courses, index, direction) });
+        const nextCourses = moveItem(selectedTab.courses, index, direction);
+        if (nextCourses === selectedTab.courses) return;
+        patchTab({ courses: nextCourses });
     };
 
     const moveSection = (direction: -1 | 1) => {
         if (!selectedCourse || !selectedSection) return;
         const index = selectedCourse.sections.findIndex((section) => section.id === selectedSection.id);
-        patchCourse({ sections: moveItem(selectedCourse.sections, index, direction) });
+        const nextSections = moveItem(selectedCourse.sections, index, direction);
+        if (nextSections === selectedCourse.sections) return;
+        patchCourse({ sections: nextSections });
     };
 
     const requestRefresh = () => {
@@ -257,13 +274,14 @@ export default function AcademySettingsPage() {
     };
 
     const save = async () => {
-        if (!baseline || saving || !dirty) return;
+        if (!loaded || saving || !dirty) return;
         requestVersion.current += 1;
         setSaving(true);
         try {
             const next = await updateAdminAcademyConfig(draft);
-            setBaseline(structuredClone(next));
             setDraft(next);
+            setDirty(false);
+            setTagsInputDraft(null);
             message.success("学院内容已保存");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存学院内容失败");

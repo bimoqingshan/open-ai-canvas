@@ -408,15 +408,41 @@ function CharacterStage({
     );
 }
 
+function isAbortError(error: unknown) {
+    return typeof error === "object" && error !== null && "name" in error && (error as { name?: unknown }).name === "AbortError";
+}
+
+function stopAudio(audio: HTMLAudioElement | null) {
+    if (!audio) return;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    if (typeof audio.removeAttribute === "function") audio.removeAttribute("src");
+    else audio.src = "";
+    if (typeof audio.load === "function") audio.load();
+}
+
 function VoiceChip({ name, sampleId, sampleUrl }: { name: string; sampleId: string; sampleUrl?: string }) {
     const { t } = useTranslation();
+    const { message } = App.useApp();
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const requestSeqRef = useRef(0);
+    const abortControllerRef = useRef<AbortController | null>(null);
     const [playing, setPlaying] = useState(false);
-    useEffect(() => () => audioRef.current?.pause(), []);
+
+    const cancelActive = () => {
+        requestSeqRef.current += 1;
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        stopAudio(audioRef.current);
+        audioRef.current = null;
+    };
+
     useEffect(() => {
-        audioRef.current?.pause();
         setPlaying(false);
+        return () => cancelActive();
     }, [sampleId, sampleUrl]);
+
     if (!name)
         return (
             <p className="mt-4 inline-flex items-center gap-2 text-xs text-white/35">
@@ -426,19 +452,58 @@ function VoiceChip({ name, sampleId, sampleUrl }: { name: string; sampleId: stri
         );
     const toggle = async () => {
         if (!sampleId && !sampleUrl) return;
-        const audio = audioRef.current || (audioRef.current = new Audio());
         if (playing) {
-            audio.pause();
+            cancelActive();
             setPlaying(false);
             return;
         }
+        cancelActive();
+        const seq = requestSeqRef.current;
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
         setPlaying(true);
+        let audio: HTMLAudioElement | null = null;
+        let errorReported = false;
+        const reportError = (text: string) => {
+            if (errorReported) return;
+            errorReported = true;
+            message.error(text);
+        };
         try {
-            audio.src = sampleUrl || resolveResourceAccessURL((await getResourceAccess(resourceStorageKey(sampleId), "display", "playback")).url);
-            audio.onended = () => setPlaying(false);
+            const url = sampleUrl || resolveResourceAccessURL((await getResourceAccess(resourceStorageKey(sampleId), "display", "playback", "", { signal: controller.signal })).url);
+            if (requestSeqRef.current !== seq) return;
+            audio = new Audio();
+            audioRef.current = audio;
+            audio.src = url;
+            audio.onended = () => {
+                if (requestSeqRef.current !== seq) return;
+                setPlaying(false);
+            };
+            audio.onerror = () => {
+                if (requestSeqRef.current !== seq) return;
+                setPlaying(false);
+                reportError("声音样本播放失败，请重试");
+            };
             await audio.play();
-        } catch {
+            if (requestSeqRef.current !== seq) {
+                stopAudio(audio);
+                return;
+            }
+        } catch (error) {
+            if (requestSeqRef.current !== seq) {
+                stopAudio(audio);
+                return;
+            }
+            stopAudio(audio);
+            if (audioRef.current === audio) audioRef.current = null;
             setPlaying(false);
+            if (!isAbortError(error)) {
+                reportError(error instanceof Error ? error.message : "声音样本播放失败");
+            }
+        } finally {
+            if (abortControllerRef.current === controller) {
+                abortControllerRef.current = null;
+            }
         }
     };
     return (

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"strings"
@@ -267,7 +268,23 @@ func (s *Service) SubmitCommunityWorkContext(ctx context.Context, actor *model.U
 	publicCanvas := req.PublicCanvas || challengeID != ""
 
 	// 活动投稿或主动公开画布时，先幂等开启画布分享再落库作品，避免写库成功后开分享失败留下无分享记录的脏作品。
+	// 若本次投稿前画布尚未开启有效分享，且作品落库失败，则按提交前状态执行最佳努力补偿回滚。
+	var (
+		priorShare    *model.CanvasShare
+		hadPriorShare bool
+		hadActive     bool
+	)
 	if publicCanvas {
+		existingShare, shareLookupErr := s.repo.CanvasShareForProject(actor.ID, projectID)
+		if shareLookupErr != nil && !errors.Is(shareLookupErr, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("检查公开画布状态失败：%w", shareLookupErr)
+		}
+		if shareLookupErr == nil && existingShare != nil {
+			copied := *existingShare
+			priorShare = &copied
+			hadPriorShare = true
+			hadActive = existingShare.Enabled && (existingShare.ExpiresAt == nil || existingShare.ExpiresAt.After(time.Now()))
+		}
 		if _, shareErr := s.CreateCanvasShare(actor.ID, projectID, CanvasShareRequest{ExpiresDays: 0}); shareErr != nil {
 			return nil, fmt.Errorf("开启公开画布失败：%w", shareErr)
 		}
@@ -282,6 +299,21 @@ func (s *Service) SubmitCommunityWorkContext(ctx context.Context, actor *model.U
 		Status: model.CommunityWorkPending, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	if err := s.repo.CreateCommunityWork(work); err != nil {
+		if publicCanvas && !hadActive {
+			// 若并发提交已成功生成有效作品，则保留分享以免破坏已提交作品的画布链接。
+			activeNow, checkErr := s.repo.HasActiveCommunityWorkForCanvas(actor.ID, projectID)
+			if checkErr == nil && !activeNow {
+				if !hadPriorShare {
+					if cleanupErr := s.repo.DeleteCanvasShare(actor.ID, projectID); cleanupErr != nil {
+						log.Printf("community work submission canvas share rollback failed: user_id=%s project_id=%s error=%v", actor.ID, projectID, cleanupErr)
+					}
+				} else if priorShare != nil {
+					if cleanupErr := s.repo.Save(priorShare); cleanupErr != nil {
+						log.Printf("community work submission canvas share restore failed: user_id=%s project_id=%s error=%v", actor.ID, projectID, cleanupErr)
+					}
+				}
+			}
+		}
 		if errors.Is(err, repository.ErrCommunityWorkCanvasDuplicate) {
 			return nil, BadAuthRequest("该画布已有审核中或已发布的社区作品，请勿重复提交")
 		}
@@ -314,7 +346,7 @@ func (s *Service) CommunityWorkOptions() ([]CreatorChallengeView, error) {
 }
 
 func (s *Service) CreatorChallengeList() ([]CreatorChallengeView, error) {
-	items, err := s.repo.CreatorChallenges(true)
+	items, err := s.repo.CreatorChallenges(false)
 	if err != nil {
 		return nil, err
 	}
@@ -549,6 +581,9 @@ func (s *Service) AssignCommunityWorksCategory(actor *model.User, req CommunityW
 		return BadAuthRequest("社区作品分类不存在或已停用")
 	}
 	if err := s.repo.AssignCommunityWorksCategory(ids, category); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NotFound("社区作品不存在或不在当前分类中")
+		}
 		return err
 	}
 	s.invalidateCommunityFeedCache()
@@ -565,10 +600,16 @@ func (s *Service) MoveCommunityWork(actor *model.User, req CommunityWorkReorderR
 		return false, BadAuthRequest("作品顺序调整参数无效")
 	}
 	moved, err := s.repo.MoveCommunityWork(workID, categoryID, req.Direction)
-	if err == nil && moved {
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, NotFound("社区作品不存在或不在当前分类中")
+		}
+		return false, err
+	}
+	if moved {
 		s.invalidateCommunityFeedCache()
 	}
-	return moved, err
+	return moved, nil
 }
 
 func (s *Service) PublicCommunityWork(id string) (*PublicCommunityWork, error) {

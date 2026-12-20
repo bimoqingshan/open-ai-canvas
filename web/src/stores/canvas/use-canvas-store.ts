@@ -632,16 +632,17 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string) {
                 durableMatchesLocal: false,
             });
         } else {
+            const previousLatestProjects = latest.state.projects;
             const nextRebased = rebaseCanvasProjects({
                 document: savedDocument,
                 baseProjects: queued.state.projects,
-                localProjects: latest.state.projects,
+                localProjects: previousLatestProjects,
                 baseRevision: savedDocument.storageRevision,
             });
             latest.baseProjects = savedDocument.state.projects;
             latest.state = { projects: nextRebased.document.state.projects };
             latest.baseRevision = savedDocument.storageRevision;
-            latest.durableMatchesLocal = nextRebased.document.state.projects === latest.state.projects;
+            latest.durableMatchesLocal = nextRebased.document.state.projects === previousLatestProjects && nextRebased.conflicts.length === 0;
             recordCanvasStorageDocument(scope, savedDocument);
         }
     }

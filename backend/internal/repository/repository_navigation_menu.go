@@ -11,7 +11,7 @@ func (r *Repository) NavigationMenuItems(enabledOnly bool) ([]model.NavigationMe
 		query = query.Where("enabled = ?", true)
 	}
 	var items []model.NavigationMenuItem
-	err := query.Order("group_order asc, group_title asc, sort_order asc, id asc").Find(&items).Error
+	err := query.Order("group_order asc, group_title asc, sort_order asc, id asc").Limit(100).Find(&items).Error
 	return items, err
 }
 

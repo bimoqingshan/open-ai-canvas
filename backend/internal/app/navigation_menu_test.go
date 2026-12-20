@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"yingce/backend/internal/database"
@@ -86,8 +87,85 @@ func TestNormalizeContactNavigationMenuAllowsBottomPlacementAndValidCards(t *tes
 	if _, err := normalizeNavigationMenuItem(input); err != nil {
 		t.Fatalf("valid contact menu rejected: %v", err)
 	}
-	input.ContactCards[0].ImageURL = "javascript:alert(1)"
-	if _, err := normalizeNavigationMenuItem(input); err == nil {
-		t.Fatal("unsafe image URL should be rejected")
+	for _, unsafeImage := range []string{
+		"javascript:alert(1)",
+		"//evil.example/qr.png",
+		"/\\evil.example/qr.png",
+		"/uploads/qr\\evil.png",
+		"/uploads/qr\r\n.png",
+		"/uploads/qr\t.png",
+	} {
+		input.ContactCards[0].ImageURL = unsafeImage
+		if _, err := normalizeNavigationMenuItem(input); err == nil {
+			t.Errorf("unsafe image URL %q should be rejected", unsafeImage)
+		}
+	}
+}
+
+func TestNavigationMenuBatchTotalCapAndQueryLimit(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := database.MigrateLinghuaSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.New(db)
+	svc := &Service{repo: repo}
+	admin := &model.User{Role: model.UserRoleAdmin}
+
+	// Reject oversized batch (> 30).
+	oversized := make([]NavigationMenuItemInput, maxNavigationMenuItems+1)
+	for i := range oversized {
+		oversized[i] = NavigationMenuItemInput{
+			ID: fmt.Sprintf("custom-%d", i), Title: "菜单", Path: fmt.Sprintf("/linghua/custom-%d", i), GroupTitle: "社区", Icon: "Sparkles",
+		}
+	}
+	if _, err := svc.SaveAdminNavigationMenu(admin, oversized); err == nil {
+		t.Fatal("oversized navigation menu batch should be rejected")
+	}
+
+	// Seeded schema starts with 4 built-in items; fill up to maxNavigationMenuItems (30).
+	existing, err := svc.AdminNavigationMenu(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := maxNavigationMenuItems - len(existing)
+	fill := make([]NavigationMenuItemInput, remaining)
+	for i := range fill {
+		fill[i] = NavigationMenuItemInput{
+			ID: fmt.Sprintf("fill-%d", i), Title: "填充菜单", Path: fmt.Sprintf("/linghua/fill-%d", i), GroupTitle: "社区", Icon: "Sparkles", Enabled: true,
+		}
+	}
+	if _, err := svc.SaveAdminNavigationMenu(admin, fill); err != nil {
+		t.Fatalf("filling up to cap failed: %v", err)
+	}
+
+	// Updating an existing item at the cap still succeeds.
+	fill[0].Title = "已更新菜单"
+	if _, err := svc.SaveAdminNavigationMenuItem(admin, fill[0]); err != nil {
+		t.Fatalf("updating existing menu item at cap failed: %v", err)
+	}
+
+	// Adding a 31st item is rejected.
+	extra := NavigationMenuItemInput{
+		ID: "over-cap", Title: "超出上限", Path: "/linghua/over-cap", GroupTitle: "社区", Icon: "Sparkles",
+	}
+	if _, err := svc.SaveAdminNavigationMenuItem(admin, extra); err == nil {
+		t.Fatal("expected 31st navigation menu item to be rejected")
+	}
+
+	// Repository NavigationMenuItems enforces defensive Limit(100).
+	for i := 0; i < 80; i++ {
+		item := model.NavigationMenuItem{
+			ID: fmt.Sprintf("direct-%03d", i), Title: "直插", Path: fmt.Sprintf("/linghua/direct-%03d", i), GroupTitle: "社区", Icon: "Sparkles", Enabled: true,
+		}
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := repo.NavigationMenuItems(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 100 {
+		t.Fatalf("NavigationMenuItems returned %d rows, want defensive cap 100", len(listed))
 	}
 }

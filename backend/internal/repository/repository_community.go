@@ -240,7 +240,7 @@ func (r *Repository) AdminCommunityWorks(status, categoryID, keyword string, pag
 	var works []model.CommunityWork
 	ordering := "created_at desc, id desc"
 	if status == string(model.CommunityWorkApproved) && categoryID != "" {
-		ordering = "position asc, reviewed_at desc, created_at desc, id desc"
+		ordering = "position asc, COALESCE(reviewed_at, created_at) desc, created_at desc, id desc"
 	}
 	err := query.Order(ordering).Offset((page - 1) * limit).Limit(limit).Find(&works).Error
 	return works, total, err
@@ -382,19 +382,21 @@ func (r *Repository) MoveCommunityWork(workID, categoryID string, direction int)
 	return moved, err
 }
 
+func communityWorkPublishedAt(work model.CommunityWork) time.Time {
+	if work.ReviewedAt != nil {
+		return *work.ReviewedAt
+	}
+	return work.CreatedAt
+}
+
 func sortCommunityWorksByDisplayOrder(works []model.CommunityWork) {
 	sort.SliceStable(works, func(i, j int) bool {
 		if works[i].Position != works[j].Position {
 			return works[i].Position < works[j].Position
 		}
-		ri, rj := works[i].ReviewedAt, works[j].ReviewedAt
-		switch {
-		case ri != nil && rj != nil && !ri.Equal(*rj):
-			return ri.After(*rj)
-		case ri != nil && rj == nil:
-			return true
-		case ri == nil && rj != nil:
-			return false
+		pi, pj := communityWorkPublishedAt(works[i]), communityWorkPublishedAt(works[j])
+		if !pi.Equal(pj) {
+			return pi.After(pj)
 		}
 		if !works[i].CreatedAt.Equal(works[j].CreatedAt) {
 			return works[i].CreatedAt.After(works[j].CreatedAt)

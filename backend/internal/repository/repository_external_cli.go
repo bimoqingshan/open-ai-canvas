@@ -1,11 +1,17 @@
 package repository
 
 import (
+	"errors"
 	"time"
 
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
+)
+
+var (
+	ErrExternalAccessTokenActiveLimitExceeded = errors.New("external access token active limit exceeded")
+	ErrExternalAccessTokenTotalLimitExceeded  = errors.New("external access token total limit exceeded")
 )
 
 func revokeAllExternalAccessTokensTx(tx *gorm.DB, userIDs []string, now time.Time) error {
@@ -22,7 +28,7 @@ func revokeAllExternalAccessTokensTx(tx *gorm.DB, userIDs []string, now time.Tim
 
 func (r *Repository) ListExternalAccessTokens(userID string) ([]model.ExternalAccessToken, error) {
 	var items []model.ExternalAccessToken
-	err := r.db.Where("user_id = ?", userID).Order("created_at DESC").Find(&items).Error
+	err := r.db.Where("user_id = ?", userID).Order("created_at DESC, id DESC").Limit(200).Find(&items).Error
 	return items, err
 }
 
@@ -36,6 +42,39 @@ func (r *Repository) CountActiveExternalAccessTokens(userID string, now time.Tim
 
 func (r *Repository) CreateExternalAccessToken(token *model.ExternalAccessToken) error {
 	return r.db.Create(token).Error
+}
+
+func (r *Repository) CreateExternalAccessTokenWithLimit(token *model.ExternalAccessToken, now time.Time, maxActive int, maxTotal int) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if r.Dialect() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "external-access-tokens:"+token.UserID).Error; err != nil {
+				return err
+			}
+		}
+		if maxActive > 0 {
+			var activeCount int64
+			if err := tx.Model(&model.ExternalAccessToken{}).
+				Where("user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", token.UserID, now).
+				Count(&activeCount).Error; err != nil {
+				return err
+			}
+			if activeCount >= int64(maxActive) {
+				return ErrExternalAccessTokenActiveLimitExceeded
+			}
+		}
+		if maxTotal > 0 {
+			var totalCount int64
+			if err := tx.Model(&model.ExternalAccessToken{}).
+				Where("user_id = ?", token.UserID).
+				Count(&totalCount).Error; err != nil {
+				return err
+			}
+			if totalCount >= int64(maxTotal) {
+				return ErrExternalAccessTokenTotalLimitExceeded
+			}
+		}
+		return tx.Create(token).Error
+	})
 }
 
 func (r *Repository) ExternalAccessTokenByHash(hash string) (*model.ExternalAccessToken, error) {

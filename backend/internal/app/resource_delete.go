@@ -134,7 +134,7 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 			usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
 		}
 	}
-	if len(ownedIDs) > 0 || team {
+	if len(ownedIDs) > 0 {
 		retained, retainedErr := s.repo.OfficialRecommendationResourceIDs(ownedIDs...)
 		if retainedErr != nil {
 			return retainedErr
@@ -171,6 +171,8 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 				return BadAuthRequest("素材正在被方舟人像库引用，暂不能删除")
 			}
 		}
+	}
+	if len(ownedIDs) > 0 || team {
 		var snapshot repository.ResourceReferenceSnapshot
 		var snapshotErr error
 		if deleteReferencedResources {

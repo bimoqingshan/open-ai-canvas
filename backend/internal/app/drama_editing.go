@@ -247,6 +247,25 @@ func (s *Service) ProduceDramaChapters(userID, projectID string, req ProduceDram
 	}
 	settings := parseDramaSettings(productionRow.SettingsJSON)
 	passthrough := settings.Passthrough && project.SourceType == production.SourceStoryboard
+	var fullUnitsByID map[string]model.ProjectUnit
+	if passthrough {
+		passthroughIDs := make([]string, 0, len(wanted))
+		for _, unit := range units {
+			if !wanted[unit.ID] {
+				continue
+			}
+			if unit.Status != model.ProjectUnitStatusReserved {
+				break
+			}
+			passthroughIDs = append(passthroughIDs, unit.ID)
+		}
+		if len(passthroughIDs) > 0 {
+			fullUnitsByID, err = s.repo.ProjectUnitsByIDs(project.ID, passthroughIDs)
+			if err != nil {
+				return ProduceDramaChaptersResult{}, err
+			}
+		}
+	}
 	chosen := make([]model.ProjectUnit, 0, len(wanted))
 	for _, unit := range units {
 		if !wanted[unit.ID] {
@@ -257,9 +276,9 @@ func (s *Service) ProduceDramaChapters(userID, projectID string, req ProduceDram
 		}
 		// 与导入时同一上限：剧本提示词每章最多读取这么多字，超出会丢台词。
 		if passthrough {
-			full, err := s.repo.ProjectUnit(project.ID, unit.ID)
-			if err != nil {
-				return ProduceDramaChaptersResult{}, err
+			full, ok := fullUnitsByID[unit.ID]
+			if !ok {
+				return ProduceDramaChaptersResult{}, gorm.ErrRecordNotFound
 			}
 			if _, err := production.ParsePassthroughStoryboard(full.SourceText); err != nil {
 				return ProduceDramaChaptersResult{}, BadAuthRequest(unit.Title + "：" + err.Error())

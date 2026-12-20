@@ -1387,3 +1387,30 @@ func TestMigrationV156APICallLogResourcesAndIndexes(t *testing.T) {
 		t.Fatalf("api_call_log_resources count = %d, want 2", count)
 	}
 }
+
+func TestMigrationV158CompositeIndexes(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-v158-composite-indexes?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		entity any
+		index  string
+	}{
+		{&model.BillingOrder{}, "idx_billing_orders_status_updated"},
+		{&model.EcommerceAgentRun{}, "idx_ecommerce_agent_runs_status_updated"},
+		{&model.EcommerceAgentRun{}, "idx_ecommerce_agent_runs_user_project_created"},
+		{&model.TaskTextDelta{}, "idx_task_text_delta_user_bytes"},
+	} {
+		if !db.Migrator().HasIndex(check.entity, check.index) {
+			t.Fatalf("expected index %s after MigrateSchema", check.index)
+		}
+	}
+	// Idempotent re-run must succeed without error.
+	if err := migrateV158CompositeIndexes(db); err != nil {
+		t.Fatalf("migrateV158CompositeIndexes re-run failed: %v", err)
+	}
+}

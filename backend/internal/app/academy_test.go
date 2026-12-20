@@ -110,3 +110,82 @@ func TestAcademyConfigurationRequiresAdminAndValidatesContent(t *testing.T) {
 		t.Fatalf("saved academy config does not include updated title: %s", stored.ConfigJSON[:min(len(stored.ConfigJSON), 120)])
 	}
 }
+
+func TestAcademyURLAndMarkdownLinkHardening(t *testing.T) {
+	for _, valid := range []string{"/canvas", "/short-drama-styles/a.webp", "https://example.com/docs?q=1"} {
+		if !validAcademyURL(valid, false) {
+			t.Errorf("validAcademyURL(%q) = false, want true", valid)
+		}
+	}
+	for _, invalid := range []string{
+		"/\\evil.example",
+		"/path\\sub",
+		"/path\r\nHeader: x",
+		"/path\tbar",
+		"/path\x00bar",
+		"//evil.example",
+		"http://insecure.example",
+		"javascript:alert(1)",
+	} {
+		if validAcademyURL(invalid, false) {
+			t.Errorf("validAcademyURL(%q) = true, want false", invalid)
+		}
+	}
+
+	validMarkdown := strings.Join([]string{
+		"参考 [画布](/canvas) 与 [文档][doc] 和 <https://example.com/help>。",
+		"",
+		"[doc]: https://example.com/docs \"title\"",
+		"[local]: </linghua/learning>",
+	}, "\n")
+	if err := validateAcademyMarkdownLinks(validMarkdown); err != nil {
+		t.Fatalf("valid markdown rejected: %v", err)
+	}
+
+	for _, unsafe := range []string{
+		"[bad]: javascript:alert(1)",
+		"  [bad]: <javascript:alert(1)>",
+		"[bad]: /\\evil.example",
+		"[bad]: //evil.example/a",
+		"[bad]: http://insecure.example",
+		"See <javascript:alert(1)> for details",
+		"See <http://insecure.example> for details",
+		"See <data:text/html,<script>alert(1)</script>> for details",
+		"Inline [x](/\\evil.example)",
+	} {
+		if err := validateAcademyMarkdownLinks(unsafe); err == nil {
+			t.Errorf("unsafe markdown %q should be rejected", unsafe)
+		}
+	}
+}
+
+func TestUpdateAcademyConfigSucceedsWhenAuditLogFails(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	// Migrate AcademySetting without AdminAuditEvent so appendAdminAudit fails after save commits.
+	if err := db.AutoMigrate(&model.AcademySetting{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.New(db)
+	svc := New(repo, t.TempDir())
+	admin := &model.User{ID: "admin-1", Role: model.UserRoleAdmin}
+
+	config := defaultAcademyConfig()
+	config.Title = "审计失败仍提交成功"
+	updated, err := svc.UpdateAcademyConfig(admin, config)
+	if err != nil {
+		t.Fatalf("UpdateAcademyConfig returned error when audit log failed after commit: %v", err)
+	}
+	if updated.Title != "审计失败仍提交成功" {
+		t.Fatalf("updated title = %q", updated.Title)
+	}
+	stored, err := repo.AcademySetting()
+	if err != nil || !strings.Contains(stored.ConfigJSON, "审计失败仍提交成功") {
+		t.Fatalf("saved academy config missing after audit error: %v", err)
+	}
+}

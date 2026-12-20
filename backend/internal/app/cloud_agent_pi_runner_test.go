@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,6 +399,99 @@ func TestStopCloudAgentRunnersAndCloseContextRespectDeadline(t *testing.T) {
 		defer closeCancel()
 		if err := s.CloseContext(closeCtx); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("CloseContext = %v, want context.DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestStartCloudAgentPiDefers503And429AcrossDrainWindowAndFails502(t *testing.T) {
+	prevBase, prevJitter := cloudAgentPiRetryBaseDelay, cloudAgentPiRetryMaxJitter
+	cloudAgentPiRetryBaseDelay = 2 * time.Millisecond
+	cloudAgentPiRetryMaxJitter = 0
+	t.Cleanup(func() {
+		cloudAgentPiRetryBaseDelay = prevBase
+		cloudAgentPiRetryMaxJitter = prevJitter
+	})
+
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		t.Run(fmt.Sprintf("HTTP_%d_defers_for_recovery", status), func(t *testing.T) {
+			s, _, root := approvalPauseRoot(t)
+			var calls atomic.Int32
+			var ready atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if !ready.Load() {
+					w.WriteHeader(status)
+					_, _ = fmt.Fprintf(w, `{"error":"draining"}`)
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = fmt.Fprintln(w, `{"event":"settled"}`)
+			}))
+			defer server.Close()
+			t.Setenv("YINGCE_AGENT_URL", server.URL)
+			t.Setenv("YINGCE_AGENT_TOKEN", strings.Repeat("t", 32))
+			t.Setenv("YINGCE_AGENT_BRIDGE_HOST", "127.0.0.1")
+
+			s.disablePiRuntime = false
+			s.startCloudAgentPi("user", root.ID)
+
+			// Wait for the initial session's 4 attempts (0..3) to exhaust and defer cleanly.
+			deadline := time.Now().Add(5 * time.Second)
+			for (calls.Load() < 4 || s.isCloudAgentPiRunnerActive(root.ID)) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if calls.Load() != 4 {
+				t.Fatalf("calls = %d, want 4 (1 initial + 3 retries)", calls.Load())
+			}
+			if s.isCloudAgentPiRunnerActive(root.ID) {
+				t.Fatal("in-memory runner entry was not cleared after deferring")
+			}
+
+			// Durable run must NOT be marked terminal failed while draining / backpressured.
+			runAfterDrain, _ := agentInterjectionState(t, s, root.ID)
+			if runAfterDrain.Status == "failed" || runAfterDrain.FailureMessage != "" {
+				t.Fatalf("run prematurely failed during HTTP %d: status=%q failure=%q", status, runAfterDrain.Status, runAfterDrain.FailureMessage)
+			}
+
+			// Once yingce-agent becomes ready, recoverCloudAgentPiRunners picks the run back up.
+			ready.Store(true)
+			s.recoverCloudAgentPiRunners()
+			deadline = time.Now().Add(5 * time.Second)
+			for calls.Load() < 5 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if calls.Load() < 5 {
+				t.Fatalf("recoverCloudAgentPiRunners did not resume deferred run; calls=%d", calls.Load())
+			}
+		})
+	}
+
+	t.Run("HTTP_502_still_fails_after_retries", func(t *testing.T) {
+		s, _, root := approvalPauseRoot(t)
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = fmt.Fprint(w, `{"error":"bad gateway"}`)
+		}))
+		defer server.Close()
+		t.Setenv("YINGCE_AGENT_URL", server.URL)
+		t.Setenv("YINGCE_AGENT_TOKEN", strings.Repeat("t", 32))
+		t.Setenv("YINGCE_AGENT_BRIDGE_HOST", "127.0.0.1")
+
+		s.disablePiRuntime = false
+		s.startCloudAgentPi("user", root.ID)
+
+		deadline := time.Now().Add(5 * time.Second)
+		for (calls.Load() < 4 || s.isCloudAgentPiRunnerActive(root.ID)) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if calls.Load() != 4 {
+			t.Fatalf("calls = %d, want 4", calls.Load())
+		}
+		runAfter502, _ := agentInterjectionState(t, s, root.ID)
+		if runAfter502.Status != "failed" {
+			t.Fatalf("status = %q, want failed after 502 retries exhausted", runAfter502.Status)
 		}
 	})
 }

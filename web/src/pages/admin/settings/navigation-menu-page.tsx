@@ -9,6 +9,19 @@ import { AdminPageFrame } from "@/pages/admin/components/admin-shell";
 
 const menuIcons = ["PenTool", "Images", "PanelsTopLeft", "Clapperboard", "Users", "ShoppingBag", "Image", "Video", "LibraryBig", "Blocks", "History", "GraduationCap", "TvMinimalPlay", "Trophy", "MessageCircle", "Sparkles", "Settings2"];
 
+const DEFAULT_CONTACT_US_ITEM: NavigationMenuItem = {
+    id: "contact-us",
+    title: "联系我们",
+    path: "/linghua/contact",
+    groupTitle: "",
+    groupOrder: 0,
+    sortOrder: 0,
+    icon: "MessageCircle",
+    enabled: true,
+    builtIn: true,
+    contactCards: [],
+};
+
 function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: boolean }) {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
@@ -68,8 +81,19 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
     const updateItem = (id: string, changes: Partial<NavigationMenuItem>) => {
         if (!ready) return;
         setDirty(true);
-        setItems((current) => current.map((item) => (item.id === id ? { ...item, ...changes } : item)));
+        setItems((current) => {
+            if (current.some((item) => item.id === id)) {
+                return current.map((item) => (item.id === id ? { ...item, ...changes } : item));
+            }
+            if (id === "contact-us") {
+                return [...current, { ...DEFAULT_CONTACT_US_ITEM, ...changes }];
+            }
+            return current;
+        });
     };
+
+    const contactMenu = items.find((item) => item.id === "contact-us");
+    const contactCards = contactMenu?.contactCards || [];
 
     const addItem = () => {
         if (!ready) return;
@@ -155,49 +179,37 @@ function NavigationMenuPageContent({ contactOnly = false }: { contactOnly?: bool
                             </h2>
                             <p className="mt-1 text-sm text-foreground/55">配置侧栏弹窗中的联系卡片和二维码图片。</p>
                         </div>
-                        <Button
-                            icon={<Plus className="size-4" />}
-                            disabled={!ready || (items.find((item) => item.id === "contact-us")?.contactCards.length || 0) >= 6}
-                            onClick={() => updateItem("contact-us", { contactCards: [...(items.find((item) => item.id === "contact-us")?.contactCards || []), { title: "", description: "", imageUrl: "" }] })}
-                        >
+                        <Button icon={<Plus className="size-4" />} disabled={!ready || contactCards.length >= 6} onClick={() => updateItem("contact-us", { contactCards: [...contactCards, { title: "", description: "", imageUrl: "" }] })}>
                             添加联系卡片
                         </Button>
                     </div>
                     <div className="flex flex-col divide-y divide-border">
-                        {(items.find((item) => item.id === "contact-us")?.contactCards || []).map((card, index) => {
-                            const contactMenu = items.find((item) => item.id === "contact-us");
-                            return (
-                                <div key={`contact-card-${index}`} className="grid gap-3 py-4 md:grid-cols-[minmax(180px,1fr)_minmax(220px,1.5fr)_minmax(220px,1.5fr)_auto] md:items-start">
-                                    <Input
-                                        aria-label={`联系卡片${index + 1}标题`}
-                                        placeholder="标题，如飞书群"
-                                        value={card.title}
-                                        onChange={(event) => updateItem("contact-us", { contactCards: (contactMenu?.contactCards || []).map((item, cardIndex) => (cardIndex === index ? { ...item, title: event.target.value } : item)) })}
-                                    />
-                                    <Input.TextArea
-                                        aria-label={`联系卡片${index + 1}说明`}
-                                        placeholder="说明文字"
-                                        value={card.description}
-                                        autoSize={{ minRows: 1, maxRows: 3 }}
-                                        maxLength={240}
-                                        onChange={(event) => updateItem("contact-us", { contactCards: (contactMenu?.contactCards || []).map((item, cardIndex) => (cardIndex === index ? { ...item, description: event.target.value } : item)) })}
-                                    />
-                                    <Input
-                                        aria-label={`联系卡片${index + 1}二维码图片地址`}
-                                        placeholder="二维码图片地址（https:// 或站内路径）"
-                                        value={card.imageUrl}
-                                        onChange={(event) => updateItem("contact-us", { contactCards: (contactMenu?.contactCards || []).map((item, cardIndex) => (cardIndex === index ? { ...item, imageUrl: event.target.value } : item)) })}
-                                    />
-                                    <Button
-                                        aria-label={`删除联系卡片${index + 1}`}
-                                        title="删除卡片"
-                                        icon={<Trash2 className="size-4" />}
-                                        onClick={() => updateItem("contact-us", { contactCards: (contactMenu?.contactCards || []).filter((_, cardIndex) => cardIndex !== index) })}
-                                    />
-                                </div>
-                            );
-                        })}
-                        {!items.find((item) => item.id === "contact-us")?.contactCards.length ? <p className="py-6 text-sm text-foreground/50">暂无联系卡片</p> : null}
+                        {contactCards.map((card, index) => (
+                            <div key={`contact-card-${index}`} className="grid gap-3 py-4 md:grid-cols-[minmax(180px,1fr)_minmax(220px,1.5fr)_minmax(220px,1.5fr)_auto] md:items-start">
+                                <Input
+                                    aria-label={`联系卡片${index + 1}标题`}
+                                    placeholder="标题，如飞书群"
+                                    value={card.title}
+                                    onChange={(event) => updateItem("contact-us", { contactCards: contactCards.map((item, cardIndex) => (cardIndex === index ? { ...item, title: event.target.value } : item)) })}
+                                />
+                                <Input.TextArea
+                                    aria-label={`联系卡片${index + 1}说明`}
+                                    placeholder="说明文字"
+                                    value={card.description}
+                                    autoSize={{ minRows: 1, maxRows: 3 }}
+                                    maxLength={240}
+                                    onChange={(event) => updateItem("contact-us", { contactCards: contactCards.map((item, cardIndex) => (cardIndex === index ? { ...item, description: event.target.value } : item)) })}
+                                />
+                                <Input
+                                    aria-label={`联系卡片${index + 1}二维码图片地址`}
+                                    placeholder="二维码图片地址（https:// 或站内路径）"
+                                    value={card.imageUrl}
+                                    onChange={(event) => updateItem("contact-us", { contactCards: contactCards.map((item, cardIndex) => (cardIndex === index ? { ...item, imageUrl: event.target.value } : item)) })}
+                                />
+                                <Button aria-label={`删除联系卡片${index + 1}`} title="删除卡片" icon={<Trash2 className="size-4" />} onClick={() => updateItem("contact-us", { contactCards: contactCards.filter((_, cardIndex) => cardIndex !== index) })} />
+                            </div>
+                        ))}
+                        {!contactCards.length ? <p className="py-6 text-sm text-foreground/50">暂无联系卡片</p> : null}
                     </div>
                 </section>
             ) : null}

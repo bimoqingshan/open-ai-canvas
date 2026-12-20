@@ -21,8 +21,10 @@ const MAX_SLIDES = 8;
 export default function HomeCarouselSettingsPage() {
     const { message, modal } = App.useApp();
     const queryClient = useQueryClient();
-    const [baseline, setBaseline] = useState<HomeCarouselConfig | null>(null);
+    const [loaded, setLoaded] = useState(false);
+    const [dirty, setDirty] = useState(false);
     const [draft, setDraft] = useState<HomeCarouselConfig>(() => normalizeHomeCarousel(DEFAULT_HOME_CAROUSEL));
+    const [intervalInput, setIntervalInput] = useState<number | null | undefined>(undefined);
     const [selectedId, setSelectedId] = useState("");
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -32,8 +34,6 @@ export default function HomeCarouselSettingsPage() {
     const confirmOpen = useRef(false);
     const savingRef = useRef(false);
 
-    const baselineJson = useMemo(() => (baseline ? JSON.stringify(baseline) : ""), [baseline]);
-    const dirty = useMemo(() => Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson, [baselineJson, draft]);
     const blocker = useBlocker(dirty && !saving);
     const selectedSlide = useMemo(() => draft.slides.find((slide) => slide.id === selectedId) || draft.slides[0] || null, [draft.slides, selectedId]);
 
@@ -46,8 +46,10 @@ export default function HomeCarouselSettingsPage() {
                 const setting = await getAdminHomeCarousel();
                 if (version !== requestVersion.current) return;
                 const next = normalizeHomeCarousel(setting.homeCarousel);
-                setBaseline(next);
                 setDraft(next);
+                setLoaded(true);
+                setDirty(false);
+                setIntervalInput(undefined);
                 setSelectedId((current) => (next.slides.some((slide) => slide.id === current) ? current : next.slides[0]?.id || ""));
                 setLoadError("");
             } catch (error) {
@@ -101,7 +103,10 @@ export default function HomeCarouselSettingsPage() {
         return () => window.removeEventListener("beforeunload", beforeUnload);
     }, [dirty, saving]);
 
-    const updateDraft = (update: (current: HomeCarouselConfig) => HomeCarouselConfig) => setDraft((current) => update(current));
+    const updateDraft = (update: (current: HomeCarouselConfig) => HomeCarouselConfig) => {
+        setDirty(true);
+        setDraft((current) => update(current));
+    };
     const updateSelected = (patch: Partial<HomeCarouselSlide>) => {
         if (!selectedSlide) return;
         updateDraft((current) => ({
@@ -160,6 +165,9 @@ export default function HomeCarouselSettingsPage() {
 
     const moveSelected = (direction: -1 | 1) => {
         if (!selectedSlide) return;
+        const currentIndex = draft.slides.findIndex((slide) => slide.id === selectedSlide.id);
+        const currentTarget = currentIndex + direction;
+        if (currentIndex < 0 || currentTarget < 0 || currentTarget >= draft.slides.length) return;
         updateDraft((current) => {
             const index = current.slides.findIndex((slide) => slide.id === selectedSlide.id);
             const target = index + direction;
@@ -193,22 +201,24 @@ export default function HomeCarouselSettingsPage() {
             cancelText: "取消",
             onOk: () => {
                 const next = normalizeHomeCarousel(DEFAULT_HOME_CAROUSEL);
-                setDraft(next);
+                setIntervalInput(undefined);
+                updateDraft(() => next);
                 setSelectedId(next.slides[0]?.id || "");
             },
         });
     };
 
     const save = async () => {
-        if (!baseline || savingRef.current || !dirty) return;
+        if (!loaded || savingRef.current || !dirty) return;
         savingRef.current = true;
         requestVersion.current += 1;
         setSaving(true);
         try {
             const setting = await updateAdminHomeCarousel(draft);
             const next = normalizeHomeCarousel(setting.homeCarousel);
-            setBaseline(next);
             setDraft(next);
+            setDirty(false);
+            setIntervalInput(undefined);
             await queryClient.invalidateQueries({ queryKey: ["public-home-carousel"] });
             message.success("首页轮播已保存");
         } catch (error) {
@@ -284,10 +294,39 @@ export default function HomeCarouselSettingsPage() {
                                     min={3}
                                     max={15}
                                     step={1}
-                                    value={draft.intervalMs / 1000}
+                                    value={intervalInput !== undefined ? intervalInput : draft.intervalMs / 1000}
                                     disabled={saving || !draft.autoplayEnabled}
                                     addonAfter="秒"
-                                    onChange={(value) => updateDraft((current) => ({ ...current, intervalMs: Math.round(Number(value || 6.5) * 1000) }))}
+                                    onChange={(value) => {
+                                        if (value == null) {
+                                            setIntervalInput(null);
+                                            return;
+                                        }
+                                        const numeric = Number(value);
+                                        if (!Number.isFinite(numeric)) {
+                                            setIntervalInput(null);
+                                            return;
+                                        }
+                                        if (numeric >= 3 && numeric <= 15) {
+                                            setIntervalInput(undefined);
+                                            updateDraft((current) => ({ ...current, intervalMs: Math.round(numeric * 1000) }));
+                                            return;
+                                        }
+                                        setIntervalInput(numeric);
+                                    }}
+                                    onBlur={() => {
+                                        if (intervalInput === undefined) return;
+                                        if (intervalInput == null || !Number.isFinite(intervalInput)) {
+                                            setIntervalInput(undefined);
+                                            return;
+                                        }
+                                        const clamped = Math.min(15, Math.max(3, intervalInput));
+                                        const nextMs = Math.round(clamped * 1000);
+                                        setIntervalInput(undefined);
+                                        if (nextMs !== draft.intervalMs) {
+                                            updateDraft((current) => ({ ...current, intervalMs: nextMs }));
+                                        }
+                                    }}
                                 />
                             </label>
                             <div className="admin-home-carousel-regions">

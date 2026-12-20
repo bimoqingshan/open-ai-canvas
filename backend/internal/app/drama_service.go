@@ -371,6 +371,16 @@ func (s *Service) ListDramas(userID string, req DramaListRequest) (map[string]an
 	default:
 		return nil, BadAuthRequest("状态筛选无效")
 	}
+	if req.Page < 1 {
+		req.Page = 1
+	} else if req.Page > maxProjectQueryPage {
+		req.Page = maxProjectQueryPage
+	}
+	if req.PageSize < 1 {
+		req.PageSize = 24
+	} else if req.PageSize > 100 {
+		req.PageSize = 100
+	}
 	projects, total, err := s.repo.DramaProjectsPage(userID, truncateRunes(req.Query, 60), req.Status, req.Page, req.PageSize)
 	if err != nil {
 		return nil, err
@@ -423,7 +433,7 @@ func (s *Service) ListDramas(userID string, req DramaListRequest) (map[string]an
 		all += count
 	}
 	statusCounts["all"] = all
-	return map[string]any{"items": items, "page": req.Page, "pageSize": req.PageSize, "total": total, "hasMore": int64(req.Page*req.PageSize) < total, "statusCounts": statusCounts}, nil
+	return map[string]any{"items": items, "page": req.Page, "pageSize": req.PageSize, "total": total, "hasMore": int64(req.Page)*int64(req.PageSize) < total, "statusCounts": statusCounts}, nil
 }
 
 func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, error) {

@@ -102,10 +102,11 @@ function AcademyCatalogPage() {
 }
 
 const AcademyCourseCard = memo(function AcademyCourseCard({ course, tab, brandName }: { course: AcademyCourse; tab: AcademyTab; brandName: string }) {
+    const coverHref = safeAcademyHref(course.coverUrl)?.href;
     return (
         <Link to={`/linghua/learning/${encodeURIComponent(course.id)}?tab=${encodeURIComponent(tab.id)}`} className="academy-course-card" aria-label={`${course.title.replaceAll("\n", " ")}，${course.featureSummary}`}>
             <span className="academy-course-cover">
-                <img src={course.coverUrl} alt="" loading="lazy" />
+                {coverHref ? <img src={coverHref} alt="" loading="lazy" /> : null}
                 <span className="academy-course-cover-shade" />
                 <span className="academy-cover-brand">{brandName}</span>
                 <strong>{course.title}</strong>
@@ -244,9 +245,11 @@ function AcademyCoursePage({ courseId }: { courseId: string }) {
     );
 }
 
-function safeAcademyHref(raw: string | undefined): { href: string; external: boolean } | null {
+const UNSAFE_ACADEMY_URL_RE = /[\u0000-\u001f\u007f\\]/;
+
+export function safeAcademyHref(raw: string | undefined): { href: string; external: boolean } | null {
     const trimmed = (raw || "").trim();
-    if (!trimmed) return null;
+    if (!trimmed || UNSAFE_ACADEMY_URL_RE.test(trimmed)) return null;
     if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return { href: trimmed, external: false };
     try {
         const parsed = new URL(trimmed);

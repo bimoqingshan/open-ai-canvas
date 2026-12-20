@@ -16,6 +16,7 @@ import (
 
 	"yingce/backend/internal/imagebilling"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 
 	"gorm.io/gorm"
 )
@@ -23,6 +24,7 @@ import (
 const (
 	ExternalTokenPrefix      = "lhtv_"
 	ExternalMaxActiveTokens  = 20
+	ExternalMaxTotalTokens   = 100
 	ExternalScopeRead        = "read"
 	ExternalScopeGenerate    = "generate"
 	ExternalScopeAssets      = "assets"
@@ -243,13 +245,6 @@ func (s *Service) CreateExternalAccessToken(user *model.User, req CreateExternal
 		return nil, BadAuthRequest("有效期必须在 0（永不过期）到 365 天之间")
 	}
 	now := time.Now().UTC()
-	activeCount, err := s.repo.CountActiveExternalAccessTokens(user.ID, now)
-	if err != nil {
-		return nil, err
-	}
-	if activeCount >= ExternalMaxActiveTokens {
-		return nil, BadAuthRequest(fmt.Sprintf("单个账号最多保留 %d 个有效接入密钥，请先吊销或删除闲置密钥", ExternalMaxActiveTokens))
-	}
 	plainToken, err := generateExternalPlainToken()
 	if err != nil {
 		return nil, fmt.Errorf("生成接入密钥失败：%w", err)
@@ -274,7 +269,13 @@ func (s *Service) CreateExternalAccessToken(user *model.User, req CreateExternal
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if err := s.repo.CreateExternalAccessToken(&record); err != nil {
+	if err := s.repo.CreateExternalAccessTokenWithLimit(&record, now, ExternalMaxActiveTokens, ExternalMaxTotalTokens); err != nil {
+		if errors.Is(err, repository.ErrExternalAccessTokenActiveLimitExceeded) {
+			return nil, BadAuthRequest(fmt.Sprintf("单个账号最多保留 %d 个有效接入密钥，请先吊销或删除闲置密钥", ExternalMaxActiveTokens))
+		}
+		if errors.Is(err, repository.ErrExternalAccessTokenTotalLimitExceeded) {
+			return nil, BadAuthRequest(fmt.Sprintf("单个账号最多保存 %d 条接入密钥记录，请先删除不再使用的历史密钥", ExternalMaxTotalTokens))
+		}
 		return nil, err
 	}
 	return &CreateExternalAccessTokenResult{
@@ -371,6 +372,10 @@ func (s *Service) AuthenticateExternalAccessToken(rawToken string, clientIP stri
 }
 
 func (s *Service) ExternalCLIWhoAmI(user *model.User, token *ExternalAccessTokenView, origin string) (*ExternalCLIWhoAmIResponse, error) {
+	return s.ExternalCLIWhoAmIWithOptions(user, token, origin, true)
+}
+
+func (s *Service) ExternalCLIWhoAmIWithOptions(user *model.User, token *ExternalAccessTokenView, origin string, includeModelCounts bool) (*ExternalCLIWhoAmIResponse, error) {
 	if user == nil {
 		return nil, Unauthorized("请先登录")
 	}
@@ -388,8 +393,10 @@ func (s *Service) ExternalCLIWhoAmI(user *model.User, token *ExternalAccessToken
 		}
 	}
 	modelCounts := map[string]int{"image": 0, "video": 0, "text": 0, "audio": 0}
-	if modelsResp, err := s.ExternalCLIModels(user, ""); err == nil && modelsResp != nil {
-		modelCounts = modelsResp.Counts
+	if includeModelCounts {
+		if modelsResp, err := s.ExternalCLIModels(user, ""); err == nil && modelsResp != nil {
+			modelCounts = modelsResp.Counts
+		}
 	}
 	authMode := "session"
 	if token != nil {

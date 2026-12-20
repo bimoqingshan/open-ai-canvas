@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { RunDirectories } from "./run-directories.mjs";
-import { createAgentServer, parseAllowedBridgeHosts, validateBridgeURL } from "./server.mjs";
+import { createAgentServer, parseAllowedBridgeHosts, shouldSignalProcessGroup, validateBridgeURL } from "./server.mjs";
 
 test("explicit invalid bridge lists fail closed", () => {
   for (const invalid of ["", "backend,10.0.0.0/33", "10.0.0.0/", "*.", "https://backend", []]) {
@@ -539,6 +539,265 @@ test("streaming /v1/runs formats signal exit without code null", async () => {
     assert.match(result.body, /SIGKILL/);
   } finally {
     await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("streaming /v1/runs does not deadlock when child writes >=64 lines and exits early before headers", async () => {
+  const token = "test-token-123456789012345678901234";
+  const root = await mkdtemp(join(tmpdir(), "yingce-agent-early-burst-"));
+  const scriptPath = join(root, "early-burst-runtime.mjs");
+  await writeFile(
+    scriptPath,
+    `
+    for (let i = 0; i < 120; i++) {
+      process.stdout.write(JSON.stringify({ event: "log", seq: i, pad: "x".repeat(1024) }) + "\\n");
+    }
+    process.stdout.write(JSON.stringify({ event: "settled" }) + "\\n", () => process.exit(0));
+    `,
+    "utf8",
+  );
+  const agent = await createAgentServer({
+    token,
+    runtimePath: scriptPath,
+    tempRoot: join(root, "runs"),
+    maxSessions: 1,
+    maxQueue: 1,
+    waitTimeout: 1000,
+    bodyTimeout: 1000,
+  });
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-yingce-bridge-url": "http://backend:8080/bridge",
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", chunk => chunks.push(chunk));
+          res.once("end", () => resolve({ status: res.statusCode, connection: res.headers.connection, body: Buffer.concat(chunks).toString("utf8") }));
+        },
+      );
+      req.on("error", reject);
+      req.setTimeout(5000, () => req.destroy(new Error("timed out waiting for early-burst response")));
+      req.write('{"bridgeURL":"http://backend:8080/bridge",');
+      setTimeout(() => {
+        if (!req.destroyed && !req.writableEnded) req.end('"done":true}');
+      }, 150);
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.connection, "close");
+    const events = result.body.trim().split("\n").map(line => JSON.parse(line));
+    const seqs = events.filter(e => e.event === "log").map(e => e.seq);
+    assert.equal(seqs.length, 120);
+    for (let i = 0; i < 120; i++) assert.equal(seqs[i], i);
+    assert.equal(events.at(-1).event, "settled");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(agent.gate.active, 0);
+  } finally {
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("schedulePostExitClose terminates grandchild holding stderr open after child exits", async () => {
+  const token = "test-token-123456789012345678901234";
+  const root = await mkdtemp(join(tmpdir(), "yingce-agent-grandchild-stderr-"));
+  const scriptPath = join(root, "grandchild-stderr-runtime.mjs");
+  await writeFile(
+    scriptPath,
+    `
+    import { spawn } from "node:child_process";
+    for await (const _ of process.stdin) {}
+    // Grandchild closes stdout (so child.stdout reaches EOF) but inherits stderr.
+    const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    grandchild.unref();
+    process.stdout.write(JSON.stringify({ event: "done" }) + "\\n", () => process.exit(0));
+    `,
+    "utf8",
+  );
+  const agent = await createAgentServer({
+    token,
+    runtimePath: scriptPath,
+    tempRoot: join(root, "runs"),
+    maxSessions: 1,
+    maxQueue: 1,
+    waitTimeout: 1000,
+    bodyTimeout: 1000,
+    killGrace: 150,
+  });
+  await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+  const { port } = agent.server.address();
+  try {
+    const startedAt = Date.now();
+    const result = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/runs",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-yingce-bridge-url": "http://backend:8080/bridge",
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on("data", chunk => chunks.push(chunk));
+          res.once("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+        },
+      );
+      req.on("error", reject);
+      req.setTimeout(5000, () => req.destroy(new Error("timed out waiting for grandchild stderr cleanup")));
+      req.end('{"bridgeURL":"http://backend:8080/bridge"}');
+    });
+    const elapsedMs = Date.now() - startedAt;
+    assert.equal(result.status, 200);
+    assert.match(result.body, /"event":"done"/);
+    assert.ok(elapsedMs < 3000, `expected prompt termination via schedulePostExitClose, took ${elapsedMs}ms`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(agent.gate.active, 0);
+  } finally {
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("createAgentServer trims YINGCE_AGENT_TOKEN whitespace and rejects padded short tokens", async () => {
+  const root = await mkdtemp(join(tmpdir(), "yingce-token-trim-"));
+  const runtimePath = join(root, "noop-runtime.mjs");
+  await writeFile(runtimePath, 'process.stdout.write(\'{"event":"done"}\\n\');\n');
+  const prevEnvToken = process.env.YINGCE_AGENT_TOKEN;
+  try {
+    await assert.rejects(
+      () => createAgentServer({ token: `   ${"a".repeat(31)}   `, runtimePath, tempRoot: join(root, "runs-short") }),
+      /at least 32 characters/,
+    );
+
+    const bareToken = "k".repeat(32);
+    process.env.YINGCE_AGENT_TOKEN = `  ${bareToken}\n`;
+    const agent = await createAgentServer({
+      runtimePath,
+      tempRoot: join(root, "runs-env"),
+      allowedBridgeHosts: "backend,127.0.0.1",
+    });
+    await new Promise(resolve => agent.server.listen(0, "127.0.0.1", resolve));
+    const { port } = agent.server.address();
+    try {
+      const untrimmedRes = await fetch(`http://127.0.0.1:${port}/v1/limit`, {
+        method: "PUT",
+        headers: { authorization: `Bearer   ${bareToken} `, "content-type": "application/json" },
+        body: JSON.stringify({ maxSessions: 1 }),
+      });
+      assert.equal(untrimmedRes.status, 401);
+
+      const trimmedRes = await fetch(`http://127.0.0.1:${port}/v1/limit`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${bareToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ maxSessions: 1 }),
+      });
+      assert.equal(trimmedRes.status, 200);
+    } finally {
+      await agent.close();
+    }
+  } finally {
+    if (prevEnvToken === undefined) delete process.env.YINGCE_AGENT_TOKEN;
+    else process.env.YINGCE_AGENT_TOKEN = prevEnvToken;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("shouldSignalProcessGroup guards against PID reuse after child exit when stdio pipes are closed", () => {
+  const closedPipe = { readableEnded: true, destroyed: false, closed: false };
+  const destroyedPipe = { readableEnded: false, destroyed: true, closed: false };
+  const openPipe = { readableEnded: false, destroyed: false, closed: false };
+
+  assert.equal(shouldSignalProcessGroup({ child: null, childExited: false, exitSettled: false }), false);
+  assert.equal(shouldSignalProcessGroup({ child: { pid: 123, stdout: openPipe, stderr: openPipe }, childExited: false, exitSettled: true }), false);
+  assert.equal(shouldSignalProcessGroup({ child: { pid: 123, stdout: closedPipe, stderr: closedPipe }, childExited: false, exitSettled: false }), true);
+  // Post-exit with both stdio streams ended/closed must NOT signal -child.pid.
+  assert.equal(shouldSignalProcessGroup({ child: { pid: 123, stdout: closedPipe, stderr: closedPipe }, childExited: true, exitSettled: false }), false);
+  assert.equal(shouldSignalProcessGroup({ child: { pid: 123, stdout: destroyedPipe, stderr: closedPipe }, childExited: true, exitSettled: false }), false);
+  // Post-exit with a grandchild demonstrably holding stdout or stderr open may still signal -child.pid.
+  assert.equal(shouldSignalProcessGroup({ child: { pid: 123, stdout: openPipe, stderr: closedPipe }, childExited: true, exitSettled: false }), true);
+  assert.equal(shouldSignalProcessGroup({ child: { pid: 123, stdout: closedPipe, stderr: openPipe }, childExited: true, exitSettled: false }), true);
+});
+
+test("RunDirectories cleans .meta/*.json and .meta/*.json.tmp orphans while preserving active markers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "yingce-meta-sweep-"));
+  const dirs = await new RunDirectories({ root: join(root, "runs"), orphanTTL: 60_000 }).initialize();
+  try {
+    const metaDir = join(dirs.root, ".meta");
+    const active = await dirs.create();
+    const activeName = active.path.split(/[\\/]/).pop();
+    const activeTmpPath = join(metaDir, `${activeName}.json.tmp`);
+    await writeFile(activeTmpPath, '{"partial":true}', { mode: 0o600 });
+
+    // Orphan marker and orphan .tmp without corresponding run-* directories
+    await writeFile(join(metaDir, "run-orphanjson.json"), '{"version":1}', { mode: 0o600 });
+    await writeFile(join(metaDir, "run-orphantmp.json.tmp"), '{"version":1}', { mode: 0o600 });
+
+    // Existing live run directory with both fresh and stale .tmp markers
+    const liveDir = join(dirs.root, "run-livefresh");
+    await mkdir(liveDir, { mode: 0o700 });
+    await writeFile(
+      join(metaDir, "run-livefresh.json"),
+      JSON.stringify({ version: 1, parentPID: process.pid, childPID: process.pid, createdAt: Date.now() }),
+      { mode: 0o600 },
+    );
+    await writeFile(join(metaDir, "run-livefresh.json.tmp"), '{"writing":true}', { mode: 0o600 });
+
+    const staleTmpDir = join(dirs.root, "run-livestale");
+    await mkdir(staleTmpDir, { mode: 0o700 });
+    await writeFile(
+      join(metaDir, "run-livestale.json"),
+      JSON.stringify({ version: 1, parentPID: process.pid, childPID: process.pid, createdAt: Date.now() }),
+      { mode: 0o600 },
+    );
+    const staleTmpPath = join(metaDir, "run-livestale.json.tmp");
+    await writeFile(staleTmpPath, '{"stale":true}', { mode: 0o600 });
+    const oldTime = new Date(Date.now() - 120_000);
+    await utimes(staleTmpPath, oldTime, oldTime);
+
+    // Symlink inside .meta must never be removed
+    const outsideFile = join(root, "outside.json");
+    await writeFile(outsideFile, "keep", { mode: 0o600 });
+    await symlink(outsideFile, join(metaDir, "run-symlinked.json"));
+
+    await dirs.sweep();
+
+    const remainingMeta = new Set(await readdir(metaDir));
+    assert.equal(remainingMeta.has("run-orphanjson.json"), false);
+    assert.equal(remainingMeta.has("run-orphantmp.json.tmp"), false);
+    assert.equal(remainingMeta.has("run-livestale.json.tmp"), false);
+    assert.equal(remainingMeta.has(`${activeName}.json`), true);
+    assert.equal(remainingMeta.has(`${activeName}.json.tmp`), true);
+    assert.equal(remainingMeta.has("run-livefresh.json"), true);
+    assert.equal(remainingMeta.has("run-livefresh.json.tmp"), true);
+    assert.equal(remainingMeta.has("run-livestale.json"), true);
+    assert.equal(remainingMeta.has("run-symlinked.json"), true);
+
+    // cleanup() removes both marker and leftover .tmp for the active run
+    await active.cleanup();
+    const afterCleanup = new Set(await readdir(metaDir));
+    assert.equal(afterCleanup.has(`${activeName}.json`), false);
+    assert.equal(afterCleanup.has(`${activeName}.json.tmp`), false);
+  } finally {
+    dirs.close();
     await rm(root, { recursive: true, force: true });
   }
 });

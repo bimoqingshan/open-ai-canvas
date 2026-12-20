@@ -16,6 +16,7 @@ import (
 	"log"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -292,6 +293,24 @@ const (
 	cloudAgentRunLeaseRenewInterval = 25 * time.Second
 )
 
+var (
+	cloudAgentPiRetryBaseDelay = time.Second
+	cloudAgentPiRetryMaxJitter = 500 * time.Millisecond
+)
+
+// isCloudAgentPiAdmissionTransient reports whether err is a remote yingce-agent
+// 503 (draining / rolling restart) or 429 (admission backpressure) rejection.
+// Keeping these durable runs active lets recoverCloudAgentPiRunners resume them
+// across a rolling restart drain window (up to 120s) without prematurely marking
+// them terminal "failed" after the short per-session retry loop.
+func isCloudAgentPiAdmissionTransient(err error) bool {
+	var transient *yingceagent.TransientError
+	if !errors.As(err, &transient) {
+		return false
+	}
+	return transient.StatusCode == http.StatusServiceUnavailable || transient.StatusCode == http.StatusTooManyRequests
+}
+
 func cloudAgentRunLeaseScope(runID string) string {
 	return "cloud-agent:run:" + runID
 }
@@ -500,6 +519,10 @@ func (s *Service) startCloudAgentPi(userID, runID string) {
 		}()
 
 		if err := s.runCloudAgentPiSession(ctx, userID, runID); err != nil && !errors.Is(err, context.Canceled) {
+			if isCloudAgentPiAdmissionTransient(err) {
+				log.Printf("[Agent] session deferred during remote drain/backpressure run=%s: %v", runID, err)
+				return
+			}
 			log.Printf("[Agent] session failed run=%s: %v", runID, err)
 			s.failPiRunner(runID, userID, errors.New(cloudAgentUserFailureMessage(runID, err)))
 		}
@@ -1126,9 +1149,11 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		}
 		wait := transient.RetryAfter
 		if wait <= 0 {
-			wait = time.Duration(1<<attempt) * time.Second
+			wait = time.Duration(1<<attempt) * cloudAgentPiRetryBaseDelay
 		}
-		wait += time.Duration(rand.Int64N(int64(500 * time.Millisecond)))
+		if cloudAgentPiRetryMaxJitter > 0 {
+			wait += time.Duration(rand.Int64N(int64(cloudAgentPiRetryMaxJitter)))
+		}
 		log.Printf("[Agent] transient remote failure run=%s attempt=%d/%d retry_in=%s: %v", runID, attempt+1, 3, wait, err)
 		timer := time.NewTimer(wait)
 		select {

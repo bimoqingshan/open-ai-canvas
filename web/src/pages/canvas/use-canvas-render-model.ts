@@ -91,6 +91,7 @@ export function useCanvasRenderModel({
 }: UseCanvasRenderModelOptions) {
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const batchMotionCacheRef = useRef(new Map<string, { x: number; y: number; index: number }>());
+    const frameChildrenCacheRef = useRef(new Map<string, CanvasNodeData[]>());
     // These maps are consumed by both virtualization and node chrome. Building
     // them together keeps a metadata update from walking a 50k-node array six
     // separate times before React can paint the next frame.
@@ -133,6 +134,16 @@ export function useCanvasRenderModel({
                 canvasImageNodes.push(node);
             }
         }
+
+        const previousFrameChildren = frameChildrenCacheRef.current;
+        const nextFrameChildrenCache = new Map<string, CanvasNodeData[]>();
+        for (const [frameId, children] of frameChildrenById) {
+            const cached = previousFrameChildren.get(frameId);
+            const stable = cached && cached.length === children.length && children.every((child, index) => child === cached[index]) ? cached : children;
+            frameChildrenById.set(frameId, stable);
+            nextFrameChildrenCache.set(frameId, stable);
+        }
+        frameChildrenCacheRef.current = nextFrameChildrenCache;
 
         const nextMotionCache = new Map<string, { x: number; y: number; index: number }>();
         for (const node of batchChildNodes) {
@@ -489,6 +500,7 @@ export function useCanvasRenderModel({
         displayConnections,
         queryGesturePreview,
         frameChildrenById,
+        layoutNodes,
         infoNode,
         regionEditNode,
         imageEditNode,

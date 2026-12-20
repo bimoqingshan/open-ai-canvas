@@ -333,17 +333,22 @@ func (s *Service) CreateProjectAssetCandidates(userID string, projectID string, 
 		return nil, BadAuthRequest("资产候选数量必须在 1 到 100 之间")
 	}
 	source := strings.TrimSpace(req.Source)
-	existingCandidates, err := s.repo.ProjectAssetCandidates(projectID)
-	if err != nil {
-		return nil, err
+
+	type preparedCandidate struct {
+		unitID       string
+		shotID       string
+		name         string
+		nameKey      string
+		category     model.AssetCategory
+		detailsJSON  string
+		identityKeys []string
 	}
-	projectAssets, err := s.repo.ProjectAssets(userID, projectID)
-	if err != nil {
-		return nil, err
-	}
-	knownKeys := projectAssetCandidateIdentityKeys(existingCandidates, projectAssets)
-	now := time.Now()
-	candidates := make([]model.ProjectAssetCandidate, 0, len(req.Candidates))
+	prepared := make([]preparedCandidate, 0, len(req.Candidates))
+	unitIDSet := make(map[string]struct{})
+	unitIDs := make([]string, 0)
+	shotIDSet := make(map[string]struct{})
+	shotIDs := make([]string, 0)
+
 	for _, input := range req.Candidates {
 		name := strings.TrimSpace(input.Name)
 		nameKey := model.AssetCandidateNameKey(name)
@@ -357,16 +362,6 @@ func (s *Service) CreateProjectAssetCandidates(userID string, projectID string, 
 		if category == model.AssetCategoryCharacter && strings.TrimSpace(input.UnitID) == "" {
 			return nil, BadAuthRequest("角色候选必须关联剧情章节")
 		}
-		if input.UnitID != "" {
-			if _, err := s.repo.ProjectUnit(projectID, input.UnitID); err != nil {
-				return nil, err
-			}
-		}
-		if input.ShotID != "" {
-			if _, err := s.repo.ShotForProject(projectID, input.ShotID); err != nil {
-				return nil, err
-			}
-		}
 		detailsJSON, err := marshalProjectDetails(input.Details)
 		if err != nil {
 			return nil, BadAuthRequest("资产候选详情格式无效")
@@ -376,25 +371,92 @@ func (s *Service) CreateProjectAssetCandidates(userID string, projectID string, 
 				return nil, err
 			}
 		}
-		identityKeys := assetCandidateInputIdentityKeys(name, input.Details)
-		if assetCandidateIdentityExists(knownKeys, category, identityKeys) {
-			continue
+		if input.UnitID != "" {
+			if _, seen := unitIDSet[input.UnitID]; !seen {
+				unitIDSet[input.UnitID] = struct{}{}
+				unitIDs = append(unitIDs, input.UnitID)
+			}
 		}
-		candidate := model.ProjectAssetCandidate{ID: newID(), ProjectID: projectID, UnitID: strings.TrimSpace(input.UnitID), ShotID: strings.TrimSpace(input.ShotID), Name: name, NameKey: nameKey, Category: category, Status: "pending_confirmation", Source: source, DetailsJSON: detailsJSON, CreatedAt: now, UpdatedAt: now}
-		inserted, createErr := s.repo.CreateProjectAssetCandidate(&candidate)
-		if createErr != nil {
-			return nil, createErr
+		if input.ShotID != "" {
+			if _, seen := shotIDSet[input.ShotID]; !seen {
+				shotIDSet[input.ShotID] = struct{}{}
+				shotIDs = append(shotIDs, input.ShotID)
+			}
 		}
-		if !inserted {
-			continue
-		}
-		candidates = append(candidates, candidate)
-		addAssetCandidateIdentityKeys(knownKeys, category, identityKeys)
+		prepared = append(prepared, preparedCandidate{
+			unitID:       strings.TrimSpace(input.UnitID),
+			shotID:       strings.TrimSpace(input.ShotID),
+			name:         name,
+			nameKey:      nameKey,
+			category:     category,
+			detailsJSON:  detailsJSON,
+			identityKeys: assetCandidateInputIdentityKeys(name, input.Details),
+		})
 	}
-	if len(candidates) > 0 {
-		if err := s.repo.BumpProjectRevision(projectID); err != nil {
+
+	if len(unitIDs) > 0 {
+		existingUnits, err := s.repo.ExistingProjectUnitIDs(projectID, unitIDs)
+		if err != nil {
 			return nil, err
 		}
+		for _, unitID := range unitIDs {
+			if _, ok := existingUnits[unitID]; !ok {
+				return nil, gorm.ErrRecordNotFound
+			}
+		}
+	}
+	if len(shotIDs) > 0 {
+		existingShots, err := s.repo.ExistingProjectShotIDs(projectID, shotIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, shotID := range shotIDs {
+			if _, ok := existingShots[shotID]; !ok {
+				return nil, gorm.ErrRecordNotFound
+			}
+		}
+	}
+
+	now := time.Now()
+	candidates := make([]model.ProjectAssetCandidate, 0, len(prepared))
+	if err := s.repo.Transaction(func(txRepo *repository.Repository) error {
+		existingCandidates, err := txRepo.ProjectAssetCandidates(projectID)
+		if err != nil {
+			return err
+		}
+		projectAssets, err := txRepo.ProjectAssets(userID, projectID)
+		if err != nil {
+			return err
+		}
+		knownKeys := projectAssetCandidateIdentityKeys(existingCandidates, projectAssets)
+		for _, item := range prepared {
+			if assetCandidateIdentityExists(knownKeys, item.category, item.identityKeys) {
+				continue
+			}
+			candidate := model.ProjectAssetCandidate{
+				ID: newID(), ProjectID: projectID, UnitID: item.unitID, ShotID: item.shotID,
+				Name: item.name, NameKey: item.nameKey, Category: item.category,
+				Status: "pending_confirmation", Source: source, DetailsJSON: item.detailsJSON,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			inserted, createErr := txRepo.CreateProjectAssetCandidate(&candidate)
+			if createErr != nil {
+				return createErr
+			}
+			if !inserted {
+				continue
+			}
+			candidates = append(candidates, candidate)
+			addAssetCandidateIdentityKeys(knownKeys, item.category, item.identityKeys)
+		}
+		if len(candidates) > 0 {
+			if err := txRepo.BumpProjectRevision(projectID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return candidates, nil
 }

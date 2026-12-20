@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -88,17 +88,54 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, ca
         return subscribeCanvasViewportPreview(canvasContainer, updateViewportRect);
     }, [canvasContainerRef, updateViewportRect]);
 
-    const updateViewportFromEvent = (event: ReactPointerEvent) => {
-        const rect = boundsRef.current || containerRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const world = toWorld(event.clientX - rect.left, event.clientY - rect.top);
-        const current = liveViewportRef.current;
-        const next = { x: viewportSize.width / 2 - world.x * current.k, y: viewportSize.height / 2 - world.y * current.k, k: current.k };
-        liveViewportRef.current = next;
-        onViewportPreviewChange?.(next);
-    };
+    const updateViewportFromPoint = useCallback(
+        (clientX: number, clientY: number) => {
+            const rect = boundsRef.current || containerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const world = toWorld(clientX - rect.left, clientY - rect.top);
+            const current = liveViewportRef.current;
+            const next = { x: viewportSize.width / 2 - world.x * current.k, y: viewportSize.height / 2 - world.y * current.k, k: current.k };
+            liveViewportRef.current = next;
+            onViewportPreviewChange?.(next);
+        },
+        [onViewportPreviewChange, toWorld, viewportSize.height, viewportSize.width],
+    );
+    const updateViewportFromPointRef = useRef(updateViewportFromPoint);
+    updateViewportFromPointRef.current = updateViewportFromPoint;
 
     const draggingRef = useRef(false);
+    const dragRafRef = useRef<number | null>(null);
+    const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
+
+    const flushPendingDrag = useCallback(() => {
+        if (dragRafRef.current !== null) {
+            cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = null;
+        }
+        const pending = pendingPointerRef.current;
+        if (!pending) return;
+        pendingPointerRef.current = null;
+        updateViewportFromPointRef.current(pending.clientX, pending.clientY);
+    }, []);
+
+    const cancelPendingDrag = useCallback(() => {
+        if (dragRafRef.current !== null) {
+            cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = null;
+        }
+        pendingPointerRef.current = null;
+    }, []);
+
+    useEffect(() => cancelPendingDrag, [cancelPendingDrag]);
+
+    const finishDrag = () => {
+        if (!draggingRef.current) return;
+        flushPendingDrag();
+        draggingRef.current = false;
+        boundsRef.current = null;
+        setIsDragging(false);
+        onViewportChange(liveViewportRef.current);
+    };
 
     return (
         <div
@@ -111,36 +148,26 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, ca
                 onPointerDown={(event) => {
                     if (event.button !== 0) return;
                     event.preventDefault();
+                    cancelPendingDrag();
                     event.currentTarget.setPointerCapture(event.pointerId);
                     boundsRef.current = event.currentTarget.getBoundingClientRect();
                     draggingRef.current = true;
                     setIsDragging(true);
-                    updateViewportFromEvent(event);
+                    updateViewportFromPoint(event.clientX, event.clientY);
                 }}
                 onPointerMove={(event) => {
-                    if (draggingRef.current) updateViewportFromEvent(event);
-                }}
-                onPointerUp={() => {
                     if (!draggingRef.current) return;
-                    draggingRef.current = false;
-                    boundsRef.current = null;
-                    setIsDragging(false);
-                    onViewportChange(liveViewportRef.current);
+                    pendingPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+                    if (dragRafRef.current === null) {
+                        dragRafRef.current = requestAnimationFrame(() => {
+                            dragRafRef.current = null;
+                            flushPendingDrag();
+                        });
+                    }
                 }}
-                onPointerCancel={() => {
-                    if (!draggingRef.current) return;
-                    draggingRef.current = false;
-                    boundsRef.current = null;
-                    setIsDragging(false);
-                    onViewportChange(liveViewportRef.current);
-                }}
-                onLostPointerCapture={() => {
-                    if (!draggingRef.current) return;
-                    draggingRef.current = false;
-                    boundsRef.current = null;
-                    setIsDragging(false);
-                    onViewportChange(liveViewportRef.current);
-                }}
+                onPointerUp={finishDrag}
+                onPointerCancel={finishDrag}
+                onLostPointerCapture={finishDrag}
             >
                 <canvas ref={canvasRef} width={width} height={height} className="pointer-events-none block size-full" aria-label={t("canvasB.miniMap.label")} />
             </div>
