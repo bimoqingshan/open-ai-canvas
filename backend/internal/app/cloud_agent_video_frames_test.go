@@ -42,12 +42,18 @@ func TestCloudAgentVideoFrameGenerationValidation(t *testing.T) {
 		{"明确首尾帧", func(*cloudAgentMediaArgs) {}, false},
 		{"仅首帧", func(a *cloudAgentMediaArgs) { a.VideoEndFrameNodeID = ""; a.ReferenceNodeIDs = []string{"first"} }, false},
 		{"仅尾帧", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = ""; a.ReferenceNodeIDs = []string{"last"} }, false},
-		{"普通参考", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID, a.VideoEndFrameNodeID = "", ""; a.ReferenceNodeIDs = []string{"last", "first", "clip"} }, false},
+		{"普通参考", func(a *cloudAgentMediaArgs) {
+			a.VideoStartFrameNodeID, a.VideoEndFrameNodeID = "", ""
+			a.ReferenceNodeIDs = []string{"last", "first", "clip"}
+		}, false},
 		{"混入多余视频", func(a *cloudAgentMediaArgs) { a.ReferenceNodeIDs = []string{"last", "first", "clip"} }, true},
 		{"混入多余图片", func(a *cloudAgentMediaArgs) { a.ReferenceNodeIDs = []string{"last", "first", "extra"} }, true},
 		{"混入临时参考图", func(a *cloudAgentMediaArgs) { a.ReferenceTransientIDs = []string{"tmp-1"} }, true},
 		{"缺失节点", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = "missing" }, true},
-		{"非图片", func(a *cloudAgentMediaArgs) { a.VideoStartFrameNodeID = "clip"; a.ReferenceNodeIDs = []string{"last", "clip"} }, true},
+		{"非图片", func(a *cloudAgentMediaArgs) {
+			a.VideoStartFrameNodeID = "clip"
+			a.ReferenceNodeIDs = []string{"last", "clip"}
+		}, true},
 		{"未选为参考", func(a *cloudAgentMediaArgs) { a.ReferenceNodeIDs = []string{"last"} }, true},
 		{"非视频模式", func(a *cloudAgentMediaArgs) { a.Mode = "image" }, true},
 		{"同一节点", func(a *cloudAgentMediaArgs) { a.VideoEndFrameNodeID = "first"; a.ReferenceNodeIDs = []string{"first"} }, true},

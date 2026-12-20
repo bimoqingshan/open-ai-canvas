@@ -78,11 +78,14 @@ func (r *Repository) apiCallLogResourceReferences(userIDs []string, resourceIDs 
 		for start := 0; start < len(resourceIDs); start += chunkSize {
 			end := min(start+chunkSize, len(resourceIDs))
 			var links []model.APICallLogResource
-			q := r.db.Model(&model.APICallLogResource{}).Where("resource_id IN ?", resourceIDs[start:end])
+			q := r.db.Model(&model.APICallLogResource{}).
+				Select("api_call_log_resources.api_call_log_id, api_call_log_resources.user_id, api_call_log_resources.resource_id").
+				Joins("INNER JOIN api_call_logs ON api_call_logs.id = api_call_log_resources.api_call_log_id").
+				Where("api_call_log_resources.resource_id IN ?", resourceIDs[start:end])
 			if len(userIDs) == 1 {
-				q = q.Where("user_id = ?", userIDs[0])
+				q = q.Where("api_call_log_resources.user_id = ?", userIDs[0])
 			} else if len(userIDs) > 1 {
-				q = q.Where("user_id IN ?", userIDs)
+				q = q.Where("api_call_log_resources.user_id IN ?", userIDs)
 			}
 			if err := q.Find(&links).Error; err != nil {
 				return nil, err

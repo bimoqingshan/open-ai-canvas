@@ -354,3 +354,81 @@ func TestUserSuppliedURLsIgnoreGlobalAllowPrivateUpstreams(t *testing.T) {
 		t.Fatal("expected validateRemoteResourceURL to reject private URL when CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS is empty")
 	}
 }
+
+func TestEncryptedSystemChannelSecretsRoundTripAcrossAdminListDuplicateAndAnalytics(t *testing.T) {
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	svc, db := newChannelModelTestService(t)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+
+	proxyURL := "http://127.0.0.1:18888"
+	site, err := svc.SaveAdminChannelWebsite(admin, "", ChannelWebsiteRequest{
+		Name:      "Proxied Site",
+		BaseURL:   "http://127.0.0.1:18486/v1",
+		APIFormat: "openai",
+		ProxyURL:  proxyURL,
+		Headers:   []OutboundHeader{{Name: "Anthropic-Version", Value: "2023-06-01"}},
+	})
+	if err != nil {
+		t.Fatalf("SaveAdminChannelWebsite failed: %v", err)
+	}
+	enabled := true
+	ch, err := svc.CreateSystemChannel(admin, ChannelRequest{
+		WebsiteID: site.ID,
+		Name:      "Proxied Key",
+		APIKey:    "secret-key-1",
+		Enabled:   &enabled,
+		Headers:   []OutboundHeader{{Name: "X-Private-Header", Value: "private-val"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateSystemChannel failed: %v", err)
+	}
+
+	// Verify DB actually stores ciphertext for both ProxyURL and HeadersJSON.
+	var stored model.ModelChannel
+	if err := db.First(&stored, "id = ?", ch.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stored.ProxyURL, "enc:v1:") || !strings.HasPrefix(stored.HeadersJSON, "enc:v1:") {
+		t.Fatalf("expected encrypted proxy/headers in DB, got proxy=%q headers=%q", stored.ProxyURL, stored.HeadersJSON)
+	}
+
+	// 1. AdminSystemChannelPage must decrypt ProxyURL and Headers.
+	page, err := svc.AdminSystemChannelPage(admin, AdminListQuery{Page: 1, Limit: 20})
+	if err != nil {
+		t.Fatalf("AdminSystemChannelPage failed: %v", err)
+	}
+	if len(page.Channels) != 1 {
+		t.Fatalf("expected 1 channel, got %d", len(page.Channels))
+	}
+	if page.Channels[0].ProxyURL != proxyURL {
+		t.Fatalf("AdminSystemChannelPage proxyUrl = %q, want %q", page.Channels[0].ProxyURL, proxyURL)
+	}
+	if len(page.Channels[0].Headers) < 2 {
+		t.Fatalf("AdminSystemChannelPage headers dropped: %#v", page.Channels[0].Headers)
+	}
+
+	// 2. DuplicateSystemChannel must succeed when website has encrypted ProxyURL and public Headers.
+	dup, err := svc.DuplicateSystemChannel(admin, ch.ID)
+	if err != nil {
+		t.Fatalf("DuplicateSystemChannel failed: %v", err)
+	}
+	if dup.ProxyURL != proxyURL || dup.WebsiteID != site.ID {
+		t.Fatalf("duplicated channel mismatch: proxy=%q website=%q", dup.ProxyURL, dup.WebsiteID)
+	}
+	if len(dup.Headers) < 2 {
+		t.Fatalf("duplicated channel lost headers: %#v", dup.Headers)
+	}
+
+	// 3. Background task analytics & ecommerce analytics must receive decrypted ProxyURL.
+	taskInput, _ := json.Marshal(map[string]any{"mode": "image", "config": map[string]any{"channelId": ch.ID, "model": "img-1"}})
+	taskCtx := withProviderAnalytics(context.Background(), svc, model.Task{ID: "t1", UserID: "u1", InputJSON: string(taskInput)})
+	meta, _ := taskCtx.Value(providerAnalyticsKey{}).(providerAnalyticsContext)
+	if meta.ProxyURL != proxyURL {
+		t.Fatalf("withProviderAnalytics ProxyURL = %q, want %q", meta.ProxyURL, proxyURL)
+	}
+	ecomCtx := svc.withEcommerceProviderAnalytics(context.Background(), "u1", "t2", "text", providerConfig{ChannelID: ch.ID, Model: "txt-1"})
+	ecomMeta, _ := ecomCtx.Value(providerAnalyticsKey{}).(providerAnalyticsContext)
+	if ecomMeta.ProxyURL != proxyURL {
+		t.Fatalf("withEcommerceProviderAnalytics ProxyURL = %q, want %q", ecomMeta.ProxyURL, proxyURL)
+	}
+}

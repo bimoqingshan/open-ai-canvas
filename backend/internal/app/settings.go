@@ -113,7 +113,7 @@ func (s *Service) UpdateOSSSetting(actor *model.User, req OSSSettingRequest) (*P
 	if err != nil {
 		return nil, err
 	}
-	next, err := ossSettingFromRequestWithScope("user", req, currentValue)
+	next, err := ossSettingFromRequestWithScope("platform", req, currentValue)
 	if err != nil {
 		return nil, err
 	}

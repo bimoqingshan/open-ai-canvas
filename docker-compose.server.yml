@@ -53,15 +53,17 @@ services:
     environment:
       CANVAS_REDIS_MAXMEMORY: ${CANVAS_REDIS_MAXMEMORY:-512mb}
       CANVAS_REDIS_MAXMEMORY_POLICY: ${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}
-      CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:?请配置 Redis 密码}
+      CANVAS_REDIS_PASSWORD: ${CANVAS_REDIS_PASSWORD:-}
     command:
       - sh
       - -c
       - |
         umask 077
         conf=/tmp/redis.conf
+        nl=$$(printf '\n_'); nl=$${nl%_}
+        cr=$$(printf '\r')
         case "$${CANVAS_REDIS_MAXMEMORY:-512mb}$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}$${CANVAS_REDIS_PASSWORD:-}" in
-          *$$'\n'*|*$$'\r'*) echo "invalid newline in redis configuration" >&2; exit 1 ;;
+          *"$$nl"*|*"$$cr"*) echo "invalid newline in redis configuration" >&2; exit 1 ;;
         esac
         {
           printf 'appendonly yes\nappendfsync everysec\nmaxmemory %s\nmaxmemory-policy %s\n' "$${CANVAS_REDIS_MAXMEMORY:-512mb}" "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"

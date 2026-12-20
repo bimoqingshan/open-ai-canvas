@@ -635,7 +635,7 @@ func TestResourceAccessBatchRejectsPrivateOriginForBrowserAccess(t *testing.T) {
 }
 
 func TestCurrentUserCDNSettingAppliesToHistoricalResourcesInSameStorage(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	svc := newResourceTestService(t)
@@ -674,7 +674,7 @@ func TestCurrentUserCDNSettingAppliesToHistoricalResourcesInSameStorage(t *testi
 }
 
 func TestBoundHistoricalUserResourceDoesNotFollowCurrentProviderCDN(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	newTestServer := func() *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	}
@@ -724,7 +724,7 @@ func TestBoundHistoricalUserResourceDoesNotFollowCurrentProviderCDN(t *testing.T
 }
 
 func TestHistoricalUserResourceWithoutStorageSettingIDKeepsItsProviderCDN(t *testing.T) {
-	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	newTestServer := func() *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	}
@@ -1190,7 +1190,7 @@ func TestPersistGeneratedMediaAppliesStoredFileQuota(t *testing.T) {
 		ID:     "existing",
 		UserID: "user-1",
 		Status: model.ResourceStatusReady,
-		Size:   gigabytes(defaultRuntimePolicy().Resource.StoredFileGB) - 1,
+		Size:   gigabytes(defaultRuntimePolicy().Resource.StoredFileGB),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1200,5 +1200,30 @@ func TestPersistGeneratedMediaAppliesStoredFileQuota(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "20GB 上限") {
 		t.Fatalf("persistGeneratedMediaResult() error = %v", err)
+	}
+}
+
+func TestAdminUpdateOSSSettingUsesPlatformScope(t *testing.T) {
+	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "")
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	svc := newResourceTestService(t)
+	admin := &model.User{ID: "admin-1", Role: model.UserRoleAdmin}
+	updated, err := svc.UpdateOSSSetting(admin, OSSSettingRequest{
+		Enabled:           true,
+		Provider:          aliyunOSSProvider,
+		Endpoint:          server.URL,
+		Bucket:            "platform-bucket",
+		AccessKeyID:       "ak-id",
+		AccessKeySecret:   "ak-secret",
+		AllowPrivateProxy: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateOSSSetting with platform scope failed: %v", err)
+	}
+	if !updated.AllowPrivateProxy {
+		t.Fatalf("expected AllowPrivateProxy=true for platform admin OSS setting, got false")
 	}
 }

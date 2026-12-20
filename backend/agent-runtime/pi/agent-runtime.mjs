@@ -398,6 +398,7 @@ async function run() {
   // 工具进入审批或 ask_user 等终结性工具请求停止时主动中止本轮；这是受控停止，不是失败。
   let pausedForApproval = false;
   let terminatedByTool = false;
+  let fatalToolError = null;
   const executedToolCalls = new Set();
   const platformToolNamePattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/;
   const seenToolNames = new Set();
@@ -417,7 +418,7 @@ async function run() {
       parameters: Type.Unsafe(tool.parameters ?? { type: "object", properties: {} }),
       executionMode: tool.executionMode || "sequential",
       async execute(toolCallId, params, signal) {
-      if (pausedForApproval || terminatedByTool) {
+      if (pausedForApproval || terminatedByTool || fatalToolError) {
         return {
           content: [{ type: "text", text: pausedForApproval ? "操作正在等待用户审批。" : "当前轮次已终止。" }],
           details: { skipped: true },
@@ -427,7 +428,7 @@ async function run() {
       }
       // SDK 在 execute 之前拒绝的调用也要先写回 Go 的调用游标。
       await eventChain.current;
-      if (pausedForApproval || terminatedByTool) {
+      if (pausedForApproval || terminatedByTool || fatalToolError) {
         return {
           content: [{ type: "text", text: pausedForApproval ? "操作正在等待用户审批。" : "当前轮次已终止。" }],
           details: { skipped: true },
@@ -436,11 +437,26 @@ async function run() {
         };
       }
       executedToolCalls.add(toolCallId);
-      const result = await bridge(request, "/tool", {
-        callId: toolCallId,
-        name: tool.name,
-        arguments: params,
-      }, combineAbortSignals(runAbortController.signal, signal));
+      let result;
+      try {
+        result = await bridge(request, "/tool", {
+          callId: toolCallId,
+          name: tool.name,
+          arguments: params,
+        }, combineAbortSignals(runAbortController.signal, signal));
+      } catch (error) {
+        const bridgeErr = error instanceof Error ? error : new Error(String(error));
+        if (!pausedForApproval && !terminatedByTool && !runAbortController.signal.aborted && !fatalToolError) {
+          fatalToolError = bridgeErr;
+        }
+        Promise.resolve(session.abort()).catch(() => {});
+        return {
+          content: [{ type: "text", text: bridgeErr.message }],
+          details: { bridgeError: true },
+          isError: true,
+          terminate: true,
+        };
+      }
       if (result.pause) {
         pausedForApproval = true;
         emit("approval_wait", { approvalId: result.approvalId, toolName: tool.name, callId: toolCallId });
@@ -884,8 +900,15 @@ async function run() {
           });
         }
       }
-      if (message?.role !== "assistant") return;
-      if (pausedForApproval || terminatedByTool || message.stopReason === "aborted") return;
+      if (message?.role !== "assistant") {
+        // pi-coding-agent writes user/toolResult entries synchronously right after emitting
+        // message_end without emitting entry_appended; schedule a snapshot in the eventChain microtask.
+        if (message?.role === "user" || message?.role === "toolResult") {
+          enqueueSessionSnapshot();
+        }
+        return;
+      }
+      if (pausedForApproval || terminatedByTool || fatalToolError || message.stopReason === "aborted") return;
       if (message.stopReason === "error" || message.errorMessage) {
         runtimeError = new Error(message.errorMessage || "Agent assistant message failed");
         return;
@@ -893,12 +916,18 @@ async function run() {
       // Pi may compact and retry a context-overflow error within this prompt.
       // A later successful response settles that recovered error.
       runtimeError = null;
+      // Persist the session snapshot (after Pi's synchronous appendMessage completes)
+      // strictly before forwarding message_end so recovery never sees incremented
+      // PiAssistantResponses without a matching session.jsonl checkpoint.
+      enqueueSessionSnapshot(true);
       enqueueEvent({
         type: "message_end",
         messageId: event.messageId || message.id || crypto.randomUUID(),
         message,
         contextUsage: session.getContextUsage(),
       });
+    } else if (event.type === "turn_end") {
+      enqueueSessionSnapshot(true);
     } else if (event.type === "entry_appended") {
       enqueueSessionSnapshot();
     } else if (event.type === "compaction_start" || event.type === "compaction_end") {
@@ -945,8 +974,10 @@ async function run() {
     try {
       await session.prompt(request.prompt);
     } catch (error) {
+      if (fatalToolError) throw fatalToolError;
       if (!pausedForApproval && !terminatedByTool) throw error;
     }
+    if (fatalToolError) throw fatalToolError;
     if (runAbortController.signal.aborted) {
       throw runAbortController.signal.reason || new Error("Agent runtime aborted");
     }
@@ -955,6 +986,7 @@ async function run() {
       snapshotTimer = null;
     }
     await eventChain.current;
+    if (fatalToolError) throw fatalToolError;
     if (eventChainError && !pausedForApproval && !terminatedByTool) throw eventChainError;
     if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();

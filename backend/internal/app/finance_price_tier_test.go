@@ -48,7 +48,12 @@ func TestImageSpecificationQuoteAgreesWithTaskBilling(t *testing.T) {
 		ProductSpec: spec, Defaults: map[string]any{"quality": "2k"},
 		Routes: []cachedLogicalRoute{{Route: model.LogicalModelRoute{ID: "image-route", Enabled: true, Weight: 1}, CapabilitySpec: spec, ChannelModel: channelModel}},
 	}
-	svc := &Service{repo: repository.New(db), routeCatalogTTL: time.Hour, routeCatalog: &routeCatalogSnapshot{LoadedAt: time.Now(), Models: map[string]cachedLogicalModel{"logical-image": cached}}}
+	svc := &Service{repo: repository.New(db), routeCatalogTTL: time.Hour}
+	userID := testGroupUserID(svc)
+	if _, err := svc.userGroupAccess(userID); err != nil {
+		t.Fatal(err)
+	}
+	svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(), Models: map[string]cachedLogicalModel{"logical-image": cached}}
 	for _, tier := range channelModel.PriceTiers {
 		selector := model.DecodeSKUSelector(tier.SelectorJSON)
 		imageCount := 0

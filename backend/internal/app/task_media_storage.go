@@ -644,7 +644,7 @@ func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, 
 		proxyURL = metadata.ProxyURL
 	}
 	if strings.TrimSpace(proxyURL) == "" && strings.TrimSpace(config.ChannelID) != "" {
-		if ch, err := s.repo.SystemChannel(config.ChannelID); err == nil {
+		if ch, err := s.SystemChannel(config.ChannelID); err == nil {
 			proxyURL = ch.ProxyURL
 		}
 	}

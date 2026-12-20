@@ -64,7 +64,18 @@ async function runRuntime(request, onModel) {
     const output = stdout.split("\n").filter(Boolean).map(JSON.parse);
     assert.ok(output.some((event) => event.event === "settled"), stdout);
     assert.ok(!output.some((event) => event.event === "runtime_error"), stdout);
-    const sessionJSONL = bridgeEvents.filter((event) => event.type === "session_snapshot").at(-1)?.sessionJSONL;
+    let sessionBuf = Buffer.alloc(0);
+    for (const event of bridgeEvents) {
+      if (event.type !== "session_snapshot") continue;
+      if (event.mode === "delta") {
+        if (event.baseOffset === sessionBuf.length && typeof event.sessionJSONLDelta === "string") {
+          sessionBuf = Buffer.concat([sessionBuf, Buffer.from(event.sessionJSONLDelta, "utf8")]);
+        }
+      } else if (typeof event.sessionJSONL === "string") {
+        sessionBuf = Buffer.from(event.sessionJSONL, "utf8");
+      }
+    }
+    const sessionJSONL = sessionBuf.toString("utf8");
     assert.ok(sessionJSONL, "session must be saved through the governed bridge");
     return { modelRequests, bridgeEvents, sessionJSONL, entries: sessionJSONL.split("\n").filter(Boolean).map(JSON.parse) };
   } finally {

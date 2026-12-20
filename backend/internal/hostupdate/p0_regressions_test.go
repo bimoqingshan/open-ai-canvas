@@ -69,3 +69,107 @@ func TestVerifyImagesWithChecksumsFailsClosedWhenDigestMissing(t *testing.T) {
 		t.Fatalf("expected missing digest error, got %v", err)
 	}
 }
+
+type envRecordingRunner struct {
+	args []string
+	env  []string
+}
+
+func (r *envRecordingRunner) Run(_ context.Context, _ string, args, env []string, _, _ io.Writer) error {
+	r.args = append([]string(nil), args...)
+	r.env = append([]string(nil), env...)
+	return nil
+}
+
+func TestFlushRedisStatePassesRedisCLIAuthIntoContainer(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("CANVAS_REDIS_PASSWORD=super-secret-pass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &envRecordingRunner{}
+	m := &Manager{
+		config: Config{InstallDir: dir, EnvFile: ".env", ComposeFile: "docker-compose.deploy.yml"},
+		runner: runner,
+	}
+	if err := m.flushRedisState("v1.2.3"); err != nil {
+		t.Fatalf("flushRedisState failed: %v", err)
+	}
+	joined := strings.Join(runner.args, " ")
+	if !strings.Contains(joined, "exec -T -e REDISCLI_AUTH redis redis-cli --no-auth-warning FLUSHDB") {
+		t.Fatalf("unexpected docker exec args: %q", joined)
+	}
+	if strings.Contains(joined, "super-secret-pass") {
+		t.Fatalf("redis password must not appear in argv: %q", joined)
+	}
+	foundEnv := false
+	for _, entry := range runner.env {
+		if entry == "REDISCLI_AUTH=super-secret-pass" {
+			foundEnv = true
+		}
+	}
+	if !foundEnv {
+		t.Fatalf("expected REDISCLI_AUTH in host env, got %#v", runner.env)
+	}
+}
+
+func TestEnsureRedisPasswordBackfillsBuiltInAndSkipsExternal(t *testing.T) {
+	dir := t.TempDir()
+
+	// Built-in unauthenticated Redis should be backfilled atomically with REDIS_URL.
+	builtinPath := filepath.Join(dir, "builtin.env")
+	if err := os.WriteFile(builtinPath, []byte("REDIS_URL=redis://redis:6379/2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureRedisPassword(builtinPath); err != nil {
+		t.Fatalf("ensureRedisPassword(builtin) failed: %v", err)
+	}
+	values, err := readEnvFile(builtinPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := values["CANVAS_REDIS_PASSWORD"]
+	if len(pass) != 48 {
+		t.Fatalf("expected 48-char hex password, got %q", pass)
+	}
+	if values["REDIS_URL"] != "redis://:"+pass+"@redis:6379/2" {
+		t.Fatalf("unexpected REDIS_URL: %q", values["REDIS_URL"])
+	}
+
+	// External Redis must remain untouched.
+	extPath := filepath.Join(dir, "external.env")
+	if err := os.WriteFile(extPath, []byte("REDIS_URL=redis://redis.internal:6379/0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureRedisPassword(extPath); err != nil {
+		t.Fatalf("ensureRedisPassword(external) failed: %v", err)
+	}
+	extValues, err := readEnvFile(extPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extValues["CANVAS_REDIS_PASSWORD"] != "" || extValues["REDIS_URL"] != "redis://redis.internal:6379/0" {
+		t.Fatalf("external redis config was modified: %#v", extValues)
+	}
+}
+
+func TestWriteComposeEnvOverrideBackfillsAgentTokenForPreflight(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("CANVAS_IMAGE_TAG=1.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{config: Config{InstallDir: dir, EnvFile: ".env", StateDir: stateDir}}
+	overridePath, err := m.writeComposeEnvOverride(deploymentImages{backend: "b", web: "w", agent: "a"})
+	if err != nil {
+		t.Fatalf("writeComposeEnvOverride failed: %v", err)
+	}
+	defer os.Remove(overridePath)
+	values, err := readEnvFile(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(values["YINGCE_AGENT_TOKEN"]) < 32 {
+		t.Fatalf("expected backfilled YINGCE_AGENT_TOKEN in override, got %q", values["YINGCE_AGENT_TOKEN"])
+	}
+}

@@ -75,6 +75,9 @@ func (s *Service) AdminSystemChannelPage(actor *model.User, query AdminListQuery
 	}
 	result := make([]PublicModelChannel, 0, len(channels))
 	for _, channel := range channels {
+		if err := s.decryptSystemChannelSecrets(&channel); err != nil {
+			return nil, err
+		}
 		result = append(result, publicChannel(channel, true, modelsByChannel[channel.ID]))
 	}
 	if err := s.decorateChannelsMediaTransport(result); err != nil {
@@ -223,7 +226,10 @@ func (s *Service) DuplicateSystemChannel(actor *model.User, id string) (*PublicM
 		return nil, err
 	}
 	if err := s.repo.Transaction(func(repo *repository.Repository) error {
-		if err := repo.CreateDuplicatedSystemChannel(&channel, channelModels, priceTiers); err != nil {
+		if err := s.ensureOrVerifyChannelWebsite(repo, &channel); err != nil {
+			return err
+		}
+		if err := repo.CreateSystemChannelBundle(&channel, channelModels, priceTiers); err != nil {
 			return err
 		}
 		return saveChannelMediaTransport(repo, channel.ID, actor.ID, transport)
@@ -235,6 +241,7 @@ func (s *Service) DuplicateSystemChannel(actor *model.User, id string) (*PublicM
 	if err != nil {
 		return nil, err
 	}
+	plain.WebsiteID = channel.WebsiteID
 	plain.CreatedAt = channel.CreatedAt
 	plain.UpdatedAt = channel.UpdatedAt
 	public := publicChannel(plain, true, items)

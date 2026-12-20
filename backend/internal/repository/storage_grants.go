@@ -21,18 +21,25 @@ func activeStorageGrants(db *gorm.DB, userID string, now time.Time) *gorm.DB {
 
 // UserStorageGrantSummary 返回当前生效的扩容总量和最近一条到期时间。
 func (r *Repository) UserStorageGrantSummary(userID string, now time.Time) (int64, *time.Time, error) {
-	var row struct {
-		Total      int64
-		NextExpiry any
-	}
-	if err := activeStorageGrants(r.db, userID, now).Select("COALESCE(SUM(bytes), 0) AS total, MIN(expires_at) AS next_expiry").Scan(&row).Error; err != nil {
+	var total int64
+	var rawExpiry any
+	row := activeStorageGrants(r.db, userID, now).Select("COALESCE(SUM(bytes), 0) AS total, MIN(expires_at) AS next_expiry").Row()
+	if err := row.Scan(&total, &rawExpiry); err != nil {
 		return 0, nil, err
 	}
 	var nextExpiry *time.Time
-	switch value := row.NextExpiry.(type) {
+	switch value := rawExpiry.(type) {
 	case time.Time:
 		parsed := value
 		nextExpiry = &parsed
+	case []byte:
+		raw := strings.TrimSpace(string(value))
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05-07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
+			if parsed, err := time.Parse(layout, raw); err == nil {
+				nextExpiry = &parsed
+				break
+			}
+		}
 	case string:
 		raw := strings.TrimSpace(value)
 		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05-07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
@@ -42,7 +49,7 @@ func (r *Repository) UserStorageGrantSummary(userID string, now time.Time) (int6
 			}
 		}
 	}
-	return row.Total, nextExpiry, nil
+	return total, nextExpiry, nil
 }
 
 func (r *Repository) UserStorageGrants(userID string, limit int) ([]model.UserStorageGrant, error) {

@@ -203,7 +203,16 @@ jobs:
           VERSION_TAG: ${{ needs.prepare.outputs.image_tag }}
           DIGEST_DIR: ${{ runner.temp }}/digests
           EXPECTED_DIGESTS: ${{ matrix.image == 'open-ai-canvas-backend' && '2' || '1' }}
+          PROMOTED_DIGEST_OUT: ${{ runner.temp }}/promoted/${{ matrix.image == 'open-ai-canvas-backend' && 'backend' || (matrix.image == 'open-ai-canvas-web' && 'web' || 'yingce-agent') }}.image.digest
         run: bash .github/scripts/promote-image.sh
+      - name: Upload promoted manifest digest
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: promoted-digest-${{ matrix.image }}
+          path: ${{ runner.temp }}/promoted/*.image.digest
+          if-no-files-found: error
+          retention-days: 1
 
   release:
     name: Publish release assets
@@ -221,8 +230,17 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      - name: Download promoted image digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: promoted-digest-*
+          path: ${{ runner.temp }}/promoted-digests
+          merge-multiple: true
       - name: Build Host Updater
         working-directory: backend
+        env:
+          PROMOTED_DIGEST_DIR: ${{ runner.temp }}/promoted-digests
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
         shell: bash
         run: |
           mkdir -p ../dist
@@ -233,6 +251,57 @@ jobs:
           cp ../scripts/install-host-updater.sh ../dist/install-host-updater.sh
           cd ../dist
           sha256sum open-ai-canvas-host-updater-linux-* docker-compose.deploy.yml install-host-updater.sh > SHA256SUMS
+          for name in backend web yingce-agent; do
+            digest_file="$PROMOTED_DIGEST_DIR/$name.image.digest"
+            [[ -s "$digest_file" ]] || { echo "Missing promoted digest file: $digest_file" >&2; exit 1; }
+            digest_hex=$(tr -d '[:space:]' < "$digest_file")
+            [[ "$digest_hex" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid promoted digest for $name: $digest_hex" >&2; exit 1; }
+            printf '%s  %s.image.digest\n' "$digest_hex" "$name" >> SHA256SUMS
+          done
+          if [[ -n "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]]; then
+            signer_src="$(mktemp "${TMPDIR:-/tmp}/sign-checksums-XXXXXX.go")"
+            cat > "$signer_src" <<'GOEOF'
+          package main
+
+          import (
+          	"crypto/ed25519"
+          	"encoding/base64"
+          	"fmt"
+          	"os"
+          	"strings"
+          )
+
+          func main() {
+          	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("RELEASE_SIGNING_PRIVATE_KEY")))
+          	if err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          	var key ed25519.PrivateKey
+          	switch len(raw) {
+          	case ed25519.SeedSize:
+          		key = ed25519.NewKeyFromSeed(raw)
+          	case ed25519.PrivateKeySize:
+          		key = ed25519.PrivateKey(raw)
+          	default:
+          		fmt.Fprintf(os.Stderr, "invalid ed25519 private key length: %d\n", len(raw))
+          		os.Exit(1)
+          	}
+          	data, err := os.ReadFile("SHA256SUMS")
+          	if err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          	sig := ed25519.Sign(key, data)
+          	if err := os.WriteFile("SHA256SUMS.sig", []byte(base64.StdEncoding.EncodeToString(sig)+"\n"), 0o644); err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          }
+          GOEOF
+            go run "$signer_src"
+            rm -f "$signer_src"
+          fi
       - name: Prepare release notes
         shell: bash
         run: |
@@ -263,6 +332,9 @@ jobs:
             dist/SHA256SUMS
             docker-compose.deploy.yml
           )
+          if [[ -f dist/SHA256SUMS.sig ]]; then
+            assets+=(dist/SHA256SUMS.sig)
+          fi
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else

@@ -69,7 +69,10 @@ func MaxAgentRunDuration() time.Duration {
 }
 
 func maxAgentRunDuration() time.Duration {
-	const defaultSeconds = 4200
+	const (
+		defaultSeconds = 4200
+		maxSeconds     = 7200
+	)
 	raw := strings.TrimSpace(os.Getenv("YINGCE_AGENT_MAX_RUN_SECONDS"))
 	if raw == "" {
 		return defaultSeconds * time.Second
@@ -77,6 +80,9 @@ func maxAgentRunDuration() time.Duration {
 	seconds, err := strconv.Atoi(raw)
 	if err != nil || seconds < 60 {
 		return defaultSeconds * time.Second
+	}
+	if seconds > maxSeconds {
+		seconds = maxSeconds
 	}
 	return time.Duration(seconds) * time.Second
 }

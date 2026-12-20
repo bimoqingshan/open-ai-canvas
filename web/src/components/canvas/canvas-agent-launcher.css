@@ -112,7 +112,7 @@
 }
 
 .canvas-agent-launcher-media.is-loading > .canvas-agent-keyed-video,
-.canvas-agent-launcher-media:not(.is-loading) > .canvas-agent-launcher-poster {
+.canvas-agent-launcher-media:not(.is-loading):not(.is-poster-only) > .canvas-agent-launcher-poster {
     opacity: 0;
 }
 

@@ -90,37 +90,44 @@ func saveChannelMediaTransport(repo *repository.Repository, id, actor string, va
 	return repo.SaveSystemSetting(&model.SystemSetting{Key: "channel_media_transport:" + id, ValueJSON: string(data), UpdatedBy: actor})
 }
 
+func (s *Service) ensureOrVerifyChannelWebsite(repo *repository.Repository, channel *model.ModelChannel) error {
+	if channel.WebsiteID != "" {
+		website, lockErr := repo.LockChannelWebsite(channel.WebsiteID)
+		if lockErr != nil {
+			return lockErr
+		}
+		plainChannel := *channel
+		if decErr := s.decryptSystemChannelSecrets(&plainChannel); decErr != nil {
+			return decErr
+		}
+		plainWebsite := *website
+		if decErr := s.decryptChannelWebsiteSecrets(&plainWebsite); decErr != nil {
+			return decErr
+		}
+		if !channelMatchesWebsite(plainChannel, plainWebsite) {
+			return BadAuthRequest("网站连接已更新，请刷新后重试")
+		}
+		return nil
+	}
+	websiteSeed := *channel
+	plainHeaders, decErr := s.decryptSettingSecret(websiteSeed.HeadersJSON)
+	if decErr != nil {
+		return decErr
+	}
+	websiteSeed.HeadersJSON = plainHeaders
+	if err := repo.EnsureChannelWebsite(&websiteSeed); err != nil {
+		return err
+	}
+	channel.WebsiteID = websiteSeed.WebsiteID
+	return nil
+}
+
 // The channel and its transport policy commit together; omitted policy preserves the old value.
 func (s *Service) saveChannelWithMediaTransport(channel *model.ModelChannel, actor string, value *ReferenceMediaTransport, create bool, expectedVersion ...time.Time) error {
 	return s.repo.Transaction(func(repo *repository.Repository) error {
 		var err error
-		if channel.WebsiteID != "" {
-			website, lockErr := repo.LockChannelWebsite(channel.WebsiteID)
-			if lockErr != nil {
-				return lockErr
-			}
-			plainChannel := *channel
-			if decErr := s.decryptSystemChannelSecrets(&plainChannel); decErr != nil {
-				return decErr
-			}
-			plainWebsite := *website
-			if decErr := s.decryptChannelWebsiteSecrets(&plainWebsite); decErr != nil {
-				return decErr
-			}
-			if !channelMatchesWebsite(plainChannel, plainWebsite) {
-				return BadAuthRequest("网站连接已更新，请刷新后重试")
-			}
-		} else {
-			websiteSeed := *channel
-			if plainHeaders, decErr := s.decryptSettingSecret(websiteSeed.HeadersJSON); decErr != nil {
-				return decErr
-			} else {
-				websiteSeed.HeadersJSON = plainHeaders
-			}
-			if err = repo.EnsureChannelWebsite(&websiteSeed); err != nil {
-				return err
-			}
-			channel.WebsiteID = websiteSeed.WebsiteID
+		if err = s.ensureOrVerifyChannelWebsite(repo, channel); err != nil {
+			return err
 		}
 		if create {
 			err = repo.Create(channel)

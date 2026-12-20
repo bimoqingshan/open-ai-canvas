@@ -28,3 +28,11 @@ elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
 fi
 
 docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+
+if [[ -n "${PROMOTED_DIGEST_OUT:-}" && "$GITHUB_REF" == refs/tags/v* ]]; then
+  manifest_digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION_TAG" --format '{{json .Manifest.Digest}}' | tr -d '"[:space:]')
+  digest_hex=${manifest_digest#sha256:}
+  [[ "$digest_hex" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid promoted manifest digest: $manifest_digest" >&2; exit 1; }
+  mkdir -p "$(dirname "$PROMOTED_DIGEST_OUT")"
+  printf '%s\n' "$digest_hex" > "$PROMOTED_DIGEST_OUT"
+fi

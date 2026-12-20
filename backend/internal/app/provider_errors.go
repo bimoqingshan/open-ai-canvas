@@ -132,7 +132,7 @@ func withProviderAnalytics(ctx context.Context, service *Service, task model.Tas
 			metadata.Capability = normalized
 		}
 		if metadata.ChannelID != "" && service != nil {
-			if ch, err := service.repo.SystemChannel(metadata.ChannelID); err == nil {
+			if ch, err := service.SystemChannel(metadata.ChannelID); err == nil {
 				metadata.ProxyURL = ch.ProxyURL
 			}
 		}

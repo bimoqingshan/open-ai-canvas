@@ -259,6 +259,9 @@ func selfUseRuntimePolicy() RuntimePolicySetting {
 func SelfUseRuntimePolicy() RuntimePolicySetting { return selfUseRuntimePolicy() }
 
 func (s *Service) RuntimePolicy() (RuntimePolicySetting, error) {
+	if s == nil || s.repo == nil {
+		return DefaultRuntimePolicy(), nil
+	}
 	if s.runtimePolicyCache == nil {
 		_, value, err := s.readRuntimePolicy()
 		return value, err

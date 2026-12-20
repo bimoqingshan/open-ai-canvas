@@ -215,8 +215,12 @@ func TestImageParametersLegacyChannelUsesLiveContractForRouteAndBilling(t *testi
 	if imagePriceParametersForChannel(*stored) != nil {
 		t.Fatal("fixture must retain legacy persisted config")
 	}
+	quoteUserID := testGroupUserID(svc)
+	if _, err := svc.userGroupAccess(quoteUserID); err != nil {
+		t.Fatal(err)
+	}
 	svc.routeCatalogTTL = time.Hour
-	svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), Models: map[string]cachedLogicalModel{
+	svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(), Models: map[string]cachedLogicalModel{
 		"logical": {Model: model.LogicalModel{ID: "logical", Capability: "image", PricePolicy: "channel"}, ProductSpec: spec, Defaults: imageParameterDefaults(spec.ImageParameters), Routes: []cachedLogicalRoute{
 			{Route: model.LogicalModelRoute{ID: "route", Enabled: true, Weight: 1}, CapabilitySpec: spec, ChannelModel: *stored},
 		}},

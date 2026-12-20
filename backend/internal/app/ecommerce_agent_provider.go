@@ -264,7 +264,7 @@ func (s *Service) withEcommerceProviderAnalytics(ctx context.Context, userID, ta
 	channelID := firstNonEmpty(provider.ChannelID, systemChannelIDFromBaseURL(provider.BaseURL))
 	proxyURL := ""
 	if channelID != "" && s.repo != nil {
-		if ch, err := s.repo.SystemChannel(channelID); err == nil {
+		if ch, err := s.SystemChannel(channelID); err == nil {
 			proxyURL = ch.ProxyURL
 		}
 	}

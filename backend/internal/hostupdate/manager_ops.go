@@ -439,6 +439,13 @@ func (m *Manager) writeComposeEnvOverride(images deploymentImages) (string, erro
 		cleanup()
 		return "", err
 	}
+	// Backfill required secrets in the temporary override file so preflight/pull/migrate
+	// can validate and run the target Compose file on legacy .env installations before
+	// setDeploymentImages persists the final values.
+	if err := ensureAgentToken(path); err != nil {
+		cleanup()
+		return "", err
+	}
 	return path, nil
 }
 
@@ -520,7 +527,46 @@ func setDeploymentImages(path, version string, images deploymentImages) error {
 	if err := setEnvValue(path, "CANVAS_YINGCE_AGENT_IMAGE", images.agent); err != nil {
 		return err
 	}
-	return ensureAgentToken(path)
+	if err := ensureAgentToken(path); err != nil {
+		return err
+	}
+	return ensureRedisPassword(path)
+}
+
+func ensureRedisPassword(path string) error {
+	values, err := readEnvFile(path)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(values["CANVAS_REDIS_PASSWORD"]) != "" {
+		return nil
+	}
+	redisURL := strings.TrimSpace(values["REDIS_URL"])
+	// Only backfill password for deployments using the built-in unauthenticated redis service.
+	// External Redis instances (or URLs already carrying credentials) must be left untouched.
+	var dbSuffix string
+	switch {
+	case redisURL == "":
+		dbSuffix = "/0"
+	case strings.HasPrefix(redisURL, "redis://redis:6379"):
+		dbSuffix = strings.TrimPrefix(redisURL, "redis://redis:6379")
+		if dbSuffix == "" {
+			dbSuffix = "/0"
+		}
+	case strings.HasPrefix(redisURL, "redis://redis/"):
+		dbSuffix = strings.TrimPrefix(redisURL, "redis://redis")
+	default:
+		return nil
+	}
+	secret := make([]byte, 24)
+	if _, err := rand.Read(secret); err != nil {
+		return fmt.Errorf("生成 Redis 密码：%w", err)
+	}
+	password := hex.EncodeToString(secret)
+	if err := setEnvValue(path, "CANVAS_REDIS_PASSWORD", password); err != nil {
+		return err
+	}
+	return setEnvValue(path, "REDIS_URL", "redis://:"+password+"@redis:6379"+dbSuffix)
 }
 
 func ensureAgentToken(path string) error {

@@ -28,15 +28,16 @@ import (
 // 避免大文件经服务端二次跨洋中转；不支持或降级时回落到服务端分片落盘（server-chunks）。
 // 收片前在数据库预留日额度和存储容量，社区作品视频另有独立单文件、日次数和日总量防刷限制。
 const (
-	chunkUploadChunkSize           = 8 << 20
-	chunkUploadSlackBytes          = 64 << 10 // MaxBytesReader 允许的超片余量
-	chunkUploadTTL                 = 90 * time.Minute
-	chunkUploadMaxPerUser          = 32
-	chunkUploadBodyCapJSON         = 16 << 10
-	chunkUploadCompleteBodyCapJSON = 1 << 20
-	chunkUploadModeServerChunks    = "server-chunks"
-	chunkUploadModeDirectS3        = "direct-s3"
-	communityWorkUploadBurstPerMin = 3
+	chunkUploadChunkSize                = 8 << 20
+	chunkUploadSlackBytes               = 64 << 10 // MaxBytesReader 允许的超片余量
+	chunkUploadTTL                      = 90 * time.Minute
+	chunkUploadMaxPerUser               = 32
+	chunkUploadMaxConcurrentPutsPerUser = 8
+	chunkUploadBodyCapJSON              = 16 << 10
+	chunkUploadCompleteBodyCapJSON      = 1 << 20
+	chunkUploadModeServerChunks         = "server-chunks"
+	chunkUploadModeDirectS3             = "direct-s3"
+	communityWorkUploadBurstPerMin      = 3
 )
 
 type chunkedUploadSession struct {
@@ -91,6 +92,33 @@ type persistedChunkUploadSession struct {
 	IdempotencyKey  string    `json:"idempotencyKey,omitempty"`
 	ChunkCount      int       `json:"chunkCount"`
 	CreatedAt       time.Time `json:"createdAt"`
+}
+
+var chunkUploadPutInFlight = struct {
+	sync.Mutex
+	m map[string]int
+}{m: map[string]int{}}
+
+func acquireChunkPutSlot(ownerKey string) (func(), bool) {
+	chunkUploadPutInFlight.Lock()
+	if chunkUploadPutInFlight.m[ownerKey] >= chunkUploadMaxConcurrentPutsPerUser {
+		chunkUploadPutInFlight.Unlock()
+		return nil, false
+	}
+	chunkUploadPutInFlight.m[ownerKey]++
+	chunkUploadPutInFlight.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			chunkUploadPutInFlight.Lock()
+			if next := chunkUploadPutInFlight.m[ownerKey] - 1; next <= 0 {
+				delete(chunkUploadPutInFlight.m, ownerKey)
+			} else {
+				chunkUploadPutInFlight.m[ownerKey] = next
+			}
+			chunkUploadPutInFlight.Unlock()
+		})
+	}, true
 }
 
 func isValidChunkUploadSessionID(id string) bool {
@@ -1063,6 +1091,17 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fail(c, http.StatusBadRequest, fmt.Errorf("非法的分片序号"))
 			return
 		}
+		// 分片一旦原子落盘即不可变，重传直接短路，避免重复分配临时文件占用磁盘。
+		if _, statErr := os.Stat(targetPath); statErr == nil {
+			ok(c, gin.H{"index": index})
+			return
+		}
+		releasePutSlot, acquired := acquireChunkPutSlot(ownerKey)
+		if !acquired {
+			fail(c, http.StatusTooManyRequests, fmt.Errorf("分片并发上传过多，请稍后重试"))
+			return
+		}
+		defer releasePutSlot()
 		// 在无锁状态下将分片流式写入独立临时文件，允许多片并发上传；写完后短锁校验会话状态再原子落盘。
 		body := http.MaxBytesReader(c.Writer, c.Request.Body, expected+chunkUploadSlackBytes)
 		tmpFile, err := os.CreateTemp(sessionDir, fmt.Sprintf("chunk-%d-*.tmp", index))

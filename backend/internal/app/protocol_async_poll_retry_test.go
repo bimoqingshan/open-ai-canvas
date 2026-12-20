@@ -72,12 +72,12 @@ func runAsyncImageRetryTask(t *testing.T, server *httptest.Server) (map[string]i
 	return runProtocolAdapterTaskWithPolicy(context.Background(), canvasGenerationInput{Mode: "image", Prompt: "a picture", Config: config}, adapter, policy)
 }
 
-func TestAsyncImagePollStaysFailFastByDefault(t *testing.T) {
+func TestAsyncImagePollFailFastWhenRetriesDisabled(t *testing.T) {
 	allowLoopbackProviderTest(t)
-	t.Setenv(asyncPollTransientRetriesEnv, "")
+	t.Setenv(asyncPollTransientRetriesEnv, "0")
 	server, createCalls, pollCalls := asyncImageRetryServer(t, []string{"reset"})
 	if _, err := runAsyncImageRetryTask(t, server); err == nil {
-		t.Fatal("默认设置下图片轮询遇到连接重置应立即失败（保持现有 fail-fast）")
+		t.Fatal("显式关闭重试（0）时图片轮询遇到连接重置应立即失败")
 	}
 	if *createCalls != 1 || *pollCalls != 1 {
 		t.Fatalf("create = %d, poll = %d, want 1/1", *createCalls, *pollCalls)
@@ -113,7 +113,7 @@ func TestAsyncImagePollRetryLimitAndNotFoundStillFailFast(t *testing.T) {
 }
 
 func TestAsyncPollTransientRetriesSetting(t *testing.T) {
-	for value, want := range map[string]int{"": 0, "0": 0, "-2": 0, "abc": 0, "2": 2, " 4 ": 4, "99": 10} {
+	for value, want := range map[string]int{"": 3, "0": 0, "-2": 3, "abc": 3, "2": 2, " 4 ": 4, "99": 10} {
 		t.Setenv(asyncPollTransientRetriesEnv, value)
 		if got := declarativeProtocolPollPolicy("image", 0).TransientRetryLimit; got != want {
 			t.Errorf("%q => %d, want %d", value, got, want)

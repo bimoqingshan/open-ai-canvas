@@ -69,7 +69,16 @@ async function runScenario(scenario) {
         res.end(JSON.stringify({ error: "telemetry conflict" }));
         return;
       }
-      if (payload.type === "session_snapshot") sessionJSONL = payload.sessionJSONL;
+      if (payload.type === "session_snapshot") {
+        if (payload.mode === "delta") {
+          const prev = Buffer.from(sessionJSONL || "", "utf8");
+          if (payload.baseOffset === prev.length && typeof payload.sessionJSONLDelta === "string") {
+            sessionJSONL = Buffer.concat([prev, Buffer.from(payload.sessionJSONLDelta, "utf8")]).toString("utf8");
+          }
+        } else if (typeof payload.sessionJSONL === "string") {
+          sessionJSONL = payload.sessionJSONL;
+        }
+      }
       res.end(JSON.stringify({ ok: true }));
     } else {
       res.statusCode = 404;

@@ -3,11 +3,15 @@ FROM ${GO_IMAGE}
 
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG ALPINE_MIRROR
+ARG LOCAL_UID=1000
+ARG LOCAL_GID=1000
 ENV GOPROXY=$GOPROXY
 
 RUN if [ -n "$ALPINE_MIRROR" ]; then sed -i "s#https://dl-cdn.alpinelinux.org#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi \
     && apk add --no-cache build-base git ca-certificates tzdata ffmpeg nodejs npm postgresql17-client \
-    && go install github.com/air-verse/air@v1.63.0
+    && go install github.com/air-verse/air@v1.63.0 \
+    && mkdir -p /tmp/go-build /tmp/go-mod \
+    && chown -R "${LOCAL_UID}:${LOCAL_GID}" /tmp/go-build /tmp/go-mod
 
 WORKDIR /workspace/backend
 

@@ -16,6 +16,7 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/providercatalog"
+	"yingce/backend/internal/repository"
 )
 
 type ProviderCatalogView struct {
@@ -300,11 +301,17 @@ func (s *Service) InstallProviderCatalog(ctx context.Context, actor *model.User,
 	}
 	modelsJSON, _ := json.Marshal(modelKeys)
 	channel.ModelsJSON = string(modelsJSON)
+	plain := channel
 	if err := s.encryptSystemChannelSecrets(&channel); err != nil {
 		return nil, err
 	}
 	// 渠道、模型、规格档同一事务写入，避免“渠道建好但模型缺一半”。
-	if err := s.repo.CreateDuplicatedSystemChannel(&channel, channelModels, priceTiers); err != nil {
+	if err := s.repo.Transaction(func(repo *repository.Repository) error {
+		if err := s.ensureOrVerifyChannelWebsite(repo, &channel); err != nil {
+			return err
+		}
+		return repo.CreateSystemChannelBundle(&channel, channelModels, priceTiers)
+	}); err != nil {
 		return nil, err
 	}
 	s.invalidateRouteCatalog()
@@ -312,7 +319,10 @@ func (s *Service) InstallProviderCatalog(ctx context.Context, actor *model.User,
 	if err != nil {
 		return nil, err
 	}
-	public := publicChannel(channel, true, items)
+	plain.WebsiteID = channel.WebsiteID
+	plain.CreatedAt = channel.CreatedAt
+	plain.UpdatedAt = channel.UpdatedAt
+	public := publicChannel(plain, true, items)
 	return &public, nil
 }
 

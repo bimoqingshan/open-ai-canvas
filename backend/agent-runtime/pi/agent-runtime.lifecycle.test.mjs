@@ -582,3 +582,104 @@ test("agent-runtime dial-time IP validation rejects IMDS and link-local IPs whil
   assert.equal(await exited, 1);
   assert.match(output, /bridge IP is not allowed/i);
 });
+
+test("mid-run session_snapshot persists before assistant message_end and fatal /tool bridge errors abort without re-calling /model", async t => {
+  // 1. Verify session_snapshot is sent strictly before assistant message_end on normal turns.
+  const events1 = [];
+  let modelCalls1 = 0;
+  const server1 = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const payload = JSON.parse(raw);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/model") {
+      modelCalls1 += 1;
+      res.end(JSON.stringify({ text: "Final answer." }));
+      return;
+    }
+    events1.push(payload);
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise(resolve => server1.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { server1.closeAllConnections(); await new Promise(resolve => server1.close(resolve)); });
+
+  const runDir1 = await mkdtemp(join(tmpdir(), "agent-snap-order-"));
+  t.after(() => rm(runDir1, { recursive: true, force: true }));
+  const child1 = spawn(process.execPath, [runtime], {
+    env: { PATH: process.env.PATH, NODE_ENV: "production", PI_OFFLINE: "1", YINGCE_AGENT_RUN_DIR: runDir1, HOME: runDir1, TMPDIR: runDir1 },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out1 = "";
+  let err1 = "";
+  child1.stdout.on("data", chunk => { out1 += chunk; });
+  child1.stderr.on("data", chunk => { err1 += chunk; });
+  const exit1 = new Promise(resolve => child1.once("close", resolve));
+  child1.stdin.end(JSON.stringify({
+    bridgeURL: `http://127.0.0.1:${server1.address().port}`,
+    bridgeToken: "test",
+    prompt: "Say hello",
+    systemPrompt: "Test",
+    model: { id: "test-model", contextWindow: 8192, maxTokens: 1024 },
+    tools: [],
+  }));
+  assert.equal(await exit1, 0, err1 || out1);
+  assert.equal(modelCalls1, 1);
+  const msgEndIdx = events1.findIndex(e => e.type === "message_end");
+  assert.ok(msgEndIdx > 0, `expected message_end after session_snapshot, got events: ${events1.map(e => e.type).join(",")}`);
+  const snapshotsBeforeEnd = events1.slice(0, msgEndIdx).filter(e => e.type === "session_snapshot");
+  assert.ok(snapshotsBeforeEnd.length >= 1, "session_snapshot must be persisted before assistant message_end");
+  const combinedBeforeEnd = snapshotsBeforeEnd.map(e => e.sessionJSONL || e.sessionJSONLDelta || "").join("");
+  assert.match(combinedBeforeEnd, /Final answer\./, "snapshot before message_end must already contain the assistant reply");
+
+  // 2. Verify a fatal non-2xx /tool bridge error aborts the run without invoking /model again.
+  let modelCalls2 = 0;
+  let toolCalls2 = 0;
+  const server2 = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/model") {
+      modelCalls2 += 1;
+      res.end(JSON.stringify({
+        toolCalls: [
+          { id: "call-1", name: "read_feedback", arguments: {} },
+          { id: "call-2", name: "read_feedback", arguments: {} },
+        ],
+      }));
+      return;
+    }
+    if (req.url === "/tool") {
+      toolCalls2 += 1;
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: "database connection lost" }));
+      return;
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise(resolve => server2.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { server2.closeAllConnections(); await new Promise(resolve => server2.close(resolve)); });
+
+  const runDir2 = await mkdtemp(join(tmpdir(), "agent-tool-fatal-"));
+  t.after(() => rm(runDir2, { recursive: true, force: true }));
+  const child2 = spawn(process.execPath, [runtime], {
+    env: { PATH: process.env.PATH, NODE_ENV: "production", PI_OFFLINE: "1", YINGCE_AGENT_RUN_DIR: runDir2, HOME: runDir2, TMPDIR: runDir2 },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out2 = "";
+  child2.stdout.on("data", chunk => { out2 += chunk; });
+  child2.stderr.resume();
+  const exit2 = new Promise(resolve => child2.once("close", resolve));
+  child2.stdin.end(JSON.stringify({
+    bridgeURL: `http://127.0.0.1:${server2.address().port}`,
+    bridgeToken: "test",
+    prompt: "Run tools",
+    systemPrompt: "Test",
+    model: { id: "test-model", contextWindow: 8192, maxTokens: 1024 },
+    tools: [{ name: "read_feedback", executionMode: "sequential", description: "Read feedback", parameters: { type: "object", properties: {} } }],
+  }));
+  assert.equal(await exit2, 1, `expected non-zero exit on fatal /tool bridge error, stdout=${out2}`);
+  assert.equal(modelCalls2, 1, "runtime must NOT bill a second /model call after fatal /tool bridge error");
+  assert.equal(toolCalls2, 1, "runtime must NOT dispatch subsequent tool calls in batch after fatal /tool bridge error");
+  assert.match(out2, /"event":"runtime_error"/);
+  assert.match(out2, /database connection lost/);
+});

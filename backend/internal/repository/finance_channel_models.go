@@ -79,20 +79,8 @@ func (r *Repository) ChannelModelReferences(channelIDs []string) ([]model.Channe
 	return items, nil
 }
 
-func (r *Repository) CreateDuplicatedSystemChannel(channel *model.ModelChannel, channelModels []model.ChannelModel, priceTiers []model.ChannelModelPriceTier) error {
+func (r *Repository) CreateSystemChannelBundle(channel *model.ModelChannel, channelModels []model.ChannelModel, priceTiers []model.ChannelModelPriceTier) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if channel.WebsiteID != "" {
-			website, err := New(tx).LockChannelWebsite(channel.WebsiteID)
-			if err != nil {
-				return err
-			}
-			public, _ := model.WebsitePublicHeadersJSON(channel.HeadersJSON)
-			if model.CanonicalWebsiteURL(channel.BaseURL) != model.CanonicalWebsiteURL(website.BaseURL) || channel.APIFormat != website.APIFormat || channel.ProxyURL != website.ProxyURL || public != website.HeadersJSON {
-				return ErrTaskStateConflict
-			}
-		} else if err := New(tx).EnsureChannelWebsite(channel); err != nil {
-			return err
-		}
 		if err := tx.Create(channel).Error; err != nil {
 			return err
 		}
@@ -107,6 +95,24 @@ func (r *Repository) CreateDuplicatedSystemChannel(channel *model.ModelChannel, 
 			}
 		}
 		return nil
+	})
+}
+
+func (r *Repository) CreateDuplicatedSystemChannel(channel *model.ModelChannel, channelModels []model.ChannelModel, priceTiers []model.ChannelModelPriceTier) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if channel.WebsiteID != "" {
+			website, err := New(tx).LockChannelWebsite(channel.WebsiteID)
+			if err != nil {
+				return err
+			}
+			public, _ := model.WebsitePublicHeadersJSON(channel.HeadersJSON)
+			if model.CanonicalWebsiteURL(channel.BaseURL) != model.CanonicalWebsiteURL(website.BaseURL) || channel.APIFormat != website.APIFormat || channel.ProxyURL != website.ProxyURL || public != website.HeadersJSON {
+				return ErrTaskStateConflict
+			}
+		} else if err := New(tx).EnsureChannelWebsite(channel); err != nil {
+			return err
+		}
+		return New(tx).CreateSystemChannelBundle(channel, channelModels, priceTiers)
 	})
 }
 

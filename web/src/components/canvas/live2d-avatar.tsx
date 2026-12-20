@@ -6,6 +6,7 @@ import { installLive2DLoader } from "@/services/live2d-loader";
 import { adaptLive2DRenderOrders } from "@/lib/canvas/live2d-core-adapter";
 
 let corePromise: Promise<void> | undefined;
+let pixiUnsafeEvalInstalled = false;
 
 function loadCore() {
     if ("Live2DCubismCore" in window) return Promise.resolve();
@@ -129,15 +130,23 @@ export function Live2DAvatar({
         if (suspended || !ownsSlot.current) return;
         let disposed = false;
         let cleanup: (() => void) | undefined;
-        let timer=0;
+        let timer = 0;
         let deadline: ReturnType<typeof setTimeout> | undefined;
         let cancelLoading: (() => void) | undefined;
         setFailed(false);
         setReady(false);
         const init = async () => {
             await loadCore();
-            const [PIXI, { Live2DModel, Live2DFactory, Live2DLoader, MotionPreloadStrategy, Cubism4InternalModel }] = await Promise.all([import("pixi.js"), import("pixi-live2d-display/cubism4")]);
+            const [PIXI, { install: installPixiUnsafeEval }, { Live2DModel, Live2DFactory, Live2DLoader, MotionPreloadStrategy, Cubism4InternalModel }] = await Promise.all([
+                import("pixi.js"),
+                import("@pixi/unsafe-eval"),
+                import("pixi-live2d-display/cubism4"),
+            ]);
             if (disposed) return;
+            if (!pixiUnsafeEvalInstalled) {
+                installPixiUnsafeEval(PIXI);
+                pixiUnsafeEvalInstalled = true;
+            }
             installLive2DLoader(Live2DLoader);
             const initialSize = sizeRef.current;
             const app = new PIXI.Application({ width: initialSize.width, height: initialSize.height, backgroundAlpha: 0, resolution: Math.min(window.devicePixelRatio || 1, 1.5), autoDensity: true, autoStart: false, antialias: true });
@@ -174,10 +183,12 @@ export function Live2DAvatar({
                 cancelAnimationFrame(timer);
                 if (!document.hidden && visible && !lost && !reducedMotion && model) {
                     elapsed = performance.now();
-                    const frame=(now:number)=>{if(disposed||lost||document.hidden||!visible)return;
- if(now-elapsed>=1000/30-1)draw();
- timer=requestAnimationFrame(frame);};
- timer=requestAnimationFrame(frame);
+                    const frame = (now: number) => {
+                        if (disposed || lost || document.hidden || !visible) return;
+                        if (now - elapsed >= 1000 / 30 - 1) draw();
+                        timer = requestAnimationFrame(frame);
+                    };
+                    timer = requestAnimationFrame(frame);
                 }
             };
             const observer = new IntersectionObserver(([entry]) => {

@@ -539,17 +539,24 @@ func (m *Manager) flushRedisState(targetVersion string) error {
 	if err != nil {
 		return nil
 	}
+	password := strings.TrimSpace(values["CANVAS_REDIS_PASSWORD"])
 	args := []string{
 		"compose",
 		"--project-name", composeProjectName(m.config.InstallDir),
 		"--env-file", m.envPath(),
 		"-f", m.composePath(),
-		"exec", "-T", "redis", "redis-cli",
+		"exec", "-T",
 	}
 	environment := []string{"CANVAS_IMAGE_TAG=" + strings.TrimPrefix(targetVersion, "v")}
-	if password := strings.TrimSpace(values["CANVAS_REDIS_PASSWORD"]); password != "" {
-		args = append(args, "--no-auth-warning")
+	if password != "" {
+		// Pass REDISCLI_AUTH into the container from the host process environment
+		// without placing the secret in argv.
+		args = append(args, "-e", "REDISCLI_AUTH")
 		environment = append(environment, "REDISCLI_AUTH="+password)
+	}
+	args = append(args, "redis", "redis-cli")
+	if password != "" {
+		args = append(args, "--no-auth-warning")
 	}
 	args = append(args, "FLUSHDB")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

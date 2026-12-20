@@ -272,3 +272,42 @@ func TestChunkedUploadSessionPersistsAcrossReplicasAndSurvivesShutdown(t *testin
 		t.Fatalf("expected idempotent retry after complete to return 200, got %d body=%s", retryW.Code, retryW.Body.String())
 	}
 }
+
+func TestAcquireChunkPutSlotBoundsPerUserConcurrency(t *testing.T) {
+	owner := "chunk-slot-test-user"
+	releases := make([]func(), 0, chunkUploadMaxConcurrentPutsPerUser)
+	for i := 0; i < chunkUploadMaxConcurrentPutsPerUser; i++ {
+		release, ok := acquireChunkPutSlot(owner)
+		if !ok {
+			t.Fatalf("expected slot %d to be acquired", i)
+		}
+		releases = append(releases, release)
+	}
+	if _, ok := acquireChunkPutSlot(owner); ok {
+		t.Fatal("expected concurrency cap to reject extra in-flight chunk PUT")
+	}
+	// Another user must remain unaffected.
+	otherRelease, ok := acquireChunkPutSlot("other-chunk-slot-user")
+	if !ok {
+		t.Fatal("expected separate user to acquire chunk PUT slot")
+	}
+	otherRelease()
+
+	// Releasing twice must be idempotent and only free one slot.
+	releases[0]()
+	releases[0]()
+	if extra, ok := acquireChunkPutSlot(owner); !ok {
+		t.Fatal("expected slot to become available after release")
+	} else {
+		extra()
+	}
+	for _, release := range releases[1:] {
+		release()
+	}
+	chunkUploadPutInFlight.Lock()
+	remaining := chunkUploadPutInFlight.m[owner]
+	chunkUploadPutInFlight.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected map entry cleaned up, remaining=%d", remaining)
+	}
+}
