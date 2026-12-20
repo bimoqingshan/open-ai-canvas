@@ -70,29 +70,29 @@ type academyCourseSeed struct {
 
 func defaultAcademyConfig() AcademyConfig {
 	basics := []academyCourseSeed{
-		{"canvas-node", "Canvas & Node\n画布与节点", "从无限画布开始，认识文本、图片、视频与音频节点。", "/short-drama-styles/nature-healing.jpg", "基础教程,画布", "约 15 分钟", "画布、文本、图片、视频、音频节点"},
-		{"libtv-15", "LibTV 1.5\n独家功能", "把剧本、导演执行与创意资产放进一条连续的创作流程。", "/short-drama-styles/black-white-noir.jpg", "功能介绍,LibTV 1.5", "约 12 分钟", "剧本原创与改编、导演执行、角色造型室、创意片头、3D-BOX"},
-		{"kling-4", "Kling 4.0\n功能介绍", "理解模型能力与参考素材的组合方式，让镜头更连贯。", "/short-drama-styles/urban-live-action.jpg", "模型教程,视频生成", "约 10 分钟", "Kling 4.0 模型能力，搭配 LibTV 1.5 独家功能的玩法"},
-		{"seedance", "Seedance\n功能介绍", "掌握真实素材参考、镜头控制与专属提示词优化。", "/short-drama-styles/real-life.jpg", "模型教程,视频生成", "约 11 分钟", "Seedance 2.5、真人素材使用、专属提示词优化"},
-		{"image-node", "Image Node\n图片节点功能", "用图片节点整理参考图、构图与视觉资产。", "/short-drama-styles/fantasy-3d.jpg", "图片功能,基础教程", "约 8 分钟", "全景、多角度、打光、九宫格、图像基础编辑、标注、分镜组"},
-		{"video-node", "Video Node\n视频节点功能", "从片段管理到动作捕捉，拆解视频节点的主要工具。", "/short-drama-styles/cyberpunk-neon.jpg", "视频功能,基础教程", "约 9 分钟", "视频高清、片段重拍、智能续写、逐帧拉片、深度动作捕捉、音视频分离"},
-		{"audio-node", "Audio Node\n音频节点功能", "截取、切分和调整音频，为画面搭建声音节奏。", "/short-drama-styles/future-tech.jpg", "音频功能,基础教程", "约 7 分钟", "音频截取、变速、切分、音色克隆"},
-		{"script-node", "Script Node\n脚本节点", "将人物、场景与情节拆成可继续编辑的脚本素材。", "/short-drama-styles/ink-narrative.jpg", "脚本,基础教程", "约 9 分钟", "剧本节点、故事板与结构化创作"},
+		{"canvas-node", "Canvas & Node\n画布与节点", "从无限画布开始，认识文本、图片、视频与音频节点。", "/short-drama-styles/nature-healing.webp", "基础教程,画布", "约 15 分钟", "画布、文本、图片、视频、音频节点"},
+		{"libtv-15", "LibTV 1.5\n独家功能", "把剧本、导演执行与创意资产放进一条连续的创作流程。", "/short-drama-styles/black-white-noir.webp", "功能介绍,LibTV 1.5", "约 12 分钟", "剧本原创与改编、导演执行、角色造型室、创意片头、3D-BOX"},
+		{"kling-4", "Kling 4.0\n功能介绍", "理解模型能力与参考素材的组合方式，让镜头更连贯。", "/short-drama-styles/urban-live-action.webp", "模型教程,视频生成", "约 10 分钟", "Kling 4.0 模型能力，搭配 LibTV 1.5 独家功能的玩法"},
+		{"seedance", "Seedance\n功能介绍", "掌握真实素材参考、镜头控制与专属提示词优化。", "/short-drama-styles/real-life.webp", "模型教程,视频生成", "约 11 分钟", "Seedance 2.5、真人素材使用、专属提示词优化"},
+		{"image-node", "Image Node\n图片节点功能", "用图片节点整理参考图、构图与视觉资产。", "/short-drama-styles/fantasy-3d.webp", "图片功能,基础教程", "约 8 分钟", "全景、多角度、打光、九宫格、图像基础编辑、标注、分镜组"},
+		{"video-node", "Video Node\n视频节点功能", "从片段管理到动作捕捉，拆解视频节点的主要工具。", "/short-drama-styles/cyberpunk-neon.webp", "视频功能,基础教程", "约 9 分钟", "视频高清、片段重拍、智能续写、逐帧拉片、深度动作捕捉、音视频分离"},
+		{"audio-node", "Audio Node\n音频节点功能", "截取、切分和调整音频，为画面搭建声音节奏。", "/short-drama-styles/future-tech.webp", "音频功能,基础教程", "约 7 分钟", "音频截取、变速、切分、音色克隆"},
+		{"script-node", "Script Node\n脚本节点", "将人物、场景与情节拆成可继续编辑的脚本素材。", "/short-drama-styles/ink-narrative.webp", "脚本,基础教程", "约 9 分钟", "剧本节点、故事板与结构化创作"},
 	}
 	features := []academyCourseSeed{
-		{"slash-commands", "Slash Commands\n斜杠快捷功能", "用快捷指令快速打开常用操作，把注意力留给创作。", "/short-drama-styles/storybook-fantasy.jpg", "亮点功能,快捷操作", "约 6 分钟", "故事板、剧情推演、多机位、设定图与人像调节"},
-		{"workflow", "Workflow\n工作流", "把可复用的创作步骤连接起来，形成自己的制作流程。", "/short-drama-styles/surreal-dream.jpg", "亮点功能,工作流", "约 10 分钟", "创建、连接、复用与管理工作流"},
-		{"image-generator", "Image Generator\n图像生成器", "从提示词到参考素材，完成一张可用于后续制作的画面。", "/short-drama-styles/period-live-action.jpg", "亮点功能,图像生成", "约 8 分钟", "提示词、参考图与图像生成"},
-		{"video-generator", "Video Generator\n视频生成器", "组合参考与镜头要求，生成连贯的动态片段。", "/short-drama-styles/space-opera.jpg", "亮点功能,视频生成", "约 10 分钟", "视频模型、参考素材与镜头控制"},
+		{"slash-commands", "Slash Commands\n斜杠快捷功能", "用快捷指令快速打开常用操作，把注意力留给创作。", "/short-drama-styles/storybook-fantasy.webp", "亮点功能,快捷操作", "约 6 分钟", "故事板、剧情推演、多机位、设定图与人像调节"},
+		{"workflow", "Workflow\n工作流", "把可复用的创作步骤连接起来，形成自己的制作流程。", "/short-drama-styles/surreal-dream.webp", "亮点功能,工作流", "约 10 分钟", "创建、连接、复用与管理工作流"},
+		{"image-generator", "Image Generator\n图像生成器", "从提示词到参考素材，完成一张可用于后续制作的画面。", "/short-drama-styles/period-live-action.webp", "亮点功能,图像生成", "约 8 分钟", "提示词、参考图与图像生成"},
+		{"video-generator", "Video Generator\n视频生成器", "组合参考与镜头要求，生成连贯的动态片段。", "/short-drama-styles/space-opera.webp", "亮点功能,视频生成", "约 10 分钟", "视频模型、参考素材与镜头控制"},
 	}
 	tutorials := []academyCourseSeed{
 		basics[0], basics[1], basics[2], basics[3], features[0], basics[4], basics[5], basics[6], features[1], features[2], features[3], basics[7],
 	}
 	highlights := []academyCourseSeed{
-		{"director-execution", "导演执行\n从剧本到镜头", "把人物、场景和情节转化为清晰的镜头执行方案。", "/short-drama-styles/black-white-noir.jpg", "LibTV 1.5,导演执行", "约 9 分钟", "人物调度、场景规划与镜头拆解"},
-		{"character-studio", "角色造型室\n角色设计", "围绕角色设定整理造型方向与视觉参考。", "/short-drama-styles/real-life.jpg", "LibTV 1.5,角色设计", "约 8 分钟", "角色设定、造型参考与视觉统一"},
-		{"creative-opening", "创意片头\n片头生成", "快速搭建具有辨识度的短剧开场画面。", "/short-drama-styles/storybook-fantasy.jpg", "LibTV 1.5,片头创作", "约 7 分钟", "主题构思、风格选择与片头生成"},
-		{"three-d-box", "3D-BOX\n空间创作", "用空间化视角整理场景关系与镜头构图。", "/short-drama-styles/future-tech.jpg", "LibTV 1.5,空间创作", "约 8 分钟", "空间布局、视角变化与场景构图"},
+		{"director-execution", "导演执行\n从剧本到镜头", "把人物、场景和情节转化为清晰的镜头执行方案。", "/short-drama-styles/black-white-noir.webp", "LibTV 1.5,导演执行", "约 9 分钟", "人物调度、场景规划与镜头拆解"},
+		{"character-studio", "角色造型室\n角色设计", "围绕角色设定整理造型方向与视觉参考。", "/short-drama-styles/real-life.webp", "LibTV 1.5,角色设计", "约 8 分钟", "角色设定、造型参考与视觉统一"},
+		{"creative-opening", "创意片头\n片头生成", "快速搭建具有辨识度的短剧开场画面。", "/short-drama-styles/storybook-fantasy.webp", "LibTV 1.5,片头创作", "约 7 分钟", "主题构思、风格选择与片头生成"},
+		{"three-d-box", "3D-BOX\n空间创作", "用空间化视角整理场景关系与镜头构图。", "/short-drama-styles/future-tech.webp", "LibTV 1.5,空间创作", "约 8 分钟", "空间布局、视角变化与场景构图"},
 	}
 
 	return AcademyConfig{

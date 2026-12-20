@@ -31,8 +31,16 @@ func TestPersonalAvatarUploadOwnershipAndSiteIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	resource, err := svc.repo.Resource(bundle.ResourceID)
-	if err != nil || resource.UserID != owner.ID || resource.Size != int64(len(data)) {
+	if err != nil || resource.UserID != owner.ID || resource.Size <= 0 {
 		t.Fatalf("wrong resource owner or size: %+v %v", resource, err)
+	}
+	if stream, err := svc.OpenPersonalAgentAvatarBundleAsset(owner, bundle.ResourceID, "idle.mp4"); err != nil || stream.Seeker == nil {
+		if stream != nil && stream.Body != nil {
+			_ = stream.Body.Close()
+		}
+		t.Fatalf("expected normalized MP4 entry to be seekable: %v", err)
+	} else {
+		_ = stream.Body.Close()
 	}
 	video, mime, err := svc.PersonalAgentAvatarBundleAsset(owner, bundle.ResourceID, "idle.mp4")
 	if err != nil || mime != "video/mp4" || !bytes.Equal(video, agentAvatarTestMP4()) {

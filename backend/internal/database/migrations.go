@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion int64 = 156
+const CurrentSchemaVersion int64 = 157
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -616,6 +616,7 @@ var upstreamSchemaMigrations = []migration{
 	{version: 154, name: "tasks_and_cloud_agent_partial_indexes_v154", checksum: "sha256:tasks-and-cloud-agent-partial-indexes-v154-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateTaskAndCloudAgentPartialIndexesV154},
 	{version: 155, name: "users_canonical_email_and_drop_duplicate_asset_index_v155", checksum: "sha256:users-canonical-email-drop-dup-asset-idx-v155-20261220", apply: migrateCanonicalEmailAndCleanupAssetIndexV155},
 	{version: 156, name: "api_call_log_resources_and_agent_login_indexes_v156", checksum: "sha256:api-call-log-resources-agent-login-idx-v156-20261220", apply: migrateV156InTx, applyPreTx: migrateV156PreTxIndexes},
+	{version: 157, name: "drop_redundant_legacy_indexes_v157", checksum: "sha256:drop-redundant-legacy-indexes-v157-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateDropRedundantIndexesV157},
 }
 
 func migrateV152InTx(tx *gorm.DB) error {

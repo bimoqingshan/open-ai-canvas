@@ -37,6 +37,18 @@ func (s *Service) uploadLocalResource(userID string, header *multipart.FileHeade
 	return s.uploadResource(userID, header, kind, width, height, durationMs, true, uploadIdentity...)
 }
 
+func (s *Service) uploadLocalResourceFile(userID, fileName string, size int64, kind, mimeType string, file io.ReadSeeker) (*model.Resource, error) {
+	quotaID, err := s.reserveUserUploadQuota(userID, size)
+	if err != nil {
+		return nil, err
+	}
+	resource, stored, err := s.storeResource(userID, kind, fileName, mimeType, size, 0, 0, 0, file, nil, true, quotaID)
+	if err != nil || !stored {
+		s.releaseUserUploadQuota(userID, quotaID)
+	}
+	return resource, err
+}
+
 func (s *Service) uploadResource(userID string, header *multipart.FileHeader, kind string, width int, height int, durationMs int64, forceLocal bool, uploadIdentity ...string) (*model.Resource, error) {
 	if header == nil {
 		return nil, BadAuthRequest("请选择要上传的文件")

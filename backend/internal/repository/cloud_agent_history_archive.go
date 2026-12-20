@@ -408,7 +408,7 @@ func (r *Repository) DeleteCloudAgentConversation(userID, conversationID string)
 		}
 		var runs []model.CloudAgentExecution
 		if err := tx.Select("id", "status", "cleanup_pending", "state_json").
-			Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID, conversationID).
+			Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID).
 			Find(&runs).Error; err != nil {
 			return err
 		}

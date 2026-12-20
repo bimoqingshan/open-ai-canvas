@@ -126,6 +126,7 @@ var linghuaSchemaMigrations = []migration{
 		return tx.Exec("CREATE INDEX IF NOT EXISTS idx_linghua_community_works_team_created ON linghua_community_works (team_id, created_at DESC, id DESC)").Error
 	}},
 	{version: 13, name: "linghua_community_works_trgm_indexes", checksum: "sha256:linghua-community-works-trgm-indexes-v13-20261219", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateLinghuaCommunityTrgmIndexes},
+	{version: 14, name: "linghua_drop_superseded_community_feed_indexes", checksum: "sha256:linghua-drop-superseded-community-feed-indexes-v14-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateDropLinghuaRedundantIndexesV14},
 }
 
 // linghuaSchemaMigrationLockID 与主迁移锁和 backup/postgres.go 的 pg_dump 锁保持一致，

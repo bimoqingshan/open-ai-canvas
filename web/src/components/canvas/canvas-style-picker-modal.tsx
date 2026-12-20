@@ -459,7 +459,7 @@ export function userStylePreset(entity: UserStyleProfile): CanvasStylePreset | n
         description: profile.description,
         tags: [...profile.tags],
         prompt: profile.prompt,
-        imageUrl: profile.coverUrl || entity.coverUrl || "/short-drama-styles/real-life.jpg",
+        imageUrl: profile.coverUrl || entity.coverUrl || "/short-drama-styles/real-life.webp",
         profile,
     };
 }

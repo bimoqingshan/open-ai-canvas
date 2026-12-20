@@ -47,7 +47,7 @@ export default function ProfileCenterPage() {
     const profileUser = profileQuery.data?.user || user;
     const submissions = submissionsQuery.data?.works || [];
     const approvedSubmissions = submissions.filter((item) => item.status === "approved").length;
-    const bannerUrl = "/short-drama-styles/cyberpunk-neon.jpg";
+    const bannerUrl = "/short-drama-styles/cyberpunk-neon.webp";
 
     const shareProfile = async () => {
         try {

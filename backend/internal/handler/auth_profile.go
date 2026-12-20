@@ -77,13 +77,24 @@ func registerAuthProfileRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"user": result})
 	})
 	profile.GET("/avatar/:userId", func(c *gin.Context) {
-		data, err := svc.ProfileAvatarContent(actor(c), c.Param("userId"))
+		data, version, notModified, err := svc.ProfileAvatarContentWithETag(actor(c), c.Param("userId"), c.GetHeader("If-None-Match"))
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		c.Header("Cache-Control", "private, no-store")
+		cacheControl := "private, no-cache"
+		if version != "" {
+			c.Header("ETag", `"`+version+`"`)
+			if c.Query("v") == version {
+				cacheControl = "private, max-age=86400"
+			}
+		}
+		c.Header("Cache-Control", cacheControl)
 		c.Header("X-Content-Type-Options", "nosniff")
+		if notModified {
+			c.Status(http.StatusNotModified)
+			return
+		}
 		c.Data(http.StatusOK, "image/png", data)
 	})
 	profile.POST("/avatar/default", func(c *gin.Context) {

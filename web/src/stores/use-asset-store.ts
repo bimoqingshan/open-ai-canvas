@@ -250,15 +250,21 @@ async function writeQueuedAssetPersist(scope: string, _token: number) {
     await withGenerationAssetStorageLock(scope, () => commitPendingAssetStorePersistenceLocked(scope));
 }
 
-async function readPersistedAssetDocumentForScope(scope: string) {
-    const recovery = parseAssetStorageDocumentRecovering(await localForageStorageForScope(scope).getItem(ASSET_STORE_KEY));
+async function readPersistedAssetDocumentForScope(scope: string): Promise<{ storage: ReturnType<typeof rawDocumentStorage>; raw: string | null; document: AssetStorageDocument }> {
+    const storage = rawDocumentStorage(scope);
+    const raw = await storage.getItem(ASSET_STORE_KEY);
+    const cached = committedAssets.get(scope);
+    if (cached && cached.index === raw) {
+        return { storage, raw, document: cached.document };
+    }
+    const recovery = parseAssetStorageDocumentRecovering(await loadDocument(storage, ASSET_STORE_KEY, raw));
     if (recovery.invalid.length) {
         console.warn("素材本地缓存包含无法恢复的历史记录，已隔离并保留其诊断信息", {
             scope,
             invalid: recovery.invalid,
         });
     }
-    return recovery.document;
+    return { storage, raw, document: recovery.document };
 }
 
 /**
@@ -477,6 +483,8 @@ export const useAssetStore = create<AssetStore>()(
                     (async () => {
                         const id = await generationAssetId(effectKey);
                         let persistedDocument: AssetStorageDocument | null = null;
+                        let persistedRaw: string | null = null;
+                        let persistedStorage: ReturnType<typeof rawDocumentStorage> | null = null;
                         return insertOrReturnGenerationAsset<Asset>({
                             storageScope: scope,
                             effectKey,
@@ -520,7 +528,10 @@ export const useAssetStore = create<AssetStore>()(
                             readPersistedAssets: async () => {
                                 try {
                                     await commitPendingAssetStorePersistenceLocked(scope);
-                                    persistedDocument = await readPersistedAssetDocumentForScope(scope);
+                                    const loaded = await readPersistedAssetDocumentForScope(scope);
+                                    persistedStorage = loaded.storage;
+                                    persistedRaw = loaded.raw;
+                                    persistedDocument = loaded.document;
                                     recordAssetStorageDocument(scope, persistedDocument);
                                     return persistedDocument.state.assets;
                                 } catch (error) {
@@ -532,14 +543,26 @@ export const useAssetStore = create<AssetStore>()(
                             requireCrossRealmLock: true,
                             signal,
                             persistAssets: async (assets) => {
-                                const durable = persistedDocument ?? (await readPersistedAssetDocumentForScope(scope));
+                                let storage = persistedStorage;
+                                let raw = persistedRaw;
+                                let durable = persistedDocument;
+                                if (!durable || !storage) {
+                                    const loaded = await readPersistedAssetDocumentForScope(scope);
+                                    storage = loaded.storage;
+                                    raw = loaded.raw;
+                                    durable = loaded.document;
+                                }
                                 const nextDocument: AssetStorageDocument = {
                                     ...durable,
                                     state: { assets },
                                     storageRevision: durable.storageRevision + 1,
                                 };
+                                const { state, ...header } = nextDocument;
                                 try {
-                                    await localForageStorageForScope(scope).setItem(ASSET_STORE_KEY, serializeAssetStorageDocument(nextDocument));
+                                    const { index } = await saveDocument(storage, ASSET_STORE_KEY, raw, "assets", state.assets, header, durable.state.assets);
+                                    committedAssets.set(scope, { index, document: nextDocument });
+                                    persistedStorage = storage;
+                                    persistedRaw = index;
                                 } catch (error) {
                                     generationAssetFailures.set(generationAssetFailureKey(scope, effectKey), error);
                                     throw error;
@@ -591,7 +614,7 @@ export const useAssetStore = create<AssetStore>()(
                             });
                             await withGenerationAssetStorageLock(scope, async () => {
                                 await commitPendingAssetStorePersistenceLocked(scope);
-                                const durableAssets = (await readPersistedAssetDocumentForScope(scope)).state.assets;
+                                const durableAssets = (await readPersistedAssetDocumentForScope(scope)).document.state.assets;
                                 const references = { projects: canvasProjects, assets: durableAssets };
                                 const imageKeys = new Set(frozenExtraImageKeys);
                                 const mediaKeys = new Set(frozenExtraMediaKeys);

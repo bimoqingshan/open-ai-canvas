@@ -24,8 +24,9 @@ type localRateEntry struct {
 }
 
 const (
-	maxLocalRateEntries   = 4096
-	maxLocalAuxMapEntries = 4096
+	maxLocalRateEntries          = 4096
+	maxLocalRateNamespaceEntries = 1024
+	maxLocalAuxMapEntries        = 4096
 )
 
 const (
@@ -200,36 +201,69 @@ func (c *Coordinator) Allow(ctx context.Context, key string, limit int, window t
 	return c.allowLocal(key, limit, window)
 }
 
+func localRateNamespace(key string) string {
+	if idx := strings.IndexByte(key, ':'); idx > 0 {
+		return key[:idx]
+	}
+	return "default"
+}
+
 func (c *Coordinator) allowLocal(key string, limit int, window time.Duration) (bool, error) {
 	c.localMu.Lock()
 	defer c.localMu.Unlock()
 	now := time.Now()
+	ns := localRateNamespace(key)
+	nsLimit := maxLocalRateNamespaceEntries
 	if len(c.localRate) >= maxLocalRateEntries {
 		for k, v := range c.localRate {
 			if !v.expiresAt.IsZero() && !now.Before(v.expiresAt) {
 				delete(c.localRate, k)
 			}
 		}
-		if len(c.localRate) >= maxLocalRateEntries {
-			// 表内全为未过期活跃记录时，优先淘汰最临近过期的条目且不淘汰已有限流高计数的 key；
-			// 若仍满载且当前 key 为全新键，则 fail-closed 拒绝，防止通过泛洪新 key 绕过限流。
-			if _, exists := c.localRate[key]; !exists {
-				var victimKey string
-				var earliest time.Time
-				for k, v := range c.localRate {
-					if v.limit > 0 && v.count >= v.limit {
-						continue
-					}
-					if victimKey == "" || v.expiresAt.Before(earliest) {
-						victimKey = k
-						earliest = v.expiresAt
-					}
-				}
-				if victimKey != "" {
-					delete(c.localRate, victimKey)
-				} else {
-					return false, nil
-				}
+	}
+	if _, exists := c.localRate[key]; !exists {
+		nsCount := 0
+		var victimKey string
+		var earliest time.Time
+		var nsVictimKey string
+		var nsEarliest time.Time
+		for k, v := range c.localRate {
+			if !v.expiresAt.IsZero() && !now.Before(v.expiresAt) {
+				delete(c.localRate, k)
+				continue
+			}
+			sameNS := localRateNamespace(k) == ns
+			if sameNS {
+				nsCount++
+			}
+			if v.limit > 0 && v.count >= v.limit {
+				continue
+			}
+			if sameNS && (nsVictimKey == "" || v.expiresAt.Before(nsEarliest)) {
+				nsVictimKey = k
+				nsEarliest = v.expiresAt
+			}
+			if victimKey == "" || v.expiresAt.Before(earliest) {
+				victimKey = k
+				earliest = v.expiresAt
+			}
+		}
+		if nsCount >= nsLimit {
+			if nsVictimKey != "" {
+				delete(c.localRate, nsVictimKey)
+			} else {
+				return false, nil
+			}
+		} else if len(c.localRate) >= maxLocalRateEntries {
+			// 优先从条目最多且非当前命名空间的桶淘汰未满阈值记录，避免单个高基数命名空间挤爆全局表。
+			if nsVictimKey != "" && nsCount >= nsLimit/2 {
+				delete(c.localRate, nsVictimKey)
+			} else if largestVictim := largestNamespaceVictim(c.localRate, ns); largestVictim != "" {
+				delete(c.localRate, largestVictim)
+			} else if victimKey != "" {
+				delete(c.localRate, victimKey)
+			} else {
+				return false, nil
 			}
 		}
 	}
@@ -246,6 +280,38 @@ func (c *Coordinator) allowLocal(key string, limit int, window time.Duration) (b
 	entry.count++
 	c.localRate[key] = entry
 	return true, nil
+}
+
+func largestNamespaceVictim(entries map[string]localRateEntry, excludeNS string) string {
+	counts := map[string]int{}
+	victims := map[string]string{}
+	earliest := map[string]time.Time{}
+	for k, v := range entries {
+		ns := localRateNamespace(k)
+		if ns == excludeNS {
+			continue
+		}
+		counts[ns]++
+		if v.limit > 0 && v.count >= v.limit {
+			continue
+		}
+		if victims[ns] == "" || v.expiresAt.Before(earliest[ns]) {
+			victims[ns] = k
+			earliest[ns] = v.expiresAt
+		}
+	}
+	bestNS := ""
+	bestCount := 0
+	for ns, count := range counts {
+		if victims[ns] != "" && count > bestCount {
+			bestNS = ns
+			bestCount = count
+		}
+	}
+	if bestNS == "" {
+		return ""
+	}
+	return victims[bestNS]
 }
 
 var hasActiveSlotScript = redis.NewScript(`

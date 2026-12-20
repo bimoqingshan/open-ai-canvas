@@ -14,19 +14,19 @@ import { translate } from "@/i18n";
 
 export const creationEmptyBannerFrames = [
     {
-        src: "/short-drama-styles/cyberpunk-neon.jpg",
+        src: "/short-drama-styles/cyberpunk-neon.webp",
         get caption() {
             return translate("create.empty.frameNeon");
         },
     },
     {
-        src: "/short-drama-styles/suspense-noir.jpg",
+        src: "/short-drama-styles/suspense-noir.webp",
         get caption() {
             return translate("create.empty.frameAlley");
         },
     },
     {
-        src: "/short-drama-styles/retro-hong-kong.jpg",
+        src: "/short-drama-styles/retro-hong-kong.webp",
         get caption() {
             return translate("create.empty.frameRooftop");
         },

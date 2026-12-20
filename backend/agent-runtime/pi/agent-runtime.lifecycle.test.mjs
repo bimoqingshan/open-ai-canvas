@@ -13,6 +13,10 @@ import { SessionAdmission } from "../../../yingce-agent/session-admission.mjs";
 const token = "test-".repeat(8);
 const runtime = fileURLToPath(new URL("./agent-runtime.mjs", import.meta.url));
 
+async function listRunDirs(root) {
+  return (await readdir(root)).filter(name => name.startsWith("run-"));
+}
+
 async function until(check) {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
@@ -61,14 +65,17 @@ test("real runtime directories are reclaimed after normal exit, HTTP cancellatio
       await until(() => entered);
       if (mode === "cancel") controller.abort();
       if (mode === "kill") {
-        const [name] = await readdir(service.directories.root);
-        const owner = JSON.parse(await readFile(join(service.directories.root, name, ".yingce-run.json"), "utf8"));
+        const [name] = await listRunDirs(service.directories.root);
+        const owner = JSON.parse(await readFile(join(service.directories.root, ".meta", `${name}.json`), "utf8"));
         process.kill(owner.childPID, "SIGKILL");
       }
       const output = await result;
-      if (mode === "normal") assert.match(output, /"settled"/);
+      if (mode === "normal") {
+        assert.match(output, /"settled"/);
+        assert.doesNotMatch(output, /runtime_error/);
+      }
       if (mode === "kill") assert.match(output, /runtime_error/);
-      await until(async () => service.gate.active === 0 && (await readdir(service.directories.root)).length === 0);
+      await until(async () => service.gate.active === 0 && (await listRunDirs(service.directories.root)).length === 0);
     });
   }
 });
@@ -93,12 +100,12 @@ setInterval(() => {}, 1000);
   // Keep the client unread so cancellation must also unwind stdout backpressure.
   const reader = response.body.getReader();
   await until(async () => {
-    const [name] = await readdir(service.directories.root);
+    const [name] = await listRunDirs(service.directories.root);
     return name && readFile(join(service.directories.root, name, "ready")).then(() => true, () => false);
   });
   controller.abort();
   await reader.cancel().catch(() => {});
-  await until(async () => service.gate.active === 0 && (await readdir(service.directories.root)).length === 0);
+  await until(async () => service.gate.active === 0 && (await listRunDirs(service.directories.root)).length === 0);
 });
 
 function incompleteRequest(url) {
@@ -244,7 +251,7 @@ process.exit(0);
       });
       let grandPID = 0;
       await until(async () => {
-        const [name] = await readdir(service.directories.root);
+        const [name] = await listRunDirs(service.directories.root);
         if (!name) return false;
         const pidText = await readFile(join(service.directories.root, name, "grandchild.pid"), "utf8").catch(() => "");
         if (!pidText) return false;
@@ -257,7 +264,7 @@ process.exit(0);
         controller.abort();
       }
       await response.text().catch(() => {});
-      await until(async () => service.gate.active === 0 && (await readdir(service.directories.root)).length === 0);
+      await until(async () => service.gate.active === 0 && (await listRunDirs(service.directories.root)).length === 0);
       await until(() => {
         try {
           process.kill(grandPID, 0);

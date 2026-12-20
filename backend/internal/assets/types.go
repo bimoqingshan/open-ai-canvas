@@ -17,7 +17,9 @@ type ResourceStream struct {
 }
 
 type ResourceDelivery struct {
-	Resource *model.Resource
-	Stream   *ResourceStream
-	Access   *ResourceAccess
+	Resource    *model.Resource
+	Stream      *ResourceStream
+	Access      *ResourceAccess
+	ETag        string
+	NotModified bool
 }

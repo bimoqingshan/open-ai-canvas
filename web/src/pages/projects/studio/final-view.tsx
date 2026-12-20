@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Input, InputNumber } from "antd";
 import { createClientUUID } from "@/lib/client-id";
 import { createStore, useStore, type StoreApi } from "zustand";
@@ -161,10 +161,10 @@ export function FinalView({
         setPlaying(false);
         editor[direction]();
     }
-    function fail(reason: unknown) {
+    const fail = useCallback((reason: unknown) => {
         setPlaying(false);
         setError(reason instanceof Error ? reason.message : String(reason));
-    }
+    }, []);
     async function runTask(label: string, task: (signal: AbortSignal, report: (progress: CutRenderProgress) => void) => Promise<void>) {
         if (pending.current) return;
         const controller = new AbortController();

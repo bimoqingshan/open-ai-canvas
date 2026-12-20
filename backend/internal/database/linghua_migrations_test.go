@@ -62,17 +62,25 @@ func TestMigrateSchemaKeepsLinghuaTablesInSeparateLedger(t *testing.T) {
 		}
 	}
 	for _, indexName := range []string{
-		"idx_linghua_community_works_public_feed",
+		"idx_linghua_community_works_feed_all",
+		"idx_linghua_community_works_feed_cat",
 		"idx_linghua_community_works_user_canvas_status",
 		"idx_linghua_community_works_video_resource",
 		"idx_linghua_community_works_cover_resource",
-		"idx_linghua_community_works_status_position",
 		"idx_linghua_community_works_challenge_feed",
 		"idx_linghua_community_works_user_created",
 		"idx_linghua_community_works_team_created",
 	} {
 		if !db.Migrator().HasIndex(&model.CommunityWork{}, indexName) {
 			t.Errorf("missing Linghua composite index %s", indexName)
+		}
+	}
+	for _, droppedIndex := range []string{
+		"idx_linghua_community_works_public_feed",
+		"idx_linghua_community_works_status_position",
+	} {
+		if db.Migrator().HasIndex(&model.CommunityWork{}, droppedIndex) {
+			t.Errorf("expected superseded Linghua index %s to be dropped", droppedIndex)
 		}
 	}
 	if !db.Migrator().HasIndex(&model.CreatorChallenge{}, "idx_linghua_creator_challenges_poster_resource") {

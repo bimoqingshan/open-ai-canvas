@@ -184,8 +184,16 @@ type PendingResourceAccess = {
     waiters: Array<{ resolve: (value: ResourceAccess) => void; reject: (reason?: unknown) => void }>;
 };
 const accessCache = new Map<string, CachedResourceAccess>();
-const accessRequests = new Map<string, Promise<ResourceAccess>>();
-const nonForcedAccessRequests = new Map<string, { promise?: Promise<ResourceAccess>; refresh?: Promise<ResourceAccess> }>();
+type InFlightAccessRequest = {
+    promise: Promise<ResourceAccess>;
+    controller: AbortController;
+    activeWaiters: number;
+    unabortable: boolean;
+    settled: boolean;
+    refresh?: Promise<ResourceAccess>;
+};
+const accessRequests = new Map<string, InFlightAccessRequest>();
+const nonForcedAccessRequests = new Map<string, InFlightAccessRequest>();
 const pendingResourceAccess = new Map<string, PendingResourceAccess>();
 const accessRefreshEpochs = new Map<string, number>();
 let resourceAccessBatchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -918,7 +926,24 @@ function enqueueResourceAccess(entry: Omit<PendingResourceAccess, "waiters">, si
             reject(resourceAccessAbortError());
             return;
         }
-        const waiter = { resolve, reject };
+        let targetEntry!: PendingResourceAccess;
+        let onAbort: (() => void) | undefined;
+        const cleanup = () => {
+            if (signal && onAbort) {
+                signal.removeEventListener("abort", onAbort);
+                onAbort = undefined;
+            }
+        };
+        const waiter = {
+            resolve: (value: ResourceAccess) => {
+                cleanup();
+                resolve(value);
+            },
+            reject: (reason?: unknown) => {
+                cleanup();
+                reject(reason);
+            },
+        };
         let pendingEntry = pendingResourceAccess.get(entry.key);
         if (pendingEntry && pendingEntry.scope === entry.scope && pendingEntry.generation === entry.generation) {
             pendingEntry.refreshEpoch = Math.max(pendingEntry.refreshEpoch, entry.refreshEpoch);
@@ -931,15 +956,15 @@ function enqueueResourceAccess(entry: Omit<PendingResourceAccess, "waiters">, si
             pendingEntry = { ...entry, waiters: [waiter] };
             pendingResourceAccess.set(entry.key, pendingEntry);
         }
+        targetEntry = pendingEntry;
         if (signal) {
-            const targetEntry = pendingEntry;
-            const onAbort = () => {
+            onAbort = () => {
                 const idx = targetEntry.waiters.indexOf(waiter);
                 if (idx >= 0) targetEntry.waiters.splice(idx, 1);
                 if (targetEntry.waiters.length === 0 && pendingResourceAccess.get(targetEntry.key) === targetEntry) {
                     pendingResourceAccess.delete(targetEntry.key);
                 }
-                reject(resourceAccessAbortError());
+                waiter.reject(resourceAccessAbortError());
             };
             signal.addEventListener("abort", onAbort, { once: true });
         }
@@ -1007,19 +1032,37 @@ async function flushResourceAccessBatch() {
     }
 }
 
-function raceWithResourceAbort(promise: Promise<ResourceAccess>, signal?: AbortSignal): Promise<ResourceAccess> {
-    if (!signal) return promise;
+function attachInFlightCaller(entry: InFlightAccessRequest, signal?: AbortSignal): Promise<ResourceAccess> {
+    if (!signal) {
+        entry.unabortable = true;
+        return entry.promise;
+    }
     if (signal.aborted) return Promise.reject(resourceAccessAbortError());
+    entry.activeWaiters += 1;
+    let detached = false;
     return new Promise<ResourceAccess>((resolve, reject) => {
-        const onAbort = () => reject(resourceAccessAbortError());
+        const detach = () => {
+            if (detached) return false;
+            detached = true;
+            signal.removeEventListener("abort", onAbort);
+            entry.activeWaiters -= 1;
+            return true;
+        };
+        const onAbort = () => {
+            if (!detach()) return;
+            if (!entry.settled && !entry.unabortable && entry.activeWaiters <= 0) {
+                entry.controller.abort();
+            }
+            reject(resourceAccessAbortError());
+        };
         signal.addEventListener("abort", onAbort, { once: true });
-        promise.then(
+        entry.promise.then(
             (value) => {
-                signal.removeEventListener("abort", onAbort);
+                detach();
                 resolve(value);
             },
             (error) => {
-                signal.removeEventListener("abort", onAbort);
+                detach();
                 reject(error);
             },
         );
@@ -1036,13 +1079,19 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
     const forceRefresh = fetchOptions.forceRefresh === true;
     if (forceRefresh) {
         const inFlightRefresh = accessRequests.get(key);
-        if (inFlightRefresh) return raceWithResourceAbort(inFlightRefresh, fetchOptions.signal);
+        if (inFlightRefresh) return attachInFlightCaller(inFlightRefresh, fetchOptions.signal);
         const refreshEpoch = (accessRefreshEpochs.get(key) ?? 0) + 1;
         setBoundedMapEntry(accessRefreshEpochs, key, refreshEpoch, MAX_REFRESH_EPOCHS);
         accessCache.delete(key);
         const previous = nonForcedAccessRequests.get(key);
-        let promise!: Promise<ResourceAccess>;
-        promise = (async () => {
+        const entry: InFlightAccessRequest = {
+            promise: undefined as unknown as Promise<ResourceAccess>,
+            controller: new AbortController(),
+            activeWaiters: 0,
+            unabortable: false,
+            settled: false,
+        };
+        entry.promise = (async () => {
             try {
                 if (purpose === "display") {
                     try {
@@ -1051,35 +1100,44 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                         // Persisted address caching is optional; the network request below remains authoritative.
                     }
                 }
-                return await enqueueResourceAccess({
-                    key,
-                    scope,
-                    generation,
-                    refreshEpoch,
-                    payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
-                });
+                return await enqueueResourceAccess(
+                    {
+                        key,
+                        scope,
+                        generation,
+                        refreshEpoch,
+                        payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
+                    },
+                    entry.controller.signal,
+                );
             } catch (error) {
                 if (error instanceof ApiError) throw new Error(error.message || "获取对象存储地址失败");
                 throw error;
             } finally {
-                if (accessRequests.get(key) === promise) accessRequests.delete(key);
+                entry.settled = true;
+                if (accessRequests.get(key) === entry) accessRequests.delete(key);
             }
         })();
-        if (previous) previous.refresh = promise;
-        accessRequests.set(key, promise);
-        return raceWithResourceAbort(promise, fetchOptions.signal);
+        if (previous) previous.refresh = entry.promise;
+        accessRequests.set(key, entry);
+        return attachInFlightCaller(entry, fetchOptions.signal);
     }
 
     const cached = accessCache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.value;
     const pendingRefresh = accessRequests.get(key);
-    if (pendingRefresh) return raceWithResourceAbort(pendingRefresh, fetchOptions.signal);
+    if (pendingRefresh) return attachInFlightCaller(pendingRefresh, fetchOptions.signal);
     const pending = nonForcedAccessRequests.get(key);
-    if (pending?.promise) return raceWithResourceAbort(pending.promise, fetchOptions.signal);
-    const request: { promise?: Promise<ResourceAccess>; refresh?: Promise<ResourceAccess> } = {};
+    if (pending?.promise) return attachInFlightCaller(pending, fetchOptions.signal);
     const refreshEpoch = accessRefreshEpochs.get(key) ?? 0;
-    let promise!: Promise<ResourceAccess>;
-    promise = (async () => {
+    const request: InFlightAccessRequest = {
+        promise: undefined as unknown as Promise<ResourceAccess>,
+        controller: new AbortController(),
+        activeWaiters: 0,
+        unabortable: false,
+        settled: false,
+    };
+    request.promise = (async () => {
         try {
             // 只跨页面复用普通展示地址。下载和模型输入地址可能包含更敏感的权限/文件名，仍只保留内存缓存。
             if (purpose === "display") {
@@ -1091,25 +1149,28 @@ export async function getResourceAccess(storageKey: string | undefined, purpose:
                     return persisted.value;
                 }
             }
-            return await enqueueResourceAccess({
-                key,
-                scope,
-                generation,
-                refreshEpoch,
-                payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
-            });
+            return await enqueueResourceAccess(
+                {
+                    key,
+                    scope,
+                    generation,
+                    refreshEpoch,
+                    payload: { resourceId: id, purpose, variant, ...(downloadName ? { downloadName } : {}) },
+                },
+                request.controller.signal,
+            );
         } catch (error) {
             assertResourceRequestCurrent(generation, scope);
             if (request.refresh) return await request.refresh;
             if (error instanceof ApiError) throw new Error(error.message || "获取对象存储地址失败");
             throw error;
         } finally {
+            request.settled = true;
             if (nonForcedAccessRequests.get(key) === request) nonForcedAccessRequests.delete(key);
         }
     })();
-    request.promise = promise;
     nonForcedAccessRequests.set(key, request);
-    return raceWithResourceAbort(promise, fetchOptions.signal);
+    return attachInFlightCaller(request, fetchOptions.signal);
 }
 
 /** 模型上游读取资源使用更长 TTL，但仍走统一资源访问合同。 */
@@ -1166,7 +1227,7 @@ export async function getResourceBlob(storageKey: string, purpose: ResourceAcces
     const signals: AbortSignal[] = [session.signal, AbortSignal.timeout(60_000)];
     if (signal) signals.push(signal);
     const combinedSignal = AbortSignal.any(signals);
-    const access = await getResourceAccess(storageKey, purpose);
+    const access = await getResourceAccess(storageKey, purpose, "original", "", { signal: combinedSignal });
     assertCurrentUserSession(session);
     const resolvedUrl = resolveResourceAccessURL(access.url);
     const isPublicSigned = access.url.includes("/public/resources/");

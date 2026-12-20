@@ -160,3 +160,62 @@ func TestPaymentReconciliationDatesIncludeYesterdayFailedAndMissingBills(t *test
 		t.Fatalf("dates = %v, want %v", dates, want)
 	}
 }
+
+func TestPaymentReconciliationCommitsOrderBeforeReferralCommissionOnSQLite(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "reconciliation_referral.db")
+	db, err := gorm.Open(sqlite.Open(dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	if err := db.AutoMigrate(&model.User{}, &model.PaymentOrder{}, &model.PaymentProviderConfig{}, &model.PaymentReconciliationRun{},
+		&model.PaymentReconciliationItem{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.ReferralBinding{}, &model.AdminAuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, kind := range []string{"order", "bill"} {
+		config := model.PaymentProviderConfig{ID: kind, ProviderID: PaymentProviderAlipay, PluginID: PaymentPluginAlipayPage,
+			Version: int64(i + 1), ConfigCipher: `{"fixture":"` + kind + `"}`}
+		if err := db.Create(&config).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []model.User{
+		{ID: "inviter", Username: "inviter", Role: model.UserRoleUser, Status: model.UserStatusActive},
+		{ID: "buyer", Username: "buyer", Role: model.UserRoleUser, Status: model.UserStatusActive},
+	} {
+		if err := db.Create(&u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.ReferralBinding{InviteeUserID: "buyer", InviterUserID: "inviter", Code: "INV1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	order := model.PaymentOrder{ID: "pay-ref", UserID: "buyer", MerchantOrderNo: "merchant-ref", ProviderID: PaymentProviderAlipay,
+		PluginID: PaymentPluginAlipayPage, ProviderConfigID: "order", ProviderConfigVersion: 1, Status: model.PaymentOrderPending,
+		AmountFen: 100, Currency: "CNY", ChargeAmountFen: 100, ChargeCurrency: "CNY", CreditsMicrocredits: 1_000_000}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().In(paymentBillLocation).AddDate(0, 0, -2)
+	date := day.Format(time.DateOnly)
+	provider := &reconciliationTestProvider{t: t, queries: 1, result: payment.Result{MerchantOrderNo: order.MerchantOrderNo, Paid: true,
+		ProviderTradeNo: "trade-ref", AmountFen: 100, Currency: "CNY", ProviderStatus: "TRADE_SUCCESS", PaidAt: day}}
+	registry, err := payment.NewRegistry(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{repo: repository.New(db), dataDir: t.TempDir()}
+	s.paymentRegistry.Store(registry)
+	run, err := s.runPaymentReconciliation(context.Background(), nil, order.ProviderID, date)
+	if err != nil || run.Status != model.PaymentReconciliationCompleted || run.RecoveredItems != 1 {
+		t.Fatalf("reconciliation with referral failed: run=%+v err=%v", run, err)
+	}
+	var buyerAccount model.CreditAccount
+	if err := db.First(&buyerAccount, "user_id = ?", "buyer").Error; err != nil || buyerAccount.AvailableMicrocredits != 1_000_000 {
+		t.Fatalf("buyer credit = %+v err=%v", buyerAccount, err)
+	}
+}

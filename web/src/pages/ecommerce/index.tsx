@@ -1011,7 +1011,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         const receive = (task: GenerationTask) => {
             if (cancelled || !isCurrent(session)) return;
             setPlanningTask(task);
-            if (terminal(task.status)) void settlePlanningTask(task, draft);
+            if (terminal(task.status)) void settlePlanningTask(task, draftRef.current);
         };
         const unsubscribe = subscribeGenerationTasks([id], receive, {
             onError: (cause) => {

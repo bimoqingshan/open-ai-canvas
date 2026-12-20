@@ -63,10 +63,14 @@ func (s *Service) PersonalAgentAvatarBundleAsset(actor *model.User, id, name str
 }
 
 func (s *Service) OpenPersonalLive2DAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
+	return s.OpenPersonalLive2DAssetWithETag(actor, id, name, "")
+}
+
+func (s *Service) OpenPersonalLive2DAssetWithETag(actor *model.User, id, name, ifNoneMatch string) (*AppearanceAssetStream, error) {
 	if err := s.requirePersonalAvatarOwner(actor, id, "live2d"); err != nil {
 		return nil, err
 	}
-	return s.OpenLive2DAsset(actor, id, name)
+	return s.OpenLive2DAssetWithETag(actor, id, name, ifNoneMatch)
 }
 
 func (s *Service) PersonalLive2DAsset(actor *model.User, id, name string) ([]byte, string, error) {

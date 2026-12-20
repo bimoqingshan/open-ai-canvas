@@ -332,17 +332,17 @@ function styleSelectionId(selection: ProjectStyleSelection) {
 
 function stylePreviewImage(selection: ProjectStyleSelection) {
     if (selection.world === "xianxia") {
-        if (selection.medium === "live-action") return "/short-drama-styles/period-live-action.jpg";
-        if (selection.medium === "3d-cartoon") return "/short-drama-styles/three-d-cartoon.jpg";
-        if (selection.medium === "2d-guoman") return "/short-drama-styles/chinese-2d.jpg";
-        if (selection.medium === "ink") return "/short-drama-styles/ink-narrative.jpg";
-        return "/short-drama-styles/fantasy-3d.jpg";
+        if (selection.medium === "live-action") return "/short-drama-styles/period-live-action.webp";
+        if (selection.medium === "3d-cartoon") return "/short-drama-styles/three-d-cartoon.webp";
+        if (selection.medium === "2d-guoman") return "/short-drama-styles/chinese-2d.webp";
+        if (selection.medium === "ink") return "/short-drama-styles/ink-narrative.webp";
+        return "/short-drama-styles/fantasy-3d.webp";
     }
-    if (selection.world === "suspense") return "/short-drama-styles/suspense-noir.jpg";
-    if (selection.world === "science-fiction") return "/short-drama-styles/future-tech.jpg";
-    if (selection.world === "pastoral") return "/short-drama-styles/nature-healing.jpg";
-    if (selection.world === "historical") return selection.medium === "2d-guoman" ? "/short-drama-styles/chinese-2d.jpg" : "/short-drama-styles/period-live-action.jpg";
-    return selection.medium === "3d-cartoon" ? "/short-drama-styles/three-d-cartoon.jpg" : "/short-drama-styles/urban-live-action.jpg";
+    if (selection.world === "suspense") return "/short-drama-styles/suspense-noir.webp";
+    if (selection.world === "science-fiction") return "/short-drama-styles/future-tech.webp";
+    if (selection.world === "pastoral") return "/short-drama-styles/nature-healing.webp";
+    if (selection.world === "historical") return selection.medium === "2d-guoman" ? "/short-drama-styles/chinese-2d.webp" : "/short-drama-styles/period-live-action.webp";
+    return selection.medium === "3d-cartoon" ? "/short-drama-styles/three-d-cartoon.webp" : "/short-drama-styles/urban-live-action.webp";
 }
 
 function requiredOption<T extends string>(options: Array<StyleOption<T>>, id: T) {

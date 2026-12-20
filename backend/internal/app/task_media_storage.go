@@ -139,6 +139,39 @@ func (r *mediaStagingReservation) growTo(totalNeeded int64) error {
 	return nil
 }
 
+func (r *mediaStagingReservation) handoffToBaseline(finalSize int64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.released {
+		r.mu.Unlock()
+		return
+	}
+	amount := r.reserved
+	fileName := r.fileName
+	dir := r.dir
+	r.reserved = 0
+	r.fileName = ""
+	r.released = true
+	r.mu.Unlock()
+	if finalSize < 0 {
+		finalSize = 0
+	}
+	mediaStagingMu.Lock()
+	mediaStagingInFlight -= amount
+	if mediaStagingInFlight < 0 {
+		mediaStagingInFlight = 0
+	}
+	if fileName != "" {
+		delete(mediaStagingActive, fileName)
+	}
+	if dir != "" && (lastMediaStagingDir == "" || lastMediaStagingDir == dir) {
+		mediaStagingBaseline.Add(finalSize)
+	}
+	mediaStagingMu.Unlock()
+}
+
 func (r *mediaStagingReservation) release() {
 	if r == nil {
 		return
@@ -395,29 +428,53 @@ func (s *Service) newMediaTempWithBudget(reserve int64, maxLimit int64, budget i
 }
 
 func (s *Service) newMediaTempFileWithBudget(prefix string, reserve int64, maxLimit int64, budget int64, preallocate bool) (*os.File, error) {
+	file, res, err := s.newMediaTempFileWithReservation(prefix, reserve, maxLimit, budget, preallocate)
+	if err != nil {
+		return nil, err
+	}
+	// Legacy callers without a reservation handle keep the preallocated/created file on disk.
+	// Move its initial reserve out of in-flight so baseline tracks it accurately until the next scan.
+	if preallocate {
+		res.handoffToBaseline(reserve)
+	} else {
+		res.release()
+	}
+	return file, nil
+}
+
+func (s *Service) newMediaTempFileWithReservation(prefix string, reserve int64, maxLimit int64, budget int64, preallocate bool) (*os.File, *mediaStagingReservation, error) {
 	if budget <= 0 {
 		budget = mediaStagingBudget
 	}
 	if maxLimit <= 0 || maxLimit > budget || reserve <= 0 || reserve > budget {
-		return nil, errors.New("作品暂存空间不足，请稍后重试保存")
+		return nil, nil, errors.New("作品暂存空间不足，请稍后重试保存")
 	}
 	dir := filepath.Join(s.dataDir, "media-staging")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, nil, err
+	}
 	var referenced func(string) bool
 	for {
 		mediaStagingMu.Lock()
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			mediaStagingMu.Unlock()
-			return nil, err
+		activeSnapshot := make(map[string]struct{}, len(mediaStagingActive))
+		for name := range mediaStagingActive {
+			activeSnapshot[name] = struct{}{}
 		}
+		mediaStagingMu.Unlock()
+
+		// Scan and prune expired files outside mediaStagingMu so concurrent downloads do not stall on disk syscalls.
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			mediaStagingMu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		var used int64
 		var needLookup []string
 		for _, entry := range entries {
-			if !isMediaStagingTempFile(entry.Name()) || !entry.Type().IsRegular() {
+			name := entry.Name()
+			if !isMediaStagingTempFile(name) || !entry.Type().IsRegular() {
+				continue
+			}
+			if _, active := activeSnapshot[name]; active {
 				continue
 			}
 			info, err := entry.Info()
@@ -425,33 +482,29 @@ func (s *Service) newMediaTempFileWithBudget(prefix string, reserve int64, maxLi
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				mediaStagingMu.Unlock()
-				return nil, err
+				return nil, nil, err
 			}
 			age := time.Since(info.ModTime())
 			if age > mediaStagingRetainedTTL {
-				if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-					mediaStagingMu.Unlock()
-					return nil, err
+				if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, nil, err
 				}
 				continue
 			}
 			if age > mediaStagingTTL {
-				if !strings.HasPrefix(entry.Name(), "result-") {
-					if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-						mediaStagingMu.Unlock()
-						return nil, err
+				if !strings.HasPrefix(name, "result-") {
+					if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return nil, nil, err
 					}
 					continue
 				}
 				if referenced == nil {
-					needLookup = append(needLookup, entry.Name())
+					needLookup = append(needLookup, name)
 					continue
 				}
-				if !referenced(entry.Name()) {
-					if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-						mediaStagingMu.Unlock()
-						return nil, err
+				if !referenced(name) {
+					if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return nil, nil, err
 					}
 					continue
 				}
@@ -462,10 +515,12 @@ func (s *Service) newMediaTempFileWithBudget(prefix string, reserve int64, maxLi
 			if cached, ok := s.cachedMediaStagingReferenced(needLookup); ok {
 				referenced = cached
 				needLookup = nil
-				// All aged files are confirmed referenced in the fresh snapshot, so their
-				// sizes belong in `used`.
 				for _, entry := range entries {
-					if !strings.HasPrefix(entry.Name(), "result-") || !entry.Type().IsRegular() {
+					name := entry.Name()
+					if !strings.HasPrefix(name, "result-") || !entry.Type().IsRegular() {
+						continue
+					}
+					if _, active := activeSnapshot[name]; active {
 						continue
 					}
 					info, err := entry.Info()
@@ -473,8 +528,7 @@ func (s *Service) newMediaTempFileWithBudget(prefix string, reserve int64, maxLi
 						if errors.Is(err, os.ErrNotExist) {
 							continue
 						}
-						mediaStagingMu.Unlock()
-						return nil, err
+						return nil, nil, err
 					}
 					age := time.Since(info.ModTime())
 					if age > mediaStagingTTL && age <= mediaStagingRetainedTTL {
@@ -482,32 +536,44 @@ func (s *Service) newMediaTempFileWithBudget(prefix string, reserve int64, maxLi
 					}
 				}
 			} else {
-				mediaStagingMu.Unlock()
-				// Query checkpoints & decrypt outside mediaStagingMu so concurrent
-				// workers do not block behind DB/crypto latency.
 				referenced = s.referencedMediaStagingNames()
 				continue
 			}
 		}
+
+		mediaStagingMu.Lock()
+		lastMediaStagingDir = dir
+		mediaStagingBaseline.Store(used)
+		lastMediaStagingScanAt.Store(time.Now().UnixNano())
 		if used+mediaStagingInFlight > budget-reserve {
 			mediaStagingMu.Unlock()
-			return nil, errMediaStagingFull
+			return nil, nil, errMediaStagingFull
 		}
+		mediaStagingInFlight += reserve
+		mediaStagingMu.Unlock()
+
+		res := &mediaStagingReservation{reserved: reserve, budget: budget, dir: dir}
 		file, err := os.CreateTemp(dir, prefix)
 		if err != nil {
-			mediaStagingMu.Unlock()
-			return nil, err
+			res.release()
+			return nil, nil, err
 		}
 		if preallocate {
 			if err := file.Truncate(reserve); err != nil {
 				file.Close()
-				os.Remove(file.Name())
-				mediaStagingMu.Unlock()
-				return nil, err
+				_ = os.Remove(file.Name())
+				res.release()
+				return nil, nil, err
 			}
 		}
+		fileName := filepath.Base(file.Name())
+		res.mu.Lock()
+		res.fileName = fileName
+		res.mu.Unlock()
+		mediaStagingMu.Lock()
+		mediaStagingActive[fileName] = struct{}{}
 		mediaStagingMu.Unlock()
-		return file, nil
+		return file, res, nil
 	}
 }
 
@@ -616,26 +682,27 @@ func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, 
 		// Chunked 未知长度响应只做小额稀疏预留，避免单路直接预占整块 budget 阻塞并发下载。
 		reserve = min(limit, mediaStagingChunkedInitialReserve)
 	}
-	file, err := s.newMediaTempWithBudget(reserve, limit, budget)
+	preallocate := response.ContentLength > 0
+	file, stageRes, err := s.newMediaTempFileWithReservation("result-*", reserve, limit, budget, preallocate)
 	if err != nil {
 		return "", "", err
 	}
-	var chunkRes *mediaStagingReservation
-	if response.ContentLength <= 0 {
-		chunkRes, _ = acquireMediaStagingReservation(0, budget)
-		defer chunkRes.release()
-	}
+	var writtenSize int64
 	defer func() {
 		_ = file.Close()
 		if err != nil {
+			stageRes.release()
 			_ = os.Remove(file.Name())
+		} else {
+			stageRes.handoffToBaseline(writtenSize)
 		}
 	}()
 	var dst io.Writer = file
-	if chunkRes != nil {
-		dst = &budgetedStagingWriter{file: file, res: chunkRes}
+	if !preallocate {
+		dst = &budgetedStagingWriter{file: file, res: stageRes}
 	}
 	size, err := io.Copy(dst, io.LimitReader(mediaDownloadProgress{reader: response.Body, stall: stall}, limit+1))
+	writtenSize = size
 	if err != nil {
 		return "", "", mediaDownloadError(downloadCtx, err)
 	}

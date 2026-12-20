@@ -66,7 +66,7 @@ WHERE rn = 1`
 func (r *Repository) CloudAgentConversationRuns(userID, conversationID string, after *CloudAgentHistoryCursor, limit int) ([]model.CloudAgentExecution, error) {
 	rows := []model.CloudAgentExecution{}
 	query := r.db.Model(&model.CloudAgentExecution{}).Select(cloudAgentHistoryColumns).
-		Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID, conversationID)
+		Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID)
 	if after != nil {
 		query = query.Where("created_at > ? OR (created_at = ? AND id > ?)", after.CreatedAt, after.CreatedAt, after.ID)
 	}
@@ -78,14 +78,14 @@ func (r *Repository) CloudAgentConversationRuns(userID, conversationID string, a
 func (r *Repository) CloudAgentConversationLatest(userID, conversationID string) (model.CloudAgentExecution, error) {
 	var row model.CloudAgentExecution
 	err := r.db.Model(&model.CloudAgentExecution{}).Select(cloudAgentHistoryColumns).
-		Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID, conversationID).
+		Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID).
 		Order("created_at DESC, id DESC").First(&row).Error
 	return row, err
 }
 
 func (r *Repository) CloudAgentConversationExists(userID, conversationID string) (bool, error) {
 	var row model.CloudAgentExecution
-	err := r.db.Select("id").Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID, conversationID).First(&row).Error
+	err := r.db.Select("id").Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}
@@ -95,7 +95,7 @@ func (r *Repository) CloudAgentConversationExists(userID, conversationID string)
 func (r *Repository) CloudAgentConversationRunIDs(userID, conversationID string) ([]string, error) {
 	var ids []string
 	err := r.db.Model(&model.CloudAgentExecution{}).
-		Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID, conversationID).
+		Where("user_id = ? AND "+cloudAgentConversationMatch, userID, conversationID).
 		Order("created_at ASC, id ASC").Pluck("id", &ids).Error
 	return ids, err
 }
@@ -137,7 +137,7 @@ func (r *Repository) requireCurrentCloudAgentParent(task *model.Task) error {
 		conversationID = parent.ID
 	}
 	var latest model.CloudAgentExecution
-	if err := r.db.Select("id").Where("user_id = ? AND "+cloudAgentConversationMatch, task.UserID, conversationID, conversationID).
+	if err := r.db.Select("id").Where("user_id = ? AND "+cloudAgentConversationMatch, task.UserID, conversationID).
 		Order("created_at DESC, id DESC").First(&latest).Error; err != nil {
 		return err
 	}

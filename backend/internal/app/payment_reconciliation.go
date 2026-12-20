@@ -117,20 +117,46 @@ func (s *Service) runPaymentReconciliation(ctx context.Context, actor *model.Use
 		if batchErr != nil {
 			return s.failPaymentReconciliation(run, batchErr)
 		}
-		if txErr := repo.Transaction(func(txRepo *repository.Repository) error {
-			for i := start; i < end; i++ {
-				item := &items[i]
-				if err := s.checkPaymentReconciliationItem(ctx, txRepo, item, ordersByMerchant); err != nil {
-					return err
+		for i := start; i < end; i++ {
+			item := &items[i]
+			prepared, err := s.preparePaymentReconciliationCheck(ctx, repo, item, ordersByMerchant)
+			if err != nil {
+				return s.failPaymentReconciliation(run, err)
+			}
+			var recovered *model.PaymentOrder
+			var granted bool
+			if txErr := repo.Transaction(func(txRepo *repository.Repository) error {
+				if prepared != nil {
+					var completeErr error
+					recovered, granted, completeErr = txRepo.CompletePaymentOrder(prepared.providerID, prepared.merchantOrderNo, prepared.evidence)
+					if completeErr != nil {
+						if errors.Is(completeErr, repository.ErrPaymentOrderStateConflict) || errors.Is(completeErr, repository.ErrPaymentEvidenceMismatch) ||
+							errors.Is(completeErr, repository.ErrPaymentTradeNoConflict) || errors.Is(completeErr, repository.ErrPaymentCreditOverflow) {
+							item.Result = model.PaymentReconciliationCreditFailed
+						}
+						item.Detail = "渠道确认已支付，但补发权益失败：" + safePaymentError(completeErr)
+						recovered = nil
+						granted = false
+					} else {
+						if granted {
+							item.Result, item.Detail = model.PaymentReconciliationRecovered, "已根据渠道账单自动补发订单权益"
+						} else {
+							item.Result = model.PaymentReconciliationMatched
+						}
+						item.Resolved = true
+					}
 				}
 				item.Detail = truncateRunes(item.Detail, 1000)
-				if err := txRepo.SavePaymentReconciliationItem(run, item); err != nil {
-					return err
-				}
+				return txRepo.SavePaymentReconciliationItem(run, item)
+			}); txErr != nil {
+				return s.failPaymentReconciliation(run, txErr)
 			}
-			return nil
-		}); txErr != nil {
-			return s.failPaymentReconciliation(run, txErr)
+			if recovered != nil {
+				if granted {
+					s.afterStorageOrderGranted(recovered)
+				}
+				s.grantReferralCommission(recovered)
+			}
 		}
 	}
 	if err := repo.FinishPaymentReconciliation(run, ""); err != nil {
@@ -238,7 +264,13 @@ func paymentReconciliationBillItems(run *model.PaymentReconciliationRun, records
 	return items
 }
 
-func (s *Service) checkPaymentReconciliationItem(ctx context.Context, repo *repository.Repository, item *model.PaymentReconciliationItem, preloadedOrders map[string]*model.PaymentOrder) error {
+type preparedPaymentRecovery struct {
+	providerID      string
+	merchantOrderNo string
+	evidence        repository.PaymentEvidence
+}
+
+func (s *Service) preparePaymentReconciliationCheck(ctx context.Context, repo *repository.Repository, item *model.PaymentReconciliationItem, preloadedOrders map[string]*model.PaymentOrder) (*preparedPaymentRecovery, error) {
 	var order *model.PaymentOrder
 	var err error
 	if preloadedOrders != nil {
@@ -252,30 +284,30 @@ func (s *Service) checkPaymentReconciliationItem(ctx context.Context, repo *repo
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		item.Result, item.Detail = model.PaymentReconciliationLocalOrderNotFound, "渠道账单存在成功交易，但该支付渠道下未找到本地订单"
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	item.PaymentOrderID, item.Detail = order.ID, ""
 	switch {
 	case item.AmountFen != order.ChargeAmountFen || item.Currency != order.ChargeCurrency:
 		item.Result = model.PaymentReconciliationAmountMismatch
 		item.Detail = fmt.Sprintf("渠道金额 %d %s，本地实收金额 %d %s", item.AmountFen, item.Currency, order.ChargeAmountFen, order.ChargeCurrency)
-		return nil
+		return nil, nil
 	case order.ProviderTradeNo != nil && *order.ProviderTradeNo != "" && *order.ProviderTradeNo != item.ProviderTradeNo:
 		item.Result, item.Detail = model.PaymentReconciliationTradeNoMismatch, "渠道账单交易号与本地已记录交易号不一致"
-		return nil
+		return nil, nil
 	case order.Status == model.PaymentOrderCredited:
 		item.Result, item.Resolved = model.PaymentReconciliationMatched, true
-		return nil
+		return nil, nil
 	}
 
 	// Only the signed order query may authorize an entitlement grant.
 	provider, _, values, err := s.paymentRuntimeForOrder(order)
 	if err != nil {
 		item.Detail = "无法加载订单绑定的支付配置：" + safePaymentError(err)
-		return nil
+		return nil, nil
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	confirmed, err := provider.QueryOrder(queryCtx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
@@ -285,19 +317,19 @@ func (s *Service) checkPaymentReconciliationItem(ctx context.Context, repo *repo
 			item.Result = model.PaymentReconciliationCreditFailed
 		}
 		item.Detail = "签名查单未确认支付：" + safePaymentReconciliationError(err)
-		return nil
+		return nil, nil
 	}
 	switch {
 	case strings.TrimSpace(confirmed.MerchantOrderNo) != order.MerchantOrderNo || !confirmed.Paid:
 		item.Result, item.Detail = model.PaymentReconciliationCreditFailed, "签名查单未确认该订单已支付"
-		return nil
+		return nil, nil
 	case confirmed.AmountFen != order.ChargeAmountFen || confirmed.Currency != order.ChargeCurrency:
 		item.Result = model.PaymentReconciliationAmountMismatch
 		item.Detail = fmt.Sprintf("签名查单金额 %d %s，本地实收金额 %d %s", confirmed.AmountFen, confirmed.Currency, order.ChargeAmountFen, order.ChargeCurrency)
-		return nil
+		return nil, nil
 	case strings.TrimSpace(confirmed.ProviderTradeNo) != item.ProviderTradeNo:
 		item.Result, item.Detail = model.PaymentReconciliationTradeNoMismatch, "渠道账单交易号与签名查单交易号不一致"
-		return nil
+		return nil, nil
 	}
 	paidAt := confirmed.PaidAt
 	if paidAt.IsZero() && item.ProviderPaidAt != nil {
@@ -305,29 +337,16 @@ func (s *Service) checkPaymentReconciliationItem(ctx context.Context, repo *repo
 	}
 	if paidAt.IsZero() {
 		item.Result, item.Detail = model.PaymentReconciliationCreditFailed, "渠道账单和签名查单均缺少支付时间"
-		return nil
+		return nil, nil
 	}
-	recovered, granted, err := repo.CompletePaymentOrder(order.ProviderID, order.MerchantOrderNo, repository.PaymentEvidence{
-		ProviderTradeNo: confirmed.ProviderTradeNo, ProviderStatus: confirmed.ProviderStatus,
-		AmountFen: confirmed.AmountFen, Currency: confirmed.Currency, PaidAt: paidAt,
-	})
-	if err != nil {
-		if errors.Is(err, repository.ErrPaymentOrderStateConflict) || errors.Is(err, repository.ErrPaymentEvidenceMismatch) ||
-			errors.Is(err, repository.ErrPaymentTradeNoConflict) || errors.Is(err, repository.ErrPaymentCreditOverflow) {
-			item.Result = model.PaymentReconciliationCreditFailed
-		}
-		item.Detail = "渠道确认已支付，但补发权益失败：" + safePaymentError(err)
-		return nil
-	}
-	if granted {
-		s.afterStorageOrderGranted(recovered)
-		item.Result, item.Detail = model.PaymentReconciliationRecovered, "已根据渠道账单自动补发订单权益"
-	} else {
-		item.Result = model.PaymentReconciliationMatched
-	}
-	s.grantReferralCommission(recovered)
-	item.Resolved = true
-	return nil
+	return &preparedPaymentRecovery{
+		providerID:      order.ProviderID,
+		merchantOrderNo: order.MerchantOrderNo,
+		evidence: repository.PaymentEvidence{
+			ProviderTradeNo: confirmed.ProviderTradeNo, ProviderStatus: confirmed.ProviderStatus,
+			AmountFen: confirmed.AmountFen, Currency: confirmed.Currency, PaidAt: paidAt,
+		},
+	}, nil
 }
 
 func (s *Service) failPaymentReconciliation(run *model.PaymentReconciliationRun, cause error) (*model.PaymentReconciliationRun, error) {

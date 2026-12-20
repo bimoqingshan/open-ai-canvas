@@ -204,11 +204,11 @@ func defaultHomeCarouselConfig() HomeCarouselConfig {
 			Support: []string{"canvas-basics", "director-studio"},
 		},
 		Slides: []HomeCarouselSlide{
-			newSlide("minimax-h3", "MiniMax-H3", "让运动、光线与空间保持同一个叙事方向。", "/home-banner/minimax-h3-wide.mp4", "/short-drama-styles/cyberpunk-neon.jpg", "MiniMax-H3 视频生成推荐"),
-			newSlide("seedance-2-5", "Seedance 2.5", "把动作、镜头与光线组织成连贯的动态画面。", "/home-banner/seedance-2-5-wide.mp4", "/short-drama-styles/urban-live-action.jpg", "Seedance 2.5 视频生成推荐"),
-			newSlide("director-studio", "导演工作台", "从人物、空间与光线出发，梳理镜头表达。", "/home-banner/director-studio-wide.mp4", "/short-drama-styles/suspense-noir.jpg", "导演工作台推荐"),
+			newSlide("minimax-h3", "MiniMax-H3", "让运动、光线与空间保持同一个叙事方向。", "/home-banner/minimax-h3-wide.mp4", "/short-drama-styles/cyberpunk-neon.webp", "MiniMax-H3 视频生成推荐"),
+			newSlide("seedance-2-5", "Seedance 2.5", "把动作、镜头与光线组织成连贯的动态画面。", "/home-banner/seedance-2-5-wide.mp4", "/short-drama-styles/urban-live-action.webp", "Seedance 2.5 视频生成推荐"),
+			newSlide("director-studio", "导演工作台", "从人物、空间与光线出发，梳理镜头表达。", "/home-banner/director-studio-wide.mp4", "/short-drama-styles/suspense-noir.webp", "导演工作台推荐"),
 			canvasBasics,
-			newSlide("fantasy-storytelling", "奇幻叙事", "从一个画面开始，让故事继续向前。", "/home-banner/studio-feature-wide.mp4", "/short-drama-styles/fantasy-3d.jpg", "奇幻视觉创作推荐"),
+			newSlide("fantasy-storytelling", "奇幻叙事", "从一个画面开始，让故事继续向前。", "/home-banner/studio-feature-wide.mp4", "/short-drama-styles/fantasy-3d.webp", "奇幻视觉创作推荐"),
 		},
 	}
 }

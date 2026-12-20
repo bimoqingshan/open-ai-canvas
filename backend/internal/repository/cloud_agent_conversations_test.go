@@ -144,3 +144,69 @@ func testCloudAgentConversationAdmission(t *testing.T, a, b *Repository, billed 
 		t.Fatalf("admission changed parent checkpoint: %+v %v", parent, err)
 	}
 }
+
+func TestCloudAgentConversationQueryPlaceholderParity(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "conv_queries.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := db.DB()
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := db.AutoMigrate(
+		&model.CloudAgentExecution{},
+		&model.CloudAgentPiSession{},
+		&model.CloudAgentEventRecord{},
+		&model.CloudAgentMessageRecord{},
+		&model.CloudAgentCanvasMutation{},
+		&model.CloudAgentHistoryArchive{},
+		&model.AgentStorageUsage{},
+		&model.Task{},
+		&model.TaskResourceReference{},
+		&model.User{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		run := model.CloudAgentExecution{
+			ID:             fmt.Sprintf("run-%d", i),
+			UserID:         "u1",
+			ConversationID: "conv-1",
+			Status:         "completed",
+			CreatedAt:      base.Add(time.Duration(i) * time.Minute),
+			UpdatedAt:      base.Add(time.Duration(i) * time.Minute),
+		}
+		if err := db.Create(&run).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := New(db)
+	exists, err := repo.CloudAgentConversationExists("u1", "conv-1")
+	if err != nil || !exists {
+		t.Fatalf("exists = (%v, %v), want (true, nil)", exists, err)
+	}
+	latest, err := repo.CloudAgentConversationLatest("u1", "conv-1")
+	if err != nil || latest.ID != "run-2" {
+		t.Fatalf("latest = (%+v, %v), want run-2", latest.ID, err)
+	}
+	ids, err := repo.CloudAgentConversationRunIDs("u1", "conv-1")
+	if err != nil || len(ids) != 3 {
+		t.Fatalf("ids = (%v, %v), want 3", ids, err)
+	}
+	after := &CloudAgentHistoryCursor{CreatedAt: base, ID: "run-0"}
+	runs, err := repo.CloudAgentConversationRuns("u1", "conv-1", after, 10)
+	if err != nil || len(runs) != 2 || runs[0].ID != "run-1" || runs[1].ID != "run-2" {
+		t.Fatalf("paginated runs = (%+v, %v), want [run-1 run-2]", runs, err)
+	}
+	deleted, err := repo.DeleteCloudAgentConversation("u1", "conv-1")
+	if err != nil {
+		t.Fatalf("DeleteCloudAgentConversation error: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted bytes = %d, want 0 for empty payloads", deleted)
+	}
+	stillExists, err := repo.CloudAgentConversationExists("u1", "conv-1")
+	if err != nil || stillExists {
+		t.Fatalf("exists after delete = (%v, %v), want (false, nil)", stillExists, err)
+	}
+}

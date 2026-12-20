@@ -45,7 +45,7 @@ const FORBID: Record<DramaStyleCategory, string> = {
     art: "风格混杂、畸形手指、文字水印",
 };
 
-const cover = (name: string) => `/short-drama-styles/${name}.jpg`;
+const cover = (name: string) => `/short-drama-styles/${name}.webp`;
 
 const SPECS: Spec[] = [
     // ===== 真人短剧 =====

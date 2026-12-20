@@ -49,6 +49,7 @@ func resourceAccessOptions(c *gin.Context) service.ResourceAccessOptions {
 		Variant:      variant,
 		DescribeOnly: c.Query("access") == "1",
 		HeadOnly:     c.Request.Method == http.MethodHead && strings.TrimSpace(c.GetHeader("Range")) == "",
+		IfNoneMatch:  strings.TrimSpace(c.GetHeader("If-None-Match")),
 	}
 }
 
@@ -81,6 +82,21 @@ func serveResourceDelivery(c *gin.Context, delivery *service.ResourceDelivery, c
 		// fetched from the CDN/origin selected by the access contract.
 		c.Header("Location", access.URL)
 		c.Status(http.StatusTemporaryRedirect)
+		return
+	}
+	if delivery.ETag != "" && cacheControl != "private, no-store" {
+		c.Header("ETag", delivery.ETag)
+	}
+	if delivery.NotModified {
+		if cacheControl == "private, no-store" {
+			// Team-scoped or non-cacheable responses must never short-circuit to 304.
+			fail(c, http.StatusServiceUnavailable, fmt.Errorf("资源流不可用"))
+			return
+		}
+		if cacheControl != "" {
+			c.Header("Cache-Control", cacheControl)
+		}
+		c.Status(http.StatusNotModified)
 		return
 	}
 	stream := delivery.Stream

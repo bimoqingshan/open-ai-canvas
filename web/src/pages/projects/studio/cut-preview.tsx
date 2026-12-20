@@ -349,6 +349,11 @@ function CutAudioMonitor({
     const source = useCutUrl(track?.asset, storageKey ?? "");
     const src = url ?? source.url;
     const audio = useRef<HTMLAudioElement>(null);
+    const onErrorRef = useRef(onError);
+    onErrorRef.current = onError;
+    const offsetRef = useRef(offset);
+    offsetRef.current = offset;
+    const fallbackOffset = headStore ? 0 : offset;
     const fade = musicFadeLength(track?.fadeMs, duration);
     useEffect(() => {
         const element = audio.current;
@@ -363,10 +368,10 @@ function CutAudioMonitor({
             if (Math.abs(element.currentTime - liveOffset / 1000) > 0.16 || element.paused) element.currentTime = liveOffset / 1000;
             if (element.paused)
                 void element.play().catch((error) => {
-                    if (error?.name !== "AbortError") onError("音轨播放失败");
+                    if (error?.name !== "AbortError") onErrorRef.current("音轨播放失败");
                 });
         };
-        const syncNow = () => syncAt(headStore ? headStore.getState() - startMs : offset);
+        const syncNow = () => syncAt(headStore ? headStore.getState() - startMs : offsetRef.current);
         syncNow();
         const mainVideo = video.current;
         mainVideo?.addEventListener("play", syncNow);
@@ -381,7 +386,7 @@ function CutAudioMonitor({
             mainVideo?.removeEventListener("seeked", syncNow);
             unsubscribe?.();
         };
-    }, [src, startMs, offset, duration, volume, fade, playing, video, videoKey, headStore, onError]);
+    }, [src, startMs, fallbackOffset, duration, volume, fade, playing, video, videoKey, headStore]);
     if (source.error) return <span role="alert">{source.error}</span>;
     return src ? <audio ref={audio} src={src} preload="auto" onError={() => onError(`无法解码${track?.asset.name || "混音试听"}`)} /> : null;
 }

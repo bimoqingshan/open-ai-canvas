@@ -151,3 +151,20 @@ func TestParseRedisOptionsFallbackPasswordWithSpecialChars(t *testing.T) {
 		t.Fatalf("embedded password = %q, want urlpass", optsEmbedded.Password)
 	}
 }
+
+func TestLocalRateLimitNamespacesIsolateUnauthenticatedFlood(t *testing.T) {
+	coordinator := NewCoordinatorWithRedis(nil, "test")
+	ctx := context.Background()
+	for i := 0; i < maxLocalRateNamespaceEntries; i++ {
+		key := fmt.Sprintf("login-account:spray-%d", i)
+		if allowed, err := coordinator.Allow(ctx, key, 1, time.Hour); err != nil || !allowed {
+			t.Fatalf("spray %d = (%v, %v), want allowed", i, allowed, err)
+		}
+	}
+	if allowed, err := coordinator.Allow(ctx, "login-account:overflow", 1, time.Hour); err != nil || allowed {
+		t.Fatalf("saturated namespace allowed overflow key: (%v, %v)", allowed, err)
+	}
+	if allowed, err := coordinator.Allow(ctx, "tasks:user-1", 5, time.Minute); err != nil || !allowed {
+		t.Fatalf("authenticated tasks namespace blocked by login-account flood: (%v, %v)", allowed, err)
+	}
+}

@@ -107,6 +107,7 @@ func registerAgentAvatarBundleRoutes(r *gin.RouterGroup, svc *service.Service) {
 			} else {
 				c.Header("Cache-Control", "public, max-age=31536000, immutable")
 			}
+			defer clearStreamWriteDeadline(c.Writer)
 			if stream.Seeker != nil {
 				http.ServeContent(deadlineResponseWriter{ResponseWriter: c.Writer, timeout: defaultStreamWriteTimeout}, c.Request, name, time.Time{}, stream.Seeker)
 				return
@@ -131,52 +132,4 @@ func serveStreamedAppearanceAsset(c *gin.Context, stream *service.AppearanceAsse
 	if c.Request.Method != http.MethodHead {
 		_, _ = io.Copy(deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}, stream.Body)
 	}
-}
-
-func parseSingleByteRange(header string, size int64) (start, end int64, matched, unsatisfiable bool) {
-	const prefix = "bytes="
-	if !strings.HasPrefix(header, prefix) || size <= 0 {
-		return 0, 0, false, false
-	}
-	spec := strings.TrimSpace(strings.TrimPrefix(header, prefix))
-	if spec == "" || strings.Contains(spec, ",") {
-		return 0, 0, false, false
-	}
-	rawStart, rawEnd, ok := strings.Cut(spec, "-")
-	if !ok {
-		return 0, 0, false, false
-	}
-	rawStart = strings.TrimSpace(rawStart)
-	rawEnd = strings.TrimSpace(rawEnd)
-	if rawStart == "" {
-		suffix, err := strconv.ParseInt(rawEnd, 10, 64)
-		if err != nil {
-			return 0, 0, false, false
-		}
-		if suffix <= 0 {
-			return 0, 0, false, true
-		}
-		if suffix > size {
-			suffix = size
-		}
-		return size - suffix, size - 1, true, false
-	}
-	parsedStart, err := strconv.ParseInt(rawStart, 10, 64)
-	if err != nil || parsedStart < 0 {
-		return 0, 0, false, false
-	}
-	if parsedStart >= size {
-		return 0, 0, false, true
-	}
-	if rawEnd == "" {
-		return parsedStart, size - 1, true, false
-	}
-	parsedEnd, err := strconv.ParseInt(rawEnd, 10, 64)
-	if err != nil || parsedEnd < parsedStart {
-		return 0, 0, false, false
-	}
-	if parsedEnd >= size {
-		parsedEnd = size - 1
-	}
-	return parsedStart, parsedEnd, true, false
 }

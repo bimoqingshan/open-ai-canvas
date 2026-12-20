@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/url"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/kernel"
@@ -123,24 +124,53 @@ func (s *Service) saveProfileAvatar(user *model.User, data []byte, version strin
 }
 
 func (s *Service) ProfileAvatarContent(actor *model.User, targetUserID string) ([]byte, error) {
+	data, _, _, err := s.ProfileAvatarContentWithETag(actor, targetUserID, "")
+	return data, err
+}
+
+// ProfileAvatarContentWithETag checks ownership and AvatarVersion before loading the BLOB.
+// When ifNoneMatch matches the current version tag, notModified is true and data is nil.
+func (s *Service) ProfileAvatarContentWithETag(actor *model.User, targetUserID string, ifNoneMatch string) ([]byte, string, bool, error) {
 	user, err := s.avatarActor(actor)
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	if targetUserID != user.ID {
-		return nil, kernel.Forbidden("无权读取其他用户头像")
+		return nil, "", false, kernel.Forbidden("无权读取其他用户头像")
 	}
 	if user.AvatarMode != "custom" {
-		return nil, kernel.NotFound("未设置自定义头像")
+		return nil, "", false, kernel.NotFound("未设置自定义头像")
+	}
+	etag := user.AvatarVersion
+	if etag != "" && ifNoneMatch != "" && matchAvatarETag(ifNoneMatch, `"`+etag+`"`) {
+		return nil, etag, true, nil
 	}
 	avatar, err := s.repo.UserAvatar(user.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, kernel.NotFound("头像图片不存在")
+		return nil, "", false, kernel.NotFound("头像图片不存在")
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
-	return avatar.Data, nil
+	return avatar.Data, etag, false, nil
+}
+
+func matchAvatarETag(header, etag string) bool {
+	normalize := func(v string) string {
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && strings.EqualFold(v[:2], "W/") {
+			return strings.TrimSpace(v[2:])
+		}
+		return v
+	}
+	target := normalize(etag)
+	for _, candidate := range strings.Split(header, ",") {
+		c := normalize(candidate)
+		if c == "*" || c == target {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeProfileAvatar(data []byte) ([]byte, error) {

@@ -26,14 +26,16 @@ type CreationHistoryMetadata struct {
 	CanvasID string `json:"canvasId,omitempty"`
 }
 type CreationHistoryMutation struct {
-	Metadata *CreationHistoryMetadata `json:"metadata,omitempty"`
-	Messages []CreationHistoryMessage `json:"messages,omitempty"`
-	Delete   bool                     `json:"delete,omitempty"`
+	Metadata     *CreationHistoryMetadata `json:"metadata,omitempty"`
+	Messages     []CreationHistoryMessage `json:"messages,omitempty"`
+	Delete       bool                     `json:"delete,omitempty"`
+	BaseRevision *int64                   `json:"baseRevision,omitempty"`
 }
 type CreationHistoryDetail struct {
 	model.CreationConversation
 	Messages  []CreationHistoryMessage `json:"messages"`
 	Conflicts []string                 `json:"conflicts"`
+	Partial   bool                     `json:"partial,omitempty"`
 }
 
 var historyID = regexp.MustCompile(`^[a-zA-Z0-9_:\-]{1,160}$`)
@@ -236,6 +238,8 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 			return nil
 		}
 		changed := false
+		baseRevision := row.Revision
+		useDelta := req.BaseRevision != nil && *req.BaseRevision == baseRevision
 		if metadata := req.Metadata; metadata != nil {
 			if metadata.Title == row.Title && metadata.CanvasID == row.CanvasID { /* idempotent retry */
 			} else if metadata.Revision != row.MetadataRevision {
@@ -438,26 +442,39 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 			Messages:             []CreationHistoryMessage{},
 			Conflicts:            conflicts,
 		}
+		if useDelta && len(conflicts) == 0 {
+			result.Partial = true
+			result.Messages = make([]CreationHistoryMessage, 0, len(reqIDs))
+			for _, msgID := range reqIDs {
+				message, ok := byID[msgID]
+				if !ok {
+					continue
+				}
+				data := map[string]any{}
+				if !message.Deleted {
+					if unmarshalErr := json.Unmarshal([]byte(message.PayloadJSON), &data); unmarshalErr != nil {
+						return unmarshalErr
+					}
+				}
+				result.Messages = append(result.Messages, CreationHistoryMessage{ID: message.ID, Revision: message.Revision, Data: data, Deleted: message.Deleted})
+			}
+		} else {
+			ordered, loadErr := repo.CreationConversationMessages(userID, id)
+			if loadErr != nil {
+				return loadErr
+			}
+			result.Messages = make([]CreationHistoryMessage, 0, len(ordered))
+			for _, message := range ordered {
+				data := map[string]any{}
+				if !message.Deleted {
+					if unmarshalErr := json.Unmarshal([]byte(message.PayloadJSON), &data); unmarshalErr != nil {
+						return unmarshalErr
+					}
+				}
+				result.Messages = append(result.Messages, CreationHistoryMessage{ID: message.ID, Revision: message.Revision, Data: data, Deleted: message.Deleted})
+			}
+		}
 		return nil
 	})
-	if err != nil || result == nil {
-		return result, err
-	}
-	if !result.Deleted {
-		ordered, loadErr := s.repo.CreationConversationMessages(userID, id)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		result.Messages = make([]CreationHistoryMessage, 0, len(ordered))
-		for _, message := range ordered {
-			data := map[string]any{}
-			if !message.Deleted {
-				if unmarshalErr := json.Unmarshal([]byte(message.PayloadJSON), &data); unmarshalErr != nil {
-					return nil, unmarshalErr
-				}
-			}
-			result.Messages = append(result.Messages, CreationHistoryMessage{ID: message.ID, Revision: message.Revision, Data: data, Deleted: message.Deleted})
-		}
-	}
-	return result, nil
+	return result, err
 }

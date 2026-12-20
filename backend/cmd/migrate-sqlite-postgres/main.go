@@ -438,6 +438,7 @@ func migrations() []tableMigration {
 		migrateTable[model.LogicalModelRoute]("logical_model_routes"),
 		migrateTable[model.RouteAttempt]("route_attempts"),
 		migrateTable[model.ApiCallLog]("api_call_logs"),
+		migrateTable[model.APICallLogResource]("api_call_log_resources"),
 		migrateTable[model.SiteTrafficEvent]("site_traffic_events"),
 		migrateTable[model.MCPServerTemplate]("mcp_server_templates"),
 		migrateTable[model.MCPConnection]("mcp_connections"),

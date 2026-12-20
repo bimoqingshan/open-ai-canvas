@@ -387,6 +387,13 @@ func (s *Service) prepareCreationTask(userID string, req CreateTaskRequest) (*mo
 			}
 		}
 	}
+	type creationRefTarget struct {
+		media      map[string]any
+		resourceID string
+	}
+	refTargets := make([]creationRefTarget, 0)
+	refIDs := make([]string, 0)
+	seenRefIDs := make(map[string]struct{})
 	for _, name := range []string{"referenceImages", "referenceVideos", "referenceAudios"} {
 		if list, ok := req.Input[name].([]any); ok {
 			for _, raw := range list {
@@ -398,18 +405,36 @@ func (s *Service) prepareCreationTask(userID string, req CreateTaskRequest) (*mo
 				if !strings.HasPrefix(key, "resource:") {
 					return nil, nil, "", BadAuthRequest("请先将参考素材保存到当前账号资源库")
 				}
-				resource, err := s.repo.ResourceForUser(userID, strings.TrimPrefix(key, "resource:"))
-				if err != nil {
-					return nil, nil, "", creationError(err)
+				resourceID := strings.TrimPrefix(key, "resource:")
+				refTargets = append(refTargets, creationRefTarget{media: media, resourceID: resourceID})
+				if _, seen := seenRefIDs[resourceID]; !seen {
+					seenRefIDs[resourceID] = struct{}{}
+					refIDs = append(refIDs, resourceID)
 				}
-				if resource.Status != "ready" {
-					return nil, nil, "", BadAuthRequest("参考素材尚未就绪")
-				}
-				delete(media, "url")
-				delete(media, "dataUrl")
-				media["bytes"] = resource.Size
-				media["durationMs"] = resource.DurationMs
 			}
+		}
+	}
+	if len(refIDs) > 0 {
+		rows, err := s.repo.ResourcesForUserIDs(userID, refIDs)
+		if err != nil {
+			return nil, nil, "", creationError(err)
+		}
+		resourcesByID := make(map[string]model.Resource, len(rows))
+		for _, res := range rows {
+			resourcesByID[res.ID] = res
+		}
+		for _, target := range refTargets {
+			resource, ok := resourcesByID[target.resourceID]
+			if !ok {
+				return nil, nil, "", creationError(gorm.ErrRecordNotFound)
+			}
+			if resource.Status != "ready" {
+				return nil, nil, "", BadAuthRequest("参考素材尚未就绪")
+			}
+			delete(target.media, "url")
+			delete(target.media, "dataUrl")
+			target.media["bytes"] = resource.Size
+			target.media["durationMs"] = resource.DurationMs
 		}
 	}
 	prepared := &creationTaskPreparation{}

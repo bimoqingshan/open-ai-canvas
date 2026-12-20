@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"yingce/backend/internal/emailidentity"
 	"yingce/backend/internal/model"
 )
 
@@ -47,6 +48,18 @@ func (r *Repository) UserForUpdate(id string) (*model.User, error) {
 func (r *Repository) UpdateUserColumns(userID string, updates map[string]any) error {
 	if len(updates) == 0 {
 		return nil
+	}
+	if rawEmail, hasEmail := updates["email"]; hasEmail {
+		if _, hasCanonical := updates["canonical_email"]; !hasCanonical {
+			if emailStr, ok := rawEmail.(string); ok {
+				cloned := make(map[string]any, len(updates)+1)
+				for k, v := range updates {
+					cloned[k] = v
+				}
+				cloned["canonical_email"] = emailidentity.Canonical(emailStr)
+				updates = cloned
+			}
+		}
 	}
 	return r.db.Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error
 }

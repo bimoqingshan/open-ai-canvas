@@ -208,6 +208,12 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				writePaymentNotificationFailure(c, svc, providerID, http.StatusTooManyRequests)
 				return
 			}
+		}
+		if !svc.HasPaymentProviderConfig(providerID, configID) {
+			writePaymentNotificationFailure(c, svc, providerID, http.StatusBadRequest)
+			return
+		}
+		if runtimeService != nil {
 			rateKey := "payment-notify:" + c.ClientIP() + ":" + providerID + ":" + configID
 			if allowed, rlErr := allowRateLimit(c, rateKey, 120, time.Minute); rlErr != nil || !allowed {
 				writePaymentNotificationFailure(c, svc, providerID, http.StatusTooManyRequests)

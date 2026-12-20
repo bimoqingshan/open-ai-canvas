@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -345,14 +347,27 @@ func (s *Service) prepareResourceDeliveryContext(ctx context.Context, userID str
 	if options.DescribeOnly || access.Delivery == assets.DeliveryCDN || access.Delivery == assets.DeliveryOrigin {
 		return delivery, nil
 	}
+	targetMeta := resource
 	switch access.ActualVariant {
-	case assets.VariantPlayback:
-		delivery.Stream, err = s.openResourcePlaybackRange(resource)
 	case assets.VariantThumbnail:
 		thumbnail := *resource
 		thumbnail.ObjectKey = assets.ThumbnailObjectKey(resource.ObjectKey)
 		thumbnail.MimeType, thumbnail.Size = resource.ThumbnailMimeType, resource.ThumbnailSize
 		thumbnail.Width, thumbnail.Height = resource.ThumbnailWidth, resource.ThumbnailHeight
+		targetMeta = &thumbnail
+	}
+	etag := resourceDeliveryETag(targetMeta, access.ActualVariant)
+	delivery.ETag = etag
+	if rangeHeader == "" && options.IfNoneMatch != "" && etag != "" && matchIfNoneMatch(options.IfNoneMatch, etag) {
+		delivery.Resource = targetMeta
+		delivery.NotModified = true
+		return delivery, nil
+	}
+	switch access.ActualVariant {
+	case assets.VariantPlayback:
+		delivery.Stream, err = s.openResourcePlaybackRange(resource)
+	case assets.VariantThumbnail:
+		thumbnail := *targetMeta
 		if options.HeadOnly && normalizedResourceProvider(thumbnail.Provider) != "local" {
 			if thumbnail.Status != model.ResourceStatusReady {
 				return nil, BadAuthRequest("资源尚未上传完成")
@@ -376,6 +391,40 @@ func (s *Service) prepareResourceDeliveryContext(ctx context.Context, userID str
 	}
 	delivery.Resource = delivery.Stream.Resource
 	return delivery, nil
+}
+
+func resourceDeliveryETag(resource *model.Resource, variant assets.ResourceVariant) string {
+	if resource == nil {
+		return ""
+	}
+	value := strings.Trim(strings.TrimSpace(resource.ETag), `"`)
+	if value == "" {
+		value = fmt.Sprintf("%s-%s-%d-%d", resource.ID, variant, resource.Size, resource.UpdatedAt.UnixNano())
+	} else if variant != "" && variant != assets.VariantOriginal {
+		value = fmt.Sprintf("%s-%s", value, variant)
+	}
+	return strconv.Quote(value)
+}
+
+func matchIfNoneMatch(header string, etag string) bool {
+	normalize := func(value string) string {
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && strings.EqualFold(value[:2], "W/") {
+			return strings.TrimSpace(value[2:])
+		}
+		return value
+	}
+	target := normalize(etag)
+	if target == "" {
+		return false
+	}
+	for _, candidate := range strings.Split(header, ",") {
+		candidate = normalize(candidate)
+		if candidate == "*" || candidate == target {
+			return true
+		}
+	}
+	return false
 }
 
 // resourceForUserOrOfficial resolves a personal resource or the single shared

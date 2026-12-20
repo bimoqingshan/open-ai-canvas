@@ -567,6 +567,16 @@ func (s *Service) ClosePaymentOrder(ctx context.Context, actor *model.User, id s
 	return &view, nil
 }
 
+// HasPaymentProviderConfig checks whether providerID is registered and configID belongs to it.
+// Used before inserting route params into per-config rate-limit buckets.
+func (s *Service) HasPaymentProviderConfig(providerID, configID string) bool {
+	if _, ok := s.currentPaymentRegistry().Get(providerID); !ok {
+		return false
+	}
+	config, err := s.repo.PaymentProviderConfig(configID)
+	return err == nil && config != nil && config.ProviderID == providerID
+}
+
 func (s *Service) AcceptPaymentNotification(ctx context.Context, providerID, configID string, headers http.Header, rawBody []byte) error {
 	provider, ok := s.currentPaymentRegistry().Get(providerID)
 	if !ok {

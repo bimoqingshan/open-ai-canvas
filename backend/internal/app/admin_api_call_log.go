@@ -9,6 +9,7 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/protocol"
+	"yingce/backend/internal/repository"
 )
 
 func (s *Service) LogAPICall(log model.ApiCallLog) error {
@@ -112,13 +113,18 @@ func (s *Service) logAPICallWithLeaseOwner(log model.ApiCallLog, leaseOwner stri
 	if err := validateAPICallLogQuotaWithPolicy(usage, incomingBytes, policy.Resource); err != nil {
 		return err
 	}
-	if err := s.repo.Create(&log); err != nil {
-		return err
-	}
-	if log.Capability == "video" && log.RequestKind == "create" && log.GenerationContentJSON != "" {
-		if syncErr := s.repo.SyncAPICallLogResources(&log); syncErr != nil {
-			stdlog.Printf("sync api_call_log_resources failed: log_id=%s error=%v", log.ID, syncErr)
+	if err := s.repo.Transaction(func(tx *repository.Repository) error {
+		if err := tx.Create(&log); err != nil {
+			return err
 		}
+		if log.Capability == "video" && log.RequestKind == "create" && log.GenerationContentJSON != "" {
+			if syncErr := tx.SyncAPICallLogResources(&log); syncErr != nil {
+				return syncErr
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	s.storageUsageCache.bumpTask(log.UserID, 0, 1, incomingBytes)
 	return nil

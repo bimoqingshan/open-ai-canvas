@@ -216,9 +216,22 @@ export class CreationHistorySync {
     }
     private applyInMemory(detail: HistoryDetail, sent?: CreationConversation) {
         this.assertActive();
+        const base = this.cache.bases[detail.id];
+        if (detail.partial && base && !base.deleted && !detail.deleted) {
+            const mergedByID = new Map(base.messages.map((m) => [m.id, m]));
+            const orderedIDs = base.messages.map((m) => m.id);
+            for (const msg of detail.messages) {
+                if (!mergedByID.has(msg.id)) orderedIDs.push(msg.id);
+                mergedByID.set(msg.id, msg);
+            }
+            detail = {
+                ...detail,
+                partial: false,
+                messages: orderedIDs.map((msgID) => mergedByID.get(msgID)!).filter(Boolean),
+            };
+        }
         const local = this.cache.conversations.find((item) => item.id === detail.id);
         const currentMessages = new Map(local?.messages.map((message) => [message.id, message]));
-        const base = this.cache.bases[detail.id];
         const conflicts = new Set(detail.conflicts);
         if (local && !sent && !detail.deleted) {
             const oldMetadata = base ? historyMetadata(base) : undefined;
@@ -344,7 +357,7 @@ export class CreationHistorySync {
                             }
                             const sentIDs = new Set(batch.map((m) => m.id));
                             acknowledged.messages = [...acknowledged.messages.filter((m) => !sentIDs.has(m.id)), ...source.messages.filter((m) => sentIDs.has(m.id))];
-                            const result = await this.deps.api.sync(source.id, { metadata, messages: batch });
+                            const result = await this.deps.api.sync(source.id, { metadata, messages: batch, ...(before && !before.deleted ? { baseRevision: before.revision } : {}) });
                             hadConflict = (await this.apply(result, acknowledged)) || hadConflict;
                             batch = [];
                             bytes = 0;

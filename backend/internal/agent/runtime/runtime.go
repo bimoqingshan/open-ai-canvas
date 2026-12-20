@@ -118,7 +118,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	cmd := exec.CommandContext(ctx, "node", "--max-old-space-size="+nodeMemoryMB(), "--v8-pool-size=2", filepath.Join(runtimeDir, "agent-runtime.mjs"))
 	configureRuntimeProcessGroup(cmd)
 	cmd.Dir = runtimeDir
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = 7 * time.Second
 	// 环境变量白名单。父进程创建并回收本轮目录，不使用服务端数据目录。
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -196,9 +196,11 @@ func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout *os.File) error {
 			_ = terminateRuntimeProcessGroupByPID(pgid)
 		}
 	}
-	grace := cmd.WaitDelay
-	if grace <= 0 {
-		grace = 5 * time.Second
+	// Process-group grace (5s) must fire strictly before cmd.WaitDelay (7s) so SIGKILL
+	// targets -pgid before os/exec kills only the leader process.
+	grace := 5 * time.Second
+	if cmd.WaitDelay > 0 && cmd.WaitDelay <= grace {
+		grace = cmd.WaitDelay / 2
 	}
 	stopCancelWatch := watchCancelProcessGroup(ctx, grace, &reaped, signalGroup)
 	defer stopCancelWatch()

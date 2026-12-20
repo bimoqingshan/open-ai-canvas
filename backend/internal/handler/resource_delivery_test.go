@@ -95,6 +95,28 @@ func TestServeResourceDeliveryStreamsPlatformBytesAndRangeMetadata(t *testing.T)
 	}
 }
 
+func TestServeResourceDeliveryNotModified(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	resource := &model.Resource{ID: "resource-1", MimeType: "image/png"}
+	router := gin.New()
+	router.GET("/resource", func(c *gin.Context) {
+		serveResourceDelivery(c, &service.ResourceDelivery{
+			Resource:    resource,
+			Access:      &assets.ResourceAccess{ResourceID: resource.ID, URL: "/api/resources/resource-1/file", Delivery: assets.DeliveryProxy},
+			ETag:        `"etag-v1"`,
+			NotModified: true,
+		}, "private, no-cache", "")
+	})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/resource", nil))
+	if recorder.Code != http.StatusNotModified {
+		t.Fatalf("status = %d, want 304", recorder.Code)
+	}
+	if recorder.Header().Get("ETag") != `"etag-v1"` {
+		t.Fatalf("etag = %q, want %q", recorder.Header().Get("ETag"), `"etag-v1"`)
+	}
+}
+
 func TestPublicResourceCacheControl(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	now := time.Unix(1_700_000_000, 0).UTC()

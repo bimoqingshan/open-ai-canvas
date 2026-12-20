@@ -76,8 +76,18 @@ writeFileSync(join(process.env.YINGCE_AGENT_RUN_DIR, "ready"), "private session"
 				t.Fatalf("mode %s runtime result: %v", mode, err)
 			}
 			entries, err := os.ReadDir(root)
-			if err != nil || len(entries) != 0 {
-				t.Fatalf("parent left runtime files after %s: %v %v", mode, entries, err)
+			if err != nil {
+				t.Fatalf("read runtime root after %s: %v", mode, err)
+			}
+			for _, entry := range entries {
+				if entry.Name() == ".meta" {
+					metaEntries, metaErr := os.ReadDir(filepath.Join(root, ".meta"))
+					if metaErr != nil || len(metaEntries) != 0 {
+						t.Fatalf("parent left marker files in .meta after %s: %v %v", mode, metaEntries, metaErr)
+					}
+					continue
+				}
+				t.Fatalf("parent left runtime files after %s: %v", mode, entries)
 			}
 		})
 	}

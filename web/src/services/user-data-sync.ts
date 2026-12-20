@@ -433,15 +433,6 @@ export async function initializeRemoteUserDataSession(userId: string, options?: 
             }
             await loadConfirmedCanvasBaselines({ all: false, onlyIds: eagerBaselineIds });
             if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
-            for (const project of useCanvasStore.getState().projects) {
-                if (acknowledgedProjects.has(project.id) || pendingCanvasMutations.has(project.id) || !project.remoteContentHash) continue;
-                const hash = await canvasContentHash(project);
-                if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
-                if (project.remoteContentHash === hash) {
-                    knownBaselineIds.add(project.id);
-                    acknowledgedProjects.set(project.id, project);
-                }
-            }
             for (const pending of pendingCanvasMutations.values()) {
                 if (pending.baseline) {
                     knownBaselineIds.add(pending.projectId);

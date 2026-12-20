@@ -360,5 +360,20 @@ func remoteExpectContinueTimeout() time.Duration {
 }
 
 func remoteResponseHeaderTimeout() time.Duration {
-	return remoteExpectContinueTimeout() + 2*time.Minute
+	const minBodyWindow = 2 * time.Minute
+	bodyWindow := minBodyWindow
+	if raw := strings.TrimSpace(os.Getenv("YINGCE_AGENT_BODY_TIMEOUT_SECONDS")); raw != "" {
+		if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+			if seconds < 30 {
+				seconds = 30
+			} else if seconds > 300 {
+				seconds = 300
+			}
+			candidate := time.Duration(seconds)*time.Second + 30*time.Second
+			if candidate > bodyWindow {
+				bodyWindow = candidate
+			}
+		}
+	}
+	return remoteExpectContinueTimeout() + bodyWindow
 }

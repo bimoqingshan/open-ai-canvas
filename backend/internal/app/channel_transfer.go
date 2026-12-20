@@ -72,14 +72,36 @@ func (s *Service) ExportSystemChannels(actor *model.User, ids []string) (*System
 		}
 	}
 	result := &SystemChannelExport{Format: SystemChannelExportFormat, Version: SystemChannelExportVersion, ExportedAt: time.Now().UTC(), Channels: []SystemChannelExportChannel{}}
+	selected := make([]model.ModelChannel, 0, len(channels))
+	channelIDs := make([]string, 0, len(channels))
+	needWebsites := false
 	for _, channel := range channels {
 		if len(wanted) > 0 && !wanted[channel.ID] {
 			continue
 		}
-		items, err := s.repo.ChannelModels(channel.ID, true)
-		if err != nil {
-			return nil, err
+		selected = append(selected, channel)
+		channelIDs = append(channelIDs, channel.ID)
+		if channel.WebsiteID != "" {
+			needWebsites = true
 		}
+	}
+	modelsByChannel, err := s.repo.ChannelModelsByChannelIDs(channelIDs, true)
+	if err != nil {
+		return nil, err
+	}
+	websitesByID := map[string]model.ChannelWebsite{}
+	if needWebsites {
+		websites, webErr := s.repo.ChannelWebsites()
+		if webErr != nil {
+			return nil, webErr
+		}
+		websitesByID = make(map[string]model.ChannelWebsite, len(websites))
+		for _, w := range websites {
+			websitesByID[w.ID] = w
+		}
+	}
+	for _, channel := range selected {
+		items := modelsByChannel[channel.ID]
 		transport, err := s.channelMediaTransport(channel.ID)
 		if err != nil {
 			return nil, err
@@ -92,9 +114,9 @@ func (s *Service) ExportSystemChannels(actor *model.User, ids []string) (*System
 			Models: make([]SystemChannelExportModel, 0, len(items)),
 		}
 		if channel.WebsiteID != "" {
-			website, err := s.repo.ChannelWebsite(channel.WebsiteID)
-			if err != nil {
-				return nil, err
+			website, ok := websitesByID[channel.WebsiteID]
+			if !ok {
+				return nil, gorm.ErrRecordNotFound
 			}
 			exported.WebsiteName = website.Name
 		}

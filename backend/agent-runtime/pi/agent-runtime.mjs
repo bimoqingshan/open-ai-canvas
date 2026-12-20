@@ -661,39 +661,88 @@ async function run() {
         }
         const contextUsage = session.getContextUsage();
         if (canSendDelta) {
-          const baseOffset = lastSnapshotOffset;
-          const deltaLen = info.size - baseOffset;
+          let cursor = lastSnapshotOffset;
+          const totalDeltaLen = info.size - cursor;
           const handle = await open(sessionFile, "r");
           try {
-            const buf = Buffer.allocUnsafe(deltaLen);
-            let totalRead = 0;
-            while (totalRead < deltaLen) {
-              const { bytesRead } = await handle.read(buf, totalRead, deltaLen - totalRead, baseOffset + totalRead);
-              if (bytesRead <= 0) break;
-              totalRead += bytesRead;
-            }
-            if (epoch !== snapshotEpoch) return;
-            // Only ship complete JSONL lines (ending at '\n') so a partial read never splits a multi-byte UTF-8 rune.
-            const newlineIdx = totalRead > 0 ? buf.lastIndexOf(0x0a, totalRead - 1) : -1;
-            const sendLen = newlineIdx >= 0 ? newlineIdx + 1 : 0;
-            if (sendLen > 0) {
-              const sessionJSONLDelta = buf.subarray(0, sendLen).toString("utf8");
-              const res = await postEvent({
-                type: "session_snapshot",
-                mode: "delta",
-                baseOffset,
-                sessionJSONLDelta,
-                contextUsage,
-              });
-              lastSnapshotAt = Date.now();
-              if (!res?.needFull) {
-                if (epoch === snapshotEpoch) {
-                  lastSnapshotOffset = baseOffset + sendLen;
+            let needFull = false;
+            let sentAny = false;
+            if (totalDeltaLen <= MAX_SNAPSHOT_CHUNK_BYTES) {
+              const buf = Buffer.allocUnsafe(totalDeltaLen);
+              let totalRead = 0;
+              while (totalRead < totalDeltaLen) {
+                const { bytesRead } = await handle.read(buf, totalRead, totalDeltaLen - totalRead, cursor + totalRead);
+                if (bytesRead <= 0) break;
+                totalRead += bytesRead;
+              }
+              if (epoch !== snapshotEpoch) return;
+              // Only ship complete JSONL lines (ending at '\n') so a partial read never splits a multi-byte UTF-8 rune.
+              const newlineIdx = totalRead > 0 ? buf.lastIndexOf(0x0a, totalRead - 1) : -1;
+              const sendLen = newlineIdx >= 0 ? newlineIdx + 1 : 0;
+              if (sendLen > 0) {
+                const sessionJSONLDelta = buf.subarray(0, sendLen).toString("utf8");
+                const res = await postEvent({
+                  type: "session_snapshot",
+                  mode: "delta",
+                  baseOffset: cursor,
+                  sessionJSONLDelta,
+                  contextUsage,
+                });
+                lastSnapshotAt = Date.now();
+                if (res?.needFull) {
+                  needFull = true;
+                } else {
+                  if (epoch === snapshotEpoch) {
+                    lastSnapshotOffset = cursor + sendLen;
+                  }
+                  return;
                 }
+              } else if (totalRead === 0) {
                 return;
               }
-            } else if (totalRead === 0) {
-              return;
+            } else {
+              // Chunk large incremental appends to stay under Go Bridge's 32 MiB request limit after JSON escaping.
+              while (cursor < info.size) {
+                const remaining = info.size - cursor;
+                const chunkCap = Math.min(remaining, MAX_SNAPSHOT_CHUNK_BYTES);
+                const buf = Buffer.allocUnsafe(chunkCap);
+                let totalRead = 0;
+                while (totalRead < chunkCap) {
+                  const { bytesRead } = await handle.read(buf, totalRead, chunkCap - totalRead, cursor + totalRead);
+                  if (bytesRead <= 0) break;
+                  totalRead += bytesRead;
+                }
+                if (epoch !== snapshotEpoch) return;
+                if (totalRead === 0) break;
+                const newlineIdx = buf.lastIndexOf(0x0a, totalRead - 1);
+                const sendLen = newlineIdx >= 0 ? newlineIdx + 1 : 0;
+                if (sendLen === 0) {
+                  // Single line exceeds MAX_SNAPSHOT_CHUNK_BYTES or file truncated mid-line: fall back to chunked full upload.
+                  needFull = true;
+                  break;
+                }
+                const sessionJSONLDelta = buf.subarray(0, sendLen).toString("utf8");
+                const res = await postEvent({
+                  type: "session_snapshot",
+                  mode: "delta",
+                  baseOffset: cursor,
+                  sessionJSONLDelta,
+                  contextUsage,
+                });
+                lastSnapshotAt = Date.now();
+                if (res?.needFull) {
+                  needFull = true;
+                  break;
+                }
+                cursor += sendLen;
+                sentAny = true;
+                if (epoch === snapshotEpoch) {
+                  lastSnapshotOffset = cursor;
+                }
+              }
+              if (!needFull && sentAny) {
+                return;
+              }
             }
           } finally {
             await handle.close();
@@ -855,8 +904,6 @@ async function run() {
   } finally {
     process.off("SIGTERM", onSigTerm);
     process.off("SIGINT", onSigInt);
-    telemetryClosing = true;
-    telemetryQueue.length = 0;
     if (snapshotTimer) {
       clearTimeout(snapshotTimer);
       snapshotTimer = null;

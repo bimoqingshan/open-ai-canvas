@@ -678,16 +678,21 @@ func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string
 		return "", "", "", 0, err
 	}
 	tempPath := tmpFile.Name()
+	var written int64
 	cleanupTemp := true
 	defer func() {
 		_ = tmpFile.Close()
 		if cleanupTemp {
-			_ = os.Remove(tempPath)
-		}
-		if stagingRes != nil {
 			stagingRes.release()
+			_ = os.Remove(tempPath)
+		} else {
+			stagingRes.handoffToBaseline(written)
 		}
 	}()
+	var dst io.Writer = tmpFile
+	if stagingRes != nil {
+		dst = &budgetedStagingWriter{file: tmpFile, res: stagingRes}
+	}
 	var sniffBuf [512]byte
 	sniffN, sniffErr := io.ReadFull(io.LimitReader(resp.Body, maxBytes), sniffBuf[:])
 	if sniffErr != nil && !errors.Is(sniffErr, io.EOF) && !errors.Is(sniffErr, io.ErrUnexpectedEOF) {
@@ -700,15 +705,15 @@ func downloadRemoteResourceToTempFileWithContext(ctx context.Context, dir string
 		return "", "", "", 0, WrapAppError(http.StatusBadGateway, "远程资源读取失败，请检查地址是否可访问", sniffErr)
 	}
 	if sniffN > 0 {
-		if _, err := tmpFile.Write(sniffBuf[:sniffN]); err != nil {
+		if _, err := dst.Write(sniffBuf[:sniffN]); err != nil {
 			return "", "", "", 0, err
 		}
 	}
-	written := int64(sniffN)
+	written = int64(sniffN)
 	if sniffErr == nil {
 		remaining := maxBytes - written
 		if remaining > 0 {
-			copied, copyErr := io.Copy(tmpFile, io.LimitReader(resp.Body, remaining))
+			copied, copyErr := io.Copy(dst, io.LimitReader(resp.Body, remaining))
 			written += copied
 			if copyErr != nil {
 				if errors.Is(copyErr, context.DeadlineExceeded) {

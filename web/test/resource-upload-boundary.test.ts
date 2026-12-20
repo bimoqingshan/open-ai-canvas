@@ -379,4 +379,67 @@ describe("资源直传失败分类", () => {
             clearResourceAccessCache();
         }
     });
+
+    test("getResourceAccess 透传 AbortSignal：唯一等待者取消时不出队发网，多等待者只取消其一不影响另一方", async () => {
+        clearResourceAccessCache();
+        const previousAdapter = apiClient.defaults.adapter;
+        const originalGet = resourceAccessLocalForage.getItem;
+        const originalSet = resourceAccessLocalForage.setItem;
+        resourceAccessLocalForage.getItem = async () => null;
+        resourceAccessLocalForage.setItem = async (key, value) => value;
+        const requestedIds: string[] = [];
+        apiClient.defaults.adapter = async (config) => {
+            const payload = JSON.parse(String(config.data || "[]")) as Array<{ resourceId: string }>;
+            const ids = (Array.isArray(payload) ? payload : []).map((item) => item.resourceId);
+            requestedIds.push(...ids);
+            return {
+                data: {
+                    code: 0,
+                    msg: "",
+                    data: {
+                        items: ids.map((id) => ({
+                            resourceId: id,
+                            access: {
+                                resourceId: id,
+                                requestedVariant: "original",
+                                actualVariant: "original",
+                                url: `https://cdn.example/${id}.png`,
+                                delivery: "cdn",
+                                issuedAt: new Date().toISOString(),
+                                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                                refreshAt: new Date(Date.now() + 30_000).toISOString(),
+                                revision: "v1",
+                            },
+                        })),
+                    },
+                },
+                status: 200,
+                statusText: "OK",
+                headers: {},
+                config,
+            };
+        };
+        try {
+            const solo = new AbortController();
+            const soloPromise = getResourceAccess("resource:res-solo", "display", "original", "", { signal: solo.signal });
+            solo.abort();
+            await expect(soloPromise).rejects.toThrow();
+
+            const first = new AbortController();
+            const second = new AbortController();
+            const p1 = getResourceAccess("resource:res-shared", "display", "original", "", { signal: first.signal });
+            const p2 = getResourceAccess("resource:res-shared", "display", "original", "", { signal: second.signal });
+            first.abort();
+            await expect(p1).rejects.toThrow();
+            const resolved = await p2;
+            expect(resolved.url).toBe("https://cdn.example/res-shared.png");
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            expect(requestedIds).toEqual(["res-shared"]);
+        } finally {
+            resourceAccessLocalForage.getItem = originalGet;
+            resourceAccessLocalForage.setItem = originalSet;
+            apiClient.defaults.adapter = previousAdapter;
+            clearResourceAccessCache();
+        }
+    });
 });

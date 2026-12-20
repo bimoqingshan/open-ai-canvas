@@ -3,11 +3,15 @@ package app
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"io"
 	"mime/multipart"
 	"path"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -52,6 +56,8 @@ type AppearanceAssetStream struct {
 	Seeker      io.ReadSeeker
 	ContentType string
 	Size        int64
+	ETag        string
+	NotModified bool
 }
 
 type compositeReadCloser struct {
@@ -353,7 +359,12 @@ func (s *Service) validateLive2DResource(actor *model.User, id, currentID string
 	return validateLive2DArchive(reader, resource.Size)
 }
 
-func (s *Service) OpenLive2DAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
+func live2DAssetETag(resource *model.Resource, name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return strconv.Quote(fmt.Sprintf("live2d-%s-%d-%s", resource.ID, resource.UpdatedAt.UnixNano(), hex.EncodeToString(sum[:8])))
+}
+
+func (s *Service) OpenLive2DAssetWithETag(actor *model.User, id, name, ifNoneMatch string) (*AppearanceAssetStream, error) {
 	if !live2DFileName(name) {
 		return nil, BadAuthRequest("模型资源路径无效")
 	}
@@ -373,7 +384,19 @@ func (s *Service) OpenLive2DAsset(actor *model.User, id, name string) (*Appearan
 			return nil, Forbidden("不能读取其他账号的未启用模型")
 		}
 	}
-	_, body, err := s.OpenResource(resource.UserID, id)
+	etag := live2DAssetETag(resource, name)
+	if ifNoneMatch != "" && matchIfNoneMatch(ifNoneMatch, etag) {
+		return &AppearanceAssetStream{ETag: etag, NotModified: true}, nil
+	}
+	return s.openLive2DAssetFromResource(resource, name, etag)
+}
+
+func (s *Service) OpenLive2DAsset(actor *model.User, id, name string) (*AppearanceAssetStream, error) {
+	return s.OpenLive2DAssetWithETag(actor, id, name, "")
+}
+
+func (s *Service) openLive2DAssetFromResource(resource *model.Resource, name, etag string) (*AppearanceAssetStream, error) {
+	_, body, err := s.OpenResource(resource.UserID, resource.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +441,7 @@ func (s *Service) OpenLive2DAsset(actor *model.User, id, name string) (*Appearan
 					Seeker:      section,
 					ContentType: mime,
 					Size:        size,
+					ETag:        etag,
 				}, nil
 			}
 		}
@@ -430,6 +454,7 @@ func (s *Service) OpenLive2DAsset(actor *model.User, id, name string) (*Appearan
 			Body:        &compositeReadCloser{Reader: io.LimitReader(entryReader, live2DMaxFileBytes), closers: []io.Closer{entryReader, body}},
 			ContentType: mime,
 			Size:        size,
+			ETag:        etag,
 		}, nil
 	}
 	return nil, BadAuthRequest("模型文件不存在")

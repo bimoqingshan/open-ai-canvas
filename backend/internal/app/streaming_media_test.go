@@ -183,3 +183,41 @@ func TestOpenLive2DAssetStreamsStoreAndDeflateEntries(t *testing.T) {
 		t.Fatalf("texture stream mismatch: err=%v len=%d", err, len(pngBytes))
 	}
 }
+
+func TestUploadAgentAvatarBundleNormalizesDeflateMP4ToStore(t *testing.T) {
+	svc, _, _, admin := newAppearanceTestService(t)
+	mp4 := []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range map[string][]byte{
+		"avatar.json": []byte(`{"version":1,"width":480,"height":432,"clips":{"idle":"idle.mp4"}}`),
+		"idle.mp4":    mp4,
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := svc.UploadAgentAvatarBundle(admin, multipartFileHeader(t, "avatar.zip", "application/zip", buf.Bytes()))
+	if err != nil {
+		t.Fatalf("UploadAgentAvatarBundle error = %v", err)
+	}
+	stream, err := svc.OpenAgentAvatarBundleAsset(admin, imported.ResourceID, "idle.mp4")
+	if err != nil {
+		t.Fatalf("OpenAgentAvatarBundleAsset error = %v", err)
+	}
+	defer stream.Body.Close()
+	if stream.Seeker == nil {
+		t.Fatal("expected normalized avatar bundle MP4 entry to expose ReadSeeker for HTTP 206 Range")
+	}
+	got, err := io.ReadAll(stream.Body)
+	if err != nil || !bytes.Equal(got, mp4) {
+		t.Fatalf("normalized mp4 mismatch: err=%v len=%d", err, len(got))
+	}
+}

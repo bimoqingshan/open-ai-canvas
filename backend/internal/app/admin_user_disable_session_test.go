@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -107,5 +108,47 @@ func TestUpdateUserPartialColumnsAndLastAdminGuard(t *testing.T) {
 	}
 	if reloaded.LastLoginAt == nil || !reloaded.LastLoginAt.UTC().Equal(loginAt) {
 		t.Fatalf("LastLoginAt = %v, want %v", reloaded.LastLoginAt, loginAt)
+	}
+}
+
+func TestAdminUpdateUserSyncsCanonicalEmail(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "admin_email.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	defer sqlDB.Close()
+	if err := db.AutoMigrate(&model.User{}, &model.AuthSession{}, &model.AdminAuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	actor := &model.User{ID: "admin-1", Username: "admin1", Role: model.UserRoleAdmin, Status: model.UserStatusActive, Email: "admin@example.com", CanonicalEmail: "admin@example.com"}
+	target := &model.User{ID: "user-1", Username: "user1", Role: model.UserRoleUser, Status: model.UserStatusActive, Email: "old@example.com", CanonicalEmail: "old@example.com"}
+	if err := db.Create(actor).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(target).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	if _, err := svc.UpdateUser(actor, target.ID, UpdateUserRequest{
+		DisplayName: "User One",
+		Email:       "New.Name+tag@gmail.com",
+		Role:        model.UserRoleUser,
+		Status:      model.UserStatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var updated model.User
+	if err := db.First(&updated, "id = ?", target.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updated.CanonicalEmail != "newname@gmail.com" {
+		t.Fatalf("canonical_email = %q, want newname@gmail.com", updated.CanonicalEmail)
+	}
+	if err := svc.repo.CheckEmailAvailable("newname@gmail.com", ""); err == nil {
+		t.Fatal("expected canonical equivalent of new email to be unavailable")
+	}
+	if err := svc.repo.CheckEmailAvailable("old@example.com", ""); err != nil {
+		t.Fatalf("expected old email to be available after update, got %v", err)
 	}
 }

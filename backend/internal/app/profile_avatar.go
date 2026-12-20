@@ -21,3 +21,7 @@ func (s *Service) SelectDefaultProfileAvatar(actor *model.User, preset string) (
 func (s *Service) ProfileAvatarContent(actor *model.User, targetUserID string) ([]byte, error) {
 	return s.authDomain().ProfileAvatarContent(actor, targetUserID)
 }
+
+func (s *Service) ProfileAvatarContentWithETag(actor *model.User, targetUserID string, ifNoneMatch string) ([]byte, string, bool, error) {
+	return s.authDomain().ProfileAvatarContentWithETag(actor, targetUserID, ifNoneMatch)
+}

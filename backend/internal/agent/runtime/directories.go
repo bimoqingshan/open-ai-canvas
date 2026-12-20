@@ -160,10 +160,9 @@ func (d *runDirectory) childStarted(pid int) error {
 func (d *runDirectory) cleanup() {
 	if err := removeRunTree(d.path); err != nil {
 		slog.Error("Agent run directory cleanup failed", "error", err)
+	} else {
+		_ = os.Remove(runMarkerPath(d.path))
 	}
-	markerPath := runMarkerPath(d.path)
-	_ = os.Remove(markerPath)
-	_ = os.Remove(filepath.Dir(markerPath))
 	activeRunDirectories.Delete(d.path)
 }
 
@@ -242,20 +241,24 @@ func removeOrphanRunDirectory(path string, now time.Time, ttl time.Duration) err
 	markerPath := runMarkerPath(path)
 	cleanupMeta := func() {
 		_ = os.Remove(markerPath)
-		_ = os.Remove(filepath.Dir(markerPath))
+	}
+	removeAndClean := func() error {
+		if err := removeDirectoryIfInactive(path); err != nil {
+			return err
+		}
+		cleanupMeta()
+		return nil
 	}
 	owner, valid, allowTTLReclaim, err := readOrphanMarker(path, markerPath)
 	if err != nil {
 		if allowTTLReclaim && now.Sub(info.ModTime()) >= ttl {
-			cleanupMeta()
-			return removeDirectoryIfInactive(path)
+			return removeAndClean()
 		}
 		return err
 	}
 	if !valid {
 		if allowTTLReclaim && now.Sub(info.ModTime()) >= ttl {
-			cleanupMeta()
-			return removeDirectoryIfInactive(path)
+			return removeAndClean()
 		}
 		return nil
 	}
@@ -265,8 +268,7 @@ func removeOrphanRunDirectory(path string, now time.Time, ttl time.Duration) err
 	if !orphanOwnerReadyForRemoval(owner, now, ttl) {
 		return nil
 	}
-	cleanupMeta()
-	return removeDirectoryIfInactive(path)
+	return removeAndClean()
 }
 
 func parseRunDirectoryOwner(raw []byte) (runDirectoryOwner, bool) {

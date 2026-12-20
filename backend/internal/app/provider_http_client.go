@@ -742,19 +742,23 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 		}
 	}
 	tempPath := tmpFile.Name()
+	var written int64
 	cleanupTemp := true
 	defer func() {
-		stageRes.release()
 		_ = tmpFile.Close()
 		if cleanupTemp {
+			stageRes.release()
 			_ = os.Remove(tempPath)
+		} else {
+			stageRes.handoffToBaseline(written)
 		}
 	}()
 	var dst io.Writer = tmpFile
 	if stageRes != nil {
 		dst = &budgetedStagingWriter{file: tmpFile, res: stageRes}
 	}
-	written, copyErr := io.Copy(dst, io.LimitReader(resp.Body, responseLimit+1))
+	var copyErr error
+	written, copyErr = io.Copy(dst, io.LimitReader(resp.Body, responseLimit+1))
 	if copyErr != nil {
 		copyErr = providerConnectionError(copyErr)
 		if runtimeService != nil && !cacheManagementRequest && !errors.Is(copyErr, context.Canceled) {

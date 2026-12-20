@@ -225,8 +225,17 @@ func TestProfileAvatarHTTPPersistsServesAndRestoresDefault(t *testing.T) {
 		t.Fatalf("missing versioned avatar URL: %s", envelope.Data.User.AvatarURL)
 	}
 	content := profileRequest(router, "GET", envelope.Data.User.AvatarURL, "", cookie)
-	if content.Code != 200 || content.Header().Get("Content-Type") != "image/png" || content.Header().Get("Cache-Control") != "private, no-store" {
+	etag := content.Header().Get("ETag")
+	if content.Code != 200 || content.Header().Get("Content-Type") != "image/png" || content.Header().Get("Cache-Control") != "private, max-age=86400" || etag == "" {
 		t.Fatalf("avatar response %d %v", content.Code, content.Header())
+	}
+	revalidatedReq := httptest.NewRequest("GET", envelope.Data.User.AvatarURL, nil)
+	revalidatedReq.Header.Set("If-None-Match", etag)
+	revalidatedReq.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: cookie})
+	revalidated := httptest.NewRecorder()
+	router.ServeHTTP(revalidated, revalidatedReq)
+	if revalidated.Code != http.StatusNotModified {
+		t.Fatalf("revalidated avatar status %d, want 304", revalidated.Code)
 	}
 	if foreign := profileRequest(router, "GET", "/api/auth/profile/avatar/other-user", "", cookie); foreign.Code != 403 {
 		t.Fatalf("foreign avatar status %d", foreign.Code)

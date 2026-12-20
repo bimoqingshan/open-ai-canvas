@@ -40,6 +40,7 @@ type AccessOptions struct {
 	ExpiresAt    time.Time       `json:"-"`
 	DescribeOnly bool            `json:"-"`
 	HeadOnly     bool            `json:"-"`
+	IfNoneMatch  string          `json:"-"`
 }
 
 type AccessRequest struct {

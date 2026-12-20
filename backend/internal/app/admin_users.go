@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"yingce/backend/internal/emailidentity"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
@@ -293,8 +294,10 @@ func (s *Service) UpdateUser(actor *model.User, userID string, req UpdateUserReq
 					return BadAuthRequest("邮箱已被注册")
 				}
 				user.Email = email
+				user.CanonicalEmail = emailidentity.Canonical(email)
 				user.EmailVerifiedAt = nil
 				updates["email"] = email
+				updates["canonical_email"] = user.CanonicalEmail
 				updates["email_verified_at"] = nil
 			}
 		}

@@ -1194,7 +1194,7 @@ func TestMigrateSchemaV137AddsHotPollingAndStreamingIndexes(t *testing.T) {
 	}{
 		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_task"},
 		{&model.CloudAgentExecution{}, "idx_cloud_agent_executions_active_scan"},
-		{&model.Task{}, "idx_tasks_pending_media_recovery"},
+		{&model.Task{}, "idx_tasks_pending_media_checkpoint"},
 		{&model.PaymentOrder{}, "idx_payment_orders_user_created_id"},
 		{&model.PaymentOrder{}, "idx_payment_orders_user_status_product_created"},
 		{&model.Resource{}, "idx_resources_provider"},

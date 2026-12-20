@@ -269,3 +269,30 @@ func TestCreationHistoryProtectsMediaFromDetachedCleanup(t *testing.T) {
 		t.Fatalf("history media was collected: %v", err)
 	}
 }
+
+func TestCreationHistoryDeltaSyncWithBaseRevision(t *testing.T) {
+	s, _ := historyTestService(t)
+	first := syncHistory(t, s, "delta-conv", CreationHistoryMutation{
+		Metadata: &CreationHistoryMetadata{Title: "初始"},
+		Messages: []CreationHistoryMessage{historyMessage("m1", "第一条", 0), historyMessage("m2", "第二条", 0)},
+	})
+	if first.Partial || len(first.Messages) != 2 {
+		t.Fatalf("initial sync = partial:%v len:%d, want full 2", first.Partial, len(first.Messages))
+	}
+	baseRev := first.Revision
+	delta := syncHistory(t, s, "delta-conv", CreationHistoryMutation{
+		BaseRevision: &baseRev,
+		Messages:     []CreationHistoryMessage{historyMessage("m3", "第三条", 0)},
+	})
+	if !delta.Partial || len(delta.Messages) != 1 || delta.Messages[0].ID != "m3" {
+		t.Fatalf("delta sync = partial:%v len:%d, want partial [m3]", delta.Partial, len(delta.Messages))
+	}
+	staleRev := int64(0)
+	full := syncHistory(t, s, "delta-conv", CreationHistoryMutation{
+		BaseRevision: &staleRev,
+		Messages:     []CreationHistoryMessage{historyMessage("m4", "第四条", 0)},
+	})
+	if full.Partial || len(full.Messages) != 4 {
+		t.Fatalf("stale baseRevision sync = partial:%v len:%d, want full 4", full.Partial, len(full.Messages))
+	}
+}

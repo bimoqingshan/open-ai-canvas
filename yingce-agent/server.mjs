@@ -507,25 +507,20 @@ export async function createAgentServer(options = {}) {
           finish({ code: null, exitSignal: null });
         });
       });
+      let childExited = false;
+      let onPostExitDrain = null;
+      let schedulePostExitClose = null;
       child.once("exit", () => {
+        childExited = true;
         if (exitSettled || !child.pid) return;
-        // If stdout is paused due to downstream backpressure, wait for 'drain' instead of
-        // resuming early or signalling a potentially reused PGID after child reap.
-        const schedulePostExitClose = () => {
-          if (exitSettled || child.stdout.isPaused() || child.stdout.readableEnded) return;
-          clearTimeout(exitGraceTimer);
-          exitGraceTimer = setTimeout(() => {
-            if (!exitSettled && !child.stdout.isPaused() && !child.stdout.readableEnded) {
-              child.stderr.resume();
-              terminateProcessGroup();
-            }
-          }, Math.min(killGrace, 1000));
-          exitGraceTimer.unref();
-        };
-        if (child.stdout.isPaused()) {
-          response.once("drain", schedulePostExitClose);
-        } else {
-          schedulePostExitClose();
+        // If stdout is paused due to downstream backpressure, wait for 'drain' only when
+        // response headers are already sent (otherwise ensureHeadersSent triggers it).
+        if (schedulePostExitClose) {
+          if (child.stdout.isPaused() && onPostExitDrain) {
+            response.once("drain", onPostExitDrain);
+          } else if (!child.stdout.isPaused()) {
+            schedulePostExitClose();
+          }
         }
       });
       // 子进程在写出 runtime_error 后提前关闭 stdin/退出时，向 stdin 写入大请求体会触发 EPIPE；
@@ -544,6 +539,18 @@ export async function createAgentServer(options = {}) {
         }
         let responseHeadersSent = false;
         let closeAfterResponse = false;
+        schedulePostExitClose = () => {
+          if (exitSettled || child.stdout.isPaused() || child.stdout.readableEnded) return;
+          clearTimeout(exitGraceTimer);
+          exitGraceTimer = setTimeout(() => {
+            if (!exitSettled && !child.stdout.isPaused() && !child.stdout.readableEnded) {
+              child.stderr.resume();
+              terminateProcessGroup();
+            }
+          }, Math.min(killGrace, 1000));
+          exitGraceTimer.unref();
+        };
+        onPostExitDrain = () => { schedulePostExitClose(); };
         const ensureHeadersSent = () => {
           if (responseHeadersSent || response.destroyed) return;
           responseHeadersSent = true;
@@ -568,8 +575,14 @@ export async function createAgentServer(options = {}) {
           }
           if (canWriteMore && !signal.aborted) {
             child.stdout.resume();
+            if (childExited) {
+              schedulePostExitClose();
+            }
           } else if (!canWriteMore) {
             child.stdout.pause();
+            if (childExited && onPostExitDrain) {
+              response.once("drain", onPostExitDrain);
+            }
           }
         };
         if (!input.stream && child.pid && !childError) {
@@ -676,7 +689,7 @@ export async function createAgentServer(options = {}) {
         };
         child.stderr.on("data", onStderrData);
         if (input.stream) {
-          if (!child.pid || childError || exitSettled || child.stdin.destroyed || !child.stdin.writable) {
+          const handleEarlyExitBeforeHeaders = async () => {
             closeAfterResponse = true;
             const earlyResult = await exited;
             if (childError) throw new AdmissionError(502, childError.message);
@@ -698,11 +711,15 @@ export async function createAgentServer(options = {}) {
             }
             ensureHeadersSent();
             if (!response.destroyed && !response.writableEnded) response.end();
+          };
+          if (!child.pid || childError || exitSettled || childExited || child.stdin.destroyed || !child.stdin.writable) {
+            await handleEarlyExitBeforeHeaders();
             return;
           }
           if (input.sendContinue && !response.destroyed) response.writeContinue();
+          let bodyResult;
           try {
-            const bodyResult = await streamBodyToChild(input.stream, child.stdin, 32 * 1024 * 1024, bodyTimeout, signal);
+            bodyResult = await streamBodyToChild(input.stream, child.stdin, 32 * 1024 * 1024, bodyTimeout, signal);
             if (!bodyResult?.requestEnded) {
               closeAfterResponse = true;
             }
@@ -714,6 +731,10 @@ export async function createAgentServer(options = {}) {
           if (childError) {
             await exited;
             throw new AdmissionError(502, childError.message);
+          }
+          if (exitSettled || childExited || !bodyResult?.requestEnded) {
+            await handleEarlyExitBeforeHeaders();
+            return;
           }
           ensureHeadersSent();
         } else {
@@ -736,6 +757,7 @@ export async function createAgentServer(options = {}) {
       } finally {
         clearInterval(heartbeatTimer);
         if (onResponseDrain) response.off("drain", onResponseDrain);
+        if (onPostExitDrain) response.off("drain", onPostExitDrain);
         if (child && onStdoutData) child.stdout.off("data", onStdoutData);
         if (child && onStdoutEnd) child.stdout.off("end", onStdoutEnd);
         signal.removeEventListener("abort", stop);

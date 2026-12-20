@@ -94,9 +94,9 @@ export function AssetsBatchBar({
 }
 
 export const assetsEmptyBannerFrames = [
-    { src: "/short-drama-styles/retro-hong-kong.jpg", caption: "ASSET.01 · 天台重逢" },
-    { src: "/short-drama-styles/cyberpunk-neon.jpg", caption: "ASSET.02 · 雨夜霓虹" },
-    { src: "/short-drama-styles/suspense-noir.jpg", caption: "ASSET.03 · 暗巷追逐" },
+    { src: "/short-drama-styles/retro-hong-kong.webp", caption: "ASSET.01 · 天台重逢" },
+    { src: "/short-drama-styles/cyberpunk-neon.webp", caption: "ASSET.02 · 雨夜霓虹" },
+    { src: "/short-drama-styles/suspense-noir.webp", caption: "ASSET.03 · 暗巷追逐" },
 ];
 
 export function AssetsEmptyState({ onNew, onImport, onGoCanvas }: { onNew: () => void; onImport: () => void; onGoCanvas: () => void }) {

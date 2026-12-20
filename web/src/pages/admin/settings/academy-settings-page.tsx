@@ -29,7 +29,7 @@ function createCourse(): AcademyCourse {
         title: "新课程",
         detailTitle: "",
         summary: "",
-        coverUrl: "/short-drama-styles/nature-healing.jpg",
+        coverUrl: "/short-drama-styles/nature-healing.webp",
         tags: [],
         readingDuration: "约 10 分钟",
         featureSummary: "",

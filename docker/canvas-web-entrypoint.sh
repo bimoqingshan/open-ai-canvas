@@ -133,9 +133,7 @@ if test "$skip_publish" -eq 0; then
         if test "$use_manifest" -eq 1; then
             # Fast incremental publish: copy only changed/missing files and batch-touch assets.
             if test -s "$stage/.canvas-changed-files"; then
-                (cd "$release_dir" && tar -cf "$stage/payload.tar" -T "$stage/.canvas-changed-files")
-                (cd "$stage/payload" && tar -xf "$stage/payload.tar")
-                rm -f "$stage/payload.tar"
+                (cd "$release_dir" && tar -cf - -T "$stage/.canvas-changed-files") | (cd "$stage/payload" && tar -xf -)
                 last_dst_dir=''
                 while IFS= read -r rel_dot; do
                     relative=${rel_dot#./}
@@ -172,9 +170,7 @@ if test "$skip_publish" -eq 0; then
             fi
         elif test ! -s "$prev_manifest_file" && test ! -f "$html_dir/index.html"; then
             # Fresh volume publish: stream release payload in one pass instead of thousands of cp/mv forks.
-            (cd "$release_dir" && tar -cf "$stage/payload.tar" --exclude='./index.html' --exclude='./.canvas-release-id' --exclude='./.canvas-release-manifest' .)
-            (cd "$html_dir" && tar -xf "$stage/payload.tar")
-            rm -f "$stage/payload.tar"
+            (cd "$release_dir" && tar -cf - --exclude='./index.html' --exclude='./.canvas-release-id' --exclude='./.canvas-release-manifest' .) | (cd "$html_dir" && tar -xf -)
             if test -s "$stage/.canvas-assets"; then
                 (cd "$html_dir" && tr '\n' '\0' < "$stage/.canvas-assets" | xargs -0 -r touch)
             fi
@@ -190,9 +186,7 @@ if test "$skip_publish" -eq 0; then
                 fi
             done < "$stage/.canvas-release-files"
             if test -s "$stage/.canvas-fallback-copy"; then
-                (cd "$release_dir" && tar -cf "$stage/payload.tar" -T "$stage/.canvas-fallback-copy")
-                (cd "$stage/payload" && tar -xf "$stage/payload.tar")
-                rm -f "$stage/payload.tar"
+                (cd "$release_dir" && tar -cf - -T "$stage/.canvas-fallback-copy") | (cd "$stage/payload" && tar -xf -)
                 last_dst_dir=''
                 while IFS= read -r rel_dot; do
                     relative=${rel_dot#./}

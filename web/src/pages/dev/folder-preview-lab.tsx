@@ -36,7 +36,7 @@ const PRESET_GROUPS = [
 
 const THEME_SEQUENCE: CanvasFolderTheme[] = ["aurora", "pearl", "ember", "obsidian", "aurora", "pearl"];
 
-const SAMPLE_MEDIA = ["/short-drama-styles/fantasy-3d.jpg", "/short-drama-styles/suspense-noir.jpg", "/short-drama-styles/cyberpunk-neon.jpg", "/short-drama-styles/ink-narrative.jpg", "/short-drama-styles/space-opera.jpg"];
+const SAMPLE_MEDIA = ["/short-drama-styles/fantasy-3d.webp", "/short-drama-styles/suspense-noir.webp", "/short-drama-styles/cyberpunk-neon.webp", "/short-drama-styles/ink-narrative.webp", "/short-drama-styles/space-opera.webp"];
 
 function makeMediaNode(id: string, title: string, content: string, index: number): CanvasNodeData {
     return {

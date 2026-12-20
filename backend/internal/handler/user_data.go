@@ -359,6 +359,11 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		options := resourceAccessOptions(c)
+		cache := "private, no-cache"
+		if c.Param("teamId") != "" {
+			cache = "private, no-store"
+			options.IfNoneMatch = ""
+		}
 		// 图片格式转码：客户端在下载时带 format=jpeg，原件为 PNG/WebP 时由平台读取
 		// 原字节转码输出，兜底那些忽略 output_format 参数的模型/渠道。转码不可行或
 		// 失败时回落到原交付链路（重定向或原格式流）。
@@ -366,12 +371,27 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 			if targetFormat := strings.ToLower(strings.TrimSpace(c.Query("format"))); targetFormat == "jpeg" {
 				if resource, resErr := svc.Resource(ownerKey, c.Param("id")); resErr == nil &&
 					imageTranscodeEligible(resource.MimeType, resource.Size, targetFormat) {
-					if stream, streamErr := svc.OpenResourceRangeContext(c.Request.Context(), ownerKey, resource.ID, ""); streamErr == nil {
-						if tryServeImageTranscoded(c, stream.Body, resource.MimeType, resource.Size, targetFormat) {
-							stream.Body.Close()
-							return
+					variantETag := strconv.Quote(strings.Trim(resourceResponseETag(resource), `"`) + "-jpeg-q92")
+					if cache != "private, no-store" && ifNoneMatch(options.IfNoneMatch, variantETag) {
+						c.Header("ETag", variantETag)
+						c.Header("Cache-Control", cache)
+						c.Status(http.StatusNotModified)
+						return
+					}
+					if allowed, rlErr := allowRateLimit(c, "resource-transcode:"+ownerKey, 30, time.Minute); rlErr == nil && allowed {
+						if release, acquired := acquireImageTranscodeSlot(c.Request.Context()); acquired {
+							stream, streamErr := svc.OpenResourceRangeContext(c.Request.Context(), ownerKey, resource.ID, "")
+							if streamErr == nil {
+								served := serveImageTranscodedWithSlot(c, stream.Body, resource.MimeType, resource.Size, targetFormat, variantETag, cache)
+								stream.Body.Close()
+								release()
+								if served {
+									return
+								}
+							} else {
+								release()
+							}
 						}
-						stream.Body.Close()
 					}
 				}
 			}
@@ -380,10 +400,6 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 		if err != nil {
 			failService(c, err)
 			return
-		}
-		cache := "private, no-cache"
-		if c.Param("teamId") != "" {
-			cache = "private, no-store"
 		}
 		serveResourceDelivery(c, delivery, cache, "")
 	}

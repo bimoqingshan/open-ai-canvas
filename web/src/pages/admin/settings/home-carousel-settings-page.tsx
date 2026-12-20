@@ -379,7 +379,7 @@ export default function HomeCarouselSettingsPage() {
                                 </label>
                                 <label className="admin-home-carousel-field">
                                     <span>封面图片地址</span>
-                                    <Input value={selectedSlide.posterUrl} maxLength={2048} placeholder="/short-drama-styles/example.jpg 或 https://…" disabled={saving} onChange={(event) => updateSelected({ posterUrl: event.target.value })} />
+                                    <Input value={selectedSlide.posterUrl} maxLength={2048} placeholder="/short-drama-styles/example.webp 或 https://…" disabled={saving} onChange={(event) => updateSelected({ posterUrl: event.target.value })} />
                                 </label>
                                 <label className="admin-home-carousel-field">
                                     <span>图片替代文字</span>

@@ -341,19 +341,19 @@ func invalidateUnitWorkflowTx(tx *gorm.DB, projectID string, unitID string, from
 		if fromPosition < 0 {
 			continue
 		}
-		for _, step := range steps {
-			if step.Position < fromPosition {
-				continue
-			}
-			status := model.WorkflowStepStatusPending
-			if step.Position == fromPosition {
-				status = model.WorkflowStepStatusRunning
-			}
-			if err := tx.Model(&model.WorkflowStepInstance{}).Where("id = ? AND workflow_instance_id = ?", step.ID, instance.ID).Updates(map[string]any{
-				"status": status, "error": "", "completed_at": nil, "updated_at": updatedAt,
+		if err := tx.Model(&model.WorkflowStepInstance{}).
+			Where("workflow_instance_id = ? AND position = ?", instance.ID, fromPosition).
+			Updates(map[string]any{
+				"status": model.WorkflowStepStatusRunning, "error": "", "completed_at": nil, "updated_at": updatedAt,
 			}).Error; err != nil {
-				return err
-			}
+			return err
+		}
+		if err := tx.Model(&model.WorkflowStepInstance{}).
+			Where("workflow_instance_id = ? AND position > ?", instance.ID, fromPosition).
+			Updates(map[string]any{
+				"status": model.WorkflowStepStatusPending, "error": "", "completed_at": nil, "updated_at": updatedAt,
+			}).Error; err != nil {
+			return err
 		}
 		if err := tx.Model(&model.WorkflowInstance{}).Where("id = ?", instance.ID).Updates(map[string]any{"status": model.WorkflowStatusActive, "revision": gorm.Expr("revision + 1"), "updated_at": updatedAt}).Error; err != nil {
 			return err

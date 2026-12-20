@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"os"
 	"path"
 	"strings"
 	"unicode"
@@ -215,6 +216,21 @@ func (s *Service) uploadAgentAvatarBundle(actor *model.User, header *multipart.F
 	if err != nil {
 		return nil, err
 	}
+	if tempPath, outSize, repacked, repackErr := normalizeAgentAvatarBundleZip(reader, header.Size, manifest, s.mediaStagingDir()); repackErr != nil {
+		return nil, repackErr
+	} else if repacked {
+		defer func() { _ = os.Remove(tempPath) }()
+		normalized, openErr := os.Open(tempPath)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer normalized.Close()
+		resource, storeErr := s.uploadLocalResourceFile(actor.ID, header.Filename, outSize, agentAvatarBundleResourceKind, "application/zip", normalized)
+		if storeErr != nil {
+			return nil, storeErr
+		}
+		return &AgentAvatarBundleImport{ResourceID: resource.ID, Manifest: manifest}, nil
+	}
 	if header.Header == nil {
 		header.Header = make(map[string][]string)
 	}
@@ -224,6 +240,106 @@ func (s *Service) uploadAgentAvatarBundle(actor *model.User, header *multipart.F
 		return nil, err
 	}
 	return &AgentAvatarBundleImport{ResourceID: resource.ID, Manifest: manifest}, nil
+}
+
+// normalizeAgentAvatarBundleZip rewrites Deflate-compressed MP4 entries into zip.Store
+// so browsers can issue HTTP 206 Range requests directly via io.NewSectionReader without
+// triggering repeated CPU-heavy Deflate decompression.
+func normalizeAgentAvatarBundleZip(reader io.ReaderAt, size int64, manifest AgentAvatarBundleManifest, tempDir string) (string, int64, bool, error) {
+	archive, err := zip.NewReader(reader, size)
+	if err != nil {
+		return "", 0, false, BadAuthRequest("无法读取 Agent 动画 ZIP")
+	}
+	files := make(map[string]*zip.File, len(archive.File))
+	needsRepack := false
+	for _, f := range archive.File {
+		name := strings.TrimSuffix(f.Name, "/")
+		if ignoredAgentAvatarMetadata(name) || f.FileInfo().IsDir() {
+			continue
+		}
+		files[name] = f
+		if strings.ToLower(path.Ext(name)) == ".mp4" && f.Method != zip.Store {
+			needsRepack = true
+		}
+	}
+	if !needsRepack {
+		return "", 0, false, nil
+	}
+	if tempDir != "" {
+		if mkErr := os.MkdirAll(tempDir, 0o700); mkErr != nil {
+			tempDir = ""
+		}
+	}
+	tmp, err := os.CreateTemp(tempDir, "avatar-bundle-store-*")
+	if err != nil {
+		return "", 0, false, err
+	}
+	tempPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if tmp != nil {
+			_ = tmp.Close()
+		}
+		if cleanup {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	zw := zip.NewWriter(tmp)
+	ordered := make([]string, 0, len(manifest.Clips)+1)
+	ordered = append(ordered, "avatar.json")
+	seen := map[string]struct{}{"avatar.json": {}}
+	for _, name := range manifest.Clips {
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		ordered = append(ordered, name)
+	}
+	for _, name := range ordered {
+		src := files[name]
+		if src == nil {
+			return "", 0, false, BadAuthRequest("动画包缺少文件：" + name)
+		}
+		maxEntryBytes := agentAvatarBundleMaxFileBytes
+		if name == "avatar.json" {
+			maxEntryBytes = agentAvatarManifestMaxBytes
+		}
+		entryReader, openErr := src.Open()
+		if openErr != nil {
+			return "", 0, false, BadAuthRequest("动画包文件损坏")
+		}
+		dstHeader := &zip.FileHeader{
+			Name:     name,
+			Method:   zip.Store,
+			Modified: src.Modified,
+		}
+		dst, createErr := zw.CreateHeader(dstHeader)
+		if createErr != nil {
+			_ = entryReader.Close()
+			return "", 0, false, createErr
+		}
+		copied, copyErr := io.Copy(dst, io.LimitReader(entryReader, maxEntryBytes+1))
+		_ = entryReader.Close()
+		if copyErr != nil || copied > maxEntryBytes || uint64(copied) != src.UncompressedSize64 {
+			return "", 0, false, BadAuthRequest("动画包文件损坏或超过大小限制")
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return "", 0, false, err
+	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return "", 0, false, err
+	}
+	if info.Size() <= 0 || info.Size() > AgentAvatarBundleMaxBytes {
+		return "", 0, false, BadAuthRequest("动画包解压后超过 128 MiB 限制")
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, false, err
+	}
+	tmp = nil
+	cleanup = false
+	return tempPath, info.Size(), true, nil
 }
 
 func (s *Service) validateAgentAvatarBundleResourceMetadata(actor *model.User, id, currentID string) (*model.Resource, error) {

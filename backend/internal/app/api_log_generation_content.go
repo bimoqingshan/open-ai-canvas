@@ -81,9 +81,16 @@ func (s *Service) generationSnapshot(userID, seed string, input canvasGeneration
 	}{
 		{"image", "图片", input.ReferenceImages}, {"video", "视频", input.ReferenceVideos}, {"audio", "音频", input.ReferenceAudios},
 	}
+	type candidateRef struct {
+		ref  apiLogGenerationReference
+		kind string
+	}
+	candidates := make([]candidateRef, 0, len(input.ReferenceImages)+len(input.ReferenceVideos)+len(input.ReferenceAudios))
+	resourceIDs := make([]string, 0)
+	seenResourceIDs := make(map[string]struct{})
 	for _, group := range groups {
 		for i, media := range group.media {
-			if len(snapshot.References) >= maxGenerationReferences {
+			if len(candidates) >= maxGenerationReferences {
 				snapshot.Incomplete = true
 				break
 			}
@@ -97,16 +104,34 @@ func (s *Service) generationSnapshot(userID, seed string, input canvasGeneration
 			}
 			ref.ResourceID = s.generationOriginalResourceID(userID, media)
 			if ref.ResourceID != "" {
-				resource, err := s.repo.ResourceForUser(userID, ref.ResourceID)
-				if err != nil || resource.Status != model.ResourceStatusReady || !strings.HasPrefix(strings.ToLower(resource.MimeType), group.kind+"/") {
-					ref.ResourceID = ""
+				if _, seen := seenResourceIDs[ref.ResourceID]; !seen {
+					seenResourceIDs[ref.ResourceID] = struct{}{}
+					resourceIDs = append(resourceIDs, ref.ResourceID)
 				}
 			}
-			if ref.ResourceID == "" {
-				snapshot.Incomplete = true
-			}
-			snapshot.References = append(snapshot.References, ref)
+			candidates = append(candidates, candidateRef{ref: ref, kind: group.kind})
 		}
+	}
+	resourcesByID := make(map[string]model.Resource, len(resourceIDs))
+	if len(resourceIDs) > 0 {
+		if rows, err := s.repo.ResourcesForUserIDs(userID, resourceIDs); err == nil {
+			for _, res := range rows {
+				resourcesByID[res.ID] = res
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		ref := candidate.ref
+		if ref.ResourceID != "" {
+			resource, ok := resourcesByID[ref.ResourceID]
+			if !ok || resource.Status != model.ResourceStatusReady || !strings.HasPrefix(strings.ToLower(resource.MimeType), candidate.kind+"/") {
+				ref.ResourceID = ""
+			}
+		}
+		if ref.ResourceID == "" {
+			snapshot.Incomplete = true
+		}
+		snapshot.References = append(snapshot.References, ref)
 	}
 	addMissingGenerationMentions(&snapshot, seed)
 	return snapshot

@@ -86,24 +86,33 @@ func registerLive2DRoutes(r *gin.RouterGroup, svc *service.Service) {
 			var stream *service.AppearanceAssetStream
 			var err error
 			name := strings.TrimPrefix(c.Param("file"), "/")
+			ifNoneMatchHeader := c.GetHeader("If-None-Match")
 			if scope == "personal" {
-				stream, err = svc.OpenPersonalLive2DAsset(actor, c.Param("id"), name)
+				stream, err = svc.OpenPersonalLive2DAssetWithETag(actor, c.Param("id"), name, ifNoneMatchHeader)
 			} else {
-				stream, err = svc.OpenLive2DAsset(actor, c.Param("id"), name)
+				stream, err = svc.OpenLive2DAssetWithETag(actor, c.Param("id"), name, ifNoneMatchHeader)
 			}
 			if err != nil {
 				failService(c, err)
 				return
 			}
-			defer stream.Body.Close()
 			c.Header("X-Content-Type-Options", "nosniff")
 			c.Header("Cache-Control", "private, no-cache")
 			c.Header("Content-Security-Policy", "default-src 'none'")
+			if stream.ETag != "" {
+				c.Header("ETag", stream.ETag)
+			}
+			if stream.NotModified {
+				c.Status(http.StatusNotModified)
+				return
+			}
+			defer stream.Body.Close()
 			c.Header("Content-Type", stream.ContentType)
 			if stream.Size >= 0 {
 				c.Header("Content-Length", strconv.FormatInt(stream.Size, 10))
 			}
 			c.Status(http.StatusOK)
+			defer clearStreamWriteDeadline(c.Writer)
 			_, _ = io.Copy(deadlineWriter{w: c.Writer, timeout: defaultStreamWriteTimeout}, stream.Body)
 		}
 	}
