@@ -503,7 +503,8 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 				return err
 			}
 			repaired := false
-			if !req.TrustedServerMutation {
+			skipMediaAndCanonicalScan := existing != nil && !req.TrustedServerMutation && canvasOperationsTouchOnlyNonMediaFields(operations)
+			if !req.TrustedServerMutation && !skipMediaAndCanonicalScan {
 				var repairCache *canvasRepairCache
 				guard := New(tx, nil)
 				if existing != nil {
@@ -526,9 +527,39 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 					return err
 				}
 			}
-			project, serverNormalized, err := canvasProjectFromJSONWithValidationDetail(userID, raw, !req.TrustedServerMutation)
-			if err != nil {
-				return err
+			var project model.CanvasProject
+			var serverNormalized bool
+			if skipMediaAndCanonicalScan {
+				// 仅修改非媒体几何/展示属性时，已有画布已在入库时完成规范化，直接校验内嵌 dataURL 并投影列字段即可。
+				if err := ValidateSyncedPayload(raw, "画布"); err != nil {
+					return err
+				}
+				title := existing.Title
+				if rawTitle, ok := payload["title"]; ok {
+					var parsedTitle string
+					if err := json.Unmarshal(rawTitle, &parsedTitle); err != nil {
+						return kernel.WrapAppError(http.StatusBadRequest, "画布标题格式错误", err)
+					}
+					trimmedTitle := strings.TrimSpace(parsedTitle)
+					if trimmedTitle != parsedTitle {
+						serverNormalized = true
+					}
+					title = trimmedTitle
+				}
+				project = model.CanvasProject{
+					ID:          existing.ID,
+					UserID:      userID,
+					ProjectID:   existing.ProjectID,
+					Title:       title,
+					PayloadJSON: string(raw),
+					CreatedAt:   existing.CreatedAt,
+					UpdatedAt:   now,
+				}
+			} else {
+				project, serverNormalized, err = canvasProjectFromJSONWithValidationDetail(userID, raw, !req.TrustedServerMutation)
+				if err != nil {
+					return err
+				}
 			}
 			if project.ID != canvasID {
 				return kernel.BadAuthRequest("画布 ID 与请求路径不一致")

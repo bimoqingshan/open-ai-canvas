@@ -431,6 +431,8 @@ redis.call('PEXPIRE', KEYS[1], math.max(tonumber(ARGV[3]), tonumber(latest[2]) -
 return 1
 `)
 
+var ErrLeaseLost = errors.New("并发租约已失效")
+
 func (l *SlotLease) Token() string {
 	if l == nil {
 		return ""
@@ -448,7 +450,7 @@ func (l *SlotLease) Renew(ctx context.Context) error {
 		c.localMu.Lock()
 		defer c.localMu.Unlock()
 		if !c.localSlots[l.scope][l.token].After(now) {
-			return errors.New("并发租约已失效")
+			return ErrLeaseLost
 		}
 		c.localSlots[l.scope][l.token] = now.Add(l.ttl)
 		return nil
@@ -460,7 +462,7 @@ func (l *SlotLease) Renew(ctx context.Context) error {
 		return err
 	}
 	if ok != 1 {
-		return errors.New("并发租约已失效")
+		return ErrLeaseLost
 	}
 	return nil
 }

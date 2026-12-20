@@ -159,17 +159,26 @@ type Service struct {
 	adminSysPerfCache        *AdminSystemPerformance
 	adminSysPerfAt           time.Time
 	academyConfigMu          sync.RWMutex
+	academyConfigGroup       singleflight.Group
 	academyConfigCache       *AcademyConfig
 	academyConfigCachedAt    time.Time
 	homeCarouselMu           sync.RWMutex
+	homeCarouselGroup        singleflight.Group
 	homeCarouselCache        *HomeCarouselConfig
 	homeCarouselCachedAt     time.Time
 	learningSquareMu         sync.RWMutex
+	learningSquareGroup      singleflight.Group
 	learningSquareCache      *LearningSquareConfig
 	learningSquareCachedAt   time.Time
 	navigationMenuMu         sync.RWMutex
+	navigationMenuGroup      singleflight.Group
 	navigationMenuCache      []model.NavigationMenuItem
 	navigationMenuCachedAt   time.Time
+	communityFeedCacheMu     sync.Mutex
+	communityFeedCache       *platform.BoundedReadCache[string, *PublicCommunityWorkPage]
+	backupLocalOwnerMu       sync.Mutex
+	backupLocalOwner         string
+	backupLocalOwnerDir      string
 	adminStorageStatsMu      sync.Mutex
 	adminStorageStatsGroup   singleflight.Group
 	adminStorageStatsCache   *AdminStorageStats
@@ -183,6 +192,8 @@ type Service struct {
 	// dramaTails 跟踪调度循环之外的尾帧抽取；dramaBackgroundRunner 为空时用后台 worker，测试替换为同步执行。
 	dramaTails            dramaTailWorker
 	dramaBackgroundRunner func(fn func()) bool
+	dramaWakeOnce         sync.Once
+	dramaWakeCh           chan struct{}
 	mediaStagingRefMu     sync.Mutex
 	mediaStagingRefNames  map[string]bool
 	mediaStagingRefAt     time.Time

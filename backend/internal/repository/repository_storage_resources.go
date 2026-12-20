@@ -108,7 +108,7 @@ func (r *Repository) ReserveDailyUpload(userID string, day string, size int64, l
 			return err
 		}
 		result := tx.Model(&model.UserDailyUploadUsage{}).
-			Where("id = ? AND bytes + ? < ?", usage.ID, size, limit).
+			Where("id = ? AND bytes + ? <= ?", usage.ID, size, limit).
 			Updates(map[string]any{"bytes": gorm.Expr("bytes + ?", size), "updated_at": time.Now()})
 		if result.Error != nil {
 			return result.Error

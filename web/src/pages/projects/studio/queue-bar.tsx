@@ -5,6 +5,7 @@ import { AlertCircle, ChevronDown, ChevronRight, ChevronUp, Loader2 } from "luci
 
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { subscribeTaskTicker, taskTickerSnapshot } from "@/lib/canvas/task-ticker";
+import { isTerminalPollError } from "@/lib/poll-backoff";
 import { cancelDramaJob, listDramaJobs, type DramaJob, type DramaSummary } from "@/services/api/drama";
 
 import { formatCredits } from "../drama-shared";
@@ -25,11 +26,12 @@ export function QueueBar({ projectId, summary, onOpenInbox, onJump }: { projectI
         queryKey: jobsKey,
         queryFn: ({ signal }) => listDramaJobs(projectId, 120, signal),
         enabled: open,
-        refetchInterval: ({ state: { data } }) => {
-            if (!open) return false;
+        refetchInterval: ({ state: { data, error } }) => {
+            if (!open || isTerminalPollError(error)) return false;
             if (jobCounts.running || data?.jobs.some((job) => job.status === "running") || (jobCounts.queued && production.status === "running")) return 3_000;
             return jobCounts.queued || data?.jobs.some((job) => job.status === "queued") ? 12_000 : false;
         },
+        refetchIntervalInBackground: false,
     });
     const jobs = useMemo(
         () => (jobsQuery.data?.jobs || []).filter((job) => filter === "all" || (filter === "failed" ? job.status === "failed" || Boolean(job.error && job.status === "queued") : job.status === "running" || job.status === "queued")),

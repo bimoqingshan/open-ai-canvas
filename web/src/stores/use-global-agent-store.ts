@@ -58,6 +58,8 @@ type AgentPageBinding = { context: AgentPageContext; label: string; launcherHost
 type GlobalAgentStore = {
     /** 平台唯一 Agent 面板的开合状态，跨路由保持。 */
     open: boolean;
+    /** 面板收起时是否仍有后台运行、待审批、排队消息或草稿需要保留实例。 */
+    activeBackgroundWork: boolean;
     canvas: AgentCanvasContext | null;
     page: AgentPageBinding | null;
     pageActivity: AgentPageActivity | null;
@@ -66,6 +68,7 @@ type GlobalAgentStore = {
     dock: AgentPanelDockPreference;
     openAgent: () => void;
     closeAgent: () => void;
+    setActiveBackgroundWork: (active: boolean) => void;
     setCanvas: (canvas: AgentCanvasContext | null) => void;
     setPage: (page: AgentPageBinding | null) => void;
     beginPageActivity: (activity: Omit<AgentPageActivity, "status">) => void;
@@ -140,6 +143,7 @@ function persistDockPreference(dock: AgentPanelDockPreference) {
 
 export const useGlobalAgentStore = create<GlobalAgentStore>()((set, get) => ({
     open: false,
+    activeBackgroundWork: false,
     canvas: null,
     page: null,
     pageActivity: null,
@@ -147,6 +151,7 @@ export const useGlobalAgentStore = create<GlobalAgentStore>()((set, get) => ({
     dock: readDockPreference(),
     openAgent: () => set({ open: true }),
     closeAgent: () => set({ open: false }),
+    setActiveBackgroundWork: (active) => set((state) => (state.activeBackgroundWork === active ? state : { activeBackgroundWork: active })),
     setPage: (page) =>
         set((state) =>
             state.page?.navigate === page?.navigate && state.page?.launcherHost === page?.launcherHost && state.page?.label === page?.label && agentPageContextKey(state.page?.context) === agentPageContextKey(page?.context) ? state : { page },
@@ -189,6 +194,6 @@ export const useGlobalAgentStore = create<GlobalAgentStore>()((set, get) => ({
     reset: () => {
         clearTimeout(persistDockTimer);
         persistDockTimer = undefined;
-        set({ open: false, canvas: null, page: null, pageActivity: null, prefillRequest: null, dock: readDockPreference() });
+        set({ open: false, activeBackgroundWork: false, canvas: null, page: null, pageActivity: null, prefillRequest: null, dock: readDockPreference() });
     },
 }));

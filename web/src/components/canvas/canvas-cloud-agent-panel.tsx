@@ -559,6 +559,16 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         () => null,
     );
     const otherAgentRunning = Boolean(canvasAgent && canvasAgent.runId !== run?.id);
+    const activeBackgroundWork = Boolean(running || busy || otherAgentRunning || approval || outbox.items.length > 0 || prompt.trim());
+    useEffect(() => {
+        useGlobalAgentStore.getState().setActiveBackgroundWork(activeBackgroundWork);
+    }, [activeBackgroundWork]);
+    useEffect(
+        () => () => {
+            useGlobalAgentStore.getState().setActiveBackgroundWork(false);
+        },
+        [],
+    );
     const observesCloudHistory = open || running || busy || otherAgentRunning || outbox.items.length > 0;
     const cloudLiveState = useRef({ activeConversationId, run, prompt, messages, busy, running, approvalSubmitting, canvasId, pendingHydrated, outboxCount: outbox.items.length });
     cloudLiveState.current = { activeConversationId, run, prompt, messages, busy, running, approvalSubmitting, canvasId, pendingHydrated, outboxCount: outbox.items.length };

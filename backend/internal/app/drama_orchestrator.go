@@ -10,11 +10,11 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
 
@@ -37,17 +37,19 @@ const (
 	dramaAttemptAutoRewrite     = "auto_rewrite"
 )
 
-var dramaWake = struct {
-	once sync.Once
-	ch   chan struct{}
-}{}
-
-func dramaWakeChannel() chan struct{} {
-	dramaWake.once.Do(func() { dramaWake.ch = make(chan struct{}, 1) })
-	return dramaWake.ch
+func (s *Service) dramaWakeChannel() chan struct{} {
+	s.dramaWakeOnce.Do(func() { s.dramaWakeCh = make(chan struct{}, 1) })
+	return s.dramaWakeCh
 }
 
 const dramaWakeTopic = "yingce:drama:wake"
+
+func (s *Service) signalLocalDramaWake() {
+	select {
+	case s.dramaWakeChannel() <- struct{}{}:
+	default:
+	}
+}
 
 func (s *Service) wakeDramaScheduler() {
 	if s.coordinator != nil && s.coordinator.HasRedis() {
@@ -59,10 +61,7 @@ func (s *Service) wakeDramaScheduler() {
 			return
 		}
 	}
-	select {
-	case dramaWakeChannel() <- struct{}{}:
-	default:
-	}
+	s.signalLocalDramaWake()
 }
 
 // wakeDramaAfterTask 在短剧任务进入终态后立即唤醒调度，回写结果和派发下一步不用等下一个轮询周期。
@@ -81,27 +80,61 @@ func (s *Service) wakeDramaAfterTask(taskID string, inputJSON string) {
 	}
 }
 
+func (s *Service) runDramaWakeSubscriber(ctx context.Context, client *redis.Client) {
+	backoff := 200 * time.Millisecond
+	for ctx.Err() == nil {
+		sub := client.Subscribe(ctx, dramaWakeTopic)
+		if _, err := sub.Receive(ctx); err != nil {
+			_ = sub.Close()
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Warn("drama wake subscribe failed, retrying", "error", err, "backoff", backoff)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, 10*time.Second)
+			continue
+		}
+		backoff = 200 * time.Millisecond
+		// 重连成功后主动唤醒一次，补追断线窗口内可能遗漏的跨实例通知。
+		s.signalLocalDramaWake()
+		for {
+			if _, err := sub.ReceiveMessage(ctx); err != nil {
+				_ = sub.Close()
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Warn("drama wake subscription disconnected, reconnecting", "error", err)
+				break
+			}
+			s.signalLocalDramaWake()
+		}
+	}
+}
+
 func (s *Service) startDramaScheduler() {
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(dramaTickInterval)
 		defer ticker.Stop()
-		var wake <-chan *redis.Message
 		if s.coordinator != nil && s.coordinator.HasRedis() {
-			sub := s.coordinator.Redis().Subscribe(ctx, dramaWakeTopic)
-			defer sub.Close()
-			wake = sub.Channel(redis.WithChannelSize(1))
+			client := s.coordinator.Redis()
+			s.runWorkerLoop(func(subCtx context.Context) {
+				s.runDramaWakeSubscriber(subCtx, client)
+			})
 		}
+		localWake := s.dramaWakeChannel()
 		for {
 			s.tickDramaProductions(ctx)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-			case <-dramaWakeChannel():
-			case _, ok := <-wake:
-				if !ok {
-					wake = nil
-				}
+			case <-localWake:
 			}
 		}
 	})
@@ -163,7 +196,7 @@ func (s *Service) tickLeasedDrama(ctx context.Context, production *model.DramaPr
 					lastRenewedAt = time.Now()
 					continue
 				}
-				if strings.Contains(renewErr.Error(), "已失效") || time.Since(lastRenewedAt) >= dramaLeaseTTL-15*time.Second {
+				if errors.Is(renewErr, platform.ErrLeaseLost) || time.Since(lastRenewedAt) >= dramaLeaseTTL-15*time.Second {
 					slog.Warn("drama lease lost or renewal timed out, cancelling tick", "project", projectID, "elapsed", time.Since(lastRenewedAt), "error", renewErr)
 					cancelTick()
 					return

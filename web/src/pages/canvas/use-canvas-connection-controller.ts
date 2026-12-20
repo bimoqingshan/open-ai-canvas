@@ -9,6 +9,7 @@ import type { PendingConnectionCreate } from "@/components/canvas/canvas-workspa
 import { getNodeSpec } from "@/constant/canvas";
 import { batchCellSourcesError, batchConnectionRejectReason, batchSourceRestriction, buildBatchConnectionCreateRequest, hasBatchConnectionCandidate, planBatchConnections, type CanvasBatchConnectionPreview } from "@/lib/canvas/canvas-batch-connection";
 import { batchCellConnectionError, batchCellHandle, parseBatchCellHandle, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
+import type { CanvasInteractionChannel } from "@/lib/canvas/canvas-interaction-channel";
 import { connectedNodeCenterFromEdgeDrop } from "@/lib/canvas/canvas-connected-node-placement";
 import { canvasConnectionError, connectionInputSummary } from "@/lib/canvas/canvas-connection-policy";
 import { resolveCanvasConnectionTarget, type CanvasConnectionDropTarget as ConnectionDropTarget } from "@/lib/canvas/canvas-connection-hit";
@@ -35,8 +36,9 @@ type UseCanvasConnectionControllerOptions = {
     nodeSpatialIndexRef?: { current: CanvasSpatialIndex<string> };
     connectionsRef: { current: CanvasConnection[] };
     viewportRef: { current: ViewportTransform };
-    scriptScrollTopById: Record<string, number>;
+    scriptScrollTopById?: Record<string, number>;
     batchScrollById?: Record<string, BatchScroll>;
+    interactionChannel?: CanvasInteractionChannel;
     screenToCanvas: (clientX: number, clientY: number) => Position;
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
     setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
@@ -87,6 +89,7 @@ export function useCanvasConnectionController({
     viewportRef,
     scriptScrollTopById,
     batchScrollById,
+    interactionChannel,
     screenToCanvas,
     setNodes,
     setConnections,
@@ -572,15 +575,15 @@ export function useCanvasConnectionController({
                 point: screenToCanvas(clientX, clientY),
                 radius: CONNECTION_SNAP_RADIUS / Math.max(viewportRef.current.k, 0.05),
                 bodyNodeId: nodeAtPoint(clientX, clientY, hit),
-                scriptScrollTopById,
-                batchScrollById,
+                scriptScrollTopById: interactionChannel ? interactionChannel.getScriptScrollTopById() : scriptScrollTopById || {},
+                batchScrollById: interactionChannel ? interactionChannel.getBatchScrollById() : batchScrollById,
                 canConnect: (node) => {
                     const normalized = node.id === current.nodeId ? null : normalizeConnection(current.nodeId, node.id, nodesRef.current, current.handleType);
                     return Boolean(normalized && !canvasConnectionError(config, nodesRef.current, connectionsRef.current, normalized));
                 },
             });
         },
-        [batchScrollById, config, connectionsRef, nodeByIdRef, nodeSpatialIndexRef, nodesRef, renderHiddenNodeIdsRef, screenToCanvas, scriptScrollTopById, viewportRef],
+        [batchScrollById, config, connectionsRef, interactionChannel, nodeByIdRef, nodeSpatialIndexRef, nodesRef, renderHiddenNodeIdsRef, screenToCanvas, scriptScrollTopById, viewportRef],
     );
 
     const getBatchConnectionDropTarget = useCallback(
@@ -604,12 +607,12 @@ export function useCanvasConnectionController({
                 point: screenToCanvas(clientX, clientY),
                 radius: CONNECTION_SNAP_RADIUS / Math.max(viewportRef.current.k, 0.05),
                 bodyNodeId: nodeAtPoint(clientX, clientY, hit),
-                scriptScrollTopById,
-                batchScrollById,
+                scriptScrollTopById: interactionChannel ? interactionChannel.getScriptScrollTopById() : scriptScrollTopById || {},
+                batchScrollById: interactionChannel ? interactionChannel.getBatchScrollById() : batchScrollById,
                 canConnect: (node) => hasBatchConnectionCandidate(sourceNodeIds, node.id, nodesRef.current),
             });
         },
-        [batchScrollById, nodeByIdRef, nodeSpatialIndexRef, nodesRef, renderHiddenNodeIdsRef, screenToCanvas, scriptScrollTopById, viewportRef],
+        [batchScrollById, interactionChannel, nodeByIdRef, nodeSpatialIndexRef, nodesRef, renderHiddenNodeIdsRef, screenToCanvas, scriptScrollTopById, viewportRef],
     );
 
     const startBatchConnection = useCallback(

@@ -166,7 +166,20 @@ func (s *Service) homeCarouselConfig() (HomeCarouselConfig, error) {
 		return cached, nil
 	}
 	s.homeCarouselMu.RUnlock()
-	return s.homeCarouselConfigFresh()
+	val, err, _ := s.homeCarouselGroup.Do("home_carousel", func() (any, error) {
+		s.homeCarouselMu.RLock()
+		if s.homeCarouselCache != nil && time.Since(s.homeCarouselCachedAt) < homeCarouselCacheTTL {
+			cached := cloneHomeCarouselConfig(*s.homeCarouselCache)
+			s.homeCarouselMu.RUnlock()
+			return cached, nil
+		}
+		s.homeCarouselMu.RUnlock()
+		return s.homeCarouselConfigFresh()
+	})
+	if err != nil {
+		return HomeCarouselConfig{}, err
+	}
+	return cloneHomeCarouselConfig(val.(HomeCarouselConfig)), nil
 }
 
 func (s *Service) homeCarouselConfigFresh() (HomeCarouselConfig, error) {
@@ -303,7 +316,20 @@ func (s *Service) learningSquareConfig() (LearningSquareConfig, error) {
 		return cached, nil
 	}
 	s.learningSquareMu.RUnlock()
-	return s.learningSquareConfigFresh()
+	val, err, _ := s.learningSquareGroup.Do("learning_square", func() (any, error) {
+		s.learningSquareMu.RLock()
+		if s.learningSquareCache != nil && time.Since(s.learningSquareCachedAt) < homeCarouselCacheTTL {
+			cached := cloneLearningSquareConfig(*s.learningSquareCache)
+			s.learningSquareMu.RUnlock()
+			return cached, nil
+		}
+		s.learningSquareMu.RUnlock()
+		return s.learningSquareConfigFresh()
+	})
+	if err != nil {
+		return LearningSquareConfig{}, err
+	}
+	return cloneLearningSquareConfig(val.(LearningSquareConfig)), nil
 }
 
 func (s *Service) learningSquareConfigFresh() (LearningSquareConfig, error) {

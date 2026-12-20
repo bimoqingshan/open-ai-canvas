@@ -72,14 +72,18 @@ export function useDramaEpisode(projectId: string, episode: DramaEpisodeRow | un
 export function useDramaInvalidate(projectId: string) {
     const queryClient = useQueryClient();
     return useCallback(
-        (episodeId?: string, options: { renumbered?: boolean; removedEpisodeId?: string; assetsChanged?: boolean } = {}) => {
+        (episodeId?: string, options: { renumbered?: boolean; removedEpisodeId?: string; assetsChanged?: boolean; castChanged?: boolean } = {}) => {
             if (options.removedEpisodeId) queryClient.removeQueries({ queryKey: dramaKeys.episode(projectId, options.removedEpisodeId), exact: true });
             void queryClient.invalidateQueries({ queryKey: dramaKeys.summary(projectId), exact: true });
-            void queryClient.invalidateQueries({ queryKey: dramaKeys.cast(projectId) });
-            void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "cast-impact"] });
-            void queryClient.invalidateQueries({ queryKey: dramaKeys.jobs(projectId) });
-            void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "takes"] });
-            void queryClient.invalidateQueries({ queryKey: dramaKeys.chapters(projectId) });
+            void queryClient.invalidateQueries({ queryKey: dramaKeys.jobs(projectId), refetchType: "active" });
+            void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "takes"], refetchType: "active" });
+            if (!episodeId || options.assetsChanged || options.castChanged) {
+                void queryClient.invalidateQueries({ queryKey: dramaKeys.cast(projectId), refetchType: "active" });
+                void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "cast-impact"], refetchType: "active" });
+            }
+            if (!episodeId || options.renumbered || options.assetsChanged) {
+                void queryClient.invalidateQueries({ queryKey: dramaKeys.chapters(projectId), refetchType: "active" });
+            }
             if (options.renumbered || options.assetsChanged) return queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
             if (episodeId) return queryClient.invalidateQueries({ queryKey: dramaKeys.episode(projectId, episodeId) });
         },

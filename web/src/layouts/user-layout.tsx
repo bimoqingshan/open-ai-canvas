@@ -103,6 +103,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
 
     const agentOpen = useGlobalAgentStore((state) => state.open);
     const hasAgentPrefill = useGlobalAgentStore((state) => Boolean(state.prefillRequest));
+    const hasAgentBackgroundWork = useGlobalAgentStore((state) => state.activeBackgroundWork);
     const [mountedAgentUserId, setMountedAgentUserId] = useState<string | null>(null);
     const shouldMountAgent = Boolean(userId && !teamWorkspace && (agentOpen || hasAgentPrefill));
     useEffect(() => {
@@ -110,10 +111,17 @@ export default function UserLayout({ children }: { children: ReactNode }) {
             setMountedAgentUserId(null);
             return;
         }
-        if (shouldMountAgent && mountedAgentUserId !== userId) {
-            setMountedAgentUserId(userId);
+        if (shouldMountAgent) {
+            if (mountedAgentUserId !== userId) setMountedAgentUserId(userId);
+            return;
         }
-    }, [mountedAgentUserId, shouldMountAgent, teamWorkspace, userId]);
+        if (mountedAgentUserId !== userId || hasAgentBackgroundWork) return;
+        // 面板收起且完全空闲（无运行任务、审批、排队消息或草稿）时延后 5 秒卸载重型面板，释放内存与订阅。
+        const timer = window.setTimeout(() => {
+            setMountedAgentUserId((current) => (current === userId ? null : current));
+        }, 5_000);
+        return () => window.clearTimeout(timer);
+    }, [hasAgentBackgroundWork, mountedAgentUserId, shouldMountAgent, teamWorkspace, userId]);
     const agentPanelMounted = Boolean(userId && !teamWorkspace && (shouldMountAgent || mountedAgentUserId === userId));
 
     // 所有登录页面共用同一个面板实例：首次打开或收到预填请求前只挂载轻量入口；

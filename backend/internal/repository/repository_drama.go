@@ -1515,8 +1515,9 @@ func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
 		if err := tx.First(&look, "id = ? AND project_id = ? AND parent_id <> ''", lookID, projectID).Error; err != nil {
 			return err
 		}
+		lookPattern := "%\"" + escapeLike(lookID) + "\"%"
 		var shots []model.DramaShot
-		if err := tx.Where("project_id = ? AND look_cast_ids_json LIKE ?", projectID, "%\""+lookID+"\"%").Find(&shots).Error; err != nil {
+		if err := tx.Where("project_id = ? AND look_cast_ids_json LIKE ? ESCAPE '\\'", projectID, lookPattern).Find(&shots).Error; err != nil {
 			return err
 		}
 		for _, shot := range shots {
@@ -1534,7 +1535,7 @@ func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
 			}
 		}
 		var segments []model.DramaSegment
-		if err := tx.Where("project_id = ? AND reference_cast_ids_json LIKE ?", projectID, "%\""+lookID+"\"%").Find(&segments).Error; err != nil {
+		if err := tx.Where("project_id = ? AND reference_cast_ids_json LIKE ? ESCAPE '\\'", projectID, lookPattern).Find(&segments).Error; err != nil {
 			return err
 		}
 		for _, segment := range segments {
@@ -1567,9 +1568,9 @@ func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
 
 func (r *Repository) DramaShotsReferencingCast(projectID string, castID string) ([]model.DramaShot, error) {
 	var shots []model.DramaShot
-	pattern := "%\"" + castID + "\"%"
-	segments := r.db.Model(&model.DramaSegment{}).Select("1").Where("drama_segments.episode_id = drama_shots.episode_id AND drama_segments.segment_index = drama_shots.segment_index AND (reference_cast_ids_json LIKE ? OR audio_cast_ids_json LIKE ?)", pattern, pattern)
-	err := r.db.Where("project_id = ? AND (scene_cast_id = ? OR cast_ids_json LIKE ? OR prop_ids_json LIKE ? OR look_cast_ids_json LIKE ? OR EXISTS (?))", projectID, castID, pattern, pattern, pattern, segments).Find(&shots).Error
+	pattern := "%\"" + escapeLike(castID) + "\"%"
+	segments := r.db.Model(&model.DramaSegment{}).Select("1").Where("drama_segments.episode_id = drama_shots.episode_id AND drama_segments.segment_index = drama_shots.segment_index AND (reference_cast_ids_json LIKE ? ESCAPE '\\' OR audio_cast_ids_json LIKE ? ESCAPE '\\')", pattern, pattern)
+	err := r.db.Where("project_id = ? AND (scene_cast_id = ? OR cast_ids_json LIKE ? ESCAPE '\\' OR prop_ids_json LIKE ? ESCAPE '\\' OR look_cast_ids_json LIKE ? ESCAPE '\\' OR EXISTS (?))", projectID, castID, pattern, pattern, pattern, segments).Find(&shots).Error
 	return shots, err
 }
 

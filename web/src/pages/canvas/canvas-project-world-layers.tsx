@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { Link2 } from "lucide-react";
 import { CANVAS_CONNECTION_STROKE_WIDTH, canvasThemes } from "@/lib/canvas-theme";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
@@ -14,6 +14,7 @@ import type { CanvasConnectionApproach } from "@/lib/canvas/canvas-connection-ti
 import { CANVAS_SCREEN_CONTROL_SCALE, registerCanvasScreenControl } from "@/lib/canvas/canvas-live-viewport";
 import type { CanvasBatchConnectionPreview } from "@/lib/canvas/canvas-batch-connection";
 import { batchCellAnchor, BATCH_COLUMN_HEADER_HEIGHT, BATCH_TABLE_HEADER_HEIGHT, parseBatchCellHandle, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
+import type { CanvasInteractionChannel } from "@/lib/canvas/canvas-interaction-channel";
 import { sortCanvasNodesByStackOrder, type CanvasNodeStackOrder } from "@/lib/canvas/canvas-node-stack-order";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { isFrameNode } from "@/lib/canvas/canvas-frame";
@@ -33,8 +34,9 @@ type CanvasProjectWorldLayersProps = {
     displayConnections: CanvasDisplayConnection[];
     selectedConnectionId: string | null;
     relatedConnectionIds: Set<string>;
-    scriptScrollTopById: Record<string, number>;
+    scriptScrollTopById?: Record<string, number>;
     batchScrollById?: Record<string, BatchScroll>;
+    interactionChannel?: CanvasInteractionChannel;
     connectionTargetNodeId: string | null;
     isConnecting: boolean;
     connectionApproach: CanvasConnectionApproach;
@@ -199,30 +201,19 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
     };
     return (
         <>
-            <svg
-                className="absolute overflow-visible"
-                viewBox={`${props.connectionLayerBounds.left} ${props.connectionLayerBounds.top} ${props.connectionLayerBounds.width} ${props.connectionLayerBounds.height}`}
-                style={{ left: props.connectionLayerBounds.left, top: props.connectionLayerBounds.top, width: props.connectionLayerBounds.width, height: props.connectionLayerBounds.height, pointerEvents: "none", zIndex: 0 }}
-            >
-                {!props.referencePickStates &&
-                    props.displayConnections.map(({ connection, from, to }) => (
-                        <WorldConnectionPath
-                            key={connection.id}
-                            connection={connection}
-                            from={from}
-                            to={to}
-                            fromScrollTop={props.scriptScrollTopById[from.id] || 0}
-                            toScrollTop={props.scriptScrollTopById[to.id] || 0}
-                            fromBatchScroll={props.batchScrollById?.[from.id]}
-                            toBatchScroll={props.batchScrollById?.[to.id]}
-                            active={props.selectedConnectionId === connection.id || props.relatedConnectionIds.has(connection.id)}
-                            // 拖动预览由 Leafer 图形层逐帧同步；隐藏这层静态 SVG 描边，避免两套位置叠出残影。
-                            hideVisual={props.isNodeDragging}
-                            onConnectionSelect={props.onConnectionSelect}
-                            onConnectionContextMenu={props.onConnectionContextMenu}
-                        />
-                    ))}
-            </svg>
+            <WorldConnectionsSvg
+                connectionLayerBounds={props.connectionLayerBounds}
+                referencePickStates={props.referencePickStates}
+                displayConnections={props.displayConnections}
+                scriptScrollTopById={props.scriptScrollTopById}
+                batchScrollById={props.batchScrollById}
+                interactionChannel={props.interactionChannel}
+                selectedConnectionId={props.selectedConnectionId}
+                relatedConnectionIds={props.relatedConnectionIds}
+                isNodeDragging={props.isNodeDragging}
+                onConnectionSelect={props.onConnectionSelect}
+                onConnectionContextMenu={props.onConnectionContextMenu}
+            />
 
             {orderedVisibleNodes.map((node) =>
                 isFrameNode(node) ? (
@@ -308,6 +299,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                     nodeById={props.nodeById}
                     batchScrollById={props.batchScrollById}
                     scriptScrollTopById={props.scriptScrollTopById}
+                    interactionChannel={props.interactionChannel}
                     selectedConnectionId={props.selectedConnectionId}
                     relatedConnectionIds={props.relatedConnectionIds}
                 />
@@ -334,10 +326,67 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
     );
 });
 
-type BatchConnectionTailsProps = Pick<CanvasProjectWorldLayersProps, "displayConnections" | "nodeById" | "batchScrollById" | "scriptScrollTopById" | "selectedConnectionId" | "relatedConnectionIds">;
+const NOOP_SCROLL_SUBSCRIBE = () => () => {};
+const EMPTY_SCRIPT_SCROLL: Record<string, number> = {};
+
+function useCanvasScrollMaps(interactionChannel?: CanvasInteractionChannel, scriptScrollTopById?: Record<string, number>, batchScrollById?: Record<string, BatchScroll>) {
+    useSyncExternalStore(interactionChannel ? interactionChannel.subscribeScroll : NOOP_SCROLL_SUBSCRIBE, interactionChannel ? interactionChannel.getScrollVersion : () => 0);
+    return {
+        scriptScrollTopById: interactionChannel ? interactionChannel.getScriptScrollTopById() : scriptScrollTopById || EMPTY_SCRIPT_SCROLL,
+        batchScrollById: interactionChannel ? interactionChannel.getBatchScrollById() : batchScrollById,
+    };
+}
+
+type WorldConnectionsSvgProps = Pick<
+    CanvasProjectWorldLayersProps,
+    | "connectionLayerBounds"
+    | "referencePickStates"
+    | "displayConnections"
+    | "scriptScrollTopById"
+    | "batchScrollById"
+    | "interactionChannel"
+    | "selectedConnectionId"
+    | "relatedConnectionIds"
+    | "isNodeDragging"
+    | "onConnectionSelect"
+    | "onConnectionContextMenu"
+>;
+
+const WorldConnectionsSvg = memo(function WorldConnectionsSvg(props: WorldConnectionsSvgProps) {
+    const { scriptScrollTopById, batchScrollById } = useCanvasScrollMaps(props.interactionChannel, props.scriptScrollTopById, props.batchScrollById);
+    return (
+        <svg
+            className="absolute overflow-visible"
+            viewBox={`${props.connectionLayerBounds.left} ${props.connectionLayerBounds.top} ${props.connectionLayerBounds.width} ${props.connectionLayerBounds.height}`}
+            style={{ left: props.connectionLayerBounds.left, top: props.connectionLayerBounds.top, width: props.connectionLayerBounds.width, height: props.connectionLayerBounds.height, pointerEvents: "none", zIndex: 0 }}
+        >
+            {!props.referencePickStates &&
+                props.displayConnections.map(({ connection, from, to }) => (
+                    <WorldConnectionPath
+                        key={connection.id}
+                        connection={connection}
+                        from={from}
+                        to={to}
+                        fromScrollTop={scriptScrollTopById[from.id] || 0}
+                        toScrollTop={scriptScrollTopById[to.id] || 0}
+                        fromBatchScroll={batchScrollById?.[from.id]}
+                        toBatchScroll={batchScrollById?.[to.id]}
+                        active={props.selectedConnectionId === connection.id || props.relatedConnectionIds.has(connection.id)}
+                        // 拖动预览由 Leafer 图形层逐帧同步；隐藏这层静态 SVG 描边，避免两套位置叠出残影。
+                        hideVisual={props.isNodeDragging}
+                        onConnectionSelect={props.onConnectionSelect}
+                        onConnectionContextMenu={props.onConnectionContextMenu}
+                    />
+                ))}
+        </svg>
+    );
+});
+
+type BatchConnectionTailsProps = Pick<CanvasProjectWorldLayersProps, "displayConnections" | "nodeById" | "batchScrollById" | "scriptScrollTopById" | "interactionChannel" | "selectedConnectionId" | "relatedConnectionIds">;
 
 /** 表内终段覆盖节点底色，但不接收鼠标，避免细线阻挡格子与提示词。 */
 const BatchConnectionTails = memo(function BatchConnectionTails(props: BatchConnectionTailsProps) {
+    const { scriptScrollTopById, batchScrollById } = useCanvasScrollMaps(props.interactionChannel, props.scriptScrollTopById, props.batchScrollById);
     const groups = new Map<string, CanvasDisplayConnection[]>();
     for (const item of props.displayConnections) {
         if (!parseBatchCellHandle(item.connection.toHandleId)) continue;
@@ -352,7 +401,7 @@ const BatchConnectionTails = memo(function BatchConnectionTails(props: BatchConn
                 if (!node) return null;
                 const top = node.position.y + BATCH_TABLE_HEADER_HEIGHT + BATCH_COLUMN_HEADER_HEIGHT;
                 const height = Math.max(0, node.height - BATCH_TABLE_HEADER_HEIGHT - BATCH_COLUMN_HEADER_HEIGHT);
-                const scroll = props.batchScrollById?.[tableId];
+                const scroll = batchScrollById?.[tableId];
                 return (
                     <svg
                         key={tableId}
@@ -367,8 +416,8 @@ const BatchConnectionTails = memo(function BatchConnectionTails(props: BatchConn
                                 item={item}
                                 top={top}
                                 scroll={scroll}
-                                fromScrollTop={props.scriptScrollTopById[item.from.id] || 0}
-                                fromBatchScroll={props.batchScrollById?.[item.from.id]}
+                                fromScrollTop={scriptScrollTopById[item.from.id] || 0}
+                                fromBatchScroll={batchScrollById?.[item.from.id]}
                                 active={props.selectedConnectionId === item.connection.id || props.relatedConnectionIds.has(item.connection.id)}
                             />
                         ))}

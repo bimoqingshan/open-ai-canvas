@@ -60,7 +60,7 @@ const (
 
 // Presence is ephemeral; cursor and drag messages never enter the database.
 type RealtimeHub struct {
-	mu           sync.Mutex
+	mu           sync.RWMutex
 	closed       bool
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -112,9 +112,9 @@ func (h *RealtimeHub) isClosed() bool {
 	if h == nil {
 		return true
 	}
-	h.mu.Lock()
+	h.mu.RLock()
 	closed := h.closed
-	h.mu.Unlock()
+	h.mu.RUnlock()
 	return closed
 }
 
@@ -289,8 +289,8 @@ func (h *RealtimeHub) deliverEnvelope(room string, env realtimeEnvelope) {
 			session.cancel() // Slow consumers reconnect and read a fresh snapshot.
 		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if env.TargetPeerID != "" {
 		session := h.rooms[room][env.TargetPeerID]
 		if session == nil {
@@ -357,12 +357,12 @@ func (h *RealtimeHub) receiveRoom(room string, sub *roomSubscription) {
 			continue
 		}
 		if event.Type == "hello" {
-			h.mu.Lock()
+			h.mu.RLock()
 			snapshots := make([]CanvasPresence, 0, len(h.rooms[room]))
 			for _, session := range h.rooms[room] {
 				snapshots = append(snapshots, session.Snapshot())
 			}
-			h.mu.Unlock()
+			h.mu.RUnlock()
 			if len(snapshots) > 0 {
 				reply := realtimeEnvelope{
 					RealtimeEvent: RealtimeEvent{Type: "peers_snapshot"},

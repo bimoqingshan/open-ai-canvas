@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { App, Button, Input, Popover, Tag, Typography } from "antd";
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
 import { Callout } from "@/components/ui/product/callout";
-import { Bubble, Sender, type BubbleItemType } from "@ant-design/x";
 import { ArrowUp, Check, ChevronDown, FileText, Image as ImageIcon, LoaderCircle, Music2, UserRound, Video, X, PenLine } from "lucide-react";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -481,7 +480,7 @@ export function CanvasPromptOptimizerDrawer({ open, children, prompt, generation
         ),
     }));
 
-    const bubbleItems: BubbleItemType[] = [
+    const bubbleItems: Array<{ key: string; role: "ai" | "user" | "system"; content: ReactNode }> = [
         {
             key: "assistant-intro",
             role: "ai",
@@ -659,39 +658,48 @@ export function CanvasPromptOptimizerDrawer({ open, children, prompt, generation
             </div>
 
             <div ref={chatRef} className="canvas-prompt-optimizer-chat-shell">
-                <Bubble.List
-                    className="canvas-prompt-optimizer-chat thin-scrollbar"
-                    items={bubbleItems}
-                    autoScroll={false}
-                    aria-live="polite"
-                    role={{
-                        ai: {
-                            placement: "start",
-                            variant: "borderless",
-                            avatar: (
-                                <span className="canvas-prompt-optimizer-message-avatar">
-                                    <PenLine className="size-3.5" aria-hidden="true" />
-                                </span>
-                            ),
-                        },
-                        user: { placement: "end", variant: "borderless" },
-                        system: { placement: "start", variant: "borderless" },
-                    }}
-                />
+                <div className="canvas-prompt-optimizer-chat ant-bubble-list thin-scrollbar" aria-live="polite">
+                    <div className="ant-bubble-list-scroll-box">
+                        <div className="ant-bubble-list-scroll-content">
+                            {bubbleItems.map((item) => (
+                                <div key={item.key} className={`ant-bubble canvas-prompt-optimizer-message${item.role === "user" ? " is-user" : ""}`}>
+                                    {item.role === "ai" ? (
+                                        <span className="canvas-prompt-optimizer-message-avatar">
+                                            <PenLine className="size-3.5" aria-hidden="true" />
+                                        </span>
+                                    ) : null}
+                                    <div className="ant-bubble-body canvas-prompt-optimizer-message-body">
+                                        <div className="ant-bubble-content-borderless">{item.content}</div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div className="canvas-prompt-optimizer-composer">
-                <Sender
-                    className="canvas-prompt-optimizer-sender"
-                    value={draftPrompt}
-                    onChange={(value) => setDraftPrompt(value)}
-                    onSubmit={(value) => void runOptimization(value)}
-                    placeholder="继续描述你的画面想法，Enter 发送"
-                    autoSize={{ minRows: 2, maxRows: 6 }}
-                    disabled={working}
-                    suffix={false}
-                    submitType="enter"
-                    footer={
+                <div className={`canvas-prompt-optimizer-sender ant-sender${working ? " ant-sender-disabled" : ""}`}>
+                    <div className="ant-sender-content">
+                        <div className="ant-sender-input">
+                            <Input.TextArea
+                                value={draftPrompt}
+                                onChange={(event) => setDraftPrompt(event.target.value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                        event.preventDefault();
+                                        void runOptimization();
+                                    }
+                                }}
+                                placeholder="继续描述你的画面想法，Enter 发送"
+                                autoSize={{ minRows: 2, maxRows: 6 }}
+                                disabled={working}
+                                variant="borderless"
+                                aria-label="输入提示词优化请求"
+                            />
+                        </div>
+                    </div>
+                    <div className="ant-sender-footer">
                         <div className="canvas-prompt-optimizer-composer-toolbar">
                             <div className="canvas-prompt-optimizer-composer-leading">
                                 <Dropdown
@@ -733,9 +741,8 @@ export function CanvasPromptOptimizerDrawer({ open, children, prompt, generation
                                 </button>
                             </div>
                         </div>
-                    }
-                    aria-label="输入提示词优化请求"
-                />
+                    </div>
+                </div>
             </div>
 
             <div className="canvas-prompt-optimizer-resize-handle is-edge-top" aria-hidden="true" onPointerDown={(event) => beginPanelInteraction(event, "resize", { top: true })} />

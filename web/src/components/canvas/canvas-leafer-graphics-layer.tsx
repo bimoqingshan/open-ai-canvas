@@ -8,6 +8,7 @@ import type { CanvasNodeResizeMotion } from "@/lib/canvas/canvas-node-resize-mot
 import type { CanvasBatchConnectionPreview } from "@/lib/canvas/canvas-batch-connection";
 import { agentConnectionEntranceDelay, prefersReducedMotion } from "@/lib/canvas/agent-canvas-entrance";
 import { batchCellAnchor, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
+import type { CanvasInteractionChannel } from "@/lib/canvas/canvas-interaction-channel";
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasSelectionPreview, type CanvasNodeDragPreview } from "@/lib/canvas/canvas-live-viewport";
 import { calculateCanvasPreviewTransform, sameCanvasViewport, shouldRebaseCanvasRaster } from "@/lib/canvas/canvas-leafer-viewport";
 import { canvasGraphicsPixelRatio } from "@/lib/canvas/canvas-device-profile";
@@ -22,8 +23,9 @@ type CanvasLeaferGraphicsLayerProps = {
     viewport: ViewportTransform;
     theme: CanvasTheme;
     displayConnections: CanvasDisplayConnection[];
-    scriptScrollTopById: Record<string, number>;
+    scriptScrollTopById?: Record<string, number>;
     batchScrollById?: Record<string, BatchScroll>;
+    interactionChannel?: CanvasInteractionChannel;
     connectingParams: ConnectionHandle | null;
     batchConnectionPreview: CanvasBatchConnectionPreview | null;
     mouseWorld?: Position;
@@ -33,6 +35,16 @@ type CanvasLeaferGraphicsLayerProps = {
     selectionBox: SelectionBox | null;
     selectedNodeBounds: NodeBounds;
 };
+
+const EMPTY_SCRIPT_SCROLL: Record<string, number> = {};
+
+function resolveScriptScroll(props: CanvasLeaferGraphicsLayerProps) {
+    return props.interactionChannel ? props.interactionChannel.getScriptScrollTopById() : props.scriptScrollTopById || EMPTY_SCRIPT_SCROLL;
+}
+
+function resolveBatchScroll(props: CanvasLeaferGraphicsLayerProps) {
+    return props.interactionChannel ? props.interactionChannel.getBatchScrollById() : props.batchScrollById;
+}
 
 type LeaferScene = {
     leafer: Leafer;
@@ -152,6 +164,22 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
                 if (entry) syncConnectionPath(entry, propsRef.current, underlay.dragPreview);
             }
         });
+        const unsubscribeScroll = props.interactionChannel?.subscribeScroll((nodeId) => {
+            const currentProps = propsRef.current;
+            if (nodeId) {
+                for (const connectionId of underlay.connectionIdsByNodeId.get(nodeId) || []) {
+                    const entry = underlay.connectionEntries.get(connectionId);
+                    if (!entry) continue;
+                    syncConnectionPath(entry, currentProps, underlay.dragPreview);
+                    entry.signature = connectionSceneSignature(entry.connection, entry.from, entry.to, currentProps);
+                }
+                return;
+            }
+            for (const entry of underlay.connectionEntries.values()) {
+                syncConnectionPath(entry, currentProps, underlay.dragPreview);
+                entry.signature = connectionSceneSignature(entry.connection, entry.from, entry.to, currentProps);
+            }
+        });
         resize();
 
         return () => {
@@ -161,6 +189,7 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
             unsubscribeSelection();
             unsubscribeNodeDrag();
             unsubscribeResize?.();
+            unsubscribeScroll?.();
             resizeObserver.disconnect();
             window.removeEventListener("resize", resize);
             underlay.leafer.destroy(true);
@@ -168,7 +197,7 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
             underlayRef.current = null;
             overlayRef.current = null;
         };
-    }, [props.containerRef, resizeMotion]);
+    }, [props.containerRef, props.interactionChannel, resizeMotion]);
 
     useLayoutEffect(() => {
         const underlay = underlayRef.current;
@@ -302,8 +331,10 @@ function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLay
 }
 
 function connectionSceneSignature(connection: CanvasDisplayConnection["connection"], from: CanvasNodeData, to: CanvasNodeData, props: CanvasLeaferGraphicsLayerProps) {
-    const fromCell = batchCellAnchor(from, connection.fromHandleId, props.batchScrollById?.[from.id]);
-    const toCell = batchCellAnchor(to, connection.toHandleId, props.batchScrollById?.[to.id]);
+    const scriptScrollTopById = resolveScriptScroll(props);
+    const batchScrollById = resolveBatchScroll(props);
+    const fromCell = batchCellAnchor(from, connection.fromHandleId, batchScrollById?.[from.id]);
+    const toCell = batchCellAnchor(to, connection.toHandleId, batchScrollById?.[to.id]);
     return [
         connection.id,
         connection.fromNodeId,
@@ -320,8 +351,8 @@ function connectionSceneSignature(connection: CanvasDisplayConnection["connectio
         to.position.y,
         to.width,
         to.height,
-        props.scriptScrollTopById[from.id] || 0,
-        props.scriptScrollTopById[to.id] || 0,
+        scriptScrollTopById[from.id] || 0,
+        scriptScrollTopById[to.id] || 0,
         fromCell?.x,
         fromCell?.y,
         toCell?.x,
@@ -331,10 +362,12 @@ function connectionSceneSignature(connection: CanvasDisplayConnection["connectio
 }
 
 function syncConnectionPath(entry: ConnectionSceneEntry, props: CanvasLeaferGraphicsLayerProps, preview: CanvasNodeDragPreview | null, previewIds: ReadonlySet<string> | null = preview?.nodeIds || null) {
+    const scriptScrollTopById = resolveScriptScroll(props);
+    const batchScrollById = resolveBatchScroll(props);
     const from = translatePreviewNode(entry.resizeMotion?.resolveNode(entry.from) || entry.from, previewIds, preview);
     const to = translatePreviewNode(entry.resizeMotion?.resolveNode(entry.to) || entry.to, previewIds, preview);
     entry.path.set({
-        path: canvasConnectionPath(entry.connection, from, to, props.scriptScrollTopById[entry.from.id] || 0, props.scriptScrollTopById[entry.to.id] || 0, props.batchScrollById?.[entry.from.id], props.batchScrollById?.[entry.to.id]).pathD,
+        path: canvasConnectionPath(entry.connection, from, to, scriptScrollTopById[entry.from.id] || 0, scriptScrollTopById[entry.to.id] || 0, batchScrollById?.[entry.from.id], batchScrollById?.[entry.to.id]).pathD,
         stroke: props.theme.connection.stroke,
         strokeWidth: CANVAS_CONNECTION_STROKE_WIDTH,
         strokeScaleFixed: true,

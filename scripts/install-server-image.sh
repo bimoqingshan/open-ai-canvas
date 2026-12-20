@@ -3,13 +3,26 @@
 set -Eeuo pipefail
 
 TEMP_FILES=()
-cleanup_temp_files() {
+STAGED_COMPOSE_FILE=""
+STAGED_CHECKSUM_FILE=""
+STAGED_UPDATER_INSTALLER=""
+
+cleanup() {
     local file
     for file in "${TEMP_FILES[@]:-}"; do
         [[ -n "$file" ]] && rm -f "$file"
     done
+    if [[ -n "$STAGED_COMPOSE_FILE" ]]; then
+        rm -f "$STAGED_COMPOSE_FILE"
+    fi
+    if [[ -n "$STAGED_CHECKSUM_FILE" ]]; then
+        rm -f "$STAGED_CHECKSUM_FILE"
+    fi
+    if [[ -n "$STAGED_UPDATER_INSTALLER" ]]; then
+        rm -f "$STAGED_UPDATER_INSTALLER"
+    fi
 }
-trap cleanup_temp_files EXIT
+trap cleanup EXIT
 
 REPOSITORY="${REPOSITORY:-ddcat-ai/open-ai-canvas}"
 REPOSITORY_REF="${REPOSITORY_REF:-}"
@@ -25,22 +38,6 @@ COMPOSE_FILE="docker-compose.deploy.yml"
 COMPOSE_URL="${COMPOSE_URL:-}"
 CHECKSUMS_URL="${CHECKSUMS_URL:-}"
 UPDATER_INSTALL_URL="${UPDATER_INSTALL_URL:-}"
-STAGED_COMPOSE_FILE=""
-STAGED_CHECKSUM_FILE=""
-STAGED_UPDATER_INSTALLER=""
-
-cleanup() {
-    if [[ -n "$STAGED_COMPOSE_FILE" ]]; then
-        rm -f "$STAGED_COMPOSE_FILE"
-    fi
-    if [[ -n "$STAGED_CHECKSUM_FILE" ]]; then
-        rm -f "$STAGED_CHECKSUM_FILE"
-    fi
-    if [[ -n "$STAGED_UPDATER_INSTALLER" ]]; then
-        rm -f "$STAGED_UPDATER_INSTALLER"
-    fi
-}
-trap cleanup EXIT
 
 step() {
     printf '\n==> %s\n' "$1"

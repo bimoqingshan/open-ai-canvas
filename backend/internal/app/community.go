@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"regexp"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
 )
 
@@ -266,6 +266,13 @@ func (s *Service) SubmitCommunityWorkContext(ctx context.Context, actor *model.U
 	// 活动投稿必须公开画布，确保活动作品可以被审核和展示。
 	publicCanvas := req.PublicCanvas || challengeID != ""
 
+	// 活动投稿或主动公开画布时，先幂等开启画布分享再落库作品，避免写库成功后开分享失败留下无分享记录的脏作品。
+	if publicCanvas {
+		if _, shareErr := s.CreateCanvasShare(actor.ID, projectID, CanvasShareRequest{ExpiresDays: 0}); shareErr != nil {
+			return nil, fmt.Errorf("开启公开画布失败：%w", shareErr)
+		}
+	}
+
 	work := &model.CommunityWork{
 		ID: kernel.NewID(), UserID: actor.ID, TeamID: teamID, CanvasProjectID: projectID,
 		VideoResourceID: video.ID, CoverResourceID: cover.ID,
@@ -282,15 +289,6 @@ func (s *Service) SubmitCommunityWorkContext(ctx context.Context, actor *model.U
 			return nil, BadAuthRequest("视频或封面资源不存在或尚未就绪")
 		}
 		return nil, fmt.Errorf("提交社区作品失败：%w", err)
-	}
-	if publicCanvas {
-		_, shareErr := s.CreateCanvasShare(actor.ID, projectID, CanvasShareRequest{ExpiresDays: 0})
-		if shareErr != nil {
-			if delErr := s.repo.DeleteCommunityWork(work.ID); delErr != nil {
-				log.Printf("community work rollback failed workId=%s: %v", work.ID, delErr)
-			}
-			return nil, fmt.Errorf("开启公开画布失败：%w", shareErr)
-		}
 	}
 	return work, nil
 }
@@ -340,6 +338,46 @@ func (s *Service) PublicCommunityWorks(keyword, challengeID, categoryID string, 
 	return page.Works, nil
 }
 
+const publicCommunityFeedCacheTTL = 20 * time.Second
+
+func (s *Service) communityFeedReadCache() *platform.BoundedReadCache[string, *PublicCommunityWorkPage] {
+	s.communityFeedCacheMu.Lock()
+	defer s.communityFeedCacheMu.Unlock()
+	if s.communityFeedCache == nil {
+		s.communityFeedCache = platform.NewBoundedReadCache[string, *PublicCommunityWorkPage](64, 4<<20, 8, publicCommunityFeedCacheTTL)
+	}
+	return s.communityFeedCache
+}
+
+func (s *Service) invalidateCommunityFeedCache() {
+	if s == nil {
+		return
+	}
+	s.communityFeedCacheMu.Lock()
+	cache := s.communityFeedCache
+	s.communityFeedCacheMu.Unlock()
+	if cache != nil {
+		cache.Clear()
+	}
+}
+
+func clonePublicCommunityWorkPage(src *PublicCommunityWorkPage) *PublicCommunityWorkPage {
+	if src == nil {
+		return nil
+	}
+	dst := &PublicCommunityWorkPage{
+		Works:      make([]PublicCommunityWork, len(src.Works)),
+		NextCursor: src.NextCursor,
+	}
+	for i, w := range src.Works {
+		if len(w.VideoSources) > 0 {
+			w.VideoSources = append([]CommunityVideoSource(nil), w.VideoSources...)
+		}
+		dst.Works[i] = w
+	}
+	return dst
+}
+
 func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cursorValue string, limit int) (*PublicCommunityWorkPage, error) {
 	if limit < 1 || limit > 48 {
 		return nil, BadAuthRequest("社区作品每页数量必须是 1–48 之间的整数")
@@ -348,6 +386,28 @@ func (s *Service) PublicCommunityWorksPage(keyword, challengeID, categoryID, cur
 	if err != nil {
 		return nil, err
 	}
+	// 无关键词筛选的首屏列表（首页、分类、活动首屏）走有界单飞读缓存，避免匿名流量每次串行打 4 轮 DB 查询。
+	if strings.TrimSpace(keyword) == "" && cursor == nil {
+		cacheKey := fmt.Sprintf("c=%s|g=%s|l=%d", strings.TrimSpace(challengeID), strings.TrimSpace(categoryID), limit)
+		cached, cacheErr := s.communityFeedReadCache().Get(context.Background(), cacheKey, func(ctx context.Context) (*PublicCommunityWorkPage, int, error) {
+			page, loadErr := s.loadPublicCommunityWorksPage("", challengeID, categoryID, nil, limit)
+			if loadErr != nil {
+				return nil, 0, loadErr
+			}
+			estBytes := max(512, len(page.Works)*512)
+			return page, estBytes, nil
+		})
+		if cacheErr == nil {
+			return clonePublicCommunityWorkPage(cached), nil
+		}
+		if !errors.Is(cacheErr, platform.ErrReadCacheBusy) {
+			return nil, cacheErr
+		}
+	}
+	return s.loadPublicCommunityWorksPage(keyword, challengeID, categoryID, cursor, limit)
+}
+
+func (s *Service) loadPublicCommunityWorksPage(keyword, challengeID, categoryID string, cursor *repository.PublicCommunityWorkCursor, limit int) (*PublicCommunityWorkPage, error) {
 	items, err := s.repo.PublicCommunityWorksAfter(keyword, challengeID, categoryID, cursor, limit+1)
 	if err != nil {
 		return nil, err
@@ -467,6 +527,7 @@ func (s *Service) SaveCommunityCategory(actor *model.User, req CommunityCategory
 	if err := s.repo.SaveCommunityCategoryAndSyncTitle(category); err != nil {
 		return nil, err
 	}
+	s.invalidateCommunityFeedCache()
 	view := communityCategoryView(*category)
 	return &view, nil
 }
@@ -487,7 +548,11 @@ func (s *Service) AssignCommunityWorksCategory(actor *model.User, req CommunityW
 	if err != nil || !category.Enabled {
 		return BadAuthRequest("社区作品分类不存在或已停用")
 	}
-	return s.repo.AssignCommunityWorksCategory(ids, category)
+	if err := s.repo.AssignCommunityWorksCategory(ids, category); err != nil {
+		return err
+	}
+	s.invalidateCommunityFeedCache()
+	return nil
 }
 
 func (s *Service) MoveCommunityWork(actor *model.User, req CommunityWorkReorderRequest) (bool, error) {
@@ -499,7 +564,11 @@ func (s *Service) MoveCommunityWork(actor *model.User, req CommunityWorkReorderR
 	if workID == "" || categoryID == "" || (req.Direction != -1 && req.Direction != 1) {
 		return false, BadAuthRequest("作品顺序调整参数无效")
 	}
-	return s.repo.MoveCommunityWork(workID, categoryID, req.Direction)
+	moved, err := s.repo.MoveCommunityWork(workID, categoryID, req.Direction)
+	if err == nil && moved {
+		s.invalidateCommunityFeedCache()
+	}
+	return moved, err
 }
 
 func (s *Service) PublicCommunityWork(id string) (*PublicCommunityWork, error) {
@@ -758,6 +827,7 @@ func (s *Service) ReviewCommunityWork(actor *model.User, id string, req Communit
 	if err := s.appendAdminAudit(actor, "community_work.review", "community_work", work.ID, "审核社区作品", map[string]any{"status": req.Status, "note": note}); err != nil {
 		return nil, err
 	}
+	s.invalidateCommunityFeedCache()
 	return s.repo.CommunityWork(work.ID)
 }
 

@@ -79,7 +79,15 @@ export class RunDirectories {
   }
 
   async create() {
-    const path = await mkdtemp(join(this.root, "run-"));
+    let path;
+    try {
+      path = await mkdtemp(join(this.root, "run-"));
+    } catch (error) {
+      if (error?.code !== "ENOSPC") throw error;
+      // 512MiB tmpfs 偶发满载时立即触发一次孤儿目录回收并重试一次，避免等到下个 10 分钟周期。
+      await this.sweep();
+      path = await mkdtemp(join(this.root, "run-"));
+    }
     const runName = path.split(/[\\/]/).pop();
     const metaDir = join(this.root, ".meta");
     const markerPath = join(metaDir, `${runName}.json`);
@@ -89,11 +97,25 @@ export class RunDirectories {
       await mkdir(metaDir, { recursive: true, mode: 0o700 });
       await writeFile(markerPath, JSON.stringify(marker), { mode: 0o600, flag: "wx" });
     } catch (error) {
+      if (error?.code === "ENOSPC") {
+        await this.sweep().catch(() => {});
+        try {
+          await mkdir(metaDir, { recursive: true, mode: 0o700 });
+          await writeFile(markerPath, JSON.stringify(marker), { mode: 0o600, flag: "wx" });
+          return this.wrapRunDirectory(path, markerPath, marker);
+        } catch (retryError) {
+          error = retryError;
+        }
+      }
       this.active.delete(path);
       await rm(markerPath, { force: true }).catch(() => {});
       await rm(path, { recursive: true, force: true });
       throw error;
     }
+    return this.wrapRunDirectory(path, markerPath, marker);
+  }
+
+  wrapRunDirectory(path, markerPath, marker) {
     return {
       path,
       childStarted: async pid => {

@@ -10,6 +10,41 @@ import { DEFAULT_HOME_CAROUSEL, homeCarouselDocumentHasContent, type HomeCarouse
 
 const DEFAULT_INTERVAL_MS = 6500;
 
+function HeroAmbientVideo({ src, poster, paused }: { src: string; poster?: string; paused: boolean }) {
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const [inView, setInView] = useState(true);
+
+    useEffect(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        const observer =
+            typeof IntersectionObserver !== "undefined"
+                ? new IntersectionObserver(([entry]) => {
+                      setInView(entry ? entry.isIntersecting : true);
+                  })
+                : null;
+        observer?.observe(video);
+        return () => {
+            observer?.disconnect();
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+        };
+    }, []);
+
+    useEffect(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        if (paused || !inView) {
+            video.pause();
+        } else {
+            void video.play().catch(() => undefined);
+        }
+    }, [inView, paused, src]);
+
+    return <motion.video ref={videoRef} src={src} poster={poster} autoPlay={!paused && inView} loop muted playsInline preload="metadata" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.55 }} />;
+}
+
 type RegionCarousel = {
     currentIndex: number;
     timerToken: number;
@@ -231,7 +266,7 @@ export function StudioHeroBanner({ brandName, config }: { brandName: string; con
             >
                 <div className="home-hero__mosaic-media" aria-hidden="true">
                     {isMain && !reducedMotion && itemVideo ? (
-                        <motion.video key={item.id} src={itemVideo} poster={itemPoster || undefined} autoPlay loop muted playsInline preload="metadata" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.55 }} />
+                        <HeroAmbientVideo key={item.id} src={itemVideo} poster={itemPoster || undefined} paused={pageHidden || Boolean(detailSlide)} />
                     ) : (
                         <motion.img key={item.id} src={itemPoster || undefined} alt="" initial={false} animate={{ opacity: 1 }} />
                     )}

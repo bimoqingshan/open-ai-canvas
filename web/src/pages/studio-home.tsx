@@ -266,6 +266,14 @@ export default function StudioHomePage() {
                 </section>
 
                 <StudioHeroBanner brandName={brandName} config={homeCarousel} />
+                {homeCarouselQuery.isError && !homeCarouselQuery.data ? (
+                    <div className="home-inspiration-feed-status" role="status">
+                        <span>轮播推荐暂时加载失败，当前展示默认推荐</span>
+                        <button type="button" onClick={() => void homeCarouselQuery.refetch()}>
+                            {t("create.home.retry")}
+                        </button>
+                    </div>
+                ) : null}
 
                 <section className="home-inspirations" aria-labelledby="home-inspirations-title" onContextMenu={(event) => event.preventDefault()}>
                     <div className="home-section-heading">

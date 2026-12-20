@@ -11,6 +11,7 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
+	"yingce/backend/internal/repository"
 )
 
 const newAPIChannel2TaskSyncMaxAge = 5 * time.Minute
@@ -179,7 +180,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 				}
 				// 明确的租约归属失效或距上次成功续租接近 TTL 上限时立即中止，避免双执行；
 				// 瞬态 Redis/DB 抖动在宽限窗口内按 5s 节拍重试，防止直接误杀在途生成任务。
-				if strings.Contains(err.Error(), "已失效") || time.Since(lastRenewedAt) >= graceWindow {
+				if errors.Is(err, platform.ErrLeaseLost) || errors.Is(err, repository.ErrTaskLeaseLost) || time.Since(lastRenewedAt) >= graceWindow {
 					leaseLost <- err
 					cancel()
 					return

@@ -20,6 +20,8 @@ var ErrTaskProviderCancellationConflict = errors.New("任务正在取消中，�
 
 var ErrTaskStateConflict = errors.New("任务状态已变化，请刷新后重试")
 
+var ErrTaskLeaseLost = errors.New("任务租约已失效")
+
 var ErrTextReplayQuotaExceeded = errors.New("文本回放额度已用完")
 
 var ErrTextReplayClosed = errors.New("该文本任务已结束")

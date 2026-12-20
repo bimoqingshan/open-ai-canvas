@@ -141,12 +141,51 @@ export function InkOrb({ size = 60, state = "idle", className }: { size?: number
             return;
         }
         let frame = 0;
+        let visible = true;
+        let lastPaintAt = 0;
+        const minIntervalMs = state === "work" ? 33 : 42;
+        const stop = () => {
+            if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
+        };
         const loop = (now: number) => {
-            if (!document.hidden) paint(now / 1000);
+            frame = 0;
+            if (document.hidden || !visible) return;
+            if (lastPaintAt === 0 || now - lastPaintAt >= minIntervalMs) {
+                lastPaintAt = now;
+                paint(now / 1000);
+            }
             frame = requestAnimationFrame(loop);
         };
-        frame = requestAnimationFrame(loop);
-        return () => cancelAnimationFrame(frame);
+        const sync = () => {
+            if (document.hidden || !visible) {
+                stop();
+                return;
+            }
+            if (!frame) {
+                lastPaintAt = 0;
+                frame = requestAnimationFrame(loop);
+            }
+        };
+        const observer =
+            typeof IntersectionObserver !== "undefined"
+                ? new IntersectionObserver(([entry]) => {
+                      const nextVisible = entry ? entry.isIntersecting : true;
+                      if (nextVisible === visible) return;
+                      visible = nextVisible;
+                      sync();
+                  })
+                : null;
+        observer?.observe(canvas);
+        document.addEventListener("visibilitychange", sync);
+        sync();
+        return () => {
+            stop();
+            observer?.disconnect();
+            document.removeEventListener("visibilitychange", sync);
+        };
     }, [box, dark, reducedMotion, state]);
 
     return (

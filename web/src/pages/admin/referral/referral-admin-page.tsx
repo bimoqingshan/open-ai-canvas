@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, InputNumber } from "antd";
 import { Gift, RefreshCw, Save } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { PaginationBar } from "@/components/layout/workspace-page";
 import { formatReferralCredits, formatReferralRate, formatReferralYuan, getAdminReferralSetting, listAdminReferralCommissions, updateAdminReferralSetting, type ReferralCommission, type ReferralMode, type ReferralSetting } from "@/services/api/referral";
@@ -15,17 +15,19 @@ const PAGE_SIZE = 20;
 export default function AdminReferralPage() {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
-    const setting = useQuery({ queryKey: ["admin", "referral", "setting"], queryFn: async () => (await getAdminReferralSetting()).setting });
+    const setting = useQuery({ queryKey: ["admin", "referral", "setting"], queryFn: async () => (await getAdminReferralSetting()).setting, refetchOnWindowFocus: false });
     const [draft, setDraft] = useState<ReferralSetting | null>(null);
     const [saving, setSaving] = useState(false);
     const [page, setPage] = useState(1);
     const commissions = useQuery({ queryKey: ["admin", "referral", "commissions", page], queryFn: () => listAdminReferralCommissions({ page, pageSize: PAGE_SIZE }) });
 
-    useEffect(() => {
-        if (setting.data) setDraft(setting.data);
-    }, [setting.data]);
-
     const dirty = Boolean(draft && setting.data && (draft.enabled !== setting.data.enabled || draft.mode !== setting.data.mode || draft.commissionRateBasisPoints !== setting.data.commissionRateBasisPoints));
+    const dirtyRef = useRef(dirty);
+    dirtyRef.current = dirty;
+
+    useEffect(() => {
+        if (setting.data && !dirtyRef.current) setDraft(setting.data);
+    }, [setting.data]);
     const save = async () => {
         if (!draft) return;
         setSaving(true);

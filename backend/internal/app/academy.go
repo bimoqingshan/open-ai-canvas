@@ -151,6 +151,27 @@ const (
 	academyConfigCacheTTL = 30 * time.Second
 )
 
+func cloneAcademyConfig(src AcademyConfig) AcademyConfig {
+	dst := src
+	dst.Tabs = make([]AcademyTab, len(src.Tabs))
+	for i, tab := range src.Tabs {
+		tabCopy := tab
+		tabCopy.Courses = make([]AcademyCourse, len(tab.Courses))
+		for j, course := range tab.Courses {
+			courseCopy := course
+			if course.Tags != nil {
+				courseCopy.Tags = append([]string(nil), course.Tags...)
+			}
+			if course.Sections != nil {
+				courseCopy.Sections = append([]AcademySection(nil), course.Sections...)
+			}
+			tabCopy.Courses[j] = courseCopy
+		}
+		dst.Tabs[i] = tabCopy
+	}
+	return dst
+}
+
 func (s *Service) invalidateAcademyConfigCache() {
 	if s == nil {
 		return
@@ -165,22 +186,36 @@ func (s *Service) academyConfigCached() (AcademyConfig, error) {
 	now := time.Now()
 	s.academyConfigMu.RLock()
 	if s.academyConfigCache != nil && now.Sub(s.academyConfigCachedAt) < academyConfigCacheTTL {
-		cached := *s.academyConfigCache
+		cached := cloneAcademyConfig(*s.academyConfigCache)
 		s.academyConfigMu.RUnlock()
 		return cached, nil
 	}
 	s.academyConfigMu.RUnlock()
 
-	value, err := s.academyConfigReadOnly()
+	val, err, _ := s.academyConfigGroup.Do("academy_config", func() (any, error) {
+		s.academyConfigMu.RLock()
+		if s.academyConfigCache != nil && time.Since(s.academyConfigCachedAt) < academyConfigCacheTTL {
+			cached := cloneAcademyConfig(*s.academyConfigCache)
+			s.academyConfigMu.RUnlock()
+			return cached, nil
+		}
+		s.academyConfigMu.RUnlock()
+
+		value, err := s.academyConfigReadOnly()
+		if err != nil {
+			return AcademyConfig{}, err
+		}
+		copyVal := cloneAcademyConfig(value)
+		s.academyConfigMu.Lock()
+		s.academyConfigCache = &copyVal
+		s.academyConfigCachedAt = time.Now()
+		s.academyConfigMu.Unlock()
+		return cloneAcademyConfig(value), nil
+	})
 	if err != nil {
 		return AcademyConfig{}, err
 	}
-	s.academyConfigMu.Lock()
-	copyVal := value
-	s.academyConfigCache = &copyVal
-	s.academyConfigCachedAt = time.Now()
-	s.academyConfigMu.Unlock()
-	return value, nil
+	return cloneAcademyConfig(val.(AcademyConfig)), nil
 }
 
 func (s *Service) PublicAcademyConfig() (*AcademyConfig, error) {

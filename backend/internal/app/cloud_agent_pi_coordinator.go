@@ -431,7 +431,7 @@ func startSlotHeartbeat(ctx context.Context, runID string, lease *platform.SlotL
 				}
 				// 租约明确失效（已被淘汰或过期）或距上次续租已临近 TTL 边界时主动退让，
 				// 防止网络分区后与接管实例同时调用模型造成双计费。
-				if strings.Contains(err.Error(), "已失效") || time.Since(lastRenewedAt) >= graceWindow {
+				if errors.Is(err, platform.ErrLeaseLost) || time.Since(lastRenewedAt) >= graceWindow {
 					log.Printf("lease lost id=%s: %v", runID, err)
 					if onLost != nil {
 						onLost()

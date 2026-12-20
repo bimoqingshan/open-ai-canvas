@@ -146,7 +146,7 @@ func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.U
 		if err := tx.Model(&model.UploadReservation{}).Select("COALESCE(SUM(size),0)").Where("user_id = ?", reservation.UserID).Scan(&pending).Error; err != nil {
 			return err
 		}
-		if reservation.Size <= 0 || stored >= storedLimit || pending >= storedLimit-stored || reservation.Size >= storedLimit-stored-pending {
+		if reservation.Size <= 0 || stored > storedLimit || pending > storedLimit-stored || reservation.Size > storedLimit-stored-pending {
 			return ErrUploadStorageLimit
 		}
 		if communityVideoDailyLimit > 0 {
@@ -255,7 +255,7 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 		if err := tx.Model(&model.UploadReservation{}).Select("COALESCE(SUM(size),0)").Where("user_id = ? AND id <> ? AND expires_at > ?", resource.UserID, reservationID, now).Scan(&pending).Error; err != nil {
 			return err
 		}
-		if stored >= limit || pending >= limit-stored {
+		if stored > limit || pending > limit-stored {
 			return ErrUploadStorageLimit
 		}
 		if !alreadyReady && resource.Kind == "video" && resource.Status == model.ResourceStatusReady && resource.Size > 0 {

@@ -68,6 +68,37 @@ function AuthPageScene() {
         setVideoPlaying(false);
     }, [appearance.authVideoUrl, appearance.authVideoAutoplay]);
 
+    useEffect(() => {
+        const video = videoRef.current;
+        if (!videoActive || !video) return;
+        let inView = true;
+        const syncPlayback = () => {
+            if (document.hidden || !inView) {
+                video.pause();
+            } else if (automaticVideoActive || manualVideoActive) {
+                void video.play().catch(() => setVideoPlaying(false));
+            }
+        };
+        const observer =
+            typeof IntersectionObserver !== "undefined"
+                ? new IntersectionObserver(([entry]) => {
+                      const next = entry ? entry.isIntersecting : true;
+                      if (next === inView) return;
+                      inView = next;
+                      syncPlayback();
+                  })
+                : null;
+        observer?.observe(video);
+        document.addEventListener("visibilitychange", syncPlayback);
+        return () => {
+            observer?.disconnect();
+            document.removeEventListener("visibilitychange", syncPlayback);
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+        };
+    }, [automaticVideoActive, manualVideoActive, videoActive]);
+
     const playVideo = () => {
         setManualVideoActive(true);
         requestAnimationFrame(() => {

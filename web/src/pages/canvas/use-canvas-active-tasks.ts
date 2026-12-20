@@ -34,17 +34,31 @@ export function useCanvasActiveTasks(projectId: string, enabled: boolean) {
 
     useEffect(() => {
         if (!enabled || !projectId) return;
-        const handleTaskChanged = (event: Event) => {
+        const handleTaskCreated = (event: Event) => {
             const task = (event as CustomEvent<{ task?: GenerationTask }>).detail?.task;
-            if (task?.projectId === projectId) void query.refetch();
+            if (task?.projectId !== projectId || isInternalAgentTask(task)) return;
+            if (task.id && (task.status === "queued" || task.status === "running")) {
+                queryClient.setQueryData<GenerationTask[]>(["canvas-active-tasks", projectId], (current) => [task, ...(current || []).filter((item) => item.id !== task.id)].slice(0, 5));
+                return;
+            }
+            void query.refetch();
         };
-        window.addEventListener("canvas:task-created", handleTaskChanged);
-        window.addEventListener("canvas:task-cancelled", handleTaskChanged);
+        const handleTaskCancelled = (event: Event) => {
+            const task = (event as CustomEvent<{ task?: GenerationTask }>).detail?.task;
+            if (task?.projectId !== projectId) return;
+            if (task.id) {
+                queryClient.setQueryData<GenerationTask[]>(["canvas-active-tasks", projectId], (current) => (current ? current.filter((item) => item.id !== task.id) : current));
+                return;
+            }
+            void query.refetch();
+        };
+        window.addEventListener("canvas:task-created", handleTaskCreated);
+        window.addEventListener("canvas:task-cancelled", handleTaskCancelled);
         return () => {
-            window.removeEventListener("canvas:task-created", handleTaskChanged);
-            window.removeEventListener("canvas:task-cancelled", handleTaskChanged);
+            window.removeEventListener("canvas:task-created", handleTaskCreated);
+            window.removeEventListener("canvas:task-cancelled", handleTaskCancelled);
         };
-    }, [enabled, projectId, query.refetch]);
+    }, [enabled, projectId, query.refetch, queryClient]);
 
     return {
         tasks: query.data || [],

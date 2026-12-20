@@ -41,6 +41,7 @@ import {
 } from "@/lib/canvas/canvas-appearance";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
+import { createCanvasInteractionChannel } from "@/lib/canvas/canvas-interaction-channel";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections, readCanvasHideNodeConnections } from "@/lib/canvas/canvas-connection-visibility";
 import { summarizeCanvasContext } from "@/lib/canvas/canvas-context-summary";
 import { refreshCanvasCharacterReferenceNodes } from "@/lib/canvas/canvas-character-reference";
@@ -318,7 +319,8 @@ function CanvasViewportPage() {
     const [size, setSize] = useState({ width: 1200, height: 720 });
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
     const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
-    const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+    const [interactionChannel] = useState(createCanvasInteractionChannel);
+    const setHoveredNodeId = interactionChannel.setHoveredNodeId;
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     // 每次发送带递增 id：重复发送同一节点时文本相同，仍需触发一次追加。
     const [agentPrefillRequest, setAgentPrefillRequest] = useState<(CloudAgentMessagePresentation & { id: number; text: string; autoSubmit?: boolean; requiresVision?: boolean }) | null>(null);
@@ -332,7 +334,7 @@ function CanvasViewportPage() {
     hideNodeConnectionsRef.current = hideNodeConnections;
     useEffect(() => {
         if (!hideNodeConnections) setHoveredNodeId(null);
-    }, [hideNodeConnections]);
+    }, [hideNodeConnections, setHoveredNodeId]);
     const [snapToGrid, setSnapToGrid] = useState(false);
     const [agentFollowCamera] = useState(readCanvasAgentCameraFollow);
     const [projectLoaded, setProjectLoaded] = useState(false);
@@ -378,8 +380,6 @@ function CanvasViewportPage() {
     const [artCritiqueNodeId, setArtCritiqueNodeId] = useState<string | null>(null);
     const artCritiqueRunningRef = useRef(false);
     const [artCritiqueStartRequest, setArtCritiqueStartRequest] = useState<{ nodeId: string; id: string; restart: boolean } | null>(null);
-    const [scriptScrollTopById, setScriptScrollTopById] = useState<Record<string, number>>({});
-    const [batchScrollById, setBatchScrollById] = useState<Record<string, BatchScroll>>({});
     const [previsNodeId, setPrevisNodeId] = useState<string | null>(null);
     const [dramaPrevisEntry, setDramaPrevisEntry] = useState<{ nodeId: string; mode: "layout" | "animate" } | null>(null);
     const [libTVImportOpen, setLibTVImportOpen] = useState(false);
@@ -1102,8 +1102,7 @@ function CanvasViewportPage() {
             setArtCritiqueNodeId(clearDeletedId);
             setPrevisNodeId(clearDeletedId);
             setStoryboardAssetTarget((current) => (current && removedIds.has(current.nodeId) ? null : current));
-            setScriptScrollTopById((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedIds.has(id))));
-            setBatchScrollById((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedIds.has(id))));
+            interactionChannel.deleteScrollNodes(removedIds);
             setContextMenu((current) => (current?.type === "node" && removedIds.has(current.nodeId) ? null : current));
             const removedDrawingIds = removedNodes.flatMap((node) => (node.type === CanvasNodeType.Drawing && node.metadata?.drawingId ? [node.metadata.drawingId] : []));
             if (removedDrawingIds.length) {
@@ -1280,8 +1279,7 @@ function CanvasViewportPage() {
         nodeSpatialIndexRef: renderNodeSpatialIndexRef,
         connectionsRef,
         viewportRef,
-        scriptScrollTopById,
-        batchScrollById,
+        interactionChannel,
         onBatchCellConnect: batchReferences.connectCell,
         screenToCanvas,
         setNodes,
@@ -1649,13 +1647,12 @@ function CanvasViewportPage() {
         return { left: singleSelectedFrame.position.x, top: singleSelectedFrame.position.y, width: singleSelectedFrame.width, height: singleSelectedFrame.height, count: 1 };
     }, [batchSourceNodeIds.length, selectedNodeBounds, singleSelectedFrame]);
 
-    const effectiveHoveredNodeId = hideNodeConnections ? hoveredNodeId : null;
     const filterSceneConnections = useCallback(
-        (entries: typeof displayConnections) =>
+        (entries: typeof displayConnections, hoveredNodeId: string | null, batchScrollById: Record<string, BatchScroll>) =>
             filterBatchCellConnections(
                 filterCanvasDisplayConnections(entries, {
                     enabled: hideNodeConnections,
-                    hoveredNodeId: effectiveHoveredNodeId,
+                    hoveredNodeId: hideNodeConnections ? hoveredNodeId : null,
                     selectedNodeIds,
                     activeNodeId,
                     selectedConnectionId,
@@ -1663,7 +1660,7 @@ function CanvasViewportPage() {
                 batchScrollById,
                 selectedConnectionId,
             ),
-        [activeNodeId, batchScrollById, effectiveHoveredNodeId, hideNodeConnections, selectedConnectionId, selectedNodeIds],
+        [activeNodeId, hideNodeConnections, selectedConnectionId, selectedNodeIds],
     );
     useEffect(() => {
         if (!mentionReferencesByNodeId.size) return;
@@ -2702,7 +2699,7 @@ function CanvasViewportPage() {
                         readOnly={Boolean(contentNode.metadata?.locked)}
                         onPickReference={(rowId, columnIndex) => batchReferences.pick(contentNode.id, rowId, columnIndex)}
                         onRemoveReference={(rowId, columnIndex) => batchReferences.remove(contentNode.id, rowId, columnIndex)}
-                        onScrollChange={(scroll) => setBatchScrollById((previous) => (previous[contentNode.id]?.top === scroll.top && previous[contentNode.id]?.left === scroll.left ? previous : { ...previous, [contentNode.id]: scroll }))}
+                        onScrollChange={(scroll) => interactionChannel.setBatchScroll(contentNode.id, scroll)}
                         onMoveReferenceCell={(sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex) => void batchReferences.move(contentNode.id, sourceRowId, sourceColumnIndex, targetRowId, targetColumnIndex)}
                         onUploadReference={(rowId, columnIndex, file) => {
                             batchReferences.upload(contentNode.id, rowId, columnIndex, file);
@@ -2755,7 +2752,7 @@ function CanvasViewportPage() {
                                 (connection) => (connection.fromNodeId === contentNode.id && connection.fromHandleId?.startsWith("row:")) || (connection.toNodeId === contentNode.id && connection.toHandleId?.startsWith("row:")),
                             );
                             if (!hasRowConnection) return;
-                            setScriptScrollTopById((current) => (current[contentNode.id] === scrollTop ? current : { ...current, [contentNode.id]: scrollTop }));
+                            interactionChannel.setScriptScrollTop(contentNode.id, scrollTop);
                         }}
                     />
                 </Suspense>
@@ -3215,8 +3212,7 @@ function CanvasViewportPage() {
                         viewport={viewport}
                         theme={theme}
                         displayConnections={visibleDisplayConnections}
-                        scriptScrollTopById={scriptScrollTopById}
-                        batchScrollById={batchScrollById}
+                        interactionChannel={interactionChannel}
                         connectingParams={connectingParams}
                         batchConnectionPreview={batchConnectionPreview}
                         getMouseWorld={getMouseWorld}
@@ -3250,8 +3246,7 @@ function CanvasViewportPage() {
                             displayConnections={visibleDisplayConnections}
                             selectedConnectionId={selectedConnectionId}
                             relatedConnectionIds={relatedHighlight.connectionIds}
-                            scriptScrollTopById={scriptScrollTopById}
-                            batchScrollById={batchScrollById}
+                            interactionChannel={interactionChannel}
                             connectionTargetNodeId={connectionTargetNodeId}
                             nodeById={nodeById}
                             candidateNodes={candidateNodes}
@@ -3323,8 +3318,7 @@ function CanvasViewportPage() {
             backgroundMode,
             referencePickTargetId,
             theme,
-            scriptScrollTopById,
-            batchScrollById,
+            interactionChannel,
             connectingParams,
             batchConnectionPreview,
             getMouseWorld,
@@ -3806,7 +3800,15 @@ function CanvasViewportPage() {
                                             onClose={closeReferencePick}
                                         />
                                     ) : null}
-                                    <CanvasGestureRenderWindow containerRef={containerRef} viewport={viewport} size={size} query={queryGesturePreview} connections={displayConnections} filterConnections={filterSceneConnections}>
+                                    <CanvasGestureRenderWindow
+                                        containerRef={containerRef}
+                                        viewport={viewport}
+                                        size={size}
+                                        query={queryGesturePreview}
+                                        connections={displayConnections}
+                                        interactionChannel={interactionChannel}
+                                        filterConnections={filterSceneConnections}
+                                    >
                                         {renderViewport}
                                     </CanvasGestureRenderWindow>
 

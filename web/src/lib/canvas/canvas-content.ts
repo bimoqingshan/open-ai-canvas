@@ -18,49 +18,56 @@ export function canvasContentSnapshot(project: CanvasProject) {
 export function sameCanvasContent(left: CanvasProject | undefined, right: CanvasProject | undefined) {
     if (left === right) return true;
     if (!left || !right) return false;
-    const a = canvasContentSnapshot(left) as Record<string, unknown>;
-    const b = canvasContentSnapshot(right) as Record<string, unknown>;
-    return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => {
-        if (a[key] === b[key]) return true;
-        if ((key === "nodes" || key === "connections" || key === "chatSessions" || key === "previsScenes") && Array.isArray(a[key]) && Array.isArray(b[key])) {
-            const leftItems = a[key] as unknown[];
-            const rightItems = b[key] as unknown[];
-            return leftItems.length === rightItems.length && leftItems.every((item, index) => item === rightItems[index] || canonicalValue(item) === canonicalValue(rightItems[index]));
+    return sameJsonValue(canvasContentSnapshot(left), canvasContentSnapshot(right));
+}
+
+function isPlainObject(value: object): value is Record<string, unknown> {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+/**
+ * 与 RFC 8785 json-canonicalize 等价的结构比较：忽略对象中值为 undefined 的键，
+ * 数组中的 undefined 视作 null，在首个差异字段处立即短路，避免无界缓存整颗节点的序列化字符串。
+ */
+function sameJsonValue(left: unknown, right: unknown): boolean {
+    if (left === right) return true;
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+        if (typeof left === "number" && typeof right === "number" && Number.isNaN(left) && Number.isNaN(right)) return true;
+        return false;
+    }
+    if (Array.isArray(left)) {
+        if (!Array.isArray(right) || left.length !== right.length) return false;
+        for (let index = 0; index < left.length; index += 1) {
+            const leftItem = left[index] === undefined ? null : left[index];
+            const rightItem = right[index] === undefined ? null : right[index];
+            if (!sameJsonValue(leftItem, rightItem)) return false;
         }
-        if (key === "timeline" && a[key] && b[key] && typeof a[key] === "object" && typeof b[key] === "object") {
-            const leftTimeline = a[key] as { clips?: unknown[]; tracks?: unknown[] };
-            const rightTimeline = b[key] as { clips?: unknown[]; tracks?: unknown[] };
-            if (leftTimeline.clips === rightTimeline.clips && leftTimeline.tracks === rightTimeline.tracks) {
-                const lt = a[key] as Record<string, unknown>;
-                const rt = b[key] as Record<string, unknown>;
-                const keys = new Set([...Object.keys(lt), ...Object.keys(rt)]);
-                let allSame = true;
-                for (const tk of keys) {
-                    if (lt[tk] !== rt[tk] && canonicalValue(lt[tk]) !== canonicalValue(rt[tk])) {
-                        allSame = false;
-                        break;
-                    }
-                }
-                if (allSame) return true;
-            }
-        }
-        return canonicalValue(a[key]) === canonicalValue(b[key]);
-    });
+        return true;
+    }
+    if (Array.isArray(right)) return false;
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+        return canonicalize(left) === canonicalize(right);
+    }
+    let leftDefinedCount = 0;
+    for (const key of Object.keys(left)) {
+        const leftValue = left[key];
+        if (leftValue === undefined) continue;
+        leftDefinedCount += 1;
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        const rightValue = right[key];
+        if (rightValue === undefined) return false;
+        if (!sameJsonValue(leftValue, rightValue)) return false;
+    }
+    let rightDefinedCount = 0;
+    for (const key of Object.keys(right)) {
+        if (right[key] !== undefined) rightDefinedCount += 1;
+    }
+    return leftDefinedCount === rightDefinedCount;
 }
 
 type ContentSnapshot = ReturnType<typeof canvasContentSnapshot>;
 const contentHashes = new WeakMap<CanvasProject["nodes"], { content: ContentSnapshot; hash: Promise<string> }>();
-// Canvas content trees are immutable, so unchanged node objects can reuse their serialized comparison value.
-const canonicalValueCache = new WeakMap<object, string>();
-
-function canonicalValue(value: unknown) {
-    if (!value || typeof value !== "object") return canonicalize(value);
-    const cached = canonicalValueCache.get(value);
-    if (cached) return cached;
-    const serialized = canonicalize(value);
-    canonicalValueCache.set(value, serialized);
-    return serialized;
-}
 
 // Store updates are immutable. Reuse a hash across viewport/revision-only copies;
 // any content field/reference change invalidates it. Weak keys bound its lifetime.

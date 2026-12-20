@@ -2,7 +2,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { listGenerationTasks, type GenerationTask } from "@/services/api/task-center";
+import { listGenerationTasks, subscribeGenerationTasks, type GenerationTask } from "@/services/api/task-center";
 
 export function canvasWorkspaceTasksKey(userId: string | undefined, projectId: string) {
     return ["canvas-workspace-tasks", userId, projectId] as const;
@@ -25,10 +25,33 @@ export function useCanvasWorkspaceTasks(projectId: string, enabled: boolean) {
             const data = current.state.data;
             if (!data?.length) return false;
             const hasActive = data.some((task) => (task.status === "queued" || task.status === "running") && !isInternalAgentTask(task));
-            return hasActive ? 3_000 : false;
+            return hasActive ? 10_000 : false;
         },
+        refetchIntervalInBackground: false,
         refetchOnWindowFocus: true,
     });
+
+    const activeTaskIds = JSON.stringify(
+        (query.data || [])
+            .filter((task) => (task.status === "queued" || task.status === "running") && !isInternalAgentTask(task))
+            .map((task) => task.id)
+            .sort(),
+    );
+
+    useEffect(() => {
+        if (!enabled || !projectId || !userId) return;
+        const ids = JSON.parse(activeTaskIds) as string[];
+        if (!ids.length) return;
+        return subscribeGenerationTasks(ids, (task) => {
+            if (task.projectId !== projectId) return;
+            queryClient.setQueryData<GenerationTask[]>(canvasWorkspaceTasksKey(userId, projectId), (current) => {
+                if (!current) return current;
+                const previous = current.find((item) => item.id === task.id);
+                if (!previous || previous.updatedAt > task.updatedAt) return current;
+                return current.map((item) => (item.id === task.id ? task : item));
+            });
+        });
+    }, [activeTaskIds, enabled, projectId, queryClient, userId]);
 
     useEffect(() => {
         if (!enabled || !userId) return;
@@ -36,11 +59,15 @@ export function useCanvasWorkspaceTasks(projectId: string, enabled: boolean) {
             const task = (event as CustomEvent<{ task?: GenerationTask }>).detail?.task;
             if (!task?.id || task.projectId !== projectId) return;
             queryClient.setQueryData<GenerationTask[]>(canvasWorkspaceTasksKey(userId, projectId), (previous) => insertCreatedWorkspaceTask(previous, task));
-            void query.refetch();
         };
         const handleTaskCancelled = (event: Event) => {
             const task = (event as CustomEvent<{ task?: GenerationTask }>).detail?.task;
-            if (task?.projectId === projectId) void query.refetch();
+            if (task?.projectId !== projectId) return;
+            if (task.id && task.status) {
+                queryClient.setQueryData<GenerationTask[]>(canvasWorkspaceTasksKey(userId, projectId), (previous) => (previous ? previous.map((item) => (item.id === task.id ? { ...item, ...task } : item)) : previous));
+                return;
+            }
+            void query.refetch();
         };
         window.addEventListener("canvas:task-created", handleTaskCreated);
         window.addEventListener("canvas:task-cancelled", handleTaskCancelled);

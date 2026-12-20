@@ -223,6 +223,7 @@ services:
       CANVAS_LOG_FORMAT: ${CANVAS_LOG_FORMAT:-text}
       CANVAS_LOG_SLOW_REQUEST: ${CANVAS_LOG_SLOW_REQUEST:-}
       CANVAS_LOG_SLOW_SQL: ${CANVAS_LOG_SLOW_SQL:-}
+      GOMEMLIMIT: ${CANVAS_BACKEND_GOMEMLIMIT:-3200MiB}
       GIN_MODE: release
     volumes:
       # 默认使用命名卷继承镜像内非 root app 属主；若覆盖为宿主机 bind mount 需先 chown 给容器 app UID/GID。

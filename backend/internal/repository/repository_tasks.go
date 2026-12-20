@@ -7,7 +7,6 @@ package repository
 
 import (
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -151,7 +150,7 @@ func (r *Repository) RenewTaskLease(id string, owner string, leaseDuration time.
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
-		return errors.New("任务租约已失效")
+		return ErrTaskLeaseLost
 	}
 	return nil
 }

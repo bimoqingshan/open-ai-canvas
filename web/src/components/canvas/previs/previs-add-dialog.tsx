@@ -51,6 +51,9 @@ const TABS: Array<{ kind: PrevisAddKind; label: string; icon: typeof UserRound }
 
 const ACTOR_SWATCHES = ["#2f7de1", "#d84949", "#dfae3f", "#34a276", "#8b5cf6", "#f97316", "#06b6d4", "#8a93a0"];
 const PROP_SWATCHES = ["#c0392b", "#2f7de1", "#e85d8a", "#d9a441", "#f1f1ee", "#3f7f5f", "#7a3e33", "#5a6270"];
+const PREVIEW_CANVAS_DPR: [number, number] = [1, 1.75];
+const PREVIEW_CANVAS_CAMERA = { position: [2.6, 1.7, 3.4] as [number, number, number], fov: 40, far: 8000 };
+const PREVIEW_CANVAS_GL = { antialias: true, preserveDrawingBuffer: false };
 
 export function PrevisAddDialog({
     open,
@@ -335,7 +338,8 @@ export function PrevisAddDialog({
                     </div>
                     <div className="previs-add-dialog__preview">
                         <div className="previs-add-dialog__preview-label">{kind === "camera" ? "机位画面预览" : kind === "light" ? "灯光效果预览（参考演员）" : kind === "layout" ? "布景鸟瞰 · 拖动旋转、滚轮缩放" : "预览 · 拖动旋转"}</div>
-                        <Canvas key={kind === "layout" ? "layout" : "stage"} shadows dpr={[1, 1.75]} camera={{ position: [2.6, 1.7, 3.4], fov: 40, far: 8000 }} gl={{ antialias: true, preserveDrawingBuffer: false }}>
+                        <Canvas key={kind === "layout" ? "layout" : "stage"} frameloop="demand" shadows dpr={PREVIEW_CANVAS_DPR} camera={PREVIEW_CANVAS_CAMERA} gl={PREVIEW_CANVAS_GL}>
+                            <PreviewContextCleanup />
                             <color attach="background" args={["#d8dde3"]} />
                             <Suspense fallback={null}>
                                 {kind === "actor" ? <ActorPreview actor={previewActor} /> : null}
@@ -460,8 +464,20 @@ function Stage({ children, target = [0, 0.9, 0] as [number, number, number], orb
     );
 }
 
+function PreviewContextCleanup() {
+    const gl = useThree((state) => state.gl);
+    useEffect(
+        () => () => {
+            gl.forceContextLoss();
+        },
+        [gl],
+    );
+    return null;
+}
+
 /** 预览里的标准人偶：与视口同一套模板、体型与姿势求值。 */
 function PreviewMannequin({ actor, ghost = false }: { actor: Pick<PrevisObject, "archetype" | "actorProfile" | "color" | "pose" | "transform">; ghost?: boolean }) {
+    const invalidate = useThree((state) => state.invalidate);
     const [template, setTemplate] = useState<Object3D | null>(null);
     useEffect(() => {
         let alive = true;
@@ -485,7 +501,8 @@ function PreviewMannequin({ actor, ghost = false }: { actor: Pick<PrevisObject, 
         if (!mannequin) return;
         mannequin.setColor(ghost ? "#9aa3ad" : actor.color, false);
         mannequin.applyPose(evaluatePrevisActorPose({ pose: actor.pose || "stand", keyframes: [] }, 0));
-    }, [actor.color, actor.pose, ghost, mannequin]);
+        invalidate();
+    }, [actor.color, actor.pose, ghost, invalidate, mannequin]);
     if (!mannequin) return null;
     return (
         <group position={actor.transform.position} rotation={actor.transform.rotation}>
@@ -569,10 +586,13 @@ function PropPreview({ objects, size, spread }: { objects: PrevisObject[]; size:
 
 function FitCamera({ distance }: { distance: number }) {
     const camera = useThree((state) => state.camera);
+    const invalidate = useThree((state) => state.invalidate);
     useEffect(() => {
         const direction = camera.position.clone().normalize();
         camera.position.copy(direction.multiplyScalar(distance));
-    }, [camera, distance]);
+        camera.updateProjectionMatrix();
+        invalidate();
+    }, [camera, distance, invalidate]);
     return null;
 }
 

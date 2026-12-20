@@ -132,7 +132,7 @@ func TestUploadReservationCommitAndExpiry(t *testing.T) {
 	if err := r.ReleaseUploadSession("other", lease.ID); err != nil {
 		t.Fatal(err)
 	}
-	other := model.Resource{ID: "other", UserID: "user", Size: 40, Status: model.ResourceStatusReady, ObjectKey: "other"}
+	other := model.Resource{ID: "other", UserID: "user", Size: 41, Status: model.ResourceStatusReady, ObjectKey: "other"}
 	if err := r.SaveResourceWithinStorageLimit(&other, 100, 1000, ""); !errors.Is(err, ErrUploadStorageLimit) {
 		t.Fatalf("ordinary upload ignored reserved capacity: %v", err)
 	}

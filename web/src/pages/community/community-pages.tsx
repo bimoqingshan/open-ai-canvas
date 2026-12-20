@@ -149,8 +149,8 @@ export function CommunityWorkDetailPage() {
     const query = useQuery({ queryKey: ["public-community-work", id], queryFn: ({ signal }) => getCommunityWork(id, { signal }), enabled: Boolean(id), staleTime: 30_000 });
     const work = query.data?.work;
     const relatedQuery = useQuery({
-        queryKey: ["public-community-work-related", work?.categoryId || "all", id],
-        queryFn: ({ signal }) => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 48 }, { signal }),
+        queryKey: ["public-community-work-related", work?.categoryId || "all"],
+        queryFn: ({ signal }) => getCommunityWorks({ categoryId: work?.categoryId, pageSize: 16 }, { signal }),
         enabled: Boolean(work),
         staleTime: 30_000,
     });

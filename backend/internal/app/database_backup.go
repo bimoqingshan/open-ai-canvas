@@ -141,6 +141,14 @@ func (s *Service) databaseBackupDirectory() string {
 
 func (s *Service) databaseBackupLocalOwner() (string, error) {
 	dir := s.databaseBackupDirectory()
+	s.backupLocalOwnerMu.Lock()
+	if s.backupLocalOwner != "" && s.backupLocalOwnerDir == dir {
+		cached := s.backupLocalOwner
+		s.backupLocalOwnerMu.Unlock()
+		return cached, nil
+	}
+	s.backupLocalOwnerMu.Unlock()
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -165,6 +173,10 @@ func (s *Service) databaseBackupLocalOwner() (string, error) {
 		if !databaseBackupOwnerPattern.MatchString(owner) {
 			return "", errors.New("invalid backup directory owner")
 		}
+		s.backupLocalOwnerMu.Lock()
+		s.backupLocalOwner = owner
+		s.backupLocalOwnerDir = dir
+		s.backupLocalOwnerMu.Unlock()
 		return owner, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -176,6 +188,12 @@ func (s *Service) databaseBackupLocalOwner() (string, error) {
 	}
 	_, writeErr := file.WriteString(owner)
 	err = errors.Join(writeErr, file.Sync(), file.Close())
+	if err == nil {
+		s.backupLocalOwnerMu.Lock()
+		s.backupLocalOwner = owner
+		s.backupLocalOwnerDir = dir
+		s.backupLocalOwnerMu.Unlock()
+	}
 	return owner, err
 }
 

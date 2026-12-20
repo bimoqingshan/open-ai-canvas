@@ -114,9 +114,14 @@ function imageTexture(image: HTMLImageElement, index: number, type: "film" | "sc
 export default function StoryReel({ look, progress, paused, onReady, onError }: Props) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const pausedRef = useRef(paused);
+    const resumeRef = useRef<(() => void) | null>(null);
     const callbacks = useRef({ onReady, onError });
     callbacks.current = { onReady, onError };
     pausedRef.current = paused;
+
+    useEffect(() => {
+        if (!paused) resumeRef.current?.();
+    }, [paused]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -182,6 +187,16 @@ export default function StoryReel({ look, progress, paused, onReady, onError }: 
         let width = 0;
         let height = 0;
         let dirty = true;
+        let visible = true;
+        let scheduleFrame = () => {};
+        const mobileLastStop: [number, number, number] = [0, 0, 34];
+        const mobileCameraStops: ReadonlyArray<readonly [number, number, number]> = [...MOBILE_BASE_CAMERA_STOPS, mobileLastStop];
+        const cancelLoop = () => {
+            if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
+        };
         const resize = () => {
             width = canvas.clientWidth;
             height = canvas.clientHeight;
@@ -190,18 +205,34 @@ export default function StoryReel({ look, progress, paused, onReady, onError }: 
             renderer.setSize(width, height, false);
             camera.aspect = width / height;
             camera.updateProjectionMatrix();
+            mobileLastStop[2] = Math.max(34, 12 / (2 * Math.tan(MathUtils.degToRad(21)) * camera.aspect));
             dirty = true;
+            scheduleFrame();
         };
         const observer = new ResizeObserver(resize);
         observer.observe(canvas);
         resize();
-        let visible = true;
         const visibility = new IntersectionObserver(([entry]) => {
             visible = entry.isIntersecting;
-            if (visible) dirty = true;
-            else video.pause();
+            if (visible) {
+                dirty = true;
+                scheduleFrame();
+            } else {
+                cancelLoop();
+                video.pause();
+            }
         });
         visibility.observe(canvas);
+        const onDocumentVisibility = () => {
+            if (document.hidden) {
+                cancelLoop();
+                video.pause();
+            } else if (visible) {
+                dirty = true;
+                scheduleFrame();
+            }
+        };
+        document.addEventListener("visibilitychange", onDocumentVisibility);
         const contextLost = (event: Event) => {
             event.preventDefault();
             callbacks.current.onError();
@@ -269,14 +300,13 @@ export default function StoryReel({ look, progress, paused, onReady, onError }: 
                 let frozen = current;
                 let wasPaused = pausedRef.current;
                 const animate = (now: number) => {
-                    if (disposed) return;
-                    frame = requestAnimationFrame(animate);
-                    const dt = Math.min((now - last) / 1000, 0.05);
-                    last = now;
-                    if (!visible || document.hidden) {
+                    frame = 0;
+                    if (disposed || !visible || document.hidden) {
                         video.pause();
                         return;
                     }
+                    const dt = Math.min((now - last) / 1000, 0.05);
+                    last = now;
                     if (pausedRef.current && !wasPaused) {
                         frozen = current;
                         dirty = true;
@@ -295,7 +325,7 @@ export default function StoryReel({ look, progress, paused, onReady, onError }: 
                     const unfold = smoothstep((current - 0.81) / 0.13);
                     const spin = current * Math.PI * 5 + idle;
                     const mobile = width < 768;
-                    const cameraStops = mobile ? [...MOBILE_BASE_CAMERA_STOPS, [0, 0, Math.max(34, 12 / (2 * Math.tan(MathUtils.degToRad(21)) * camera.aspect))] as const] : DESKTOP_CAMERA_STOPS;
+                    const cameraStops = mobile ? mobileCameraStops : DESKTOP_CAMERA_STOPS;
                     const stop = current * 5;
                     const from = Math.floor(stop);
                     const to = Math.min(5, from + 1);
@@ -344,6 +374,18 @@ export default function StoryReel({ look, progress, paused, onReady, onError }: 
                     lineMaterial.opacity = unfold * 0.65;
                     renderer.render(scene, camera);
                     dirty = false;
+                    if (!pausedRef.current || Math.abs(target - current) > 1e-4) {
+                        scheduleFrame();
+                    }
+                };
+                scheduleFrame = () => {
+                    if (disposed || frame !== 0 || !visible || document.hidden) return;
+                    last = performance.now();
+                    frame = requestAnimationFrame(animate);
+                };
+                resumeRef.current = () => {
+                    dirty = true;
+                    scheduleFrame();
                 };
                 animate(performance.now());
                 callbacks.current.onReady();
@@ -354,10 +396,12 @@ export default function StoryReel({ look, progress, paused, onReady, onError }: 
 
         return () => {
             disposed = true;
+            resumeRef.current = null;
             window.clearTimeout(timeout);
-            cancelAnimationFrame(frame);
+            cancelLoop();
             observer.disconnect();
             visibility.disconnect();
+            document.removeEventListener("visibilitychange", onDocumentVisibility);
             canvas.removeEventListener("webglcontextlost", contextLost);
             images.forEach((image) => {
                 image.onload = null;

@@ -4,6 +4,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      target: runtime-embedded
       args:
         GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
     environment:
@@ -45,6 +46,7 @@ services:
       CANVAS_LOG_LEVEL: ${CANVAS_LOG_LEVEL:-info}
       CANVAS_LOG_FORMAT: ${CANVAS_LOG_FORMAT:-text}
       CANVAS_TRUSTED_PROXIES: ${CANVAS_TRUSTED_PROXIES:-}
+      GOMEMLIMIT: ${CANVAS_BACKEND_GOMEMLIMIT:-2048MiB}
       GIN_MODE: release
     volumes:
       - backend-data:/data

@@ -108,6 +108,7 @@ export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectI
         queryFn: ({ signal }) => getDramaJob(projectId, job!.id, signal),
         enabled: Boolean(job),
         refetchInterval: (state) => (state.state.data?.job.status === "running" || state.state.data?.job.status === "queued" ? 3_000 : false),
+        refetchIntervalInBackground: false,
     });
     const detail = query.data;
     const current = detail?.job || job;

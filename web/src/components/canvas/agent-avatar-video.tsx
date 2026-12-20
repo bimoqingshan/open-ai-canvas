@@ -110,6 +110,7 @@ function createWebGLChromaRenderer(canvas: HTMLCanvasElement): WebGLChromaRender
                 gl.deleteProgram(program);
                 gl.deleteShader(vert);
                 gl.deleteShader(frag);
+                gl.getExtension("WEBGL_lose_context")?.loseContext();
             }
         },
     };
@@ -158,6 +159,12 @@ export function AgentAvatarVideo({
                 rendererRef.current.dispose();
             }
             rendererRef.current = null;
+            const video = videoRef.current;
+            if (video) {
+                video.pause();
+                video.removeAttribute("src");
+                video.load();
+            }
         };
     }, []);
 
@@ -167,6 +174,10 @@ export function AgentAvatarVideo({
         if (!video || !canvas) return;
         if (paused) {
             video.pause();
+            if (video.getAttribute("src")) {
+                video.removeAttribute("src");
+                video.load();
+            }
             return;
         }
         // Always attempt WebGL2/WebGL1 before 2D since canvas context type is permanent once requested.
@@ -181,6 +192,7 @@ export function AgentAvatarVideo({
         let videoFrame = 0;
         let disposed = false;
         let canvasBusy = false;
+        let isVisible = true;
         let lastFrameTime = -1;
         const drawFrame = () => {
             if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.videoWidth <= 0 || video.videoHeight <= 0 || video.currentTime === lastFrameTime) return;
@@ -218,7 +230,7 @@ export function AgentAvatarVideo({
             }
         };
         const scheduleFrame = () => {
-            if (disposed || canvasBusy || document.hidden) return;
+            if (disposed || canvasBusy || document.hidden || !isVisible) return;
             if (typeof video.requestVideoFrameCallback === "function") {
                 videoFrame = video.requestVideoFrameCallback(() => {
                     drawFrame();
@@ -239,7 +251,7 @@ export function AgentAvatarVideo({
         };
         const updatePlayback = () => {
             cancelFrame();
-            if (canvasBusy || document.hidden) {
+            if (canvasBusy || document.hidden || !isVisible) {
                 video.pause();
                 return;
             }
@@ -248,6 +260,16 @@ export function AgentAvatarVideo({
             scheduleFrame();
         };
         document.addEventListener("visibilitychange", updatePlayback);
+        const observer =
+            typeof IntersectionObserver !== "undefined"
+                ? new IntersectionObserver(([entry]) => {
+                      const nextVisible = entry ? entry.isIntersecting : true;
+                      if (nextVisible === isVisible) return;
+                      isVisible = nextVisible;
+                      updatePlayback();
+                  })
+                : null;
+        observer?.observe(canvas);
         const stopObserving = pauseDuringCanvasGesture
             ? observeCanvasGestureActive(video.ownerDocument, (active) => {
                   canvasBusy = active;
@@ -259,6 +281,7 @@ export function AgentAvatarVideo({
             disposed = true;
             cancelFrame();
             video.pause();
+            observer?.disconnect();
             stopObserving?.();
             document.removeEventListener("visibilitychange", updatePlayback);
         };
@@ -269,14 +292,16 @@ export function AgentAvatarVideo({
             <canvas ref={canvasRef} className={className ?? "canvas-agent-keyed-video"} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", pointerEvents: "none", userSelect: "none" }} aria-hidden="true" />
             <video
                 ref={videoRef}
-                src={src}
+                src={paused ? undefined : src}
                 muted
                 loop={loop}
                 playsInline
                 preload={paused ? "none" : "auto"}
                 aria-hidden="true"
                 draggable={false}
-                onError={() => errorRef.current?.()}
+                onError={() => {
+                    if (!paused && videoRef.current?.getAttribute("src")) errorRef.current?.();
+                }}
                 className="canvas-agent-video-source"
                 style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
             />

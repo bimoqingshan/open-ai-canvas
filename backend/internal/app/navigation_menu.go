@@ -63,16 +63,30 @@ func (s *Service) PublicNavigationMenu() ([]model.NavigationMenuItem, error) {
 	}
 	s.navigationMenuMu.RUnlock()
 
-	items, err := s.repo.NavigationMenuItems(true)
+	val, err, _ := s.navigationMenuGroup.Do("navigation_menu", func() (any, error) {
+		s.navigationMenuMu.RLock()
+		if s.navigationMenuCache != nil && time.Since(s.navigationMenuCachedAt) < navigationMenuCacheTTL {
+			cached := cloneNavigationMenuItems(s.navigationMenuCache)
+			s.navigationMenuMu.RUnlock()
+			return cached, nil
+		}
+		s.navigationMenuMu.RUnlock()
+
+		items, err := s.repo.NavigationMenuItems(true)
+		if err != nil {
+			return nil, err
+		}
+		copyItems := cloneNavigationMenuItems(items)
+		s.navigationMenuMu.Lock()
+		s.navigationMenuCache = copyItems
+		s.navigationMenuCachedAt = time.Now()
+		s.navigationMenuMu.Unlock()
+		return cloneNavigationMenuItems(items), nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	copyItems := cloneNavigationMenuItems(items)
-	s.navigationMenuMu.Lock()
-	s.navigationMenuCache = copyItems
-	s.navigationMenuCachedAt = time.Now()
-	s.navigationMenuMu.Unlock()
-	return cloneNavigationMenuItems(items), nil
+	return cloneNavigationMenuItems(val.([]model.NavigationMenuItem)), nil
 }
 
 func (s *Service) AdminNavigationMenu(actor *model.User) ([]model.NavigationMenuItem, error) {

@@ -727,6 +727,41 @@ func indexOfCanvasObject(items []map[string]any, id string) int {
 	return -1
 }
 
+// canvasOperationsTouchOnlyNonMediaFields 判断一批增量操作是否只修改了节点布局/展示属性或非媒体顶层字段，
+// 不涉及任何节点增删、metadata/资源/资产/类型变更。此类高频热路径（如拖拽节点、调整尺寸、改标题、切换背景）
+// 可以安全跳过对整份画布文档的媒体引用扫描与重新规范化。
+func canvasOperationsTouchOnlyNonMediaFields(operations []CanvasOperation) bool {
+	if len(operations) == 0 {
+		return false
+	}
+	for _, op := range operations {
+		switch op.Type {
+		case "patch_node":
+			if len(op.Patch) == 0 {
+				return false
+			}
+			for path := range op.Patch {
+				switch path {
+				case "x", "y", "width", "height", "title", "zIndex", "collapsed", "locked", "hidden", "rotation", "opacity", "color", "label", "groupId", "parentId", "updatedAt":
+				default:
+					return false
+				}
+			}
+		case "set_field":
+			switch op.Field {
+			case "title", "activeChatId", "starterMode", "appearance", "backgroundMode", "showImageInfo":
+			default:
+				return false
+			}
+		case "create_connection", "update_connection", "remove_connection":
+			// 连线不含媒体资源或资产引用。
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func allowedCanvasOperationField(field string) bool {
 	for _, allowed := range canvasOperationFields {
 		if field == allowed {
