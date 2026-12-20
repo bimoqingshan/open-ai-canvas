@@ -45,7 +45,10 @@ type Service struct {
 	storageMu                keyedMutex
 	directUploadCompleteMu   keyedMutex
 	paymentRetryMu           keyedMutex
-	projectReconcileAt       sync.Map
+	projectReconcileMu       sync.Mutex
+	projectReconcileAt       map[string]time.Time
+	skillUsageCacheOnce      sync.Once
+	skillUsageReadCache      *platform.BoundedReadCache[string, *CloudAgentSkillUsage]
 	pendingStorageMu         sync.Mutex
 	detachedCleanupMu        sync.Mutex
 	detachedCleanupAfterAt   time.Time

@@ -181,7 +181,7 @@ func (r *Repository) StaleRunningEcommerceAgentRuns(before time.Time, limit int)
 		limit = 50
 	}
 	var runs []model.EcommerceAgentRun
-	err := r.db.Where("status = ? AND updated_at < ?", "running", before).Order("updated_at asc").Limit(limit).Find(&runs).Error
+	err := r.db.Select("id", "user_id").Where("status = ? AND updated_at < ?", "running", before).Order("updated_at asc").Limit(limit).Find(&runs).Error
 	return runs, err
 }
 

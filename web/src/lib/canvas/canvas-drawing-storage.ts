@@ -162,6 +162,24 @@ export async function removeCanvasDrawing(projectId: string, drawingId: string) 
     await Promise.all([drawingStore.removeItem(drawingKey(projectId, drawingId)), drawingPreviewStore.removeItem(drawingKey(projectId, drawingId)), drawingRenderStore.removeItem(drawingKey(projectId, drawingId))]);
 }
 
+export async function removeCanvasDrawingsForProjects(projectIds: string[]) {
+    const ids = [...new Set(projectIds.map((id) => id.trim()).filter(Boolean))];
+    if (!ids.length) return;
+    const scope = getActiveUserScope();
+    const prefixes = ids.map((id) => `${scope}:${id}:`);
+    const matchesProject = (key: string) => prefixes.some((prefix) => key.startsWith(prefix));
+    await Promise.all(
+        [drawingStore, drawingPreviewStore, drawingRenderStore].map(async (store) => {
+            try {
+                const keys = await store.keys();
+                await Promise.all(keys.filter(matchesProject).map((key) => store.removeItem(key).catch(() => undefined)));
+            } catch {
+                // 忽略单库清理异常，避免阻塞画布删除。
+            }
+        }),
+    );
+}
+
 export async function cloneCanvasDrawing(sourceProjectId: string, sourceDrawingId: string, targetDrawingId: string, targetProjectId = sourceProjectId) {
     const [source, preview, render] = await Promise.all([loadCanvasDrawing(sourceProjectId, sourceDrawingId), loadCanvasDrawingPreview(sourceProjectId, sourceDrawingId), loadCanvasDrawingRender(sourceProjectId, sourceDrawingId)]);
     if (!source) return null;

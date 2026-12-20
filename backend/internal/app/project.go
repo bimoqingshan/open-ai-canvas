@@ -145,18 +145,36 @@ func (s *Service) summarizeProjects(userID string, projects []model.Project) ([]
 }
 
 const projectDetailReconcileInterval = 60 * time.Second
+const projectDetailReconcileMaxEntries = 4096
 
 func (s *Service) shouldRunProjectDetailReconcile(projectID string) bool {
 	if s == nil || projectID == "" {
 		return false
 	}
 	now := time.Now()
-	if prev, ok := s.projectReconcileAt.Load(projectID); ok {
-		if ts, valid := prev.(time.Time); valid && now.Sub(ts) < projectDetailReconcileInterval {
-			return false
+	s.projectReconcileMu.Lock()
+	defer s.projectReconcileMu.Unlock()
+	if s.projectReconcileAt == nil {
+		s.projectReconcileAt = make(map[string]time.Time)
+	}
+	if ts, ok := s.projectReconcileAt[projectID]; ok && now.Sub(ts) < projectDetailReconcileInterval {
+		return false
+	}
+	if len(s.projectReconcileAt) >= projectDetailReconcileMaxEntries {
+		for id, ts := range s.projectReconcileAt {
+			if now.Sub(ts) >= projectDetailReconcileInterval {
+				delete(s.projectReconcileAt, id)
+			}
+		}
+		if len(s.projectReconcileAt) >= projectDetailReconcileMaxEntries {
+			// Still full within the throttle window; drop an arbitrary entry to cap memory.
+			for id := range s.projectReconcileAt {
+				delete(s.projectReconcileAt, id)
+				break
+			}
 		}
 	}
-	s.projectReconcileAt.Store(projectID, now)
+	s.projectReconcileAt[projectID] = now
 	return true
 }
 

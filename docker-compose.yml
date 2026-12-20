@@ -79,6 +79,7 @@ services:
     environment:
       # 默认不信任任何私网代理，避免 Docker 桥接 NAT 下伪造 X-Forwarded-For 绕过限流；确有前置反代时再显式配置 CIDR。
       CANVAS_TRUSTED_PROXY_CIDRS: ${CANVAS_TRUSTED_PROXY_CIDRS:-}
+      CANVAS_NGINX_WORKERS: ${CANVAS_NGINX_WORKERS:-2}
     ports:
       - "3000:3000"
     volumes:

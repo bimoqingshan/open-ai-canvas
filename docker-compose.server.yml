@@ -64,6 +64,7 @@ services:
             printf 'requirepass "%s"\n' "$$(printf '%s' "$$CANVAS_REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
           fi
         } > "$$conf"
+        chown redis:redis "$$conf"
         exec /usr/local/bin/docker-entrypoint.sh redis-server "$$conf"
     mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-1536m}
     pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
@@ -262,6 +263,7 @@ services:
     environment:
       # web 仅绑定 127.0.0.1:5173 供宿主机反代访问；默认信任 Docker 内网网桥来源以保留 X-Forwarded-Proto 与真实客户端 IP，生产可按需收窄。
       CANVAS_TRUSTED_PROXY_CIDRS: ${CANVAS_TRUSTED_PROXY_CIDRS:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      CANVAS_NGINX_WORKERS: ${CANVAS_NGINX_WORKERS:-2}
     ports:
       - "127.0.0.1:5173:3000"
     mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}

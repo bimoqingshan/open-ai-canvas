@@ -39,9 +39,9 @@ type CanvasProjectHeadingProps = {
     onImportImage: () => void;
     onUndo: () => void;
     onRedo: () => void;
-    onImportLibTV: () => void;
-    onImportTapNow: () => void;
-    onImportJimeng: () => void;
+    onImportLibTV?: () => void;
+    onImportTapNow?: () => void;
+    onImportJimeng?: () => void;
     onImportCanvas?: () => void;
     syncIcon?: ReactNode;
     onOpenSearch: () => void;
@@ -123,16 +123,20 @@ export function CanvasProjectHeading({
                                 { type: "divider" },
                                 ...(onImportCanvas ? [{ key: "canvas-zip", icon: <CopyPlus className="size-4" />, label: "导入画布 ZIP", onClick: onImportCanvas }] : []),
                                 { key: "import", icon: <Upload className="size-4" />, label: "导入素材", onClick: onImportImage },
-                                {
-                                    key: "third-party-import",
-                                    icon: <CloudDownload className="size-4" />,
-                                    label: "导入第三方画布",
-                                    children: [
-                                        { key: "libtv", icon: <CopyPlus className="size-4" />, label: "导入 LibTV 画布", onClick: onImportLibTV },
-                                        { key: "tapnow", icon: <CloudDownload className="size-4" />, label: "导入 TapNow 画布", onClick: onImportTapNow },
-                                        { key: "jimeng", icon: <ImagePlus className="size-4" />, label: "导入即梦画布", onClick: onImportJimeng },
-                                    ],
-                                },
+                                ...(onImportLibTV || onImportTapNow || onImportJimeng
+                                    ? [
+                                          {
+                                              key: "third-party-import",
+                                              icon: <CloudDownload className="size-4" />,
+                                              label: "导入第三方画布",
+                                              children: [
+                                                  ...(onImportLibTV ? [{ key: "libtv", icon: <CopyPlus className="size-4" />, label: "导入 LibTV 画布", onClick: onImportLibTV }] : []),
+                                                  ...(onImportTapNow ? [{ key: "tapnow", icon: <CloudDownload className="size-4" />, label: "导入 TapNow 画布", onClick: onImportTapNow }] : []),
+                                                  ...(onImportJimeng ? [{ key: "jimeng", icon: <ImagePlus className="size-4" />, label: "导入即梦画布", onClick: onImportJimeng }] : []),
+                                              ],
+                                          },
+                                      ]
+                                    : []),
                                 { key: "search", icon: <Search className="size-4" />, label: <MenuLabel text="搜索节点" shortcut="⌘ F" />, onClick: onOpenSearch },
                                 { type: "divider" },
                                 { key: "undo", disabled: !canUndo, icon: <Undo2 className="size-4" />, label: <MenuLabel text="撤销" shortcut="⌘ Z" />, onClick: onUndo },

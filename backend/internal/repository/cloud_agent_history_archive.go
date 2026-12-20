@@ -145,6 +145,25 @@ func (r *Repository) cloudAgentHistoryArchive(userID, runID string) (*cloudAgent
 	return &payload, nil
 }
 
+func (r *Repository) cloudAgentHistoryArchives(userID string, runIDs []string) (map[string]cloudAgentHistoryArchivePayload, error) {
+	result := make(map[string]cloudAgentHistoryArchivePayload, len(runIDs))
+	if len(runIDs) == 0 {
+		return result, nil
+	}
+	var archives []model.CloudAgentHistoryArchive
+	if err := r.db.Where("user_id = ? AND run_id IN ?", userID, runIDs).Find(&archives).Error; err != nil {
+		return nil, err
+	}
+	for i := range archives {
+		payload, err := decodeCloudAgentHistoryArchive(&archives[i])
+		if err != nil {
+			return nil, err
+		}
+		result[archives[i].RunID] = payload
+	}
+	return result, nil
+}
+
 func cloudAgentHistoryArchiveUnavailable(err error) bool {
 	if err == nil {
 		return false

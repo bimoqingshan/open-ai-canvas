@@ -6,10 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -274,13 +272,25 @@ func buildProtocolHTTPRequest(ctx context.Context, config providerConfig, spec p
 	if err != nil {
 		return nil, err
 	}
+	closeBody := func() {
+		if closer, ok := body.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	}
 	requestURL, err := protocolRequestURL(config.BaseURL, spec)
 	if err != nil {
+		closeBody()
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
 	if err != nil {
+		closeBody()
 		return nil, err
+	}
+	if sized, ok := body.(interface{ Size() int64 }); ok {
+		if n := sized.Size(); n >= 0 {
+			req.ContentLength = n
+		}
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -290,6 +300,7 @@ func buildProtocolHTTPRequest(ctx context.Context, config providerConfig, spec p
 	}
 	ApplyOutboundHeaders(req, config.Headers)
 	if err := applyProtocolAuth(req, config, spec.Auth); err != nil {
+		closeBody()
 		return nil, err
 	}
 	return req, nil
@@ -299,6 +310,9 @@ func executeProtocolBinaryRequestWithConsumer(ctx context.Context, config provid
 	req, err := buildProtocolHTTPRequest(ctx, config, spec)
 	if err != nil {
 		return nil, "", err
+	}
+	if req.Body != nil {
+		defer req.Body.Close()
 	}
 	if consume != nil {
 		req.Header.Set("Accept", "text/event-stream")
@@ -336,8 +350,7 @@ func protocolRequestBody(ctx context.Context, config providerConfig, spec protoc
 		}
 		return strings.NewReader(values.Encode()), contentType, nil
 	case "multipart/form-data":
-		var body bytes.Buffer
-		writer := multipart.NewWriter(&body)
+		builder := newMultipartPayloadBuilder(ctx)
 		keys := make([]string, 0)
 		for key := range protocolBodyObject(spec.Body) {
 			keys = append(keys, key)
@@ -345,23 +358,17 @@ func protocolRequestBody(ctx context.Context, config providerConfig, spec protoc
 		sort.Strings(keys)
 		for _, key := range keys {
 			for _, item := range protocolFormValues(protocolBodyObject(spec.Body)[key]) {
-				if err := writer.WriteField(key, item); err != nil {
-					_ = writer.Close()
+				if err := builder.WriteField(key, item); err != nil {
+					builder.Abort()
 					return nil, "", err
 				}
 			}
 		}
-		var totalFileBytes int64
 		for _, file := range spec.Files {
 			data, detectedMIME, err := protocolInputMediaBytes(ctx, file.Reference)
 			if err != nil {
-				_ = writer.Close()
+				builder.Abort()
 				return nil, "", fmt.Errorf("读取 multipart 文件 %s 失败：%w", file.Name, err)
-			}
-			totalFileBytes += int64(len(data))
-			if totalFileBytes > maxInlineBase64ReferenceBytes*4 {
-				_ = writer.Close()
-				return nil, "", errors.New("multipart 上传总体积超过允许上限")
 			}
 			filename := safeProtocolFilename(file.Filename)
 			mimeType := strings.TrimSpace(file.MIMEType)
@@ -371,20 +378,12 @@ func protocolRequestBody(ctx context.Context, config providerConfig, spec protoc
 			header := make(textproto.MIMEHeader)
 			header.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename=%q`, file.Name, filename))
 			header.Set("Content-Type", defaultString(mimeType, "application/octet-stream"))
-			part, err := writer.CreatePart(header)
-			if err != nil {
-				_ = writer.Close()
-				return nil, "", err
-			}
-			if _, err := part.Write(data); err != nil {
-				_ = writer.Close()
+			if err := builder.WriteFilePart(header, data); err != nil {
+				builder.Abort()
 				return nil, "", err
 			}
 		}
-		if err := writer.Close(); err != nil {
-			return nil, "", err
-		}
-		return bytes.NewReader(body.Bytes()), writer.FormDataContentType(), nil
+		return builder.Finalize()
 	case "application/octet-stream":
 		switch value := spec.Body.(type) {
 		case []byte:

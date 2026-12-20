@@ -3,11 +3,9 @@ package app
 // 视频生成遗留手写路径；已有官方插件的接口类型走声明式协议。
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"mime/multipart"
 	"net/url"
 	"strconv"
 	"strings"
@@ -85,29 +83,31 @@ func runVideoTaskWithPolicy(ctx context.Context, input canvasGenerationInput, ov
 			return nil, err
 		}
 	} else if id == "" {
-		body := &bytes.Buffer{}
-		writer := multipart.NewWriter(body)
-		writeField(writer, "model", input.Config.Model)
-		writeField(writer, "prompt", newAPIVideoPromptText(input))
-		writeField(writer, "seconds", defaultString(input.Config.VideoSeconds, "6"))
+		builder := newMultipartPayloadBuilder(ctx)
+		_ = builder.WriteField("model", input.Config.Model)
+		_ = builder.WriteField("prompt", newAPIVideoPromptText(input))
+		_ = builder.WriteField("seconds", defaultString(input.Config.VideoSeconds, "6"))
 		if size := normalizeVideoSize(input.Config.Size); size != "" {
-			writeField(writer, "size", size)
+			_ = builder.WriteField("size", size)
 		}
 		if resolution := videoResolutionNameRequest(input.VideoCapability, input.Config.VQuality); resolution != "" {
-			writeField(writer, "resolution_name", resolution)
+			_ = builder.WriteField("resolution_name", resolution)
 		}
-		writeField(writer, "preset", "normal")
+		_ = builder.WriteField("preset", "normal")
 		if shouldSendNewAPIVideoImages(input) {
 			for _, image := range input.ReferenceImages {
-				if err := writeMediaPart(writer, "input_reference[]", image); err != nil {
+				if err := writeMediaPartToBuilder(builder, "input_reference[]", image); err != nil {
+					builder.Abort()
 					return nil, err
 				}
 			}
 		}
-		if err := writer.Close(); err != nil {
+		body, contentType, err := builder.Finalize()
+		if err != nil {
 			return nil, err
 		}
-		if err := postForm(ctx, input.Config, "/videos", writer.FormDataContentType(), body, &created); err != nil {
+		defer body.Close()
+		if err := postForm(ctx, input.Config, "/videos", contentType, body, &created); err != nil {
 			return nil, err
 		}
 	}

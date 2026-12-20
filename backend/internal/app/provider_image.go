@@ -12,7 +12,6 @@ import (
 	"image/png"
 	"io"
 	"math"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -64,40 +63,43 @@ func runImageTask(ctx context.Context, input canvasGenerationInput) (map[string]
 		}
 	}
 	if len(input.ReferenceImages) > 0 || input.Mask != nil {
-		body := &bytes.Buffer{}
-		writer := multipart.NewWriter(body)
-		writeField(writer, "model", input.Config.Model)
-		writeField(writer, "prompt", withSystemPrompt(input.Config, input.Prompt))
-		writeField(writer, "n", "1")
+		builder := newMultipartPayloadBuilder(ctx)
+		_ = builder.WriteField("model", input.Config.Model)
+		_ = builder.WriteField("prompt", withSystemPrompt(input.Config, input.Prompt))
+		_ = builder.WriteField("n", "1")
 		if responseFormat := configuredImageResponseFormat(input.ImageCapability); responseFormat != "" {
-			writeField(writer, "response_format", responseFormat)
+			_ = builder.WriteField("response_format", responseFormat)
 		}
 		if imageParameterSupported(input.ImageCapability, "output_format") {
-			writeField(writer, "output_format", "png")
+			_ = builder.WriteField("output_format", "png")
 		}
 		if imageTransparentBackgroundSupported(input.ImageCapability) && input.Config.TransparentBackground == "true" {
-			writeField(writer, "background", "transparent")
+			_ = builder.WriteField("background", "transparent")
 		}
 		if imageQualitySupported(input.ImageCapability) && input.Config.Quality != "" && !strings.EqualFold(strings.TrimSpace(input.Config.Quality), "auto") {
-			writeField(writer, "quality", normalizeImageQuality(input.Config.Quality))
+			_ = builder.WriteField("quality", normalizeImageQuality(input.Config.Quality))
 		}
 		if key, value := imageSizeParameter(input.ImageCapability, input.Config.Size); value != "" {
-			writeField(writer, key, value)
+			_ = builder.WriteField(key, value)
 		}
 		for _, image := range input.ReferenceImages {
-			if err := writeMediaPart(writer, "image", image); err != nil {
+			if err := writeMediaPartToBuilder(builder, "image", image); err != nil {
+				builder.Abort()
 				return nil, err
 			}
 		}
 		if input.Mask != nil {
-			if err := writeMediaPart(writer, "mask", *input.Mask); err != nil {
+			if err := writeMediaPartToBuilder(builder, "mask", *input.Mask); err != nil {
+				builder.Abort()
 				return nil, err
 			}
 		}
-		if err := writer.Close(); err != nil {
+		body, contentType, err := builder.Finalize()
+		if err != nil {
 			return nil, err
 		}
-		if err := postForm(ctx, input.Config, "/images/edits", writer.FormDataContentType(), body, &payload); err != nil {
+		defer body.Close()
+		if err := postForm(ctx, input.Config, "/images/edits", contentType, body, &payload); err != nil {
 			return nil, err
 		}
 	} else {

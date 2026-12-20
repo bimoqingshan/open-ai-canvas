@@ -179,6 +179,20 @@ export function CastPanel({
               active.lookToChapter,
           ])
         : "";
+    const castIndexes = useMemo(() => {
+        const looksByParentId = new Map<string, DramaCast[]>();
+        const baseById = new Map<string, DramaCast>();
+        for (const item of cast) {
+            baseById.set(item.id, item);
+            if (item.parentId) {
+                const existing = looksByParentId.get(item.parentId);
+                if (existing) existing.push(item);
+                else looksByParentId.set(item.parentId, [item]);
+            }
+        }
+        return { looksByParentId, baseById };
+    }, [cast]);
+    const emptyLooks: DramaCast[] = [];
     return (
         <div className="drama-view drama-cast-layout">
             <section className="drama-view-main">
@@ -259,9 +273,9 @@ export function CastPanel({
                     ) : null}
                     <div className={`drama-cast-grid ${kindRatio.orientation}`}>
                         {list.map((item) => {
-                            const itemLooks = item.kind === "character" && !item.parentId ? cast.filter((look) => look.parentId === item.id) : [];
+                            const itemLooks = item.kind === "character" && !item.parentId ? castIndexes.looksByParentId.get(item.id) || emptyLooks : emptyLooks;
                             const summaryText = item.parentId
-                                ? `${cast.find((base) => base.id === item.parentId)?.name || item.name} · ${item.imageStyleName || "沿用作品风格"}`
+                                ? `${castIndexes.baseById.get(item.parentId)?.name || item.name} · ${item.imageStyleName || "沿用作品风格"}`
                                 : item.appearance || item.role || parseList(item.aliasesJson).join("、") || item.description || "暂无外观描述";
                             return (
                                 <div key={item.id} className="drama-cast-card" aria-current={item.id === active?.id || item.id === active?.parentId}>

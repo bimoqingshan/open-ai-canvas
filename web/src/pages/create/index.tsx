@@ -30,7 +30,8 @@ import type { Skill } from "@/services/api/skills";
 import type { GenerationTask } from "@/services/api/task-center";
 import { loadCreationConversations, pendingCreationTaskIds, removeCreationConversationSnapshot, updateCreationConversationSnapshot } from "@/services/creation-conversation-store";
 import { readCreationConversationSnapshot, writeCreationConversationSnapshot } from "@/services/creation-conversation-snapshot";
-import { localForageStorageForScope } from "@/lib/localforage-storage";
+import { localForageStorageForScope, rawDocumentStorage } from "@/lib/localforage-storage";
+import { saveDocument } from "@/lib/partitioned-document";
 import { creationHistoryAPI } from "@/services/api/creation-history";
 import { CreationHistorySync, CREATION_HISTORY_SYNC_KEY, type HistorySyncStatus } from "@/services/creation-history-sync";
 import { creationHistoryMedia, restoreHistoryMedia } from "@/services/creation-history-media";
@@ -488,6 +489,17 @@ export default function CreatePage() {
         const controller = new AbortController();
         const active = () => !controller.signal.aborted && getActiveUserScope() === scope && (useUserStore.getState().user?.id || null) === userId;
         const storage = localForageStorageForScope(scope);
+        const docStorage = rawDocumentStorage(scope);
+        const writeHistoryDocument = async (items: CreationConversation[], header: Record<string, unknown>, previous?: CreationConversation[]) => {
+            const run = async () => {
+                await saveDocument(docStorage, CREATION_HISTORY_SYNC_KEY, await docStorage.getItem(CREATION_HISTORY_SYNC_KEY), "conversations", items, header, previous);
+            };
+            if (typeof navigator !== "undefined" && navigator.locks) {
+                await navigator.locks.request(scopedStorageKey(CREATION_HISTORY_SYNC_KEY, scope), run);
+            } else {
+                await run();
+            }
+        };
         setConversationStorageReady(false);
         setConversationStorageError("");
         setHydrated(false);
@@ -509,6 +521,7 @@ export default function CreatePage() {
             write: async (value) => {
                 await storage.setItem(CREATION_HISTORY_SYNC_KEY, value);
             },
+            writeDocument: writeHistoryDocument,
             api: creationHistoryAPI(scope, controller.signal),
             prepare: creationHistoryMedia(scope, controller.signal, active),
             cloud: Boolean(userId),

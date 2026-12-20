@@ -136,6 +136,11 @@ func postForm(ctx context.Context, config providerConfig, path string, contentTy
 	if err != nil {
 		return err
 	}
+	if sized, ok := body.(interface{ Size() int64 }); ok {
+		if n := sized.Size(); n >= 0 {
+			req.ContentLength = n
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+config.APIKey)
 	req.Header.Set("Content-Type", contentType)
 	ApplyOutboundHeaders(req, config.Headers)
@@ -472,10 +477,28 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 	var budgetReserved int64
 	var budgetMax int64
 	responseLimit = min(responseLimit, providerBufferedResponseLimit)
-	if sseCollector == nil {
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			responseLimit = min(responseLimit, 256<<10)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errLimit := min(responseLimit, int64(256<<10))
+		errBudget := min(2*errLimit, providerBufferBudgetMax)
+		var data []byte
+		if errBudget > 0 {
+			if acqErr := providerBufferBudget.Acquire(req.Context(), errBudget); acqErr == nil {
+				data, _ = io.ReadAll(io.LimitReader(resp.Body, errLimit))
+				providerBufferBudget.Release(errBudget)
+			}
+		} else {
+			data, _ = io.ReadAll(io.LimitReader(resp.Body, errLimit))
 		}
+		if runtimeService != nil && !cacheManagementRequest {
+			cbCtx, cbCancel := context.WithTimeout(context.WithoutCancel(req.Context()), platform.CoordinationTimeout)
+			_ = runtimeService.RecordChannelResult(cbCtx, channelID, resp.StatusCode >= 500)
+			cbCancel()
+		}
+		httpErr := providerHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: string(data), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		recordProviderRequest(req, startedAt, resp.StatusCode, data, httpErr)
+		return nil, "", httpErr
+	}
+	if sseCollector == nil {
 		if resp.ContentLength > 0 && resp.ContentLength <= responseLimit {
 			responseLimit = resp.ContentLength
 		}
@@ -576,14 +599,6 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		err = fmt.Errorf("上游响应超过 %s 限制", formatStorageLimit(responseLimit))
 		recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
 		return nil, "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if runtimeService != nil && !cacheManagementRequest {
-			_ = runtimeService.RecordChannelResult(req.Context(), channelID, resp.StatusCode >= 500)
-		}
-		httpErr := providerHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: string(data), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
-		recordProviderRequest(req, startedAt, resp.StatusCode, data, httpErr)
-		return nil, "", httpErr
 	}
 	if streamErr != nil {
 		// Keep the real HTTP status and the final usage frame in the audit log.
@@ -703,13 +718,15 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 		return "", 0, "", httpErr
 	}
 	var tmpFile *os.File
+	var stageRes *mediaStagingReservation
 	if runtimeService != nil && strings.TrimSpace(runtimeService.dataDir) != "" {
+		budget := runtimeService.mediaStagingLimitBytes()
 		reserve := resp.ContentLength
 		if reserve <= 0 {
 			reserve = min(responseLimit, mediaStagingChunkedInitialReserve)
 		}
 		var stageErr error
-		tmpFile, stageErr = runtimeService.createMediaStagingTemp("provider-media-*", reserve)
+		tmpFile, stageRes, stageErr = createMediaStagingTempInDirWithReservation(runtimeService.mediaStagingDir(), "provider-media-*", reserve, budget)
 		if stageErr != nil {
 			err = stageErr
 			recordProviderRequest(req, startedAt, resp.StatusCode, nil, err)
@@ -727,12 +744,17 @@ func doBinaryToTempFile(req *http.Request) (string, int64, string, error) {
 	tempPath := tmpFile.Name()
 	cleanupTemp := true
 	defer func() {
+		stageRes.release()
 		_ = tmpFile.Close()
 		if cleanupTemp {
 			_ = os.Remove(tempPath)
 		}
 	}()
-	written, copyErr := io.Copy(tmpFile, io.LimitReader(resp.Body, responseLimit+1))
+	var dst io.Writer = tmpFile
+	if stageRes != nil {
+		dst = &budgetedStagingWriter{file: tmpFile, res: stageRes}
+	}
+	written, copyErr := io.Copy(dst, io.LimitReader(resp.Body, responseLimit+1))
 	if copyErr != nil {
 		copyErr = providerConnectionError(copyErr)
 		if runtimeService != nil && !cacheManagementRequest && !errors.Is(copyErr, context.Canceled) {

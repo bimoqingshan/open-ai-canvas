@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { App, Button, Dropdown, Input, InputNumber, Select } from "antd";
 import { AlertCircle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Expand, Film, Library, ListFilter, Loader2, Pencil, Play, Plus, RotateCcw, Trash2 } from "lucide-react";
@@ -31,6 +31,43 @@ import "./pipeline-board.css";
 
 const SHOT_SIZES = ["特写", "近景", "中景", "全景", "远景"];
 const CAMERAS = ["固定", "推", "拉", "摇", "横移", "跟", "环绕", "升降", "手持"];
+const EMPTY_SHOTS: DramaShot[] = [];
+
+type ObserveRowCard = (element: HTMLElement, onChange: (visible: boolean) => void) => () => void;
+
+function usePipelineThumbnailVisibility(): ObserveRowCard {
+    const callbacksRef = useRef(new WeakMap<Element, (visible: boolean) => void>());
+    const observerRef = useRef<IntersectionObserver | null>(null);
+    useEffect(() => {
+        if (typeof IntersectionObserver === "undefined") return;
+        const observer = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) callbacksRef.current.get(entry.target)?.(true);
+                }
+            },
+            { rootMargin: "240px" },
+        );
+        observerRef.current = observer;
+        return () => {
+            observer.disconnect();
+            observerRef.current = null;
+        };
+    }, []);
+    return useCallback((element: HTMLElement, onChange: (visible: boolean) => void) => {
+        const observer = observerRef.current;
+        if (!observer) {
+            onChange(true);
+            return () => {};
+        }
+        callbacksRef.current.set(element, onChange);
+        observer.observe(element);
+        return () => {
+            callbacksRef.current.delete(element);
+            observer.unobserve(element);
+        };
+    }, []);
+}
 
 type Actions = {
     onSave: (segment: DramaSegment, prompt: string) => Promise<unknown>;
@@ -63,43 +100,20 @@ function previewBoxStyle(aspectRatio: string) {
     };
 }
 
-function TakePreview({ segment, episodeId, projectId, aspectRatio }: { segment: DramaSegment; episodeId: string; projectId: string; aspectRatio: string }) {
-    const [takeId, select] = useState("");
-    const [open, setOpen] = useState(false);
-    const { message } = App.useApp();
-    const invalidate = useDramaInvalidate(projectId);
-    const history = useQuery({ queryKey: dramaKeys.takes(projectId, "video", segment.id), queryFn: ({ signal }) => listDramaTakes(projectId, segment.id, "video", signal), enabled: open && Boolean(segment.videoResourceId), staleTime: 10_000 });
-    const all = history.data?.takes || [];
-    const current = all.find((take) => take.current) ?? all[0];
-    const selected = all.find((take) => take.id === takeId) ?? current;
-    const takeCount = history.data ? all.length : (segment.videoTakeCount ?? 0);
-    const currentVersion = current?.version ?? segment.videoTakeVersion;
-    const resource = current?.resourceId || segment.videoResourceId;
+function TakePreview({ segment, aspectRatio, onPreview, observeCard }: { segment: DramaSegment; aspectRatio: string; onPreview: (segment: DramaSegment) => void; observeCard: ObserveRowCard }) {
+    const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+    const attach = useCallback((el: HTMLElement | null) => (el ? observeCard(el, setVisible) : undefined), [observeCard]);
+    const takeCount = segment.videoTakeCount ?? 0;
+    const currentVersion = segment.videoTakeVersion;
+    const resource = segment.videoResourceId;
     const busy = mediaBusy(segment.videoStatus);
     const failed = segment.videoStatus === "failed";
-    const restore = useMutation({
-        mutationFn: () => restoreDramaSegmentTake(projectId, episodeId, segment.index, { takeId: selected!.id, expectedRevision: segment.revision }),
-        onSuccess: async (result) => {
-            await invalidate(episodeId);
-            if (result.videoError) message.warning(result.videoError);
-        },
-        onError: (err) => message.error(err.message),
-    });
     const boxStyle = previewBoxStyle(aspectRatio);
     return (
-        <div className="drama-sheet-media">
+        <div ref={attach} className="drama-sheet-media">
             {resource ? (
-                <button
-                    type="button"
-                    className="drama-sheet-take-card"
-                    style={boxStyle}
-                    aria-label={currentVersion ? `试看版本 ${currentVersion}` : "试看当前版本"}
-                    onClick={() => {
-                        select(current?.id ?? "");
-                        setOpen(true);
-                    }}
-                >
-                    <StoryboardThumbnail resourceId={resource} visible alt="" />
+                <button type="button" className="drama-sheet-take-card" style={boxStyle} aria-label={currentVersion ? `试看版本 ${currentVersion}` : "试看当前版本"} onClick={() => onPreview(segment)}>
+                    <StoryboardThumbnail resourceId={resource} visible={visible} alt="" />
                     <span className="drama-sheet-take-play" aria-hidden>
                         <Play size={12} fill="currentColor" />
                     </span>
@@ -110,7 +124,38 @@ function TakePreview({ segment, episodeId, projectId, aspectRatio }: { segment: 
                     {busy ? <Loader2 size={15} className="animate-spin" /> : failed ? <AlertCircle size={15} /> : <Film size={15} />}
                 </div>
             )}
-            <AppModal open={open && Boolean(segment.videoResourceId)} onCancel={() => setOpen(false)} centered width={640} footer={null} title={`第 ${segment.index + 1} 段视频预览`} rootClassName="drama-root drama-preview-modal">
+        </div>
+    );
+}
+
+function TakePreviewModal({ segment, episodeId, projectId, aspectRatio, onClose }: { segment: DramaSegment | null; episodeId: string; projectId: string; aspectRatio: string; onClose: () => void }) {
+    const [takeId, select] = useState("");
+    const { message } = App.useApp();
+    const invalidate = useDramaInvalidate(projectId);
+    const open = Boolean(segment?.videoResourceId);
+    useEffect(() => {
+        select("");
+    }, [segment?.id]);
+    const history = useQuery({
+        queryKey: dramaKeys.takes(projectId, "video", segment?.id || ""),
+        queryFn: ({ signal }) => listDramaTakes(projectId, segment!.id, "video", signal),
+        enabled: open && Boolean(segment),
+        staleTime: 10_000,
+    });
+    const all = history.data?.takes || [];
+    const current = all.find((take) => take.current) ?? all[0];
+    const selected = all.find((take) => take.id === takeId) ?? current;
+    const restore = useMutation({
+        mutationFn: () => restoreDramaSegmentTake(projectId, episodeId, segment!.index, { takeId: selected!.id, expectedRevision: segment!.revision }),
+        onSuccess: async (result) => {
+            await invalidate(episodeId);
+            if (result.videoError) message.warning(result.videoError);
+        },
+        onError: (err) => message.error(err.message),
+    });
+    return (
+        <AppModal open={open} onCancel={onClose} centered width={640} footer={null} title={segment ? `第 ${segment.index + 1} 段视频预览` : "视频预览"} rootClassName="drama-root drama-preview-modal">
+            {segment && (
                 <div className="drama-sheet-player">
                     <SegmentVideo segment={segment} aspectRatio={aspectRatio} previewResourceId={selected?.resourceId || segment.videoResourceId} />
                     {all.length > 1 && (
@@ -131,13 +176,13 @@ function TakePreview({ segment, episodeId, projectId, aspectRatio }: { segment: 
                         </div>
                     )}
                 </div>
-            </AppModal>
+            )}
             {history.isError && (
                 <small className="drama-sheet-error" role="alert">
                     版本读取失败
                 </small>
             )}
-        </div>
+        </AppModal>
     );
 }
 
@@ -248,7 +293,7 @@ function ShotFields({ shot, onSave, busy, onDone }: { shot: DramaShot; onSave: A
     );
 }
 
-function PipelineRow({
+const PipelineRow = memo(function PipelineRow({
     segment,
     group,
     projectId,
@@ -264,6 +309,8 @@ function PipelineRow({
     onDraft,
     onOpenRefs,
     onEditShot,
+    onPreview,
+    observeCard,
 }: {
     segment: DramaSegment;
     group: DramaShot[];
@@ -276,10 +323,12 @@ function PipelineRow({
     blocked?: string;
     actions: Actions;
     castById: Map<string, DramaCast>;
-    onSelect: () => void;
-    onDraft: (text: string) => void;
-    onOpenRefs: () => void;
-    onEditShot: (shot: DramaShot) => void;
+    onSelect: (index: number) => void;
+    onDraft: (segmentId: string, revision: number, text: string) => void;
+    onOpenRefs: (index: number) => void;
+    onEditShot: (index: number, shot: DramaShot) => void;
+    onPreview: (segment: DramaSegment) => void;
+    observeCard: ObserveRowCard;
 }) {
     const [shotId, setShotId] = useState("");
     const shot = group.find((item) => item.id === shotId) ?? group[0];
@@ -289,7 +338,7 @@ function PipelineRow({
     const camera = [shot.shotSize, shot.camera].filter(Boolean).join(" · ");
     const showAction = !!shot.action && shot.action.trim() !== segment.videoPrompt.trim();
     return (
-        <article className="drama-sheet-row" data-active={active} data-index={segment.index} onFocus={onSelect} onClick={onSelect} aria-label={`镜 ${shotNumber(shot)}`}>
+        <article className="drama-sheet-row" data-active={active} data-index={segment.index} onFocus={() => onSelect(segment.index)} onClick={() => onSelect(segment.index)} aria-label={`镜 ${shotNumber(shot)}`}>
             <div className="drama-sheet-id">
                 {group.length > 1 ? (
                     <Dropdown trigger={["click"]} menu={{ selectedKeys: [shot.id], items: group.map((item) => ({ key: item.id, label: `镜 ${shotNumber(item)} · ${secondsLabel(item.durationMs)}` })), onClick: ({ key }) => setShotId(key) }}>
@@ -307,14 +356,14 @@ function PipelineRow({
                 </small>
             </div>
             <div className="drama-sheet-version">
-                <TakePreview segment={segment} episodeId={episodeId} projectId={projectId} aspectRatio={settings.aspectRatio} />
+                <TakePreview segment={segment} aspectRatio={settings.aspectRatio} onPreview={onPreview} observeCard={observeCard} />
                 <span className="drama-sheet-state" data-tone={state.tone} title={state.detail || segment.videoError || state.label}>
                     <i aria-hidden />
                     {state.label === "待生成视频" ? "待出片" : state.label === "视频已生成" ? "已出片" : state.label}
                 </span>
                 {!!job?.autoRetry && mediaBusy(segment.videoStatus) && <progress aria-label="自动重试进度" value={job.autoRetry} max={job.retryLimit} />}
             </div>
-            <ReferencePool segment={segment} onOpenModal={onOpenRefs} />
+            <ReferencePool segment={segment} onOpenModal={() => onOpenRefs(segment.index)} />
             <SegmentPrompt
                 inline
                 segment={segment}
@@ -326,14 +375,14 @@ function PipelineRow({
                 writing={false}
                 onSave={(text) => actions.onSave(segment, text)}
                 onWrite={() => actions.onWrite([segment.index])}
-                onDraftChange={onDraft}
+                onDraftChange={(text) => onDraft(segment.id, segment.revision, text)}
                 onOpenModal={() => actions.onOpen(segment.index, undefined, "prompt")}
                 onRegenerate={blocked ? undefined : () => actions.onGenerate([segment.index])}
                 // 长提示词很多时只让当前聚焦行创建 contentEditable 和引用胶囊，其他行使用轻量 textarea。
                 highlightLabels={active}
             />
             <div className="drama-sheet-script">
-                <button type="button" className="drama-sheet-dialogue" aria-label={`编辑镜 ${shotNumber(shot)} 的动作与对白`} onClick={() => onEditShot(shot)}>
+                <button type="button" className="drama-sheet-dialogue" aria-label={`编辑镜 ${shotNumber(shot)} 的动作与对白`} onClick={() => onEditShot(segment.index, shot)}>
                     <span>
                         <b>{shot.dialogue ? shot.speaker || "对白" : showAction ? "动作" : "无对白"}</b>
                         <Pencil size={11} />
@@ -383,7 +432,7 @@ function PipelineRow({
             </div>
         </article>
     );
-}
+});
 
 const PAGE_SIZE = 24;
 export function PipelineBoard({
@@ -412,9 +461,30 @@ export function PipelineBoard({
     const [filter, setFilter] = useState<keyof typeof states>("all");
     const [refSegmentIndex, setRefSegmentIndex] = useState<number | null>(null);
     const [editingShotId, setEditingShotId] = useState<string | null>(null);
+    const [previewSegment, setPreviewSegment] = useState<DramaSegment | null>(null);
     const [pending, setPending] = useState(false);
+    const observeRowCard = usePipelineThumbnailVisibility();
     const editLock = useRef(false);
     const drafts = useRef(new Map<string, { revision: number; text: string }>());
+    const handleSelectRow = useCallback((index: number) => setFocused(index), [setFocused]);
+    const handleDraftRow = useCallback((segmentId: string, revision: number, text: string) => {
+        drafts.current.set(segmentId, { revision, text });
+    }, []);
+    const handleOpenRefs = useCallback(
+        (index: number) => {
+            setFocused(index);
+            setRefSegmentIndex(index);
+        },
+        [setFocused],
+    );
+    const handleEditShot = useCallback(
+        (index: number, shot: DramaShot) => {
+            setFocused(index);
+            setEditingShotId(shot.id);
+        },
+        [setFocused],
+    );
+    const handlePreview = useCallback((segment: DramaSegment) => setPreviewSegment(segment), []);
     const shotsBySegment = useMemo(() => {
         const map = new Map<number, DramaShot[]>();
         for (const shot of shots) {
@@ -505,7 +575,7 @@ export function PipelineBoard({
                     <PipelineRow
                         key={segment.id}
                         segment={segment}
-                        group={shotsBySegment.get(segment.index) || []}
+                        group={shotsBySegment.get(segment.index) || EMPTY_SHOTS}
                         projectId={episode.projectId}
                         episodeId={episode.id}
                         settings={settings}
@@ -515,16 +585,12 @@ export function PipelineBoard({
                         blocked={blocked}
                         actions={actions}
                         castById={castById}
-                        onSelect={() => setFocused(segment.index)}
-                        onDraft={(text) => drafts.current.set(segment.id, { revision: segment.revision, text })}
-                        onOpenRefs={() => {
-                            setFocused(segment.index);
-                            setRefSegmentIndex(segment.index);
-                        }}
-                        onEditShot={(shot) => {
-                            setFocused(segment.index);
-                            setEditingShotId(shot.id);
-                        }}
+                        onSelect={handleSelectRow}
+                        onDraft={handleDraftRow}
+                        onOpenRefs={handleOpenRefs}
+                        onEditShot={handleEditShot}
+                        onPreview={handlePreview}
+                        observeCard={observeRowCard}
                     />
                 ))}
                 {!visible.length && <p className="drama-sheet-empty">当前状态下没有分镜</p>}
@@ -556,6 +622,7 @@ export function PipelineBoard({
             <AppModal open={Boolean(editingShot)} onCancel={() => setEditingShotId(null)} centered width={560} footer={null} title={editingShot ? `编辑镜 ${shotNumber(editingShot)} 分镜内容` : "编辑分镜"} rootClassName="drama-root drama-shot-edit-modal">
                 {editingShot && <ShotFields key={editingShot.id} shot={editingShot} onSave={actions.onPatch} busy={busy} onDone={() => setEditingShotId(null)} />}
             </AppModal>
+            <TakePreviewModal segment={previewSegment} episodeId={episode.id} projectId={episode.projectId} aspectRatio={settings.aspectRatio} onClose={() => setPreviewSegment(null)} />
         </div>
     );
 }

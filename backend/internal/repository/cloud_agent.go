@@ -56,11 +56,20 @@ func (r *Repository) SaveCloudAgentPiSession(session *model.CloudAgentPiSession,
 			session.Revision = 1
 			result = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(session)
 		} else {
-			var previous model.CloudAgentPiSession
-			if err := tx.First(&previous, "run_id = ? AND user_id = ? AND revision = ?", session.RunID, session.UserID, expectedRevision).Error; err != nil {
+			var previousBytesRow struct {
+				Bytes int64
+			}
+			lenExpr := "LENGTH(CAST(session_jsonl AS BLOB))"
+			if tx.Dialector.Name() == "postgres" {
+				lenExpr = "OCTET_LENGTH(session_jsonl)"
+			}
+			if err := tx.Model(&model.CloudAgentPiSession{}).
+				Select(lenExpr+" AS bytes").
+				Where("run_id = ? AND user_id = ? AND revision = ?", session.RunID, session.UserID, expectedRevision).
+				Take(&previousBytesRow).Error; err != nil {
 				return err
 			}
-			previousBytes = int64(len(previous.SessionJSONL))
+			previousBytes = previousBytesRow.Bytes
 			result = tx.Model(&model.CloudAgentPiSession{}).
 				Where("run_id = ? AND user_id = ? AND revision = ?", session.RunID, session.UserID, expectedRevision).
 				Updates(map[string]any{"session_jsonl": session.SessionJSONL, "revision": expectedRevision + 1, "updated_at": time.Now()})
@@ -694,6 +703,117 @@ func (r *Repository) RecentCloudAgentEventsForUser(userID string, runLimit int) 
 		return records[left].CreatedAt.Before(records[right].CreatedAt)
 	})
 	return records, nil
+}
+
+// RecentCloudAgentSkillEventsForUser loads only tool_completed / tool_failed
+// receipts across the user's recent runs with a row cap and batch archive read.
+func (r *Repository) RecentCloudAgentSkillEventsForUser(userID string, runLimit, maxRows int) ([]model.CloudAgentEventRecord, error) {
+	if runLimit < 1 || maxRows < 1 {
+		return nil, nil
+	}
+	var runIDs []string
+	if err := r.db.Model(&model.CloudAgentExecution{}).
+		Where("user_id = ?", userID).
+		Order("created_at DESC").
+		Limit(runLimit).
+		Pluck("id", &runIDs).Error; err != nil {
+		return nil, err
+	}
+	if len(runIDs) == 0 {
+		return nil, nil
+	}
+	var liveRunIDs []string
+	if err := r.db.Model(&model.CloudAgentEventRecord{}).
+		Where("user_id = ? AND run_id IN ?", userID, runIDs).
+		Distinct("run_id").
+		Pluck("run_id", &liveRunIDs).Error; err != nil {
+		return nil, err
+	}
+	foundRunIDs := make(map[string]struct{}, len(liveRunIDs))
+	for _, runID := range liveRunIDs {
+		foundRunIDs[runID] = struct{}{}
+	}
+	var records []model.CloudAgentEventRecord
+	if len(liveRunIDs) > 0 {
+		if err := r.db.Model(&model.CloudAgentEventRecord{}).
+			Select("run_id", "sequence", "event_json", "created_at").
+			Where("user_id = ? AND run_id IN ? AND (event_json LIKE ? OR event_json LIKE ? OR event_json NOT LIKE ? OR event_json NOT LIKE ?)", userID, liveRunIDs, "%\"tool_completed\"%", "%\"tool_failed\"%", "{%", "%}").
+			Order("created_at DESC, sequence DESC").
+			Limit(maxRows).
+			Find(&records).Error; err != nil {
+			return nil, err
+		}
+	}
+	missingRunIDs := make([]string, 0)
+	for _, runID := range runIDs {
+		if _, hasLive := foundRunIDs[runID]; !hasLive {
+			missingRunIDs = append(missingRunIDs, runID)
+		}
+	}
+	if len(missingRunIDs) > 0 && len(records) < maxRows {
+		archives, archiveErr := r.cloudAgentHistoryArchives(userID, missingRunIDs)
+		if !cloudAgentHistoryArchiveUnavailable(archiveErr) {
+			if archiveErr != nil {
+				return nil, archiveErr
+			}
+			for _, runID := range missingRunIDs {
+				payload, ok := archives[runID]
+				if !ok {
+					continue
+				}
+				for _, ev := range payload.Events {
+					if !strings.Contains(ev.EventJSON, `"tool_completed"`) && !strings.Contains(ev.EventJSON, `"tool_failed"`) {
+						continue
+					}
+					records = append(records, ev)
+					if len(records) >= maxRows {
+						break
+					}
+				}
+				if len(records) >= maxRows {
+					break
+				}
+			}
+		}
+	}
+	sort.SliceStable(records, func(left, right int) bool {
+		if records[left].CreatedAt.Equal(records[right].CreatedAt) {
+			if records[left].RunID == records[right].RunID {
+				return records[left].Sequence < records[right].Sequence
+			}
+			return records[left].RunID < records[right].RunID
+		}
+		return records[left].CreatedAt.Before(records[right].CreatedAt)
+	})
+	return records, nil
+}
+
+// CloudAgentDraftOwner holds minimal ownership/lifecycle metadata for a draft node.
+type CloudAgentDraftOwner struct {
+	ID             string
+	CanvasID       string
+	Status         string
+	CleanupPending bool
+}
+
+// CloudAgentDraftOwners batch-loads lightweight draft ownership fields without
+// opening a REPEATABLE READ transaction or hydrating StateJSON/transcripts.
+func (r *Repository) CloudAgentDraftOwners(userID string, runIDs []string) (map[string]CloudAgentDraftOwner, error) {
+	result := make(map[string]CloudAgentDraftOwner, len(runIDs))
+	if len(runIDs) == 0 {
+		return result, nil
+	}
+	var rows []CloudAgentDraftOwner
+	if err := r.db.Model(&model.CloudAgentExecution{}).
+		Select("id", "canvas_id", "status", "cleanup_pending").
+		Where("user_id = ? AND id IN ?", userID, runIDs).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.ID] = row
+	}
+	return result, nil
 }
 
 // Lock before reading: checkpoints, canvas writes and task reservations commit together.

@@ -62,6 +62,7 @@ services:
             printf 'requirepass "%s"\n' "$$(printf '%s' "$$CANVAS_REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
           fi
         } > "$$conf"
+        chown redis:redis "$$conf"
         exec /usr/local/bin/docker-entrypoint.sh redis-server "$$conf"
     mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-1536m}
     pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
@@ -243,6 +244,7 @@ services:
     environment:
       # 若部署在宿主机 Nginx/Caddy/Traefik 反代或内网网关后，建议设置 CANVAS_BIND_HOST=127.0.0.1 并配置 CANVAS_TRUSTED_PROXY_CIDRS（如 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16）以保留 HTTPS 协议头与真实客户端 IP。
       CANVAS_TRUSTED_PROXY_CIDRS: ${CANVAS_TRUSTED_PROXY_CIDRS:-}
+      CANVAS_NGINX_WORKERS: ${CANVAS_NGINX_WORKERS:-2}
     ports:
       - "${CANVAS_BIND_HOST:-0.0.0.0}:${CANVAS_HTTP_PORT:-3000}:3000"
     mem_limit: ${CANVAS_WEB_MEMORY_LIMIT:-512m}

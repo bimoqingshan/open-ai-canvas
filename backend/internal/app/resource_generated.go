@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"yingce/backend/internal/model"
 )
 
 // generatedMediaTempFileKey is an internal result marker produced by streaming
@@ -185,8 +187,12 @@ func (s *Service) persistGeneratedMediaResultModeContext(ctx context.Context, us
 	if !ok {
 		return nil, errors.New("生成结果格式无效")
 	}
-	value, err := s.persistGeneratedMediaValueModeContext(ctx, userID, normalizedMap, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
+	var created []*model.Resource
+	value, err := s.persistGeneratedMediaValueModeContext(ctx, userID, normalizedMap, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken, &created)
 	if err != nil {
+		if len(created) > 0 {
+			s.cleanupCopiedDiscoverResources(userID, created)
+		}
 		return nil, err
 	}
 	return value.(map[string]interface{}), nil
@@ -283,10 +289,10 @@ func cleanupGeneratedMediaTempFiles(value interface{}) {
 }
 
 func (s *Service) persistGeneratedMediaValue(userID string, value interface{}) (interface{}, error) {
-	return s.persistGeneratedMediaValueModeContext(context.Background(), userID, value, false, true, "", nil)
+	return s.persistGeneratedMediaValueModeContext(context.Background(), userID, value, false, true, "", nil, nil)
 }
 
-func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, userID string, value interface{}, skipInvalidDataURL bool, enforceQuota bool, stagedMarkerKey string, stagedByToken map[string]string) (interface{}, error) {
+func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, userID string, value interface{}, skipInvalidDataURL bool, enforceQuota bool, stagedMarkerKey string, stagedByToken map[string]string, created *[]*model.Resource) (interface{}, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -296,7 +302,7 @@ func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, use
 	switch item := value.(type) {
 	case []interface{}:
 		for index, child := range item {
-			stored, err := s.persistGeneratedMediaValueModeContext(ctx, userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
+			stored, err := s.persistGeneratedMediaValueModeContext(ctx, userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken, created)
 			if err != nil {
 				return nil, err
 			}
@@ -315,7 +321,7 @@ func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, use
 			}
 		}
 		if stagedTempPath != "" {
-			if err := s.persistGeneratedMediaTempFileContext(ctx, userID, item, stagedTempPath, enforceQuota); err != nil {
+			if err := s.persistGeneratedMediaTempFileContext(ctx, userID, item, stagedTempPath, enforceQuota, created); err != nil {
 				return nil, err
 			}
 		} else if raw := inlineMediaValue(item); raw != "" {
@@ -351,6 +357,9 @@ func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, use
 					}
 					return nil, fmt.Errorf("生成内容写入资源存储失败：%w", err)
 				}
+				if created != nil && resource != nil {
+					*created = append(*created, resource)
+				}
 				resourceURL := resourceFileURL(resource.ID)
 				for _, key := range []string{"dataUrl", "content", "url", "coverUrl"} {
 					if text, ok := item[key].(string); ok && (text == raw || strings.HasPrefix(text, "blob:")) {
@@ -370,7 +379,7 @@ func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, use
 			}
 		}
 		for key, child := range item {
-			stored, err := s.persistGeneratedMediaValueModeContext(ctx, userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken)
+			stored, err := s.persistGeneratedMediaValueModeContext(ctx, userID, child, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken, created)
 			if err != nil {
 				return nil, err
 			}
@@ -382,7 +391,7 @@ func (s *Service) persistGeneratedMediaValueModeContext(ctx context.Context, use
 	}
 }
 
-func (s *Service) persistGeneratedMediaTempFileContext(ctx context.Context, userID string, item map[string]interface{}, tempPath string, enforceQuota bool) error {
+func (s *Service) persistGeneratedMediaTempFileContext(ctx context.Context, userID string, item map[string]interface{}, tempPath string, enforceQuota bool, created *[]*model.Resource) error {
 	allowedDirs := s.allowedStagedMediaDirs()
 	if !isSafeStagedTempFilePath(tempPath, allowedDirs...) {
 		return errors.New("生成媒体临时文件路径非法")
@@ -448,6 +457,9 @@ func (s *Service) persistGeneratedMediaTempFileContext(ctx context.Context, user
 			s.releaseUserUploadQuota(userID, quotaID)
 		}
 		return fmt.Errorf("生成内容写入资源存储失败：%w", err)
+	}
+	if created != nil && resource != nil {
+		*created = append(*created, resource)
 	}
 	resourceURL := resourceFileURL(resource.ID)
 	item["dataUrl"] = resourceURL

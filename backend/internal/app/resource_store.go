@@ -258,7 +258,7 @@ func (s *Service) ImportResourceURLContext(ctx context.Context, userID string, r
 			clampedByStorage = true
 		}
 	}
-	tempPath, fileName, _, size, err := downloadRemoteResourceToTempFileWithContext(ctx, "", rawURL, maxDownloadBytes+1)
+	tempPath, fileName, _, size, err := downloadRemoteResourceToTempFileWithContext(ctx, s.mediaStagingDir(), rawURL, maxDownloadBytes+1)
 	if err != nil {
 		if errors.Is(err, errRemoteResourceSizeExceeded) {
 			if clampedByStorage {

@@ -76,6 +76,21 @@ function tileMinWidth(ratio?: number) {
     return 208;
 }
 
+const sharedGalleryObservers = new WeakMap<Element, (isIntersecting: boolean) => void>();
+let sharedGalleryObserver: IntersectionObserver | null = null;
+function getSharedGalleryObserver() {
+    if (sharedGalleryObserver || typeof IntersectionObserver === "undefined") return sharedGalleryObserver;
+    sharedGalleryObserver = new IntersectionObserver(
+        (entries) => {
+            for (const entry of entries) {
+                sharedGalleryObservers.get(entry.target)?.(entry.isIntersecting);
+            }
+        },
+        { rootMargin: "480px 0px" },
+    );
+    return sharedGalleryObserver;
+}
+
 function useOnceVisible<T extends Element>(onVisible: () => void) {
     const ref = useRef<T | null>(null);
     const callback = useRef(onVisible);
@@ -83,20 +98,22 @@ function useOnceVisible<T extends Element>(onVisible: () => void) {
     useEffect(() => {
         const element = ref.current;
         if (!element) return;
-        if (typeof IntersectionObserver === "undefined") {
+        const observer = getSharedGalleryObserver();
+        if (!observer) {
             callback.current();
             return;
         }
-        const observer = new IntersectionObserver(
-            (entries) => {
-                if (!entries.some((entry) => entry.isIntersecting)) return;
-                observer.disconnect();
-                callback.current();
-            },
-            { rootMargin: "480px 0px" },
-        );
+        sharedGalleryObservers.set(element, (visible) => {
+            if (!visible) return;
+            sharedGalleryObservers.delete(element);
+            observer.unobserve(element);
+            callback.current();
+        });
         observer.observe(element);
-        return () => observer.disconnect();
+        return () => {
+            sharedGalleryObservers.delete(element);
+            observer.unobserve(element);
+        };
     }, []);
     return ref;
 }
@@ -109,18 +126,17 @@ function useViewportVisibility<T extends Element>(enabled: boolean, onChange: (v
         if (!enabled) return;
         const element = ref.current;
         if (!element) return;
-        if (typeof IntersectionObserver === "undefined") {
+        const observer = getSharedGalleryObserver();
+        if (!observer) {
             callback.current(true);
             return;
         }
-        const observer = new IntersectionObserver(
-            (entries) => {
-                callback.current(entries.some((entry) => entry.isIntersecting));
-            },
-            { rootMargin: "480px 0px" },
-        );
+        sharedGalleryObservers.set(element, (visible) => callback.current(visible));
         observer.observe(element);
-        return () => observer.disconnect();
+        return () => {
+            sharedGalleryObservers.delete(element);
+            observer.unobserve(element);
+        };
     }, [enabled]);
     return ref;
 }

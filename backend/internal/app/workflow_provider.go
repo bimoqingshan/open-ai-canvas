@@ -8,13 +8,11 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"strings"
@@ -272,33 +270,32 @@ func (s *Service) uploadRunningHubMedia(ctx context.Context, root string, config
 	if len(raw) == 0 {
 		return "", errors.New("RunningHub 参考素材为空")
 	}
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
 	apiKey := strings.TrimSpace(config.RunningHubUploadKey)
 	if apiKey == "" {
 		return "", errors.New("RunningHub 参考素材上传需要企业级 API Key，请在 RunningHub 设置中填写“素材上传 API Key（企业级）”")
 	}
-	_ = writer.WriteField("apiKey", apiKey)
-	_ = writer.WriteField("fileType", "input")
+	builder := newMultipartPayloadBuilder(ctx)
+	_ = builder.WriteField("apiKey", apiKey)
+	_ = builder.WriteField("fileType", "input")
 	filename := providerMediaFilename(media, mimeType)
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": filename}))
 	header.Set("Content-Type", mimeType)
-	part, err := writer.CreatePart(header)
+	if err := builder.WriteFilePart(header, raw); err != nil {
+		builder.Abort()
+		return "", err
+	}
+	body, contentType, err := builder.Finalize()
 	if err != nil {
 		return "", err
 	}
-	if _, err := part.Write(raw); err != nil {
-		return "", err
-	}
-	if err := writer.Close(); err != nil {
-		return "", err
-	}
+	defer body.Close()
 	req, err := http.NewRequestWithContext(withStrictUserRelay(withProviderRequestKind(ctx, "upload")), http.MethodPost, root+"/task/openapi/upload", body)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.ContentLength = body.Size()
+	req.Header.Set("Content-Type", contentType)
 	ApplyOutboundHeaders(req, config.Headers)
 	data, _, err := doBinary(req)
 	if err != nil {

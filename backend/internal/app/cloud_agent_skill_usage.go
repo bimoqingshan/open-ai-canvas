@@ -1,10 +1,14 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
+
+	"yingce/backend/internal/platform"
 )
 
 // Skill usage telemetry. Every Agent tool call already lands in the durable
@@ -55,12 +59,40 @@ type CloudAgentSkillCardUsage struct {
 	Count int    `json:"count"`
 }
 
+const cloudAgentSkillUsageMaxRows = 5000
+const cloudAgentSkillUsageCacheTTL = 30 * time.Second
+
+func (s *Service) skillUsageCache() *platform.BoundedReadCache[string, *CloudAgentSkillUsage] {
+	s.skillUsageCacheOnce.Do(func() {
+		s.skillUsageReadCache = platform.NewBoundedReadCache[string, *CloudAgentSkillUsage](512, 8<<20, 8, cloudAgentSkillUsageCacheTTL)
+	})
+	return s.skillUsageReadCache
+}
+
 // CloudAgentSkillUsage reports how the caller's skills were actually used.
 func (s *Service) CloudAgentSkillUsage(userID string) (*CloudAgentSkillUsage, error) {
 	if err := s.RequireSkillAccess(userID); err != nil {
 		return nil, err
 	}
-	records, err := s.repo.RecentCloudAgentEventsForUser(userID, cloudAgentSkillUsageRunWindow)
+	return s.loadCloudAgentSkillUsage(userID)
+}
+
+// CloudAgentSkillUsageCached serves HTTP reads with a short-TTL bounded cache.
+func (s *Service) CloudAgentSkillUsageCached(userID string) (*CloudAgentSkillUsage, error) {
+	if err := s.RequireSkillAccess(userID); err != nil {
+		return nil, err
+	}
+	return s.skillUsageCache().Get(context.Background(), userID, func(context.Context) (*CloudAgentSkillUsage, int, error) {
+		usage, err := s.loadCloudAgentSkillUsage(userID)
+		if err != nil {
+			return nil, 0, err
+		}
+		return usage, max(len(usage.Skills)*256, 256), nil
+	})
+}
+
+func (s *Service) loadCloudAgentSkillUsage(userID string) (*CloudAgentSkillUsage, error) {
+	records, err := s.repo.RecentCloudAgentSkillEventsForUser(userID, cloudAgentSkillUsageRunWindow, cloudAgentSkillUsageMaxRows)
 	if err != nil {
 		return nil, err
 	}

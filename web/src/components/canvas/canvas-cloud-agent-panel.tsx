@@ -67,7 +67,8 @@ import { appendAgentPromptPrefill, resolveAgentPromptPrefill } from "@/lib/canva
 import type { CanvasNodeData } from "@/types/canvas";
 import type { AgentMediaSettings } from "@/services/api/agent";
 import { addSkill, listAddedSkills, listSkillLibraryCategories, listSkills, listSkillPresets, setSkillAgentMode, type Skill, type SkillAgentMode, type SkillCategory, type SkillLibraryCategory, type SkillPreset } from "@/services/api/skills";
-import { SkillRecommendationsModal } from "@/components/skills/skill-recommendations-modal";
+// Secondary views/modals are lazy-loaded to avoid pulling heavy AntD chunks into the initial Agent panel load.
+const SkillRecommendationsModal = lazy(() => import("@/components/skills/skill-recommendations-modal").then((m) => ({ default: m.SkillRecommendationsModal })));
 import { reconcileSkillSelection } from "@/services/skill-runtime";
 import {
     clearCloudAgentPendingSubmission,
@@ -134,9 +135,17 @@ import { canvasEditLeases } from "@/services/canvas-edit-leases";
 import { buildSkillMentionReferences, resolveSkillMentions } from "@/services/skill-runtime";
 import { AGENT_SCENE_DEFS, AgentChatComposer, parseCloudAgentFormAnswer, AgentPlanBar, AgentQuestionBar, AgentSceneCapsules, type AgentSceneBucket, type CloudAgentChatMessage } from "./canvas-cloud-agent-chat-ui";
 import { AgentContextChip } from "./canvas-cloud-agent-composer";
-import { CanvasAgentSkillLibraryModal } from "./canvas-agent-skill-library-modal";
-import { useSkillCuration, curationQuery } from "@/components/skills/skill-curation-browser";
-import { CanvasCloudAgentSettings, agentPermissionLabel, type AgentContextKey } from "./canvas-cloud-agent-settings";
+const CanvasAgentSkillLibraryModal = lazy(() => import("./canvas-agent-skill-library-modal").then((m) => ({ default: m.CanvasAgentSkillLibraryModal })));
+const CanvasCloudAgentSettings = lazy(() => import("./canvas-cloud-agent-settings").then((m) => ({ default: m.CanvasCloudAgentSettings })));
+import { useSkillCuration, curationQuery } from "@/components/skills/use-skill-curation";
+import type { AgentContextKey } from "./canvas-cloud-agent-settings";
+
+const AGENT_PERMISSION_LABELS: Record<AgentPermissionMode, string> = {
+    read_only: "只读",
+    request_approval: "请求审批",
+    auto: "自动执行",
+};
+const agentPermissionLabel = (mode: AgentPermissionMode) => AGENT_PERMISSION_LABELS[mode] || "请求审批";
 import { AgentConnectorsBar, type AgentMCPDestination } from "./canvas-cloud-agent-connectors";
 import { AgentOutboxTray, type AgentOutboxPrimaryAction } from "./canvas-cloud-agent-outbox";
 import { useAgentPanelLayout } from "./use-agent-panel-layout";
@@ -3202,49 +3211,51 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                         <AnimatePresence mode="wait" initial={false}>
                             {view === "settings" ? (
                                 <motion.div key="settings" className="flex min-h-0 flex-1" initial={{ opacity: 0, x: 18 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 18 }} transition={{ duration: reducedMotion ? 0 : 0.18 }}>
-                                    <CanvasCloudAgentSettings
-                                        initialSection={settingsSection}
-                                        initialMcpTab={settingsMcpTab}
-                                        theme={theme}
-                                        config={config}
-                                        selectedModel={selectedModel}
-                                        permissionMode={permissionMode}
-                                        contextScope={contextScope}
-                                        nodeCount={canvasId ? nodeCount : null}
-                                        installedSkills={installedSkills}
-                                        marketSkills={marketSkills}
-                                        selectedSkillIds={selectedSkillIds}
-                                        skillSearch={skillSearch}
-                                        skillsLoading={skillsLoading}
-                                        skillHasMore={skillHasMore}
-                                        maxCredits={maxCredits}
-                                        maxGenerationTasks={maxGenerationTasks}
-                                        maxVideoSeconds={maxVideoSeconds}
-                                        onBack={() => setView("chat")}
-                                        onCollapse={onCollapse}
-                                        onModelChange={setModel}
-                                        onPermissionChange={setPermissionMode}
-                                        reasoningMode={reasoningMode}
-                                        onReasoningModeChange={setReasoningMode}
-                                        profileView={profileView}
-                                        profileLoading={profileLoading}
-                                        profileSaving={profileSaving}
-                                        profileError={profileError}
-                                        projectId={domainProjectId}
-                                        canvasId={canvasId}
-                                        onReloadProfile={reloadProfile}
-                                        onSaveProfile={saveProfile}
-                                        onContextToggle={(value) => setContextScope((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]))}
-                                        onSkillSearch={setSkillSearch}
-                                        onSkillToggle={(id) => setSelectedSkillIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))}
-                                        onSkillInstall={installSkill}
-                                        onSkillAgentModeChange={changeSkillAgentMode}
-                                        onOpenSkillRecommendations={() => setSkillRecommendationsOpen(true)}
-                                        onLoadMoreSkills={loadMoreSkills}
-                                        onMaxCreditsChange={setMaxCredits}
-                                        onMaxGenerationTasksChange={setMaxGenerationTasks}
-                                        onMaxVideoSecondsChange={setMaxVideoSeconds}
-                                    />
+                                    <Suspense fallback={null}>
+                                        <CanvasCloudAgentSettings
+                                            initialSection={settingsSection}
+                                            initialMcpTab={settingsMcpTab}
+                                            theme={theme}
+                                            config={config}
+                                            selectedModel={selectedModel}
+                                            permissionMode={permissionMode}
+                                            contextScope={contextScope}
+                                            nodeCount={canvasId ? nodeCount : null}
+                                            installedSkills={installedSkills}
+                                            marketSkills={marketSkills}
+                                            selectedSkillIds={selectedSkillIds}
+                                            skillSearch={skillSearch}
+                                            skillsLoading={skillsLoading}
+                                            skillHasMore={skillHasMore}
+                                            maxCredits={maxCredits}
+                                            maxGenerationTasks={maxGenerationTasks}
+                                            maxVideoSeconds={maxVideoSeconds}
+                                            onBack={() => setView("chat")}
+                                            onCollapse={onCollapse}
+                                            onModelChange={setModel}
+                                            onPermissionChange={setPermissionMode}
+                                            reasoningMode={reasoningMode}
+                                            onReasoningModeChange={setReasoningMode}
+                                            profileView={profileView}
+                                            profileLoading={profileLoading}
+                                            profileSaving={profileSaving}
+                                            profileError={profileError}
+                                            projectId={domainProjectId}
+                                            canvasId={canvasId}
+                                            onReloadProfile={reloadProfile}
+                                            onSaveProfile={saveProfile}
+                                            onContextToggle={(value) => setContextScope((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]))}
+                                            onSkillSearch={setSkillSearch}
+                                            onSkillToggle={(id) => setSelectedSkillIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))}
+                                            onSkillInstall={installSkill}
+                                            onSkillAgentModeChange={changeSkillAgentMode}
+                                            onOpenSkillRecommendations={() => setSkillRecommendationsOpen(true)}
+                                            onLoadMoreSkills={loadMoreSkills}
+                                            onMaxCreditsChange={setMaxCredits}
+                                            onMaxGenerationTasksChange={setMaxGenerationTasks}
+                                            onMaxVideoSecondsChange={setMaxVideoSeconds}
+                                        />
+                                    </Suspense>
                                 </motion.div>
                             ) : view === "history" ? (
                                 <motion.div key="history" className="flex min-h-0 flex-1" initial={{ opacity: 0, x: 18 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 18 }} transition={{ duration: reducedMotion ? 0 : 0.18 }}>
@@ -3550,54 +3561,60 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                     <AgentAssetPickerModal open multiple onInsert={pickAssets} onClose={() => setAssetPickerOpen(false)} />
                 </Suspense>
             ) : null}
-            {canUseSkills && (
-                <CanvasAgentSkillLibraryModal
-                    curationState={curationState}
-                    platformCategory={platformCategory}
-                    onPlatformCategoryChange={(value) => {
-                        setPlatformCategory(value);
-                        setSkillTag("all");
-                    }}
-                    open={skillsOpen}
-                    theme={theme}
-                    presets={
-                        skillsOpen && sceneBuckets.some((bucket) => bucket.presets.length || bucket.skills.length) ? (
-                            <div className="agent-skill-presets" style={{ "--agent-ink": theme.node.text, "--agent-caption": theme.node.muted, "--agent-focus-ring": theme.accent.primary } as CSSProperties}>
-                                <AgentSceneCapsules
-                                    buckets={sceneBuckets}
-                                    installedIds={installedSkillIds}
-                                    theme={theme}
-                                    disabled={otherAgentRunning || busy || running || !historyHydrated || !pendingHydrated || Boolean(presetApplyingId)}
-                                    onPick={(preset) => void applyScenePreset(preset)}
-                                    onPickSkill={(skill) => void applySingleSkill(skill)}
-                                />
-                            </div>
-                        ) : null
-                    }
-                    installedSkills={installedSkills}
-                    marketSkills={marketSkills}
-                    selectedSkillIds={selectedSkillIds}
-                    categories={skillCategories}
-                    libraryCategories={libraryCategories}
-                    category={skillTag}
-                    search={skillSearch}
-                    loading={skillsLoading}
-                    hasMore={skillHasMore}
-                    onClose={() => setSkillsOpen(false)}
-                    onCategoryChange={setSkillTag}
-                    onSearch={setSkillSearch}
-                    onToggle={(id) =>
-                        setSelectedSkillIds((current) => {
-                            if (current.includes(id)) return current.filter((item) => item !== id);
-                            return [...current, id];
-                        })
-                    }
-                    onInstall={installSkill}
-                    onLoadMore={loadMoreSkills}
-                />
-            )}
+            {canUseSkills && skillsOpen ? (
+                <Suspense fallback={null}>
+                    <CanvasAgentSkillLibraryModal
+                        curationState={curationState}
+                        platformCategory={platformCategory}
+                        onPlatformCategoryChange={(value) => {
+                            setPlatformCategory(value);
+                            setSkillTag("all");
+                        }}
+                        open={skillsOpen}
+                        theme={theme}
+                        presets={
+                            skillsOpen && sceneBuckets.some((bucket) => bucket.presets.length || bucket.skills.length) ? (
+                                <div className="agent-skill-presets" style={{ "--agent-ink": theme.node.text, "--agent-caption": theme.node.muted, "--agent-focus-ring": theme.accent.primary } as CSSProperties}>
+                                    <AgentSceneCapsules
+                                        buckets={sceneBuckets}
+                                        installedIds={installedSkillIds}
+                                        theme={theme}
+                                        disabled={otherAgentRunning || busy || running || !historyHydrated || !pendingHydrated || Boolean(presetApplyingId)}
+                                        onPick={(preset) => void applyScenePreset(preset)}
+                                        onPickSkill={(skill) => void applySingleSkill(skill)}
+                                    />
+                                </div>
+                            ) : null
+                        }
+                        installedSkills={installedSkills}
+                        marketSkills={marketSkills}
+                        selectedSkillIds={selectedSkillIds}
+                        categories={skillCategories}
+                        libraryCategories={libraryCategories}
+                        category={skillTag}
+                        search={skillSearch}
+                        loading={skillsLoading}
+                        hasMore={skillHasMore}
+                        onClose={() => setSkillsOpen(false)}
+                        onCategoryChange={setSkillTag}
+                        onSearch={setSkillSearch}
+                        onToggle={(id) =>
+                            setSelectedSkillIds((current) => {
+                                if (current.includes(id)) return current.filter((item) => item !== id);
+                                return [...current, id];
+                            })
+                        }
+                        onInstall={installSkill}
+                        onLoadMore={loadMoreSkills}
+                    />
+                </Suspense>
+            ) : null}
             {/* 安装结果通过 canvas-skills-changed 事件刷新技能库，这里不重复拉取。 */}
-            <SkillRecommendationsModal open={canUseSkills && skillRecommendationsOpen} onClose={() => setSkillRecommendationsOpen(false)} />
+            {canUseSkills && skillRecommendationsOpen ? (
+                <Suspense fallback={null}>
+                    <SkillRecommendationsModal open onClose={() => setSkillRecommendationsOpen(false)} />
+                </Suspense>
+            ) : null}
         </>
     );
 });

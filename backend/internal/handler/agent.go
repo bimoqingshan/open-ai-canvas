@@ -65,7 +65,10 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		view, err := svc.CloudAgentSkillUsage(user.ID)
+		if !enforceServiceRateLimit(c, svc, "agent-skills-usage:"+user.ID, 30, time.Minute) {
+			return
+		}
+		view, err := svc.CloudAgentSkillUsageCached(user.ID)
 		if err != nil {
 			failService(c, err)
 			return

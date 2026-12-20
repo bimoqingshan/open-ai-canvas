@@ -385,6 +385,10 @@ func cloudAgentReferenceDescriptor(node map[string]any) (cloudAgentNodeCapabilit
 }
 
 func cloudAgentReference(repo *repository.Repository, userID string, node map[string]any) (map[string]any, string, error) {
+	return cloudAgentReferenceWithCache(repo, userID, node, nil)
+}
+
+func cloudAgentReferenceWithCache(repo *repository.Repository, userID string, node map[string]any, preloaded map[string]*model.Resource) (map[string]any, string, error) {
 	descriptor, adapter, err := cloudAgentReferenceDescriptor(node)
 	if err != nil {
 		return nil, "", err
@@ -394,8 +398,18 @@ func cloudAgentReference(repo *repository.Repository, userID string, node map[st
 	if !strings.HasPrefix(key, "resource:") {
 		return nil, "", BadAuthRequest("参考资产尚未保存到账号资源库，请先上传；不能用外部地址代替")
 	}
-	resource, err := repo.ResourceForUser(userID, strings.TrimPrefix(key, "resource:"))
-	if err != nil {
+	resID := strings.TrimPrefix(key, "resource:")
+	var resource *model.Resource
+	if preloaded != nil {
+		resource = preloaded[resID]
+	} else if repo != nil {
+		var resErr error
+		resource, resErr = repo.ResourceForUser(userID, resID)
+		if resErr != nil {
+			resource = nil
+		}
+	}
+	if resource == nil {
 		return nil, "", BadAuthRequest("参考资产不存在或不属于当前用户")
 	}
 	if resource.Status != "ready" || !strings.HasPrefix(strings.ToLower(resource.MimeType), adapter.MIMEMajor+"/") {

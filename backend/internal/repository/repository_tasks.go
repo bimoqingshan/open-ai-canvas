@@ -446,7 +446,7 @@ func (r *Repository) ClaimNextTaskProviderCancellation(owner string, leaseDurati
 	var task model.Task
 	now := time.Now()
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		query := tx.Where(
+		query := tx.Model(&model.Task{}).Select("id").Where(
 			"status = ? AND provider_cancel_status = ? AND (provider_cancel_next_check_at IS NULL OR provider_cancel_next_check_at <= ?) AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
 			model.TaskStatusCancelled, model.ProviderCancelStatusRequested, now, now,
 		).Order("provider_cancel_requested_at asc").Limit(1)
@@ -476,6 +476,50 @@ func (r *Repository) ClaimNextTaskProviderCancellation(owner string, leaseDurati
 		return nil, err
 	}
 	return &task, nil
+}
+
+// TaskStatusesForUserIDs loads only id and status for the requested tasks.
+func (r *Repository) TaskStatusesForUserIDs(userID string, ids []string) (map[string]string, error) {
+	result := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var rows []struct {
+		ID     string
+		Status string
+	}
+	if err := r.db.Model(&model.Task{}).Select("id", "status").Where("user_id = ? AND id IN ?", userID, ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.ID] = row.Status
+	}
+	return result, nil
+}
+
+// TaskDiagnosticsForUserIDs batch-loads task diagnostic columns without pulling
+// multi-MB result_json/text_draft/media_recovery_json/protocol_binding_json blobs.
+func (r *Repository) TaskDiagnosticsForUserIDs(userID string, ids []string) (map[string]*model.Task, error) {
+	result := make(map[string]*model.Task, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var rows []model.Task
+	if err := r.db.Model(&model.Task{}).
+		Select(
+			"id", "user_id", "project_id", "type", "operation", "status", "stage", "error",
+			"agent_run_id", "generation_id", "approval_id", "input_json",
+			"billing_order_id", "authorized_charge_microcredits",
+			"cancellation_source", "cancellation_requested_at", "created_at", "updated_at",
+		).
+		Where("user_id = ? AND id IN ?", userID, ids).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		result[rows[i].ID] = &rows[i]
+	}
+	return result, nil
 }
 
 // TaskTraceIdentity loads only trace_id and request_id for task log correlation,

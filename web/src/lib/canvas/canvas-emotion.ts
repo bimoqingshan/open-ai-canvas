@@ -49,9 +49,7 @@ export type CanvasEmotionEditPlan = {
 };
 
 export function resolveEmotionEditPlan(maskSupported: boolean): CanvasEmotionEditPlan {
-    return maskSupported
-        ? { mode: "provider-mask", includeMask: true }
-        : { mode: "local-composite", includeMask: false, notice: "当前渠道不支持蒙版，使用脸部裁切与本地羽化融合" };
+    return maskSupported ? { mode: "provider-mask", includeMask: true } : { mode: "local-composite", includeMask: false, notice: "当前渠道不支持蒙版，使用脸部裁切与本地羽化融合" };
 }
 
 export function emotionProviderMask<T>(plan: CanvasEmotionEditPlan, mask: T) {
@@ -255,7 +253,14 @@ export function emotionGenerationSizeFor(size: { parameter: string; values: stri
 
 // 模型只负责局部重绘；最终结果始终以源图为底，仅在羽化人脸蒙版内混合生成像素。
 export async function compositeEmotionImage(sourceDataUrl: string, generatedDataUrl: string, region: CanvasEmotionEditRegion, faceBox: CanvasFaceBox) {
-    const [source, generated] = await Promise.all([loadImageBitmap(sourceDataUrl), loadImageBitmap(generatedDataUrl)]);
+    const [sourceResult, generatedResult] = await Promise.allSettled([loadImageBitmap(sourceDataUrl), loadImageBitmap(generatedDataUrl)]);
+    if (sourceResult.status === "rejected" || generatedResult.status === "rejected") {
+        if (sourceResult.status === "fulfilled") sourceResult.value.close();
+        if (generatedResult.status === "fulfilled") generatedResult.value.close();
+        throw sourceResult.status === "rejected" ? sourceResult.reason : (generatedResult as PromiseRejectedResult).reason;
+    }
+    const source = sourceResult.value;
+    const generated = generatedResult.value;
     try {
         const normalizedRegion = clampEditRegion(region, source.width, source.height);
         const normalizedFace = clampFaceBox(faceBox, source.width, source.height);

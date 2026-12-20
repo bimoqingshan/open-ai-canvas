@@ -8,8 +8,6 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
-
-	"gorm.io/gorm"
 )
 
 const cloudAgentStuckAfter = 5 * time.Minute
@@ -56,18 +54,21 @@ func (s *Service) cloudAgentHasLiveWork(run *model.CloudAgentExecution, state *c
 		// 批次执行器还在提交或等待结果；它停了的话，恢复扫描会按持久化状态重新挂上。
 		return true
 	}
+	ids := make([]string, 0, 3)
 	for _, taskID := range []string{state.ActiveTaskID, state.MediaTaskID, state.StoryboardTaskID} {
-		if taskID == "" {
-			continue
+		if taskID != "" {
+			ids = append(ids, taskID)
 		}
-		task, err := s.repo.TaskForUser(run.UserID, taskID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
-			}
-			return true
-		}
-		if task.Status == model.TaskStatusQueued || task.Status == model.TaskStatusRunning {
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	statuses, err := s.repo.TaskStatusesForUserIDs(run.UserID, ids)
+	if err != nil {
+		return true
+	}
+	for _, status := range statuses {
+		if model.TaskStatus(status) == model.TaskStatusQueued || model.TaskStatus(status) == model.TaskStatusRunning {
 			return true
 		}
 	}
@@ -78,15 +79,21 @@ func (s *Service) cloudAgentHasAdvanceableTask(run *model.CloudAgentExecution, s
 	if s == nil || s.repo == nil || run == nil || state == nil {
 		return false
 	}
+	ids := make([]string, 0, 3)
 	for _, taskID := range []string{state.ActiveTaskID, state.MediaTaskID, state.StoryboardTaskID} {
-		if taskID == "" {
-			continue
+		if taskID != "" {
+			ids = append(ids, taskID)
 		}
-		task, err := s.repo.TaskForUser(run.UserID, taskID)
-		if err != nil {
-			continue
-		}
-		if task.Status == model.TaskStatusSucceeded {
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	statuses, err := s.repo.TaskStatusesForUserIDs(run.UserID, ids)
+	if err != nil {
+		return false
+	}
+	for _, status := range statuses {
+		if model.TaskStatus(status) == model.TaskStatusSucceeded {
 			return true
 		}
 	}

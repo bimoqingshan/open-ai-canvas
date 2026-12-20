@@ -229,7 +229,38 @@ async function convertLegacyArchive(raw: CanvasExportFile, file: Blob, entries: 
     return { manifest: { format: FORMAT, schemaVersion: 1, mode: "portable", exportedAt: raw.exportedAt, snapshot: { projects, assets: [], files } }, sidecars };
 }
 
+const MAX_STORED_TRANSFER_ARCHIVES = 5;
+const MAX_STORED_TRANSFER_ARCHIVE_BYTES = 2 * 1024 ** 3;
+
+async function sweepExpiredTransferArchives() {
+    try {
+        const keys = await archives.keys();
+        const now = Date.now();
+        const active: Array<{ key: string; expiresAt: number; bytes: number }> = [];
+        for (const key of keys) {
+            const item = await archives.getItem<StoredTransferArchive>(key);
+            const expiresAt = item ? Date.parse(item.expiresAt) : 0;
+            if (!item || !Number.isFinite(expiresAt) || expiresAt <= now) {
+                await archives.removeItem(key).catch(() => undefined);
+                continue;
+            }
+            active.push({ key, expiresAt, bytes: item.file?.size || 0 });
+        }
+        active.sort((a, b) => a.expiresAt - b.expiresAt);
+        let totalBytes = active.reduce((sum, entry) => sum + entry.bytes, 0);
+        while (active.length > MAX_STORED_TRANSFER_ARCHIVES || totalBytes > MAX_STORED_TRANSFER_ARCHIVE_BYTES) {
+            const oldest = active.shift();
+            if (!oldest) break;
+            totalBytes -= oldest.bytes;
+            await archives.removeItem(oldest.key).catch(() => undefined);
+        }
+    } catch {
+        // 本机续传清理失败不影响导入流程。
+    }
+}
+
 export async function prepareTransferArchive(archive: PreparedTransferArchive, target: TransferTarget, requestId: string, signal?: AbortSignal) {
+    void sweepExpiredTransferArchives();
     const session = captureUserSession();
     const combined = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
     if (target.canvasId) {
@@ -248,6 +279,7 @@ export async function prepareTransferArchive(archive: PreparedTransferArchive, t
 }
 
 export async function resumeTransferArchive(id: string): Promise<PreparedTransferArchive | null> {
+    void sweepExpiredTransferArchives();
     const key = `${getActiveUserScope()}:${id}`;
     const saved = await archives.getItem<StoredTransferArchive>(key);
     if (saved && Date.parse(saved.expiresAt) <= Date.now()) {

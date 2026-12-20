@@ -20,7 +20,7 @@ type CanvasProjectContextMenuProps = {
     onOpenPrevis: (position?: Position) => void;
     onUpload: (nodeId: string | undefined, position: Position) => void;
     onOpenAssets: (position: Position) => void;
-    onOpenProjectCharacters: (position: Position) => void;
+    onOpenProjectCharacters?: (position: Position) => void;
     onOpenPoseLibrary?: (position: Position) => void;
     onUndo: () => void;
     onRedo: () => void;
@@ -79,7 +79,7 @@ export function CanvasProjectContextMenu({ menu, node, screenToCanvas, ...props 
             onOpenPrevis={props.onOpenPrevis}
             onUpload={() => props.onUpload(menu.type === "node" ? menu.nodeId : undefined, menuPosition())}
             onOpenAssets={() => props.onOpenAssets(menuPosition())}
-            onOpenProjectCharacters={() => props.onOpenProjectCharacters(menuPosition())}
+            onOpenProjectCharacters={props.onOpenProjectCharacters ? () => props.onOpenProjectCharacters?.(menuPosition()) : undefined}
             onOpenPoseLibrary={props.onOpenPoseLibrary ? () => props.onOpenPoseLibrary?.(menuPosition()) : undefined}
             onUndo={props.onUndo}
             onRedo={props.onRedo}

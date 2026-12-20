@@ -479,6 +479,49 @@ func (r *Repository) SettleReviewedProxyAudio(order *model.BillingOrder, duratio
 // Lock team/SQLite write slot before the task, matching AutoRefundBillingOrder
 // and RetryTask. Measurement happened outside the transaction, so recheck the
 // delivery, payment and object identities.
+// ResolveBillingOrder atomically performs the admin state transition, records
+// resolution metadata, and appends the audit event inside a single locked tx.
+func (r *Repository) ResolveBillingOrder(id, action, actorID, note, providerRequestID string, audit *model.AdminAuditEvent) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockTeamForBilling(tx, id); err != nil {
+			return err
+		}
+		var order model.BillingOrder
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if order.ResolvedBy != "" || (order.Status != model.BillingStatusUncertain && order.Status != model.BillingStatusRunning && order.Status != model.BillingStatusReserved) {
+			return ErrBillingStateConflict
+		}
+		repo := New(tx)
+		var transitionErr error
+		switch action {
+		case "settle":
+			if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
+				transitionErr = repo.RestoreRefundedBillingOrder(id, providerRequestID)
+			} else {
+				transitionErr = repo.SettleBillingOrder(id, providerRequestID)
+			}
+		case "refund":
+			transitionErr = repo.RefundBillingOrder(id, note)
+		default:
+			return ErrBillingStateConflict
+		}
+		if transitionErr != nil {
+			return transitionErr
+		}
+		if err := repo.RecordBillingResolution(id, actorID, note); err != nil {
+			return err
+		}
+		if audit != nil {
+			if err := repo.AppendAdminAudit(audit); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.Task, resource *model.Resource, durationMs int64, audit *model.AdminAuditEvent, note string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockTeamForBilling(tx, order.ID); err != nil {

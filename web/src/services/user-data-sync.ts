@@ -1395,7 +1395,10 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
     const epoch = sessionEpoch;
     const requestedIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
     const draftIds = requestedIds.filter((id) => useCanvasStore.getState().getDraftProject(id));
-    if (draftIds.length) useCanvasStore.getState().deleteProjects(draftIds);
+    if (draftIds.length) {
+        useCanvasStore.getState().deleteProjects(draftIds);
+        void import("@/lib/canvas/canvas-drawing-storage").then(({ removeCanvasDrawingsForProjects }) => removeCanvasDrawingsForProjects(draftIds));
+    }
     const projectIds = requestedIds.filter((id) => !draftIds.includes(id));
     if (!projectIds.length) return;
     // 删除只依赖画布 ID，跳过编辑加载，避免关联素材的合同校验阻塞删除。
@@ -1439,6 +1442,9 @@ export async function deleteCanvasProjectsWithRemoteSync(ids: string[]) {
         if (deletedProjectIds.length > 0 && activeRemoteUserId) {
             await persistConfirmedCanvasBaselines(deletedProjectIds).catch(() => undefined);
             if (pendingJournalDirty) await persistPendingCanvasMutationJournal().catch(() => undefined);
+        }
+        if (deletedProjectIds.length > 0) {
+            void import("@/lib/canvas/canvas-drawing-storage").then(({ removeCanvasDrawingsForProjects }) => removeCanvasDrawingsForProjects(deletedProjectIds));
         }
         if (deletedProjectObjects.length > 0) useCanvasHistoryStore.getState().recordDeletedProjects(deletedProjectObjects);
 

@@ -13,7 +13,7 @@ export function workspacePagePath(pathname: string) {
 export function workspaceApiPath(path: string, teamId = workspaceTeamId, method = "get") {
     if (
         !teamId ||
-        /^\/(?:teams|team-invitations|auth|site-traffic|diagnostics|wallet|payments|storage-grants|membership|users\/me|ark-portraits|agent\/memory|feedbacks|linghua\/cli|referrals|channels|settings\/(?:oss|prompt-templates|api-keys)|announcements\/read)(?:\/|\?|$)/.test(
+        /^\/(?:teams|team-invitations|auth|traffic|diagnostics|wallet|payments|storage-grants|membership|users\/me|ark-portraits|agent\/memory|feedbacks|linghua\/cli|referral|channels|settings\/(?:oss|prompt-templates|api-keys)|announcements\/read|style-profiles|pose-library|tools)(?:\/|\?|$)/.test(
             path,
         )
     )

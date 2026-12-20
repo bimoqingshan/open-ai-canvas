@@ -82,7 +82,7 @@ func (w *taskWorkerCoordinator) processTimelineTranscriptionWithLease(task *mode
 	if err := w.progress(task, "等待转写服务", 15); err != nil {
 		return err
 	}
-	wavPath, cleanup, err := prepareWhisperWav(ctx, reader, resource.MimeType)
+	wavPath, cleanup, err := prepareWhisperWavInDir(ctx, s.mediaStagingDir(), reader, resource.MimeType)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -185,10 +185,19 @@ func isTranscribableMime(mime string) bool {
 // prepareWhisperWav 将媒体流经本地 ffmpeg 转为 whisper.cpp 期望的
 // 16k 单声道 PCM wav；返回临时文件路径与清理函数。
 func prepareWhisperWav(ctx context.Context, reader io.ReadCloser, mime string) (string, func(), error) {
+	return prepareWhisperWavInDir(ctx, "", reader, mime)
+}
+
+func prepareWhisperWavInDir(ctx context.Context, stagingDir string, reader io.ReadCloser, mime string) (string, func(), error) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		return "", nil, fmt.Errorf("音频预处理依赖未安装（需要 ffmpeg）")
 	}
-	tmpDir, err := os.MkdirTemp("", "yingce-whisper-*")
+	if stagingDir != "" {
+		if err := os.MkdirAll(stagingDir, 0700); err != nil {
+			stagingDir = ""
+		}
+	}
+	tmpDir, err := os.MkdirTemp(stagingDir, "yingce-whisper-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("创建临时目录失败: %w", err)
 	}

@@ -218,9 +218,29 @@ func (s *Service) UpdateUser(actor *model.User, userID string, req UpdateUserReq
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
 	}
+	var passwordHash string
+	if req.Password != "" {
+		if err := validatePassword(req.Password); err != nil {
+			return nil, err
+		}
+		hash, err := hashPassword(req.Password)
+		if err != nil {
+			return nil, err
+		}
+		passwordHash = hash
+	}
+	if req.UserGroup != nil && normalizeUserGroupCode(*req.UserGroup) == model.DefaultUserGroupCode {
+		if err := s.EnsureDefaultUserGroup(); err != nil {
+			return nil, err
+		}
+	}
 	var updated *model.User
 	err := s.repo.Transaction(func(tx *repository.Repository) error {
-		user, err := tx.User(userID)
+		// Serialize admin mutations before checking remaining active admins or updating target rows.
+		if err := tx.LockActiveAdmins(); err != nil {
+			return err
+		}
+		user, err := tx.UserForUpdate(userID)
 		if err != nil {
 			return err
 		}
@@ -254,8 +274,11 @@ func (s *Service) UpdateUser(actor *model.User, userID string, req UpdateUserReq
 				return BadAuthRequest("至少需要保留一个可用管理员")
 			}
 		}
+		now := time.Now()
+		updates := map[string]any{"updated_at": now}
 		if strings.TrimSpace(req.DisplayName) != "" {
 			user.DisplayName = normalizeDisplayName(req.DisplayName, user.Username)
+			updates["display_name"] = user.DisplayName
 		}
 		if req.Email != "" {
 			email := normalizeEmail(req.Email)
@@ -263,47 +286,54 @@ func (s *Service) UpdateUser(actor *model.User, userID string, req UpdateUserReq
 				return err
 			}
 			if email != user.Email {
+				if err := tx.LockRegistrationEmail(email); err != nil {
+					return err
+				}
 				if err := tx.CheckEmailAvailable(email, user.ID); err != nil {
 					return BadAuthRequest("邮箱已被注册")
 				}
 				user.Email = email
 				user.EmailVerifiedAt = nil
+				updates["email"] = email
+				updates["email_verified_at"] = nil
 			}
 		}
 		revokeSessions := false
-		if req.Password != "" {
-			if err := validatePassword(req.Password); err != nil {
-				return err
-			}
-			hash, err := hashPassword(req.Password)
-			if err != nil {
-				return err
-			}
-			user.PasswordHash = hash
+		if passwordHash != "" {
+			user.PasswordHash = passwordHash
+			updates["password_hash"] = passwordHash
 			revokeSessions = true
 		}
 		if nextStatus == model.UserStatusDisabled || demoted {
 			revokeSessions = true
 		}
-		user.Role = nextRole
-		user.Status = nextStatus
+		if nextRole != user.Role {
+			user.Role = nextRole
+			updates["role"] = nextRole
+		}
+		if nextStatus != user.Status {
+			user.Status = nextStatus
+			updates["status"] = nextStatus
+		}
 		if req.IsPromoter != nil {
 			user.IsPromoter = *req.IsPromoter
+			updates["is_promoter"] = user.IsPromoter
 		}
 		if req.UserGroup != nil {
-			groupCode, groupErr := s.requireExistingUserGroup(*req.UserGroup)
+			groupCode, groupErr := s.requireExistingUserGroupInRepo(tx, *req.UserGroup)
 			if groupErr != nil {
 				return groupErr
 			}
 			user.UserGroup = groupCode
+			updates["user_group"] = groupCode
 		}
-		user.UpdatedAt = time.Now()
-		if err := tx.Save(user); err != nil {
+		user.UpdatedAt = now
+		if err := tx.UpdateUserColumns(user.ID, updates); err != nil {
 			return err
 		}
 		if revokeSessions {
 			if err := tx.DeleteUserAuthSessions(user.ID); err != nil {
-				if req.Password != "" {
+				if passwordHash != "" {
 					return fmt.Errorf("清理旧登录会话失败，密码未更新：%w", err)
 				}
 				return err
@@ -333,7 +363,10 @@ func (s *Service) DeleteUser(actor *model.User, userID string) error {
 		return BadAuthRequest("不能删除当前登录的管理员账号")
 	}
 	return s.repo.Transaction(func(tx *repository.Repository) error {
-		user, err := tx.User(userID)
+		if err := tx.LockActiveAdmins(); err != nil {
+			return err
+		}
+		user, err := tx.UserForUpdate(userID)
 		if err != nil {
 			return err
 		}
@@ -353,9 +386,11 @@ func (s *Service) DeleteUser(actor *model.User, userID string) error {
 			return err
 		}
 		// 有资金流水后必须保留用户主体，删除入口改为停用并清除全部登录态。
-		user.Status = model.UserStatusDisabled
-		user.UpdatedAt = time.Now()
-		if err := tx.Save(user); err != nil {
+		now := time.Now()
+		if err := tx.UpdateUserColumns(user.ID, map[string]any{
+			"status":     model.UserStatusDisabled,
+			"updated_at": now,
+		}); err != nil {
 			return err
 		}
 		event, err := newAdminAuditEvent(actor, "user.disable", "user", user.ID, "停用用户并清除登录态", nil)

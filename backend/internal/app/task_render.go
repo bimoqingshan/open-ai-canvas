@@ -67,17 +67,7 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 		return w.finishTimelineError(task, ctx, leaseLost, "准备合成素材失败", "准备合成素材失败："+renderFailureReason(err))
 	}
 	plan.PropagateID = task.ID
-	for _, seg := range plan.Segments {
-		if seg.Source == nil || seg.Kind == "image" {
-			continue
-		}
-		hasAudio, probeErr := probeHasAudioStream(ctx, seg.Source.Path)
-		if probeErr != nil {
-			return w.finishTimelineError(task, ctx, leaseLost, "检测素材音轨失败", "检测素材音轨失败："+renderFailureReason(probeErr))
-		}
-		seg.Source.HasAudio = hasAudio
-	}
-
+	// hasAudio is already populated by probeMediaFile inside materializeRenderSources.
 	args := buildRenderFFmpegArgs(plan, filepath.Join(workDir, "render-output.mp4"))
 	if len(args) == 0 {
 		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", "无法生成渲染命令")
@@ -116,12 +106,20 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 	if stat.Size() == 0 {
 		return w.finishTimelineError(task, ctx, leaseLost, "合成产物为空", "合成输出文件为空，请重试合成")
 	}
+	if err := w.checkTimelineStillActive(task, leaseLost); err != nil {
+		return err
+	}
 	durationMs := planDurationMs(plan)
 	fileName := fmt.Sprintf("timeline-render-%s.mp4", time.Now().Format("20060102-150405"))
 	outWidth, outHeight := plan.size()
 	resource, _, err := s.storeResource(task.UserID, "media", fileName, "video/mp4", stat.Size(), outWidth, outHeight, durationMs, file, nil, false)
 	if err != nil || resource == nil {
 		return w.finishTimelineError(task, ctx, leaseLost, "保存成片失败", renderSaveFailureMessage(err))
+	}
+	cleanupCreatedResource := func() {
+		if s != nil && resource != nil {
+			s.cleanupCopiedDiscoverResources(task.UserID, []*model.Resource{resource})
+		}
 	}
 
 	result := timelineRenderOutput{
@@ -140,9 +138,11 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 	}
 	payload, err := json.Marshal(result)
 	if err != nil {
+		cleanupCreatedResource()
 		return w.finishTimelineError(task, ctx, leaseLost, "登记成片结果失败", "成片已保存，但登记结果失败，请联系管理员检查任务记录")
 	}
 	if err := w.checkTimelineStillActive(task, leaseLost); err != nil {
+		cleanupCreatedResource()
 		return err
 	}
 	task.Status = model.TaskStatusSucceeded
@@ -152,6 +152,7 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 	completedAt := time.Now()
 	task.CompletedAt = &completedAt
 	if err := s.repo.SaveTaskCompletion(task, model.TaskStatusRunning, nil); err != nil {
+		cleanupCreatedResource()
 		return fmt.Errorf("写入渲染完成态失败: %w", err)
 	}
 	s.logInfo(task.UserID, task.ID, fmt.Sprintf("时间线渲染完成，时长 %.1fs", float64(durationMs)/1000), "")
@@ -243,18 +244,30 @@ type renderSourceFile struct {
 	path          string
 	width, height int
 	aigc          string
+	hasAudio      bool
 }
 
 // materializeRenderSources 把计划中每个媒体片段对应的资源下载到临时目录，
 // 同资源复用同一份本地文件；返回工作目录与清理函数。
-// 每份文件探测一次显示尺寸（决定裁切还是留边）与容器 AIGC 标签；探测不可用时沿用资源记录的尺寸。
+// 每份文件探测一次显示尺寸（决定裁切还是留边）、音轨存在性与容器 AIGC 标签；探测不可用时沿用资源记录的尺寸。
 func materializeRenderSources(ctx context.Context, s *Service, userID string, plan *renderPlan) (string, func(), error) {
-	tmpDir, err := os.MkdirTemp("", "yingce-render-*")
+	stagingDir := ""
+	if s != nil {
+		stagingDir = s.mediaStagingDir()
+		if stagingDir != "" {
+			if err := os.MkdirAll(stagingDir, 0700); err != nil {
+				stagingDir = ""
+			}
+		}
+	}
+	tmpDir, err := os.MkdirTemp(stagingDir, "yingce-render-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("创建临时目录失败: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 	cache := map[string]renderSourceFile{}
+	var totalBytes int64
+	renderBudget := max(maxTimelineMediaBytes*2, s.mediaStagingLimitBytes())
 	segments := make([]*renderSegment, 0, len(plan.Segments)+len(plan.AudioOverlays))
 	for i := range plan.Segments {
 		segments = append(segments, &plan.Segments[i])
@@ -297,6 +310,15 @@ func materializeRenderSources(ctx context.Context, s *Service, userID string, pl
 				cleanup()
 				return "", nil, fmt.Errorf("读取时间线媒体失败: %w", err)
 			}
+			if stat, statErr := file.Stat(); statErr == nil {
+				totalBytes += stat.Size()
+				if totalBytes > renderBudget {
+					file.Close()
+					reader.Close()
+					cleanup()
+					return "", nil, fmt.Errorf("时间线渲染素材总大小超出限制")
+				}
+			}
 			file.Close()
 			reader.Close()
 			entry = renderSourceFile{path: path, width: max(resource.Width, 0), height: max(resource.Height, 0)}
@@ -304,31 +326,27 @@ func materializeRenderSources(ctx context.Context, s *Service, userID string, pl
 				if info.Width > 0 && info.Height > 0 {
 					entry.width, entry.height = info.Width, info.Height
 				}
+				entry.hasAudio = info.HasAudio
 				if tag := mediaProbeTag(info.Tags, "AIGC"); len(tag) <= renderAIGCTagMaxBytes {
 					entry.aigc = tag
 				}
 			}
 			cache[resourceID] = entry
 		}
-		seg.Source = &renderSource{ResourceID: resourceID, Clip: seg.Clip, Path: entry.path, Ext: filepath.Ext(entry.path), Width: entry.width, Height: entry.height, AIGC: entry.aigc}
+		seg.Source = &renderSource{ResourceID: resourceID, Clip: seg.Clip, Path: entry.path, Ext: filepath.Ext(entry.path), Width: entry.width, Height: entry.height, AIGC: entry.aigc, HasAudio: entry.hasAudio}
 	}
 	return tmpDir, cleanup, nil
 }
 
 // probeHasAudioStream 用 ffprobe 判断媒体是否含音轨，供滤镜图选择静音回退。
 func probeHasAudioStream(ctx context.Context, path string) (bool, error) {
-	bin, err := exec.LookPath("ffprobe")
+	info, err := probeMediaFile(ctx, path)
 	if err != nil {
-		return false, fmt.Errorf("媒体探测依赖未安装（需要 ffprobe）")
-	}
-	cmd := exec.CommandContext(ctx, bin,
-		"-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index",
-		"-of", "csv=p=0", path)
-	hideCommandWindow(cmd)
-	output, runErr := cmd.Output()
-	if runErr != nil {
+		if errors.Is(err, errMediaProbeUnavailable) {
+			return false, fmt.Errorf("媒体探测依赖未安装（需要 ffprobe）")
+		}
 		// 探测失败按无音轨处理，渲染仍可产出静音视频。
 		return false, nil
 	}
-	return strings.TrimSpace(string(output)) != "", nil
+	return info.HasAudio, nil
 }

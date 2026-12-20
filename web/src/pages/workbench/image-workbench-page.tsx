@@ -803,7 +803,8 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         if (dropped.length) message.info(`${dropped.length} 个素材不适用于${next ? `“${next.name}”` : "自由创作"}，已移除`);
     };
 
-    const chooseTool = (next: WorkbenchTool | null) => {
+    const chooseToolRef = useRef<(next: WorkbenchTool | null) => void>(() => {});
+    chooseToolRef.current = (next: WorkbenchTool | null) => {
         reassignReferences(next);
         setUploadSlotKey(undefined);
         setTool(next);
@@ -816,6 +817,18 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         switchToolPrompt(next);
         setMobileTab("compose");
     };
+    const chooseTool = useCallback((next: WorkbenchTool | null) => {
+        chooseToolRef.current(next);
+    }, []);
+    const handleRefreshGallery = useCallback(() => {
+        detailFailedRef.current.clear();
+        setDetailErrors(new Set());
+        void loadTasks();
+    }, [loadTasks]);
+    const handleOpenLibrary = useCallback(() => {
+        setMobileTab("compose");
+        setLibraryOpen(true);
+    }, []);
 
     useEffect(() => {
         const toolId = searchParams.get("tool");
@@ -1777,15 +1790,8 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
                     historyCapped={tasks.length >= 100}
                     onFilterChange={setFilter}
                     onQueryChange={setQuery}
-                    onRefresh={() => {
-                        detailFailedRef.current.clear();
-                        setDetailErrors(new Set());
-                        void loadTasks();
-                    }}
-                    onOpenLibrary={() => {
-                        setMobileTab("compose");
-                        setLibraryOpen(true);
-                    }}
+                    onRefresh={handleRefreshGallery}
+                    onOpenLibrary={handleOpenLibrary}
                     onChooseTool={chooseTool}
                 />
             </div>

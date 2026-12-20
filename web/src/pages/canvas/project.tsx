@@ -1103,6 +1103,7 @@ function CanvasViewportPage() {
             setPrevisNodeId(clearDeletedId);
             setStoryboardAssetTarget((current) => (current && removedIds.has(current.nodeId) ? null : current));
             setScriptScrollTopById((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedIds.has(id))));
+            setBatchScrollById((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedIds.has(id))));
             setContextMenu((current) => (current?.type === "node" && removedIds.has(current.nodeId) ? null : current));
             const removedDrawingIds = removedNodes.flatMap((node) => (node.type === CanvasNodeType.Drawing && node.metadata?.drawingId ? [node.metadata.drawingId] : []));
             if (removedDrawingIds.length) {
@@ -2901,7 +2902,7 @@ function CanvasViewportPage() {
             onOpenPrevis: () => createPrevisShot("empty"),
             onUpload: () => handleUploadRequest(),
             onOpenMyAssets: () => openAssetsAtPosition(),
-            onOpenProjectCharacters: () => openCharacterLibrary(),
+            onOpenProjectCharacters: workspaceTeamId ? undefined : () => openCharacterLibrary(),
             onOpenPoseLibrary: () => openPoseLibrary(),
         },
     });
@@ -3436,9 +3437,9 @@ function CanvasViewportPage() {
             onImportImage={() => handleUploadRequest()}
             onUndo={undoCanvas}
             onRedo={redoCanvas}
-            onImportLibTV={() => setLibTVImportOpen(true)}
-            onImportTapNow={() => setTapNowImportOpen(true)}
-            onImportJimeng={() => setJimengImportOpen(true)}
+            onImportLibTV={workspaceTeamId ? undefined : () => setLibTVImportOpen(true)}
+            onImportTapNow={workspaceTeamId ? undefined : () => setTapNowImportOpen(true)}
+            onImportJimeng={workspaceTeamId ? undefined : () => setJimengImportOpen(true)}
             onImportCanvas={
                 transferAccess.allowed
                     ? () => {
@@ -3581,17 +3582,17 @@ function CanvasViewportPage() {
                                     />
                                 </Suspense>
                             ) : null}
-                            {libTVImportOpen ? (
+                            {!workspaceTeamId && libTVImportOpen ? (
                                 <Suspense fallback={null}>
                                     <LibTVImportDialog key={projectId} open projectId={projectId} viewport={viewport} viewportSize={size} onClose={() => setLibTVImportOpen(false)} onApply={applyImportedCanvas} />
                                 </Suspense>
                             ) : null}
-                            {tapNowImportOpen ? (
+                            {!workspaceTeamId && tapNowImportOpen ? (
                                 <Suspense fallback={null}>
                                     <TapNowImportDialog key={projectId} open projectId={projectId} viewport={viewport} viewportSize={size} onClose={() => setTapNowImportOpen(false)} onApply={applyImportedCanvas} />
                                 </Suspense>
                             ) : null}
-                            {jimengImportOpen ? (
+                            {!workspaceTeamId && jimengImportOpen ? (
                                 <Suspense fallback={null}>
                                     <JimengImportDialog key={projectId} open projectId={projectId} viewport={viewport} viewportSize={size} onClose={() => setJimengImportOpen(false)} beforeImport={saveCanvasProject} onApply={applyImportedCanvas} />
                                 </Suspense>
@@ -3677,7 +3678,7 @@ function CanvasViewportPage() {
                                             onOpenMyAssets={() => {
                                                 openAssetsAtPosition();
                                             }}
-                                            onOpenProjectCharacters={() => openCharacterLibrary()}
+                                            onOpenProjectCharacters={workspaceTeamId ? undefined : () => openCharacterLibrary()}
                                             onOpenPoseLibrary={() => openPoseLibrary()}
                                             dockPlacement={focusMode ? "bottom" : "left"}
                                             compact={dramaCanvas}
@@ -3978,7 +3979,7 @@ function CanvasViewportPage() {
                                 onOpenPrevis={(position) => createPrevisShot("empty", position)}
                                 onUpload={(nodeId, position) => handleUploadRequest(nodeId, position)}
                                 onOpenAssets={openAssetsAtPosition}
-                                onOpenProjectCharacters={(position) => openCharacterLibrary(position)}
+                                onOpenProjectCharacters={workspaceTeamId ? undefined : (position) => openCharacterLibrary(position)}
                                 onOpenPoseLibrary={(position) => openPoseLibrary(position)}
                                 onUndo={undoCanvas}
                                 onRedo={redoCanvas}
@@ -4432,7 +4433,7 @@ function CanvasViewportPage() {
                                     <CanvasPoseLibraryModal open onClose={() => setPoseLibraryRequest(null)} onInsert={(payloads) => handleAssetsInsert(payloads, poseLibraryRequest.position)} />
                                 </Suspense>
                             ) : null}
-                            {characterLibraryOpen ? (
+                            {!workspaceTeamId && characterLibraryOpen ? (
                                 <Suspense fallback={null}>
                                     <CanvasCharacterLibraryModal
                                         open={characterLibraryOpen}

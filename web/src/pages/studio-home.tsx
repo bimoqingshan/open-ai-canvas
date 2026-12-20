@@ -301,7 +301,9 @@ export default function StudioHomePage() {
                     {!communityWorksQuery.isLoading && communityWorks.length ? (
                         <div className="home-inspiration-grid">
                             {communityWorks.map((work) => (
-                                <CommunityWorkCard key={work.id} work={work} onOpen={setDetailWork} onViewProcess={setCanvasWork} />
+                                <div key={work.id} style={{ contentVisibility: "auto", containIntrinsicSize: "auto 280px" }}>
+                                    <CommunityWorkCard work={work} onOpen={setDetailWork} onViewProcess={setCanvasWork} />
+                                </div>
                             ))}
                         </div>
                     ) : null}

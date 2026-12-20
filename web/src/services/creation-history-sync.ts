@@ -20,6 +20,7 @@ type Dependencies = {
     read: () => Promise<string | null>;
     readLegacy: () => Promise<CreationConversation[] | null>;
     write: (value: string) => Promise<void>;
+    writeDocument?: (items: CreationConversation[], header: Record<string, unknown>, previous?: CreationConversation[]) => Promise<void>;
     api: { list: (after: string) => Promise<{ items: HistorySummary[]; next: string }>; get: (id: string) => Promise<HistoryDetail>; sync: (id: string, value: HistoryMutation) => Promise<HistoryDetail> };
     prepare: (message: CreationMessage) => Promise<Record<string, unknown>>;
     active: () => boolean;
@@ -31,6 +32,8 @@ type Dependencies = {
 // One scoped session owns the cache and serializes durable writes. No global array replacement.
 export class CreationHistorySync {
     private cache: Cache = { version: 1, conversations: [], bases: Object.create(null), deleted: [], removedMessages: Object.create(null), conflicts: [] };
+    private previousPersistable?: CreationConversation[];
+    private persistableBySource = new WeakMap<CreationConversation, CreationConversation>();
     private writes: Promise<unknown> = Promise.resolve();
     private running: Promise<void> | null = null;
     private again = false;
@@ -89,7 +92,7 @@ export class CreationHistorySync {
                     conversations: restored ? [restored, ...this.cache.conversations] : this.cache.conversations,
                 };
                 // Commit only after storage succeeds. A concurrent pull/save queues a fresh snapshot.
-                await this.deps.write(this.serialize(proposed));
+                await this.writeCache(proposed);
                 this.assertActive();
                 this.cache.conflicts = this.cache.conflicts.map((candidate) => (candidate === item ? resolved : candidate));
                 if (restored) {
@@ -126,14 +129,30 @@ export class CreationHistorySync {
         if (this.running) this.again = true;
         const ids = new Set(value.map((item) => item.id));
         // Absence in a page snapshot is never a delete command: remote pull/render may be ahead.
-        const previousById=new Map(this.cache.conversations.map(item=>[item.id,item]));
+        const previousById = new Map(this.cache.conversations.map((item) => [item.id, item]));
         const merged = value.map((item) => {
             const previous = previousById.get(item.id);
             const pending = this.cache.removedMessages[item.id] || {};
             const tombstones = new Set(this.cache.bases[item.id]?.messages.filter((m) => m.deleted).map((m) => m.id));
-            const ids=new Set(item.messages.map(message=>message.id));
-            const messages = [...item.messages, ...(previous?.messages || []).filter((m) => !ids.has(m.id))];
-            return { ...item, messages: messages.filter((m) => !(m.id in pending) && !tombstones.has(m.id)) };
+            const itemMessageIds = new Set(item.messages.map((message) => message.id));
+            const appended = (previous?.messages || []).filter((m) => !itemMessageIds.has(m.id));
+            const mergedMessages = appended.length ? [...item.messages, ...appended] : item.messages;
+            const filteredMessages = mergedMessages.filter((m) => !(m.id in pending) && !tombstones.has(m.id));
+            // Keep previous conversation reference when nothing changed so saveDocument skips unchanged parts in O(1).
+            if (
+                previous &&
+                previous.title === item.title &&
+                previous.updatedAt === item.updatedAt &&
+                previous.canvasId === item.canvasId &&
+                previous.messages.length === filteredMessages.length &&
+                filteredMessages.every((m, idx) => m === previous.messages[idx])
+            ) {
+                return previous;
+            }
+            if (filteredMessages.length === item.messages.length && appended.length === 0) {
+                return item;
+            }
+            return { ...item, messages: filteredMessages };
         });
         this.cache.conversations = [...merged, ...this.cache.conversations.filter((item) => !ids.has(item.id))].filter((item) => !this.cache.bases[item.id]?.deleted && !this.cache.deleted.includes(item.id));
         if (merged.some((item, index) => item.messages.length !== value[index].messages.length)) this.deps.onChange(this.cache.conversations);
@@ -152,11 +171,42 @@ export class CreationHistorySync {
         for (const messageID of messageIDs) pending[messageID] = this.cache.bases[id]?.messages.find((m) => m.id === messageID)?.revision || 0;
         return this.save(this.cache.conversations.map((c) => (c.id === id ? { ...c, messages: c.messages.filter((m) => !messageIDs.includes(m.id)) } : c)));
     }
+    private persistableList(items: CreationConversation[]): CreationConversation[] {
+        const result: CreationConversation[] = new Array(items.length);
+        for (let i = 0; i < items.length; i++) {
+            const source = items[i];
+            const cached = this.persistableBySource.get(source);
+            if (cached) {
+                result[i] = cached;
+                continue;
+            }
+            const next = persistableCreationConversations([source])[0];
+            this.persistableBySource.set(source, next);
+            result[i] = next;
+        }
+        return result;
+    }
+    private async writeCache(cache: Cache) {
+        if (!this.deps.writeDocument) {
+            await this.deps.write(this.serialize(cache));
+            return;
+        }
+        const conversations = this.persistableList(cache.conversations);
+        const header: Record<string, unknown> = {
+            version: cache.version,
+            bases: cache.bases,
+            deleted: cache.deleted,
+            removedMessages: cache.removedMessages,
+            conflicts: cache.conflicts.map((item) => ({ ...item, local: persistableCreationConversations([item.local])[0] })),
+        };
+        await this.deps.writeDocument(conversations, header, this.previousPersistable);
+        this.previousPersistable = conversations;
+    }
     private serialize(cache: Cache) {
         return JSON.stringify({ ...cache, conversations: persistableCreationConversations(cache.conversations), conflicts: cache.conflicts.map((item) => ({ ...item, local: persistableCreationConversations([item.local])[0] })) });
     }
     private persist() {
-        const next = this.writes.catch(() => {}).then(() => this.deps.write(this.serialize(this.cache)));
+        const next = this.writes.catch(() => {}).then(() => this.writeCache(this.cache));
         this.writes = next;
         return next;
     }
@@ -167,7 +217,7 @@ export class CreationHistorySync {
     private applyInMemory(detail: HistoryDetail, sent?: CreationConversation) {
         this.assertActive();
         const local = this.cache.conversations.find((item) => item.id === detail.id);
-        const currentMessages=new Map(local?.messages.map(message=>[message.id,message]));
+        const currentMessages = new Map(local?.messages.map((message) => [message.id, message]));
         const base = this.cache.bases[detail.id];
         const conflicts = new Set(detail.conflicts);
         if (local && !sent && !detail.deleted) {

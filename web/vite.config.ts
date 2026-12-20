@@ -74,7 +74,7 @@ export default defineConfig({
                             test: /node_modules[\\/]lucide-react[\\/]/,
                             priority: 20,
                             entriesAware: true,
-                            entriesAwareMergeThreshold: 16 * 1024,
+                            entriesAwareMergeThreshold: 4 * 1024,
                         },
                         {
                             name: "vendor-motion",

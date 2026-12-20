@@ -445,29 +445,21 @@ func (s *Service) resolveBillingOrder(actor *model.User, id string, action strin
 	if order.Status != model.BillingStatusUncertain && order.Status != model.BillingStatusRunning && order.Status != model.BillingStatusReserved {
 		return nil, BadAuthRequest("当前订单不需要人工核对")
 	}
-	switch action {
-	case "settle":
-		if order.BillingMode == "per_second" && order.Capability == "audio" {
-			if err := s.settleReviewedAudio(actor, order, truncateRunes(note, 500)); err != nil {
-				return nil, err
-			}
-			return s.repo.BillingOrder(id)
+	trimmedNote := truncateRunes(note, 500)
+	if action == "settle" && order.BillingMode == "per_second" && order.Capability == "audio" {
+		if err := s.settleReviewedAudio(actor, order, trimmedNote); err != nil {
+			return nil, err
 		}
-		if order.Status == model.BillingStatusUncertain && order.RefundedAt != nil {
-			err = s.taskBilling().RestoreRefundedBilling(id, order.ProviderRequestID)
-			break
-		}
-		err = s.SettleBilling(id, order.ProviderRequestID)
-	case "refund":
-		err = s.RefundBilling(id, note)
+		return s.repo.BillingOrder(id)
 	}
+	audit, err := newAdminAuditEvent(actor, "billing.resolve", "user", order.UserID, "人工核对用户计费订单", map[string]any{"billingOrderId": id, "action": action, "note": trimmedNote})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.RecordBillingResolution(id, actor.ID, truncateRunes(note, 500)); err != nil {
-		return nil, err
-	}
-	if err := s.appendAdminAudit(actor, "billing.resolve", "user", order.UserID, "人工核对用户计费订单", map[string]any{"billingOrderId": id, "action": action, "note": truncateRunes(note, 500)}); err != nil {
+	if err := s.repo.ResolveBillingOrder(id, action, actor.ID, trimmedNote, order.ProviderRequestID, audit); err != nil {
+		if errors.Is(err, repository.ErrBillingStateConflict) {
+			return nil, BadAuthRequest("当前订单已处理或不需要人工核对")
+		}
 		return nil, err
 	}
 	return s.repo.BillingOrder(id)

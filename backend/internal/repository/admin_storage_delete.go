@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+	"sort"
 
 	"yingce/backend/internal/model"
 
@@ -45,10 +46,25 @@ func (r *Repository) DeleteAdminResources(resources []model.Resource, deletionJo
 		return ErrAdminResourceAuditMismatch
 	}
 	resourceIDs := make([]string, 0, len(resources))
+	ownerSet := make(map[string]struct{}, len(resources))
 	for _, resource := range resources {
 		resourceIDs = append(resourceIDs, resource.ID)
+		if resource.UserID != "" {
+			ownerSet[resource.UserID] = struct{}{}
+		}
 	}
+	ownerIDs := make([]string, 0, len(ownerSet))
+	for ownerID := range ownerSet {
+		ownerIDs = append(ownerIDs, ownerID)
+	}
+	sort.Strings(ownerIDs)
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// Mirror DeleteDetachedResources: serialize against per-user upload/storage mutations on PostgreSQL.
+		for _, ownerID := range ownerIDs {
+			if err := lockUploadStorage(tx, ownerID); err != nil {
+				return err
+			}
+		}
 		var current []model.Resource
 		query := tx.Where("id IN ?", resourceIDs).Order("id")
 		if r.Dialect() == "postgres" {

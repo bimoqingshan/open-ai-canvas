@@ -16,30 +16,107 @@ type AssetMediaPreviewProps = {
     onError?: () => void;
 };
 
+const assetVideoVisibilityCallbacks = new WeakMap<Element, (visible: boolean) => void>();
+let sharedAssetVideoObserver: IntersectionObserver | null = null;
+function getSharedAssetVideoObserver() {
+    if (sharedAssetVideoObserver || typeof IntersectionObserver === "undefined") return sharedAssetVideoObserver;
+    // 持续监听进出视口：离开视口后卸载 <video> 释放硬件解码器与显存，避免长列表滚动堆积。
+    sharedAssetVideoObserver = new IntersectionObserver(
+        (entries) => {
+            for (const entry of entries) {
+                assetVideoVisibilityCallbacks.get(entry.target)?.(entry.isIntersecting);
+            }
+        },
+        { rootMargin: "240px" },
+    );
+    return sharedAssetVideoObserver;
+}
+
+// 限制无封面视频首帧探测并发数，避免长列表同时拉起大量硬件解码器。
+const MAX_CONCURRENT_VIDEO_PROBES = 3;
+let activeVideoProbes = 0;
+const videoProbeWaiters: Array<() => void> = [];
+function acquireVideoProbeSlot(onGrant: () => void) {
+    if (activeVideoProbes < MAX_CONCURRENT_VIDEO_PROBES) {
+        activeVideoProbes++;
+        onGrant();
+        return () => releaseVideoProbeSlot();
+    }
+    let cancelled = false;
+    let granted = false;
+    const grant = () => {
+        if (cancelled) return false;
+        granted = true;
+        activeVideoProbes++;
+        onGrant();
+        return true;
+    };
+    const wrapped = () => {
+        void grant();
+    };
+    videoProbeWaiters.push(wrapped);
+    return () => {
+        cancelled = true;
+        if (granted) {
+            releaseVideoProbeSlot();
+            return;
+        }
+        const index = videoProbeWaiters.indexOf(wrapped);
+        if (index >= 0) videoProbeWaiters.splice(index, 1);
+    };
+}
+function releaseVideoProbeSlot() {
+    activeVideoProbes = Math.max(0, activeVideoProbes - 1);
+    while (activeVideoProbes < MAX_CONCURRENT_VIDEO_PROBES && videoProbeWaiters.length > 0) {
+        const next = videoProbeWaiters.shift();
+        next?.();
+    }
+}
+
 function LazyAssetVideoPreview({ src, storageKey, poster, alt, className, onLoad, onError }: { src?: string; storageKey?: string; poster?: string; alt: string; className: string; onLoad?: () => void; onError?: () => void }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+    const [probeReady, setProbeReady] = useState(() => Boolean(poster));
     const [resolvedSrc, setResolvedSrc] = useState(() => (storageKey && resourceIdFromStorageKey(storageKey) ? "" : src || ""));
+    const probeReleaseRef = useRef<(() => void) | null>(null);
 
     useEffect(() => {
         const element = hostRef.current;
-        if (!element || typeof IntersectionObserver === "undefined") {
+        const observer = getSharedAssetVideoObserver();
+        if (!element || !observer) {
             setVisible(true);
             return;
         }
-        // 持续监听进出视口：离开视口后卸载 <video> 释放硬件解码器与显存，避免长列表滚动堆积。
-        const observer = new IntersectionObserver(
-            (entries) => {
-                setVisible(entries.some((entry) => entry.isIntersecting));
-            },
-            { rootMargin: "240px" },
-        );
+        assetVideoVisibilityCallbacks.set(element, (nextVisible) => setVisible(nextVisible));
         observer.observe(element);
-        return () => observer.disconnect();
+        return () => {
+            assetVideoVisibilityCallbacks.delete(element);
+            observer.unobserve(element);
+        };
     }, []);
 
     useEffect(() => {
-        if (!visible) return;
+        if (poster) {
+            setProbeReady(true);
+            return;
+        }
+        if (!visible) {
+            probeReleaseRef.current?.();
+            probeReleaseRef.current = null;
+            setProbeReady(false);
+            return;
+        }
+        const release = acquireVideoProbeSlot(() => setProbeReady(true));
+        probeReleaseRef.current = release;
+        return () => {
+            probeReleaseRef.current?.();
+            probeReleaseRef.current = null;
+            setProbeReady(false);
+        };
+    }, [visible, poster]);
+
+    useEffect(() => {
+        if (!visible || !probeReady) return;
         if (!storageKey || !resourceIdFromStorageKey(storageKey)) {
             setResolvedSrc(src || "");
             return;
@@ -55,11 +132,18 @@ function LazyAssetVideoPreview({ src, storageKey, poster, alt, className, onLoad
         return () => {
             cancelled = true;
         };
-    }, [visible, storageKey, src]);
+    }, [visible, probeReady, storageKey, src]);
+
+    const releaseProbe = () => {
+        if (poster || !probeReleaseRef.current) return;
+        const release = probeReleaseRef.current;
+        probeReleaseRef.current = null;
+        release();
+    };
 
     return (
         <div ref={hostRef} className={className} aria-label={alt}>
-            {!visible || !resolvedSrc ? (
+            {!visible || !probeReady || !resolvedSrc ? (
                 poster ? (
                     <img src={poster} alt={alt} loading="lazy" decoding="async" className={className} onLoad={onLoad} />
                 ) : null
@@ -77,8 +161,14 @@ function LazyAssetVideoPreview({ src, storageKey, poster, alt, className, onLoad
                         if (poster) onLoad?.();
                         else if (video.currentTime === 0 && video.duration > 0) video.currentTime = Math.min(0.001, video.duration);
                     }}
-                    onLoadedData={onLoad}
-                    onError={onError}
+                    onLoadedData={() => {
+                        releaseProbe();
+                        onLoad?.();
+                    }}
+                    onError={() => {
+                        releaseProbe();
+                        onError?.();
+                    }}
                 />
             )}
         </div>

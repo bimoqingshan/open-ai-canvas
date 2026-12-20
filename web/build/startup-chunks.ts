@@ -136,8 +136,8 @@ export function startupChunks(): Plugin {
                             includeDependenciesRecursively: false,
                         },
                         {
-                            name: "canvas-shared-lib",
-                            // 仅合并被画布编辑器与其它懒路由共享的纯常量/类型模块，按入口集合隔离避免跨路由泄漏。
+                            name: "canvas-shared-sync-leaf",
+                            // Keep sync/plugin leaf modules isolated from higher-level consumers so entriesAware merging cannot create A <-> B cycles.
                             test: (id) =>
                                 isSrcJsId(id) &&
                                 canvasProjectModules.has(id) &&
@@ -147,17 +147,14 @@ export function startupChunks(): Plugin {
                                 !startupModules.has(id) &&
                                 !entryModules.has(id) &&
                                 !welcomeModules.has(id) &&
-                                /[\\/]src[\\/](?:constant|types|lib[\\/]canvas)[\\/]/.test(id) &&
-                                !/[\\/]src[\\/]lib[\\/]canvas[\\/]previs[\\/]/.test(id),
-                            priority: 1.8,
+                                /[\\/]src[\\/](?:services[\\/](?:generation-task-materializer|external-asset-sources)|lib[\\/]plugins[\\/]builtin[\\/]eagle)\.ts$/.test(id),
+                            priority: 1.9,
                             minSize: 0,
-                            entriesAware: true,
-                            entriesAwareMergeThreshold: 24 * 1024,
                             includeDependenciesRecursively: false,
                         },
                         {
-                            name: "canvas-shared-ui",
-                            // 收拢被画布编辑器与其它懒路由共同引用的小型共享 UI/工具模块，排除重型视频播放器并按入口隔离。
+                            name: "canvas-shared",
+                            // Merge shared canvas lib/UI/service modules into a single entriesAware group to avoid static ES circular chunk dependencies.
                             test: (id) =>
                                 isSrcJsId(id) &&
                                 canvasProjectModules.has(id) &&
@@ -169,7 +166,7 @@ export function startupChunks(): Plugin {
                                 !welcomeModules.has(id) &&
                                 !/[\\/]src[\\/](?:lib|components)[\\/]canvas[\\/]previs[\\/]/.test(id) &&
                                 !/[\\/]src[\\/]components[\\/](?:video-player\.tsx$|canvas[\\/](?:canvas-cloud-agent-panel|canvas-prompt-optimizer-drawer)\.tsx$)/.test(id),
-                            priority: 1.6,
+                            priority: 1.8,
                             minSize: 0,
                             entriesAware: true,
                             entriesAwareMergeThreshold: 24 * 1024,

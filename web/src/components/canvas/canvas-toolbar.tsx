@@ -97,7 +97,7 @@ export const CanvasToolbar = memo(function CanvasToolbar({
     onShowImageInfoChange: (show: boolean) => void;
     onOpenWorkspace?: () => void;
     onOpenMyAssets: () => void;
-    onOpenProjectCharacters: () => void;
+    onOpenProjectCharacters?: () => void;
     onOpenPoseLibrary?: () => void;
     /** 紧凑尺寸：短剧精修画布把视野留给节点。 */
     compact?: boolean;

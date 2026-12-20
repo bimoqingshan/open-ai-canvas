@@ -33,7 +33,11 @@ func (r *Repository) AppendAdminAudit(event *model.AdminAuditEvent) error {
 func (r *Repository) BulkDisableUsers(actorID string, userIDs []string, events []model.AdminAuditEvent, now time.Time) ([]model.User, error) {
 	var users []model.User
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		query := tx.Where("id IN ?", userIDs)
+		// Serialize concurrent admin disables/demotions before counting remaining active admins.
+		if err := lockActiveAdmins(tx); err != nil {
+			return err
+		}
+		query := tx.Where("id IN ?", userIDs).Order("id")
 		if r.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 		}

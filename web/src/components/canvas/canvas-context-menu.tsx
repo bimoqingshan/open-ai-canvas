@@ -66,7 +66,7 @@ type CanvasNodeContextMenuProps = {
     onOpenPrevis: (position: Position) => void;
     onUpload: () => void;
     onOpenAssets: () => void;
-    onOpenProjectCharacters: () => void;
+    onOpenProjectCharacters?: () => void;
     onOpenPoseLibrary?: () => void;
     onUndo: () => void;
     onRedo: () => void;
@@ -405,7 +405,7 @@ export function CanvasNodeContextMenu({
                         onOpenPrevis={() => runAction(() => onOpenPrevis(menu.position))}
                         onUpload={() => runAction(onUpload)}
                         onOpenAssets={() => runAction(onOpenAssets)}
-                        onOpenProjectCharacters={() => runAction(onOpenProjectCharacters)}
+                        onOpenProjectCharacters={onOpenProjectCharacters ? () => runAction(onOpenProjectCharacters) : undefined}
                         onOpenPoseLibrary={onOpenPoseLibrary ? () => runAction(onOpenPoseLibrary) : undefined}
                     />
                 ) : null}
@@ -439,7 +439,7 @@ function AddNodeContextMenu({
     onOpenPrevis: () => void;
     onUpload: () => void;
     onOpenAssets: () => void;
-    onOpenProjectCharacters: () => void;
+    onOpenProjectCharacters?: () => void;
     onOpenPoseLibrary?: () => void;
 }) {
     const theme = canvasThemes[useActiveTheme()];

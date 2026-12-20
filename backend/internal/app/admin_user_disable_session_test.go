@@ -70,3 +70,42 @@ func TestUpdateUserDisableRevokesSessions(t *testing.T) {
 		t.Fatalf("other user's session revoked: %v", err)
 	}
 }
+
+func TestUpdateUserPartialColumnsAndLastAdminGuard(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&model.User{}, &model.AuthSession{}, &model.AdminAuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db)}
+	loginAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	actor := &model.User{ID: "admin-only", Username: "admin-only", DisplayName: "Only Admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive, LastLoginAt: &loginAt}
+	if err := db.Create(actor).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Demoting the sole active admin must be rejected.
+	if _, err := svc.UpdateUser(actor, actor.ID, UpdateUserRequest{Role: model.UserRoleUser}); err == nil {
+		t.Fatal("expected error when demoting the last active admin")
+	}
+	// Partial update must not clobber untouched columns like LastLoginAt.
+	if _, err := svc.UpdateUser(actor, actor.ID, UpdateUserRequest{DisplayName: "Renamed Admin"}); err != nil {
+		t.Fatal(err)
+	}
+	var reloaded model.User
+	if err := db.First(&reloaded, "id = ?", actor.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.DisplayName != "Renamed Admin" {
+		t.Fatalf("DisplayName = %q, want Renamed Admin", reloaded.DisplayName)
+	}
+	if reloaded.LastLoginAt == nil || !reloaded.LastLoginAt.UTC().Equal(loginAt) {
+		t.Fatalf("LastLoginAt = %v, want %v", reloaded.LastLoginAt, loginAt)
+	}
+}

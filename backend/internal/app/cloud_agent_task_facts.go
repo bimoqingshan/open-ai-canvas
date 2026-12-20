@@ -77,6 +77,10 @@ func cloudAgentChargeState(status model.BillingStatus) (string, string) {
 }
 
 func cloudAgentTaskDiagnostic(repo *repository.Repository, task *model.Task) map[string]any {
+	return cloudAgentTaskDiagnosticWithOrders(repo, task, nil)
+}
+
+func cloudAgentTaskDiagnosticWithOrders(repo *repository.Repository, task *model.Task, orders map[string]model.BillingOrder) map[string]any {
 	if task == nil {
 		return map[string]any{"taskStatus": "unavailable", "taskSubmitted": false, "submissionOutcome": "unavailable"}
 	}
@@ -110,20 +114,27 @@ func cloudAgentTaskDiagnostic(repo *repository.Repository, task *model.Task) map
 		facts.Billing = &cloudAgentTaskBillingFacts{
 			OrderID: task.BillingOrderID, AuthorizedChargeMicrocredits: task.AuthorizedChargeMicrocredits,
 		}
-		if repo != nil {
-			if order, err := repo.BillingOrder(task.BillingOrderID); err == nil && order.UserID == task.UserID && (order.TaskID == "" || order.TaskID == task.ID) {
-				facts.Billing.Status = order.Status
-				facts.Billing.ChargeLimitSet = order.ChargeLimitSet
-				facts.Billing.ChargeLimitMicrocredits = order.ChargeLimitMicrocredits
-				facts.Billing.ReservedAmountMicrocredits = order.ReservedAmountMicrocredits
-				facts.Billing.ActualAmountMicrocredits = order.ActualAmountMicrocredits
-				facts.Billing.RefundedAmountMicrocredits = order.RefundedAmountMicrocredits
-				facts.Billing.ReservedCredits = float64(order.ReservedAmountMicrocredits) / float64(CreditScale)
-				facts.Billing.ActualCredits = float64(order.ActualAmountMicrocredits) / float64(CreditScale)
-				facts.Billing.RefundedCredits = float64(order.RefundedAmountMicrocredits) / float64(CreditScale)
-				facts.Billing.ChargeState, facts.Billing.ChargeSummary = cloudAgentChargeState(order.Status)
-				facts.Billing.StateAvailable = true
+		var order model.BillingOrder
+		var found bool
+		if orders != nil {
+			order, found = orders[task.BillingOrderID]
+		} else if repo != nil {
+			if fetched, err := repo.BillingOrder(task.BillingOrderID); err == nil && fetched != nil {
+				order, found = *fetched, true
 			}
+		}
+		if found && order.UserID == task.UserID && (order.TaskID == "" || order.TaskID == task.ID) {
+			facts.Billing.Status = order.Status
+			facts.Billing.ChargeLimitSet = order.ChargeLimitSet
+			facts.Billing.ChargeLimitMicrocredits = order.ChargeLimitMicrocredits
+			facts.Billing.ReservedAmountMicrocredits = order.ReservedAmountMicrocredits
+			facts.Billing.ActualAmountMicrocredits = order.ActualAmountMicrocredits
+			facts.Billing.RefundedAmountMicrocredits = order.RefundedAmountMicrocredits
+			facts.Billing.ReservedCredits = float64(order.ReservedAmountMicrocredits) / float64(CreditScale)
+			facts.Billing.ActualCredits = float64(order.ActualAmountMicrocredits) / float64(CreditScale)
+			facts.Billing.RefundedCredits = float64(order.RefundedAmountMicrocredits) / float64(CreditScale)
+			facts.Billing.ChargeState, facts.Billing.ChargeSummary = cloudAgentChargeState(order.Status)
+			facts.Billing.StateAvailable = true
 		}
 	}
 	raw, err := json.Marshal(facts)

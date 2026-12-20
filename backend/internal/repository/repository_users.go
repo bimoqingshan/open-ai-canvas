@@ -28,6 +28,45 @@ func (r *Repository) User(id string) (*model.User, error) {
 	return &user, nil
 }
 
+// UserForUpdate locks the target user row inside a transaction on PostgreSQL so
+// concurrent admin mutations cannot read stale snapshots or race last-admin checks.
+func (r *Repository) UserForUpdate(id string) (*model.User, error) {
+	var user model.User
+	query := r.db
+	if r.Dialect() == "postgres" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := query.First(&user, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+// UpdateUserColumns applies a partial update to specific user columns without
+// overwriting concurrent profile, verification, password, or login-time edits.
+func (r *Repository) UpdateUserColumns(userID string, updates map[string]any) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return r.db.Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error
+}
+
+// LockActiveAdmins serializes admin demotion, disable, and delete operations
+// across instances so concurrent requests cannot leave zero active admins.
+func (r *Repository) LockActiveAdmins() error {
+	return lockActiveAdmins(r.db)
+}
+
+func lockActiveAdmins(tx *gorm.DB) error {
+	if tx.Dialector.Name() == "postgres" {
+		return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", "active-admins-guard").Error
+	}
+	if tx.Dialector.Name() == "sqlite" {
+		return tx.Exec("UPDATE users SET updated_at = updated_at WHERE 1 = 0").Error
+	}
+	return nil
+}
+
 // UpdateUserLoginTime preserves concurrent changes to status and profile fields.
 func (r *Repository) UpdateUserLoginTime(userID string, now time.Time) error {
 	return r.db.Model(&model.User{}).Where("id = ?", userID).

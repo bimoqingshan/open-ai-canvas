@@ -405,7 +405,21 @@ func (s *Service) requireExistingUserGroup(code string) (string, error) {
 		}
 		return "", nil
 	}
-	if _, err := s.repo.UserGroupByCode(normalized); err != nil {
+	return s.requireExistingUserGroupInRepo(s.repo, code)
+}
+
+func (s *Service) requireExistingUserGroupInRepo(repo *repository.Repository, code string) (string, error) {
+	normalized := normalizeUserGroupCode(code)
+	if normalized == model.DefaultUserGroupCode {
+		if _, err := repo.UserGroupByCode(normalized); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", Forbidden("当前账号分组配置无效，请联系管理员")
+			}
+			return "", err
+		}
+		return "", nil
+	}
+	if _, err := repo.UserGroupByCode(normalized); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", BadAuthRequest("用户分组不存在")
 		}

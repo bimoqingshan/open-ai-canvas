@@ -9,7 +9,15 @@ import { computeWaveformPeaks, decodeAudioBufferWithSharedContext } from "@/lib/
 import type { CutAsset, EpisodeCut } from "@/lib/drama/episode-cut";
 
 const drafts = localforage.createInstance({ name: "yingce", storeName: "episode_cuts" });
-const media = localforage.createInstance({ name: "yingce", storeName: "episode_cut_files" });
+// 用户导入的本地源文件独立于衍生缓存存储，避免波形/缩略图 LRU 把源文件静默驱逐。
+let sourceFiles = localforage.createInstance({ name: "yingce", storeName: "episode_cut_source_files" });
+let media = localforage.createInstance({ name: "yingce", storeName: "episode_cut_files" });
+
+// 供测试隔离内存存储，避免与其他测试共用全局 localforage 实例。
+export function __setCutMediaStoresForTest(next: { sourceFiles: Pick<typeof sourceFiles, "getItem" | "setItem" | "removeItem" | "keys">; media: Pick<typeof media, "getItem" | "setItem" | "removeItem"> }) {
+    sourceFiles = next.sourceFiles as typeof sourceFiles;
+    media = next.media as typeof media;
+}
 
 const CUT_MEDIA_LRU_INDEX_KEY = "__yingce_cut_media_lru__";
 const MAX_CUT_MEDIA_ENTRIES = 20;
@@ -46,8 +54,9 @@ function recordCutMediaUsage(cacheKey: string, bytes: number): Promise<void> {
             let totalBytes = filtered.reduce((sum, entry) => sum + entry.bytes, 0);
             const evicted: string[] = [];
             while (filtered.length > MAX_CUT_MEDIA_ENTRIES || totalBytes > MAX_CUT_MEDIA_BYTES) {
-                const oldest = filtered.shift();
-                if (!oldest) break;
+                const candidateIndex = filtered.findIndex((entry) => entry.key !== cacheKey);
+                if (candidateIndex < 0) break;
+                const [oldest] = filtered.splice(candidateIndex, 1);
                 totalBytes -= oldest.bytes;
                 evicted.push(oldest.key);
             }
@@ -62,8 +71,17 @@ function recordCutMediaUsage(cacheKey: string, bytes: number): Promise<void> {
 }
 
 async function putCutMediaItem(cacheKey: string, value: unknown) {
+    const bytes = estimateCutMediaBytes(value);
+    if (bytes > MAX_CUT_MEDIA_BYTES) return;
     await media.setItem(cacheKey, value);
-    await recordCutMediaUsage(cacheKey, estimateCutMediaBytes(value));
+    await recordCutMediaUsage(cacheKey, bytes);
+}
+
+async function readCutSourceFile(key: string): Promise<Blob | null> {
+    const stored = await sourceFiles.getItem<Blob>(key);
+    if (stored) return stored;
+    // 兼容此前写入 episode_cut_files 的旧本地源文件，读取时回退查找。
+    return media.getItem<Blob>(key);
 }
 
 const pendingWrites = new Map<string, Promise<EpisodeCut>>();
@@ -84,16 +102,28 @@ export async function writeCutDraft(key: string, cut: EpisodeCut) {
     }
 }
 
+export async function removeCutDraft(key: string) {
+    await pendingWrites.get(key)?.catch(() => undefined);
+    await drafts.removeItem(key);
+    const prefix = `${key}:`;
+    try {
+        const keys = await sourceFiles.keys();
+        await Promise.all(keys.filter((item) => item.startsWith(prefix)).map((item) => sourceFiles.removeItem(item).catch(() => undefined)));
+    } catch {
+        // 忽略清理异常，避免阻塞草稿删除。
+    }
+}
+
 export async function importCutFile(file: File, key: string): Promise<CutAsset> {
     const durationMs = await probeMediaDurationMs(file);
     if (!durationMs) throw new Error(`无法读取「${file.name}」的时长`);
     const id = createClientUUID();
-    await putCutMediaItem(`${key}:${id}`, file);
+    await sourceFiles.setItem(`${key}:${id}`, file);
     return { id, origin: "file", name: file.name, durationMs };
 }
 
 export async function cutAssetBlob(asset: Pick<CutAsset, "origin" | "id" | "name">, key: string) {
-    const blob = asset.origin === "file" ? await media.getItem<Blob>(`${key}:${asset.id}`) : await getCachedResourceBlob(`resource:${asset.id}`);
+    const blob = asset.origin === "file" ? await readCutSourceFile(`${key}:${asset.id}`) : await getCachedResourceBlob(`resource:${asset.id}`);
     if (!blob) throw new Error(`无法读取素材「${asset.name}」`);
     return blob;
 }
@@ -150,7 +180,7 @@ export async function cutAssetUrl(asset: Pick<CutAsset, "origin" | "id" | "name"
         const access = await getResourceAccess(`resource:${asset.id}`, "display", "original");
         return { url: resolveResourceAccessURL(access.url), release: () => {} };
     }
-    const blob = await media.getItem<Blob>(`${key}:${asset.id}`);
+    const blob = await readCutSourceFile(`${key}:${asset.id}`);
     if (!blob) throw new Error(`本机缺少素材「${asset.name}」`);
     const url = URL.createObjectURL(blob);
     return { url, release: () => URL.revokeObjectURL(url) };
