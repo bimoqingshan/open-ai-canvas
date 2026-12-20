@@ -4,7 +4,7 @@ import { ConfigProvider } from "antd";
 
 import { AppWorkspaceShell } from "@/components/layout/app-top-nav";
 import { GlobalAgentLauncher } from "@/components/canvas/canvas-agent-launcher";
-import { useAgentPanelDock } from "@/components/canvas/use-agent-panel-dock";
+import { useAgentPanelDockLayout } from "@/components/canvas/use-agent-panel-dock";
 import { cn } from "@/lib/utils";
 import { isSpatialWorkbenchPath, workspacePagePath } from "@/lib/workspace-routes";
 import { getWorkspaceAntThemeConfig } from "@/lib/app-theme";
@@ -74,8 +74,8 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         };
     }, [userId, adminWorkspace]);
     // Agent 停靠在画布右侧时，工作区让出同样的宽度，画布、顶栏和角落控件都不被遮挡。
-    const agentDock = useAgentPanelDock();
-    const agentDocked = Boolean(userId) && canvasEditor && agentDock.active;
+    const agentDock = useAgentPanelDockLayout(Boolean(userId) && canvasEditor);
+    const agentDocked = agentDock.active;
     const creationWorkspace = pathname === "/" || pathname === "/create";
     const wasCanvasEditorRef = useRef(canvasEditor);
     useLayoutEffect(() => {

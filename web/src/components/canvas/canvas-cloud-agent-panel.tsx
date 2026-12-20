@@ -814,8 +814,11 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     useEffect(() => {
         if (!needsInstalledSkills) return;
         let active = true;
-        const refresh = () => {
-            if (!hasSkillLibraryAccess()) return;
+        let lastFocusRefreshAt = 0;
+        let inFlight = false;
+        const refresh = (background = false) => {
+            if (!hasSkillLibraryAccess() || inFlight) return;
+            inFlight = true;
             void listAddedSkills()
                 .then((result) => {
                     if (!active) return;
@@ -824,18 +827,28 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                     setMessages((current) => current.filter((message) => message.id !== "skills-load-error"));
                 })
                 .catch((cause) => {
-                    if (!active) return;
+                    if (!active || background) return;
                     setSkillCatalogReady(false);
                     setMessages((current) => appendAgentError(current, "skills-load-error", cause, "技能库读取失败"));
+                })
+                .finally(() => {
+                    inFlight = false;
                 });
         };
-        refresh();
-        window.addEventListener("canvas-skills-changed", refresh);
-        window.addEventListener("focus", refresh);
+        const onSkillsChanged = () => refresh(false);
+        const onFocus = () => {
+            const now = Date.now();
+            if (now - lastFocusRefreshAt < 30_000) return;
+            lastFocusRefreshAt = now;
+            refresh(true);
+        };
+        refresh(false);
+        window.addEventListener("canvas-skills-changed", onSkillsChanged);
+        window.addEventListener("focus", onFocus);
         return () => {
             active = false;
-            window.removeEventListener("canvas-skills-changed", refresh);
-            window.removeEventListener("focus", refresh);
+            window.removeEventListener("canvas-skills-changed", onSkillsChanged);
+            window.removeEventListener("focus", onFocus);
         };
     }, [userId, needsInstalledSkills]);
 

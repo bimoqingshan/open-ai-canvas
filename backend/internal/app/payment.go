@@ -170,10 +170,45 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 	productID := strings.TrimSpace(request.ProductID)
 	providerID := strings.TrimSpace(request.ProviderID)
 	requestedMethod := strings.ToLower(strings.TrimSpace(request.Method))
+	retryCheckout := func(target *model.PaymentOrder) (*PaymentOrderView, error) {
+		provider, ok := s.currentPaymentRegistry().Get(target.ProviderID)
+		if !ok {
+			return nil, BadAuthRequest("未知支付渠道")
+		}
+		_, config, err := s.paymentProviderView(provider.Descriptor())
+		if err != nil {
+			return nil, err
+		}
+		if config == nil {
+			return nil, Forbidden("支付渠道未启用或尚未配置")
+		}
+		values, err := s.decryptPaymentConfig(config)
+		if err != nil {
+			return nil, err
+		}
+		checkout, err := provider.CreateOrder(ctx, values, paymentCreateRequest(target, target.ProductName, values, config.ID))
+		if err != nil {
+			_ = s.repo.SetPaymentOrderCreateFailure(target.ID, safePaymentError(err))
+			return nil, WrapAppError(http.StatusBadGateway, "支付渠道下单失败，请稍后重试", err)
+		}
+		if err := s.repo.SetPaymentOrderCheckout(target.ID, checkout.Mode, checkout.Value, checkout.ExpiresAt); err != nil {
+			_ = s.repo.SetPaymentOrderCreateFailure(target.ID, safePaymentError(err))
+			return nil, err
+		}
+		refreshed, err := s.repo.PaymentOrder(target.ID)
+		if err != nil {
+			return nil, err
+		}
+		view := paymentOrderView(*refreshed)
+		return &view, nil
+	}
 	if existing, err := s.repo.PaymentOrderByIdempotency(actor.ID, idempotencyKey); err == nil {
 		// 留空方式由服务端自动选定，重试时不视为冲突；显式换了方式则必须换幂等键。
 		if existing.ProductID != productID || existing.ProviderID != providerID || (requestedMethod != "" && existing.PaymentMethod != requestedMethod) {
 			return nil, NewAppError(http.StatusConflict, "支付幂等标识已用于不同的商品或支付渠道")
+		}
+		if existing.Status == model.PaymentOrderCreateFailed && existing.CheckoutValue == "" && time.Now().Before(existing.ExpiresAt) {
+			return retryCheckout(existing)
 		}
 		result := paymentOrderView(*existing)
 		return &result, nil
@@ -262,6 +297,9 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 	if !created {
 		if order.ProductID != productID || order.ProviderID != providerID || order.PaymentMethod != method {
 			return nil, NewAppError(http.StatusConflict, "支付幂等标识已用于不同的商品或支付渠道")
+		}
+		if order.Status == model.PaymentOrderCreateFailed && order.CheckoutValue == "" && time.Now().Before(order.ExpiresAt) {
+			return retryCheckout(order)
 		}
 		view := paymentOrderView(*order)
 		return &view, nil

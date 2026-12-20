@@ -34,6 +34,14 @@ func currentContentKey(c *gin.Context, svc *service.Service) (string, error) {
 	return svc.WorkspaceContentKey(actor.ID, c.Param("teamId"))
 }
 
+func refreshContentKey(c *gin.Context, svc *service.Service) (string, error) {
+	actor, err := refreshCurrentUser(c, svc)
+	if err != nil {
+		return "", err
+	}
+	return svc.WorkspaceContentKey(actor.ID, c.Param("teamId"))
+}
+
 func registerWorkspaceAssetBatchRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.POST("/resources/access", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)

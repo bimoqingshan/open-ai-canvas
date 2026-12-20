@@ -762,8 +762,10 @@ type DramaSegmentView struct {
 	VideoContentDurationMs int64  `json:"videoContentDurationMs,omitempty"`
 	TailFrameResourceID    string `json:"tailFrameResourceId,omitempty"`
 	// VideoSeconds 优先取素材时长的向上取整秒数，生成结果缺少实长时取请求秒数。
-	VideoSeconds int    `json:"videoSeconds,omitempty"`
-	VideoError   string `json:"videoError,omitempty"`
+	VideoSeconds     int    `json:"videoSeconds,omitempty"`
+	VideoTakeCount   int    `json:"videoTakeCount,omitempty"`
+	VideoTakeVersion int    `json:"videoTakeVersion,omitempty"`
+	VideoError       string `json:"videoError,omitempty"`
 	// VideoReprocessable：视频已生成并入库，只是结果回写（如抽尾帧）失败；可重新处理已有视频，不重新生成。
 	VideoReprocessable bool             `json:"videoReprocessable,omitempty"`
 	VideoModel         DramaModelChoice `json:"videoModel"`

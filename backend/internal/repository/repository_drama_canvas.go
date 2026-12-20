@@ -23,6 +23,16 @@ func (r *Repository) DramaTakes(projectID string, ownerID string, kind string, l
 	return takes, err
 }
 
+// DramaTakesByOwners 批量返回多个产物各自的版本，新版本在前。
+func (r *Repository) DramaTakesByOwners(projectID string, ownerIDs []string, kind string) ([]model.DramaTake, error) {
+	if len(ownerIDs) == 0 {
+		return nil, nil
+	}
+	var takes []model.DramaTake
+	err := r.db.Where("project_id = ? AND kind = ? AND owner_id IN ?", projectID, kind, ownerIDs).Order("version desc").Find(&takes).Error
+	return takes, err
+}
+
 // TaskProjectIDs 返回用户任务所属的 project_id（画布任务是画布 ID，流水线任务是短剧作品 ID），用于判断版本来源。
 func (r *Repository) TaskProjectIDs(userID string, ids []string) (map[string]string, error) {
 	result := make(map[string]string, len(ids))

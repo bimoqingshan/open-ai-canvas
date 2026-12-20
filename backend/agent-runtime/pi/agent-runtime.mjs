@@ -629,6 +629,7 @@ async function run() {
   };
   let lastSnapshotOffset = 0;
   let lastSnapshotInode = 0;
+  let snapshotEpoch = 0;
   const enqueueSessionSnapshot = (force = false) => {
     if (snapshotQueued) return;
     const now = Date.now();
@@ -652,6 +653,7 @@ async function run() {
       .catch(() => undefined)
       .then(async () => {
         snapshotQueued = false;
+        const epoch = snapshotEpoch;
         const sessionFile = sessionManager.getSessionFile();
         if (!sessionFile) return;
         let info;
@@ -668,23 +670,38 @@ async function run() {
         }
         const contextUsage = session.getContextUsage();
         if (canSendDelta) {
-          const deltaLen = info.size - lastSnapshotOffset;
+          const baseOffset = lastSnapshotOffset;
+          const deltaLen = info.size - baseOffset;
           const handle = await open(sessionFile, "r");
           try {
             const buf = Buffer.allocUnsafe(deltaLen);
-            const { bytesRead } = await handle.read(buf, 0, deltaLen, lastSnapshotOffset);
-            const sessionJSONLDelta = buf.subarray(0, bytesRead).toString("utf8");
-            const baseOffset = lastSnapshotOffset;
-            const res = await postEvent({
-              type: "session_snapshot",
-              mode: "delta",
-              baseOffset,
-              sessionJSONLDelta,
-              contextUsage,
-            });
-            lastSnapshotAt = Date.now();
-            if (!res?.needFull) {
-              lastSnapshotOffset = baseOffset + bytesRead;
+            let totalRead = 0;
+            while (totalRead < deltaLen) {
+              const { bytesRead } = await handle.read(buf, totalRead, deltaLen - totalRead, baseOffset + totalRead);
+              if (bytesRead <= 0) break;
+              totalRead += bytesRead;
+            }
+            if (epoch !== snapshotEpoch) return;
+            // Only ship complete JSONL lines (ending at '\n') so a partial read never splits a multi-byte UTF-8 rune.
+            const newlineIdx = totalRead > 0 ? buf.lastIndexOf(0x0a, totalRead - 1) : -1;
+            const sendLen = totalRead === deltaLen ? totalRead : newlineIdx + 1;
+            if (sendLen > 0) {
+              const sessionJSONLDelta = buf.subarray(0, sendLen).toString("utf8");
+              const res = await postEvent({
+                type: "session_snapshot",
+                mode: "delta",
+                baseOffset,
+                sessionJSONLDelta,
+                contextUsage,
+              });
+              lastSnapshotAt = Date.now();
+              if (!res?.needFull) {
+                if (epoch === snapshotEpoch) {
+                  lastSnapshotOffset = baseOffset + sendLen;
+                }
+                return;
+              }
+            } else if (totalRead === 0) {
               return;
             }
           } finally {
@@ -704,8 +721,10 @@ async function run() {
           sessionJSONL,
           contextUsage,
         });
-        lastSnapshotOffset = Buffer.byteLength(sessionJSONL, "utf8");
-        lastSnapshotInode = info.ino;
+        if (epoch === snapshotEpoch) {
+          lastSnapshotOffset = Buffer.byteLength(sessionJSONL, "utf8");
+          lastSnapshotInode = info.ino;
+        }
       })
       .catch((error) => {
         if (!snapshotError) snapshotError = error;
@@ -762,7 +781,11 @@ async function run() {
       // Persist the compaction entry before reporting it to the server. If event
       // delivery fails, the summary and retained tail are still recoverable.
       if (event.type === "compaction_start") activeCompaction = { id: crypto.randomUUID(), phase: "summarizing" };
-      else lastSnapshotOffset = 0;
+      else {
+        snapshotEpoch += 1;
+        lastSnapshotOffset = 0;
+        lastSnapshotInode = 0;
+      }
       const compaction = activeCompaction;
       if (event.type === "compaction_end" && compaction) compaction.phase = "closing";
       if (event.type === "compaction_end") enqueueSessionSnapshot(true);
@@ -812,22 +835,46 @@ async function run() {
     if (eventChainError) throw eventChainError;
     if (runtimeError && !pausedForApproval && !terminatedByTool) throw runtimeError;
     const sessionFile = sessionManager.getSessionFile();
-    let sessionJSONL = "";
     if (sessionFile) {
-      try {
-        sessionJSONL = await readFile(sessionFile, "utf8");
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
+      enqueueSessionSnapshot(true);
+      await eventChain.current;
+      // 如果增量同步未能推进到文件末尾（如从未成功落库），退回一次全量快照兜底。
+      if (lastSnapshotOffset === 0) {
+        let sessionJSONL = "";
+        try {
+          sessionJSONL = await readFile(sessionFile, "utf8");
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+        if (sessionJSONL) {
+          await postEvent({
+            type: "session_snapshot",
+            sessionJSONL,
+            contextUsage: session.getContextUsage(),
+          });
+          snapshotError = null;
+        }
+      } else {
+        let info;
+        try {
+          info = await stat(sessionFile);
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+        if (info && info.size === lastSnapshotOffset && info.ino === lastSnapshotInode) {
+          snapshotError = null;
+        } else if (info) {
+          const sessionJSONL = await readFile(sessionFile, "utf8");
+          if (sessionJSONL) {
+            await postEvent({
+              type: "session_snapshot",
+              sessionJSONL,
+              contextUsage: session.getContextUsage(),
+            });
+            snapshotError = null;
+          }
+        }
       }
-    }
-    if (sessionJSONL) {
-      await postEvent({
-        type: "session_snapshot",
-        sessionJSONL,
-        contextUsage: session.getContextUsage(),
-      });
-      // 最终会话快照成功落库说明中途快照的瞬时失败已被最新快照覆盖，仅清理 snapshotError，不掩盖非快照错误。
-      snapshotError = null;
     }
     if (snapshotError && !pausedForApproval && !terminatedByTool) throw snapshotError;
     if (runAbortController.signal.aborted) {

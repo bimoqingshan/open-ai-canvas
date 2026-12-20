@@ -125,6 +125,7 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 								}
 							}
 							importedMap, _ := s.repo.OfficialAssetImportedIDsByUser(officialAssetIDs, userID)
+							pendingUnpublishedIDs := make([]string, 0)
 							for _, id := range readyIDs {
 								oa, ok := officialByRes[id]
 								if !ok {
@@ -132,13 +133,22 @@ func (s *Service) ResourceAccessBatch(userID string, requests []ResourceAccessRe
 								}
 								allowed := oa.Status == model.OfficialAssetStatusPublished || importedMap[oa.ID]
 								if !allowed && oa.Status == model.OfficialAssetStatusUnpublished && oa.PublishedAt != nil {
-									if okRef, refErr := s.repo.CanvasReferencesResourceForUser(userID, id); refErr == nil && okRef {
-										allowed = true
-									}
+									pendingUnpublishedIDs = append(pendingUnpublishedIDs, id)
+									continue
 								}
 								if allowed {
 									byID[id] = resolvedUnpublished[id]
 									preloadedResolvedResources[id] = struct{}{}
+								}
+							}
+							if len(pendingUnpublishedIDs) > 0 {
+								if referenced, refErr := s.repo.CanvasReferencedResourcesForUser(userID, pendingUnpublishedIDs); refErr == nil {
+									for _, id := range pendingUnpublishedIDs {
+										if referenced[id] {
+											byID[id] = resolvedUnpublished[id]
+											preloadedResolvedResources[id] = struct{}{}
+										}
+									}
 								}
 							}
 						}

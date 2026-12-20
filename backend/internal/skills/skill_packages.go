@@ -214,6 +214,13 @@ func (s *Service) InstallSkillUpload(userID string, sourceType string, header *m
 }
 
 func (s *Service) InstallGitHubSkill(userID string, req SkillGitHubInstallRequest) (*SkillItem, error) {
+	return s.InstallGitHubSkillContext(context.Background(), userID, req)
+}
+
+func (s *Service) InstallGitHubSkillContext(ctx context.Context, userID string, req SkillGitHubInstallRequest) (*SkillItem, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.RequireAdministrator(userID); err != nil {
 		return nil, err
 	}
@@ -221,7 +228,7 @@ func (s *Service) InstallGitHubSkill(userID string, req SkillGitHubInstallReques
 	if err != nil {
 		return nil, err
 	}
-	archive, commit, canonicalURL, resolvedRef, err := fetchGitHubSkillArchive(context.Background(), spec)
+	archive, commit, canonicalURL, resolvedRef, err := fetchGitHubSkillArchive(ctx, spec)
 	if err != nil {
 		var appErr *kernel.AppError
 		if errors.As(err, &appErr) {
@@ -233,6 +240,13 @@ func (s *Service) InstallGitHubSkill(userID string, req SkillGitHubInstallReques
 }
 
 func (s *Service) SyncGitHubSkill(userID string, skillID string) (*SkillItem, error) {
+	return s.SyncGitHubSkillContext(context.Background(), userID, skillID)
+}
+
+func (s *Service) SyncGitHubSkillContext(ctx context.Context, userID string, skillID string) (*SkillItem, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.RequireAdministrator(userID); err != nil {
 		return nil, err
 	}
@@ -250,7 +264,7 @@ func (s *Service) SyncGitHubSkill(userID string, skillID string) (*SkillItem, er
 	if skill.SourceType != "github" {
 		return nil, kernel.BadAuthRequest("只有 GitHub 技能可以同步")
 	}
-	if err := s.syncGitHubSkillWithContext(context.Background(), skill, nil); err != nil {
+	if err := s.syncGitHubSkillWithContext(ctx, skill, nil); err != nil {
 		var appErr *kernel.AppError
 		if errors.As(err, &appErr) {
 			return nil, err

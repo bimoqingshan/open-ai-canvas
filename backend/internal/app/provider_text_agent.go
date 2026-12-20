@@ -35,7 +35,7 @@ func runAgentToolTask(ctx context.Context, input canvasGenerationInput) (map[str
 			// only a resolved explicit off disables passback.
 			input.AgentRequests.Canonical.PassReasoning = plan.Level != ThinkingLevelOff
 		}
-		requests, err := expandCanonicalAgentRequest(input.AgentRequests.Canonical, input.Config, declarative)
+		requests, err := expandCanonicalAgentRequestForWire(input.AgentRequests.Canonical, input.Config, declarative, wire)
 		if err != nil {
 			return nil, err
 		}
@@ -303,9 +303,20 @@ func claudeAgentBody(request map[string]interface{}) map[string]interface{} {
 				continue
 			}
 			if role == "tool" {
-				claudeMessages = append(claudeMessages, map[string]interface{}{"role": "user", "content": []interface{}{map[string]interface{}{
+				toolResult := map[string]interface{}{
 					"type": "tool_result", "tool_use_id": stringField(message, "tool_call_id"), "content": fmt.Sprint(message["content"]),
-				}}})
+				}
+				if len(claudeMessages) > 0 {
+					if prev, ok := claudeMessages[len(claudeMessages)-1].(map[string]interface{}); ok && prev["role"] == "user" {
+						if prevBlocks, ok := prev["content"].([]interface{}); ok && len(prevBlocks) > 0 {
+							if first, ok := prevBlocks[0].(map[string]interface{}); ok && first["type"] == "tool_result" {
+								prev["content"] = append(prevBlocks, toolResult)
+								continue
+							}
+						}
+					}
+				}
+				claudeMessages = append(claudeMessages, map[string]interface{}{"role": "user", "content": []interface{}{toolResult}})
 				continue
 			}
 			role = mapClaudeMessageRole(role)
@@ -314,9 +325,23 @@ func claudeAgentBody(request map[string]interface{}) map[string]interface{} {
 				content = ""
 			}
 			if toolCalls, ok := message["tool_calls"].([]interface{}); ok && len(toolCalls) > 0 {
-				blocks := make([]interface{}, 0, len(toolCalls)+1)
+				blocks := make([]interface{}, 0, len(toolCalls)+2)
 				// 思考块必须排在本轮内容最前面并原样带回签名，见 attachCanonicalAgentReasoning。
 				blocks = append(blocks, interfaceSlice(message["reasoning_blocks"])...)
+				switch existing := content.(type) {
+				case string:
+					if strings.TrimSpace(existing) != "" {
+						blocks = append(blocks, map[string]interface{}{"type": "text", "text": existing})
+					}
+				case []interface{}:
+					for _, block := range existing {
+						if blockMap, ok := block.(map[string]interface{}); ok && stringField(blockMap, "type") == "text" {
+							if strings.TrimSpace(stringField(blockMap, "text")) != "" {
+								blocks = append(blocks, blockMap)
+							}
+						}
+					}
+				}
 				for _, value := range toolCalls {
 					toolCall, _ := value.(map[string]interface{})
 					function, _ := toolCall["function"].(map[string]interface{})
@@ -356,7 +381,13 @@ func claudeAgentBody(request map[string]interface{}) map[string]interface{} {
 		}
 	}
 	if choice, ok := request["tool_choice"]; ok {
-		body["tool_choice"] = claudeToolChoice(choice)
+		tc := claudeToolChoice(choice)
+		if parallel, hasParallel := request["parallel_tool_calls"].(bool); hasParallel && !parallel {
+			if tcMap, ok := tc.(map[string]interface{}); ok && tcMap["type"] != "none" {
+				tcMap["disable_parallel_tool_use"] = true
+			}
+		}
+		body["tool_choice"] = tc
 	}
 	return body
 }

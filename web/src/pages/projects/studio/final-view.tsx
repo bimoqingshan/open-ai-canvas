@@ -140,9 +140,14 @@ export function FinalView({
         setPreviewChoice("cut");
         setPlaying(false);
         if (active && "id" in edit && edit.id === active.clip.id) {
-            if (edit.type === "remove") setHead(active.start);
-            if (edit.type === "duplicate") setHead(active.end);
-            if (edit.type === "split") setHead(active.start + clipOffsetAt(active.clip, sourceAt(active.clip, edit.offsetMs)));
+            let nextHead: number | undefined;
+            if (edit.type === "remove") nextHead = active.start;
+            if (edit.type === "duplicate") nextHead = active.end;
+            if (edit.type === "split") nextHead = active.start + clipOffsetAt(active.clip, sourceAt(active.clip, edit.offsetMs));
+            if (nextHead !== undefined) {
+                headStore.setState(nextHead);
+                setHead(nextHead);
+            }
         }
         if (edit.type === "split" || edit.type === "splitEqual" || edit.type === "remove") workspace.current?.focus({ preventScroll: true });
         editor.change(edit);
@@ -473,6 +478,7 @@ export function FinalView({
                                     storageKey={editor.key}
                                     ratio={aspectRatio}
                                     position={position}
+                                    headStore={headStore}
                                     seekSerial={seekSerial}
                                     playing={playing}
                                     music={cut.music}

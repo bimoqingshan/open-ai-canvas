@@ -32,8 +32,6 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 	slog.Debug("agent building request", "canvas", params.CanvasID)
 
 	tools := s.buildCompletePiTools(params.Canonical.Tools)
-	enabledSkills := s.buildSkillManifests(params.RuntimeState.Skills)
-	slog.Debug("agent enabled skills", "count", len(enabledSkills))
 	profile := s.buildProfileConfig(params.RuntimeState.Profile)
 	features := s.buildFeaturesConfig(params.RuntimeState)
 
@@ -63,10 +61,9 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 		Prompt:       params.Prompt,
 		SystemPrompt: params.SystemPrompt,
 
-		// 核心增强：完整的上下文传递
-		EnabledSkills: enabledSkills,
-		Profile:       profile,
-		Features:      features,
+		// 核心增强：完整的上下文传递（agent-runtime.mjs 设 noSkills=true 且不消费 enabledSkills，避免无谓序列化大段技能正文）
+		Profile:  profile,
+		Features: features,
 
 		// 配置
 		Tools:       tools,

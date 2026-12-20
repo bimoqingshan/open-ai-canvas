@@ -187,6 +187,25 @@ func (s *Service) AdminAnalyticsContext(ctx context.Context, actor *model.User, 
 	})
 }
 
+type analyticsFinanceLogKey struct {
+	orderID   string
+	userID    string
+	channelID string
+}
+
+func lookupAnalyticsFinanceLog[T any](billable map[analyticsFinanceLogKey]T, order model.BillingOrder) (T, bool) {
+	if value, exists := billable[analyticsFinanceLogKey{orderID: order.ID, userID: order.UserID, channelID: order.ChannelID}]; exists {
+		return value, true
+	}
+	if teamID := strings.TrimSpace(order.TeamID); teamID != "" {
+		if value, exists := billable[analyticsFinanceLogKey{orderID: order.ID, userID: model.TeamContentKey(teamID), channelID: order.ChannelID}]; exists {
+			return value, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
 func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.AnalyticsFilter) (*AnalyticsOverview, error) {
 	repo := s.repo.WithContext(ctx)
 	activityFilter := filter
@@ -277,22 +296,17 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 		rollingLoggedTasks = map[string]struct{}{}
 	}
 
-	type financeLogKey struct {
-		orderID   string
-		userID    string
-		channelID string
-	}
 	type financeLogCandidate struct {
 		id         string
 		model      string
 		capability string
 		createdAt  time.Time
 	}
-	billableByOrder := map[financeLogKey]financeLogCandidate{}
+	billableByOrder := map[analyticsFinanceLogKey]financeLogCandidate{}
 	billableOrderIDSet := map[string]struct{}{}
 
 	logScanFilter := filter
-	if widerRolling && creationFiltered {
+	if widerRolling {
 		logScanFilter = activityFilter
 	}
 	if err := repo.ScanAnalyticsAPICallLogs(logScanFilter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
@@ -314,7 +328,7 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 				continue
 			}
 			if entry.Billable && entry.BillingOrderID != "" && isAnalyticsBillableKind(entry.RequestKind) {
-				key := financeLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
+				key := analyticsFinanceLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
 				prev, exists := billableByOrder[key]
 				if !exists || entry.CreatedAt.Before(prev.createdAt) || (entry.CreatedAt.Equal(prev.createdAt) && entry.ID < prev.id) {
 					billableByOrder[key] = financeLogCandidate{
@@ -591,7 +605,7 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 				if order.Status != model.BillingStatusSettled {
 					continue
 				}
-				candidate, exists := billableByOrder[financeLogKey{orderID: order.ID, userID: order.UserID, channelID: order.ChannelID}]
+				candidate, exists := lookupAnalyticsFinanceLog(billableByOrder, order)
 				if !exists {
 					continue
 				}

@@ -18,7 +18,7 @@ import (
 )
 
 func (s *Service) SkillPackageFiles(userID string, skillID string) ([]SkillPackageFileItem, error) {
-	snapshot, err := s.loadSkillPackageSnapshot(userID, skillID)
+	snapshot, err := s.loadSkillPackageManifest(userID, skillID)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func (s *Service) SkillPackageFiles(userID string, skillID string) ([]SkillPacka
 }
 
 func (s *Service) SkillPackageFile(userID string, skillID string, filePath string) (*SkillPackageFileContent, error) {
-	snapshot, err := s.loadSkillPackageSnapshot(userID, skillID)
+	snapshot, err := s.loadSkillPackageManifest(userID, skillID)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (s *Service) skillPackageFileContent(snapshot *skillPackageSnapshot, filePa
 }
 
 func (s *Service) SkillPackageRawFile(userID string, skillID string, filePath string) ([]byte, string, string, error) {
-	snapshot, err := s.loadSkillPackageSnapshot(userID, skillID)
+	snapshot, err := s.loadSkillPackageManifest(userID, skillID)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -124,10 +124,27 @@ func (s *Service) readSkillPackageSnapshotFile(snapshot *skillPackageSnapshot, f
 		if snapshot.files[index].Path != filePath {
 			continue
 		}
+		file := &snapshot.files[index]
 		content, err := s.readSkillPackageSnapshotEntry(snapshot, filePath)
-		return &snapshot.files[index], content, err
+		if err != nil {
+			return nil, nil, err
+		}
+		if !snapshot.legacy && snapshot.contents == nil {
+			if err := verifySkillFileContents(snapshot.skill.ID, *file, content); err != nil {
+				return nil, nil, err
+			}
+		}
+		return file, content, nil
 	}
 	return nil, nil, kernel.BadAuthRequest("技能文件不存在")
+}
+
+func (s *Service) loadSkillPackageManifest(userID string, skillID string) (*skillPackageSnapshot, error) {
+	skill, err := s.visibleSkill(userID, skillID)
+	if err != nil {
+		return nil, err
+	}
+	return s.skillPackageManifest(skill, skill.CurrentVersionID)
 }
 
 func (s *Service) loadSkillPackageSnapshot(userID string, skillID string) (*skillPackageSnapshot, error) {

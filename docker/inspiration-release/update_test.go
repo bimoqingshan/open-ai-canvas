@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 )
 
@@ -71,5 +72,25 @@ func TestUpdateFromForkContentChannel(t *testing.T) {
 			}
 			checkActive(t, html, scenario.wantSHA)
 		})
+	}
+}
+
+func TestInspirationRedirectGuard(t *testing.T) {
+	client := inspirationHTTPClient()
+	check := func(rawURL string) error {
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.CheckRedirect(&http.Request{URL: parsed}, []*http.Request{{}})
+	}
+	if err := check("https://objects.githubusercontent.com/github-production-release-asset/1"); err != nil {
+		t.Fatalf("expected GitHub release asset redirect to be allowed, got %v", err)
+	}
+	if err := check("http://github.com/fork/repo"); err == nil {
+		t.Fatal("expected HTTP downgrade redirect to be rejected")
+	}
+	if err := check("https://evil.example.com/archive.zip"); err == nil {
+		t.Fatal("expected non-GitHub host redirect to be rejected")
 	}
 }

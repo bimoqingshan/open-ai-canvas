@@ -506,6 +506,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     const directionsInputSignatureRef = useRef("");
     const generationRef = useRef<((planned: EcommercePlan, source: EcommerceDraft) => Promise<void>) | null>(null);
     const materializing = useRef(new Set<string>());
+    const materializeFailures = useRef(new Map<string, { count: number; nextRetryAt: number }>());
     const submissionLock = useRef(false);
     const setProjectState = (value: EcommerceProject) => {
         sessionRef.current.adopt(value);
@@ -692,6 +693,9 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setRecommendationId("");
             setDirectionsStatus(nextDraft.directionsTaskId && !nextDraft.creativeDirectionId ? "loading" : "idle");
             activateSession(owner);
+            materializing.current.clear();
+            materializeFailures.current.clear();
+            inspectedAssets.current.clear();
             projectRef.current = saved;
             setProject(saved);
             setDraft(mergeCanvasModels(mergeReferences(nextDraft)));
@@ -787,24 +791,39 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     }, [plan]);
     useEffect(() => {
         if (!taskIds.length) return;
-        return subscribeGenerationTasks(taskIds, (task) => setTasks((current) => ({ ...current, [task.id]: mergeTaskAssets(task, current[task.id]) })));
-    }, [taskIds.join("|")]);
+        return subscribeGenerationTasks(taskIds, (task) => {
+            if (!isCurrent(session)) return;
+            setTasks((current) => ({ ...current, [task.id]: mergeTaskAssets(task, current[task.id]) }));
+        });
+    }, [taskIds.join("|"), isCurrent, session]);
     useEffect(() => {
+        const now = Date.now();
         for (const id of taskIds) {
             const task = tasks[id];
             if (task?.status !== "succeeded" || (task.outputs?.length && task.outputs.every((output) => output.materializedAssetId)) || materializing.current.has(id)) continue;
+            const failure = materializeFailures.current.get(id);
+            if (failure && (failure.count >= 3 || now < failure.nextRetryAt)) continue;
             materializing.current.add(id);
             void materializeGenerationTaskAssets(task)
                 .then((materialized) => {
                     if (!materialized.outputs?.some((output) => output.materializedAssetId)) throw new Error("生图已完成，但没有可保存的图片资产");
-                    if (isCurrent(session)) setTasks((current) => ({ ...current, [id]: materialized }));
+                    if (isCurrent(session)) {
+                        materializeFailures.current.delete(id);
+                        setTasks((current) => ({ ...current, [id]: materialized }));
+                    }
                 })
                 .catch((cause) => {
-                    if (isCurrent(session)) setStage(`第 ${taskIds.indexOf(id) + 1} 张图片保存至资产库失败：${errorText(cause)}`);
-                    materializing.current.delete(id);
+                    if (!isCurrent(session)) return;
+                    const prev = materializeFailures.current.get(id);
+                    const count = (prev?.count ?? 0) + 1;
+                    materializeFailures.current.set(id, { count, nextRetryAt: Date.now() + 5_000 * 3 ** (count - 1) });
+                    setStage(`第 ${taskIds.indexOf(id) + 1} 张图片保存至资产库失败：${errorText(cause)}`);
+                })
+                .finally(() => {
+                    if (isCurrent(session)) materializing.current.delete(id);
                 });
         }
-    }, [taskIds.join("|"), tasks]);
+    }, [taskIds.join("|"), tasks, isCurrent, session]);
 
     useEffect(() => {
         for (const image of plan?.images || []) {

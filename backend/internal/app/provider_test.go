@@ -539,8 +539,8 @@ func TestCanonicalAgentBodiesPreserveAssistantToolCalls(t *testing.T) {
 	claude := claudeAgentBody(canonicalAgentChatBody(&request, true))
 	claudeAssistant := claude["messages"].([]interface{})[1].(map[string]interface{})
 	blocks, ok := claudeAssistant["content"].([]interface{})
-	if !ok || len(blocks) != 1 || blocks[0].(map[string]interface{})["type"] != "tool_use" {
-		t.Fatalf("claude assistant lost tool use: %#v", claudeAssistant)
+	if !ok || len(blocks) != 2 || blocks[0].(map[string]interface{})["type"] != "text" || blocks[1].(map[string]interface{})["type"] != "tool_use" {
+		t.Fatalf("claude assistant lost text or tool use: %#v", claudeAssistant)
 	}
 
 	responses, err := canonicalAgentResponsesBody(&request)

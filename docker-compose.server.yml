@@ -56,11 +56,15 @@ services:
       - sh
       - -c
       - |
-        set -- redis-server --appendonly yes --appendfsync everysec --maxmemory "$${CANVAS_REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"
-        if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
-          set -- "$$@" --requirepass "$$CANVAS_REDIS_PASSWORD"
-        fi
-        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+        umask 077
+        conf=/tmp/redis.conf
+        {
+          printf 'appendonly yes\nappendfsync everysec\nmaxmemory %s\nmaxmemory-policy %s\n' "$${CANVAS_REDIS_MAXMEMORY:-512mb}" "$${CANVAS_REDIS_MAXMEMORY_POLICY:-noeviction}"
+          if [ -n "$${CANVAS_REDIS_PASSWORD:-}" ]; then
+            printf 'requirepass "%s"\n' "$$(printf '%s' "$$CANVAS_REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+          fi
+        } > "$$conf"
+        exec /usr/local/bin/docker-entrypoint.sh redis-server "$$conf"
     mem_limit: ${CANVAS_REDIS_MEMORY_LIMIT:-1536m}
     pids_limit: ${CANVAS_REDIS_PIDS_LIMIT:-128}
     logging:

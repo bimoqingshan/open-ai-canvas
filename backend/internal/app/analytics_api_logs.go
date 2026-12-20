@@ -351,16 +351,11 @@ func (s *Service) AdminAnalyticsCSVContext(ctx context.Context, actor *model.Use
 		return nil, err
 	}
 	filter := normalizeAnalyticsFilter(query)
-	type financeLogKey struct {
-		orderID   string
-		userID    string
-		channelID string
-	}
 	type firstLog struct {
 		id        string
 		createdAt time.Time
 	}
-	billableByOrder := map[financeLogKey]firstLog{}
+	billableByOrder := map[analyticsFinanceLogKey]firstLog{}
 	orderIDSet := map[string]struct{}{}
 	exportedLogs := make([]model.ApiCallLog, 0, analyticsScanBatchSize)
 	if err := s.repo.WithContext(ctx).ScanAnalyticsAPICallLogs(filter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
@@ -375,7 +370,7 @@ func (s *Service) AdminAnalyticsCSVContext(ctx context.Context, actor *model.Use
 			if !entry.Billable || entry.BillingOrderID == "" || !isAnalyticsBillableKind(entry.RequestKind) {
 				continue
 			}
-			key := financeLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
+			key := analyticsFinanceLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
 			prev, exists := billableByOrder[key]
 			if !exists || entry.CreatedAt.Before(prev.createdAt) || (entry.CreatedAt.Equal(prev.createdAt) && entry.ID < prev.id) {
 				billableByOrder[key] = firstLog{id: entry.ID, createdAt: entry.CreatedAt}
@@ -405,7 +400,7 @@ func (s *Service) AdminAnalyticsCSVContext(ctx context.Context, actor *model.Use
 				if order.Status != model.BillingStatusSettled {
 					continue
 				}
-				entry, exists := billableByOrder[financeLogKey{orderID: order.ID, userID: order.UserID, channelID: order.ChannelID}]
+				entry, exists := lookupAnalyticsFinanceLog(billableByOrder, order)
 				if !exists {
 					continue
 				}

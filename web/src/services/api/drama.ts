@@ -433,6 +433,9 @@ export type DramaSegment = {
     tailFrameResourceId?: string;
     /** 当前视频进入成片的秒数，与成片时间线一致。 */
     videoSeconds?: number;
+    /** 该段已有的视频版本总数与当前生效版本号，避免列表页逐行请求版本历史。 */
+    videoTakeCount?: number;
+    videoTakeVersion?: number;
     videoError?: string;
     /** 视频已生成，只是后处理（如抽尾帧）失败；可重新处理已有视频，不重新生成。 */
     videoReprocessable?: boolean;

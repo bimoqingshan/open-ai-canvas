@@ -393,15 +393,20 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
 
     const handleProjectChapterInsert = useCallback(
         async (chapter: CanvasProjectChapterPayload, position?: Position) => {
+            const session = uploadSessionRef.current;
+            const scope = getActiveUserScope();
+            const isCurrent = () => session.active && scope === getActiveUserScope();
             let sourceText = chapter.sourceText;
             if (sourceText === undefined) {
                 try {
                     sourceText = (await getProjectUnit(chapter.projectId, chapter.id)).unit.sourceText;
                 } catch (error) {
+                    if (!isCurrent()) return;
                     message.error(error instanceof Error ? translate("canvasPage.upload.chapterReadFailedWithReason", { error: error.message }) : translate("canvasPage.upload.chapterReadFailed"));
                     return;
                 }
             }
+            if (!isCurrent()) return;
             const content = htmlToPlainText(sourceText);
             const node = createCanvasNode(CanvasNodeType.Text, position || getCanvasCenter(), {
                 content,

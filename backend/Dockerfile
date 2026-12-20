@@ -11,6 +11,7 @@ WORKDIR /src
 # 仅复制支付插件实际依赖的 Go 模块元数据与子包，避免无关业务后端改动反复失效插件构建缓存。
 COPY backend/go.mod backend/go.sum ./backend/
 COPY backend/third_party ./backend/third_party
+RUN --mount=type=cache,target=/go/pkg/mod cd backend && go mod download
 COPY backend/internal/kernel ./backend/internal/kernel
 COPY backend/internal/outbound ./backend/internal/outbound
 COPY backend/payment-sdk ./backend/payment-sdk
@@ -28,7 +29,7 @@ COPY plugin-packages/official-payment-zhifufm ./plugin-packages/official-payment
 COPY plugin-packages/official-payment-epay ./plugin-packages/official-payment-epay
 ARG TARGETOS
 ARG TARGETARCH
-RUN --mount=type=cache,target=/root/.cache/go-build set -eu; \
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build set -eu; \
     test -n "$TARGETOS"; \
     test -n "$TARGETARCH"; \
     PAYMENT_PLUGIN_GOOS="$TARGETOS" \

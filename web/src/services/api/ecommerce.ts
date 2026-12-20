@@ -242,8 +242,8 @@ export function projectPlan(project: EcommerceProject): EcommercePlan | null {
 export function listEcommerceProjects() {
     return http.get<{ projects: EcommerceProject[] }>("/ecommerce/projects").then(({ projects }) => projects || []);
 }
-export function listEcommerceProjectPage(page: number, pageSize: 20 | 50 | 100) {
-    return http.get<{ projects: EcommerceProject[]; total: number; page: number; pageSize: number }>(`/ecommerce/projects?page=${page}&pageSize=${pageSize}`);
+export function listEcommerceProjectPage(page: number, pageSize: 20 | 50 | 100, signal?: AbortSignal) {
+    return http.get<{ projects: EcommerceProject[]; total: number; page: number; pageSize: number }>(`/ecommerce/projects?page=${page}&pageSize=${pageSize}`, { signal });
 }
 export function deleteEcommerceProjects(request: { ids?: string[]; all?: boolean; expectedTotal: number }) {
     return http.deleteWithBody<{ deleted: number }>("/ecommerce/projects", request);

@@ -187,6 +187,10 @@ func loadRuntimePolicy(c *gin.Context, svc *service.Service) (service.RuntimePol
 // authorizeSystemProxy 校验系统代理请求。declaredPaths 是已安装插件声明的 POST 路径
 // （见 SystemProxyDeclaredPostPaths），只用于内置合同之外的协议。
 func authorizeSystemProxy(channel *model.ModelChannel, protocol model.ChannelInterfaceType, declaredPaths []string, method string, requestPath string, contentType string, body []byte) error {
+	return authorizeSystemProxyWithModel(channel, protocol, declaredPaths, method, requestPath, contentType, proxyRequestModel(contentType, body))
+}
+
+func authorizeSystemProxyWithModel(channel *model.ModelChannel, protocol model.ChannelInterfaceType, declaredPaths []string, method string, requestPath string, contentType string, bodyModel string) error {
 	requestPath, err := normalizedProxyPath(requestPath)
 	if err != nil {
 		return err
@@ -205,8 +209,7 @@ func authorizeSystemProxy(channel *model.ModelChannel, protocol model.ChannelInt
 		if err != nil || mediaType != "application/json" {
 			return errors.New("Agnes 视频生成请求必须使用 application/json")
 		}
-		modelName := proxyRequestModel(contentType, body)
-		if modelName == "" || !channelAllowsModel(channel, modelName) {
+		if modelName := bodyModel; modelName == "" || !channelAllowsModel(channel, modelName) {
 			return errors.New("当前系统渠道未授权该模型")
 		}
 		return nil
@@ -222,8 +225,7 @@ func authorizeSystemProxy(channel *model.ModelChannel, protocol model.ChannelInt
 		if err != nil || mediaType != "application/json" {
 			return errors.New("MiniMax 视频生成请求必须使用 application/json")
 		}
-		modelName := proxyRequestModel(contentType, body)
-		if modelName == "" || !channelAllowsModel(channel, modelName) {
+		if modelName := bodyModel; modelName == "" || !channelAllowsModel(channel, modelName) {
 			return errors.New("当前系统渠道未授权该模型")
 		}
 		return nil
@@ -261,7 +263,7 @@ func authorizeSystemProxy(channel *model.ModelChannel, protocol model.ChannelInt
 			return errors.New("系统渠道请求必须使用受支持的 Content-Type")
 		}
 	}
-	modelName := proxyRequestModel(contentType, body)
+	modelName := bodyModel
 	if modelName == "" || !channelAllowsModel(channel, modelName) {
 		return errors.New("当前系统渠道未授权该模型")
 	}
@@ -399,56 +401,81 @@ func validateProxyMultipartParams(contentType string, body []byte) error {
 	}
 }
 
-// validateProxyJSONParams 拒绝包含重复字段或相互冲突计费别名（如 seconds 与 duration、顶层 n 与 generationConfig.candidateCount）
-// 的 JSON 代理请求，避免网关与上游按不同键计费导致的参数混淆绕过。
+type proxyJSONMetadata struct {
+	parsed       bool
+	model        string
+	videoSeconds int64
+}
+
 func validateProxyJSONParams(contentType string, body []byte) error {
+	_, err := inspectProxyJSONParams(contentType, body)
+	return err
+}
+
+// inspectProxyJSONParams 拒绝包含重复字段或相互冲突计费别名（如 seconds 与 duration、顶层 n 与 generationConfig.candidateCount）
+// 的 JSON 代理请求，并在同一次流式扫描中提取顶层 model 与 videoSeconds，避免后续重复 json.Unmarshal 大体积多模态请求体。
+func inspectProxyJSONParams(contentType string, body []byte) (proxyJSONMetadata, error) {
+	var meta proxyJSONMetadata
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil
+		return meta, nil
 	}
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 	// 仅 multipart 表单允许跳过 JSON 对象校验；其他任意 Content-Type（如 text/plain）携带 JSON 体
 	// 均必须经过重复键与别名冲突检查，防止绕过计费参数校验。
 	if mediaType == "multipart/form-data" {
-		return nil
+		return meta, nil
 	}
 	root, err := parseStrictJSONObject(trimmed)
 	if err != nil {
-		return err
+		return meta, err
+	}
+	meta.parsed = true
+	if modelVal, ok := root["model"].(string); ok {
+		meta.model = strings.TrimSpace(modelVal)
+	}
+	for _, key := range []string{"seconds", "duration"} {
+		value, exists := root[key]
+		if !exists || value == nil {
+			continue
+		}
+		if seconds := parsePositiveVideoSeconds(fmt.Sprint(value)); seconds > meta.videoSeconds {
+			meta.videoSeconds = seconds
+		}
 	}
 	if err := checkConflictingScalarAliases(root, []string{"seconds", "duration"}, "视频时长"); err != nil {
-		return err
+		return meta, err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"n", "count", "candidateCount", "candidate_count"}, "生成数量"); err != nil {
-		return err
+		return meta, err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"resolution", "imageResolution", "image_resolution"}, "分辨率"); err != nil {
-		return err
+		return meta, err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"aspect_ratio", "aspectRatio"}, "画幅比例"); err != nil {
-		return err
+		return meta, err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"}, "最大输出 Token"); err != nil {
-		return err
+		return meta, err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"sequential_image_generation", "sequentialImageGeneration"}, "组图生成"); err != nil {
-		return err
+		return meta, err
 	}
 	if err := checkConflictingScalarAliases(root, []string{"layer_decomposition", "layerDecomposition"}, "图层拆分"); err != nil {
-		return err
+		return meta, err
 	}
 	if raw, exists := root["sequential_image_generation_options"]; exists && raw != nil {
 		if _, ok := raw.(map[string]any); !ok {
-			return errors.New("组图选项 sequential_image_generation_options 必须是对象")
+			return meta, errors.New("组图选项 sequential_image_generation_options 必须是对象")
 		}
 	}
 	if raw, exists := root["layer_decomposition_options"]; exists && raw != nil {
 		if _, ok := raw.(map[string]any); !ok {
-			return errors.New("图层拆分选项 layer_decomposition_options 必须是对象")
+			return meta, errors.New("图层拆分选项 layer_decomposition_options 必须是对象")
 		}
 	}
 	if root["generationConfig"] != nil && root["generation_config"] != nil {
-		return errors.New("请求包含相互冲突的生成配置参数")
+		return meta, errors.New("请求包含相互冲突的生成配置参数")
 	}
 	var genCfg map[string]any
 	if cfg, ok := root["generationConfig"].(map[string]any); ok {
@@ -458,23 +485,23 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 	}
 	if genCfg != nil {
 		if err := checkConflictingScalarAliases(genCfg, []string{"candidateCount", "candidate_count"}, "生成数量"); err != nil {
-			return err
+			return meta, err
 		}
 		if topCount, ok := firstNonNilAlias(root, "n", "count", "candidateCount", "candidate_count"); ok {
 			if nestedCount, ok := firstNonNilAlias(genCfg, "candidateCount", "candidate_count"); ok && normalizedScalar(topCount) != normalizedScalar(nestedCount) {
-				return errors.New("请求包含相互冲突的生成数量参数")
+				return meta, errors.New("请求包含相互冲突的生成数量参数")
 			}
 		}
 		if err := checkConflictingScalarAliases(genCfg, []string{"maxOutputTokens", "max_output_tokens"}, "最大输出 Token"); err != nil {
-			return err
+			return meta, err
 		}
 		if topTokens, ok := firstNonNilAlias(root, "max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens"); ok {
 			if nestedTokens, ok := firstNonNilAlias(genCfg, "maxOutputTokens", "max_output_tokens"); ok && normalizedScalar(topTokens) != normalizedScalar(nestedTokens) {
-				return errors.New("请求包含相互冲突的最大输出 Token 参数")
+				return meta, errors.New("请求包含相互冲突的最大输出 Token 参数")
 			}
 		}
 		if genCfg["imageConfig"] != nil && genCfg["image_config"] != nil {
-			return errors.New("请求包含相互冲突的图片配置参数")
+			return meta, errors.New("请求包含相互冲突的图片配置参数")
 		}
 		var imgCfg map[string]any
 		if cfg, ok := genCfg["imageConfig"].(map[string]any); ok {
@@ -484,24 +511,24 @@ func validateProxyJSONParams(contentType string, body []byte) error {
 		}
 		if imgCfg != nil {
 			if err := checkConflictingScalarAliases(imgCfg, []string{"imageSize", "image_size"}, "分辨率"); err != nil {
-				return err
+				return meta, err
 			}
 			if err := checkConflictingScalarAliases(imgCfg, []string{"aspectRatio", "aspect_ratio"}, "画幅比例"); err != nil {
-				return err
+				return meta, err
 			}
 			if topRes, ok := firstNonNilAlias(root, "resolution", "imageResolution", "image_resolution"); ok {
 				if nestedRes, ok := firstNonNilAlias(imgCfg, "imageSize", "image_size"); ok && normalizedScalar(topRes) != normalizedScalar(nestedRes) {
-					return errors.New("请求包含相互冲突的分辨率参数")
+					return meta, errors.New("请求包含相互冲突的分辨率参数")
 				}
 			}
 			if topRatio, ok := firstNonNilAlias(root, "aspect_ratio", "aspectRatio"); ok {
 				if nestedRatio, ok := firstNonNilAlias(imgCfg, "aspectRatio", "aspect_ratio"); ok && normalizedScalar(topRatio) != normalizedScalar(nestedRatio) {
-					return errors.New("请求包含相互冲突的画幅比例参数")
+					return meta, errors.New("请求包含相互冲突的画幅比例参数")
 				}
 			}
 		}
 	}
-	return nil
+	return meta, nil
 }
 
 func parseStrictJSONObject(raw []byte) (map[string]any, error) {
@@ -524,7 +551,7 @@ func parseStrictJSONObject(raw []byte) (map[string]any, error) {
 func shouldRetainProxyJSONKey(depth int, parentKey string, key string) bool {
 	if depth == 0 {
 		switch key {
-		case "seconds", "duration", "n", "count", "candidateCount", "candidate_count",
+		case "model", "seconds", "duration", "n", "count", "candidateCount", "candidate_count",
 			"resolution", "imageResolution", "image_resolution",
 			"aspect_ratio", "aspectRatio",
 			"max_output_tokens", "max_tokens", "maxOutputTokens", "max_completion_tokens",

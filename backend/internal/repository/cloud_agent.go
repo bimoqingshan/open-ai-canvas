@@ -79,6 +79,41 @@ func (r *Repository) SaveCloudAgentPiSession(session *model.CloudAgentPiSession,
 	return err
 }
 
+// AppendCloudAgentPiSessionDelta atomically appends a UTF-8 delta on the DB side
+// when the stored byte length matches baseOffset, avoiding multi-MB read/write roundtrips.
+func (r *Repository) AppendCloudAgentPiSessionDelta(userID, runID string, baseOffset int, delta string) (bool, error) {
+	if runID == "" || userID == "" || baseOffset < 0 || delta == "" {
+		return false, nil
+	}
+	applied := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		repo := New(tx)
+		if err := repo.beginAgentStorageWrite(userID); err != nil {
+			return err
+		}
+		lenExpr := "LENGTH(CAST(session_jsonl AS BLOB))"
+		if tx.Dialector.Name() == "postgres" {
+			lenExpr = "OCTET_LENGTH(session_jsonl)"
+		}
+		result := tx.Model(&model.CloudAgentPiSession{}).
+			Where("run_id = ? AND user_id = ? AND "+lenExpr+" = ?", runID, userID, baseOffset).
+			Updates(map[string]any{
+				"session_jsonl": gorm.Expr("session_jsonl || ?", delta),
+				"revision":      gorm.Expr("revision + 1"),
+				"updated_at":    time.Now(),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return nil
+		}
+		applied = true
+		return repo.changeAgentStoredBytes(userID, int64(len(delta)))
+	})
+	return applied, err
+}
+
 func (r *Repository) EnsureCloudAgent(run *model.CloudAgentExecution) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		repo := New(tx)
@@ -735,7 +770,7 @@ func (r *Repository) MutateCloudAgent(userID, id string, revision int64, fn func
 				}
 				continue
 			}
-			if !sameJSONDocument(updated, body) {
+			if updated != body && !sameJSONDocument(updated, body) {
 				return fmt.Errorf("cloud Agent journal is append-only")
 			}
 		}

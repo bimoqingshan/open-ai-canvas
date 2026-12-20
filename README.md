@@ -203,6 +203,7 @@ Windows PowerShell 用户可在仓库根目录执行：
 源码热更新：
 
 ```bash
+mkdir -p .local/project-workbench-debug .local/cache/go-build .local/cache/go-mod
 LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) \
   docker compose -f docker-compose.dev.yml up --build
 ```

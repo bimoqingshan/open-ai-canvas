@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ACESFilmicToneMapping, Color, DirectionalLight, HemisphereLight, Mesh, PerspectiveCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from "three";
 
 import { PREVIS_PROP_CATALOG } from "@/lib/canvas/previs/previs-prop-catalog";
-import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial, previsPropPartsBounds } from "@/lib/canvas/previs/previs-prop-geometry";
+import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial, previsPropPartsBounds, releasePrevisPropMaterial, releasePrevisPropParts, retainPrevisPropMaterial, retainPrevisPropParts } from "@/lib/canvas/previs/previs-prop-geometry";
 import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 
 /**
@@ -44,18 +44,26 @@ async function renderThumbnails(): Promise<Map<string, string>> {
         for (let index = 0; index < PREVIS_PROP_CATALOG.length; index += 1) {
             const prop = PREVIS_PROP_CATALOG[index];
             const parts = buildPrevisPropParts(prop.id, 0);
-            const meshes = parts.map((part) => new Mesh(part.geometry, previsPropMaterial(part.key, defaultPrevisPropColor(prop.id))));
-            meshes.forEach((mesh) => scene.add(mesh));
-            const bounds = previsPropPartsBounds(parts);
-            bounds.min.y = Math.max(bounds.min.y, 0);
-            const center = bounds.getCenter(centerVec);
-            const radius = Math.max(0.3, bounds.getSize(sizeVec).length() / 2);
-            offsetVec.copy(direction).multiplyScalar((radius / Math.sin((camera.fov * Math.PI) / 360)) * 0.92);
-            camera.position.copy(center).add(offsetVec);
-            camera.lookAt(center);
-            renderer.render(scene, camera);
-            result.set(prop.id, canvas.toDataURL("image/png"));
-            meshes.forEach((mesh) => scene.remove(mesh));
+            const materials = parts.map((part) => previsPropMaterial(part.key, defaultPrevisPropColor(prop.id)));
+            retainPrevisPropParts(parts);
+            materials.forEach(retainPrevisPropMaterial);
+            const meshes = parts.map((part, partIndex) => new Mesh(part.geometry, materials[partIndex]));
+            try {
+                meshes.forEach((mesh) => scene.add(mesh));
+                const bounds = previsPropPartsBounds(parts);
+                bounds.min.y = Math.max(bounds.min.y, 0);
+                const center = bounds.getCenter(centerVec);
+                const radius = Math.max(0.3, bounds.getSize(sizeVec).length() / 2);
+                offsetVec.copy(direction).multiplyScalar((radius / Math.sin((camera.fov * Math.PI) / 360)) * 0.92);
+                camera.position.copy(center).add(offsetVec);
+                camera.lookAt(center);
+                renderer.render(scene, camera);
+                result.set(prop.id, canvas.toDataURL("image/png"));
+            } finally {
+                meshes.forEach((mesh) => scene.remove(mesh));
+                materials.forEach(releasePrevisPropMaterial);
+                releasePrevisPropParts(parts);
+            }
             // 分片让出主线程，避免 20 个道具一次性同步渲染卡住弹窗首帧交互。
             if ((index + 1) % THUMBNAIL_BATCH_SIZE === 0 && index + 1 < PREVIS_PROP_CATALOG.length) {
                 await new Promise<void>((resolve) => {

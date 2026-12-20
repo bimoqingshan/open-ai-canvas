@@ -317,6 +317,55 @@ func (r *Repository) isRetainedUnpublishedOfficialResource(resourceID string) (b
 	return false, nil
 }
 
+// CanvasReferencedResourcesForUser scans userID's canvases once and returns the subset
+// of resourceIDs referenced in any canvas payload, stopping early once all IDs are found.
+func (r *Repository) CanvasReferencedResourcesForUser(userID string, resourceIDs []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(resourceIDs))
+	userID = strings.TrimSpace(userID)
+	if userID == "" || len(resourceIDs) == 0 {
+		return result, nil
+	}
+	remaining := make(map[string]struct{}, len(resourceIDs))
+	for _, id := range resourceIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			remaining[trimmed] = struct{}{}
+		}
+	}
+	if len(remaining) == 0 {
+		return result, nil
+	}
+	const batchSize = 10
+	for offset := 0; len(remaining) > 0; offset += batchSize {
+		var canvases []model.CanvasProject
+		if err := r.db.Select("id", "payload_json").
+			Where("user_id = ?", userID).
+			Order("updated_at desc").
+			Limit(batchSize).
+			Offset(offset).
+			Find(&canvases).Error; err != nil {
+			return nil, err
+		}
+		for _, canvas := range canvases {
+			for id := range remaining {
+				if !strings.Contains(canvas.PayloadJSON, id) {
+					continue
+				}
+				if assets.DocumentReferences(canvas.PayloadJSON, map[string]struct{}{id: {}}) {
+					result[id] = true
+					delete(remaining, id)
+				}
+			}
+			if len(remaining) == 0 {
+				return result, nil
+			}
+		}
+		if len(canvases) < batchSize {
+			break
+		}
+	}
+	return result, nil
+}
+
 // CanvasReferencesResourceForUser checks whether any canvas owned by userID references
 // resourceID without loading all matching multi-MB payload_json blobs into memory at once.
 func (r *Repository) CanvasReferencesResourceForUser(userID, resourceID string) (bool, error) {

@@ -233,7 +233,7 @@ func (s *Service) AdminSkillPackageFiles(actor *model.User, id string) ([]SkillP
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := s.skillPackageSnapshot(skill)
+	snapshot, err := s.skillPackageManifest(skill, skill.CurrentVersionID)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ func (s *Service) AdminSkillPackageFile(actor *model.User, id string, filePath s
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := s.skillPackageSnapshot(skill)
+	snapshot, err := s.skillPackageManifest(skill, skill.CurrentVersionID)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +257,7 @@ func (s *Service) AdminSkillPackageRawFile(actor *model.User, id string, filePat
 	if err != nil {
 		return nil, "", "", err
 	}
-	snapshot, err := s.skillPackageSnapshot(skill)
+	snapshot, err := s.skillPackageManifest(skill, skill.CurrentVersionID)
 	if err != nil {
 		return nil, "", "", err
 	}

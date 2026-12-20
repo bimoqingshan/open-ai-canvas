@@ -45,12 +45,12 @@ services:
         source: ./.local/cache/go-build
         target: /tmp/go-build
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ./.local/cache/go-mod
         target: /tmp/go-mod
         bind:
-          create_host_path: false
+          create_host_path: true
     ports:
       - "127.0.0.1:${CANVAS_BACKEND_HOST_PORT:-8080}:8080"
     healthcheck:

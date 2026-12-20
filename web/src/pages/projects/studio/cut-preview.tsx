@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Film } from "lucide-react";
+import type { StoreApi } from "zustand/vanilla";
 import {
     clipDuration,
     clipOffsetAt,
@@ -59,6 +60,7 @@ export function CutPreview({
     storageKey,
     ratio,
     position,
+    headStore,
     seekSerial,
     playing,
     music,
@@ -79,6 +81,7 @@ export function CutPreview({
     storageKey: string;
     ratio: string;
     position: number;
+    headStore?: StoreApi<number>;
     seekSerial: number;
     playing: boolean;
     music: CutMusic | null;
@@ -97,7 +100,8 @@ export function CutPreview({
     const canvas = useRef<HTMLCanvasElement>(null);
     const clock = useRef(position);
     const handoff = useRef<{ clipId: string; seekSerial: number; url: string } | null>(null);
-    clock.current = position;
+    const livePosition = headStore ? headStore.getState() : position;
+    clock.current = livePosition;
     const videoSrc = useCutUrl(active?.clip.asset, storageKey);
     const insetSrc = useCutUrl(overlay?.asset, storageKey);
     const callbacks = useRef({ onTime, onEnd, onError });
@@ -106,13 +110,13 @@ export function CutPreview({
     const clip = active?.clip;
     const contiguousNextId = clip && nextClip && nextClip.asset.origin === clip.asset.origin && nextClip.asset.id === clip.asset.id && nextClip.inMs === clip.outMs ? nextClip.id : undefined;
     const start = active?.start ?? 0;
-    const offset = Math.max(0, position - start);
+    const offset = Math.max(0, livePosition - start);
     const duration = clip ? clipDuration(clip) : 0;
     const gain = clip ? cutFadeGain(cutFadeWindow(clip), offset) : 1;
     const seam = clip ? cutAudioSeam(clips, index) : { fadeIn: 0, fadeOut: 0 };
     const sourceGain = gain * Math.max(0, Math.min(1, seam.fadeIn ? offset / seam.fadeIn : 1, seam.fadeOut ? (duration - offset) / seam.fadeOut : 1));
     const transform = cutTransform(framing);
-    const insetOffset = overlay ? position - overlay.startMs : 0;
+    const insetOffset = overlay ? livePosition - overlay.startMs : 0;
     const insetVisible = !!overlay && insetOffset >= 0 && insetOffset < overlay.durationMs;
     const insetPosition = overlay && overlayPosition(overlay);
     useEffect(() => {
@@ -154,8 +158,20 @@ export function CutPreview({
         };
     }, [videoSrc.url, clip?.id, clip?.inMs, clip?.outMs, clip?.speed, start, seekSerial, playing]);
     useEffect(() => {
-        if (video.current && clip) video.current.volume = mixUrl ? 0 : clip.volume * sourceGain;
-    }, [clip?.volume, clip?.id, videoSrc.url, sourceGain, mixUrl]);
+        const applyClipGain = (ms: number) => {
+            const element = video.current;
+            if (!element || !clip) return;
+            clock.current = ms;
+            const liveOffset = Math.max(0, ms - start);
+            const liveGain = cutFadeGain(cutFadeWindow(clip), liveOffset);
+            const liveSourceGain = liveGain * Math.max(0, Math.min(1, seam.fadeIn ? liveOffset / seam.fadeIn : 1, seam.fadeOut ? (duration - liveOffset) / seam.fadeOut : 1));
+            element.style.opacity = String(liveGain);
+            element.volume = mixUrl ? 0 : clip.volume * liveSourceGain;
+        };
+        applyClipGain(headStore ? headStore.getState() : position);
+        if (!headStore) return;
+        return headStore.subscribe(applyClipGain);
+    }, [clip, start, duration, seam.fadeIn, seam.fadeOut, mixUrl, videoSrc.url, headStore, position]);
     useEffect(() => {
         const element = video.current;
         if (!element || !clip || !playing || !videoSrc.url) return;
@@ -185,26 +201,44 @@ export function CutPreview({
     }, [videoSrc.url, clip?.id, clip?.inMs, clip?.outMs, clip?.speed, start, duration, contiguousNextId, playing, seekSerial]);
     useEffect(() => {
         const element = insetVideo.current;
-        if (!element || !insetSrc.url) return;
-        const time = Math.max(0, insetOffset / 1000);
-        function sync() {
-            if (!element) return;
-            if (!insetVisible) {
-                element.pause();
+        if (!element || !insetSrc.url || !overlay) return;
+        const sync = (ms: number) => {
+            const liveOffset = ms - overlay.startMs;
+            const visible = liveOffset >= 0 && liveOffset < overlay.durationMs;
+            element.style.visibility = visible ? "visible" : "hidden";
+            if (!visible) {
+                if (!element.paused) element.pause();
                 return;
             }
+            const time = Math.max(0, liveOffset / 1000);
             if (!playing || element.paused || Math.abs(element.currentTime - time) > 0.16) element.currentTime = time;
             if (playing && video.current && !video.current.paused && !video.current.seeking) {
                 if (element.paused)
                     void element.play().catch((reason) => {
                         if (reason?.name !== "AbortError") callbacks.current.onError("画中画播放失败");
                     });
-            } else element.pause();
-        }
-        if (element.readyState >= 1) sync();
-        else element.addEventListener("loadedmetadata", sync, { once: true });
-        return () => element.removeEventListener("loadedmetadata", sync);
-    }, [insetSrc.url, insetVisible, playing, insetOffset]);
+            } else if (!element.paused) {
+                element.pause();
+            }
+        };
+        const syncNow = () => sync(headStore ? headStore.getState() : position);
+        if (element.readyState >= 1) syncNow();
+        else element.addEventListener("loadedmetadata", syncNow, { once: true });
+        const mainVideo = video.current;
+        mainVideo?.addEventListener("play", syncNow);
+        mainVideo?.addEventListener("pause", syncNow);
+        mainVideo?.addEventListener("seeking", syncNow);
+        mainVideo?.addEventListener("seeked", syncNow);
+        const unsubscribe = headStore ? headStore.subscribe(sync) : undefined;
+        return () => {
+            element.removeEventListener("loadedmetadata", syncNow);
+            mainVideo?.removeEventListener("play", syncNow);
+            mainVideo?.removeEventListener("pause", syncNow);
+            mainVideo?.removeEventListener("seeking", syncNow);
+            mainVideo?.removeEventListener("seeked", syncNow);
+            unsubscribe?.();
+        };
+    }, [insetSrc.url, overlay, playing, position, headStore, videoSrc.url]);
     return (
         <div className="cut-monitor">
             <div className="cut-frame" style={{ aspectRatio: `${width}/${height}`, width: `min(100cqw, ${(width / height) * 100}cqh)` }}>
@@ -244,7 +278,7 @@ export function CutPreview({
                 {caption && <canvas ref={canvas} width={width} height={height} aria-label={caption} />}
             </div>
             {mixUrl ? (
-                <CutAudioMonitor url={mixUrl} duration={timelineDuration} offset={position} volume={1} playing={playing} video={video} onError={onError} />
+                <CutAudioMonitor url={mixUrl} duration={timelineDuration} startMs={0} offset={livePosition} headStore={headStore} volume={1} playing={playing} video={video} videoKey={videoSrc.url} onError={onError} />
             ) : (
                 <>
                     {music && (
@@ -252,15 +286,31 @@ export function CutPreview({
                             track={music}
                             storageKey={storageKey}
                             duration={Math.min(music.asset.durationMs, timelineDuration - music.startMs)}
-                            offset={position - music.startMs}
+                            startMs={music.startMs}
+                            offset={livePosition - music.startMs}
+                            headStore={headStore}
                             volume={music.volume}
                             playing={playing}
                             video={video}
+                            videoKey={videoSrc.url}
                             onError={onError}
                         />
                     )}
                     {layers?.map((layer) => (
-                        <CutAudioMonitor key={layer.id} track={layer} storageKey={storageKey} duration={layer.asset.durationMs} offset={position - layer.startMs} volume={layer.volume} playing={playing} video={video} onError={onError} />
+                        <CutAudioMonitor
+                            key={layer.id}
+                            track={layer}
+                            storageKey={storageKey}
+                            duration={layer.asset.durationMs}
+                            startMs={layer.startMs}
+                            offset={livePosition - layer.startMs}
+                            headStore={headStore}
+                            volume={layer.volume}
+                            playing={playing}
+                            video={video}
+                            videoKey={videoSrc.url}
+                            onError={onError}
+                        />
                     ))}
                 </>
             )}
@@ -274,41 +324,64 @@ function CutAudioMonitor({
     url,
     storageKey,
     duration,
+    startMs,
     offset,
+    headStore,
     volume,
     playing,
     video,
+    videoKey,
     onError,
 }: {
     track?: CutMusic;
     url?: string;
     storageKey?: string;
     duration: number;
+    startMs: number;
     offset: number;
+    headStore?: StoreApi<number>;
     volume: number;
     playing: boolean;
     video: React.RefObject<HTMLVideoElement | null>;
+    videoKey: string;
     onError: (text: string) => void;
 }) {
     const source = useCutUrl(track?.asset, storageKey ?? "");
     const src = url ?? source.url;
     const audio = useRef<HTMLAudioElement>(null);
     const fade = musicFadeLength(track?.fadeMs, duration);
-    const gain = fade ? Math.max(0, Math.min(1, offset / fade, (duration - offset) / fade)) : 1;
     useEffect(() => {
         const element = audio.current;
         if (!element || !src) return;
-        element.volume = volume * gain;
-        if (!playing || offset < 0 || offset >= duration || !video.current || video.current.paused || video.current.seeking) {
-            if (!element.paused) element.pause();
-            return;
-        }
-        if (Math.abs(element.currentTime - offset / 1000) > 0.16 || element.paused) element.currentTime = offset / 1000;
-        if (element.paused)
-            void element.play().catch((error) => {
-                if (error?.name !== "AbortError") onError("音轨播放失败");
-            });
-    }, [src, offset, duration, volume, gain, playing, video, onError]);
+        const syncAt = (liveOffset: number) => {
+            const gain = fade ? Math.max(0, Math.min(1, liveOffset / fade, (duration - liveOffset) / fade)) : 1;
+            element.volume = volume * gain;
+            if (!playing || liveOffset < 0 || liveOffset >= duration || !video.current || video.current.paused || video.current.seeking) {
+                if (!element.paused) element.pause();
+                return;
+            }
+            if (Math.abs(element.currentTime - liveOffset / 1000) > 0.16 || element.paused) element.currentTime = liveOffset / 1000;
+            if (element.paused)
+                void element.play().catch((error) => {
+                    if (error?.name !== "AbortError") onError("音轨播放失败");
+                });
+        };
+        const syncNow = () => syncAt(headStore ? headStore.getState() - startMs : offset);
+        syncNow();
+        const mainVideo = video.current;
+        mainVideo?.addEventListener("play", syncNow);
+        mainVideo?.addEventListener("pause", syncNow);
+        mainVideo?.addEventListener("seeking", syncNow);
+        mainVideo?.addEventListener("seeked", syncNow);
+        const unsubscribe = headStore ? headStore.subscribe((ms) => syncAt(ms - startMs)) : undefined;
+        return () => {
+            mainVideo?.removeEventListener("play", syncNow);
+            mainVideo?.removeEventListener("pause", syncNow);
+            mainVideo?.removeEventListener("seeking", syncNow);
+            mainVideo?.removeEventListener("seeked", syncNow);
+            unsubscribe?.();
+        };
+    }, [src, startMs, offset, duration, volume, fade, playing, video, videoKey, headStore, onError]);
     if (source.error) return <span role="alert">{source.error}</span>;
     return src ? <audio ref={audio} src={src} preload="auto" onError={() => onError(`无法解码${track?.asset.name || "混音试听"}`)} /> : null;
 }

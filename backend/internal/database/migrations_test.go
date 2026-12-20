@@ -1270,3 +1270,18 @@ func TestOptimizeStorageUsageTriggersV150(t *testing.T) {
 		t.Fatalf("after delete got rows=%d bytes=%d, want 0, 0", r2, b2)
 	}
 }
+
+func TestMigrationV153PaymentOrdersCompositeIndexes(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-v153-payment-indexes?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, indexName := range []string{"idx_payment_orders_user_kind_status_ends", "idx_payment_orders_status_queried"} {
+		if !db.Migrator().HasIndex(&model.PaymentOrder{}, indexName) {
+			t.Fatalf("expected payment_orders index %s after MigrateSchema", indexName)
+		}
+	}
+}

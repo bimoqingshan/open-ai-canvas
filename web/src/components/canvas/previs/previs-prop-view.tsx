@@ -4,18 +4,27 @@ import { BoxGeometry, Color, EdgesGeometry, Euler, Group, InstancedMesh, LineBas
 
 import { generatePrevisLayout } from "@/lib/canvas/previs/previs-layout";
 import type { PrevisLayoutPerson, PrevisLayoutResult, PrevisLayoutSurfaceKind } from "@/lib/canvas/previs/previs-layout-core";
-import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial } from "@/lib/canvas/previs/previs-prop-geometry";
-import { previsRandom, PrevisPropKit } from "@/lib/canvas/previs/previs-prop-kit";
+import { buildPrevisPropParts, defaultPrevisPropColor, previsPropMaterial, releasePrevisPropMaterial, releasePrevisPropParts, retainPrevisPropMaterial, retainPrevisPropParts } from "@/lib/canvas/previs/previs-prop-geometry";
+import { previsRandom, PrevisPropKit, type PrevisPropPart } from "@/lib/canvas/previs/previs-prop-kit";
 import { usePrevisWorkbenchStore } from "@/stores/canvas/use-previs-workbench-store";
 import type { PrevisLayout, PrevisObject } from "@/types/previs";
 
-/** 单个目录道具：几何体与材质都来自共享缓存，卸载时不释放。 */
+/** 单个目录道具：几何体与材质都来自共享缓存，通过 retain/release 防止在用资源被 LRU 提前释放。 */
 export function PrevisPropVisual({ object, selected }: { object: PrevisObject; selected: boolean }) {
     const parts = useMemo(() => buildPrevisPropParts(object.propId || "", object.variant ?? 0, object.params), [object.params, object.propId, object.variant]);
+    const materials = useMemo(() => parts.map((part) => previsPropMaterial(part.key, object.color, selected)), [parts, object.color, selected]);
+    useEffect(() => {
+        retainPrevisPropParts(parts);
+        materials.forEach(retainPrevisPropMaterial);
+        return () => {
+            materials.forEach(releasePrevisPropMaterial);
+            releasePrevisPropParts(parts);
+        };
+    }, [parts, materials]);
     return (
         <>
-            {parts.map((part) => (
-                <mesh key={part.key} geometry={part.geometry} material={previsPropMaterial(part.key, object.color, selected)} castShadow={object.castShadow} receiveShadow={object.receiveShadow} />
+            {parts.map((part, index) => (
+                <mesh key={part.key} geometry={part.geometry} material={materials[index]} castShadow={object.castShadow} receiveShadow={object.receiveShadow} />
             ))}
         </>
     );
@@ -75,8 +84,10 @@ function personMatrix(target: Matrix4, person: PrevisLayoutPerson, time: number)
     return composeMatrix(target, person.x + Math.sin(person.rotationY) * offset, bob, person.z + Math.cos(person.rotationY) * offset, forward ? person.rotationY : person.rotationY + Math.PI, person.scale);
 }
 
-function buildLayoutMeshes(plan: PrevisLayoutResult, removed: ReadonlySet<number>): InstanceRecord[] {
+function buildLayoutMeshes(plan: PrevisLayoutResult, removed: ReadonlySet<number>): { records: InstanceRecord[]; parts: PrevisPropPart[][]; materials: Array<InstanceRecord["mesh"]["material"]> } {
     const records: InstanceRecord[] = [];
+    const retainedParts: PrevisPropPart[][] = [];
+    const retainedMaterials: Array<InstanceRecord["mesh"]["material"]> = [];
     const matrix = new Matrix4();
     const groups = new Map<string, Array<{ instance: PrevisLayoutResult["instances"][number]; index: number }>>();
     plan.instances.forEach((instance, index) => {
@@ -90,9 +101,13 @@ function buildLayoutMeshes(plan: PrevisLayoutResult, removed: ReadonlySet<number
         const [propId, variant] = key.split(":");
         const instances = entries.map((entry) => entry.instance);
         const indices = entries.map((entry) => entry.index);
-        for (const part of buildPrevisPropParts(propId, Number(variant))) {
+        const parts = buildPrevisPropParts(propId, Number(variant));
+        retainedParts.push(parts);
+        for (const part of parts) {
             const accent = part.key === "accent";
-            const mesh = new InstancedMesh(part.geometry, previsPropMaterial(part.key, accent ? "#ffffff" : undefined), instances.length);
+            const material = previsPropMaterial(part.key, accent ? "#ffffff" : undefined);
+            retainedMaterials.push(material);
+            const mesh = new InstancedMesh(part.geometry, material, instances.length);
             instances.forEach((instance, index) => {
                 mesh.setMatrixAt(index, composeMatrix(matrix, instance.x, 0, instance.z, instance.rotationY, instance.scale));
                 if (accent) mesh.setColorAt(index, new Color(instance.color || defaultPrevisPropColor(propId)));
@@ -112,6 +127,7 @@ function buildLayoutMeshes(plan: PrevisLayoutResult, removed: ReadonlySet<number
     surfaces.forEach((list, kind) => {
         const style = SURFACE_STYLE[kind];
         const material = kind === "water" ? previsPropMaterial("water") : previsPropMaterial("accent", "#ffffff");
+        retainedMaterials.push(material);
         const mesh = new InstancedMesh(BOX, material, list.length);
         list.forEach((surface, index) => {
             mesh.setMatrixAt(index, composeMatrix(matrix, surface.x, -0.01, surface.z, surface.rotationY, surface.w, style.height, surface.d));
@@ -123,7 +139,9 @@ function buildLayoutMeshes(plan: PrevisLayoutResult, removed: ReadonlySet<number
     if (plan.people.length) {
         for (const part of PERSON_PARTS) {
             const accent = part.key === "accent";
-            const mesh = new InstancedMesh(part.geometry, previsPropMaterial(part.key, accent ? "#ffffff" : undefined), plan.people.length);
+            const material = previsPropMaterial(part.key, accent ? "#ffffff" : undefined);
+            retainedMaterials.push(material);
+            const mesh = new InstancedMesh(part.geometry, material, plan.people.length);
             plan.people.forEach((person, index) => {
                 mesh.setMatrixAt(index, personMatrix(matrix, person, 0));
                 if (accent) mesh.setColorAt(index, CLOTHES[person.tone % CLOTHES.length]);
@@ -138,7 +156,7 @@ function buildLayoutMeshes(plan: PrevisLayoutResult, removed: ReadonlySet<number
         mesh.computeBoundingSphere();
         mesh.computeBoundingBox();
     });
-    return records;
+    return { records, parts: retainedParts, materials: retainedMaterials };
 }
 
 /** 布景里第 index 个实例的世界变换（拆出为独立对象时用），按布景对象的位置、偏航与缩放换算。 */
@@ -170,15 +188,23 @@ export function PrevisLayoutVisual({ object, selected, playhead, onPickInstance 
     const layout = object.layout;
     const plan = useMemo(() => (layout ? generatePrevisLayout(layout) : null), [layout]);
     const removedKey = layout?.removed?.join(",") ?? "";
-    const records = useMemo(() => (plan ? buildLayoutMeshes(plan, new Set(removedKey ? removedKey.split(",").map(Number) : [])) : []), [plan, removedKey]);
+    const layoutAssets = useMemo(() => (plan ? buildLayoutMeshes(plan, new Set(removedKey ? removedKey.split(",").map(Number) : [])) : { records: [], parts: [], materials: [] }), [plan, removedKey]);
+    const records = layoutAssets.records;
     const groupRef = useRef<Group>(null);
-    useEffect(
-        () => () => {
+    useEffect(() => {
+        layoutAssets.parts.forEach(retainPrevisPropParts);
+        layoutAssets.materials.forEach((material) => {
+            if (!Array.isArray(material)) retainPrevisPropMaterial(material);
+        });
+        return () => {
             if (document.body.style.cursor === "pointer") document.body.style.cursor = "";
             records.forEach(({ mesh }) => mesh.dispose());
-        },
-        [records],
-    );
+            layoutAssets.materials.forEach((material) => {
+                if (!Array.isArray(material)) releasePrevisPropMaterial(material);
+            });
+            layoutAssets.parts.forEach(releasePrevisPropParts);
+        };
+    }, [layoutAssets, records]);
 
     const walkers = useMemo(() => records.filter((record) => record.walkers), [records]);
     const updateWalkers = useMemo(() => {

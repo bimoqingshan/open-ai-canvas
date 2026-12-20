@@ -968,10 +968,35 @@ func (s *Service) fillDramaSegmentViews(projectID string, p *model.DramaProducti
 		return err
 	}
 	bySegment := make(map[string]*DramaSegmentView, len(detail.Segments))
+	segmentIDs := make([]string, 0, len(detail.Segments))
 	for i := range detail.Segments {
 		view := &detail.Segments[i]
 		view.VideoDurationMs = resources[view.VideoResourceID].DurationMs
 		bySegment[view.ID] = view
+		if view.VideoResourceID != "" {
+			segmentIDs = append(segmentIDs, view.ID)
+		}
+	}
+	if len(segmentIDs) > 0 {
+		takes, err := s.repo.DramaTakesByOwners(projectID, segmentIDs, "video")
+		if err != nil {
+			return err
+		}
+		currentMarked := make(map[string]bool, len(segmentIDs))
+		for _, take := range takes {
+			view := bySegment[take.OwnerID]
+			if view == nil {
+				continue
+			}
+			view.VideoTakeCount++
+			if view.VideoTakeVersion == 0 {
+				view.VideoTakeVersion = take.Version
+			}
+			if !currentMarked[take.OwnerID] && view.VideoResourceID != "" && take.ResourceID == view.VideoResourceID && take.ContentDurationMs == view.VideoContentDurationMs {
+				view.VideoTakeVersion = take.Version
+				currentMarked[take.OwnerID] = true
+			}
+		}
 	}
 	segmentJobs := []DramaJobView{}
 	for _, job := range jobs {

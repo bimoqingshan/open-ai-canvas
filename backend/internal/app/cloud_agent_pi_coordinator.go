@@ -998,56 +998,87 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 	}
 
 	// 4. 准备会话文件
-	sessionJSONL, _ := input["piSessionJSONL"].(string)
-	// ownSession 表示快照是本轮自己落库的，而不是续轮沿用的上一轮会话。
-	ownSession := false
-	if saved, sessionErr := s.repo.CloudAgentPiSession(userID, runID); sessionErr == nil && saved != nil && saved.SessionJSONL != "" {
-		sessionJSONL = saved.SessionJSONL
-		ownSession = true
-	} else if sessionErr != nil && !errors.Is(sessionErr, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("load session: %w", sessionErr)
-	}
-
-	if err := s.RequireSkillAccess(userID); err != nil {
-		return err
-	}
-
-	// 崩溃恢复：最后答案已写进会话快照、运行却没来得及标记完成。这一回合已经结束，
-	// 直接收尾；再启动运行时会对同一提示词再调用一次模型、多扣一次费。
-	// 例外：完成闸写下的插话续跑与待办催办提示词（completeCloudAgentPiRun）晚于快照里的
-	// 最终回答，必须真正跑出去——清空收尾会让已标记送达的插话或催办永远到不了模型。
-	if ownSession && cloudAgentPiTurnSettled(sessionJSONL, &runtimeState) {
-		if !cloudAgentPiResumePromptDeliversInterjection(&runtimeState) &&
-			!cloudAgentPiResumePromptNudgesPlan(&runtimeState) &&
-			!cloudAgentPiResumePromptNudgesRequiredAction(&runtimeState) {
-			if runtimeState.PiResumePrompt != "" {
-				if err := s.saveCloudAgentPiResumePrompt(userID, runID, ""); err != nil {
-					return err
-				}
+	loadSessionState := func(reloadRun bool) (string, bool, error) {
+		if reloadRun {
+			freshRun, runErr := s.repo.CloudAgent(userID, runID)
+			if runErr != nil {
+				return "", false, fmt.Errorf("load run: %w", runErr)
 			}
-			return s.completeCloudAgentPiRun(userID, runID)
+			if cloudAgentRunTerminal(freshRun.Status) {
+				return "", true, s.finishCloudAgentCleanup(sessionCtx, freshRun)
+			}
+			freshState, decErr := cloudAgentDecode(freshRun)
+			if decErr != nil {
+				return "", false, fmt.Errorf("decode state: %w", decErr)
+			}
+			run = freshRun
+			runtimeState = freshState
+			if cloudAgentApprovedCallPending(run, &runtimeState, "") {
+				s.startCloudAgentApprovalFollowUp(userID, runID, runtimeState.Approval.ID)
+				return "", true, nil
+			}
+			if run.Status == "waiting_user" || runtimeState.PendingPageObservation != nil {
+				return "", true, nil
+			}
 		}
+		sessionJSONL, _ := input["piSessionJSONL"].(string)
+		// ownSession 表示快照是本轮自己落库的，而不是续轮沿用的上一轮会话。
+		ownSession := false
+		if saved, sessionErr := s.repo.CloudAgentPiSession(userID, runID); sessionErr == nil && saved != nil && saved.SessionJSONL != "" {
+			sessionJSONL = saved.SessionJSONL
+			ownSession = true
+		} else if sessionErr != nil && !errors.Is(sessionErr, gorm.ErrRecordNotFound) {
+			return "", false, fmt.Errorf("load session: %w", sessionErr)
+		}
+		// 崩溃恢复：最后答案已写进会话快照、运行却没来得及标记完成。这一回合已经结束，
+		// 直接收尾；再启动运行时会对同一提示词再调用一次模型、多扣一次费。
+		// 例外：完成闸写下的插话续跑与待办催办提示词（completeCloudAgentPiRun）晚于快照里的
+		// 最终回答，必须真正跑出去——清空收尾会让已标记送达的插话或催办永远到不了模型。
+		if ownSession && cloudAgentPiTurnSettled(sessionJSONL, &runtimeState) {
+			if !cloudAgentPiResumePromptDeliversInterjection(&runtimeState) &&
+				!cloudAgentPiResumePromptNudgesPlan(&runtimeState) &&
+				!cloudAgentPiResumePromptNudgesRequiredAction(&runtimeState) {
+				if runtimeState.PiResumePrompt != "" {
+					if err := s.saveCloudAgentPiResumePrompt(userID, runID, ""); err != nil {
+						return "", false, err
+					}
+				}
+				return "", true, s.completeCloudAgentPiRun(userID, runID)
+			}
+		}
+		return sessionJSONL, false, nil
 	}
 
-	// 5. 构建完整的 Pi 请求（核心重构）
-	request, err := s.buildEnhancedPiRequest(sessionCtx, EnhancedPiRequestParams{
-		UserID:       userID,
-		RunID:        runID,
-		CanvasID:     state.Request.CanvasID,
-		Prompt:       state.Request.Prompt,
-		SystemPrompt: canonical.SystemPrompt,
-		ModelID:      modelID,
-		RuntimeState: &runtimeState,
-		Canonical:    &canonical,
-		SessionJSONL: sessionJSONL,
-	})
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+	buildAttemptRequest := func(reloadRun bool) (cloudAgentPiProcessRequest, bool, error) {
+		sessionJSONL, done, loadErr := loadSessionState(reloadRun)
+		if done || loadErr != nil {
+			return cloudAgentPiProcessRequest{}, done, loadErr
+		}
+		// 5. 构建完整的 Pi 请求（核心重构）
+		req, buildErr := s.buildEnhancedPiRequest(sessionCtx, EnhancedPiRequestParams{
+			UserID:       userID,
+			RunID:        runID,
+			CanvasID:     state.Request.CanvasID,
+			Prompt:       state.Request.Prompt,
+			SystemPrompt: canonical.SystemPrompt,
+			ModelID:      modelID,
+			RuntimeState: &runtimeState,
+			Canonical:    &canonical,
+			SessionJSONL: sessionJSONL,
+		})
+		if buildErr != nil {
+			return cloudAgentPiProcessRequest{}, false, fmt.Errorf("build request: %w", buildErr)
+		}
+		// 6. 如果是恢复会话，使用恢复提示词
+		if len(sessionJSONL) > 0 {
+			req.Prompt = firstNonEmpty(runtimeState.PiResumePrompt, state.Request.Prompt)
+		}
+		return req, false, nil
 	}
 
-	// 6. 如果是恢复会话，使用恢复提示词
-	if len(sessionJSONL) > 0 {
-		request.Prompt = firstNonEmpty(runtimeState.PiResumePrompt, state.Request.Prompt)
+	request, done, err := buildAttemptRequest(false)
+	if done || err != nil {
+		return err
 	}
 
 	// 7. 运行 Pi 会话（对远端 yingce-agent 瞬态 429/502/503/断流做最多 3 次带抖动重试，绝不回退内嵌 Node）
@@ -1075,6 +1106,13 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		},
 	}
 	for attempt := 0; attempt <= 3; attempt++ {
+		if attempt > 0 {
+			freshRequest, attemptDone, rebuildErr := buildAttemptRequest(true)
+			if attemptDone || rebuildErr != nil {
+				return rebuildErr
+			}
+			request = freshRequest
+		}
 		err = runCloudAgentPi(sessionCtx, request, bridge)
 		if err == nil || leaseLost.Load() || pausedForApproval.Load() || ctx.Err() != nil {
 			break

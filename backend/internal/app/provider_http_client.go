@@ -364,8 +364,10 @@ func providerRequestTimeoutForContext(ctx context.Context, requestKind string) t
 // 仅限制需要完整解码的响应和内联参考图。大文件下载走 doBinaryToTempFile。
 const providerBufferedResponseLimit int64 = 64 << 20
 const providerBufferBudgetMax int64 = 256 << 20
+const providerSSEAuditBudget int64 = 2 << 20
 const providerChunkedInitialReserve int64 = 256 << 10
 const providerChunkedReserveStep int64 = 1 << 20
+const providerChunkedAcquireTimeout = 2 * time.Second
 
 var providerBufferBudget = semaphore.NewWeighted(providerBufferBudgetMax)
 
@@ -479,7 +481,8 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		}
 		budgetMax = min(2*responseLimit, providerBufferBudgetMax)
 	} else {
-		budgetMax = min(responseLimit, providerBufferBudgetMax)
+		// SSE 流正文逐块交给 onChunk 消费，sseCollector 只保留有界审计帧，按常数级预算占位。
+		budgetMax = min(responseLimit, providerSSEAuditBudget)
 	}
 	if resp.ContentLength > responseLimit {
 		err = fmt.Errorf("上游响应超过内存解码上限 %s", formatStorageLimit(responseLimit))
@@ -487,7 +490,7 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 		return nil, "", err
 	}
 	initialBudget := budgetMax
-	if resp.ContentLength <= 0 && initialBudget > providerChunkedInitialReserve {
+	if sseCollector == nil && resp.ContentLength <= 0 && initialBudget > providerChunkedInitialReserve {
 		// 分块 JSON/控制响应常为数百字节至数 KB；按小额起留并随实际读取扩容，避免把全局并发锁死在 2 个。
 		initialBudget = providerChunkedInitialReserve
 	}
@@ -526,23 +529,22 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte) error)
 			// 流式 SSE 且由 onChunk 实时消费时增量提取首帧、尾帧和 usage 元信息帧，
 			// 避免长流堆积内存或因头部 4 MiB 截断丢失末尾计费用量。
 			if sseCollector != nil {
-				needed := min(totalBytes, budgetMax)
-				if needed > budgetReserved {
-					add := min(max(needed-budgetReserved, providerChunkedReserveStep), budgetMax-budgetReserved)
-					if err := providerBufferBudget.Acquire(req.Context(), add); err != nil {
-						recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), err)
-						return nil, "", err
-					}
-					budgetReserved += add
-				}
 				sseCollector.Feed(chunk[:readCount])
 			} else {
 				needed := min(2*(int64(buffered.Len())+int64(readCount)), budgetMax)
 				if needed > budgetReserved {
 					add := min(max(needed-budgetReserved, providerChunkedReserveStep), budgetMax-budgetReserved)
-					if err := providerBufferBudget.Acquire(req.Context(), add); err != nil {
-						recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), err)
-						return nil, "", err
+					if !providerBufferBudget.TryAcquire(add) {
+						growCtx, cancelGrow := context.WithTimeout(req.Context(), providerChunkedAcquireTimeout)
+						acquireErr := providerBufferBudget.Acquire(growCtx, add)
+						cancelGrow()
+						if acquireErr != nil {
+							if errors.Is(acquireErr, context.DeadlineExceeded) && req.Context().Err() == nil {
+								acquireErr = errors.New("上游响应缓冲繁忙，请稍后重试")
+							}
+							recordProviderRequest(req, startedAt, resp.StatusCode, auditBody(), acquireErr)
+							return nil, "", acquireErr
+						}
 					}
 					budgetReserved += add
 				}

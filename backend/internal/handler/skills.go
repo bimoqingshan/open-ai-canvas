@@ -67,7 +67,7 @@ func RegisterSkillRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, service.BadAuthRequest("GitHub 技能数据格式无效"))
 			return
 		}
-		skill, err := svc.InstallGitHubSkill(user.ID, req)
+		skill, err := svc.InstallGitHubSkillContext(c.Request.Context(), user.ID, req)
 		if err != nil {
 			failService(c, err)
 			return
@@ -344,7 +344,7 @@ func RegisterSkillRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		skill, err := svc.SyncGitHubSkill(user.ID, c.Param("id"))
+		skill, err := svc.SyncGitHubSkillContext(c.Request.Context(), user.ID, c.Param("id"))
 		if err != nil {
 			failService(c, err)
 			return

@@ -51,11 +51,34 @@ func downloadContent(client *http.Client, url string, limit int64, output io.Wri
 	return count, err
 }
 
+func allowedInspirationRedirectHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "github.com" || host == "raw.githubusercontent.com" {
+		return true
+	}
+	return strings.HasSuffix(host, ".githubusercontent.com") || strings.HasSuffix(host, ".github.com")
+}
+
+func inspirationHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 90 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("灵感内容重定向次数过多")
+			}
+			if !strings.EqualFold(req.URL.Scheme, "https") || !allowedInspirationRedirectHost(req.URL.Hostname()) {
+				return fmt.Errorf("拒绝跳转到非授权地址：%s", req.URL.Host)
+			}
+			return nil
+		},
+	}
+}
+
 func updateFromGitHub(html, channel string) error {
 	if !validContentRepository(channel) {
 		return errors.New("灵感内容仓库名无效")
 	}
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := inspirationHTTPClient()
 	var manifest bytes.Buffer
 	if _, err := downloadContent(client, "https://raw.githubusercontent.com/"+channel+"/HEAD/web/inspiration-content.lock.json", 64<<10, &manifest); err != nil {
 		return err
@@ -64,6 +87,8 @@ func updateFromGitHub(html, channel string) error {
 	if err := json.Unmarshal(manifest.Bytes(), &lock); err != nil {
 		return err
 	}
+	// lock.Repository may point to a separate fork assets repository (covered by TestUpdateFromForkContentChannel);
+	// validate repository format strictly and enforce HTTPS GitHub hosts on redirects.
 	if lock.SchemaVersion != 1 || lock.File != "inspiration-content-v1.zip" || !validContentRepository(lock.Repository) || !contentVersion.MatchString(lock.Version) || !digestName.MatchString(lock.SHA256) || lock.SizeBytes <= 0 || lock.SizeBytes > maxPackageBytes {
 		return errors.New("灵感更新清单无效")
 	}

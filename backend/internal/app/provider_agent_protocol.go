@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/protocol"
 )
 
 // The browser sends one protocol-neutral conversation. Only the selected
@@ -23,6 +24,10 @@ type canonicalAgentRequest struct {
 }
 
 func expandCanonicalAgentRequest(source *canonicalAgentRequest, config providerConfig, declarative bool) (*agentToolRequests, error) {
+	return expandCanonicalAgentRequestForWire(source, config, declarative, "")
+}
+
+func expandCanonicalAgentRequestForWire(source *canonicalAgentRequest, config providerConfig, declarative bool, wire string) (*agentToolRequests, error) {
 	if len(source.Messages) == 0 {
 		return nil, errors.New("画布 Agent 请求缺少会话内容")
 	}
@@ -103,6 +108,25 @@ func expandCanonicalAgentRequest(source *canonicalAgentRequest, config providerC
 	request.Tools = dedupeCanonicalAgentTools(source.Tools)
 	result := &agentToolRequests{}
 	if declarative {
+		switch wire {
+		case protocol.TextWireChatCompletion:
+			result.ChatCompletion = canonicalAgentChatBody(&request, false)
+			return result, nil
+		case protocol.TextWireResponses:
+			responses, err := canonicalAgentResponsesBody(&request)
+			if err != nil {
+				return nil, err
+			}
+			result.Responses = responses
+			return result, nil
+		case protocol.TextWireClaude:
+			result.Claude = claudeAgentBody(canonicalAgentChatBody(&request, true))
+			result.Claude["model"] = config.Model
+			return result, nil
+		case thinkingWireGemini:
+			result.Gemini = canonicalAgentGeminiBody(&request)
+			return result, nil
+		}
 		result.ChatCompletion = canonicalAgentChatBody(&request, false)
 		responses, err := canonicalAgentResponsesBody(&request)
 		if err != nil {
@@ -616,6 +640,26 @@ func canonicalAgentJSONValue(value interface{}) interface{} {
 }
 
 func canonicalAgentToolCalls(value interface{}) []map[string]interface{} {
+	if value == nil {
+		return nil
+	}
+	if typed, ok := value.([]map[string]interface{}); ok {
+		return typed
+	}
+	if items, ok := value.([]interface{}); ok {
+		calls := make([]map[string]interface{}, 0, len(items))
+		for _, item := range items {
+			entry, ok := item.(map[string]interface{})
+			if !ok {
+				calls = nil
+				break
+			}
+			calls = append(calls, entry)
+		}
+		if calls != nil {
+			return calls
+		}
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil

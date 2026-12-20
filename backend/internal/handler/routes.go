@@ -414,7 +414,7 @@ func streamTaskTextEvents(c *gin.Context, svc *service.Service, userID string, t
 		case <-heartbeatTicker.C:
 			if svc != nil {
 				if lastCheck, ok := c.Get("__sse_last_auth_check"); !ok || time.Since(lastCheck.(time.Time)) >= time.Minute {
-					if _, err := currentContentKey(c, svc); err != nil {
+					if _, err := refreshContentKey(c, svc); err != nil {
 						return
 					}
 					c.Set("__sse_last_auth_check", time.Now())

@@ -140,12 +140,18 @@ func NewCoordinator(dialect string) (*Coordinator, error) {
 	if rateRedisURL := strings.TrimSpace(os.Getenv("REDIS_RATE_URL")); rateRedisURL != "" && rateRedisURL != redisURL {
 		rateOptions, rateErr := parseRedisOptions(rateRedisURL, os.Getenv("CANVAS_REDIS_PASSWORD"))
 		if rateErr != nil {
+			_ = coordinator.redis.Close()
+			coordinator.redis = nil
 			return coordinator, rateErr
 		}
 		rateOptions.MaxRetries = -1
 		rateOptions.ContextTimeoutEnabled = true
 		coordinator.rateRedis = redis.NewClient(rateOptions)
 		if err := coordinator.rateRedis.Ping(ctx).Err(); err != nil {
+			_ = coordinator.rateRedis.Close()
+			_ = coordinator.redis.Close()
+			coordinator.rateRedis = nil
+			coordinator.redis = nil
 			return coordinator, fmt.Errorf("限流 Redis 不可用：%w", err)
 		}
 	}
@@ -723,10 +729,21 @@ func (s *Service) AcquireChannelSlot(ctx context.Context, channelID string, fall
 }
 
 func (s *Service) Close() error {
-	if s == nil || s.Coordinator == nil || !s.Coordinator.HasRedis() {
+	if s == nil || s.Coordinator == nil {
 		return nil
 	}
-	return s.Coordinator.Redis().Close()
+	var errs []error
+	if s.Coordinator.rateRedis != nil && s.Coordinator.rateRedis != s.Coordinator.redis {
+		if err := s.Coordinator.rateRedis.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if s.Coordinator.redis != nil {
+		if err := s.Coordinator.redis.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Service) AllowRequest(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
@@ -785,8 +802,12 @@ func (c *Coordinator) RateRetryAfter(ctx context.Context, key string, window tim
 	if c == nil {
 		return window
 	}
-	if c.redis != nil {
-		ttl, err := c.redis.PTTL(ctx, "canvas:rate:"+key).Result()
+	rateClient := c.rateRedis
+	if rateClient == nil {
+		rateClient = c.redis
+	}
+	if rateClient != nil {
+		ttl, err := rateClient.PTTL(ctx, "canvas:rate:"+key).Result()
 		if err == nil && ttl > 0 {
 			return ttl
 		}

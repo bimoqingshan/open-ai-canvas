@@ -789,31 +789,14 @@ func (s *Service) handlePiSessionSnapshotDelta(userID, runID string, baseOffset 
 	if baseOffset < 0 || delta == "" {
 		return map[string]any{"ok": true, "needFull": true}, nil
 	}
-	for attempt := 0; attempt < 4; attempt++ {
-		existing, err := s.repo.CloudAgentPiSession(userID, runID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return map[string]any{"ok": true, "needFull": true}, nil
-			}
-			return nil, err
-		}
-		if len(existing.SessionJSONL) != baseOffset {
-			return map[string]any{"ok": true, "needFull": true}, nil
-		}
-		err = s.repo.SaveCloudAgentPiSession(&model.CloudAgentPiSession{
-			RunID:        runID,
-			UserID:       userID,
-			SessionJSONL: existing.SessionJSONL + delta,
-			UpdatedAt:    time.Now(),
-		}, existing.Revision)
-		if err == nil {
-			return map[string]any{"ok": true}, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
+	applied, err := s.repo.AppendCloudAgentPiSessionDelta(userID, runID, baseOffset, delta)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("save Agent session delta: %w", repository.ErrCreationConflict)
+	if !applied {
+		return map[string]any{"ok": true, "needFull": true}, nil
+	}
+	return map[string]any{"ok": true}, nil
 }
 
 // handlePiSessionSnapshot 持久化 Pi 原生会话 JSONL，用于审批恢复和续轮。

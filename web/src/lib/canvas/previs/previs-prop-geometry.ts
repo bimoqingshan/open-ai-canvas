@@ -22,7 +22,40 @@ export function hasPrevisPropBuilder(propId: string) {
 /** 布景里每种道具最多用这么多种变体，控制实例化的 draw call 数。 */
 export const PREVIS_LAYOUT_VARIANTS = 4;
 
-const partsCache = new Map<string, PrevisPropPart[]>();
+const PARTS_CACHE_LIMIT = 400;
+const MATERIAL_CACHE_LIMIT = 256;
+
+type CachedResource<T> = { value: T; refCount: number };
+
+const partsCache = new Map<string, CachedResource<PrevisPropPart[]>>();
+const partsCacheKeys = new WeakMap<PrevisPropPart[], string>();
+
+function evictUnreferencedParts() {
+    if (partsCache.size <= PARTS_CACHE_LIMIT) return;
+    for (const [key, entry] of partsCache) {
+        if (partsCache.size <= PARTS_CACHE_LIMIT) break;
+        if (entry.refCount > 0) continue;
+        entry.value.forEach((part) => part.geometry.dispose());
+        partsCache.delete(key);
+    }
+}
+
+export function retainPrevisPropParts(parts: PrevisPropPart[]) {
+    const key = partsCacheKeys.get(parts);
+    const entry = key ? partsCache.get(key) : undefined;
+    if (entry && entry.value === parts) {
+        entry.refCount += 1;
+    }
+}
+
+export function releasePrevisPropParts(parts: PrevisPropPart[]) {
+    const key = partsCacheKeys.get(parts);
+    const entry = key ? partsCache.get(key) : undefined;
+    if (entry && entry.value === parts && entry.refCount > 0) {
+        entry.refCount -= 1;
+        if (entry.refCount === 0) evictUnreferencedParts();
+    }
+}
 
 /** 参数的稳定序列化：键排序，数值保留两位，作为缓存键的一部分。 */
 export function previsPropParamsKey(params?: PrevisPropParams) {
@@ -34,8 +67,8 @@ export function previsPropParamsKey(params?: PrevisPropParams) {
 }
 
 /**
- * 道具几何体（按材质合并），按 propId+variant+params 缓存，整个会话共享；调用方不得 dispose。
- * 参数化组件拖动滑杆会产生很多中间值，缓存按最近使用淘汰，避免无限增长。
+ * 道具几何体（按材质合并），按 propId+variant+params 缓存，整个会话共享；调用方通过 retain/release 声明存活引用，不得自行 dispose。
+ * 淘汰时只释放 refCount 为 0 的条目，避免把场景中仍在渲染的几何体提前销毁。
  */
 export function buildPrevisPropParts(propId: string, variant = 0, params?: PrevisPropParams): PrevisPropPart[] {
     const key = `${propId}:${variant}:${previsPropParamsKey(params)}`;
@@ -43,19 +76,16 @@ export function buildPrevisPropParts(propId: string, variant = 0, params?: Previ
     if (cached) {
         partsCache.delete(key);
         partsCache.set(key, cached);
-        return cached;
-    }
-    if (partsCache.size > 400) {
-        const oldest = partsCache.keys().next().value as string;
-        partsCache.get(oldest)?.forEach((part) => part.geometry.dispose());
-        partsCache.delete(oldest);
+        return cached.value;
     }
     const kit = new PrevisPropKit(previsRandom(previsHashString(propId) ^ Math.imul(variant + 1, 0x9e3779b1)), params);
     const builder = BUILDERS[propId];
     if (builder) builder(kit);
     else kit.box("concrete", 1, 1, 1);
     const parts = kit.build();
-    partsCache.set(key, parts);
+    partsCache.set(key, { value: parts, refCount: 0 });
+    partsCacheKeys.set(parts, key);
+    evictUnreferencedParts();
     return parts;
 }
 
@@ -108,18 +138,50 @@ const PALETTE: Record<PrevisPropMaterialKey, MaterialSpec> = {
     brick_red: { color: "#a8644c", roughness: 0.95 },
 };
 
-const materialCache = new Map<string, MeshStandardMaterial>();
+const materialCache = new Map<string, CachedResource<MeshStandardMaterial>>();
+const materialCacheKeys = new WeakMap<Material, string>();
+
+function evictUnreferencedMaterials() {
+    if (materialCache.size <= MATERIAL_CACHE_LIMIT) return;
+    for (const [key, entry] of materialCache) {
+        if (materialCache.size <= MATERIAL_CACHE_LIMIT) break;
+        if (entry.refCount > 0) continue;
+        entry.value.dispose();
+        materialCache.delete(key);
+    }
+}
+
+export function retainPrevisPropMaterial(material: Material) {
+    const key = materialCacheKeys.get(material);
+    const entry = key ? materialCache.get(key) : undefined;
+    if (entry && entry.value === material) {
+        entry.refCount += 1;
+    }
+}
+
+export function releasePrevisPropMaterial(material: Material) {
+    const key = materialCacheKeys.get(material);
+    const entry = key ? materialCache.get(key) : undefined;
+    if (entry && entry.value === material && entry.refCount > 0) {
+        entry.refCount -= 1;
+        if (entry.refCount === 0) evictUnreferencedMaterials();
+    }
+}
 
 /**
  * 共享材质。accent 按颜色区分缓存；instanced=true 时 accent 为白色底，由 instanceColor 着色。
- * 固定材质与用户颜色共用有界缓存。
+ * 固定材质与用户颜色共用有界缓存，仅淘汰 refCount 为 0 的条目。
  */
 export function previsPropMaterial(key: PrevisPropMaterialKey, accentColor?: string, selected = false): Material {
     const color = key === "accent" ? accentColor || PALETTE.accent.color : PALETTE[key].color;
     const cacheKey = `${key}:${color}:${selected ? 1 : 0}`;
     const cached = materialCache.get(cacheKey);
-    if(cached){ materialCache.delete(cacheKey); materialCache.set(cacheKey,cached); return cached; }
- const spec = PALETTE[key];
+    if (cached) {
+        materialCache.delete(cacheKey);
+        materialCache.set(cacheKey, cached);
+        return cached.value;
+    }
+    const spec = PALETTE[key];
     const material = new MeshStandardMaterial({
         color: new Color(color),
         roughness: spec.roughness ?? 0.85,
@@ -130,12 +192,9 @@ export function previsPropMaterial(key: PrevisPropMaterialKey, accentColor?: str
         opacity: spec.opacity ?? 1,
         side: spec.doubleSide ? DoubleSide : undefined,
     });
-    if(materialCache.size>=256){
- const oldest=materialCache.entries().next().value!;
- materialCache.delete(oldest[0]);
- oldest[1].dispose();
- }
- materialCache.set(cacheKey, material);
+    materialCache.set(cacheKey, { value: material, refCount: 0 });
+    materialCacheKeys.set(material, cacheKey);
+    evictUnreferencedMaterials();
     return material;
 }
 

@@ -31,28 +31,33 @@ export function EcommerceTaskQueue({ onView, activeCount = 0 }: { onView: (proje
     const [error, setError] = useState("");
     const mountedRef = useRef(true);
     const inFlightRef = useRef(false);
+    const abortRef = useRef<AbortController | null>(null);
     useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            abortRef.current?.abort();
         };
     }, []);
     const refresh = useCallback(async () => {
         if (inFlightRef.current) return;
         inFlightRef.current = true;
+        const controller = new AbortController();
+        abortRef.current = controller;
         if (open) setLoading(true);
         try {
-            const [page, tasks] = await Promise.all([listEcommerceProjectPage(1, 50), listGenerationTasks(100)]);
-            if (!mountedRef.current) return;
+            const [page, tasks] = await Promise.all([listEcommerceProjectPage(1, 50, controller.signal), listGenerationTasks(100, undefined, undefined, controller.signal)]);
+            if (!mountedRef.current || controller.signal.aborted) return;
             const byId = new Map(tasks.map((task) => [task.id, task]));
             const next = page.projects.flatMap((project) => (projectPlan(project)?.images || []).map((image, index) => ({ project, imageId: image.id, index, task: image.taskId ? byId.get(image.taskId) : undefined })));
             setRows(next.slice(0, 100));
             setError("");
         } catch (cause) {
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || controller.signal.aborted) return;
             if (open) setError(cause instanceof Error ? cause.message : String(cause));
         } finally {
             inFlightRef.current = false;
+            if (abortRef.current === controller) abortRef.current = null;
             if (mountedRef.current) setLoading(false);
         }
     }, [open]);
@@ -79,10 +84,10 @@ export function EcommerceTaskQueue({ onView, activeCount = 0 }: { onView: (proje
             document.removeEventListener("visibilitychange", onVisibilityChange);
         };
     }, [hasActiveTasks, open, refresh]);
-    // 关闭时也同步一次，角标能包含其他项目仍在生成的图片；当前项目数量变化时再同步。
+    // 折叠态直接展示当前项目的 activeCount 角标，避免挂载及每次数量变动都拉取 50 个项目 + 100 条任务。
     useEffect(() => {
-        if (!open && !document.hidden) void refresh();
-    }, [activeCount]); // eslint-disable-line react-hooks/exhaustive-deps
+        if (!open) abortRef.current?.abort();
+    }, [open]);
     const completed = rows.filter((row) => finished(row.task));
     const visible = tab === "active" ? active : completed;
     return (

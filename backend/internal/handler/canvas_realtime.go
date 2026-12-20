@@ -100,7 +100,7 @@ func RegisterCanvasRealtimeRoutes(r *gin.RouterGroup, svc *service.Service) {
 			case <-ticker.C:
 				// 每 60s 复检一次会话与画布归属（与 Agent SSE 节拍一致），避免 15s 保活心跳把空载 DB 查询放大 4 倍。
 				if time.Since(lastAuthCheck) >= 60*time.Second {
-					if _, err := currentContentKey(c, svc); err != nil {
+					if _, err := refreshContentKey(c, svc); err != nil {
 						_ = conn.Close(websocket.StatusPolicyViolation, "session expired")
 						return
 					}

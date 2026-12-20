@@ -13,6 +13,7 @@ import { promptOptimizerPlugin, PROMPT_OPTIMIZER_PLUGIN_ID } from "@/lib/plugins
 import { createPluginHostContext } from "@/services/plugin-host";
 import type { CreationReferenceDrop } from "@/pages/create/creation-reference-drop";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { modelOptionName, useConfigStore, useEffectiveConfig, selectableModelsByCapability } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
@@ -90,12 +91,13 @@ function attachmentIdForItem(item: AssetLibraryPickerItem) {
     return item.asset ? `asset:${item.asset.id}` : "";
 }
 
+const EMPTY_ASSETS: Asset[] = [];
+
 export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStart }: Props) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const config = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
-    const assets = useAssetStore((state) => state.assets);
     const addAsset = useAssetStore((state) => state.addAsset);
     const preferences = useCreationPreferencesStore((state) => state.preferences);
     const rememberMode = useCreationPreferencesStore((state) => state.rememberMode);
@@ -120,6 +122,8 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     const [textThinkingRequest, setTextThinkingRequest] = useState<ThinkingRequest>(readThinkingPreference);
     const [libraryOpen, setLibraryOpen] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const shouldComputeLibraryItems = libraryOpen || selectedIds.length > 0;
+    const assets = useAssetStore((state) => (shouldComputeLibraryItems ? state.assets : EMPTY_ASSETS));
     const [selectedItems, setSelectedItems] = useState<AssetLibraryPickerItem[]>([]);
     const [referenceDropBusy, setReferenceDropBusy] = useState(false);
     const [referenceReplacementBusy, setReferenceReplacementBusy] = useState(false);
@@ -214,7 +218,6 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         return promptOptimizerPlugin.createPromptOptimizer(createPluginHostContext(promptOptimizerPlugin, promptOptimizerInstallation, config));
     }, [config, promptOptimizerEnabled, promptOptimizerInstallation]);
     const kindLabels = useMemo(() => ({ image: t("create.composer.image"), video: t("create.composer.video"), audio: t("create.composer.audio") }), [t]);
-    const shouldComputeLibraryItems = libraryOpen || selectedIds.length > 0;
     const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => (shouldComputeLibraryItems ? pickerItemsForAssets(assets, mode, pickerVideoLimits, kindLabels) : []), [assets, kindLabels, mode, pickerVideoLimits, shouldComputeLibraryItems]);
     const selectableLibraryItems = useMemo(() => {
         if (!selectedIds.length) return [];
@@ -244,7 +247,7 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
 
     useEffect(() => {
         if (!preferencesHydrated || mode !== "video") return;
-        const saved = preferences.video;
+        const saved = useCreationPreferencesStore.getState().preferences.video;
         const normalized = normalizeVideoValue(videoProfile, {
             seconds: saved?.seconds || String(videoProfile.duration.default),
             ratio: saved?.ratio || videoProfile.defaultRatio,
@@ -253,7 +256,7 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
         setSeconds(normalized.seconds);
         setRatio(normalized.ratio);
         setVideoQuality(normalized.resolution.replace(/p$/i, ""));
-    }, [mode, preferences.video, preferencesHydrated, selectedModel, videoProfile]);
+    }, [mode, preferencesHydrated, selectedModel, videoProfile]);
 
     useEffect(() => {
         writePreference(TEXT_STREAMING_PREF_KEY, textStreaming);
@@ -304,17 +307,23 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
             message.warning(t("create.composer.unsupportedFiles"));
             return [];
         }
+        const scope = getActiveUserScope();
+        const isCurrent = () => mountedRef.current && getActiveUserScope() === scope;
         const runtime = await import("@/pages/create/creation-runtime");
         const ids: string[] = [];
         for (const file of accepted) {
+            if (!isCurrent()) break;
             if (file.type.startsWith("video/")) {
                 const uploaded = await runtime.uploadMediaFile(file, "create-upload");
+                if (!isCurrent()) break;
                 ids.push(addAsset(creationVideoAsset({ title: file.name, uploaded, metadata: { source: "create-upload", fileName: file.name } })));
             } else if (file.type.startsWith("audio/")) {
                 const uploaded = await runtime.uploadMediaFile(file, "create-upload");
+                if (!isCurrent()) break;
                 ids.push(addAsset(creationAudioAsset({ title: file.name, uploaded, metadata: { source: "create-upload", fileName: file.name } })));
             } else {
                 const uploaded = await runtime.uploadImage(file);
+                if (!isCurrent()) break;
                 ids.push(addAsset(creationImageAsset({ title: file.name, uploaded, metadata: { source: "create-upload", fileName: file.name } })));
             }
         }

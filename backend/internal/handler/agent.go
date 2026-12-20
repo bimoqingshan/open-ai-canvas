@@ -492,7 +492,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 				return
 			}
 			if time.Since(lastAuthCheck) >= 60*time.Second {
-				refreshedUser, authErr := currentUser(c, svc)
+				refreshedUser, authErr := refreshCurrentUser(c, svc)
 				if authErr != nil || refreshedUser == nil || refreshedUser.ID != user.ID {
 					return
 				}

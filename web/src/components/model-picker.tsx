@@ -18,12 +18,22 @@ import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { ModelLogo } from "@/components/model-logo";
 import { ModelTags } from "@/components/model-tags";
 import { referenceCapabilityTag } from "@/lib/model-tags";
+import { registerSessionCacheCleaner } from "@/lib/session-cache-registry";
 import { quoteModel, type LogicalModelQuote, type PublicChannelModelAvailability } from "@/services/api/logical-models";
 
 const MODEL_QUOTE_STALE_MS = 30_000;
 const MAX_CACHED_MODEL_QUOTES = 128;
 const modelQuoteCache = new Map<string, { quote: LogicalModelQuote | undefined; fetchedAt: number }>();
 const modelQuoteInFlight = new Map<string, Promise<LogicalModelQuote | undefined>>();
+let modelQuoteEpoch = 0;
+
+export function clearModelQuoteCache() {
+    modelQuoteEpoch += 1;
+    modelQuoteCache.clear();
+    modelQuoteInFlight.clear();
+}
+
+registerSessionCacheCleaner(clearModelQuoteCache);
 
 function readCachedModelQuote(key: string): LogicalModelQuote | undefined | null {
     const cached = modelQuoteCache.get(key);
@@ -35,23 +45,26 @@ function readCachedModelQuote(key: string): LogicalModelQuote | undefined | null
     return cached.quote;
 }
 
-function fetchCachedModelQuote(key: string, request: NonNullable<ReturnType<typeof modelQuoteRequest>>): Promise<LogicalModelQuote | undefined> {
+function fetchCachedModelQuote(key: string, request: NonNullable<ReturnType<typeof modelQuoteRequest>>, signal?: AbortSignal): Promise<LogicalModelQuote | undefined> {
     const cached = readCachedModelQuote(key);
     if (cached !== null) return Promise.resolve(cached);
     const pending = modelQuoteInFlight.get(key);
     if (pending) return pending;
-    const task = quoteModel(request)
+    const epoch = modelQuoteEpoch;
+    const task = quoteModel(request, signal)
         .then((payload) => {
-            modelQuoteCache.set(key, { quote: payload.quote, fetchedAt: Date.now() });
-            while (modelQuoteCache.size > MAX_CACHED_MODEL_QUOTES) {
-                const oldest = modelQuoteCache.keys().next().value;
-                if (oldest === undefined) break;
-                modelQuoteCache.delete(oldest);
+            if (epoch === modelQuoteEpoch) {
+                modelQuoteCache.set(key, { quote: payload.quote, fetchedAt: Date.now() });
+                while (modelQuoteCache.size > MAX_CACHED_MODEL_QUOTES) {
+                    const oldest = modelQuoteCache.keys().next().value;
+                    if (oldest === undefined) break;
+                    modelQuoteCache.delete(oldest);
+                }
             }
             return payload.quote;
         })
         .finally(() => {
-            if (modelQuoteInFlight.get(key) === task) modelQuoteInFlight.delete(key);
+            if (epoch === modelQuoteEpoch && modelQuoteInFlight.get(key) === task) modelQuoteInFlight.delete(key);
         });
     modelQuoteInFlight.set(key, task);
     return task;
@@ -168,8 +181,9 @@ export function ModelPicker({
             return;
         }
         let cancelled = false;
+        const controller = new AbortController();
         setRouteQuote(undefined);
-        void fetchCachedModelQuote(cacheKey, latestQuoteRequestRef.current)
+        void fetchCachedModelQuote(cacheKey, latestQuoteRequestRef.current, controller.signal)
             .then((quote) => {
                 if (!cancelled) setRouteQuote(quote);
             })
@@ -178,6 +192,7 @@ export function ModelPicker({
             });
         return () => {
             cancelled = true;
+            controller.abort();
         };
     }, [quoteEnabled, quoteKey, userId]);
     const creationVariant = variant === "creation";

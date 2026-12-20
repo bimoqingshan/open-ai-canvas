@@ -147,7 +147,7 @@ func writeChunkUploadSessionMetadata(sess *chunkedUploadSession) error {
 	return os.Rename(tmpPath, filepath.Join(sess.Dir, "session.json"))
 }
 
-func loadPersistedChunkUploadSession(svc *service.Service, id string) *chunkedUploadSession {
+func loadPersistedChunkUploadSession(svc *service.Service, id string, expectedOwnerKey string) *chunkedUploadSession {
 	if !isValidChunkUploadSessionID(id) {
 		return nil
 	}
@@ -164,17 +164,32 @@ func loadPersistedChunkUploadSession(svc *service.Service, id string) *chunkedUp
 	if err := json.Unmarshal(raw, &meta); err != nil || meta.ID != id || meta.UserID == "" || meta.Size <= 0 || meta.ChunkCount <= 0 {
 		return nil
 	}
+	if expectedOwnerKey != "" && meta.UserID != expectedOwnerKey {
+		return nil
+	}
 	if time.Since(meta.CreatedAt) > chunkUploadTTL {
 		if svc != nil {
+			lockCtx, cancelLock := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			unlock, err := svc.AcquireChunkUploadCompleteLock(lockCtx, id)
+			cancelLock()
+			if err != nil {
+				return nil
+			}
+			defer unlock()
 			_ = svc.ReleaseChunkUploadSession(meta.UserID, meta.ID)
 		}
 		_ = os.RemoveAll(sessionDir)
 		return nil
 	}
 	return &chunkedUploadSession{
-		ID:              meta.ID,
-		shared:          true,
-		release:         func() error { return svc.ReleaseChunkUploadSession(meta.UserID, meta.ID) },
+		ID:     meta.ID,
+		shared: true,
+		release: func() error {
+			if svc == nil {
+				return nil
+			}
+			return svc.ReleaseChunkUploadSession(meta.UserID, meta.ID)
+		},
 		UserID:          meta.UserID,
 		Mode:            meta.Mode,
 		Purpose:         meta.Purpose,
@@ -604,30 +619,68 @@ func sweepExpiredSharedChunkDirs(svc *service.Service) {
 }
 
 func takeChunkSession(id string) *chunkedUploadSession {
-	return loadChunkSession(nil, id)
+	return loadChunkSession(nil, id, "")
 }
 
-func loadChunkSession(svc *service.Service, id string) *chunkedUploadSession {
+func loadChunkSession(svc *service.Service, id string, expectedOwnerKey string) *chunkedUploadSession {
 	chunkUploadSessions.Lock()
 	sess := chunkUploadSessions.m[id]
-	if sess != nil && time.Since(sess.CreatedAt) > chunkUploadTTL && sess.mu.TryLock() {
-		if sess.completing {
+	if sess != nil && time.Since(sess.CreatedAt) > chunkUploadTTL {
+		if expectedOwnerKey != "" && sess.UserID != expectedOwnerKey {
+			chunkUploadSessions.Unlock()
+			return nil
+		}
+		if sess.mu.TryLock() {
+			if sess.completing {
+				sess.mu.Unlock()
+				chunkUploadSessions.Unlock()
+				return sess
+			}
+			if sess.shared && svc != nil {
+				sess.mu.Unlock()
+				chunkUploadSessions.Unlock()
+				lockCtx, cancelLock := context.WithTimeout(context.Background(), 150*time.Millisecond)
+				unlock, lockErr := svc.AcquireChunkUploadCompleteLock(lockCtx, id)
+				cancelLock()
+				if lockErr != nil {
+					return nil
+				}
+				chunkUploadSessions.Lock()
+				current := chunkUploadSessions.m[id]
+				if current == sess && time.Since(sess.CreatedAt) > chunkUploadTTL && sess.mu.TryLock() {
+					if sess.completing {
+						sess.mu.Unlock()
+						chunkUploadSessions.Unlock()
+						unlock()
+						return sess
+					}
+					sess.closed = true
+					delete(chunkUploadSessions.m, id)
+					sess.mu.Unlock()
+					chunkUploadSessions.Unlock()
+					runDetachedChunkCleanupWithUnlock(sess, true, unlock)
+					return nil
+				}
+				chunkUploadSessions.Unlock()
+				unlock()
+				if current != nil && current != sess {
+					return current
+				}
+				return nil
+			}
+			sess.closed = true
+			delete(chunkUploadSessions.m, id)
 			sess.mu.Unlock()
 			chunkUploadSessions.Unlock()
-			return sess
+			runDetachedChunkCleanup(sess, true)
+			return nil
 		}
-		sess.closed = true
-		delete(chunkUploadSessions.m, id)
-		sess.mu.Unlock()
-		chunkUploadSessions.Unlock()
-		runDetachedChunkCleanup(sess, true)
-		return nil
 	}
 	chunkUploadSessions.Unlock()
 	if sess != nil {
 		return sess
 	}
-	hydrated := loadPersistedChunkUploadSession(svc, id)
+	hydrated := loadPersistedChunkUploadSession(svc, id, expectedOwnerKey)
 	if hydrated == nil {
 		return nil
 	}
@@ -639,6 +692,22 @@ func loadChunkSession(svc *service.Service, id string) *chunkedUploadSession {
 	chunkUploadSessions.m[id] = hydrated
 	chunkUploadSessions.Unlock()
 	return hydrated
+}
+
+func runDetachedChunkCleanupWithUnlock(sess *chunkedUploadSession, release bool, unlock func()) {
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	if release && sess.release != nil {
+		if err := sess.release(); err != nil {
+			log.Printf("release chunk upload session failed: id=%s err=%v", sess.ID, err)
+		}
+	}
+	if sess.Dir != "" {
+		_ = os.RemoveAll(sess.Dir)
+	}
 }
 
 func dropChunkSession(id string) {
@@ -951,7 +1020,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		session := loadChunkSession(svc, c.Param("id"))
+		session := loadChunkSession(svc, c.Param("id"), ownerKey)
 		if session == nil || session.UserID != ownerKey {
 			if session == nil {
 				if persisted, loadErr := svc.DirectS3UploadSession(ownerKey, c.Param("id")); loadErr == nil && persisted != nil && !time.Now().After(persisted.ExpiresAt) {
@@ -1056,7 +1125,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		id := c.Param("id")
-		session := loadChunkSession(svc, id)
+		session := loadChunkSession(svc, id, ownerKey)
 		if session == nil {
 			var completeReq struct {
 				Parts          []service.DirectS3CompletedPart `json:"parts"`
@@ -1249,7 +1318,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		id := c.Param("id")
-		session := loadChunkSession(svc, id)
+		session := loadChunkSession(svc, id, ownerKey)
 		if session == nil {
 			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
 			defer cancel()

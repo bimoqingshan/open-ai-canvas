@@ -1002,8 +1002,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
     };
 
     const resetComposer = () => {
-        referencesRef.current.forEach(revokeReferencePreview);
-        setReferences([]);
+        clearReferences();
         setUploadSlotKey(undefined);
         setTool(null);
         setPreset(null);

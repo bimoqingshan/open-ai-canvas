@@ -111,68 +111,103 @@ if test "$skip_publish" -eq 0; then
         use_manifest=0
         if test -s "$manifest_file" && test -s "$prev_manifest_file"; then
             use_manifest=1
-            awk 'NR==FNR{prev[$2]=$1; next} {if (prev[$2] != $1) print $2}' "$prev_manifest_file" "$manifest_file" > "$stage/.canvas-changed-files"
+            (cd "$html_dir" && find . -type f ! -path './.canvas-stage.*' ! -path './index.html' ! -path './.canvas-release-id' ! -path './.canvas-release-manifest') > "$stage/.canvas-existing-files"
+            awk '
+                NR==FNR { prev[$2]=$1; next }
+                FILENAME==ARGV[2] { exists[$0]=1; next }
+                $2 != "./index.html" && $2 != "./.canvas-release-id" && $2 != "./.canvas-release-manifest" && (prev[$2] != $1 || !exists[$2]) { print $2 }
+            ' "$prev_manifest_file" "$stage/.canvas-existing-files" "$manifest_file" > "$stage/.canvas-changed-files"
             awk 'NR==FNR{curr[$2]=1; next} {if (!curr[$2] && $2 !~ /^\.\/assets\// && $2 != "./index.html" && $2 != "./.canvas-release-id" && $2 != "./.canvas-release-manifest") print $2}' "$manifest_file" "$prev_manifest_file" > "$stage/.canvas-obsolete-files"
         fi
-        last_stage_dir=''
-        while IFS= read -r rel_dot; do
-            relative=${rel_dot#./}
-            src="$release_dir/$relative"
-            dst="$html_dir/$relative"
-            skip_copy=0
-            if test "$use_manifest" -eq 1; then
-                if test -f "$dst" && ! grep -Fxq "$rel_dot" "$stage/.canvas-changed-files"; then
-                    skip_copy=1
-                fi
-            elif test -f "$dst" && cmp -s "$src" "$dst"; then
-                skip_copy=1
-            fi
-            if test "$skip_copy" -eq 1; then
-                case "$relative" in
-                    assets/*) touch "$dst" ;;
-                esac
-            else
-                case "$relative" in
-                    */*)
-                        rel_dir=${relative%/*}
-                        if test "$rel_dir" != "$last_stage_dir"; then
-                            mkdir -p "$stage/payload/$rel_dir"
-                            last_stage_dir=$rel_dir
-                        fi
-                        ;;
-                esac
-                cp "$src" "$stage/payload/$relative"
-            fi
-        done < "$stage/.canvas-release-files"
-        last_dst_dir=''
-        while IFS= read -r rel_dot; do
-            relative=${rel_dot#./}
-            staged="$stage/payload/$relative"
-            dst="$html_dir/$relative"
-            if test -f "$staged"; then
-                case "$relative" in
-                    */*)
-                        rel_dir=${relative%/*}
-                        if test "$rel_dir" != "$last_dst_dir"; then
-                            mkdir -p "$html_dir/$rel_dir"
-                            last_dst_dir=$rel_dir
-                        fi
-                        ;;
-                esac
-                mv -f "$staged" "$dst"
-                case "$relative" in
-                    assets/*) touch "$dst" ;;
-                esac
-            fi
-            case "$relative" in
-                *.gz) ;;
-                *)
-                    if ! test -f "$release_dir/$relative.gz" && test -f "$dst.gz"; then
-                        rm -f "$dst.gz"
+        if test "$use_manifest" -eq 1; then
+            # Fast incremental publish: copy only changed/missing files and batch-touch assets.
+            if test -s "$stage/.canvas-changed-files"; then
+                (cd "$release_dir" && tar -cf - -T "$stage/.canvas-changed-files") | (cd "$stage/payload" && tar -xf -)
+                last_dst_dir=''
+                while IFS= read -r rel_dot; do
+                    relative=${rel_dot#./}
+                    staged="$stage/payload/$relative"
+                    dst="$html_dir/$relative"
+                    if test -f "$staged"; then
+                        case "$relative" in
+                            */*)
+                                rel_dir=${relative%/*}
+                                if test "$rel_dir" != "$last_dst_dir"; then
+                                    mkdir -p "$html_dir/$rel_dir"
+                                    last_dst_dir=$rel_dir
+                                fi
+                                ;;
+                        esac
+                        mv -f "$staged" "$dst"
                     fi
-                    ;;
-            esac
-        done < "$stage/.canvas-release-files"
+                done < "$stage/.canvas-changed-files"
+            fi
+            if test -s "$stage/.canvas-assets"; then
+                (cd "$html_dir" && tr '\n' '\0' < "$stage/.canvas-assets" | xargs -0 -r touch)
+            fi
+            awk '{print $2}' "$prev_manifest_file" | grep '\.gz$' > "$stage/.canvas-prev-gz" || true
+            if test -s "$stage/.canvas-prev-gz"; then
+                awk 'NR==FNR{curr[$2]=1; next} !curr[$0]{print $0}' "$manifest_file" "$stage/.canvas-prev-gz" | while IFS= read -r old_gz; do
+                    gz_path=${old_gz#./}
+                    case "$gz_path" in
+                        ""|*..*|.canvas-*|assets/*) continue ;;
+                    esac
+                    rm -f "$html_dir/$gz_path"
+                done
+            fi
+        elif test ! -s "$prev_manifest_file" && test ! -f "$html_dir/index.html"; then
+            # Fresh volume publish: stream release payload in one pass instead of thousands of cp/mv forks.
+            (cd "$release_dir" && tar -cf - --exclude='./index.html' --exclude='./.canvas-release-id' --exclude='./.canvas-release-manifest' .) | (cd "$html_dir" && tar -xf -)
+            if test -s "$stage/.canvas-assets"; then
+                (cd "$html_dir" && tr '\n' '\0' < "$stage/.canvas-assets" | xargs -0 -r touch)
+            fi
+        else
+            # Fallback when upgrading from a release without SHA-256 manifest.
+            : > "$stage/.canvas-fallback-copy"
+            while IFS= read -r rel_dot; do
+                relative=${rel_dot#./}
+                src="$release_dir/$relative"
+                dst="$html_dir/$relative"
+                if ! (test -f "$dst" && cmp -s "$src" "$dst"); then
+                    printf '%s\n' "$rel_dot" >> "$stage/.canvas-fallback-copy"
+                fi
+            done < "$stage/.canvas-release-files"
+            if test -s "$stage/.canvas-fallback-copy"; then
+                (cd "$release_dir" && tar -cf - -T "$stage/.canvas-fallback-copy") | (cd "$stage/payload" && tar -xf -)
+                last_dst_dir=''
+                while IFS= read -r rel_dot; do
+                    relative=${rel_dot#./}
+                    staged="$stage/payload/$relative"
+                    dst="$html_dir/$relative"
+                    if test -f "$staged"; then
+                        case "$relative" in
+                            */*)
+                                rel_dir=${relative%/*}
+                                if test "$rel_dir" != "$last_dst_dir"; then
+                                    mkdir -p "$html_dir/$rel_dir"
+                                    last_dst_dir=$rel_dir
+                                fi
+                                ;;
+                        esac
+                        mv -f "$staged" "$dst"
+                    fi
+                done < "$stage/.canvas-fallback-copy"
+            fi
+            if test -s "$stage/.canvas-assets"; then
+                (cd "$html_dir" && tr '\n' '\0' < "$stage/.canvas-assets" | xargs -0 -r touch)
+            fi
+            while IFS= read -r rel_dot; do
+                relative=${rel_dot#./}
+                case "$relative" in
+                    *.gz) ;;
+                    *)
+                        if ! test -f "$release_dir/$relative.gz" && test -f "$html_dir/$relative.gz"; then
+                            rm -f "$html_dir/$relative.gz"
+                        fi
+                        ;;
+                esac
+            done < "$stage/.canvas-release-files"
+        fi
         if test -f "$html_dir/.canvas-assets-current" && ! cmp -s "$stage/.canvas-assets" "$html_dir/.canvas-assets-current"; then
             cp "$html_dir/.canvas-assets-current" "$stage/.canvas-assets-previous"
             mv -f "$stage/.canvas-assets-previous" "$html_dir/.canvas-assets-previous"

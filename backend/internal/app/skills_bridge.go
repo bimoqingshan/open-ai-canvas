@@ -160,8 +160,16 @@ func (s *Service) InstallGitHubSkill(userID string, req SkillGitHubInstallReques
 	return s.skillDomain().InstallGitHubSkill(userID, req)
 }
 
+func (s *Service) InstallGitHubSkillContext(ctx context.Context, userID string, req SkillGitHubInstallRequest) (*SkillItem, error) {
+	return s.skillDomain().InstallGitHubSkillContext(ctx, userID, req)
+}
+
 func (s *Service) SyncGitHubSkill(userID string, skillID string) (*SkillItem, error) {
 	return s.skillDomain().SyncGitHubSkill(userID, skillID)
+}
+
+func (s *Service) SyncGitHubSkillContext(ctx context.Context, userID string, skillID string) (*SkillItem, error) {
+	return s.skillDomain().SyncGitHubSkillContext(ctx, userID, skillID)
 }
 
 func (s *Service) SkillPackageFiles(userID string, skillID string) ([]SkillPackageFileItem, error) {

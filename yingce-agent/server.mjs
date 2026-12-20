@@ -398,7 +398,12 @@ export async function createAgentServer(options = {}) {
   };
 
   async function execute(input, response, signal) {
+    if (signal.aborted) throw new AdmissionError(499, "Agent request cancelled");
     const directory = await directories.create();
+    if (signal.aborted) {
+      await directory.cleanup();
+      throw new AdmissionError(499, "Agent request cancelled");
+    }
     let child;
     let killTimer;
     let exitGraceTimer;
@@ -558,7 +563,7 @@ export async function createAgentServer(options = {}) {
             child.stdout.pause();
           }
         };
-        if (!input.stream) {
+        if (!input.stream && child.pid && !childError) {
           ensureHeadersSent();
         }
         const writeNDJSONLine = line => {
@@ -701,9 +706,14 @@ export async function createAgentServer(options = {}) {
           }
           ensureHeadersSent();
         } else {
+          if (!child.pid || childError) {
+            await exited;
+            throw new AdmissionError(502, childError?.message || "Agent runtime failed to start");
+          }
           const payload = input.body;
           input.body = null;
           child.stdin.end(payload);
+          ensureHeadersSent();
         }
         const result = await exited;
         if (childError) throw responseHeadersSent ? childError : new AdmissionError(502, childError.message);
@@ -800,18 +810,25 @@ export async function createAgentServer(options = {}) {
       }
       // 仅在获取并发槽位后再响应 100 Continue 接收大请求体，避免排队期间接收缓冲打满触发 uv_read_stop 掩盖客户端断连。
       release = await gate.acquire(controller.signal);
-      let execution;
-      if (headerBridgeURL) {
-        execution = execute({ stream: request, bridgeURL: headerBridgeURL, sendContinue }, response, controller.signal);
-      } else {
-        if (sendContinue && !response.destroyed) response.writeContinue();
-        let body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
-        validateRunRequestBody(body, allowedBridgeHosts);
-        execution = execute({ body }, response, controller.signal);
-        body = null;
+      let resolveTracked;
+      const tracked = new Promise((resolve) => { resolveTracked = resolve; });
+      cleanups.add(tracked);
+      try {
+        let execution;
+        if (headerBridgeURL) {
+          execution = execute({ stream: request, bridgeURL: headerBridgeURL, sendContinue }, response, controller.signal);
+        } else {
+          if (sendContinue && !response.destroyed) response.writeContinue();
+          let body = await readBody(request, 32 * 1024 * 1024, bodyTimeout, controller.signal);
+          validateRunRequestBody(body, allowedBridgeHosts);
+          execution = execute({ body }, response, controller.signal);
+          body = null;
+        }
+        await execution;
+      } finally {
+        cleanups.delete(tracked);
+        resolveTracked();
       }
-      cleanups.add(execution);
-      try { await execution; } finally { cleanups.delete(execution); }
     } catch (error) {
       sendError(response, error instanceof SyntaxError ? new AdmissionError(400, "invalid JSON request") : error);
       if (!(error instanceof AdmissionError) && !(error instanceof SyntaxError) && !controller.signal.aborted) console.error("Agent request failed", error);

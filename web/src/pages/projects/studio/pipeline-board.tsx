@@ -68,10 +68,12 @@ function TakePreview({ segment, episodeId, projectId, aspectRatio }: { segment: 
     const [open, setOpen] = useState(false);
     const { message } = App.useApp();
     const invalidate = useDramaInvalidate(projectId);
-    const history = useQuery({ queryKey: dramaKeys.takes(projectId, "video", segment.id), queryFn: ({ signal }) => listDramaTakes(projectId, segment.id, "video", signal), enabled: Boolean(segment.videoResourceId), staleTime: 10_000 });
+    const history = useQuery({ queryKey: dramaKeys.takes(projectId, "video", segment.id), queryFn: ({ signal }) => listDramaTakes(projectId, segment.id, "video", signal), enabled: open && Boolean(segment.videoResourceId), staleTime: 10_000 });
     const all = history.data?.takes || [];
     const current = all.find((take) => take.current) ?? all[0];
     const selected = all.find((take) => take.id === takeId) ?? current;
+    const takeCount = history.data ? all.length : (segment.videoTakeCount ?? 0);
+    const currentVersion = current?.version ?? segment.videoTakeVersion;
     const resource = current?.resourceId || segment.videoResourceId;
     const busy = mediaBusy(segment.videoStatus);
     const failed = segment.videoStatus === "failed";
@@ -91,7 +93,7 @@ function TakePreview({ segment, episodeId, projectId, aspectRatio }: { segment: 
                     type="button"
                     className="drama-sheet-take-card"
                     style={boxStyle}
-                    aria-label={current ? `试看版本 ${current.version}` : "试看当前版本"}
+                    aria-label={currentVersion ? `试看版本 ${currentVersion}` : "试看当前版本"}
                     onClick={() => {
                         select(current?.id ?? "");
                         setOpen(true);
@@ -101,7 +103,7 @@ function TakePreview({ segment, episodeId, projectId, aspectRatio }: { segment: 
                     <span className="drama-sheet-take-play" aria-hidden>
                         <Play size={12} fill="currentColor" />
                     </span>
-                    {all.length > 1 && current && <small>V{current.version}</small>}
+                    {takeCount > 1 && currentVersion ? <small>V{currentVersion}</small> : null}
                 </button>
             ) : (
                 <div className={`drama-sheet-take-empty ${busy ? "is-busy" : failed ? "is-failed" : ""}`} style={boxStyle} aria-hidden>

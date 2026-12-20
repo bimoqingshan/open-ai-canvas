@@ -491,15 +491,29 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		return
 	}
 	defer releaseReqBody()
-	if err := validateProxyMultipartParams(c.GetHeader("Content-Type"), body); err != nil {
+	contentType := c.GetHeader("Content-Type")
+	if err := validateProxyMultipartParams(contentType, body); err != nil {
 		fail(c, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateProxyJSONParams(c.GetHeader("Content-Type"), body); err != nil {
+	jsonMeta, err := inspectProxyJSONParams(contentType, body)
+	if err != nil {
 		fail(c, http.StatusBadRequest, err)
 		return
 	}
-	modelName := proxyRequestModelForPath(path, c.GetHeader("Content-Type"), body)
+	bodyModel := jsonMeta.model
+	if !jsonMeta.parsed {
+		bodyModel = proxyRequestModel(contentType, body)
+	}
+	modelName := proxyRequestModelForPath(path, contentType, body)
+	if jsonMeta.parsed {
+		modelName = jsonMeta.model
+		if matches := geminiGeneratePath.FindStringSubmatch(path); len(matches) == 3 {
+			if decoded, decErr := url.PathUnescape(matches[1]); decErr == nil {
+				modelName = strings.TrimPrefix(strings.TrimSpace(decoded), "models/")
+			}
+		}
+	}
 	if modelName == "" && c.Request.Method == http.MethodGet && path == "/agnesapi" {
 		modelName = strings.TrimSpace(c.Query("model_name"))
 	}
@@ -539,7 +553,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		fail(c, http.StatusForbidden, err)
 		return
 	}
-	if err := authorizeSystemProxy(channel, protocol, contract.DeclaredPostPaths(), c.Request.Method, path, c.GetHeader("Content-Type"), body); err != nil {
+	if err := authorizeSystemProxyWithModel(channel, protocol, contract.DeclaredPostPaths(), c.Request.Method, path, contentType, bodyModel); err != nil {
 		fail(c, http.StatusForbidden, err)
 		return
 	}
@@ -595,8 +609,11 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	}
 	defer releaseOnce()
 	if c.Request.Method == http.MethodPost {
-		contentType := c.GetHeader("Content-Type")
-		order, err := svc.ReserveProxyBillingWithBody(user.ID, channel.ID, strings.TrimPrefix(modelName, "models/"), capability, c.GetHeader("X-Canvas-Scene"), c.GetHeader("X-Idempotency-Key"), proxyRequestVideoSeconds(contentType, body), body, contentType)
+		videoSeconds := jsonMeta.videoSeconds
+		if !jsonMeta.parsed {
+			videoSeconds = proxyRequestVideoSeconds(contentType, body)
+		}
+		order, err := svc.ReserveProxyBillingWithBody(user.ID, channel.ID, strings.TrimPrefix(modelName, "models/"), capability, c.GetHeader("X-Canvas-Scene"), c.GetHeader("X-Idempotency-Key"), videoSeconds, body, contentType)
 		if err != nil {
 			failService(c, err)
 			return
@@ -906,6 +923,20 @@ type cachedCurrentUserResult struct {
 	err  error
 }
 
+func refreshCurrentUser(c *gin.Context, svc *service.Service) (*model.User, error) {
+	user, err := svc.CurrentUser(sessionCookie(c))
+	if c != nil {
+		c.Set(currentUserContextKey, cachedCurrentUserResult{user: user, err: err})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if expected := c.GetHeader("X-Canvas-Expected-User"); expected != "" && expected != user.ID {
+		return nil, service.Forbidden("账号已切换，请重新加载后重试")
+	}
+	return user, nil
+}
+
 func currentUser(c *gin.Context, svc *service.Service) (*model.User, error) {
 	if c != nil {
 		if raw, exists := c.Get(currentUserContextKey); exists {
@@ -920,17 +951,7 @@ func currentUser(c *gin.Context, svc *service.Service) (*model.User, error) {
 			}
 		}
 	}
-	user, err := svc.CurrentUser(sessionCookie(c))
-	if c != nil {
-		c.Set(currentUserContextKey, cachedCurrentUserResult{user: user, err: err})
-	}
-	if err != nil {
-		return nil, err
-	}
-	if expected := c.GetHeader("X-Canvas-Expected-User"); expected != "" && expected != user.ID {
-		return nil, service.Forbidden("账号已切换，请重新加载后重试")
-	}
-	return user, nil
+	return refreshCurrentUser(c, svc)
 }
 
 func sessionCookie(c *gin.Context) string {
