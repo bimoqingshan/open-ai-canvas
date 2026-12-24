@@ -36,6 +36,23 @@ func registerAuthProfileRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		ok(c, result)
 	})
+	profile.PATCH("", func(c *gin.Context) {
+		if !enforceRateLimit(c, "profile-update:"+actor(c).ID, 30, time.Minute) {
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+		var req service.ProfileUpdateRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			failService(c, service.BadAuthRequest("个人信息参数无效"))
+			return
+		}
+		result, err := svc.UpdateProfileDisplayName(actor(c), req)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"user": result})
+	})
 	profile.GET("/activity", func(c *gin.Context) {
 		result, err := svc.AccountActivity(actor(c))
 		if err != nil {

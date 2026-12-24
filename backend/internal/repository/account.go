@@ -13,6 +13,7 @@ import (
 )
 
 var ErrProfileAuthorization = errors.New("账号或身份验证状态已变化，请重新登录或验证")
+var ErrProfileUserUnavailable = errors.New("profile user is not active")
 
 const ProfileReauthenticationTTL = 5 * time.Minute
 
@@ -85,6 +86,22 @@ func profileAuthorization(tx *gorm.DB, expected *model.User, session *model.Auth
 		return ErrProfileAuthorization
 	}
 	return nil
+}
+
+func (r *Repository) UpdateUserDisplayName(userID string, displayName string, now time.Time) (*model.User, error) {
+	var user model.User
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.User{}).Where("id = ? AND status = ?", userID, model.UserStatusActive).
+			Updates(map[string]any{"display_name": displayName, "updated_at": now})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrProfileUserUnavailable
+		}
+		return tx.First(&user, "id = ?", userID).Error
+	})
+	return &user, err
 }
 
 func (r *Repository) ChangeProfilePassword(expected *model.User, session *model.AuthSession, newHash string, now time.Time) error {

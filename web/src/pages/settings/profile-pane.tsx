@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Avatar, Button, Form, Input, Skeleton } from "antd";
-import { BadgeCheck, BarChart3, Crop, ImagePlus, KeyRound, Mail, RefreshCw, ShieldCheck } from "lucide-react";
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { App, Avatar, Button, Form, Input, Skeleton, type InputRef } from "antd";
+import { BadgeCheck, BarChart3, Check, Crop, ImagePlus, KeyRound, Mail, PencilLine, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 
@@ -10,6 +10,7 @@ import { AccountActivitySection } from "@/components/account/account-activity-se
 import { PersonalSpaceCreditOverview } from "@/components/layout/team-space-directory";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { ImageCropDialog, type ImageCropRect } from "@/components/image-crop-dialog";
+import { IconButton } from "@/components/ui/base/buttons";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { Callout } from "@/components/ui/product/callout";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
@@ -18,19 +19,19 @@ import { cropProfileAvatar } from "@/services/profile-avatar";
 import { loadProfileSession } from "@/services/profile-session";
 import { applyUserSession } from "@/lib/user-session";
 import { invalidateAuthSessionCache, type LocalUser } from "@/services/api/auth";
-import { changeProfileEmail, changeProfilePassword, profileLinuxDOReauthURL, requestProfileEmailCode, selectDefaultProfileAvatar, uploadProfileAvatar, type UserProfile } from "@/services/api/profile";
+import { changeProfileEmail, changeProfilePassword, profileLinuxDOReauthURL, requestProfileEmailCode, selectDefaultProfileAvatar, updateProfileDisplayName, uploadProfileAvatar, type UserProfile } from "@/services/api/profile";
 import { ApiError } from "@/services/api/request";
 import { profileWechatURL } from "@/services/api/wechat";
 import { getNotificationSettings, updateNotificationSettings } from "@/services/api/email";
 import { Switch } from "@/components/ui/base/switch";
 import { useUserStore } from "@/stores/use-user-store";
-import { profileAvatarError, profilePasswordError, profileReauthReady, profileSecondsRemaining } from "./profile-validation";
+import { PROFILE_DISPLAY_NAME_MAX_LENGTH, profileAvatarError, profileDisplayNameError, profilePasswordError, profileReauthReady, profileSecondsRemaining } from "./profile-validation";
 import "./profile-pane.css";
 import { ProfilePhone } from "./profile-phone";
 
 type PasswordFields = { currentPassword: string; newPassword: string; confirmPassword: string };
 type EmailFields = { currentPassword: string; email: string; emailCode: string };
-type PendingAction = "crop-avatar" | "avatar" | "reset-avatar" | "password" | "email-code" | "email";
+type PendingAction = "display-name" | "crop-avatar" | "avatar" | "reset-avatar" | "password" | "email-code" | "email";
 type AvatarTab = "upload" | "preset";
 type EmailTicket = { value: string; expiresAt: number };
 
@@ -50,7 +51,10 @@ export function ProfilePane() {
     const [emailForm] = Form.useForm<EmailFields>();
     const [pending, setPending] = useState<PendingAction | null>(null);
     const pendingRef = useRef(false);
-    const [errors, setErrors] = useState({ avatar: "", password: "", email: "" });
+    const [errors, setErrors] = useState({ displayName: "", avatar: "", password: "", email: "" });
+    const [editingDisplayName, setEditingDisplayName] = useState(false);
+    const [displayNameDraft, setDisplayNameDraft] = useState("");
+    const displayNameInputRef = useRef<InputRef>(null);
     const [draftAvatar, setDraftAvatar] = useState<{ file: File; url: string; sourceFile: File } | null>(null);
     const [cropSource, setCropSource] = useState<{ file: File; url: string } | null>(null);
     const [avatarDialogOpen, setAvatarDialogOpen] = useState(false);
@@ -125,6 +129,17 @@ export function ProfilePane() {
         [],
     );
 
+    useEffect(() => {
+        setEditingDisplayName(false);
+        setDisplayNameDraft("");
+        setErrors((current) => (current.displayName ? { ...current, displayName: "" } : current));
+    }, [userId]);
+
+    useEffect(() => {
+        if (!editingDisplayName) return;
+        displayNameInputRef.current?.focus({ cursor: "all" });
+    }, [editingDisplayName]);
+
     const setError = (section: keyof typeof errors, value: string) => setErrors((current) => ({ ...current, [section]: value }));
     const begin = (action: PendingAction) => {
         if (pendingRef.current) return false;
@@ -135,6 +150,56 @@ export function ProfilePane() {
     const end = () => {
         pendingRef.current = false;
         setPending(null);
+    };
+
+    const startEditDisplayName = () => {
+        if (!profile || pendingRef.current) return;
+        setDisplayNameDraft(profile.user.displayName || profile.user.username);
+        setError("displayName", "");
+        setEditingDisplayName(true);
+    };
+
+    const cancelEditDisplayName = () => {
+        if (pendingRef.current) return;
+        setEditingDisplayName(false);
+        setDisplayNameDraft("");
+        setError("displayName", "");
+    };
+
+    const saveDisplayName = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!profile || pendingRef.current) return;
+        const validationError = profileDisplayNameError(displayNameDraft);
+        if (validationError) {
+            setError("displayName", validationError);
+            return;
+        }
+        const trimmed = displayNameDraft.trim();
+        const currentDisplayName = profile.user.displayName || profile.user.username;
+        if (trimmed === currentDisplayName && profile.user.displayName === trimmed) {
+            setEditingDisplayName(false);
+            setDisplayNameDraft("");
+            setError("displayName", "");
+            return;
+        }
+        if (!begin("display-name")) return;
+        setError("displayName", "");
+        try {
+            await queryClient.cancelQueries({ queryKey });
+            const { user } = await updateProfileDisplayName(trimmed);
+            await queryClient.cancelQueries({ queryKey });
+            if (useUserStore.getState().user?.id !== userId || user.id !== userId) return;
+            invalidateAuthSessionCache();
+            useUserStore.getState().setUser(user);
+            queryClient.setQueryData<UserProfile>(queryKey, (current) => (current ? { ...current, user } : current));
+            setEditingDisplayName(false);
+            setDisplayNameDraft("");
+            message.success(t("account.settings.profile.displayNameSaved"));
+        } catch (error) {
+            setError("displayName", errorMessage(error, t("account.settings.profile.displayNameFailed")));
+        } finally {
+            end();
+        }
     };
 
     const updateAvatarUser = (user: LocalUser) => {
@@ -347,7 +412,45 @@ export function ProfilePane() {
                         <div className="profile-overview-main">
                             <UserAvatar user={profile.user} className="profile-avatar-preview" />
                             <div className="profile-overview-identity">
-                                <strong>{profile.user.displayName || profile.user.username}</strong>
+                                {editingDisplayName ? (
+                                    <>
+                                        <form className="profile-overview-name-form" onSubmit={(event) => void saveDisplayName(event)}>
+                                            <Input
+                                                ref={displayNameInputRef}
+                                                size="small"
+                                                value={displayNameDraft}
+                                                maxLength={PROFILE_DISPLAY_NAME_MAX_LENGTH}
+                                                placeholder={t("account.settings.profile.displayNamePlaceholder")}
+                                                aria-label={t("account.settings.profile.displayNameLabel")}
+                                                status={errors.displayName ? "error" : undefined}
+                                                disabled={pending === "display-name"}
+                                                onChange={(event) => {
+                                                    setDisplayNameDraft(event.target.value);
+                                                    if (errors.displayName) setError("displayName", "");
+                                                }}
+                                                onKeyDown={(event) => {
+                                                    if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                                                        event.preventDefault();
+                                                        event.stopPropagation();
+                                                        cancelEditDisplayName();
+                                                    }
+                                                }}
+                                            />
+                                            <IconButton type="submit" size="sm" icon={Check} loading={pending === "display-name"} disabled={!!pending && pending !== "display-name"} aria-label={t("common.save")} />
+                                            <IconButton type="button" size="sm" icon={X} disabled={pending === "display-name"} aria-label={t("common.cancel")} onClick={cancelEditDisplayName} />
+                                        </form>
+                                        {errors.displayName ? (
+                                            <p className="profile-overview-name-error" role="alert">
+                                                {errors.displayName}
+                                            </p>
+                                        ) : null}
+                                    </>
+                                ) : (
+                                    <div className="profile-overview-name-row">
+                                        <strong title={profile.user.displayName || profile.user.username}>{profile.user.displayName || profile.user.username}</strong>
+                                        <IconButton size="sm" icon={PencilLine} disabled={!!pending} aria-label={t("account.settings.profile.editDisplayName")} title={t("account.settings.profile.editDisplayName")} onClick={startEditDisplayName} />
+                                    </div>
+                                )}
                                 <span>{t("account.settings.profile.account", { username: profile.user.username })}</span>
                             </div>
                             <Button type="primary" icon={<ImagePlus className="size-4" />} disabled={!!pending} onClick={openAvatarDialog}>

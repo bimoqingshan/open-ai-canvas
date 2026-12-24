@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,5 +228,34 @@ func TestProfileLinuxDOReauthenticationRequiresMatchingSubjectAndSession(t *test
 				t.Fatal("OAuth state reused")
 			}
 		})
+	}
+}
+
+func TestProfileDisplayNameValidationAndUpdate(t *testing.T) {
+	s, db, u, _ := newProfileTestService(t)
+	for _, invalid := range []string{"", "   ", strings.Repeat("名", 41), "line\nbreak", "tab\there"} {
+		if _, err := s.UpdateProfileDisplayName(u, ProfileUpdateRequest{DisplayName: invalid}); err == nil {
+			t.Errorf("expected error for invalid displayName %q", invalid)
+		}
+	}
+	updated, err := s.UpdateProfileDisplayName(u, ProfileUpdateRequest{DisplayName: "  新昵称 Creator  "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.DisplayName != "新昵称 Creator" {
+		t.Fatalf("displayName = %q, want %q", updated.DisplayName, "新昵称 Creator")
+	}
+	var count int64
+	if err := db.Model(&model.AuthSession{}).Where("user_id = ?", u.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("displayName update revoked sessions: %d", count)
+	}
+	if err := db.Model(&model.User{}).Where("id = ?", u.ID).Update("status", model.UserStatusDisabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateProfileDisplayName(u, ProfileUpdateRequest{DisplayName: "Disabled User"}); err == nil {
+		t.Fatal("disabled user updated displayName")
 	}
 }

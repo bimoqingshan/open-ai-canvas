@@ -29,6 +29,7 @@ export type AccountActivity = {
 };
 
 export const getUserProfile = (signal?: AbortSignal) => http.get<UserProfile>("/auth/profile", { signal });
+export const updateProfileDisplayName = (displayName: string) => http.patch<{ user: LocalUser }>("/auth/profile", { displayName });
 export const getAccountActivity = (signal?: AbortSignal) => http.get<AccountActivity>("/auth/profile/activity", { signal });
 
 export function uploadProfileAvatar(file: File) {

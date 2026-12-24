@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosHeaders, type AxiosRequestConfig } from "axios";
-import { profileAvatarError, PROFILE_AVATAR_MAX_BYTES, profilePasswordError, profileReauthReady, profileSecondsRemaining } from "../src/pages/settings/profile-validation";
+import { profileAvatarError, PROFILE_AVATAR_MAX_BYTES, PROFILE_DISPLAY_NAME_MAX_LENGTH, profileDisplayNameError, profilePasswordError, profileReauthReady, profileSecondsRemaining } from "../src/pages/settings/profile-validation";
 import { settingsPath } from "../src/lib/settings-navigation";
-import { changeProfileEmail, changeProfilePassword, getUserProfile, profileLinuxDOReauthURL, requestProfileEmailCode, resetProfileAvatar, selectDefaultProfileAvatar, uploadProfileAvatar } from "../src/services/api/profile";
+import { changeProfileEmail, changeProfilePassword, getUserProfile, profileLinuxDOReauthURL, requestProfileEmailCode, resetProfileAvatar, selectDefaultProfileAvatar, updateProfileDisplayName, uploadProfileAvatar } from "../src/services/api/profile";
 import { ApiError, apiClient } from "../src/services/api/request";
 import { getActiveUserScope } from "../src/lib/user-scope";
 
@@ -12,6 +12,15 @@ describe("profile input and security expiry", () => {
         expect(profileAvatarError({ type: "image/png", size: 0 })).toBeDefined();
         expect(profileAvatarError({ type: "image/jpeg", size: PROFILE_AVATAR_MAX_BYTES + 1 })).toBeDefined();
         expect(profileAvatarError({ type: "image/png", size: PROFILE_AVATAR_MAX_BYTES })).toBeUndefined();
+    });
+    test("validates display name length, whitespace and control characters", () => {
+        expect(profileDisplayNameError("")).toBeDefined();
+        expect(profileDisplayNameError("   ")).toBeDefined();
+        expect(profileDisplayNameError("名".repeat(PROFILE_DISPLAY_NAME_MAX_LENGTH))).toBeUndefined();
+        expect(profileDisplayNameError("😀".repeat(PROFILE_DISPLAY_NAME_MAX_LENGTH))).toBeUndefined();
+        expect(profileDisplayNameError("名".repeat(PROFILE_DISPLAY_NAME_MAX_LENGTH + 1))).toBeDefined();
+        expect(profileDisplayNameError("line\nbreak")).toBeDefined();
+        expect(profileDisplayNameError("tab\tchar")).toBeDefined();
     });
     test("checks password UTF-8 byte limit to prevent bcrypt truncation", () => {
         expect(profilePasswordError("1234567")).toBeDefined();
@@ -104,6 +113,27 @@ describe("profile API request contract", () => {
         apiClient.request = (async () => ({ data: { code: 40001, data: null, msg: "身份验证失败", reason: "bad_auth_request" }, status: 400 })) as typeof apiClient.request;
         try {
             const error = await changeProfilePassword({ currentPassword: "wrong", newPassword: "new-password" }).catch((failure) => failure);
+            expect(error).toBeInstanceOf(ApiError);
+            expect(error.reason).toBe("bad_auth_request");
+        } finally {
+            apiClient.request = original;
+        }
+    });
+    test("sends display name via PATCH /auth/profile and propagates backend errors", async () => {
+        const original = apiClient.request;
+        const requests: AxiosRequestConfig[] = [];
+        let fail = false;
+        apiClient.request = (async (config: AxiosRequestConfig) => {
+            requests.push(config);
+            if (fail) return { data: { code: 40001, data: null, msg: "显示名称不能为空", reason: "bad_auth_request" }, status: 400 };
+            return { data: { code: 0, data: { user: { id: "user-1", displayName: "新昵称" } }, msg: "ok" }, status: 200 };
+        }) as typeof apiClient.request;
+        try {
+            const result = await updateProfileDisplayName("新昵称");
+            expect(requests[0]).toMatchObject({ url: "/auth/profile", method: "patch", data: { displayName: "新昵称" } });
+            expect(result.user.displayName).toBe("新昵称");
+            fail = true;
+            const error = await updateProfileDisplayName("").catch((failure) => failure);
             expect(error).toBeInstanceOf(ApiError);
             expect(error.reason).toBe("bad_auth_request");
         } finally {

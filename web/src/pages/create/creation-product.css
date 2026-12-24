@@ -968,7 +968,7 @@
         padding-inline: 7px;
     }
 
-    .creation-empty-composer .creation-chat-controls > :has(> .creation-model-picker) {
+    .app-user-workspace .creation-launchpad .creation-empty-composer .creation-chat-controls > :has(> .creation-model-picker) {
         container: creation-composer-model / inline-size;
         flex: 1 1 180px;
         min-width: var(--button-height-sm);

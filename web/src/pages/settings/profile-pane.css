@@ -59,7 +59,32 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.profile-overview-identity span {
+.profile-overview-name-row {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-1);
+}
+.profile-overview-name-row strong {
+    min-width: 0;
+}
+.profile-overview-name-form {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-1);
+}
+.profile-overview-name-form .ant-input {
+    width: min(240px, 100%);
+    max-width: 100%;
+}
+.profile-overview-name-error {
+    margin: 0;
+    color: var(--status-error);
+    font-size: var(--fs-caption);
+    line-height: 1.4;
+}
+.profile-overview-identity > span {
     overflow: hidden;
     color: var(--user-ink-muted);
     font-size: var(--fs-caption);

@@ -92,3 +92,21 @@ test("模型和渠道分别滚动，外层双栏不被长列表撑高", async ()
         expect(pane).toMatch(/overflow-y:\s*auto\s*;/);
     }
 });
+
+test("移动端首页模型选择器外层不被 max-width: max-content 压成 0 宽", async () => {
+    const [pickerStyles, productStyles] = await Promise.all([Bun.file(new URL("../src/styles/shared/model-picker.css", import.meta.url)).text(), Bun.file(new URL("../src/pages/create/creation-product.css", import.meta.url)).text()]);
+
+    expect(pickerStyles).not.toMatch(/\.creation-chat-composer\.is-empty\s+\.creation-chat-controls\s*>\s*:has\(>\s*\.creation-model-picker\)\s*\{[^}]*max-width:\s*max-content/);
+
+    const mobileContainerStart = productStyles.indexOf("@container creation-composer (width <= 620px)");
+    const mobileContainerEnd = productStyles.indexOf("@container creation-composer (width <= 500px)", mobileContainerStart);
+    expect(mobileContainerStart).toBeGreaterThanOrEqual(0);
+    expect(mobileContainerEnd).toBeGreaterThan(mobileContainerStart);
+    const mobileContainerBlock = productStyles.slice(mobileContainerStart, mobileContainerEnd);
+    const wrapperRule = mobileContainerBlock.match(/\.app-user-workspace\s+\.creation-launchpad\s+\.creation-empty-composer\s+\.creation-chat-controls\s*>\s*:has\(>\s*\.creation-model-picker\)\s*\{([^}]+)\}/)?.[1] || "";
+
+    expect(wrapperRule).toContain("container: creation-composer-model / inline-size;");
+    expect(wrapperRule).toContain("flex: 1 1 180px;");
+    expect(wrapperRule).toContain("min-width: var(--button-height-sm);");
+    expect(wrapperRule).toContain("max-width: 180px;");
+});

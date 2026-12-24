@@ -7,6 +7,7 @@ import (
 )
 
 type UserProfile = auth.UserProfile
+type ProfileUpdateRequest = auth.ProfileUpdateRequest
 type ProfilePasswordRequest = auth.ProfilePasswordRequest
 type ProfileEmailCodeRequest = auth.ProfileEmailCodeRequest
 type ProfileEmailChangeRequest = auth.ProfileEmailChangeRequest
@@ -15,6 +16,9 @@ type VerificationTicket = auth.VerificationTicket
 
 func (s *Service) UserProfile(actor *model.User, cookie string) (*UserProfile, error) {
 	return s.authDomain().UserProfile(actor, cookie)
+}
+func (s *Service) UpdateProfileDisplayName(actor *model.User, req ProfileUpdateRequest) (*AuthUser, error) {
+	return s.authDomain().UpdateProfileDisplayName(actor, req)
 }
 func (s *Service) ChangeProfilePassword(actor *model.User, cookie string, req ProfilePasswordRequest) error {
 	return s.authDomain().ChangeProfilePassword(actor, cookie, req)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/emailtpl"
@@ -23,6 +24,9 @@ type UserProfile struct {
 	WechatEnabled        bool       `json:"wechatEnabled"`
 	WechatBound          bool       `json:"wechatBound"`
 	ReauthenticatedUntil *time.Time `json:"reauthenticatedUntil,omitempty"`
+}
+type ProfileUpdateRequest struct {
+	DisplayName string `json:"displayName"`
 }
 type ProfilePasswordRequest struct {
 	CurrentPassword string `json:"currentPassword"`
@@ -133,6 +137,44 @@ func (s *Service) UserProfile(actor *model.User, cookie string) (*UserProfile, e
 		}
 	}
 	return result, nil
+}
+
+func ValidateProfileDisplayName(value string) (string, error) {
+	name := strings.TrimSpace(value)
+	if name == "" {
+		return "", kernel.BadAuthRequest("显示名称不能为空")
+	}
+	if len([]rune(name)) > 40 {
+		return "", kernel.BadAuthRequest("显示名称不能超过 40 个字符")
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "", kernel.BadAuthRequest("显示名称不能包含控制字符")
+	}
+	return name, nil
+}
+
+func (s *Service) UpdateProfileDisplayName(actor *model.User, req ProfileUpdateRequest) (*AuthUser, error) {
+	name, err := ValidateProfileDisplayName(req.DisplayName)
+	if err != nil {
+		return nil, err
+	}
+	user, err := s.avatarActor(actor)
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.PublicAuthUser(user)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := s.repo.UpdateUserDisplayName(user.ID, name, time.Now())
+	if errors.Is(err, repository.ErrProfileUserUnavailable) {
+		return nil, kernel.Forbidden("该账号已被禁用或不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	result.User = *updated
+	return &result, nil
 }
 
 func (s *Service) ChangeProfilePassword(actor *model.User, cookie string, req ProfilePasswordRequest) error {

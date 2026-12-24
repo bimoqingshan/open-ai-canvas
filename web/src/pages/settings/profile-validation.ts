@@ -1,6 +1,14 @@
 import { translate } from "@/i18n";
 
 export const PROFILE_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+export const PROFILE_DISPLAY_NAME_MAX_LENGTH = 40;
+
+export function profileDisplayNameError(value: string): string | undefined {
+    const trimmed = value.trim();
+    if (!trimmed) return translate("account.settings.profile.displayNameRequired");
+    if ([...trimmed].length > PROFILE_DISPLAY_NAME_MAX_LENGTH) return translate("account.settings.profile.displayNameTooLong", { max: PROFILE_DISPLAY_NAME_MAX_LENGTH });
+    if (/[\p{Cc}]/u.test(trimmed)) return translate("account.settings.profile.displayNameInvalid");
+}
 
 export function profileAvatarError(file: Pick<File, "type" | "size">): string | undefined {
     if (file.type !== "image/png" && file.type !== "image/jpeg") return translate("account.settings.profile.avatarType");

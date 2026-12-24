@@ -505,10 +505,6 @@ func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateR
 	if prompt == "" {
 		return nil, BadAuthRequest("prompt 不能为空")
 	}
-	selected, err := s.resolveExternalCLIModel(user, capability, req.ChannelID, req.Model)
-	if err != nil {
-		return nil, err
-	}
 	taskType := "canvas_" + capability
 	input := map[string]any{}
 	for k, v := range req.Input {
@@ -516,6 +512,42 @@ func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateR
 			return nil, BadAuthRequest("input 不允许传入内部或媒体字段：" + k)
 		}
 		input[k] = v
+	}
+	if len(req.ImageResourceIDs) > 32 || len(req.VideoResourceIDs) > 32 || len(req.AudioResourceIDs) > 32 {
+		return nil, BadAuthRequest("单类参考资源数量不能超过 32 个")
+	}
+	var imageCount, videoCount, audioCount int
+	if len(req.ImageResourceIDs) > 0 {
+		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.ImageResourceIDs, "image")
+		if mediaErr != nil {
+			return nil, mediaErr
+		}
+		imageCount = len(mediaList)
+		input["referenceImages"] = mediaList
+	}
+	if len(req.VideoResourceIDs) > 0 {
+		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.VideoResourceIDs, "video")
+		if mediaErr != nil {
+			return nil, mediaErr
+		}
+		videoCount = len(mediaList)
+		input["referenceVideos"] = mediaList
+	}
+	if len(req.AudioResourceIDs) > 0 {
+		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.AudioResourceIDs, "audio")
+		if mediaErr != nil {
+			return nil, mediaErr
+		}
+		audioCount = len(mediaList)
+		input["referenceAudios"] = mediaList
+	}
+	selected, err := s.resolveExternalCLIModel(user, capability, req.ChannelID, req.Model, imageCount, videoCount, audioCount)
+	if err != nil {
+		return nil, err
+	}
+	operation, err := s.resolveExternalCLIGenerateOperation(capability, selected, imageCount, videoCount, audioCount)
+	if err != nil {
+		return nil, err
 	}
 	config, _ := input["config"].(map[string]any)
 	if config == nil {
@@ -565,39 +597,21 @@ func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateR
 	if systemPrompt := strings.TrimSpace(req.SystemPrompt); systemPrompt != "" {
 		config["systemPrompt"] = systemPrompt
 	}
+	metadata := map[string]any{
+		"source": "external_cli",
+	}
+	if capability == "video" {
+		metadata["videoEditOperation"] = operation
+	}
 	input["mode"] = capability
 	input["prompt"] = prompt
 	input["config"] = config
-
-	if len(req.ImageResourceIDs) > 32 || len(req.VideoResourceIDs) > 32 || len(req.AudioResourceIDs) > 32 {
-		return nil, BadAuthRequest("单类参考资源数量不能超过 32 个")
-	}
-	if len(req.ImageResourceIDs) > 0 {
-		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.ImageResourceIDs, "image")
-		if mediaErr != nil {
-			return nil, mediaErr
-		}
-		input["referenceImages"] = mediaList
-	}
-	if len(req.VideoResourceIDs) > 0 {
-		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.VideoResourceIDs, "video")
-		if mediaErr != nil {
-			return nil, mediaErr
-		}
-		input["referenceVideos"] = mediaList
-	}
-	if len(req.AudioResourceIDs) > 0 {
-		mediaList, mediaErr := s.hydrateExternalCLIMedia(user.ID, req.AudioResourceIDs, "audio")
-		if mediaErr != nil {
-			return nil, mediaErr
-		}
-		input["referenceAudios"] = mediaList
-	}
+	input["metadata"] = metadata
 
 	task, err := s.CreateTask(user.ID, CreateTaskRequest{
 		ProjectID:      strings.TrimSpace(req.ProjectID),
 		Type:           taskType,
-		Operation:      "external_cli_" + capability,
+		Operation:      operation,
 		Prompt:         prompt,
 		Provider:       "system",
 		Model:          selected.ModelKey,
@@ -807,7 +821,58 @@ func (s *Service) ExternalCLISkillDetail(user *model.User, id string) (*External
 	return detail, nil
 }
 
-func (s *Service) resolveExternalCLIModel(user *model.User, capability string, channelID string, modelHint string) (*ExternalCLIModelItem, error) {
+func externalCLIVideoOperations(item ExternalCLIModelItem) ([]string, string) {
+	videoMap, ok := item.CapabilityConfig["video"].(map[string]any)
+	if !ok {
+		return nil, ""
+	}
+	var ops []string
+	switch raw := videoMap["operations"].(type) {
+	case []string:
+		ops = raw
+	case []any:
+		ops = make([]string, 0, len(raw))
+		for _, v := range raw {
+			if s, ok := v.(string); ok {
+				ops = append(ops, s)
+			}
+		}
+	}
+	defaultOp, _ := videoMap["defaultOperation"].(string)
+	return ops, defaultOp
+}
+
+func (s *Service) resolveExternalCLIGenerateOperation(capability string, selected *ExternalCLIModelItem, images, videos, audios int) (string, error) {
+	switch capability {
+	case "video":
+		item, err := s.repo.ChannelModelByKey(selected.ChannelID, selected.ModelKey)
+		if err != nil {
+			return "", InvalidModelSelection("指定的模型不存在")
+		}
+		profile, err := normalizedChannelModelCapability(item, s.protocolRegistry())
+		if err != nil {
+			return "", err
+		}
+		if profile == nil || profile.Video == nil {
+			return "", ModelCapabilityNotSupported("所选模型与视频生成能力不匹配")
+		}
+		op := cloudAgentVideoOperation(profile.Video.Operations, profile.Video.DefaultOperation, images, videos, audios)
+		if op == "" {
+			return "", ModelCapabilityNotSupported("所选视频模型不支持当前输入方式")
+		}
+		return op, nil
+	case "image":
+		return "image", nil
+	case "text":
+		return "text", nil
+	case "audio":
+		return "audio", nil
+	default:
+		return "", BadAuthRequest("type 必须是 image、video、text 或 audio")
+	}
+}
+
+func (s *Service) resolveExternalCLIModel(user *model.User, capability string, channelID string, modelHint string, imageCount, videoCount, audioCount int) (*ExternalCLIModelItem, error) {
 	catalog, err := s.ExternalCLIModels(user, capability)
 	if err != nil {
 		return nil, err
@@ -818,6 +883,18 @@ func (s *Service) resolveExternalCLIModel(user *model.User, capability string, c
 	channelID = strings.TrimSpace(channelID)
 	modelHint = strings.TrimSpace(modelHint)
 	if channelID == "" && modelHint == "" {
+		if capability == "video" {
+			for index := range catalog.Models {
+				item := catalog.Models[index]
+				if !item.Available {
+					continue
+				}
+				ops, defaultOp := externalCLIVideoOperations(item)
+				if cloudAgentVideoOperation(ops, defaultOp, imageCount, videoCount, audioCount) != "" {
+					return &catalog.Models[index], nil
+				}
+			}
+		}
 		for index := range catalog.Models {
 			if catalog.Models[index].Available {
 				return &catalog.Models[index], nil

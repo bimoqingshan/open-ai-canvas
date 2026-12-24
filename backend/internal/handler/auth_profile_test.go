@@ -74,7 +74,7 @@ func profileRequest(router http.Handler, method, path, body, cookie string) *htt
 func TestProfileRoutesRejectAnonymousBeforeMutation(t *testing.T) {
 	router, _, _ := profileHandlerFixture(t)
 	for _, route := range []struct{ method, path string }{
-		{"GET", "/api/auth/profile"}, {"PUT", "/api/auth/profile/avatar"},
+		{"GET", "/api/auth/profile"}, {"PATCH", "/api/auth/profile"}, {"PUT", "/api/auth/profile/avatar"},
 		{"DELETE", "/api/auth/profile/avatar"}, {"GET", "/api/auth/profile/avatar/profile-user"},
 		{"POST", "/api/auth/profile/avatar/default"},
 		{"POST", "/api/auth/profile/password"}, {"POST", "/api/auth/profile/email-code"},
@@ -290,5 +290,37 @@ func TestProfileLinuxDOReauthStartSetsStateCookieAndSecurityHeaders(t *testing.T
 	}
 	if gotCookie == nil || gotCookie.Value != wantState || !gotCookie.HttpOnly || gotCookie.MaxAge != 600 {
 		t.Fatalf("state cookie = %+v, want value=%q HttpOnly MaxAge=600", gotCookie, wantState)
+	}
+}
+
+func TestProfileDisplayNameHTTPUpdatesAndValidates(t *testing.T) {
+	router, db, cookie := profileHandlerFixture(t)
+	for _, body := range []string{`{"displayName":""}`, `{"displayName":"   "}`, `{"displayName":"bad\nname"}`} {
+		rec := profileRequest(router, http.MethodPatch, "/api/auth/profile", body, cookie)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid displayName %s returned %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	longBody, err := json.Marshal(map[string]string{"displayName": strings.Repeat("字", 41)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := profileRequest(router, http.MethodPatch, "/api/auth/profile", string(longBody), cookie); rec.Code != http.StatusBadRequest {
+		t.Fatalf("overlong displayName returned %d: %s", rec.Code, rec.Body.String())
+	}
+	rec := profileRequest(router, http.MethodPatch, "/api/auth/profile", `{"displayName":"  导演小王  "}`, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/auth/profile status %d: %s", rec.Code, rec.Body.String())
+	}
+	var user model.User
+	if err := db.First(&user, "id = ?", "profile-user").Error; err != nil {
+		t.Fatal(err)
+	}
+	if user.DisplayName != "导演小王" {
+		t.Fatalf("persisted displayName = %q, want %q", user.DisplayName, "导演小王")
+	}
+	reloaded := profileRequest(router, http.MethodGet, "/api/auth/profile", "", cookie)
+	if reloaded.Code != http.StatusOK || !strings.Contains(reloaded.Body.String(), `"displayName":"导演小王"`) {
+		t.Fatalf("reloaded profile lost displayName: status=%d body=%s", reloaded.Code, reloaded.Body.String())
 	}
 }

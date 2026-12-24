@@ -409,6 +409,7 @@ Agent 通过 `mcp_list_tools` 分三步读取连接目录、指定连接的工�
 | 路径 | 入参与结果 |
 | --- | --- |
 | `GET /auth/profile` | 返回 `user`、`hasPassword`、`emailEnabled`、`linuxdoEnabled` 和可选 `reauthenticatedUntil`；密码散列、头像图片正文、内部缓存版本均不在用户 JSON 中 |
+| `PATCH /auth/profile` | `{ displayName }`；去除首尾空白后须为 1-40 个字符且不含控制字符；不撤销登录会话，返回 `{ user }` |
 | `GET /auth/profile/activity` | 返回当前用户近 365 个 UTC 自然日的逐日消费与活跃记录，以及总消耗、单日峰值、近七日消耗、活跃天数和最长连续活跃天数 |
 | `PUT /auth/profile/avatar` | multipart `file`，只接受真实 PNG/JPEG、最大 5 MiB；返回 `{ user }`，包含带版本的头像地址 |
 | `DELETE /auth/profile/avatar` | 清除个人头像并明确选择系统默认头像；第三方重新登录不会覆盖该选择；返回 `{ user }` |
