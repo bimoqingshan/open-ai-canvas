@@ -862,11 +862,15 @@ func (r *Repository) DramaShot(projectID string, id string) (*model.DramaShot, e
 	return &shot, nil
 }
 
+func dramaProductionLockQuery(tx *gorm.DB, projectID string) *gorm.DB {
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("project_id").Where("project_id = ?", projectID)
+}
+
 func (r *Repository) CreateDramaTake(take *model.DramaTake) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" && take.ProjectID != "" {
 			var lockProd model.DramaProduction
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("project_id = ?", take.ProjectID).First(&lockProd).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := dramaProductionLockQuery(tx, take.ProjectID).First(&lockProd).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 		}
