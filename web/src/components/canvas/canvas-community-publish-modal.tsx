@@ -67,6 +67,33 @@ function videoDuration(file: File, signal?: AbortSignal) {
     });
 }
 
+const COMMUNITY_SOCIAL_URL_PATTERN = /https?:\/\/[^\s<>"'（）()【】[\]，。！？、；：]+/;
+
+export function normalizeCommunitySocialUrl(raw: string): string | null {
+    const value = raw.trim();
+    if (!value) return "";
+    let candidate = value;
+    const lower = candidate.toLowerCase();
+    if (/\s/.test(candidate) || (!lower.startsWith("http://") && !lower.startsWith("https://"))) {
+        const match = candidate.match(COMMUNITY_SOCIAL_URL_PATTERN);
+        if (match) {
+            candidate = match[0].replace(/[.,;:!?]+$/, "");
+        } else if (!/\s/.test(candidate) && !candidate.includes(":") && candidate.includes(".")) {
+            candidate = `https://${candidate}`;
+        }
+    }
+    try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        if (parsed.username || parsed.password) return null;
+        if (!parsed.hostname || !parsed.hostname.includes(".") || parsed.hostname.startsWith(".") || parsed.hostname.endsWith(".")) return null;
+        const normalized = parsed.toString();
+        return normalized.length <= 2048 ? normalized : null;
+    } catch {
+        return null;
+    }
+}
+
 export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId, projectTitle, open, onClose, beforeSubmit }: Props) {
     const { message } = App.useApp();
     const userId = useUserStore((state) => state.user?.id);
@@ -291,6 +318,11 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
             message.warning("请填写必填信息并同意发布协议");
             return;
         }
+        const normalizedSocialUrl = normalizeCommunitySocialUrl(socialUrl);
+        if (normalizedSocialUrl === null) {
+            message.warning("请填写有效的社媒作品链接（以 http:// 或 https:// 开头），或留空");
+            return;
+        }
         submittingRef.current = true;
         setSubmitError("");
         setSubmitting(true);
@@ -306,7 +338,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                 coverResourceId: cover.resource.id,
                 title: title.trim(),
                 description: description.trim(),
-                socialUrl: socialUrl.trim(),
+                socialUrl: normalizedSocialUrl,
                 challengeId,
                 trackId,
                 publicCanvas,
@@ -476,7 +508,7 @@ export function CanvasCommunityPublishModal({ projectId, projectOptions, teamId,
                                 <label className="community-publish-label" htmlFor="community-work-social">
                                     社媒作品链接 <span>选填</span>
                                 </label>
-                                <Input id="community-work-social" type="url" value={socialUrl} onChange={(event) => setSocialUrl(event.target.value)} placeholder="粘贴您在社交平台发布该作品的链接" />
+                                <Input id="community-work-social" type="text" value={socialUrl} onChange={(event) => setSocialUrl(event.target.value)} placeholder="选填，支持粘贴抖音/小红书/B站作品链接或分享文案" />
                                 <div className="community-publish-toggle">
                                     <div>
                                         <strong>公开画布</strong>

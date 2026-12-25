@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,5 +179,49 @@ func TestSubmitCommunityWorkRollsBackNewlyCreatedCanvasShareOnFailure(t *testing
 	shareDisabled, err := svc.repo.CanvasShareForProject(actor.ID, projectPreDisabled.ID)
 	if err != nil || shareDisabled.Enabled {
 		t.Fatalf("expected pre-existing disabled canvas share to be restored to disabled, share=%+v err=%v", shareDisabled, err)
+	}
+}
+
+func TestValidateCommunitySocialURL(t *testing.T) {
+	validCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty", "   ", ""},
+		{"plain_https", "https://www.bilibili.com/video/BV1xx411c7mD", "https://www.bilibili.com/video/BV1xx411c7mD"},
+		{"douyin_share_text", "7.48 复制打开抖音，看看【测试作品】 https://v.douyin.com/iRNBho6u/ 作品详情", "https://v.douyin.com/iRNBho6u/"},
+		{"xhs_share_text_punct", "快来看看小红书作品（https://xhslink.com/a/abc123）。", "https://xhslink.com/a/abc123"},
+		{"schemeless_domain", "www.bilibili.com/video/BV123", "https://www.bilibili.com/video/BV123"},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := validateCommunitySocialURL(tc.raw)
+			if err != nil {
+				t.Fatalf("validateCommunitySocialURL(%q) unexpected error: %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("validateCommunitySocialURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"javascript_scheme", "javascript:alert(1)"},
+		{"ftp_scheme", "ftp://example.com/file"},
+		{"userinfo_present", "https://user:pass@example.com/video"},
+		{"bare_text", "抖音号12345"},
+		{"no_dot_host", "https://localhost/video"},
+		{"too_long", "https://example.com/" + strings.Repeat("a", 2048)},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := validateCommunitySocialURL(tc.raw); err == nil {
+				t.Fatalf("validateCommunitySocialURL(%q) = %q, expected error", tc.raw, got)
+			}
+		})
 	}
 }

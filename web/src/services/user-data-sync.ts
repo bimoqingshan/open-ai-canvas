@@ -22,7 +22,7 @@ import { repairMissingCanvasAssets, rebindInconsistentCanvasAssets } from "@/ser
 import { canvasNodeToAsset } from "@/lib/canvas/canvas-node-asset";
 import { canvasPromptAssetMentionIds } from "@/lib/canvas/canvas-resource-references";
 import { applyAgentCanvasPatch, mergeThreeWayValue, type AgentCanvasPatch } from "@/lib/canvas/agent-canvas-patch";
-import { collectLocalMediaKeys, ensureRemoteResourceReferences, restoreRemoteTextNodeContents } from "./user-data-sync-media";
+import { clearPermanentMediaUploadFailures, collectLocalMediaKeys, ensureRemoteResourceReferences, restoreRemoteTextNodeContents } from "./user-data-sync-media";
 import { submitCanvasMutationBatches, type CanvasMutationBatchState } from "./canvas-mutation-batches";
 import { canvasEditLeases } from "./canvas-edit-leases";
 import {
@@ -1117,6 +1117,7 @@ export function resetRemoteUserDataSyncState() {
     activeRemoteUserId = "";
     remoteUserDataPhase = "inactive";
     acknowledgedAssets.clear();
+    clearPermanentMediaUploadFailures();
     acknowledgedProjects.clear();
     knownBaselineIds.clear();
     removedBaselineIds.clear();

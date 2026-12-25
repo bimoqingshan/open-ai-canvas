@@ -542,7 +542,7 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
                 attempt -= 1;
                 continue;
             }
-            const nonRetryableApi = error instanceof ApiError && error.status !== undefined && !error.retryable;
+            const nonRetryableApi = error instanceof ApiError && error.status !== undefined && (!error.retryable || error.status === 429);
             const nonRetryableDirect = error instanceof DirectUploadHTTPError && error.status >= 400 && error.status < 500 && error.status !== 403 && error.status !== 408 && error.status !== 429;
             if (nonRetryableApi || nonRetryableDirect || attempt === CHUNK_UPLOAD_RETRIES - 1) {
                 await abortPendingFallback();

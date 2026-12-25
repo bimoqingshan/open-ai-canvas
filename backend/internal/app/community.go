@@ -57,6 +57,7 @@ type CreatorChallengeRequest struct {
 }
 
 var challengePosterResourcePattern = regexp.MustCompile(`!\[活动主视觉\]\(resource:([^)]+)\)`)
+var communitySocialURLPattern = regexp.MustCompile(`https?://[^\s<>"'（）()【】\[\]，。！？、；：]+`)
 
 type CommunityWorkPage struct {
 	Works []model.CommunityWork `json:"works"`
@@ -1062,14 +1063,28 @@ func validateCommunitySocialURL(raw string) (string, error) {
 	if value == "" {
 		return "", nil
 	}
-	parsed, err := url.Parse(value)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+	candidate := value
+	lower := strings.ToLower(candidate)
+	if strings.ContainsAny(candidate, " \t\r\n") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
+		if match := communitySocialURLPattern.FindString(candidate); match != "" {
+			candidate = strings.TrimRight(match, ".,;:!?")
+		} else if !strings.ContainsAny(candidate, " \t\r\n") && !strings.Contains(candidate, ":") && strings.Contains(candidate, ".") {
+			candidate = "https://" + candidate
+		}
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.User != nil {
 		return "", BadAuthRequest("请填写有效的社媒作品链接（http 或 https）")
 	}
-	if len(value) > 2048 {
+	host := parsed.Hostname()
+	if host == "" || !strings.Contains(host, ".") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return "", BadAuthRequest("请填写有效的社媒作品链接（http 或 https）")
+	}
+	normalized := parsed.String()
+	if len(normalized) > 2048 {
 		return "", BadAuthRequest("社媒链接不能超过 2048 个字符")
 	}
-	return parsed.String(), nil
+	return normalized, nil
 }
 
 func (s *Service) publicCommunityWorkView(work model.CommunityWork, publishedAt time.Time, creatorAvatar repository.CommunityCreatorAvatar, preloadedVideo *model.Resource) PublicCommunityWork {

@@ -2,10 +2,39 @@
 //
 // 同一份内联数据按内容摘要去重上传；上传失败时整批同步失败并进入重试，不写入半成品。
 
-import { getResourceBlob, isResourceUrl, resourceFileUrl, resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
+import { getResourceBlob, isResourceUrl, resourceFileUrl, resourceIdFromStorageKey, resourceStorageKey, ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
+import { getActiveUserScope } from "@/lib/user-scope";
+import { useUserStore } from "@/stores/use-user-store";
 import { getImageBlob } from "@/services/image-storage";
 import { getMediaBlob } from "@/services/file-storage";
 import { rebaseCanvasBatchInputSignatures } from "@/lib/canvas/canvas-batch-input-signature";
+
+const MAX_PERMANENT_UPLOAD_FAILURE_ENTRIES = 500;
+const permanentUploadFailures = new Map<string, ResourceUploadError>();
+
+function permanentUploadFailureKey(mediaKey: string) {
+    const scope = getActiveUserScope() || "guest";
+    const limitMB = Math.max(1, useUserStore.getState().runtimeLimits.resourceUploadMB || 50);
+    return `${scope}:${limitMB}:${mediaKey}`;
+}
+
+function isCacheablePermanentUploadFailure(error: unknown): error is ResourceUploadError {
+    return error instanceof ResourceUploadError && error.permanent && (error.status === 400 || error.status === 413 || error.status === 415);
+}
+
+function rememberPermanentUploadFailure(key: string, error: ResourceUploadError) {
+    if (permanentUploadFailures.has(key)) permanentUploadFailures.delete(key);
+    permanentUploadFailures.set(key, error);
+    while (permanentUploadFailures.size > MAX_PERMANENT_UPLOAD_FAILURE_ENTRIES) {
+        const oldest = permanentUploadFailures.keys().next().value;
+        if (oldest === undefined) break;
+        permanentUploadFailures.delete(oldest);
+    }
+}
+
+export function clearPermanentMediaUploadFailures() {
+    permanentUploadFailures.clear();
+}
 
 export function numberValue(value: unknown) {
     const number = Number(value);
@@ -138,12 +167,20 @@ export function inlineMediaDataUrl(payload: Record<string, unknown>) {
 }
 
 export async function uploadInlineDataUrl(dataUrl: string, identity: string) {
+    const failureKey = permanentUploadFailureKey(identity);
+    const cachedFailure = permanentUploadFailures.get(failureKey);
+    if (cachedFailure) throw cachedFailure;
     const response = await fetch(dataUrl);
     if (!response.ok) throw new Error("内嵌媒体读取失败");
     const blob = await response.blob();
     const kind: "image" | "video" | "audio" | "file" = blob.type.startsWith("image/") ? "image" : blob.type.startsWith("video/") ? "video" : blob.type.startsWith("audio/") ? "audio" : "file";
-    const resource = await uploadResourceFile(blob, kind, { idempotencyKey: identity });
-    return resourceStorageKey(resource.id);
+    try {
+        const resource = await uploadResourceFile(blob, kind, { idempotencyKey: identity });
+        return resourceStorageKey(resource.id);
+    } catch (error) {
+        if (isCacheablePermanentUploadFailure(error)) rememberPermanentUploadFailure(failureKey, error);
+        throw error;
+    }
 }
 
 export async function inlineMediaUploadIdentity(dataUrl: string) {
@@ -152,17 +189,25 @@ export async function inlineMediaUploadIdentity(dataUrl: string) {
 }
 
 export async function uploadLocalStorageKey(storageKey: string, payload: Record<string, unknown>) {
+    const failureKey = permanentUploadFailureKey(storageKey);
+    const cachedFailure = permanentUploadFailures.get(failureKey);
+    if (cachedFailure) throw cachedFailure;
     const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
     if (!blob) throw new Error(`本地媒体不存在，无法同步：${storageKey}`);
     const kind = blob.type.startsWith("image/") ? "image" : blob.type.startsWith("video/") ? "video" : blob.type.startsWith("audio/") ? "audio" : "file";
-    const resource = await uploadResourceFile(blob, kind, {
-        fileName: typeof payload.originalFileName === "string" ? payload.originalFileName : blob instanceof File ? blob.name : undefined,
-        width: numberValue(payload.naturalWidth) || numberValue(payload.width),
-        height: numberValue(payload.naturalHeight) || numberValue(payload.height),
-        durationMs: numberValue(payload.durationMs),
-        idempotencyKey: storageKey,
-    });
-    return resourceStorageKey(resource.id);
+    try {
+        const resource = await uploadResourceFile(blob, kind, {
+            fileName: typeof payload.originalFileName === "string" ? payload.originalFileName : blob instanceof File ? blob.name : undefined,
+            width: numberValue(payload.naturalWidth) || numberValue(payload.width),
+            height: numberValue(payload.naturalHeight) || numberValue(payload.height),
+            durationMs: numberValue(payload.durationMs),
+            idempotencyKey: storageKey,
+        });
+        return resourceStorageKey(resource.id);
+    } catch (error) {
+        if (isCacheablePermanentUploadFailure(error)) rememberPermanentUploadFailure(failureKey, error);
+        throw error;
+    }
 }
 
 export function isLocalStorageKey(value: string) {

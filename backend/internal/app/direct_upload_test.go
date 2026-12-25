@@ -963,3 +963,84 @@ func TestSubmitCommunityWorkBackfillsUnknownDurationMs(t *testing.T) {
 		t.Fatalf("updated DurationMs = %d, want 45000", updated.DurationMs)
 	}
 }
+
+func TestConsumeDirectUploadFallbackCleansUpAndChecksUTCDay(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(
+		&model.DirectUploadSession{},
+		&model.UploadReservation{},
+		&model.UserDailyUploadUsage{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	ctx := context.Background()
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+
+	seed := func(id, userID, purpose string, createdAt, expiresAt time.Time) {
+		t.Helper()
+		if err := db.Create(&model.UploadReservation{
+			ID: id, UserID: userID, Size: 1024, Day: createdAt.UTC().Format("2006-01-02"), ExpiresAt: expiresAt,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&model.DirectUploadSession{
+			ID: id, UserID: userID, Purpose: purpose, Kind: "image", Size: 1024,
+			CreatedAt: createdAt, ExpiresAt: expiresAt,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertExists := func(id string, want bool) {
+		t.Helper()
+		var sessCount, resCount int64
+		db.Model(&model.DirectUploadSession{}).Where("id = ?", id).Count(&sessCount)
+		db.Model(&model.UploadReservation{}).Where("id = ?", id).Count(&resCount)
+		wantCount := int64(0)
+		if want {
+			wantCount = 1
+		}
+		if sessCount != wantCount || resCount != wantCount {
+			t.Fatalf("session %s: direct_upload_sessions=%d upload_reservations=%d, want %d", id, sessCount, resCount, wantCount)
+		}
+	}
+
+	// 1. 当日未过期的 resource 会话应清理并返回 true。
+	seed("fb-resource-today", "user-a", UploadPurposeResource, now, now.Add(time.Hour))
+	if !svc.ConsumeDirectUploadFallback(ctx, "user-a", "fb-resource-today", UploadPurposeResource) {
+		t.Fatal("expected same-day resource fallback to return true")
+	}
+	assertExists("fb-resource-today", false)
+
+	// 2. 当日未过期的 community_work_video 会话应清理并返回 true。
+	seed("fb-community-today", "user-a", UploadPurposeCommunityWorkVideo, now, now.Add(time.Hour))
+	if !svc.ConsumeDirectUploadFallback(ctx, "user-a", "fb-community-today", UploadPurposeCommunityWorkVideo) {
+		t.Fatal("expected same-day community fallback to return true")
+	}
+	assertExists("fb-community-today", false)
+
+	// 3. 跨 UTC 自然日但尚未过期的会话仍应清理预留，但返回 false（不豁免当日社区上传频控）。
+	yesterday := time.Date(now.Year(), now.Month(), now.Day()-1, 23, 50, 0, 0, time.UTC)
+	seed("fb-yesterday", "user-a", UploadPurposeCommunityWorkVideo, yesterday, now.Add(time.Hour))
+	if svc.ConsumeDirectUploadFallback(ctx, "user-a", "fb-yesterday", UploadPurposeCommunityWorkVideo) {
+		t.Fatal("expected cross-UTC-day fallback to return false for rate-limit exemption")
+	}
+	assertExists("fb-yesterday", false)
+
+	// 4. 错误用户或用途不匹配不得清理会话且返回 false。
+	seed("fb-guarded", "user-a", UploadPurposeResource, now, now.Add(time.Hour))
+	if svc.ConsumeDirectUploadFallback(ctx, "user-b", "fb-guarded", UploadPurposeResource) {
+		t.Fatal("expected wrong-user fallback to return false")
+	}
+	if svc.ConsumeDirectUploadFallback(ctx, "user-a", "fb-guarded", UploadPurposeCommunityWorkVideo) {
+		t.Fatal("expected mismatched-purpose fallback to return false")
+	}
+	assertExists("fb-guarded", true)
+
+	// 防止 unused 变量警告。
+	_ = today
+}

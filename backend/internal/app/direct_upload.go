@@ -292,8 +292,10 @@ func (s *Service) AbortAndClearPersistedDirectS3Upload(ctx context.Context, user
 	return abortErr
 }
 
-// ConsumeDirectUploadFallback 校验并原子中止一条属于该用户且用途匹配的直传会话，
-// 用于客户端在直传失败后降级到 server-chunks 时免除社区作品视频日次数/突发限流的重复扣减。
+// ConsumeDirectUploadFallback 校验并原子中止一条属于该用户且用途匹配的未过期直传会话，
+// 释放对应的对象存储残留与 upload_reservations 配额预留。
+// 仅当被中止的会话创建于当前 UTC 自然日时返回 true，允许客户端在直传失败降级到
+// server-chunks 时免除社区作品视频日次数/突发限流的重复扣减。
 func (s *Service) ConsumeDirectUploadFallback(ctx context.Context, userID, uploadID, expectedPurpose string) bool {
 	uploadID = strings.TrimSpace(uploadID)
 	if uploadID == "" || strings.TrimSpace(userID) == "" {
@@ -313,13 +315,14 @@ func (s *Service) ConsumeDirectUploadFallback(ctx context.Context, userID, uploa
 		return false
 	}
 	now := time.Now()
-	// 严禁复用到期或跨自然日（UTC）的直传会话回退免扣当日社区作品上传额度与突发限流。
-	if now.After(sess.ExpiresAt) || sess.CreatedAt.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
+	if now.After(sess.ExpiresAt) {
 		return false
 	}
 	if expectedPurpose != "" && sess.Purpose != expectedPurpose {
 		return false
 	}
+	// 严禁复用到跨自然日（UTC）的直传会话回退免扣当日社区作品上传额度与突发限流，但仍须释放预留避免泄漏并发槽位。
+	sameUTCDay := sess.CreatedAt.UTC().Format("2006-01-02") == now.UTC().Format("2006-01-02")
 	uploadIDToAbort := ""
 	if sess.Multipart {
 		uploadIDToAbort = sess.S3UploadID
@@ -330,7 +333,7 @@ func (s *Service) ConsumeDirectUploadFallback(ctx context.Context, userID, uploa
 	}
 	s.ClearDirectS3UploadSession(sess.ID)
 	_ = s.ReleaseChunkUploadSession(userID, sess.ID)
-	return true
+	return sameUTCDay
 }
 
 func directUploadCleanupBackoff(attempts int) time.Duration {

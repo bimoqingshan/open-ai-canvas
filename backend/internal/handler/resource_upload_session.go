@@ -787,6 +787,17 @@ func detachChunkSession(id string) {
 	chunkUploadSessions.Unlock()
 }
 
+// detachDirectChunkSessionForUser 仅在会话归属当前用户、模式为直传且用途匹配时移除内存引用，
+// 防止伪造或跨用户的 fallbackFromUploadId 影响其他活跃上传会话。
+func detachDirectChunkSessionForUser(ownerKey, id, expectedPurpose string) {
+	chunkUploadSessions.Lock()
+	if sess := chunkUploadSessions.m[id]; sess != nil && sess.UserID == ownerKey && sess.Mode == chunkUploadModeDirectS3 && (expectedPurpose == "" || sess.Purpose == expectedPurpose) {
+		sess.closed = true
+		delete(chunkUploadSessions.m, id)
+	}
+	chunkUploadSessions.Unlock()
+}
+
 func normalizeUploadSessionKind(rawKind, mimeType string) string {
 	switch strings.ToLower(strings.TrimSpace(rawKind)) {
 	case "image", "video", "audio", "file":
@@ -850,22 +861,6 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, purposeErr)
 			return
 		}
-		if purpose == service.UploadPurposeCommunityWorkVideo {
-			fallbackConsumed := false
-			if !req.DirectPreferred && strings.TrimSpace(req.FallbackFromUploadID) != "" {
-				fallbackConsumed = svc.ConsumeDirectUploadFallback(c.Request.Context(), ownerKey, req.FallbackFromUploadID, purpose)
-			}
-			if !fallbackConsumed {
-				if !enforceRateLimit(c, "community-work-upload-min:"+ownerKey, communityWorkUploadBurstPerMin, time.Minute) {
-					return
-				}
-				utcDay := time.Now().UTC().Format("2006-01-02")
-				if !enforceRateLimit(c, "community-work-upload-day:"+ownerKey+":"+utcDay, policy.Request.CommunityWorkUploadPerDay, 24*time.Hour) {
-					return
-				}
-			}
-		}
-
 		idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 		if idempotencyKey == "" {
 			idempotencyKey = strings.TrimSpace(c.GetHeader("X-Idempotency-Key"))
@@ -873,6 +868,13 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if len(idempotencyKey) > 128 {
 			fail(c, http.StatusBadRequest, fmt.Errorf("幂等键不能超过 128 个字符"))
 			return
+		}
+		fallbackExempt := false
+		if fallbackID := strings.TrimSpace(req.FallbackFromUploadID); !req.DirectPreferred && fallbackID != "" {
+			fallbackExempt = svc.ConsumeDirectUploadFallback(c.Request.Context(), ownerKey, fallbackID, purpose)
+			if persisted, lookupErr := svc.DirectS3UploadSession(ownerKey, fallbackID); lookupErr != nil || persisted == nil {
+				detachDirectChunkSessionForUser(ownerKey, fallbackID, purpose)
+			}
 		}
 		normalizedKind := normalizeUploadSessionKind(req.Kind, req.MimeType)
 		spec := service.UploadSessionSpec{
@@ -893,6 +895,22 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		release := func() error { return svc.ReleaseChunkUploadSession(ownerKey, id) }
+
+		if purpose == service.UploadPurposeCommunityWorkVideo && !fallbackExempt {
+			if !enforceRateLimit(c, "community-work-upload-min:"+ownerKey, communityWorkUploadBurstPerMin, time.Minute) {
+				if releaseErr := release(); releaseErr != nil {
+					log.Printf("release rate-limited community upload session failed: %v", releaseErr)
+				}
+				return
+			}
+			utcDay := time.Now().UTC().Format("2006-01-02")
+			if !enforceRateLimit(c, "community-work-upload-day:"+ownerKey+":"+utcDay, policy.Request.CommunityWorkUploadPerDay, 24*time.Hour) {
+				if releaseErr := release(); releaseErr != nil {
+					log.Printf("release rate-limited community upload session failed: %v", releaseErr)
+				}
+				return
+			}
+		}
 
 		if req.DirectPreferred {
 			directInit, directErr := svc.TryInitDirectS3Upload(c.Request.Context(), ownerKey, spec, chunkUploadTTL)

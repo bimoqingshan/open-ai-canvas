@@ -661,9 +661,20 @@ func isUnsupportedPaymentProviderError(err error) bool {
 	return false
 }
 
+var errPaymentProviderUnavailable = errors.New("支付宿主适配器不存在")
+
+func isPaymentRuntimeMissingError(err error) bool {
+	return errors.Is(err, errPaymentProviderUnavailable) || errors.Is(err, gorm.ErrRecordNotFound)
+}
+
 func (s *Service) queryPaymentOrder(ctx context.Context, order *model.PaymentOrder) error {
 	provider, config, values, err := s.paymentRuntimeForOrder(order)
 	if err != nil {
+		status := "RUNTIME_ERROR"
+		if isPaymentRuntimeMissingError(err) {
+			status = "PROVIDER_UNAVAILABLE"
+		}
+		_ = s.repo.RecordPaymentQuery(order.ID, status)
 		return err
 	}
 	_ = config
@@ -691,6 +702,9 @@ func (s *Service) queryPaymentOrder(ctx context.Context, order *model.PaymentOrd
 func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrder) error {
 	provider, _, values, err := s.paymentRuntimeForOrder(order)
 	if err != nil {
+		if isPaymentRuntimeMissingError(err) && !order.ExpiresAt.IsZero() && !time.Now().Before(order.ExpiresAt) {
+			return s.repo.MarkPaymentOrderClosed(order.ID, "PROVIDER_UNAVAILABLE")
+		}
 		return err
 	}
 	queryNotFound := false
@@ -797,7 +811,7 @@ func (s *Service) paymentRuntimeForOrder(order *model.PaymentOrder) (payment.Pro
 	}
 	provider, ok := s.currentPaymentRegistry().Get(order.ProviderID)
 	if !ok {
-		return nil, nil, nil, errors.New("支付宿主适配器不存在")
+		return nil, nil, nil, errPaymentProviderUnavailable
 	}
 	config, err := s.repo.PaymentProviderConfig(order.ProviderConfigID)
 	if err != nil {

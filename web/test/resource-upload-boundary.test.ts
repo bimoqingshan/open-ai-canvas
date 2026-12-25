@@ -442,4 +442,126 @@ describe("资源直传失败分类", () => {
             clearResourceAccessCache();
         }
     });
+
+    test("POST /resources/uploads 返回 429 时不自动重试，直传降级期间触发 429 会中止待清理会话", async () => {
+        const previousAdapter = apiClient.defaults.adapter;
+        const originalXHR = globalThis.XMLHttpRequest;
+        const size = 3 * 1024 * 1024;
+        let postCalls = 0;
+        const abortedIds: string[] = [];
+
+        apiClient.defaults.adapter = async (config) => {
+            if (config.method === "delete" && config.url?.includes("/resources/uploads/")) {
+                abortedIds.push(config.url.split("/").pop() || "");
+                return { data: { code: 0, msg: "", data: {} }, status: 200, statusText: "OK", headers: {}, config };
+            }
+            if (config.url === "/resources/uploads") {
+                postCalls += 1;
+                throw new axios.AxiosError("Request failed with status code 429", "ERR_BAD_REQUEST", config, undefined, {
+                    data: { code: 42901, msg: "请求次数已达上限，请在 85327 秒后重试", reason: "rate_limited" },
+                    status: 429,
+                    statusText: "Too Many Requests",
+                    headers: {},
+                    config,
+                });
+            }
+            throw new Error(`Unexpected request: ${config.method} ${config.url}`);
+        };
+        try {
+            let caught: unknown;
+            try {
+                await uploadResourceFile(new Blob([new Uint8Array(size)]), "video", {
+                    fileName: "work.mp4",
+                    purpose: "community_work_video",
+                    canvasProjectId: "canvas-1",
+                });
+            } catch (error) {
+                caught = error;
+            }
+            expect(caught).toBeInstanceOf(ResourceUploadError);
+            expect((caught as ResourceUploadError).status).toBe(429);
+            expect((caught as ResourceUploadError).permanent).toBe(false);
+            expect(postCalls).toBe(1);
+
+            postCalls = 0;
+            class FakeTimeoutXHR {
+                timeout = 0;
+                status = 0;
+                upload: { onprogress?: (event: { lengthComputable: boolean; loaded: number }) => void } = {};
+                onload: (() => void) | null = null;
+                onerror: (() => void) | null = null;
+                ontimeout: (() => void) | null = null;
+                onabort: (() => void) | null = null;
+                open() {}
+                setRequestHeader() {}
+                getResponseHeader() {
+                    return "";
+                }
+                abort() {
+                    this.onabort?.();
+                }
+                send() {
+                    queueMicrotask(() => {
+                        this.ontimeout?.();
+                    });
+                }
+            }
+            Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, writable: true, value: FakeTimeoutXHR });
+            apiClient.defaults.adapter = async (config) => {
+                if (config.method === "delete" && config.url?.includes("/resources/uploads/")) {
+                    abortedIds.push(config.url.split("/").pop() || "");
+                    return { data: { code: 0, msg: "", data: {} }, status: 200, statusText: "OK", headers: {}, config };
+                }
+                if (config.url === "/resources/uploads") {
+                    postCalls += 1;
+                    const body = JSON.parse(String(config.data)) as { directPreferred?: boolean };
+                    if (body.directPreferred) {
+                        return {
+                            data: {
+                                code: 0,
+                                msg: "",
+                                data: {
+                                    uploadId: "up-direct-429",
+                                    mode: "direct-s3",
+                                    chunkSize: size,
+                                    chunkCount: 1,
+                                    direct: { multipart: false, partSize: size, partCount: 1, concurrency: 1, putUrl: "https://s3.example/put" },
+                                },
+                            },
+                            status: 200,
+                            statusText: "OK",
+                            headers: {},
+                            config,
+                        };
+                    }
+                    throw new axios.AxiosError("Request failed with status code 429", "ERR_BAD_REQUEST", config, undefined, {
+                        data: { code: 429, msg: "同时进行中的上传过多，请稍后重试", reason: "rate_limited" },
+                        status: 429,
+                        statusText: "Too Many Requests",
+                        headers: {},
+                        config,
+                    });
+                }
+                throw new Error(`Unexpected request: ${config.method} ${config.url}`);
+            };
+            let fallbackCaught: unknown;
+            try {
+                await uploadResourceFile(new Blob([new Uint8Array(size)]), "video", {
+                    fileName: "work-fallback.mp4",
+                    purpose: "community_work_video",
+                    canvasProjectId: "canvas-1",
+                });
+            } catch (error) {
+                fallbackCaught = error;
+            }
+            expect(fallbackCaught).toBeInstanceOf(ResourceUploadError);
+            expect((fallbackCaught as ResourceUploadError).status).toBe(429);
+            expect((fallbackCaught as ResourceUploadError).permanent).toBe(false);
+            expect(postCalls).toBe(2);
+            expect(abortedIds).toEqual(["up-direct-429"]);
+        } finally {
+            Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, writable: true, value: originalXHR });
+            apiClient.defaults.adapter = previousAdapter;
+        }
+    });
 });
