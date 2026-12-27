@@ -200,11 +200,46 @@ func buildRenderSubtitleSRT(project renderProject) string {
 }
 
 const (
-	renderWidth      = 1920
-	renderHeight     = 1080
-	renderFPS        = 30
-	renderSampleRate = 44100
+	renderWidth       = 1920
+	renderHeight      = 1080
+	renderFPS         = 30
+	renderSampleRate  = 44100
+	maxRenderClips    = 200
+	maxRenderDuration = int64(30 * 60 * 1000)
 )
+
+// validateRenderPlan 校验渲染计划的媒体存在性、片段总数与总时长硬上限，防止超大时间轴耗尽渲染槽位和磁盘/CPU。
+func validateRenderPlan(plan renderPlan) error {
+	if !plan.HasMedia {
+		return BadAuthRequest("时间线没有可渲染的媒体片段")
+	}
+	mediaSegments := 0
+	var totalMs int64
+	for _, seg := range plan.Segments {
+		if seg.DurationMs < 0 {
+			return BadAuthRequest("时间线片段时长无效")
+		}
+		if seg.DurationMs > maxRenderDuration-totalMs {
+			return BadAuthRequest("时间线总时长超出 30 分钟上限")
+		}
+		totalMs += seg.DurationMs
+		if seg.Kind != "gap" {
+			mediaSegments++
+		}
+	}
+	if totalMs <= 0 || totalMs > maxRenderDuration {
+		return BadAuthRequest("时间线总时长超出 30 分钟上限")
+	}
+	if mediaSegments+len(plan.AudioOverlays) > maxRenderClips || len(plan.Segments) > maxRenderClips*2 {
+		return BadAuthRequest("时间线片段数量超出上限")
+	}
+	for _, overlay := range plan.AudioOverlays {
+		if overlay.Clip.StartMs < 0 || overlay.DurationMs <= 0 || overlay.DurationMs > maxRenderDuration-overlay.Clip.StartMs {
+			return BadAuthRequest("时间线音频片段时长超出 30 分钟上限")
+		}
+	}
+	return nil
+}
 
 func (plan renderPlan) size() (int, int) {
 	if plan.Width > 0 && plan.Height > 0 {

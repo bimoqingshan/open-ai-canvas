@@ -32,6 +32,14 @@ const (
 	mediaProbeRemoteHeadBytes int64 = 8 << 20
 	// mediaProbeRemoteReadTimeout 防止对象存储读取卡住时占住请求或回填任务。
 	mediaProbeRemoteReadTimeout = 60 * time.Second
+
+	// 限制所有本地 ffmpeg/ffprobe 调用仅允许读取本地 file 协议及白名单容器格式，
+	// 防止恶意视频/播放列表通过外部引用绕过 Go 侧出站 SSRF 防护。
+	safeFFmpegProtocolWhitelist   = "file"
+	safeMediaProbeFormatWhitelist = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,mp3,wav,flac,aac,aiff,amr,ac3,caf,image2,png_pipe,jpeg_pipe,webp_pipe,gif,bmp_pipe"
+	safeVideoFormatWhitelist      = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg"
+	safeAudioVideoFormatWhitelist = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,mp3,wav,flac,aac,aiff,amr,ac3,caf"
+	safeRenderFormatWhitelist     = "lavfi,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,mp3,wav,flac,aac,aiff,amr,ac3,caf,image2,png_pipe,jpeg_pipe,webp_pipe,gif,bmp_pipe"
 )
 
 // errMediaProbeUnavailable 表示宿主机没有 ffprobe；它不代表媒体损坏。
@@ -74,6 +82,8 @@ func probeMediaFile(ctx context.Context, path string) (mediaProbeInfo, error) {
 	}
 	output, err := hideCommandWindow(exec.CommandContext(ctx, bin,
 		"-v", "error",
+		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
+		"-format_whitelist", safeMediaProbeFormatWhitelist,
 		"-show_entries", "stream=codec_type,width,height:stream_side_data_list:format=duration:format_tags",
 		"-of", "json", path)).Output()
 	if err != nil {

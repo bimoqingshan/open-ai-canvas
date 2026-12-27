@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -122,5 +123,51 @@ func TestRedactCanvasSharePath(t *testing.T) {
 	}
 	if got := redactCanvasSharePath("/api/tasks"); got != "/api/tasks" {
 		t.Fatalf("unrelated path changed: %s", got)
+	}
+}
+
+func TestCORSScopedToAPIRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("CANVAS_CORS_ORIGINS", "")
+	mw, err := cors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.Use(mw)
+	router.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "home") })
+	router.GET("/api/health", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	// Non-API route should not emit Access-Control-* headers.
+	homeRec := httptest.NewRecorder()
+	router.ServeHTTP(homeRec, httptest.NewRequest(http.MethodGet, "https://linghua.tv/", nil))
+	if homeRec.Code != http.StatusOK || homeRec.Header().Get("Access-Control-Allow-Headers") != "" {
+		t.Fatalf("GET / leaked CORS headers: code=%d allow-headers=%q", homeRec.Code, homeRec.Header().Get("Access-Control-Allow-Headers"))
+	}
+
+	// API GET without Origin should not emit Access-Control-Allow-Headers.
+	apiNoOrigin := httptest.NewRecorder()
+	router.ServeHTTP(apiNoOrigin, httptest.NewRequest(http.MethodGet, "https://linghua.tv/api/health", nil))
+	if apiNoOrigin.Code != http.StatusOK || apiNoOrigin.Header().Get("Access-Control-Allow-Headers") != "" {
+		t.Fatalf("GET /api/health without Origin leaked allow-headers: code=%d hdr=%q", apiNoOrigin.Code, apiNoOrigin.Header().Get("Access-Control-Allow-Headers"))
+	}
+
+	// Disallowed Origin on /api/* returns 403.
+	evilRec := httptest.NewRecorder()
+	evilReq := httptest.NewRequest(http.MethodGet, "https://linghua.tv/api/health", nil)
+	evilReq.Header.Set("Origin", "https://evil.example.com")
+	router.ServeHTTP(evilRec, evilReq)
+	if evilRec.Code != http.StatusForbidden {
+		t.Fatalf("disallowed Origin status = %d, want 403", evilRec.Code)
+	}
+
+	// Same-origin OPTIONS preflight returns 204 with Allow-Headers and Allow-Methods.
+	optRec := httptest.NewRecorder()
+	optReq := httptest.NewRequest(http.MethodOptions, "https://linghua.tv/api/health", nil)
+	optReq.Host = "linghua.tv"
+	optReq.Header.Set("Origin", "https://linghua.tv")
+	router.ServeHTTP(optRec, optReq)
+	if optRec.Code != http.StatusNoContent || optRec.Header().Get("Access-Control-Allow-Headers") == "" || optRec.Header().Get("Access-Control-Allow-Methods") == "" {
+		t.Fatalf("OPTIONS preflight failed: code=%d headers=%v", optRec.Code, optRec.Header())
 	}
 }

@@ -175,7 +175,15 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 			fileName = c.Param("id") + ".yingce-plugin"
 		}
 		c.Header("Cache-Control", "private, no-store")
-		c.Header("Content-Disposition", "attachment; filename=\""+strings.ReplaceAll(fileName, "\"", "")+"\"")
+		safeName := strings.NewReplacer("\r", "", "\n", "", `"`, "", "/", "_", "\\", "_").Replace(fileName)
+		if safeName == "" {
+			safeName = "plugin.yingce-plugin"
+		}
+		if disposition := mime.FormatMediaType("attachment", map[string]string{"filename": safeName}); disposition != "" {
+			c.Header("Content-Disposition", disposition)
+		} else {
+			c.Header("Content-Disposition", "attachment")
+		}
 		c.Data(http.StatusOK, "application/zip", data)
 	})
 	pluginRoutes.POST("/:id/enable", pluginToggle(svc, true))

@@ -996,7 +996,10 @@ func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, in
 	case <-ctx.Done():
 		return "", fmt.Errorf("抽取尾帧失败：等待渲染资源超时")
 	}
-	args := []string{"-hide_banner", "-loglevel", "error", "-threads", "2"}
+	args := []string{"-hide_banner", "-loglevel", "error", "-threads", "2",
+		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
+		"-format_whitelist", safeVideoFormatWhitelist,
+	}
 	if contentDurationMs > 0 {
 		end := strconv.FormatFloat(float64(contentDurationMs)/1000, 'f', 3, 64)
 		filter := "trim=end=" + end + ",tpad=stop_mode=clone:stop=-1,trim=start=" + end
@@ -1004,7 +1007,7 @@ func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, in
 	} else {
 		args = append(args, "-sseof", "-1", "-i", input)
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-hide_banner", "-loglevel", "error"}, append(args, "-an", "-update", "1", "-y", output)...)...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, append(args, "-an", "-update", "1", "-y", output)...)
 	hideCommandWindow(cmd)
 	tail := newTailBuffer(64 << 10)
 	cmd.Stdout = tail

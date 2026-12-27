@@ -93,3 +93,61 @@ func TestOtherAssetResourceReferencesAndSnapshotSplitPredicates(t *testing.T) {
 	}
 	checkReps("ResourceReferenceSnapshotExcludingAssets", fullSnap)
 }
+
+func TestForEachPatternChunkSizeBounds(t *testing.T) {
+	patterns := []string{"p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11", "p12"}
+
+	var gotSizes []int
+	var flattened []string
+	if err := forEachPatternChunk(patterns, func(chunk []string) error {
+		gotSizes = append(gotSizes, len(chunk))
+		flattened = append(flattened, chunk...)
+		return nil
+	}); err != nil {
+		t.Fatalf("forEachPatternChunk error: %v", err)
+	}
+	if len(gotSizes) != 3 || gotSizes[0] != 5 || gotSizes[1] != 5 || gotSizes[2] != 2 {
+		t.Fatalf("forEachPatternChunk sizes = %v, want [5 5 2]", gotSizes)
+	}
+	if len(flattened) != len(patterns) {
+		t.Fatalf("flattened len = %d, want %d", len(flattened), len(patterns))
+	}
+	for i := range patterns {
+		if flattened[i] != patterns[i] {
+			t.Fatalf("flattened[%d] = %q, want %q", i, flattened[i], patterns[i])
+		}
+	}
+
+	var smallSizes []int
+	var smallFlat []string
+	smallInput := patterns[:5]
+	if err := forEachPatternChunkSize(smallInput, 2, func(chunk []string) error {
+		smallSizes = append(smallSizes, len(chunk))
+		smallFlat = append(smallFlat, chunk...)
+		return nil
+	}); err != nil {
+		t.Fatalf("forEachPatternChunkSize error: %v", err)
+	}
+	if len(smallSizes) != 3 || smallSizes[0] != 2 || smallSizes[1] != 2 || smallSizes[2] != 1 {
+		t.Fatalf("forEachPatternChunkSize sizes = %v, want [2 2 1]", smallSizes)
+	}
+	for i := range smallInput {
+		if smallFlat[i] != smallInput[i] {
+			t.Fatalf("smallFlat[%d] = %q, want %q", i, smallFlat[i], smallInput[i])
+		}
+	}
+
+	emptyCalls := 0
+	if err := forEachPatternChunk(nil, func(chunk []string) error {
+		emptyCalls++
+		if chunk != nil {
+			t.Fatalf("empty chunk = %#v, want nil", chunk)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("forEachPatternChunk(nil) error: %v", err)
+	}
+	if emptyCalls != 1 {
+		t.Fatalf("emptyCalls = %d, want 1", emptyCalls)
+	}
+}

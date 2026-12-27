@@ -504,6 +504,8 @@ func runH264Transcode(ctx context.Context, src string, dst string) (string, erro
 	defer cancel()
 	cmd := exec.CommandContext(tCtx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
 		"-threads", "2",
+		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
+		"-format_whitelist", safeVideoFormatWhitelist,
 		"-i", src,
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
 		"-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
@@ -521,7 +523,8 @@ func runH264Transcode(ctx context.Context, src string, dst string) (string, erro
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("ffmpeg 转码失败：%s", clipText(msg, 800))
+		log.Printf("playback transcode ffmpeg failed: src=%s err=%s", filepath.Base(src), clipText(msg, 800))
+		return "", errors.New("ffmpeg 转码失败，请检查视频格式是否有效")
 	}
 	keepTmp = true
 	return tmpDst, nil

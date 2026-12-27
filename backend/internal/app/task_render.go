@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
 )
 
@@ -52,8 +54,8 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 		return w.finishTimelineError(task, ctx, leaseLost, "合成输入无效", "任务缺少有效的时间线快照")
 	}
 	plan := buildRenderPlan(input.Timeline)
-	if !plan.HasMedia {
-		return w.finishTimelineError(task, ctx, leaseLost, "合成输入无效", "时间线没有可渲染的媒体片段")
+	if err := validateRenderPlan(plan); err != nil {
+		return w.finishTimelineError(task, ctx, leaseLost, "合成输入无效", err.Error())
 	}
 
 	if err := w.progress(task, "准备媒体…", 10); err != nil {
@@ -81,7 +83,11 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 	case <-ctx.Done():
 		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", "等待渲染资源超时或任务已结束")
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{"-hide_banner", "-loglevel", "error", "-threads", "2"}, args...)...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, append([]string{
+		"-hide_banner", "-loglevel", "error", "-threads", "2",
+		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
+		"-format_whitelist", safeRenderFormatWhitelist,
+	}, args...)...)
 	hideCommandWindow(cmd)
 	cmd.Dir = workDir
 	tail := newTailBuffer(64 << 10)
@@ -90,7 +96,8 @@ func (w *taskWorkerCoordinator) processTimelineRenderWithLease(task *model.Task,
 	runErr := cmd.Run()
 	if runErr != nil {
 		detail := tailRunes(strings.TrimSpace(tail.String()), 400)
-		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", fmt.Sprintf("ffmpeg 渲染失败：%s", detail))
+		log.Printf("timeline render ffmpeg failed: task=%s err=%s", task.ID, detail)
+		return w.finishTimelineError(task, ctx, leaseLost, "渲染失败", "ffmpeg 渲染失败，请检查素材格式是否有效")
 	}
 
 	if err := w.progress(task, "写入资源…", 85); err != nil {
@@ -294,6 +301,11 @@ func materializeRenderSources(ctx context.Context, s *Service, userID string, pl
 			if err != nil || reader == nil {
 				cleanup()
 				return "", nil, fmt.Errorf("无法读取时间线引用的媒体，可能已被删除")
+			}
+			if !assets.InlineMediaType(resource.MimeType) {
+				reader.Close()
+				cleanup()
+				return "", nil, fmt.Errorf("时间线仅支持图片、音频或视频媒体资源")
 			}
 			// 扩展名决定 ffmpeg 的解复用器；图片以 .mp4 命名会让 -loop 输入失败。
 			ext := extForMime(resource.MimeType)

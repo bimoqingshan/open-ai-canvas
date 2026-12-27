@@ -277,3 +277,48 @@ func TestBuildRenderFFmpegArgsWritesAIGCMetadata(t *testing.T) {
 		t.Fatalf("label without source provenance = %+v", plain)
 	}
 }
+
+func TestValidateRenderPlanEnforcesLimits(t *testing.T) {
+	tooMany := renderProject{
+		Version: 2,
+		Tracks:  []renderTrack{{ID: "v1", Kind: "video"}},
+	}
+	for i := 0; i <= maxRenderClips; i++ {
+		tooMany.Clips = append(tooMany.Clips, renderClipFixture(
+			string(rune('a'+(i%26)))+string(rune('0'+(i/26))), "video", "v1", int64(i)*1000, 1000, "resource:r1",
+		))
+	}
+	if err := validateRenderPlan(buildRenderPlan(tooMany)); err == nil || !strings.Contains(err.Error(), "片段数量") {
+		t.Fatalf("too many clips err = %v, want clip count rejection", err)
+	}
+
+	tooLong := renderProject{
+		Version: 2,
+		Tracks:  []renderTrack{{ID: "v1", Kind: "video"}},
+		Clips:   []renderClip{renderClipFixture("c1", "video", "v1", 0, maxRenderDuration+1, "resource:r1")},
+	}
+	if err := validateRenderPlan(buildRenderPlan(tooLong)); err == nil || !strings.Contains(err.Error(), "30 分钟") {
+		t.Fatalf("too long duration err = %v, want duration rejection", err)
+	}
+
+	longGap := renderProject{
+		Version: 2,
+		Tracks:  []renderTrack{{ID: "v1", Kind: "video"}},
+		Clips:   []renderClip{renderClipFixture("c1", "video", "v1", maxRenderDuration, 1000, "resource:r1")},
+	}
+	if err := validateRenderPlan(buildRenderPlan(longGap)); err == nil || !strings.Contains(err.Error(), "30 分钟") {
+		t.Fatalf("long gap err = %v, want duration rejection", err)
+	}
+
+	longAudio := renderProject{
+		Version: 2,
+		Tracks:  []renderTrack{{ID: "v1", Kind: "video"}, {ID: "a1", Kind: "audio"}},
+		Clips: []renderClip{
+			renderClipFixture("c1", "video", "v1", 0, 1000, "resource:r1"),
+			renderClipFixture("a1", "audio", "a1", maxRenderDuration, 1000, "resource:r2"),
+		},
+	}
+	if err := validateRenderPlan(buildRenderPlan(longAudio)); err == nil || !strings.Contains(err.Error(), "30 分钟") {
+		t.Fatalf("long audio overlay err = %v, want duration rejection", err)
+	}
+}

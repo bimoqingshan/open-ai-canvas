@@ -129,18 +129,11 @@ func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetID
 	seenAssets := make(map[string]struct{})
 	seenVersions := make(map[string]struct{})
 	seenReps := make(map[string]struct{})
-	const chunkSize = 32
-	for start := 0; start < len(patterns); start += chunkSize {
-		end := start + chunkSize
-		if end > len(patterns) {
-			end = len(patterns)
-		}
-		chunk := patterns[start:end]
-
+	if err := forEachPatternChunkSize(patterns, 2, func(chunk []string) error {
 		var assets []model.Asset
 		cond, args := r.whereColumnsLikePatterns([]string{"payload_json"}, chunk)
 		if err := r.db.Select("id", "payload_json").Where("user_id = ? AND id NOT IN ? AND "+cond, append([]any{userID, excludedAssetIDs}, args...)...).Find(&assets).Error; err != nil {
-			return snapshot, err
+			return err
 		}
 		for _, asset := range assets {
 			if _, ok := seenAssets[asset.ID]; ok {
@@ -149,7 +142,11 @@ func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetID
 			seenAssets[asset.ID] = struct{}{}
 			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: asset.ID, PrimaryJSON: asset.PayloadJSON})
 		}
-
+		return nil
+	}); err != nil {
+		return snapshot, err
+	}
+	if err := forEachPatternChunkSize(patterns, 5, func(chunk []string) error {
 		var versions []model.AssetVersion
 		vCond, vArgs := r.whereColumnsLikePatterns([]string{"asset_versions.definition_json"}, chunk)
 		if err := r.db.Table("asset_versions").
@@ -157,7 +154,7 @@ func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetID
 			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
 			Where("assets.user_id = ? AND assets.id NOT IN ? AND "+vCond, append([]any{userID, excludedAssetIDs}, vArgs...)...).
 			Find(&versions).Error; err != nil {
-			return snapshot, err
+			return err
 		}
 		for _, version := range versions {
 			if _, ok := seenVersions[version.ID]; ok {
@@ -174,7 +171,7 @@ func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetID
 			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
 			Where("assets.user_id = ? AND assets.id NOT IN ? AND asset_representations.resource_id IN ?", userID, excludedAssetIDs, chunk).
 			Find(&reps).Error; err != nil {
-			return snapshot, err
+			return err
 		}
 		for _, rep := range reps {
 			if _, ok := seenReps[rep.ID]; ok {
@@ -193,7 +190,7 @@ func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetID
 			Joins("JOIN assets ON assets.id = asset_versions.asset_id").
 			Where("assets.user_id = ? AND assets.id NOT IN ? AND "+rCond, append([]any{userID, excludedAssetIDs}, rArgs...)...).
 			Find(&metaReps).Error; err != nil {
-			return snapshot, err
+			return err
 		}
 		for _, rep := range metaReps {
 			if _, ok := seenReps[rep.ID]; ok {
@@ -203,6 +200,9 @@ func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetID
 			snapshot.Direct = append(snapshot.Direct, ResourceDirectReference{Kind: "素材", ID: rep.ID, ResourceID: rep.ResourceID})
 			snapshot.Documents = append(snapshot.Documents, ResourceReferenceDocument{Kind: "素材", ID: rep.ID, PrimaryJSON: rep.MetadataJSON})
 		}
+		return nil
+	}); err != nil {
+		return snapshot, err
 	}
 	return snapshot, nil
 }
@@ -472,11 +472,13 @@ func uniqueReferenceDocPatterns(resourceIDs []string, teamAssetIDs []string) []s
 	return patterns
 }
 
-func forEachPatternChunk(patterns []string, fn func(chunk []string) error) error {
+func forEachPatternChunkSize(patterns []string, chunkSize int, fn func(chunk []string) error) error {
+	if chunkSize <= 0 {
+		chunkSize = 1
+	}
 	if len(patterns) == 0 {
 		return fn(nil)
 	}
-	const chunkSize = 50
 	for start := 0; start < len(patterns); start += chunkSize {
 		end := min(start+chunkSize, len(patterns))
 		if err := fn(patterns[start:end]); err != nil {
@@ -484,6 +486,12 @@ func forEachPatternChunk(patterns []string, fn func(chunk []string) error) error
 		}
 	}
 	return nil
+}
+
+// Keep LIKE ANY(ARRAY[...]) chunks small so PostgreSQL's pg_trgm GIN cost
+// estimate stays below Seq Scan / user_id bitmap scans.
+func forEachPatternChunk(patterns []string, fn func(chunk []string) error) error {
+	return forEachPatternChunkSize(patterns, 5, fn)
 }
 
 func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, excludingAssetIDs []string, resourceIDs []string) (ResourceReferenceSnapshot, error) {
@@ -586,7 +594,7 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 	}
 
 	seenAssets := make(map[string]struct{})
-	if err := forEachPatternChunk(docPatterns, func(chunk []string) error {
+	if err := forEachPatternChunkSize(docPatterns, 2, func(chunk []string) error {
 		var assets []model.Asset
 		assetQuery := r.db.Select("id", "title", "payload_json").Where("user_id = ?", userID)
 		if len(excludingAssetIDs) > 0 {

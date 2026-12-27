@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -80,6 +81,26 @@ describe("index.html boot recovery", () => {
             expect(listeners.size).toBe(0);
         } finally {
             await dom.happyDOM.abort();
+        }
+    });
+
+    test("nginx CSP script-src hashes match inline scripts in index.html", () => {
+        const html = readFileSync(resolve(import.meta.dir, "../index.html"), "utf8");
+        const nginxConf = readFileSync(resolve(import.meta.dir, "../../nginx.conf"), "utf8");
+        const cspLines = nginxConf.match(/add_header Content-Security-Policy "([^"]+)"/g) ?? [];
+        expect(cspLines.length).toBeGreaterThan(0);
+        const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)]
+            .map((match) => match[1])
+            .filter((content) => content.length > 0);
+        expect(inlineScripts.length).toBe(2);
+        const hashes = inlineScripts.map((source) => `'sha256-${createHash("sha256").update(source, "utf8").digest("base64")}'`);
+        for (const line of cspLines) {
+            expect(line).toContain("script-src ");
+            const scriptSrc = line.match(/script-src ([^;]+);/)?.[1] ?? "";
+            expect(scriptSrc).not.toContain("'unsafe-inline'");
+            for (const hash of hashes) {
+                expect(scriptSrc).toContain(hash);
+            }
         }
     });
 });

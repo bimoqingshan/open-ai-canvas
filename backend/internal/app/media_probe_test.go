@@ -288,3 +288,15 @@ func TestDramaCanvasAssetKeepsUnknownDimensionsAsZero(t *testing.T) {
 		t.Fatalf("metadata = %#v", metadata)
 	}
 }
+
+func TestProbeMediaFileRejectsHLSPlaylist(t *testing.T) {
+	requireFFmpegTools(t)
+	playlist := filepath.Join(t.TempDir(), "evil.m3u8")
+	content := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:5.0,\nhttp://127.0.0.1:9/segment.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(playlist, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probeMediaFile(context.Background(), playlist); err == nil {
+		t.Fatal("probeMediaFile should reject HLS playlist under protocol/format whitelist")
+	}
+}

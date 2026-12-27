@@ -363,12 +363,17 @@ func cors() (gin.HandlerFunc, error) {
 		return nil, err
 	}
 	return func(c *gin.Context) {
-		if isPublicCacheableResourceCORSRequest(c) {
+		if !strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.Next()
+			return
+		}
+		publicCacheable := isPublicCacheableResourceCORSRequest(c)
+		origin := strings.TrimSpace(c.GetHeader("Origin"))
+		if publicCacheable {
 			// 匿名只读媒体签名接口不依赖 Cookie 鉴权；固定输出 ACAO:* 并省略 Vary: Origin，
 			// 使普通标签加载与带 Origin 的 fetch 共享同一份边缘缓存副本。
 			c.Header("Access-Control-Allow-Origin", "*")
 		} else {
-			origin := strings.TrimSpace(c.GetHeader("Origin"))
 			matched, allowCredentials := matchCORSOrigin(c, origin, policy)
 			if origin != "" && !matched {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": http.StatusForbidden, "data": nil, "msg": "不允许的跨域来源"})
@@ -385,11 +390,13 @@ func cors() (gin.HandlerFunc, error) {
 				}
 			}
 		}
-		c.Header("Access-Control-Allow-Headers", corsAllowedHeaders)
-		c.Header("Access-Control-Expose-Headers", "X-Request-ID, X-Canvas-Trace-ID, X-Diagnostic-Bundle-ID, X-Diagnostic-Schema-Version")
-		c.Header("Access-Control-Allow-Methods", corsAllowedMethods)
-		c.Header("Access-Control-Max-Age", "86400")
+		if origin != "" || publicCacheable {
+			c.Header("Access-Control-Expose-Headers", "X-Request-ID, X-Canvas-Trace-ID, X-Diagnostic-Bundle-ID, X-Diagnostic-Schema-Version")
+		}
 		if c.Request.Method == "OPTIONS" {
+			c.Header("Access-Control-Allow-Headers", corsAllowedHeaders)
+			c.Header("Access-Control-Allow-Methods", corsAllowedMethods)
+			c.Header("Access-Control-Max-Age", "86400")
 			c.AbortWithStatus(204)
 			return
 		}

@@ -136,3 +136,22 @@ func TestLinuxDOLoginPreservesConcurrentDisable(t *testing.T) {
 		t.Fatalf("LinuxDO login signup bonus calls = %v, want none", bonusHost.userIDs)
 	}
 }
+
+func TestPasswordLoginDefersDisabledCheckUntilAfterPassword(t *testing.T) {
+	svc, db := newRegistrationTestService(t)
+	hash, err := HashPassword("correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.User{ID: "disabled-member", Username: "disabled-member", DisplayName: "Disabled", PasswordHash: hash, Role: model.UserRoleUser, Status: model.UserStatusDisabled}).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Login(LoginRequest{Username: "disabled-member", Password: "wrong-password"})
+	if err == nil || err.Error() != "用户名、邮箱或密码不正确" {
+		t.Fatalf("wrong password on disabled account = %v, want generic 401 message", err)
+	}
+	_, err = svc.Login(LoginRequest{Username: "disabled-member", Password: "correct-password"})
+	if err == nil || err.Error() != "该账号已被禁用" {
+		t.Fatalf("correct password on disabled account = %v, want disabled 403 message", err)
+	}
+}

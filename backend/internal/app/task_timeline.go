@@ -241,7 +241,10 @@ func prepareWhisperWavInDir(ctx context.Context, stagingDir string, reader io.Re
 		cleanup()
 		return "", nil, ctx.Err()
 	}
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "2", "-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "2",
+		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
+		"-format_whitelist", safeAudioVideoFormatWhitelist,
+		"-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)
 	hideCommandWindow(cmd)
 	tail := newTailBuffer(64 << 10)
 	cmd.Stdout = tail
@@ -307,8 +310,8 @@ func (s *Service) CreateTimelineRenderTask(userID string, req TimelineRenderCrea
 		return nil, &AppError{Status: 503, Code: 503, Message: "服务正在维护，暂不接受新的生成任务", Retryable: true}
 	}
 	plan := buildRenderPlan(req.Timeline)
-	if !plan.HasMedia {
-		return nil, BadAuthRequest("时间线没有可渲染的媒体片段")
+	if err := validateRenderPlan(plan); err != nil {
+		return nil, err
 	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {

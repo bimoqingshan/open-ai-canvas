@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -251,5 +252,43 @@ func TestTimelineRenderConcatsMixedVideoSources(t *testing.T) {
 	}
 	if info.Width != 1080 || info.Height != 1920 || info.DurationMs < 2800 {
 		t.Fatalf("output = %dx%d %dms", info.Width, info.Height, info.DurationMs)
+	}
+}
+
+func TestTimelineRenderRejectsNonMediaResource(t *testing.T) {
+	svc, db := newTimelineTaskTestService(t)
+	svc.dataDir = t.TempDir()
+	res := &model.Resource{
+		ID:        "res-playlist",
+		UserID:    "usr-render-test",
+		Kind:      "file",
+		Status:    model.ResourceStatusReady,
+		Provider:  "local",
+		ObjectKey: "usr-render-test/res-playlist.m3u8",
+		MimeType:  "application/vnd.apple.mpegurl",
+		Size:      64,
+		CreatedAt: time.Now(),
+	}
+	fullPath := filepath.Join(svc.dataDir, "resources", filepath.FromSlash(res.ObjectKey))
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fullPath, []byte("#EXTM3U\nhttp://127.0.0.1:9/x.ts\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(res).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := seedRunningRenderTask(t, db, renderInputJSON(t, renderTestProject("resource:"+res.ID)))
+	t.Setenv(renderFfmpegEnv, "/no/such/ffmpeg")
+	if err := newTaskWorkerCoordinator(svc).processTimelineRender(task, context.Background()); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	var stored model.Task
+	if err := db.First(&stored, "id = ?", task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != model.TaskStatusFailed || !strings.Contains(stored.Error, "时间线仅支持图片、音频或视频媒体资源") {
+		t.Fatalf("status=%q error=%q, want MIME rejection", stored.Status, stored.Error)
 	}
 }

@@ -415,11 +415,11 @@ func (s *Service) Login(req LoginRequest) (result *AuthSessionResult, err error)
 		return nil, err
 	}
 	loginLogUser(event, user)
-	if user.Status != model.UserStatusActive {
-		return nil, kernel.Forbidden("该账号已被禁用")
-	}
 	if !verifyPassword(req.Password, user.PasswordHash) {
 		return nil, kernel.Unauthorized("用户名、邮箱或密码不正确")
+	}
+	if user.Status != model.UserStatusActive {
+		return nil, kernel.Forbidden("该账号已被禁用")
 	}
 	now := time.Now()
 	user.LastLoginAt = &now
