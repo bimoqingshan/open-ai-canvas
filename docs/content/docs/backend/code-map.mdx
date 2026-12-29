@@ -7,6 +7,8 @@ description: 从产品功能快速定位主要代码入口
 
 ## 画布切换、视频与模型
 
+- `web/src/lib/canvas/canvas-node-clipboard.ts` 读写节点标记。`web/src/pages/canvas/use-canvas-node-operations.ts` 存放节点和内部连线，`web/src/lib/user-session.ts` 在账号变化时清理副本。`use-canvas-upload.ts` 和 `project.tsx` 处理粘贴。图片复制与地址回退在 `canvas-clipboard.ts`。
+- `backend/internal/app/task_storage_admission.go` 判断产物类型和空间余量。`task_timeline.go` 在渲染入队前检查，`task_worker.go` 在生成任务首次派发前复查。
 - `backend/internal/protocol/textwire.go` 识别文本接口并拆分 Responses 正文与推理摘要。`plugin-packages/generate-catalog.mjs` 生成 Gemini 图片与 Seedance v2 网关的协议清单。
 - `backend/internal/repository/finance_billing.go` 和 `logical_models.go` 在音频复核、模型切换时先锁定付款账户，再同步任务资源引用。
 
@@ -61,6 +63,7 @@ description: 从产品功能快速定位主要代码入口
 
 ## Agent 记忆、Pi 与 MCP
 
+- `backend/internal/app/cloud_agent_context_compaction.go` 在压缩失败时继承历史摘要并合并决策。`cloudAgentCheckpointOperations` 按任务最近状态重建操作历史和待办。
 - 用户工作回忆：`app/cloud_agent_memory_recall.go`、`repository/agent_memory_recall.go`；长期偏好沿用 `cloud_agent_memory_document*.go`。冻结注入在 `cloud_agent_skill_catalog.go`，按需检索工具为 `memory_search`。
 - Pi `1.5.2` 与真实运行回归：`backend/agent-runtime/pi/agent-runtime.mjs`、`agent-runtime.compaction.test.mjs`；受管模型桥、真实 Token 计量和缓存前缀在 `app/cloud_agent_pi_model.go`。
 - MCP HTTP 接口：`handler/mcp.go` → `service/aliases_mcp.go` → `app/mcp.go`；领域实现 `internal/integrations/mcp/`，`access.go` 负责平台用户与参数范围，`admission.go` 负责共享协调器限流，`outbound/mcp.go` 负责独立出站策略；持久化在 `repository/mcp.go` / `mcp_quota.go`、`model/models_mcp.go`，迁移 100 / 103 在 `database/migration_mcp.go` / `migration_mcp_security.go`。
@@ -271,6 +274,7 @@ description: 从产品功能快速定位主要代码入口
 | 素材解析（`/toolbox/media-parse`） | `web/src/pages/workbench/media-parse-page.tsx` | `media-parse-result.tsx` 预览和导出，`admin/workbench-tools/media-parse-panel.tsx` 管理设置。后端 `internal/mediaparse` 识别平台并转换响应，`internal/app/media_parse.go` 调用服务，`internal/repository/media_parse.go` 登记用量并结算。 |
 | 登录注册 | `web/src/pages/auth/` | `stores/use-user-store.ts`、`services/api/auth.ts`、后端 `internal/auth/` |
 | 积分与计费 | `web/src/components/layout/workspace-wallet-modal.tsx`、`pages/admin/components/platform-finance-panel.tsx` | `services/api/wallet.ts`、`services/api/payments.ts`、后端 `internal/app/finance.go`、`internal/app/payment.go`、`payment-plugins/`、`plugin-packages/official-payment-*` |
+| 充值配置和返佣重试 | `web/src/components/layout/workspace-wallet-modal.tsx` | `internal/app/payment.go` 处理入账凭据，`referral.go` 处理返佣和补发，`payment_worker.go` 分批消费通知和补发记录。`internal/repository/payment.go` 管理收件箱。 |
 | 推广中心 | `web/src/pages/referral/`、`pages/admin/referral/referral-admin-page.tsx`、`pages/admin/users/users-drawer.tsx`（推广人开关） | `services/api/referral.ts`、后端 `internal/handler/referral.go`、`internal/app/referral.go`（设置、资格、绑定、返佣）、`internal/repository/referral.go` |
 | 分时与上下文 Token 价格 | `web/src/pages/admin/components/channel-model-token-rules.tsx` | 表单换算 `channel-model-price-tier-form.ts`、校验 `channel-model-editor-form.ts`；后端规则结构与时段 / 区间匹配 `model/token_price_rules.go`，保存校验 `app/channel_models_pricing.go`（`normalizeTokenPriceRules`），下单快照 `app/finance.go`（`tokenPriceRuleSnapshot`），结算选档 `repository/finance_billing.go`（`tokenUsageAmount`），目录展示 `app/model_catalog.go` 与 `web/src/lib/model-pricing.ts` |
 | 视频 Token 报价与结算 | `web/src/pages/admin/components/channel-model-price-tier-fields.tsx`、`web/src/components/model-picker.tsx` | `lib/model-pricing.ts`、`services/api/logical-models.ts`；后端 `app/video_token_billing.go` 管像素与时长估算，`app/logical_model_quote.go` 复用准入与价格规则，`app/analytics.go` 提取可信用量，`repository/finance.go` 按订单快照退补差额 |

@@ -584,7 +584,9 @@ SQLite 写事务与 PostgreSQL 行锁串行化同一对话的修订检查；读�
 | `referral_bindings` | 主键 `invitee_user_id`，`inviter_user_id`、`code` | 注册时一次写入，已绑定不覆盖；推广码无效或推广人当时无资格则不绑定，且不影响注册 |
 | `referral_commissions` | `payment_order_id` 唯一，订单金额、到账积分、比例、返佣积分、`ledger_entry_id` | 只对积分充值订单返佣；同一事务写返佣记录、`credit_ledger_entries`（类型 `referral_commission`，`reference_key = referral:<paymentOrderId>`）并加推广人余额 |
 
-返佣在支付回调、主动查询和对账补发确认订单 `credited` 后计算，按当时的设置和推广人资格（账号正常，且全民模式或 `is_promoter = true`）判断；重复调用由唯一约束去重。返佣失败只记日志，不回滚已入账的充值。
+返佣在支付回调、主动查询和对账补发确认订单 `credited` 后计算，按当时的设置和推广人资格（账号正常，且全民模式或 `is_promoter = true`）判断；重复调用由唯一约束去重。返佣失败不会回滚充值。重试时重新核对推广资格和比例，不追溯此前仅记入日志的失败订单。
+
+回调入账后返佣失败时，原通知进入重试。主动查单或对账补发遇到同样的失败时，服务端在 `payment_notifications` 写入 `referral_retry` 记录，渠道 ID 为空，事件 ID 为 `referral:<订单 ID>`。后台单独读取这些记录，只对已入账订单重试返佣。两类记录各批最多读取 32 条，失败后按指数退避重试，单条记录累计失败 20 次后停止自动重试。补发记录写入失败时会记录错误日志，需人工核对。复用现有表和索引，无需迁移。
 
 ## 存储空间套餐（Schema 69）
 
@@ -951,7 +953,7 @@ docker compose -f docker-compose.deploy.yml up -d backend web
 | `topup_products` | 保存服务端维护的充值商品、金额，以及积分或存储空间权益 | 客户端只能提交商品 ID；金额和权益由 service 读取，不能由请求覆盖 |
 | `payment_provider_configs` | 保存支付插件某个渠道配置的不可变版本 | `provider_id + version` 唯一；密钥只保存加密密文；`plugin_id` / `plugin_version` 记录配置对应的插件版本 |
 | `payment_orders` | 保存充值订单、幂等键、渠道交易号、权益快照、实收金额与货币、汇率快照、支付方式和入账状态 | 创建订单时固定 `plugin_id`、`plugin_version`、配置 ID 与配置版本；回调、查单、关单必须使用同一运行时版本，并以 `charge_amount_fen` / `charge_currency` 校验渠道凭据 |
-| `payment_notifications` | 保存已验签的支付通知收件箱 | 以渠道事件 ID 幂等；只保存用于异步入账的标准化证据，重复通知不会重复发放积分 |
+| `payment_notifications` | 保存已验签通知的标准化证据和内部返佣补发记录 | 以渠道和事件 ID 去重。内部补发按订单 ID 回读已入账订单，不再次充值 |
 | `payment_reconciliation_runs` / `payment_reconciliation_items` | 保存渠道账单下载和对账结果 | 账单只能作为发现线索，金额、币种和交易号仍需由插件查单确认；历史订单继续绑定原插件版本 |
 
 支付宝、微信及后续聚合平台都只作为支付插件包提供 `yingce.payment/v1` 适配器，宿主数据库不保存平台专用字段。插件升级不会改写历史订单的 `plugin_version`；存在未完成订单时，原插件版本和配置必须继续可解析通知、查单和关单。
