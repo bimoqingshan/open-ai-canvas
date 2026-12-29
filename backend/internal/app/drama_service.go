@@ -929,10 +929,13 @@ func (s *Service) DeleteDrama(userID string, projectID string) error {
 	if _, _, err := s.dramaForUser(userID, projectID); err != nil {
 		return err
 	}
-	if err := s.DeleteProject(userID, projectID); err != nil {
-		return err
-	}
-	return s.repo.DeleteDramaProductionData(projectID)
+	// 项目、画布解绑和短剧数据须一起提交，清理失败时才能保留完整作品。
+	return s.repo.Transaction(func(tx *repository.Repository) error {
+		if err := (&Service{repo: tx}).DeleteProject(userID, projectID); err != nil {
+			return err
+		}
+		return tx.DeleteDramaProductionData(projectID)
+	})
 }
 
 func decodeStringList(raw string) []string {
