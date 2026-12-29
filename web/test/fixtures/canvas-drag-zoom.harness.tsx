@@ -886,3 +886,71 @@ test("快捷菜单使用画布中心或最新指针，换算到缩放后的画�
         frames.clear();
     }
 });
+
+test("屏内节点和正在编辑的节点立即出现，远处节点按距离分批挂载，拖动时暂停", async () => {
+    const { CanvasRenderGovernor, registerCanvasRenderer } = await import("@/lib/canvas/canvas-render-motion");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const containerRef = { current: host };
+    const unregister = registerCanvasRenderer(host, new CanvasRenderGovernor(4, 2));
+    const view = { left: 0, top: 0, right: 400, bottom: 200 };
+    const nodes: CanvasNodeData[] = [600, 400, 450, 500, 0, 900].map((x) => ({ id: String(x), type: CanvasNodeType.Text, title: String(x), position: { x, y: 0 }, width: 20, height: 20 }));
+    const immediate = new Set(["0", "900"]);
+    function World() {
+        return useCanvasProgressiveNodeMount(nodes, immediate, view, containerRef)
+            .map((node) => node.id)
+            .join(",");
+    }
+
+    try {
+        await act(async () => root.render(<World />));
+        expect(host.textContent).toBe("0,900");
+        act(() => flushFrames());
+        expect(host.textContent).toBe("400,450,0,900");
+        setCanvasGestureActive(host, "canvasNodeDragging", true);
+        act(() => flushFrames());
+        expect(host.textContent).toBe("400,450,0,900");
+        setCanvasGestureActive(host, "canvasNodeDragging", false);
+        act(() => flushFrames());
+        expect(host.textContent).toContain("500");
+    } finally {
+        unregister();
+        await act(async () => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
+test("慢帧只在停手后降档，马上继续手势会取消切换，静置不再请求帧", async () => {
+    const { startCanvasRenderSession } = await import("@/lib/canvas/canvas-render-session");
+    const { canvasRenderPolicy } = await import("@/lib/canvas/canvas-render-motion");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const changes: number[] = [];
+    const session = startCanvasRenderSession(host, () => changes.push(canvasRenderPolicy(host).batch));
+    try {
+        expect(frames.size).toBe(0);
+        expect(canvasRenderPolicy(host).batch).toBe(4);
+        setCanvasGestureActive(host, "canvasViewportInteracting", true);
+        for (let n = 0; n <= 250; n++) {
+            session.recordUpdate(13);
+            flushFrames(n * 16);
+        }
+        expect(canvasRenderPolicy(host).batch).toBe(4);
+        flushFrames(4016);
+        expect(frames.size).toBe(0);
+        setCanvasGestureActive(host, "canvasViewportInteracting", false);
+        setCanvasGestureActive(host, "canvasNodeDragging", true);
+        await Bun.sleep(450);
+        expect(changes).toEqual([]);
+        setCanvasGestureActive(host, "canvasNodeDragging", false);
+        await Bun.sleep(450);
+        expect(changes).toEqual([2]);
+        expect(frames.size).toBe(0);
+    } finally {
+        session.dispose();
+        host.remove();
+        frames.clear();
+    }
+});

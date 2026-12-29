@@ -1,11 +1,9 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
+import { canvasRenderPolicy } from "@/lib/canvas/canvas-render-motion";
 import { canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
 import type { CanvasNodeData } from "@/types/canvas";
-
-const MOUNT_BATCH_SIZE = 12;
-const MOUNT_FRAME_BUDGET_MS = 4;
 
 /**
  * 屏内节点立即挂载；屏外缓冲节点按离视口距离分帧补齐。
@@ -13,7 +11,18 @@ const MOUNT_FRAME_BUDGET_MS = 4;
  */
 export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], immediateNodeIds: ReadonlySet<string>, view: CanvasSpatialBounds, liveViewportRef?: RefObject<HTMLDivElement | null>) {
     const [mountedNodeIds, setMountedNodeIds] = useState<Set<string>>(() => new Set());
+    const mounted = useRef(mountedNodeIds);
+    const pending = useRef<{ started: number; done: (elapsed: number) => void } | null>(null);
+    useLayoutEffect(() => {
+        mounted.current = mountedNodeIds;
+        const batch = pending.current;
+        if (!batch) return;
+        pending.current = null;
+        batch.done(performance.now() - batch.started);
+    }, [mountedNodeIds]);
+
     useEffect(() => {
+        const viewport = liveViewportRef?.current;
         const candidateIds = new Set(candidateNodes.map((node) => node.id));
         setMountedNodeIds((current) => {
             const next = new Set<string>();
@@ -24,38 +33,61 @@ export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], 
             return next.size === current.size && [...next].every((id) => current.has(id)) ? current : next;
         });
         const queue = candidateNodes
-            .filter((node) => !immediateNodeIds.has(node.id))
+            .filter((node) => !immediateNodeIds.has(node.id) && !mounted.current.has(node.id))
             .map((node) => ({ id: node.id, distance: distanceToBounds(canvasNodeBounds(node), view) }))
             .sort((left, right) => left.distance - right.distance);
         if (!queue.length) return;
         let cursor = 0;
-        let frameId = 0;
+        let frame = 0;
+        let timer = 0;
+        let paused = false;
+        let limit: number = canvasRenderPolicy(viewport).batch;
         const schedule = () => {
-            if (frameId || cursor >= queue.length) return;
-            frameId = requestAnimationFrame(() => {
-                frameId = 0;
-                const startedAt = performance.now();
-                const additions: string[] = [];
-                while (cursor < queue.length && additions.length < MOUNT_BATCH_SIZE && performance.now() - startedAt < MOUNT_FRAME_BUDGET_MS) additions.push(queue[cursor++].id);
-                if (additions.length) {
-                    setMountedNodeIds((current) => {
-                        if (additions.every((id) => current.has(id))) return current;
-                        const next = new Set(current);
-                        additions.forEach((id) => next.add(id));
-                        return next;
-                    });
-                }
-                schedule();
+            frame = requestAnimationFrame(() => {
+                const policy = canvasRenderPolicy(viewport);
+                const additions = queue.slice(cursor, cursor + Math.min(policy.batch, limit));
+                cursor += additions.length;
+                // 从请求更新到 layout effect 才包含 React 排队及实际挂载开销。
+                pending.current = {
+                    started: performance.now(),
+                    done(elapsed) {
+                        if (elapsed > policy.sliceMs) limit = Math.max(1, Math.floor(additions.length / 2));
+                        else if (elapsed < policy.sliceMs / 2) limit = Math.min(policy.batch, limit + 1);
+                        if (cursor < queue.length && !paused) timer = window.setTimeout(schedule, policy.refineMs);
+                    },
+                };
+                setMountedNodeIds((current) => {
+                    const next = new Set(current);
+                    additions.forEach(({ id }) => next.add(id));
+                    return next;
+                });
             });
         };
         const pause = () => {
-            cancelAnimationFrame(frameId);
-            frameId = 0;
+            cancelAnimationFrame(frame);
+            window.clearTimeout(timer);
         };
-        const viewport = liveViewportRef?.current;
-        const stopObserving = viewport && observeCanvasGestureActive(viewport.ownerDocument, (active) => (active ? pause() : schedule()), viewport);
-        if (!viewport) schedule();
+        const resume = () => {
+            if (pending.current || cursor >= queue.length) return;
+            const policy = canvasRenderPolicy(viewport);
+            if (queue.length - cursor > policy.batch * 4) timer = window.setTimeout(schedule, policy.prefetchMs);
+            else schedule();
+        };
+        const stopObserving =
+            viewport &&
+            observeCanvasGestureActive(
+                viewport.ownerDocument,
+                (active) => {
+                    if (paused === active) return;
+                    paused = active;
+                    if (active) pause();
+                    else resume();
+                },
+                viewport,
+            );
+        if (!paused) resume();
         return () => {
+            pending.current = null;
             stopObserving?.();
             pause();
         };

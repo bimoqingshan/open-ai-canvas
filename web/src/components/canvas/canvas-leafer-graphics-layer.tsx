@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, type RefObject } from "react";
-import { Group, Leafer, Path, Rect } from "leafer-ui";
+import { Group, Leafer, Path, Rect, RenderEvent } from "leafer-ui";
 
 import { canvasConnectionPath } from "@/components/canvas/canvas-connections";
 import { CanvasConnectionDrafts } from "./canvas-connection-drafts";
@@ -12,6 +12,8 @@ import type { CanvasInteractionChannel } from "@/lib/canvas/canvas-interaction-c
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasSelectionPreview, type CanvasNodeDragPreview } from "@/lib/canvas/canvas-live-viewport";
 import { calculateCanvasPreviewTransform, sameCanvasViewport, shouldRebaseCanvasRaster } from "@/lib/canvas/canvas-leafer-viewport";
 import { canvasGraphicsPixelRatio } from "@/lib/canvas/canvas-device-profile";
+import { canvasRasterPixelRatio, canvasRenderPolicy } from "@/lib/canvas/canvas-render-motion";
+import { startCanvasRenderSession } from "@/lib/canvas/canvas-render-session";
 import { offsetSelectedNodeBounds } from "@/lib/canvas/canvas-selection";
 import { CANVAS_CONNECTION_STROKE_WIDTH, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasDisplayConnection, CanvasNodeData, ConnectionHandle, Position, SelectionBox, ViewportTransform } from "@/types/canvas";
@@ -110,8 +112,13 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
             const rect = container.getBoundingClientRect();
             const width = Math.max(1, rect.width);
             const height = Math.max(1, rect.height);
-            const pixelRatio = canvasPixelRatio();
+            const pixelRatio = canvasRasterPixelRatio(width, height, canvasGraphicsPixelRatio(), canvasRenderPolicy(container).textureMiB);
             if (width === lastWidth && height === lastHeight && pixelRatio === lastPixelRatio) return;
+            // Leafer 先更新宽高再应用 pixelRatio。扩到大屏前先降采样，避免临时按旧倍率分配整张位图。
+            if (pixelRatio < lastPixelRatio) {
+                underlay.leafer.pixelRatio = pixelRatio;
+                overlay.leafer.pixelRatio = pixelRatio;
+            }
             lastWidth = width;
             lastHeight = height;
             lastPixelRatio = pixelRatio;
@@ -124,10 +131,19 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
                 applyScenePreview(viewportRef.current, rasterViewportRef.current, underlay, overlay);
             }
         };
+        const session = startCanvasRenderSession(container, resize);
+        for (const { leafer } of [underlay, overlay]) {
+            let started = 0;
+            leafer.on(RenderEvent.START, () => {
+                started = performance.now();
+            });
+            leafer.on(RenderEvent.END, () => session.recordUpdate(performance.now() - started));
+        }
         const resizeObserver = new ResizeObserver(resize);
         resizeObserver.observe(container);
         window.addEventListener("resize", resize);
         const unsubscribe = subscribeCanvasGraphicsViewportPreview(container, (next) => {
+            session.recordUpdate();
             viewportRef.current = next;
             if (isViewportPreview(container, next, rasterViewportRef.current)) {
                 if (shouldRebaseCanvasRaster(next, rasterViewportRef.current)) {
@@ -149,6 +165,7 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
             syncSelection(overlay.selection, selection, propsRef.current.theme);
         });
         const unsubscribeNodeDrag = subscribeCanvasNodeDragPreview(container, (preview) => {
+            session.recordUpdate();
             applyConnectionDragPreview(underlay, propsRef.current, preview);
             const previous = overlay.dragPreview?.guides;
             overlay.dragPreview = preview;
@@ -190,6 +207,7 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
             unsubscribeNodeDrag();
             unsubscribeResize?.();
             unsubscribeScroll?.();
+            session.dispose();
             resizeObserver.disconnect();
             window.removeEventListener("resize", resize);
             underlay.leafer.destroy(true);
@@ -248,7 +266,7 @@ export const CanvasLeaferGraphicsLayer = memo(function CanvasLeaferGraphicsLayer
 });
 
 function createUnderlayScene(host: HTMLDivElement, resizeMotion: CanvasNodeResizeMotion | null): UnderlayScene {
-    const leafer = new Leafer({ view: host, width: 1, height: 1, pixelRatio: canvasPixelRatio(), fill: "transparent", hittable: false, smooth: true });
+    const leafer = new Leafer({ view: host, width: 1, height: 1, pixelRatio: 1, fill: "transparent", hittable: false, smooth: true });
     const world = new Group({ hittable: false });
     const connections = new Group({ hittable: false });
     world.add(connections);
@@ -257,7 +275,7 @@ function createUnderlayScene(host: HTMLDivElement, resizeMotion: CanvasNodeResiz
 }
 
 function createOverlayScene(host: HTMLDivElement): OverlayScene {
-    const leafer = new Leafer({ view: host, width: 1, height: 1, pixelRatio: canvasPixelRatio(), fill: "transparent", hittable: false, smooth: true });
+    const leafer = new Leafer({ view: host, width: 1, height: 1, pixelRatio: 1, fill: "transparent", hittable: false, smooth: true });
     const world = new Group({ hittable: false });
     const selection = new Rect({ visible: false, hittable: false });
     const selectionBounds = new Rect({ visible: false, hittable: false, fill: "transparent" });
@@ -526,8 +544,4 @@ function syncGuidePath(overlay: OverlayScene, viewport: ViewportTransform, width
     if (typeof guides.vertical === "number") commands.push(`M ${guides.vertical} ${top} L ${guides.vertical} ${bottom}`);
     if (typeof guides.horizontal === "number") commands.push(`M ${left} ${guides.horizontal} L ${right} ${guides.horizontal}`);
     overlay.guides.set({ visible: true, path: commands.join(" ") });
-}
-
-function canvasPixelRatio() {
-    return canvasGraphicsPixelRatio();
 }

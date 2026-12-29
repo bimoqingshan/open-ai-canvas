@@ -53,6 +53,7 @@ type LiveViewportDomState = {
     gridLayer: HTMLElement | null;
     controlInverseScale?: string;
     screenControls: Set<HTMLElement>;
+    updateMs: number;
 };
 
 export type CanvasNodeSelectionPreview = {
@@ -67,7 +68,7 @@ const liveViewportElements = new WeakMap<HTMLDivElement, LiveViewportDomState>()
 function liveViewportDomState(container: HTMLDivElement) {
     let state = liveViewportElements.get(container);
     if (!state) {
-        state = { worldLayer: null, gridLayer: null, screenControls: new Set() };
+        state = { worldLayer: null, gridLayer: null, screenControls: new Set(), updateMs: 0 };
         liveViewportElements.set(container, state);
     }
     return state;
@@ -109,8 +110,18 @@ function applyCanvasGridViewport(gridLayer: HTMLElement, viewport: ViewportTrans
     gridLayer.style.transform = `translate3d(${offsetX}px, ${offsetY}px, 0)`;
 }
 
+export function takeCanvasViewportUpdateMs(container: HTMLDivElement) {
+    const state = liveViewportElements.get(container);
+    if (!state) return 0;
+    const elapsed = state.updateMs;
+    state.updateMs = 0;
+    return elapsed;
+}
+
 export function applyCanvasLiveViewport(container: HTMLDivElement | null, viewport: ViewportTransform, notify = true) {
     if (!container) return;
+    const interacting = container.dataset.canvasViewportInteracting === "true";
+    const started = interacting ? performance.now() : 0;
     const committedScale = Number(container.style.getPropertyValue("--canvas-committed-scale")) || viewport.k;
     const elements = liveViewportDomState(container);
     if (!elements.worldLayer?.isConnected) elements.worldLayer = container.querySelector<HTMLElement>("[data-canvas-world-layer]");
@@ -121,7 +132,7 @@ export function applyCanvasLiveViewport(container: HTMLDivElement | null, viewpo
         // 平移期间直接更新合成层，避免修改容器继承变量导致所有节点重新计算样式。
         worldLayer.style.transformOrigin = "0 0";
         worldLayer.style.transform = `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.k / committedScale})`;
-        const willChange = container.dataset.canvasViewportInteracting === "true" ? "transform" : "";
+        const willChange = interacting ? "transform" : "";
         if (worldLayer.style.willChange !== willChange) worldLayer.style.willChange = willChange;
     }
     if (elements.gridLayer) applyCanvasGridViewport(elements.gridLayer, viewport);
@@ -134,7 +145,9 @@ export function applyCanvasLiveViewport(container: HTMLDivElement | null, viewpo
     // 交互期不要修改根容器上的继承变量。它们会让整棵节点 DOM 子树失效并
     // 触发样式重算；交互结束后由 CanvasViewport 的 committed render 一次性校正。
     // 标题和选框在交互期暂时跟随世界层缩放，换取连续帧的合成路径。
-    if (container.dataset.canvasViewportInteracting !== "true") {
+    if (interacting) {
+        elements.updateMs += performance.now() - started;
+    } else {
         container.style.setProperty("--canvas-live-scale", String(viewport.k));
         container.style.setProperty("--canvas-live-inverse-scale", inverseScale);
     }
@@ -166,6 +179,7 @@ export function subscribeCanvasViewportPreview(container: HTMLDivElement, listen
  */
 export function applyCanvasNodeDragPreview(container: HTMLDivElement | null, preview: CanvasNodeDragPreview | null, selectionBounds: HTMLElement | null = null) {
     if (!container) return;
+    const started = preview ? performance.now() : 0;
     setCanvasGestureActive(container, "canvasNodeDragging", Boolean(preview));
 
     let state = nodeDragPreviewDomStates.get(container);
@@ -197,6 +211,7 @@ export function applyCanvasNodeDragPreview(container: HTMLDivElement | null, pre
             state.previousIds.add(nodeId);
         }
         state.selectionBounds?.style.setProperty("translate", `${preview.x}px ${preview.y}px`);
+        liveViewportDomState(container).updateMs += performance.now() - started;
     } else {
         state.elementsById.clear();
         state.selectionBounds = null;
