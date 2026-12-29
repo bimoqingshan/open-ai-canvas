@@ -75,6 +75,7 @@ type CanvasProjectWorldLayersProps = {
     renderCanvasNodeContent: (node: CanvasNodeData) => ReactNode;
     customContentTokenById?: ReadonlyMap<string, unknown>;
     onConnectionSelect: (connectionId: string) => void;
+    onConnectionCut?: (connectionId: string) => void;
     onConnectionContextMenu: (event: ReactMouseEvent<SVGPathElement>, connectionId: string) => void;
     onNodeMouseDown: (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => void;
     onNodeHoverStart: (nodeId: string) => void;
@@ -115,6 +116,8 @@ const WorldConnectionPath = memo(function WorldConnectionPath({
     fromBatchScroll,
     toBatchScroll,
     active,
+    selected,
+    onConnectionCut,
     bulk,
     hideVisual,
     onConnectionSelect,
@@ -128,6 +131,8 @@ const WorldConnectionPath = memo(function WorldConnectionPath({
     fromBatchScroll?: BatchScroll;
     toBatchScroll?: BatchScroll;
     active: boolean;
+    selected: boolean;
+    onConnectionCut?: (connectionId: string) => void;
     bulk: boolean;
     hideVisual: boolean;
     onConnectionSelect: (connectionId: string) => void;
@@ -145,6 +150,8 @@ const WorldConnectionPath = memo(function WorldConnectionPath({
             fromBatchScroll={fromBatchScroll}
             toBatchScroll={toBatchScroll}
             active={active}
+            selected={selected}
+            onCut={onConnectionCut}
             visualMode={bulk ? "bulk" : "hover-only"}
             hideVisual={hideVisual}
             onSelect={handleSelect}
@@ -216,6 +223,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                 selectedConnectionIds={props.selectedConnectionIds}
                 relatedConnectionIds={props.relatedConnectionIds}
                 isNodeDragging={props.isNodeDragging}
+                onConnectionCut={props.isConnecting ? undefined : props.onConnectionCut}
                 onConnectionSelect={props.onConnectionSelect}
                 onConnectionContextMenu={props.onConnectionContextMenu}
             />
@@ -355,6 +363,7 @@ type WorldConnectionsSvgProps = Pick<
     | "relatedConnectionIds"
     | "isNodeDragging"
     | "onConnectionSelect"
+    | "onConnectionCut"
     | "onConnectionContextMenu"
 >;
 
@@ -379,6 +388,8 @@ const WorldConnectionsSvg = memo(function WorldConnectionsSvg(props: WorldConnec
                         fromBatchScroll={batchScrollById?.[from.id]}
                         toBatchScroll={batchScrollById?.[to.id]}
                         active={props.selectedConnectionId === connection.id || !!props.selectedConnectionIds?.has(connection.id) || props.relatedConnectionIds.has(connection.id)}
+                        selected={props.selectedConnectionId === connection.id}
+                        onConnectionCut={from.metadata?.locked || to.metadata?.locked ? undefined : props.onConnectionCut}
                         bulk={bulk}
                         // 拖动预览由 Leafer 图形层逐帧同步；隐藏这层静态 SVG 描边，避免两套位置叠出残影。
                         hideVisual={props.isNodeDragging}

@@ -1,6 +1,6 @@
 import { applyCanvasSelectionStrategy } from "./canvas-selection";
 import type { CanvasSpatialBounds } from "./canvas-spatial-index";
-import type { CanvasSelectionStrategy } from "@/types/canvas";
+import type { CanvasSelectionStrategy, Position } from "@/types/canvas";
 
 type Curve = { startX: number; startY: number; endX: number; endY: number; controlOffset: number };
 
@@ -11,17 +11,48 @@ export function registerCanvasConnectionCurve(path: SVGPathElement, curve: Curve
     curves.set(path, curve);
 }
 
-export function canvasCurveHitsSelection({ startX, startY, endX, endY, controlOffset }: Curve, rect: CanvasSpatialBounds) {
+export function canvasCurvePoint({ startX, startY, endX, endY, controlOffset }: Curve, t: number): Position {
+    const u = 1 - t;
+    return {
+        x: u ** 3 * startX + 3 * u * u * t * (startX + controlOffset) + 3 * u * t * t * (endX - controlOffset) + t ** 3 * endX,
+        y: startY + (endY - startY) * t * t * (3 - 2 * t),
+    };
+}
+
+// 先粗采样再局部收窄。保存曲线参数，端口因表格滚动而移动时剪刀仍贴在线上。
+export function nearestCanvasCurveParameter(curve: Curve, pointer: Position) {
+    const distanceSq = (point: Position) => (point.x - pointer.x) ** 2 + (point.y - pointer.y) ** 2;
+    const samples = 48;
+    let bestT = 0;
+    let bestDistance = Infinity;
+    for (let index = 0; index <= samples; index++) {
+        const t = index / samples;
+        const distance = distanceSq(canvasCurvePoint(curve, t));
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            bestT = t;
+        }
+    }
+    let low = Math.max(0, bestT - 1 / samples);
+    let high = Math.min(1, bestT + 1 / samples);
+    for (let iteration = 0; iteration < 40; iteration++) {
+        const left = low + (high - low) / 3;
+        const right = high - (high - low) / 3;
+        if (distanceSq(canvasCurvePoint(curve, left)) < distanceSq(canvasCurvePoint(curve, right))) high = right;
+        else low = left;
+    }
+    return (low + high) / 2;
+}
+
+export function canvasCurveHitsSelection(curve: Curve, rect: CanvasSpatialBounds) {
+    const { startX, startY, endX, endY, controlOffset } = curve;
     const x1 = startX + controlOffset;
     const x2 = endX - controlOffset;
     if (Math.max(startY, endY) < rect.top || Math.min(startY, endY) > rect.bottom || Math.max(startX, endX, x1, x2) < rect.left || Math.min(startX, endX, x1, x2) > rect.right) return false;
     let ax = startX;
     let ay = startY;
     for (let i = 1; i <= 20; i++) {
-        const t = i / 20;
-        const u = 1 - t;
-        const bx = u ** 3 * startX + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * endX;
-        const by = startY + (endY - startY) * t * t * (3 - 2 * t);
+        const { x: bx, y: by } = canvasCurvePoint(curve, i / 20);
         // 检查相邻采样点之间的线段，避免窄选区落在两个采样点中间。
         if (Math.max(ax, bx) >= rect.left && Math.min(ax, bx) <= rect.right && Math.max(ay, by) >= rect.top && Math.min(ay, by) <= rect.bottom) {
             if (ax === bx || ay === by) return true;

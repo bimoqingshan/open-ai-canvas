@@ -696,3 +696,62 @@ test("平移暂停屏外挂载，跨入缓冲区时立即显示进入屏幕的�
         frames.clear();
     }
 });
+
+test("仅可编辑且被单独选中的连线显示随线剪刀，单击先选中，点击剪刀才断开", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const from: CanvasNodeData = { id: "from", title: "来源", type: CanvasNodeType.Text, position: { x: 0, y: 0 }, width: 200, height: 100 };
+    const to = { ...from, id: "to", position: { x: 500, y: 0 } };
+    const connection = { id: "edge", fromNodeId: from.id, toNodeId: to.id };
+    const cuts: string[] = [];
+    const cut = (id: string) => cuts.push(id);
+    function Harness({ editable = true, dragging = false }: { editable?: boolean; dragging?: boolean }) {
+        const [selected, setSelected] = useState(false);
+        return (
+            <svg>
+                <ConnectionPath connection={connection} from={from} to={to} active selected={selected} hideVisual={dragging} visualMode="hover-only" onSelect={() => setSelected(true)} onCut={editable ? cut : undefined} />
+            </svg>
+        );
+    }
+    try {
+        await act(() => root.render(<Harness />));
+        const path = host.querySelector<SVGPathElement>("[data-connection-id]")!;
+        const scissors = () => host.querySelector<SVGGElement>("[data-connection-scissors]");
+        const matrix = () => ({ inverse: () => ({ transformPoint: ({ x, y }: { x: number; y: number }) => ({ x: (x - 40) / 2, y: y / 2 }) }) });
+        Object.defineProperty(path, "getScreenCTM", { value: matrix });
+        Object.defineProperty(path.parentNode, "getScreenCTM", { value: matrix });
+        const move = (clientX: number) =>
+            act(() => {
+                path.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX, clientY: 106 }));
+            });
+        move(740);
+        expect(scissors()).toBeNull();
+        act(() => {
+            path.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 740, clientY: 106 }));
+        });
+        expect(cuts).toEqual([]);
+        const projectedX = () => Number.parseFloat(scissors()!.style.transform.slice("translate(".length));
+        expect(projectedX()).toBeCloseTo(350);
+        move(900);
+        expect(projectedX()).toBeCloseTo(430);
+        await act(() => root.render(<Harness dragging />));
+        expect(scissors()).toBeNull();
+        await act(() => root.render(<Harness editable={false} />));
+        move(640);
+        expect(scissors()).toBeNull();
+        await act(() => root.render(<Harness />));
+        move(700);
+        act(() => {
+            scissors()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        });
+        expect(cuts).toEqual(["edge"]);
+        act(() => {
+            scissors()!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+        });
+        expect(scissors()).toBeNull();
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+    }
+});

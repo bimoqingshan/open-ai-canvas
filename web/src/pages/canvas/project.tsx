@@ -3376,6 +3376,7 @@ function CanvasViewportPage() {
                             renderCanvasNodeContent={renderCanvasNodeContent}
                             customContentTokenById={customContentTokenById}
                             onConnectionSelect={handleConnectionSelect}
+                            onConnectionCut={deleteConnection}
                             onConnectionContextMenu={handleConnectionContextMenu}
                             onNodeMouseDown={handleNodeMouseDown}
                             onNodeHoverStart={handleCanvasNodeHoverStart}
@@ -3470,6 +3471,7 @@ function CanvasViewportPage() {
             renderCanvasNodeContent,
             customContentTokenById,
             handleConnectionSelect,
+            deleteConnection,
             handleConnectionContextMenu,
             handleNodeMouseDown,
             handleCanvasNodeHoverStart,

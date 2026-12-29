@@ -1,10 +1,12 @@
 import React, { useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
+import { Scissors } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { CANVAS_CONNECTION_STROKE_WIDTH, canvasThemes } from "@/lib/canvas-theme";
 import { isMobileCanvasEnvironment } from "@/lib/canvas/canvas-device-profile";
-import { registerCanvasConnectionCurve } from "@/lib/canvas/canvas-connection-selection";
+import { CANVAS_SCREEN_CONTROL_SCALE } from "@/lib/canvas/canvas-live-viewport";
+import { canvasCurvePoint, nearestCanvasCurveParameter, registerCanvasConnectionCurve } from "@/lib/canvas/canvas-connection-selection";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { STORYBOARD_HEADER_HEIGHT, STORYBOARD_ROW_HEIGHT, storyboardTableHeight } from "@/lib/canvas/canvas-storyboard-layout";
 import { batchReferenceHandleY } from "@/lib/canvas/canvas-batch-table";
@@ -22,6 +24,8 @@ export const ConnectionPath = React.memo(
         fromBatchScroll,
         toBatchScroll,
         active,
+        selected = false,
+        onCut,
         visualMode = "full",
         hideVisual = false,
         onSelect,
@@ -35,6 +39,8 @@ export const ConnectionPath = React.memo(
         fromBatchScroll?: BatchScroll;
         toBatchScroll?: BatchScroll;
         active: boolean;
+        selected?: boolean;
+        onCut?: (connectionId: string) => void;
         visualMode?: "full" | "hover-only" | "bulk";
         hideVisual?: boolean;
         onSelect: () => void;
@@ -45,15 +51,31 @@ export const ConnectionPath = React.memo(
         const from = useCanvasVisualNode(sourceFrom);
         const to = useCanvasVisualNode(sourceTo);
         const [hovered, setHovered] = useState(false);
-        const { pathD, startX, startY, endX, endY, controlOffset } = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
+        const [cutParameter, setCutParameter] = useState<number | null>(null);
+        const curve = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
+        const { pathD, startX, startY, endX, endY } = curve;
         const targetCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
         const emphasized = active || hovered;
         const showVisual = !hideVisual && (visualMode === "full" || hovered);
         const showEmphasis = !hideVisual && emphasized && (visualMode !== "bulk" || hovered);
         if (!pathD) return null;
 
+        const trackPointer = (event: ReactMouseEvent<SVGGraphicsElement>) => {
+            const matrix = event.currentTarget.getScreenCTM();
+            if (!matrix) return;
+            const pointer = matrix.inverse().transformPoint({ x: event.clientX, y: event.clientY });
+            setCutParameter(nearestCanvasCurveParameter(curve, pointer));
+        };
+        const scissors = selected && onCut && !hideVisual && cutParameter !== null ? canvasCurvePoint(curve, cutParameter) : null;
         return (
-            <g>
+            <g
+                onPointerMove={selected && onCut && !hideVisual ? trackPointer : undefined}
+                onMouseEnter={() => setHovered(true)}
+                onMouseLeave={() => {
+                    setHovered(false);
+                    setCutParameter(null);
+                }}
+            >
                 {targetCell ? <title>{targetCell.clipped ? t("canvasA.connections.clippedHint", { label: targetCell.label }) : targetCell.label}</title> : null}
                 {targetCell?.clipped && !hideVisual && emphasized ? (
                     <text x={endX + 8} y={endY - 8} fill={theme.node.text} fontSize={12} style={{ pointerEvents: "none" }}>
@@ -62,7 +84,7 @@ export const ConnectionPath = React.memo(
                 ) : null}
                 <path
                     ref={(path) => {
-                        if (path) registerCanvasConnectionCurve(path, { startX, startY, endX, endY, controlOffset });
+                        if (path) registerCanvasConnectionCurve(path, curve);
                     }}
                     data-connection-id={connection.id}
                     d={pathD}
@@ -71,10 +93,9 @@ export const ConnectionPath = React.memo(
                     vectorEffect="non-scaling-stroke"
                     fill="none"
                     style={{ cursor: "pointer", pointerEvents: "stroke" }}
-                    onMouseEnter={() => setHovered(true)}
-                    onMouseLeave={() => setHovered(false)}
                     onClick={(event) => {
                         event.stopPropagation();
+                        if (onCut && !hideVisual) trackPointer(event);
                         onSelect();
                     }}
                     onContextMenu={(event) => {
@@ -104,6 +125,36 @@ export const ConnectionPath = React.memo(
                 ) : null}
                 {!hideVisual && visualMode === "bulk" && active && !hovered ? <path d={pathD} stroke={theme.connection.beam} strokeWidth={2} vectorEffect="non-scaling-stroke" fill="none" pointerEvents="none" /> : null}
                 {showEmphasis ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
+                {scissors && onCut ? (
+                    <g
+                        data-connection-scissors={connection.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={t("canvasA.connections.cut")}
+                        style={{
+                            cursor: "pointer",
+                            pointerEvents: "all",
+                            transform: `translate(${scissors.x}px, ${scissors.y}px) ${CANVAS_SCREEN_CONTROL_SCALE}`,
+                            transformOrigin: "0 0",
+                        }}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onCut(connection.id);
+                        }}
+                        onKeyDown={(event) => {
+                            if (event.key !== "Enter" && event.key !== " ") return;
+                            event.stopPropagation();
+                            event.preventDefault();
+                            onCut(connection.id);
+                        }}
+                    >
+                        <title>{t("canvasA.connections.cut")}</title>
+                        <circle r={12} fill={theme.node.panel} stroke={theme.connection.beam} strokeWidth={1.2} />
+                        <Scissors x={-7} y={-7} size={14} color={theme.node.text} pointerEvents="none" />
+                    </g>
+                ) : null}
             </g>
         );
     },
@@ -112,6 +163,8 @@ export const ConnectionPath = React.memo(
         previous.from === next.from &&
         previous.to === next.to &&
         previous.active === next.active &&
+        previous.selected === next.selected &&
+        previous.onCut === next.onCut &&
         previous.visualMode === next.visualMode &&
         previous.hideVisual === next.hideVisual &&
         previous.fromScrollTop === next.fromScrollTop &&
