@@ -9,6 +9,7 @@ import {
     Image as ImageIcon,
     Images,
     LibraryBig,
+    Link2,
     MessageCircle,
     ChevronLeft,
     PanelsTopLeft,
@@ -53,6 +54,7 @@ import { useCanvasBasicsProgress } from "@/lib/tutorials/guide-onboarding";
 import { teamIdFromPath } from "@/lib/team-query-keys";
 import { useQuery } from "@tanstack/react-query";
 import { getPublicNavigationMenu, type NavigationMenuItem } from "@/services/api/navigation-menu";
+import { mediaParseQuery } from "@/services/api/media-parse";
 import { AppModal } from "@/components/ui/product/app-modal";
 
 export type WorkspaceNavItem = {
@@ -78,10 +80,11 @@ function toolItem(slug: NavigationToolSlug, to: string, t: TFunction): Workspace
     return { id: slug, title: tool ? t(tool.labelKey) : slug, icon: tool?.icon, to };
 }
 
-function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boolean, guideBadge?: string): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
+function buildNav(features: FeatureAvailability, t: TFunction, canUseSkills: boolean, showParser: boolean, guideBadge?: string): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
     const creationWorkshopChildren = [
         ...(features.imageWorkbenchEnabled ? [{ id: "toolbox-image", title: t("nav.sidebar.toolboxImage"), icon: ImageIcon, to: "/toolbox/image" }] : []),
         ...(features.videoWorkbenchEnabled ? [{ id: "toolbox-video", title: t("nav.sidebar.toolboxVideo"), icon: Video, to: "/toolbox/video" }] : []),
+        ...(showParser ? [{ id: "toolbox-media-parse", title: t("nav.pageTitles.mediaParse"), icon: Link2, to: "/toolbox/media-parse" }] : []),
     ];
     const groups: WorkspaceNavGroup[] = [
         {
@@ -540,12 +543,13 @@ export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearc
     const guideProgress = useCanvasBasicsProgress(user?.id);
     const guideBadge = guideProgress.completed ? undefined : `${guideProgress.watchedCount}/${guideProgress.totalCount}`;
     const publicNavigationQuery = useQuery({ queryKey: ["public-navigation-menu"], queryFn: getPublicNavigationMenu, staleTime: 5 * 60_000 });
-    const baseNavigation = useMemo(() => buildNav(features, t, canUseSkills, guideBadge), [features, t, i18n.language, canUseSkills, guideBadge]);
+    const teamId = features.teamsEnabled ? teamIdFromPath(pathname) : undefined;
+    const { data: parser } = useQuery({ ...mediaParseQuery, enabled: !teamId });
+    const baseNavigation = useMemo(() => buildNav(features, t, canUseSkills, parser?.enabled === true, guideBadge), [features, t, i18n.language, canUseSkills, parser?.enabled, guideBadge]);
     const configuredNavigation = useMemo(
         () => (publicNavigationQuery.data ? { ...baseNavigation, ...applyPublicNavigationMenu(baseNavigation.groups, publicNavigationQuery.data.items, guideBadge) } : baseNavigation),
         [baseNavigation, publicNavigationQuery.data, guideBadge],
     );
-    const teamId = features.teamsEnabled ? teamIdFromPath(pathname) : undefined;
     const base = teamId ? `/teams/${encodeURIComponent(teamId)}` : "";
     const { groups, footer } = teamId
         ? {

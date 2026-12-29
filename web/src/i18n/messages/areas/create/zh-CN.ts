@@ -34,6 +34,7 @@ export const zhCN = {
         videoDescription: "用文字和参考素材生成镜头",
         imageTitle: "图片生成",
         imageDescription: "生成角色、场景与视觉方案",
+        mediaParseDescription: "从分享链接提取素材和字幕",
         dramaTitle: "短剧制作",
         dramaDescription: "继续编写剧本与制作分镜",
         skillsTitle: "技能库",

@@ -12,6 +12,7 @@ export const workspaceRoutePages = {
     studioHome: preloadableLazy(() => import("@/pages/studio-home")),
     ecommerce: preloadableLazy(() => import("@/pages/ecommerce")),
     imageWorkbench: preloadableLazy(() => import("@/pages/workbench/image-workbench-route")),
+    mediaParse: preloadableLazy(() => import("@/pages/workbench/media-parse-page")),
     videoWorkbench: preloadableLazy(() => import("@/pages/workbench/video-workbench-page")),
     projects: preloadableLazy(() => import("@/pages/projects")),
     projectDetail: preloadableLazy(() => import("@/pages/projects/detail")),
@@ -86,6 +87,7 @@ export function preloadWorkspaceRoute(pathnameOrSlug: string) {
     if (slug === "toolbox") {
         warmShell();
         if (segments[1] === "image") warm("imageWorkbench");
+        if (segments[1] === "media-parse") warm("mediaParse");
         if (segments[1] === "video") warm("videoWorkbench");
         return;
     }

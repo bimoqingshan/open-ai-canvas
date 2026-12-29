@@ -354,6 +354,25 @@ Agent 通过 `mcp_list_tools` 分三步读取连接目录、指定连接的工�
 
 `invalidate` 在事务提交后发送，客户端通过 `GET /api/canvas-projects/:id/sync-status` 校验版本与租约，再按需读取正文；长连接不代表云端保存成功。正常且无活动 Agent 时每 30 秒补偿查询，断线或活动 Agent 期间使用原有轮询。未登录返回 401，画布缺失或不属于当前用户返回 404，不允许的来源返回 403，实时服务不可用返回 503。完整协议和部署边界见[画布操作同步](./canvas-operations-sync)。
 
+## 素材解析
+
+在「创作与扩展 → 工作台工具 → 素材解析」配置兼容的外部解析服务。默认关闭。可填写服务根地址或完整的 `/api/v1/parse` 地址。服务需要认证时填写 API Key，后端以 Bearer 方式发送。使用 HTTPS，可信内网主机按 `CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS` 精确放行。测试连接只请求 `GET /api/health`，预期返回 `{"status":"ok"}`。密钥和平台可用性需用实际作品验证。
+
+| 接口（省略 `/api` 前缀） | 用途 |
+| --- | --- |
+| `GET /public/media-parse` | 开关、首页入口、实际单价和可见平台。维护平台仅展示，停用平台隐藏。 |
+| `POST /workbench/media-parse` | 个人空间登录用户提交 `text`、`submission`、`priceMicrocredits`。 |
+| `GET /admin/workbench/media-parse` | 管理员读取配置、平台目录、积分开关和密钥设置状态。 |
+| `PUT /admin/workbench/media-parse` | 保存 `settings`、`apiKey` 和 `clearKey`。更换地址时需重新填写或清除原密钥。 |
+| `POST /admin/workbench/media-parse/test` | 检查 `endpoint`，不发送密钥或发起解析。 |
+| `GET /admin/workbench/media-parse/logs` | 今日全站统计和每页 20 条记录，支持 `page`、`user`、`platform`、`status`。 |
+
+分享文案最多 2048 个字符，限一条匹配目录的链接。后端只向管理员配置的服务提交 `{"url":"作品链接"}`，不跟随重定向。响应上限 4 MiB，默认超时 30 秒。默认每人每分钟 10 次、每日 100 次、并发 1 次，全站每秒 10 次。每日按服务器日期统计受理次数，含失败请求。
+
+每次主动解析使用新的 `submission`，重发同一请求时沿用原标识。单价变化或重复提交返回 409，余额不足返回 402。默认每次解析成功收取 0.1 通用积分。失败或仅返回试听音频时退回预留积分。全局积分关闭、按次计费关闭或设为零价时免费。
+
+浏览器直接访问来源媒体，结果不写入资产库。返回有效媒体直链后结算，下载状态不参与计费。图集打包需要来源允许跨域读取，原图合计上限 64 MiB，无法打包时可逐项保存。
+
 ## 视频工作台的生成模式
 
 `POST /api/workbench/tasks` 的视频任务根据已校验的 `references` 推导操作类型，客户端不需要提交泛化的 `video` 操作：

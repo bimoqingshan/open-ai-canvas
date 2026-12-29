@@ -36,6 +36,7 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         videoDescription: "Create shots from text and reference assets",
         imageTitle: "Image generation",
         imageDescription: "Create characters, scenes and visual directions",
+        mediaParseDescription: "Extract media and subtitles from a shared link",
         dramaTitle: "Short drama",
         dramaDescription: "Continue writing scripts and storyboards",
         skillsTitle: "Skill library",

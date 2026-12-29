@@ -96,6 +96,7 @@ const CreatorChallengesPage = preloadableLazy<object>(() => import("@/pages/comm
 const CreatorChallengeDetailPage = preloadableLazy<object>(() => import("@/pages/community/community-pages").then((module) => ({ default: module.CreatorChallengeDetailPage })));
 const EcommercePage = workspaceRoutePages.ecommerce;
 const ImageWorkbenchPage = workspaceRoutePages.imageWorkbench;
+const MediaParsePage = workspaceRoutePages.mediaParse;
 const VideoWorkbenchPage = workspaceRoutePages.videoWorkbench;
 const NotFound = preloadableLazy(() => import("@/pages/not-found"));
 const SkillsPage = workspaceRoutePages.skills;
@@ -254,6 +255,7 @@ const routes: RouteObject[] = [
             { path: "/linghua/learning/:courseId", element: deferred(<AcademyPage />) },
             { path: "/create", element: deferred(<CreatePage />) },
             { path: "/ecommerce", element: <RequireAuth>{deferred(<EcommercePage />)}</RequireAuth> },
+            { path: "/toolbox/media-parse", element: <RequireAuth>{deferred(<MediaParsePage />)}</RequireAuth> },
             {
                 path: "/toolbox/image",
                 element: (
