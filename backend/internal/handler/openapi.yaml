@@ -5830,6 +5830,59 @@ paths:
           $ref: "#/components/responses/Envelope"
         "403":
           $ref: "#/components/responses/Error"
+  /admin/workbench/tools/{id}:
+    patch:
+      tags: [workbench, admin]
+      summary: 保存工作台工具及随附预设
+      description: 工具和已有预设的 expectedVersion 分别取自打开编辑器时各自的 version。版本冲突时整次保存回滚。
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, categoryId, name]
+              properties:
+                kind: { type: string, enum: [image, video] }
+                categoryId: { type: string }
+                name: { type: string }
+                expectedVersion: { type: integer }
+                presets:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      expectedVersion: { type: integer }
+                      name: { type: string }
+                      promptTemplate: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Envelope" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/workbench/tools/{id}/presets/{presetId}:
+    patch:
+      tags: [workbench, admin]
+      summary: 更新工作台工具的提示词预设
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: presetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toolId, name, promptTemplate]
+              properties:
+                toolId: { type: string }
+                name: { type: string }
+                promptTemplate: { type: string }
+                expectedVersion: { type: integer, description: 编辑时读取的预设版本 }
+      responses:
+        "200": { $ref: "#/components/responses/Envelope" }
+        "409": { $ref: "#/components/responses/Error" }
   /audio/transcriptions/status:
     get:
       tags: [tasks]

@@ -39,6 +39,7 @@ func New(repo *repository.Repository, admin AdminGate, access ResourceAccessIssu
 }
 
 type ToolInput struct {
+	ExpectedVersion *int               `json:"expectedVersion,omitempty"`
 	Kind            string             `json:"kind"`
 	CategoryID      string             `json:"categoryId"`
 	Name            string             `json:"name"`
@@ -60,6 +61,7 @@ type ToolPresetInput struct {
 }
 
 type PresetInput struct {
+	ExpectedVersion   *int            `json:"expectedVersion,omitempty"`
 	ToolID            string          `json:"toolId"`
 	Name              string          `json:"name"`
 	Summary           string          `json:"summary"`
@@ -221,6 +223,9 @@ func (s *Service) UpdateTool(actor *model.User, id string, req ToolInput) (*Tool
 	if err != nil {
 		return nil, err
 	}
+	if req.ExpectedVersion != nil && *req.ExpectedVersion != before.Version {
+		return nil, repository.ErrWorkbenchToolVersionConflict
+	}
 	item, err := normalizeTool(req)
 	if err != nil {
 		return nil, err
@@ -301,6 +306,9 @@ func (s *Service) UpdatePreset(actor *model.User, id string, req PresetInput) (*
 	before, err := s.repo.WorkbenchPreset(id)
 	if err != nil {
 		return nil, err
+	}
+	if req.ExpectedVersion != nil && *req.ExpectedVersion != before.Version {
+		return nil, repository.ErrWorkbenchToolVersionConflict
 	}
 	item, err := normalizePreset(req)
 	if err != nil {
@@ -385,6 +393,9 @@ func (s *Service) normalizeToolPresets(actorID, toolID string, inputs *[]ToolPre
 			before, err := s.repo.WorkbenchPreset(item.ID)
 			if err != nil || before.ToolID != toolID {
 				return nil, kernel.BadAuthRequest("预设不属于当前工具")
+			}
+			if input.ExpectedVersion != nil && *input.ExpectedVersion != before.Version {
+				return nil, repository.ErrWorkbenchToolVersionConflict
 			}
 			item.CreatedBy, item.CreatedAt, item.Version = before.CreatedBy, before.CreatedAt, before.Version
 		}

@@ -1,11 +1,14 @@
 package repository
 
 import (
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+var ErrWorkbenchToolVersionConflict = kernel.NewAppError(kernel.CodeConflict, "工作台工具或预设已被其他管理员更新，请刷新后重试")
 
 func (r *Repository) WorkbenchTools(kind string, enabledOnly bool) ([]model.WorkbenchTool, error) {
 	var items []model.WorkbenchTool
@@ -31,7 +34,20 @@ func (r *Repository) WorkbenchTool(id string) (*model.WorkbenchTool, error) {
 func (r *Repository) CreateWorkbenchTool(item *model.WorkbenchTool) error {
 	return r.db.Create(item).Error
 }
-func (r *Repository) SaveWorkbenchTool(item *model.WorkbenchTool) error { return r.db.Save(item).Error }
+
+func (r *Repository) SaveWorkbenchTool(item *model.WorkbenchTool) error {
+	result := r.db.Model(&model.WorkbenchTool{}).
+		Where("id = ? AND version = ?", item.ID, item.Version-1).
+		Select("category_id", "name", "subtitle", "description", "icon_resource_id", "cover_resource_id", "sort_order", "capability_json", "guide_json", "enabled", "version", "updated_by", "updated_at").
+		Updates(item)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrWorkbenchToolVersionConflict
+	}
+	return nil
+}
 
 func (r *Repository) CreateWorkbenchToolIfMissing(item *model.WorkbenchTool) error {
 	return r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(item).Error
@@ -42,12 +58,12 @@ func (r *Repository) CreateWorkbenchPresetIfMissing(item *model.WorkbenchPreset)
 }
 
 func (r *Repository) SaveWorkbenchToolWithPresets(item *model.WorkbenchTool, presets *[]model.WorkbenchPreset, create bool) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.Transaction(func(tx *Repository) error {
 		var err error
 		if create {
-			err = tx.Create(item).Error
+			err = tx.CreateWorkbenchTool(item)
 		} else {
-			err = tx.Save(item).Error
+			err = tx.SaveWorkbenchTool(item)
 		}
 		if err != nil || presets == nil {
 			return err
@@ -56,12 +72,17 @@ func (r *Repository) SaveWorkbenchToolWithPresets(item *model.WorkbenchTool, pre
 		for index := range *presets {
 			preset := &(*presets)[index]
 			ids = append(ids, preset.ID)
-			if err := tx.Save(preset).Error; err != nil {
+			if preset.Version == 1 {
+				err = tx.CreateWorkbenchPreset(preset)
+			} else {
+				err = tx.SaveWorkbenchPreset(preset)
+			}
+			if err != nil {
 				return err
 			}
 		}
 		// Omitted presets remain available to task history but leave the public catalog.
-		query := tx.Model(&model.WorkbenchPreset{}).Where("tool_id = ? AND enabled = ?", item.ID, true)
+		query := tx.db.Model(&model.WorkbenchPreset{}).Where("tool_id = ? AND enabled = ?", item.ID, true)
 		if len(ids) > 0 {
 			query = query.Where("id NOT IN ?", ids)
 		}
@@ -94,7 +115,17 @@ func (r *Repository) CreateWorkbenchPreset(item *model.WorkbenchPreset) error {
 	return r.db.Create(item).Error
 }
 func (r *Repository) SaveWorkbenchPreset(item *model.WorkbenchPreset) error {
-	return r.db.Save(item).Error
+	result := r.db.Model(&model.WorkbenchPreset{}).
+		Where("id = ? AND tool_id = ? AND version = ?", item.ID, item.ToolID, item.Version-1).
+		Select("name", "summary", "prompt_template", "default_params_json", "sort_order", "enabled", "version", "updated_by", "updated_at").
+		Updates(item)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrWorkbenchToolVersionConflict
+	}
+	return nil
 }
 
 func (r *Repository) WorkbenchToolAndPreset(toolID, presetID string, publishedOnly bool) (*model.WorkbenchTool, *model.WorkbenchPreset, error) {

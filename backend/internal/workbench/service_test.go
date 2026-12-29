@@ -227,3 +227,73 @@ func TestAttachToolMediaDegradesGracefullyOnMissingIconAndCover(t *testing.T) {
 		t.Fatalf("expected empty URLs on access failure, got icon=%q cover=%q", view.IconURL, view.CoverURL)
 	}
 }
+
+func TestWorkbenchConflictingUpdatesRollBackToolAndPresets(t *testing.T) {
+	s, db, _ := newWorkbenchTest(t)
+	initial := model.WorkbenchTool{ID: "tool", Kind: KindImage, Name: "初始", Enabled: true, Version: 1}
+	preset := model.WorkbenchPreset{ID: "preset", ToolID: initial.ID, Name: "初始预设", PromptTemplate: "人像", Enabled: true, Version: 1}
+	if err := s.repo.SaveWorkbenchToolWithPresets(&initial, &[]model.WorkbenchPreset{preset}, true); err != nil {
+		t.Fatal(err)
+	}
+	updated := initial
+	updated.Version, updated.Name, updated.Enabled = 2, "第一次", false
+	if err := s.repo.SaveWorkbenchToolWithPresets(&updated, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	stale := updated
+	stale.Name = "并发覆盖"
+	if err := s.repo.SaveWorkbenchToolWithPresets(&stale, nil, false); !errors.Is(err, repository.ErrWorkbenchToolVersionConflict) {
+		t.Fatal("concurrent tool edit overwrote the earlier save")
+	}
+	latest := preset
+	latest.Version, latest.Name = 2, "最新预设"
+	if err := s.repo.SaveWorkbenchPreset(&latest); err != nil {
+		t.Fatal(err)
+	}
+	stale.Version = 3
+	preset.Version = 2
+	if err := s.repo.SaveWorkbenchToolWithPresets(&stale, &[]model.WorkbenchPreset{preset}, false); !errors.Is(err, repository.ErrWorkbenchToolVersionConflict) {
+		t.Fatal("concurrent preset edit did not roll back the tool")
+	}
+	var tool model.WorkbenchTool
+	if err := db.First(&tool, "id = ?", initial.ID).Error; err != nil || tool.Version != 2 || tool.Enabled || tool.Name != updated.Name {
+		t.Fatalf("tool after conflict = %+v err=%v", tool, err)
+	}
+	got, err := s.repo.WorkbenchPreset(preset.ID)
+	if err != nil || got.Version != 2 || got.Name != latest.Name {
+		t.Fatalf("preset after conflict = %+v err=%v", got, err)
+	}
+}
+
+func TestWorkbenchEditorRejectsStaleToolAndPresetVersions(t *testing.T) {
+	s, _, audit := newWorkbenchTest(t)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	presets := []ToolPresetInput{{PresetInput: PresetInput{Name: "预设", PromptTemplate: "人像", Enabled: true}}}
+	input := ToolInput{Kind: KindImage, CategoryID: "recommended", Name: "人像", Enabled: true, Presets: &presets}
+	tool, err := s.CreateTool(admin, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := tool.Presets[0]
+	presets[0].ID, presets[0].ExpectedVersion = initial.ID, &initial.Version
+	input.ExpectedVersion, input.Name = &tool.Version, "新配置"
+	saved, err := s.UpdateTool(admin, tool.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != tool.Version+1 || saved.Presets[0].Version != initial.Version+1 {
+		t.Fatalf("versions after save = %d/%d", saved.Version, saved.Presets[0].Version)
+	}
+	input.Name = "旧表单"
+	if _, err := s.UpdateTool(admin, tool.ID, input); !errors.Is(err, repository.ErrWorkbenchToolVersionConflict) {
+		t.Fatalf("stale tool error = %v", err)
+	}
+	input.ExpectedVersion = &saved.Version
+	if _, err := s.UpdateTool(admin, tool.ID, input); !errors.Is(err, repository.ErrWorkbenchToolVersionConflict) {
+		t.Fatalf("stale preset error = %v", err)
+	}
+	current, err := s.repo.WorkbenchTool(tool.ID)
+	if err != nil || current.Name != saved.Name || audit.audited != 2 {
+		t.Fatalf("tool after rejected edits = %+v, audit count=%d, err=%v", current, audit.audited, err)
+	}
+}

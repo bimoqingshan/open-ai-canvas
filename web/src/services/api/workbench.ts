@@ -7,6 +7,7 @@ export type WorkbenchKind = "image" | "video";
 
 export type WorkbenchPromptPreset = {
     id: string;
+    version?: number;
     name: string;
     summary?: string;
     promptTemplate: string;
@@ -47,6 +48,7 @@ export type WorkbenchResultExample = {
 
 export type WorkbenchTool = {
     id: string;
+    version?: number;
     kind: WorkbenchKind;
     categoryId: string;
     name: string;
@@ -168,6 +170,7 @@ export function normalizeWorkbenchGuide(guide?: WorkbenchTool["guide"]) {
 
 export type SaveAdminWorkbenchToolInput = Pick<WorkbenchTool, "kind" | "categoryId" | "name" | "subtitle" | "description" | "sortOrder" | "enabled"> & {
     id?: string;
+    expectedVersion?: number;
     iconResourceId?: string;
     coverResourceId?: string;
     capability?: Record<string, unknown>;
@@ -185,6 +188,7 @@ export function saveAdminWorkbenchTool(input: SaveAdminWorkbenchToolInput) {
             ? {
                   presets: presets.map((preset) => ({
                       id: preset.id || undefined,
+                      expectedVersion: preset.id ? preset.version : undefined,
                       name: preset.name,
                       summary: preset.summary || "",
                       promptTemplate: preset.promptTemplate,
@@ -199,6 +203,7 @@ export function saveAdminWorkbenchTool(input: SaveAdminWorkbenchToolInput) {
 }
 
 export type SaveAdminWorkbenchPresetInput = {
+    expectedVersion?: number;
     toolId: string;
     name: string;
     summary?: string;

@@ -30,6 +30,7 @@ import "./workbench-tools.css";
 
 type ToolDraft = {
     id?: string;
+    version?: number;
     kind: WorkbenchKind;
     categoryId: string;
     name: string;
@@ -308,6 +309,7 @@ function GenerationTools({ onOpenParser }: { onOpenParser: () => void }) {
         try {
             const saved = await saveAdminWorkbenchTool({
                 id: draft.id,
+                expectedVersion: draft.version,
                 kind: draft.kind,
                 categoryId: values.categoryId,
                 name: values.name.trim(),
