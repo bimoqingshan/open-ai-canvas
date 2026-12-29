@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { App } from "antd";
 import { resolveCanvasPasteOffset } from "@/lib/canvas/canvas-paste-placement";
 import { getCanvasNodesBounds } from "@/lib/canvas/canvas-viewport";
-import copyToClipboard from "copy-to-clipboard";
+import { CANVAS_NODES_CLIPBOARD_PREFIX, CANVAS_NODES_JSON_CLIPBOARD_PREFIX, extractCanvasNodesMarker, writeCanvasNodesMarker } from "@/lib/canvas/canvas-node-clipboard";
+import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { nanoid } from "nanoid";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
@@ -29,12 +30,10 @@ import { CANVAS_NODES_CLIPBOARD_STORAGE_KEY } from "@/constant/canvas";
 type CanvasClipboard = {
     scope: string;
     sourceProjectId?: string;
+    marker?: string;
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
 };
-
-const CANVAS_NODES_CLIPBOARD_PREFIX = "open-ai-canvas-nodes:";
-const CANVAS_NODES_JSON_CLIPBOARD_PREFIX = "open-ai-canvas-nodes-json:";
 
 type UseCanvasNodeOperationsOptions = {
     projectId: string;
@@ -77,19 +76,13 @@ export function useCanvasNodeOperations({
     const runtimeStatuses = usePluginStore((state) => state.runtimeStatuses);
     const clipboardRef = useRef<CanvasClipboard | null>(null);
     const preferCopiedNodesRef = useRef(false);
-    const markerWritePendingRef = useRef(false);
-    const markerWriteSequenceRef = useRef(0);
-    const internalMarkerWriteRef = useRef(false);
     const [hasCopiedNodes, setHasCopiedNodes] = useState(false);
 
     const releaseCopiedNodesPastePriority = useCallback(() => {
-        if (internalMarkerWriteRef.current) return;
-        markerWriteSequenceRef.current += 1;
-        markerWritePendingRef.current = false;
         preferCopiedNodesRef.current = false;
     }, []);
 
-    const shouldPreferCopiedNodes = useCallback(() => (markerWritePendingRef.current || preferCopiedNodesRef.current) && clipboardRef.current?.scope === getActiveUserScope(), []);
+    const shouldPreferCopiedNodes = useCallback(() => preferCopiedNodesRef.current && clipboardRef.current?.scope === getActiveUserScope(), []);
 
     useEffect(() => {
         window.addEventListener("copy", releaseCopiedNodesPastePriority);
@@ -668,34 +661,23 @@ export function useCanvasNodeOperations({
             if (!copiedNodes.length) return;
             const copiedConnections = connectionsRef.current.filter((connection) => copyIds.has(connection.fromNodeId) && copyIds.has(connection.toNodeId)).map((connection) => ({ ...connection }));
             const scope = getActiveUserScope();
-            clipboardRef.current = { scope, sourceProjectId: projectId, nodes: copiedNodes, connections: copiedConnections };
+            const marker = `${CANVAS_NODES_CLIPBOARD_PREFIX}${Date.now()}:${copiedNodes.length}`;
+            clipboardRef.current = { scope, marker, sourceProjectId: projectId, nodes: copiedNodes, connections: copiedConnections };
             try {
                 sessionStorage.setItem(scopedStorageKey(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, scope), JSON.stringify(clipboardRef.current));
             } catch {
                 // 大型媒体节点可能超过浏览器存储配额，当前页面内仍可正常粘贴。
             }
             setHasCopiedNodes(true);
-            // 写入完成前或写入失败时优先内部节点，避免快速粘贴读到系统残留图片。
-            const marker = `${CANVAS_NODES_CLIPBOARD_PREFIX}${Date.now()}:${copiedNodes.length}`;
-            const sequence = markerWriteSequenceRef.current + 1;
-            markerWriteSequenceRef.current = sequence;
-            markerWritePendingRef.current = true;
+            // 立即粘贴时系统剪贴板可能尚未写完。失焦或其他复制操作会释放当前画布的优先级。
             preferCopiedNodesRef.current = true;
-            try {
-                internalMarkerWriteRef.current = true;
-                copyToClipboard(marker, { format: "text/plain" });
-                internalMarkerWriteRef.current = false;
-                if (markerWriteSequenceRef.current !== sequence) return;
-                markerWritePendingRef.current = false;
-                preferCopiedNodesRef.current = true;
-            } catch {
-                internalMarkerWriteRef.current = false;
-                if (markerWriteSequenceRef.current !== sequence) return;
-                markerWritePendingRef.current = false;
-                preferCopiedNodesRef.current = true;
-            }
+            void writeCanvasNodesMarker(marker, useAppearanceStore.getState().appearance.brandName).then((copied) => {
+                if (!copied && clipboardRef.current?.marker === marker && getActiveUserScope() === scope && preferCopiedNodesRef.current) {
+                    message.warning("未能写入系统剪贴板，仍可在当前画布粘贴节点");
+                }
+            });
         },
-        [connectionsRef, nodesRef, projectId],
+        [connectionsRef, message, nodesRef, projectId],
     );
 
     const copySelectedNodes = useCallback(() => {
@@ -782,21 +764,22 @@ export function useCanvasNodeOperations({
     );
 
     const restoreCopiedNodesFromText = useCallback((value: string) => {
+        if (!extractCanvasNodesMarker(value)) return false;
+        const scope = getActiveUserScope();
+        if (clipboardRef.current?.scope === scope && clipboardRef.current.marker === value) return true;
         const isMarker = value.startsWith(CANVAS_NODES_CLIPBOARD_PREFIX);
         const isLegacyJSON = value.startsWith(CANVAS_NODES_JSON_CLIPBOARD_PREFIX);
-        if (!isMarker && !isLegacyJSON) return false;
         try {
-            const scope = getActiveUserScope();
             const serialized = isLegacyJSON ? value.slice(CANVAS_NODES_JSON_CLIPBOARD_PREFIX.length) : sessionStorage.getItem(scopedStorageKey(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, scope));
             if (!serialized) return false;
             const parsed = JSON.parse(serialized) as Partial<CanvasClipboard>;
             if (!parsed.nodes?.length) return false;
             if (!isLegacyJSON && parsed.scope !== scope) return false;
             if (isLegacyJSON && parsed.scope && parsed.scope !== scope) return false;
-            clipboardRef.current = { scope, nodes: parsed.nodes, connections: parsed.connections || [] };
+            if (isMarker && parsed.marker && parsed.marker !== value) return false;
+            clipboardRef.current = { scope, marker: parsed.marker, sourceProjectId: parsed.sourceProjectId, nodes: parsed.nodes, connections: parsed.connections || [] };
             setHasCopiedNodes(true);
             preferCopiedNodesRef.current = true;
-            markerWritePendingRef.current = false;
             return true;
         } catch {
             return false;

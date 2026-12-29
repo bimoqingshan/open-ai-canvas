@@ -7,6 +7,7 @@ import { CANVAS_IMAGE_ASSET_DND_TYPE } from "@/components/canvas/canvas-asset-tr
 import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CANVAS_PROJECT_CHAPTER_DND_TYPE, type CanvasProjectChapterPayload } from "@/lib/canvas/canvas-project-chapter-dnd";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
+import { canvasNodesMarkerFromEvent, extractCanvasNodesMarker, readCanvasNodesMarker } from "@/lib/canvas/canvas-node-clipboard";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
@@ -530,10 +531,6 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
 
     const pasteSystemClipboard = useCallback(
         async (position?: Position, clipboardEvent?: ClipboardEvent | null) => {
-            const isNodeMarker = (value: string) => {
-                const trimmed = value.trim();
-                return trimmed.startsWith("open-ai-canvas-nodes:") || trimmed.startsWith("open-ai-canvas-nodes-json:");
-            };
             const pasteImageFile = async (file: File) => {
                 const selected = nodesRef.current.filter((node) => selectedNodeIdsRef.current.has(node.id));
                 if (selected.length === 1 && selected[0].type === CanvasNodeType.Image) {
@@ -554,19 +551,21 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 : [];
             if (filesFromEvent.length) return pasteImageFile(filesFromEvent[0]);
 
-            // 2) 若系统文本是节点标记，说明最近一次复制是画布节点，不要再读旧图片。
-            const eventText = clipboardEvent?.clipboardData?.getData("text/plain") || "";
-            if (isNodeMarker(eventText)) return false;
+            // 2) 粘贴事件和右键菜单共用节点识别，交给画布按账户恢复节点。
+            const data = clipboardEvent?.clipboardData;
+            const marker = data && canvasNodesMarkerFromEvent(data);
+            if (marker) return marker;
+            let text = data?.getData("text/plain") || "";
 
             // 3) 异步读系统剪贴板：有图片才导入；若文本是节点标记则让位给节点粘贴。
-            if (navigator.clipboard?.read) {
+            if (!text && navigator.clipboard?.read) {
                 try {
                     const items = await navigator.clipboard.read();
                     const textItem = items.find((item) => item.types.includes("text/plain"));
                     if (textItem) {
-                        const textBlob = await textItem.getType("text/plain");
-                        const text = await textBlob.text();
-                        if (isNodeMarker(text)) return false;
+                        const plain = await (await textItem.getType("text/plain")).text();
+                        if (extractCanvasNodesMarker(plain)) return await readCanvasNodesMarker(textItem, plain);
+                        text = plain;
                     }
                     const imageItem = items.find((item) => item.types.some((type) => type.startsWith("image/")));
                     if (imageItem) {
@@ -581,8 +580,11 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
             }
 
             try {
-                const text = eventText || (navigator.clipboard?.readText ? await navigator.clipboard.readText() : "");
-                if (isNodeMarker(text)) return false;
+                if (!text && navigator.clipboard?.readText) {
+                    text = await navigator.clipboard.readText();
+                    const marker = extractCanvasNodesMarker(text);
+                    if (marker) return marker;
+                }
                 if (createTextNodeFromClipboard(text, position)) {
                     message.success(translate("canvasPage.upload.textFromClipboard"));
                     return true;

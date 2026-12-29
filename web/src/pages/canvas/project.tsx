@@ -928,7 +928,7 @@ function CanvasViewportPage() {
         handleUploadRequest,
         imageInputRef,
         openAssetsAtPosition,
-        pasteSystemClipboard,
+        pasteSystemClipboard: pasteClipboardContent,
         replaceNodeMedia,
         createFileNode,
         startUploadStatus,
@@ -1225,6 +1225,17 @@ function CanvasViewportPage() {
         setDialogNodeId,
         onNodesDeleted: handleNodesDeleted,
     });
+
+    const pasteSystemClipboard = useCallback(
+        async (position?: Position, event?: ClipboardEvent | null) => {
+            const result = await pasteClipboardContent(position, event);
+            if (typeof result !== "string") return result;
+            // 已识别节点标记时，即使原稿丢失也要结束本次粘贴，不能再插入其他旧节点。
+            if (!restoreCopiedNodesFromText(result) || !pasteCopiedNodes(position)) message.warning("当前账户或窗口中没有对应的画布节点");
+            return true;
+        },
+        [message, pasteClipboardContent, pasteCopiedNodes, restoreCopiedNodesFromText],
+    );
 
     const handleReplaceNodeReference = useCallback(
         (targetNodeId: string, oldReference: { id: string; nodeId?: string; label?: string; title?: string }, sourceNodeId: string) => {
