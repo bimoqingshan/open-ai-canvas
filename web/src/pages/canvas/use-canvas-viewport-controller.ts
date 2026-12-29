@@ -248,6 +248,32 @@ export function useCanvasViewportController({
         [readContainerRect, viewportRef],
     );
 
+    const pastePointerRef = useRef<Position | null>(null);
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container || !projectLoaded) return;
+        const onMove = (event: PointerEvent) => {
+            pastePointerRef.current = { x: event.clientX, y: event.clientY };
+        };
+        const reset = () => {
+            pastePointerRef.current = null;
+        };
+        container.addEventListener("pointermove", onMove, true);
+        container.addEventListener("pointerleave", reset);
+        window.addEventListener("blur", reset);
+        return () => {
+            reset();
+            container.removeEventListener("pointermove", onMove, true);
+            container.removeEventListener("pointerleave", reset);
+            window.removeEventListener("blur", reset);
+        };
+    }, [containerRef, projectLoaded]);
+
+    const getPasteAnchor = useCallback(() => {
+        const pointer = pastePointerRef.current;
+        return pointer && screenToCanvas(pointer.x, pointer.y);
+    }, [screenToCanvas]);
+
     const getCanvasCenter = useCallback(() => {
         const rect = readContainerRect();
         return screenToCanvas((rect?.left || 0) + (rect?.width || size.width) / 2, (rect?.top || 0) + (rect?.height || size.height) / 2);
@@ -313,6 +339,17 @@ export function useCanvasViewportController({
             setContextMenu(null);
         },
         [selectedNodeIdsRef, setContextMenu, setSelectedConnectionId, setSelectedNodeIds],
+    );
+
+    const returnToCanvasNode = useCallback(
+        (nodeId: string) => {
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            if (!node) return;
+            selectFocusedNode(node.id);
+            setDialogNodeId(null);
+            focusNodesInView([node], 1.25);
+        },
+        [focusNodesInView, nodesRef, selectFocusedNode, setDialogNodeId],
     );
 
     const focusCanvasImageNode = useCallback(
@@ -385,6 +422,17 @@ export function useCanvasViewportController({
         focusCanvasImageNode,
         focusCanvasNode,
         getCanvasCenter,
+        getPasteAnchor,
+        returnToCanvasNode,
+        edgePanViewport: {
+            viewportRef,
+            readContainerRect,
+            preview: (next: ViewportTransform) => {
+                handleViewportPreviewChange(next);
+                previewViewport(next);
+            },
+            commit: handleViewportChange,
+        },
         handleCanvasDoubleClick,
         handleViewportChange,
         handleViewportPreviewChange,

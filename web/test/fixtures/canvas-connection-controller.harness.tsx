@@ -3,9 +3,16 @@ import { Window } from "happy-dom";
 import type { CanvasNodeData, CanvasConnection } from "../../src/types/canvas";
 
 const dom = new Window({ url: "http://localhost/" });
+const frames = new Map<number, FrameRequestCallback>();
+let frameId = 0;
 const originals = new Map<string, PropertyDescriptor | undefined>();
 for (const [key, value] of Object.entries({
     window: dom,
+    requestAnimationFrame: (fn: FrameRequestCallback) => {
+        frames.set(++frameId, fn);
+        return frameId;
+    },
+    cancelAnimationFrame: (id: number) => frames.delete(id),
     document: dom.document,
     navigator: dom.navigator,
     HTMLElement: dom.HTMLElement,
@@ -50,6 +57,7 @@ async function mount() {
     let controller!: ReturnType<typeof useCanvasConnectionController>;
     let edges: CanvasConnection[] = [];
     let hit: Element | null = null;
+    const commits: number[] = [];
     const originalHit = document.elementFromPoint;
     document.elementFromPoint = () => hit;
     function Harness() {
@@ -70,7 +78,15 @@ async function mount() {
             connectionsRef,
             viewportRef,
             scriptScrollTopById: {},
-            screenToCanvas: (x, y) => ({ x, y }),
+            edgePanViewport: {
+                viewportRef,
+                readContainerRect: () => ({ left: 0, top: 0, width: 1000, height: 600 }),
+                preview: (next) => {
+                    viewportRef.current = next;
+                },
+                commit: (next) => commits.push(next.x),
+            },
+            screenToCanvas: (x, y) => ({ x: x - viewportRef.current.x, y: y - viewportRef.current.y }),
             setNodes,
             setConnections,
             setSelectedNodeIds: noop,
@@ -110,8 +126,15 @@ async function mount() {
         ),
     );
     const event = (type: string, x: number, y: number) => new dom.PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: y, button: 0 });
+    const flush = (now: number) => {
+        const pending = [...frames.values()];
+        frames.clear();
+        pending.forEach((fn) => fn(now));
+    };
     return {
         host,
+        commits,
+        tick: (now: number) => act(() => flush(now)),
         controller: () => controller,
         edges: () => edges,
         hit: (id: string | null) => {
@@ -123,11 +146,12 @@ async function mount() {
         pointer: async (type: string, x = 400, y = 100) => {
             await act(async () => {
                 window.dispatchEvent(event(type, x, y));
-                if (type === "pointermove") await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+                if (type === "pointermove") flush(0);
             });
         },
         dispose: async () => {
             await act(async () => root.unmount());
+            frames.clear();
             document.elementFromPoint = originalHit;
             host.remove();
         },
@@ -135,6 +159,23 @@ async function mount() {
 }
 
 for (const batch of [false, true]) {
+    test(`${batch ? "批量" : "普通"}连线在边缘持续跟随，取消停下且不连线`, async () => {
+        const h = await mount();
+        try {
+            await h.start(batch);
+            await h.pointer("pointermove", 1000, 150);
+            await h.tick(50);
+            expect(h.controller().getMouseWorld()).toEqual({ x: 1036, y: 150 });
+            expect(h.commits).toEqual([]);
+            await h.pointer("pointercancel", 1000, 150);
+            expect(h.commits).toEqual([-36]);
+            expect(h.edges()).toHaveLength(0);
+            expect(frames.size).toBe(0);
+        } finally {
+            await h.dispose();
+        }
+    });
+
     test(`${batch ? "批量" : "普通"}连接只在释放时提交到可见前景节点`, async () => {
         const h = await mount();
         try {

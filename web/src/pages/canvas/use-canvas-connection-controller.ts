@@ -26,7 +26,10 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Canvas
 import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
 import { usePluginStore } from "@/stores/use-plugin-store";
 
+import { useCanvasEdgePan, type CanvasEdgePanViewport } from "./use-canvas-edge-pan";
+
 type UseCanvasConnectionControllerOptions = {
+    edgePanViewport?: CanvasEdgePanViewport;
     projectId: string;
     config: AiConfig;
     defaultDrawingEngine: CanvasDrawingEngine;
@@ -87,6 +90,7 @@ export function useCanvasConnectionController({
     nodeSpatialIndexRef,
     connectionsRef,
     viewportRef,
+    edgePanViewport,
     scriptScrollTopById,
     batchScrollById,
     interactionChannel,
@@ -130,8 +134,6 @@ export function useCanvasConnectionController({
     const batchConnectionPreviewRef = useRef<CanvasBatchConnectionPreview | null>(null);
     const batchConnectionPointerIdRef = useRef<number | null>(null);
     const batchConnectionPointerStartRef = useRef<Position | null>(null);
-    const pointerMoveFrameRef = useRef<number | null>(null);
-    const latestPointerMoveRef = useRef<PointerEvent | null>(null);
     const hoveredReplaceElRef = useRef<HTMLElement | null>(null);
     const connectionReplaceOverlayRef = useRef<HTMLDivElement | null>(null);
     const connectionReplaceClientPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -194,17 +196,74 @@ export function useCanvasConnectionController({
         [publishMouseWorld],
     );
 
+    const { scheduleMove, finishEdgePan } = useCanvasEdgePan<PointerEvent>({
+        viewport: edgePanViewport,
+        canPan: (event) => {
+            // 按钮和 Alt+L 触发的是悬停预览，只有按住端口拖动才带动画布。
+            const start = connectingPointerIdRef.current === event.pointerId ? connectingPointerStartRef.current : batchConnectionPointerIdRef.current === event.pointerId ? batchConnectionPointerStartRef.current : null;
+            return Boolean(start && !pendingConnectionCreateRef.current && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5);
+        },
+        onMove: (event) => {
+            const hitElement = typeof document !== "undefined" ? document.elementFromPoint(event.clientX, event.clientY) : null;
+            const batch = batchConnectionPreviewRef.current;
+            if (batch && (batchConnectionPointerIdRef.current === null || batchConnectionPointerIdRef.current === event.pointerId)) {
+                const target = getBatchConnectionDropTarget(event.clientX, event.clientY, batch.sourceNodeIds, hitElement);
+                const mouseWorld = screenToCanvas(event.clientX, event.clientY);
+                previewBatchConnection(batch.sourceNodeIds, target.nodeId, target.handleId, target.anchorRatio, mouseWorld);
+                return;
+            }
+            const current = connectingParamsRef.current;
+            if (!current || connectingPointerIdRef.current !== event.pointerId || pendingConnectionCreateRef.current) return;
+            if (current.handleType === "source" && typeof document !== "undefined") {
+                const el = hitElement;
+                let chip = el?.closest<HTMLElement>("[data-batch-reference-cell],[data-reference-chip]");
+                if (chip?.hasAttribute("data-batch-reference-cell")) {
+                    const tableId = chip.dataset.targetNodeId || "";
+                    const handleId = batchCellHandle(chip.dataset.rowId || "", chip.dataset.columnId || "");
+                    if (batchCellConnectionError(nodesRef.current, current.nodeId, tableId, handleId)) chip = undefined;
+                }
+                if (!chip) {
+                    const shelf = el?.closest<HTMLElement>(".canvas-node-composer-references");
+                    if (shelf) {
+                        const chips = Array.from(shelf.querySelectorAll<HTMLElement>("[data-reference-chip]"));
+                        let closestChip: HTMLElement | null = null;
+                        let minDistance = Number.POSITIVE_INFINITY;
+                        chips.forEach((c) => {
+                            const rect = c.getBoundingClientRect();
+                            const dist = Math.abs(event.clientX - (rect.left + rect.width / 2));
+                            if (dist < minDistance) {
+                                minDistance = dist;
+                                closestChip = c;
+                            }
+                        });
+                        chip = closestChip;
+                    }
+                }
+                updateConnectionReplaceHover(chip || null, event.clientX, event.clientY);
+            } else {
+                updateConnectionReplaceHover(null);
+            }
+            const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, current, hitElement);
+            const point = screenToCanvas(event.clientX, event.clientY);
+            setConnectionApproach((previous) => latchCanvasConnectionApproach(previous, dropTarget.nodeId, point));
+            setConnectionTargetNodeId(dropTarget.nodeId);
+            publishMouseWorld(point);
+        },
+    });
+
     const clearBatchConnection = useCallback(() => {
+        finishEdgePan();
         batchConnectionPointerIdRef.current = null;
         batchConnectionPointerStartRef.current = null;
         updateBatchConnectionPreview(null);
-    }, [updateBatchConnectionPreview]);
+    }, [finishEdgePan, updateBatchConnectionPreview]);
 
     const setConnecting = useCallback(
         (next: ConnectionHandle | null) => {
             connectingParamsRef.current = next;
             setConnectingParams(next);
             if (!next) {
+                finishEdgePan();
                 updateConnectionReplaceHover(null);
                 setConnectionApproach(null);
                 connectingPointerIdRef.current = null;
@@ -212,7 +271,7 @@ export function useCanvasConnectionController({
                 setConnectionTargetNodeId(null);
             }
         },
-        [updateConnectionReplaceHover],
+        [finishEdgePan, updateConnectionReplaceHover],
     );
 
     const projectIdRef = useRef(projectId);
@@ -844,9 +903,7 @@ export function useCanvasConnectionController({
         clearBatchConnection,
         finishConnection,
         getBatchConnectionDropTarget,
-        getConnectionDropTarget,
         openBatchConnectionCreateMenu,
-        previewBatchConnection,
         releaseBatchPressGuard,
         screenToCanvas,
         setConnecting,
@@ -858,9 +915,7 @@ export function useCanvasConnectionController({
         clearBatchConnection,
         finishConnection,
         getBatchConnectionDropTarget,
-        getConnectionDropTarget,
         openBatchConnectionCreateMenu,
-        previewBatchConnection,
         releaseBatchPressGuard,
         screenToCanvas,
         setConnecting,
@@ -870,79 +925,16 @@ export function useCanvasConnectionController({
     };
 
     useEffect(() => {
-        const cancelPendingPointerMove = () => {
-            latestPointerMoveRef.current = null;
-            if (pointerMoveFrameRef.current !== null) window.cancelAnimationFrame(pointerMoveFrameRef.current);
-            pointerMoveFrameRef.current = null;
-        };
-        const flushPointerMove = () => {
-            pointerMoveFrameRef.current = null;
-            const event = latestPointerMoveRef.current;
-            latestPointerMoveRef.current = null;
-            if (!event) return;
-            const callbacks = callbacksRef.current;
-            const hitElement = typeof document !== "undefined" ? document.elementFromPoint(event.clientX, event.clientY) : null;
-            const batch = batchConnectionPreviewRef.current;
-            if (batch && (batchConnectionPointerIdRef.current === null || batchConnectionPointerIdRef.current === event.pointerId)) {
-                const target = callbacks.getBatchConnectionDropTarget(event.clientX, event.clientY, batch.sourceNodeIds, hitElement);
-                const mouseWorld = callbacks.screenToCanvas(event.clientX, event.clientY);
-                callbacks.previewBatchConnection(batch.sourceNodeIds, target.nodeId, target.handleId, target.anchorRatio, mouseWorld);
-                return;
-            }
-            const current = connectingParamsRef.current;
-            if (!current || connectingPointerIdRef.current !== event.pointerId || pendingConnectionCreateRef.current) return;
-            if (current.handleType === "source" && typeof document !== "undefined") {
-                const el = hitElement;
-                let chip = el?.closest<HTMLElement>("[data-batch-reference-cell],[data-reference-chip]");
-                if (chip?.hasAttribute("data-batch-reference-cell")) {
-                    const tableId = chip.dataset.targetNodeId || "";
-                    const handleId = batchCellHandle(chip.dataset.rowId || "", chip.dataset.columnId || "");
-                    if (batchCellConnectionError(nodesRef.current, current.nodeId, tableId, handleId)) chip = undefined;
-                }
-                if (!chip) {
-                    const shelf = el?.closest<HTMLElement>(".canvas-node-composer-references");
-                    if (shelf) {
-                        const chips = Array.from(shelf.querySelectorAll<HTMLElement>("[data-reference-chip]"));
-                        let closestChip: HTMLElement | null = null;
-                        let minDistance = Number.POSITIVE_INFINITY;
-                        chips.forEach((c) => {
-                            const rect = c.getBoundingClientRect();
-                            const dist = Math.abs(event.clientX - (rect.left + rect.width / 2));
-                            if (dist < minDistance) {
-                                minDistance = dist;
-                                closestChip = c;
-                            }
-                        });
-                        chip = closestChip;
-                    }
-                }
-                callbacks.updateConnectionReplaceHover(chip || null, event.clientX, event.clientY);
-            } else {
-                callbacks.updateConnectionReplaceHover(null);
-            }
-            const dropTarget = callbacks.getConnectionDropTarget(event.clientX, event.clientY, current, hitElement);
-            const point = callbacks.screenToCanvas(event.clientX, event.clientY);
-            setConnectionApproach((previous) => latchCanvasConnectionApproach(previous, dropTarget.nodeId, point));
-            setConnectionTargetNodeId(dropTarget.nodeId);
-            publishMouseWorld(point);
-        };
         const handlePointerMove = (event: PointerEvent) => {
             const hasActiveBatch = Boolean(batchConnectionPreviewRef.current) && (batchConnectionPointerIdRef.current === null || batchConnectionPointerIdRef.current === event.pointerId);
             const hasActiveSingle = Boolean(connectingParamsRef.current) && connectingPointerIdRef.current === event.pointerId && !pendingConnectionCreateRef.current;
             if (!hasActiveBatch && !hasActiveSingle) return;
-            // Pointer events can arrive faster than the canvas can paint. Keep
-            // only the latest position and update the preview once per frame,
-            // which prevents redundant React/Leafer work and visible jitter.
-            latestPointerMoveRef.current = event;
-            if (pointerMoveFrameRef.current === null) pointerMoveFrameRef.current = window.requestAnimationFrame(flushPointerMove);
+            scheduleMove(event);
         };
         const handlePointerUp = (event: PointerEvent) => {
             const callbacks = callbacksRef.current;
-            latestPointerMoveRef.current = null;
-            if (pointerMoveFrameRef.current !== null) {
-                window.cancelAnimationFrame(pointerMoveFrameRef.current);
-                pointerMoveFrameRef.current = null;
-            }
+            if (connectingPointerIdRef.current !== event.pointerId && batchConnectionPointerIdRef.current !== event.pointerId) return;
+            finishEdgePan();
             if (batchConnectionPointerIdRef.current === event.pointerId) {
                 const batch = batchConnectionPreviewRef.current;
                 if (!batch) {
@@ -971,7 +963,7 @@ export function useCanvasConnectionController({
         };
         const handlePointerCancel = (event: PointerEvent) => {
             const callbacks = callbacksRef.current;
-            cancelPendingPointerMove();
+            finishEdgePan();
             callbacks.updateConnectionReplaceHover(null);
             if (batchConnectionPointerIdRef.current === event.pointerId) {
                 callbacks.clearBatchConnection();
@@ -981,7 +973,7 @@ export function useCanvasConnectionController({
         };
         const cancel = () => {
             const callbacks = callbacksRef.current;
-            cancelPendingPointerMove();
+            finishEdgePan();
             callbacks.updateConnectionReplaceHover(null);
             callbacks.releaseBatchPressGuard();
             if (connectingParamsRef.current) callbacks.setConnecting(null);
@@ -1010,7 +1002,7 @@ export function useCanvasConnectionController({
             if (onBackground && (!target.nodeId || target.nodeId !== batch.targetNodeId)) return;
             event.preventDefault();
             event.stopPropagation();
-            cancelPendingPointerMove();
+            finishEdgePan();
             batchPressGuardRef.current = { pointerId: event.pointerId, timer: null };
             // 右键菜单靠 window 冒泡阶段的 pointerdown 关闭，这次按下到不了那里。
             callbacks.setContextMenu(null);
@@ -1052,13 +1044,12 @@ export function useCanvasConnectionController({
             document.removeEventListener("pointerup", scheduleBatchPressGuardRelease, true);
             document.removeEventListener("pointercancel", releaseGuardForPointer, true);
             document.removeEventListener("keydown", releaseBatchPressGuard, true);
-            cancelPendingPointerMove();
             window.removeEventListener("pointermove", handlePointerMove);
             window.removeEventListener("pointerup", handlePointerUp);
             window.removeEventListener("pointercancel", handlePointerCancel);
             window.removeEventListener("blur", cancel);
         };
-    }, [nodesRef, releaseBatchPressGuard]);
+    }, [finishEdgePan, releaseBatchPressGuard, scheduleMove]);
 
     // 守卫存在 ref 里：上面的 effect 每次渲染都会重新订阅，提交引起的渲染可能落在按下和 click 之间。只在卸载时清掉。
     useEffect(() => releaseBatchPressGuard, [releaseBatchPressGuard]);

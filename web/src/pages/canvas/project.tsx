@@ -74,6 +74,8 @@ import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/componen
 import { CanvasReferencePickerBar, type CanvasReferencePickState } from "@/components/canvas/canvas-reference-picker";
 import { CanvasVideoDraftActions } from "@/components/canvas/canvas-video-draft-actions";
 import { handleListGenerate } from "./list-mode-generator";
+import { CanvasEmptyViewportNotice } from "@/components/canvas/canvas-empty-viewport-notice";
+import { useCanvasViewToolShortcuts } from "@/components/canvas/canvas-view-tool-shortcuts";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { useCanvasCreateCommands } from "@/components/canvas/use-canvas-create-commands";
 import { assetPickerSelectionToInsertPayloads, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
@@ -178,6 +180,7 @@ import { useCanvasHistory } from "./use-canvas-history";
 import { useCanvasKeyboard } from "./use-canvas-keyboard";
 import { useCanvasMediaTools } from "./use-canvas-media-tools";
 import { useCanvasNodeEditor } from "./use-canvas-node-editor";
+import { useCanvasEmptyViewportNotice } from "./use-canvas-empty-viewport-notice";
 import { useCanvasNodeOperations } from "./use-canvas-node-operations";
 import { useCanvasProjectLifecycle } from "./use-canvas-project-lifecycle";
 import { applyCanvasImport } from "./canvas-import-save";
@@ -820,6 +823,9 @@ function CanvasViewportPage() {
         focusCanvasImageNode,
         focusCanvasNode,
         getCanvasCenter,
+        getPasteAnchor,
+        returnToCanvasNode,
+        edgePanViewport,
         handleCanvasDoubleClick,
         handleViewportChange,
         handleViewportPreviewChange,
@@ -1207,6 +1213,7 @@ function CanvasViewportPage() {
         connectionsRef,
         selectedNodeIdsRef,
         getCanvasCenter,
+        getPasteAnchor,
         setNodes,
         setConnections,
         setSelectedNodeIds,
@@ -1320,6 +1327,7 @@ function CanvasViewportPage() {
         nodeSpatialIndexRef: renderNodeSpatialIndexRef,
         connectionsRef,
         viewportRef,
+        edgePanViewport,
         interactionChannel,
         onBatchCellConnect: batchReferences.connectCell,
         screenToCanvas,
@@ -1436,6 +1444,7 @@ function CanvasViewportPage() {
 
     const { cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } = useCanvasSelectionController({
         containerRef,
+        edgePanViewport,
         selectedConnectionIds,
         setSelectedConnectionIds,
         nodesRef,
@@ -2060,9 +2069,13 @@ function CanvasViewportPage() {
         clearCanvasFiles();
     }, [clearCanvasFiles, deselectCanvas, message, nodesRef, projectId, setEmotionNodeId]);
 
+    // 资产视图和在线剪辑覆盖画布时，快捷键不能作用到看不见的节点上。
+    const canvasActive = projectLoaded && canvasView === "canvas" && !cutNode;
+    const navigableNodes = useMemo(() => (renderHiddenNodeIds.size ? layoutNodes.filter((node) => !renderHiddenNodeIds.has(node.id)) : layoutNodes), [layoutNodes, renderHiddenNodeIds]);
+    const emptyViewportNotice = useCanvasEmptyViewportNotice({ enabled: canvasActive && !referencePickTargetId, nodes: navigableNodes, viewport, size, onReturnToNode: returnToCanvasNode });
+    useCanvasViewToolShortcuts({ canvasTool, onToolChange: setCanvasTool, enabled: canvasActive && !referencePickTargetId });
     useCanvasKeyboard({
-        // 资产视图覆盖画布时，删除、粘贴、撤销等画布快捷键不能作用到看不见的节点上。
-        enabled: projectLoaded && canvasView === "canvas" && !cutNode,
+        enabled: canvasActive,
         nodesRef,
         selectedNodeIdsRef,
         selectedConnectionIds,
@@ -3850,6 +3863,7 @@ function CanvasViewportPage() {
                                     <CanvasFileDropOverlay active={fileDropActive} theme={theme} />
 
                                     {emptyCanvasState}
+                                    {emptyViewportNotice.visible ? <CanvasEmptyViewportNotice onReturnToNearestNode={emptyViewportNotice.returnToNearestNode} onDismiss={emptyViewportNotice.dismiss} /> : null}
 
                                     {!focusMode || focusDockRevealed ? (
                                         <CanvasToolbar

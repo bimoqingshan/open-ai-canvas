@@ -33,6 +33,7 @@ const { CanvasNode } = await import("@/components/canvas/canvas-node");
 const { ConnectionPath } = await import("@/components/canvas/canvas-connections");
 const { CanvasViewport } = await import("@/components/canvas/canvas-viewport");
 const { CanvasConnectionCreateMenu, CanvasNodePanelOverlay, CanvasSelectionToolbar } = await import("@/components/canvas/canvas-workspace-overlays");
+const { useCanvasViewportController } = await import("@/pages/canvas/use-canvas-viewport-controller");
 const { useCanvasSelectionController } = await import("@/pages/canvas/use-canvas-selection-controller");
 const { subscribeCanvasNodeDragPreview, observeCanvasGestureActive, setCanvasGestureActive, applyCanvasLiveViewport } = await import("@/lib/canvas/canvas-live-viewport");
 const { CanvasGestureRenderWindow } = await import("@/pages/canvas/canvas-gesture-render-window");
@@ -107,11 +108,92 @@ function touchPointer(type: string, point: { x: number; y: number }, pointerId =
     return event;
 }
 
-function flushFrames() {
+function flushFrames(now = performance.now()) {
     const pending = [...frames.values()];
     frames.clear();
-    pending.forEach((callback) => callback(performance.now()));
+    pending.forEach((callback) => callback(now));
 }
+
+test.each(["节点", "框选"])("%s拖到边缘，静止指针持续平移并在抬手时一次提交", async (kind) => {
+    const source = { id: "source", title: "起点", type: CanvasNodeType.Text, position: { x: 60, y: 60 }, width: 100, height: 100 };
+    const target = { ...source, id: "target", position: { x: 1010, y: 100 }, width: 50 };
+    const viewportRef = { current: { x: 0, y: 0, k: 1 } };
+    const selectedNodeIdsRef = { current: new Set<string>() };
+    const commits: ViewportTransform[] = [];
+    let written: CanvasNodeData[] = [];
+    let view!: ReturnType<typeof useCanvasViewportController>;
+    function Harness() {
+        const common = {
+            containerRef: useRef<HTMLDivElement>(null),
+            nodesRef: useRef([source, target]),
+            viewportRef,
+            selectedNodeIdsRef,
+            setSelectedNodeIds: noop,
+            setSelectedConnectionId: noop,
+        };
+        view = useCanvasViewportController({
+            ...common,
+            agentFocus: null,
+            size: { width: 1000, height: 600 },
+            setViewport: (next) => commits.push(typeof next === "function" ? next({ x: 0, y: 0, k: 1 }) : next),
+            setContextMenu: noop,
+            setDialogNodeId: noop,
+        });
+        const controller = useCanvasSelectionController({
+            ...common,
+            edgePanViewport: view.edgePanViewport,
+            historyPausedRef: useRef(false),
+            screenToCanvas: view.screenToCanvas,
+            setNodes: (next) => {
+                written = typeof next === "function" ? next(common.nodesRef.current) : next;
+            },
+            cancelPendingConnectionCreate: noop,
+            onCanvasSelectionStart: noop,
+            onNodeInteractionStart: noop,
+            onNodeClick: noop,
+            onDeselect: noop,
+        });
+        return (
+            <div ref={common.containerRef} data-canvas-viewport onPointerDown={controller.handleCanvasMouseDown}>
+                <div data-node-id="source" onPointerDown={(event) => controller.handleNodeMouseDown(event, "source")} />
+            </div>
+        );
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<Harness />));
+        const viewport = host.querySelector<HTMLElement>("[data-canvas-viewport]")!;
+        viewport.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 600 }) as DOMRect;
+        const dragNode = kind === "节点";
+        const start = dragNode ? viewport.firstElementChild! : viewport;
+        act(() => start.dispatchEvent(touchPointer("pointerdown", { x: dragNode ? 90 : 500, y: 90 })));
+        const end = { x: 1000, y: 300 };
+        act(() => {
+            viewport.dispatchEvent(touchPointer("pointermove", end));
+            flushFrames(0);
+            flushFrames(50);
+            flushFrames(100);
+        });
+        expect(viewportRef.current.x).toBe(-72);
+        expect(commits).toHaveLength(0);
+        expect(written).toHaveLength(0);
+        expect(view.getPasteAnchor()).toEqual({ x: 1072, y: 300 });
+        act(() => window.dispatchEvent(touchPointer("pointerup", end)));
+        expect(commits).toEqual([{ x: -72, y: 0, k: 1 }]);
+        if (dragNode) expect(written[0].position).toEqual({ x: 1042, y: 270 });
+        else expect([...selectedNodeIdsRef.current]).toEqual(["target"]);
+        act(() => flushFrames(150));
+        expect(viewportRef.current.x).toBe(-72);
+        viewport.dispatchEvent(touchPointer("pointerleave", end));
+        expect(view.getPasteAnchor()).toBeNull();
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
 
 test("拖框预览可见连线，抬手才提交，命中节点时不选连线", async () => {
     const from = { id: "from", type: CanvasNodeType.Text, title: "起点", position: { x: 0, y: 0 }, width: 100, height: 100 };

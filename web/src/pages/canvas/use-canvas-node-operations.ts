@@ -1,6 +1,8 @@
 import { translate } from "@/i18n";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { App } from "antd";
+import { resolveCanvasPasteOffset } from "@/lib/canvas/canvas-paste-placement";
+import { getCanvasNodesBounds } from "@/lib/canvas/canvas-viewport";
 import copyToClipboard from "copy-to-clipboard";
 import { nanoid } from "nanoid";
 
@@ -42,6 +44,7 @@ type UseCanvasNodeOperationsOptions = {
     connectionsRef: { current: CanvasConnection[] };
     selectedNodeIdsRef: { current: Set<string> };
     getCanvasCenter: () => Position;
+    getPasteAnchor: () => Position | null;
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
     setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
@@ -59,6 +62,7 @@ export function useCanvasNodeOperations({
     connectionsRef,
     selectedNodeIdsRef,
     getCanvasCenter,
+    getPasteAnchor,
     setNodes,
     setConnections,
     setSelectedNodeIds,
@@ -708,18 +712,19 @@ export function useCanvasNodeOperations({
                 }
                 return false;
             }
-            const center = position || getCanvasCenter();
-            const bounds = clipboard.nodes.reduce(
-                (current, node) => ({
-                    left: Math.min(current.left, node.position.x),
-                    top: Math.min(current.top, node.position.y),
-                    right: Math.max(current.right, node.position.x + node.width),
-                    bottom: Math.max(current.bottom, node.position.y + node.height),
-                }),
-                { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
-            );
-            const dx = center.x - (bounds.left + bounds.right) / 2;
-            const dy = center.y - (bounds.top + bounds.bottom) / 2;
+            const anchor = position ?? getPasteAnchor();
+            let dx: number;
+            let dy: number;
+            if (anchor) {
+                const offset = resolveCanvasPasteOffset(clipboard.nodes, nodesRef.current, anchor);
+                dx = offset.x;
+                dy = offset.y;
+            } else {
+                const center = getCanvasCenter();
+                const bounds = getCanvasNodesBounds(clipboard.nodes)!;
+                dx = center.x - (bounds.left + bounds.right) / 2;
+                dy = center.y - (bounds.top + bounds.bottom) / 2;
+            }
             const idMap = new Map(clipboard.nodes.map((node, index) => [node.id, `${node.type}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`]));
             const copiedSourceIds = new Set(clipboard.nodes.map((node) => node.id));
             const reservedTitles = new Set(nodesRef.current.map((node) => node.title));
@@ -773,7 +778,7 @@ export function useCanvasNodeOperations({
             setDialogNodeId(primaryNode && !isFrameNode(primaryNode) && primaryNode.type !== CanvasNodeType.Drawing && primaryNode.type !== CanvasNodeType.Script ? primaryNode.id : null);
             return true;
         },
-        [cloneDrawingForNode, commitConnections, commitNodes, connectionsRef, getCanvasCenter, nodesRef, selectNodes, setContextMenu, setDialogNodeId],
+        [cloneDrawingForNode, commitConnections, commitNodes, connectionsRef, getCanvasCenter, getPasteAnchor, nodesRef, selectNodes, setContextMenu, setDialogNodeId],
     );
 
     const restoreCopiedNodesFromText = useCallback((value: string) => {
