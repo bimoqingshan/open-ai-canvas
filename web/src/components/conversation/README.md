@@ -1,9 +1,12 @@
-# 实时对话功能组件（第一阶段 MVP）
-本目录实现第一阶段（MVP）：**本地语音录制 + 浏览器语音识别转写**。点击"实时对话"按钮 → 输入行内展开波形录制条 → 停止后自动转写为文字 → 文字填入输入框或直接发送。
+# 语音输入组件
 
-## 零配置说明
+创作页和画布助手共用录音条。点击麦克风启动，停止后将识别文字交给调用方。录音最长 60 秒。
 
-第一阶段**不接入语音大模型、不依赖后端与 API Key**：录音完成后直接使用浏览器内置 Web Speech API（`SpeechRecognition`）识别，转写全程在前端完成。
+## 转写方式
+
+个人空间先查询 `GET /api/audio/transcriptions/status`。服务端转写可用时，使用 MediaRecorder 录制，再通过 `POST /api/audio/transcriptions` 上传。后台需为账号所在分组启用 OpenAI Audio Transcriptions 渠道并配置价格，支持免费、按次或按秒。状态查询失败时显示错误。
+
+团队空间和未配置转写渠道的个人空间使用浏览器 Web Speech API。以下说明仅适用于浏览器识别。
 
 - 支持的浏览器：Chrome / Edge（Chromium 内核）
 - 不支持时录制条内会明确提示，并可取消
@@ -86,14 +89,14 @@ function ChatInput() {
 
 ## 接入位置
 
-- 创建页主输入行：`web/src/pages/create/index.tsx`（`CreationComposer` 的 `creation-chat-controls`）
-- 画布 Agent 面板：`canvas-cloud-agent-panel.tsx`（输入行 left 插槽）
+- 创作页主输入行位于 `web/src/pages/create/creation-workspace.tsx`
+- 画布助手输入栏位于 `web/src/components/canvas/canvas-cloud-agent-composer.tsx`
 - 测试页：`web/src/pages/test-voice-recording.tsx`
 
 ## 下一步
 - [x] 内联波形录制（不弹窗），停止后自动转写
 - [x] 移除第二阶段实验代码（WebSocket / Realtime API / 旧浮层组件）
-- [x] 移除后端 STT 接口与数据库表（第一阶段不接入语音大模型）
+- [x] 接入按渠道模型配置的语音转文字服务
 - [ ] 语音播放功能（TTS）
 - [ ] 语音消息发送和显示
 - [ ] 多模态对话（图片、视频）

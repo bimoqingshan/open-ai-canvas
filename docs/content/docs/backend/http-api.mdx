@@ -5,6 +5,12 @@ description: 信封、错误码与 OpenAPI
 
 # HTTP API 合同
 
+## 语音输入
+
+个人账号使用登录态调用 `GET /api/audio/transcriptions/status`。仅当所属分组有启用且已配置价格的 `openai-audio-transcriptions` 渠道模型时，`data.available` 为 `true`。未配置时浏览器使用 Web Speech。渠道查询失败会显示错误。团队工作区沿用浏览器识别。
+
+`POST /api/audio/transcriptions` 接受 multipart 表单。必填 `file` 最大 20 MiB，可带 `language`、`prompt`。每个用户每分钟最多 20 次。结果包含 `text`，可带 `duration` 和 `model`。固定单价为零时免费，收费模型先冻结积分，按次或按解码时长向上取整到秒结算。渠道请求失败退回冻结积分。余额不足返回 402，未配置渠道返回 503。
+
 ## 社区点赞与个人中心
 
 下列路径均以 `/api` 为前缀。个人状态、列表和写入操作使用登录 Cookie，账号由服务端会话确定。
@@ -1418,7 +1424,7 @@ JSON 文件由制作设置页读写。导入后生成属于接收方的新 ID �
 | `PUT /dramas/:id/episodes/:episodeId/final` | 浏览器本机导出后，用户可选择上传，再以 `{ resourceId, revision }` 登记本人的 MP4。`render` 表示待本机合成，作品可返回 `edit_final` 与目标集。`render` 或 `done` 的集可保存成片。保存原子追加历史版本、更新成片引用和资源时长、递增版本，返回更新后的集。版本冲突返回 409。已有 `composeJob` 供查看历史记录。 |
 | `POST /dramas/:id/episodes/:episodeId/segments/prompts` | `{ segments: number[] }` 让文本模型（重新）撰写这些剧情段的完整视频提示词，正在撰写的段跳过；返回 `{ queued }` |
 | `PATCH /dramas/:id/episodes/:episodeId/segments/:index` | 保存剧情段视频提示词改写 `{ videoPromptOverride }`，最多 12000 字，空串恢复为模型撰写的版本；正文里的参考图引用统一写作“参考图N”（“@参考图N”“参考图 N”保存时归一，模型撰写的提示词同样归一）。段视图 `request.unknownReferences` 列出正文里编号超出本段参考图数量的引用，此时 `request.warning` 说明原因，生成本段视频被拒绝；本段与后续已生成的段视频标记过期。也可以 `{ referenceCastIds: string[] }` 手动指定本段参考图（本作品的设定 ID，最多 20 个，顺序即“参考图N”编号，空数组表示不发参考图），或 `{ autoReferences: true }` 恢复按镜头自动取；参考图变化时模型撰写的提示词标记过期、视频过期。段视图的 `referenceMode` 为 auto/custom，`request` 附 `referenceCapacity`（本段最多发送张数，已扣除首帧并受每段上限约束）、`modelMaxImages` 与 `referenceLimited` |
-| `POST /dramas/:id/episodes/:episodeId/segments/generate` | `{ segments, videoModel?, onlySelected? }` 按剧情段生成视频，可同时换视频模型（只接受目录中的模型）。`onlySelected=true` 仅放行指定段及所需参考图。请求段缺少可用提示词或视频正在排队或生成时返回 400。样片模式下第 1 集样片确认前，其他集返回 400。尾帧续接模式从第 2 段起等待上一段最后一帧。返回 `{ queued }` |
+| `POST /dramas/:id/episodes/:episodeId/segments/generate` | `{ segments, videoModel?, onlySelected?, retryFailed? }` 按段生成视频。`onlySelected=true` 仅放行指定段及所需参考图。`retryFailed=true` 须同时指定 `onlySelected=true` 且省略 `videoModel`，仅对失败段先尝试恢复原结果或续存，无可用结果时按原设置重新生成，可能产生新费用。状态已变化返回 409。常规生成可换目录内模型，须有提示词、未在执行且已通过样片审批。尾帧续接模式下后续段等待前段尾帧。`queued` 包括恢复和重新排队的段数。 |
 | `POST /dramas/:id/episodes/:episodeId/segments/:index/reprocess` | 段视频已生成、结果回写（如抽尾帧）失败时，只重放该段最近一次已成功的生成结果，沿用原订单。作品暂停时也可重处理该段。返回 `{ reprocessing: true }`。段视频不是 failed、没有已入库视频或最近一次作业不可重放时返回 400。段视图的 `videoReprocessable` 为 true 时可调用 |
 | `POST /dramas/:id/shots/:shotId/insert` · `DELETE /dramas/:id/shots/:shotId` | `{ position: "before" \| "after" }` 在镜头前后插入空镜头（沿用场景与出场角色、归入同一剧情段，本段合计不能超过视频模型单次上限）/ 删除镜头（剧情段唯一的镜头不能删）；本段提示词与视频标记过期 |
 | `PATCH /dramas/:id/shots/:shotId` | 修改镜头脚本：说话人、台词（≤ 500 字）、动作、景别、运镜、起幅画面、运动描述、转场、时长（1–60 秒，且本段合计不超过视频模型单次上限）；所在段的提示词改写被清空、视频标记过期；已写好的提示词标记过期，尚未写完的退回待撰写并自动按新镜头重写 |

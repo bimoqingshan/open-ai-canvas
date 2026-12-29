@@ -8,9 +8,15 @@ change at 85e2cb913 are separately licensed under MIT + No Capture License
 (MITNC-1.1). SPDX-License-Identifier: LicenseRef-MITNC-1.1
 Copyright (c) 2026 ddcat and Open AI Canvas contributors
 The complete terms for those portions are in LICENSE-MITNC-1.1.
-Upstream sources for this integration include bc4487ab2, bc3138e7b,
-10e65514b, da9083b2f, 4510a625e and the feature commits identified in
-the integration history.
+Source: https://github.com/ddcat-ai/open-ai-canvas
+Selected post-change upstream references for this integration
+  Channel checks and storyboard timeouts   bc3138e7b, bc4487ab2
+  Task billing and details                  10e65514b, da9083b2f
+  Audio transcription                       4510a625e
+  Drama recovery and scheduling             cef5600a0, ddf2fdad8
+  Canvas interactions and rendering         b4e9d3b9d, 8f671ea2c, 088dc3dde,
+                                            24cb89c54, b10eb89a8
+  Media result card tests                   7262369ab
 
 The 3D World Engine component, also referred to in this repository as the world engine or 3D previs stage, is copyrighted by 上海造梦星辰数字科技有限公司 and licensed under the MIT License.
 

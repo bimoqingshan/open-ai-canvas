@@ -717,6 +717,7 @@ paths:
                     channelId: { type: string }
                     modelKey: { type: string }
                 onlySelected: { type: boolean, default: false, description: 仅放行所选段及所需参考图 }
+                retryFailed: { type: boolean, default: false, description: 仅处理失败视频段。必须同时传 onlySelected=true 且省略 videoModel。优先恢复原任务，其余按原设置重新生成并可能计费。 }
       responses:
         "200": { description: 业务信封的 data.queued 为本次入队段数 }
         "400": { $ref: "#/components/responses/Error" }
@@ -5687,6 +5688,37 @@ paths:
           $ref: "#/components/responses/Envelope"
         "403":
           $ref: "#/components/responses/Error"
+  /audio/transcriptions/status:
+    get:
+      tags: [tasks]
+      summary: 查询个人账号可用的服务端语音转写渠道
+      responses:
+        "200": { description: 业务信封的 data.available 表示当前分组是否有已配置价格的可用转写模型 }
+        "401": { $ref: "#/components/responses/Error" }
+  /audio/transcriptions:
+    post:
+      tags: [tasks]
+      summary: 上传录音并使用系统渠道转写文字
+      description: 使用当前个人账号，按模型设置免费、按次或按秒结算。每分钟最多 20 次。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: 最大 20 MiB }
+                language: { type: string }
+                prompt: { type: string }
+      responses:
+        "200": { description: 业务信封的 data 含 text，可选 duration 与 model }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /tasks:
     servers: *workspaceContentServers
     get:
@@ -5707,6 +5739,16 @@ paths:
           $ref: "#/components/responses/Envelope"
         "400":
           $ref: "#/components/responses/Error"
+  /tasks/{id}:
+    servers: *workspaceContentServers
+    get:
+      tags: [tasks]
+      summary: 查询当前空间中的生成任务详情
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: 任务原有字段和可选 billing。仅返回当前绑定且任务与空间归属匹配的订单摘要，结算后才有 chargedMicrocredits。 }
+        "404": { $ref: "#/components/responses/Error" }
   /tasks/{id}/recover-media:
     post:
       tags: [tasks]

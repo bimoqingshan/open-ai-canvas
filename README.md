@@ -278,7 +278,7 @@ cd docs && bun run types:check
 
 ## 许可证
 
-本项目采用 [MIT](LICENSE) 协议。项目特定代码的版权归 Open AI Canvas 贡献者所有；第三方组件按各自附带的许可证和版权声明使用。
+原有 MIT 授权部分适用 [MIT](LICENSE)。从上游许可证变更后引入的部分适用 [MITNC-1.1](LICENSE-MITNC-1.1)，来源见 [NOTICE](NOTICE)。第三方组件按各自附带的许可证和版权声明使用。
 
 ---
 
