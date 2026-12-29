@@ -371,7 +371,7 @@ function wheelAt(point: { x: number; y: number }, deltaY: number) {
     return event;
 }
 
-test("跨吸附线时只刷新绘制预览，松手提交最后的位置并清理手势", async () => {
+test.each([false, true])("网格吸附 %s 时辅助线匹配实际落点，松手提交并清理手势", async (snapToGrid) => {
     const nodes: CanvasNodeData[] = [100, 400].map((left) => ({ id: `node-${left}`, type: CanvasNodeType.Text, title: "镜头", position: { x: left, y: 100 }, width: 100, height: 80, metadata: {} }));
     let commits = 0;
     let written: CanvasNodeData[] | undefined;
@@ -381,6 +381,7 @@ test("跨吸附线时只刷新绘制预览，松手提交最后的位置并清�
         const containerRef = useRef<HTMLDivElement>(null);
         const controller = useCanvasSelectionController({
             containerRef,
+            snapToGrid,
             nodesRef: useRef(nodes),
             viewportRef: useRef({ x: 0, y: 0, k: 1 }),
             selectedNodeIdsRef: useRef(new Set<string>()),
@@ -432,10 +433,10 @@ test("跨吸附线时只刷新绘制预览，松手提交最后的位置并清�
                 pending.forEach((callback) => callback(performance.now()));
             });
         }
-        expect(guides.slice(-4)).toEqual([undefined, 400, undefined, 400]);
+        expect(guides.slice(-4)).toEqual(snapToGrid ? [undefined, undefined, undefined, undefined] : [undefined, 400, undefined, 400]);
         expect(commits).toBe(afterDragStart);
         await act(async () => window.dispatchEvent(new dom.MouseEvent("mouseup", { clientX: 443, clientY: 177 })));
-        expect(written?.[0].position).toEqual({ x: 400, y: 137 });
+        expect(written?.[0].position).toEqual(snapToGrid ? { x: 408, y: 144 } : { x: 400, y: 137 });
         expect(node.style.translate).toBe("");
         expect(activity).toEqual([false, true, false]);
     } finally {

@@ -101,7 +101,7 @@ async function mount() {
                 <button onPointerDown={(event) => controller.startBatchConnection(event, ["source"])}>batch</button>
                 {items.map((node) => (
                     <div key={node.id} className="node-element" data-node-id={node.id}>
-                        <span>{node.title}</span>
+                        <span onPointerUp={(event) => controller.handleConnectDrop(event, node.id)}>{node.title}</span>
                     </div>
                 ))}
                 <CanvasConnectionDrafts
@@ -142,6 +142,9 @@ async function mount() {
         },
         start: async (batch = false) => {
             await act(async () => host.querySelectorAll("button")[batch ? 1 : 0].dispatchEvent(event("pointerdown", 100, 50)));
+        },
+        drop: async (id: string) => {
+            await act(async () => host.querySelector(`[data-node-id="${id}"] span`)!.dispatchEvent(event("pointerup", 100, 50)));
         },
         pointer: async (type: string, x = 400, y = 100) => {
             await act(async () => {
@@ -201,6 +204,25 @@ for (const batch of [false, true]) {
         }
     });
 }
+
+test("端口接管释放事件时拖回自身清除草稿，下次仍可正常连线", async () => {
+    const h = await mount();
+    try {
+        await h.start();
+        await h.pointer("pointermove");
+        expect(h.host.querySelector("[data-canvas-connection-drafts]")).not.toBeNull();
+        await h.drop("source");
+        expect(h.edges()).toHaveLength(0);
+        expect(h.controller().connectingParams).toBeNull();
+        expect(h.host.querySelector("[data-canvas-connection-drafts]")).toBeNull();
+        await h.start();
+        await h.drop("front");
+        expect(h.edges().map((edge) => edge.toNodeId)).toEqual(["front"]);
+        expect(h.controller().connectingParams).toBeNull();
+    } finally {
+        await h.dispose();
+    }
+});
 
 test("无效可见主体不穿透也不打开新增菜单", async () => {
     const h = await mount();

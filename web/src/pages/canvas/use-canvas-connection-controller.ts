@@ -892,8 +892,8 @@ export function useCanvasConnectionController({
                 return;
             }
             const current = connectingParamsRef.current;
-            if (!current || current.nodeId === nodeId) return;
-            connectNodes(current, nodeId, handleId);
+            if (!current) return;
+            if (current.nodeId !== nodeId) connectNodes(current, nodeId, handleId);
             setConnecting(null);
         },
         [clearBatchConnection, commitBatchConnection, connectNodes, setConnecting],

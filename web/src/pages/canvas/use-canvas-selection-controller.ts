@@ -136,7 +136,12 @@ export function useCanvasSelectionController({
                 const draggedNodeIds = new Set(dragRef.current.draggedNodeIds);
                 setFrameDropTargetId(findFrameDropTargetFromIndex(frameDropIndexRef.current, draggedNodesRef.current, draggedNodeIds, latest));
             }
-            applyCanvasNodeDragPreview(containerRef.current, { ...latest, nodeIds: dragRef.current.draggedRenderNodeIdSet, guides: aligned.guides }, selectionBoundsElementRef.current);
+            // 网格吸附可能再次移动节点，只保留最终位置仍然命中的辅助线。
+            const guides = {
+                vertical: latest.x === aligned.offset.x ? aligned.guides.vertical : undefined,
+                horizontal: latest.y === aligned.offset.y ? aligned.guides.horizontal : undefined,
+            };
+            applyCanvasNodeDragPreview(containerRef.current, { ...latest, nodeIds: dragRef.current.draggedRenderNodeIdSet, guides }, selectionBoundsElementRef.current);
         },
     });
 
