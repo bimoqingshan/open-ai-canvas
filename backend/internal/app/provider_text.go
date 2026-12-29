@@ -58,6 +58,7 @@ func executeProtocolCreateRequest(ctx context.Context, input canvasGenerationInp
 	applyTextThinking(body, input, wire)
 	spec.Body = body
 	if !input.StreamText {
+		delete(body, "stream")
 		data, err := executeProtocolRequest(ctx, input.Config, spec)
 		return data, nil, err
 	}
