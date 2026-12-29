@@ -7,6 +7,12 @@ description: 从产品功能快速定位主要代码入口
 
 ## 画布切换、视频与模型
 
+- `web/src/pages/canvas/use-canvas-connection-controller.ts` 结束端口连线，`use-canvas-selection-controller.ts` 按网格吸附后的位移筛选辅助线。
+- `web/src/lib/canvas/canvas-render-session.ts` 采集交互帧，`canvas-render-motion.ts` 计算绘制预算。`web/src/components/canvas/canvas-leafer-graphics-layer.tsx` 调整两层画布像素比，`web/src/pages/canvas/use-canvas-progressive-node-mount.ts` 根据挂载耗时调节批次。
+- `backend/internal/app/resource_access.go` 根据实际可用的播放文件匹配缓存标签。`drama_orchestrator.go` 取消过期改写，`backend/internal/repository/drama_page_edit.go` 和 `repository_drama.go` 在写入时核对版本。`repository_projects.go` 在删除章节和解除画布归属前检查相关任务或助手状态。
+- `web/src/pages/admin/workbench-tools/workbench-tools-page.tsx` 保留编辑版本，`backend/internal/workbench/service.go` 核对版本，`backend/internal/repository/workbench.go` 用带版本条件的更新防止并发覆盖。
+- `backend/internal/app/protocol_registry.go` 在重试时补齐插件状态和审计。`payment_reconciliation.go` 记录每日自动对账失败，`backend/internal/repository/admin_audit.go` 利用事件主键去重。
+
 - `web/src/lib/canvas/canvas-keyboard-boundary.ts` 判断焦点和浮层。`web/src/pages/canvas/use-canvas-keyboard.ts` 分派按键，`use-canvas-selection-controller.ts` 取消拖动和框选，`use-canvas-viewport-controller.ts` 定位新增菜单并高亮粘贴结果。
 - `web/src/stores/use-config-store.ts` 的 `resolveModelChannel` 区分已有渠道绑定和仅含模型名的旧选择。`backend/internal/app/task_route_executor.go` 在状态读取失败时保留成功结果，`task_worker.go` 继续核对租约和任务状态。
 - `web/src/lib/canvas/canvas-node-clipboard.ts` 读写节点标记。`web/src/pages/canvas/use-canvas-node-operations.ts` 存放节点和内部连线，`web/src/lib/user-session.ts` 在账号变化时清理副本。`use-canvas-upload.ts` 和 `project.tsx` 处理粘贴。图片复制与地址回退在 `canvas-clipboard.ts`。

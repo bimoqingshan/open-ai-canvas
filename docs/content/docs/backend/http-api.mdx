@@ -5,6 +5,14 @@ description: 信封、错误码与 OpenAPI
 
 # HTTP API 合同
 
+## 工作台与项目编辑冲突
+
+管理员调用 `PATCH /api/admin/workbench/tools/:id` 保存工具时，工具和每条已有预设分别传入打开编辑器时读取的 `version`，请求字段为 `expectedVersion`。新建预设无需携带版本。单独更新预设的 `PATCH /api/admin/workbench/tools/:id/presets/:presetId` 也支持此字段。
+
+发生冲突时返回 HTTP 409，整次修改回滚。调用方应当重新读取目录并核对差异。省略版本时，服务端只能检测本次请求读写期间的并发修改。
+
+删除章节时，如关联生成任务仍在排队或运行，返回 HTTP 409 和 `reason=project_unit_active_tasks`。删除章节或将画布移出项目时，如关联画布助手仍在运行或收尾，返回 HTTP 409 和 `reason=canvas_agent_busy`。等待相关操作结束后再提交。
+
 ## 个人音色库
 
 使用登录态访问下列接口。模型选择 `selection` 传 `logicalModelId`，或同时传系统渠道的 `channelId` 和 `model`。写入和上游核对需带上列表返回的 `targetId`。目标渠道模型发生变化时重新打开音色库。
