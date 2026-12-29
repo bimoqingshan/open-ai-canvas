@@ -5,6 +5,14 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 画布切换、视频与模型
+
+- `web/src/pages/canvas/canvas-project-tabs.tsx` 管理当前工作区的页签和画布列表。`use-canvas-project-lifecycle.ts` 在跳转前保存编辑，`web/src/lib/canvas/canvas-project-copy.ts` 复制创作内容和本机文件。
+- `web/src/lib/canvas/canvas-media-versions.ts` 保存各版本的样片状态。`web/src/pages/canvas/use-canvas-video-draft-recovery.ts` 按需核实旧任务。`canvas-project-generation.ts` 选择样片成片模型或普通视频工作流。
+- `web/src/pages/canvas/use-canvas-edge-pan.ts` 驱动边缘平移。`web/src/lib/canvas/canvas-paste-placement.ts` 计算粘贴位置。`canvas-empty-viewport.ts` 找到距离视口最近的节点。
+- `backend/internal/repository/analytics.go` 和 `backend/internal/app/model_availability.go` 汇总模型调用序列。`backend/internal/app/cloud_agent_media.go` 处理助手的媒体规格与计费能力。`backend/internal/app/cloud_agent_runtime_media.go` 控制单步文本输出预算。
+- `plugin-packages/` 存放模型协议清单、文档和分发包。`backend/internal/protocol/image_request_mapping.go` 处理插件声明的图片比例与参数映射。`backend/internal/app/video_model_presets.json` 提供视频预设。
+
 ## 画布双模式迁移
 
 - `internal/canvastransfer/`：统一清单、依赖闭包、敏感信息清理、身份重写、ZIP 校验与画布合并。

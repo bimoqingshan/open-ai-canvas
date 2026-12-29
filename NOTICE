@@ -22,6 +22,11 @@ Selected post-change upstream references for this integration
   Voice library and cloning                 f31c56451
   Credit source balances                    85efbc67b, 0827434d8
   Media parsing updates                     80cc8bbb0
+  Canvas tabs, edge pan and shortcuts       78995a43e, 8f671ea2c, d33b7c340
+  Drama quality, recovery and JSON repair   cef5600a0, ddf2fdad8
+  Empty model display groups                b670e9fdd
+  Provider protocols and presets            4127b686f, c54b7787d, f85ce4a71,
+                                            30deff0a1
 
 The 3D World Engine component, also referred to in this repository as the world engine or 3D previs stage, is copyrighted by 上海造梦星辰数字科技有限公司 and licensed under the MIT License.
 
