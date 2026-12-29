@@ -1958,11 +1958,6 @@ func (r *dramaRun) submit(job *model.DramaJob) (*model.Task, bool, error) {
 	case model.DramaJobScript:
 		return r.submitScript(job, reading)
 	case model.DramaJobCastImage:
-		cast, err := r.s.repo.DramaCast(r.project.ID, job.CastID)
-		if err != nil {
-			return nil, false, err
-		}
-		job.PayloadJSON = encodeDramaRevision(cast.Revision)
 		return r.submitCastImage(job)
 	case model.DramaJobCastExtract:
 		return r.submitCastExtract(job, reading)
@@ -1977,6 +1972,9 @@ func (r *dramaRun) submit(job *model.DramaJob) (*model.Task, bool, error) {
 // submitSegmentPrompt 让文本模型按镜头表把一个剧情段写成完整视频提示词。
 func (r *dramaRun) submitSegmentPrompt(job *model.DramaJob, reading *dramaSkillReading) (*model.Task, bool, error) {
 	segment, err := r.s.repo.DramaSegment(r.project.ID, job.ShotID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -2494,6 +2492,7 @@ func (r *dramaRun) submitCastImage(job *model.DramaJob) (*model.Task, bool, erro
 		}
 		return nil, false, err
 	}
+	job.PayloadJSON = encodeDramaRevision(cast.Revision)
 	// 槽位处于 running 可能是本工作的上一轮尝试，只有已就绪、已失败（终态）或锁定时才不再需要。
 	if cast.Locked || cast.ImageStatus == model.DramaMediaReady || cast.ImageStatus == model.DramaMediaFailed {
 		return nil, true, nil

@@ -736,10 +736,13 @@ func (r *Repository) DramaVideoWaitStates(projectID string, episodeIDs []string)
 		Where("project_id = ? AND id IN ?", projectID, episodeIDs).Find(&episodes).Error; err != nil {
 		return nil, err
 	}
-	if len(episodes) != len(episodeIDs) {
-		return nil, gorm.ErrRecordNotFound
+	// 读队列后可能已有集被删除，只为仍存在的集计算依赖。缺失目标由派发时按作业取消。
+	if len(episodes) == 0 {
+		return states, nil
 	}
+	episodeIDs = make([]string, len(episodes))
 	for index := range episodes {
+		episodeIDs[index] = episodes[index].ID
 		states[episodes[index].ID] = &DramaVideoWaitState{Episode: &episodes[index]}
 	}
 	var segments []model.DramaSegment

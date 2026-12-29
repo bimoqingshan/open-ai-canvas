@@ -78,3 +78,22 @@ func TestDramaQueueWaitReadsStayBatched(t *testing.T) {
 		t.Errorf("queue should batch video requirements without loading full scripts")
 	}
 }
+
+func TestDramaObsoleteQueueItemDoesNotBlockOtherEpisodes(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	summary := createBatchStoryboard(t, svc, "镜号,时长,动作\n01,4,打开房门", DramaMediaManual)
+	project := summary.Project
+	runDramaTicks(t, svc, project.ID, 3)
+	obsolete := model.DramaJob{ID: newID(), ProjectID: project.ID, EpisodeID: newID(), ShotID: newID(), Kind: model.DramaJobSegmentVideo, Status: model.DramaJobQueued, PayloadJSON: encodeDramaRevision(1), Priority: dramaPriorityBible}
+	if err := fake.db.Create(&obsolete).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GenerateDramaSegments(project.UserID, project.ID, summary.Episodes[0].ID, GenerateDramaSegmentsRequest{Segments: []int{0}, OnlySelected: true}); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, svc, project.ID, 4)
+	job, err := svc.repo.DramaJob(project.ID, obsolete.ID)
+	if err != nil || job.Status != model.DramaJobCanceled || fake.byKind["video"] != 1 {
+		t.Fatalf("orphan queue blocked active episode: %+v, %v, %v", job, err, fake.byKind)
+	}
+}

@@ -602,6 +602,9 @@ var errDramaVideoWaiting = errors.New("正在等待本段视频的生成条件")
 
 func (r *dramaRun) submitSegmentVideo(job *model.DramaJob) (*model.Task, bool, error) {
 	segment, err := r.s.repo.DramaSegment(r.project.ID, job.ShotID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -623,6 +626,9 @@ func (r *dramaRun) submitSegmentVideo(job *model.DramaJob) (*model.Task, bool, e
 		return nil, true, nil
 	}
 	episode, err := r.s.repo.DramaEpisode(r.project.ID, segment.EpisodeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}

@@ -203,7 +203,7 @@ func (r *dramaRun) queuedVideoWaits(queued []model.DramaJob, snapshot *dramaDisp
 	waits := map[string]string{}
 	byEpisode := map[string]map[string]model.DramaJob{}
 	for _, job := range queued {
-		if job.Kind == model.DramaJobSegmentVideo && (job.RunWhilePaused || job.PayloadJSON != "") {
+		if job.Kind == model.DramaJobSegmentVideo {
 			if byEpisode[job.EpisodeID] == nil {
 				byEpisode[job.EpisodeID] = map[string]model.DramaJob{}
 			}
@@ -232,8 +232,8 @@ func (r *dramaRun) queuedVideoWaits(queued []model.DramaJob, snapshot *dramaDisp
 	if snapshot != nil {
 		states[snapshot.state.Episode.ID] = snapshot.state
 	}
-	for episodeID, selected := range byEpisode {
-		state := states[episodeID]
+	for episodeID, state := range states {
+		selected := byEpisode[episodeID]
 		extractPending := r.episodeCastExtractPending(episodeID)
 		for index, segment := range state.Segments {
 			if job, ok := selected[segment.ID]; ok {
