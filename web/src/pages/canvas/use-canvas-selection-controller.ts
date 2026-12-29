@@ -176,6 +176,8 @@ export function useCanvasSelectionController({
             onCanvasSelectionStart();
             if (event.button !== 0) return;
             if ("isPrimary" in event && !event.isPrimary) return;
+            // 视口阻止了按下时的默认聚焦。点回空白处后，Tab 等快捷键应交还画布。
+            event.currentTarget.closest<HTMLElement>("main#canvas-main")?.focus({ preventScroll: true });
             const world = screenToCanvas(event.clientX, event.clientY);
             const strategy = resolveCanvasSelectionStrategy(event);
             const initialSelection = new Set(selectedNodeIdsRef.current);

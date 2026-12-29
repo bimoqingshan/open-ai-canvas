@@ -235,16 +235,23 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
             </div>
         );
     }
-    const host = document.createElement("div");
+    const host = document.createElement("main");
+    host.id = "canvas-main";
+    host.tabIndex = -1;
     document.body.append(host);
     const root = createRoot(host);
     try {
         await act(() => root.render(<Harness />));
         const viewport = host.querySelector<HTMLElement>("[data-canvas-viewport]")!;
+        const tool = document.createElement("button");
+        host.append(tool);
+        tool.focus();
+        expect(document.activeElement).toBe(tool);
         const pointer = (type: string, x: number, y: number) => new dom.PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: y }) as unknown as PointerEvent;
         act(() => {
             viewport.dispatchEvent(pointer("pointerdown", 418, 30));
         });
+        expect(document.activeElement === host).toBe(true);
         act(() => {
             window.dispatchEvent(pointer("pointermove", 421, 90));
             flushFrames();
