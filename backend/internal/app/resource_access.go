@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -349,6 +350,15 @@ func (s *Service) prepareResourceDeliveryContext(ctx context.Context, userID str
 	}
 	targetMeta := resource
 	switch access.ActualVariant {
+	case assets.VariantPlayback:
+		// 副本可能在签发访问地址后被移除，先确认实际文件再匹配缓存标签。
+		delivery.Stream, err = s.openResourcePlaybackRange(resource)
+		if errors.Is(err, ErrPlaybackNotReady) || errors.Is(err, os.ErrNotExist) {
+			access.ActualVariant = assets.VariantOriginal
+			access.FallbackReason = "playback_not_ready"
+		} else if err != nil {
+			return nil, err
+		}
 	case assets.VariantThumbnail:
 		thumbnail := *resource
 		thumbnail.ObjectKey = assets.ThumbnailObjectKey(resource.ObjectKey)
@@ -359,35 +369,26 @@ func (s *Service) prepareResourceDeliveryContext(ctx context.Context, userID str
 	etag := resourceDeliveryETag(targetMeta, access.ActualVariant)
 	delivery.ETag = etag
 	if rangeHeader == "" && options.IfNoneMatch != "" && etag != "" && matchIfNoneMatch(options.IfNoneMatch, etag) {
+		if delivery.Stream != nil {
+			delivery.Stream.Body.Close()
+			delivery.Stream = nil
+		}
 		delivery.Resource = targetMeta
 		delivery.NotModified = true
 		return delivery, nil
 	}
-	switch access.ActualVariant {
-	case assets.VariantPlayback:
-		delivery.Stream, err = s.openResourcePlaybackRange(resource)
-	case assets.VariantThumbnail:
-		thumbnail := *targetMeta
-		if options.HeadOnly && normalizedResourceProvider(thumbnail.Provider) != "local" {
-			if thumbnail.Status != model.ResourceStatusReady {
+	if delivery.Stream == nil {
+		if options.HeadOnly && normalizedResourceProvider(targetMeta.Provider) != "local" {
+			if targetMeta.Status != model.ResourceStatusReady {
 				return nil, BadAuthRequest("资源尚未上传完成")
 			}
-			delivery.Stream = &ResourceStream{Resource: &thumbnail, Body: io.NopCloser(http.NoBody), ETag: thumbnail.ETag, StatusCode: http.StatusOK, ContentLength: thumbnail.Size, AcceptRanges: "bytes"}
+			delivery.Stream = &ResourceStream{Resource: targetMeta, Body: io.NopCloser(http.NoBody), ETag: targetMeta.ETag, StatusCode: http.StatusOK, ContentLength: targetMeta.Size, AcceptRanges: "bytes"}
 		} else {
-			delivery.Stream, err = s.openResourceRangeContext(ctx, resource.UserID, &thumbnail, rangeHeader)
-		}
-	default:
-		if options.HeadOnly && normalizedResourceProvider(resource.Provider) != "local" {
-			if resource.Status != model.ResourceStatusReady {
-				return nil, BadAuthRequest("资源尚未上传完成")
+			delivery.Stream, err = s.openResourceRangeContext(ctx, resource.UserID, targetMeta, rangeHeader)
+			if err != nil {
+				return nil, err
 			}
-			delivery.Stream = &ResourceStream{Resource: resource, Body: io.NopCloser(http.NoBody), ETag: resource.ETag, StatusCode: http.StatusOK, ContentLength: resource.Size, AcceptRanges: "bytes"}
-		} else {
-			delivery.Stream, err = s.openResourceRangeContext(ctx, resource.UserID, resource, rangeHeader)
 		}
-	}
-	if err != nil {
-		return nil, err
 	}
 	delivery.Resource = delivery.Stream.Resource
 	return delivery, nil

@@ -1227,3 +1227,58 @@ func TestAdminUpdateOSSSettingUsesPlatformScope(t *testing.T) {
 		t.Fatalf("expected AllowPrivateProxy=true for platform admin OSS setting, got false")
 	}
 }
+
+func TestPlaybackDeliveryFallsBackToOriginalWhenCopyMissing(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	content := "original video"
+	res := model.Resource{
+		ID: "missing-copy", UserID: "owner", Kind: "video", MimeType: "video/mp4",
+		Provider: "local", ObjectKey: "videos/original.mp4", Size: int64(len(content)), ETag: "original",
+		Status: model.ResourceStatusReady, PlaybackStatus: model.PlaybackStatusReady, PlaybackObjectKey: "copy.mp4",
+	}
+	if err := db.Create(&res).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := svc.resourceObjectPath(res.ObjectKey)
+	if err := os.MkdirAll(filepath.Dir(original), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(original, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := ResourceAccessOptions{Variant: assets.VariantPlayback, IfNoneMatch: resourceDeliveryETag(&res, assets.VariantPlayback)}
+	delivery, err := svc.PrepareResourceDelivery(res.UserID, res.ID, options, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivery.NotModified || delivery.Stream == nil {
+		t.Fatal("missing playback copy should return the original, not a cached playback response")
+	}
+	defer delivery.Stream.Body.Close()
+	if delivery.Access.RequestedVariant != assets.VariantPlayback || delivery.Access.ActualVariant != assets.VariantOriginal || delivery.Access.FallbackReason != "playback_not_ready" || delivery.ETag != resourceDeliveryETag(&res, assets.VariantOriginal) {
+		t.Fatalf("unexpected fallback access=%+v etag=%q", delivery.Access, delivery.ETag)
+	}
+	if body, err := io.ReadAll(delivery.Stream.Body); err != nil || string(body) != content {
+		t.Fatalf("original body=%q err=%v", body, err)
+	}
+	options.IfNoneMatch = delivery.ETag
+	cached, err := svc.PrepareResourceDelivery(res.UserID, res.ID, options, "")
+	if err != nil || !cached.NotModified || cached.Stream != nil {
+		t.Fatalf("original cache hit=%+v err=%v", cached, err)
+	}
+	ranged, err := svc.PrepareResourceDelivery(res.UserID, res.ID, options, "bytes=4-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ranged.Stream.Body.Close()
+	if _, ok := ranged.Stream.Body.(io.ReadSeeker); !ok {
+		t.Fatal("local file delivery must support byte ranges")
+	}
+	if err := os.Remove(original); err != nil {
+		t.Fatal(err)
+	}
+	options.IfNoneMatch = ""
+	if _, err := svc.PrepareResourceDelivery(res.UserID, res.ID, options, ""); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("both files missing, got %v", err)
+	}
+}
