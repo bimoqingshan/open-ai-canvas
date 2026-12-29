@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { canvasWheelBelongsToViewport, canvasWheelIntentTarget, createCanvasWheelIntent, observeCanvasEditorWheelZoom } from "@/lib/canvas/canvas-wheel-intent";
+import { canvasWheelBelongsToViewport, canvasWheelIntentTarget, createCanvasWheelIntent, isCanvasPopupTarget, observeCanvasEditorWheelZoom } from "@/lib/canvas/canvas-wheel-intent";
 
 const point = { clientX: 20, clientY: 30 };
 const wheel = (dom: Window, modifiers: { ctrlKey?: boolean; metaKey?: boolean } = {}) => {
@@ -48,6 +48,16 @@ describe("canvas wheel ownership", () => {
 });
 
 describe("canvas wheel DOM boundaries", () => {
+    test("模板预览所在弹窗允许画布手势，画布内部的浮层仍然隔离", () => {
+        const dom = new Window();
+        dom.document.body.innerHTML = '<section class="ant-modal"><div data-canvas-viewport><video></video><div class="ant-popover"><button></button></div></div><aside></aside></section>';
+        const isPopup = (selector: string) => isCanvasPopupTarget(dom.document.querySelector(selector) as unknown as Element);
+        expect(isPopup("video")).toBe(false);
+        expect(isPopup("button")).toBe(true);
+        expect(isPopup("aside")).toBe(true);
+        dom.happyDOM.abort();
+    });
+
     test("storyboard text inherits intent while menus and numeric inputs do not", () => {
         const dom = new Window();
         dom.document.body.innerHTML = '<div data-canvas-wheel-intent><textarea></textarea><input/><select></select><div class="ant-popover"><textarea></textarea></div></div>';
