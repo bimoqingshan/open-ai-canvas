@@ -148,6 +148,15 @@ export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remo
             }
             node = { ...node, title: text(old?.title, incoming.title, edited.title) as string, metadata: node.metadata || Object.keys(metadata).length ? metadata : undefined };
         }
+        // 同步修复会单独改写素材绑定。媒体未变时沿用服务端的修复，避免下一次保存又写回旧 ID。
+        const assetId = incoming.metadata?.assetId;
+        if (assetId && assetId !== node.metadata?.assetId && incoming.type === node.type && ["image", "video", "audio"].includes(node.type)) {
+            const current = node.metadata;
+            const sameMedia = current?.storageKey || incoming.metadata?.storageKey
+                ? current?.storageKey === incoming.metadata?.storageKey
+                : Boolean(current?.content) && current?.content === incoming.metadata?.content;
+            if (sameMedia) node = { ...node, metadata: { ...current, assetId } };
+        }
         const oldTask = old?.metadata?.taskId;
         const remoteTask = incoming.metadata?.taskId;
         const remoteTime = Date.parse(incoming.metadata?.taskUpdatedAt || "");

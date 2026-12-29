@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CanvasNodeType } from "../src/types/canvas";
 import { rebaseCanvasLocalEdits } from "../src/lib/canvas/canvas-sync-rebase";
 import type { CanvasProject } from "../src/stores/canvas/use-canvas-store";
 
@@ -6,6 +7,20 @@ const project = (): CanvasProject => ({
     id: "canvas", title: "Canvas", revision: 1, createdAt: "2026-01-01", updatedAt: "2026-01-01",
     nodes: [{ id: "node", type: "text", title: "Text", position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { content: "Original", prompt: "Original prompt" } }] as CanvasProject["nodes"],
     connections: [], viewport: { x: 0, y: 0, k: 1 },
+});
+
+test("编辑器只在资源或外链仍相同时采纳服务端修复的素材绑定", () => {
+    for (const media of [{ storageKey: "resource:id", content: "/api/resources/id/file" }, { content: "https://cdn.example.com/img.png" }]) {
+        const remote = project();
+        remote.nodes[0]!.type = CanvasNodeType.Image;
+        remote.nodes[0]!.metadata = { ...media, assetId: "repaired" };
+        const local = structuredClone(remote);
+        local.nodes[0]!.metadata!.assetId = "previous";
+        expect(rebaseCanvasLocalEdits(remote, remote, local).nodes[0]!.metadata?.assetId).toBe("repaired");
+        expect(local.nodes[0]!.metadata!.assetId).toBe("previous");
+        local.nodes[0]!.metadata = { content: "https://cdn.example.com/other.png", assetId: "replacement" };
+        expect(rebaseCanvasLocalEdits(remote, remote, local).nodes[0]!.metadata?.assetId).toBe("replacement");
+    }
 });
 
 test("concurrent authored text retains both inputs while unrelated cloud fields merge", () => {

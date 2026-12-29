@@ -93,6 +93,17 @@ describe("repairMissingCanvasAssets 增量会话", () => {
 });
 
 describe("rebindInconsistentCanvasAssets 强制对齐", () => {
+    test("再次修复同一资源时复用上次创建的素材", () => {
+        const original = project("canvas-1", [videoNode("node-1", "asset-a", "resource:R2")]);
+        const declared = [videoAsset("asset-a", "resource:R1")];
+        useCanvasStore.setState({ projects: [original] });
+        expect(rebindInconsistentCanvasAssets(declared).createdAssets).toBe(1);
+        const repairedId = useCanvasStore.getState().projects[0].nodes[0].metadata?.assetId;
+        useCanvasStore.setState({ projects: [original] });
+        expect(rebindInconsistentCanvasAssets(declared)).toMatchObject({ reboundNodes: 1, createdAssets: 0 });
+        expect(useCanvasStore.getState().projects[0].nodes[0].metadata?.assetId).toBe(repairedId);
+    });
+
     test("声明的素材引用了其他资源时重绑到引用同一资源的素材", () => {
         useCanvasStore.setState({ projects: [project("canvas-1", [videoNode("node-1", "asset-a", "resource:R2")])] });
 

@@ -143,6 +143,12 @@ function officialCharacterToInsertPayload(asset: OfficialAsset, reference: Offic
     };
 }
 
+// 导入素材可能只持有外链。再次上传会让节点资源和原 assetId 引用的资源不一致。
+export function imageAssetInsertSource(data: { storageKey?: string; dataUrl: string }) {
+    if (!data.storageKey && /^https?:\/\//i.test(data.dataUrl)) return { dataUrl: "", url: data.dataUrl };
+    return { dataUrl: data.dataUrl, storageKey: data.storageKey };
+}
+
 function localAssetToInsertPayload(asset: InsertableAsset): InsertAssetPayload {
     if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title, assetId: asset.id };
     if (asset.kind === "audio") return { kind: "audio", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, durationMs: asset.data.durationMs, bytes: asset.data.bytes, mimeType: asset.data.mimeType, assetId: asset.id };
@@ -160,7 +166,7 @@ function localAssetToInsertPayload(asset: InsertableAsset): InsertAssetPayload {
             mimeType: asset.data.mimeType,
             assetId: asset.id,
         };
-    return { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, assetId: asset.id };
+    return { kind: "image", ...imageAssetInsertSource(asset.data), title: asset.title, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, assetId: asset.id };
 }
 
 export function externalAssetToInsertPayload(reference: ExternalAssetPickerReference): InsertAssetPayload {
