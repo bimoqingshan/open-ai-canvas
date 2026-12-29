@@ -689,3 +689,51 @@ func TestCloudAgentCompactionIncludesDurableCanvasUpdateFacts(t *testing.T) {
 		t.Fatalf("画布全量补丁被拷进检查点: %+v", facts)
 	}
 }
+
+func TestCloudAgentFallbackCheckpointRefreshesStateOnRepeatedCompaction(t *testing.T) {
+	previous := agentcontext.Checkpoint{
+		Version: agentcontext.Version, CompactedTurnCount: 7, HistorySummary: "保留已确认的剧本", ScriptDesign: "山水题材",
+		Decisions: []string{"角色不变", "色调: 青绿"}, UserPreferences: []string{"旧偏好"}, Constraints: []string{"旧预算"},
+		OperationHistory: []string{"旧操作"}, PendingTasks: []string{"旧待办"},
+	}
+	state := cloudAgentRuntime{
+		ContextCompaction: &cloudAgentContextCompaction{TurnCount: 10},
+		Decisions:         map[string]string{"色调": "青绿", "场景": strings.Repeat("江南", 100)},
+		Profile:           cloudAgentProfileSnapshot{Layers: []AgentProfileLayer{{Scope: "user", Content: "简洁"}}},
+		Events:            []CloudAgentEvent{{Type: "generation_task_created", Seq: 1, Payload: map[string]any{"taskId": "current"}}},
+	}
+	for i := 0; i < 2; i++ {
+		framed, err := agentcontext.Frame(previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Canonical.Messages = []map[string]any{{"role": "user", "content": framed, cloudAgentContextSourceKey: "checkpoint"}}
+		got := cloudAgentBoundCheckpoint(cloudAgentFallbackCheckpoint(&state))
+		if got.CompactedTurnCount != 10 || got.HistorySummary != previous.HistorySummary || got.ScriptDesign != previous.ScriptDesign {
+			t.Errorf("摘要正文或进度丢失: %+v", got)
+		}
+		if len(got.Decisions) != 3 || !strings.HasPrefix(strings.Join(got.Decisions, "|"), "角色不变|色调: 青绿|场景: 江南") || strings.Join(got.UserPreferences, "|") != "user: 简洁" || len(got.Constraints) != 1 || !strings.Contains(got.Constraints[0], "本轮预算") {
+			t.Errorf("历史决策或当前偏好与约束不正确: %+v", got)
+		}
+		if len(got.OperationHistory) != 1 || len(got.PendingTasks) != 1 || !strings.Contains(got.PendingTasks[0], "current") || got.OperationHistory[0] != got.PendingTasks[0] {
+			t.Errorf("待办和操作应只来自当前事件: %+v", got)
+		}
+		previous = got
+	}
+}
+
+func TestCloudAgentFallbackCheckpointUsesLastTaskStatus(t *testing.T) {
+	state := cloudAgentRuntime{Events: []CloudAgentEvent{
+		{Type: "generation_task_created", Seq: 1, Payload: map[string]any{"taskId": "finished"}},
+		{Type: "generation_task_created", Seq: 2, Payload: map[string]any{"taskId": "active"}},
+		{Type: "tool_completed", Seq: 3, Payload: map[string]any{"result": map[string]any{"taskId": "finished", "phase": "completion", "status": model.TaskStatusSucceeded}}},
+		{Type: "tool_completed", Seq: 4, Payload: map[string]any{"result": map[string]any{"taskId": "active", "status": "running"}}},
+		{Type: "generation_task_created", Seq: 5, Payload: map[string]any{"taskId": "second"}},
+		{Type: "generation_task_created", Seq: 6, Payload: map[string]any{"taskId": "failed"}},
+		{Type: "tool_failed", Seq: 7, Payload: map[string]any{"result": map[string]any{"taskId": "failed", "phase": "completion", "status": "failed"}}},
+	}}
+	got := cloudAgentFallbackCheckpoint(&state)
+	if len(got.OperationHistory) != len(state.Events) || len(got.PendingTasks) != 2 || !strings.Contains(got.PendingTasks[0], "running") || !strings.Contains(got.PendingTasks[1], "second") {
+		t.Fatalf("完成事件应保留在操作历史，待办只保留各任务的最新未完成状态: %+v", got)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +21,8 @@ const cloudAgentContextCompactionOperation = "cloud_agent_context_compaction"
 const (
 	// 压缩次数是异常循环护栏，不应成为正常长会话的闸门。
 	cloudAgentMaxCompactionsPerRun = 64
+	// 去重前将当前决策截到与历史检查点相同的长度。
+	cloudAgentCheckpointDecisionRunes = 150
 	// cloudAgentContextKeepPairs 是压缩后原样保留的最近对话对数：检查点负责事实，最近两对
 	// 负责"用户最后说了什么、模型最后答了什么"的语感与指代。
 	cloudAgentContextKeepPairs = 2
@@ -253,7 +256,11 @@ func cloudAgentFallbackCheckpoint(state *cloudAgentRuntime) agentcontext.Checkpo
 		content := strings.TrimSpace(stringField(message, "content"))
 		if stringField(message, cloudAgentContextSourceKey) == "checkpoint" {
 			if previous, err := agentcontext.ParseFrame(content); err == nil {
-				checkpoint = previous
+				// 仅继承历史摘要和决策。偏好、预算、操作和待办都要按当前服务端状态重建。
+				checkpoint.HistorySummary = previous.HistorySummary
+				checkpoint.ScriptDesign = previous.ScriptDesign
+				checkpoint.Decisions = previous.Decisions
+				checkpoint.CompactedTurnCount = max(checkpoint.CompactedTurnCount, previous.CompactedTurnCount)
 				continue
 			}
 		}
@@ -289,22 +296,39 @@ func cloudAgentFallbackCheckpoint(state *cloudAgentRuntime) agentcontext.Checkpo
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		checkpoint.Decisions = append(checkpoint.Decisions, key+": "+truncateRunes(state.Decisions[key], 1200))
+		checkpoint.Decisions = append(checkpoint.Decisions, truncateRunes(key+": "+state.Decisions[key], cloudAgentCheckpointDecisionRunes))
 	}
-	for _, fact := range cloudAgentContextFacts(state.Events) {
+	checkpoint.Decisions = uniqueNonEmpty(checkpoint.Decisions)
+	checkpoint.OperationHistory, checkpoint.PendingTasks = cloudAgentCheckpointOperations(state.Events)
+	return checkpoint
+}
+
+func cloudAgentCheckpointOperations(events []CloudAgentEvent) (history, pending []string) {
+	// 创建和完成会分别记入事件流。按任务倒序取最近一次状态，避免把已完成的任务再次列为待办。
+	seen := make(map[string]bool)
+	for _, fact := range slices.Backward(cloudAgentContextFacts(events)) {
 		encoded := truncateRunes(cloudAgentJSON(fact), 1200)
-		checkpoint.OperationHistory = append(checkpoint.OperationHistory, encoded)
-		if fact["event"] == "generation_task_created" || stringValue(fact["status"]) == "running" {
-			checkpoint.PendingTasks = append(checkpoint.PendingTasks, encoded)
+		if len(history) < 24 {
+			history = append(history, encoded)
+		}
+		status := model.TaskStatus(stringValue(fact["status"]))
+		active := fact["event"] == "generation_task_created" || status == model.TaskStatusRunning || status == model.TaskStatusQueued
+		if !active && !cloudAgentTaskTerminal(status) {
+			continue
+		}
+		if id := stringValue(fact["taskId"]); id != "" {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+		}
+		if active && len(pending) < 12 {
+			pending = append(pending, encoded)
 		}
 	}
-	if len(checkpoint.OperationHistory) > 24 {
-		checkpoint.OperationHistory = checkpoint.OperationHistory[len(checkpoint.OperationHistory)-24:]
-	}
-	if len(checkpoint.PendingTasks) > 12 {
-		checkpoint.PendingTasks = checkpoint.PendingTasks[len(checkpoint.PendingTasks)-12:]
-	}
-	return checkpoint
+	slices.Reverse(history)
+	slices.Reverse(pending)
+	return history, pending
 }
 
 // cloudAgentBoundCheckpoint 把检查点压进固定预算：它是"省上下文"的手段，自己不能变成
@@ -326,7 +350,7 @@ func cloudAgentBoundCheckpoint(checkpoint agentcontext.Checkpoint) agentcontext.
 	}
 	checkpoint.OperationHistory = bound(checkpoint.OperationHistory, 10, 150)
 	checkpoint.PendingTasks = bound(checkpoint.PendingTasks, 6, 150)
-	checkpoint.Decisions = bound(checkpoint.Decisions, 8, 150)
+	checkpoint.Decisions = bound(checkpoint.Decisions, 8, cloudAgentCheckpointDecisionRunes)
 	checkpoint.Constraints = bound(checkpoint.Constraints, 8, 150)
 	checkpoint.UserPreferences = bound(checkpoint.UserPreferences, 6, 300)
 	return checkpoint
