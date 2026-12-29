@@ -719,7 +719,7 @@ test("仅可编辑且被单独选中的连线显示随线剪刀，单击先选�
         await act(() => root.render(<Harness />));
         const path = host.querySelector<SVGPathElement>("[data-connection-id]")!;
         const scissors = () => host.querySelector<SVGGElement>("[data-connection-scissors]");
-        const matrix = () => ({ inverse: () => ({ transformPoint: ({ x, y }: { x: number; y: number }) => ({ x: (x - 40) / 2, y: y / 2 }) }) });
+        const matrix = () => ({ inverse: () => ({ a: 0.5, b: 0, c: 0, d: 0.5, e: -20, f: 0 }) });
         Object.defineProperty(path, "getScreenCTM", { value: matrix });
         Object.defineProperty(path.parentNode, "getScreenCTM", { value: matrix });
         const move = (clientX: number) =>

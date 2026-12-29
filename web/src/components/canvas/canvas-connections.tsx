@@ -63,7 +63,9 @@ export const ConnectionPath = React.memo(
         const trackPointer = (event: ReactMouseEvent<SVGGraphicsElement>) => {
             const matrix = event.currentTarget.getScreenCTM();
             if (!matrix) return;
-            const pointer = matrix.inverse().transformPoint({ x: event.clientX, y: event.clientY });
+            // 部分浏览器的 getScreenCTM 返回 SVGMatrix，仅支持二维矩阵分量。
+            const { a, b, c, d, e, f } = matrix.inverse();
+            const pointer = { x: a * event.clientX + c * event.clientY + e, y: b * event.clientX + d * event.clientY + f };
             setCutParameter(nearestCanvasCurveParameter(curve, pointer));
         };
         const scissors = selected && onCut && !hideVisual && cutParameter !== null ? canvasCurvePoint(curve, cutParameter) : null;
