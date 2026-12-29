@@ -541,7 +541,14 @@ func (s *Service) DeleteProjectUnit(userID string, projectID string, unitID stri
 	if _, err := s.repo.ProjectUnit(projectID, unitID); err != nil {
 		return err
 	}
-	return s.repo.DeleteProjectUnit(projectID, unitID)
+	err := s.repo.DeleteProjectUnit(projectID, unitID)
+	switch {
+	case errors.Is(err, repository.ErrCanvasAgentBusy):
+		return &AppError{Status: 409, Code: 409, Reason: "canvas_agent_busy", Message: "章节关联画布的 Agent 仍在执行或收尾，请等待结束后再删除"}
+	case errors.Is(err, repository.ErrProjectHasActiveTasks):
+		return &AppError{Status: 409, Code: 409, Reason: "project_unit_active_tasks", Message: "章节仍有排队或执行中的生成任务，请等待任务完成或取消后再删除"}
+	}
+	return err
 }
 
 func newProjectUnit(projectID string, req CreateProjectUnitRequest, position int) (model.ProjectUnit, error) {
@@ -664,7 +671,11 @@ func (s *Service) UnlinkCanvasProject(userID string, projectID string, canvasID 
 		return err
 	}
 	// 关系列、同步快照和更新时间必须原子更新，否则浏览器会用旧 projectId 把关系重新写回。
-	return s.repo.UnassignCanvasFromProject(userID, projectID, canvas.ID, payloadJSON, now, canvas.Revision)
+	err = s.repo.UnassignCanvasFromProject(userID, projectID, canvas.ID, payloadJSON, now, canvas.Revision)
+	if errors.Is(err, repository.ErrCanvasAgentBusy) {
+		return &AppError{Status: 409, Code: 409, Reason: "canvas_agent_busy", Message: "画布的 Agent 仍在执行或收尾，请等待结束后再移出项目"}
+	}
+	return err
 }
 
 func canvasPayloadWithoutProject(payloadJSON string, updatedAt time.Time) (string, error) {

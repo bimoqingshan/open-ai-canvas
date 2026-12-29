@@ -67,7 +67,7 @@ func TestCanvasRevision(t *testing.T) {
 
 func testCanvasRevision(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	if err := db.AutoMigrate(&model.CanvasEditLease{}, &model.CanvasProject{}, &model.CanvasUnitLink{}, &model.Project{}); err != nil {
+	if err := db.AutoMigrate(&model.CanvasEditLease{}, &model.CanvasProject{}, &model.CanvasUnitLink{}, &model.Project{}, &model.Task{}, &model.CloudAgentExecution{}); err != nil {
 		t.Fatal(err)
 	}
 	repo := New(db)
@@ -142,8 +142,8 @@ func testCanvasRevision(t *testing.T, db *gorm.DB) {
 	if err := repo.UpsertCanvasProject(winner); !errors.Is(err, ErrCanvasRevisionConflict) {
 		t.Fatalf("association did not invalidate old content: %v", err)
 	}
-	if err := repo.UnassignCanvasFromProject("owner", "project", initial.ID, `{"nodes":[]}`, time.Now(), 2); err == nil {
-		t.Fatal("stale unassignment replaced canvas content")
+	if err := repo.UnassignCanvasFromProject("owner", "project", initial.ID, `{"nodes":[]}`, time.Now(), 2); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("stale unassignment error = %v, want revision mismatch", err)
 	}
 	stored, _ = repo.CanvasProjectForUser("owner", initial.ID)
 	if stored.PayloadJSON != winner.PayloadJSON || stored.Revision != 3 {

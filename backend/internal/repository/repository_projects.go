@@ -88,6 +88,24 @@ func (r *Repository) UpdateProject(project *model.Project) error {
 	}).Error
 }
 
+// 与 Agent 入队共用画布行锁。Agent 收尾时任务可能已结束，需按执行状态判断。
+// 涉及多张画布时，调用方按画布 ID 排序，保持加锁顺序一致。
+func (r *Repository) lockIdleProjectCanvases(userID string, canvasIDs ...string) error {
+	for _, canvasID := range canvasIDs {
+		if err := r.LockCanvasMutation(userID, canvasID); err != nil {
+			return err
+		}
+		activity, err := r.CanvasAgentActivity(userID, canvasID)
+		if err != nil {
+			return err
+		}
+		if activity != nil {
+			return &CanvasAgentBusyError{Activity: *activity}
+		}
+	}
+	return nil
+}
+
 func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []model.CanvasProject) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var canvasIDs []string
@@ -97,19 +115,8 @@ func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []mod
 			Pluck("id", &canvasIDs).Error; err != nil {
 			return err
 		}
-		// Serialize unlinking with Agent admission before checking activity.
-		// Pi carriers are text_replay tasks, so the task-status count is insufficient.
-		for _, canvasID := range canvasIDs {
-			if err := New(tx).LockCanvasMutation(userID, canvasID); err != nil {
-				return err
-			}
-			activity, err := New(tx).CanvasAgentActivity(userID, canvasID)
-			if err != nil {
-				return err
-			}
-			if activity != nil {
-				return &CanvasAgentBusyError{Activity: *activity}
-			}
+		if err := New(tx).lockIdleProjectCanvases(userID, canvasIDs...); err != nil {
+			return err
 		}
 		projectScopeIDs := append([]string{id}, canvasIDs...)
 		var activeTaskCount int64
@@ -434,6 +441,29 @@ func (r *Repository) UpdateProjectUnit(unit *model.ProjectUnit, invalidateWorkfl
 
 func (r *Repository) DeleteProjectUnit(projectID string, id string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		var project model.Project
+		if err := tx.Select("user_id").First(&project, "id = ?", projectID).Error; err != nil {
+			return err
+		}
+		var canvasIDs []string
+		if err := tx.Model(&model.CanvasUnitLink{}).
+			Where("project_id = ? AND unit_id = ?", projectID, id).
+			Order("canvas_id").Pluck("canvas_id", &canvasIDs).Error; err != nil {
+			return err
+		}
+		if err := New(tx).lockIdleProjectCanvases(project.UserID, canvasIDs...); err != nil {
+			return err
+		}
+		taskIDs := tx.Model(&model.ProductionTaskLink{}).Select("task_id").Where("project_id = ? AND unit_id = ?", projectID, id)
+		var activeTaskCount int64
+		if err := tx.Model(&model.Task{}).
+			Where("user_id = ? AND status IN ? AND id IN (?)", project.UserID, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}, taskIDs).
+			Count(&activeTaskCount).Error; err != nil {
+			return err
+		}
+		if activeTaskCount > 0 {
+			return ErrProjectHasActiveTasks
+		}
 		if err := tx.Where("project_id = ? AND unit_id = ?", projectID, id).Delete(&model.CanvasUnitLink{}).Error; err != nil {
 			return err
 		}
@@ -531,6 +561,9 @@ func (r *Repository) AssignCanvasToProject(userID string, canvasID string, proje
 
 func (r *Repository) UnassignCanvasFromProject(userID string, projectID string, canvasID string, payloadJSON string, updatedAt time.Time, revision int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := New(tx).lockIdleProjectCanvases(userID, canvasID); err != nil {
+			return err
+		}
 		if err := tx.Where("project_id = ? AND canvas_id = ?", projectID, canvasID).Delete(&model.CanvasUnitLink{}).Error; err != nil {
 			return err
 		}

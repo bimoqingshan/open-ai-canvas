@@ -259,3 +259,86 @@ func TestDeleteProjectRejectsCanvasPayloadThatCannotBeUpdated(t *testing.T) {
 		t.Fatalf("project should remain after payload validation failure: %v", err)
 	}
 }
+
+func TestDeleteProjectUnitProtectsLinkedGeneration(t *testing.T) {
+	service, db := newProjectDeleteTestService(t)
+	project := model.Project{ID: "project", UserID: "owner", Name: "短剧", Status: model.ProjectStatusActive}
+	unit := model.ProjectUnit{ID: "chapter", ProjectID: project.ID, Title: "第一集"}
+	task := model.Task{ID: "task", ProjectID: project.ID, UserID: project.UserID, Status: model.TaskStatusQueued}
+	link := model.ProductionTaskLink{ID: "link", TaskID: task.ID, ProjectID: project.ID, UnitID: unit.ID}
+	for _, row := range []any{&project, &unit, &task, &link} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, status := range []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning} {
+		if err := db.Model(&task).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		err := service.DeleteProjectUnit(project.UserID, project.ID, unit.ID)
+		var conflict *AppError
+		if !errors.As(err, &conflict) || conflict.Status != 409 || conflict.Reason != "project_unit_active_tasks" {
+			t.Fatalf("delete with %s task: %v", status, err)
+		}
+		if err := db.First(&model.ProductionTaskLink{}, "id = ?", link.ID).Error; err != nil {
+			t.Fatalf("lost production link: %v", err)
+		}
+	}
+	if err := db.Model(&task).Update("status", model.TaskStatusSucceeded).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteProjectUnit(project.UserID, project.ID, unit.ID); err != nil {
+		t.Fatalf("delete after generation completed: %v", err)
+	}
+	if err := db.First(&model.ProjectUnit{}, "id = ?", unit.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("deleted unit: %v", err)
+	}
+}
+
+func TestProjectUnitAndCanvasWaitForAgent(t *testing.T) {
+	service, db := newProjectDeleteTestService(t)
+	project := model.Project{ID: "project", UserID: "owner", Name: "短剧", Status: model.ProjectStatusActive}
+	unit := model.ProjectUnit{ID: "chapter", ProjectID: project.ID, Title: "第一集"}
+	canvas := model.CanvasProject{ID: "canvas", UserID: project.UserID, ProjectID: project.ID, Revision: 3, PayloadJSON: `{"projectId":"project","nodes":[]}`}
+	link := model.CanvasUnitLink{ID: "link", ProjectID: project.ID, UnitID: unit.ID, CanvasID: canvas.ID}
+	task := model.Task{ID: "agent", UserID: project.UserID, ProjectID: canvas.ID, Operation: "cloud_agent", Status: model.TaskStatusQueued}
+	for _, item := range []any{&project, &unit, &canvas, &link, &task} {
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertBusy := func() {
+		t.Helper()
+		for _, err := range []error{service.DeleteProjectUnit(project.UserID, project.ID, unit.ID), service.UnlinkCanvasProject(project.UserID, project.ID, canvas.ID)} {
+			var conflict *AppError
+			if !errors.As(err, &conflict) || conflict.Status != 409 || conflict.Reason != "canvas_agent_busy" {
+				t.Fatalf("expected Agent conflict, got %v", err)
+			}
+		}
+		stored, err := service.repo.CanvasProjectForUser(project.UserID, canvas.ID)
+		if err != nil || stored.ProjectID != project.ID || stored.PayloadJSON != canvas.PayloadJSON || stored.Revision != canvas.Revision {
+			t.Fatalf("canvas changed while Agent active: %+v, %v", stored, err)
+		}
+		if _, err := service.repo.CanvasUnitLink(project.ID, canvas.ID, unit.ID); err != nil {
+			t.Fatalf("lost canvas link: %v", err)
+		}
+	}
+	assertBusy()
+	if err := db.Model(&task).Update("status", model.TaskStatusTextReplay).Error; err != nil {
+		t.Fatal(err)
+	}
+	execution := model.CloudAgentExecution{ID: task.ID, UserID: project.UserID, Status: "completed", CleanupPending: true}
+	if err := db.Create(&execution).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertBusy()
+	if err := db.Model(&execution).Update("cleanup_pending", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteProjectUnit(project.UserID, project.ID, unit.ID); err != nil {
+		t.Fatalf("delete unit after cleanup: %v", err)
+	}
+	if err := service.UnlinkCanvasProject(project.UserID, project.ID, canvas.ID); err != nil {
+		t.Fatalf("unlink after cleanup: %v", err)
+	}
+}
