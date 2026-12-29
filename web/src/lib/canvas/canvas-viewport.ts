@@ -1,5 +1,8 @@
 import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
 
+export const CANVAS_MIN_SCALE = 0.05;
+export const CANVAS_MAX_SCALE = 2;
+
 export type CanvasBounds = {
     left: number;
     top: number;
@@ -21,8 +24,10 @@ export function unobscuredCanvasArea(size: CanvasViewportSize, overlay?: CanvasB
     const right = Math.min(size.width, overlay.right);
     const bottom = Math.min(size.height, overlay.bottom);
     const candidates = [
-        { ...full, right: left }, { ...full, left: right },
-        { ...full, bottom: top }, { ...full, top: bottom },
+        { ...full, right: left },
+        { ...full, left: right },
+        { ...full, bottom: top },
+        { ...full, top: bottom },
     ].filter((area) => area.right - area.left >= 160 && area.bottom - area.top >= 160);
     return candidates.sort((a, b) => (b.right - b.left) * (b.bottom - b.top) - (a.right - a.left) * (a.bottom - a.top))[0] ?? full;
 }
@@ -56,7 +61,7 @@ export function getCanvasNodesBounds(nodes: CanvasNodeData[]): CanvasBounds | nu
 
 export function viewportForBounds(bounds: CanvasBounds, viewportSize: CanvasViewportSize, options: { padding?: number; minScale?: number; maxScale?: number } = {}): ViewportTransform {
     const padding = options.padding ?? 96;
-    const minScale = options.minScale ?? 0.05;
+    const minScale = options.minScale ?? CANVAS_MIN_SCALE;
     const maxScale = options.maxScale ?? 1;
     const boundsWidth = Math.max(1, bounds.right - bounds.left);
     const boundsHeight = Math.max(1, bounds.bottom - bounds.top);
@@ -74,7 +79,7 @@ export function viewportForBounds(bounds: CanvasBounds, viewportSize: CanvasView
 }
 
 export function viewportAtScale(viewport: ViewportTransform, viewportSize: CanvasViewportSize, scale: number): ViewportTransform {
-    const k = Math.min(2, Math.max(0.05, scale));
+    const k = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, scale));
     const centerWorldX = (viewportSize.width / 2 - viewport.x) / viewport.k;
     const centerWorldY = (viewportSize.height / 2 - viewport.y) / viewport.k;
     return {

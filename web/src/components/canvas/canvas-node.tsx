@@ -863,8 +863,16 @@ function NodeExternalHeader({
                         onFocus={(event) => event.currentTarget.select()}
                         onBlur={onCommit}
                         onKeyDown={(event) => {
-                            if (event.key === "Enter") event.currentTarget.blur();
-                            if (event.key === "Escape") onCancel();
+                            event.stopPropagation();
+                            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                            if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.currentTarget.blur();
+                            }
+                            if (event.key === "Escape") {
+                                event.preventDefault();
+                                onCancel();
+                            }
                         }}
                         aria-label="节点名称"
                     />

@@ -6,6 +6,7 @@ import { aceternityMotion } from "@/lib/aceternity-motion";
 import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
+import { CANVAS_MIN_SCALE, CANVAS_MAX_SCALE } from "@/lib/canvas/canvas-viewport";
 import { canvasBottomRowLayout } from "@/lib/canvas/canvas-overlay-layout";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import "./canvas-bottom-toolbar.css";
@@ -62,7 +63,7 @@ export function CanvasZoomControls({
     const liveScaleRef = useRef(scale);
     const rangeRef = useRef<HTMLInputElement>(null);
     const dockLabelRef = useRef<HTMLSpanElement>(null);
-    const panelLabelRef = useRef<HTMLSpanElement>(null);
+    const zoomInputRef = useRef<HTMLInputElement>(null);
     const [precisionOpen, setPrecisionOpen] = useState(false);
     const [precisionPanelLeft, setPrecisionPanelLeft] = useState(0);
 
@@ -132,8 +133,8 @@ export function CanvasZoomControls({
         const percent = String(Math.round(nextScale * 100));
         if (rangeRef.current && rangeRef.current.value !== percent) rangeRef.current.value = percent;
         if (dockLabelRef.current && dockLabelRef.current.textContent !== percent) dockLabelRef.current.textContent = percent;
-        const label = `${percent}%`;
-        if (panelLabelRef.current && panelLabelRef.current.textContent !== label) panelLabelRef.current.textContent = label;
+        const input = zoomInputRef.current;
+        if (input && !input.dataset.edited) input.value = percent;
     }, []);
 
     useEffect(() => updateScaleDisplay(scale), [scale, updateScaleDisplay]);
@@ -150,7 +151,13 @@ export function CanvasZoomControls({
             if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setPrecisionOpen(false);
         };
         const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setPrecisionOpen(false);
+            if (event.key !== "Escape" || event.isComposing) return;
+            const input = zoomInputRef.current;
+            if (input) {
+                delete input.dataset.edited;
+                input.value = String(Math.round(liveScaleRef.current * 100));
+            }
+            setPrecisionOpen(false);
         };
         document.addEventListener("pointerdown", close, true);
         document.addEventListener("keydown", closeOnEscape, true);
@@ -164,6 +171,15 @@ export function CanvasZoomControls({
         const clampedScale = Math.min(2, Math.max(0.05, nextScale));
         updateScaleDisplay(clampedScale);
         onScaleChange(clampedScale);
+    }
+
+    function submitZoom(input: HTMLInputElement) {
+        const previous = Math.round(liveScaleRef.current * 100);
+        const percent = Number.parseInt(input.value, 10);
+        const changed = input.dataset.edited && Number.isFinite(percent);
+        delete input.dataset.edited;
+        input.value = String(previous);
+        if (changed && percent !== previous) commitScale(percent / 100);
     }
 
     const items: FloatingDockEntry[] = [
@@ -264,19 +280,36 @@ export function CanvasZoomControls({
                                     精确控制视野密度
                                 </span>
                             </span>
-                            <span
-                                ref={panelLabelRef}
-                                className="rounded-[var(--r-sm)] px-2 py-1 text-[var(--fs-caption)] font-medium tabular-nums"
-                                style={{ background: theme.spatial.surface, borderColor: theme.toolbar.border, color: theme.accent.primary }}
-                            >
-                                {Math.round(scale * 100)}%
-                            </span>
+                            <label className="inline-flex items-center rounded-[var(--r-sm)] px-2 py-1 text-[var(--fs-caption)] font-medium tabular-nums" style={{ background: theme.spatial.surface, color: theme.accent.primary }}>
+                                <input
+                                    ref={zoomInputRef}
+                                    aria-label="缩放百分比"
+                                    type="text"
+                                    inputMode="numeric"
+                                    className="w-[4ch] bg-transparent text-right"
+                                    defaultValue={Math.round(scale * 100)}
+                                    onFocus={(event) => event.currentTarget.select()}
+                                    onInput={(event) => {
+                                        event.currentTarget.value = event.currentTarget.value.replace(/\D/g, "");
+                                        event.currentTarget.dataset.edited = "true";
+                                    }}
+                                    onBlur={(event) => submitZoom(event.currentTarget)}
+                                    onKeyDown={(event) => {
+                                        event.stopPropagation();
+                                        if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                                        event.preventDefault();
+                                        submitZoom(event.currentTarget);
+                                        event.currentTarget.select();
+                                    }}
+                                />
+                                <span aria-hidden="true">%</span>
+                            </label>
                         </div>
                         <input
                             ref={rangeRef}
                             type="range"
-                            min="5"
-                            max="200"
+                            min={CANVAS_MIN_SCALE * 100}
+                            max={CANVAS_MAX_SCALE * 100}
                             step="1"
                             defaultValue={Math.round(scale * 100)}
                             className="aceternity-zoom-range mt-3 h-4 w-full"

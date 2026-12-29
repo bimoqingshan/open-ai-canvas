@@ -74,7 +74,7 @@ import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/componen
 import { CanvasReferencePickerBar, type CanvasReferencePickState } from "@/components/canvas/canvas-reference-picker";
 import { CanvasVideoDraftActions } from "@/components/canvas/canvas-video-draft-actions";
 import { handleListGenerate } from "./list-mode-generator";
-import { CanvasEmptyViewportNotice } from "@/components/canvas/canvas-empty-viewport-notice";
+import { CanvasEmptyViewportNotice, CanvasRegionNotice } from "@/components/canvas/canvas-empty-viewport-notice";
 import { useCanvasViewToolShortcuts } from "@/components/canvas/canvas-view-tool-shortcuts";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { useCanvasCreateCommands } from "@/components/canvas/use-canvas-create-commands";
@@ -819,6 +819,9 @@ function CanvasViewportPage() {
 
     const {
         fitCanvasContent,
+        fitRegions,
+        dismissFitRegions,
+        showRegion,
         fitCanvasSelection,
         focusCanvasImageNode,
         focusCanvasNode,
@@ -2072,7 +2075,8 @@ function CanvasViewportPage() {
     // 资产视图和在线剪辑覆盖画布时，快捷键不能作用到看不见的节点上。
     const canvasActive = projectLoaded && canvasView === "canvas" && !cutNode;
     const navigableNodes = useMemo(() => (renderHiddenNodeIds.size ? layoutNodes.filter((node) => !renderHiddenNodeIds.has(node.id)) : layoutNodes), [layoutNodes, renderHiddenNodeIds]);
-    const emptyViewportNotice = useCanvasEmptyViewportNotice({ enabled: canvasActive && !referencePickTargetId, nodes: navigableNodes, viewport, size, onReturnToNode: returnToCanvasNode });
+    useEffect(dismissFitRegions, [projectId, nodes, size.width, size.height, canvasActive, dismissFitRegions]);
+    const emptyViewportNotice = useCanvasEmptyViewportNotice({ enabled: canvasActive && !referencePickTargetId && !fitRegions, nodes: navigableNodes, viewport, size, onReturnToNode: returnToCanvasNode });
     useCanvasViewToolShortcuts({ canvasTool, onToolChange: setCanvasTool, enabled: canvasActive && !referencePickTargetId });
     useCanvasKeyboard({
         enabled: canvasActive,
@@ -3863,7 +3867,11 @@ function CanvasViewportPage() {
                                     <CanvasFileDropOverlay active={fileDropActive} theme={theme} />
 
                                     {emptyCanvasState}
-                                    {emptyViewportNotice.visible ? <CanvasEmptyViewportNotice onReturnToNearestNode={emptyViewportNotice.returnToNearestNode} onDismiss={emptyViewportNotice.dismiss} /> : null}
+                                    {fitRegions && !referencePickTargetId ? (
+                                        <CanvasRegionNotice fit={fitRegions} onNavigate={showRegion} onDismiss={dismissFitRegions} />
+                                    ) : emptyViewportNotice.visible ? (
+                                        <CanvasEmptyViewportNotice onReturnToNearestNode={emptyViewportNotice.returnToNearestNode} onDismiss={emptyViewportNotice.dismiss} />
+                                    ) : null}
 
                                     {!focusMode || focusDockRevealed ? (
                                         <CanvasToolbar

@@ -345,7 +345,29 @@ test("真实视图控制保留缩放、快速比例、连线、小地图及快�
         const half = [...host.querySelectorAll("button")].find((button) => button.textContent === "50%")!;
         await act(async () => half.click());
         expect(scales.at(-1)).toBe(0.5);
-        expect([...host.querySelectorAll(".aceternity-floating-panel span")].some((node) => node.textContent === "50%")).toBe(true);
+        const field = host.querySelector<HTMLInputElement>('[aria-label="缩放百分比"]')!;
+        expect(field.value).toBe("50");
+        const typeZoom = async (text: string) => {
+            await act(async () => {
+                field.focus();
+                field.value = text;
+                field.dispatchEvent(new dom.Event("input", { bubbles: true }));
+            });
+        };
+        await typeZoom("83%");
+        await act(async () => field.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+        expect(scales.at(-1)).toBe(0.83);
+        await typeZoom("300");
+        await act(async () => field.blur());
+        expect(scales.at(-1)).toBe(2);
+        expect(field.value).toBe("200");
+        await typeZoom("0");
+        await act(async () => field.blur());
+        expect(scales.at(-1)).toBe(0.05);
+        await typeZoom("");
+        await act(async () => field.blur());
+        expect(field.value).toBe("5");
+        expect(scales).toEqual([0.5, 0.83, 2, 0.05]);
         await click("适应画布");
         await act(async () => document.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
         expect(precision.getAttribute("aria-expanded")).toBe("false");

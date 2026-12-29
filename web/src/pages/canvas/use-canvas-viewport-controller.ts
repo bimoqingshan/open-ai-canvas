@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, type Dispatch, type MouseEvent, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from "react";
 
-import { isFrameNode } from "@/lib/canvas/canvas-frame";
+import { canvasContentFit, canvasNavigableNodes, type CanvasFitRegions } from "@/lib/canvas/canvas-content-fit";
 import { applyCanvasLiveViewport, setCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { getCanvasNodesBounds, viewportAtScale, viewportForBounds, type CanvasViewportSize } from "@/lib/canvas/canvas-viewport";
 import { CanvasNodeType, type CanvasNodeData, type ContextMenuState, type Position, type ViewportTransform } from "@/types/canvas";
@@ -54,6 +54,8 @@ export function useCanvasViewportController({
     setContextMenu,
     setDialogNodeId,
 }: UseCanvasViewportControllerOptions) {
+    const [fitRegions, setFitRegions] = useState<CanvasFitRegions | null>(null);
+    const dismissFitRegions = useCallback(() => setFitRegions(null), []);
     const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const previewViewport = useCallback(
@@ -135,17 +137,9 @@ export function useCanvasViewportController({
         pendingAgentFocusRef.current = null;
         const container = containerRef.current;
         if (!pending || !container || size.width <= 0 || size.height <= 0) return;
-        const nodes = nodesRef.current;
-        const nodeById = new Map(nodes.map((item) => [item.id, item]));
-        const targets = nodes.filter((node) => {
-            if (!pending.nodeIds.has(node.id)) return false;
-            const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
-            if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) return false;
-            const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
-            return !(parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed);
-        });
+        const targets = canvasNavigableNodes(nodesRef.current).filter((node) => pending.nodeIds.has(node.id));
         if (!targets.length) return;
-        const userBusy = container.dataset.canvasNodeDragging === "true" || performance.now() - lastUserViewportInputRef.current < AGENT_FOCUS_USER_IDLE_MS || agentFocusEditingInside(container);
+        const userBusy = fitRegions || container.dataset.canvasNodeDragging === "true" || performance.now() - lastUserViewportInputRef.current < AGENT_FOCUS_USER_IDLE_MS || agentFocusEditingInside(container);
         if (userBusy || !agentFollowCameraRef.current) {
             pulseAgentNodes(targets);
             return;
@@ -283,6 +277,7 @@ export function useCanvasViewportController({
         (targetNodes: CanvasNodeData[], maxScale = 1) => {
             const bounds = getCanvasNodesBounds(targetNodes);
             if (!bounds) return false;
+            setFitRegions(null);
             transitionViewportTo(viewportForBounds(bounds, size, { padding: 88, maxScale }));
             setContextMenu(null);
             return true;
@@ -290,32 +285,25 @@ export function useCanvasViewportController({
         [setContextMenu, size, transitionViewportTo],
     );
 
+    const showRegion = useCallback(
+        (fit: CanvasFitRegions, index: number) => {
+            setFitRegions(fit.regions.length > 1 ? { ...fit, active: index } : null);
+            transitionViewportTo(fit.regions[index].viewport);
+            setContextMenu(null);
+        },
+        [setContextMenu, transitionViewportTo],
+    );
+
     const fitCanvasContent = useCallback(() => {
-        const nodes = nodesRef.current;
-        const nodeById = new Map(nodes.map((item) => [item.id, item]));
-        return focusNodesInView(
-            nodes.filter((node) => {
-                const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
-                if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) return false;
-                const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
-                return !(parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed);
-            }),
-        );
-    }, [focusNodesInView, nodesRef]);
+        const fit = canvasContentFit(canvasNavigableNodes(nodesRef.current), size, selectedNodeIdsRef.current.size > 0);
+        if (!fit) return false;
+        showRegion(fit, fit.active);
+        return true;
+    }, [nodesRef, selectedNodeIdsRef, showRegion, size]);
 
     const fitCanvasSelection = useCallback(() => {
-        const nodes = nodesRef.current;
-        const nodeById = new Map(nodes.map((item) => [item.id, item]));
-        return focusNodesInView(
-            nodes.filter((node) => {
-                if (!selectedNodeIdsRef.current.has(node.id)) return false;
-                const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
-                if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) return false;
-                const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
-                return !(parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed);
-            }),
-            1.25,
-        );
+        const selected = canvasNavigableNodes(nodesRef.current).filter((node) => selectedNodeIdsRef.current.has(node.id));
+        return focusNodesInView(selected, 1.25);
     }, [focusNodesInView, nodesRef, selectedNodeIdsRef]);
 
     const handleCanvasDoubleClick = useCallback(
@@ -357,6 +345,7 @@ export function useCanvasViewportController({
             const node = nodesRef.current.find((item) => item.id === nodeId && item.type === CanvasNodeType.Image);
             if (!node) return;
             const scale = Math.min(1.25, Math.max(viewportRef.current.k, 0.78));
+            setFitRegions(null);
             transitionViewportTo({ x: size.width / 2 - (node.position.x + node.width / 2) * scale, y: size.height / 2 - (node.position.y + node.height / 2) * scale, k: scale });
             selectFocusedNode(node.id);
             setDialogNodeId(null);
@@ -370,6 +359,7 @@ export function useCanvasViewportController({
             if (!node) return;
             const currentScale = viewportRef.current.k;
             const scale = preserveScale ? currentScale : Math.min(1.18, Math.max(currentScale, 0.72));
+            setFitRegions(null);
             transitionViewportTo({ x: size.width / 2 - (node.position.x + node.width / 2) * scale, y: size.height / 2 - (node.position.y + node.height / 2) * scale, k: scale });
             selectFocusedNode(node.id);
             setDialogNodeId(node.type === CanvasNodeType.Drawing || node.type === CanvasNodeType.Script ? null : node.id);
@@ -379,6 +369,7 @@ export function useCanvasViewportController({
 
     const setZoomScale = useCallback(
         (scale: number) => {
+            setFitRegions(null);
             cancelViewportTransition();
             const next = viewportAtScale(viewportRef.current, size, scale);
             previewViewport(next);
@@ -393,6 +384,7 @@ export function useCanvasViewportController({
     const zoomCanvasOut = useCallback(() => setZoomScale(viewportRef.current.k - 0.1), [setZoomScale, viewportRef]);
 
     const zoomToActualSize = useCallback(() => {
+        setFitRegions(null);
         transitionViewportTo(viewportAtScale(viewportRef.current, size, 1));
     }, [size, transitionViewportTo, viewportRef]);
 
@@ -400,6 +392,7 @@ export function useCanvasViewportController({
     const handleViewportChange = useCallback(
         (next: ViewportTransform) => {
             lastUserViewportInputRef.current = performance.now();
+            setFitRegions(null);
             cancelViewportTransition();
             commitViewport(next);
             setContextMenu(null);
@@ -410,6 +403,7 @@ export function useCanvasViewportController({
     const handleViewportPreviewChange = useCallback(
         (next: ViewportTransform) => {
             lastUserViewportInputRef.current = performance.now();
+            setFitRegions(null);
             cancelViewportTransition();
             viewportRef.current = next;
         },
@@ -418,6 +412,9 @@ export function useCanvasViewportController({
 
     return {
         fitCanvasContent,
+        fitRegions,
+        dismissFitRegions,
+        showRegion,
         fitCanvasSelection,
         focusCanvasImageNode,
         focusCanvasNode,

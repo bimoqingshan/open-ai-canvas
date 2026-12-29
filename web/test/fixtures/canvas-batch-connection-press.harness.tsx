@@ -1106,6 +1106,19 @@ test("P10 没有批量预览时，节点各部位照常工作", async () => {
     expect((await check(gesture({ entry: "none", part: "videoCard", shape: "press" }))).selection).toBe("video");
 }, 15000);
 
+test("输入法选字时回车或取消不结束节点改名", async () => {
+    await check(gesture({ entry: "none", part: "videoHeader", shape: "pressReleaseClick" }));
+    const title = document.querySelector<HTMLInputElement>('input[aria-label="节点名称"]')!;
+    await act(async () => title.focus());
+    for (const key of ["Enter", "Escape"]) {
+        const event = new dom.KeyboardEvent("keydown", { key, bubbles: true, isComposing: true });
+        await act(async () => title.dispatchEvent(event));
+        expect(document.activeElement).toBe(title);
+    }
+    await act(async () => title.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(h.observe(false).editing).toBe(false);
+});
+
 test("P13 单条连接点短按打开快速新建菜单", async () => {
     expect((await check(gesture({ entry: "none", part: "videoRightRail", shape: "pressRelease" }))).pending).toBe("quick");
 }, 15000);
