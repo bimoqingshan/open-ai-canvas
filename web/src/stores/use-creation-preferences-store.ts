@@ -88,6 +88,8 @@ export const useCreationPreferencesStore = create<CreationPreferencesStore>()(
         }),
         {
             name: CREATION_PREFERENCES_STORE_KEY,
+            // applyUserSession 在确定存储归属后统一恢复，此时 store 也已初始化。
+            skipHydration: true,
             storage: createJSONStorage(() => scopedLocalStorage),
             partialize: (state) => ({ preferences: state.preferences }),
             merge: (persisted, current) => {
