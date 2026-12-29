@@ -647,7 +647,12 @@ func (s *Service) processPaymentNotification(notification *model.PaymentNotifica
 		// settlement proceeds via later paid callbacks or QueryOrder.
 		return s.repo.CompletePaymentNotification(notification.ID)
 	}
-	if _, err := s.applyPaymentResult(notification.ProviderID, result); err != nil {
+	order, err := s.applyPaymentEvidence(notification.ProviderID, result)
+	if err != nil {
+		return err
+	}
+	// 已入账的重放也要补发返佣。只有返佣成功或无需返佣时才完成原通知。
+	if err := s.tryGrantReferralCommission(order); err != nil {
 		return err
 	}
 	return s.repo.CompletePaymentNotification(notification.ID)
@@ -775,6 +780,14 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 }
 
 func (s *Service) applyPaymentResult(providerID string, result payment.Result) (*model.PaymentOrder, error) {
+	order, err := s.applyPaymentEvidence(providerID, result)
+	if err == nil && result.Paid {
+		s.grantReferralCommission(order)
+	}
+	return order, err
+}
+
+func (s *Service) applyPaymentEvidence(providerID string, result payment.Result) (*model.PaymentOrder, error) {
 	order, err := s.repo.PaymentOrderByMerchant(providerID, result.MerchantOrderNo)
 	if err != nil {
 		return nil, err
@@ -789,10 +802,6 @@ func (s *Service) applyPaymentResult(providerID string, result payment.Result) (
 		})
 		if err == nil && granted {
 			s.afterStorageOrderGranted(completed)
-		}
-		if err == nil {
-			// 不只看 granted：已入账订单的重复通知也会补发此前失败的返佣，唯一约束保证不重复。
-			s.grantReferralCommission(completed)
 		}
 		return completed, err
 	}

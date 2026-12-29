@@ -334,19 +334,18 @@ func (s *Service) tryBindReferral(inviteeID, code string) error {
 	return err
 }
 
-// grantReferralCommission 在积分充值订单入账后发放返佣。可对同一订单重复调用：
-// 支付回调、主动查询和对账补发都会走到这里，由 payment_order_id 唯一约束去重。
-// 返佣失败只记录日志，不回滚已入账的充值。
+// 主动查单和对账已提交订单权益，返佣失败不能覆盖入账结果。
 func (s *Service) grantReferralCommission(order *model.PaymentOrder) {
-	if order == nil || order.Status != model.PaymentOrderCredited || topupProductKind(order.ProductKind) != model.TopupProductKindCredits || order.CreditsMicrocredits <= 0 {
-		return
-	}
 	if err := s.tryGrantReferralCommission(order); err != nil {
-		stdlog.Printf("referral commission failed: payment_order_id=%s error=%v", order.ID, err)
+		stdlog.Printf("referral commission failed: payment_order_id=%s error=%s", order.ID, safePaymentError(err))
 	}
 }
 
+// 支付通知、查单和对账共用资格判断，按 payment_order_id 去重。
 func (s *Service) tryGrantReferralCommission(order *model.PaymentOrder) error {
+	if order == nil || order.Status != model.PaymentOrderCredited || topupProductKind(order.ProductKind) != model.TopupProductKindCredits || order.CreditsMicrocredits <= 0 {
+		return nil
+	}
 	binding, err := s.repo.ReferralBindingByInvitee(order.UserID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
