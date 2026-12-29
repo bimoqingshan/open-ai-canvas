@@ -91,11 +91,19 @@ export function readAssetGridDensity(): AssetGridDensity {
 
 export function assetCountMap<T extends { label: string; value: string }>(options: T[], remote: Record<string, number> | undefined, fallback: LibraryAsset[], valueOf: (asset: LibraryAsset) => string) {
     const result = new Map<string, number>();
-    options.forEach((option) => {
-        // “全部”只累计筛选条上声明的类型，避免未展示的分类把计数和列表对不上。
-        if (remote) result.set(option.value, option.value === "all" ? options.reduce((sum, item) => (item.value === "all" ? sum : sum + (remote[item.value] || 0)), 0) : remote[option.value] || 0);
-        else result.set(option.value, option.value === "all" ? fallback.length : fallback.filter((asset) => valueOf(asset) === option.value).length);
-    });
+    for (const { value } of options) result.set(value, remote?.[value] ?? 0);
+    if (!remote) {
+        // 文件夹数量随用户增长，避免按每个文件夹重新扫描本地素材。
+        for (const asset of fallback) {
+            const key = valueOf(asset);
+            const count = result.get(key);
+            if (count !== undefined) result.set(key, count + 1);
+        }
+    }
+    if (result.has("all")) {
+        const total = remote ? options.reduce((sum, item) => (item.value === "all" ? sum : sum + (remote[item.value] || 0)), 0) : fallback.length;
+        result.set("all", total);
+    }
     return result;
 }
 

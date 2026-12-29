@@ -204,3 +204,35 @@ test("插件中心按协议上游筛选，缺省协议归入中转", async () =>
         expect(host.querySelector(`button[aria-label="查看${hidden}文档"]`)).toBeNull();
     }
 });
+
+test("普通用户隐藏系统协议时，后端应用计入侧栏与可见分组，空分组不会占位", async () => {
+    const appPlugin = {
+        ...customProtocolWithNullPermissions,
+        manifest: { ...customProtocolWithNullPermissions.manifest, id: "test-workspace-extension", name: "素材应用扩展", contributes: {} },
+        management: { ...customProtocolWithNullPermissions.management, kind: "application" },
+    };
+    const previousFeatures = useUserStore.getState().features;
+    useUserStore.setState({ user: { id: "user-1", username: "creator", displayName: "Creator", role: "user", status: "active" }, features: { ...previousFeatures, systemPluginsVisibleToUsers: false } });
+    request.mockImplementation((async () => ({ data: { code: 0, data: { plugins: [appPlugin, customProtocolWithNullPermissions], states: {} }, msg: "ok" }, status: 200, headers: {} })) as typeof apiClient.request);
+    try {
+        await act(async () =>
+            root.render(
+                <MemoryRouter>
+                    <App>
+                        <PluginsPage />
+                    </App>
+                </MemoryRouter>,
+            ),
+        );
+        expect(host.textContent).toContain("素材应用扩展");
+        expect(host.textContent).not.toContain("自定义视频请求协议");
+        const sidebar = [...host.querySelectorAll(".plugins-sidebar-nav button")];
+        const applicationCount = host.querySelector("#plugin-section-other .plugin-section-count")?.textContent;
+        expect(sidebar.find((button) => button.textContent?.includes("应用插件"))?.lastElementChild?.textContent).toBe(applicationCount);
+        expect(sidebar.find((button) => button.textContent?.includes("全部插件"))?.lastElementChild?.textContent).toBe(String(host.querySelectorAll(".plugins-grid > section").length));
+        expect(host.querySelector("#plugin-section-video")).toBeNull();
+        expect(host.querySelector(".plugin-section-empty-hint")).toBeNull();
+    } finally {
+        useUserStore.setState({ features: previousFeatures });
+    }
+});

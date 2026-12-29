@@ -62,12 +62,13 @@ const permissionLabels: Record<string, string> = {
 
 const pluginDateFormatter = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 
-const protocolSectionMeta = [
+const pluginSectionMeta = [
     { key: "text", label: "文本协议", description: "对话、推理与流式响应", icon: MessageSquareText },
     { key: "image", label: "图片协议", description: "生成、编辑与参考图", icon: ImageIcon },
     { key: "video", label: "视频协议", description: "视频生成与媒体处理", icon: Film },
     { key: "audio", label: "音频协议", description: "语音与异步音频任务", icon: AudioLines },
     { key: "payment", label: "支付协议", description: "支付、查单、关单与对账", icon: CreditCard },
+    { key: "other", label: "应用插件", description: "画布、素材与工作流扩展", icon: PlugZap },
 ] as const;
 
 export default function PluginsPage() {
@@ -142,30 +143,32 @@ export default function PluginsPage() {
         setEagleGeneratedFolderId(typeof folderId === "string" ? folderId : "");
     }, [eagle?.config.baseUrl, eagle?.config.autoUploadGenerated, eagle?.config.generatedFolderId]);
 
+    const visiblePlugins = useMemo(
+        () => registeredPlugins.filter((plugin) => user?.role === "admin" || features.systemPluginsVisibleToUsers || backendPluginById.get(plugin.manifest.id)?.management?.kind === "application" || isOfficialApplicationPluginId(plugin.manifest.id)),
+        [backendPluginById, features.systemPluginsVisibleToUsers, registeredPlugins, user?.role],
+    );
+
     const filteredPlugins = useMemo(() => {
-        return registeredPlugins.filter((plugin) => {
+        return visiblePlugins.filter((plugin) => {
             const state = pluginStates[plugin.manifest.id];
-            const isApplicationPlugin = backendPluginById.get(plugin.manifest.id)?.management?.kind === "application" || isOfficialApplicationPluginId(plugin.manifest.id);
-            if (user?.role !== "admin" && !features.systemPluginsVisibleToUsers && !isApplicationPlugin) return false;
             const installation = installations.find((item) => item.manifest.id === plugin.manifest.id);
             const enabled = state?.effectiveEnabled ?? Boolean(installation?.enabled);
             const manifest = plugin.manifest;
             if (!pluginMatchesSearch(manifest, search)) return false;
             if (upstreamFilter !== "all" && (!manifest.contributes?.providers?.length || protocolUpstreamKind(manifest.upstreamKind) !== upstreamFilter)) return false;
-            if (categoryFilter !== "all" && !pluginMatchesCategory(manifest, categoryFilter)) return false;
             if (trustFilter === "trusted" && !manifest.trusted) return false;
             if (statusFilter === "enabled" && !enabled) return false;
             if (statusFilter === "disabled" && enabled) return false;
             return true;
         });
-    }, [backendPluginById, categoryFilter, features.systemPluginsVisibleToUsers, installations, pluginStates, registeredPlugins, search, statusFilter, trustFilter, upstreamFilter, user?.role]);
+    }, [installations, pluginStates, search, statusFilter, trustFilter, upstreamFilter, visiblePlugins]);
 
     const pluginSections = useMemo(
         () =>
-            [
-                ...protocolSectionMeta.map((section) => ({ ...section, plugins: filteredPlugins.filter((plugin) => pluginMatchesCategory(plugin.manifest, section.key)) })),
-                { key: "other", label: "应用插件", description: "画布、素材与工作流扩展", icon: PlugZap, plugins: filteredPlugins.filter((plugin) => pluginMatchesCategory(plugin.manifest, "other")) },
-            ].filter((section) => categoryFilter === "all" || section.key === categoryFilter),
+            pluginSectionMeta
+                .filter((section) => categoryFilter === "all" || section.key === categoryFilter)
+                .map((section) => ({ ...section, plugins: filteredPlugins.filter((plugin) => pluginMatchesCategory(plugin.manifest, section.key)) }))
+                .filter((section) => section.plugins.length > 0),
         [categoryFilter, filteredPlugins],
     );
 
@@ -179,16 +182,10 @@ export default function PluginsPage() {
     };
 
     const categoryCounts = useMemo(() => {
-        const visiblePlugins = registeredPlugins.filter((plugin) => user?.role === "admin" || features.systemPluginsVisibleToUsers || isOfficialApplicationPluginId(plugin.manifest.id));
-        const counts: Record<string, number> = { all: visiblePlugins.length, text: 0, image: 0, video: 0, audio: 0, payment: 0, other: 0 };
-        for (const plugin of visiblePlugins) {
-            for (const section of protocolSectionMeta) {
-                if (pluginMatchesCategory(plugin.manifest, section.key)) counts[section.key] += 1;
-            }
-            if (pluginMatchesCategory(plugin.manifest, "other")) counts.other += 1;
-        }
+        const counts: Record<string, number> = { all: visiblePlugins.length };
+        for (const section of pluginSectionMeta) counts[section.key] = visiblePlugins.filter((plugin) => pluginMatchesCategory(plugin.manifest, section.key)).length;
         return counts;
-    }, [features.systemPluginsVisibleToUsers, registeredPlugins, user?.role]);
+    }, [visiblePlugins]);
 
     const settingsPlugin = settingsPluginId ? registeredPlugins.find((plugin) => plugin.manifest.id === settingsPluginId) : undefined;
     const settingsInstallation = settingsPlugin ? installations.find((item) => item.manifest.id === settingsPlugin.manifest.id) : undefined;
@@ -254,7 +251,7 @@ export default function PluginsPage() {
                                 </span>
                                 <span>{categoryCounts.all}</span>
                             </button>
-                            {protocolSectionMeta.map((section) => {
+                            {pluginSectionMeta.map((section) => {
                                 const SectionIcon = section.icon;
                                 return (
                                     <button
@@ -272,13 +269,6 @@ export default function PluginsPage() {
                                     </button>
                                 );
                             })}
-                            <button type="button" className={`plugins-sidebar-item${categoryFilter === "other" ? " is-active" : ""}`} aria-current={categoryFilter === "other" ? "page" : undefined} onClick={() => selectCategory("other")}>
-                                <span className="plugins-sidebar-item-label">
-                                    <PlugZap className="size-4" />
-                                    应用插件
-                                </span>
-                                <span>{categoryCounts.other}</span>
-                            </button>
                         </nav>
                     </aside>
                     <div className="plugins-page-content">
@@ -339,7 +329,7 @@ export default function PluginsPage() {
                             />
                         </CollectionToolbar>
 
-                        {filteredPlugins.length ? (
+                        {pluginSections.length ? (
                             <div className="plugins-sections">
                                 {pluginSections.map((section) => {
                                     const SectionIcon = section.icon;
@@ -360,125 +350,119 @@ export default function PluginsPage() {
                                                 </div>
                                                 <span className="plugin-section-count">{section.plugins.length}</span>
                                             </header>
-                                            {section.plugins.length ? (
-                                                <div className="plugins-grid">
-                                                    {section.plugins.map((plugin) => {
-                                                        const installation = installations.find((item) => item.manifest.id === plugin.manifest.id);
-                                                        const remote = backendPluginById.get(plugin.manifest.id);
-                                                        const enabled = isPluginEnabled(plugin, installation);
-                                                        const trusted = Boolean(plugin.manifest.trusted);
-                                                        const state = pluginStates[plugin.manifest.id];
-                                                        const sourceLabel = pluginSourceLabel(plugin, state);
-                                                        const canConfigure = canConfigurePlugin(plugin);
-                                                        return (
-                                                            <section key={plugin.manifest.id} className={`product-collection-card plugin-card library-card-surface${trusted ? " is-trusted" : ""}`}>
-                                                                <button
-                                                                    type="button"
-                                                                    className="plugin-card-main"
-                                                                    aria-label={`查看${plugin.manifest.name}文档`}
-                                                                    onClick={(event) => {
-                                                                        const openedByKeyboard = event.detail === 0;
-                                                                        setDetailsRestoreFocus(openedByKeyboard);
-                                                                        setDetailsPluginId(plugin.manifest.id);
-                                                                        if (!openedByKeyboard) event.currentTarget.blur();
-                                                                    }}
-                                                                >
-                                                                    <div className="plugin-card-heading">
-                                                                        <span className={`plugin-icon-tile${trusted ? " is-trusted" : ""}`} aria-hidden="true">
-                                                                            <SectionIcon className="size-5" />
-                                                                        </span>
-                                                                        <div className="min-w-0 flex-1">
-                                                                            <div className="plugin-card-title-row">
-                                                                                <h3>{plugin.manifest.name}</h3>
-                                                                                <span className="plugin-version">v{plugin.manifest.version}</span>
-                                                                            </div>
-                                                                            <div className="plugin-card-labels">
-                                                                                {Boolean(plugin.manifest.contributes?.providers?.length) && <ProtocolUpstreamTag kind={plugin.manifest.upstreamKind} />}
-                                                                                <span className={`plugin-source-label${sourceLabel === "系统插件" ? " is-system" : ""}`}>{sourceLabel}</span>
-                                                                                {trusted ? (
-                                                                                    <span className="plugin-trust-label">
-                                                                                        <ShieldCheck className="size-3.5" />
-                                                                                        可信插件
-                                                                                    </span>
-                                                                                ) : null}
-                                                                                <span className="plugin-category-label">
-                                                                                    {contributionKindsFor(plugin.manifest)
-                                                                                        .map((kind) => categoryLabels[kind] ?? kind)
-                                                                                        .join(" · ")}
+                                            <div className="plugins-grid">
+                                                {section.plugins.map((plugin) => {
+                                                    const installation = installations.find((item) => item.manifest.id === plugin.manifest.id);
+                                                    const remote = backendPluginById.get(plugin.manifest.id);
+                                                    const enabled = isPluginEnabled(plugin, installation);
+                                                    const trusted = Boolean(plugin.manifest.trusted);
+                                                    const state = pluginStates[plugin.manifest.id];
+                                                    const sourceLabel = pluginSourceLabel(plugin, state);
+                                                    const canConfigure = canConfigurePlugin(plugin);
+                                                    return (
+                                                        <section key={plugin.manifest.id} className={`product-collection-card plugin-card library-card-surface${trusted ? " is-trusted" : ""}`}>
+                                                            <button
+                                                                type="button"
+                                                                className="plugin-card-main"
+                                                                aria-label={`查看${plugin.manifest.name}文档`}
+                                                                onClick={(event) => {
+                                                                    const openedByKeyboard = event.detail === 0;
+                                                                    setDetailsRestoreFocus(openedByKeyboard);
+                                                                    setDetailsPluginId(plugin.manifest.id);
+                                                                    if (!openedByKeyboard) event.currentTarget.blur();
+                                                                }}
+                                                            >
+                                                                <div className="plugin-card-heading">
+                                                                    <span className={`plugin-icon-tile${trusted ? " is-trusted" : ""}`} aria-hidden="true">
+                                                                        <SectionIcon className="size-5" />
+                                                                    </span>
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="plugin-card-title-row">
+                                                                            <h3>{plugin.manifest.name}</h3>
+                                                                            <span className="plugin-version">v{plugin.manifest.version}</span>
+                                                                        </div>
+                                                                        <div className="plugin-card-labels">
+                                                                            {Boolean(plugin.manifest.contributes?.providers?.length) && <ProtocolUpstreamTag kind={plugin.manifest.upstreamKind} />}
+                                                                            <span className={`plugin-source-label${sourceLabel === "系统插件" ? " is-system" : ""}`}>{sourceLabel}</span>
+                                                                            {trusted ? (
+                                                                                <span className="plugin-trust-label">
+                                                                                    <ShieldCheck className="size-3.5" />
+                                                                                    可信插件
                                                                                 </span>
-                                                                            </div>
+                                                                            ) : null}
+                                                                            <span className="plugin-category-label">
+                                                                                {contributionKindsFor(plugin.manifest)
+                                                                                    .map((kind) => categoryLabels[kind] ?? kind)
+                                                                                    .join(" · ")}
+                                                                            </span>
                                                                         </div>
                                                                     </div>
-
-                                                                    <p className="plugin-card-description">{plugin.manifest.description}</p>
-
-                                                                    <div className="plugin-card-meta">
-                                                                        <span>
-                                                                            <CalendarDays className="size-3.5" />
-                                                                            发布 {formatPluginDate(plugin.manifest.publishedAt)}
-                                                                        </span>
-                                                                        <span>
-                                                                            <Clock3 className="size-3.5" />
-                                                                            更新 {formatPluginDate(plugin.manifest.updatedAt)}
-                                                                        </span>
-                                                                    </div>
-
-                                                                    <div className="plugin-card-tags">
-                                                                        {(plugin.manifest.surfaces || []).map((surface) => (
-                                                                            <span key={surface}>{surfaceLabels[surface] ?? surface}</span>
-                                                                        ))}
-                                                                        {(plugin.manifest.contributes?.providers || []).flatMap((provider) =>
-                                                                            (provider.capabilities || []).map((capability) => (
-                                                                                <span key={`${provider.id}-${capability}`} title={`Provider：${provider.label}（${provider.id}）`}>
-                                                                                    {provider.kind === "processing" ? "处理工具" : "生成协议"} · {provider.kind === "processing" ? `${capabilityLabel(capability)}处理` : `${capabilityLabel(capability)}生成`}
-                                                                                </span>
-                                                                            )),
-                                                                        )}
-                                                                        {plugin.manifest.contributes?.providers?.some((provider) => provider.poll) ? <span>异步轮询</span> : null}
-                                                                        <span>{(plugin.manifest.permissions || []).length} 项能力</span>
-                                                                    </div>
-                                                                </button>
-
-                                                                <div className="plugin-card-actions">
-                                                                    <span role="status" className={`settings-channel-status ${enabled ? "is-ready" : ""}`}>
-                                                                        <i aria-hidden="true" />
-                                                                        {!state?.platformAvailable && state?.blockedReason ? state.blockedReason : enabled ? "已启用" : "已停用"}
-                                                                    </span>
-                                                                    <Switch
-                                                                        className="plugin-state-switch"
-                                                                        disabled={!state?.canToggle}
-                                                                        checked={enabled}
-                                                                        aria-label={`${plugin.manifest.name}，当前${enabled ? "已启用，点击停用" : "已停用，点击启用"}`}
-                                                                        title={state?.blockedReason}
-                                                                        onChange={(checked) => void togglePlugin(plugin, checked)}
-                                                                    />
-                                                                    {canConfigure ? (
-                                                                        <Button
-                                                                            className="plugin-settings-button"
-                                                                            icon={<Settings2 className="size-4" />}
-                                                                            aria-expanded={settingsPluginId === plugin.manifest.id}
-                                                                            aria-haspopup="dialog"
-                                                                            onClick={() => setSettingsPluginId(plugin.manifest.id)}
-                                                                        >
-                                                                            设置
-                                                                        </Button>
-                                                                    ) : null}
                                                                 </div>
 
-                                                                {installation?.lastError || remote?.error ? (
-                                                                    <Typography.Text type="danger" className="plugin-error" role="alert">
-                                                                        {installation?.lastError || remote?.error}
-                                                                    </Typography.Text>
+                                                                <p className="plugin-card-description">{plugin.manifest.description}</p>
+
+                                                                <div className="plugin-card-meta">
+                                                                    <span>
+                                                                        <CalendarDays className="size-3.5" />
+                                                                        发布 {formatPluginDate(plugin.manifest.publishedAt)}
+                                                                    </span>
+                                                                    <span>
+                                                                        <Clock3 className="size-3.5" />
+                                                                        更新 {formatPluginDate(plugin.manifest.updatedAt)}
+                                                                    </span>
+                                                                </div>
+
+                                                                <div className="plugin-card-tags">
+                                                                    {(plugin.manifest.surfaces || []).map((surface) => (
+                                                                        <span key={surface}>{surfaceLabels[surface] ?? surface}</span>
+                                                                    ))}
+                                                                    {(plugin.manifest.contributes?.providers || []).flatMap((provider) =>
+                                                                        (provider.capabilities || []).map((capability) => (
+                                                                            <span key={`${provider.id}-${capability}`} title={`Provider：${provider.label}（${provider.id}）`}>
+                                                                                {provider.kind === "processing" ? "处理工具" : "生成协议"} · {provider.kind === "processing" ? `${capabilityLabel(capability)}处理` : `${capabilityLabel(capability)}生成`}
+                                                                            </span>
+                                                                        )),
+                                                                    )}
+                                                                    {plugin.manifest.contributes?.providers?.some((provider) => provider.poll) ? <span>异步轮询</span> : null}
+                                                                    <span>{(plugin.manifest.permissions || []).length} 项能力</span>
+                                                                </div>
+                                                            </button>
+
+                                                            <div className="plugin-card-actions">
+                                                                <span role="status" className={`settings-channel-status ${enabled ? "is-ready" : ""}`}>
+                                                                    <i aria-hidden="true" />
+                                                                    {!state?.platformAvailable && state?.blockedReason ? state.blockedReason : enabled ? "已启用" : "已停用"}
+                                                                </span>
+                                                                <Switch
+                                                                    className="plugin-state-switch"
+                                                                    disabled={!state?.canToggle}
+                                                                    checked={enabled}
+                                                                    aria-label={`${plugin.manifest.name}，当前${enabled ? "已启用，点击停用" : "已停用，点击启用"}`}
+                                                                    title={state?.blockedReason}
+                                                                    onChange={(checked) => void togglePlugin(plugin, checked)}
+                                                                />
+                                                                {canConfigure ? (
+                                                                    <Button
+                                                                        className="plugin-settings-button"
+                                                                        icon={<Settings2 className="size-4" />}
+                                                                        aria-expanded={settingsPluginId === plugin.manifest.id}
+                                                                        aria-haspopup="dialog"
+                                                                        onClick={() => setSettingsPluginId(plugin.manifest.id)}
+                                                                    >
+                                                                        设置
+                                                                    </Button>
                                                                 ) : null}
-                                                            </section>
-                                                        );
-                                                    })}
-                                                </div>
-                                            ) : (
-                                                <div className="plugin-section-empty-hint">
-                                                    <span>暂无该类型的插件</span>
-                                                </div>
-                                            )}
+                                                            </div>
+
+                                                            {installation?.lastError || remote?.error ? (
+                                                                <Typography.Text type="danger" className="plugin-error" role="alert">
+                                                                    {installation?.lastError || remote?.error}
+                                                                </Typography.Text>
+                                                            ) : null}
+                                                        </section>
+                                                    );
+                                                })}
+                                            </div>
                                         </section>
                                     );
                                 })}
@@ -487,7 +471,7 @@ export default function PluginsPage() {
                             <EmptyState
                                 className="min-h-[260px] rounded-[var(--plugins-card-radius)] bg-foreground/[0.03]"
                                 icon={SlidersHorizontal}
-                                title="没有匹配的插件"
+                                title={categoryFilter !== "all" && categoryCounts[categoryFilter] === 0 ? "暂无该类型的插件" : "没有匹配的插件"}
                                 description="试试清空搜索词，或放宽筛选条件。"
                                 action={
                                     <Button

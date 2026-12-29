@@ -1,5 +1,5 @@
-import { memo,useRef,useMemo,useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, Typography } from "antd";
+import { memo, useRef, useMemo, useEffect, useState, type ReactNode } from "react";
+import { Button, Checkbox } from "antd";
 import { ArrowDownToLine, Clapperboard, Image as ImageIcon, RotateCcw, Trash2 } from "lucide-react";
 import { AppModal } from "@/components/ui/product/app-modal/app-modal";
 import type { GenerationTask } from "@/services/api/task-center";
@@ -120,14 +120,15 @@ export function EcommerceOutputGallery({
         if (state !== "all") counts[state] += 1;
     }
     const visible = (image: EcommercePlanImage, pending: boolean) => filter === "all" || stateOf(image, pending) === filter;
-    const latest=useRef({onSelect,onDownload,onRetry,onRemove,onMakeVideo,removingIds});
-    latest.current={onSelect,onDownload,onRetry,onRemove,onMakeVideo,removingIds};
-    const handlers=useMemo(()=>({
-        select:(id:string)=>latest.current.onSelect(id),
-        download:(item:EcommerceExportItem)=>latest.current.onDownload(item),
-        retry:(image:EcommercePlanImage)=>latest.current.onRetry(image),
-        makeVideo:(id:string)=>latest.current.onMakeVideo?.(id),
-        remove:async(image:EcommercePlanImage)=>{
+    const latest = useRef({ onSelect, onDownload, onRetry, onRemove, onMakeVideo, removingIds });
+    latest.current = { onSelect, onDownload, onRetry, onRemove, onMakeVideo, removingIds };
+    const handlers = useMemo(
+        () => ({
+            select: (id: string) => latest.current.onSelect(id),
+            download: (item: EcommerceExportItem) => latest.current.onDownload(item),
+            retry: (image: EcommercePlanImage) => latest.current.onRetry(image),
+            makeVideo: (id: string) => latest.current.onMakeVideo?.(id),
+            remove: async (image: EcommercePlanImage) => {
                 if (latest.current.removingIds.has(image.id)) return;
                 setRemovingIds((current) => new Set(current).add(image.id));
                 try {
@@ -140,8 +141,10 @@ export function EcommerceOutputGallery({
                         return next;
                     });
                 }
-            }
-    }),[]);
+            },
+        }),
+        [],
+    );
     const card = (image: EcommercePlanImage, index: number, pending: boolean) => (
         <OutputCard
             key={image.id}
@@ -161,7 +164,7 @@ export function EcommerceOutputGallery({
             onEdit={setEditing}
             removing={removingIds.has(image.id)}
             onRemove={handlers.remove}
-            onMakeVideo={onMakeVideo?handlers.makeVideo:undefined}
+            onMakeVideo={onMakeVideo ? handlers.makeVideo : undefined}
         />
     );
     const current = (plan?.images || []).map((image, index) => ({ image, index })).filter(({ image }) => visible(image, generationPending));
@@ -245,12 +248,22 @@ export function EcommerceOutputGallery({
                 )}
             </div>
             {preview ? (
-                <AppModal open onCancel={() => setPreview(null)} footer={null} width="min(1120px, calc(100vw - 32px))" title={`${String(preview.index + 1).padStart(2, "0")} · ${labelOf(imageTypes, preview.image.imageType)}`}>
+                <AppModal open centered onCancel={() => setPreview(null)} footer={null} width="min(1120px, calc(100vw - 32px))" title={`${String(preview.index + 1).padStart(2, "0")} · ${labelOf(imageTypes, preview.image.imageType)}`}>
                     <div className="commerce-output-preview">
                         <CommerceResultImage ratio={commerceCanvasAspect(preview.image.ratio)} src={outputSource(preview.image, tasks, "original") || preview.src || ""} alt={`第 ${preview.index + 1} 张商品图片预览`} />
-                        <section>
-                            {preview.image.copy ? <p>{preview.image.copy}</p> : null}
-                            <Typography.Text type="secondary">{preview.image.prompt}</Typography.Text>
+                        <div className="commerce-output-preview-details">
+                            {preview.image.copy ? (
+                                <section className="commerce-output-preview-copy">
+                                    <h3>商品文案</h3>
+                                    <p>{preview.image.copy}</p>
+                                </section>
+                            ) : null}
+                            <section className="commerce-output-preview-prompt">
+                                <h3>生成提示词</h3>
+                                <div role="region" aria-label="生成提示词" tabIndex={0}>
+                                    {preview.image.prompt}
+                                </div>
+                            </section>
                             <dl>
                                 <div>
                                     <dt>用途</dt>
@@ -268,11 +281,11 @@ export function EcommerceOutputGallery({
                                 </div>
                             </dl>
                             {preview.resourceId || preview.assetId ? (
-                                <Button type="primary" icon={<ArrowDownToLine size={14} />} onClick={() => onDownload({ image: preview.image, index: preview.index, assetId: preview.assetId || "", resourceId: preview.resourceId })}>
+                                <Button type="primary" block size="large" icon={<ArrowDownToLine size={16} />} onClick={() => onDownload({ image: preview.image, index: preview.index, assetId: preview.assetId || "", resourceId: preview.resourceId })}>
                                     下载原图
                                 </Button>
                             ) : null}
-                        </section>
+                        </div>
                     </div>
                 </AppModal>
             ) : null}
@@ -291,7 +304,7 @@ export function EcommerceOutputGallery({
     );
 }
 
-const OutputCard=memo(function OutputCard({
+const OutputCard = memo(function OutputCard({
     image,
     index,
     task,
@@ -319,13 +332,13 @@ const OutputCard=memo(function OutputCard({
     assetId?: string;
     resourceId?: string;
     issues?: string[];
-    onSelect: (id:string) => void;
+    onSelect: (id: string) => void;
     onPreview: (image: OutputImage) => void;
     onDownload: (item: EcommerceExportItem) => void;
-    onRetry: (image:EcommercePlanImage) => void;
-    onEdit: (id:string) => void;
+    onRetry: (image: EcommercePlanImage) => void;
+    onEdit: (id: string) => void;
     removing?: boolean;
-    onRemove: (image:EcommercePlanImage) => void | Promise<void>;
+    onRemove: (image: EcommercePlanImage) => void | Promise<void>;
     onMakeVideo?: (resourceId: string) => void;
 }) {
     const failed = Boolean(task && ["failed", "cancelled"].includes(task.status));
@@ -357,7 +370,7 @@ const OutputCard=memo(function OutputCard({
                     )}
                 </button>
                 <span className="commerce-output-card-check">
-                    <Checkbox checked={selected} onChange={()=>onSelect(image.id)} aria-label={`选择第 ${index + 1} 张图片`} />
+                    <Checkbox checked={selected} onChange={() => onSelect(image.id)} aria-label={`选择第 ${index + 1} 张图片`} />
                 </span>
             </div>
             <div className="commerce-output-card-meta">
@@ -371,11 +384,11 @@ const OutputCard=memo(function OutputCard({
             {issues?.length ? <p className="commerce-output-issue">需要检查：{issues.join("；")}</p> : null}
             <footer>
                 {failed ? (
-                    <Button size="small" onClick={()=>onRetry(image)}>
+                    <Button size="small" onClick={() => onRetry(image)}>
                         {task!.canRecoverMedia ? "重新保存" : "重试"}
                     </Button>
                 ) : null}
-                <Button size="small" type="text" icon={<RotateCcw size={14} />} onClick={()=>onEdit(image.id)}>
+                <Button size="small" type="text" icon={<RotateCcw size={14} />} onClick={() => onEdit(image.id)}>
                     修改这张
                 </Button>
                 {resourceId && onMakeVideo ? (
@@ -384,17 +397,20 @@ const OutputCard=memo(function OutputCard({
                     </Button>
                 ) : null}
                 {resourceId ? <Button size="small" type="text" icon={<ArrowDownToLine size={14} />} aria-label={`下载第 ${index + 1} 张`} onClick={() => onDownload({ image, index, assetId: assetId || "", resourceId })} /> : null}
-                <Button size="small" type="text" loading={removing} disabled={removing} icon={<Trash2 size={14} />} aria-label={`从本轮移除第 ${index + 1} 张`} onClick={()=>onRemove(image)} />
+                <Button size="small" type="text" loading={removing} disabled={removing} icon={<Trash2 size={14} />} aria-label={`从本轮移除第 ${index + 1} 张`} onClick={() => onRemove(image)} />
             </footer>
         </article>
     );
 });
 
-const imageOutputs=new WeakMap<GenerationTask,ReturnType<typeof parseBackendGenerationResult>>();
-function parsedOutput(task:GenerationTask){
-    let data=imageOutputs.get(task);
-    if(!data){data=parseBackendGenerationResult(task);imageOutputs.set(task,data)}
-    return data?.images?.[0]
+const imageOutputs = new WeakMap<GenerationTask, ReturnType<typeof parseBackendGenerationResult>>();
+function parsedOutput(task: GenerationTask) {
+    let data = imageOutputs.get(task);
+    if (!data) {
+        data = parseBackendGenerationResult(task);
+        imageOutputs.set(task, data);
+    }
+    return data?.images?.[0];
 }
 function outputSource(image: EcommercePlanImage, tasks: Record<string, GenerationTask>, variant: "thumbnail" | "original" = "thumbnail") {
     const task = image.taskId ? tasks[image.taskId] : undefined;

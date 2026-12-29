@@ -251,6 +251,78 @@
     }
 }
 
+.assets-collection-content {
+    container: asset-browser / inline-size;
+}
+
+.asset-filter-toggle {
+    display: none;
+}
+
+@container asset-browser (max-width: 760px) {
+    .assets-collection-content .assets-collection-layout {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+    }
+    .asset-filter-toggle {
+        display: flex;
+        min-width: 0;
+        min-height: var(--user-control-height);
+        align-items: center;
+        gap: var(--space-2);
+        border-radius: var(--user-radius-button);
+        padding-inline: var(--space-3);
+        background: var(--user-surface-muted);
+        color: var(--user-ink);
+        font-size: var(--fs-ui);
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color var(--user-motion);
+    }
+    .asset-filter-toggle span {
+        color: var(--user-ink-muted);
+        font-size: var(--fs-caption);
+        font-weight: 400;
+    }
+    .asset-filter-toggle:hover {
+        background: var(--user-surface-hover);
+    }
+    .asset-filter-toggle:focus-visible {
+        outline: var(--focus-ring-width) solid var(--ring);
+        outline-offset: 2px;
+    }
+    .asset-filter-toggle[aria-expanded="false"] + .assets-collection-filters {
+        display: none;
+    }
+    .asset-filter-toggle[aria-expanded="true"] > svg:last-child {
+        rotate: 180deg;
+    }
+    .assets-collection-content .assets-collection-filters {
+        position: static;
+        max-height: none;
+    }
+    .assets-collection-content .assets-collection-filter-scroll {
+        flex: auto;
+        max-height: 46dvh;
+        overflow: auto;
+        overscroll-behavior: contain;
+    }
+    .assets-collection-content :is(.collection-filter-options, .collection-folder-list) {
+        flex-flow: row wrap;
+        gap: var(--space-1);
+    }
+    .assets-collection-content .assets-collection-filters .assets-filter-item,
+    .assets-collection-content .assets-collection-filters .collection-folder-list > button,
+    .assets-collection-content .assets-collection-filters .collection-folder-list .assets-folder-row {
+        width: auto;
+        max-width: 100%;
+    }
+    .assets-collection-content .assets-collection-filters .collection-folder-list .assets-folder-row {
+        flex: 1 1 204px;
+    }
+}
+
 /* 筛选胶囊：激活态 accent 反白 + 计数徽章反白 */
 .assets-filter-item {
     display: flex;

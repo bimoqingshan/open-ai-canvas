@@ -83,6 +83,8 @@ description: 从产品功能快速定位主要代码入口
 
 ## 媒体资源与按需加载
 
+- `web/src/pages/assets/index.tsx` 根据列表使用远端分页还是本地素材选择计数来源，`asset-library-format.ts` 汇总各筛选项数量。`web/src/styles/features/assets-library.css` 按内容区宽度折叠筛选面板。
+
 - `backend/internal/app/resource_store.go` 在上传和重试时读取原图文件头，`backend/internal/assets/access.go` 将已知尺寸附在访问结果中。前端在 `web/src/services/image-storage.ts` 和 `web/src/services/api/` 下的音视频处理逻辑识别媒体错误。
 - `web/src/lib/sha256.ts` 为画布结果写回提供统一的摘要计算，局域网 HTTP 页面没有 Web Crypto 时按需加载 `@noble/hashes`。
 
@@ -107,6 +109,8 @@ description: 从产品功能快速定位主要代码入口
 - 用户合同、并发和迁移说明见[渠道、模板与批量配置](/docs/backend/channel-configuration)、[HTTP API](/docs/backend/http-api)及[后端数据库](/docs/backend/backend-database)。
 
 ## 电商 Agent 与后台知识库
+
+- `web/src/pages/ecommerce/output-gallery.tsx` 和同目录的 `output-gallery.css` 控制作品预览、提示词滚动、规格展示和原图下载。
 
 - 页面：`web/src/pages/ecommerce/`；后台：`web/src/pages/admin/ecommerce-agent-config-page.tsx`（上线检查、阶段模型 `ecommerce-stage-models.tsx` 与目录换算 `ecommerce-model-catalog.ts`）；`ecommerce-management-page.tsx`（知识与技能标签页：`ecommerce-knowledge-page.tsx`、`ecommerce-skills-page.tsx`、`ecommerce-categories-page.tsx`，内容头 `ecommerce-library-panel.tsx`）；`knowledge-domain-coverage.ts`。
 - API：`web/src/services/api/ecommerce.ts`、`ecommerce-knowledge.ts`；会话恢复：`web/src/services/ecommerce-session.ts`。
@@ -175,6 +179,8 @@ description: 从产品功能快速定位主要代码入口
 - 回归：auth/handler/database 的 `login_logs*_test.go`，前端 `web/test/login-log-device.test.ts`。
 
 ## 插件声明驱动的宿主行为
+
+- `web/src/pages/plugins/index.tsx` 的 `visiblePlugins` 统一分类计数和列表的可见范围，`pluginSections` 只渲染筛选后有结果的分组。
 
 - 声明投影：`backend/internal/protocol/textwire.go`（按 create / agent 路径识别文本线格式）；`manifest.go` 的 `normalizeManifestForProvider` 把 `TextWire`、`AgentWire`、`Auth` 写进 `Metadata`。
 - 文本任务：`app/text_wire.go`（读取声明的线格式、`stream_options` 被拒后重试、目录 `textWire`），调用方是 `provider_text.go` 的 `executeProtocolCreateRequest` 和 `provider_text_agent.go` 的 `runDeclarativeAgentTask`。
