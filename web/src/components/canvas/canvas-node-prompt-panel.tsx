@@ -221,10 +221,7 @@ export function CanvasNodePromptPanel({
     const videoFrameOptions = activeReferences.filter((item) => item.kind === "image");
     const frameIds = [node.metadata?.videoStartFrameNodeId, node.metadata?.videoEndFrameNodeId];
     const selectedFrameIds = frameIds.filter((id): id is string => Boolean(id));
-    const ignoredFrameReferenceCount =
-        videoMode === "frames"
-            ? inputReferences.filter((item) => item.kind !== "text" && !(item.kind === "image" && selectedFrameIds.includes(item.nodeId))).length
-            : 0;
+    const ignoredFrameReferenceCount = videoMode === "frames" ? inputReferences.filter((item) => item.kind !== "text" && !(item.kind === "image" && selectedFrameIds.includes(item.nodeId))).length : 0;
     const usedReferences = videoMode === "text" || videoMode === "frames" ? inputReferences.filter((item) => item.kind === "text" || (videoMode === "frames" && item.kind === "image" && frameIds.includes(item.nodeId))) : inputReferences;
     const inputSummary = {
         textCount: (prompt.trim() ? 1 : 0) + usedReferences.filter((item) => item.kind === "text").length,
@@ -958,7 +955,14 @@ export function CanvasNodePromptPanel({
                 {!expanded && <PromptResizeHandle height={height} min={bounds.min} max={bounds.max} onResize={setManualPromptHeight} />}
                 {videoMode === "frames" && (
                     <div className="canvas-node-composer-parameters shrink-0">
-                        <CanvasVideoPromptTools metadata={node.metadata} frameOptions={videoFrameOptions} singleFrame={singleFrame} ignoredReferenceCount={ignoredFrameReferenceCount} disabled={Boolean(node.metadata?.locked) || isRunning} onMetadataChange={(patch) => onConfigChange(node.id, patch)} />
+                        <CanvasVideoPromptTools
+                            metadata={node.metadata}
+                            frameOptions={videoFrameOptions}
+                            singleFrame={singleFrame}
+                            ignoredReferenceCount={ignoredFrameReferenceCount}
+                            disabled={Boolean(node.metadata?.locked) || isRunning}
+                            onMetadataChange={(patch) => onConfigChange(node.id, patch)}
+                        />
                     </div>
                 )}
                 {teamGenerationIssue ? (

@@ -126,11 +126,15 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
             viewportRef: useRef({ x: 0, y: 0, k: 1 }),
             selectedNodeIdsRef: useRef(nodes),
             selectedConnectionIds: edges,
-            setSelectedConnectionIds: (ids) => { edges = ids; },
+            setSelectedConnectionIds: (ids) => {
+                edges = ids;
+            },
             historyPausedRef: useRef(false),
             screenToCanvas: (x, y) => ({ x, y }),
             setNodes: noop,
-            setSelectedNodeIds: (next) => { nodes = typeof next === "function" ? next(nodes) : next; },
+            setSelectedNodeIds: (next) => {
+                nodes = typeof next === "function" ? next(nodes) : next;
+            },
             setSelectedConnectionId: noop,
             cancelPendingConnectionCreate: noop,
             onCanvasSelectionStart: noop,
@@ -141,7 +145,9 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
         return (
             <div ref={containerRef} data-canvas-viewport onPointerDown={controller.handleCanvasMouseDown}>
                 <svg>
-                    {["a", "b"].map((id, i) => <ConnectionPath key={id} connection={{ id, fromNodeId: from.id, toNodeId: to.id }} from={from} to={{ ...to, position: { x: 800, y: i * 40 } }} active={false} onSelect={noop} />)}
+                    {["a", "b"].map((id, i) => (
+                        <ConnectionPath key={id} connection={{ id, fromNodeId: from.id, toNodeId: to.id }} from={from} to={{ ...to, position: { x: 800, y: i * 40 } }} active={false} onSelect={noop} />
+                    ))}
                 </svg>
             </div>
         );
@@ -153,15 +159,26 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
         await act(() => root.render(<Harness />));
         const viewport = host.querySelector<HTMLElement>("[data-canvas-viewport]")!;
         const pointer = (type: string, x: number, y: number) => new dom.PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: y }) as unknown as PointerEvent;
-        act(() => { viewport.dispatchEvent(pointer("pointerdown", 418, 30)); });
-        act(() => { window.dispatchEvent(pointer("pointermove", 421, 90)); flushFrames(); });
+        act(() => {
+            viewport.dispatchEvent(pointer("pointerdown", 418, 30));
+        });
+        act(() => {
+            window.dispatchEvent(pointer("pointermove", 421, 90));
+            flushFrames();
+        });
         expect(edges.size).toBe(0);
         expect(host.querySelector<SVGPathElement>("[data-connection-id]")!.style.stroke).toBe("var(--workspace-accent)");
-        act(() => { window.dispatchEvent(pointer("pointerup", 421, 90)); });
+        act(() => {
+            window.dispatchEvent(pointer("pointerup", 421, 90));
+        });
         expect(edges).toEqual(new Set(["a", "b"]));
         expect(host.querySelector<SVGPathElement>("[data-connection-id]")!.style.stroke).toBe("");
-        act(() => { viewport.dispatchEvent(pointer("pointerdown", -10, -10)); });
-        act(() => { window.dispatchEvent(pointer("pointerup", 421, 110)); });
+        act(() => {
+            viewport.dispatchEvent(pointer("pointerdown", -10, -10));
+        });
+        act(() => {
+            window.dispatchEvent(pointer("pointerup", 421, 110));
+        });
         expect(nodes).toEqual(new Set(["from"]));
         expect(edges.size).toBe(0);
     } finally {

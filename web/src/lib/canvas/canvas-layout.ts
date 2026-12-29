@@ -59,7 +59,10 @@ export function layoutCanvasNodes(nodes: CanvasNodeData[], mode: CanvasLayoutMod
 }
 
 function layoutCentre(nodes: CanvasNodeData[], positions?: Map<string, Position>) {
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    let left = Infinity,
+        top = Infinity,
+        right = -Infinity,
+        bottom = -Infinity;
     for (const node of nodes) {
         const { x, y } = positions?.get(node.id) ?? node.position;
         left = Math.min(left, x);

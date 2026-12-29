@@ -258,18 +258,21 @@ export function useCanvasNodeOperations({
 
     const [arrangePreview, setArrangePreview] = useState<Map<string, { before: Position; after: Position }> | null>(null);
     useEffect(() => setArrangePreview(null), [projectId]);
-    const finishAutoArrange = useCallback((restore: boolean) => {
-        if (restore && arrangePreview) {
-            // 只还原仍在整理落点的节点，保留随后拖动、锁定、删除和协作产生的变更。
-            const restored = nodesRef.current.map((node) => {
-                const move = arrangePreview.get(node.id);
-                return move && !node.metadata?.locked && move.after.x === node.position.x && move.after.y === node.position.y ? { ...node, position: move.before } : node;
-            });
-            commitHistoryNow();
-            commitNodes(restored);
-        }
-        setArrangePreview(null);
-    }, [arrangePreview, commitHistoryNow, commitNodes, nodesRef]);
+    const finishAutoArrange = useCallback(
+        (restore: boolean) => {
+            if (restore && arrangePreview) {
+                // 只还原仍在整理落点的节点，保留随后拖动、锁定、删除和协作产生的变更。
+                const restored = nodesRef.current.map((node) => {
+                    const move = arrangePreview.get(node.id);
+                    return move && !node.metadata?.locked && move.after.x === node.position.x && move.after.y === node.position.y ? { ...node, position: move.before } : node;
+                });
+                commitHistoryNow();
+                commitNodes(restored);
+            }
+            setArrangePreview(null);
+        },
+        [arrangePreview, commitHistoryNow, commitNodes, nodesRef],
+    );
 
     const autoArrangeCanvasNodes = useCallback(() => {
         const currentNodes = nodesRef.current;
