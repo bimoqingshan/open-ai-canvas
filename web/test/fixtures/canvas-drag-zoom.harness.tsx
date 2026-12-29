@@ -30,6 +30,7 @@ Object.assign(globalThis, {
 const { act, useLayoutEffect, useRef, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { CanvasNode } = await import("@/components/canvas/canvas-node");
+const { ConnectionPath } = await import("@/components/canvas/canvas-connections");
 const { CanvasViewport } = await import("@/components/canvas/canvas-viewport");
 const { CanvasConnectionCreateMenu, CanvasNodePanelOverlay, CanvasSelectionToolbar } = await import("@/components/canvas/canvas-workspace-overlays");
 const { useCanvasSelectionController } = await import("@/pages/canvas/use-canvas-selection-controller");
@@ -111,6 +112,63 @@ function flushFrames() {
     frames.clear();
     pending.forEach((callback) => callback(performance.now()));
 }
+
+test("拖框预览可见连线，抬手才提交，命中节点时不选连线", async () => {
+    const from = { id: "from", type: CanvasNodeType.Text, title: "起点", position: { x: 0, y: 0 }, width: 100, height: 100 };
+    const to = { ...from, id: "to", position: { x: 800, y: 0 } };
+    let edges = new Set<string>();
+    let nodes = new Set<string>();
+    function Harness() {
+        const containerRef = useRef<HTMLDivElement>(null);
+        const controller = useCanvasSelectionController({
+            containerRef,
+            nodesRef: useRef([from, to]),
+            viewportRef: useRef({ x: 0, y: 0, k: 1 }),
+            selectedNodeIdsRef: useRef(nodes),
+            selectedConnectionIds: edges,
+            setSelectedConnectionIds: (ids) => { edges = ids; },
+            historyPausedRef: useRef(false),
+            screenToCanvas: (x, y) => ({ x, y }),
+            setNodes: noop,
+            setSelectedNodeIds: (next) => { nodes = typeof next === "function" ? next(nodes) : next; },
+            setSelectedConnectionId: noop,
+            cancelPendingConnectionCreate: noop,
+            onCanvasSelectionStart: noop,
+            onNodeInteractionStart: noop,
+            onNodeClick: noop,
+            onDeselect: noop,
+        });
+        return (
+            <div ref={containerRef} data-canvas-viewport onPointerDown={controller.handleCanvasMouseDown}>
+                <svg>
+                    {["a", "b"].map((id, i) => <ConnectionPath key={id} connection={{ id, fromNodeId: from.id, toNodeId: to.id }} from={from} to={{ ...to, position: { x: 800, y: i * 40 } }} active={false} onSelect={noop} />)}
+                </svg>
+            </div>
+        );
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(() => root.render(<Harness />));
+        const viewport = host.querySelector<HTMLElement>("[data-canvas-viewport]")!;
+        const pointer = (type: string, x: number, y: number) => new dom.PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: y }) as unknown as PointerEvent;
+        act(() => { viewport.dispatchEvent(pointer("pointerdown", 418, 30)); });
+        act(() => { window.dispatchEvent(pointer("pointermove", 421, 90)); flushFrames(); });
+        expect(edges.size).toBe(0);
+        expect(host.querySelector<SVGPathElement>("[data-connection-id]")!.style.stroke).toBe("var(--workspace-accent)");
+        act(() => { window.dispatchEvent(pointer("pointerup", 421, 90)); });
+        expect(edges).toEqual(new Set(["a", "b"]));
+        expect(host.querySelector<SVGPathElement>("[data-connection-id]")!.style.stroke).toBe("");
+        act(() => { viewport.dispatchEvent(pointer("pointerdown", -10, -10)); });
+        act(() => { window.dispatchEvent(pointer("pointerup", 421, 110)); });
+        expect(nodes).toEqual(new Set(["from"]));
+        expect(edges.size).toBe(0);
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+    }
+});
 
 test("触摸节点拖拽通过节点指针事件提交位置", async () => {
     const node: CanvasNodeData = { id: "touch-node", type: CanvasNodeType.Text, title: "触摸节点", position: { x: 100, y: 100 }, width: 240, height: 160, metadata: {} };

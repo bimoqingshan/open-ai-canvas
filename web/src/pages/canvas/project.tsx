@@ -13,7 +13,7 @@ import { createCanvasStateWriter } from "@/lib/canvas/canvas-editor-state";
 import { canCancelGenerationTask } from "@/lib/generation-task-display";
 import { generationErrorMessage } from "@/lib/generation-error";
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode, SetStateAction } from "react";
 import { canvasNodeUsesCustomContent } from "@/components/canvas/canvas-node-content";
 import type { CanvasSpatialIndex } from "@/lib/canvas/canvas-spatial-index";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -320,7 +320,16 @@ function CanvasViewportPage() {
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const [size, setSize] = useState({ width: 1200, height: 720 });
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
-    const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+    const [selectedConnectionIds, setSelectedConnectionIds] = useState<Set<string>>(new Set());
+    const selectedConnectionId = selectedConnectionIds.size === 1 ? selectedConnectionIds.values().next().value! : null;
+    const setSelectedConnectionId = useCallback((action: SetStateAction<string | null>) => {
+        setSelectedConnectionIds((current) => {
+            const single = current.size === 1 ? current.values().next().value! : null;
+            const next = typeof action === "function" ? action(single) : action;
+            if (next === single && (current.size <= 1 || typeof action === "function")) return current;
+            return new Set(next ? [next] : []);
+        });
+    }, []);
     const [interactionChannel] = useState(createCanvasInteractionChannel);
     const setHoveredNodeId = interactionChannel.setHoveredNodeId;
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -1420,6 +1429,8 @@ function CanvasViewportPage() {
 
     const { cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } = useCanvasSelectionController({
         containerRef,
+        selectedConnectionIds,
+        setSelectedConnectionIds,
         nodesRef,
         viewportRef,
         selectedNodeIdsRef,
@@ -1494,7 +1505,7 @@ function CanvasViewportPage() {
             }
             connectionsRef.current = nextConnections;
             setConnections(nextConnections);
-            setSelectedConnectionId((current) => (current && removedConnectionIds.has(current) ? null : current));
+            setSelectedConnectionIds((current) => new Set([...current].filter((id) => !removedConnectionIds.has(id))));
         },
         [connectionsRef, nodesRef, setConnections, setNodes, setSelectedConnectionId],
     );
@@ -2045,7 +2056,7 @@ function CanvasViewportPage() {
         enabled: projectLoaded && canvasView === "canvas",
         nodesRef,
         selectedNodeIdsRef,
-        selectedConnectionId,
+        selectedConnectionIds,
         setSelectedNodeIds,
         setSelectedConnectionId,
         setContextMenu,
@@ -2067,7 +2078,7 @@ function CanvasViewportPage() {
         shouldPreferCopiedNodes,
         pasteSystemClipboard,
         deleteNodes,
-        deleteConnection,
+        deleteConnections: deleteConnection,
         deselectCanvas,
         onExitReferencePick: referencePickTargetId ? closeReferencePick : undefined,
         zoomCanvasIn,
@@ -3299,6 +3310,7 @@ function CanvasViewportPage() {
                             connectionLayerBounds={connectionLayerBounds}
                             displayConnections={visibleDisplayConnections}
                             selectedConnectionId={selectedConnectionId}
+                            selectedConnectionIds={selectedConnectionIds}
                             relatedConnectionIds={relatedHighlight.connectionIds}
                             interactionChannel={interactionChannel}
                             connectionTargetNodeId={connectionTargetNodeId}
@@ -3397,6 +3409,7 @@ function CanvasViewportPage() {
             viewport.k,
             connectionLayerBounds,
             selectedConnectionId,
+            selectedConnectionIds,
             relatedHighlight.connectionIds,
             connectionTargetNodeId,
             candidateNodes,

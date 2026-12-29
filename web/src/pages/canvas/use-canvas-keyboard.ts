@@ -6,7 +6,7 @@ type UseCanvasKeyboardOptions = {
     enabled?: boolean;
     nodesRef: { current: CanvasNodeData[] };
     selectedNodeIdsRef: { current: Set<string> };
-    selectedConnectionId: string | null;
+    selectedConnectionIds: Set<string>;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
@@ -28,7 +28,7 @@ type UseCanvasKeyboardOptions = {
     shouldPreferCopiedNodes: () => boolean;
     pasteSystemClipboard: (position?: undefined, clipboardEvent?: ClipboardEvent | null) => Promise<boolean> | boolean;
     deleteNodes: (ids: Set<string>) => void;
-    deleteConnection: (connectionId: string) => void;
+    deleteConnections: (ids: Set<string>) => void;
     deselectCanvas: () => void;
     onExitReferencePick?: () => void;
     zoomCanvasIn: () => void;
@@ -54,7 +54,7 @@ export function useCanvasKeyboard({
     enabled = true,
     nodesRef,
     selectedNodeIdsRef,
-    selectedConnectionId,
+    selectedConnectionIds,
     setSelectedNodeIds,
     setSelectedConnectionId,
     setContextMenu,
@@ -76,7 +76,7 @@ export function useCanvasKeyboard({
     shouldPreferCopiedNodes,
     pasteSystemClipboard,
     deleteNodes,
-    deleteConnection,
+    deleteConnections,
     deselectCanvas,
     onExitReferencePick,
     zoomCanvasIn,
@@ -191,8 +191,12 @@ export function useCanvasKeyboard({
                 return;
             }
             if (event.key === "Delete" || event.key === "Backspace") {
+                if (target?.closest(".ant-modal-wrap, .ant-dropdown, .ant-select-dropdown, .ant-popover, [data-canvas-context-menu]")) return;
                 if (selectedNodeIdsRef.current.size) deleteNodes(new Set(selectedNodeIdsRef.current));
-                else if (selectedConnectionId) deleteConnection(selectedConnectionId);
+                else if (selectedConnectionIds.size) {
+                    event.preventDefault();
+                    if (!event.repeat) deleteConnections(selectedConnectionIds);
+                }
             }
             if (event.key === "Escape") {
                 // 先让可见浮层处理 Esc，避免关闭弹窗时连底层选择和播放一起取消。
@@ -246,7 +250,7 @@ export function useCanvasKeyboard({
         beginBatchConnection,
         cancelSelectionBox,
         copySelectedNodes,
-        deleteConnection,
+        deleteConnections,
         deleteNodes,
         deselectCanvas,
         exitFocusMode,
@@ -261,7 +265,7 @@ export function useCanvasKeyboard({
         redoCanvas,
         restoreCopiedNodesFromText,
         saveCanvasProject,
-        selectedConnectionId,
+        selectedConnectionIds,
         selectedNodeIdsRef,
         setAnnotationNodeId,
         setContextMenu,

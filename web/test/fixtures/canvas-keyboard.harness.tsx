@@ -17,7 +17,7 @@ async function mount(overrides: Partial<Options> = {}) {
     const options: Options = {
         nodesRef: { current: [] },
         selectedNodeIdsRef: { current: new Set(["video"]) },
-        selectedConnectionId: null,
+        selectedConnectionIds: new Set(),
         setSelectedNodeIds: noop,
         setSelectedConnectionId: noop,
         setContextMenu: noop,
@@ -39,7 +39,7 @@ async function mount(overrides: Partial<Options> = {}) {
         shouldPreferCopiedNodes: () => false,
         pasteSystemClipboard: () => false,
         deleteNodes: noop,
-        deleteConnection: noop,
+        deleteConnections: noop,
         deselectCanvas: mock(noop),
         zoomCanvasIn: noop,
         zoomCanvasOut: noop,
@@ -84,6 +84,21 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 afterAll(() => dom.happyDOM.abort());
+
+test("批量删线仅在画布内触发一次，浮层和按键重复不触发", async () => {
+    const remove = mock(() => {});
+    const selectedConnectionIds = new Set(["a", "b"]);
+    await mount({ selectedNodeIdsRef: { current: new Set() }, selectedConnectionIds, deleteConnections: remove });
+    const { close } = overlay("ant-modal-wrap");
+    const canvas = document.querySelector('[data-testid="canvas"]')!;
+    const press = (target: Element, repeat = false) => target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Delete", bubbles: true, repeat }) as unknown as Event);
+    press(close);
+    press(canvas, true);
+    expect(remove).not.toHaveBeenCalled();
+    press(canvas);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(selectedConnectionIds);
+});
 
 test("放大弹窗关闭按钮上的 Esc 交给浮层，保留画布选中及编辑状态", async () => {
     const options = await mount();

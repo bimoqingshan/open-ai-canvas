@@ -12,6 +12,13 @@ function render(active: boolean, hideVisual = false) {
     return renderToStaticMarkup(<ConnectionPath connection={connection} from={from} to={to} active={active} hideVisual={hideVisual} visualMode="hover-only" onSelect={() => {}} />);
 }
 
+test("批量选线保持静态描边与命中区域，不创建逐线动画", () => {
+    const markup = renderToStaticMarkup(<ConnectionPath connection={connection} from={from} to={to} active visualMode="bulk" onSelect={() => {}} />);
+    expect(markup).toContain('data-connection-id="edge"');
+    expect(markup).toContain('stroke-width="2"');
+    expect(markup).not.toContain("data-connection-beam");
+});
+
 test("focusing a node displays beams even without hovering the connection", () => {
     expect(render(true)).toContain("data-connection-beam");
     expect(render(false)).not.toContain("data-connection-beam");

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { CANVAS_CONNECTION_STROKE_WIDTH, canvasThemes } from "@/lib/canvas-theme";
 import { isMobileCanvasEnvironment } from "@/lib/canvas/canvas-device-profile";
+import { registerCanvasConnectionCurve } from "@/lib/canvas/canvas-connection-selection";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { STORYBOARD_HEADER_HEIGHT, STORYBOARD_ROW_HEIGHT, storyboardTableHeight } from "@/lib/canvas/canvas-storyboard-layout";
 import { batchReferenceHandleY } from "@/lib/canvas/canvas-batch-table";
@@ -33,7 +34,7 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     fromBatchScroll?: BatchScroll;
     toBatchScroll?: BatchScroll;
     active: boolean;
-    visualMode?: "full" | "hover-only";
+    visualMode?: "full" | "hover-only" | "bulk";
     hideVisual?: boolean;
     onSelect: () => void;
     onContextMenu?: (event: ReactMouseEvent<SVGPathElement>) => void;
@@ -43,11 +44,11 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     const from = useCanvasVisualNode(sourceFrom);
     const to = useCanvasVisualNode(sourceTo);
     const [hovered, setHovered] = useState(false);
-    const { pathD, startX, startY, endX, endY } = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
+    const { pathD, startX, startY, endX, endY, controlOffset } = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
     const targetCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
     const emphasized = active || hovered;
     const showVisual = !hideVisual && (visualMode === "full" || hovered);
-    const showEmphasis = !hideVisual && emphasized;
+    const showEmphasis = !hideVisual && emphasized && (visualMode !== "bulk" || hovered);
     if (!pathD) return null;
 
     return (
@@ -55,6 +56,9 @@ export const ConnectionPath = React.memo(function ConnectionPath({
             {targetCell ? <title>{targetCell.clipped ? t("canvasA.connections.clippedHint", { label: targetCell.label }) : targetCell.label}</title> : null}
             {targetCell?.clipped && !hideVisual && emphasized ? <text x={endX + 8} y={endY - 8} fill={theme.node.text} fontSize={12} style={{ pointerEvents: "none" }}>{t("canvasA.connections.scrollToView", { label: targetCell.label })}</text> : null}
             <path
+                ref={(path) => {
+                    if (path) registerCanvasConnectionCurve(path, { startX, startY, endX, endY, controlOffset });
+                }}
                 data-connection-id={connection.id}
                 d={pathD}
                 stroke="transparent"
@@ -89,6 +93,7 @@ export const ConnectionPath = React.memo(function ConnectionPath({
                 <circle cx={startX} cy={startY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
                 <circle cx={endX} cy={endY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
             </> : null}
+            {!hideVisual && visualMode === "bulk" && active && !hovered ? <path d={pathD} stroke={theme.connection.beam} strokeWidth={2} vectorEffect="non-scaling-stroke" fill="none" pointerEvents="none" /> : null}
             {showEmphasis ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
         </g>
     );
@@ -127,13 +132,13 @@ export function CanvasConnectionBeam({ pathD, color }: { pathD: string; color: s
 export function canvasConnectionPath(connection: CanvasConnection, from: CanvasNodeData, to: CanvasNodeData, fromScrollTop = 0, toScrollTop = 0, fromBatchScroll?: BatchScroll, toBatchScroll?: BatchScroll) {
     const fromCell = batchCellAnchor(from, connection.fromHandleId, fromBatchScroll);
     const toCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
-    if ((parseBatchCellHandle(connection.fromHandleId) && !fromCell) || (parseBatchCellHandle(connection.toHandleId) && !toCell)) return { pathD: "", startX: 0, startY: 0, endX: 0, endY: 0 };
+    if ((parseBatchCellHandle(connection.fromHandleId) && !fromCell) || (parseBatchCellHandle(connection.toHandleId) && !toCell)) return { pathD: "", startX: 0, startY: 0, endX: 0, endY: 0, controlOffset: 0 };
     const startX = fromCell?.x ?? from.position.x + from.width;
     const startY = fromCell?.y ?? connectionHandleY(from, connection.fromHandleId, fromScrollTop);
     const endX = toCell?.x ?? to.position.x;
     const endY = toCell?.y ?? connectionHandleY(to, connection.toHandleId, toScrollTop);
     const controlOffset = connectionCurveControlOffset(startX, endX);
-    return { pathD: `M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}`, startX, startY, endX, endY };
+    return { pathD: `M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}`, startX, startY, endX, endY, controlOffset };
 }
 
 function connectionCurveControlOffset(startX: number, endX: number) {

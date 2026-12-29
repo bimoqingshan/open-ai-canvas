@@ -192,7 +192,7 @@ export const CANVAS_SHORTCUTS: CanvasShortcutItem[] = [
         id: "delete",
         category: "editing",
         title: "删除选中内容",
-        description: "删除选中的节点或连线",
+        description: "删除选中的节点或连线。空白处拖框只碰到连线时，可批量选线并删除",
         keys: [["Delete"], ["Backspace"]],
         keywords: ["移除", "delete"],
     },

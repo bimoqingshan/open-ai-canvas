@@ -33,6 +33,7 @@ type CanvasProjectWorldLayersProps = {
     connectionLayerBounds: { left: number; top: number; width: number; height: number };
     displayConnections: CanvasDisplayConnection[];
     selectedConnectionId: string | null;
+    selectedConnectionIds?: Set<string>;
     relatedConnectionIds: Set<string>;
     scriptScrollTopById?: Record<string, number>;
     batchScrollById?: Record<string, BatchScroll>;
@@ -103,6 +104,7 @@ type CanvasProjectWorldLayersProps = {
 
 const EMPTY_RESOURCE_REFERENCES: CanvasResourceReference[] = [];
 const EMPTY_CANVAS_NODES: CanvasNodeData[] = [];
+const MAX_ANIMATED_CONNECTIONS = 20;
 
 const WorldConnectionPath = memo(function WorldConnectionPath({
     connection,
@@ -113,6 +115,7 @@ const WorldConnectionPath = memo(function WorldConnectionPath({
     fromBatchScroll,
     toBatchScroll,
     active,
+    bulk,
     hideVisual,
     onConnectionSelect,
     onConnectionContextMenu,
@@ -125,6 +128,7 @@ const WorldConnectionPath = memo(function WorldConnectionPath({
     fromBatchScroll?: BatchScroll;
     toBatchScroll?: BatchScroll;
     active: boolean;
+    bulk: boolean;
     hideVisual: boolean;
     onConnectionSelect: (connectionId: string) => void;
     onConnectionContextMenu: (event: ReactMouseEvent<SVGPathElement>, connectionId: string) => void;
@@ -141,7 +145,7 @@ const WorldConnectionPath = memo(function WorldConnectionPath({
             fromBatchScroll={fromBatchScroll}
             toBatchScroll={toBatchScroll}
             active={active}
-            visualMode="hover-only"
+            visualMode={bulk ? "bulk" : "hover-only"}
             hideVisual={hideVisual}
             onSelect={handleSelect}
             onContextMenu={handleContextMenu}
@@ -209,6 +213,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                 batchScrollById={props.batchScrollById}
                 interactionChannel={props.interactionChannel}
                 selectedConnectionId={props.selectedConnectionId}
+                selectedConnectionIds={props.selectedConnectionIds}
                 relatedConnectionIds={props.relatedConnectionIds}
                 isNodeDragging={props.isNodeDragging}
                 onConnectionSelect={props.onConnectionSelect}
@@ -346,6 +351,7 @@ type WorldConnectionsSvgProps = Pick<
     | "batchScrollById"
     | "interactionChannel"
     | "selectedConnectionId"
+    | "selectedConnectionIds"
     | "relatedConnectionIds"
     | "isNodeDragging"
     | "onConnectionSelect"
@@ -353,6 +359,7 @@ type WorldConnectionsSvgProps = Pick<
 >;
 
 const WorldConnectionsSvg = memo(function WorldConnectionsSvg(props: WorldConnectionsSvgProps) {
+    const bulk = (props.selectedConnectionIds?.size ?? 0) > MAX_ANIMATED_CONNECTIONS;
     const { scriptScrollTopById, batchScrollById } = useCanvasScrollMaps(props.interactionChannel, props.scriptScrollTopById, props.batchScrollById);
     return (
         <svg
@@ -371,7 +378,8 @@ const WorldConnectionsSvg = memo(function WorldConnectionsSvg(props: WorldConnec
                         toScrollTop={scriptScrollTopById[to.id] || 0}
                         fromBatchScroll={batchScrollById?.[from.id]}
                         toBatchScroll={batchScrollById?.[to.id]}
-                        active={props.selectedConnectionId === connection.id || props.relatedConnectionIds.has(connection.id)}
+                        active={props.selectedConnectionId === connection.id || !!props.selectedConnectionIds?.has(connection.id) || props.relatedConnectionIds.has(connection.id)}
+                        bulk={bulk}
                         // 拖动预览由 Leafer 图形层逐帧同步；隐藏这层静态 SVG 描边，避免两套位置叠出残影。
                         hideVisual={props.isNodeDragging}
                         onConnectionSelect={props.onConnectionSelect}

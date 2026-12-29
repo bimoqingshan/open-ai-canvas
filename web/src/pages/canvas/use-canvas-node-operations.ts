@@ -471,17 +471,19 @@ export function useCanvasNodeOperations({
     );
 
     const deleteConnection = useCallback(
-        (connectionId: string) => {
+        (selection: string | Set<string>) => {
+            const ids = typeof selection === "string" ? new Set([selection]) : selection;
             const previousNodes = nodesRef.current;
             const previousConnections = connectionsRef.current;
-            const nextConnections = previousConnections.filter((item) => item.id !== connectionId);
+            const nextConnections = previousConnections.filter((item) => !ids.has(item.id));
+            commitHistoryNow();
             const nextNodes = applyCanvasConnectionPromptSync(previousNodes, previousConnections, previousNodes, nextConnections);
             if (nextNodes !== previousNodes) commitNodes(nextNodes);
             commitConnections(nextConnections);
-            setSelectedConnectionId((current) => (current === connectionId ? null : current));
-            setContextMenu((current) => (current?.type === "connection" && current.connectionId === connectionId ? null : current));
+            setSelectedConnectionId(null);
+            setContextMenu((current) => (current?.type === "connection" && ids.has(current.connectionId) ? null : current));
         },
-        [commitConnections, commitNodes, connectionsRef, nodesRef, setContextMenu, setSelectedConnectionId],
+        [commitConnections, commitHistoryNow, commitNodes, connectionsRef, nodesRef, setContextMenu, setSelectedConnectionId],
     );
 
     const duplicateNode = useCallback(
