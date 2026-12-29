@@ -297,6 +297,13 @@ function ReferenceImageLightbox({ src, alt, onClose }: { src: string; alt: strin
 }
 
 export function ReferenceThumbnail({ reference }: { reference: CanvasResourceReference }) {
+    if (reference.generationState) {
+        return (
+            <span className="grid size-full place-items-center text-[var(--fs-micro)] text-current" data-pending-generation-reference>
+                {reference.generationState === "generating" ? "生成中" : "未生成"}
+            </span>
+        );
+    }
     if (reference.kind === "image" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-full object-cover" loading="lazy" decoding="async" />;
     if (reference.kind === "video" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-full bg-black object-cover" loading="lazy" decoding="async" />;
     if (reference.kind === "character" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-full bg-black/5 object-contain" loading="lazy" decoding="async" />;

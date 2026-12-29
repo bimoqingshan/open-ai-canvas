@@ -442,3 +442,25 @@ describe("replace canvas reference mentions", () => {
         expect(replaced).toBe("@图片2 的画风结合 @新封面 的色调");
     });
 });
+
+describe("pending generation references", () => {
+    test("引用方参考架显示未生成与生成中，生成输入不包含它们", () => {
+        const ungenerated = { ...imageNode("empty"), metadata: { status: "idle" as const } };
+        const generating = { ...imageNode("loading"), metadata: { status: "loading" as const, composerContent: "不能把上游提示词当作素材" } };
+        const target = videoNode("target");
+        const nodes = [ungenerated, generating, target];
+        const connections = [connection("empty", "target"), connection("loading", "target")];
+        const references = buildNodeMentionReferences(target, nodes, connections);
+        expect(references.map((item) => [item.nodeId, item.generationState])).toEqual([
+            ["empty", "ungenerated"],
+            ["loading", "generating"],
+        ]);
+        expect(buildNodeGenerationInputs("target", nodes, connections)).toEqual([]);
+        expect(buildNodeGenerationInputs("target", nodes, connections, () => [ungenerated, generating])).toEqual([]);
+        expect(buildNodeMentionReferences(ungenerated, nodes, connections)).toEqual([]);
+        const completed = imageNode("loading");
+        const readyNodes = [ungenerated, completed, target];
+        expect(buildNodeMentionReferences(target, readyNodes, connections)[1]).toMatchObject({ label: "图片2", nodeId: "loading", generationState: undefined });
+        expect(buildNodeGenerationInputs("target", readyNodes, connections).map((item) => item.nodeId)).toEqual(["loading"]);
+    });
+});

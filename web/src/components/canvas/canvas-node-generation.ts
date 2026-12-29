@@ -4,7 +4,7 @@ import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
-import { getGenerationResourceNodes, getContextResourceNodes, getMentionResourceNodes, isCharacterEntityAsset } from "@/lib/canvas/canvas-resource-references";
+import { getGenerationResourceNodes, getContextResourceNodes, isCharacterEntityAsset } from "@/lib/canvas/canvas-resource-references";
 import { canvasNodeVideoPreviewUrl, canvasVideoAssetPreviewUrl } from "@/lib/canvas/canvas-media-preview";
 import { isNeutralColorGrade, resolveCanvasColorGradeReference } from "@/lib/canvas/canvas-color-grade";
 import { getNodeGenerationMode, getNodeResourceKind } from "@/lib/canvas/node-registry";
@@ -357,12 +357,12 @@ function hasMentionBoundary(value: string, index: number) {
 }
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], resolveInput?: (targetNodeId: string, includeSelf?: boolean) => CanvasNodeData[]): NodeGenerationInput[] {
-    const resourceNodes = resolveInput ? resolveInput(nodeId) : getGenerationResourceNodes(nodeId, nodes, connections);
+    const resourceNodes = getGenerationResourceNodes(nodeId, nodes, connections, { resolve: resolveInput });
     return buildGenerationInputs(resourceNodes, nodes, connections);
 }
 
 function buildNodeMentionGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
-    return buildGenerationInputs(getMentionResourceNodes(nodeId, nodes, connections), nodes, connections);
+    return buildGenerationInputs(getGenerationResourceNodes(nodeId, nodes, connections, { includeSelf: true }), nodes, connections);
 }
 
 function buildGenerationInputs(resourceNodes: CanvasNodeData[], nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {

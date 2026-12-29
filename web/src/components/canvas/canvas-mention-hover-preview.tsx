@@ -112,9 +112,9 @@ export function useMentionHoverPreview(references: CanvasResourceReference[]) {
     return { target, onPointerOver, onPointerOut, dismiss };
 }
 
-type CardLayout = { left: number; top: number; placement: "top" | "bottom" };
+type CardLayout = { left: number; top: number; placement: "top" | "bottom" | "left" | "right" };
 
-export function MentionHoverPreview({ target }: { target: MentionHoverTarget }) {
+export function MentionHoverPreview({ target, frame }: { target: MentionHoverTarget; frame?: "selected" | "option" }) {
     const { chip, reference } = target;
     const cardRef = useRef<HTMLDivElement | null>(null);
     const { t } = useTranslation();
@@ -129,6 +129,17 @@ export function MentionHoverPreview({ target }: { target: MentionHoverTarget }) 
         if (!card || !chip.isConnected) return;
         const anchor = chip.getBoundingClientRect();
         const size = card.getBoundingClientRect();
+        // 候选帧优先放在菜单两侧，避免盖住相邻选项。
+        if (frame === "option") {
+            const room = size.width + ANCHOR_GAP + VIEWPORT_INSET;
+            const placement = anchor.right + room <= window.innerWidth ? "right" : anchor.left >= room ? "left" : null;
+            if (placement) {
+                const left = placement === "right" ? anchor.right + ANCHOR_GAP : anchor.left - ANCHOR_GAP - size.width;
+                const top = clamp(anchor.top + (anchor.height - size.height) / 2, VIEWPORT_INSET, window.innerHeight - size.height - VIEWPORT_INSET);
+                setLayout({ left, top, placement });
+                return;
+            }
+        }
         // 默认放在胶囊上方，上方放不下且下方更宽时翻到下方；水平方向居中后夹在视口内。
         const spaceAbove = anchor.top - ANCHOR_GAP - VIEWPORT_INSET;
         const spaceBelow = window.innerHeight - anchor.bottom - ANCHOR_GAP - VIEWPORT_INSET;
@@ -136,7 +147,7 @@ export function MentionHoverPreview({ target }: { target: MentionHoverTarget }) 
         const left = clamp(anchor.left + anchor.width / 2 - size.width / 2, VIEWPORT_INSET, window.innerWidth - size.width - VIEWPORT_INSET);
         const top = placement === "top" ? Math.max(VIEWPORT_INSET, anchor.top - ANCHOR_GAP - size.height) : Math.max(VIEWPORT_INSET, Math.min(anchor.bottom + ANCHOR_GAP, window.innerHeight - size.height - VIEWPORT_INSET));
         setLayout((current) => (current && current.left === left && current.top === top && current.placement === placement ? current : { left, top, placement }));
-    }, [chip]);
+    }, [chip, frame]);
 
     useLayoutEffect(() => {
         place();
@@ -166,7 +177,7 @@ export function MentionHoverPreview({ target }: { target: MentionHoverTarget }) 
             <div className="canvas-mention-hover-preview-caption">
                 <strong>{reference.label}</strong>
                 {caption ? <span>{caption}</span> : null}
-                <small>{t("canvasB.mention.doubleClickZoom")}</small>
+                {!frame && <small>{t("canvasB.mention.doubleClickZoom")}</small>}
             </div>
         </div>,
         document.body,

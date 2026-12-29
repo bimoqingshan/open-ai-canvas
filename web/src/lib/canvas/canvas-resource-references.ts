@@ -28,6 +28,7 @@ export type CanvasResourceReference = {
     drawingRevision?: number;
     text?: string;
     active: boolean;
+    generationState?: "ungenerated" | "generating";
     sourceType?: CanvasNodeTypeId;
     skill?: Skill;
     assetId?: string;
@@ -433,14 +434,9 @@ export function buildCanvasResourceReferences(
 ) {
     const contextNodes = contextNodeId ? (resolveInput ?? buildCanvasResourceInputResolver(nodes, connections))(contextNodeId, true) : [];
     const activeByNodeId = new Map(labelResourceNodes(contextNodes, true).map((reference) => [reference.nodeId, reference]));
-    if (targetNodes) {
-        const labels = globalLabelByNodeId ?? buildCanvasGlobalResourceLabelMap(nodes);
-        const sourceNodes = uniqueCanvasNodes([...targetNodes, ...contextNodes]);
-        const globalReferences = labelResourceNodes(sourceNodes.filter(isResourceNode), false, { precomputedLabels: labels });
-        return activeByNodeId.size === 0 ? globalReferences : globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
-    }
-    const globalReferences = labelResourceNodes(nodes, false, globalLabelByNodeId ? { precomputedLabels: globalLabelByNodeId } : undefined);
-    return activeByNodeId.size === 0 ? globalReferences : globalReferences.map((reference) => activeByNodeId.get(reference.nodeId) || reference);
+    const sourceNodes = targetNodes ? uniqueCanvasNodes([...targetNodes, ...contextNodes]) : nodes;
+    const labels = globalLabelByNodeId ?? (targetNodes ? buildCanvasGlobalResourceLabelMap(nodes) : undefined);
+    return labelResourceNodes(sourceNodes, false, { precomputedLabels: labels, activeByNodeId });
 }
 
 /** Agent 的 @ 菜单覆盖整个画布，而不是只覆盖可作为生成输入的资源节点。 */
@@ -505,7 +501,7 @@ export function buildCanvasResourceInputResolver(nodes: CanvasNodeData[], connec
         const source = nodeById.get(connection.fromNodeId);
         const target = nodeById.get(connection.toNodeId);
         if (!source || !target) continue;
-        if (isResourceNode(source) && target.metadata?.batchRootId !== source.id) {
+        if ((isResourceNode(source) || mediaReferenceKind(source)) && target.metadata?.batchRootId !== source.id) {
             const inputs = resourceInputsByTargetId.get(target.id) || [];
             inputs.push(source);
             resourceInputsByTargetId.set(target.id, inputs);
@@ -549,8 +545,9 @@ export function getMentionResourceNodes(nodeId: string, nodes: CanvasNodeData[],
     return buildCanvasResourceInputResolver(nodes, connections)(nodeId, true);
 }
 
-export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    return buildCanvasResourceInputResolver(nodes, connections)(nodeId);
+export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], options?: { resolve?: (nodeId: string, includeSelf?: boolean) => CanvasNodeData[]; includeSelf?: boolean }) {
+    const resolve = options?.resolve ?? buildCanvasResourceInputResolver(nodes, connections);
+    return resolve(nodeId, options?.includeSelf).filter(isResourceNode);
 }
 
 /** 收集节点自身及其上游链路中的视频节点，用于时间线片段导入定位真正的视频源。 */
@@ -615,9 +612,8 @@ export function reorderCanvasResourceConnections(targetNodeId: string, orderedNo
     const uniqueOrder = [...new Set(orderedNodeIds.filter(Boolean))];
     if (uniqueOrder.length < 2) return connections;
     const configNodeId = connections.find((connection) => connection.fromNodeId === targetNodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config)?.toNodeId;
-    const configInputs = configNodeId ? getContextResourceNodes(configNodeId, nodes, connections).filter((node) => node.id !== targetNodeId) : [];
-    const receiverId = configInputs.length ? configNodeId! : targetNodeId;
     const orderSet = new Set(uniqueOrder);
+    const receiverId = configNodeId && connections.some((edge) => edge.toNodeId === configNodeId && orderSet.has(edge.fromNodeId)) ? configNodeId : targetNodeId;
     const slots = connections.map((connection, index) => ({ connection, index })).filter(({ connection }) => connection.toNodeId === receiverId && orderSet.has(connection.fromNodeId));
     if (slots.length !== uniqueOrder.length) return connections;
     const connectionBySource = new Map(slots.map(({ connection }) => [connection.fromNodeId, connection]));
@@ -631,17 +627,29 @@ export function reorderCanvasResourceConnections(targetNodeId: string, orderedNo
     return next;
 }
 
-function labelResourceNodes(nodes: CanvasNodeData[], active: boolean, options?: { precomputedLabels?: ReadonlyMap<string, string> }) {
+// 仅已连接的媒体占位，空节点不应成为自身的参考，也不占用全局素材编号。
+function mediaReferenceKind(node: CanvasNodeData): CanvasResourceKind | null {
+    if (node.type === CanvasNodeType.Image) return "image";
+    if (node.type === CanvasNodeType.Video) return "video";
+    if (node.type === CanvasNodeType.Audio) return "audio";
+    return null;
+}
+
+function labelResourceNodes(nodes: CanvasNodeData[], active: boolean, options?: { precomputedLabels?: ReadonlyMap<string, string>; activeByNodeId?: ReadonlyMap<string, CanvasResourceReference> }) {
     const precomputed = options?.precomputedLabels;
     const nextLabel = precomputed ? null : createCanvasReferenceLabeler();
     return nodes.flatMap((node): CanvasResourceReference[] => {
-        const kind = resourceKind(node);
-        if (!kind) return [];
+        const readyKind = resourceKind(node);
+        const connected = options?.activeByNodeId?.get(node.id);
+        const kind = readyKind ?? (active ? mediaReferenceKind(node) : null);
+        if (!kind) return connected ? [connected] : [];
         const label = precomputed ? precomputed.get(node.id) : nextLabel!(node.type === CanvasNodeType.Drawing ? "drawing" : kind);
+        if (connected) return [connected];
         if (!label) return [];
         return [
             {
                 id: node.id,
+                generationState: readyKind ? undefined : node.metadata?.status === "loading" ? "generating" : "ungenerated",
                 nodeId: node.id,
                 kind,
                 label,

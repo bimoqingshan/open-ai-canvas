@@ -2,6 +2,7 @@ import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef,
 import { createPortal } from "react-dom";
 import { ArrowLeftRight, Check, ChevronDown, Image as ImageIcon } from "lucide-react";
 import { observeMovablePopupAnchor } from "@/lib/movable-popup-anchor";
+import { MentionHoverPreview } from "./canvas-mention-hover-preview";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
@@ -166,9 +167,12 @@ function CompactMenuButton({
     const triggerRef = useRef<HTMLButtonElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
+    const [hover, setHover] = useState<{ chip: HTMLElement; value?: string; inMenu: boolean } | null>(null);
+    const hovered = hover?.inMenu === open ? items.find((item) => item.value === hover.value) : undefined;
     const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
 
     const updatePosition = () => {
+        setHover(null);
         const rect = triggerRef.current?.getBoundingClientRect();
         if (!rect) return;
         const menuHeight = Math.min(maxMenuHeight, items.length * MENU_ITEM_HEIGHT + 8);
@@ -231,7 +235,7 @@ function CompactMenuButton({
                   <div
                       ref={menuRef}
                       data-canvas-no-zoom
-                      className="fixed z-[var(--z-toast)] overflow-hidden rounded-[var(--r-lg)] border p-1 backdrop-blur-xl"
+                      className="fixed z-[var(--z-dialog-popover)] overflow-hidden rounded-[var(--r-lg)] border p-1 backdrop-blur-xl"
                       style={menuStyle}
                       onMouseDown={(event) => event.stopPropagation()}
                       onPointerDown={(event) => event.stopPropagation()}
@@ -248,11 +252,14 @@ function CompactMenuButton({
                                       style={{ ...CONTROL_TEXT_STYLE, background: selected ? theme.toolbar.itemHover : "transparent", color: selected ? theme.toolbar.activeText : theme.node.text }}
                                       onMouseEnter={(event) => {
                                           event.currentTarget.style.background = theme.toolbar.itemHover;
+                                          setHover({ chip: event.currentTarget, value: item.value, inMenu: true });
                                       }}
                                       onMouseLeave={(event) => {
                                           event.currentTarget.style.background = selected ? theme.toolbar.itemHover : "transparent";
+                                          setHover(null);
                                       }}
                                       onClick={() => {
+                                          setHover(null);
                                           onSelect(item.value);
                                           setOpen(false);
                                       }}
@@ -280,6 +287,8 @@ function CompactMenuButton({
                 aria-label={`${title}：${label}`}
                 aria-expanded={open}
                 disabled={disabled}
+                onMouseEnter={(event) => setHover({ chip: event.currentTarget, value, inMenu: false })}
+                onMouseLeave={() => setHover(null)}
                 onClick={() => setOpen((value) => !value)}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
@@ -291,6 +300,15 @@ function CompactMenuButton({
                 </span>
                 <ChevronDown className="size-3 shrink-0 opacity-55" />
             </button>
+            {hover && hovered?.previewUrl && (
+                <MentionHoverPreview
+                    frame={hover.inMenu ? "option" : "selected"}
+                    target={{
+                        chip: hover.chip,
+                        reference: { id: hovered.value, nodeId: hovered.value, kind: "image", active: true, label: title, title: hovered.label, previewUrl: hovered.previewUrl },
+                    }}
+                />
+            )}
             {menu}
         </>
     );
