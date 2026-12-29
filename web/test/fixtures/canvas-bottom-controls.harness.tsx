@@ -367,7 +367,11 @@ test("真实视图控制保留缩放、快速比例、连线、小地图及快�
         await typeZoom("");
         await act(async () => field.blur());
         expect(field.value).toBe("5");
-        expect(scales).toEqual([0.5, 0.83, 2, 0.05]);
+        await typeZoom("74");
+        await act(async () => document.body.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true })));
+        expect(scales).toEqual([0.5, 0.83, 2, 0.05, 0.74]);
+        expect(precision.getAttribute("aria-expanded")).toBe("false");
+        await click("精确缩放");
         await click("适应画布");
         await act(async () => document.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
         expect(precision.getAttribute("aria-expanded")).toBe("false");

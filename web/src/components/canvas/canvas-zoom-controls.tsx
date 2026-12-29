@@ -148,7 +148,10 @@ export function CanvasZoomControls({
     useEffect(() => {
         if (!precisionOpen) return;
         const close = (event: PointerEvent) => {
-            if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setPrecisionOpen(false);
+            if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
+                zoomInputRef.current?.blur();
+                setPrecisionOpen(false);
+            }
         };
         const closeOnEscape = (event: KeyboardEvent) => {
             if (event.key !== "Escape" || event.isComposing) return;
@@ -168,7 +171,7 @@ export function CanvasZoomControls({
     }, [precisionOpen]);
 
     function commitScale(nextScale: number) {
-        const clampedScale = Math.min(2, Math.max(0.05, nextScale));
+        const clampedScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, nextScale));
         updateScaleDisplay(clampedScale);
         onScaleChange(clampedScale);
     }
