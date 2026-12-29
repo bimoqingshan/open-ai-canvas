@@ -447,7 +447,29 @@ func (r *dramaRun) recoverFailedJobMediaWithTask(job *model.DramaJob, preloaded 
 	return nil
 }
 
-// dramaSyncDeferred 表示作业的任务或账单暂时读不到（如数据库繁忙），本轮跳过、下一轮重读。
+// 仅在已知可恢复时保留原作业。载荷、模型配置或结果内容错误仍走原来的失败处理。
+func retryableDramaJobError(err error) bool {
+	var modelErr *ModelError
+	if errors.As(err, &modelErr) {
+		return false
+	}
+	var appErr *AppError
+	if errors.As(err, &appErr) {
+		return appErr.Retryable
+	}
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) {
+		switch pgErr.SQLState() {
+		case "40001", "40P01", "55P03": // 序列化冲突、死锁、锁暂不可用
+			return true
+		}
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "database is locked") || strings.Contains(message, "database table is locked") || strings.Contains(message, "database is busy")
+}
+
+// dramaSyncDeferred 表示任务、账单或结果暂时无法读写，本轮跳过、下一轮重试。
 type dramaSyncDeferred struct{ err error }
 
 func (e *dramaSyncDeferred) Error() string { return e.err.Error() }
@@ -557,6 +579,9 @@ func (r *dramaRun) applyCompletedJob(job *model.DramaJob, task *model.Task) erro
 		var textIssue *dramaTextOutputIssue
 		if errors.As(applyErr, &textIssue) {
 			return r.resolveInvalidTextOutput(job, textIssue)
+		}
+		if retryableDramaJobError(applyErr) {
+			return &dramaSyncDeferred{err: applyErr}
 		}
 		return r.failJob(job, "结果处理失败（保留原任务，重试不重复生成）："+applyErr.Error())
 	}
@@ -1242,6 +1267,9 @@ func (r *dramaRun) dispatch(allowGeneration bool) error {
 				}
 			case strings.Contains(message, "维护"):
 				return nil
+			}
+			if retryableDramaJobError(err) {
+				return err
 			}
 			recordDramaAttempt(job, "", "rejected", message, 0)
 			if failErr := r.failJob(job, message); failErr != nil {
