@@ -1,23 +1,198 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 )
 
 func TestTaskTypeProducesStoredFile(t *testing.T) {
-	for _, taskType := range []string{"canvas_image", "canvas_video", "canvas_audio", "video_generate"} {
+	for _, taskType := range []string{"canvas_image", "canvas_video", "canvas_audio", "video_generate", voiceTaskType, model.TaskTypeTimelineRender} {
 		if !taskTypeProducesStoredFile(taskType) {
 			t.Fatalf("taskTypeProducesStoredFile(%q) = false", taskType)
 		}
 	}
-	for _, taskType := range []string{"text", "canvas_text"} {
+	for _, taskType := range []string{"text", "canvas_text", model.TaskTypeTimelineTranscription} {
 		if taskTypeProducesStoredFile(taskType) {
 			t.Fatalf("taskTypeProducesStoredFile(%q) = true", taskType)
 		}
+	}
+}
+
+func fillTaskFileStorage(t *testing.T, db *gorm.DB, owner string) {
+	t.Helper()
+	id := newID()
+	if err := db.Create(&model.Resource{ID: id, UserID: owner, Status: model.ResourceStatusReady, Provider: "local", ObjectKey: id, Size: gigabytes(defaultRuntimePolicy().Resource.StoredFileGB)}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func queuedImageTaskForStorageTest(t *testing.T, team bool) (*Service, *gorm.DB, *model.Task) {
+	t.Helper()
+	var s *Service
+	var db *gorm.DB
+	if team {
+		s, db = newTeamTextTestService(t)
+	} else {
+		s, db, _, _ = creationTestService(t)
+		s.activeCancels = make(map[string]context.CancelFunc)
+	}
+	profile := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceOpenAIImage), "image-test")
+	for _, item := range []any{
+		&model.ChannelModel{ID: "image-cm", ChannelID: "channel", ModelKey: "image-test", Capability: "image", Protocol: model.ChannelInterfaceOpenAIImage, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, profile), BillingMode: "fixed_request", UnitPriceMicrocredits: 100, PriceConfigured: true, Enabled: true},
+		&model.ChannelModelPriceTier{ID: "image-tier", ChannelModelID: "image-cm", SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "fixed_request", UnitPriceMicrocredits: 100, PriceConfigured: true, Enabled: true},
+	} {
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := CreateTaskRequest{
+		Type: "canvas_image", Operation: "image", Prompt: "生成测试图片",
+		Input: map[string]any{
+			"mode": "image", "prompt": "生成测试图片",
+			"config": map[string]any{"channelId": "channel", "model": "image-test", "size": "1024x1024", "imageResolution": "1k"},
+		},
+	}
+	if team {
+		limit := int64(100)
+		req.IdempotencyKey, req.MaxChargeMicrocredits = newID(), &limit
+		result, err := s.TeamWorkspaceTask("worker", "team", req, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, db, result.(*model.Task)
+	}
+	task, err := s.CreateTask("user", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, db, task
+}
+
+func processQueuedStorageTask(t *testing.T, s *Service, task *model.Task) (calls int, err error) {
+	t.Helper()
+	claimed, err := s.repo.ClaimNextTask("worker", time.Minute)
+	if err != nil || claimed == nil || claimed.ID != task.ID {
+		t.Fatalf("claim: %+v, %v", claimed, err)
+	}
+	probe := &queuedChannelExecutionProbe{Service: s}
+	s.taskRouteExecutor = &taskRouteExecutor{port: probe}
+	err = s.taskWorker().processClaimedTask(claimed, nil)
+	return probe.calls, err
+}
+
+func TestWorkerRechecksStorageBeforeFirstDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner     string
+		personalBalance int64
+		team            bool
+	}{
+		{name: "personal", owner: "user", personalBalance: 10000},
+		{name: "team", owner: model.TeamContentKey("team"), team: true, personalBalance: 1234},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, task := queuedImageTaskForStorageTest(t, tc.team)
+			order, err := s.repo.BillingOrder(task.BillingOrderID)
+			if err != nil || order.Status != model.BillingStatusReserved || order.ReservedAmountMicrocredits == 0 {
+				t.Fatalf("expected reserved order, got %+v, %v", order, err)
+			}
+			fillTaskFileStorage(t, db, tc.owner)
+			calls, err := processQueuedStorageTask(t, s, task)
+			if err == nil || !strings.Contains(err.Error(), "账号文件容量已达到") || calls != 0 {
+				t.Fatalf("expected rejection before dispatch, calls=%d, err=%v", calls, err)
+			}
+			stored, err := s.repo.Task(task.ID)
+			if err != nil || stored.Status != model.TaskStatusFailed || !strings.Contains(stored.Error, "账号文件容量已达到") || stored.LeaseOwner != "" {
+				t.Fatalf("task: %+v, %v", stored, err)
+			}
+			attempts, err := s.repo.RouteAttempts(task.ID, task.RouteRun)
+			if err != nil || len(attempts) != 0 {
+				t.Fatalf("route attempts=%d, %v", len(attempts), err)
+			}
+			order, err = s.repo.BillingOrder(task.BillingOrderID)
+			if err != nil || order.Status != model.BillingStatusRefunded {
+				t.Fatalf("expected refunded order, got %+v, %v", order, err)
+			}
+			if tc.team {
+				member, err := s.repo.CreditAccountByID(model.TeamMemberCreditAccountID("worker-member"))
+				if err != nil || member.AvailableMicrocredits != 2000 || member.ReservedMicrocredits != 0 {
+					t.Fatalf("team member account: %+v, %v", member, err)
+				}
+			}
+			personal, err := s.repo.CreditAccount(order.UserID)
+			if err != nil || personal.ReservedMicrocredits != 0 || personal.AvailableMicrocredits != tc.personalBalance {
+				t.Fatalf("personal account: %+v, %v", personal, err)
+			}
+		})
+	}
+}
+
+func TestWorkerPreservesSubmittedMediaWhenStorageFull(t *testing.T) {
+	for _, tc := range []struct {
+		name, requestID, pollStage, dispatch string
+	}{
+		{name: "provider request", requestID: "upstream-request"},
+		{name: "accepted stage", pollStage: "accepted"},
+		{name: "poll stage", pollStage: "poll"},
+		{name: "accepted attempt", dispatch: "accepted"},
+		{name: "unknown attempt with recoverable id", dispatch: "submission_unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, task := queuedImageTaskForStorageTest(t, false)
+			if err := db.Model(task).Updates(map[string]any{"provider_request_id": tc.requestID, "poll_stage": tc.pollStage}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.dispatch != "" {
+				attempt := &model.RouteAttempt{ID: newID(), TaskID: task.ID, RouteRun: task.RouteRun, DispatchState: tc.dispatch, ProviderRequestID: "accepted-request", Status: "selected", AttemptNumber: 1}
+				if err := db.Create(attempt).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			fillTaskFileStorage(t, db, task.UserID)
+			calls, err := processQueuedStorageTask(t, s, task)
+			if calls != 1 || err == nil || !strings.Contains(err.Error(), "execution probe reached") {
+				t.Fatalf("submitted path blocked: calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}
+
+func TestWorkerPreservesBillingReviewWhenStorageFull(t *testing.T) {
+	for _, tc := range []struct {
+		name, dispatch string
+	}{
+		{name: "legacy task without submission record"},
+		{name: "submission without recoverable id", dispatch: "submission_unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, task := queuedImageTaskForStorageTest(t, false)
+			if err := db.Model(task).Update("attempts", 1).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.dispatch != "" {
+				attempt := &model.RouteAttempt{ID: newID(), TaskID: task.ID, RouteRun: task.RouteRun, DispatchState: tc.dispatch, Status: "dispatching", AttemptNumber: 1}
+				if err := db.Create(attempt).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			fillTaskFileStorage(t, db, task.UserID)
+			calls, err := processQueuedStorageTask(t, s, task)
+			if err == nil || calls != 0 || (tc.dispatch != "" && !isRouteDispatchUncertain(err)) {
+				t.Fatalf("task must not be submitted again, calls=%d err=%v", calls, err)
+			}
+			order, err := s.repo.BillingOrder(task.BillingOrderID)
+			if err != nil || order.Status != model.BillingStatusUncertain {
+				t.Fatalf("expected billing review, got %+v, %v", order, err)
+			}
+			account, err := s.repo.CreditAccount(task.UserID)
+			if err != nil || account.ReservedMicrocredits != 100 {
+				t.Fatalf("unresolved reservation must not be refunded: %+v, %v", account, err)
+			}
+		})
 	}
 }
 

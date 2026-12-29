@@ -238,42 +238,15 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 				return terminal.markPreparationFailure(task, "团队授权不可用", err, task.Attempts > 1, "团队授权已失效")
 			}
 		}
-		if featureErr := s.requireTaskGenerationFeatures(task.UserID, task.ProjectID, task.Type, task.Operation, task.WorkbenchKind, admissionInput); featureErr != nil {
-			attempts, readErr := s.repo.RouteAttempts(task.ID, task.RouteRun)
-			if readErr != nil {
-				return readErr
-			}
-			submitted := false
-			for _, attempt := range attempts {
-				if attempt.DispatchState == "accepted" || attempt.DispatchState == "submission_unknown" {
-					submitted = true
-				}
-			}
-			// Submitted work keeps its original polling and result-persistence path.
-			if !submitted {
-				uncertain := s.taskBilling().BillingFailureRequiresReview(task.BillingOrderID, task.ID, featureErr)
-				if len(attempts) == 0 && task.RouteRun <= 1 && task.Attempts > 1 {
-					uncertain = true
-				}
-				return terminal.markPreparationFailure(task, "功能暂未开放", featureErr, uncertain, "功能已关闭，上游请求未发出")
-			}
+		if err := w.recheckQueuedGeneration(task, admissionInput, policy); err != nil {
+			return err
 		}
 	}
 	if err := s.requireCustomChannelsForTaskInput(admissionInput); err != nil {
 		// A reclaimed task may already have submitted upstream. Keep the existing
 		// review path for that evidence; only an unsent reservation is refundable.
-		attempts, readErr := s.repo.RouteAttempts(task.ID, task.RouteRun)
-		uncertain := readErr != nil || task.ProviderRequestID != "" || s.taskBilling().BillingFailureRequiresReview(task.BillingOrderID, task.ID, err)
-		for _, attempt := range attempts {
-			if attempt.DispatchState == "accepted" || attempt.DispatchState == "submission_unknown" {
-				uncertain = true
-			}
-		}
-		// Legacy tasks without an explicit new retry run retain their conservative
-		// submission handling, as in createDirectTaskAttempt.
-		if len(attempts) == 0 && task.RouteRun <= 1 && task.Attempts > 1 {
-			uncertain = true
-		}
+		submitted, legacyUncertain, readErr := s.queuedTaskSubmissionState(task)
+		uncertain := readErr != nil || submitted || legacyUncertain || task.ProviderRequestID != "" || s.taskBilling().BillingFailureRequiresReview(task.BillingOrderID, task.ID, err)
 		return terminal.markPreparationFailure(task, "渠道不可用", errors.Join(err, readErr), uncertain, "自定义渠道已关闭，上游请求未发出")
 	}
 
@@ -439,6 +412,43 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	}
 	s.noteAgentMemoryCompactTask(*task, result, nil)
 	return terminal.handleSuccess(task)
+}
+
+func (s *Service) queuedTaskSubmissionState(task *model.Task) (submitted, legacyUncertain bool, err error) {
+	attempts, err := s.repo.RouteAttempts(task.ID, task.RouteRun)
+	if err != nil {
+		return false, false, err
+	}
+	for _, attempt := range attempts {
+		if attempt.DispatchState == "accepted" || attempt.DispatchState == "submission_unknown" {
+			return true, false, nil
+		}
+	}
+	// 旧任务缺少提交记录时保留核账，显式重试的新轮次不沿用上轮的提交状态。
+	return false, len(attempts) == 0 && task.RouteRun <= 1 && task.Attempts > 1, nil
+}
+
+func (w *taskWorkerCoordinator) recheckQueuedGeneration(task *model.Task, input map[string]any, policy RuntimePolicySetting) error {
+	s := w.service
+	featureErr := s.requireTaskGenerationFeatures(task.UserID, task.ProjectID, task.Type, task.Operation, task.WorkbenchKind, input)
+	if featureErr == nil && !taskTypeProducesStoredFile(task.Type) {
+		return nil
+	}
+	// 回收任务可能已提交但尚未写回 ProviderRequestID，不能因为容量或开关变化中断回查。
+	submitted, legacyUncertain, err := s.queuedTaskSubmissionState(task)
+	if err != nil || submitted {
+		return err
+	}
+	if featureErr != nil {
+		uncertain := legacyUncertain || s.taskBilling().BillingFailureRequiresReview(task.BillingOrderID, task.ID, featureErr)
+		return s.terminalCoordinator().markPreparationFailure(task, "功能暂未开放", featureErr, uncertain, "功能已关闭，上游请求未发出")
+	}
+	// 入队时并未预留产物空间。团队任务的 UserID 是产物所在的团队空间键。
+	if err := s.requireStoredFileCapacityForTask(task.UserID, task.Type, policy); err != nil {
+		uncertain := legacyUncertain || s.taskBilling().BillingFailureRequiresReview(task.BillingOrderID, task.ID, err)
+		return s.terminalCoordinator().markPreparationFailure(task, "存储检查失败", err, uncertain, "存储检查未通过，上游请求未发出")
+	}
+	return nil
 }
 
 func taskUsesUpstreamReportedProgress(taskType string) bool {

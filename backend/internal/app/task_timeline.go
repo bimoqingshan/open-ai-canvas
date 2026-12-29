@@ -328,6 +328,9 @@ func (s *Service) CreateTimelineRenderTask(userID string, req TimelineRenderCrea
 	if req.prepareOnly {
 		return &task, nil
 	}
+	if err := s.requireStoredFileCapacityForTask(task.UserID, task.Type, policy); err != nil {
+		return nil, err
+	}
 	if err := s.createTaskWithinStorageQuota(&task, nil, policy); err != nil {
 		if errors.Is(err, repository.ErrActiveTaskLimit) {
 			return nil, BadAuthRequest(fmt.Sprintf("同时排队或运行的任务最多 %d 个，请等待已有任务完成", policy.Task.ActiveTaskLimit))

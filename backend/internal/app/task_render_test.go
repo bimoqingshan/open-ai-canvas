@@ -91,6 +91,19 @@ func TestCreateTimelineRenderTaskQueues(t *testing.T) {
 	}
 }
 
+func TestCreateTimelineRenderTaskRejectsFullStorageBeforeQueue(t *testing.T) {
+	svc, db := newTimelineTaskTestService(t)
+	fillTaskFileStorage(t, db, "usr-render-test")
+	req := TimelineRenderCreateRequest{Timeline: renderTestProject("resource:res-1")}
+	if _, err := svc.CreateTimelineRenderTask("usr-render-test", req); err == nil || !strings.Contains(err.Error(), "账号文件容量已达到") {
+		t.Fatalf("expected storage rejection, got %v", err)
+	}
+	var count int64
+	if err := db.Model(&model.Task{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("queued tasks=%d, %v", count, err)
+	}
+}
+
 func TestCreateTimelineRenderTaskRejectsNoMedia(t *testing.T) {
 	svc, _ := newTimelineTaskTestService(t)
 
