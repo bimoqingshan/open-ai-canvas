@@ -32,6 +32,7 @@ const { createRoot } = await import("react-dom/client");
 const { CanvasNode } = await import("@/components/canvas/canvas-node");
 const { ConnectionPath } = await import("@/components/canvas/canvas-connections");
 const { CanvasViewport } = await import("@/components/canvas/canvas-viewport");
+const { CanvasRegionNotice } = await import("@/components/canvas/canvas-empty-viewport-notice");
 const { CanvasConnectionCreateMenu, CanvasNodePanelOverlay, CanvasSelectionToolbar } = await import("@/components/canvas/canvas-workspace-overlays");
 const { useCanvasViewportController } = await import("@/pages/canvas/use-canvas-viewport-controller");
 const { useCanvasSelectionController } = await import("@/pages/canvas/use-canvas-selection-controller");
@@ -750,6 +751,59 @@ test("仅可编辑且被单独选中的连线显示随线剪刀，单击先选�
             scissors()!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
         });
         expect(scissors()).toBeNull();
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+    }
+});
+
+test("分区取景保留延迟测量图片后的跳转入口，按最新尺寸定位，用户平移后收起", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const image = (x: number): CanvasNodeData => ({ id: String(x), type: CanvasNodeType.Image, title: "图片", width: 360, height: 240, position: { x, y: 0 } });
+    const far = image(120000);
+    const nodesRef = { current: [...Array.from({ length: 11 }, (_, i) => image(i * 420)), far] };
+    const viewportRef = { current: { x: 0, y: 0, k: 1 } };
+    const size = { width: 1200, height: 800 };
+    let view!: ReturnType<typeof useCanvasViewportController>;
+    function Harness() {
+        const containerRef = useRef<HTMLDivElement>(null);
+        const [, setViewport] = useState(viewportRef.current);
+        view = useCanvasViewportController({
+            agentFocus: null,
+            containerRef,
+            nodesRef,
+            viewportRef,
+            size,
+            selectedNodeIdsRef: useRef(new Set<string>()),
+            setViewport,
+            setSelectedNodeIds: noop,
+            setSelectedConnectionId: noop,
+            setContextMenu: noop,
+            setDialogNodeId: noop,
+        });
+        return <div ref={containerRef}>{view.fitRegions && <CanvasRegionNotice fit={view.fitRegions} onNavigate={view.showRegion} onDismiss={view.dismissFitRegions} />}</div>;
+    }
+    try {
+        await act(() => root.render(<Harness />));
+        act(() => {
+            view.fitCanvasContent();
+            flushFrames(performance.now() + 300);
+        });
+        expect(host.textContent).toContain("已定位主体 11/12");
+        nodesRef.current = nodesRef.current.map((node) => (node === far ? { ...node, width: 400, metadata: { naturalWidth: 800, naturalHeight: 480 } } : node));
+        await act(() => root.render(<Harness />));
+        const button = [...host.querySelectorAll("button")].find((element) => element.textContent === "远处 1")!;
+        act(() => {
+            button.click();
+            flushFrames(performance.now() + 300);
+        });
+        expect(host.textContent).toContain("已定位远处 1/12");
+        const { k, x } = viewportRef.current;
+        expect(x + (far.position.x + 200) * k).toBeCloseTo(size.width / 2);
+        act(() => view.handleViewportPreviewChange({ ...viewportRef.current, x: x + 5 }));
+        expect(host.querySelector(".canvas-region-notice")).toBeNull();
     } finally {
         await act(() => root.unmount());
         host.remove();

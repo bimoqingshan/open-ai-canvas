@@ -286,20 +286,22 @@ export function useCanvasViewportController({
     );
 
     const showRegion = useCallback(
-        (fit: CanvasFitRegions, index: number) => {
-            setFitRegions(fit.regions.length > 1 ? { ...fit, active: index } : null);
-            transitionViewportTo(fit.regions[index].viewport);
+        (index?: number) => {
+            const fit = canvasContentFit(canvasNavigableNodes(nodesRef.current), size, index === undefined && selectedNodeIdsRef.current.size > 0);
+            if (!fit) {
+                setFitRegions(null);
+                return false;
+            }
+            const active = index !== undefined && fit.regions[index] ? index : fit.active;
+            setFitRegions(fit.regions.length > 1 ? { ...fit, active } : null);
+            transitionViewportTo(fit.regions[active].viewport);
             setContextMenu(null);
+            return true;
         },
-        [setContextMenu, transitionViewportTo],
+        [nodesRef, selectedNodeIdsRef, setContextMenu, size, transitionViewportTo],
     );
 
-    const fitCanvasContent = useCallback(() => {
-        const fit = canvasContentFit(canvasNavigableNodes(nodesRef.current), size, selectedNodeIdsRef.current.size > 0);
-        if (!fit) return false;
-        showRegion(fit, fit.active);
-        return true;
-    }, [nodesRef, selectedNodeIdsRef, showRegion, size]);
+    const fitCanvasContent = useCallback(() => showRegion(), [showRegion]);
 
     const fitCanvasSelection = useCallback(() => {
         const selected = canvasNavigableNodes(nodesRef.current).filter((node) => selectedNodeIdsRef.current.has(node.id));

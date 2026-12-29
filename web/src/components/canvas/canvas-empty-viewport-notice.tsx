@@ -4,7 +4,7 @@ import type { CanvasFitRegions } from "@/lib/canvas/canvas-content-fit";
 import { CanvasOverlayLayerContainer } from "./canvas-overlay-layer";
 import "./canvas-empty-viewport-notice.css";
 
-export function CanvasRegionNotice({ fit, onNavigate, onDismiss }: { fit: CanvasFitRegions; onNavigate: (fit: CanvasFitRegions, index: number) => void; onDismiss: () => void }) {
+export function CanvasRegionNotice({ fit, onNavigate, onDismiss }: { fit: CanvasFitRegions; onNavigate: (index: number) => void; onDismiss: () => void }) {
     const current = fit.regions[fit.active];
     return (
         <CanvasOverlayLayerContainer
@@ -20,7 +20,7 @@ export function CanvasRegionNotice({ fit, onNavigate, onDismiss }: { fit: Canvas
                 {fit.regions.map(
                     (region, index) =>
                         index !== fit.active && (
-                            <button type="button" key={region.label} className="canvas-empty-viewport-return" onClick={() => onNavigate(fit, index)}>
+                            <button type="button" key={region.label} className="canvas-empty-viewport-return" onClick={() => onNavigate(index)}>
                                 {region.label} {region.count}
                             </button>
                         ),
