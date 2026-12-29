@@ -93,15 +93,19 @@ function createCanvasHost() {
         nodesRef.current = typeof next === "function" ? next(nodesRef.current) : next;
     };
     const getCanvasCenter = () => ({ x: 500, y: 300 });
+    const pulsePastedNodes = mock((_nodes: CanvasNodeData[]) => {});
+    const setDialogNodeId = mock((_id: string | null) => {});
     let nodes!: ReturnType<typeof useCanvasNodeOperations>;
     let upload!: ReturnType<typeof useCanvasUpload>;
     function Harness({ id }: { id: string }) {
-        const common = { nodesRef, selectedNodeIdsRef, setNodes, getCanvasCenter, setSelectedNodeIds: noop, setSelectedConnectionId: noop, setContextMenu: noop, setDialogNodeId: noop };
-        nodes = useCanvasNodeOperations({ ...common, projectId: id, commitHistoryNow: noop, defaultDrawingEngine: "excalidraw", connectionsRef, getPasteAnchor: () => null, setConnections: noop, onNodesDeleted: noop });
+        const common = { nodesRef, selectedNodeIdsRef, setNodes, getCanvasCenter, setSelectedNodeIds: noop, setSelectedConnectionId: noop, setContextMenu: noop, setDialogNodeId };
+        nodes = useCanvasNodeOperations({ ...common, pulsePastedNodes, projectId: id, commitHistoryNow: noop, defaultDrawingEngine: "excalidraw", connectionsRef, getPasteAnchor: () => null, setConnections: noop, onNodesDeleted: noop });
         upload = useCanvasUpload({ ...common, canvasId: id, screenToCanvas: getCanvasCenter });
         return null;
     }
     return {
+        pulsePastedNodes,
+        setDialogNodeId,
         get nodes() {
             return nodes;
         },
@@ -169,7 +173,11 @@ test("当前账户跨画布复制保留连线，外部文本显示灵画提示�
             expect(canvas.nodes.pasteCopiedNodes()).toBe(true);
         });
         expect(canvas.nodesRef.current).toHaveLength(2);
+        expect(document.body.textContent).toContain("已粘贴");
         const [a, b] = canvas.nodesRef.current;
+        expect(canvas.setDialogNodeId).toHaveBeenLastCalledWith(null);
+        expect(canvas.selectedNodeIdsRef.current).toEqual(new Set([a.id, b.id]));
+        expect(canvas.pulsePastedNodes).toHaveBeenCalledWith([a, b]);
         expect(a.id).not.toBe("a");
         expect(a.metadata?.content).toBe("正文不可外发");
         expect(canvas.connectionsRef.current[0]).toMatchObject({ fromNodeId: a.id, toNodeId: b.id });
@@ -220,6 +228,7 @@ test("剪贴板写入中或写入失败都保留节点，兼容写入不抢优�
             expect(canvas.nodes.pasteCopiedNodes()).toBe(true);
         });
         expect(canvas.nodesRef.current).toHaveLength(2);
+        expect(canvas.setDialogNodeId).toHaveBeenLastCalledWith(canvas.nodesRef.current[1].id);
         window.dispatchEvent(new Event("copy"));
         expect(canvas.nodes.shouldPreferCopiedNodes()).toBe(false);
         installClipboard({ write: async () => {} });

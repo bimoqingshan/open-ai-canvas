@@ -44,6 +44,7 @@ type UseCanvasNodeOperationsOptions = {
     selectedNodeIdsRef: { current: Set<string> };
     getCanvasCenter: () => Position;
     getPasteAnchor: () => Position | null;
+    pulsePastedNodes: (nodes: CanvasNodeData[]) => void;
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
     setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
@@ -62,6 +63,7 @@ export function useCanvasNodeOperations({
     selectedNodeIdsRef,
     getCanvasCenter,
     getPasteAnchor,
+    pulsePastedNodes,
     setNodes,
     setConnections,
     setSelectedNodeIds,
@@ -753,14 +755,16 @@ export function useCanvasNodeOperations({
                     const sourceNode = sourceByTargetId.get(targetNode.id);
                     if (sourceNode) cloneDrawingForNode(sourceNode, targetNode, translate("canvasPage.nodeOps.drawingPasteFailed"), clipboard.sourceProjectId);
                 });
-            const topLevelIds = new Set(nextNodes.filter((node) => !node.parentId).map((node) => node.id));
-            selectNodes(topLevelIds);
+            const topLevelNodes = nextNodes.filter((node) => !node.parentId);
+            selectNodes(new Set(topLevelNodes.map((node) => node.id)));
             setContextMenu(null);
-            const primaryNode = nextNodes.find((node) => !node.parentId);
-            setDialogNodeId(primaryNode && !isFrameNode(primaryNode) && primaryNode.type !== CanvasNodeType.Drawing && primaryNode.type !== CanvasNodeType.Script ? primaryNode.id : null);
+            const single = nextNodes.length === 1 ? topLevelNodes[0] : undefined;
+            setDialogNodeId(single && !isFrameNode(single) && single.type !== CanvasNodeType.Drawing && single.type !== CanvasNodeType.Script ? single.id : null);
+            pulsePastedNodes(topLevelNodes);
+            message.success("已粘贴");
             return true;
         },
-        [cloneDrawingForNode, commitConnections, commitNodes, connectionsRef, getCanvasCenter, getPasteAnchor, nodesRef, selectNodes, setContextMenu, setDialogNodeId],
+        [cloneDrawingForNode, commitConnections, commitNodes, connectionsRef, getCanvasCenter, getPasteAnchor, message, nodesRef, pulsePastedNodes, selectNodes, setContextMenu, setDialogNodeId],
     );
 
     const restoreCopiedNodesFromText = useCallback((value: string) => {

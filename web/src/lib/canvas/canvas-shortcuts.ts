@@ -26,6 +26,22 @@ export const CANVAS_SHORTCUT_CATEGORIES: CanvasShortcutCategory[] = [
 
 export const CANVAS_SHORTCUTS: CanvasShortcutItem[] = [
     {
+        id: "create-node",
+        category: "common",
+        title: "打开新增节点菜单",
+        description: "未选中节点或连线时，在指针位置打开菜单",
+        keys: [["Tab"]],
+        keywords: ["添加", "新建"],
+    },
+    {
+        id: "auto-arrange",
+        category: "selection",
+        title: "自动整理节点",
+        description: "整理选中的节点，无选择时整理画布",
+        keys: [["Alt", "Shift", "F"]],
+        keywords: ["排列", "布局", "Option"],
+    },
+    {
         id: "search",
         category: "common",
         title: "搜索画布节点",
@@ -233,7 +249,7 @@ export const CANVAS_SHORTCUTS: CanvasShortcutItem[] = [
         id: "escape",
         category: "editing",
         title: "取消当前操作",
-        description: "取消选择、关闭浮层或退出专注模式",
+        description: "取消拖动或选择、保留整理结果、关闭浮层或退出专注模式",
         keys: [["Esc"]],
         keywords: ["关闭", "退出", "cancel"],
     },

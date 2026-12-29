@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
+import type { CanvasNodeData, ContextMenuState, ViewportTransform } from "@/types/canvas";
 
 const dom = new Window({ url: "http://localhost/canvas/test" });
 let frameId = 0;
@@ -270,7 +270,8 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
     }
 });
 
-test("触摸节点拖拽通过节点指针事件提交位置", async () => {
+test("触摸拖拽取消后松手不提交，下一次拖动仍能正常提交", async () => {
+    let cancel!: () => boolean;
     const node: CanvasNodeData = { id: "touch-node", type: CanvasNodeType.Text, title: "触摸节点", position: { x: 100, y: 100 }, width: 240, height: 160, metadata: {} };
     let written = node;
     function Harness() {
@@ -296,6 +297,7 @@ test("触摸节点拖拽通过节点指针事件提交位置", async () => {
             onNodeClick: noop,
             onDeselect: noop,
         });
+        cancel = controller.cancelActiveGesture;
         return (
             <div ref={containerRef} data-canvas-viewport>
                 <CanvasNode
@@ -333,6 +335,18 @@ test("触摸节点拖拽通过节点指针事件提交位置", async () => {
         expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBe("true");
         const preview = host.querySelector<HTMLElement>("[data-node-id='touch-node']")!.style.translate;
         expect(preview).toContain("80px");
+        act(() => {
+            expect(cancel()).toBe(true);
+        });
+        expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBeUndefined();
+        await act(async () => window.dispatchEvent(touchPointer("pointerup", { x: 220, y: 190 })));
+        expect(written.position).toEqual({ x: 100, y: 100 });
+        expect(cancel()).toBe(false);
+        await act(async () => nodeElement.dispatchEvent(touchPointer("pointerdown", { x: 140, y: 140 })));
+        await act(async () => {
+            window.dispatchEvent(touchPointer("pointermove", { x: 220, y: 190 }));
+            flushFrames();
+        });
         await act(async () => window.dispatchEvent(touchPointer("pointerup", { x: 220, y: 190 })));
         expect(host.querySelector<HTMLElement>("[data-canvas-viewport]")?.dataset.canvasNodeDragging).toBeUndefined();
         expect(written.position).toEqual({ x: 180, y: 150 });
@@ -807,5 +821,60 @@ test("分区取景保留延迟测量图片后的跳转入口，按最新尺寸�
     } finally {
         await act(() => root.unmount());
         host.remove();
+    }
+});
+
+test("快捷菜单使用画布中心或最新指针，换算到缩放后的画布坐标；粘贴高亮只作用于新节点", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const node = (id: string): CanvasNodeData => ({ id, type: CanvasNodeType.Image, title: id, width: 160, height: 90, position: { x: 0, y: 0 } });
+    const nodesRef = { current: [node("first"), node("second"), node("old")] };
+    let view!: ReturnType<typeof useCanvasViewportController>;
+    let menu: ContextMenuState | null = null;
+    function Harness() {
+        const containerRef = useRef<HTMLDivElement>(null);
+        view = useCanvasViewportController({
+            agentFocus: null,
+            containerRef,
+            nodesRef,
+            viewportRef: useRef({ x: 20, y: 40, k: 2 }),
+            size: { width: 800, height: 600 },
+            selectedNodeIdsRef: useRef(new Set<string>()),
+            setViewport: noop,
+            setSelectedNodeIds: noop,
+            setSelectedConnectionId: noop,
+            setContextMenu: (value) => {
+                menu = typeof value === "function" ? value(menu) : value;
+            },
+            setDialogNodeId: noop,
+        });
+        return (
+            <div ref={containerRef}>
+                {nodesRef.current.map(({ id }) => (
+                    <div key={id} data-node-id={id} />
+                ))}
+            </div>
+        );
+    }
+    try {
+        await act(() => root.render(<Harness />));
+        const el = host.firstElementChild!;
+        el.getBoundingClientRect = () => new dom.DOMRect(10, 20, 800, 600) as unknown as DOMRect;
+        view.openCreateMenu();
+        expect(menu).toEqual({ type: "canvas", createOpen: true, x: 410, y: 320, position: { x: 190, y: 130 } });
+        el.dispatchEvent(new dom.PointerEvent("pointermove", { clientX: 230, clientY: 200 }) as unknown as Event);
+        view.openCreateMenu();
+        expect(menu).toEqual({ type: "canvas", createOpen: true, x: 230, y: 200, position: { x: 100, y: 70 } });
+        el.dispatchEvent(new dom.PointerEvent("pointerleave") as unknown as Event);
+        view.openCreateMenu();
+        expect(menu).toMatchObject({ x: 410, y: 320 });
+        view.pulsePastedNodes(nodesRef.current.slice(0, 2));
+        flushFrames();
+        expect(Array.from(host.querySelectorAll("[data-agent-focus-pulse]"), (el) => el.getAttribute("data-node-id"))).toEqual(["first", "second"]);
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+        frames.clear();
     }
 });

@@ -1,9 +1,15 @@
 import { useEffect, type Dispatch, type SetStateAction } from "react";
 
+import { belongsToCanvas, hasVisibleCanvasOverlay, isCanvasControlTarget, isCanvasEditorTarget } from "@/lib/canvas/canvas-keyboard-boundary";
 import type { CanvasNodeData, ContextMenuState } from "@/types/canvas";
 
 type UseCanvasKeyboardOptions = {
     enabled?: boolean;
+    containerRef: { current: HTMLDivElement | null };
+    openCreateMenu: () => void;
+    autoArrangeCanvasNodes: () => void;
+    onFinishAutoArrange?: (restore: boolean) => void;
+    cancelActiveGesture: () => boolean;
     nodesRef: { current: CanvasNodeData[] };
     selectedNodeIdsRef: { current: Set<string> };
     selectedConnectionIds: Set<string>;
@@ -52,6 +58,11 @@ export function hasCanvasTextSelection(selection: TextSelectionLike | null | und
 
 export function useCanvasKeyboard({
     enabled = true,
+    containerRef,
+    openCreateMenu,
+    autoArrangeCanvasNodes,
+    onFinishAutoArrange,
+    cancelActiveGesture,
     nodesRef,
     selectedNodeIdsRef,
     selectedConnectionIds,
@@ -89,26 +100,49 @@ export function useCanvasKeyboard({
 }: UseCanvasKeyboardOptions) {
     useEffect(() => {
         if (!enabled) return;
+        const canHandle = (target: Element | null) => belongsToCanvas(target, containerRef.current) && !isCanvasEditorTarget(target) && !hasVisibleCanvasOverlay(document);
         const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
             const target = event.target instanceof Element ? event.target : null;
-            if (target?.closest(".canvas-node-toolbar, .canvas-node-toolbar-menu")) return;
+            if (!canHandle(target) || target?.closest(".canvas-node-toolbar, .canvas-node-toolbar-menu")) return;
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
-            const isTextEditingTarget = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || Boolean(target?.closest("[contenteditable='true']"));
-
+            if (key === "escape" && !isModifierShortcut && !event.shiftKey && !event.altKey) {
+                const cancelled = cancelActiveGesture();
+                if (cancelled || onFinishAutoArrange) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (!cancelled && !event.repeat) onFinishAutoArrange?.(false);
+                    return;
+                }
+            }
+            const control = isCanvasControlTarget(target);
+            if (event.key === "Tab") {
+                if (event.repeat || event.shiftKey || event.altKey || isModifierShortcut || onExitReferencePick || control || target?.closest("[data-node-id], [data-connection-id]") || selectedNodeIdsRef.current.size || selectedConnectionIds.size) return;
+                event.preventDefault();
+                openCreateMenu();
+                return;
+            }
+            // macOS 上 Option 组合可能改变 event.key，按物理键位识别 F。
+            if (event.altKey && event.shiftKey && !isModifierShortcut && (event.code === "KeyF" || key === "f")) {
+                if (control || onExitReferencePick || onFinishAutoArrange) return;
+                event.preventDefault();
+                if (!event.repeat) autoArrangeCanvasNodes();
+                return;
+            }
             if (isModifierShortcut && !event.altKey && (key === "+" || key === "=" || event.code === "NumpadAdd")) {
                 event.preventDefault();
-                if (!isTextEditingTarget) zoomCanvasIn();
+                zoomCanvasIn();
                 return;
             }
             if (isModifierShortcut && !event.altKey && (key === "-" || key === "_" || event.code === "NumpadSubtract")) {
                 event.preventDefault();
-                if (!isTextEditingTarget) zoomCanvasOut();
+                zoomCanvasOut();
                 return;
             }
             if (isModifierShortcut && !event.altKey && (key === "0" || event.code === "Numpad0")) {
                 event.preventDefault();
-                if (!isTextEditingTarget) zoomToActualSize();
+                zoomToActualSize();
                 return;
             }
 
@@ -121,7 +155,6 @@ export function useCanvasKeyboard({
             // Ctrl/Cmd+F is the normal shortcut; Ctrl/Cmd+F5 is also accepted
             // for canvas users whose browser or desktop maps search to F5.
             if (isModifierShortcut && !event.altKey && (key === "f" || event.code === "F5")) {
-                if (target?.closest(".ant-modal-wrap, .ant-dropdown, .ant-popover")) return;
                 event.preventDefault();
                 event.stopPropagation();
                 if (!event.repeat) {
@@ -131,9 +164,7 @@ export function useCanvasKeyboard({
                 return;
             }
             const isReferencePickEscape = event.key === "Escape" && Boolean(onExitReferencePick);
-            if (isTextEditingTarget && !isReferencePickEscape) return;
-            const isCanvasControlTarget = Boolean(target?.closest("[data-canvas-no-zoom]"));
-            if (isCanvasControlTarget && !isReferencePickEscape && !(isModifierShortcut && !event.altKey && (key === "c" || key === "v"))) return;
+            if (control && !isReferencePickEscape && !(isModifierShortcut && !event.altKey && (key === "c" || key === "v"))) return;
             if (event.altKey && !isModifierShortcut && key === "l") {
                 event.preventDefault();
                 if (!event.repeat && selectedNodeIdsRef.current.size > 0) beginBatchConnection();
@@ -191,7 +222,6 @@ export function useCanvasKeyboard({
                 return;
             }
             if (event.key === "Delete" || event.key === "Backspace") {
-                if (target?.closest(".ant-modal-wrap, .ant-dropdown, .ant-select-dropdown, .ant-popover, [data-canvas-context-menu]")) return;
                 if (selectedNodeIdsRef.current.size) deleteNodes(new Set(selectedNodeIdsRef.current));
                 else if (selectedConnectionIds.size) {
                     event.preventDefault();
@@ -199,14 +229,7 @@ export function useCanvasKeyboard({
                 }
             }
             if (event.key === "Escape") {
-                // 先让可见浮层处理 Esc，避免关闭弹窗时连底层选择和播放一起取消。
-                // AntD 可能保留已关闭的浮层 DOM，不能只判断元素存在。
-                const hasFocusOverlay = Array.from(document.querySelectorAll<HTMLElement>(".ant-modal-wrap, .ant-dropdown, .ant-select-dropdown, .ant-popover, [data-canvas-context-menu]")).some(
-                    (overlay) => overlay.getClientRects().length > 0 && window.getComputedStyle(overlay).visibility !== "hidden" && !overlay.closest('[hidden], [aria-hidden="true"], [inert]'),
-                );
-                if (hasFocusOverlay) return;
                 if (onExitReferencePick) {
-                    if (document.querySelector("[data-canvas-resource-mention-menu]")) return;
                     event.preventDefault();
                     event.stopPropagation();
                     onExitReferencePick();
@@ -227,7 +250,7 @@ export function useCanvasKeyboard({
 
         const handlePaste = (event: ClipboardEvent) => {
             const target = event.target instanceof Element ? event.target : null;
-            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true']")) return;
+            if (event.defaultPrevented || !canHandle(target)) return;
             // 节点标记写入失败或仍在写入时避开旧系统图片，其余情况保持系统内容优先。
             event.preventDefault();
             if (shouldPreferCopiedNodes() && pasteCopiedNodes()) return;
@@ -245,6 +268,11 @@ export function useCanvasKeyboard({
         };
     }, [
         enabled,
+        containerRef,
+        openCreateMenu,
+        autoArrangeCanvasNodes,
+        onFinishAutoArrange,
+        cancelActiveGesture,
         beginBatchConnection,
         cancelSelectionBox,
         copySelectedNodes,

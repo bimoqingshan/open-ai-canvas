@@ -830,6 +830,8 @@ function CanvasViewportPage() {
         returnToCanvasNode,
         edgePanViewport,
         handleCanvasDoubleClick,
+        openCreateMenu,
+        pulsePastedNodes,
         handleViewportChange,
         handleViewportPreviewChange,
         previewViewport,
@@ -1217,6 +1219,7 @@ function CanvasViewportPage() {
         selectedNodeIdsRef,
         getCanvasCenter,
         getPasteAnchor,
+        pulsePastedNodes,
         setNodes,
         setConnections,
         setSelectedNodeIds,
@@ -1456,7 +1459,7 @@ function CanvasViewportPage() {
         syncPendingEdits();
     }, [resumeHistory, syncPendingEdits]);
 
-    const { cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } = useCanvasSelectionController({
+    const { cancelActiveGesture, cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } = useCanvasSelectionController({
         containerRef,
         edgePanViewport,
         selectedConnectionIds,
@@ -2089,9 +2092,14 @@ function CanvasViewportPage() {
     // 取景结束后，刚进入视口的图片会异步回写尺寸。保留分区入口，点击时再按当前布局取景。
     useEffect(dismissFitRegions, [projectId, nodes.length, size.width, size.height, canvasActive, isCanvasNodeMoving, dismissFitRegions]);
     const emptyViewportNotice = useCanvasEmptyViewportNotice({ enabled: canvasActive && !referencePickTargetId && !fitRegions, nodes: navigableNodes, viewport, size, onReturnToNode: returnToCanvasNode });
-    useCanvasViewToolShortcuts({ canvasTool, onToolChange: setCanvasTool, enabled: canvasActive && !referencePickTargetId });
+    useCanvasViewToolShortcuts({ containerRef, canvasTool, onToolChange: setCanvasTool, enabled: canvasActive && !referencePickTargetId });
     useCanvasKeyboard({
         enabled: canvasActive,
+        containerRef,
+        openCreateMenu,
+        autoArrangeCanvasNodes,
+        onFinishAutoArrange,
+        cancelActiveGesture,
         nodesRef,
         selectedNodeIdsRef,
         selectedConnectionIds,

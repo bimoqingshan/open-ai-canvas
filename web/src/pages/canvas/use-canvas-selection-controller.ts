@@ -454,6 +454,13 @@ export function useCanvasSelectionController({
         gestureHandlersRef.current = { finishNodeDrag, finishSelection, cancelSelectionBox, handleNodeDragMove, handlePointerMove };
     });
 
+    const cancelActiveGesture = useCallback(() => {
+        if (!dragRef.current.isDraggingNode && selectionGestureRef.current.phase === "idle") return false;
+        gestureHandlersRef.current.finishNodeDrag(undefined, undefined, true);
+        gestureHandlersRef.current.cancelSelectionBox();
+        return true;
+    }, []);
+
     useEffect(() => {
         const handleMouseUp = (event: MouseEvent) => {
             if (dragPointerIdRef.current !== null) return;
@@ -464,11 +471,6 @@ export function useCanvasSelectionController({
             gestureHandlersRef.current.finishNodeDrag(event.clientX, event.clientY);
             gestureHandlersRef.current.finishSelection(event.clientX, event.clientY);
         };
-        const cancel = () => {
-            dragRef.current.openPanelOnClick = false;
-            gestureHandlersRef.current.finishNodeDrag(undefined, undefined, true);
-            gestureHandlersRef.current.cancelSelectionBox();
-        };
         const onMouseMove = (event: MouseEvent) => {
             // 触摸拖拽由 pointermove 负责；鼠标同时触发 pointermove + mousemove 时，共用帧链合并为单帧一次计算。
             if (dragPointerIdRef.current !== null) return;
@@ -476,15 +478,15 @@ export function useCanvasSelectionController({
         };
         const onPointerMove = (event: PointerEvent) => gestureHandlersRef.current.handlePointerMove(event);
         const onPointerDown = (event: PointerEvent) => {
-            if (event.pointerType === "touch" && !event.isPrimary && dragPointerIdRef.current !== null) cancel();
+            if (event.pointerType === "touch" && !event.isPrimary && dragPointerIdRef.current !== null) cancelActiveGesture();
         };
         window.addEventListener("mousemove", onMouseMove);
         window.addEventListener("mouseup", handleMouseUp);
         window.addEventListener("pointermove", onPointerMove);
         window.addEventListener("pointerdown", onPointerDown, true);
         window.addEventListener("pointerup", handlePointerUp);
-        window.addEventListener("pointercancel", cancel);
-        window.addEventListener("blur", cancel);
+        window.addEventListener("pointercancel", cancelActiveGesture);
+        window.addEventListener("blur", cancelActiveGesture);
         return () => {
             applyCanvasNodeDragPreview(containerRef.current, null);
             window.removeEventListener("mousemove", onMouseMove);
@@ -492,12 +494,13 @@ export function useCanvasSelectionController({
             window.removeEventListener("pointermove", onPointerMove);
             window.removeEventListener("pointerdown", onPointerDown, true);
             window.removeEventListener("pointerup", handlePointerUp);
-            window.removeEventListener("pointercancel", cancel);
-            window.removeEventListener("blur", cancel);
+            window.removeEventListener("pointercancel", cancelActiveGesture);
+            window.removeEventListener("blur", cancelActiveGesture);
         };
-    }, [containerRef]);
+    }, [containerRef, cancelActiveGesture]);
 
     return {
+        cancelActiveGesture,
         cancelSelectionBox,
         deselectCanvas,
         dragPreview,

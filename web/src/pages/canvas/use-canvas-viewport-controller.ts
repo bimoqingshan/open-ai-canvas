@@ -100,14 +100,14 @@ export function useCanvasViewportController({
     const agentFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pulseTimersRef = useRef(new Map<HTMLElement, ReturnType<typeof setTimeout>>());
 
-    const pulseAgentNodes = useCallback(
+    const pulseCanvasNodes = useCallback(
         (nodes: CanvasNodeData[]) => {
             const container = containerRef.current;
             if (!container) return;
             const targets: HTMLElement[] = [];
-            for (const node of nodes.slice(0, AGENT_FOCUS_PULSE_LIMIT)) {
-                const element = container.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(node.id)}"]`);
-                if (!element) continue;
+            const ids = new Set(nodes.map((node) => node.id));
+            for (const element of container.querySelectorAll<HTMLElement>("[data-node-id]")) {
+                if (!ids.has(element.dataset.nodeId!)) continue;
                 const previous = pulseTimersRef.current.get(element);
                 if (previous) clearTimeout(previous);
                 delete element.dataset.agentFocusPulse;
@@ -130,6 +130,14 @@ export function useCanvasViewportController({
         [containerRef],
     );
 
+    const pulsePastedNodes = useCallback(
+        (nodes: CanvasNodeData[]) => {
+            // 粘贴时新节点还未挂载，等画布提交下一帧再标记。
+            requestAnimationFrame(() => pulseCanvasNodes(nodes));
+        },
+        [pulseCanvasNodes],
+    );
+
     const runAgentFocusRef = useRef<() => void>(() => {});
     runAgentFocusRef.current = () => {
         agentFocusTimerRef.current = null;
@@ -139,9 +147,10 @@ export function useCanvasViewportController({
         if (!pending || !container || size.width <= 0 || size.height <= 0) return;
         const targets = canvasNavigableNodes(nodesRef.current).filter((node) => pending.nodeIds.has(node.id));
         if (!targets.length) return;
+        const pulseAgentNodes = () => pulseCanvasNodes(targets.slice(0, AGENT_FOCUS_PULSE_LIMIT));
         const userBusy = fitRegions || container.dataset.canvasNodeDragging === "true" || performance.now() - lastUserViewportInputRef.current < AGENT_FOCUS_USER_IDLE_MS || agentFocusEditingInside(container);
         if (userBusy || !agentFollowCameraRef.current) {
-            pulseAgentNodes(targets);
+            pulseAgentNodes();
             return;
         }
         const rect = container.getBoundingClientRect();
@@ -150,7 +159,7 @@ export function useCanvasViewportController({
         const current = viewportRef.current;
         // 仅更新的节点已在视野内时只轻闪，不移动镜头。
         if (!pending.created && canvasNodesVisibleInArea(targets, current, area)) {
-            pulseAgentNodes(targets);
+            pulseAgentNodes();
             return;
         }
         const target = viewportForAgentNodes(targets, current, area);
@@ -165,7 +174,7 @@ export function useCanvasViewportController({
         transitionViewportTo(target, {
             duration: agentFocusDuration(current, target, size),
             interpolate: (from, to, progress) => interpolateCameraViewport(from, to, progress, anchor, size),
-            onComplete: () => pulseAgentNodes(targets),
+            onComplete: pulseAgentNodes,
         });
     };
 
@@ -242,15 +251,15 @@ export function useCanvasViewportController({
         [readContainerRect, viewportRef],
     );
 
-    const pastePointerRef = useRef<Position | null>(null);
+    const canvasPointerRef = useRef<Position | null>(null);
     useEffect(() => {
         const container = containerRef.current;
         if (!container || !projectLoaded) return;
         const onMove = (event: PointerEvent) => {
-            pastePointerRef.current = { x: event.clientX, y: event.clientY };
+            canvasPointerRef.current = { x: event.clientX, y: event.clientY };
         };
         const reset = () => {
-            pastePointerRef.current = null;
+            canvasPointerRef.current = null;
         };
         container.addEventListener("pointermove", onMove, true);
         container.addEventListener("pointerleave", reset);
@@ -264,14 +273,19 @@ export function useCanvasViewportController({
     }, [containerRef, projectLoaded]);
 
     const getPasteAnchor = useCallback(() => {
-        const pointer = pastePointerRef.current;
+        const pointer = canvasPointerRef.current;
         return pointer && screenToCanvas(pointer.x, pointer.y);
     }, [screenToCanvas]);
 
-    const getCanvasCenter = useCallback(() => {
+    const getScreenCenter = useCallback(() => {
         const rect = readContainerRect();
-        return screenToCanvas((rect?.left || 0) + (rect?.width || size.width) / 2, (rect?.top || 0) + (rect?.height || size.height) / 2);
-    }, [readContainerRect, screenToCanvas, size.height, size.width]);
+        return { x: (rect?.left || 0) + (rect?.width || size.width) / 2, y: (rect?.top || 0) + (rect?.height || size.height) / 2 };
+    }, [readContainerRect, size.height, size.width]);
+
+    const getCanvasCenter = useCallback(() => {
+        const { x, y } = getScreenCenter();
+        return screenToCanvas(x, y);
+    }, [getScreenCenter, screenToCanvas]);
 
     const focusNodesInView = useCallback(
         (targetNodes: CanvasNodeData[], maxScale = 1) => {
@@ -308,16 +322,23 @@ export function useCanvasViewportController({
         return focusNodesInView(selected, 1.25);
     }, [focusNodesInView, nodesRef, selectedNodeIdsRef]);
 
+    const openCreateMenu = useCallback(
+        ({ x, y }: Position = canvasPointerRef.current ?? getScreenCenter()) => {
+            setSelectedNodeIds(new Set());
+            setSelectedConnectionId(null);
+            setDialogNodeId(null);
+            setContextMenu({ type: "canvas", x, y, position: screenToCanvas(x, y), createOpen: true });
+        },
+        [getScreenCenter, screenToCanvas, setContextMenu, setDialogNodeId, setSelectedConnectionId, setSelectedNodeIds],
+    );
+
     const handleCanvasDoubleClick = useCallback(
         (event: MouseEvent<HTMLDivElement>) => {
             event.preventDefault();
             event.stopPropagation();
-            setSelectedNodeIds(new Set());
-            setSelectedConnectionId(null);
-            setDialogNodeId(null);
-            setContextMenu({ type: "canvas", x: event.clientX, y: event.clientY, position: screenToCanvas(event.clientX, event.clientY), createOpen: true });
+            openCreateMenu({ x: event.clientX, y: event.clientY });
         },
-        [screenToCanvas, setContextMenu, setDialogNodeId, setSelectedConnectionId, setSelectedNodeIds],
+        [openCreateMenu],
     );
 
     const selectFocusedNode = useCallback(
@@ -433,6 +454,8 @@ export function useCanvasViewportController({
             commit: handleViewportChange,
         },
         handleCanvasDoubleClick,
+        openCreateMenu,
+        pulsePastedNodes,
         handleViewportChange,
         handleViewportPreviewChange,
         previewViewport,

@@ -15,6 +15,10 @@ let root: ReturnType<typeof createRoot> | null = null;
 async function mount(overrides: Partial<Options> = {}) {
     const noop = () => {};
     const options: Options = {
+        containerRef: { current: null },
+        openCreateMenu: mock(noop),
+        autoArrangeCanvasNodes: mock(noop),
+        cancelActiveGesture: () => false,
         nodesRef: { current: [] },
         selectedNodeIdsRef: { current: new Set(["video"]) },
         selectedConnectionIds: new Set(),
@@ -52,7 +56,11 @@ async function mount(overrides: Partial<Options> = {}) {
     };
     function Harness() {
         useCanvasKeyboard(options);
-        return <button data-testid="canvas">画布</button>;
+        return (
+            <div ref={options.containerRef} data-canvas-viewport data-testid="canvas">
+                画布
+            </div>
+        );
     }
     const host = document.createElement("div");
     document.body.append(host);
@@ -89,10 +97,13 @@ test("批量删线仅在画布内触发一次，浮层和按键重复不触发",
     const remove = mock(() => {});
     const selectedConnectionIds = new Set(["a", "b"]);
     await mount({ selectedNodeIdsRef: { current: new Set() }, selectedConnectionIds, deleteConnections: remove });
-    const { close } = overlay("ant-modal-wrap");
+    const { element, close } = overlay("ant-modal-wrap");
     const canvas = document.querySelector('[data-testid="canvas"]')!;
     const press = (target: Element, repeat = false) => target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Delete", bubbles: true, repeat }) as unknown as Event);
     press(close);
+    press(canvas);
+    expect(remove).not.toHaveBeenCalled();
+    element.remove();
     press(canvas, true);
     expect(remove).not.toHaveBeenCalled();
     press(canvas);
@@ -186,7 +197,7 @@ test("画布参考模式沿用输入框和控件的快捷键焦点规则，Esc �
     const input = document.createElement("input");
     const control = document.createElement("button");
     control.setAttribute("data-canvas-no-zoom", "");
-    document.body.append(input, control);
+    options.containerRef.current!.append(input, control);
     await act(async () => {
         for (const target of [input, control]) {
             target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }) as unknown as Event);
@@ -203,5 +214,58 @@ test("画布参考模式沿用输入框和控件的快捷键焦点规则，Esc �
     const exitEvent = await escape(control);
     expect(exitEvent.defaultPrevented).toBe(true);
     expect(options.onExitReferencePick).toHaveBeenCalledTimes(1);
+    expect(options.deselectCanvas).not.toHaveBeenCalled();
+});
+
+test("空选区按 Tab 新增节点，选中节点或连线、按住修饰键与重复按键时保留原操作", async () => {
+    const options = await mount({ selectedNodeIdsRef: { current: new Set() } });
+    const press = (patch: KeyboardEventInit = {}) => options.containerRef.current!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true, ...patch }) as unknown as Event);
+    expect(press()).toBe(false);
+    expect(press({ shiftKey: true })).toBe(true);
+    expect(press({ repeat: true })).toBe(true);
+    options.selectedConnectionIds.add("edge");
+    expect(press()).toBe(true);
+    options.selectedConnectionIds.clear();
+    options.selectedNodeIdsRef.current.add("photo");
+    expect(press()).toBe(true);
+    expect(options.openCreateMenu).toHaveBeenCalledTimes(1);
+});
+
+test("Option Shift F 也识别 Mac 键位，输入、浮层、组合输入及画布外不抢按键或粘贴", async () => {
+    const options = await mount({ selectedNodeIdsRef: { current: new Set() }, pasteSystemClipboard: mock(() => true), onOpenSearch: mock(() => {}), zoomCanvasIn: mock(() => {}) });
+    const host = options.containerRef.current!;
+    const input = document.createElement("input");
+    const outside = document.createElement("div");
+    document.body.append(outside);
+    host.append(input);
+    const arrange = (target: Element, patch: KeyboardEventInit = {}) => target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Ï", code: "KeyF", altKey: true, shiftKey: true, bubbles: true, cancelable: true, ...patch }) as unknown as Event);
+    expect(arrange(host)).toBe(false);
+    expect(arrange(host, { repeat: true })).toBe(false);
+    expect(arrange(host, { isComposing: true })).toBe(true);
+    const check = (target: Element) => {
+        expect(arrange(target)).toBe(true);
+        for (const key of ["Tab", "=", "f"]) expect(target.dispatchEvent(new dom.KeyboardEvent("keydown", { key, ctrlKey: key !== "Tab", bubbles: true, cancelable: true }) as unknown as Event)).toBe(true);
+        expect(target.dispatchEvent(new dom.ClipboardEvent("paste", { bubbles: true, cancelable: true }) as unknown as Event)).toBe(true);
+    };
+    check(input);
+    check(outside);
+    overlay("ant-select-dropdown");
+    check(host);
+    expect(options.autoArrangeCanvasNodes).toHaveBeenCalledTimes(1);
+    expect(options.pasteSystemClipboard).not.toHaveBeenCalled();
+    expect(options.openCreateMenu).not.toHaveBeenCalled();
+    expect(options.onOpenSearch).not.toHaveBeenCalled();
+    expect(options.zoomCanvasIn).not.toHaveBeenCalled();
+});
+
+test("Esc 优先取消手势，之后才关闭整理预览和取消选中", async () => {
+    const cancelActiveGesture = mock(() => false).mockReturnValueOnce(true);
+    const onFinishAutoArrange = mock(() => {});
+    const options = await mount({ cancelActiveGesture, onFinishAutoArrange });
+    await escape();
+    expect(cancelActiveGesture).toHaveBeenCalledTimes(1);
+    expect(onFinishAutoArrange).not.toHaveBeenCalled();
+    await escape();
+    expect(onFinishAutoArrange).toHaveBeenCalledWith(false);
     expect(options.deselectCanvas).not.toHaveBeenCalled();
 });
