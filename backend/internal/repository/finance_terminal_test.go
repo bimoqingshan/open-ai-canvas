@@ -16,6 +16,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -407,6 +408,113 @@ func TestBillingTerminalConcurrencyPostgres(t *testing.T) {
 			var count int64
 			if err := db.Model(&model.CreditLedgerEntry{}).Where("billing_order_id = ?", order.ID).Count(&count).Error; err != nil || count != 1 {
 				t.Fatalf("ledger count=%d err=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestSwitchTaskLogicalRouteRollsBackCreditBucketsOnReferenceFailure(t *testing.T) {
+	db := newBillingTerminalDB(t, "sqlite")
+	repo := New(db)
+	createCreditSourceAccount(t, repo, "payer", 25, 50, 100, 0, 0)
+	order := newCreditSourceTokenOrder("order", "payer", "text", "text", 90)
+	order.TaskID = "task"
+	if err := repo.ReserveBillingOrder(order); err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{ID: order.TaskID, UserID: order.UserID, RouteID: "original", Status: model.TaskStatusRunning, BillingOrderID: order.ID}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER reject_reference BEFORE INSERT ON task_resource_references BEGIN SELECT RAISE(ABORT, 'reference unavailable'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	replacement := *order
+	replacement.AmountMicrocredits = 35
+	err := repo.SwitchTaskLogicalRoute(task.ID, task.RouteID, "backup", `{"resourceId":"audio"}`, order.ID, "channel", "model", &replacement, model.BillingCostSnapshot{}, "")
+	if err == nil || !strings.Contains(err.Error(), "reference unavailable") {
+		t.Fatalf("unexpected switch error: %v", err)
+	}
+	got, err := repo.Task(task.ID)
+	if err != nil || got.RouteID != task.RouteID || got.InputJSON != task.InputJSON {
+		t.Fatalf("route not rolled back: %+v, err=%v", got, err)
+	}
+	saved, err := repo.BillingOrder(order.ID)
+	if err != nil || saved.AmountMicrocredits != 90 || saved.GiftReservedMicrocredits != 25 || saved.TopupReservedMicrocredits != 50 || saved.LegacyReservedMicrocredits != 15 {
+		t.Fatalf("reservation not rolled back: %+v, err=%v", saved, err)
+	}
+	assertCreditSourceAccount(t, repo, order.UserID, model.CreditAccount{
+		AvailableMicrocredits: 85, ReservedMicrocredits: 90, LegacyAvailableMicrocredits: 85,
+		GiftReservedMicrocredits: 25, TopupReservedMicrocredits: 50, LegacyReservedMicrocredits: 15,
+	})
+}
+
+func TestBillingAndTaskAdmissionLockAccountBeforeSharedResourcePostgres(t *testing.T) {
+	db := newBillingTerminalDB(t, "postgres")
+	if err := db.AutoMigrate(&model.Resource{}, &model.AdminAuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []string{"route", "audio"} {
+		t.Run(operation, func(t *testing.T) {
+			resource := model.Resource{ID: operation, UserID: operation, Status: model.ResourceStatusReady, Kind: "audio"}
+			order := model.BillingOrder{ID: operation, UserID: operation, TaskID: operation, IdempotencyKey: operation,
+				Capability: "audio", BillingMode: "per_second", UnitPriceMicrocredits: 100, MultiplierBasisPoints: 10_000,
+				Status: model.BillingStatusRunning, AmountMicrocredits: 100, ReservedAmountMicrocredits: 100}
+			task := model.Task{ID: operation, UserID: operation, BillingOrderID: order.ID, Type: "canvas_audio", Status: model.TaskStatusRunning}
+			input := `{"resourceId":"` + resource.ID + `"}`
+			if operation == "audio" {
+				task.Status, task.ResultJSON = model.TaskStatusSucceeded, input
+			}
+			for _, value := range []any{&resource, &order, &task, &model.CreditAccount{UserID: operation, AvailableMicrocredits: 1000, ReservedMicrocredits: 100}} {
+				// 复核比较订单和资源的版本，需使用 PostgreSQL 实际保存的微秒时间。
+				if err := db.Clauses(clause.Returning{}).Create(value).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// 停在新任务已预扣账户、即将锁资源的位置。另一事务等待该账户时，
+			// 新任务必须仍能引用同一素材并提交，否则 PostgreSQL 会检测出死锁。
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			admission := db.WithContext(ctx).Begin()
+			defer admission.Rollback()
+			var pid int
+			if err := admission.Raw("SELECT pg_backend_pid() FROM credit_accounts WHERE id = ? FOR UPDATE", order.BillingAccountID).Scan(&pid).Error; err != nil {
+				t.Fatal(err)
+			}
+			writer := make(chan error, 1)
+			go func() {
+				repo := New(db.WithContext(ctx))
+				if operation == "route" {
+					replacement := order
+					replacement.AmountMicrocredits = 90
+					writer <- repo.SwitchTaskLogicalRoute(task.ID, "", "backup", input, order.ID, "channel", "model", &replacement, model.BillingCostSnapshot{}, "")
+					return
+				}
+				writer <- repo.SettleReviewedAudio(&order, &task, &resource, 1000, &model.AdminAuditEvent{ID: operation, ActorUserID: "admin"}, "review")
+			}()
+			waitForPostgresLock(t, ctx, db, pid, writer)
+			next := model.Task{ID: operation + "-next", UserID: operation, InputJSON: input, Status: model.TaskStatusQueued}
+			nextOrder := model.BillingOrder{ID: next.ID, UserID: operation, TaskID: next.ID, IdempotencyKey: next.ID, Status: model.BillingStatusReserved, AmountMicrocredits: 100}
+			if err := New(admission).CreateTaskWithCreditReservation(&next, &nextOrder, 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := admission.Commit().Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-writer; err != nil {
+				t.Fatal(err)
+			}
+			var account model.CreditAccount
+			if err := db.First(&account, "id = ?", order.BillingAccountID).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantAvailable, wantReserved := int64(910), int64(190)
+			if operation == "audio" {
+				wantAvailable, wantReserved = 900, 100
+			}
+			if account.AvailableMicrocredits != wantAvailable || account.ReservedMicrocredits != wantReserved {
+				t.Fatalf("available=%d reserved=%d", account.AvailableMicrocredits, account.ReservedMicrocredits)
 			}
 		})
 	}

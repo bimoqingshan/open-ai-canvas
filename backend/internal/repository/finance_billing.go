@@ -560,14 +560,7 @@ func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.
 		if currentOrder.TeamID == "" && currentOrder.UserID != task.UserID {
 			return ErrBillingStateConflict
 		}
-		var current model.Resource
-		if err := tx.Clauses(lock).First(&current, "id = ? AND user_id = ? AND status = ? AND kind = 'audio'", resource.ID, task.UserID, model.ResourceStatusReady).Error; err != nil {
-			return err
-		}
-		if current.Provider != resource.Provider || current.ObjectKey != resource.ObjectKey || current.StorageSettingID != resource.StorageSettingID || current.Endpoint != resource.Endpoint ||
-			current.Bucket != resource.Bucket || current.ETag != resource.ETag || current.Size != resource.Size || !current.UpdatedAt.Equal(resource.UpdatedAt) {
-			return ErrBillingStateConflict
-		}
+		// 与新任务预扣和模型切线保持相同锁序，避免共用音频时账户与资源互等。
 		var payer model.CreditAccount
 		if currentOrder.TeamID != "" {
 			if err := tx.Clauses(lock).First(&payer, "id = ? AND kind = ? AND team_id = ? AND membership_id = ?", order.BillingAccountID, model.CreditAccountTeamMember, currentOrder.TeamID, currentOrder.MembershipID).Error; err != nil {
@@ -577,6 +570,14 @@ func (r *Repository) SettleReviewedAudio(order *model.BillingOrder, task *model.
 			if err := tx.Clauses(lock).First(&payer, "id = ? AND kind = ? AND user_id = ?", order.BillingAccountID, model.CreditAccountPersonal, task.UserID).Error; err != nil {
 				return err
 			}
+		}
+		var current model.Resource
+		if err := tx.Clauses(lock).First(&current, "id = ? AND user_id = ? AND status = ? AND kind = 'audio'", resource.ID, task.UserID, model.ResourceStatusReady).Error; err != nil {
+			return err
+		}
+		if current.Provider != resource.Provider || current.ObjectKey != resource.ObjectKey || current.StorageSettingID != resource.StorageSettingID || current.Endpoint != resource.Endpoint ||
+			current.Bucket != resource.Bucket || current.ETag != resource.ETag || current.Size != resource.Size || !current.UpdatedAt.Equal(resource.UpdatedAt) {
+			return ErrBillingStateConflict
 		}
 		repo := New(tx)
 		var settleErr error
