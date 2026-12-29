@@ -305,6 +305,9 @@ Pi SDK 执行前的参数校验失败由 `agent-runtime/pi/agent-runtime.mjs` �
 | 职责 | 代码位置 |
 | --- | --- |
 | 页面装配和跨域动作协调 | `web/src/pages/canvas/project.tsx` |
+| 分区取景和缩放比例 | `web/src/lib/canvas/canvas-content-fit.ts` 计算分区，`web/src/pages/canvas/use-canvas-viewport-controller.ts` 切换视口，`web/src/components/canvas/canvas-zoom-controls.tsx` 管理比例输入 |
+| 连线剪刀 | `web/src/pages/canvas/canvas-project-world-layers.tsx` 传递可编辑状态，`web/src/components/canvas/canvas-connections.tsx` 在 SVG 命中层显示剪刀，`web/src/lib/canvas/canvas-connection-selection.ts` 计算曲线投影，删除和撤销复用 `use-canvas-node-operations.ts` |
+| 画布左侧面板宽度和节点改名 | `web/src/components/canvas/canvas-workspace-resize.tsx` 管理拖动和账户偏好，`web/src/components/canvas/canvas-node.tsx` 区分输入法确认与标题提交 |
 | 画布领域规则和生成协议 | `web/src/lib/canvas/canvas-project-domain.ts`、`canvas-project-generation.ts`、`produced-model.ts`；图生图默认跟随参考图比例：`canvas-reference-image-size.ts`（提示词面板 `buildNodeConfig` 与生成 `buildGenerationConfig` 共用） |
 | 项目恢复、持久化和项目级动作 | `web/src/pages/canvas/use-canvas-project-lifecycle.ts` |
 | 画布 operations 同步与本地 journal | `web/src/services/user-data-sync.ts` 协调快照和确认；`web/src/services/canvas-mutation-batches.ts` 按服务端 500 条上限顺序提交、先持久化后发送并保留重放 ID；`web/src/services/api/user-data.ts`、`web/src/lib/canvas/canvas-content.ts`、`web/src/pages/canvas/canvas-sync-status.tsx`、`web/src/stores/use-sync-progress-store.ts` |
