@@ -212,7 +212,7 @@ import {
     type ViewportTransform,
 } from "@/types/canvas";
 import { ART_CRITIQUE_NODE_TYPE } from "@/lib/art-critique/contracts";
-import { copyImageToSystemClipboard } from "./canvas-clipboard";
+import { copyCanvasImageOrAddress } from "./canvas-clipboard";
 
 const EMPTY_ASSETS: Asset[] = [];
 const EMPTY_AGENT_MENTION_REFERENCES: CanvasResourceReference[] = [];
@@ -2174,27 +2174,13 @@ function CanvasViewportPage() {
                 const copySource = resourceId ? resolveResourceAccessURL((await getResourceAccess(`resource:${resourceId}`, "copy")).url) : content || "";
                 if (!copySource) throw new Error("没有可复制的内容");
                 if (node.type === CanvasNodeType.Image) {
-                    try {
-                        await copyImageToSystemClipboard(copySource, node.metadata?.storageKey);
-                        message.success("图片已复制到剪贴板");
-                        return;
-                    } catch (imageErr) {
-                        const fallbackUrl = new URL(copySource, window.location.href).toString();
-                        if (navigator.clipboard?.writeText) {
-                            await navigator.clipboard.writeText(fallbackUrl).catch(() => undefined);
-                            message.info("由于浏览器未获得焦点，已为您复制图片地址");
-                            return;
-                        }
-                        if (await copyToClipboard(fallbackUrl)) {
-                            message.info("由于浏览器未获得焦点，已为您复制图片地址");
-                            return;
-                        }
-                        throw imageErr;
-                    }
+                    const copied = await copyCanvasImageOrAddress(copySource, node.metadata?.storageKey);
+                    if (copied === "image") message.success("图片已复制到剪贴板");
+                    else message.info("无法直接复制图片，已复制图片地址");
+                    return;
                 }
 
-                if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(copySource);
-                else if (!copyToClipboard(copySource)) throw new Error("当前浏览器不支持写入剪贴板");
+                if (!(await copyToClipboard(copySource))) throw new Error("复制失败，请检查浏览器剪贴板权限");
                 message.success(node.type === CanvasNodeType.Text ? "文本已复制" : "内容链接已复制");
             } catch (error) {
                 message.error(error instanceof Error ? error.message : "复制失败，请检查浏览器剪贴板权限");

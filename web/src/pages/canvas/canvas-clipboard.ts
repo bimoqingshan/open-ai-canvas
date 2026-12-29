@@ -3,8 +3,20 @@
 // 资源型图片必须经资源访问合同读取（本地/代理分发需要会话 Cookie，CDN 分发又必须不带 Cookie），
 // 因此只从资源缓存取 Blob，不回退到直接 fetch 源地址。
 
+import copyToClipboard from "copy-to-clipboard";
 import { translate } from "@/i18n";
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
+
+export async function copyCanvasImageOrAddress(source: string, storageKey?: string) {
+    try {
+        await copyImageToSystemClipboard(source, storageKey);
+        return "image";
+    } catch (error) {
+        // copy-to-clipboard 4 先尝试 writeText，失败后尝试 execCommand，二者都失败会返回 false。
+        if (await copyToClipboard(new URL(source, window.location.href).toString())) return "address";
+        throw error;
+    }
+}
 
 export async function copyImageToSystemClipboard(source: string, storageKey?: string) {
     if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) throw new Error(translate("canvasPage.clipboard.copyImageUnsupported"));
