@@ -647,8 +647,13 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
 
 export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
-    const model = decoded?.model || value;
-    const matched = decoded ? config.channels.find((channel) => channel.id === decoded.channelId) : config.channels.find((channel) => channel.models.includes(model));
+    if (decoded) {
+        const matched = config.channels.find((channel) => channel.id === decoded.channelId);
+        if (matched) return matched;
+        // 显式绑定失效时保留原标识供界面展示，不能借用同名模型或默认渠道发送和计费。
+        return { ...createModelChannel({ id: decoded.channelId, name: "渠道已删除", enabled: false, models: [decoded.model] }), baseUrl: "" };
+    }
+    const matched = config.channels.find((channel) => channel.models.includes(value));
     return matched || config.channels[0] || createModelChannel({ id: "default", name: "默认渠道", baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat, models: config.models.map(modelOptionName) });
 }
 
