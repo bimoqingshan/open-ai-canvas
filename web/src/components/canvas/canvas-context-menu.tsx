@@ -41,6 +41,7 @@ import { isCanvasFolderNode } from "@/lib/canvas/canvas-frame";
 import { currentMediaVersion, hasMediaVersionHistory, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { resolveAddNodeMenuCommands, type AddNodeMenuContext } from "@/lib/canvas/tool-registry";
+import { resourceIdFromStorageKey } from "@/services/api/resources";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
@@ -198,7 +199,7 @@ export function CanvasNodeContextMenu({
     const canSaveAsset = Boolean(node && !isCharacterReference && (isText ? hasNodeContent : hasNodeContent && (isImage || isVideo || isAudio)));
     const canOpenPreview = Boolean(isMedia && hasNodeContent);
     const canGenerateFromText = Boolean(isText && !isCharacterReference && hasNodeContent);
-    const canCopyMediaUrl = Boolean(isMedia && hasNodeContent);
+    const canCopyMedia = isMedia && Boolean(hasNodeContent || resourceIdFromStorageKey(node?.metadata?.storageKey));
     const assetCategory = node ? canvasNodeAssetCategory(node) : "other";
     const hasMultiSelection = selectedCount >= 2;
     const versionCount = listMediaVersions(node).length;
@@ -344,8 +345,8 @@ export function CanvasNodeContextMenu({
                                         <MenuSection label="节点" />
                                         <MenuButton icon={<AtSign />} label="发送到 Agent" disabled={!onSendToAgent} onClick={() => onSendToAgent && runAction(onSendToAgent)} />
                                         <MenuButton icon={<Copy />} label="复制节点" shortcut="⌘C" onClick={() => runAction(onCopyNode)} />
-                                        {isImage ? <MenuButton icon={<Clipboard />} label="复制图片" disabled={!hasNodeContent} onClick={() => runAction(onCopyContent)} /> : null}
-                                        <MenuButton icon={<Link2 />} label={isImage ? "复制图片地址" : "复制视频地址"} disabled={!canCopyMediaUrl} onClick={() => runAction(onCopyMediaUrl)} />
+                                        {isImage ? <MenuButton icon={<Clipboard />} label="复制图片" disabled={!canCopyMedia} onClick={() => runAction(onCopyContent)} /> : null}
+                                        <MenuButton icon={<Link2 />} label={isImage ? "复制图片地址" : "复制视频地址"} disabled={!canCopyMedia} onClick={() => runAction(onCopyMediaUrl)} />
                                         <MenuButton icon={<Copy />} label="创建生成副本" onClick={() => runAction(onCreateGenerationCopy)} />
                                         <MenuButton icon={<Layers3 />} label="创建参数变体" shortcut="⌘D" onClick={() => runAction(onDuplicate)} />
                                         <MenuButton icon={<Trash2 />} label="删除节点" danger onClick={() => runAction(onDelete)} />

@@ -8,5 +8,5 @@ test("Phase 1B: session deadlock prevention, scope isolation, canvas journal rac
     });
     const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
     expect(result.exitCode, output).toBe(0);
-    expect(output).toContain("4 pass");
+    expect(output).toContain("5 pass");
 }, 35000);

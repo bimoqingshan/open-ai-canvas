@@ -122,6 +122,25 @@ test("flushAssetStorePersistence isolates generationAssetFailures by scope and a
     evictAssetStoreScopeCaches();
 });
 
+test("重新确认同一账号保留其节点剪贴板，切换账号和会话失效时清除", async () => {
+    const user = { id: "copy-a", username: "a", displayName: "A", role: "user", status: "active" } as const;
+    await applyUserSession({ user });
+    const key = scopedStorageKey(CANVAS_NODES_CLIPBOARD_STORAGE_KEY);
+    const other = scopedStorageKey(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, "copy-b");
+    dom.sessionStorage.setItem(key, "current");
+    dom.sessionStorage.setItem(other, "other");
+    dom.sessionStorage.setItem(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, "legacy");
+    await applyUserSession({ user });
+    expect(dom.sessionStorage.getItem(key)).toBe("current");
+    expect(dom.sessionStorage.getItem(other)).toBeNull();
+    expect(dom.sessionStorage.getItem(CANVAS_NODES_CLIPBOARD_STORAGE_KEY)).toBeNull();
+    await applyUserSession({ user: { ...user, id: "copy-b" } });
+    expect(dom.sessionStorage.getItem(key)).toBeNull();
+    dom.sessionStorage.setItem(other, "fresh");
+    suspendUserSession();
+    expect(dom.sessionStorage.getItem(other)).toBeNull();
+});
+
 test("useInspirationStore isolates and rehydrates per user scope across account switches", async () => {
     disk.clear();
     dom.localStorage.clear();

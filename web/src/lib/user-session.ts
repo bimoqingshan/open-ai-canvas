@@ -4,7 +4,7 @@ export { refreshFeatureAvailability } from "@/lib/feature-availability";
 import { projectImageParameters, imageParametersForSpec } from "./image-parameters";
 import { getModelCatalog, type CapabilitySpec, type ModelCatalogResponse, type OptionConstraint, type PublicChannelCatalog, type PublicLogicalModel } from "@/services/api/logical-models";
 import { appQueryClient } from "@/lib/query-client";
-import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, scopedLocalStorage, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated, scopedLocalStorage, scopedStorageKey, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/lib/user-scope";
 import { evictCanvasStoreScopeCaches, flushCanvasStorePersistence, useCanvasStore, withCanvasStorePersistenceSuppressed } from "@/stores/canvas/use-canvas-store";
 import { useCanvasHistoryStore } from "@/stores/canvas/use-canvas-history-store";
 import { evictAssetStoreScopeCaches, flushAssetStorePersistence, useAssetStore, withAssetStorePersistenceSuppressed } from "@/stores/use-asset-store";
@@ -29,15 +29,17 @@ import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 
 export { CANVAS_NODES_CLIPBOARD_STORAGE_KEY };
 
-function clearCanvasNodesClipboard() {
+function clearCanvasNodesClipboard(retainScope?: string) {
     if (typeof window === "undefined") return;
     try {
         const storage = window.sessionStorage;
         if (!storage) return;
         const prefix = `${CANVAS_NODES_CLIPBOARD_STORAGE_KEY}:user:`;
+        const retainedKey = retainScope && scopedStorageKey(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, retainScope);
         const keysToRemove: string[] = [];
         for (let index = 0; index < storage.length; index += 1) {
             const key = storage.key(index);
+            if (key === retainedKey) continue;
             if (key === CANVAS_NODES_CLIPBOARD_STORAGE_KEY || key?.startsWith(prefix)) keysToRemove.push(key);
         }
         for (const key of keysToRemove) storage.removeItem(key);
@@ -59,7 +61,9 @@ export async function switchUserStorageScope(userId?: string | null, expectedSes
             if (!isCurrent()) return false;
             resetRemoteUserDataSyncState();
             clearCreationConversationSnapshot();
-            clearSessionCaches();
+            // 刷新页面也会重新认证。仅保留已确认仍属于当前账号、当前工作区的剪贴板。
+            const sameUser = userId && userId === expectedSession.userId && !isUserSessionInvalidated();
+            clearSessionCaches(sameUser ? expectedSession.scope : undefined);
             setActiveUserScope(userId, expectedSession);
             return true;
         });
@@ -78,9 +82,9 @@ function resetModelCatalog() {
     useModelCatalogStore.setState({ status: "idle" });
 }
 
-function clearSessionCaches() {
+function clearSessionCaches(retainClipboardScope?: string) {
     resetGenerationCompletionTracker();
-    clearCanvasNodesClipboard();
+    clearCanvasNodesClipboard(retainClipboardScope);
     evictCanvasStoreScopeCaches();
     evictAssetStoreScopeCaches();
     clearResourceAccessCache();

@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { ContextMenuState } from "../../src/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type ContextMenuState } from "../../src/types/canvas";
 
 const dom = new Window({ url: "http://localhost/" });
 // HappyDOM 的原生动画取消会产生未处理拒绝，让 Motion 使用 RAF 路径验证交互。
@@ -30,7 +30,7 @@ const { CanvasNodeContextMenu } = await import("../../src/components/canvas/canv
 const noop = () => {};
 afterAll(() => dom.happyDOM.abort());
 
-async function mount() {
+async function mount(node?: CanvasNodeData) {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -38,7 +38,7 @@ async function mount() {
     let uploads = 0;
     function Harness() {
         const containerRef = useRef<HTMLDivElement>(null);
-        const [menu, setMenu] = useState<ContextMenuState | null>(null);
+        const [menu, setMenu] = useState<ContextMenuState | null>(node ? { type: "node", nodeId: node.id, x: 100, y: 100 } : null);
         return (
             <>
                 <CanvasViewport
@@ -59,6 +59,7 @@ async function mount() {
                 {menu ? (
                     <CanvasNodeContextMenu
                         menu={menu}
+                        node={node}
                         canUndo={false}
                         canRedo={false}
                         canPaste={false}
@@ -118,6 +119,20 @@ async function mount() {
         },
     };
 }
+
+test("有资源标识的图片可复制图片和地址，空图片节点不可复制", async () => {
+    for (const storageKey of ["resource:photo", undefined]) {
+        const f = await mount({ id: "photo", title: "图片", type: CanvasNodeType.Image, position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { storageKey } });
+        try {
+            const buttons = Array.from(f.menu()!.querySelectorAll("button"));
+            for (const label of ["复制图片", "复制图片地址"]) {
+                expect(buttons.find((button) => button.textContent?.trim() === label)?.disabled).toBe(!storageKey);
+            }
+        } finally {
+            await f.cleanup();
+        }
+    }
+});
 
 test("长按空白打开新增浮层，松手保留，移动和第二指取消长按", async () => {
     const f = await mount();
