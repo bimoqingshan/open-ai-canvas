@@ -102,6 +102,7 @@ description: 从产品功能快速定位主要代码入口
 
 ## 渠道配置与媒体参数
 
+- MartLLM Chat 使用 `plugin-packages/uberllm-chat` 和原协议 ID。New API 视频网关任务插件及部署配置在 `tools/newapi-video/`，可选的成片下载服务在 `backend/cmd/newapi-video-delivery/`。
 - 网站与 Key 管理：`web/src/pages/admin/channels/`；统一批量弹窗与模板库：`pages/admin/components/channel-model-batch-*`、`capability-template-panel.tsx`、`pricing-template-panel.tsx`、`saved-*-templates.ts`。业务 API 在 `services/api/channel-websites.ts`、`wallet.ts`。
 - 后端：`handler/channel_websites.go`、`channel_model_batch.go` → `app/channel_websites.go`、`channel_model_batch*.go`；网站模型在 `model/channel_website.go`，Schema 97 在 `database/migration_channel_websites.go`。
 - 后台请求协议工作台：`web/src/pages/admin/request-protocols/`（`protocols-page.tsx`、`protocol-editor.tsx`、`protocol-form.ts`）与 `web/src/services/api/request-protocols.ts`；后端 `handler/request_protocols.go` → `app/request_protocol_management.go` → `protocol_plugins.go` 与 `repository/request_protocols.go`。直接复用 `.yingce-plugin` 归档与 `channel_model_batch.go` 的 `protocolRelease` 批量绑定。
@@ -246,6 +247,7 @@ description: 从产品功能快速定位主要代码入口
 
 | 职责 | 入口与边界 |
 | --- | --- |
+| 单次媒体改规格 | `backend/internal/app/cloud_agent_media_approval.go` 在事务外试算，在写入事务内比较原审批与最新画布的 `DependencyHash`，匹配后才替换资源租约和审批内容。 |
 | 运行创建与可恢复编排 | `backend/internal/app/cloud_agent.go` 负责权限、幂等和可信历史，`cloud_agent_runtime.go` / `cloud_agent_pi_coordinator.go` 负责编排；Pi 进程与回调桥在 `internal/agent/runtime/`、`internal/agent/yingceagent/`、`agent-runtime/pi/agent-runtime.mjs`，生产远程失败不回退为内嵌重放 |
 | 工具注册与执行绑定 | `internal/agent/tool/{policy,registry}.go` 是分类与可见性的单一来源；`app/cloud_agent_tool_registry.go` 和 `cloud_agent_tool_bindings.go` 将全部 29 个定义绑定到读、写、预览、媒体或视觉管线；未知/遗漏绑定在初始化与契约测试中拒绝，执行器不再维护第二套名称分派表 |
 | 批量生成与制作看板 | `app/cloud_agent_media_batch.go` 是 `generate_media_batch` / `media_batch_control`：逐条准入、一张审批、批次状态（`cloudAgentRuntime.MediaBatch`）、后台执行器（提交、回写、阶段收尾与恢复）和重试；`cloud_agent_preflight.go` 是 `canvas_preflight` 只读体检；`cloud_agent_board.go` 是 `canvas_build_board` 的确定性看板布局。前端 `lib/canvas/cloud-agent-media-batch.ts` 合并进度事件，`components/canvas/canvas-cloud-agent-media-batch-bar.tsx` 渲染进度条，`lib/canvas/agent-canvas-entrance.ts` 驱动 Agent 新节点/连线入场 |
