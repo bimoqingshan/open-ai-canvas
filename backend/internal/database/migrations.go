@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion int64 = 160
+const CurrentSchemaVersion int64 = 161
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -620,6 +620,12 @@ var upstreamSchemaMigrations = []migration{
 	{version: 158, name: "billing_ecommerce_and_text_delta_composite_indexes_v158", checksum: "sha256:billing-ecommerce-text-delta-composite-indexes-v158-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV158CompositeIndexes},
 	{version: 159, name: "hot_query_composite_indexes_and_tasks_trim_v159", checksum: "sha256:hot-query-composite-indexes-tasks-trim-v159-20261220", apply: func(*gorm.DB) error { return nil }, applyPreTx: migrateV159CompositeIndexesAndTrim},
 	{version: 160, name: "credit_source_buckets", checksum: "sha256:credit-source-buckets-v160", apply: migrateCreditSourceBuckets},
+	{version: 161, name: "drama_episode_warnings", checksum: "sha256:drama-episode-warnings-v161", apply: func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&model.DramaEpisode{}, "Warning") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.DramaEpisode{}, "Warning")
+	}},
 }
 
 func migrateCreditSourceBuckets(tx *gorm.DB) error {

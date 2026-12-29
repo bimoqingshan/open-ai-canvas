@@ -312,7 +312,7 @@ func (s *Service) RescriptDramaEpisode(userID string, projectID string, episodeI
 	if err := s.repo.CancelQueuedDramaJobs(project.ID, func(db *gorm.DB) *gorm.DB { return db.Where("episode_id = ?", episode.ID) }); err != nil {
 		return DramaEpisodeDetail{}, err
 	}
-	fields := map[string]any{"stage": model.DramaEpisodeScript, "shot_count": 0, "approved": false, "error": ""}
+	fields := map[string]any{"stage": model.DramaEpisodeScript, "shot_count": 0, "duration_ms": 0, "approved": false, "error": "", "warning": ""}
 	if episode.FinalResourceID != "" {
 		fields["final_stale"] = true
 	}

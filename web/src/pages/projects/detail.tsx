@@ -524,6 +524,10 @@ export default function DramaStudioPage() {
             openReview(item.episodeId, item.media === "prompt" ? item.segmentIndex : undefined);
             return;
         }
+        if (item.kind === "episode_warning" && item.episodeId) {
+            navigate(`/projects/${projectId}/e/${item.episodeId}?tab=script`);
+            return;
+        }
         if (item.castId) {
             openView("cast", { cast: item.castId, assets: null });
             return;

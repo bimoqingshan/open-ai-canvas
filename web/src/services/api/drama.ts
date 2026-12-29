@@ -188,12 +188,14 @@ export type DramaWorkflowStep = {
 export type DramaWorkflowSnapshot = {
     phase: "setup" | "writing" | "review" | "media" | "final" | "blocked" | string;
     phaseLabel: string;
+    outcome?: "in_progress" | "succeeded" | "success_with_warning" | "partial" | "failed" | string;
     progress: number;
     completedEpisodes: number;
     totalEpisodes: number;
     runningJobs: number;
     queuedJobs: number;
     failedItems: number;
+    warningItems?: number;
     reviewItems: number;
     awaitingMediaCount: number;
     steps: DramaWorkflowStep[];
@@ -242,6 +244,7 @@ export type DramaEpisodeRow = {
     stage: DramaEpisodeStage;
     sourceFormat: DramaSourceFormat;
     error: string;
+    warning?: string;
     shotCount: number;
     durationMs: number;
     approved: boolean;
@@ -257,7 +260,7 @@ export type DramaEpisodeRow = {
 
 export type DramaInboxItem = {
     id: string;
-    kind: "media_ready" | "review" | "episode_error" | "paused" | "cast_failed" | "segment_failed";
+    kind: "media_ready" | "review" | "episode_error" | "episode_warning" | "paused" | "cast_failed" | "segment_failed";
     severity: "info" | "warning" | "error";
     title: string;
     detail: string;
@@ -325,6 +328,7 @@ export type DramaEpisode = {
     novelDialogueMode?: DramaNovelDialogueMode;
     stage: DramaEpisodeStage;
     error: string;
+    warning?: string;
     shotCount: number;
     durationMs: number;
     approved: boolean;

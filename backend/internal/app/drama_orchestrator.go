@@ -1518,7 +1518,7 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	if err != nil {
 		return &dramaTextOutputIssue{message: err.Error()}
 	}
-	scripted, err := production.ParseScript(text)
+	parsed, err := production.ParseScriptWithDiagnostics(text)
 	if err != nil {
 		return &dramaTextOutputIssue{message: "分镜脚本解析失败：" + err.Error()}
 	}
@@ -1553,14 +1553,14 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 		for index, chapter := range chapters {
 			texts[index] = chapter.Text
 		}
-		if _, missing := production.CheckAdaptedDialogueSources(texts, scripted); len(missing) > 0 {
+		if _, missing := production.CheckAdaptedDialogueSources(texts, parsed.Shots); len(missing) > 0 {
 			return &dramaTextOutputIssue{message: "改编台词需要本集原文中连续、可定位的 sourceQuote（1 至 300 字）：" + strings.Join(missing[:min(3, len(missing))], "、")}
 		}
 	}
 	if payload.Rewrite != nil {
 		payload.Rewrite.runWhilePaused = job.RunWhilePaused
 	}
-	return r.applyScriptShots(episode, scripted, production.ParseScriptCast(text), production.ParseScriptEpisode(text), false, payload.Rewrite)
+	return r.applyScriptShots(episode, parsed, false, payload.Rewrite)
 }
 
 // applyDirectStoryboard 用户上传的分镜能直接解析时跳过文本模型，镜头与台词原样入库。返回是否已处理。
@@ -1586,7 +1586,7 @@ func (r *dramaRun) applyDirectStoryboard(e *model.DramaEpisode) (bool, error) {
 			return false, nil
 		}
 		e.NovelDialogueMode = ""
-		err = r.applyScriptShots(e, scripted, nil, production.ScriptEpisode{}, true, nil)
+		err = r.applyScriptShots(e, production.ScriptParseResult{Shots: scripted}, true, nil)
 	}
 	if err != nil {
 		_, saveErr := r.s.repo.UpdateDramaEpisodeIfRevision(e.ID, e.Revision, map[string]any{"error": "分镜导入失败：" + err.Error()})
@@ -1598,7 +1598,8 @@ func (r *dramaRun) applyDirectStoryboard(e *model.DramaEpisode) (bool, error) {
 // applyScriptShots 把镜头表写入本集：解析角色、道具与场景引用，按分镜规则计时并切分剧情段。
 // hints 是剧本给出的新设定外观，用于即时建档；info 补齐逐集追加时缺少的梗概。
 // imported 表示镜头来自用户分镜：写明的时长照写执行，只有模型写的剧本才按镜头节奏夹紧。
-func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, scripted []production.ScriptShot, hints []production.ScriptCast, info production.ScriptEpisode, imported bool, rewrite *dramaRewriteSteps) error {
+func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, parsed production.ScriptParseResult, imported bool, rewrite *dramaRewriteSteps) error {
+	scripted, hints, info, warnings := parsed.Shots, parsed.Cast, parsed.Episode, parsed.Warnings
 	casts, err := r.s.repo.DramaCasts(r.project.ID)
 	if err != nil {
 		return err
@@ -1714,6 +1715,14 @@ func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, scripted []prod
 			shot.ImagePrompt, shot.VideoPrompt = item.ImagePrompt, item.VideoPrompt
 			shot.Scene, shot.Speaker, shot.ShotSize, shot.Camera, shot.SourceQuote = item.Scene, item.Speaker, item.ShotSize, item.Camera, item.SourceQuote
 		}
+		if !imported {
+			if shot.Dialogue != item.Dialogue {
+				warnings = append(warnings, fmt.Sprintf("第 %d 镜台词超过 %d 字，已截断", index+1, dramaMaxDialogueRunes))
+			}
+			if shot.Action != item.Action || shot.ImagePrompt != item.ImagePrompt || shot.VideoPrompt != item.VideoPrompt {
+				warnings = append(warnings, fmt.Sprintf("第 %d 镜动作或提示词过长，已截断", index+1))
+			}
+		}
 		shots = append(shots, shot)
 	}
 	var durations []int64
@@ -1746,7 +1755,7 @@ func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, scripted []prod
 			total += durations[position]
 		}
 	}
-	fields := map[string]any{"shot_count": len(shots), "duration_ms": total, "stage": model.DramaEpisodePrompts, "error": "", "approved": false, "novel_dialogue_mode": episode.NovelDialogueMode}
+	fields := map[string]any{"shot_count": len(shots), "duration_ms": total, "stage": model.DramaEpisodePrompts, "error": "", "warning": strings.Join(warnings, "；"), "approved": false, "novel_dialogue_mode": episode.NovelDialogueMode}
 	if strings.TrimSpace(episode.Synopsis) == "" && info.Synopsis != "" {
 		fields["synopsis"], fields["hook"], fields["cliffhanger"] = truncateRunes(info.Synopsis, 1000), truncateRunes(info.Hook, 300), truncateRunes(info.Cliffhanger, 300)
 	}

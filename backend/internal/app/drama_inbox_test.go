@@ -60,11 +60,14 @@ func TestDramaInboxCapsFailedSegmentsAndReportsTotal(t *testing.T) {
 	if err := fake.db.Create(&segments).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := svc.repo.UpdateDramaEpisodeUser(episodes[0].ID, map[string]any{"warning": "台词出处待核对"}); err != nil {
+		t.Fatal(err)
+	}
 	view, err := svc.DramaSummary("usr-drama", summary.Project.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.InboxCount != 121 || view.InboxFailureCount != 121 {
+	if view.InboxCount != 122 || view.InboxFailureCount != 121 || view.Workflow.WarningItems != 1 {
 		t.Fatalf("true totals must include every failed item: count=%d failures=%d", view.InboxCount, view.InboxFailureCount)
 	}
 	if len(view.Inbox) != 99 {
