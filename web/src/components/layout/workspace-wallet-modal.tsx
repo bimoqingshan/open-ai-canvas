@@ -7,6 +7,7 @@ import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { WalletTopupPanel, type TopupCategory } from "@/components/layout/workspace-wallet-topup";
+import { WorkspaceErrorState } from "@/components/layout/workspace-state";
 import { WalletHistoryRow } from "@/components/layout/workspace-wallet-history-row";
 import { WalletBalance } from "@/components/layout/workspace-wallet-balance";
 import { usePaymentOrderFlow } from "@/components/payment/use-payment-order-flow";
@@ -65,6 +66,7 @@ export function WorkspaceWalletModal({
     const [paymentOptions, setPaymentOptions] = useState<PaymentOption[]>([]);
     const [usdCnyRate, setUsdCnyRate] = useState("");
     const [paymentsLoading, setPaymentsLoading] = useState(false);
+    const [paymentsError, setPaymentsError] = useState("");
     const [selectedProductId, setSelectedProductId] = useState("");
     const [selectedOptionKey, setSelectedOptionKey] = useState("");
     const [code, setCode] = useState("");
@@ -111,15 +113,35 @@ export function WorkspaceWalletModal({
         void reloadWallet(1, nextTab === "income" ? "income" : "expenses");
     };
 
+    const loadPaymentConfig = async (category: TopupProductKind | undefined) => {
+        const seq = ++configSequence.current;
+        setPaymentsLoading(true);
+        setPaymentsError("");
+        try {
+            const [productResult, providerResult, settingsResult] = await Promise.all([listTopupProducts(), listPaymentProviders(), getPaymentSettings()]);
+            if (seq !== configSequence.current) return;
+            const enabledProducts = productResult.products.filter((item) => item.enabled);
+            const usableProviders = providerResult.providers.filter((item) => item.enabled && item.pluginEnabled && item.configured);
+            const options = paymentOptionsFromProviders(usableProviders);
+            setProducts(enabledProducts);
+            setPaymentOptions(options);
+            setUsdCnyRate(settingsResult.settings.usdCnyRate || "");
+            const preferred = enabledProducts.filter((item) => item.kind === category);
+            setSelectedProductId(preferred.find((item) => item.canPurchase)?.id || enabledProducts.find((item) => item.canPurchase)?.id || "");
+            setSelectedOptionKey((current) => (current && options.some((item) => item.key === current) ? current : options[0]?.key || ""));
+        } catch (error) {
+            if (seq === configSequence.current) setPaymentsError((error instanceof Error && error.message) || t("account.layout.state.errorDescription"));
+        } finally {
+            if (seq === configSequence.current) setPaymentsLoading(false);
+        }
+    };
+
     useEffect(() => {
         if (!open) {
             walletAbortRef.current?.abort();
             walletAbortRef.current = null;
-            configSequence.current += 1;
             return;
         }
-        let active = true;
-        const seq = ++configSequence.current;
         const creditsAllowed = creditsEnabled !== false;
         const nextTab = !creditsAllowed && (!initialTab || initialTab === "redeem" || initialTab === "income" || initialTab === "history") ? "topup" : initialTab === "redeem" ? "topup" : initialTab || "topup";
         setTab(nextTab);
@@ -129,29 +151,9 @@ export function WorkspaceWalletModal({
         setFocusToken((current) => current + 1);
         setPage(1);
         void reloadWallet(1, nextTab === "income" ? "income" : "expenses");
-        setPaymentsLoading(true);
-        Promise.all([listTopupProducts(), listPaymentProviders(), getPaymentSettings()])
-            .then(([productResult, providerResult, settingsResult]) => {
-                if (!active || seq !== configSequence.current) return;
-                const enabledProducts = productResult.products.filter((item) => item.enabled);
-                const usableProviders = providerResult.providers.filter((item) => item.enabled && item.pluginEnabled && item.configured);
-                const options = paymentOptionsFromProviders(usableProviders);
-                setProducts(enabledProducts);
-                setPaymentOptions(options);
-                setUsdCnyRate(settingsResult.settings.usdCnyRate || "");
-                const preferred = enabledProducts.filter((item) => item.kind === category);
-                setSelectedProductId(preferred.find((item) => item.canPurchase)?.id || enabledProducts.find((item) => item.canPurchase)?.id || "");
-                setSelectedOptionKey((current) => (current && options.some((item) => item.key === current) ? current : options[0]?.key || ""));
-            })
-            .catch((error) => {
-                if (!active || seq !== configSequence.current) return;
-                message.error(error instanceof Error ? error.message : t("account.wallet.configLoadFailed"));
-            })
-            .finally(() => {
-                if (active && seq === configSequence.current) setPaymentsLoading(false);
-            });
+        void loadPaymentConfig(category);
         return () => {
-            active = false;
+            configSequence.current += 1;
             walletAbortRef.current?.abort();
             walletAbortRef.current = null;
         };
@@ -303,6 +305,10 @@ export function WorkspaceWalletModal({
 
                     {activeTab === "orders" ? (
                         <PaymentOrdersPanel onOpen={(id) => void payment.showOrder(id)} />
+                    ) : activeTab === "topup" && paymentsError ? (
+                        <div className="workspace-wallet-content">
+                            <WorkspaceErrorState compact title={t("account.wallet.configLoadFailed")} description={paymentsError} actionLabel={t("common.retry")} onRetry={() => void loadPaymentConfig(focusKind)} />
+                        </div>
                     ) : activeTab === "topup" ? (
                         <WalletTopupPanel
                             loading={paymentsLoading}

@@ -60,7 +60,7 @@ const income: WalletHistoryEntry = {
     createdAt,
 };
 
-async function renderWallet(initialTab: "income" | "history" = "history") {
+async function renderWallet(initialTab: "income" | "history" | "topup" = "history", loadProducts?: () => unknown[]) {
     const requests: WalletRequest[] = [];
     apiClient.defaults.adapter = async (request) => {
         const response = (data: unknown) => ({ status: 200, statusText: "OK", headers: {}, config: request, data: { code: 0, data } });
@@ -86,7 +86,7 @@ async function renderWallet(initialTab: "income" | "history" = "history") {
         }
         switch (request.url) {
             case "/payments/products":
-                return response({ products: [] });
+                return response({ products: loadProducts?.() ?? [] });
             case "/payments/providers":
                 return response({ providers: [] });
             case "/payments/settings":
@@ -130,6 +130,26 @@ async function clickButton(label: string) {
     expect(button!.disabled).toBe(false);
     await act(async () => button!.click());
 }
+
+test("topup configuration failure can be retried without reloading the wallet or ordering", async () => {
+    let calls = 0;
+    const modal = await renderWallet("topup", () => {
+        if (++calls === 1) throw new Error("套餐服务暂不可用");
+        return [{ id: "basic", name: "基础积分包", kind: "credits", enabled: true, canPurchase: true, creditsMicrocredits: 100_000_000, currency: "CNY", amountFen: 1000, saleStrategy: "unlimited" }];
+    });
+    try {
+        await act(async () => modal.requests[0]!.reply([]));
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain("套餐服务暂不可用");
+        expect(document.querySelector(".wallet-topup-card")).toBeNull();
+        await clickButton("重试");
+        expect(calls).toBe(2);
+        expect(modal.requests).toHaveLength(1);
+        expect(document.body.textContent).not.toContain("套餐服务暂不可用");
+        expect(document.querySelector('.wallet-topup-card[aria-pressed="true"]')?.textContent).toContain("基础积分包");
+    } finally {
+        await modal.close();
+    }
+});
 
 test("wallet balance exposes general and dedicated credits, including holds and outstanding debt", async () => {
     const modal = await renderWallet();
