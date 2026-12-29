@@ -122,6 +122,21 @@ func TestProviderResponseBusinessFailureAcceptsHTTPStyleSuccessEnvelope(t *testi
 	}
 }
 
+func TestProviderResponseBusinessFailureRecognizesStringError(t *testing.T) {
+	_, message, failed := providerResponseBusinessFailure([]byte(`{"code":200,"error":"rate limited"}`))
+	if !failed || message != "rate limited" {
+		t.Fatalf("unexpected failure: failed=%v message=%q", failed, message)
+	}
+}
+
+func TestProviderResponseBusinessFailureIgnoresNonScalarCodes(t *testing.T) {
+	for _, body := range []string{`{"code":false}`, `{"code":{"result":"ok"}}`, `{"code":[],"error":" "}`} {
+		if _, _, failed := providerResponseBusinessFailure([]byte(body)); failed {
+			t.Fatalf("unexpected failure for %s", body)
+		}
+	}
+}
+
 func TestProviderResponseBusinessFailureKeepsNonHTTPCodesAsFailures(t *testing.T) {
 	for _, body := range []string{`{"code":400,"msg":"bad request"}`, `{"code":2001,"msg":"quota exceeded"}`, `{"code":200,"error":{"code":"invalid_request","message":"bad"}}`} {
 		if _, _, failed := providerResponseBusinessFailure([]byte(body)); !failed {
