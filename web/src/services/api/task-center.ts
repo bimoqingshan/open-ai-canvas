@@ -61,6 +61,7 @@ export type GenerationTask = {
     completedAt?: string;
     createdAt: string;
     updatedAt: string;
+    billingOrderId?: string;
     /** 计费摘要：冻结额与实收分列，只有已结算订单才有 chargedMicrocredits。 */
     billing?: {
         /** 下单时的冻结额（预授权），不是实际扣费；与 reservedMicrocredits 相同。 */

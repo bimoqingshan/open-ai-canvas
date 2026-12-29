@@ -672,7 +672,7 @@ func (s *Service) ExternalCLITask(user *model.User, id string) (*ExternalCLITask
 	if err != nil {
 		return nil, NotFound("任务不存在")
 	}
-	view := buildExternalCLITaskView(*task)
+	view := buildExternalCLITaskView(*task.Task)
 	return &view, nil
 }
 

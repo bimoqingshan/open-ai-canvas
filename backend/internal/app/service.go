@@ -513,70 +513,53 @@ func (s *Service) TasksPageWithOptions(userID string, options TaskListOptions) (
 }
 
 func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]TaskSummary, error) {
-	orderIDs := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		if task.BillingOrderID != "" {
-			orderIDs = append(orderIDs, task.BillingOrderID)
-		}
-	}
-	ordersByID, err := s.repo.BillingOrdersByIDs(orderIDs)
+	orders, err := s.repo.BillingOrdersByIDs(taskBillingOrderIDs(tasks))
 	if err != nil {
 		return nil, err
 	}
-	teamID, isTeam := model.TeamIDFromContentKey(userID)
-	orders := make(map[string]model.BillingOrder, len(tasks))
-	for _, task := range tasks {
-		if task.BillingOrderID == "" {
-			continue
+	summaries := taskSummariesForOutput(tasks)
+	// Only active tasks without a persisted provider ID need the API log for cancellation.
+	var pending []string
+	for i, task := range tasks {
+		summary := &summaries[i]
+		if order, ok := orders[task.BillingOrderID]; ok && order.TaskID == task.ID && taskOrderInScope(userID, order) {
+			summary.Billing = taskBillingSummary(order)
+			if strings.TrimSpace(summary.ProviderRequestID) == "" {
+				summary.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
+			}
 		}
-		order, exists := ordersByID[task.BillingOrderID]
-		if !exists {
-			continue
-		}
-		if order.UserID == userID || (isTeam && order.TeamID == teamID) {
-			orders[task.ID] = order
+		if strings.TrimSpace(summary.ProviderRequestID) == "" && task.Status != model.TaskStatusSucceeded && task.Status != model.TaskStatusFailed && task.Status != model.TaskStatusCancelled {
+			pending = append(pending, task.ID)
 		}
 	}
-	// Active task lists are the primary source for the canvas cancel affordance.
-	// The worker may have already logged an upstream request while the task row
-	// is waiting for its next lease update, so hydrate the list read model from
-	// the API log in one query instead of briefly exposing a stale cancel button.
-	taskIDs := make([]string, 0, len(tasks))
-	for index := range tasks {
-		if strings.TrimSpace(tasks[index].ProviderRequestID) != "" {
-			continue
-		}
-		if order, ok := orders[tasks[index].ID]; ok && strings.TrimSpace(order.ProviderRequestID) != "" {
-			tasks[index].ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
-			continue
-		}
-		if tasks[index].Status == model.TaskStatusSucceeded || tasks[index].Status == model.TaskStatusFailed || tasks[index].Status == model.TaskStatusCancelled {
-			continue
-		}
-		taskIDs = append(taskIDs, tasks[index].ID)
-	}
-	if len(taskIDs) > 0 {
-		providerRequestIDs, err := s.repo.LatestProviderRequestIDsForTasks(taskIDs)
+	if len(pending) > 0 {
+		providerIDs, err := s.repo.LatestProviderRequestIDsForTasks(pending)
 		if err != nil {
 			return nil, err
 		}
-		for index := range tasks {
-			if strings.TrimSpace(tasks[index].ProviderRequestID) != "" {
-				continue
+		for i := range summaries {
+			if id, ok := providerIDs[summaries[i].ID]; ok {
+				summaries[i].ProviderRequestID = id
 			}
-			tasks[index].ProviderRequestID = providerRequestIDs[tasks[index].ID]
 		}
 	}
-	return taskSummariesForOutputWithBilling(tasks, orders), nil
+	return summaries, nil
 }
 
-func (s *Service) Task(userID string, id string) (*model.Task, error) {
-	task, err := s.repo.TaskForUser(userID, id)
+func (s *Service) Task(userID string, id string) (*TaskDetail, error) {
+	task, order, err := s.repo.TaskWithBillingForUser(userID, id)
 	if err != nil {
 		return nil, err
 	}
-	s.hydrateTaskProviderRequestID(task)
-	return taskForOutput(*task), nil
+	var billing *TaskBillingSummary
+	if order != nil && taskOrderInScope(userID, *order) {
+		billing = taskBillingSummary(*order)
+		if strings.TrimSpace(task.ProviderRequestID) == "" {
+			task.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
+		}
+	}
+	s.hydrateTaskProviderRequestIDFromLog(task)
+	return &TaskDetail{Task: taskForOutput(*task), Billing: billing}, nil
 }
 
 func (s *Service) hydrateTaskProviderRequestID(task *model.Task) {
@@ -584,10 +567,14 @@ func (s *Service) hydrateTaskProviderRequestID(task *model.Task) {
 		return
 	}
 	if task.BillingOrderID != "" {
-		if order, err := s.repo.BillingOrder(task.BillingOrderID); err == nil {
+		if order, err := s.repo.BillingOrder(task.BillingOrderID); err == nil && order.TaskID == task.ID && taskOrderInScope(task.UserID, *order) {
 			task.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
 		}
 	}
+	s.hydrateTaskProviderRequestIDFromLog(task)
+}
+
+func (s *Service) hydrateTaskProviderRequestIDFromLog(task *model.Task) {
 	if task.ProviderRequestID == "" {
 		if providerRequestID, err := s.repo.LatestProviderRequestIDForTask(task.ID); err == nil {
 			task.ProviderRequestID = providerRequestID
