@@ -1,7 +1,8 @@
 import "@/styles/shared/model-picker.css";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronLeft, Coins } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, Coins, Minus, X } from "lucide-react";
 import { Popover } from "antd";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 
 import { imageQualityLabel } from "@/lib/image-quality";
@@ -23,6 +24,7 @@ import { quoteModel, type LogicalModelQuote, type PublicChannelModelAvailability
 
 const MODEL_QUOTE_STALE_MS = 30_000;
 const MAX_CACHED_MODEL_QUOTES = 128;
+const RECENT_CALL_LIMIT = 10;
 const modelQuoteCache = new Map<string, { quote: LogicalModelQuote | undefined; fetchedAt: number }>();
 const modelQuoteInFlight = new Map<string, Promise<LogicalModelQuote | undefined>>();
 let modelQuoteEpoch = 0;
@@ -652,7 +654,7 @@ export function ModelLabel({
                             </span>
                         ) : null}
                     </span>
-                    <ModelAvailabilityBadge availability={modelAvailability(config, model)} available={logicalCost?.available ?? true} showAvailability={channel.scope === "system"} />
+                    {channel.scope === "system" && <ModelAvailabilityBadge availability={logicalCost?.availability} available={logicalCost?.available ?? true} />}
                 </span>
                 <span className={cn("canvas-model-picker-description mt-1 block", showDescription && "is-visible")} style={{ color: theme.node.muted }}>
                     {capabilitySummary}
@@ -865,12 +867,6 @@ function ModelPrice({ price, quote, compact = false }: { price: ModelMenuPrice |
     );
 }
 
-function modelAvailability(config: AiConfig, model: string): PublicChannelModelAvailability | undefined {
-    if (!model) return undefined;
-    const channel = resolveModelChannel(config, model);
-    return channel.modelCosts?.find((item) => item.model === modelOptionName(model))?.availability;
-}
-
 export function groupAvailability(config: AiConfig, group: ModelPickerGroup): PublicChannelModelAvailability | undefined {
     const seenMembers = new Set<string>();
     const mergedRuns: PublicChannelModelAvailabilityRun[] = [];
@@ -902,7 +898,7 @@ export function groupAvailability(config: AiConfig, group: ModelPickerGroup): Pu
     if (!firstAvailability) return undefined;
 
     mergedRuns.sort((a, b) => a.seq - b.seq);
-    const latestRuns = mergedRuns.length > 10 ? mergedRuns.slice(-10) : mergedRuns;
+    const latestRuns = mergedRuns.slice(-RECENT_CALL_LIMIT);
     const recentResults = latestRuns.map((item) => item.success);
 
     return {
@@ -912,87 +908,119 @@ export function groupAvailability(config: AiConfig, group: ModelPickerGroup): Pu
     };
 }
 
-export function ModelRecentHealthTrack({ availability, inPopover = false }: { availability?: PublicChannelModelAvailability; inPopover?: boolean }) {
-    const recentResults = availability?.recentResults ?? [];
-    const successCount = recentResults.filter(Boolean).length;
-    const failCount = recentResults.filter((item) => item === false).length;
-    const hasRuns = recentResults.length > 0;
-    const title = hasRuns ? `最近 ${recentResults.length} 次调用：${successCount} 成功，${failCount} 失败` : "近期暂无调用记录";
+function recentCallStats(availability?: PublicChannelModelAvailability) {
+    const results = availability?.recentResults ?? [];
+    const success = results.filter(Boolean).length;
+    const failed = results.length - success;
+    const summary = results.length ? `最近 ${results.length} 次调用，成功 ${success} 次，失败 ${failed} 次` : availability ? "近期暂无调用记录" : "调用统计暂不可用";
+    return { count: results.length, success, failed, summary };
+}
+
+export function ModelRecentHealthTrack({ availability, variant = "group" }: { availability?: PublicChannelModelAvailability; variant?: "group" | "badge" | "detail" }) {
+    const results = availability?.recentResults ?? [];
+    const title = variant === "group" ? recentCallStats(availability).summary : undefined;
+    const detailed = variant === "detail";
 
     return (
-        <span className={cn("model-picker-availability-track", inPopover && "in-popover")} title={title} aria-label={title}>
-            {Array.from({ length: 10 }).map((_, idx) => {
-                const hasRun = idx < recentResults.length;
-                const isSuccess = hasRun ? recentResults[idx] : null;
-                const stateClass = isSuccess === true ? "is-success" : isSuccess === false ? "is-failed" : "is-empty";
+        <span className={cn("model-picker-availability-track", detailed && "in-popover")} title={title} role={title ? "img" : undefined} aria-label={title} aria-hidden={!title}>
+            {Array.from({ length: RECENT_CALL_LIMIT }, (_, idx) => {
+                // 记录按时间升序返回。空位留在左侧，便于跨行对照最右端的最新调用。
+                const position = RECENT_CALL_LIMIT - idx;
+                const result = results[results.length - position];
+                const state = result === undefined ? "is-empty" : result ? "is-success" : "is-failed";
+                const Icon = result === undefined ? Minus : result ? Check : X;
+                const label = position === 1 ? "最近一次" : `倒数第 ${position} 次`;
                 return (
-                    <span key={idx} className={cn("model-picker-availability-pill", inPopover && "in-popover", stateClass)} title={inPopover ? (hasRun ? `第 ${idx + 1} 次：${isSuccess ? "成功" : "失败"}` : `槽位 ${idx + 1}：未发生调用`) : undefined} />
+                    <span key={idx} className={cn("model-picker-availability-pill", state)} title={detailed && result !== undefined ? `${label}调用${result ? "成功" : "失败"}` : undefined}>
+                        {detailed && <Icon size={13} strokeWidth={2.5} />}
+                    </span>
                 );
             })}
         </span>
     );
 }
 
-function ModelAvailabilityBadge({ availability, available, showAvailability }: { availability?: PublicChannelModelAvailability; available: boolean; showAvailability: boolean }) {
-    const [open, setOpen] = useState(false);
-    const popoverRef = usePopoverAnchorAlign(open);
-    if (!showAvailability) return null;
-    const recentResults = availability?.recentResults ?? [];
-    const successCount = recentResults.filter(Boolean).length;
-    const failCount = recentResults.filter((item) => item === false).length;
-    const hasRuns = recentResults.length > 0;
+function availabilityRate(rate: number | null, state: PublicChannelModelAvailability["dataState"]) {
+    if (state === "ready" && rate !== null) return `${Math.round(rate * 100)}%`;
+    return state === "insufficient" ? "样本不足" : "暂无调用";
+}
 
-    const label = availability?.dataState === "ready" && availability.rate24h !== null ? `${Math.round(availability.rate24h * 100)}%` : availability?.dataState === "insufficient" ? "数据不足" : "暂无数据";
-    const trend = availability?.trend7d || [];
-    const trendSamples = trend.reduce((total, item) => total + item.sampleCount, 0);
-    const summary = hasRuns
-        ? `最近${recentResults.length}次调用：${successCount}成功、${failCount}失败；当前${available ? "可用" : "不可用"}`
-        : availability
-          ? `当前${available ? "可用" : "不可用"}；近24小时${label}，暂无近期调用记录`
-          : `当前${available ? "可用" : "不可用"}；历史成功率暂不可用`;
-
-    const content = availability ? (
-        <div className="model-picker-availability-popover">
-            <div className="model-picker-availability-popover-head">
-                <strong>最近 10 次调用</strong>
-                <span className={failCount > 0 ? "has-failures" : ""}>{hasRuns ? `${successCount} 成功 / ${failCount} 失败` : "暂无调用记录"}</span>
+function ModelAvailabilityTrend({ trend }: { trend: PublicChannelModelAvailability["trend7d"] }) {
+    const samples = trend.reduce((total, day) => total + day.sampleCount, 0);
+    return (
+        <div>
+            <div className="model-picker-availability-row">
+                <strong>近 7 天每日成功率</strong>
+                <span>共 {samples} 次调用</span>
             </div>
-            <div className="model-picker-availability-popover-meta">{hasRuns ? `共记录最近 ${recentResults.length} 次执行（绿=成功 红=失败 灰=无记录）` : "该模型近期尚无调用记录，默认展示10个空槽"}</div>
-            <div style={{ margin: "6px 0 8px" }}>
-                <ModelRecentHealthTrack availability={availability} inPopover />
-            </div>
-            <div className="model-picker-availability-popover-head" style={{ marginTop: 8 }}>
-                <strong>近24小时成功率</strong>
-                <span>{label}</span>
-            </div>
-            <div className="model-picker-availability-popover-meta">
-                {availability.sampleCount24h} 次 create 尝试 · 7天样本 {trendSamples} 条
-            </div>
-            <div className="model-picker-availability-trend" aria-label="近7天成功率趋势">
-                {trend.map((item) => {
-                    const dayLabel = item.rate === null ? "暂无数据" : `${Math.round(item.rate * 100)}%`;
+            <div className="model-picker-availability-trend" role="group" aria-label="每日成功率（UTC）">
+                {trend.map(({ day, rate, dataState, sampleCount }, index) => {
+                    const value = availabilityRate(rate, dataState);
+                    const description = `${day} UTC，${sampleCount} 次调用，${value}`;
                     return (
-                        <span key={item.day} className={`model-picker-availability-segment is-${item.dataState}`} title={`${item.day}：${dayLabel}，${item.sampleCount} 条`} style={item.rate === null ? undefined : { opacity: 0.35 + item.rate * 0.65 }} />
+                        <span key={day} className={`model-picker-availability-day is-${dataState}`} role="img" title={description} aria-label={description}>
+                            <span>{dataState === "ready" ? value : dataState === "insufficient" ? "不足" : "—"}</span>
+                            <span className="model-picker-availability-meter">{rate !== null && <span style={{ width: `${rate * 100}%` }} />}</span>
+                            <time dateTime={day}>{index === 0 || day.endsWith("-01") ? day.slice(5).replace("-", "/") : day.slice(-2)}</time>
+                        </span>
                     );
                 })}
             </div>
-            <div className="model-picker-availability-popover-foot">绿点=成功 · 红点=失败 · 灰点=空槽</div>
         </div>
-    ) : null;
+    );
+}
+
+function ModelAvailabilityBadge({ availability, available }: { availability?: PublicChannelModelAvailability; available: boolean }) {
+    const [open, setOpen] = useState(false);
+    const popoverRef = usePopoverAnchorAlign(open);
+    const narrow = useMediaQuery("(max-width: 720px)");
+    const { count, success, failed, summary } = recentCallStats(availability);
+    const hasActivity = count || availability?.sampleCount24h || availability?.trend7d.some((day) => day.sampleCount > 0);
+    const rateLabel = availability && availabilityRate(availability.rate24h, availability.dataState);
+    const content =
+        availability && hasActivity ? (
+            <div className="model-picker-availability-popover">
+                {count > 0 && (
+                    <div className="model-picker-availability-recent">
+                        <div className="model-picker-availability-row">
+                            <strong>最近 {count} 次调用</strong>
+                            <span className={success ? "is-success" : undefined}>成功 {success}</span>
+                            <span className={failed ? "is-failed" : undefined}>失败 {failed}</span>
+                        </div>
+                        <ModelRecentHealthTrack availability={availability} variant="detail" />
+                    </div>
+                )}
+                <div className="model-picker-availability-row">
+                    <strong>近 24 小时成功率</strong>
+                    {availability.sampleCount24h > 0 && <span>{availability.sampleCount24h} 次调用</span>}
+                    <span className={availability.dataState === "ready" ? "is-rate" : undefined}>{rateLabel}</span>
+                </div>
+                {availability.trend7d.length > 0 && <ModelAvailabilityTrend trend={availability.trend7d} />}
+            </div>
+        ) : (
+            <span className="model-picker-availability-message">{summary}</span>
+        );
     return (
-        <Popover ref={popoverRef} open={open} onOpenChange={setOpen} content={content} trigger={["hover", "focus"]} placement="topRight" arrow={false}>
+        <Popover ref={popoverRef} open={open} onOpenChange={setOpen} content={content} trigger={["hover", "focus"]} placement={narrow ? "bottomRight" : "topRight"} arrow={false} classNames={{ container: "model-picker-availability-surface" }}>
             <span
-                className={`model-picker-availability is-${availability?.dataState || "unavailable"}`}
+                className="model-picker-availability"
                 role="img"
                 tabIndex={0}
-                aria-label={summary}
-                title={summary}
+                aria-label={`${summary}，当前${available ? "可用" : "不可用"}`}
                 onClick={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
             >
-                <ModelRecentHealthTrack availability={availability} />
-                <span className="model-picker-availability-label">{hasRuns ? `${successCount}/${recentResults.length}` : label}</span>
+                <ModelRecentHealthTrack availability={availability} variant="badge" />
+                <span className="model-picker-availability-label">
+                    {count ? (
+                        <>
+                            <b>{success}</b>/{count}
+                        </>
+                    ) : (
+                        (rateLabel ?? "暂无数据")
+                    )}
+                </span>
             </span>
         </Popover>
     );

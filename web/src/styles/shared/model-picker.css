@@ -685,7 +685,7 @@ html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.ca
     place-items: center;
     background: transparent;
 }
-/* 文字列必须可收缩：名称与“渠道数 · 来源”截断，健康度圆点固定宽度，永远不越过右侧箭头。 */
+/* 名称与渠道来源可截断，调用记录保持定宽，方便逐行对照。 */
 .canvas-model-picker-brand-copy {
     display: flex;
     min-width: 0;
@@ -722,15 +722,9 @@ html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.ca
     white-space: nowrap;
 }
 .canvas-model-picker-brand-copy .model-picker-availability-track {
-    flex: none;
+    grid-template-columns: repeat(10, 3px);
     gap: 3px;
-    padding: 0;
-}
-.canvas-model-picker-brand-copy .model-picker-availability-pill {
-    width: 4px;
-    height: 4px;
-    flex-basis: 4px;
-    box-shadow: none;
+    height: 10px;
 }
 .canvas-model-picker-brand-arrow {
     width: 14px;
@@ -891,163 +885,203 @@ html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.ca
     overflow-wrap: anywhere;
 }
 
+.model-picker-availability-track,
+.model-picker-availability-popover {
+    --call-success: color-mix(in srgb, var(--status-success) 48%, var(--color-teal-500));
+    --call-failure: color-mix(in srgb, var(--status-error) 55%, var(--color-rose-400));
+    --call-empty: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+
 .model-picker-availability {
     display: inline-flex;
-    min-width: 0;
     align-items: center;
-    gap: 4px;
-    border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-    border-radius: 999px;
-    padding: 2px 8px;
-    color: color-mix(in srgb, currentColor 68%, transparent);
-    font-size: 11px;
-    font-weight: 600;
+    gap: 6px;
+    padding: var(--space-1) 6px;
+    border-radius: var(--r-md);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
     line-height: 1.3;
     white-space: nowrap;
     cursor: help;
 }
 
+.model-picker-availability:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
 .model-picker-availability:focus-visible {
-    outline: 2px solid color-mix(in srgb, currentColor 45%, transparent);
-    outline-offset: 2px;
+    outline: var(--focus-ring-width) solid var(--ring);
+    outline-offset: -2px;
+}
+
+.model-picker-availability-label {
+    min-width: 4.5ch;
+    color: color-mix(in srgb, currentColor 62%, transparent);
+    text-align: center;
+    font-weight: 500;
+}
+
+.model-picker-availability-label b {
+    color: var(--text-primary);
+    font-weight: 600;
 }
 
 .model-picker-availability-track {
-    display: inline-flex;
+    display: inline-grid;
+    flex: none;
+    grid-template-columns: repeat(10, 4px);
     align-items: center;
-    gap: 4px;
-    padding: 0 1px;
+    height: 12px;
+    gap: 2px;
 }
 
 .model-picker-availability-pill {
-    width: 5px;
-    height: 5px;
-    flex: 0 0 5px;
-    border-radius: 50%;
-    transition:
-        transform 150ms ease,
-        background-color 150ms ease;
+    height: 100%;
+    border-radius: var(--r-full);
 }
 
 .model-picker-availability-pill.is-success {
-    background: #34c759;
-    box-shadow: 0 0 0 1px color-mix(in srgb, #34c759 25%, transparent);
+    background: var(--call-success);
 }
 
+/* 断开的刻度表示失败，空位只占中间一小段。 */
 .model-picker-availability-pill.is-failed {
-    background: #ff3b30;
-    box-shadow: 0 0 0 1px color-mix(in srgb, #ff3b30 25%, transparent);
+    background: linear-gradient(to bottom, var(--call-failure) calc(50% - 1px), transparent 0 calc(50% + 1px), var(--call-failure) 0);
 }
 
 .model-picker-availability-pill.is-empty {
-    background: color-mix(in srgb, currentColor 20%, transparent);
+    height: 3px;
+    background: var(--call-empty);
 }
 
-.model-picker-availability-track.in-popover {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 4px 8px;
-    border-radius: 8px;
-    background: color-mix(in srgb, currentColor 6%, transparent);
+@layer utilities {
+    :root body .ant-popover .model-picker-availability-surface {
+        border: 0 !important;
+        border-radius: var(--r-lg) !important;
+        background: var(--user-surface-raised, var(--popover)) !important;
+        box-shadow: var(--elevation-hairline), var(--shadow-lg) !important;
+    }
 }
 
-.model-picker-availability-pill.in-popover {
-    width: 7px;
-    height: 7px;
-    flex: 0 0 7px;
-}
-
-.model-picker-availability-popover-head span.has-failures {
-    color: #e5484d;
-}
-
-.model-picker-availability-dot {
-    width: 6px;
-    height: 6px;
-    flex: 0 0 6px;
-    border-radius: 50%;
-    background: #48a86a;
-    box-shadow: 0 0 0 2px color-mix(in srgb, #48a86a 15%, transparent);
-}
-
-.model-picker-availability.is-insufficient .model-picker-availability-dot {
-    background: #d59b35;
-    box-shadow: 0 0 0 2px color-mix(in srgb, #d59b35 15%, transparent);
-}
-
-.model-picker-availability.is-no_data,
-.model-picker-availability.is-unavailable {
-    color: color-mix(in srgb, currentColor 50%, transparent);
-}
-
-.model-picker-availability.is-no_data .model-picker-availability-dot,
-.model-picker-availability.is-unavailable .model-picker-availability-dot {
-    background: #9aa0a8;
-    box-shadow: 0 0 0 2px color-mix(in srgb, #9aa0a8 15%, transparent);
+.model-picker-availability-message {
+    color: var(--text-secondary);
+    font-size: var(--fs-caption);
 }
 
 .model-picker-availability-popover {
-    width: 210px;
-    color: var(--user-ink, #20242a);
+    display: grid;
+    width: min(254px, calc(100vw - 80px));
+    gap: var(--space-3);
+    padding: 2px;
+    color: var(--text-primary);
+    font-size: var(--fs-caption);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
 }
 
-.model-picker-availability-popover-head {
+.model-picker-availability-row {
     display: flex;
     align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    font-size: 12px;
+    gap: var(--space-2);
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
 }
 
-.model-picker-availability-popover-head span {
-    color: #2e8d58;
+.model-picker-availability-row strong {
+    margin-right: auto;
+    color: var(--text-primary);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+}
+
+.model-picker-availability-recent {
+    padding-bottom: var(--space-3);
+    border-bottom: 1px solid var(--border);
+}
+
+.model-picker-availability-recent .model-picker-availability-row {
+    gap: var(--space-3);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+}
+
+.model-picker-availability-recent strong,
+.model-picker-availability-row .is-rate {
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
 }
 
-.model-picker-availability-popover-meta,
-.model-picker-availability-popover-foot {
-    color: color-mix(in srgb, currentColor 54%, transparent);
-    font-size: 11px;
-    line-height: 1.5;
+.model-picker-availability-row .is-success,
+.model-picker-availability-track.in-popover .is-success {
+    color: color-mix(in srgb, var(--call-success) 68%, var(--text-primary));
 }
 
-.model-picker-availability-popover-meta {
-    margin-top: 4px;
+.model-picker-availability-row .is-failed,
+.model-picker-availability-track.in-popover .is-failed {
+    color: color-mix(in srgb, var(--call-failure) 76%, var(--text-primary));
 }
-.model-picker-availability-popover-foot {
-    margin-top: 8px;
+
+.model-picker-availability-track.in-popover {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    height: 24px;
+    gap: 3px;
+    margin-top: var(--space-2);
+}
+
+.model-picker-availability-track.in-popover .model-picker-availability-pill {
+    display: grid;
+    place-items: center;
+    height: 100%;
+    border-radius: var(--r-xs);
+    background: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.model-picker-availability-track.in-popover .is-empty {
+    color: var(--text-tertiary);
 }
 
 .model-picker-availability-trend {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 4px;
-    margin-top: 8px;
+    gap: var(--space-1);
+    margin-top: var(--space-2);
+    font-size: var(--fs-label);
+    text-align: center;
 }
 
-.model-picker-availability-segment {
-    height: 20px;
-    border-radius: 4px;
-    background: #4aa96c;
+.model-picker-availability-day {
+    display: grid;
+    gap: var(--space-1);
+    font-weight: 500;
 }
 
-.model-picker-availability-segment.is-insufficient {
-    background: #d59b35;
-}
-.model-picker-availability-segment.is-no_data {
-    background: color-mix(in srgb, currentColor 14%, transparent);
+.model-picker-availability-day time,
+.model-picker-availability-day.is-insufficient {
+    color: var(--text-secondary);
+    font-weight: 400;
 }
 
-.dark .model-picker-availability-popover {
-    color: #f0f1f2;
+.model-picker-availability-day.is-no_data {
+    color: var(--text-tertiary);
 }
-.dark .model-picker-availability-popover-head span {
-    color: #7bd598;
+
+.model-picker-availability-day.is-insufficient .model-picker-availability-meter {
+    background: repeating-linear-gradient(-45deg, var(--status-warning) 0 2px, transparent 2px 4px);
 }
-.dark .model-picker-availability-segment.is-no_data {
-    background: rgba(255, 255, 255, 0.14);
+
+.model-picker-availability-meter {
+    height: 3px;
+    border-radius: var(--r-full);
+    background: var(--call-empty);
+    overflow: hidden;
+}
+
+.model-picker-availability-meter > span {
+    display: block;
+    height: 100%;
+    background: var(--call-success);
 }
 
 @media (prefers-reduced-motion: reduce) {

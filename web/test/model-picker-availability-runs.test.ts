@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { groupAvailability } from "../src/components/model-picker";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { groupAvailability, ModelRecentHealthTrack } from "../src/components/model-picker";
 import type { ModelPickerGroup } from "../src/lib/model-picker-groups";
 import type { PublicChannelModelAvailability } from "../src/services/api/logical-models";
 import type { AiConfig } from "../src/stores/use-config-store";
@@ -65,18 +67,29 @@ function makeGroup(members: Array<{ key: string; models: string[] }>, kind: "pro
     };
 }
 
-test("模型窗口渲染10个状态点的可用性指示条，区分成功、失败与未调用槽位", async () => {
+test("目录、渠道与浮层均将最近一次调用固定在最右，空位不计入成功或失败", () => {
+    const availability = makeAvailability([
+        { success: true, seq: 1 },
+        { success: false, seq: 2 },
+    ]);
+    for (const variant of ["group", "badge", "detail"] as const) {
+        const html = renderToStaticMarkup(createElement(ModelRecentHealthTrack, { availability, variant }));
+        expect(html.match(/is-(?:empty|success|failed)/g)).toEqual([...Array(8).fill("is-empty"), "is-success", "is-failed"]);
+        if (variant === "group") expect(html).toContain("最近 2 次调用，成功 1 次，失败 1 次");
+        if (variant === "badge") expect(html).not.toContain("title=");
+        if (variant === "detail") expect(html).toContain("最近一次调用失败");
+    }
+});
+
+test("没有近期调用与缺失统计分开说明", () => {
+    const empty = renderToStaticMarkup(createElement(ModelRecentHealthTrack, { availability: makeAvailability([]) }));
+    expect(empty.match(/is-empty/g)).toHaveLength(10);
+    expect(empty).toContain("近期暂无调用记录");
+    expect(renderToStaticMarkup(createElement(ModelRecentHealthTrack, {}))).toContain("调用统计暂不可用");
+});
+
+test("模型目录常驻展示三态调用记录，保留紧凑布局", async () => {
     const { component, styles } = await pickerSources();
-
-    // 状态条固定渲染 10 个点
-    expect(component).toContain("model-picker-availability-track");
-    expect(component).toContain("Array.from({ length: 10 })");
-    expect(component).toContain("model-picker-availability-pill");
-    expect(component).toContain("is-success");
-    expect(component).toContain("is-failed");
-    expect(component).toContain("is-empty");
-
-    // CSS 样式定义了成功绿点、失败红点、未调用灰点
     expect(styles).toContain(".model-picker-availability-track");
     expect(styles).toContain(".model-picker-availability-pill.is-success");
     expect(styles).toContain(".model-picker-availability-pill.is-failed");
