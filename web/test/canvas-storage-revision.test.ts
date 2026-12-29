@@ -34,6 +34,14 @@ function rebaseNode(base: CanvasNodeData, local: CanvasNodeData, durable = base)
     return rebaseCanvasProjects({ document, baseProjects: [project(base)], localProjects: [project(local)], baseRevision: 0 });
 }
 
+test("rebasing reference order preserves concurrent additions in place and local deletions", () => {
+    const withEdges = (...ids: string[]) => ({ ...project(node({})), connections: ids.map((id) => ({ id, fromNodeId: id, toNodeId: "image" })) });
+    const document = parseCanvasStorageDocument(null, [withEdges("a", "x", "b", "c")]);
+    const result = rebaseCanvasProjects({ document, baseProjects: [withEdges("a", "b", "c")], localProjects: [withEdges("b", "a")], baseRevision: 0 });
+    expect(result.conflicts).toEqual([]);
+    expect(result.document.state.projects[0]!.connections.map(({ id }) => id)).toEqual(["b", "x", "a"]);
+});
+
 test("generated image merges after JSON storage omits undefined pending resource and task fields", () => {
     const before = node({ taskId: "task", status: "loading", taskStage: "正在应用结果", content: undefined, storageKey: undefined, assetId: undefined, taskProgress: undefined, taskCompletedAt: undefined });
     const completed = {

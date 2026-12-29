@@ -15,6 +15,18 @@ function makeCanvas(overrides: Partial<CanvasProject> = {}): CanvasProject {
     };
 }
 
+test("reference order changes carry their baseline, including insertion before an existing reference", () => {
+    const edge = (id: string) => ({ id, fromNodeId: id, toNodeId: "video" });
+    const base = makeCanvas({ connections: [edge("a"), edge("b")] });
+    const diff = (...ids: string[]) => buildCanvasOperations(base, makeCanvas({ connections: ids.map(edge) }));
+    expect(diff("b", "a")).toEqual([{ type: "reorder_connections", connectionIds: ["b", "a"], expectedConnectionIds: ["a", "b"] }]);
+    expect(diff("a", "c", "b")).toEqual([
+        { type: "create_connection", connection: edge("c") },
+        { type: "reorder_connections", connectionIds: ["a", "c", "b"], expectedConnectionIds: ["a", "b"] },
+    ]);
+    expect(diff("b", "c").map((operation) => operation.type)).toEqual(["create_connection", "remove_connection"]);
+});
+
 describe("buildCanvasOperations reference short-circuits", () => {
     test("skips unchanged object references across nodes, connections, and canvas metadata", () => {
         const sharedMetadata = { prompt: "rainy neon street", status: "success" };

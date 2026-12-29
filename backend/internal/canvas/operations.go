@@ -34,16 +34,18 @@ var (
 )
 
 type CanvasOperation struct {
-	Type        string                     `json:"type"`
-	ID          string                     `json:"id,omitempty"`
-	Node        json.RawMessage            `json:"node,omitempty"`
-	Connection  json.RawMessage            `json:"connection,omitempty"`
-	Field       string                     `json:"field,omitempty"`
-	Value       json.RawMessage            `json:"value,omitempty"`
-	Patch       map[string]json.RawMessage `json:"patch,omitempty"`
-	Before      map[string]json.RawMessage `json:"before,omitempty"`
-	BeforeValue json.RawMessage            `json:"beforeValue,omitempty"`
-	Expected    json.RawMessage            `json:"expected,omitempty"`
+	Type                  string                     `json:"type"`
+	ID                    string                     `json:"id,omitempty"`
+	Node                  json.RawMessage            `json:"node,omitempty"`
+	Connection            json.RawMessage            `json:"connection,omitempty"`
+	Field                 string                     `json:"field,omitempty"`
+	Value                 json.RawMessage            `json:"value,omitempty"`
+	Patch                 map[string]json.RawMessage `json:"patch,omitempty"`
+	Before                map[string]json.RawMessage `json:"before,omitempty"`
+	BeforeValue           json.RawMessage            `json:"beforeValue,omitempty"`
+	Expected              json.RawMessage            `json:"expected,omitempty"`
+	ConnectionIDs         []string                   `json:"connectionIds,omitempty"`
+	ExpectedConnectionIDs []string                   `json:"expectedConnectionIds,omitempty"`
 }
 
 func CanvasOperationsDigest(req CanvasOperationsRequest) string {
@@ -97,6 +99,29 @@ func DiffCanvasDocuments(before, after map[string]any) []CanvasOperation {
 		id := canvasString(edge["id"])
 		if _, exists := afterEdges[id]; !exists {
 			operations = append(operations, CanvasOperation{Type: "remove_connection", ID: id, Expected: jsonRawValue(edge)})
+		}
+	}
+	// 新连接追加在末尾。只有排序或插入到中间时，增删改操作才不能复现目标顺序。
+	if len(beforeEdgesList) != 0 && len(afterEdgesList) != 0 {
+		beforeOrder := make([]string, 0, len(beforeEdgesList))
+		afterOrder := make([]string, 0, len(afterEdgesList))
+		predicted := make([]string, 0, len(afterEdgesList))
+		for _, edge := range beforeEdgesList {
+			id := canvasString(edge["id"])
+			beforeOrder = append(beforeOrder, id)
+			if _, exists := afterEdges[id]; exists {
+				predicted = append(predicted, id)
+			}
+		}
+		for _, edge := range afterEdgesList {
+			id := canvasString(edge["id"])
+			afterOrder = append(afterOrder, id)
+			if _, exists := beforeEdges[id]; !exists {
+				predicted = append(predicted, id)
+			}
+		}
+		if !reflect.DeepEqual(predicted, afterOrder) {
+			operations = append(operations, CanvasOperation{Type: "reorder_connections", ConnectionIDs: afterOrder, ExpectedConnectionIDs: beforeOrder})
 		}
 	}
 	for _, field := range canvasOperationFields {
@@ -155,6 +180,58 @@ func indexCanvasObjectPositions(items []map[string]any) map[string]int {
 		}
 	}
 	return result
+}
+
+// 另一端删除的连线不再参与排序，新增的连线保留当前位置。
+func canvasOrderPositions(ids []string, positions map[string]int) ([]int, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("连线排序操作缺少顺序基线")
+	}
+	seen := make(map[string]bool, len(ids))
+	result := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return nil, fmt.Errorf("连线排序不能包含空白或重复 ID")
+		}
+		seen[id] = true
+		if index, exists := positions[id]; exists {
+			result = append(result, index)
+		}
+	}
+	return result, nil
+}
+
+func reorderCanvasConnections(connections []map[string]any, positions map[string]int, op CanvasOperation) error {
+	expected, err := canvasOrderPositions(op.ExpectedConnectionIDs, positions)
+	if err != nil {
+		return err
+	}
+	target, err := canvasOrderPositions(op.ConnectionIDs, positions)
+	if err != nil {
+		return err
+	}
+	// 目标顺序已应用时允许重放。否则要求仍保留原先的相对次序。
+	if sort.IntsAreSorted(target) {
+		return nil
+	}
+	if !sort.IntsAreSorted(expected) {
+		return canvasOperationConflict("连线顺序已被其他写入修改，拒绝覆盖")
+	}
+	selected := make([]bool, len(connections))
+	ordered := make([]map[string]any, len(target))
+	for i, index := range target {
+		selected[index] = true
+		ordered[i] = connections[index]
+	}
+	next := 0
+	for i, move := range selected {
+		if move {
+			connections[i] = ordered[next]
+			positions[canvasString(ordered[next]["id"])] = i
+			next++
+		}
+	}
+	return nil
 }
 
 func removeCanvasObjectPosition(positions map[string]int, removedID string, removedIndex int) {
@@ -647,6 +724,10 @@ func applyCanvasOperationsOnObjects(payload map[string]json.RawMessage, nodesPtr
 			}
 			connections = append(connections[:index], connections[index+1:]...)
 			removeCanvasObjectPosition(connPos, op.ID, index)
+		case "reorder_connections":
+			if err := reorderCanvasConnections(connections, connPos, op); err != nil {
+				return err
+			}
 		case "set_field":
 			if !allowedCanvasOperationField(op.Field) {
 				return fmt.Errorf("不支持的画布字段操作: 字段 %q", op.Field)
@@ -753,7 +834,7 @@ func canvasOperationsTouchOnlyNonMediaFields(operations []CanvasOperation) bool 
 			default:
 				return false
 			}
-		case "create_connection", "update_connection", "remove_connection":
+		case "create_connection", "update_connection", "remove_connection", "reorder_connections":
 			// 连线不含媒体资源或资产引用。
 		default:
 			return false

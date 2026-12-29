@@ -1,7 +1,7 @@
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData } from "@/types/canvas";
 import { normalizeAssetCategory } from "@/lib/asset-category";
-import { sameCanvasContent } from "@/lib/canvas/canvas-content";
+import { canvasOrderChanged, sameCanvasContent } from "@/lib/canvas/canvas-content";
 
 export type CanvasStorageTombstones = {
     projects: Record<string, number>;
@@ -217,6 +217,8 @@ function mergeEntities<T extends { id: string }>(input: {
     merge: (base: T | undefined, local: T, durable: T) => T;
     conflict: (id: string) => CanvasStorageConflict;
     conflicts: CanvasStorageConflict[];
+    /** 数组顺序本身是语义（连线顺序=参考顺序）时，本地改过顺序就按本地顺序落盘。 */
+    preserveLocalOrder?: boolean;
 }) {
     const baseById = new Map(input.base.map((item) => [item.id, item]));
     const localById = new Map(input.local.map((item) => [item.id, item]));
@@ -280,7 +282,14 @@ function mergeEntities<T extends { id: string }>(input: {
         set(input.merge(base, local, durable));
     }
 
-    return removed.size ? result.filter((item) => !removed.has(item.id)) : result;
+    const merged = removed.size ? result.filter((item) => !removed.has(item.id)) : result;
+    if (!input.preserveLocalOrder || !canvasOrderChanged(input.base, input.local)) return merged;
+
+    // 只有本地已知的连线参与换位。保留其他窗口新增连线的位置，不恢复已被删除的连线。
+    const mergedById = new Map(merged.map((item) => [item.id, item]));
+    const ordered = input.local.map(({ id }) => mergedById.get(id)).filter((item) => item !== undefined);
+    let cursor = 0;
+    return merged.map((item) => localById.has(item.id) ? ordered[cursor++]! : item);
 }
 
 function mergeMessages(input: {
@@ -390,6 +399,7 @@ function mergeProject(base: CanvasProject | undefined, local: CanvasProject, dur
                 concurrentConflictRecorder(conflicts, { kind: "connection", id: localConnection.id, projectId: local.id }),
             ) as unknown as CanvasConnection,
         conflict: (id) => ({ kind: "connection", id, projectId: local.id }),
+        preserveLocalOrder: true,
     });
     merged.chatSessions = mergeSessions({
         ...common,

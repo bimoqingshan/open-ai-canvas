@@ -3,7 +3,7 @@ import { resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resour
 import { deleteRemoteAssets, deleteRemoteCanvasProject, applyRemoteCanvasOperations, getRemoteAsset, getRemoteAssetsByIds, getRemoteCanvasProject, getRemoteUserDataSnapshot, listRemoteAssetsPage, upsertRemoteAsset } from "@/services/api/user-data";
 import type { CanvasOperation, CanvasOperationsRequest } from "@/services/api/user-data";
 import { ApiError } from "@/services/api/request";
-import { canvasContentHash, sameCanvasContent } from "@/lib/canvas/canvas-content";
+import { canvasContentHash, canvasOrderChanged, sameCanvasContent } from "@/lib/canvas/canvas-content";
 import { ensureCanvasRichTextMergerLoaded, isCanvasRichTextMergerLoaded, needsCanvasRichTextRebase, rebaseCanvasLocalEdits } from "@/lib/canvas/canvas-sync-rebase";
 import { fenceRejectedTaskTimestampMutation, repairLegacyTaskIdFence } from "@/lib/canvas/canvas-task-mutation";
 import { getActiveUserScope } from "@/lib/user-scope";
@@ -1747,6 +1747,11 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
     }
     for (const connection of base?.connections || []) {
         if (!nextConnections.has(connection.id)) operations.push({ type: "remove_connection", id: connection.id, expected: connection });
+    }
+    // 参考顺序就是 connections 数组顺序；纯排序不产生增删改操作，必须显式同步，
+    // 否则服务端仍是旧顺序，轮询回拉后顺序回退。
+    if (base && canvasOrderChanged(base.connections, next.connections)) {
+        operations.push({ type: "reorder_connections", connectionIds: next.connections.map((connection) => connection.id), expectedConnectionIds: base.connections.map((connection) => connection.id) });
     }
     // 新画布的字段已由 create_canvas.patch 写入；再追加 set_field(beforeValue=null)
     // 会在服务端看到刚创建的字段而判定冲突，所以只有已有基线时才生成字段操作。

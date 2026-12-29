@@ -15,6 +15,19 @@ export function canvasContentSnapshot(project: CanvasProject) {
     };
 }
 
+// 新连线按出现顺序追加到末尾。仅删除或尾部追加无需额外排序，中间插入则需要。
+export function canvasOrderChanged(base: readonly { id: string }[], next: readonly { id: string }[]) {
+    if (base === next || !base.length) return false;
+    const positions = new Map(base.map(({ id }, index) => [id, index]));
+    let last = -1;
+    for (const { id } of next) {
+        const position = positions.get(id) ?? base.length;
+        if (position < last) return true;
+        last = position;
+    }
+    return false;
+}
+
 export function sameCanvasContent(left: CanvasProject | undefined, right: CanvasProject | undefined) {
     if (left === right) return true;
     if (!left || !right) return false;

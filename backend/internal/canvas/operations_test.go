@@ -863,3 +863,55 @@ func TestApplyCanvasOperationsIndexedCreatesPatchesAndRemoves(t *testing.T) {
 		t.Fatalf("unexpected document after indexed operations: %s", text)
 	}
 }
+
+func TestReorderConnectionsConflictsAndReplay(t *testing.T) {
+	document := map[string]json.RawMessage{
+		"nodes":       json.RawMessage("[]"),
+		"connections": json.RawMessage(`[{"id":"a"},{"id":"other"},{"id":"b"},{"id":"c"}]`),
+	}
+	reorder := CanvasOperation{Type: "reorder_connections", ExpectedConnectionIDs: []string{"a", "b", "removed", "c"}, ConnectionIDs: []string{"b", "c", "removed", "a"}}
+	remove := CanvasOperation{Type: "remove_connection", ID: "a", Expected: json.RawMessage(`{"id":"a"}`)}
+	if err := applyCanvasOperations(document, []CanvasOperation{reorder, reorder, remove}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(document["connections"]), `[{"id":"b"},{"id":"other"},{"id":"c"}]`; got != want {
+		t.Fatalf("concurrent additions or later operations lost: %s", got)
+	}
+	reorder.ExpectedConnectionIDs = []string{"c", "other", "b"}
+	reorder.ConnectionIDs = []string{"other", "b", "c"}
+	if err := applyCanvasOperations(document, []CanvasOperation{reorder}); !errors.Is(err, ErrCanvasOperationConflict) {
+		t.Fatalf("expected stale order conflict, got %v", err)
+	}
+	for _, invalid := range [][]string{nil, {"b", "b"}, {"b", " "}} {
+		reorder.ConnectionIDs = invalid
+		if err := applyCanvasOperations(document, []CanvasOperation{reorder}); err == nil {
+			t.Fatalf("accepted invalid order: %v", invalid)
+		}
+	}
+}
+
+func TestApplyCanvasOperationsReordersConnections(t *testing.T) {
+	svc := newCanvasOperationTestService(t)
+	payload := `{"nodes":[{"id":"a"},{"id":"b"},{"id":"target"}],"connections":[{"id":"c1","fromNodeId":"a","toNodeId":"target"},{"id":"c2","fromNodeId":"b","toNodeId":"target"}]}`
+	if err := svc.repo.Create(&model.CanvasProject{ID: "canvas", UserID: "user", Title: "排序", PayloadJSON: payload}); err != nil {
+		t.Fatal(err)
+	}
+	request := CanvasOperationsRequest{MutationID: "reorder-1", Operations: []CanvasOperation{{Type: "reorder_connections", ConnectionIDs: []string{"c2", "c1"}, ExpectedConnectionIDs: []string{"c1", "c2"}}}}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", request); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := svc.repo.CanvasProjectForUser("user", "canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Index(stored.PayloadJSON, `"id":"c2"`) > strings.Index(stored.PayloadJSON, `"id":"c1"`) {
+		t.Fatalf("connections not reordered: %s", stored.PayloadJSON)
+	}
+	// Diff 纯排序也要产生 reorder 操作。
+	before := map[string]any{"nodes": []any{}, "connections": []any{map[string]any{"id": "c1"}, map[string]any{"id": "c2"}}}
+	after := map[string]any{"nodes": []any{}, "connections": []any{map[string]any{"id": "c2"}, map[string]any{"id": "c1"}}}
+	ops := DiffCanvasDocuments(before, after)
+	if len(ops) != 1 || ops[0].Type != "reorder_connections" {
+		t.Fatalf("diff ops = %#v, want one reorder_connections", ops)
+	}
+}

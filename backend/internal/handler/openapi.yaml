@@ -2865,7 +2865,21 @@ paths:
                     type: object
                     required: [type]
                     additionalProperties: true
-                    description: create_canvas、create_node、patch_node、remove_node、create_connection、update_connection、remove_connection 或 set_field
+                    description: create_canvas、create_node、patch_node、remove_node、create_connection、update_connection、remove_connection、reorder_connections 或 set_field。reorder_connections 必须同时提供连接顺序和基线。
+                    properties:
+                      type: { type: string }
+                      connectionIds:
+                        type: array
+                        description: 本次增删后的目标连线顺序
+                        uniqueItems: true
+                        minItems: 1
+                        items: { type: string, minLength: 1 }
+                      expectedConnectionIds:
+                        type: array
+                        description: 修改前的完整连线顺序
+                        uniqueItems: true
+                        minItems: 1
+                        items: { type: string, minLength: 1 }
       responses:
         "200":
           description: 信封 data.project 返回当前画布摘要，data.mutationId 返回原 mutationId
