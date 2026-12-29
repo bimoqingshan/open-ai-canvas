@@ -40,13 +40,21 @@ export function BatchSettings({ projectId, production, onClose, onChanged, onAdv
         >
             <div className="drama-batch-options">
                 <section className="drama-batch-section">
-                    <h3>参考图与视频</h3>
+                    <h3>自动重试与并发</h3>
                     <div className="drama-batch-row">
                         <div className="drama-batch-row-text">
                             <span>自动重试</span>
                             <small>前两次分别等待 5、15 秒，之后每次等待 30 秒。次数用尽后，失败项进入待处理。</small>
                         </div>
                         <Select aria-label="自动重试次数" value={settings.mediaRetries ?? 3} options={[1, 2, 3, 4, 5].map((v) => ({ value: v, label: `${v} 次` }))} onChange={(mediaRetries) => patch({ mediaRetries })} />
+                    </div>
+                    <div className="drama-batch-row">
+                        <div className="drama-batch-row-text">
+                            <span>自动切换备用模型</span>
+                            <small>开启后文字任务也会重试。连续两次遇到限流或服务故障后，在剩余次数内优先选用兼容且报价不高于原模型的方案。按量计费以实际用量为准。</small>
+                            {(settings.mediaRetries ?? 3) < 2 && <small>自动重试至少设为 2 次才能切换模型。</small>}
+                        </div>
+                        <Switch aria-label="自动切换备用模型" checked={!!settings.autoFallbackModel} onChange={(autoFallbackModel) => patch({ autoFallbackModel })} />
                     </div>
                     {(
                         [

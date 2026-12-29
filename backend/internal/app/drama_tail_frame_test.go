@@ -39,7 +39,7 @@ func TestDramaContinuationFrameUsesLastVisibleFrame(t *testing.T) {
 		{"source ends before planned cut", 2750, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			frame, err := service.extractDramaTailFrame(owner, resource.ID, test.end)
+			frame, err := service.extractDramaTailFrame(owner, resource.ID, test.end, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

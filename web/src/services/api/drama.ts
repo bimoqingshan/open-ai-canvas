@@ -105,6 +105,7 @@ export type DramaNovelDialogueMode = "verbatim" | "adapted";
 
 export type DramaSettings = {
     mediaRetries?: number;
+    autoFallbackModel?: boolean;
     confirmBatch?: boolean;
     confirmDelete?: boolean;
     passthrough?: boolean;

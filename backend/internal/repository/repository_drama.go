@@ -2060,13 +2060,13 @@ func (r *Repository) ResolveInvalidDramaPrompt(next *model.DramaJob, taskID stri
 
 // ReopenDramaSegmentVideoJob 把生成任务已成功、回写失败的段视频作业重新置为运行中，
 // 调度循环会重放同一任务结果；段状态同步改回生成中。返回作业是否仍满足重放条件。
-func (r *Repository) ReopenDramaSegmentVideoJob(jobID, segmentID string) (bool, error) {
+func (r *Repository) ReopenDramaSegmentVideoJob(jobID, segmentID, payload string) (bool, error) {
 	reopened := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		result := tx.Model(&model.DramaJob{}).
 			Where("id = ? AND shot_id = ? AND kind = ? AND status = ? AND task_id IN (?)", jobID, segmentID, model.DramaJobSegmentVideo, model.DramaJobFailed, tx.Model(&model.Task{}).Select("id").Where("status = ?", model.TaskStatusSucceeded)).
-			Updates(map[string]any{"status": model.DramaJobRunning, "error": "", "finished_at": nil, "updated_at": now})
+			Updates(map[string]any{"status": model.DramaJobRunning, "error": "", "payload_json": payload, "finished_at": nil, "updated_at": now})
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}

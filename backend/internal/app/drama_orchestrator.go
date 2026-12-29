@@ -504,7 +504,7 @@ func (r *dramaRun) syncRunningJobWithTask(job *model.DramaJob, preloaded *model.
 		if err := r.settleTaskAttempt(job, task, firstNonEmpty(task.Error, "生成失败")); err != nil {
 			return err
 		}
-		if retried, err := r.scheduleMediaRetry(job, task); err != nil || retried {
+		if retried, err := r.scheduleDramaRetry(job, task); err != nil || retried {
 			return err
 		}
 		return r.failJob(job, firstNonEmpty(task.Error, "生成失败"))
@@ -2036,7 +2036,7 @@ func (r *dramaRun) submitSegmentPrompt(job *model.DramaJob, reading *dramaSkillR
 		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 			return nil, false, err
 		}
-		if (job.Attempt > 0 || payload.Rewrite != nil || reading != nil) && payload.Revision != segment.Revision {
+		if (job.Attempt > 0 || job.AutoRetry > 0 || payload.Rewrite != nil || reading != nil) && payload.Revision != segment.Revision {
 			return nil, true, nil
 		}
 		if payload.Revision != segment.Revision {
@@ -2287,10 +2287,17 @@ func (r *dramaRun) createTaskWith(job *model.DramaJob, choice DramaModelChoice, 
 	if config == nil {
 		config = map[string]any{}
 	}
+	input["config"], input["mode"], input["prompt"] = config, capability, prompt
+	if r.settings.AutoFallbackModel && job.AutoRetry >= 2 {
+		alternate, err := r.dramaFallbackChoice(job, choice, ModelRequestIntentFromTaskInput(input, "canvas_"+capability, operation), prompt, config)
+		if err != nil {
+			return nil, err
+		}
+		choice = alternate
+	}
 	if choice.ChannelID != "" {
 		config["channelId"], config["model"], config["channelModelKey"] = choice.ChannelID, choice.ModelKey, choice.ModelKey
 	}
-	input["config"], input["mode"], input["prompt"] = config, capability, prompt
 	req := CreateTaskRequest{ProjectID: r.project.ID, Type: "canvas_" + capability, Operation: operation, Prompt: prompt, LogicalModelID: choice.LogicalModelID, Model: choice.ModelKey, Input: input}
 	task, err := r.s.submitDramaTask(r.project.UserID, req, job)
 	// 准入只说“指定的模型不存在”；作品里可能选了多个模型，点名是哪一个、去哪里改。
@@ -2482,7 +2489,7 @@ func (r *dramaRun) submitScript(job *model.DramaJob, reading *dramaSkillReading)
 		}
 		modelChoice, skillRef = payload.Rewrite.Script.Model, payload.Rewrite.Script.Skill
 	} else {
-		if episode.RewriteReviewRequired || (reading != nil && payload.Revision != episode.Revision) {
+		if episode.RewriteReviewRequired || ((reading != nil || job.AutoRetry > 0) && payload.Revision != episode.Revision) {
 			return nil, true, nil
 		}
 		payload.Revision = episode.Revision

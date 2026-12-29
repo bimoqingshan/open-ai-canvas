@@ -99,6 +99,9 @@ description: 信封、错误码与 OpenAPI
 
 ## 短剧批产流水线
 
+- 作品设置的 `autoFallbackModel` 默认为 `false`。显式开启后，文字任务遇到有明确失败回执的瞬时故障时，也可在 `mediaRetries` 上限内重试。文字、参考图、视频在连续两次已结算且未扣费的瞬时故障后，按同一请求参数选择当前用户可用、报价不高于原模型的兼容备选。若无匹配项则沿用原模型。不会增加重试次数。
+- 已生成段视频在本地检查三处画面和实际时长。请求至少 3 秒而实长不足 40%，或采样疑似黑屏、静帧时，保留付费结果并返回 `videoError`。可通过 `videoReprocessable` 提示用户手动「重新处理」并接受原视频。
+
 - 创建作品时，`sourceFormat: "storyboard"` 与 `settings.passthrough: true` 启用直通导入。追加分集可单独传 `passthrough`。每集最多 240 镜、6 万字，时长精确到毫秒。文本表格需要时长和镜头内容。前端将 Excel 的每张工作表分别作为一集提交。视频模型按能容纳原时长的最短档位生成，采用的视频版本保存原剪点。
 - `PATCH /api/dramas/:id/episodes/:episodeId/segments/:index` 支持 `mentionReference` 或 `prioritizeReference`。关联项使用 `cast:<设定ID>` 或 `resource:<已绑定图片ID>`。同时提交 `expectedRevision`，可用 `referencePrompt` 带入正在编辑的正文。服务端在同一事务内保存参考顺序和正文，失效版本返回 409。集详情的 `request.references[].sent` 表示该图片实际随请求发送。
 - `DELETE /api/dramas/:id/shots/:shotId?undo=1` 返回 `deleteAfter`。截止前可 `POST /api/dramas/:id/shots/:shotId/undo-delete` 恢复，过期返回 409。`POST /api/dramas/:id/shots/:shotId/insert` 支持 `position: "segment_after"`。清空的集可 `POST /api/dramas/:id/episodes/:episodeId/shots` 新建首镜。

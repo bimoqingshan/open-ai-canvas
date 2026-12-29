@@ -195,8 +195,8 @@ const MaxScriptShots = 240
 
 var ErrNoJSON = errors.New("模型没有返回可解析的 JSON")
 
-// ExtractJSONObject 容忍模型在 JSON 前后附带代码块或说明文字。
-func ExtractJSONObject(raw string) (string, error) {
+// extractSourceJSONObject 只解开用户分镜的外层代码块或说明文字。
+func extractSourceJSONObject(raw string) (string, error) {
 	text := strings.TrimSpace(raw)
 	text = strings.TrimPrefix(text, "```json")
 	text = strings.TrimPrefix(text, "```")

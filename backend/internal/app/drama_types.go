@@ -194,6 +194,8 @@ type DramaSettings struct {
 	Passthrough      bool              `json:"passthrough,omitempty"`
 	Models           DramaModels       `json:"models"`
 	TextThinking     DramaTextThinking `json:"textThinking,omitempty"`
+	// AutoFallbackModel 允许文字任务也按 MediaRetries 重试，并在连续故障时选择兼容备选。
+	AutoFallbackModel bool `json:"autoFallbackModel,omitempty"`
 	// ReferenceLimit 是每段实际随请求发送的张数，0 表示按视频模型上限。
 	ReferenceLimit int `json:"referenceLimit"`
 	// EpisodeMode 是小说的分集方式：chapter 按章节固定分组（每 ChaptersPerEpisode 章一集），auto 由文本模型规划。

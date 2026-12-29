@@ -102,13 +102,14 @@ func resumeDramaMediaJob(tx *repository.Repository, job *model.DramaJob, include
 }
 
 // 回执不明或产物已生成时沿用原单核对和保存，只有已知失败的生成才开下一次尝试。
-func (r *dramaRun) scheduleMediaRetry(job *model.DramaJob, task *model.Task) (bool, error) {
-	if (job.Kind != model.DramaJobCastImage && job.Kind != model.DramaJobSegmentVideo) || task.Status != model.TaskStatusFailed || task.MediaRecoveryJSON != "" {
+func (r *dramaRun) scheduleDramaRetry(job *model.DramaJob, task *model.Task) (bool, error) {
+	textJob := dramaDispatchPool(job.Kind) == dramaPoolText && r.settings.AutoFallbackModel && task.Type == "canvas_text" && dramaTaskMatchesJob(task, job)
+	if (!textJob && job.Kind != model.DramaJobCastImage && job.Kind != model.DramaJobSegmentVideo) || task.Status != model.TaskStatusFailed || task.MediaRecoveryJSON != "" {
 		return false, nil
 	}
 	var payload dramaRevisionPayload
 	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
-		return true, r.failJob(job, "读取媒体作业版本失败："+err.Error())
+		return true, r.failJob(job, "读取作业版本失败："+err.Error())
 	}
 	if payload.ReplayOnly {
 		return false, nil
@@ -124,7 +125,7 @@ func (r *dramaRun) scheduleMediaRetry(job *model.DramaJob, task *model.Task) (bo
 	if err != nil {
 		return false, &dramaSyncDeferred{err: err}
 	}
-	if !retryableDramaMediaFailure(task, call) {
+	if !retryableDramaMediaFailure(task, call) || (textJob && !dramaModelTransient(call)) {
 		return false, nil
 	}
 	if task.BillingOrderID != "" {
@@ -143,14 +144,22 @@ func (r *dramaRun) scheduleMediaRetry(job *model.DramaJob, task *model.Task) (bo
 	due := time.Now().Add(dramaMediaBackoff[min(job.AutoRetry, len(dramaMediaBackoff)-1)])
 	next.AutoRetry, next.RetryLimit, next.NextRetryAt = job.AutoRetry+1, limit, &due
 	next.Status, next.TaskID, next.Error = model.DramaJobQueued, "", task.Error
-	next.Attempt++
+	if !textJob {
+		next.Attempt++
+	}
 	err = r.s.repo.Transaction(func(tx *repository.Repository) error {
-		var updated bool
+		updated := true
 		var err error
 		if job.Kind == model.DramaJobSegmentVideo {
 			updated, err = tx.UpdateDramaSegmentRevision(job.ShotID, payload.Revision, map[string]any{"video_status": model.DramaMediaQueued})
-		} else {
+		} else if job.Kind == model.DramaJobCastImage {
 			updated, err = tx.UpdateDramaCastRevision(job.CastID, payload.Revision, map[string]any{"image_status": model.DramaMediaQueued})
+		} else if job.Kind == model.DramaJobSegmentPrompt {
+			status := ""
+			if payload.Rewrite != nil {
+				status = model.DramaMediaQueued
+			}
+			updated, err = tx.UpdateDramaSegmentRevision(job.ShotID, payload.Revision, map[string]any{"prompt_status": status})
 		}
 		if err != nil {
 			return err

@@ -210,6 +210,7 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         concurrency: draft?.settings.concurrency ?? 4,
         referenceLimit: draft?.settings.referenceLimit ?? 9,
         mediaRetries: draft?.settings.mediaRetries ?? 3,
+        autoFallbackModel: draft?.settings.autoFallbackModel,
         confirmBatch: draft?.settings.confirmBatch,
         confirmDelete: draft?.settings.confirmDelete,
         imageConcurrency: draft?.settings.imageConcurrency,

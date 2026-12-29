@@ -6706,6 +6706,7 @@ components:
             imageConcurrency: { type: integer, minimum: 0, maximum: 16 }
             videoConcurrency: { type: integer, minimum: 0, maximum: 16 }
             mediaRetries: { type: integer, minimum: 1, maximum: 5, default: 3 }
+            autoFallbackModel: { type: boolean, default: false, description: 开启文字任务瞬时故障重试和连续两次故障后的同能力备用模型切换，沿用重试上限 }
             confirmBatch: { type: boolean, default: false }
             confirmDelete: { type: boolean, default: false }
             passthrough: { type: boolean }

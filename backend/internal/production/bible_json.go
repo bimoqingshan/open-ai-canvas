@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-type bibleJSONToken struct {
-	raw   string
-	value string
-}
-
 // repairBibleJSON 只恢复作品圣经中可确定的分隔符错误。先完整分词，再校验整份结果，
 // 不截取合法前缀、不补全截断内容，也不让重复字段静默覆盖已有角色或设定。
 func repairBibleJSON(raw string) (string, bool) {
@@ -17,7 +12,7 @@ func repairBibleJSON(raw string) (string, bool) {
 	if start < 0 || end <= start {
 		return "", false
 	}
-	tokens, ok := tokenizeBibleJSON(raw[start : end+1])
+	tokens, ok := tokenizeModelJSON(raw[start : end+1])
 	if !ok {
 		return "", false
 	}
@@ -76,7 +71,7 @@ func repairBibleJSON(raw string) (string, bool) {
 		result.WriteString(text)
 	}
 	candidate := result.String()
-	if !changed || len(stack) != 0 || !json.Valid([]byte(candidate)) || !bibleJSONHasUniqueKeys(json.NewDecoder(strings.NewReader(candidate)), 0) {
+	if !changed || len(stack) != 0 || !json.Valid([]byte(candidate)) || !modelJSONHasUniqueKeys(json.NewDecoder(strings.NewReader(candidate)), 0) {
 		return "", false
 	}
 	return candidate, true
@@ -84,81 +79,4 @@ func repairBibleJSON(raw string) (string, bool) {
 
 func isBibleAssetArray(name string) bool {
 	return name == "characters" || name == "props" || name == "scenes" || name == "looks"
-}
-
-func tokenizeBibleJSON(raw string) ([]bibleJSONToken, bool) {
-	tokens := []bibleJSONToken{}
-	for i := 0; i < len(raw); {
-		if strings.ContainsRune(" \t\r\n", rune(raw[i])) {
-			i++
-			continue
-		}
-		start := i
-		if strings.ContainsRune("{}[],:", rune(raw[i])) {
-			i++
-			tokens = append(tokens, bibleJSONToken{raw: raw[start:i]})
-			continue
-		}
-		if raw[i] == '"' {
-			i++
-			closed := false
-			for i < len(raw) {
-				c := raw[i]
-				i++
-				if c == '\\' {
-					i++
-				} else if c == '"' {
-					closed = true
-					break
-				}
-			}
-			if !closed || i > len(raw) {
-				return nil, false
-			}
-			var value string
-			if json.Unmarshal([]byte(raw[start:i]), &value) != nil {
-				return nil, false
-			}
-			tokens = append(tokens, bibleJSONToken{raw: raw[start:i], value: value})
-			continue
-		}
-		for i < len(raw) && !strings.ContainsRune(" \t\r\n{}[],:\"", rune(raw[i])) {
-			i++
-		}
-		if i == start || !json.Valid([]byte(raw[start:i])) {
-			return nil, false
-		}
-		tokens = append(tokens, bibleJSONToken{raw: raw[start:i]})
-	}
-	return tokens, true
-}
-
-func bibleJSONHasUniqueKeys(decoder *json.Decoder, depth int) bool {
-	if depth > 64 {
-		return false
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	delim, container := token.(json.Delim)
-	if !container {
-		return true
-	}
-	seen := map[string]bool{}
-	for decoder.More() {
-		if delim == '{' {
-			key, err := decoder.Token()
-			name, ok := key.(string)
-			if err != nil || !ok || seen[name] {
-				return false
-			}
-			seen[name] = true
-		}
-		if !bibleJSONHasUniqueKeys(decoder, depth+1) {
-			return false
-		}
-	}
-	_, err = decoder.Token()
-	return err == nil
 }

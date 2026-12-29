@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,6 +26,7 @@ const dramaTailReferenceLabel = "参考图0"
 
 type dramaRevisionPayload struct {
 	ReplayOnly        bool   `json:"replayOnly,omitempty"`
+	AcceptVideo       bool   `json:"acceptVideo,omitempty"`
 	Revision          int64  `json:"revision"`
 	NovelDialogueMode string `json:"novelDialogueMode,omitempty"`
 	TimingFailed      bool   `json:"timingFailed,omitempty"`
@@ -794,7 +794,11 @@ func (r *dramaRun) applySegmentVideo(job *model.DramaJob, task *model.Task) erro
 		}
 		s, userID, source := r.s, r.project.UserID, *segment
 		s.startDramaTail(tailKey, func() error {
-			tail, err := s.extractDramaTailFrame(userID, resourceID, payload.ContentDurationMs)
+			expectedSeconds := payload.Seconds
+			if payload.AcceptVideo {
+				expectedSeconds = 0
+			}
+			tail, err := s.extractDramaTailFrame(userID, resourceID, payload.ContentDurationMs, expectedSeconds)
 			if err != nil {
 				return err
 			}
@@ -876,7 +880,16 @@ func (s *Service) ReprocessDramaSegmentVideo(userID, projectID, episodeID string
 		if !dramaVideoJobReplayable(job) {
 			break
 		}
-		reopened, err := s.repo.ReopenDramaSegmentVideoJob(job.ID, segment.ID)
+		var payload dramaRevisionPayload
+		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+			return nil, err
+		}
+		payload.AcceptVideo = true
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		reopened, err := s.repo.ReopenDramaSegmentVideoJob(job.ID, segment.ID, string(encoded))
 		if err != nil {
 			return nil, err
 		}
@@ -899,14 +912,14 @@ func dramaTailSourceKey(resourceID string, contentDurationMs int64) string {
 	return resourceID
 }
 
-func (s *Service) extractDramaTailFrame(userID, resourceID string, contentDurationMs int64) (string, error) {
+func (s *Service) extractDramaTailFrame(userID, resourceID string, contentDurationMs int64, expectedSeconds int) (string, error) {
 	if s.dramaTailFrameHook != nil {
 		return s.dramaTailFrameHook(userID, resourceID, contentDurationMs)
 	}
 	var tail string
 	err := s.withDramaVideoFile(userID, resourceID, func(resource *model.Resource, input string) error {
 		var saveErr error
-		tail, saveErr = s.saveDramaTailFrame(userID, resource, input, contentDurationMs)
+		tail, saveErr = s.saveDramaTailFrame(userID, resource, input, contentDurationMs, expectedSeconds)
 		return saveErr
 	})
 	return tail, err
@@ -928,7 +941,7 @@ func (s *Service) inspectDramaVideo(userID string, resource *model.Resource, con
 		return facts, err
 	}
 	err := s.withDramaVideoFile(userID, resource.ID, func(opened *model.Resource, input string) error {
-		tail, err := s.saveDramaTailFrame(userID, opened, input, contentDurationMs)
+		tail, err := s.saveDramaTailFrame(userID, opened, input, contentDurationMs, 0)
 		if err != nil {
 			return err
 		}
@@ -988,7 +1001,7 @@ func (s *Service) withDramaVideoFile(userID, resourceID string, fn func(resource
 	return fn(resource, input)
 }
 
-func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, input string, contentDurationMs int64) (string, error) {
+func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, input string, contentDurationMs int64, expectedSeconds int) (string, error) {
 	ffmpegBin, err := renderFfmpegBinary()
 	if err != nil {
 		return "", fmt.Errorf("抽取尾帧失败：%w", err)
@@ -998,37 +1011,31 @@ func (s *Service) saveDramaTailFrame(userID string, resource *model.Resource, in
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	output := filepath.Join(dir, "tail.png")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	// ffprobe 单独申请进程配额，必须在占用抽帧名额前完成。
+	var durationMs int64
+	if expectedSeconds > 0 {
+		info, err := probeMediaFile(ctx, input)
+		if err != nil {
+			return "", fmt.Errorf("读取质检视频信息失败：%w", err)
+		}
+		durationMs = info.DurationMs
+	}
 	select {
 	case ffmpegProcessSlots <- struct{}{}:
 		defer func() { <-ffmpegProcessSlots }()
 	case <-ctx.Done():
 		return "", fmt.Errorf("抽取尾帧失败：等待渲染资源超时")
 	}
-	args := []string{"-hide_banner", "-loglevel", "error", "-threads", "2",
-		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
-		"-format_whitelist", safeVideoFormatWhitelist,
-	}
-	if contentDurationMs > 0 {
-		end := strconv.FormatFloat(float64(contentDurationMs)/1000, 'f', 3, 64)
-		filter := "trim=end=" + end + ",tpad=stop_mode=clone:stop=-1,trim=start=" + end
-		args = append(args, "-i", input, "-vf", filter, "-frames:v", "1")
-	} else {
-		args = append(args, "-sseof", "-1", "-i", input)
-	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, append(args, "-an", "-update", "1", "-y", output)...)
-	hideCommandWindow(cmd)
-	tail := newTailBuffer(64 << 10)
-	cmd.Stdout = tail
-	cmd.Stderr = tail
-	if err := cmd.Run(); err != nil {
-		detail := strings.TrimSpace(tail.String())
-		if detail == "" {
-			detail = err.Error()
+	if expectedSeconds > 0 {
+		if err := inspectDramaVideoQC(ctx, ffmpegBin, input, dir, durationMs, expectedSeconds); err != nil {
+			return "", fmt.Errorf("自动质检未通过：%w。原视频已保存，确认采用可点“重新处理”跳过质检，不会再次扣费", err)
 		}
-		return "", fmt.Errorf("抽取尾帧失败：%s", clipText(detail, 400))
+	}
+	output, err := pickBestDramaTailFrame(ctx, ffmpegBin, input, dir, contentDurationMs)
+	if err != nil {
+		return "", err
 	}
 	image, err := os.Open(output)
 	if err != nil {

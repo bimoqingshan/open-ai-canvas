@@ -24,7 +24,7 @@ func parseStoryboardJSON(text string) ([]ScriptShot, error) {
 	if strings.HasPrefix(text, "[") {
 		text = `{"shots":` + text + `}`
 	}
-	candidate, err := ExtractJSONObject(text)
+	candidate, err := extractSourceJSONObject(text)
 	if err != nil {
 		return nil, nil
 	}
