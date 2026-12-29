@@ -20,6 +20,11 @@ func TestMediaParseBillingAndSettings(t *testing.T) {
 	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
 	t.Setenv("REDIS_URL", "")
 	base, db, _, _ := creationTestService(t)
+	if err := db.Model(&model.CreditAccount{}).Where("user_id = ?", "user").Updates(model.CreditAccount{
+		GiftAvailableMicrocredits: 150, TopupAvailableMicrocredits: 850, LegacyAvailableMicrocredits: 9000,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	coord, err := platform.NewCoordinator(base.repo.Dialect())
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +113,10 @@ func TestMediaParseBillingAndSettings(t *testing.T) {
 		var account model.CreditAccount
 		if e := db.First(&account, "user_id = ?", "user").Error; e != nil || account.AvailableMicrocredits != want || account.ReservedMicrocredits != 0 {
 			t.Fatal(account, e)
+		}
+		if account.GiftAvailableMicrocredits != 0 || account.TopupAvailableMicrocredits != 800 || account.LegacyAvailableMicrocredits != 9000 ||
+			account.GiftReservedMicrocredits != 0 || account.TopupReservedMicrocredits != 0 || account.LegacyReservedMicrocredits != 0 {
+			t.Fatalf("unexpected parse charge or refund by source: %+v", account)
 		}
 	}
 	key := newID()

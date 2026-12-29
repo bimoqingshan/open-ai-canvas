@@ -120,7 +120,9 @@ func TestManagedVoiceLifecycle(t *testing.T) {
 	item := model.ChannelModel{ID: newID(), ChannelID: channel.ID, ModelKey: "speech-2.8-hd", Capability: "audio", Protocol: model.ChannelInterfaceMiniMaxSpeech, Enabled: true, BillingMode: "fixed_request", CapabilityConfigJSON: "null"}
 	tier := newSelectionPriceTier(newID(), "{}", item.ModelKey, "fixed_request")
 	tier.ChannelModelID = item.ID
-	for _, row := range []any{actor, &channel, &item, &tier, &model.CreditAccount{UserID: actor.ID, AvailableMicrocredits: 10000000}} {
+	for _, row := range []any{actor, &channel, &item, &tier, &model.CreditAccount{
+		UserID: actor.ID, AvailableMicrocredits: 10000000, GiftAvailableMicrocredits: 200000, TopupAvailableMicrocredits: 800000, LegacyAvailableMicrocredits: 9000000,
+	}} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -177,6 +179,9 @@ func TestManagedVoiceLifecycle(t *testing.T) {
 	account, err := svc.repo.CreditAccount(actor.ID)
 	if err != nil || account.AvailableMicrocredits != 10000000-rate {
 		t.Fatal("incorrect charge for duplicate submission", err)
+	}
+	if account.GiftAvailableMicrocredits != 0 || account.TopupAvailableMicrocredits != 500000 || account.LegacyAvailableMicrocredits != 9000000 || account.ReservedMicrocredits != 0 {
+		t.Fatalf("unexpected design charge by source: %+v", account)
 	}
 	library, err := svc.VoiceLibrary(context.Background(), actor, sel, item.ID)
 	if err != nil {
