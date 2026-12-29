@@ -559,6 +559,9 @@ func (r *dramaRun) applyCompletedJob(job *model.DramaJob, task *model.Task) erro
 		return r.applyBibleJob(job, task)
 	}
 	if applyErr := r.applyJob(job, task); applyErr != nil {
+		if errors.Is(applyErr, repository.ErrDramaRewriteStale) {
+			return r.cancelObsoleteJob(job)
+		}
 		var deferred *dramaSyncDeferred
 		if errors.As(applyErr, &deferred) {
 			return applyErr
@@ -679,12 +682,20 @@ func (r *dramaRun) resolveInvalidTextOutput(job *model.DramaJob, issue *dramaTex
 		err = r.s.repo.ResolveInvalidDramaPrompt(&next, job.TaskID, payload.Revision)
 	}
 	if errors.Is(err, repository.ErrDramaSegmentChanged) || errors.Is(err, repository.ErrDramaEpisodeRevisionConflict) {
-		next = *job
-		now := time.Now()
-		next.Status, next.FinishedAt = model.DramaJobCanceled, &now
-		err = r.s.repo.BindDramaJobTask(&next, job.Status, job.TaskID)
+		return r.cancelObsoleteJob(job)
 	}
 	if err != nil {
+		return &dramaSyncDeferred{err: err}
+	}
+	*job = next
+	return nil
+}
+
+func (r *dramaRun) cancelObsoleteJob(job *model.DramaJob) error {
+	next := *job
+	now := time.Now()
+	next.Status, next.FinishedAt = model.DramaJobCanceled, &now
+	if err := r.s.repo.BindDramaJobTask(&next, job.Status, job.TaskID); err != nil {
 		return &dramaSyncDeferred{err: err}
 	}
 	*job = next
@@ -1566,6 +1577,23 @@ func (r *dramaRun) groupRemainingChapters(chapters []model.ProjectUnit) error {
 }
 
 func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
+	var payload dramaRevisionPayload
+	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+		return &dramaResultIssue{message: "读取分镜任务版本失败：" + err.Error()}
+	}
+	episode, err := r.s.repo.DramaEpisode(r.project.ID, job.EpisodeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) && payload.Rewrite != nil {
+		return repository.ErrDramaRewriteStale
+	}
+	if err != nil {
+		return err
+	}
+	if episode.Stage != model.DramaEpisodeScript || episode.Revision != payload.Revision || (payload.Rewrite != nil && !episode.RewriteReviewRequired) {
+		if payload.Rewrite != nil {
+			return repository.ErrDramaRewriteStale
+		}
+		return nil
+	}
 	text, err := dramaTaskText(task)
 	if err != nil {
 		return &dramaTextOutputIssue{message: err.Error()}
@@ -1573,15 +1601,6 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	parsed, err := production.ParseScriptWithDiagnostics(text)
 	if err != nil {
 		return &dramaTextOutputIssue{message: "分镜脚本解析失败：" + err.Error()}
-	}
-	episode, err := r.s.repo.DramaEpisode(r.project.ID, job.EpisodeID)
-	if err != nil {
-		return err
-	}
-	var payload dramaRevisionPayload
-	_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)
-	if episode.Stage != model.DramaEpisodeScript || episode.Revision != payload.Revision {
-		return nil
 	}
 	if payload.TimingFailed {
 		if production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceNovel {
@@ -1827,8 +1846,14 @@ func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, parsed producti
 	err = r.s.repo.Transaction(func(repo *repository.Repository) error {
 		var saveErr error
 		applied, saveErr = repo.ApplyDramaScript(episode.ID, &revision, fields, shots)
-		if saveErr != nil || !applied {
+		if saveErr != nil {
 			return saveErr
+		}
+		if !applied {
+			if rewrite != nil {
+				return repository.ErrDramaRewriteStale
+			}
+			return nil
 		}
 		if err := repo.CreateDramaCasts(created); err != nil {
 			return err
@@ -2240,6 +2265,23 @@ func segmentPromptBudget(profile dramaVideoProfile, request DramaSegmentRequest)
 }
 
 func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) error {
+	var payload dramaRevisionPayload
+	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+		return err
+	}
+	if payload.Rewrite != nil {
+		episode, err := r.s.repo.DramaEpisode(job.ProjectID, job.EpisodeID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return repository.ErrDramaRewriteStale
+		}
+		if err != nil {
+			return err
+		}
+		// 过期改写不能再触发自动重试或精简。写入时仍需在事务内复核。
+		if episode.Stage != model.DramaEpisodePrompts || !episode.RewriteReviewRequired {
+			return repository.ErrDramaRewriteStale
+		}
+	}
 	text, err := dramaTaskText(task)
 	if err != nil {
 		return &dramaTextOutputIssue{message: err.Error()}
@@ -2247,10 +2289,6 @@ func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) err
 	prompt := production.CleanWrittenPrompt(text)
 	if utf8.RuneCountInString(prompt) < 50 {
 		return &dramaTextOutputIssue{message: "模型返回的视频提示词过短"}
-	}
-	var payload dramaRevisionPayload
-	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
-		return err
 	}
 	if payload.MaxChars <= 0 || payload.MaxChars > dramaMaxSegmentPromptRunes {
 		payload.MaxChars = dramaMaxSegmentPromptRunes
@@ -2261,13 +2299,16 @@ func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) err
 			return r.condenseSegmentPrompt(job, payload, prompt, chars)
 		}
 		// 自动精简后仍超长：保存这一版供手动精简，本段标记失败；不截断，也不提交注定被拒的视频。
-		if _, err := r.s.repo.UpdateDramaSegmentRevision(job.ShotID, payload.Revision, fields); err != nil {
+		if err := r.saveSegmentPrompt(job, payload, fields); err != nil {
 			return err
 		}
 		return &dramaTextOutputIssue{message: fmt.Sprintf("视频提示词 %d 个字符，自动精简 %d 次后仍超过本段上限 %d 个字符，请手动精简或重新撰写", chars, payload.Condensed, payload.MaxChars), condenseExhausted: true}
 	}
 	fields["prompt_status"], fields["prompt_error"] = model.DramaMediaReady, ""
 	current, err := r.s.repo.DramaSegment(r.project.ID, job.ShotID)
+	if errors.Is(err, gorm.ErrRecordNotFound) && payload.Rewrite != nil {
+		return repository.ErrDramaRewriteStale
+	}
 	if err != nil {
 		return err
 	}
@@ -2290,11 +2331,15 @@ func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) err
 			fields["prompt_error"] = issue + "。新稿已保留，请核对后保存，或重新撰写本段。"
 		}
 	}
-	if payload.Rewrite == nil {
-		_, err = r.s.repo.UpdateDramaSegmentRevision(job.ShotID, payload.Revision, fields)
-		return err
+	return r.saveSegmentPrompt(job, payload, fields)
+}
+
+func (r *dramaRun) saveSegmentPrompt(job *model.DramaJob, payload dramaRevisionPayload, fields map[string]any) error {
+	if payload.Rewrite != nil {
+		return r.s.repo.ApplyDramaRewritePrompt(job.ProjectID, job.EpisodeID, job.ShotID, payload.Revision, fields)
 	}
-	return r.s.repo.ApplyDramaRewritePrompt(job.ProjectID, job.EpisodeID, job.ShotID, payload.Revision, fields)
+	_, err := r.s.repo.UpdateDramaSegmentRevision(job.ShotID, payload.Revision, fields)
+	return err
 }
 
 // condenseSegmentPrompt 让文本模型把超长的段提示词精简到上限内。同一作业换成精简任务继续运行，
@@ -2302,12 +2347,18 @@ func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) err
 func (r *dramaRun) condenseSegmentPrompt(job *model.DramaJob, payload dramaRevisionPayload, prompt string, chars int) error {
 	segment, err := r.s.repo.DramaSegment(r.project.ID, job.ShotID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if payload.Rewrite != nil {
+			return repository.ErrDramaRewriteStale
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	if segment.Revision != payload.Revision {
+		if payload.Rewrite != nil {
+			return repository.ErrDramaRewriteStale
+		}
 		// 撰写期间镜头或参考图已改，这一版作废，调度会按新素材重写。
 		return nil
 	}

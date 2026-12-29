@@ -1380,9 +1380,8 @@ func (r *Repository) ApplyDramaScript(episodeID string, revision *int64, fields 
 		query := tx.Model(&model.DramaEpisode{}).Where("id = ?", episodeID)
 		if revision != nil {
 			query = query.Where("revision = ?", *revision)
-		} else {
-			fields["revision"] = gorm.Expr("revision + 1")
 		}
+		fields["revision"] = gorm.Expr("revision + 1")
 		result := query.Updates(fields)
 		if result.Error != nil {
 			return result.Error

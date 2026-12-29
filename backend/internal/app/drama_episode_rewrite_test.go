@@ -222,6 +222,82 @@ func TestDramaEpisodeRewriteRejectsInvalidScopesAndConcurrentChanges(t *testing.
 	if len(after.Shots) != len(fixture.episode.Shots) || after.Shots[0].ID != fixture.episode.Shots[0].ID || after.Shots[0].Action != action || len(fixture.backend.requests) != start+1 {
 		t.Fatal("late storyboard result replaced the user edit or dispatched dependent work")
 	}
+	job, err := service.repo.LatestDramaJob(projectID, model.DramaJobScript, episodeID)
+	if err != nil || job.Status != model.DramaJobCanceled || job.FinishedAt == nil {
+		t.Fatalf("obsolete storyboard job: %+v, %v", job, err)
+	}
+}
+
+func TestDramaScriptWriteConsumesExpectedRevision(t *testing.T) {
+	service, fake := newDramaTestService(t)
+	episode := model.DramaEpisode{ID: newID(), ProjectID: newID(), Number: 1, Revision: 3, Stage: model.DramaEpisodeScript}
+	if err := fake.db.Create(&episode).Error; err != nil {
+		t.Fatal(err)
+	}
+	shot := model.DramaShot{ID: newID(), ProjectID: episode.ProjectID, EpisodeID: episode.ID}
+	applied, err := service.repo.ApplyDramaScript(episode.ID, &episode.Revision, map[string]any{"stage": model.DramaEpisodePrompts}, []model.DramaShot{shot})
+	if err != nil || !applied {
+		t.Fatalf("first write applied=%v, %v", applied, err)
+	}
+	applied, err = service.repo.ApplyDramaScript(episode.ID, &episode.Revision, map[string]any{"stage": model.DramaEpisodeScript}, nil)
+	if err != nil || applied {
+		t.Fatalf("stale write applied=%v, %v", applied, err)
+	}
+	current, err := service.repo.DramaEpisode(episode.ProjectID, episode.ID)
+	if err != nil || current.Revision != episode.Revision+1 || current.Stage != model.DramaEpisodePrompts {
+		t.Fatalf("stored episode: %+v, %v", current, err)
+	}
+	shots, err := service.repo.DramaShots(episode.ID)
+	if err != nil || len(shots) != 1 || shots[0].ID != shot.ID {
+		t.Fatalf("stored shots: %+v, %v", shots, err)
+	}
+}
+
+func TestDramaEpisodeRewriteCancelsObsoletePrompts(t *testing.T) {
+	for _, change := range []string{"segment revision", "episode stage", "review withdrawn"} {
+		t.Run(change, func(t *testing.T) {
+			fixture := newEpisodeRewriteFixture(t)
+			service, episode := fixture.service, fixture.episode.Episode
+			if _, err := service.RewriteDramaEpisode(rewriteTestOwner, fixture.project, episode.ID, RewriteDramaEpisodeRequest{Scope: "prompts", Revision: &episode.Revision, Prompt: fixture.prompt}); err != nil {
+				t.Fatal(err)
+			}
+			runDramaTicks(t, service, fixture.project, 1)
+			jobs, err := service.repo.ActiveDramaEpisodeJobs(fixture.project, episode.ID, -1)
+			if err != nil || len(jobs) == 0 || jobs[0].Status != model.DramaJobRunning || jobs[0].TaskID == "" {
+				t.Fatalf("submitted jobs: %+v, %v", jobs, err)
+			}
+			job := jobs[0]
+			segment, err := service.repo.DramaSegment(fixture.project, job.ShotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := map[string]any{"video_prompt": "编辑中的新稿", "prompt_status": model.DramaMediaReady}
+			switch change {
+			case "segment revision":
+				fields["revision"] = segment.Revision + 1
+			case "episode stage":
+				err = service.repo.UpdateDramaEpisodeUser(episode.ID, map[string]any{"stage": model.DramaEpisodeReview})
+			case "review withdrawn":
+				err = service.repo.UpdateDramaEpisodeUser(episode.ID, map[string]any{"rewrite_review_required": false})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := service.repo.UpdateDramaSegmentFields(segment.ID, fields); err != nil {
+				t.Fatal(err)
+			}
+			requests := len(fixture.backend.requests)
+			runDramaTicks(t, service, fixture.project, 1)
+			stored, err := service.repo.DramaJob(fixture.project, job.ID)
+			if err != nil || stored.Status != model.DramaJobCanceled || stored.FinishedAt == nil || stored.TaskID != job.TaskID || !dramaAttemptRecorded(stored, job.TaskID) {
+				t.Fatalf("obsolete prompt job: %+v, %v", stored, err)
+			}
+			current, err := service.repo.DramaSegment(fixture.project, segment.ID)
+			if err != nil || current.VideoPrompt != "编辑中的新稿" || len(fixture.backend.requests) != requests {
+				t.Fatalf("obsolete result replaced new prompt or dispatched work: %+v, %v", current, err)
+			}
+		})
+	}
 }
 
 func TestDramaEpisodeCanUseExistingPromptsAfterFailedRewrite(t *testing.T) {
