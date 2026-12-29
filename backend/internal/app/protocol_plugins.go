@@ -849,7 +849,8 @@ func (c *pluginRuntime) paymentRegistrySnapshot() *payment.Registry {
 
 type pluginInstallResult struct {
 	PluginView
-	changed bool
+	changed  bool
+	archived bool
 }
 
 func (c *pluginRuntime) install(data []byte, fileName string, checks ...func(protocol.Manifest) error) (pluginInstallResult, error) {
@@ -929,7 +930,7 @@ func (c *pluginRuntime) installLocked(data []byte, fileName string, checks ...fu
 		if !old.Withdrawn && exists {
 			for _, release := range existing.History {
 				if release.Version == manifest.Metadata.Version && release.SHA256 == hash {
-					return pluginInstallResult{PluginView: existing.view()}, nil
+					return pluginInstallResult{PluginView: existing.view(), archived: true}, nil
 				}
 			}
 		}
@@ -1062,6 +1063,12 @@ func pluginManifestView(raw []byte, metadata protocol.Metadata, source string) P
 	}
 }
 
+type pluginNotInstalledError string
+
+func (id pluginNotInstalledError) Error() string {
+	return fmt.Sprintf("插件 %q 不存在", string(id))
+}
+
 func (c *pluginRuntime) uninstall(id string) error {
 	c.mutationMu.Lock()
 	defer c.mutationMu.Unlock()
@@ -1069,7 +1076,7 @@ func (c *pluginRuntime) uninstall(id string) error {
 	record, ok := c.plugins[strings.TrimSpace(id)]
 	c.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("插件 %q 不存在", id)
+		return pluginNotInstalledError(id)
 	}
 	if isBuiltInPluginSource(record.Source) {
 		return fmt.Errorf("内置插件 %q 不能卸载，可停用该插件", id)

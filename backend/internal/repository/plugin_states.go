@@ -33,8 +33,14 @@ func (r *Repository) SavePluginPlatformState(state *model.PluginPlatformState) e
 	}).Create(state).Error
 }
 
-func (r *Repository) DeletePluginPlatformState(pluginID string) error {
-	return r.db.Delete(&model.PluginPlatformState{}, "plugin_id = ?", pluginID).Error
+func (r *Repository) CreatePluginPlatformStateIfMissing(state *model.PluginPlatformState) (bool, error) {
+	result := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(state)
+	return result.RowsAffected == 1, result.Error
+}
+
+func (r *Repository) DeletePluginPlatformState(pluginID string) (bool, error) {
+	result := r.db.Delete(&model.PluginPlatformState{}, "plugin_id = ?", pluginID)
+	return result.RowsAffected == 1, result.Error
 }
 
 func (r *Repository) UserPluginState(userID string, pluginID string) (*model.UserPluginState, error) {

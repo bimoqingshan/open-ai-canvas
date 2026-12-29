@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/payment"
 	"yingce/backend/internal/protocol"
+	"yingce/backend/internal/repository"
 )
 
 type PluginProviderCatalogItem struct {
@@ -288,15 +290,31 @@ func (s *Service) InstallPluginForAdmin(actor *model.User, data []byte, fileName
 	}
 	plugin := result.PluginView
 	plugin.Management = pluginManagementFromView(plugin)
-	if !result.changed {
+	if result.archived || (!result.changed && plugin.Source != PluginOriginUploaded) {
 		return plugin, nil
+	}
+	audit, err := newAdminAuditEvent(actor, "plugin.install", "plugin", plugin.Manifest.ID, "安装自定义插件", map[string]any{"fileName": fileName, "sha256": plugin.SHA256})
+	if err != nil {
+		return PluginView{}, err
 	}
 	now := time.Now()
 	state := &model.PluginPlatformState{PluginID: plugin.Manifest.ID, Available: plugin.Status == "enabled", UpdatedBy: actor.ID, CreatedAt: now, UpdatedAt: now}
-	if err := s.repo.SavePluginPlatformState(state); err != nil {
-		return PluginView{}, fmt.Errorf("保存插件平台状态：%w", err)
-	}
-	if err := s.appendAdminAudit(actor, "plugin.install", "plugin", plugin.Manifest.ID, "安装自定义插件", map[string]any{"fileName": fileName, "sha256": plugin.SHA256}); err != nil {
+	err = s.repo.Transaction(func(repo *repository.Repository) error {
+		// 注册表先于数据库落盘。重传同一包只补齐缺失状态，不能覆盖管理员设置。
+		if !result.changed {
+			created, err := repo.CreatePluginPlatformStateIfMissing(state)
+			if err != nil {
+				return fmt.Errorf("补写插件平台状态：%w", err)
+			}
+			if !created {
+				return nil
+			}
+		} else if err := repo.SavePluginPlatformState(state); err != nil {
+			return fmt.Errorf("保存插件平台状态：%w", err)
+		}
+		return repo.AppendAdminAudit(audit)
+	})
+	if err != nil {
 		return PluginView{}, err
 	}
 	return plugin, nil
@@ -425,14 +443,28 @@ func (s *Service) UninstallPluginForAdmin(actor *model.User, id string) error {
 	if err := s.RequireAdmin(actor); err != nil {
 		return err
 	}
-	if err := s.UninstallPlugin(id); err != nil {
+	id = strings.TrimSpace(id)
+	uninstallErr := s.UninstallPlugin(id)
+	var missing pluginNotInstalledError
+	if uninstallErr != nil && (!errors.As(uninstallErr, &missing) || isKnownRuntimeOptionalPlugin(id)) {
+		return uninstallErr
+	}
+	audit, err := newAdminAuditEvent(actor, "plugin.uninstall", "plugin", id, "卸载自定义插件", nil)
+	if err != nil {
 		return err
 	}
-	if err := s.repo.DeleteUserPluginStates(id); err != nil {
-		return fmt.Errorf("清理用户插件状态：%w", err)
-	}
-	if err := s.repo.DeletePluginPlatformState(id); err != nil {
-		return fmt.Errorf("清理插件平台状态：%w", err)
-	}
-	return s.appendAdminAudit(actor, "plugin.uninstall", "plugin", id, "卸载自定义插件", nil)
+	return s.repo.Transaction(func(repo *repository.Repository) error {
+		deleted, err := repo.DeletePluginPlatformState(id)
+		if err != nil {
+			return fmt.Errorf("清理插件平台状态：%w", err)
+		}
+		// 注册表已移除时，仅允许有平台状态残留的插件继续完成卸载。
+		if !deleted && uninstallErr != nil {
+			return uninstallErr
+		}
+		if err := repo.DeleteUserPluginStates(id); err != nil {
+			return fmt.Errorf("清理用户插件状态：%w", err)
+		}
+		return repo.AppendAdminAudit(audit)
+	})
 }
