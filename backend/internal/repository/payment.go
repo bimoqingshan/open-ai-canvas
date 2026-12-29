@@ -332,7 +332,7 @@ func (r *Repository) ActivePaymentOrderCountForPlugin(pluginID, pluginVersion st
 	return count, nil
 }
 
-func (r *Repository) SaveVerifiedPaymentNotification(notification *model.PaymentNotification) (bool, error) {
+func (r *Repository) SavePaymentInboxItem(notification *model.PaymentNotification) (bool, error) {
 	created := r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "provider_id"}, {Name: "provider_event_id"}}, DoNothing: true,
 	}).Create(notification)
@@ -340,13 +340,19 @@ func (r *Repository) SaveVerifiedPaymentNotification(notification *model.Payment
 }
 
 func (r *Repository) PendingPaymentNotifications(limit int) ([]model.PaymentNotification, error) {
+	return r.pendingPaymentInboxItems(limit, model.PaymentNotificationPending, model.PaymentNotificationFailed)
+}
+
+func (r *Repository) PendingReferralCommissionRetries(limit int) ([]model.PaymentNotification, error) {
+	return r.pendingPaymentInboxItems(limit, model.PaymentNotificationReferralRetry)
+}
+
+func (r *Repository) pendingPaymentInboxItems(limit int, statuses ...model.PaymentNotificationStatus) ([]model.PaymentNotification, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 32
 	}
 	var items []model.PaymentNotification
-	err := r.db.Where("status IN ? AND next_attempt_at <= ? AND attempts < ?", []model.PaymentNotificationStatus{
-		model.PaymentNotificationPending, model.PaymentNotificationFailed,
-	}, time.Now(), 20).Order("created_at asc").Limit(limit).Find(&items).Error
+	err := r.db.Where("status IN ? AND next_attempt_at <= ? AND attempts < ?", statuses, time.Now(), 20).Order("created_at asc").Limit(limit).Find(&items).Error
 	return items, err
 }
 
@@ -357,9 +363,13 @@ func (r *Repository) CompletePaymentNotification(id string) error {
 	}).Error
 }
 
-func (r *Repository) RetryPaymentNotification(id, message string, next time.Time) error {
-	return r.db.Model(&model.PaymentNotification{}).Where("id = ?", id).Updates(map[string]any{
-		"status": model.PaymentNotificationFailed, "attempts": gorm.Expr("attempts + 1"),
+func (r *Repository) RetryPaymentNotification(item *model.PaymentNotification, message string, next time.Time) error {
+	status := model.PaymentNotificationFailed
+	if item.Status == model.PaymentNotificationReferralRetry {
+		status = model.PaymentNotificationReferralRetry
+	}
+	return r.db.Model(&model.PaymentNotification{}).Where("id = ? AND status <> ?", item.ID, model.PaymentNotificationProcessed).Updates(map[string]any{
+		"status": status, "attempts": gorm.Expr("attempts + 1"),
 		"last_error": message, "next_attempt_at": next, "updated_at": time.Now(),
 	}).Error
 }

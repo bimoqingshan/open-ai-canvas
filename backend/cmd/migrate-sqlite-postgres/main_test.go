@@ -257,3 +257,33 @@ func TestMigrationDependencyOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestPaymentReferralRetryMigration(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			source, target := migrationTestDatabases(t, driver)
+			for _, db := range []*gorm.DB{source, target} {
+				if err := db.Migrator().CreateTable(&model.PaymentNotification{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := model.PaymentNotification{ID: "retry", PaymentOrderID: "order", ProviderEventID: "referral:order",
+				Status: model.PaymentNotificationReferralRetry, Attempts: 1, NextAttemptAt: time.Now().UTC().Truncate(time.Microsecond)}
+			if err := source.Create(&job).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, migration := range migrations() {
+				if migration.name != "payment_notifications" {
+					continue
+				}
+				for _, copyRows := range []bool{true, false} {
+					if count, err := migration.run(source, target, copyRows); err != nil || count != 1 {
+						t.Fatalf("copy=%v: rows=%d err=%v", copyRows, count, err)
+					}
+				}
+				return
+			}
+			t.Fatal("payment notification migration not registered")
+		})
+	}
+}

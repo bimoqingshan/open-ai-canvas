@@ -1,6 +1,6 @@
 // 支付后台 worker：消费异步通知、关闭过期订单、补查待支付订单。
 //
-// 通知与补查走同一条 applyPaymentResult 幂等入账路径，重复通知不会重复加积分。
+// 通知与补查共用幂等入账路径，独立的返佣补发任务仅读取已入账订单。
 
 package app
 
@@ -12,6 +12,7 @@ import (
 	"math"
 	"time"
 
+	"yingce/backend/internal/model"
 	"yingce/backend/internal/payment"
 )
 
@@ -105,15 +106,35 @@ func (s *Service) drainPaymentNotifications(ctx context.Context) {
 		log.Printf("payment notification query failed: %v", err)
 		return
 	}
+	s.processPaymentInboxBatch(cycleCtx, items, s.processPaymentNotification)
+	if cycleCtx.Err() != nil {
+		return
+	}
+	// 返佣积压不占用渠道通知的批次名额。
+	retries, err := s.repo.PendingReferralCommissionRetries(32)
+	if err != nil {
+		log.Printf("referral retry query failed: %s", safePaymentError(err))
+		return
+	}
+	s.processPaymentInboxBatch(cycleCtx, retries, s.retryReferralCommission)
+}
+
+func (s *Service) processPaymentInboxBatch(ctx context.Context, items []model.PaymentNotification, process func(*model.PaymentNotification) error) {
 	for index := range items {
-		if cycleCtx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 		item := &items[index]
-		if err := s.processPaymentNotification(item); err != nil {
-			delay := time.Duration(math.Pow(2, math.Min(float64(item.Attempts), 8))) * 5 * time.Second
-			_ = s.repo.RetryPaymentNotification(item.ID, safePaymentError(err), time.Now().Add(delay))
+		if err := process(item); err != nil {
+			s.schedulePaymentRetry(item, err)
 		}
+	}
+}
+
+func (s *Service) schedulePaymentRetry(item *model.PaymentNotification, cause error) {
+	delay := time.Duration(math.Pow(2, math.Min(float64(item.Attempts), 8))) * 5 * time.Second
+	if err := s.repo.RetryPaymentNotification(item, safePaymentError(cause), time.Now().Add(delay)); err != nil {
+		log.Printf("payment retry scheduling failed: id=%s error=%s", item.ID, safePaymentError(err))
 	}
 }
 

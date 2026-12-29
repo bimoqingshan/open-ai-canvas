@@ -337,8 +337,30 @@ func (s *Service) tryBindReferral(inviteeID, code string) error {
 // 主动查单和对账已提交订单权益，返佣失败不能覆盖入账结果。
 func (s *Service) grantReferralCommission(order *model.PaymentOrder) {
 	if err := s.tryGrantReferralCommission(order); err != nil {
-		stdlog.Printf("referral commission failed: payment_order_id=%s error=%s", order.ID, safePaymentError(err))
+		// 未收到支付回调也能补发。空渠道不会与真实通知的 (provider_id, provider_event_id) 冲突。
+		job := &model.PaymentNotification{
+			ID: newID(), PaymentOrderID: order.ID, ProviderEventID: "referral:" + order.ID,
+			Status: model.PaymentNotificationReferralRetry, Attempts: 1, LastError: safePaymentError(err),
+			NextAttemptAt: time.Now().Add(5 * time.Second),
+		}
+		if _, saveErr := s.repo.SavePaymentInboxItem(job); saveErr != nil {
+			stdlog.Printf("referral retry enqueue failed: payment_order_id=%s commission_error=%s queue_error=%s", order.ID, job.LastError, safePaymentError(saveErr))
+		}
 	}
+}
+
+func (s *Service) retryReferralCommission(job *model.PaymentNotification) error {
+	order, err := s.repo.PaymentOrder(job.PaymentOrderID)
+	if err != nil {
+		return err
+	}
+	if order.Status != model.PaymentOrderCredited {
+		return repository.ErrPaymentOrderStateConflict
+	}
+	if err := s.tryGrantReferralCommission(order); err != nil {
+		return err
+	}
+	return s.repo.CompletePaymentNotification(job.ID)
 }
 
 // 支付通知、查单和对账共用资格判断，按 payment_order_id 去重。

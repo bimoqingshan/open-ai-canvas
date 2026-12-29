@@ -162,6 +162,15 @@ func TestPaymentReconciliationDatesIncludeYesterdayFailedAndMissingBills(t *test
 }
 
 func TestPaymentReconciliationCommitsOrderBeforeReferralCommissionOnSQLite(t *testing.T) {
+	testPaymentReferralRetryWithoutCallback(t, true)
+}
+
+func TestQueryPaymentOrderRetriesReferralWithoutCallback(t *testing.T) {
+	testPaymentReferralRetryWithoutCallback(t, false)
+}
+
+func testPaymentReferralRetryWithoutCallback(t *testing.T, reconciliation bool) {
+	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "reconciliation_referral.db")
 	db, err := gorm.Open(sqlite.Open(dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate"), &gorm.Config{})
 	if err != nil {
@@ -173,7 +182,12 @@ func TestPaymentReconciliationCommitsOrderBeforeReferralCommissionOnSQLite(t *te
 	}
 	t.Cleanup(func() { _ = pool.Close() })
 	if err := db.AutoMigrate(&model.User{}, &model.PaymentOrder{}, &model.PaymentProviderConfig{}, &model.PaymentReconciliationRun{},
-		&model.PaymentReconciliationItem{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.ReferralBinding{}, &model.AdminAuditEvent{}); err != nil {
+		&model.PaymentReconciliationItem{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.ReferralBinding{}, &model.AdminAuditEvent{},
+		&model.SystemSetting{}, &model.PaymentNotification{}, &model.ReferralCommission{}); err != nil {
+		t.Fatal(err)
+	}
+	saveReferralTestSetting(t, db, ReferralSetting{Enabled: true, Mode: ReferralModeAll, CommissionRateBasisPoints: 1_000})
+	if err := db.Exec("CREATE TRIGGER fail_commission BEFORE INSERT ON referral_commissions BEGIN SELECT RAISE(ABORT, 'commission unavailable'); END").Error; err != nil {
 		t.Fatal(err)
 	}
 	for i, kind := range []string{"order", "bill"} {
@@ -210,12 +224,63 @@ func TestPaymentReconciliationCommitsOrderBeforeReferralCommissionOnSQLite(t *te
 	}
 	s := &Service{repo: repository.New(db), dataDir: t.TempDir()}
 	s.paymentRegistry.Store(registry)
-	run, err := s.runPaymentReconciliation(context.Background(), nil, order.ProviderID, date)
-	if err != nil || run.Status != model.PaymentReconciliationCompleted || run.RecoveredItems != 1 {
-		t.Fatalf("reconciliation with referral failed: run=%+v err=%v", run, err)
+	if reconciliation {
+		run, err := s.runPaymentReconciliation(context.Background(), nil, order.ProviderID, date)
+		if err != nil || run.Status != model.PaymentReconciliationCompleted || run.RecoveredItems != 1 {
+			t.Fatalf("reconciliation with referral failed: run=%+v err=%v", run, err)
+		}
+	} else {
+		for range 2 {
+			if err := s.queryPaymentOrder(context.Background(), &order); err != nil {
+				t.Fatalf("query should keep credited result: %v", err)
+			}
+		}
 	}
 	var buyerAccount model.CreditAccount
 	if err := db.First(&buyerAccount, "user_id = ?", "buyer").Error; err != nil || buyerAccount.AvailableMicrocredits != 1_000_000 {
 		t.Fatalf("buyer credit = %+v err=%v", buyerAccount, err)
+	}
+	assertModelCount(t, db, &model.PaymentNotification{}, "payment_order_id = ?", 1, order.ID)
+	var job model.PaymentNotification
+	if err := db.First(&job, "payment_order_id = ?", order.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if job.Status != model.PaymentNotificationReferralRetry || job.Attempts != 1 || job.ProviderID != "" || job.ProviderConfigID != "" ||
+		job.PayloadCipher != "" || job.PayloadDigest != "" || job.NormalizedJSON != "" || job.ProviderEventID != "referral:"+order.ID {
+		t.Fatalf("unexpected internal retry: status=%s attempts=%d", job.Status, job.Attempts)
+	}
+
+	// 新进程只读取已入账订单，不依赖渠道配置、支付凭据或原服务内存。
+	worker := &Service{repo: repository.New(db)}
+	runRetry := func() {
+		t.Helper()
+		if err := db.Model(&job).Update("next_attempt_at", time.Now().Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if items, err := worker.repo.PendingPaymentNotifications(32); err != nil || len(items) != 0 {
+			t.Fatalf("internal retry entered verified notification queue: %d items, %v", len(items), err)
+		}
+		worker.drainPaymentNotifications(context.Background())
+		if err := db.First(&job, "id = ?", job.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	runRetry()
+	if job.Status != model.PaymentNotificationReferralRetry || job.Attempts != 2 || job.ProcessedAt != nil {
+		t.Fatalf("failed retry: status=%s attempts=%d", job.Status, job.Attempts)
+	}
+	if err := db.Exec("DROP TRIGGER fail_commission").Error; err != nil {
+		t.Fatal(err)
+	}
+	runRetry()
+	if job.Status != model.PaymentNotificationProcessed || job.ProcessedAt == nil || job.LastError != "" {
+		t.Fatalf("completed retry: status=%s processed=%v", job.Status, job.ProcessedAt)
+	}
+	assertModelCount(t, db, &model.ReferralCommission{}, "payment_order_id = ?", 1, order.ID)
+	assertModelCount(t, db, &model.CreditLedgerEntry{}, "payment_order_id = ? AND type = ?", 1, order.ID, model.CreditLedgerPaymentTopup)
+	assertModelCount(t, db, &model.CreditLedgerEntry{}, "payment_order_id = ? AND type = ?", 1, order.ID, model.CreditLedgerReferral)
+	inviter, err := worker.repo.CreditAccount("inviter")
+	if err != nil || inviter.GiftAvailableMicrocredits != 100_000 || inviter.AvailableMicrocredits != 100_000 {
+		t.Fatalf("commission after retry: %+v err=%v", inviter, err)
 	}
 }

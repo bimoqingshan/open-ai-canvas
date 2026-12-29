@@ -619,14 +619,14 @@ func (s *Service) AcceptPaymentNotification(ctx context.Context, providerID, con
 		PayloadDigest: payloadDigest, PayloadCipher: payloadCipher, NormalizedJSON: string(normalized),
 		Status: model.PaymentNotificationPending, NextAttemptAt: time.Now(),
 	}
-	created, err := s.repo.SaveVerifiedPaymentNotification(inbox)
+	created, err := s.repo.SavePaymentInboxItem(inbox)
 	if err != nil || !created {
 		return err
 	}
 	// Keep the callback path fast but try once immediately. A durable inbox row
 	// remains for the worker if the credit transaction cannot complete now.
 	if err := s.processPaymentNotification(inbox); err != nil {
-		_ = s.repo.RetryPaymentNotification(inbox.ID, safePaymentError(err), time.Now().Add(5*time.Second))
+		s.schedulePaymentRetry(inbox, err)
 	}
 	return nil
 }

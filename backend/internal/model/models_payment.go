@@ -31,9 +31,10 @@ const (
 	PaymentOrderCredited     PaymentOrderStatus = "credited"
 	PaymentOrderCreateFailed PaymentOrderStatus = "create_failed"
 
-	PaymentNotificationPending   PaymentNotificationStatus = "pending"
-	PaymentNotificationProcessed PaymentNotificationStatus = "processed"
-	PaymentNotificationFailed    PaymentNotificationStatus = "failed"
+	PaymentNotificationPending       PaymentNotificationStatus = "pending"
+	PaymentNotificationProcessed     PaymentNotificationStatus = "processed"
+	PaymentNotificationFailed        PaymentNotificationStatus = "failed"
+	PaymentNotificationReferralRetry PaymentNotificationStatus = "referral_retry"
 
 	PaymentReconciliationRunning   PaymentReconciliationStatus = "running"
 	PaymentReconciliationCompleted PaymentReconciliationStatus = "completed"
@@ -145,8 +146,8 @@ type PaymentOrder struct {
 	UpdatedAt           time.Time          `json:"updatedAt"`
 }
 
-// PaymentNotification is a durable, verified inbox. NormalizedJSON contains
-// only the provider-neutral evidence required by the asynchronous credit job.
+// 支付收件箱保存已验签的渠道通知和内部返佣补发任务。后者使用独立状态和空渠道，
+// 按订单 ID 去重，不带支付凭据，不能用于充值或发放商品权益。
 type PaymentNotification struct {
 	ID               string                    `json:"id" gorm:"primaryKey;size:36"`
 	ProviderID       string                    `json:"providerId" gorm:"size:80;index;uniqueIndex:idx_payment_provider_event,priority:1"`

@@ -457,3 +457,36 @@ func openPaymentTestDB(t *testing.T) *gorm.DB {
 	}
 	return db
 }
+
+func TestPaymentNotificationQueuesKeepReferralRetriesSeparate(t *testing.T) {
+	repo := New(openPaymentTestDB(t))
+	due := time.Now().Add(-time.Second)
+	retry := model.PaymentNotification{ID: "retry", PaymentOrderID: "order", ProviderEventID: "referral:order", Status: model.PaymentNotificationReferralRetry, NextAttemptAt: due}
+	verified := model.PaymentNotification{ID: "verified", PaymentOrderID: retry.PaymentOrderID, ProviderID: "provider", ProviderEventID: retry.ProviderEventID, Status: model.PaymentNotificationPending, NextAttemptAt: due}
+	for _, item := range []*model.PaymentNotification{&retry, &verified} {
+		if created, err := repo.SavePaymentInboxItem(item); err != nil || !created {
+			t.Fatalf("queue %s: created=%v err=%v", item.ID, created, err)
+		}
+	}
+	if items, err := repo.PendingPaymentNotifications(1); err != nil || len(items) != 1 || items[0].ID != verified.ID {
+		t.Fatalf("expected verified notification, got %+v err=%v", items, err)
+	}
+	if items, err := repo.PendingReferralCommissionRetries(1); err != nil || len(items) != 1 || items[0].ID != retry.ID {
+		t.Fatalf("expected retry, got %+v err=%v", items, err)
+	}
+	// 并发处理时，较晚返回的失败不能重新打开另一实例已经完成的任务。
+	for _, item := range []*model.PaymentNotification{&retry, &verified} {
+		if err := repo.CompletePaymentNotification(item.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RetryPaymentNotification(item, "stale", due); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if items, err := repo.PendingPaymentNotifications(1); err != nil || len(items) != 0 {
+		t.Fatalf("stale notification reopened: %+v err=%v", items, err)
+	}
+	if items, err := repo.PendingReferralCommissionRetries(1); err != nil || len(items) != 0 {
+		t.Fatalf("stale retry reopened: %+v err=%v", items, err)
+	}
+}

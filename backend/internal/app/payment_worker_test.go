@@ -156,7 +156,7 @@ func TestPaymentNotificationRetriesReferralCommission(t *testing.T) {
 		ID: "notification", ProviderID: order.ProviderID, ProviderEventID: "event", PaymentOrderID: order.ID,
 		MerchantOrderNo: order.MerchantOrderNo, NormalizedJSON: string(encoded), Status: model.PaymentNotificationPending, NextAttemptAt: time.Now(),
 	}
-	if created, err := svc.repo.SaveVerifiedPaymentNotification(&inbox); err != nil || !created {
+	if created, err := svc.repo.SavePaymentInboxItem(&inbox); err != nil || !created {
 		t.Fatalf("save notification: created=%v err=%v", created, err)
 	}
 
