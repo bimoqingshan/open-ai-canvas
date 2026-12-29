@@ -3680,7 +3680,7 @@ function CanvasViewportPage() {
                         onClose={() => setWorkspaceOpen(false)}
                         onAssets={() => openAssetsAtPosition()}
                         onProjectAssets={currentProject?.projectId ? () => openProjectAssets() : undefined}
-                        onCancelTask={cancelCanvasTask}
+                        onCancelTask={workspaceTeamId ? undefined : cancelCanvasTask}
                         onFocus={(nodeId) => {
                             if (canvasView === "assets") changeCanvasView("canvas");
                             const target = nodeById.get(nodeId);
@@ -3815,7 +3815,7 @@ function CanvasViewportPage() {
 
                                     <CanvasCollaborationLayer key={`${canvasStorageScope}:${projectId}`} canvasId={projectId} enabled={projectLoaded && savedProject} containerRef={containerRef} nodesRef={nodesRef} viewportRef={viewportRef} />
 
-                                    <CanvasActiveTaskPanel tasks={activeTasks} onCancelTask={cancelCanvasTask} topInset={focusMode ? "var(--space-3)" : "var(--canvas-topbar-offset)"} />
+                                    <CanvasActiveTaskPanel tasks={activeTasks} onCancelTask={workspaceTeamId ? undefined : cancelCanvasTask} topInset={focusMode ? "var(--space-3)" : "var(--canvas-topbar-offset)"} />
 
                                     {focusMode ? (
                                         <CanvasFocusModeBar
@@ -4565,7 +4565,7 @@ function CanvasViewportPage() {
                             <CanvasProjectStatusDialogs
                                 task={taskDetail}
                                 onCloseTask={closeTaskDetails}
-                                onCancelTask={cancelCanvasTask}
+                                onCancelTask={workspaceTeamId ? undefined : cancelCanvasTask}
                                 superResolveNode={superResolveNode}
                                 onCloseSuperResolve={() => setSuperResolveNodeId(null)}
                                 previewNode={previewNode}

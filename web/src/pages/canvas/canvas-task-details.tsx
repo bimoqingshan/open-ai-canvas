@@ -11,6 +11,7 @@ import { generationErrorMessage } from "@/lib/generation-error";
 import { canCancelGenerationTask, formatTaskKind, generationTaskPhase, generationTaskShowsProgress, generationTaskStageLabel, generationTaskStatusLabel, operationLabelByValue } from "@/lib/generation-task-display";
 import { taskParameterFields } from "@/lib/generation-task-parameters";
 import { getActiveUserScope } from "@/lib/user-scope";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 import { listGenerationTasks, listTaskLogs, queryGenerationTask, subscribeGenerationTasks, type GenerationTask } from "@/services/api/task-center";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -60,7 +61,7 @@ export function CanvasTaskDetails({ initialTask, onCancel, onClose }: Props) {
     const logs = useQuery({
         queryKey: [...canvasTaskDetailKey(id), "logs", task.status],
         queryFn: ({ signal }) => listTaskLogs(id, { signal }),
-        enabled: open,
+        enabled: !workspaceTeamId && open,
         gcTime: 0,
         retry: false,
     });
@@ -142,42 +143,46 @@ export function CanvasTaskDetails({ initialTask, onCancel, onClose }: Props) {
                         复制
                     </Button>
                 </div>
-                <div className="canvas-task-log-header">
-                    <button type="button" aria-expanded={open} aria-controls={logRegion} onClick={() => setExpanded(!open)}>
-                        任务日志
-                        <ChevronDown aria-hidden />
-                    </button>
-                    {open && !!logs.data?.length && (
-                        <Button type="text" icon={<ClipboardList aria-hidden />} onClick={() => void copy(supportLogText(task, title, billingInfo, logs.data!), "日志和任务 ID ")}>
-                            复制日志和 ID
-                        </Button>
-                    )}
-                </div>
-                <div id={logRegion} hidden={!open}>
-                    {open &&
-                        (logs.isError ? (
-                            <div className="canvas-task-notice" role="alert">
-                                日志加载失败
-                                <Button type="link" size="small" onClick={() => void logs.refetch()}>
-                                    重试
+                {!workspaceTeamId && (
+                    <>
+                        <div className="canvas-task-log-header">
+                            <button type="button" aria-expanded={open} aria-controls={logRegion} onClick={() => setExpanded(!open)}>
+                                任务日志
+                                <ChevronDown aria-hidden />
+                            </button>
+                            {open && !!logs.data?.length && (
+                                <Button type="text" icon={<ClipboardList aria-hidden />} onClick={() => void copy(supportLogText(task, title, billingInfo, logs.data!), "日志和任务 ID ")}>
+                                    复制日志和 ID
                                 </Button>
-                            </div>
-                        ) : logs.data?.length ? (
-                            <ol className="canvas-task-log-list" aria-label="任务日志" tabIndex={0} data-canvas-wheel-scroll>
-                                {canvasLogRows(logs.data, task.createdAt).map((row) => (
-                                    <li key={row.id} data-level={row.level}>
-                                        <time dateTime={row.createdAt}>{row.time}</time>
-                                        <span className="canvas-task-log-level">{{ info: "进度", warn: "提醒", error: "异常" }[row.level]}</span>
-                                        <span>{row.message}</span>
-                                    </li>
+                            )}
+                        </div>
+                        <div id={logRegion} hidden={!open}>
+                            {open &&
+                                (logs.isError ? (
+                                    <div className="canvas-task-notice" role="alert">
+                                        日志加载失败
+                                        <Button type="link" size="small" onClick={() => void logs.refetch()}>
+                                            重试
+                                        </Button>
+                                    </div>
+                                ) : logs.data?.length ? (
+                                    <ol className="canvas-task-log-list" aria-label="任务日志" tabIndex={0} data-canvas-wheel-scroll>
+                                        {canvasLogRows(logs.data, task.createdAt).map((row) => (
+                                            <li key={row.id} data-level={row.level}>
+                                                <time dateTime={row.createdAt}>{row.time}</time>
+                                                <span className="canvas-task-log-level">{{ info: "进度", warn: "提醒", error: "异常" }[row.level]}</span>
+                                                <span>{row.message}</span>
+                                            </li>
+                                        ))}
+                                    </ol>
+                                ) : (
+                                    <div className="canvas-task-notice" role="status">
+                                        {logs.isPending ? "正在加载日志…" : "暂无任务日志"}
+                                    </div>
                                 ))}
-                            </ol>
-                        ) : (
-                            <div className="canvas-task-notice" role="status">
-                                {logs.isPending ? "正在加载日志…" : "暂无任务日志"}
-                            </div>
-                        ))}
-                </div>
+                        </div>
+                    </>
+                )}
                 {onCancel && detail.data && !detail.isError && canCancelGenerationTask(task) && (
                     <div className="canvas-task-cancel">
                         <Button danger onClick={() => onCancel(task)}>

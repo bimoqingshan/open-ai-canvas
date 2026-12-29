@@ -48,7 +48,7 @@ export function CanvasWorkspacePanel({
     onFocus: (id: string) => void;
     onAssets: () => void;
     onProjectAssets?: () => void;
-    onCancelTask: (task: GenerationTask) => void;
+    onCancelTask?: (task: GenerationTask) => void;
 }) {
     const [localTab, setLocalTab] = useState<"nodes" | "assets" | "tasks" | "history">("nodes");
     const activeTab = tab ?? localTab;

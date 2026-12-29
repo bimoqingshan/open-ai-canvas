@@ -5,6 +5,7 @@ import { Mic, Square, X } from "lucide-react";
 import { useSpeechRecognition } from "@/hooks/use-speech-recognition";
 import { useVoiceRecording } from "@/hooks/use-voice-recording";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 import { fetchVoiceTranscriptionStatus, transcribeVoiceAudio } from "@/services/api/audio";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 
@@ -17,9 +18,11 @@ type VoiceRecordingInlineProps = { onTranscribed: (text: string) => void; onCanc
  */
 export function VoiceRecordingInline({ onTranscribed, onCancel }: VoiceRecordingInlineProps) {
     const theme = canvasThemes[useActiveTheme()];
-    const [mode, setMode] = useState<"checking" | "server" | "browser" | "failed">("checking");
+    const [mode, setMode] = useState<"checking" | "server" | "browser" | "failed">(workspaceTeamId ? "browser" : "checking");
 
     useEffect(() => {
+        // 转写渠道按个人钱包计费，团队空间沿用浏览器语音识别。
+        if (workspaceTeamId) return;
         const controller = new AbortController();
         void fetchVoiceTranscriptionStatus({ signal: controller.signal })
             .then((available) => {
@@ -40,7 +43,9 @@ export function VoiceRecordingInline({ onTranscribed, onCancel }: VoiceRecording
     if (mode === "failed") {
         return (
             <div className="voice-recording-inline flex items-center gap-2">
-                <span className="text-xs" role="alert">无法查询语音转写服务，请稍后重试</span>
+                <span className="text-xs" role="alert">
+                    无法查询语音转写服务，请稍后重试
+                </span>
                 <Button type="text" size="small" icon={<X className="size-3.5" />} aria-label="关闭语音输入" onClick={onCancel} />
             </div>
         );
