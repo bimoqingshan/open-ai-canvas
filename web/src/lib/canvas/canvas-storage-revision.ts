@@ -289,7 +289,7 @@ function mergeEntities<T extends { id: string }>(input: {
     const mergedById = new Map(merged.map((item) => [item.id, item]));
     const ordered = input.local.map(({ id }) => mergedById.get(id)).filter((item) => item !== undefined);
     let cursor = 0;
-    return merged.map((item) => localById.has(item.id) ? ordered[cursor++]! : item);
+    return merged.map((item) => (localById.has(item.id) ? ordered[cursor++]! : item));
 }
 
 function mergeMessages(input: {
@@ -497,12 +497,7 @@ export function rebaseCanvasProjects(input: { document: CanvasStorageDocument; b
                     continue;
                 }
                 if (Object.is(baseSession, localSession)) continue;
-                syncFastPathEntityTombstones(
-                    baseSession.messages,
-                    localSession.messages,
-                    nestedMessageTombstones(document.tombstones.messages, localProject.id, localSession.id),
-                    nextRevision,
-                );
+                syncFastPathEntityTombstones(baseSession.messages, localSession.messages, nestedMessageTombstones(document.tombstones.messages, localProject.id, localSession.id), nextRevision);
             }
         }
         document.state.projects = input.localProjects;

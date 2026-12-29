@@ -152,9 +152,7 @@ export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remo
         const assetId = incoming.metadata?.assetId;
         if (assetId && assetId !== node.metadata?.assetId && incoming.type === node.type && ["image", "video", "audio"].includes(node.type)) {
             const current = node.metadata;
-            const sameMedia = current?.storageKey || incoming.metadata?.storageKey
-                ? current?.storageKey === incoming.metadata?.storageKey
-                : Boolean(current?.content) && current?.content === incoming.metadata?.content;
+            const sameMedia = current?.storageKey || incoming.metadata?.storageKey ? current?.storageKey === incoming.metadata?.storageKey : Boolean(current?.content) && current?.content === incoming.metadata?.content;
             if (sameMedia) node = { ...node, metadata: { ...current, assetId } };
         }
         const oldTask = old?.metadata?.taskId;

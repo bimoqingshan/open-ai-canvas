@@ -728,6 +728,40 @@ func TestMigrateSchemaV127AddsBannerAnnouncementBackgroundEffect(t *testing.T) {
 	}
 }
 
+func TestMigrateSchemaV161PreservesExistingDramaEpisodes(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"ALTER TABLE drama_episodes DROP COLUMN warning",
+		"DELETE FROM schema_migrations WHERE version = 161",
+		"INSERT INTO drama_episodes (id, title, shot_count) VALUES ('existing', '归家', 3)",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	var episode model.DramaEpisode
+	if err := db.First(&episode, "id = ?", "existing").Error; err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasColumn(&episode, "Warning") || episode.Warning != "" || episode.Title != "归家" || episode.ShotCount != 3 {
+		t.Fatalf("unexpected migrated episode: %+v", episode)
+	}
+}
+
 func TestMigrateSchemaV128UpgradesExistingDrama(t *testing.T) {
 	db, err := Open(Config{Driver: "sqlite", DSN: "file:" + t.Name() + "?mode=memory&cache=shared"})
 	if err != nil {

@@ -59,6 +59,7 @@ export const useCanvasStore = createStore((set, get) => ({
 }));
 export const useAssetStore = createStore(() => ({ assets: [] }));
 export const getActiveUserScope = () => fixture.scope;
+export const useUserStore = { getState: () => ({ runtimeLimits: { resourceUploadMB: 50 } }) };
 export const captureUserSession = () => ({ scope: fixture.scope, userId: fixture.scope, version: 1, signal: new AbortController().signal });
 export const assertCurrentUserSession = (snapshot) => {
     if (snapshot?.scope && snapshot.scope !== fixture.scope) throw new DOMException("账号已切换", "AbortError");

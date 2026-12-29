@@ -391,7 +391,6 @@ test("分享画布等待超大 JPEG 的缩略图时不加载原图", async () =>
         await act(() => root.unmount());
         apiClient.defaults.adapter = adapter;
     }
-
 });
 
 async function mountImageNode(initialNode: CanvasNodeData) {
