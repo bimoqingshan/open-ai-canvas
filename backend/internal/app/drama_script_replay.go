@@ -78,7 +78,7 @@ func replayDramaScriptTiming(repo *repository.Repository, userID string, job *mo
 	if err != nil {
 		return err
 	}
-	if !dramaScriptReplayMatches(task, job) {
+	if task.Type != "canvas_text" || task.Operation != "text" || task.Status != model.TaskStatusSucceeded || !dramaTaskMatchesJob(task, job) {
 		return nil
 	}
 	payload.TimingFailed = true
@@ -92,8 +92,8 @@ func replayDramaScriptTiming(repo *repository.Repository, userID string, job *mo
 	return repo.BindDramaJobTask(job, model.DramaJobFailed, previousTask)
 }
 
-func dramaScriptReplayMatches(task *model.Task, job *model.DramaJob) bool {
-	if task.ProjectID != job.ProjectID || task.Type != "canvas_text" || task.Operation != "text" || task.Status != model.TaskStatusSucceeded {
+func dramaTaskMatchesJob(task *model.Task, job *model.DramaJob) bool {
+	if task.ProjectID != job.ProjectID {
 		return false
 	}
 	var input struct {
@@ -101,9 +101,11 @@ func dramaScriptReplayMatches(task *model.Task, job *model.DramaJob) bool {
 			Source     string `json:"source"`
 			ProjectID  string `json:"domainProjectId"`
 			EpisodeID  string `json:"episodeId"`
+			ShotID     string `json:"shotId"`
 			DramaJobID string `json:"dramaJobId"`
 		} `json:"metadata"`
 	}
 	return json.Unmarshal([]byte(task.InputJSON), &input) == nil && input.Metadata.Source == "drama_production" &&
-		input.Metadata.ProjectID == job.ProjectID && input.Metadata.EpisodeID == job.EpisodeID && input.Metadata.DramaJobID == job.ID
+		input.Metadata.ProjectID == job.ProjectID && input.Metadata.EpisodeID == job.EpisodeID &&
+		input.Metadata.ShotID == job.ShotID && input.Metadata.DramaJobID == job.ID
 }

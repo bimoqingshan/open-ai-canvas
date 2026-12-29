@@ -378,13 +378,14 @@ export default function DramaStudioPage() {
         onError: (error) => errorMessage(error, "确认失败"),
     });
     const generateSegments = useMutation({
-        mutationFn: async ({ targetId, segments, videoModel }: { targetId: string; segments: number[] | "ready"; videoModel?: DramaModelChoice }) => {
+        mutationFn: async ({ targetId, segments, videoModel, retryFailed }: { targetId: string; segments: number[] | "ready"; videoModel?: DramaModelChoice; retryFailed?: true }) => {
             let indexes = segments;
             if (indexes === "ready") {
                 const current = await queryClient.fetchQuery({ queryKey: dramaKeys.episode(projectId, targetId), queryFn: ({ signal }) => getDramaEpisode(projectId, targetId, signal), staleTime: 0 });
                 indexes = current.segments.filter((segment) => !segment.videoResourceId && promptReady(segment) && (segment.videoStatus === "" || segment.videoStatus === "draft" || segment.videoStatus === "stale")).map((segment) => segment.index);
                 if (!indexes.length) throw new Error("本集当前没有可生成的段，请刷新后查看提示词与视频状态");
             }
+            if (retryFailed) return generateDramaSegments(projectId, targetId, { segments: indexes, onlySelected: true, retryFailed: true });
             return generateDramaSegments(projectId, targetId, { segments: indexes, ...(videoModel && { videoModel }), ...(segments === "ready" && { onlySelected: true }) });
         },
         onSuccess: (result, { targetId, segments }) => {
@@ -402,6 +403,16 @@ export default function DramaStudioPage() {
             errorMessage(error, "生成失败");
         },
     });
+    const retrySelectedVideos = (segments: number[]) => {
+        const request = { targetId: episodeId, segments, retryFailed: true } as const;
+        if (!summary?.production.settings.confirmBatch) return generateSegments.mutate(request);
+        modal.confirm({
+            title: `重试所选的 ${segments.length} 段失败视频？`,
+            content: "优先恢复原任务的结果。没有可恢复结果的段会按原设置重新生成，可能产生费用。",
+            okText: "重试",
+            onOk: () => generateSegments.mutateAsync(request),
+        });
+    };
     const reprocessSegment = useMutation({
         mutationFn: (segmentIndex: number) => reprocessDramaSegmentVideo(projectId, episodeId, segmentIndex),
         onSuccess: (_, segmentIndex) => {
@@ -1124,6 +1135,7 @@ export default function DramaStudioPage() {
                                                     onDelete: deleteShot,
                                                     onInsert: (shot, position) => insertShot.mutate({ shot, position }),
                                                     onRecover: (index) => reprocessSegment.mutate(index),
+                                                    onRetry: retrySelectedVideos,
                                                     onGenerate: (segments, videoModel) => {
                                                         const run = () => generateSegments.mutateAsync({ targetId: detail.episode.id, segments, videoModel });
                                                         if (production.settings.confirmBatch) modal.confirm({ title: `生成所选 ${segments.length} 段视频？`, onOk: run });
@@ -1149,6 +1161,7 @@ export default function DramaStudioPage() {
                                                 onOpen={openSegment}
                                                 onGenerate={(segments, videoModel) => generateSegments.mutate({ targetId: detail.episode.id, segments, videoModel })}
                                                 onReprocess={(index) => reprocessSegment.mutate(index)}
+                                                onRetry={retrySelectedVideos}
                                                 reprocessing={reprocessSegment.isPending ? reprocessSegment.variables : undefined}
                                                 onWritePrompts={(indexes) => writeSegment.mutate(indexes)}
                                                 empty={episodeEmpty}

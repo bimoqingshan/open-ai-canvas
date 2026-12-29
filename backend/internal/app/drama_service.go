@@ -1335,6 +1335,9 @@ func buildDramaSegmentViews(settings DramaSettings, drafts []dramaSegmentDraft, 
 
 // RequestDramaSegmentPrompts 让文本模型（重新）撰写指定剧情段的完整视频提示词；不影响已有的手动改写。
 func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, episodeID string, req GenerateDramaSegmentsRequest) (map[string]any, error) {
+	if req.RetryFailed {
+		return nil, BadAuthRequest("仅视频生成支持按失败段恢复原任务")
+	}
 	project, productionRow, err := s.dramaForUser(userID, projectID)
 	if err != nil {
 		return nil, err
@@ -1360,7 +1363,7 @@ func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, ep
 			return nil, BadAuthRequest("剧情段不存在")
 		}
 	}
-	return s.queueDramaSegmentWork(productionRow, episode, indexes, model.DramaJobSegmentPrompt, nil, false)
+	return s.queueDramaSegmentWork(project, productionRow, episode, indexes, dramaSegmentWork{kind: model.DramaJobSegmentPrompt})
 }
 
 // UpdateDramaSegment 保存或清除一个剧情段的整段视频提示词改写。

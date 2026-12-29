@@ -32,6 +32,7 @@ type Props = {
     /** 打开剧情段弹窗；shotId 有值时定位到该镜头。 */
     onOpen: (segmentIndex: number, shotId?: string, target?: "prompt") => void;
     onGenerate: (indexes: number[], model?: DramaModelChoice) => void;
+    onRetry: (indexes: number[]) => void;
     /** 重新处理已生成但后处理失败的段视频；reprocessing 是正在提交的段序号。 */
     onReprocess: (index: number) => void;
     reprocessing?: number;
@@ -68,6 +69,7 @@ type CardActions = {
     selectRange: (from: number, to: number, additive: boolean) => void;
     onOpen: Props["onOpen"];
     onGenerate: (indexes: number[], model?: DramaModelChoice) => void;
+    onRetry: (indexes: number[]) => void;
     onReprocess: (index: number) => void;
 };
 
@@ -97,6 +99,7 @@ const SegmentCard = memo(function SegmentCard({ segment, segmentShots, position,
     const attachCard = useCallback((card: HTMLElement | null) => (card ? observeCard(card, setThumbnailsVisible) : undefined), [observeCard]);
     const state = segmentState(segment);
     const videoDurationMs = segment.videoDurationMs ?? 0;
+    const canRetry = segment.videoStatus === "failed" && !hasVideo(segment);
     const error = segment.promptStatus === "failed" ? segment.promptError : segment.videoStatus === "failed" ? segment.videoError : "";
     const coverResourceId = segment.tailFrameResourceId || segment.request.firstFrameResourceId;
     const act = () => actions.current;
@@ -224,9 +227,9 @@ const SegmentCard = memo(function SegmentCard({ segment, segmentShots, position,
                         icon={<Play className="size-3" />}
                         disabled={busy || Boolean(videoBlockedReason) || !generatable(segment)}
                         title={videoBlockedReason ?? (!promptReady(segment) ? "先撰写或确认本段视频提示词" : hasVideo(segment) ? "重新调用视频模型生成本段，会产生新的费用" : undefined)}
-                        onClick={() => act().onGenerate([segment.index])}
+                        onClick={() => (canRetry ? act().onRetry([segment.index]) : act().onGenerate([segment.index]))}
                     >
-                        {mediaBusy(segment.videoStatus) ? (segment.videoStatus === "queued" && segment.videoWait ? "等待中" : segment.request.firstFramePending ? "等上一段" : "生成中") : hasVideo(segment) ? "重新生成" : "生成"}
+                        {mediaBusy(segment.videoStatus) ? (segment.videoStatus === "queued" && segment.videoWait ? "等待中" : segment.request.firstFramePending ? "等上一段" : "生成中") : canRetry ? "重试" : hasVideo(segment) ? "重新生成" : "生成"}
                     </Button>
                 </span>
             </footer>
@@ -252,6 +255,7 @@ export function Storyboard({
     keyboardEnabled,
     onOpen,
     onGenerate,
+    onRetry,
     onReprocess,
     reprocessing,
     onWritePrompts,
@@ -290,17 +294,19 @@ export function Storyboard({
         }),
         [segments],
     );
-    const { toGenerate, toWrite } = useMemo(() => {
+    const { toGenerate, toRetry, toWrite } = useMemo(() => {
         const toGenerate: number[] = [];
         const toWrite: number[] = [];
+        const toRetry: number[] = [];
         if (selected.size) {
             for (const segment of segments) {
                 if (!selected.has(segment.index)) continue;
                 if (generatable(segment)) toGenerate.push(segment.index);
+                if (segment.videoStatus === "failed") toRetry.push(segment.index);
                 if (writable(segment)) toWrite.push(segment.index);
             }
         }
-        return { toGenerate, toWrite };
+        return { toGenerate, toRetry, toWrite };
     }, [segments, selected]);
 
     const selectRange = (from: number, to: number, additive: boolean) => {
@@ -335,8 +341,8 @@ export function Storyboard({
         setAnchor(index);
     };
     // 卡片 memo 后通过引用读取最新回调与连选锚点，避免每次渲染传入新函数让 memo 失效。
-    const actions = useRef<CardActions>({ anchor, handleCardClick, toggle, selectRange, onOpen, onGenerate, onReprocess });
-    actions.current = { anchor, handleCardClick, toggle, selectRange, onOpen, onGenerate, onReprocess };
+    const actions = useRef<CardActions>({ anchor, handleCardClick, toggle, selectRange, onOpen, onGenerate, onRetry, onReprocess });
+    actions.current = { anchor, handleCardClick, toggle, selectRange, onOpen, onGenerate, onRetry, onReprocess };
 
     // 分镜页快捷键：⌘/Ctrl+A 全选，Esc 清空，J/K 或方向键切换聚焦，Shift+方向键连选，X 或空格切换选择，Enter 打开。
     const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -425,6 +431,20 @@ export function Storyboard({
                                 所选模型不支持 {videoResolution ? formatVideoResolutionLabel(videoResolution) : ""}，将按模型默认{batchOption?.defaultVideoResolution ? ` ${formatVideoResolutionLabel(batchOption.defaultVideoResolution)}` : ""}出片。
                             </span>
                         ) : null}
+                        {!!toRetry.length && (
+                            <Button
+                                size="small"
+                                icon={<RotateCcw className="size-3.5" />}
+                                title={videoBlockedReason ?? "先恢复原任务，没有可用结果的失败段按原设置重新生成，可能产生费用"}
+                                disabled={busy || Boolean(videoBlockedReason)}
+                                onClick={() => {
+                                    onRetry(toRetry);
+                                    setSelected(new Set());
+                                }}
+                            >
+                                重试失败 · {toRetry.length} 段
+                            </Button>
+                        )}
                         <Tooltip title={videoBlockedReason ?? (toGenerate.length < selected.size ? `${selected.size - toGenerate.length} 段提示词未就绪或正在生成，会跳过` : undefined)}>
                             <Button
                                 size="small"

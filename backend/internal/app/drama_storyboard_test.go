@@ -139,7 +139,8 @@ func TestDramaSegmentEditInvalidatesDescendantsAndRejectsLateResult(t *testing.T
 		t.Fatalf("must invalidate own media and downstream tail consumers: %+v", rows)
 	}
 	payload, _ := json.Marshal(dramaRevisionPayload{Revision: old.Revision, Seconds: 5})
-	task := &model.Task{ID: "late-video", ResultJSON: `{"mode":"video","video":{"resourceId":"late-output"}}`, Prompt: "old prompt"}
+	lateID := fake.resource("usr-drama", "video", "video/mp4")
+	task := &model.Task{ID: "late-video", ResultJSON: `{"mode":"video","video":{"resourceId":"` + lateID + `"}}`, Prompt: "old prompt"}
 	run := &dramaRun{s: svc, project: &summary.Project}
 	if err := run.applySegmentVideo(&model.DramaJob{ShotID: old.ID, PayloadJSON: string(payload)}, task); err != nil {
 		t.Fatal(err)

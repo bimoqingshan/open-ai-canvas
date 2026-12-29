@@ -290,7 +290,7 @@ function shotForSegment(segment: DramaSegment): DramaEpisodeDetail["shots"][numb
     };
 }
 
-function showStoryboard(segments: DramaSegment[], options: { openIndex?: number; keyboardEnabled?: boolean; onOpen?: (index: number) => void; onGenerate?: (indexes: number[]) => void; inspector?: boolean } = {}) {
+function showStoryboard(segments: DramaSegment[], options: { openIndex?: number; keyboardEnabled?: boolean; onOpen?: (index: number) => void; onGenerate?: (indexes: number[]) => void; onRetry?: (indexes: number[]) => void; inspector?: boolean } = {}) {
     const shots = segments.map(shotForSegment);
     return act(async () =>
         root.render(
@@ -307,6 +307,7 @@ function showStoryboard(segments: DramaSegment[], options: { openIndex?: number;
                         empty={{ title: "", text: "", active: false }}
                         onOpen={options.onOpen ?? (() => {})}
                         onGenerate={options.onGenerate ?? (() => {})}
+                        onRetry={options.onRetry ?? (() => {})}
                         onReprocess={() => {}}
                         onWritePrompts={() => {}}
                     />
@@ -346,6 +347,22 @@ test("剧情段卡片分别显示分镜合计、请求时长和已知的视频�
     expect(cards[2].textContent).not.toContain("实长");
     expect(cards[2].textContent).not.toContain("请求时长");
     expect(host.querySelector(".drama-board-toolbar")?.textContent).toContain("0:39.6分镜合计");
+});
+
+test("批量重试仅提交选中的失败段，保留显式重新生成入口", async () => {
+    const segments = Array.from({ length: 3 }, (_, index) => segment(index, "模型", 10, "720P"));
+    segments[0].videoStatus = segments[2].videoStatus = "failed";
+    const onRetry = mock((_indexes: number[]) => {});
+    const onGenerate = mock((_indexes: number[]) => {});
+    await showStoryboard(segments, { onRetry, onGenerate, keyboardEnabled: true });
+    for (const key of ["Home", "x", "j", "x"]) {
+        await act(async () => document.body.dispatchEvent(new dom.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+    }
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.some((b) => b.textContent?.includes("生成视频 · 2 段"))).toBe(true);
+    await act(async () => buttons.find((b) => b.textContent?.includes("重试失败 · 1 段"))!.click());
+    expect(onRetry.mock.calls).toEqual([[[0]]]);
+    expect(onGenerate).not.toHaveBeenCalled();
 });
 
 test("长分镜只挂载当前页，批量选择和深链接可跨页", async () => {

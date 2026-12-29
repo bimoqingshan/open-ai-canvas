@@ -79,6 +79,7 @@ type Actions = {
     onGenerate: (indexes: number[], model?: DramaModelChoice) => void;
     onWrite: (indexes: number[]) => void;
     onRecover: (index: number) => void;
+    onRetry: (indexes: number[]) => void;
 };
 const states = { all: "全部状态", ready: "已出片", running: "制作中", retry: "自动重试", failed: "待处理", pending: "待生成" } as const;
 function filterState(segment: DramaSegment): keyof typeof states {
@@ -407,7 +408,7 @@ const PipelineRow = memo(function PipelineRow({
                         videoBlockedReason={blocked}
                         defaultVideoModel={settings.models.video}
                         videoResolution={settings.videoResolution}
-                        onGenerate={(model) => actions.onGenerate([segment.index], model)}
+                        onGenerate={(model) => (segment.videoStatus === "failed" && !model ? actions.onRetry([segment.index]) : actions.onGenerate([segment.index], model))}
                         onWritePrompt={() => actions.onWrite([segment.index])}
                         onViewEpisode={() => actions.onOpen(segment.index)}
                     />
@@ -549,7 +550,7 @@ export function PipelineBoard({
                 </button>
                 <span className="drama-sheet-tools-space" />
                 {!!failed.length && (
-                    <button type="button" className="drama-sheet-tool is-alert" disabled={busy || !!blocked} onClick={() => actions.onGenerate(failed.map((s) => s.index))}>
+                    <button type="button" className="drama-sheet-tool is-alert" disabled={busy || !!blocked} onClick={() => actions.onRetry(failed.map((s) => s.index))}>
                         <RotateCcw size={13} />
                         重试失败项 {failed.length}
                     </button>

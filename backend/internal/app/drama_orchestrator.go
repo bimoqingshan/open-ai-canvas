@@ -395,6 +395,10 @@ func (s *Service) dramaTaskMediaRecoveryRetryable(task *model.Task) bool {
 	if task == nil || task.Status != model.TaskStatusFailed || strings.TrimSpace(task.MediaRecoveryJSON) == "" {
 		return false
 	}
+	// 下载工作线程已判为终态（例如 403）时，不能用剩余次数重新打开自动恢复。
+	if diagnostic := taskExecutionDiagnostic(task); diagnostic != nil && diagnostic.Phase == "result_persistence" {
+		return false
+	}
 	checkpoint, err := s.decodeMediaCheckpoint(task)
 	if err != nil {
 		return false
@@ -422,28 +426,23 @@ func (r *dramaRun) recoverFailedJobMediaWithTask(job *model.DramaJob, preloaded 
 			return &dramaSyncDeferred{err: err}
 		}
 	}
-	if !r.s.dramaTaskMediaRecoveryRetryable(task) {
+	if !r.s.dramaTaskMediaRecoveryRetryable(task) || task.UserID != r.project.UserID || !dramaMediaTaskMatchesJob(task, job) {
 		return nil
 	}
-	if err := r.s.repo.RequeueTaskMediaRecovery(task, task.MediaRecoveryJSON); err != nil {
-		if errors.Is(err, repository.ErrTaskStateConflict) {
-			return nil
+	next := *job
+	err := r.s.repo.Transaction(func(repo *repository.Repository) error {
+		if err := resumeDramaMediaJob(repo, &next, false); err != nil {
+			return err
 		}
+		return repo.RequeueTaskMediaRecovery(task, task.MediaRecoveryJSON)
+	})
+	if errors.Is(err, repository.ErrTaskStateConflict) || errors.Is(err, repository.ErrDramaJobChanged) {
+		return nil
+	}
+	if err != nil {
 		return &dramaSyncDeferred{err: err}
 	}
-	task.Status = model.TaskStatusQueued
-	job.Status, job.Error, job.FinishedAt = model.DramaJobRunning, "", nil
-	if err := r.s.repo.SaveDramaJob(job); err != nil {
-		return err
-	}
-	switch job.Kind {
-	case model.DramaJobCastImage:
-		_, _ = r.s.repo.UpdateDramaCastIf(job.CastID, []string{model.DramaMediaFailed}, map[string]any{"image_status": model.DramaMediaRunning})
-	case model.DramaJobSegmentVideo:
-		var payload dramaRevisionPayload
-		_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)
-		_, _ = r.s.repo.UpdateDramaSegmentRevision(job.ShotID, payload.Revision, map[string]any{"video_status": model.DramaMediaRunning, "video_error": ""})
-	}
+	*job = next
 	r.s.wakeTaskDispatcher()
 	return nil
 }
@@ -469,56 +468,30 @@ func (r *dramaRun) syncRunningJobWithTask(job *model.DramaJob, preloaded *model.
 			// 读库出错不等于任务丢失：已付费的生成结果可能还在，不能直接判失败。
 			return &dramaSyncDeferred{err: err}
 		}
-	} else if task == nil {
-		return r.failJob(job, "任务记录丢失")
+	}
+	if task == nil || task.UserID != r.project.UserID || task.ProjectID != job.ProjectID {
+		return r.failJob(job, "任务记录丢失或无权访问")
 	}
 	switch task.Status {
 	case model.TaskStatusSucceeded:
-		if err := r.settleTaskAttempt(job, task, ""); err != nil {
-			return err
-		}
-		if reading, err := dramaJobSkillReading(job); err != nil {
-			return err
-		} else if reading != nil {
-			return r.queueDramaSkillWriter(job, reading, task.ID)
-		}
-		if job.Kind == model.DramaJobBible {
-			return r.applyBibleJob(job, task)
-		}
-		if applyErr := r.applyJob(job, task); applyErr != nil {
-			var deferred *dramaSyncDeferred
-			if errors.As(applyErr, &deferred) {
-				return applyErr
-			}
-			var next *dramaJobContinued
-			if errors.As(applyErr, &next) {
-				if job.TaskID == next.taskID {
-					return nil
-				}
-				previousTaskID := job.TaskID
-				job.TaskID, job.CostMicrocredits = next.taskID, 0
-				return r.s.repo.BindDramaJobTask(job, model.DramaJobRunning, previousTaskID)
-			}
-			var issue *dramaResultIssue
-			if errors.As(applyErr, &issue) {
-				return r.failJob(job, issue.message)
-			}
-			var textIssue *dramaTextOutputIssue
-			if errors.As(applyErr, &textIssue) {
-				return r.resolveInvalidTextOutput(job, textIssue)
-			}
-			return r.failJob(job, "结果处理失败（保留原任务，重试不重复生成）："+applyErr.Error())
-		}
-		if job.Status != model.DramaJobRunning {
-			return nil
-		}
-		now := time.Now()
-		job.Status, job.FinishedAt, job.Error = model.DramaJobSucceeded, &now, ""
-		return r.s.repo.SaveDramaJob(job)
+		return r.applyCompletedJob(job, task)
 	case model.TaskStatusFailed, model.TaskStatusCancelled:
 		// 上游已出结果、仅本地下载/保存失败：若仍有自动重试额度则重新排队恢复，
 		// 不把设定/段标失败，也不因作品暂停而丢掉已付费结果。
-		if task.Status == model.TaskStatusFailed && r.s.dramaTaskMediaRecoveryRetryable(task) {
+		mediaFailed := task.Status == model.TaskStatusFailed && (job.Kind == model.DramaJobCastImage || job.Kind == model.DramaJobSegmentVideo)
+		if mediaFailed {
+			if !dramaMediaTaskMatchesJob(task, job) {
+				return r.failJob(job, "原媒体任务与当前作业不匹配，请核对任务记录")
+			}
+			id, err := dramaTaskResource(task)
+			if err != nil {
+				return r.failJob(job, err.Error())
+			}
+			if id != "" {
+				return r.applyCompletedJob(job, task)
+			}
+		}
+		if mediaFailed && r.s.dramaTaskMediaRecoveryRetryable(task) {
 			if err := r.s.repo.RequeueTaskMediaRecovery(task, task.MediaRecoveryJSON); err != nil {
 				if !errors.Is(err, repository.ErrTaskStateConflict) {
 					return &dramaSyncDeferred{err: err}
@@ -537,6 +510,50 @@ func (r *dramaRun) syncRunningJobWithTask(job *model.DramaJob, preloaded *model.
 		return r.failJob(job, firstNonEmpty(task.Error, "生成失败"))
 	}
 	return nil
+}
+
+func (r *dramaRun) applyCompletedJob(job *model.DramaJob, task *model.Task) error {
+	if err := r.settleTaskAttempt(job, task, ""); err != nil {
+		return err
+	}
+	if reading, err := dramaJobSkillReading(job); err != nil {
+		return err
+	} else if reading != nil {
+		return r.queueDramaSkillWriter(job, reading, task.ID)
+	}
+	if job.Kind == model.DramaJobBible {
+		return r.applyBibleJob(job, task)
+	}
+	if applyErr := r.applyJob(job, task); applyErr != nil {
+		var deferred *dramaSyncDeferred
+		if errors.As(applyErr, &deferred) {
+			return applyErr
+		}
+		var next *dramaJobContinued
+		if errors.As(applyErr, &next) {
+			if job.TaskID == next.taskID {
+				return nil
+			}
+			previousTaskID := job.TaskID
+			job.TaskID, job.CostMicrocredits = next.taskID, 0
+			return r.s.repo.BindDramaJobTask(job, model.DramaJobRunning, previousTaskID)
+		}
+		var issue *dramaResultIssue
+		if errors.As(applyErr, &issue) {
+			return r.failJob(job, issue.message)
+		}
+		var textIssue *dramaTextOutputIssue
+		if errors.As(applyErr, &textIssue) {
+			return r.resolveInvalidTextOutput(job, textIssue)
+		}
+		return r.failJob(job, "结果处理失败（保留原任务，重试不重复生成）："+applyErr.Error())
+	}
+	if job.Status != model.DramaJobRunning {
+		return nil
+	}
+	now := time.Now()
+	job.Status, job.FinishedAt, job.Error = model.DramaJobSucceeded, &now, ""
+	return r.s.repo.SaveDramaJob(job)
 }
 
 // settleTaskAttempt 在应用结果前先落库本次任务的去重记录与作业花费，中断恢复时不会重复记账。
@@ -1854,13 +1871,16 @@ func dramaKindIndex(casts []model.DramaCast, kind string) *production.CastIndex 
 }
 
 // dramaTaskResource 从任务结果中取第一个媒体资源 ID；兼容 storageKey 与裸 resourceId 两种写法。
-func dramaTaskResource(task *model.Task) string {
-	if id, _ := taskOutputResource(task.ResultJSON, task.Type); id != "" {
-		return id
+func dramaTaskResource(task *model.Task) (string, error) {
+	if strings.TrimSpace(task.ResultJSON) == "" {
+		return "", nil
 	}
 	var value any
-	if json.Unmarshal([]byte(task.ResultJSON), &value) != nil {
-		return ""
+	if err := json.Unmarshal([]byte(task.ResultJSON), &value); err != nil {
+		return "", &dramaResultIssue{message: "媒体任务结果格式错误：" + err.Error()}
+	}
+	if id, _ := findTaskOutputResource(value, taskOutputMediaType(task.Type)); id != "" {
+		return id, nil
 	}
 	var find func(any) string
 	find = func(node any) string {
@@ -1883,27 +1903,60 @@ func dramaTaskResource(task *model.Task) string {
 		}
 		return ""
 	}
-	return find(value)
+	return find(value), nil
+}
+
+// 任务成功只表示有结果。写版本记录和切换当前素材前，按作品所有者读取实际资源。
+func (r *dramaRun) outputResource(resourceID, kind string) (*model.Resource, error) {
+	if resourceID == "" {
+		return nil, &dramaResultIssue{message: "生成任务没有返回媒体资源"}
+	}
+	resource, err := r.s.repo.ResourceForUser(r.project.UserID, resourceID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, &dramaResultIssue{message: "生成的媒体资源不存在或无权使用"}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取生成的媒体资源失败：%w", err)
+	}
+	if resource.Status != model.ResourceStatusReady || dramaResourceMediaKind(*resource) != kind {
+		return nil, &dramaResultIssue{message: "生成的媒体资源尚未就绪或类型不匹配"}
+	}
+	return resource, nil
 }
 
 func (r *dramaRun) applyCastImage(job *model.DramaJob, task *model.Task) error {
-	resourceID := dramaTaskResource(task)
-	if resourceID == "" {
-		return errors.New("参考图任务没有返回图片")
+	var payload dramaRevisionPayload
+	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+		return &dramaResultIssue{message: "读取参考图任务版本失败：" + err.Error()}
 	}
-	// 版本始终入库；只有槽位仍在等待本任务时才切换当前参考图，用户期间发起的重做不会被旧结果覆盖。
-	if err := r.s.repo.CreateDramaTake(&model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.CastID, Kind: "cast", ResourceID: resourceID, TaskID: task.ID, Prompt: truncateRunes(task.Prompt, 2000), CreatedAt: time.Now()}); err != nil {
+	cast, err := r.s.repo.DramaCast(r.project.ID, job.CastID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	// 有的模型会无视尺寸参数出方图：画幅明显不符时不设为当前参考图（否则会带进每个剧情段），
-	// 结果保留在版本记录里，设定标记失败并写明实际尺寸。
-	if cast, err := r.s.repo.DramaCast(r.project.ID, job.CastID); err == nil {
-		ratio := r.castImageRatio(cast.Kind)
-		if resource, err := r.s.repo.ResourceForUser(r.project.UserID, resourceID); err == nil && resource != nil && dramaImageRatioMismatch(resource.Width, resource.Height, ratio) {
-			return &dramaResultIssue{message: fmt.Sprintf("图片模型返回了 %d×%d（%s）的参考图，与要求的 %s 不符；结果已保留在版本记录中，请换用支持 %s 的图片模型后重新生成", resource.Width, resource.Height, dramaRatioLabel(fmt.Sprintf("%dx%d", resource.Width, resource.Height)), ratio, ratio)}
-		}
+	id, err := dramaTaskResource(task)
+	if err != nil {
+		return err
 	}
-	_, err := r.s.repo.UpdateDramaCastIf(job.CastID, []string{model.DramaMediaRunning, model.DramaMediaQueued}, map[string]any{"image_resource_id": resourceID, "image_status": model.DramaMediaReady, "image_version": gorm.Expr("image_version + 1")})
+	resource, err := r.outputResource(id, "image")
+	if err != nil {
+		return err
+	}
+	// 版本始终入库；只有槽位仍在等待本任务时才切换当前参考图，用户期间发起的重做不会被旧结果覆盖。
+	if err := r.s.repo.CreateDramaTake(&model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.CastID, Kind: "cast", ResourceID: resource.ID, TaskID: task.ID, Prompt: truncateRunes(task.Prompt, 2000), CreatedAt: time.Now()}); err != nil {
+		return err
+	}
+	if cast.Revision != payload.Revision || cast.Locked || !mediaBusyStatus(cast.ImageStatus) {
+		return nil
+	}
+	// 有的模型会无视尺寸参数出方图：画幅明显不符时不设为当前参考图（否则会带进每个剧情段），
+	ratio := r.castImageRatio(cast.Kind)
+	if dramaImageRatioMismatch(resource.Width, resource.Height, ratio) {
+		return &dramaResultIssue{message: fmt.Sprintf("图片模型返回了 %d×%d（%s）的参考图，与要求的 %s 不符；结果已保留在版本记录中，请换用支持 %s 的图片模型后重新生成", resource.Width, resource.Height, dramaRatioLabel(fmt.Sprintf("%dx%d", resource.Width, resource.Height)), ratio, ratio)}
+	}
+	_, err = r.s.repo.UpdateDramaCastImage(r.project.ID, job.CastID, payload.Revision, []string{model.DramaMediaRunning, model.DramaMediaQueued}, map[string]any{"image_resource_id": resource.ID, "image_status": model.DramaMediaReady, "image_version": gorm.Expr("image_version + 1")})
 	return err
 }
 
@@ -2492,9 +2545,7 @@ func (r *dramaRun) submitCastImage(job *model.DramaJob) (*model.Task, bool, erro
 		}
 		return nil, false, err
 	}
-	job.PayloadJSON = encodeDramaRevision(cast.Revision)
-	// 槽位处于 running 可能是本工作的上一轮尝试，只有已就绪、已失败（终态）或锁定时才不再需要。
-	if cast.Locked || cast.ImageStatus == model.DramaMediaReady || cast.ImageStatus == model.DramaMediaFailed {
+	if cast.Locked || cast.ImageStatus == model.DramaMediaReady || cast.ImageStatus == model.DramaMediaFailed || cast.ImageStatus == model.DramaMediaRunning {
 		return nil, true, nil
 	}
 	if job.AutoRetry > 0 {
@@ -2506,6 +2557,7 @@ func (r *dramaRun) submitCastImage(job *model.DramaJob) (*model.Task, bool, erro
 			return nil, true, nil
 		}
 	}
+	job.PayloadJSON = encodeDramaRevision(cast.Revision)
 	if !dramaCastHasImageBrief(*cast) {
 		// 没有外貌或外形描述时不凭名字和画风编造参考图，等补全后再生成。
 		if cast.ImageStatus == model.DramaMediaQueued {

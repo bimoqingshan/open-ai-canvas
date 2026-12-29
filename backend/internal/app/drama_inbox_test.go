@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -107,13 +108,22 @@ func TestDramaScopedRetryPreservesOtherFailuresAndPaidResults(t *testing.T) {
 	}
 	jobs := map[string]string{}
 	for _, kind := range []string{model.DramaJobCastImage, model.DramaJobSegmentVideo, model.DramaJobSegmentPrompt} {
-		task := model.Task{ID: newID(), ProjectID: project, UserID: "usr-drama", Status: model.TaskStatusSucceeded}
-		job := model.DramaJob{ID: newID(), ProjectID: project, Kind: kind, Status: model.DramaJobFailed, TaskID: task.ID, EpisodeID: episode.ID}
+		task := model.Task{ID: newID(), ProjectID: project, UserID: "usr-drama", Status: model.TaskStatusSucceeded, Type: "canvas_text"}
+		job := model.DramaJob{ID: newID(), ProjectID: project, Kind: kind, Status: model.DramaJobFailed, TaskID: task.ID, EpisodeID: episode.ID, PayloadJSON: encodeDramaRevision(segment.Revision)}
 		if kind == model.DramaJobCastImage {
-			job.CastID = cast.ID
+			job.CastID, job.PayloadJSON, task.Type = cast.ID, encodeDramaRevision(cast.Revision), "canvas_image"
 		} else {
 			job.ShotID = segment.ID
+			if kind == model.DramaJobSegmentVideo {
+				task.Type = "canvas_video"
+			}
 		}
+		run := dramaRun{project: &model.Project{ID: project}}
+		input, err := json.Marshal(map[string]any{"metadata": run.metadata(&job)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.InputJSON = string(input)
 		for _, row := range []any{&task, &job} {
 			if err := fake.db.Create(row).Error; err != nil {
 				t.Fatal(err)
