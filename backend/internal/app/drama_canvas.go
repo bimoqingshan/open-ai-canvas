@@ -86,8 +86,16 @@ func (s *Service) DramaCanvasAssets(userID, projectID string, req DramaCanvasAss
 		return nil, err
 	}
 	resourceByID := make(map[string]model.Resource, len(resources))
+	objectIDs := make([]string, 0, len(resources))
 	for _, resource := range resources {
 		resourceByID[resource.ID] = resource
+		if resource.Status == model.ResourceStatusReady && resource.ObjectID != "" {
+			objectIDs = append(objectIDs, resource.ObjectID)
+		}
+	}
+	objects, err := s.repo.ResourceObjectsByIDs(objectIDs)
+	if err != nil {
+		return nil, err
 	}
 	assetIDs := make([]string, 0, len(inputs))
 	for _, input := range inputs {
@@ -120,6 +128,18 @@ func (s *Service) DramaCanvasAssets(userID, projectID string, req DramaCanvasAss
 		resource, ok := resourceByID[input.ResourceID]
 		if !ok || resource.Status != model.ResourceStatusReady {
 			continue
+		}
+		if resource.ObjectID != "" {
+			object, exists := objects[resource.ObjectID]
+			if !exists {
+				continue
+			}
+			if err := repository.ApplyResourceObject(&resource, &object); err != nil {
+				if errors.Is(err, repository.ErrResourceObjectUnavailable) {
+					continue
+				}
+				return nil, err
+			}
 		}
 		kind := dramaResourceMediaKind(resource)
 		if kind == "" {

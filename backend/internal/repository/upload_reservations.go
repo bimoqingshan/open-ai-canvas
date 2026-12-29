@@ -214,7 +214,8 @@ func (r *Repository) ReleaseUploadSession(userID, id string) error {
 // SaveResourceWithinStorageLimit publishes ready bytes and consumes the session
 // reservation under the same database lock used by admission on every instance.
 func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, limit, dailyLimit int64, reservationID string) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	var objectID string
+	err := r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockUploadStorage(tx, resource.UserID); err != nil {
 			return err
 		}
@@ -247,6 +248,11 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 		if err := tx.Save(resource).Error; err != nil {
 			return err
 		}
+		boundObjectID, err := bindReadyResourceObject(tx, resource)
+		if err != nil {
+			return err
+		}
+		objectID = boundObjectID
 		stored, err := New(tx).UserStoredFileBytes(resource.UserID)
 		if err != nil {
 			return err
@@ -273,4 +279,61 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 		}
 		return nil
 	})
+	if err == nil && objectID != "" {
+		resource.ObjectID = objectID
+	}
+	return err
+}
+
+// bindReadyResourceObject 在 ready 写事务内为本地或平台位置的新资源建立不可变对象绑定。
+// 个人 OSS、归属不明和仍有待补传任务的本地文件保持未绑定，与 v130 迁移判定一致。
+func bindReadyResourceObject(tx *gorm.DB, resource *model.Resource) (string, error) {
+	if resource == nil || resource.Status != model.ResourceStatusReady || strings.TrimSpace(resource.ObjectKey) == "" || strings.TrimSpace(resource.ObjectID) != "" {
+		return "", nil
+	}
+	if !hasTableCached(tx, &model.ResourceObject{}) {
+		return "", nil
+	}
+	provider := firstResourceProvider(resource.Provider)
+	if provider == "local" {
+		if hasTableCached(tx, &model.ResourceOffloadJob{}) {
+			var pending int64
+			if err := tx.Model(&model.ResourceOffloadJob{}).
+				Where("local_object_key = ? AND status IN ?", resource.ObjectKey, []model.ResourceOffloadStatus{model.ResourceOffloadStatusPending, model.ResourceOffloadStatusProcessing, model.ResourceOffloadStatusFailed}).
+				Count(&pending).Error; err != nil {
+				return "", err
+			}
+			if pending > 0 {
+				return "", nil
+			}
+		}
+	} else {
+		if strings.TrimSpace(resource.StorageSettingID) == "" || !hasTableCached(tx, &model.StorageLocation{}) {
+			return "", nil
+		}
+		var platform int64
+		if err := tx.Model(&model.StorageLocation{}).Where("id = ? AND scope = 'platform'", resource.StorageSettingID).Count(&platform).Error; err != nil {
+			return "", err
+		}
+		if platform == 0 {
+			return "", nil
+		}
+	}
+	object := resourceObjectFromResource(resource)
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(object).Error; err != nil {
+		return "", err
+	}
+	if err := lockReadyResourceObject(tx, object.ID); err != nil {
+		return "", err
+	}
+	bound := tx.Model(&model.Resource{}).
+		Where("id = ? AND user_id = ? AND status = ? AND COALESCE(object_id, '') = ''", resource.ID, resource.UserID, model.ResourceStatusReady).
+		UpdateColumn("object_id", object.ID)
+	if bound.Error != nil {
+		return "", bound.Error
+	}
+	if bound.RowsAffected != 1 {
+		return "", ErrResourceObjectUnavailable
+	}
+	return object.ID, nil
 }

@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion int64 = 161
+const CurrentSchemaVersion int64 = 162
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -626,6 +626,7 @@ var upstreamSchemaMigrations = []migration{
 		}
 		return tx.Migrator().AddColumn(&model.DramaEpisode{}, "Warning")
 	}},
+	{version: 162, name: "resource_objects_backfill", checksum: "sha256:resource-objects-backfill-v162", apply: migrateResourceObjects},
 }
 
 func migrateCreditSourceBuckets(tx *gorm.DB) error {

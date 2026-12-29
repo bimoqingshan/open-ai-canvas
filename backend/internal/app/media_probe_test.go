@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 )
 
@@ -195,6 +197,32 @@ func TestBackfillVideoResourceDimensionsRepairsResourceAndAssets(t *testing.T) {
 	}
 }
 
+func TestBackfillVideoResourceDimensionsRepairsObjectBoundResource(t *testing.T) {
+	requireFFmpegTools(t)
+	s, _ := newMediaRecoveryTestService(t)
+	resource := seedLocalVideoResource(t, s, "media-user", 768, 1344, nil)
+	if _, err := s.repo.EnsureResourceObject(resource); err != nil {
+		t.Fatal(err)
+	}
+	if resource.ObjectID == "" {
+		t.Fatal("fixture did not bind resource object")
+	}
+	if repaired := s.BackfillVideoResourceDimensions(context.Background()); repaired != 1 {
+		t.Fatalf("repaired = %d, want 1", repaired)
+	}
+	stored, err := s.repo.ResourceForUser("media-user", resource.ID)
+	if err != nil || stored.Width != 768 || stored.Height != 1344 {
+		t.Fatalf("resolved resource = %dx%d err=%v", stored.Width, stored.Height, err)
+	}
+	object, err := s.repo.ResourceObject(resource.ObjectID)
+	if err != nil || object.Width != 768 || object.Height != 1344 {
+		t.Fatalf("canonical object = %dx%d err=%v", object.Width, object.Height, err)
+	}
+	if repaired := s.BackfillVideoResourceDimensions(context.Background()); repaired != 0 {
+		t.Fatalf("second run repaired = %d, want 0", repaired)
+	}
+}
+
 func TestDramaCanvasAssetsLinksProjectAndRepairsLegacyAssets(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	svc.dataDir = t.TempDir()
@@ -298,5 +326,56 @@ func TestProbeMediaFileRejectsHLSPlaylist(t *testing.T) {
 	}
 	if _, err := probeMediaFile(context.Background(), playlist); err == nil {
 		t.Fatal("probeMediaFile should reject HLS playlist under protocol/format whitelist")
+	}
+}
+
+func TestDramaCanvasAssetsSkipsUnavailableObjectsButReportsReadFailure(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	drama := createTestDrama(t, svc, DramaReviewAuto)
+	const userID = "usr-drama"
+	if err := fake.db.AutoMigrate(&model.ResourceObject{}); err != nil {
+		t.Fatal(err)
+	}
+	var request DramaCanvasAssetsRequest
+	for _, status := range []string{"ready", "deleting", "missing"} {
+		id := fake.resourceSized(userID, "image", "image/png", 1080, 1920)
+		if err := fake.db.Model(&model.Resource{}).Where("id = ?", id).Update("object_id", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		if status != "missing" {
+			object := model.ResourceObject{ID: status, ResourceID: id, ObjectKey: id, Status: status, Provider: "local", Kind: "image", MimeType: "image/png", Width: 720, Height: 1280}
+			if err := fake.db.Create(&object).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		request.Resources = append(request.Resources, DramaCanvasAssetInput{ResourceID: id})
+	}
+
+	readErr := errors.New("resource_objects read failed")
+	var queryCount int
+	if err := fake.db.Callback().Query().Before("gorm:query").Register("test:resource_objects_read", func(tx *gorm.DB) {
+		if tx.Statement.Table == "resource_objects" {
+			queryCount++
+			if queryCount == 1 {
+				tx.AddError(readErr)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DramaCanvasAssets(userID, drama.Project.ID, request); !errors.Is(err, readErr) {
+		t.Fatalf("expected database read error, got %v", err)
+	}
+	result, err := svc.DramaCanvasAssets(userID, drama.Project.ID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := result["assets"].([]map[string]string)
+	if queryCount != 2 || len(items) != 1 || items[0]["resourceId"] != request.Resources[0].ResourceID {
+		t.Fatalf("object queries = %d, assets = %+v", queryCount, items)
+	}
+	data, _ := assetPayloadData(t, svc, userID, items[0]["assetId"])
+	if data["width"] != float64(720) || data["height"] != float64(1280) {
+		t.Fatalf("object dimensions = %#v", data)
 	}
 }

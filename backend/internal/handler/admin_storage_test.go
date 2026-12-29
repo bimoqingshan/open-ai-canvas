@@ -73,3 +73,27 @@ func TestAdminResourceLocalDownload(t *testing.T) {
 		t.Fatalf("preview status = %d, body = %q, Content-Disposition = %q", preview.Code, preview.Body.String(), preview.Header().Get("Content-Disposition"))
 	}
 }
+
+func TestAdminS3MigrationRoutes(t *testing.T) {
+	router, db, cookie := profileHandlerFixture(t)
+	svc := service.New(repository.New(db), t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
+	RegisterAdminStorageRoutes(router.Group("/api"), svc)
+	const prefix = "/api/admin/storage/s3-migration/"
+	for path, method := range map[string]string{"candidates": http.MethodGet, "verify": http.MethodPost, "switch": http.MethodPost} {
+		if got := profileRequest(router, method, prefix+path, "{}", ""); got.Code != http.StatusUnauthorized {
+			t.Fatalf("%s anonymous status = %d", path, got.Code)
+		}
+		if got := profileRequest(router, method, prefix+path, "{}", cookie); got.Code != http.StatusForbidden {
+			t.Fatalf("%s member status = %d", path, got.Code)
+		}
+	}
+	if err := db.Model(&model.User{}).Where("id = ?", "profile-user").Update("role", model.UserRoleAdmin).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"verify", "switch"} {
+		if got := profileRequest(router, http.MethodPost, prefix+path, `{"bucket":"other"}`, cookie); got.Code != http.StatusBadRequest {
+			t.Fatalf("%s with unexpected field status = %d", path, got.Code)
+		}
+	}
+}

@@ -86,13 +86,20 @@ func TestResourceThumbnailLocalDeliveryAndCleanup(t *testing.T) {
 	if err := svc.DeleteUserAsset(asset.UserID, asset.ID); err != nil {
 		t.Fatal(err)
 	}
+	// 托管对象由删除任务在对象锁内复查引用。等任务处理完再确认共享文件仍在。
+	waitForResourceThumbnail(t, func() bool {
+		var pending int64
+		if err := db.Model(&model.ResourceDeletionJob{}).Where("resource_id = ?", resource.ID).Count(&pending).Error; err != nil {
+			t.Fatal(err)
+		}
+		return pending == 0
+	})
 	keys := []string{resource.ObjectKey, assets.ThumbnailObjectKey(resource.ObjectKey)}
 	for _, key := range keys {
 		if _, err := os.Stat(svc.resourceObjectPath(key)); err != nil {
 			t.Fatalf("shared object %q: %v", key, err)
 		}
 	}
-	assertModelCount(t, db, &model.ResourceDeletionJob{}, "resource_id = ?", 0, resource.ID)
 	if err := svc.DeleteUserAsset(sharedAsset.UserID, sharedAsset.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -254,12 +261,22 @@ func TestResourceThumbnailBackfillsLargeCameraJPEG(t *testing.T) {
 }
 
 func TestResourceThumbnailOffloadRejectsStaleSignatureAndMetadata(t *testing.T) {
-	svc, _, _ := newResourceDeletionTestService(t)
+	svc, db, _ := newResourceDeletionTestService(t)
 	svc.startResourceThumbnailWorker()
 	original := thumbnailTestPNG(t, 900, 700)
 	resource, _, err := svc.storeResource("user-1", "image", "offloaded.png", "image/png", int64(len(original)), 900, 700, 0, bytes.NewReader(original), nil, true)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// 普通上传会绑定共享对象；这里恢复为尚未对象化、等待补传的本地资源。
+	if resource.ObjectID != "" {
+		if err := db.Delete(&model.ResourceObject{}, "id = ?", resource.ObjectID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&model.Resource{}).Where("id = ?", resource.ID).UpdateColumn("object_id", "").Error; err != nil {
+			t.Fatal(err)
+		}
+		resource.ObjectID = ""
 	}
 	access := awaitResourceThumbnail(t, svc, resource)
 	if access.ActualVariant != assets.VariantThumbnail {
