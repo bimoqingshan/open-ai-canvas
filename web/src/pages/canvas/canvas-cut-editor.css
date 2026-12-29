@@ -32,6 +32,7 @@
     color: var(--status-loading);
 }
 .canvas-cut-bar h2 {
+    margin: 0;
     font-size: var(--fs-heading);
     font-weight: 600;
 }
@@ -47,6 +48,7 @@
     border-left: 1px solid var(--workspace-border);
     margin-inline: var(--space-2);
     padding-left: var(--space-4);
+    color: var(--text-secondary);
     font-weight: 500;
     font-size: var(--fs-ui);
 }

@@ -17,6 +17,7 @@ import { useCanvasCutTasks } from "./use-canvas-cut-tasks";
 import "@/components/cut/episode-cut.css";
 import "./canvas-cut-editor.css";
 
+const editorTitle = "在线剪辑";
 const empty: CanvasCut = { clips: [], music: null };
 const defaultTrackHeight = 40;
 const dropLanes = ".cut-picture-lane,[data-cut-lane]";
@@ -29,6 +30,7 @@ const docks = [
 
 export default function CanvasCutEditor({ canvasId, nodeId, title, nodes, connections, onClose, onAddToCanvas }: Props) {
     const { modal } = App.useApp();
+    const subtitle = title.trim();
     const host = useRef<HTMLDivElement>(null);
     const [session] = useState(() => captureUserSession(true));
     const storageKey = canvasCutKey(session.scope, canvasId, nodeId);
@@ -212,8 +214,8 @@ export default function CanvasCutEditor({ canvasId, nodeId, title, nodes, connec
                     <span>返回画布</span>
                 </Button>
                 <Clapperboard />
-                <h2>在线剪辑</h2>
-                <strong title={title}>{title}</strong>
+                <h2>{editorTitle}</h2>
+                {subtitle && subtitle !== editorTitle && <strong title={subtitle}>{subtitle}</strong>}
                 <span className="canvas-cut-save" role="status">
                     {!history.storageError && (history.storageStatus || (history.ready ? "本机草稿" : "读取中…"))}
                 </span>
