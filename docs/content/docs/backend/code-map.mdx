@@ -7,6 +7,8 @@ description: 从产品功能快速定位主要代码入口
 
 ## 画布切换、视频与模型
 
+- `web/src/lib/canvas/canvas-keyboard-boundary.ts` 判断焦点和浮层。`web/src/pages/canvas/use-canvas-keyboard.ts` 分派按键，`use-canvas-selection-controller.ts` 取消拖动和框选，`use-canvas-viewport-controller.ts` 定位新增菜单并高亮粘贴结果。
+- `web/src/stores/use-config-store.ts` 的 `resolveModelChannel` 区分已有渠道绑定和仅含模型名的旧选择。`backend/internal/app/task_route_executor.go` 在状态读取失败时保留成功结果，`task_worker.go` 继续核对租约和任务状态。
 - `web/src/lib/canvas/canvas-node-clipboard.ts` 读写节点标记。`web/src/pages/canvas/use-canvas-node-operations.ts` 存放节点和内部连线，`web/src/lib/user-session.ts` 在账号变化时清理副本。`use-canvas-upload.ts` 和 `project.tsx` 处理粘贴。图片复制与地址回退在 `canvas-clipboard.ts`。
 - `backend/internal/app/task_storage_admission.go` 判断产物类型和空间余量。`task_timeline.go` 在渲染入队前检查，`task_worker.go` 在生成任务首次派发前复查。
 - `backend/internal/protocol/textwire.go` 识别文本接口并拆分 Responses 正文与推理摘要。`plugin-packages/generate-catalog.mjs` 生成 Gemini 图片与 Seedance v2 网关的协议清单。
@@ -63,6 +65,7 @@ description: 从产品功能快速定位主要代码入口
 
 ## Agent 记忆、Pi 与 MCP
 
+- `web/src/components/canvas/canvas-cloud-agent-panel.tsx` 处理发送队列的读取、暂存和重新读取。`web/src/services/cloud-agent-outbox.ts` 按账号和对话串行保存本机记录。
 - `backend/internal/app/cloud_agent_context_compaction.go` 在压缩失败时继承历史摘要并合并决策。`cloudAgentCheckpointOperations` 按任务最近状态重建操作历史和待办。
 - 用户工作回忆：`app/cloud_agent_memory_recall.go`、`repository/agent_memory_recall.go`；长期偏好沿用 `cloud_agent_memory_document*.go`。冻结注入在 `cloud_agent_skill_catalog.go`，按需检索工具为 `memory_search`。
 - Pi `1.5.2` 与真实运行回归：`backend/agent-runtime/pi/agent-runtime.mjs`、`agent-runtime.compaction.test.mjs`；受管模型桥、真实 Token 计量和缓存前缀在 `app/cloud_agent_pi_model.go`。
@@ -114,6 +117,7 @@ description: 从产品功能快速定位主要代码入口
 
 ## 电商 Agent 与后台知识库
 
+- `web/src/services/api/ecommerce.ts` 的 `projectDraft` 解析草稿并报告读取错误。`web/src/pages/ecommerce/index.tsx` 在恢复和保存前处理失败，`project-history.tsx` 展示无法读取的项目。
 - `web/src/pages/ecommerce/output-gallery.tsx` 和同目录的 `output-gallery.css` 控制作品预览、提示词滚动、规格展示和原图下载。
 
 - 页面：`web/src/pages/ecommerce/`；后台：`web/src/pages/admin/ecommerce-agent-config-page.tsx`（上线检查、阶段模型 `ecommerce-stage-models.tsx` 与目录换算 `ecommerce-model-catalog.ts`）；`ecommerce-management-page.tsx`（知识与技能标签页：`ecommerce-knowledge-page.tsx`、`ecommerce-skills-page.tsx`、`ecommerce-categories-page.tsx`，内容头 `ecommerce-library-panel.tsx`）；`knowledge-domain-coverage.ts`。
@@ -127,6 +131,7 @@ description: 从产品功能快速定位主要代码入口
 
 ## 短剧自动制作
 
+- `web/src/services/drama-asset-import.ts` 记录预览版本并在导入时提交。`backend/internal/app/drama_service.go` 校验剧情段版本并处理作品删除事务，`drama_orchestrator.go` 区分暂时读写故障与任务失败。
 - `internal/app/drama_segment_video.go` 共用预演与提交的角色等待、首帧模式和图片容量规则。`drama_keyframe.go`、`drama_media_retry.go`、`drama_orchestrator.go` 处理开场图、按版本重新排队及独立账单。`internal/production/keyframe.go` 组装起幅图提示词。
 - `web/src/pages/projects/create.tsx` 的实时拆章和确认共用 `novel-parse.ts`、`storyboard-file.ts` 的解析结果。`studio/batch-settings.tsx` 保存两项开关。
 
