@@ -304,6 +304,10 @@ func (s *Service) buildPublicSystemChannelCatalog(snapshot *systemModelCatalogSn
 		publicModels := make([]PublicChannelModel, 0, len(entry.models))
 		for _, item := range entry.models {
 			cm := item.cm
+			// 转写专供语音输入，不进入创作端的音频生成目录。
+			if isAudioTranscriptionProtocol(cm.Protocol) {
+				continue
+			}
 
 			// 目录是读路径：单个损坏模型应被隔离并记录诊断，不能拖垮其余可用模型；
 			// 同一记录进入任务创建写路径时会失败关闭，不会绕过能力合同。

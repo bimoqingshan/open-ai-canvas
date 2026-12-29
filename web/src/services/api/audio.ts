@@ -1,5 +1,6 @@
 import { audioMimeType, normalizeAudioFormatForConfig, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceForConfig, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { createChannelTransport } from "@/services/api/channel-transport";
+import { http } from "@/services/api/request";
 import { throwNormalizedChannelError } from "@/services/api/image-response";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
@@ -243,4 +244,53 @@ async function assertAudioBlob(blob: Blob) {
     }
     if (typeof payload.code === "number" && payload.code !== 0) throw new Error(payload.msg || "音频生成失败");
     if (payload.error?.message) throw new Error(payload.error.message);
+}
+
+export type VoiceTranscriptionResult = {
+    text: string;
+    duration?: number;
+    model?: string;
+};
+
+function voiceFilenameForBlob(blob: Blob): string {
+    const mime = (blob.type || "").split(";")[0].trim().toLowerCase();
+    switch (mime) {
+        case "audio/ogg":
+            return "voice.ogg";
+        case "audio/opus":
+            return "voice.opus";
+        case "audio/webm":
+            return "voice.webm";
+        case "audio/mp4":
+        case "audio/m4a":
+        case "audio/x-m4a":
+            return "voice.m4a";
+        case "audio/mpeg":
+        case "audio/mp3":
+            return "voice.mp3";
+        case "audio/wav":
+        case "audio/x-wav":
+        case "audio/wave":
+            return "voice.wav";
+        default:
+            return "voice.webm";
+    }
+}
+
+export async function fetchVoiceTranscriptionStatus(options?: RequestOptions): Promise<boolean> {
+    const { available } = await http.get<{ available: boolean }>("/audio/transcriptions/status", { signal: options?.signal });
+    return available;
+}
+
+export async function transcribeVoiceAudio(blob: Blob, options?: { language?: string; prompt?: string; signal?: AbortSignal }): Promise<VoiceTranscriptionResult> {
+    if (!blob || blob.size === 0) {
+        throw new Error("未录到有效语音，请重试");
+    }
+    const form = new FormData();
+    form.append("file", blob, voiceFilenameForBlob(blob));
+    if (options?.language?.trim()) form.append("language", options.language.trim());
+    if (options?.prompt?.trim()) form.append("prompt", options.prompt.trim());
+
+    const result = await http.post<VoiceTranscriptionResult>("/audio/transcriptions", form, { signal: options?.signal, timeout: 150_000 });
+    return { ...result, text: result.text.trim() };
 }
