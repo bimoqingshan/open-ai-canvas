@@ -19,6 +19,7 @@ func TestTranscribeAudioPricingModesAndCatalogFilter(t *testing.T) {
 
 	var upstreamHits atomic.Int32
 	var upstreamFail atomic.Bool
+	var missingText atomic.Bool
 	var gotAuth string
 	var gotModel string
 	var gotFormat string
@@ -33,6 +34,10 @@ func TestTranscribeAudioPricingModesAndCatalogFilter(t *testing.T) {
 		upstreamHits.Add(1)
 		if upstreamFail.Load() {
 			http.Error(w, `{"error":{"message":"upstream busy"}}`, http.StatusBadGateway)
+			return
+		}
+		if missingText.Load() {
+			_, _ = w.Write([]byte(`{"error":{"message":"private provider details"}}`))
 			return
 		}
 		gotAuth = r.Header.Get("Authorization")
@@ -229,6 +234,14 @@ func TestTranscribeAudioPricingModesAndCatalogFilter(t *testing.T) {
 		t.Fatal("expected error on upstream failure")
 	}
 	upstreamFail.Store(false)
+	missingText.Store(true)
+	_, err = svc.TranscribeAudio(context.Background(), user, AudioTranscriptionRequest{
+		Data: []byte("OggS-fake-audio-payload"), Filename: "recording.ogg", ContentType: "audio/ogg",
+	})
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusBadGateway || strings.Contains(err.Error(), "private provider details") {
+		t.Fatalf("missing text must fail without exposing provider details: %v", err)
+	}
+	missingText.Store(false)
 	if err := db.First(&account, "user_id = ?", user.ID).Error; err != nil {
 		t.Fatal(err)
 	}

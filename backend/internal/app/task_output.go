@@ -92,8 +92,8 @@ func taskBillingSummary(order model.BillingOrder) *TaskBillingSummary {
 	return summary
 }
 
-func taskOrderInScope(owner string, order model.BillingOrder) bool {
-	if order.ID == "" || order.UserID == "" {
+func taskOrderInScope(owner string, order *model.BillingOrder) bool {
+	if order.ID == "" || strings.TrimSpace(order.UserID) == "" {
 		return false
 	}
 	// 团队任务的内容归团队，付款人是发起成员。

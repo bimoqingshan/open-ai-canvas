@@ -461,4 +461,8 @@ func TestBillingOrderMatchesTaskOwnerForTeamTasks(t *testing.T) {
 	if !billingOrderMatchesTaskOwner(personalTask, personalOrder) {
 		t.Fatal("expected personal task to match personal order")
 	}
+	personalOrder.TeamID = "team-1"
+	if billingOrderMatchesTaskOwner(personalTask, personalOrder) {
+		t.Fatal("a team order must not be used to recover a personal task by the same payer")
+	}
 }

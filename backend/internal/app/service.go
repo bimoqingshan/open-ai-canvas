@@ -522,7 +522,7 @@ func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]Tas
 	var pending []string
 	for i, task := range tasks {
 		summary := &summaries[i]
-		if order, ok := orders[task.BillingOrderID]; ok && order.TaskID == task.ID && taskOrderInScope(userID, order) {
+		if order, ok := orders[task.BillingOrderID]; ok && order.TaskID == task.ID && taskOrderInScope(userID, &order) {
 			summary.Billing = taskBillingSummary(order)
 			if strings.TrimSpace(summary.ProviderRequestID) == "" {
 				summary.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
@@ -552,7 +552,7 @@ func (s *Service) Task(userID string, id string) (*TaskDetail, error) {
 		return nil, err
 	}
 	var billing *TaskBillingSummary
-	if order != nil && taskOrderInScope(userID, *order) {
+	if order != nil && taskOrderInScope(userID, order) {
 		billing = taskBillingSummary(*order)
 		if strings.TrimSpace(task.ProviderRequestID) == "" {
 			task.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
@@ -567,7 +567,7 @@ func (s *Service) hydrateTaskProviderRequestID(task *model.Task) {
 		return
 	}
 	if task.BillingOrderID != "" {
-		if order, err := s.repo.BillingOrder(task.BillingOrderID); err == nil && order.TaskID == task.ID && taskOrderInScope(task.UserID, *order) {
+		if order, err := s.repo.BillingOrder(task.BillingOrderID); err == nil && billingOrderMatchesTaskOwner(task, order) {
 			task.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
 		}
 	}

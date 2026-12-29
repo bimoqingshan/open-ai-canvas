@@ -738,11 +738,5 @@ func (s *Service) refundedMediaSettlement(task *model.Task) func() error {
 }
 
 func billingOrderMatchesTaskOwner(task *model.Task, order *model.BillingOrder) bool {
-	if task == nil || order == nil || order.TaskID != task.ID {
-		return false
-	}
-	if teamID, isTeam := model.TeamIDFromContentKey(task.UserID); isTeam {
-		return order.TeamID == teamID && strings.TrimSpace(order.UserID) != ""
-	}
-	return order.UserID == task.UserID
+	return task != nil && order != nil && order.TaskID == task.ID && taskOrderInScope(task.UserID, order)
 }

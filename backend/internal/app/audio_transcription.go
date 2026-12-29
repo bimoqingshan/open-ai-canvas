@@ -192,7 +192,9 @@ func (s *Service) TranscribeAudio(ctx context.Context, actor *model.User, req Au
 		}
 		if settleErr != nil {
 			log.Printf("audio transcription settle failed: order_id=%s err=%v", billingOrder.ID, settleErr)
-			_ = s.taskBilling().MarkBillingUncertain(billingOrder.ID, "语音转文字已完成，但积分结算失败，待核对")
+			if markErr := s.taskBilling().MarkBillingUncertain(billingOrder.ID, "语音转文字已完成，但积分结算失败，待核对"); markErr != nil {
+				log.Printf("audio transcription reconciliation failed: order_id=%s err=%v", billingOrder.ID, markErr)
+			}
 		}
 	}
 	return result, nil
@@ -405,60 +407,28 @@ func (s *Service) callUpstreamAudioTranscription(
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := extractUpstreamTranscriptionError(respBytes, resp.StatusCode)
-		status := http.StatusBadGateway
+		// 渠道报错可能回显请求头、内部地址或音频内容，客户端只接收错误类型。
 		if resp.StatusCode == http.StatusTooManyRequests {
-			status = http.StatusTooManyRequests
+			return nil, NewAppError(http.StatusTooManyRequests, "语音转文字当前较忙，请稍后重试")
 		}
-		return nil, WrapAppError(status, msg, fmt.Errorf("stt upstream HTTP %d", resp.StatusCode))
+		return nil, WrapAppError(http.StatusBadGateway, "语音转文字服务返回错误", fmt.Errorf("stt upstream HTTP %d", resp.StatusCode))
 	}
 
 	var parsed struct {
-		Text     string  `json:"text"`
+		Text     *string `json:"text"`
 		Duration float64 `json:"duration"`
-		Error    *struct {
-			Message string `json:"message"`
-		} `json:"error"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		// 兼容极少数直接返回纯文本结果的网关。
-		plain := strings.TrimSpace(string(respBytes))
-		if plain != "" && !strings.HasPrefix(plain, "<") && !strings.HasPrefix(plain, "{") {
-			return &AudioTranscriptionResult{Text: plain, Model: target.Model}, nil
-		}
 		return nil, WrapAppError(http.StatusBadGateway, "语音转文字响应格式异常", err)
 	}
-	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return nil, WrapAppError(http.StatusBadGateway, "语音转文字失败："+truncateRunes(strings.TrimSpace(parsed.Error.Message), 200), nil)
+	if parsed.Text == nil {
+		return nil, NewAppError(http.StatusBadGateway, "语音转文字响应缺少文本字段")
 	}
 	return &AudioTranscriptionResult{
-		Text:     strings.TrimSpace(parsed.Text),
+		Text:     strings.TrimSpace(*parsed.Text),
 		Duration: parsed.Duration,
 		Model:    target.Model,
 	}, nil
-}
-
-func extractUpstreamTranscriptionError(body []byte, statusCode int) string {
-	var payload struct {
-		Message string `json:"message"`
-		Error   any    `json:"error"`
-	}
-	if json.Unmarshal(body, &payload) == nil {
-		if errObj, ok := payload.Error.(map[string]any); ok {
-			if msg, ok := errObj["message"].(string); ok && strings.TrimSpace(msg) != "" {
-				return "语音转文字失败：" + truncateRunes(strings.TrimSpace(msg), 200)
-			}
-		} else if errStr, ok := payload.Error.(string); ok && strings.TrimSpace(errStr) != "" {
-			return "语音转文字失败：" + truncateRunes(strings.TrimSpace(errStr), 200)
-		}
-		if strings.TrimSpace(payload.Message) != "" {
-			return "语音转文字失败：" + truncateRunes(strings.TrimSpace(payload.Message), 200)
-		}
-	}
-	if statusCode == http.StatusTooManyRequests {
-		return "语音转文字当前较忙，请稍后重试"
-	}
-	return fmt.Sprintf("语音转文字上游异常（HTTP %d）", statusCode)
 }
 
 // normalizeAudioForTranscription 优先把浏览器录制的 .webm / .mp4 等转为单声道 16kHz 32kbps .ogg，
