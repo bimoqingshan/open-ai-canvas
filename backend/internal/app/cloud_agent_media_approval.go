@@ -140,6 +140,10 @@ func (s *Service) applyCloudAgentMediaApprovalUpdate(repo *repository.Repository
 		return err
 	}
 	if previous := state.Approval.Prepared; previous != nil && previous.GenerationID != "" {
+		// 试算在事务外进行，不能用重新读取的画布给旧报价换一组生成依赖。
+		if prepared.DependencyHash != previous.DependencyHash {
+			return creationConflict("画布生成依赖已变化，请重新读取画布后再申请审批；未提交任务")
+		}
 		prepared.GenerationID = previous.GenerationID
 		prepared.Hash = creationHash(prepared)
 	}

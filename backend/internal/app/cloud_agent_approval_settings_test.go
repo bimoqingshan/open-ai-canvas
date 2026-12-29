@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 func TestCloudAgentMediaReadHashSurvivesMoveBeforeDraft(t *testing.T) {
@@ -151,6 +152,40 @@ func TestCloudAgentMediaApprovalReusesPreparedInputsAfterModelRetry(t *testing.T
 	}
 	if plan == nil {
 		t.Fatal("retry did not retain prepared media admission")
+	}
+}
+
+func TestCloudAgentApprovalEditDetectsCanvasChangeAfterQuote(t *testing.T) {
+	s, db, args := agentMediaFixture(t)
+	run, _ := waitingAgentMediaApproval(t, s, args)
+	state, err := cloudAgentDecode(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds := 8
+	update, err := s.prepareCloudAgentMediaApprovalUpdate(run, &state, CloudAgentMediaSettings{
+		ChannelID: args.ChannelID, ChannelModelKey: args.ChannelModelKey, Size: args.Size, DurationSeconds: &seconds,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvas, err := s.repo.CanvasProjectForUser(run.UserID, state.Request.CanvasID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(canvas.PayloadJSON, "resource:ref-one", "resource:ref-two", 1)
+	if err := db.Model(canvas).Update("payload_json", changed).Error; err != nil {
+		t.Fatal(err)
+	}
+	err = s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(_ *model.CloudAgentExecution, repo *repository.Repository) error {
+		return s.applyCloudAgentMediaApprovalUpdate(repo, run, &state, update)
+	})
+	if appErr, ok := err.(*AppError); !ok || appErr.Status != 409 {
+		t.Fatalf("edited approval after a changed reference: %v", err)
+	}
+	current, err := s.repo.CloudAgent(run.UserID, run.ID)
+	if err != nil || current.Revision != run.Revision || current.Status != "waiting_approval" {
+		t.Fatalf("approval changed despite conflict: %v", err)
 	}
 }
 
