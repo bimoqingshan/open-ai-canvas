@@ -25,13 +25,16 @@ const dramaTailReferenceHeader = "以上一段尾帧作为本段的开场参考�
 const dramaTailReferenceLabel = "参考图0"
 
 type dramaRevisionPayload struct {
-	ReplayOnly        bool   `json:"replayOnly,omitempty"`
-	AcceptVideo       bool   `json:"acceptVideo,omitempty"`
-	Revision          int64  `json:"revision"`
-	NovelDialogueMode string `json:"novelDialogueMode,omitempty"`
-	TimingFailed      bool   `json:"timingFailed,omitempty"`
-	Seconds           int    `json:"seconds,omitempty"`
-	ContentDurationMs int64  `json:"contentDurationMs,omitempty"`
+	ReplayOnly         bool   `json:"replayOnly,omitempty"`
+	AcceptVideo        bool   `json:"acceptVideo,omitempty"`
+	KeyframePending    bool   `json:"keyframePending,omitempty"`
+	KeyframeResourceID string `json:"keyframeResourceId,omitempty"`
+	KeyframeSkipped    bool   `json:"keyframeSkipped,omitempty"`
+	Revision           int64  `json:"revision"`
+	NovelDialogueMode  string `json:"novelDialogueMode,omitempty"`
+	TimingFailed       bool   `json:"timingFailed,omitempty"`
+	Seconds            int    `json:"seconds,omitempty"`
+	ContentDurationMs  int64  `json:"contentDurationMs,omitempty"`
 	// MaxChars 是本次撰稿的实际正文上限，已扣除请求头并受制作台字数上限约束。
 	MaxChars int `json:"maxChars,omitempty"`
 	// Condensed 是本次撰写已做的自动精简次数。
@@ -103,6 +106,11 @@ func dramaVideoWaitReason(settings DramaSettings, p *model.DramaProduction, e *m
 	if extractPending {
 		return "等待补全后出现角色、道具或场景的外貌"
 	}
+	if settings.StrictCastReferences {
+		if names := dramaFailedCoreCharacters(segments[index].SegmentIndex, shots, lookup); len(names) > 0 {
+			return "等待主角参考图就绪：" + strings.Join(names, "、")
+		}
+	}
 	// 未生成的参考图在自动生图或已放行、且已有外貌依据时会被调度排队，同样要等。
 	// 没有外貌的后出现设定不会自动生图，不能一直卡住出片。
 	requested := p.Status == model.DramaStatusRunning && (settings.MediaMode != DramaMediaManual || p.AssetsReleased)
@@ -139,6 +147,31 @@ func dramaReferencesInProgress(segmentIndex int, shots []model.DramaShot, lookup
 				name = cast.Name + "·" + cast.LookName
 			}
 			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func dramaCoreCharacterFailed(cast model.DramaCast) bool {
+	return !cast.Locked && cast.Kind == "character" && cast.ParentID == "" &&
+		cast.ImageStatus == model.DramaMediaFailed && dramaCastHasImageBrief(cast)
+}
+
+func dramaFailedCoreCharacters(segmentIndex int, shots []model.DramaShot, lookup func(string) (model.DramaCast, bool)) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, shot := range shots {
+		if shot.SegmentIndex != segmentIndex {
+			continue
+		}
+		for _, id := range dramaShotCastIDs(shot) {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if cast, ok := lookup(id); ok && dramaCoreCharacterFailed(cast) {
+				names = append(names, cast.Name)
+			}
 		}
 	}
 	return names
@@ -236,6 +269,18 @@ func (preparation dramaSegmentPreparation) prepare(settings DramaSettings, draft
 			}
 			refs = append(refs, ref)
 		}
+	} else if !draft.keyframeSkipped && (draft.keyframeID != "" || settings.KeyframeFirst && !settings.Models.imageFor("scene").Empty()) && profile.supports("image_to_video") {
+		request.Operation = "image_to_video"
+		request.KeyframeFirst = true
+		request.FirstFrameResourceID = draft.keyframeID
+		header = append(header, "首帧图为本段开场关键帧。")
+		if draft.keyframeID != "" {
+			ref, err := preparation.resource.imageReference(draft.keyframeID, "first-frame", "first_frame")
+			if err != nil {
+				return request, nil, nil, err
+			}
+			refs = append(refs, ref)
+		}
 	} else if profile.supports("reference_to_video") {
 		request.Operation = "reference_to_video"
 	} else {
@@ -252,7 +297,7 @@ func (preparation dramaSegmentPreparation) prepare(settings DramaSettings, draft
 		request.ModelMaxImages = min(request.ModelMaxImages, 1)
 	}
 	capacity := request.ModelMaxImages
-	if previous != nil {
+	if previous != nil || request.KeyframeFirst {
 		capacity--
 	}
 	if request.Operation == "text_to_video" {
@@ -433,8 +478,8 @@ func (preparation dramaSegmentPreparation) prepare(settings DramaSettings, draft
 	}
 	// 强制参考图的模型（如只做参考图生视频）：本段发不出这么多张时准入必然拒收，预演先说明，不提交。
 	sent := len(refs)
-	if request.FirstFramePending {
-		sent++ // 上一段尾帧就绪后作为首帧发送
+	if request.FirstFramePending || request.KeyframeFirst && request.FirstFrameResourceID == "" {
+		sent++ // 尾帧或开场图就绪后作为首帧发送
 	}
 	if sent < profile.MinImages {
 		return request, refs, audios, fmt.Errorf("所选视频模型至少需要 %d 张参考图，本段只能发送 %d 张；请为本段补充已生成参考图的设定，或换用不强制参考图的视频模型", profile.MinImages, sent)
@@ -465,6 +510,8 @@ func (preparation dramaSegmentPreparation) audioReferences(request *DramaSegment
 			reference.Note = "角色尚未绑定声音样本"
 		case profile.MaxAudios <= 0:
 			reference.Note = "所选视频模型不支持参考音频"
+		case request.KeyframeFirst:
+			reference.Note = "关键帧先行采用图生视频，不能附带音色。可关闭关键帧先行，或在剪辑中放置独立配音"
 		case request.Operation == "image_to_video":
 			reference.Note = "当前模型用尾帧作首帧时不能附带音色。可改用支持图音多参的并行出片，或在剪辑中放置独立配音"
 		case request.Operation != "reference_to_video":
@@ -617,7 +664,8 @@ func (r *dramaRun) submitSegmentVideo(job *model.DramaJob) (*model.Task, bool, e
 		}
 		if queued.Revision == segment.Revision {
 			payload.PreviousWork = queued.PreviousWork
-		} else if job.AutoRetry > 0 {
+			payload.KeyframeResourceID, payload.KeyframeSkipped = queued.KeyframeResourceID, queued.KeyframeSkipped
+		} else if job.AutoRetry > 0 || queued.KeyframeResourceID != "" || queued.KeyframeSkipped {
 			return nil, true, nil
 		}
 	}
@@ -675,6 +723,7 @@ func (r *dramaRun) submitSegmentVideo(job *model.DramaJob) (*model.Task, bool, e
 			continue
 		}
 		draft.passthrough = episode.Passthrough
+		draft.keyframeID, draft.keyframeSkipped = payload.KeyframeResourceID, payload.KeyframeSkipped
 		request, refs, audios, err := r.s.prepareDramaSegment(r.settings, draft, *segment, previous, casts)
 		if err != nil {
 			return nil, false, err
@@ -713,6 +762,13 @@ func (r *dramaRun) submitSegmentVideo(job *model.DramaJob) (*model.Task, bool, e
 				return nil, false, err
 			}
 			return nil, true, nil
+		}
+		if request.KeyframeFirst && payload.KeyframeResourceID == "" {
+			if r.running[dramaPoolImage] >= r.settings.poolLimit(dramaPoolImage) {
+				return nil, false, errDramaVideoWaiting
+			}
+			task, err := r.submitSegmentKeyframe(job, &payload, draft, casts)
+			return task, false, err
 		}
 		payload.Seconds = request.Seconds
 		if episode.Passthrough {

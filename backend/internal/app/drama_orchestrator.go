@@ -383,7 +383,7 @@ func (r *dramaRun) syncJobs() error {
 		if job.Status == model.DramaJobQueued || job.Status == model.DramaJobRunning {
 			r.active[dramaJobKey(job.Kind, job.EpisodeID, job.ShotID, job.CastID)] = true
 			if job.Status == model.DramaJobRunning && !condenseHeld {
-				r.running[dramaDispatchPool(job.Kind)]++
+				r.running[dramaRunningPool(job)]++
 			}
 		}
 	}
@@ -504,6 +504,12 @@ func (r *dramaRun) syncRunningJobWithTask(job *model.DramaJob, preloaded *model.
 		if err := r.settleTaskAttempt(job, task, firstNonEmpty(task.Error, "生成失败")); err != nil {
 			return err
 		}
+		if dramaKeyframePending(job) {
+			if !mediaFailed || task.MediaRecoveryJSON != "" {
+				return r.failJob(job, firstNonEmpty(task.Error, "关键帧已取消或需要恢复"))
+			}
+			return r.finishSegmentKeyframe(job, task, firstNonEmpty(task.Error, "关键帧生成失败"))
+		}
 		if retried, err := r.scheduleDramaRetry(job, task); err != nil || retried {
 			return err
 		}
@@ -515,6 +521,12 @@ func (r *dramaRun) syncRunningJobWithTask(job *model.DramaJob, preloaded *model.
 func (r *dramaRun) applyCompletedJob(job *model.DramaJob, task *model.Task) error {
 	if err := r.settleTaskAttempt(job, task, ""); err != nil {
 		return err
+	}
+	if dramaKeyframePending(job) {
+		if !dramaMediaTaskMatchesJob(task, job) {
+			return r.failJob(job, "关键帧任务与当前作业不匹配，请核对任务记录")
+		}
+		return r.finishSegmentKeyframe(job, task, "")
 	}
 	if reading, err := dramaJobSkillReading(job); err != nil {
 		return err
@@ -859,21 +871,33 @@ func (r *dramaRun) plan() error {
 			}
 		}
 	}
+	segmentsByEpisode, err := r.s.repo.DramaSegmentsByProject(r.project.ID)
+	if err != nil {
+		return err
+	}
 	// 一集有待人工处理的视频时仍推进其余可运行段，同时给后续集腾出制作窗口。
 	if inFlight >= dramaEpisodeWindow && len(activeVideoEpisodes) > 0 {
 		stats, err := r.s.repo.DramaSegmentStats(r.project.ID)
 		if err != nil {
 			return err
 		}
+		blocked := map[string][]model.DramaShot{}
+		if r.settings.StrictCastReferences && slices.ContainsFunc(r.casts, dramaCoreCharacterFailed) {
+			shots, err := r.s.repo.DramaShotsByEpisodeIDs(activeVideoEpisodes)
+			if err != nil {
+				return err
+			}
+			for _, shot := range shots {
+				blocked[shot.EpisodeID] = append(blocked[shot.EpisodeID], shot)
+			}
+		}
 		for _, id := range activeVideoEpisodes {
-			if stats[id].FailedVideos > 0 {
+			if stats[id].FailedVideos > 0 || slices.ContainsFunc(segmentsByEpisode[id], func(segment model.DramaSegment) bool {
+				return len(blocked[id]) > 0 && !dramaSegmentVideoDone(segment) && len(dramaFailedCoreCharacters(segment.SegmentIndex, blocked[id], r.castLookup)) > 0
+			}) {
 				inFlight--
 			}
 		}
-	}
-	segmentsByEpisode, err := r.s.repo.DramaSegmentsByProject(r.project.ID)
-	if err != nil {
-		return err
 	}
 	allDone := p.PlanDone && len(episodes) > 0
 	for i := range episodes {
@@ -1240,7 +1264,7 @@ func (r *dramaRun) dispatch(allowGeneration bool) error {
 				return err
 			}
 		}
-		r.running[pool]++
+		r.running[dramaRunningPool(job)]++
 		if budgeted && task.BillingOrderID != "" {
 			order, err := r.s.repo.BillingOrder(task.BillingOrderID)
 			if err != nil {

@@ -195,7 +195,9 @@ type DramaSettings struct {
 	Models           DramaModels       `json:"models"`
 	TextThinking     DramaTextThinking `json:"textThinking,omitempty"`
 	// AutoFallbackModel 允许文字任务也按 MediaRetries 重试，并在连续故障时选择兼容备选。
-	AutoFallbackModel bool `json:"autoFallbackModel,omitempty"`
+	AutoFallbackModel    bool `json:"autoFallbackModel,omitempty"`
+	StrictCastReferences bool `json:"strictCastReferences,omitempty"`
+	KeyframeFirst        bool `json:"keyframeFirst,omitempty"`
 	// ReferenceLimit 是每段实际随请求发送的张数，0 表示按视频模型上限。
 	ReferenceLimit int `json:"referenceLimit"`
 	// EpisodeMode 是小说的分集方式：chapter 按章节固定分组（每 ChaptersPerEpisode 章一集），auto 由文本模型规划。
@@ -800,7 +802,8 @@ type DramaSegmentRequest struct {
 	PromptMaxChars int `json:"promptMaxChars,omitempty"`
 	// GenerateAudio 表示视频模型同步生成对白与音效；为 false 时本段视频没有声音。
 	GenerateAudio bool `json:"generateAudio"`
-	// FirstFrame 是上一段视频的最后一帧；第一段为空。FirstFramePending 表示上一段还没生成，生成后才能提交本段。
+	// 首帧来自上一段尾帧或单独生成的开场图。FirstFramePending 只表示等待上一段。
+	KeyframeFirst            bool                    `json:"keyframeFirst,omitempty"`
 	FirstFrameResourceID     string                  `json:"firstFrameResourceId,omitempty"`
 	FirstFramePending        bool                    `json:"firstFramePending"`
 	TailFrameAsReference     bool                    `json:"tailFrameAsReference,omitempty"`

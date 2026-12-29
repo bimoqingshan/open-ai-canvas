@@ -52,6 +52,63 @@ import "./drama.css";
 
 const MAX_FILE_BYTES = 40 * 1024 * 1024;
 
+/** 首次体验一键填入的短剧范例（按素材类型区分）。 */
+const SAMPLE_SOURCES: Record<DramaSourceFormat, { name: string; text: string }> = {
+    novel: {
+        name: "退婚之夜",
+        text: `第一章 退婚之夜
+
+暴雨砸在萧府正厅的青瓦上，厅内烛火摇曳。
+
+林晚一身玄色雨衣，推开雕花木门，雨水顺着衣角滴落在青石板上。她抬眼看向主位上神色冷淡的顾言，把一封烫金婚书轻轻推到桌案中央。
+
+“顾公子，三年前的婚约，今日就此作罢。”林晚语气平静，指尖却微微发白。
+
+顾言端起茶盏，连眼皮都没抬一下，轻笑一声：“林小姐想清楚了？走出这道门，林家在京城可就再无依靠。”
+
+林晚没有退缩，反而上前一步，从袖中取出一枚裂纹玉佩拍在婚书之上。
+
+“靠山会倒，但我手里的证据不会。”她声音压低，目光如刃，“明日早朝之前，顾家最好先把当年欠我父亲的账算清楚。”
+
+茶盏啪地落在桌案上，滚烫的茶水溅湿了顾言的衣袖。他终于抬头，眼底闪过一丝真正的寒意。`,
+    },
+    script: {
+        name: "退婚之夜",
+        text: `第1集 退婚之夜
+
+第1场 内景 萧府正厅 夜 雨
+△暴雨声中，雕花木门被推开。林晚身披湿透的玄色雨衣大步走进，目光直视主位上的顾言。
+△林晚将烫金婚书推到长桌中央。
+林晚（平静克制）：顾公子，三年前的婚约，今日就此作罢。
+△顾言端起青瓷茶盏轻抿一口，嘴角微扬。
+顾言（轻蔑）：林小姐想清楚了？走出这道门，林家在京城可就再无依靠。
+△林晚从袖中取出一枚带裂纹的古玉佩，重重拍在婚书上。
+林晚（压低声音，眼神凌厉）：靠山会倒，但我手里的证据不会。明日早朝之前，顾家最好先把当年欠我父亲的账算清楚。
+△茶盏重重顿在案上，茶水四溅。顾言猛然抬头，眼神骤冷。`,
+    },
+    storyboard: {
+        name: "退婚之夜",
+        text: `| 镜号 | 场景 | 角色 | 景别 | 运镜 | 画面 | 台词 | 时长 |
+| 01 | 萧府正厅 | 林晚 | 全景 | 推 | 暴雨夜，林晚穿玄色雨衣推门而入，雨水滴落青石板 | | 3s |
+| 02 | 萧府正厅 | 林晚 | 特写 | 固定 | 林晚白皙手指将烫金婚书推到桌案中央 | 林晚：顾公子，三年前的婚约，今日就此作罢。 | 4s |
+| 03 | 萧府正厅 | 顾言 | 近景 | 摇 | 顾言低头拨弄茶盖，神色冷淡轻笑 | 顾言：走出这道门，林家可就再无依靠。 | 3.5s |
+| 04 | 萧府正厅 | 林晚 | 近景 | 推 | 林晚将裂纹古玉佩拍在婚书上，目光如刃 | 林晚：靠山会倒，但我手里的证据不会。 | 4s |`,
+    },
+};
+
+function detectLikelyFormat(text: string, current: DramaSourceFormat): DramaSourceFormat | null {
+    const sample = text.trim();
+    if (sample.length < 40) return null;
+    const lines = sample.split(/\r?\n/).filter((line) => line.trim());
+    const pipeLines = lines.filter((line) => (line.match(/\|/g) || []).length >= 3).length;
+    const tabLines = lines.filter((line) => (line.match(/\t/g) || []).length >= 3).length;
+    if ((pipeLines >= 2 || tabLines >= 2) && current !== "storyboard") return "storyboard";
+    const sceneCue = lines.some((line) => /^第\s*[0-9一二三四五六七八九十]+\s*场/.test(line.trim())) || lines.filter((line) => line.trim().startsWith("△")).length >= 2;
+    const colonDialogue = lines.filter((line) => /^[\u4e00-\u9fa5A-Za-z]{1,8}(?:[（(][^）)]{1,12}[）)])?[:：].+/.test(line.trim())).length;
+    if ((sceneCue || colonDialogue >= 3) && current === "novel") return "script";
+    return null;
+}
+
 /** 从画布“交给短剧自动制作”带来的预填内容；canvasId 是创建后要关联的原画布（已关联项目的画布不带）。 */
 type DramaCreatePrefill = { name?: string; sourceFormat?: DramaSourceFormat; text: string; canvasId?: string };
 const RATIOS = [
@@ -116,7 +173,11 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     const perEpisode = episodeMode === "chapter";
     // 剧本与分镜每个标题就是一集；小说按章分集时可每 N 章合成一集。
     const chaptersPerEpisode = sourceFormat === "novel" && perEpisode ? groupSize : 1;
-    const analysis = useMemo(() => (sourceText ? (strictImport || sourceText.startsWith('{"storyboardSheets":') ? analyzeStoryboardImport(sourceText) : analyzeNovel(sourceText, { perEpisode })) : null), [perEpisode, sourceText, strictImport]);
+    const source = sourceText || (pasteMode ? pasteText.trim() : "");
+    const parsed = useMemo(() => (source ? (strictImport || source.startsWith('{"storyboardSheets":') ? analyzeStoryboardImport(source) : analyzeNovel(source, { perEpisode })) : null), [perEpisode, source, strictImport]);
+    const analysis = sourceText ? parsed : null;
+    const preview = sourceText ? null : parsed;
+    const suggestedFormat = useMemo(() => (preview ? detectLikelyFormat(source, sourceFormat) : null), [preview, source, sourceFormat]);
     // 选章跟随这一次的拆章结果：换素材或切换分集方式会重新拆章，选择回到默认（长篇只选前几章）。
     const [picked, setPicked] = useState<{ source: NovelAnalysis; chapters: Set<number> } | null>(() => (draft && analysis?.chapters.length === draft.chapterCount ? { source: analysis, chapters: new Set(draft.selectedChapters) } : null));
     const selection = useMemo(() => (analysis ? (picked?.source === analysis ? picked.chapters : defaultChapterSelection(analysis.chapters.length)) : new Set<number>()), [analysis, picked]);
@@ -135,7 +196,7 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     );
     const oversizedGroup = !strictImport && episodeGroups.find((group) => group.chars > EPISODE_GROUP_CHARS);
     // 单章原文上限只约束选中的章节；预留章节加入制作时再检查。
-    const longChapters = useMemo(() => (analysis && perEpisode ? analysis.chapters.flatMap((chapter, index) => (sourceChars(chapter.text) > chapterLimit ? [index] : [])) : []), [analysis, perEpisode, chapterLimit]);
+    const longChapters = useMemo(() => (parsed && perEpisode ? parsed.chapters.flatMap((chapter, index) => (sourceChars(chapter.text) > chapterLimit ? [index] : [])) : []), [parsed, perEpisode, chapterLimit]);
     const longSelected = longChapters.filter((index) => selection.has(index)).length;
     const [name, setName] = useState(draft?.name ?? "");
     const [aspectRatio, setAspectRatio] = useState(draft?.settings.aspectRatio ?? "9:16");
@@ -211,6 +272,8 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         referenceLimit: draft?.settings.referenceLimit ?? 9,
         mediaRetries: draft?.settings.mediaRetries ?? 3,
         autoFallbackModel: draft?.settings.autoFallbackModel,
+        strictCastReferences: draft?.settings.strictCastReferences,
+        keyframeFirst: draft?.settings.keyframeFirst,
         confirmBatch: draft?.settings.confirmBatch,
         confirmDelete: draft?.settings.confirmDelete,
         imageConcurrency: draft?.settings.imageConcurrency,
@@ -247,7 +310,7 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     }, [estimate, budgetCredits]);
 
     const loadText = (text: string, fileName?: string) => {
-        const result = strictImport || /\.(xlsx|csv|tsv|json)$/i.test(fileName || "") ? analyzeStoryboardImport(text) : analyzeNovel(text, { perEpisode });
+        const result = !fileName && preview ? preview : strictImport || /\.(xlsx|csv|tsv|json)$/i.test(fileName || "") ? analyzeStoryboardImport(text) : analyzeNovel(text, { perEpisode });
         if (!result.chapters.length) {
             message.error("没有读取到正文，请检查文件内容");
             return;
@@ -255,7 +318,7 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         setSourceText(text);
         setBudgetCredits(null);
         if (fileName && !name) setName(titleFromFileName(fileName));
-        if (!fileName && !name) setName(result.chapters[0]?.title.slice(0, 20) || "未命名短剧");
+        if (!fileName && !name) setName(text === SAMPLE_SOURCES[sourceFormat].text ? SAMPLE_SOURCES[sourceFormat].name : result.chapters[0]?.title.slice(0, 20) || "未命名短剧");
     };
     const loadFile = async (file: File) => {
         if (!/\.(txt|md|markdown|xlsx|csv|tsv|json)$/i.test(file.name)) {
@@ -406,17 +469,76 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
                         onDrop={onDrop}
                     >
                         {pasteMode ? (
-                            <div className="grid w-full max-w-[860px] gap-3">
-                                <Input.TextArea
-                                    autoFocus
-                                    value={pasteText}
-                                    onChange={(event) => setPasteText(event.target.value)}
-                                    placeholder={`${SOURCE_FORMAT_LABEL[sourceFormat].placeholder}\n\n包含“第一章 / 第1集 / Chapter 1”这类标题时会自动拆分；${sourceFormat === "novel" ? "" : "每个标题就是一集，"}也可以只放第 1 集，之后在制作台逐集追加。`}
-                                    autoSize={{ minRows: 14, maxRows: 24 }}
-                                />
-                                <div className="flex justify-end gap-2">
+                            <div className="grid w-full max-w-[980px] min-h-0 gap-3 overflow-y-auto p-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--fs-caption)]">
+                                    <span>
+                                        粘贴{SOURCE_FORMAT_LABEL[sourceFormat].title} · {formatCount(sourceChars(source))} 字
+                                    </span>
+                                    {source ? (
+                                        <Button type="text" size="small" onClick={() => setPasteText("")}>
+                                            清空
+                                        </Button>
+                                    ) : (
+                                        <Button type="link" size="small" onClick={() => setPasteText(SAMPLE_SOURCES[sourceFormat].text)}>
+                                            填入示例
+                                        </Button>
+                                    )}
+                                </div>
+                                <div className={preview ? "grid gap-3 text-left md:grid-cols-[minmax(0,1fr)_280px]" : ""}>
+                                    <Input.TextArea
+                                        autoFocus
+                                        aria-label="短剧正文"
+                                        value={pasteText}
+                                        onChange={(event) => setPasteText(event.target.value)}
+                                        onKeyDown={(event) => {
+                                            if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && preview?.chapters.length) {
+                                                event.preventDefault();
+                                                loadText(source);
+                                            }
+                                        }}
+                                        placeholder={`${SOURCE_FORMAT_LABEL[sourceFormat].placeholder}\n\n包含“第一章 / 第1集 / Chapter 1”这类标题时会自动拆分；${sourceFormat === "novel" ? "" : "每个标题就是一集，"}也可以只放第 1 集，之后在制作台逐集追加。`}
+                                        autoSize={{ minRows: 12, maxRows: 18 }}
+                                    />
+                                    {preview && (
+                                        <aside className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--drama-line)] bg-[var(--drama-sunken)] p-3 text-[var(--fs-caption)]" aria-label="拆章预览">
+                                            <strong aria-live="polite">
+                                                识别到 {formatCount(preview.chapters.length)} {sourceFormat === "novel" ? "章" : "集"}
+                                            </strong>
+                                            {suggestedFormat && (
+                                                <button type="button" className="drama-link text-left" onClick={() => setSourceFormat(suggestedFormat)}>
+                                                    看起来像{SOURCE_FORMAT_LABEL[suggestedFormat].title}，切换格式
+                                                </button>
+                                            )}
+                                            {longChapters.length > 0 && (
+                                                <span className="text-[var(--drama-warn)]">
+                                                    有 {longChapters.length} {sourceFormat === "novel" ? "章" : "集"}超过 {formatCount(chapterLimit)} 字，建议加「第 N 集」标题拆开。
+                                                </span>
+                                            )}
+                                            {preview.issues
+                                                .filter((issue) => issue.kind !== "too_long")
+                                                .map((issue) => (
+                                                    <span className="text-[var(--drama-muted)]" key={issue.kind}>
+                                                        {issue.message}
+                                                    </span>
+                                                ))}
+                                            <ol className="max-h-56 overflow-y-auto">
+                                                {preview.chapters.slice(0, 24).map((chapter, index) => (
+                                                    <li className="flex items-center gap-2 py-1" key={index}>
+                                                        <span className="min-w-0 flex-1 truncate" title={chapter.title}>
+                                                            {chapter.title}
+                                                        </span>
+                                                        <span className={longChapters.includes(index) ? "text-[var(--drama-warn)]" : "text-[var(--drama-muted)]"}>{formatCount(sourceChars(chapter.text))} 字</span>
+                                                    </li>
+                                                ))}
+                                            </ol>
+                                            {preview.chapters.length > 24 && <span className="text-[var(--drama-muted)]">还有 {formatCount(preview.chapters.length - 24)} 项，解析后查看全部</span>}
+                                        </aside>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center justify-end gap-2">
+                                    <span className="mr-auto text-[var(--fs-tiny)] text-[var(--drama-muted)]">Ctrl / ⌘ + Enter 解析正文</span>
                                     <Button onClick={() => setPasteMode(false)}>取消</Button>
-                                    <Button type="primary" disabled={!pasteText.trim()} onClick={() => loadText(pasteText)}>
+                                    <Button type="primary" disabled={!preview?.chapters.length} onClick={() => loadText(source)}>
                                         解析正文
                                     </Button>
                                 </div>

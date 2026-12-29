@@ -159,6 +159,36 @@ async function click(label: string) {
     await settle();
 }
 
+test("粘贴时实时拆章，提示超长并通过快捷键确认，解析前不提交", async () => {
+    await openPage(false, false);
+    await click("没有文件？直接粘贴");
+    await click("填入示例");
+    const preview = () => host.querySelector('[aria-label="拆章预览"]')?.textContent;
+    expect(preview()).toContain("退婚之夜");
+    const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="短剧正文"]')!;
+    const setText = async (value: string) => {
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await settle();
+    };
+    await setText(sourceText + "\n第二章 再见\n" + "雨".repeat(12001));
+    expect(preview()).toContain("识别到 2 章");
+    expect(preview()).toContain("超过");
+    await setText(sourceText + "\n第二章 再见\n雨又开始下了。");
+    expect(preview()).toContain("再见");
+    expect(preview()).not.toContain("超过");
+    expect(submitted).toHaveLength(0);
+    await act(async () => {
+        field.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }) as unknown as KeyboardEvent);
+    });
+    await settle();
+    expect(preview()).toBeUndefined();
+    expect(host.textContent).toContain("已选 2 / 2 章");
+    expect(submitted).toHaveLength(0);
+});
+
 test("新建显示推荐来源，报价后允许改审阅方式，后台重新读取推荐保留编辑", async () => {
     await openPage();
     expect(host.textContent).toContain(recommended.name);

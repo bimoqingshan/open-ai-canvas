@@ -71,6 +71,9 @@ func (s *Service) retryDramaMediaResults(tx *repository.Repository, project *mod
 func dramaMediaTaskMatchesJob(task *model.Task, job *model.DramaJob) bool {
 	matches := job.Kind == model.DramaJobCastImage && task.Type == "canvas_image" ||
 		job.Kind == model.DramaJobSegmentVideo && task.Type == "canvas_video"
+	if dramaKeyframePending(job) {
+		matches = task.Type == "canvas_image"
+	}
 	return matches && dramaTaskMatchesJob(task, job)
 }
 
@@ -147,7 +150,11 @@ func (r *dramaRun) scheduleDramaRetry(job *model.DramaJob, task *model.Task) (bo
 	if !textJob {
 		next.Attempt++
 	}
-	err = r.s.repo.Transaction(func(tx *repository.Repository) error {
+	return true, r.requeueDramaJob(job, next, payload)
+}
+
+func (r *dramaRun) requeueDramaJob(job *model.DramaJob, next model.DramaJob, payload dramaRevisionPayload) error {
+	err := r.s.repo.Transaction(func(tx *repository.Repository) error {
 		updated := true
 		var err error
 		if job.Kind == model.DramaJobSegmentVideo {
@@ -167,16 +174,16 @@ func (r *dramaRun) scheduleDramaRetry(job *model.DramaJob, task *model.Task) (bo
 		if !updated {
 			next.Status, next.NextRetryAt = model.DramaJobCanceled, nil
 		}
-		return tx.BindDramaJobTask(&next, model.DramaJobRunning, task.ID)
+		return tx.BindDramaJobTask(&next, model.DramaJobRunning, job.TaskID)
 	})
 	if errors.Is(err, repository.ErrDramaJobChanged) {
-		return true, nil
+		return nil
 	}
 	if err != nil {
-		return false, &dramaSyncDeferred{err: err}
+		return &dramaSyncDeferred{err: err}
 	}
 	*job = next
-	return true, nil
+	return nil
 }
 
 func retryableDramaMediaFailure(task *model.Task, call model.ApiCallLog) bool {

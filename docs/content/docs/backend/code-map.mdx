@@ -116,6 +116,9 @@ description: 从产品功能快速定位主要代码入口
 
 ## 短剧自动制作
 
+- `internal/app/drama_segment_video.go` 共用预演与提交的角色等待、首帧模式和图片容量规则。`drama_keyframe.go`、`drama_media_retry.go`、`drama_orchestrator.go` 处理开场图、按版本重新排队及独立账单。`internal/production/keyframe.go` 组装起幅图提示词。
+- `web/src/pages/projects/create.tsx` 的实时拆章和确认共用 `novel-parse.ts`、`storyboard-file.ts` 的解析结果。`studio/batch-settings.tsx` 保存两项开关。
+
 - `internal/production/parse.go` 的 `ParseScriptWithDiagnostics` 逐镜解析。`internal/app/drama_orchestrator.go` 保存剧集警告，`drama_service.go` 和 `drama_workflow.go` 分别负责待处理列表和流程结果。
 
 - `production/json_repair.go` 负责模型输出的格式修复与重复键检查。`app/drama_qc.go` 负责段视频抽检和自然尾帧选择。`app/drama_media_retry.go` 根据执行回执和订单确定是否允许重试，`app/drama_fallback.go` 根据连续故障、目录权限、实际请求参数与报价筛选备用模型。

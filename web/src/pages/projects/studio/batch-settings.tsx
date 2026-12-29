@@ -56,6 +56,20 @@ export function BatchSettings({ projectId, production, onClose, onChanged, onAdv
                         </div>
                         <Switch aria-label="自动切换备用模型" checked={!!settings.autoFallbackModel} onChange={(autoFallbackModel) => patch({ autoFallbackModel })} />
                     </div>
+                    <div className="drama-batch-row">
+                        <div className="drama-batch-row-text">
+                            <span>主角参考图失败时等待</span>
+                            <small>只暂停引用失败角色的剧情段。重试参考图或上传替代图后继续。</small>
+                        </div>
+                        <Switch aria-label="主角参考图失败时等待" checked={!!settings.strictCastReferences} onChange={(strictCastReferences) => patch({ strictCastReferences })} />
+                    </div>
+                    <div className="drama-batch-row">
+                        <div className="drama-batch-row-text">
+                            <span>关键帧先行</span>
+                            <small>无需续接上一段尾帧、且模型支持图生视频时，先生成首帧。每段另计一张图片的费用。</small>
+                        </div>
+                        <Switch aria-label="关键帧先行" checked={!!settings.keyframeFirst} onChange={(keyframeFirst) => patch({ keyframeFirst })} />
+                    </div>
                     {(
                         [
                             ["imageConcurrency", "参考图并发"],

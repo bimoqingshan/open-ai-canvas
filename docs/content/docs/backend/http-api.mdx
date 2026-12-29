@@ -99,6 +99,8 @@ description: 信封、错误码与 OpenAPI
 
 ## 短剧批产流水线
 
+制作设置增加两个可选布尔字段，缺省均为关闭。`strictCastReferences` 使依赖生成失败的主角参考图的段等待。`keyframeFirst` 优先生成单独计费的开场图，段预演的 `request.keyframeFirst` 标识本段适用。开场图沿用视频作业 ID，单独建立 `canvas_image` 任务和结算记录，实际视频仍由 `canvas_video` 提交。
+
 分集和摘要的 `episodes[]` 可带 `warning`。待处理列表的 `episode_warning` 用于核对分镜，计入 `inboxCount`，不计入 `inboxFailureCount`。`workflow.warningItems` 为警告集数，`workflow.outcome` 可为 `in_progress`、`partial`、`failed`、`succeeded` 或 `success_with_warning`。
 
 - 作品设置的 `autoFallbackModel` 默认为 `false`。显式开启后，文字任务遇到有明确失败回执的瞬时故障时，也可在 `mediaRetries` 上限内重试。文字、参考图、视频在连续两次已结算且未扣费的瞬时故障后，按同一请求参数选择当前用户可用、报价不高于原模型的兼容备选。若无匹配项则沿用原模型。不会增加重试次数。

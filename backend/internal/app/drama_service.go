@@ -1147,11 +1147,13 @@ func (s *Service) dramaPreviewResources(userID, finalID string, rows []model.Dra
 
 // dramaSegmentDraft 是一个剧情段的镜头分组与撰写素材；预览与撰写任务共用。
 type dramaSegmentDraft struct {
-	passthrough bool
-	world       production.WorldAnchor
-	view        DramaSegmentView
-	input       production.SegmentPromptInput
-	shots       []model.DramaShot
+	keyframeID      string
+	keyframeSkipped bool
+	passthrough     bool
+	world           production.WorldAnchor
+	view            DramaSegmentView
+	input           production.SegmentPromptInput
+	shots           []model.DramaShot
 }
 
 // buildDramaSegmentDrafts 按镜头的 SegmentIndex 分段。参考图编号依次为角色、道具、场景，各自按首次出场顺序排列；

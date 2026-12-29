@@ -468,7 +468,15 @@ function SegmentReceipt({ segment }: { segment: DramaSegment }) {
         {
             tone: request.firstFramePending ? "warn" : "ok",
             label: request.tailFrameAsReference ? "开场参考" : "首帧",
-            value: independent ? (segment.index === 0 ? "开场段，无首帧" : "本段独立生成，无首帧") : request.firstFrameResourceId ? `第 ${segment.index} 段正片尾帧` : `等待第 ${segment.index} 段正片尾帧`,
+            value: request.keyframeFirst
+                ? "先生成开场关键帧，图片另计费"
+                : independent
+                  ? segment.index === 0
+                      ? "开场段，无首帧"
+                      : "本段独立生成，无首帧"
+                  : request.firstFrameResourceId
+                    ? `第 ${segment.index} 段正片尾帧`
+                    : `等待第 ${segment.index} 段正片尾帧`,
         },
         { tone: "info", label: "生成方式", value: OPERATION_LABEL[request.operation] },
         { tone: "info", label: "时长", value: `${request.seconds || Math.round(segment.durationMs / 1000)} 秒${request.maxVideoSeconds ? `（模型单次最长 ${request.maxVideoSeconds} 秒）` : ""}` },
@@ -803,6 +811,7 @@ export function SegmentPrompt({
                         </button>
                     </div>
                     <div className="drama-sdx-prefix-refs">
+                        {request.keyframeFirst && <span className="drama-sdx-prefix-ref is-frame">首帧 · 开场关键帧（另计费）</span>}
                         {request.firstFramePending || request.firstFrameResourceId ? <span className="drama-sdx-prefix-ref is-frame">{request.tailFrameAsReference ? "开场参考" : "首帧"} · 上一段正片尾帧</span> : null}
                         {request.references.map((ref, index) => {
                             const resourceId = ref.resourceId || castById.get(ref.castId)?.imageResourceId;

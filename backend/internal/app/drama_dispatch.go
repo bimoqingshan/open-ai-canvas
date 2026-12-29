@@ -138,7 +138,7 @@ func (s *Service) dramaDispatchWaits(p *model.DramaProduction, snapshot *dramaDi
 			run.active[dramaJobKey(job.Kind, job.EpisodeID, job.ShotID, job.CastID)] = true
 		}
 		if job.Status == model.DramaJobRunning {
-			running[dramaDispatchPool(job.Kind)]++
+			running[dramaRunningPool(&job)]++
 		} else {
 			queued = append(queued, job)
 		}

@@ -514,18 +514,20 @@ test("流水线首次点击可弹窗编辑对白、管理参考资产、修改�
     await act(async () => button("取消").click());
 });
 
-test("批产设置默认不切换备用模型，由用户显式开启并保存", async () => {
+test("批产设置默认关闭备用模型、主角等待和关键帧先行，由用户显式开启并保存", async () => {
     await mountRewriteStudio(episodes[1], [rewriteSegment(0)]);
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="批产设置"]')!.click());
     await settle();
-    const toggle = document.querySelector<HTMLButtonElement>('.drama-batch-modal button[aria-label="自动切换备用模型"]')!;
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await act(async () => toggle.click());
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    for (const label of ["自动切换备用模型", "主角参考图失败时等待", "关键帧先行"]) {
+        const toggle = document.querySelector<HTMLButtonElement>(`.drama-batch-modal button[aria-label="${label}"]`)!;
+        expect(toggle.getAttribute("aria-checked")).toBe("false");
+        await act(async () => toggle.click());
+        expect(toggle.getAttribute("aria-checked")).toBe("true");
+    }
     patch.mockImplementationOnce(async () => ({}) as never);
     await act(async () => button("保存设置").click());
     await settle();
-    expect(patch).toHaveBeenCalledWith("/dramas/p1/settings", expect.objectContaining({ settings: expect.objectContaining({ autoFallbackModel: true }) }));
+    expect(patch).toHaveBeenCalledWith("/dramas/p1/settings", expect.objectContaining({ settings: expect.objectContaining({ autoFallbackModel: true, strictCastReferences: true, keyframeFirst: true }) }));
 });
 
 test("暂停的自动制作作品可在实际分镜页确认第二集新稿", async () => {

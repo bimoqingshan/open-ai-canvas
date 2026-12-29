@@ -106,6 +106,8 @@ export type DramaNovelDialogueMode = "verbatim" | "adapted";
 export type DramaSettings = {
     mediaRetries?: number;
     autoFallbackModel?: boolean;
+    strictCastReferences?: boolean;
+    keyframeFirst?: boolean;
     confirmBatch?: boolean;
     confirmDelete?: boolean;
     passthrough?: boolean;
@@ -491,6 +493,7 @@ export type DramaSegmentRequest = {
     generateAudio: boolean;
     firstFrameResourceId?: string;
     firstFramePending: boolean;
+    keyframeFirst?: boolean;
     tailFrameAsReference?: boolean;
     references: DramaSegmentReference[];
     referenceAttachmentsOnly?: boolean;
