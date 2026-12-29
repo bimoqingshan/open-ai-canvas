@@ -29,6 +29,13 @@ func (r *Repository) AppendAdminAudit(event *model.AdminAuditEvent) error {
 	return r.db.Create(event).Error
 }
 
+func (r *Repository) AppendAdminAuditOnce(event *model.AdminAuditEvent) (bool, error) {
+	result := r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}}, DoNothing: true,
+	}).Create(event)
+	return result.RowsAffected == 1, result.Error
+}
+
 // BulkDisableUsers 把管理员保留校验、会话清理、状态更新和审计写入放在同一事务中，避免部分停用。
 func (r *Repository) BulkDisableUsers(actorID string, userIDs []string, events []model.AdminAuditEvent, now time.Time) ([]model.User, error) {
 	var users []model.User

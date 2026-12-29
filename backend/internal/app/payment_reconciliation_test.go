@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -147,13 +149,82 @@ func (p *reconciliationTestProvider) QueryOrder(_ context.Context, config paymen
 	return p.result, nil
 }
 
+type failingBillProvider struct {
+	payment.Provider
+	downloads int
+}
+
+func (p *failingBillProvider) Descriptor() payment.Descriptor {
+	return payment.Descriptor{ID: "bill-provider", PluginID: "bill-plugin"}
+}
+
+func (*failingBillProvider) ValidateConfig(payment.Config) error { return nil }
+
+func (p *failingBillProvider) DownloadTradeBill(context.Context, payment.Config, time.Time) ([]payment.BillRecord, error) {
+	p.downloads++
+	return nil, &payment.ProviderError{Code: "bill_download_failed", Message: "账单下载未完成", Cause: errors.New("https://provider.invalid/?key=test-merchant-value")}
+}
+
+func TestDailyPaymentReconciliationAlertsOnceWithoutStoppingRetries(t *testing.T) {
+	db, svc := openPaymentWorkerTestDB(t)
+	if err := db.AutoMigrate(&model.PaymentReconciliationRun{}, &model.PaymentReconciliationItem{}, &model.AdminAuditEvent{}, &model.SystemSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	provider := &failingBillProvider{}
+	registry, err := payment.NewRegistry(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.paymentRegistry.Store(registry)
+	desc := provider.Descriptor()
+	config := model.PaymentProviderConfig{ID: "cfg", ProviderID: desc.ID, PluginID: desc.PluginID, Version: 1, Enabled: true, ConfigCipher: `{"fixture":"bill"}`}
+	if err := db.Create(&config).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	yesterday := time.Now().In(paymentBillLocation).AddDate(0, 0, -1)
+	date := yesterday.Format(time.DateOnly)
+	svc.runDailyPaymentReconciliation(ctx, desc.ID, date)
+	var first model.PaymentReconciliationRun
+	if err := db.First(&first, "provider_id = ? AND bill_date = ?", desc.ID, date).Error; err != nil || first.Status != model.PaymentReconciliationFailed {
+		t.Fatalf("first reconciliation status = %q, error = %v", first.Status, err)
+	}
+	if err := db.Model(&first).Update("updated_at", time.Now().Add(-31*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.runDailyPaymentReconciliation(ctx, desc.ID, date)
+	if provider.downloads != 2 {
+		t.Fatalf("bill downloads = %d, want two attempts", provider.downloads)
+	}
+	var alerts []model.AdminAuditEvent
+	if err := db.Where("action = ?", "payment.reconciliation.alert").Find(&alerts).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].TargetID != desc.ID+":"+date || alerts[0].ActorUserID != "system" {
+		t.Fatalf("expected one system alert per provider and date, got %+v", alerts)
+	}
+	var metadata map[string]string
+	if err := json.Unmarshal([]byte(alerts[0].MetadataJSON), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata["runId"] != first.ID || metadata["reason"] != "bill_download_failed" || strings.Contains(alerts[0].MetadataJSON, "test-merchant-value") {
+		t.Fatalf("unexpected reconciliation alert metadata: %v", metadata)
+	}
+	svc.runDailyPaymentReconciliation(ctx, desc.ID, yesterday.AddDate(0, 0, -1).Format(time.DateOnly))
+	svc.runDailyPaymentReconciliation(ctx, "missing-provider", date)
+	var count int64
+	if err := db.Model(&model.AdminAuditEvent{}).Where("action = ?", "payment.reconciliation.alert").Count(&count).Error; err != nil || count != 3 {
+		t.Fatalf("different bills and providers must alert independently: count=%d err=%v", count, err)
+	}
+}
+
 func TestPaymentReconciliationDatesIncludeYesterdayFailedAndMissingBills(t *testing.T) {
 	now := time.Date(2026, 12, 10, 11, 0, 0, 0, paymentBillLocation)
 	start := time.Date(2026, 12, 5, 0, 0, 0, 0, paymentBillLocation)
 	yesterday := start.AddDate(0, 0, 4)
 	dates := paymentReconciliationDates(start, yesterday, now.Add(-30*time.Minute), []model.PaymentReconciliationRun{
 		{BillDate: "2026-12-05", Status: model.PaymentReconciliationCompleted},
-		{BillDate: "2026-12-06", Status: model.PaymentReconciliationFailed, UpdatedAt: now.Add(-time.Hour)},
+		{BillDate: "2026-12-06", Status: model.PaymentReconciliationFailed, CreatedAt: now.Add(-48 * time.Hour), UpdatedAt: now.Add(-time.Hour)},
 		{BillDate: "2026-12-07", Status: model.PaymentReconciliationRunning, UpdatedAt: now.Add(-10 * time.Minute)},
 	})
 	if want := []string{"2026-12-09", "2026-12-06", "2026-12-08"}; !slices.Equal(dates, want) {

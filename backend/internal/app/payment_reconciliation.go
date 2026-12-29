@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	feishuintegration "yingce/backend/internal/integrations/feishu"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/payment"
 	"yingce/backend/internal/repository"
@@ -464,17 +468,78 @@ func (s *Service) maybeRunDailyPaymentReconciliation(ctx context.Context) {
 		}
 		dates := paymentReconciliationDates(from, yesterday, now.Add(-30*time.Minute), runs)
 		for _, date := range dates {
-			run, err := s.runPaymentReconciliation(ctx, nil, descriptor.ID, date)
-			switch {
-			case err != nil && run != nil:
-				log.Printf("payment reconciliation incomplete: provider=%s bill_date=%s run_id=%s", descriptor.ID, date, run.ID)
-			case err != nil:
-				log.Printf("payment reconciliation start failed: provider=%s bill_date=%s error_type=%T", descriptor.ID, date, err)
-			case err == nil && run != nil && run.Status == model.PaymentReconciliationCompleted && run.ErrorItems > 0:
-				log.Printf("payment reconciliation discrepancies: provider=%s bill_date=%s run_id=%s items=%d", descriptor.ID, date, run.ID, run.ErrorItems)
-			}
+			s.runDailyPaymentReconciliation(ctx, descriptor.ID, date)
 		}
 	}
+}
+
+func (s *Service) runDailyPaymentReconciliation(ctx context.Context, providerID, date string) {
+	run, err := s.runPaymentReconciliation(ctx, nil, providerID, date)
+	if err == nil {
+		if run != nil && run.Status == model.PaymentReconciliationCompleted && run.ErrorItems > 0 {
+			log.Printf("payment reconciliation discrepancies: provider=%s bill_date=%s run_id=%s items=%d", providerID, date, run.ID, run.ErrorItems)
+		}
+		return
+	}
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+	reason := paymentReconciliationAlertReason(err)
+	log.Printf("payment reconciliation failed: provider=%s bill_date=%s run_id=%s reason=%s error_type=%T", providerID, date, runID, reason, err)
+	if alertErr := s.recordPaymentReconciliationAlert(ctx, providerID, date, runID, reason); alertErr != nil {
+		log.Printf("payment reconciliation alert failed: provider=%s bill_date=%s error_type=%T", providerID, date, alertErr)
+	}
+}
+
+// 错误正文和底层网络错误可能含商户参数，告警只传稳定的错误码。
+func paymentReconciliationAlertReason(err error) string {
+	var providerErr *payment.ProviderError
+	switch {
+	case errors.Is(err, payment.ErrTradeBillNotFound):
+		return "TRADE_BILL_NOT_FOUND"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "对账超时"
+	case errors.As(err, &providerErr):
+		if code := sanitizeDiagnosticIdentifier(providerErr.Code); code != "" {
+			return code
+		}
+		return "支付渠道返回错误"
+	default:
+		return "账单处理失败"
+	}
+}
+
+func (s *Service) recordPaymentReconciliationAlert(ctx context.Context, providerID, date, runID, reason string) error {
+	targetID := providerID + ":" + date
+	metadata, err := json.Marshal(map[string]string{"providerId": providerID, "billDate": date, "runId": runID, "reason": reason})
+	if err != nil {
+		return err
+	}
+	// 由同一渠道、同一账单日确定事件主键，只有首次落库的实例才推送飞书。
+	sum := sha256.Sum256([]byte("payment-reconciliation-alert:" + targetID))
+	alertCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	inserted, err := s.repo.WithContext(alertCtx).AppendAdminAuditOnce(&model.AdminAuditEvent{
+		ID: hex.EncodeToString(sum[:18]), ActorUserID: "system", Action: "payment.reconciliation.alert",
+		TargetType: "payment_reconciliation_alert", TargetID: targetID, CreatedAt: time.Now(),
+		Summary: "支付渠道每日对账失败：" + providerID + " " + date, MetadataJSON: string(metadata),
+	})
+	if err != nil || !inserted {
+		return err
+	}
+	config, err := s.readFeishuFeedbackConfig()
+	if err != nil || !config.Enabled {
+		return err
+	}
+	if err := validateFeishuFeedbackConfig(config); err != nil {
+		return err
+	}
+	sendCtx, sendCancel := context.WithTimeout(alertCtx, 5*time.Second)
+	defer sendCancel()
+	client := feishuintegration.NewClient(feishuintegration.Config{AppID: config.AppID, AppSecret: config.AppSecret, BaseURL: config.BaseURL}, nil)
+	message := fmt.Sprintf("【灵画对账告警】渠道 %s 在 %s 的账单对账失败。\n原因：%s\n请前往后台对账页核查。", providerID, date, reason)
+	return client.SendText(sendCtx, config.AdminChatID, message)
 }
 
 func paymentReconciliationDates(from, yesterday, retryBefore time.Time, runs []model.PaymentReconciliationRun) []string {
