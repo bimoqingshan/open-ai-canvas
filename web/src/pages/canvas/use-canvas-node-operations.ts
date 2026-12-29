@@ -6,7 +6,7 @@ import { nanoid } from "nanoid";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, FRAME_HEADER_HEIGHT, getFrameChildIds, getFrameChildren, isFrameNode } from "@/lib/canvas/canvas-frame";
-import { alignCanvasNodes, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, nextCanvasVersionLabel, spreadCanvasNodes, type CanvasAlignmentMode } from "@/lib/canvas/canvas-layout";
+import { alignCanvasNodes, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, nextCanvasVersionLabel, spreadCanvasNodes, type CanvasAlignmentMode, type CanvasLayoutMode } from "@/lib/canvas/canvas-layout";
 import { applyCanvasConnectionPromptSync } from "@/lib/canvas/canvas-resource-references";
 import { createCanvasNode, isHiddenBatchChild, removeCanvasNodes } from "@/lib/canvas/canvas-project-domain";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/lib/canvas/canvas-node-copy";
@@ -36,6 +36,7 @@ const CANVAS_NODES_JSON_CLIPBOARD_PREFIX = "open-ai-canvas-nodes-json:";
 
 type UseCanvasNodeOperationsOptions = {
     projectId: string;
+    commitHistoryNow: () => void;
     defaultDrawingEngine: CanvasDrawingEngine;
     nodesRef: { current: CanvasNodeData[] };
     connectionsRef: { current: CanvasConnection[] };
@@ -52,6 +53,7 @@ type UseCanvasNodeOperationsOptions = {
 
 export function useCanvasNodeOperations({
     projectId,
+    commitHistoryNow,
     defaultDrawingEngine,
     nodesRef,
     connectionsRef,
@@ -244,15 +246,30 @@ export function useCanvasNodeOperations({
     }, [commitNodes, message, nodesRef, selectNodes, selectedNodeIdsRef]);
 
     const arrangeSelectedNodes = useCallback(
-        (mode: "row" | "column" | "grid" | "flow") => {
+        (mode: CanvasLayoutMode | "flow") => {
             const selected = nodesRef.current.filter((node) => selectedNodeIdsRef.current.has(node.id) && !node.metadata?.locked && !isFrameNode(node));
             if (selected.length < 2) return;
-            const positions = mode === "flow" ? layoutCanvasFlow(selected, connectionsRef.current) : layoutCanvasNodes(selected, mode);
+            const positions = mode === "flow" ? layoutCanvasFlow(selected, connectionsRef.current) : layoutCanvasNodes(selected, mode, connectionsRef.current);
             commitNodes(nodesRef.current.map((node) => (positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node)));
             message.success(mode === "flow" ? translate("canvasPage.nodeOps.arrangedByFlow") : translate("canvasPage.nodeOps.arrangedSelection"));
         },
         [commitNodes, connectionsRef, message, nodesRef, selectedNodeIdsRef],
     );
+
+    const [arrangePreview, setArrangePreview] = useState<Map<string, { before: Position; after: Position }> | null>(null);
+    useEffect(() => setArrangePreview(null), [projectId]);
+    const finishAutoArrange = useCallback((restore: boolean) => {
+        if (restore && arrangePreview) {
+            // 只还原仍在整理落点的节点，保留随后拖动、锁定、删除和协作产生的变更。
+            const restored = nodesRef.current.map((node) => {
+                const move = arrangePreview.get(node.id);
+                return move && !node.metadata?.locked && move.after.x === node.position.x && move.after.y === node.position.y ? { ...node, position: move.before } : node;
+            });
+            commitHistoryNow();
+            commitNodes(restored);
+        }
+        setArrangePreview(null);
+    }, [arrangePreview, commitHistoryNow, commitNodes, nodesRef]);
 
     const autoArrangeCanvasNodes = useCallback(() => {
         const currentNodes = nodesRef.current;
@@ -278,9 +295,18 @@ export function useCanvasNodeOperations({
             return !parent || !isFrameNode(parent);
         });
         const positions = layoutCanvasAuto(candidates, connectionsRef.current, obstacles);
-        commitNodes(currentNodes.map((node) => (positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node)));
-        message.success(hasSelection ? translate("canvasPage.nodeOps.arrangedSelection") : translate("canvasPage.nodeOps.arrangedCanvas"));
-    }, [commitNodes, connectionsRef, message, nodesRef, selectedNodeIdsRef]);
+        const moves = new Map<string, { before: Position; after: Position }>();
+        const arranged = currentNodes.map((node) => {
+            const after = positions.get(node.id);
+            if (!after || (node.position.x === after.x && node.position.y === after.y)) return node;
+            moves.set(node.id, { before: node.position, after });
+            return { ...node, position: after };
+        });
+        if (!moves.size) return;
+        commitHistoryNow();
+        commitNodes(arranged);
+        setArrangePreview(moves);
+    }, [commitHistoryNow, commitNodes, connectionsRef, message, nodesRef, selectedNodeIdsRef]);
 
     const spreadSelectedNodes = useCallback(() => {
         const currentNodes = nodesRef.current;
@@ -769,6 +795,7 @@ export function useCanvasNodeOperations({
     return {
         alignSelectedNodes,
         autoArrangeCanvasNodes,
+        onFinishAutoArrange: arrangePreview ? finishAutoArrange : undefined,
         arrangeSelectedNodes,
         spreadSelectedNodes,
         copyNodesToClipboard,

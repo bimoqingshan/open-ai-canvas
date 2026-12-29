@@ -18,7 +18,7 @@ type CanvasProjectSelectionToolbarProps = {
     selectedVideoCount: number;
     mergingVideos: boolean;
     onAlign: (mode: CanvasAlignmentMode) => void;
-    onArrange: (mode: "row" | "column" | "grid" | "flow") => void;
+    onArrange: ToolbarHandlers["onArrange"];
     onCreateStoryboard: () => void;
     onCreateFrame: () => void;
     onCreateReferenceGroup: () => void;

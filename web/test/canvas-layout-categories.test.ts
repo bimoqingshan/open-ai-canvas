@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { canvasLayoutLane, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodesByMediaType, spreadCanvasNodes } from "@/lib/canvas/canvas-layout";
+import { canvasLayoutLane, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, layoutCanvasNodesByMediaType, spreadCanvasNodes } from "@/lib/canvas/canvas-layout";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Position } from "@/types/canvas";
 
 function node(id: string, type: CanvasNodeType, width = 320, height = 180, locked = false): CanvasNodeData {
@@ -23,6 +23,19 @@ function expectNoOverlap(nodes: CanvasNodeData[], positions: Map<string, Positio
 }
 
 describe("canvas media-aware layout", () => {
+    for (const mode of ["fan", "ring", "pack"] as const) {
+        test(`${mode} 兼容不同尺寸的节点并保留选区中心`, () => {
+            const nodes = Array.from({ length: 42 }, (_, i) => node(String(i), CanvasNodeType.Image, 200 + (i % 7) * 30, 120 + (i % 5) * 55));
+            const layout = layoutCanvasNodes(nodes, mode);
+            expect(layout.size).toBe(nodes.length);
+            expectNoOverlap(nodes, layout, 24);
+            const xs = nodes.flatMap((item) => [layout.get(item.id)!.x, layout.get(item.id)!.x + item.width]);
+            const ys = nodes.flatMap((item) => [layout.get(item.id)!.y, layout.get(item.id)!.y + item.height]);
+            expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo(290);
+            expect((Math.min(...ys) + Math.max(...ys)) / 2).toBeCloseTo(270);
+        });
+    }
+
     test("无连线时按文本、图片、视频、音频分成纵向泳道", () => {
         const text = node("text", CanvasNodeType.Text, 300, 120);
         const image = node("image", CanvasNodeType.Image, 420, 260);

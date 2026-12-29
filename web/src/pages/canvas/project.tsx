@@ -1160,6 +1160,7 @@ function CanvasViewportPage() {
     const {
         alignSelectedNodes,
         autoArrangeCanvasNodes,
+        onFinishAutoArrange,
         arrangeSelectedNodes,
         spreadSelectedNodes,
         copyNodesToClipboard,
@@ -1184,6 +1185,7 @@ function CanvasViewportPage() {
         extractNodeMediaVersion,
     } = useCanvasNodeOperations({
         projectId,
+        commitHistoryNow,
         defaultDrawingEngine,
         nodesRef,
         connectionsRef,
@@ -4090,7 +4092,9 @@ function CanvasViewportPage() {
                                         containerRef={containerRef}
                                         onScaleChange={setZoomScale}
                                         onFitContent={fitCanvasContent}
+                                        onFitSelection={selectedNodeIds.size ? fitCanvasSelection : undefined}
                                         onAutoArrange={autoArrangeCanvasNodes}
+                                        onFinishAutoArrange={onFinishAutoArrange}
                                         snapToGrid={snapToGrid}
                                         onSnapToGridChange={setSnapToGrid}
                                         hideNodeConnections={hideNodeConnections}

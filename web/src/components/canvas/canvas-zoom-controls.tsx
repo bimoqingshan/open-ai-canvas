@@ -15,7 +15,9 @@ type CanvasZoomControlsProps = {
     scale: number;
     onScaleChange: (scale: number) => void;
     onFitContent: () => void;
+    onFitSelection?: () => void;
     onAutoArrange?: () => void;
+    onFinishAutoArrange?: (restore: boolean) => void;
     snapToGrid?: boolean;
     onSnapToGridChange?: (value: boolean) => void;
     hideNodeConnections?: boolean;
@@ -39,7 +41,9 @@ export function CanvasZoomControls({
     scale,
     onScaleChange,
     onFitContent,
+    onFitSelection,
     onAutoArrange,
+    onFinishAutoArrange,
     snapToGrid = false,
     onSnapToGridChange,
     hideNodeConnections = false,
@@ -168,7 +172,10 @@ export function CanvasZoomControls({
         ...(onOpenWorkspaceNodes || onOpenWorkspaceAssets ? [{ kind: "separator" as const, id: "workspace-separator" }] : []),
         { id: "zoom-minimap", label: isMiniMapOpen ? "关闭小地图" : "打开小地图", icon: <Compass />, active: isMiniMapOpen, onClick: onToggleMiniMap },
         { id: "zoom-fit", label: "适应画布", icon: <Focus />, onClick: onFitContent },
-        ...(onAutoArrange ? [{ id: "zoom-auto-arrange", label: "自动整理节点", icon: <LayoutTemplate />, onClick: onAutoArrange }] : []),
+        ...(onAutoArrange ? [{ id: "zoom-auto-arrange", label: "自动整理节点", icon: <LayoutTemplate />, active: !!onFinishAutoArrange, onClick: () => {
+            setPrecisionOpen(false);
+            if (!onFinishAutoArrange) onAutoArrange();
+        } }] : []),
         ...(onSnapToGridChange ? [{ id: "zoom-snap-to-grid", label: snapToGrid ? "关闭网格吸附" : "开启网格吸附", icon: <Grid3X3 />, active: snapToGrid, onClick: () => onSnapToGridChange(!snapToGrid) }] : []),
         ...(onHideNodeConnectionsChange
             ? [
@@ -213,6 +220,13 @@ export function CanvasZoomControls({
 
     return (
         <div ref={rootRef} data-canvas-no-zoom className="canvas-zoom-controls relative z-[var(--z-toolbar)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
+            {onFinishAutoArrange && !precisionOpen ? (
+                <div role="group" aria-label="自动整理节点" className="aceternity-floating-panel absolute bottom-full left-0 mb-2 flex items-center gap-2 whitespace-nowrap rounded-[var(--panel-radius)] border p-2 text-[var(--fs-caption)]" style={{ background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text, boxShadow: "var(--elevation-overlay)" }}>
+                    <span>已自动整理</span>
+                    <button type="button" className="px-2 py-1" onClick={() => onFinishAutoArrange(true)}>还原</button>
+                    <button type="button" className="px-2 py-1" style={{ color: theme.accent.primary }} onClick={() => onFinishAutoArrange(false)}>保留</button>
+                </div>
+            ) : null}
             <AnimatePresence>
                 {precisionOpen ? (
                     <motion.div
@@ -264,6 +278,12 @@ export function CanvasZoomControls({
                                 </motion.button>
                             ))}
                         </div>
+                        {onFitSelection ? (
+                            <button type="button" className="mt-2 w-full rounded-[var(--dock-item-radius)] border py-1 text-[var(--fs-caption)]" style={{ background: theme.spatial.surface, borderColor: theme.toolbar.border }} onClick={() => {
+                                onFitSelection();
+                                setPrecisionOpen(false);
+                            }}>适应选区</button>
+                        ) : null}
                     </motion.div>
                 ) : null}
             </AnimatePresence>

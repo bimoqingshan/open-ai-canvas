@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { MouseEvent } from "react";
 
-import type { CanvasAlignmentMode } from "@/lib/canvas/canvas-layout";
+import type { CanvasAlignmentMode, CanvasLayoutMode } from "@/lib/canvas/canvas-layout";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasNodeData, CanvasNodeMetadata, CanvasNodeTypeId, CanvasToolMode, CanvasWorkspaceMode } from "@/types/canvas";
 
@@ -57,7 +57,7 @@ export type ToolbarHandlers = {
     onDeleteSelected: () => void;
     // 多选工具栏
     onAlign: (mode: CanvasAlignmentMode) => void;
-    onArrange: (mode: "row" | "column" | "grid" | "flow") => void;
+    onArrange: (mode: CanvasLayoutMode | "flow") => void;
     onCreateStoryboard: () => void;
     onCreateFrame: () => void;
     onCreateReferenceGroup: () => void;

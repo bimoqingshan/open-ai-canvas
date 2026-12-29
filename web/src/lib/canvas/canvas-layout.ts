@@ -1,7 +1,7 @@
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Position } from "@/types/canvas";
 import { canvasNodeBounds } from "@/lib/canvas/canvas-spatial-index";
 
-export type CanvasLayoutMode = "row" | "column" | "grid";
+export type CanvasLayoutMode = "row" | "column" | "grid" | "fan" | "ring" | "pack";
 export type CanvasAlignmentMode = "left" | "centerX" | "right" | "top" | "centerY" | "bottom" | "distributeX" | "distributeY";
 export type CanvasLayoutLane = "text" | "image" | "video" | "audio";
 
@@ -15,7 +15,18 @@ const BLOCK_GAP = 160;
 const OBSTACLE_GAP = 64;
 const LANE_ORDER: CanvasLayoutLane[] = ["text", "image", "video", "audio"];
 
-export function layoutCanvasNodes(nodes: CanvasNodeData[], mode: CanvasLayoutMode) {
+export function layoutCanvasNodes(nodes: CanvasNodeData[], mode: CanvasLayoutMode, connections: CanvasConnection[] = []) {
+    if (mode === "pack" || mode === "fan" || mode === "ring") {
+        if (nodes.length < 2) return new Map<string, Position>();
+        const layout = mode === "pack" ? layoutPack(nodes, 32) : layoutPolar(nodes, mode, connections);
+        const before = layoutCentre(nodes);
+        const after = layoutCentre(nodes, layout);
+        for (const point of layout.values()) {
+            point.x += before.x - after.x;
+            point.y += before.y - after.y;
+        }
+        return layout;
+    }
     const sorted = [...nodes].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
     const left = Math.min(...sorted.map((node) => node.position.x));
     const top = Math.min(...sorted.map((node) => node.position.y));
@@ -45,6 +56,62 @@ export function layoutCanvasNodes(nodes: CanvasNodeData[], mode: CanvasLayoutMod
     const cellHeight = Math.max(...sorted.map((node) => node.height)) + gap;
     sorted.forEach((node, index) => result.set(node.id, { x: left + (index % columns) * cellWidth, y: top + Math.floor(index / columns) * cellHeight }));
     return result;
+}
+
+function layoutCentre(nodes: CanvasNodeData[], positions?: Map<string, Position>) {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const node of nodes) {
+        const { x, y } = positions?.get(node.id) ?? node.position;
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x + node.width);
+        bottom = Math.max(bottom, y + node.height);
+    }
+    return { x: (left + right) / 2, y: (top + bottom) / 2 };
+}
+
+function layoutPolar(nodes: CanvasNodeData[], mode: "fan" | "ring", connections: CanvasConnection[]) {
+    const ids = new Set(nodes.map((node) => node.id));
+    const targets = new Set(connections.filter((edge) => ids.has(edge.fromNodeId)).map((edge) => edge.toNodeId));
+    const [centre, ...others] = [...nodes].sort((a, b) => Number(targets.has(a.id)) - Number(targets.has(b.id)) || b.width * b.height - a.width * a.height || a.id.localeCompare(b.id));
+    const positions = new Map([[centre.id, { x: -centre.width / 2, y: -centre.height / 2 }]]);
+    const arc = mode === "fan" ? (Math.PI * 2) / 3 : Math.PI * 2;
+    // 按外接圆直径确定每层容量，避免密集选区反复逐对试碰。
+    const spacing = Math.max(...nodes.map((node) => Math.hypot(node.width, node.height))) + 32;
+    for (let start = 0, radius = spacing; start < others.length; radius += spacing) {
+        const minAngle = 2 * Math.asin(spacing / (2 * radius));
+        const capacity = Math.floor(arc / minAngle + 1e-9) + (mode === "fan" ? 1 : 0);
+        const count = Math.min(capacity, others.length - start);
+        for (let i = 0; i < count; i++) {
+            const node = others[start + i];
+            const angle = mode === "ring" ? -Math.PI / 2 + (arc * i) / count : Math.PI / 2 + (count === 1 ? 0 : arc * (i / (count - 1) - 0.5));
+            positions.set(node.id, { x: radius * Math.cos(angle) - node.width / 2, y: radius * Math.sin(angle) - node.height / 2 });
+        }
+        start += count;
+    }
+    return positions;
+}
+
+function layoutPack(nodes: CanvasNodeData[], gap: number) {
+    const ordered = [...nodes].sort((left, right) => right.height - left.height || right.width - left.width || left.id.localeCompare(right.id));
+    const totalArea = ordered.reduce((total, node) => total + (node.width + gap) * (node.height + gap), 0);
+    const widest = Math.max(...ordered.map((node) => node.width));
+    const targetWidth = Math.max(Math.sqrt(totalArea * 1.2), widest);
+    const positions = new Map<string, Position>();
+    let cursorX = 0;
+    let cursorY = 0;
+    let shelfHeight = 0;
+    for (const node of ordered) {
+        if (cursorX > 0 && cursorX + node.width > targetWidth) {
+            cursorX = 0;
+            cursorY += shelfHeight + gap;
+            shelfHeight = 0;
+        }
+        positions.set(node.id, { x: cursorX, y: cursorY });
+        cursorX += node.width + gap;
+        shelfHeight = Math.max(shelfHeight, node.height);
+    }
+    return positions;
 }
 
 type LayoutBlock = { positions: Map<string, Position>; width: number; height: number; anchor: Position };
