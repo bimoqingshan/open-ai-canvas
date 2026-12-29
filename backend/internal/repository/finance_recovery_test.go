@@ -69,15 +69,14 @@ func TestRestoreRefundedBillingOrderChargesFixedOrderOnce(t *testing.T) {
 func TestReReserveRefundedBillingOrderMovesAvailableToReserved(t *testing.T) {
 	repo, db := newRefundedBillingRecoveryRepository(t)
 	now := time.Now()
-	if err := db.Create(&model.CreditAccount{ID: model.PersonalCreditAccountID("user-1"), UserID: "user-1", Kind: model.CreditAccountPersonal, AvailableMicrocredits: 5_000_000}).Error; err != nil {
-		t.Fatal(err)
-	}
+	createCreditSourceAccount(t, repo, "user-1", 500_000, 3_000_000, 1_500_000, 0, 0)
 	if err := db.Create(&model.BillingOrder{
 		ID: "order-r1", UserID: "user-1", BillingAccountID: model.PersonalCreditAccountID("user-1"),
 		IdempotencyKey: "task:task-r1", TaskID: "task-r1",
 		Model: "Wan 3.0", Capability: "video", BillingMode: "fixed_request", AmountMicrocredits: 2_000_000,
 		ReservedAmountMicrocredits: 2_000_000, RefundedAmountMicrocredits: 2_000_000,
-		Status: model.BillingStatusRefunded, RefundedAt: &now,
+		LegacyReservedMicrocredits: 2_000_000,
+		Status:                     model.BillingStatusRefunded, RefundedAt: &now,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -91,22 +90,21 @@ func TestReReserveRefundedBillingOrderMovesAvailableToReserved(t *testing.T) {
 	if order.Status != model.BillingStatusReserved || order.ReservedAmountMicrocredits != 2_000_000 || order.RefundedAt != nil {
 		t.Fatalf("re-reserved order = %#v", order)
 	}
-	var account model.CreditAccount
-	if err := db.First(&account, "user_id = ?", "user-1").Error; err != nil {
-		t.Fatal(err)
+	if order.GiftReservedMicrocredits != 500_000 || order.TopupReservedMicrocredits != 1_500_000 || order.LegacyReservedMicrocredits != 0 {
+		t.Fatalf("re-reservation retained the old sources: %+v", order)
 	}
-	if account.AvailableMicrocredits != 3_000_000 || account.ReservedMicrocredits != 2_000_000 {
-		t.Fatalf("re-reserved account = %#v", account)
-	}
+	assertCreditSourceAccount(t, repo, "user-1", model.CreditAccount{
+		AvailableMicrocredits: 3_000_000, ReservedMicrocredits: 2_000_000,
+		GiftReservedMicrocredits: 500_000, TopupReservedMicrocredits: 1_500_000,
+		TopupAvailableMicrocredits: 1_500_000, LegacyAvailableMicrocredits: 1_500_000,
+	})
 	if err := repo.RefundBillingOrder("order-r1", "rollback"); err != nil {
 		t.Fatalf("RefundBillingOrder() after re-reserve error = %v", err)
 	}
-	if err := db.First(&account, "user_id = ?", "user-1").Error; err != nil {
-		t.Fatal(err)
-	}
-	if account.AvailableMicrocredits != 5_000_000 || account.ReservedMicrocredits != 0 {
-		t.Fatalf("refunded after re-reserve account = %#v", account)
-	}
+	assertCreditSourceAccount(t, repo, "user-1", model.CreditAccount{
+		AvailableMicrocredits: 5_000_000, GiftAvailableMicrocredits: 500_000,
+		TopupAvailableMicrocredits: 3_000_000, LegacyAvailableMicrocredits: 1_500_000,
+	})
 }
 
 func TestRestoreRefundedBillingOrderUsesObservedTokenAmount(t *testing.T) {

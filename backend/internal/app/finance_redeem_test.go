@@ -78,7 +78,7 @@ func TestAdminAdjustCreditsSupportsLegacyAccountIDAndRollsBackWithAuditFailure(t
 	if err != nil {
 		t.Fatalf("AdminAdjustCredits() error = %v", err)
 	}
-	if account.ID != "legacy-random-id" || account.AvailableMicrocredits != 422_289_972 {
+	if account.ID != "legacy-random-id" || account.AvailableMicrocredits != 422_289_972 || account.LegacyAvailableMicrocredits != account.AvailableMicrocredits {
 		t.Fatalf("adjusted account = %+v", account)
 	}
 	var entry model.CreditLedgerEntry
@@ -102,7 +102,7 @@ func TestAdminAdjustCreditsSupportsLegacyAccountIDAndRollsBackWithAuditFailure(t
 	if err := db.First(&account, "user_id = ?", user.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if account.AvailableMicrocredits != 422_289_972 {
+	if account.AvailableMicrocredits != 422_289_972 || account.LegacyAvailableMicrocredits != account.AvailableMicrocredits {
 		t.Fatalf("audit failure changed balance to %d", account.AvailableMicrocredits)
 	}
 	var ledgerCount int64

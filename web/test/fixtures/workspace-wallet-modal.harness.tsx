@@ -9,9 +9,14 @@ for (const [key, value] of Object.entries({
     navigator: dom.navigator,
     localStorage: dom.localStorage,
     HTMLElement: dom.HTMLElement,
+    HTMLBodyElement: dom.HTMLBodyElement,
+    HTMLHtmlElement: dom.HTMLHtmlElement,
     SVGElement: dom.SVGElement,
     Element: dom.Element,
     ShadowRoot: dom.ShadowRoot,
+    ResizeObserver: dom.ResizeObserver,
+    requestAnimationFrame: dom.requestAnimationFrame.bind(dom),
+    cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom),
     Event: dom.Event,
     CustomEvent: dom.CustomEvent,
     getComputedStyle: dom.getComputedStyle.bind(dom),
@@ -32,7 +37,7 @@ afterAll(() => dom.happyDOM.abort());
 type WalletRequest = {
     type: WalletHistoryType;
     page: number;
-    reply: (entries: WalletHistoryEntry[], total?: number) => void;
+    reply: (entries: WalletHistoryEntry[], total?: number, balance?: Partial<WalletSummary["account"]>) => void;
     fail: (message: string) => void;
 };
 const createdAt = "2026-11-17T10:47:32+08:00";
@@ -64,10 +69,10 @@ async function renderWallet(initialTab: "income" | "history" = "history") {
                 requests.push({
                     type: request.params.type,
                     page: request.params.page,
-                    reply: (entries, total = entries.length) =>
+                    reply: (entries, total = entries.length, balance) =>
                         resolve(
                             response({
-                                account: { userId: "member", availableMicrocredits: 1_000_000, reservedMicrocredits: 0, version: 1, createdAt, updatedAt: createdAt },
+                                account: { userId: "member", availableMicrocredits: 1_000_000, reservedMicrocredits: 0, version: 1, createdAt, updatedAt: createdAt, ...balance },
                                 entries,
                                 total,
                                 page: request.params.page,
@@ -125,6 +130,78 @@ async function clickButton(label: string) {
     expect(button!.disabled).toBe(false);
     await act(async () => button!.click());
 }
+
+test("wallet balance exposes general and dedicated credits, including holds and outstanding debt", async () => {
+    const modal = await renderWallet();
+    try {
+        await act(async () =>
+            modal.requests[0]!.reply([], 0, {
+                availableMicrocredits: 800_000,
+                reservedMicrocredits: 300_000,
+                giftAvailableMicrocredits: 300_000,
+                giftReservedMicrocredits: 100_000,
+                topupAvailableMicrocredits: 700_000,
+                topupReservedMicrocredits: 200_000,
+                legacyAvailableMicrocredits: -200_000,
+                legacyReservedMicrocredits: 0,
+                imageAvailableMicrocredits: 0,
+                imageReservedMicrocredits: 50_000,
+                videoAvailableMicrocredits: 600_000,
+                videoReservedMicrocredits: 0,
+            }),
+        );
+        const button = document.querySelector<HTMLButtonElement>("button.wallet-topup-balance")!;
+        expect(button.textContent).toContain("可用积分1.4");
+        expect(button.textContent).toContain("冻结 0.35");
+        expect(button.getAttribute("aria-expanded")).toBe("false");
+        await act(async () => button.click());
+        expect(button.getAttribute("aria-expanded")).toBe("true");
+        const rows = [...document.querySelectorAll(".wallet-credit-details tr")].map((tr) => [...tr.children].map((cell) => cell.textContent));
+        expect(rows).toEqual([
+            ["积分来源", "可用积分", "冻结"],
+            ["通用", "0.8", "0.3"],
+            ["赠送", "0.3", "0.1"],
+            ["充值", "0.7", "0.2"],
+            ["历史及其他", "-0.2", "0"],
+            ["仅图片", "0", "0.05"],
+            ["仅视频", "0.6", "0"],
+            ["合计", "1.4", "0.35"],
+        ]);
+        await act(async () => button.click());
+        expect(button.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+        await modal.close();
+    }
+});
+
+test("wallet preserves the last reported balance and flags missing or inconsistent sources", async () => {
+    const modal = await renderWallet();
+    try {
+        await act(async () => modal.requests[0]!.reply([]));
+        const button = document.querySelector<HTMLButtonElement>("button.wallet-topup-balance")!;
+        await act(async () => button.click());
+        expect(document.querySelector(".wallet-credit-details")?.textContent).toContain("暂时无法查看通用积分来源");
+        await clickButton("充值记录");
+        await act(async () =>
+            modal.requests[1]!.reply([], 0, {
+                giftAvailableMicrocredits: 10,
+                giftReservedMicrocredits: 0,
+                topupAvailableMicrocredits: 0,
+                topupReservedMicrocredits: 0,
+                legacyAvailableMicrocredits: 0,
+                legacyReservedMicrocredits: 0,
+            }),
+        );
+        if (button.getAttribute("aria-expanded") === "false") await act(async () => button.click());
+        expect(document.querySelector(".wallet-credit-details")?.textContent).toContain("通用积分明细与余额不符");
+        await clickButton("积分消耗历史");
+        await act(async () => modal.requests[2]!.fail("钱包读取失败"));
+        expect(button.textContent).toContain("可用积分1");
+        expect(button.textContent).toContain("显示上次余额");
+    } finally {
+        await modal.close();
+    }
+});
 
 test("income sits before expenses, paginates separately and ignores late responses from the other tab", async () => {
     const modal = await renderWallet();

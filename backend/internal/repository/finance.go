@@ -42,24 +42,51 @@ func (r *Repository) GrantCreditsOnce(userID string, entryType model.CreditLedge
 		if created.RowsAffected == 0 {
 			return tx.First(&account, "user_id = ?", userID).Error
 		}
-		granted = true
-		if err := tx.Model(&model.CreditAccount{}).Where("user_id = ?", userID).Updates(map[string]any{
-			"available_microcredits": gorm.Expr("available_microcredits + ?", amount),
-			"version":                gorm.Expr("version + 1"),
-			"updated_at":             time.Now(),
-		}).Error; err != nil {
-			return err
-		}
-		if err := tx.First(&account, "user_id = ?", userID).Error; err != nil {
-			return err
-		}
-		return tx.Model(&entry).Updates(map[string]any{
-			"available_delta_microcredits": amount,
-			"available_after_microcredits": account.AvailableMicrocredits,
-			"reserved_after_microcredits":  account.ReservedMicrocredits,
-		}).Error
+		var err error
+		account, err = creditGeneralEntry(tx, &entry, time.Now())
+		granted = err == nil
+		return err
 	})
-	return &account, granted, err
+	return &account, granted && err == nil, err
+}
+
+// 调用方已在事务内创建账户、抢占流水唯一键。入账时同步更新通用余额和对应来源。
+func creditGeneralEntry(tx *gorm.DB, entry *model.CreditLedgerEntry, now time.Time) (model.CreditAccount, error) {
+	var account model.CreditAccount
+	amount := entry.AmountMicrocredits
+	if amount < 0 || amount > maxPaymentCreditBalance {
+		return account, ErrPaymentCreditOverflow
+	}
+	column := generalAvailableColumn(entry.Type)
+	updates := map[string]any{
+		"available_microcredits":        gorm.Expr("available_microcredits + ?", amount),
+		"legacy_available_microcredits": gorm.Expr(legacyAvailableSQL),
+		"version":                       gorm.Expr("version + 1"),
+		"updated_at":                    now,
+	}
+	if column == "legacy_available_microcredits" {
+		updates[column] = gorm.Expr(legacyAvailableSQL+" + ?", amount)
+	} else {
+		updates[column] = gorm.Expr(column+" + ?", amount)
+	}
+	updated := tx.Model(&model.CreditAccount{}).
+		Where("user_id = ? AND available_microcredits <= ? AND "+column+" <= ?", entry.UserID, maxPaymentCreditBalance-amount, maxPaymentCreditBalance-amount).
+		Updates(updates)
+	if updated.Error != nil {
+		return account, updated.Error
+	}
+	if updated.RowsAffected != 1 {
+		return account, ErrPaymentCreditOverflow
+	}
+	if err := tx.First(&account, "user_id = ?", entry.UserID).Error; err != nil {
+		return account, err
+	}
+	err := tx.Model(entry).Updates(map[string]any{
+		"available_delta_microcredits": amount,
+		"available_after_microcredits": account.AvailableMicrocredits,
+		"reserved_after_microcredits":  account.ReservedMicrocredits,
+	}).Error
+	return account, err
 }
 
 func (r *Repository) CreditAccount(userID string) (*model.CreditAccount, error) {

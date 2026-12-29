@@ -965,12 +965,66 @@
 
 .wallet-topup-balance {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
+    border: 0;
     border-left: 1px solid var(--wallet-topup-border);
-    padding-left: 12px;
+    background: transparent;
+    padding: 0 0 0 12px;
     color: var(--wallet-topup-muted);
     font-size: 13px;
+}
+
+button.wallet-topup-balance {
+    cursor: pointer;
+}
+
+button.wallet-topup-balance:focus-visible {
+    outline: 2px solid var(--user-accent);
+    outline-offset: 2px;
+}
+
+.wallet-topup-balance[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+}
+
+.wallet-credit-details {
+    width: min(340px, calc(100vw - 56px));
+    max-height: 65vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.wallet-credit-details table {
+    width: 100%;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.wallet-credit-details :is(th, td) {
+    padding: 4px 6px;
+    text-align: end;
+    font-weight: 500;
+}
+
+.wallet-credit-details :is(th, td):first-child {
+    text-align: start;
+}
+
+.wallet-credit-details .is-source > *,
+.wallet-credit-details p {
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.wallet-credit-details .is-source th {
+    padding-inline-start: 18px;
+}
+
+.wallet-credit-details tfoot :is(th, td) {
+    border-top: 1px solid var(--border);
+    font-weight: 600;
 }
 
 .wallet-topup-balance b {

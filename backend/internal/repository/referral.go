@@ -187,26 +187,7 @@ func (r *Repository) GrantReferralCommission(commission *model.ReferralCommissio
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&account).Error; err != nil {
 			return err
 		}
-		update := tx.Model(&model.CreditAccount{}).
-			Where("user_id = ? AND available_microcredits <= ?", commission.InviterUserID, maxPaymentCreditBalance-commission.CommissionMicrocredits).
-			Updates(map[string]any{
-				"available_microcredits": gorm.Expr("available_microcredits + ?", commission.CommissionMicrocredits),
-				"version":                gorm.Expr("version + 1"), "updated_at": now,
-			})
-		if update.Error != nil {
-			return update.Error
-		}
-		if update.RowsAffected != 1 {
-			return ErrPaymentCreditOverflow
-		}
-		if err := tx.First(&account, "user_id = ?", commission.InviterUserID).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&entry).Updates(map[string]any{
-			"available_delta_microcredits": commission.CommissionMicrocredits,
-			"available_after_microcredits": account.AvailableMicrocredits,
-			"reserved_after_microcredits":  account.ReservedMicrocredits,
-		}).Error; err != nil {
+		if _, err := creditGeneralEntry(tx, &entry, now); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.ID).Update("ledger_entry_id", entry.ID).Error; err != nil {

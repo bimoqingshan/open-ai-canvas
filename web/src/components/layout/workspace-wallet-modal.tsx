@@ -8,13 +8,13 @@ import { useTranslation } from "react-i18next";
 
 import { WalletTopupPanel, type TopupCategory } from "@/components/layout/workspace-wallet-topup";
 import { WalletHistoryRow } from "@/components/layout/workspace-wallet-history-row";
+import { WalletBalance } from "@/components/layout/workspace-wallet-balance";
 import { usePaymentOrderFlow } from "@/components/payment/use-payment-order-flow";
 import { membershipQueryKey, refreshMembershipAccess } from "@/components/payment/membership";
 import { getMembership } from "@/services/api/membership";
 import { PaymentOrdersPanel, paymentOrdersQueryKey } from "@/components/payment/payment-orders-panel";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { UserAvatar } from "@/components/layout/user-avatar";
-import { formatCredits } from "@/constant/credits";
 import { useAccountFileStorageUsage } from "@/hooks/use-account-file-storage-usage";
 import { accountFileStorageUsageQueryKey } from "@/lib/account-storage-usage";
 import { estimatePaymentCharge, paymentOptionsFromProviders, type PaymentOption } from "@/lib/payment-options";
@@ -256,10 +256,6 @@ export function WorkspaceWalletModal({
         if (next) setSelectedProductId(next.id);
     };
 
-    const account = wallet?.account;
-    const available = account ? account.availableMicrocredits + (account.imageAvailableMicrocredits || 0) + (account.videoAvailableMicrocredits || 0) : 0;
-    const reserved = account ? account.reservedMicrocredits + (account.imageReservedMicrocredits || 0) + (account.videoReservedMicrocredits || 0) : 0;
-    const hasRestrictedCredits = Boolean(account && ((account.imageAvailableMicrocredits || 0) > 0 || (account.videoAvailableMicrocredits || 0) > 0));
     const totalPages = Math.max(1, Math.ceil((historyWallet?.total || 0) / 20));
 
     return (
@@ -271,23 +267,7 @@ export function WorkspaceWalletModal({
                             <span className="wallet-topup-avatar">{user ? <UserAvatar user={user} /> : <CircleUserRound aria-hidden="true" />}</span>
                             <strong>{user?.displayName || user?.username || t("account.wallet.topupCenter")}</strong>
                             <span className="wallet-topup-plan">{userGroup?.name || (user?.role === "admin" ? t("shell.account.admin") : t("shell.account.creator"))}</span>
-                            {creditsEnabled ? (
-                                <span className="wallet-topup-balance">
-                                    <span>{t("shell.account.availableCredits")}</span>
-                                    <b>{wallet ? formatCredits(available, 6) : "--"}</b>
-                                    <small>
-                                        {hasRestrictedCredits && account
-                                            ? [
-                                                  `通用 ${formatCredits(account.availableMicrocredits, 6)}`,
-                                                  (account.imageAvailableMicrocredits || 0) > 0 ? `仅图片 ${formatCredits(account.imageAvailableMicrocredits || 0, 6)}` : null,
-                                                  (account.videoAvailableMicrocredits || 0) > 0 ? `仅视频 ${formatCredits(account.videoAvailableMicrocredits || 0, 6)}` : null,
-                                              ]
-                                                  .filter(Boolean)
-                                                  .join(" · ")
-                                            : t("account.wallet.reserved", { amount: wallet ? formatCredits(reserved, 6) : "--" })}
-                                    </small>
-                                </span>
-                            ) : null}
+                            {creditsEnabled && open ? <WalletBalance account={wallet?.account} loading={walletLoading} error={walletError} onRetry={() => void reloadWallet()} /> : null}
                         </div>
                         <nav className="wallet-topup-nav" role="tablist" aria-label={t("nav.tools.wallet")}>
                             <button

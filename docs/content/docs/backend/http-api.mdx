@@ -332,6 +332,16 @@ Agent 通过 `mcp_list_tools` 分三步读取连接目录、指定连接的工�
 
 `GET /api/wallet` 使用登录 Cookie，仅返回当前用户的账户、积分策略与历史，响应为 `data={account,entries,total,page,pageSize,policy}`。`page` 从 1 开始，`pageSize` 默认 30、最大 100。
 
+`account.availableMicrocredits` 和 `account.reservedMicrocredits` 仍为通用积分的可用与冻结总额，单位为微积分。每列的三项来源之和等于对应通用总额。
+
+| 来源 | 可用 | 冻结 |
+| --- | --- | --- |
+| 注册、签到、会员赠送和邀请返佣 | `giftAvailableMicrocredits` | `giftReservedMicrocredits` |
+| 在线支付充值 | `topupAvailableMicrocredits` | `topupReservedMicrocredits` |
+| 历史余额、兑换码、管理员加分、团队转回和透支 | `legacyAvailableMicrocredits` | `legacyReservedMicrocredits` |
+
+钱包总计只将通用总额与图片、视频专享金额相加。专享金额按 `imageAvailableMicrocredits`、`imageReservedMicrocredits`、`videoAvailableMicrocredits`、`videoReservedMicrocredits` 独立展示。来源字段缺失或合计不符时，保留服务端总额并提示来源明细暂时不可用。
+
 消费历史按计费订单合并，服务端在分页前将每个 `billing_orders` 订单投影为一条 `type="billing"` 记录；该订单对应的冻结、实收和释放流水不再单独占行。充值、兑换、赠送、推广返佣及其他没有关联计费订单的积分变动仍独立展示。`total` 为合并后的记录数，按订单创建时间或独立流水创建时间倒序排列，同一时间按 ID 倒序稳定分页。
 
 订单记录包含 `id`、`billingOrderId`、`billingStatus`、`model`、`scene`、`note`、`createdAt`，金额单位为微积分（1000000 = 1 积分）：
@@ -349,7 +359,7 @@ Agent 通过 `mcp_list_tools` 分三步读取连接目录、指定连接的工�
 
 积分中心在「积分消耗历史」左侧提供「充值记录」，分别查询 `expenses` 和 `income`，切换分类从第一页开始。在线充值通过同一用户的支付订单关联渠道，返回 `paymentProviderId` 和 `paymentProviderName`，显示「充值渠道：渠道名称」；渠道不在当前插件注册表时显示原渠道 ID。兑换码显示「兑换码充值」，后台加分与扣减均显示「后台调整」并保留正负金额、备注与入账时间。待支付订单不会出现在充值记录中，可在「我的订单」查看。
 
-管理员用户流水接口仍返回原始流水。本变更仅调整用户历史的读取与展示，不修改账本、余额或结算过程，无数据库迁移。
+管理员用户流水接口仍返回原始流水。通用积分来源的数据库升级步骤见[后端数据库](/docs/backend/backend-database)。
 
 ## 注册与签到积分策略
 

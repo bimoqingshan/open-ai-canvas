@@ -503,26 +503,8 @@ func creditPaymentTopup(tx *gorm.DB, order *model.PaymentOrder, referenceKey str
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&account).Error; err != nil {
 		return err
 	}
-	accountUpdate := tx.Model(&model.CreditAccount{}).
-		Where("user_id = ? AND available_microcredits <= ?", order.UserID, maxPaymentCreditBalance-order.CreditsMicrocredits).
-		Updates(map[string]any{
-			"available_microcredits": gorm.Expr("available_microcredits + ?", order.CreditsMicrocredits),
-			"version":                gorm.Expr("version + 1"), "updated_at": now,
-		})
-	if accountUpdate.Error != nil {
-		return accountUpdate.Error
-	}
-	if accountUpdate.RowsAffected != 1 {
-		return ErrPaymentCreditOverflow
-	}
-	if err := tx.First(&account, "user_id = ?", order.UserID).Error; err != nil {
-		return err
-	}
-	return tx.Model(&entry).Updates(map[string]any{
-		"available_delta_microcredits": order.CreditsMicrocredits,
-		"available_after_microcredits": account.AvailableMicrocredits,
-		"reserved_after_microcredits":  account.ReservedMicrocredits,
-	}).Error
+	_, err := creditGeneralEntry(tx, &entry, now)
+	return err
 }
 
 func (r *Repository) RecordPaymentQuery(id, providerStatus string) error {

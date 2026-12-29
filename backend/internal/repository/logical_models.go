@@ -351,13 +351,16 @@ func (r *Repository) SwitchTaskLogicalRoute(taskID string, expectedRouteID strin
 					ID: newRepositoryID(), UserID: order.UserID, Type: entryType,
 					AccountID: order.BillingAccountID, TeamID: order.TeamID, MembershipID: order.MembershipID,
 					AmountMicrocredits:         -delta,
-					AvailableDeltaMicrocredits: -resDelta.General, ReservedDeltaMicrocredits: resDelta.General,
+					AvailableDeltaMicrocredits: -resDelta.General.total(), ReservedDeltaMicrocredits: resDelta.General.total(),
 					AvailableAfterMicrocredits: account.AvailableMicrocredits, ReservedAfterMicrocredits: account.ReservedMicrocredits,
 					BillingOrderID: order.ID, Model: order.Model, ChannelID: channelID, Scene: order.Scene,
 					Note: "备用供应线路价格调整",
 				}).Error; err != nil {
 					return err
 				}
+				updates["gift_reserved_microcredits"] = newRes.General.Gift
+				updates["topup_reserved_microcredits"] = newRes.General.Topup
+				updates["legacy_reserved_microcredits"] = newRes.General.Legacy
 				updates["image_reserved_microcredits"] = newRes.Image
 				updates["video_reserved_microcredits"] = newRes.Video
 			}

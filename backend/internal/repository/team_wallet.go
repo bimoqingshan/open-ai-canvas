@@ -261,22 +261,23 @@ func (r *Repository) lockCreditAccounts(ids ...string) (map[string]model.CreditA
 }
 
 func (r *Repository) transferTeamCredits(transfer model.CreditTransfer) (*TeamCreditTransferResult, error) {
-	if _, err := r.lockCreditAccounts(transfer.SourceAccountID, transfer.TargetAccountID); err != nil {
+	accounts, err := r.lockCreditAccounts(transfer.SourceAccountID, transfer.TargetAccountID)
+	if err != nil {
 		return nil, err
 	}
 	if err := r.db.Create(&transfer).Error; err != nil {
 		return nil, err
 	}
-	updated := r.db.Model(&model.CreditAccount{}).Where("id = ? AND available_microcredits >= ?", transfer.SourceAccountID, transfer.AmountMicrocredits).
-		Updates(map[string]any{"available_microcredits": gorm.Expr("available_microcredits - ?", transfer.AmountMicrocredits), "version": gorm.Expr("version + 1"), "updated_at": time.Now()})
-	if updated.Error != nil {
-		return nil, updated.Error
+	if err := debitGeneralCredits(r.db, accounts[transfer.SourceAccountID], transfer.AmountMicrocredits); err != nil {
+		return nil, err
 	}
-	if updated.RowsAffected != 1 {
-		return nil, ErrInsufficientCredits
-	}
-	updated = r.db.Model(&model.CreditAccount{}).Where("id = ? AND available_microcredits <= ?", transfer.TargetAccountID, int64(math.MaxInt64)-transfer.AmountMicrocredits).
-		Updates(map[string]any{"available_microcredits": gorm.Expr("available_microcredits + ?", transfer.AmountMicrocredits), "version": gorm.Expr("version + 1"), "updated_at": time.Now()})
+	// 团队资金池、成员额度和解散退回的余额均无法核实原来源。
+	updated := r.db.Model(&model.CreditAccount{}).Where("id = ? AND available_microcredits <= ?", transfer.TargetAccountID, int64(math.MaxInt64)-transfer.AmountMicrocredits).
+		Updates(map[string]any{
+			"available_microcredits":        gorm.Expr("available_microcredits + ?", transfer.AmountMicrocredits),
+			"legacy_available_microcredits": gorm.Expr(legacyAvailableSQL+" + ?", transfer.AmountMicrocredits),
+			"version":                       gorm.Expr("version + 1"), "updated_at": time.Now(),
+		})
 	if updated.Error != nil {
 		return nil, updated.Error
 	}

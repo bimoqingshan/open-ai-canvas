@@ -263,7 +263,7 @@ func TestChargeRestoredOrderPoolsUsesBillingAccountQuery(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if taken.Image != 60 || taken.General != 20 || taken.Video != 0 {
+		if taken.Image != 60 || taken.General.total() != 20 || taken.Video != 0 {
 			t.Fatalf("taken = %+v, want image=60 general=20 video=0", taken)
 		}
 		if updated.ID != teamAccOnly.ID || updated.ImageAvailableMicrocredits != 0 || updated.AvailableMicrocredits != 80 {
@@ -308,7 +308,7 @@ func TestChargeRestoredOrderPoolsUsesBillingAccountQuery(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if taken.Image != 20 || taken.General != 30 {
+		if taken.Image != 20 || taken.General.total() != 30 {
 			t.Fatalf("taken = %+v, want image=20 general=30 from team account", taken)
 		}
 		if updated.ID != teamAcc.ID || updated.ImageAvailableMicrocredits != 0 || updated.AvailableMicrocredits != 120 {

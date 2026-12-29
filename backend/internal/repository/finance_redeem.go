@@ -19,29 +19,32 @@ func (r *Repository) AdjustCredits(userID string, actorUserID string, amount int
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&account).Error; err != nil {
 			return err
 		}
-		accountQuery := tx.Model(&model.CreditAccount{}).Where("user_id = ?", userID)
 		if amount < 0 {
-			accountQuery = accountQuery.Where("available_microcredits + ? >= 0", amount)
-		} else if amount > 0 {
+			var locked model.CreditAccount
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "user_id = ?", userID).Error; err != nil {
+				return err
+			}
+			if err := debitGeneralCredits(tx, locked, -amount); err != nil {
+				return err
+			}
+		} else {
+			// 管理员加分无法确定来源，允许分次偿还历史欠款。
 			if amount > maxPaymentCreditBalance {
 				return ErrBillingChargeLimit
 			}
-			accountQuery = accountQuery.Where("available_microcredits <= ?", maxPaymentCreditBalance-amount)
-		}
-		updated := accountQuery.
-			Updates(map[string]any{
-				"available_microcredits": gorm.Expr("available_microcredits + ?", amount),
-				"version":                gorm.Expr("version + 1"),
-				"updated_at":             time.Now(),
-			})
-		if updated.Error != nil {
-			return updated.Error
-		}
-		if updated.RowsAffected != 1 {
-			if amount > 0 {
+			updated := tx.Model(&model.CreditAccount{}).
+				Where("user_id = ? AND available_microcredits <= ?", userID, maxPaymentCreditBalance-amount).
+				Updates(map[string]any{
+					"available_microcredits":        gorm.Expr("available_microcredits + ?", amount),
+					"legacy_available_microcredits": gorm.Expr(legacyAvailableSQL+" + ?", amount),
+					"version":                       gorm.Expr("version + 1"), "updated_at": time.Now(),
+				})
+			if updated.Error != nil {
+				return updated.Error
+			}
+			if updated.RowsAffected != 1 {
 				return ErrBillingChargeLimit
 			}
-			return ErrInsufficientCredits
 		}
 		var persistedAccount model.CreditAccount
 		if err := tx.Where("user_id = ?", userID).Take(&persistedAccount).Error; err != nil {
@@ -248,13 +251,17 @@ func (r *Repository) RedeemCode(userID string, codeHash string, redeemedIP strin
 		if code.AmountMicrocredits < 0 || code.AmountMicrocredits > maxPaymentCreditBalance {
 			return ErrBillingChargeLimit
 		}
+		updates := map[string]any{
+			balanceColumn: gorm.Expr(balanceColumn+" + ?", code.AmountMicrocredits),
+			"version":     gorm.Expr("version + 1"),
+			"updated_at":  now,
+		}
+		if generalDelta > 0 {
+			updates["legacy_available_microcredits"] = gorm.Expr(legacyAvailableSQL+" + ?", generalDelta)
+		}
 		creditUpdate := tx.Model(&model.CreditAccount{}).
 			Where("user_id = ? AND "+balanceColumn+" <= ?", userID, maxPaymentCreditBalance-code.AmountMicrocredits).
-			Updates(map[string]any{
-				balanceColumn: gorm.Expr(balanceColumn+" + ?", code.AmountMicrocredits),
-				"version":     gorm.Expr("version + 1"),
-				"updated_at":  now,
-			})
+			Updates(updates)
 		if creditUpdate.Error != nil {
 			return creditUpdate.Error
 		}
