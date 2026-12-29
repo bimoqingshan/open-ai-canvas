@@ -10,6 +10,7 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 import type { GenerationTask } from "@/services/api/task-center";
 import { useCanvasWorkspaceTasks } from "@/pages/canvas/use-canvas-workspace-tasks";
+import { CanvasWorkspaceResize } from "./canvas-workspace-resize";
 import "./canvas-workspace-panel.css";
 
 const CanvasWorkspaceAssetPanel = lazy(() => import("./canvas-workspace-asset-panel").then((m) => ({ default: m.CanvasWorkspaceAssetPanel })));
@@ -190,6 +191,7 @@ export function CanvasWorkspacePanel({
                     ) : null}
                 </div>
             ) : null}
+            {open ? <CanvasWorkspaceResize /> : null}
         </div>
     );
 }

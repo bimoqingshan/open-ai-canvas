@@ -168,6 +168,33 @@
     border-top-right-radius: inherit;
     pointer-events: none;
 }
+.canvas-workspace-resize {
+    position: absolute;
+    z-index: 3;
+    inset-block: var(--canvas-topbar-offset);
+    left: calc(var(--canvas-workspace-open-width) - 2px);
+    width: 10px;
+    pointer-events: auto;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+}
+.canvas-workspace-resize::before {
+    content: "";
+    position: absolute;
+    left: 1px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 32px;
+    border-radius: var(--r-full);
+    background: var(--cn-muted);
+    opacity: 0.5;
+}
+.canvas-workspace-resize:is(:hover, :focus-visible, [data-dragging])::before {
+    background: var(--cn-text);
+    opacity: 1;
+}
 .canvas-workspace-panel > :is(header, .border-b) {
     border-bottom: 0 !important;
 }
