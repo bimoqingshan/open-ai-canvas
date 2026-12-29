@@ -18,6 +18,7 @@ describe("conditional canvas reads", () => {
             revision: 4,
             updatedAt: "2026-09-28T12:00:00.000Z",
             chatSessions: [],
+            previsScenes: [],
         } as CanvasProject;
         let requestEtag = "";
         apiClient.defaults.adapter = async (config) => {
@@ -33,7 +34,7 @@ describe("conditional canvas reads", () => {
     });
 
     for (const mode of ["get", "conditional", "not-modified", "snapshot"] as const) {
-        test(`${mode}: normalizes omitted sessions at the read boundary without mutating the response`, async () => {
+        test(`${mode}: normalizes omitted sessions and previs scenes at the read boundary without mutating the response`, async () => {
             const raw = { id: "canvas-1", revision: 4, nodes: [], connections: [] } as unknown as CanvasProject;
             apiClient.defaults.adapter = async (config) => ({
                 config,
@@ -45,6 +46,8 @@ describe("conditional canvas reads", () => {
             const project = mode === "snapshot" ? (await getRemoteUserDataSnapshot()).projects[0] : (await getRemoteCanvasProject(raw.id, mode === "get" ? undefined : raw)).project;
             expect(project.chatSessions).toEqual([]);
             expect(raw.chatSessions).toBeUndefined();
+            expect(project.previsScenes).toEqual([]);
+            expect(raw.previsScenes).toBeUndefined();
             expect(project.nodes).toBe(raw.nodes);
         });
 

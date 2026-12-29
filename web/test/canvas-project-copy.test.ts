@@ -26,7 +26,7 @@ test("复制画布保留素材和编辑记录，任务、样片、助手会话�
         activeChatId: null,
         backgroundMode: "dots",
         showImageInfo: false,
-        viewport: { x: 0, y: 0, scale: 1 },
+        viewport: { x: 0, y: 0, k: 1 },
         previsScenes: [],
     };
     const copy = copyCanvasContent(source);

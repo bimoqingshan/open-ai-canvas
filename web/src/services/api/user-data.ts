@@ -160,10 +160,12 @@ export async function listRemoteCanvasProjects() {
 }
 
 function normalizeRemoteCanvasProject(project: CanvasProject): CanvasProject {
-    // API 创建及旧画布可缺省空会话；在读边界统一成持久层要求的数组。
-    if (project.chatSessions === undefined) return { ...project, chatSessions: [] };
-    if (!Array.isArray(project.chatSessions)) throw new Error("画布会话数据格式无效，请重新读取或修复画布");
-    return project;
+    // API 创建及旧画布可省略空会话和预演场景，持久层和副本都使用数组。
+    const { chatSessions = [], previsScenes = [] } = project;
+    if (!Array.isArray(chatSessions)) throw new Error("画布会话数据格式无效，请重新读取或修复画布");
+    if (!Array.isArray(previsScenes)) throw new Error("画布预演场景数据格式无效，请重新读取或修复画布");
+    if (chatSessions === project.chatSessions && previsScenes === project.previsScenes) return project;
+    return { ...project, chatSessions, previsScenes };
 }
 
 export function getRemoteCanvasProject(id: string, knownProject?: CanvasProject) {
