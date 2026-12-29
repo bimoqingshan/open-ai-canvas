@@ -184,6 +184,7 @@ func cloudAgentToolResult(runID string, state *cloudAgentRuntime, call cloudAgen
 			payload["result"] = receipt
 		}
 	}
+	cloudAgentBoundToolEventPayload(call.Function.Name, payload, len(raw))
 	state.event(runID, kind, payload)
 	state.Canonical.Messages = append(state.Canonical.Messages, map[string]any{"role": "tool", "tool_call_id": call.ID, "content": string(raw)})
 	if err == nil {
@@ -196,6 +197,50 @@ func cloudAgentToolResult(runID string, state *cloudAgentRuntime, call cloudAgen
 	state.CallIndex++
 	state.Approval = nil
 	return exhausted
+}
+
+const cloudAgentToolEventPayloadHeadroom = 8 << 10
+
+// 仅简化 SSE 回执的 result，模型仍通过 Canonical.Messages 收到完整结果。
+func cloudAgentBoundToolEventPayload(toolName string, payload map[string]any, rawResultBytes int) {
+	if payload == nil {
+		return
+	}
+	limit := cloudAgentEventPayloadLimit - cloudAgentToolEventPayloadHeadroom
+	if encoded, err := json.Marshal(payload); err == nil && len(encoded) <= limit {
+		return
+	}
+	resultMap, _ := payload["result"].(map[string]any)
+	if toolName == agenttool.ModelList && resultMap != nil {
+		models := creationMaps(resultMap["models"])
+		compactModels := make([]map[string]any, 0, len(models))
+		for _, item := range models {
+			compactModels = append(compactModels, map[string]any{
+				"name":       item["name"],
+				"capability": item["capability"],
+				"selection":  item["selection"],
+				"priceLabel": item["priceLabel"],
+			})
+		}
+		resultMap = map[string]any{
+			"source":            resultMap["source"],
+			"modelCount":        len(models),
+			"models":            compactModels,
+			"truncatedForEvent": true,
+			"resultBytes":       rawResultBytes,
+		}
+		payload["result"] = resultMap
+		if encoded, err := json.Marshal(payload); err == nil && len(encoded) <= limit {
+			return
+		}
+	}
+	receipt := map[string]any{"truncatedForEvent": true, "resultBytes": rawResultBytes}
+	for _, key := range []string{"source", "snapshotHash", "mediaSnapshotHash", "totalNodes", "hasMore", "nextOffset", "canvasRevision", "modelCount"} {
+		if value, exists := resultMap[key]; exists {
+			receipt[key] = value
+		}
+	}
+	payload["result"] = receipt
 }
 
 func cloudAgentMarkReadLoopNudge(state *cloudAgentRuntime, call cloudAgentCall, count int) {

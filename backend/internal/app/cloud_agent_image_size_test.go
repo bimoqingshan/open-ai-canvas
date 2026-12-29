@@ -197,6 +197,22 @@ func TestCloudAgentImageApprovalDoesNotEquatePixelTiers(t *testing.T) {
 	}
 }
 
+func TestCloudAgentImageApprovalKeepsConcreteTierWhenCatalogReturnsRatio(t *testing.T) {
+	input := map[string]any{
+		"mode":              "image",
+		"config":            map[string]any{"size": "2048x1152"},
+		"capabilityOptions": map[string]any{"size": "16:9"},
+	}
+	for _, size := range []string{"2048x1152", "16:9"} {
+		if err := validateCloudAgentResolvedMediaOptions(map[string]any{"size": size}, input); err != nil {
+			t.Fatalf("same frame %s rejected: %v", size, err)
+		}
+	}
+	if err := validateCloudAgentResolvedMediaOptions(map[string]any{"size": "3840x2160"}, input); err == nil {
+		t.Fatal("catalog ratio must not hide a change from 3840x2160 to 2048x1152")
+	}
+}
+
 func TestCloudAgentPixelImageUsesEffectiveResolution(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		for _, tc := range []struct {

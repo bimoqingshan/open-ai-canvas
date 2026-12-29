@@ -101,6 +101,20 @@ func (s *Service) enqueueCloudAgentTask(run *model.CloudAgentExecution, state *c
 	req.admission = &taskAdmission{ID: cloudAgentID(run.UserID, fmt.Sprintf("%s:task:%d", run.ID, len(state.TaskIDs))), MaxCharge: remaining, AgentRunID: run.ID, GenerationID: generationID, ApprovalID: approvalID}
 	req.creationPrepare = prepare
 	task, err := s.CreateTask(run.UserID, req)
+	// 仅在文本步骤的 token 预报价超限时缩减输出。预报价阶段尚未派单或冻结积分。
+	if options, _ := req.Input["textOptions"].(map[string]any); err == errCloudAgentStepTokenBudget && options != nil {
+		currentMax := maxOutputTokens(req.Input)
+		for _, capped := range []int64{4096, 2048, 1024, 512} {
+			if capped >= currentMax {
+				continue
+			}
+			options["maxOutputTokens"] = capped
+			task, err = s.CreateTask(run.UserID, req)
+			if err != errCloudAgentStepTokenBudget {
+				break
+			}
+		}
+	}
 	if err != nil {
 		if media != nil {
 			return s.cloudAgentMediaError(run, state, "admission", false, false, err)

@@ -10,11 +10,14 @@ import (
 	"net/http"
 	"strings"
 
+	"yingce/backend/internal/imagebilling"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 
 	"gorm.io/gorm"
 )
+
+var errCloudAgentStepTokenBudget = BadAuthRequest("模型调用报价超过本轮 Agent 积分上限，尚未创建任务或扣费")
 
 // Internal admission constraints are not JSON fields. Callers cannot select a
 // task ID or bypass the quoted-charge ceiling through the public tasks API.
@@ -319,10 +322,13 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	}
 	if req.admission != nil && billingOrder != nil {
 		if billingOrder.AmountMicrocredits > req.admission.MaxCharge {
-			return nil, BadAuthRequest("模型调用报价超过本轮 Agent 积分上限，尚未创建任务或扣费")
+			if req.Operation == cloudAgentStepOperation && billingOrder.BillingMode == "token" {
+				return nil, errCloudAgentStepTokenBudget
+			}
+			return nil, BadAuthRequest(errCloudAgentStepTokenBudget.Message)
 		}
 		switch billingOrder.BillingMode {
-		case "fixed_request", "per_second", "token":
+		case "fixed_request", "per_second", "token", imagebilling.Mode:
 			billingOrder.ChargeLimitSet = true
 			billingOrder.ChargeLimitMicrocredits = billingOrder.AmountMicrocredits
 			task.AuthorizedChargeMicrocredits = billingOrder.AmountMicrocredits

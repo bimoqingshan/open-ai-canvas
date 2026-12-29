@@ -385,14 +385,15 @@ func validateCloudAgentResolvedMediaOptions(requested, resolvedInput map[string]
 		if stringValue(resolvedInput["mode"]) == "image" && (key == "quality" || key == "imageResolution") && inactiveCapabilityOptionValue(key, requestedValue) {
 			continue
 		}
-		// 图片目录保留比例，任务配置保存按预设换算的像素；审批可以提交任一种表达。
-		if key == "size" && stringValue(resolvedInput["mode"]) == "image" && requestedValue != "" && strings.EqualFold(requestedValue, stringValue(resolvedConfig[key])) {
-			continue
-		}
-		// 比例按预设换成像素（16:9 → 1824x1024）是同一个画幅，不是改了规格；审批卡展示的就是
-		// 解析后的像素值。反方向（像素换回比例）会丢掉像素档位，仍按不一致处理。
-		if key == "size" && (cloudAgentMediaSizeSameFrame(requestedValue, stringValue(resolvedOptions[key])) || cloudAgentMediaSizeSameFrame(requestedValue, stringValue(resolvedConfig[key]))) {
-			continue
+		resolved := firstNonEmpty(stringValue(resolvedOptions[key]), stringValue(resolvedConfig[key]))
+		if key == "size" {
+			// 图片目录可保留比例，任务配置里的具体像素档位优先。只有未指定档位时才允许像素转比例。
+			if size := stringValue(resolvedConfig[key]); stringValue(resolvedInput["mode"]) == "image" && strings.ContainsAny(size, "xX×") {
+				resolved = size
+			}
+			if cloudAgentMediaSizeSameFrame(requestedValue, resolved) {
+				continue
+			}
 		}
 		if key == "quality" && requestedValue != "" {
 			if _, declared := resolvedOptions[key]; !declared {
@@ -402,10 +403,6 @@ func validateCloudAgentResolvedMediaOptions(requested, resolvedInput map[string]
 				}
 				return cloudAgentMediaSpecMismatch(key, requestedValue, "", "所选图片模型未声明质量参数，请使用模型声明的图片分辨率或质量选项")
 			}
-		}
-		resolved := stringValue(resolvedOptions[key])
-		if resolved == "" {
-			resolved = stringValue(resolvedConfig[key])
 		}
 		if requestedValue != "" && !strings.EqualFold(requestedValue, resolved) {
 			return cloudAgentMediaSpecMismatch(key, requestedValue, resolved, "")
@@ -418,11 +415,11 @@ func validateCloudAgentResolvedMediaOptions(requested, resolvedInput map[string]
 // 预设像素按 16/32 取整（16:9 → 1824x1024 约差 0.2%）；常见比例之间至少差 6%。
 const cloudAgentMediaSizeFrameTolerance = 0.02
 
-// cloudAgentMediaSizeSameFrame 判断申请的比例是否被换算成了同一画幅的像素尺寸。
-// 只认"比例 → 像素"：两边都是比例或都是像素时不放行，那是真的换了规格。
+// cloudAgentMediaSizeSameFrame 判断比例与像素写法是否表示同一画幅（允许比例→像素与像素→比例）。
+// 两边都是比例或都是像素时仍严格比对，避免把 16:9 与 9:16 或 1024x1024 与 512x512 混为一谈。
 func cloudAgentMediaSizeSameFrame(requested, resolved string) bool {
 	requested, resolved = strings.TrimSpace(requested), strings.TrimSpace(resolved)
-	if requested == "" || resolved == "" || !strings.Contains(requested, ":") || strings.Contains(resolved, ":") {
+	if requested == "" || resolved == "" || strings.Contains(requested, ":") == strings.Contains(resolved, ":") {
 		return false
 	}
 	left, leftOK := cloudAgentMediaFrameRatio(requested)

@@ -1242,6 +1242,9 @@ func maxOutputTokens(payload map[string]any) int64 {
 		}
 	}
 	collect(payload)
+	if options, ok := payload["textOptions"].(map[string]any); ok {
+		collect(options)
+	}
 	if config, ok := payload["config"].(map[string]any); ok {
 		collect(config)
 	}

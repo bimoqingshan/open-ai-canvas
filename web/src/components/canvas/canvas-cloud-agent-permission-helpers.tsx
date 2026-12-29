@@ -6,7 +6,7 @@ import type { AgentPermissionMode } from "@/services/api/agent";
 export const permissionOptions: Array<{ value: AgentPermissionMode; label: string; short: string; description: string; icon: typeof ShieldCheck; color: string }> = [
     { value: "read_only", label: "只读", short: "只读", description: "只分析和建议", icon: LockKeyhole, color: "var(--status-loading)" },
     { value: "request_approval", label: "请求审批", short: "审批", description: "写入和生成前确认", icon: ShieldCheck, color: "var(--status-warning)" },
-    { value: "auto", label: "自动执行", short: "自动", description: "预算内执行已授权工具", icon: CirclePlay, color: "var(--status-success)" },
+    { value: "auto", label: "自动执行", short: "自动", description: "自动执行画布编辑，收费媒体生成仍需确认", icon: CirclePlay, color: "var(--status-success)" },
 ];
 
 export function agentPermissionLabel(mode: AgentPermissionMode) {
