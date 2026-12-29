@@ -467,6 +467,22 @@ afterAll(() => {
 });
 
 describe("真实电商页面生命周期", () => {
+    test("草稿损坏时停止历史迁移与保存，保留同版本本机草稿并可新建", async () => {
+        roundsServer = true;
+        const saved = project(draft);
+        projects.set(saved.id, { ...saved, draftJson: "{" });
+        await sessions.writeEcommerceWorkspace(scope, { sessionId: crypto.randomUUID(), draft, plan: null, project: saved, creationMode: "ai", autoGenerate: false });
+        await render(`/ecommerce?project=${saved.id}`);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("草稿无法读取");
+        expect(host.textContent).toContain(saved.id);
+        expect(projects.get(saved.id)?.revision).toBe(1);
+        expect(saveBodies).toHaveLength(0);
+        expect(paidSubmissions).toHaveLength(0);
+        expect(sessions.peekEcommerceWorkspace(scope)?.project?.draftJson).toBe(saved.draftJson);
+        await press("新建项目");
+        expect(host.textContent).not.toContain("草稿无法读取");
+        expect(productInput()?.value).toBe("");
+    });
     test("发送后从对话反复拖图复用原资源，连续导入不清空对话且刷新保留已发送快照", async () => {
         const observer = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
         Object.defineProperty(globalThis, "IntersectionObserver", { value: undefined, configurable: true });

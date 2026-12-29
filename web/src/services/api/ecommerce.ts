@@ -223,12 +223,20 @@ export function normalizeEcommerceReferenceGroups(draft: EcommerceDraft): Ecomme
     return { ...draft, skillIds: hasSkillLibraryAccess() ? draft.skillIds : [], references: references.filter((reference) => !isLayout(reference)), layoutReferences: layoutReferences.filter(isLayout) };
 }
 
+export class EcommerceDraftParseError extends Error {
+    constructor(projectId: string, cause: unknown) {
+        super(`项目 ${projectId} 的草稿无法读取，请重新加载或联系管理员检查项目数据。`, { cause });
+        this.name = "EcommerceDraftParseError";
+    }
+}
+
 export function projectDraft(project: EcommerceProject): EcommerceDraft {
     try {
         const saved = JSON.parse(project.draftJson);
+        if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("草稿必须是对象");
         return { ...emptyEcommerceDraft(), ...normalizeEcommerceReferenceGroups(saved), creativeOptions: { ...defaultEcommerceCreativeOptions, ...saved.creativeOptions } };
-    } catch {
-        return emptyEcommerceDraft();
+    } catch (cause) {
+        throw new EcommerceDraftParseError(project.id, cause);
     }
 }
 export function projectPlan(project: EcommerceProject): EcommercePlan | null {

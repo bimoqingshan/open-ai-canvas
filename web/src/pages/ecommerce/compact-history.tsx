@@ -2,9 +2,10 @@ import { App, Modal } from "antd";
 import { Images, MoreHorizontal, Trash2 } from "lucide-react";
 import { HistoryIcon } from "@/components/ui/ecommerce-icons";
 import { useEffect, useRef, useState } from "react";
-import { deleteEcommerceProjects, listEcommerceProjectPage, projectDraft, type EcommerceProject } from "@/services/api/ecommerce";
+import { deleteEcommerceProjects, listEcommerceProjectPage, type EcommerceProject } from "@/services/api/ecommerce";
 import { resourceStorageKey } from "@/services/api/resources";
 import { CachedResourceImage } from "@/components/cached-resource-image";
+import { ecommerceHistoryPreview } from "./project-history";
 
 function historyGroup(date: string) {
     const value = new Date(date);
@@ -128,9 +129,7 @@ export function CompactEcommerceHistory({
                         const group = historyGroup(project.updatedAt);
                         const showGroup = group !== previousGroup;
                         previousGroup = group;
-                        const draft = projectDraft(project);
-                        const title = project.name?.trim() || draft.productName?.trim() || "未命名商品";
-                        const cover = draft.references.find((ref) => ref.role === "primary" && ref.resourceId);
+                        const { title, product: cover } = ecommerceHistoryPreview(project);
                         return (
                             <div className="commerce-compact-history-entry" key={project.id}>
                                 {showGroup ? <div className="commerce-compact-history-date">{group}</div> : null}

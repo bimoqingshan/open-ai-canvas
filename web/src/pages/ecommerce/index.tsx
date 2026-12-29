@@ -3,6 +3,7 @@ import { App, Button, Input, Select } from "antd";
 import { AlertCircle, ArrowDownToLine, ArrowUp, ChevronDown, Clapperboard, Image as ImageIcon, LoaderCircle, Minus, Plus, RotateCcw, Save, Sparkles } from "lucide-react";
 import { HistoryIcon, LightbulbIcon } from "@/components/ui/ecommerce-icons";
 import { WorkspacePage } from "@/components/layout/workspace-page";
+import { WorkspaceState } from "@/components/layout/workspace-state";
 import { SegmentedControl } from "@/components/ui/base/segmented-control/segmented-control";
 import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { AppModal } from "@/components/ui/product/app-modal/app-modal";
@@ -52,6 +53,7 @@ import {
     type EcommerceSession,
 } from "@/services/ecommerce-session";
 import {
+    EcommerceDraftParseError,
     emptyEcommerceDraft,
     getEcommerceProject,
     getEcommerceSkillPrompt,
@@ -261,6 +263,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     const [session, setSession] = useState(() => createEcommerceSession(scope));
     const [, refreshSession] = useState(0);
     const [restoreVersion, setRestoreVersion] = useState(0);
+    const [draftReadError, setDraftReadError] = useState("");
     const sessionRef = useRef(session);
     const workspaceWriterSourceRef = useRef("");
     if (!workspaceWriterSourceRef.current) workspaceWriterSourceRef.current = createClientUUID();
@@ -624,6 +627,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         historyAbortRef.current?.abort();
         hydrated.current = false;
         setRestoring(true);
+        setDraftReadError("");
         setBusy(false);
         setUploading(false);
         uploadLock.current = false;
@@ -657,6 +661,9 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             roundsModeRef.current = false;
             historyRoundsRef.current = [];
             setHistoryHasMore(false);
+            // 即使本机有同版本缓存，也要先核对服务端草稿，再允许迁移旧轮次或继续保存。
+            const originalDraftJson = saved?.draftJson;
+            let savedDraft = saved ? projectDraft(saved) : null;
             let roundsMode = false;
             if (saved) {
                 try {
@@ -693,9 +700,10 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             if (saved) {
                 owner.adopt(saved);
                 saved = owner.project;
+                if (saved && saved.draftJson !== originalDraftJson) savedDraft = projectDraft(saved);
             }
             const useCache = compatibleCache && (orphaned || !saved || (compatibleCache.project?.revision || 0) >= saved.revision);
-            let nextDraft = useCache ? compatibleCache.draft : saved ? projectDraft(saved) : emptyEcommerceDraft();
+            let nextDraft = useCache ? compatibleCache.draft : (savedDraft ?? emptyEcommerceDraft());
             let nextPlan = orphaned ? null : useCache ? compatibleCache.plan : saved ? projectPlan(saved) : null;
             if (!orphaned && roundsMode) {
                 // Archived rounds live only in round rows; the project row holds
@@ -724,7 +732,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setDraft(mergeCanvasModels(mergeReferences(nextDraft)));
             setPlan(nextPlan);
             setTasks({});
-            setSubmittedDraft(restoreSubmittedCommerceRequest(saved, nextPlan, useCache ? compatibleCache.submittedDraft : undefined));
+            setSubmittedDraft(restoreSubmittedCommerceRequest(savedDraft, nextPlan, useCache ? compatibleCache.submittedDraft : undefined));
             const submittedFingerprint = saved && safeSessionStorageGet(`ecommerce-composer-submitted:${scope}:${saved.id}`);
             if (submittedFingerprint && submittedFingerprint === composerFingerprint(nextDraft)) clearSubmittedComposer(nextDraft, true);
             else {
@@ -746,7 +754,8 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             setStage("");
         })().catch((cause) => {
             if (!cancelled) {
-                setStage(`项目恢复失败：${errorText(cause)}，可从历史项目重试或新建项目`);
+                if (cause instanceof EcommerceDraftParseError) setDraftReadError(cause.message);
+                else setStage(`项目恢复失败：${errorText(cause)}，可从历史项目重试或新建项目`);
                 setRestoring(false);
             }
         });
@@ -796,13 +805,22 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                     return;
                 const cached = peekEcommerceWorkspace(scope);
                 if (!cached?.project) return;
+                let savedDraft: EcommerceDraft;
+                try {
+                    savedDraft = projectDraft(cached.project);
+                } catch (cause) {
+                    if (!(cause instanceof EcommerceDraftParseError)) throw cause;
+                    hydrated.current = false;
+                    setDraftReadError(cause.message);
+                    return;
+                }
                 if (cached.draft.planningTaskId && !draftRef.current.planningTaskId) autoStartRef.current = cached.draft.planningTaskId === autoStartTaskRef.current;
                 session.adopt(cached.project);
                 projectRef.current = session.project;
                 setProject(session.project);
                 setDraft({ ...cached.draft, creativeOptions: normalizeCreativeOptions(cached.draft) });
                 setPlan(cached.plan);
-                setSubmittedDraft(restoreSubmittedCommerceRequest(cached.project, cached.plan, cached.submittedDraft));
+                setSubmittedDraft(restoreSubmittedCommerceRequest(savedDraft, cached.plan, cached.submittedDraft));
             }),
         [scope, session],
     );
@@ -1873,6 +1891,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
         try {
             if (receipt && receipt.projectId !== originalProject.id) throw new Error("先前的重生成任务已保存在历史项目，请先查看任务回执");
             let destination = await getEcommerceProject(originalProject.id);
+            const destinationDraft = projectDraft(destination);
             const target = originalImage.roundId ? await ensureRoundTarget(edited.id) : null;
             if (originalImage.roundId && !target) throw new Error("历史轮次已更新，请刷新后重试");
             const activePlan = target ? null : projectPlan(destination);
@@ -1910,7 +1929,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
                 applyRoundUpdate(updatedRound);
             } else {
                 await save(
-                    projectDraft(destination),
+                    destinationDraft,
                     updateCommerceCanvasImage(activePlan!, edited.id, () => updatedImage),
                     session,
                 );
@@ -2065,6 +2084,7 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
     };
     const newProject = () => {
         setCompactHistoryOpen(false);
+        setDraftReadError("");
         setDirectionsStatus("idle");
         setDirectionsTask(undefined);
         directionsRecovered.current = "";
@@ -2639,6 +2659,29 @@ function EcommerceWorkspace({ scope }: { scope: string }) {
             ) : null}
         </>
     );
+
+    if (draftReadError) {
+        return (
+            <WorkspacePage fluid>
+                <WorkspaceState
+                    kind="error"
+                    icon="error"
+                    title="项目恢复失败"
+                    description={draftReadError}
+                    action={<Button onClick={() => setRestoreVersion((value) => value + 1)}>重新加载</Button>}
+                    secondaryAction={
+                        <>
+                            <Button onClick={() => setHistoryOpen(true)}>历史项目</Button>
+                            <Button onClick={newProject} disabled={!ecommerceEnabled}>
+                                新建项目
+                            </Button>
+                        </>
+                    }
+                />
+                <EcommerceProjectHistory open={historyOpen} tasks={tasks} onClose={() => setHistoryOpen(false)} onOpen={openProject} onDeleted={onHistoryDeleted} />
+            </WorkspacePage>
+        );
+    }
 
     return (
         <WorkspacePage fluid scroll={false} className="ecs-page ecommerce-page">

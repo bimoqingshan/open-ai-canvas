@@ -1,14 +1,13 @@
 import { CachedResourceImage } from "@/components/cached-resource-image";
-import { projectDraft, type EcommerceDraft, type EcommercePlan, type EcommerceProject } from "@/services/api/ecommerce";
+import type { EcommerceDraft, EcommercePlan } from "@/services/api/ecommerce";
 import { resourceFileUrl, resourceStorageKey } from "@/services/api/resources";
 import { modelOptionName } from "@/stores/use-config-store";
 import { imageSizeLabel, labelOf, languages, platforms } from "./catalog";
 import { writeCommerceImageTransfer } from "./image-transfer";
 
-export function restoreSubmittedCommerceRequest(project: EcommerceProject | null, plan: EcommercePlan | null, cached?: EcommerceDraft | null): EcommerceDraft | null {
+export function restoreSubmittedCommerceRequest(saved: EcommerceDraft | null, plan: EcommercePlan | null, cached?: EcommerceDraft | null): EcommerceDraft | null {
     if (cached !== undefined) return cached ? structuredClone(cached) : null;
-    if (!project) return null;
-    const saved = projectDraft(project);
+    if (!saved) return null;
     if (plan?.images.some((image) => image.taskId)) return saved;
     const previous = plan?.previousImages?.findLast((image) => image.sourceDraft)?.sourceDraft;
     if (previous) return structuredClone(previous);

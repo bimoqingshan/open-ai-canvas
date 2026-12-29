@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { emptyEcommerceDraft, type EcommerceProject } from "../src/services/api/ecommerce";
-import { ecommerceHistoryCovers } from "../src/pages/ecommerce/project-history";
+import { ecommerceHistoryCovers, ecommerceHistoryPreview } from "../src/pages/ecommerce/project-history";
 import type { GenerationTask } from "../src/services/api/task-center";
 
 const project: EcommerceProject = {
@@ -52,6 +52,9 @@ describe("电商历史项目封面", () => {
     });
     test("历史方案损坏仍可显示商品封面，缺失资料提供空封面", () => {
         expect(ecommerceHistoryCovers({ ...project, planJson: "broken" }, {})).toHaveLength(1);
-        expect(ecommerceHistoryCovers({ ...project, draftJson: "broken", planJson: "broken" }, {})).toEqual([]);
+        const corrupt = { ...project, draftJson: "broken" };
+        expect(ecommerceHistoryCovers({ ...corrupt, planJson: "broken" }, {})).toEqual([]);
+        expect(ecommerceHistoryPreview(corrupt).title).toContain("草稿无法读取");
+        expect(ecommerceHistoryCovers(corrupt, { success: task("success", "succeeded") })).toHaveLength(1);
     });
 });

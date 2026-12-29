@@ -2,7 +2,7 @@ import { App, Modal } from "antd";
 import { ArrowRight, Check, ChevronLeft, ChevronRight, FolderOpen, Images, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppModal } from "@/components/ui/product/app-modal";
-import { deleteEcommerceProjects, listEcommerceProjectPage, projectDraft, projectPlan, type EcommerceProject } from "@/services/api/ecommerce";
+import { EcommerceDraftParseError, deleteEcommerceProjects, listEcommerceProjectPage, projectDraft, projectPlan, type EcommerceProject } from "@/services/api/ecommerce";
 import { parseBackendGenerationResult } from "@/services/api/generation-task";
 import { resourceStorageKey, resolveResourceVariantUrl } from "@/services/api/resources";
 import type { GenerationTask } from "@/services/api/task-center";
@@ -19,7 +19,22 @@ const statusLabels: Record<string, string> = {
     cancelled: "已取消",
 };
 
-export function ecommerceHistoryCovers(project: EcommerceProject, tasks: Record<string, GenerationTask>): string[] {
+// 历史列表仍可查看生成结果、删除项目。损坏的草稿不参与编辑或保存。
+export function ecommerceHistoryPreview(project: EcommerceProject) {
+    const name = project.name?.trim();
+    try {
+        const draft = projectDraft(project);
+        return {
+            title: name || draft.productName?.trim() || "未命名商品",
+            product: draft.references.find((reference) => reference.role === "primary" && reference.resourceId),
+        };
+    } catch (cause) {
+        if (!(cause instanceof EcommerceDraftParseError)) throw cause;
+        return { title: `${name || project.id}（草稿无法读取）`, product: undefined };
+    }
+}
+
+export function ecommerceHistoryCovers(project: EcommerceProject, tasks: Record<string, GenerationTask>, preview = ecommerceHistoryPreview(project)): string[] {
     // Archived rounds are not embedded in the project row; the server sends a
     // bounded set of their task IDs so covers still work without reading history.
     const taskIds = [...new Set([...(project.coverTaskIds || []), ...(projectPlan(project)?.images || []).map((image) => image.taskId).filter((id): id is string => Boolean(id))])];
@@ -35,8 +50,7 @@ export function ecommerceHistoryCovers(project: EcommerceProject, tasks: Record<
         const src = output?.storageKey ? resolveResourceVariantUrl(output.storageKey, "thumbnail") : task.previewKind !== "video" ? task.previewUrl || output?.dataUrl : undefined;
         return src ? [src] : [];
     });
-    const references = projectDraft(project).references;
-    const product = Array.isArray(references) ? references.find((reference) => reference.role === "primary" && reference.resourceId) : undefined;
+    const { product } = preview;
     return [...new Set([...generated, ...(product ? [resolveResourceVariantUrl(resourceStorageKey(product.resourceId), "thumbnail")] : [])])];
 }
 
@@ -64,9 +78,10 @@ function ProjectCard({
     onDelete: (project: EcommerceProject) => void;
 }) {
     const [failed, setFailed] = useState<string[]>([]);
-    const candidates = useMemo(() => ecommerceHistoryCovers(project, tasks), [project, tasks]);
+    const preview = useMemo(() => ecommerceHistoryPreview(project), [project]);
+    const candidates = useMemo(() => ecommerceHistoryCovers(project, tasks, preview), [project, tasks, preview]);
     const cover = candidates.find((candidate) => !failed.includes(candidate));
-    const title = project.name?.trim() || projectDraft(project).productName?.trim() || "未命名商品";
+    const { title } = preview;
     const date = new Date(project.updatedAt);
     const updated = Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
     return (
