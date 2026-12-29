@@ -1,8 +1,9 @@
 import "@/styles/features/canvas-shortcuts.css";
 import { workspacePath } from "@/lib/workspace-routes";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { CanvasProjectTabs, type CanvasProjectTabsProps } from "./canvas-project-tabs";
 import { Link } from "react-router";
-import { ChevronDown, Clapperboard, CloudDownload, CopyPlus, Focus, FolderKanban, FolderTree, Home, ImagePlus, LayoutGrid, Workflow, LoaderCircle, PanelsLeftBottom, Pencil, Plus, Redo2, Save, Search, Share2, Trash2, Undo2, Upload } from "lucide-react";
+import { ChevronDown, Clapperboard, CloudDownload, Copy, CopyPlus, Focus, FolderKanban, FolderTree, Home, ImagePlus, LayoutGrid, Workflow, LoaderCircle, PanelsLeftBottom, Plus, Redo2, Save, Search, Share2, Trash2, Undo2, Upload } from "lucide-react";
 import { Button, Dropdown } from "antd";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 
@@ -21,19 +22,11 @@ import { CanvasShortcutsModal } from "./canvas-shortcuts-modal";
 
 export type CanvasProjectView = "canvas" | "assets";
 
-type CanvasProjectHeadingProps = {
+type CanvasProjectHeadingProps = CanvasProjectTabsProps & {
     view: CanvasProjectView;
     onViewChange: (view: CanvasProjectView) => void;
-    title: string;
-    titleDraft: string;
-    isTitleEditing: boolean;
-    onTitleDraftChange: (value: string) => void;
-    onStartTitleEditing: () => void;
-    onFinishTitleEditing: () => void;
-    onCancelTitleEditing: () => void;
     canUndo: boolean;
     canRedo: boolean;
-    onCreateProject: () => void;
     onDeleteProject: () => void;
     onSave: () => void | Promise<void>;
     onImportImage: () => void;
@@ -61,16 +54,8 @@ type CanvasTopBarProps = {
 export function CanvasProjectHeading({
     view,
     onViewChange,
-    title,
-    titleDraft,
-    isTitleEditing,
-    onTitleDraftChange,
-    onStartTitleEditing,
-    onFinishTitleEditing,
-    onCancelTitleEditing,
     canUndo,
     canRedo,
-    onCreateProject,
     onDeleteProject,
     onSave,
     onImportImage,
@@ -83,18 +68,9 @@ export function CanvasProjectHeading({
     syncIcon,
     onOpenSearch,
     projectContext,
+    ...tabs
 }: CanvasProjectHeadingProps) {
     const theme = canvasThemes[useCanvasThemeStore((state) => state.theme)];
-    const titleRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        if (!isTitleEditing) return;
-        const close = (event: PointerEvent) => {
-            if (!titleRef.current?.contains(event.target as Node)) onFinishTitleEditing();
-        };
-        document.addEventListener("pointerdown", close, true);
-        return () => document.removeEventListener("pointerdown", close, true);
-    }, [isTitleEditing, onFinishTitleEditing]);
 
     return (
         <div className="canvas-project-heading-group pointer-events-auto flex min-w-0 items-center gap-2">
@@ -117,7 +93,8 @@ export function CanvasProjectHeading({
                                 { key: "home", icon: <Home className="size-4" />, label: <Link to={workspacePath("/")}>主页</Link> },
                                 { key: "projects", icon: <LayoutGrid className="size-4" />, label: <Link to={workspacePath("/canvas")}>画布</Link> },
                                 { type: "divider" },
-                                { key: "new", icon: <Plus className="size-4" />, label: "新建画布", onClick: onCreateProject },
+                                { key: "new", icon: <Plus className="size-4" />, label: "新建画布", onClick: () => void tabs.onCreateProject() },
+                                { key: "copy", icon: <Copy className="size-4" />, label: "复制当前画布", onClick: () => void tabs.onNavigate({ type: "copy" }) },
                                 { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: "删除当前画布", onClick: onDeleteProject },
                                 { key: "save", icon: <Save className="size-4" />, label: <MenuLabel text="保存" shortcut="⌘ S" />, onClick: () => void onSave() },
                                 { type: "divider" },
@@ -153,41 +130,9 @@ export function CanvasProjectHeading({
 
                 <span aria-hidden="true" className="h-6 w-px shrink-0" style={{ background: theme.toolbar.border }} />
 
-                <div ref={titleRef} className="canvas-topbar-title-block flex min-w-0 flex-auto flex-col items-start overflow-hidden">
-                    {isTitleEditing ? (
-                        <input
-                            autoFocus
-                            size={canvasTitleInputSize(titleDraft)}
-                            value={titleDraft}
-                            onChange={(event) => onTitleDraftChange(event.target.value)}
-                            onBlur={onFinishTitleEditing}
-                            onKeyDown={(event) => {
-                                if (event.key === "Enter") onFinishTitleEditing();
-                                if (event.key === "Escape") onCancelTitleEditing();
-                            }}
-                            className="h-8 w-auto min-w-12 max-w-[min(280px,42vw)] appearance-none border-0 bg-transparent p-0 text-left text-base font-semibold tracking-normal outline-none ring-0 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0"
-                            style={{ color: theme.node.text, caretColor: theme.accent.primary, border: 0, boxShadow: "none", outline: "none" }}
-                            aria-label="画布名称"
-                        />
-                    ) : (
-                        <div className="canvas-topbar-title-row flex min-w-0 items-center gap-0.5">
-                            <button type="button" className="min-w-0 flex-1 truncate text-left text-base font-semibold tracking-normal transition-opacity hover:opacity-75" onClick={onStartTitleEditing} title="点击修改画布名称">
-                                {title}
-                            </button>
-                            <CanvasTopBarTooltip label="重命名画布">
-                                <button
-                                    type="button"
-                                    className="canvas-topbar-action grid size-7 shrink-0 place-items-center rounded-md opacity-60 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2"
-                                    style={{ color: theme.node.text }}
-                                    onClick={onStartTitleEditing}
-                                    aria-label="重命名画布"
-                                >
-                                    <Pencil className="size-3.5" />
-                                </button>
-                            </CanvasTopBarTooltip>
-                        </div>
-                    )}
-                    {projectContext && !isTitleEditing ? (
+                <div className="canvas-topbar-title-block flex min-w-0 flex-auto flex-col items-start overflow-hidden">
+                    <CanvasProjectTabs {...tabs} />
+                    {projectContext && !tabs.isTitleEditing ? (
                         <div className="canvas-topbar-project-context mt-0.5 flex w-full min-w-0 items-center gap-2 overflow-hidden text-[var(--fs-tiny)]" style={{ color: theme.node.muted }}>
                             <Link
                                 to={`/projects/${encodeURIComponent(projectContext.projectId)}`}
@@ -346,9 +291,4 @@ function MenuLabel({ text, shortcut }: { text: string; shortcut: string }) {
             <span className="text-xs opacity-45">{shortcut}</span>
         </span>
     );
-}
-
-function canvasTitleInputSize(value: string) {
-    const visualLength = Array.from(value || "画布名称").reduce((length, character) => length + (character.codePointAt(0)! > 0xff ? 2 : 1), 0);
-    return Math.min(30, Math.max(5, visualLength));
 }

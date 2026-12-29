@@ -181,7 +181,9 @@ export async function removeCanvasDrawingsForProjects(projectIds: string[]) {
 }
 
 export async function cloneCanvasDrawing(sourceProjectId: string, sourceDrawingId: string, targetDrawingId: string, targetProjectId = sourceProjectId) {
+    const session = captureUserSession();
     const [source, preview, render] = await Promise.all([loadCanvasDrawing(sourceProjectId, sourceDrawingId), loadCanvasDrawingPreview(sourceProjectId, sourceDrawingId), loadCanvasDrawingRender(sourceProjectId, sourceDrawingId)]);
+    assertCurrentUserSession(session);
     if (!source) return null;
     const renderDraft = render
         ? ({

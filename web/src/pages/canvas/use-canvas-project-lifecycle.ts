@@ -1,4 +1,6 @@
+import { nanoid } from "nanoid";
 import { workspacePath } from "@/lib/workspace-routes";
+import { copyCanvasContent, copyCanvasLocalFiles } from "@/lib/canvas/canvas-project-copy";
 import { useSkillLibraryAccess } from "@/lib/skill-access";
 import { translate } from "@/i18n";
 import { markAgentCanvasEntrance } from "@/lib/canvas/agent-canvas-entrance";
@@ -23,7 +25,7 @@ import { getCanvasSyncStatus } from "@/services/api/user-data";
 import { canvasEditLeases } from "@/services/canvas-edit-leases";
 import { startCanvasSyncPolling } from "@/services/canvas-sync-polling";
 import { subscribeCanvasRealtime } from "@/services/canvas-realtime";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { waitForCanvasSync } from "@/lib/canvas/sync-recovery";
 import { canvasDraftNavigationState, flushCanvasPersistenceJournal, flushCanvasStorePersistence, useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasThemeStore } from "@/stores/canvas/use-canvas-theme-store";
@@ -851,12 +853,6 @@ export function useCanvasProjectLifecycle({
         [projectId, projectLoaded, syncPendingEdits, updateProject, viewportRef],
     );
 
-    const createAndOpenProject = useCallback(() => {
-        trackSiteTrafficAction("new_canvas");
-        const id = useCanvasStore.getState().createDraftProject(translate("canvasPage.lifecycle.defaultCanvasName", { index: useCanvasStore.getState().projects.length + 1 }));
-        navigate(workspacePath(`/canvas/${id}`), { state: canvasDraftNavigationState(id) });
-    }, [message, navigate]);
-
     const deleteCurrentProject = useCallback(async () => {
         const drawingIds = nodesRef.current.flatMap((node) => (node.type === "drawing" && node.metadata?.drawingId ? [node.metadata.drawingId] : []));
         try {
@@ -922,6 +918,71 @@ export function useCanvasProjectLifecycle({
         [activeChatIdRef, chatSessionsRef, connectionsRef, nodesRef, projectId, updateProject, viewportRef],
     );
 
+    const navigationRef = useRef<AbortController | null>(null);
+    useEffect(() => () => navigationRef.current?.abort(), [projectId]);
+    const navigateCanvas = useCallback(
+        async (action: { type: "switch"; id: string } | { type: "library" | "copy" | "create" }) => {
+            if (navigationRef.current || !projectLoaded || historyPausedRef.current) return false;
+            const controller = new AbortController();
+            navigationRef.current = controller;
+            const scope = getActiveUserScope();
+            try {
+                const session = captureUserSession();
+                await persistLocalEdits();
+                assertCurrentUserSession(session);
+                if (controller.signal.aborted) return false;
+                if (action.type === "library") {
+                    navigate(workspacePath("/canvas"));
+                    return true;
+                }
+                const store = useCanvasStore.getState();
+                const id = action.type === "switch" ? action.id : nanoid();
+                if (action.type === "create") {
+                    const draftCount = Object.values(store.drafts).filter((draft) => draft.scope === scope).length;
+                    store.createDraftProject(translate("canvasPage.lifecycle.defaultCanvasName", { index: store.projects.length + draftCount + 1 }), id);
+                }
+                if (action.type === "copy") {
+                    const source = store.openProject(projectId);
+                    if (!source) throw new Error("当前画布已关闭");
+                    const patch = copyCanvasContent(source);
+                    await copyCanvasLocalFiles(source, id, session, controller.signal);
+                    assertCurrentUserSession(session);
+                    if (controller.signal.aborted) return false;
+                    store.createDraftProject(`${source.title.slice(0, 115)} 副本`, id);
+                    store.updateProject(id, patch);
+                    store.materializeDraft(id);
+                    // 先完成副本的持久化，再进入会按 ID 请求远端快照的编辑页。
+                    await waitForCanvasSync(flushCanvasStorePersistence());
+                    assertCurrentUserSession(session);
+                    if (controller.signal.aborted) return false;
+                    if (userId) {
+                        try {
+                            await saveRemoteUserDataNow(id);
+                        } catch {
+                            assertCurrentUserSession(session);
+                            if (!controller.signal.aborted) message.warning("副本已保存在本机，等待同步到云端");
+                        }
+                        assertCurrentUserSession(session);
+                        if (controller.signal.aborted) return false;
+                    }
+                }
+                navigate(workspacePath(`/canvas/${encodeURIComponent(id)}`), { state: store.getDraftProject(id) ? canvasDraftNavigationState(id) : undefined });
+                return true;
+            } catch (error) {
+                if (!controller.signal.aborted && scope === getActiveUserScope()) message.error(error instanceof Error ? `画布操作失败，${error.message}` : "画布操作失败，请重试");
+                return false;
+            } finally {
+                navigationRef.current = null;
+            }
+        },
+        [historyPausedRef, message, navigate, persistLocalEdits, projectId, projectLoaded, userId],
+    );
+
+    const createAndOpenProject = useCallback(() => {
+        trackSiteTrafficAction("new_canvas");
+        return navigateCanvas({ type: "create" });
+    }, [navigateCanvas]);
+
     const saveCanvasProject = useCallback(
         async (options: { requireRemote?: boolean; forPublish?: boolean } = {}): Promise<boolean> => {
             try {
@@ -960,6 +1021,7 @@ export function useCanvasProjectLifecycle({
         agentFocus: agentFocus?.projectId === projectId ? agentFocus.focus : null,
         clearCanvasFiles,
         createAndOpenProject,
+        navigateCanvas,
         currentProject,
         deleteCurrentProject,
         renameCurrentProject,

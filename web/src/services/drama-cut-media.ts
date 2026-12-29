@@ -102,6 +102,20 @@ export async function writeCutDraft(key: string, cut: EpisodeCut) {
     }
 }
 
+export async function cloneCutDraft(sourceKey: string, targetKey: string) {
+    const cut = await readCutDraft(sourceKey);
+    if (!cut) return;
+    const tracks = [...cut.clips, cut.music, cut.overlay, ...(cut.audioLayers ?? [])];
+    const files = new Map<string, CutAsset>();
+    for (const track of tracks) {
+        if (track?.asset.origin === "file") files.set(track.asset.id, track.asset);
+    }
+    for (const asset of files.values()) {
+        await sourceFiles.setItem(`${targetKey}:${asset.id}`, await cutAssetBlob(asset, sourceKey));
+    }
+    await writeCutDraft(targetKey, cut);
+}
+
 export async function removeCutDraft(key: string) {
     await pendingWrites.get(key)?.catch(() => undefined);
     await drafts.removeItem(key);

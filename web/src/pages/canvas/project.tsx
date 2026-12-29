@@ -540,7 +540,7 @@ function CanvasViewportPage() {
         [cleanupAssetImages, getHistoryCleanupContext],
     );
 
-    const { loadError, retryLoad, addedSkills, agentFocus, clearCanvasFiles, createAndOpenProject, currentProject, deleteCurrentProject, renameCurrentProject, saveCanvasProject, persistLocalEdits, syncPendingEdits, updateProject } =
+    const { loadError, retryLoad, addedSkills, agentFocus, clearCanvasFiles, createAndOpenProject, navigateCanvas, currentProject, deleteCurrentProject, renameCurrentProject, saveCanvasProject, persistLocalEdits, syncPendingEdits, updateProject } =
         useCanvasProjectLifecycle({
             projectId,
             projectLoaded,
@@ -3628,7 +3628,10 @@ function CanvasViewportPage() {
             onCancelTitleEditing={() => setTitleEditing(false)}
             canUndo={historyState.canUndo}
             canRedo={historyState.canRedo}
+            scope={canvasStorageScope}
+            activeId={projectId}
             onCreateProject={createAndOpenProject}
+            onNavigate={navigateCanvas}
             onDeleteProject={deleteCurrentProject}
             onSave={() => void saveCanvasProject({ requireRemote: false })}
             onImportImage={() => handleUploadRequest()}

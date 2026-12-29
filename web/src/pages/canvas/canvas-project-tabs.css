@@ -1,0 +1,117 @@
+.canvas-project-tabs,
+.canvas-project-strip,
+.canvas-project-tab-list,
+.canvas-project-tab {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    max-width: 100%;
+}
+.canvas-project-tabs {
+    width: max-content;
+}
+.canvas-project-tabs button,
+.canvas-project-list-popover button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    min-width: 0;
+    flex: none;
+    color: inherit;
+    border-radius: var(--r-md);
+}
+.canvas-project-tabs button:not([role="tab"]) {
+    width: 24px;
+    opacity: 0.65;
+}
+.canvas-project-tabs button:disabled {
+    opacity: 0.3;
+}
+.canvas-project-tabs button:not(:disabled):hover,
+.canvas-project-tabs button[aria-expanded="true"],
+.canvas-project-tabs[data-multiple="true"] .canvas-project-tab[data-active="true"] {
+    background: var(--dock-command-hover);
+    opacity: 1;
+}
+.canvas-project-strip {
+    flex: 1 1 auto;
+    gap: 0;
+}
+.canvas-project-tab-list {
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior: contain;
+}
+.canvas-project-tab-list::-webkit-scrollbar {
+    display: none;
+}
+.canvas-project-tab {
+    flex: none;
+    gap: 0;
+    border-radius: var(--r-md);
+}
+.canvas-project-tab button[role="tab"],
+.canvas-project-tab input {
+    flex: 1 1 auto;
+    font-size: var(--fs-sm);
+    max-width: 150px;
+    padding-inline: 6px;
+    min-width: 0;
+}
+.canvas-project-tab[data-active="true"] button[role="tab"] {
+    font-weight: 600;
+}
+.canvas-project-tabs[data-multiple="false"] [role="tab"] {
+    font-size: 1rem;
+    max-width: 220px;
+}
+.canvas-project-tab input {
+    background: transparent;
+    height: 28px;
+    color: inherit;
+    outline: none;
+    border: 0;
+}
+.canvas-project-tab span,
+.canvas-project-list-row span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.canvas-project-list-popover {
+    width: min(256px, 75vw);
+}
+.canvas-project-list-popover header {
+    padding: 4px 8px 8px;
+    font-weight: 600;
+}
+.canvas-project-list-scroll {
+    max-height: min(48vh, 360px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.canvas-project-list-popover button {
+    justify-content: flex-start;
+    width: 100%;
+    height: 34px;
+    gap: var(--space-2);
+    padding-inline: 8px;
+}
+.canvas-project-list-popover svg {
+    flex-shrink: 0;
+}
+.canvas-project-list-row[data-active="true"],
+.canvas-project-list-popover button:hover {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    border-radius: var(--r-md);
+}
+.canvas-project-list-popover > button {
+    margin-top: 6px;
+}
+@media (max-width: 760px) {
+    .canvas-project-tabs .canvas-tab-pencil {
+        display: none;
+    }
+}
