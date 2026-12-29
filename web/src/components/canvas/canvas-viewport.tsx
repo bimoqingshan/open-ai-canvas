@@ -205,7 +205,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         if (!interactive) return;
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.code !== "Space") return;
-            if (event.target instanceof Element && event.target.closest("input,textarea,select,button,[contenteditable='true']")) return;
+            if (event.target instanceof Element && event.target.closest("input,textarea,select,button,[contenteditable='true'],[data-canvas-fullscreen]")) return;
             event.preventDefault();
             spacePressedRef.current = true;
             setIsSpacePressed(true);

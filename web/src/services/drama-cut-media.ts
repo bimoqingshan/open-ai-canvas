@@ -114,11 +114,16 @@ export async function removeCutDraft(key: string) {
     }
 }
 
-export async function importCutFile(file: File, key: string): Promise<CutAsset> {
-    const durationMs = await probeMediaDurationMs(file);
+export async function importCutFile(file: File, key: string, signal?: AbortSignal, resourceId?: string): Promise<CutAsset> {
+    const still = file.type.startsWith("image/");
+    const durationMs = still ? 60_000 : await probeMediaDurationMs(file, signal);
+    signal?.throwIfAborted();
     if (!durationMs) throw new Error(`无法读取「${file.name}」的时长`);
-    const id = createClientUUID();
+    // 同一画布重开后再次引用不可变资源，复用本机副本的位置，避免每次再存一份大文件。
+    const id = resourceId ? `resource-${encodeURIComponent(resourceId)}` : createClientUUID();
     await sourceFiles.setItem(`${key}:${id}`, file);
+    // 静帧默认占 3 秒，留出可拖长的范围，不在导入时预先编码整段视频。
+    if (still) return { id, origin: "file", name: file.name, durationMs, contentDurationMs: 3000, still: true };
     return { id, origin: "file", name: file.name, durationMs };
 }
 
@@ -161,6 +166,7 @@ export function cutLocalThumbnails(asset: CutAsset, key: string) {
             return cached;
         }
         const source = await cutAssetBlob(asset, key);
+        if (asset.still) return [{ timeMs: 0, blob: source }];
         const { frames } = await captureVideoFrames(
             source,
             [0, 0.25, 0.5, 0.75].map((part) => part * asset.durationMs),

@@ -32,6 +32,7 @@ export enum CanvasNodeType {
     Skill = "skill",
     Config = "config",
     Video = "video",
+    Cut = "cut",
     Audio = "audio",
     Frame = "frame",
     Panorama = "panorama",

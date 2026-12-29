@@ -24,6 +24,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Panorama]: { width: 520, height: 300, title: "全景" },
     [CanvasNodeType.ColorGrade]: { width: 420, height: 360, title: "调色" },
     [CanvasNodeType.MediaConversion]: { width: 480, height: 460, title: "转换" },
+    [CanvasNodeType.Cut]: { width: 320, height: 200, title: "在线剪辑" },
     [CanvasNodeType.BatchTable]: { width: 1280, height: 560, title: "批量创作表" },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
@@ -80,6 +81,7 @@ export const NODE_SPECS = {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.ColorGrade],
         metadata: { status: "idle" },
     },
+    [CanvasNodeType.Cut]: { ...NODE_DEFAULT_SIZE[CanvasNodeType.Cut], metadata: {} },
     [CanvasNodeType.MediaConversion]: { ...NODE_DEFAULT_SIZE[CanvasNodeType.MediaConversion], metadata: { status: "idle" } },
     [CanvasNodeType.BatchTable]: {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.BatchTable],

@@ -1,4 +1,4 @@
-import { Clapperboard, Globe, Image as ImageIcon, Music2, PanelTop, Palette, Pencil, Settings2, Table2, Type, Video, ArrowRightLeft, Blocks } from "lucide-react";
+import { Clapperboard, Globe, Image as ImageIcon, Music2, PanelTop, Palette, Pencil, Settings2, Table2, Type, Video, ArrowRightLeft, Blocks, Scissors } from "lucide-react";
 
 import { NODE_SPECS } from "@/constant/canvas";
 import { MEDIA_NODE_MIN_SIZE } from "@/lib/canvas/canvas-node-size";
@@ -113,6 +113,14 @@ const BUILTIN_NODE_TRAITS = {
         inputKind: "image",
     },
     [CanvasNodeType.BatchTable]: { label: "批量创作表", icon: <Table2 />, minSize: { width: 1080, height: 420 }, showInCreateMenu: true, acceptsInputKind: "image", inputKind: "text", resourceKind: () => null },
+    [CanvasNodeType.Cut]: {
+        label: "在线剪辑",
+        icon: <Scissors />,
+        minSize: { width: 260, height: 168 },
+        showInCreateMenu: true,
+        showOutputConnection: false,
+        acceptsInputKind: ["video", "image", "audio", "text"],
+    },
     [CanvasNodeType.MediaConversion]: {
         label: "转换",
         icon: <ArrowRightLeft />,

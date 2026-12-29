@@ -5,7 +5,7 @@ import { App } from "antd";
 import { nanoid } from "nanoid";
 import { latchCanvasConnectionApproach, type CanvasConnectionApproach } from "@/lib/canvas/canvas-connection-tilt";
 
-import type { PendingConnectionCreate } from "@/components/canvas/canvas-workspace-overlays";
+import type { ConnectionCreateNodeType, PendingConnectionCreate } from "@/components/canvas/canvas-workspace-overlays";
 import { getNodeSpec } from "@/constant/canvas";
 import { batchCellSourcesError, batchConnectionRejectReason, batchSourceRestriction, buildBatchConnectionCreateRequest, hasBatchConnectionCandidate, planBatchConnections, type CanvasBatchConnectionPreview } from "@/lib/canvas/canvas-batch-connection";
 import { batchCellConnectionError, batchCellHandle, parseBatchCellHandle, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
@@ -311,11 +311,7 @@ export function useCanvasConnectionController({
     );
 
     const createConnectedNode = useCallback(
-        async (
-            type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Script | CanvasNodeType.BatchTable | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Drawing | CanvasNodeType.Config | CanvasNodeType.MediaConversion,
-            pending: PendingConnectionCreate,
-            workflowProvider?: "runninghub",
-        ) => {
+        async (type: ConnectionCreateNodeType, pending: PendingConnectionCreate, workflowProvider?: "runninghub") => {
             const nodeType = type;
             if (nodeType === CanvasNodeType.Drawing && !isDrawingEngineAvailable(defaultDrawingEngine, tldrawLicenseKey)) {
                 message.error(translate("canvasPage.connection.tldrawLicenseMissing"));
@@ -433,7 +429,7 @@ export function useCanvasConnectionController({
                 setSelectedNodeIds(new Set([newNode.id]));
                 setSelectedConnectionId(null);
                 if (nodeType === CanvasNodeType.Script) setDialogNodeId(null);
-                else if (nodeType !== CanvasNodeType.Text && nodeType !== CanvasNodeType.BatchTable && nodeType !== CanvasNodeType.Audio && nodeType !== CanvasNodeType.MediaConversion) setDialogNodeId(newNode.id);
+                else if (nodeType !== CanvasNodeType.Text && nodeType !== CanvasNodeType.BatchTable && nodeType !== CanvasNodeType.Audio && nodeType !== CanvasNodeType.Cut && nodeType !== CanvasNodeType.MediaConversion) setDialogNodeId(newNode.id);
                 const skippedCount = batchPlan.skipped.length;
                 const duplicateCount = batchPlan.duplicates.length;
                 const suffix = skippedCount || duplicateCount ? translate("canvasPage.connection.skippedSuffix", { count: skippedCount + duplicateCount }) : "";
@@ -504,7 +500,7 @@ export function useCanvasConnectionController({
             setSelectedConnectionId(null);
             if (nodeType === CanvasNodeType.Drawing) setDrawingNodeId(newNode.id);
             else if (nodeType === CanvasNodeType.Script) setDialogNodeId(null);
-            else if (nodeType !== CanvasNodeType.Text && nodeType !== CanvasNodeType.BatchTable && nodeType !== CanvasNodeType.Audio && nodeType !== CanvasNodeType.MediaConversion) setDialogNodeId(newNode.id);
+            else if (nodeType !== CanvasNodeType.Text && nodeType !== CanvasNodeType.BatchTable && nodeType !== CanvasNodeType.Audio && nodeType !== CanvasNodeType.Cut && nodeType !== CanvasNodeType.MediaConversion) setDialogNodeId(newNode.id);
             closeConnectionCreateMenu();
             setConnecting(null);
         },
@@ -529,11 +525,7 @@ export function useCanvasConnectionController({
     );
 
     const getConnectionCreateDisabledReason = useCallback(
-        (
-            type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Script | CanvasNodeType.BatchTable | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Drawing | CanvasNodeType.Config | CanvasNodeType.MediaConversion,
-            pending: PendingConnectionCreate,
-            workflowProvider?: "runninghub",
-        ) => {
+        (type: ConnectionCreateNodeType, pending: PendingConnectionCreate, workflowProvider?: "runninghub") => {
             const nodeType = type;
             if (nodeType === CanvasNodeType.Config) {
                 if (workflowProvider && !workflowProviderPluginEnabled(runtimeStatuses, workflowProvider)) return translate("canvasPage.connection.runningHubDisabled");

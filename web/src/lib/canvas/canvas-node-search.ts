@@ -48,7 +48,7 @@ export function canvasNodeSearchType(node: CanvasNodeData): { kind: CanvasNodeSe
     if (node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Script || node.type === CanvasNodeType.Skill) return { kind: "text", label: "文本" };
     if (node.type === CanvasNodeType.Drawing) return { kind: "drawing", label: "绘图" };
     if (node.type === CanvasNodeType.Frame || node.type === CanvasNodeType.BatchTable) return { kind: "layout", label: "画布" };
-    if (node.type === CanvasNodeType.Config || node.type === CanvasNodeType.MediaConversion) return { kind: "workflow", label: "工作流" };
+    if (node.type === CanvasNodeType.Config || node.type === CanvasNodeType.Cut || node.type === CanvasNodeType.MediaConversion) return { kind: "workflow", label: "工作流" };
     return { kind: "other", label: getNodeListLabel(node.type) };
 }
 

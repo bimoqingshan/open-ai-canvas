@@ -61,6 +61,16 @@ const nodes: CanvasNodeData[] = [
 const baseConfig = { ...defaultConfig };
 
 describe("planBatchConnections", () => {
+    it("剪辑节点接收素材，导出后使用成片节点作为下游输入", () => {
+        const cut = { ...nodes[0], id: "cut-1", type: CanvasNodeType.Cut };
+        const withCut = [...nodes, cut];
+        for (const fromNodeId of ["image-a", "text-a"]) {
+            expect(canvasConnectionError(baseConfig, withCut, [], { fromNodeId, toNodeId: cut.id })).toBe("");
+        }
+        expect(canvasConnectionError(baseConfig, withCut, [], { fromNodeId: "batch-table", toNodeId: cut.id })).toContain("在线剪辑");
+        expect(canvasConnectionError(baseConfig, withCut, [], { fromNodeId: cut.id, toNodeId: "image-a" })).toContain("成片加入画布");
+    });
+
     it("only accepts image inputs for the batch creation table", () => {
         expect(canvasConnectionError(baseConfig, nodes, [], { fromNodeId: "image-a", toNodeId: "batch-table" })).toBe("");
         expect(canvasConnectionError(baseConfig, nodes, [], { fromNodeId: "text-a", toNodeId: "batch-table" })).toContain("批量创作表节点只接受图片输入");

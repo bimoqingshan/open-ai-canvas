@@ -7,6 +7,7 @@ import {
     Check,
     ChevronRight,
     Clapperboard,
+    Scissors,
     Copy,
     Download,
     History,
@@ -905,6 +906,7 @@ function nodeTypeIcon(node: CanvasNodeData) {
     if (type === CanvasNodeType.Audio) return Music2;
     if (type === CanvasNodeType.Drawing) return Pencil;
     if (type === CanvasNodeType.Script) return Clapperboard;
+    if (type === CanvasNodeType.Cut) return Scissors;
     if (type === CanvasNodeType.Config) return Settings2;
     if (type === CanvasNodeType.Skill) return BookOpenCheck;
     if (type === ART_CRITIQUE_NODE_TYPE) return ScanSearch;

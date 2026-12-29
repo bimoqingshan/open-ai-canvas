@@ -9,6 +9,7 @@ import { CanvasFrameNode } from "@/components/canvas/canvas-frame-node";
 import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasCharacterReferenceNodeContent } from "@/components/canvas/canvas-character-reference-node";
 import { CanvasCharacterReferenceModal } from "@/components/canvas/canvas-character-reference-modal";
+import { CanvasCutNode } from "@/components/canvas/canvas-cut-node";
 import { CanvasBatchTableNodeContent } from "@/components/canvas/canvas-batch-table-node";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { CanvasViewport } from "@/components/canvas/canvas-viewport";
@@ -398,6 +399,7 @@ export function ReadOnlyCanvasStage({
                     </div>
                 );
             if (node.type === CanvasNodeType.Script) return <SharedScriptNode node={node} onUnauthorized={unauthorized} />;
+            if (node.type === CanvasNodeType.Cut) return <CanvasCutNode />;
             if (node.type === CanvasNodeType.BatchTable)
                 return (
                     <CanvasBatchTableNodeContent

@@ -13,6 +13,7 @@ import {
     sourceAt,
     type CutAsset,
     type CutAudioLayer,
+    type CutCaptionStyle,
     type CutClip,
     type CutFraming,
     type CutMusic,
@@ -57,6 +58,8 @@ export function CutPreview({
     nextClip,
     framing,
     caption,
+    captionStyle,
+    safeZone,
     storageKey,
     ratio,
     position,
@@ -78,6 +81,8 @@ export function CutPreview({
     nextClip?: CutClip;
     framing: CutFraming;
     caption: string;
+    captionStyle?: CutCaptionStyle;
+    safeZone?: boolean;
     storageKey: string;
     ratio: string;
     position: number;
@@ -104,24 +109,46 @@ export function CutPreview({
     clock.current = livePosition;
     const videoSrc = useCutUrl(active?.clip.asset, storageKey);
     const insetSrc = useCutUrl(overlay?.asset, storageKey);
+    const [loadedStill, setLoadedStill] = useState("");
     const callbacks = useRef({ onTime, onEnd, onError });
     callbacks.current = { onTime, onEnd, onError };
     const { width, height } = cutFrameSize(ratio);
     const clip = active?.clip;
+    const stillReady = Boolean(clip?.asset.still && videoSrc.url && loadedStill === videoSrc.url);
+    const master = stillReady ? undefined : video;
     const contiguousNextId = clip && nextClip && nextClip.asset.origin === clip.asset.origin && nextClip.asset.id === clip.asset.id && nextClip.inMs === clip.outMs ? nextClip.id : undefined;
     const start = active?.start ?? 0;
     const offset = Math.max(0, livePosition - start);
     const duration = clip ? clipDuration(clip) : 0;
     const gain = clip ? cutFadeGain(cutFadeWindow(clip), offset) : 1;
     const seam = clip ? cutAudioSeam(clips, index) : { fadeIn: 0, fadeOut: 0 };
-    const sourceGain = gain * Math.max(0, Math.min(1, seam.fadeIn ? offset / seam.fadeIn : 1, seam.fadeOut ? (duration - offset) / seam.fadeOut : 1));
     const transform = cutTransform(framing);
     const insetOffset = overlay ? livePosition - overlay.startMs : 0;
     const insetVisible = !!overlay && insetOffset >= 0 && insetOffset < overlay.durationMs;
     const insetPosition = overlay && overlayPosition(overlay);
     useEffect(() => {
-        if (canvas.current) paintCutCaption(canvas.current, caption);
-    }, [caption, width, height]);
+        if (canvas.current) paintCutCaption(canvas.current, caption, captionStyle);
+    }, [caption, captionStyle, width, height]);
+    useEffect(() => {
+        if (playing && videoSrc.error) callbacks.current.onError(videoSrc.error);
+    }, [playing, videoSrc.error]);
+    // 静帧没有媒体时钟。解码完成后从当前播放头计时，同一时间基准驱动画中画和音轨。
+    useEffect(() => {
+        if (!playing || !stillReady) return;
+        const origin = performance.now() - (clock.current - start);
+        let frame = 0;
+        let previous = -1;
+        function tick(now: number) {
+            const elapsed = Math.max(0, Math.round(now - origin));
+            if (elapsed >= duration) return callbacks.current.onEnd();
+            const current = Math.floor((elapsed * CUT_FPS) / 1000);
+            if (previous !== current) callbacks.current.onTime(start + elapsed);
+            previous = current;
+            frame = requestAnimationFrame(tick);
+        }
+        frame = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(frame);
+    }, [playing, stillReady, clip?.id, start, duration, seekSerial]);
     useEffect(() => {
         const element = video.current;
         if (!element || !clip || !videoSrc.url) return;
@@ -212,7 +239,7 @@ export function CutPreview({
             }
             const time = Math.max(0, liveOffset / 1000);
             if (!playing || element.paused || Math.abs(element.currentTime - time) > 0.16) element.currentTime = time;
-            if (playing && video.current && !video.current.paused && !video.current.seeking) {
+            if (playing && (stillReady || (video.current && !video.current.paused && !video.current.seeking))) {
                 if (element.paused)
                     void element.play().catch((reason) => {
                         if (reason?.name !== "AbortError") callbacks.current.onError("画中画播放失败");
@@ -238,11 +265,18 @@ export function CutPreview({
             mainVideo?.removeEventListener("seeked", syncNow);
             unsubscribe?.();
         };
-    }, [insetSrc.url, overlay, playing, position, headStore, videoSrc.url]);
+    }, [insetSrc.url, overlay, playing, position, headStore, videoSrc.url, stillReady]);
+    const insetStyle =
+        overlay && insetPosition
+            ? { visibility: insetVisible ? ("visible" as const) : ("hidden" as const), left: `${insetPosition.x * 100}%`, top: `${insetPosition.y * 100}%`, width: `${overlay.scale * 100}%`, height: `${overlay.scale * 100}%` }
+            : undefined;
+    const style = { opacity: gain, transform: `translate(${transform.x}%,${transform.y}%) scale(${transform.scale})` };
     return (
         <div className="cut-monitor">
             <div className="cut-frame" style={{ aspectRatio: `${width}/${height}`, width: `min(100cqw, ${(width / height) * 100}cqh)` }}>
-                {clip && videoSrc.url ? (
+                {clip?.asset.still && videoSrc.url ? (
+                    <img key={videoSrc.url} src={videoSrc.url} alt="剪辑预览" draggable={false} style={style} onLoad={() => setLoadedStill(videoSrc.url)} onError={() => onError("无法解码当前图片")} />
+                ) : clip && videoSrc.url ? (
                     <video
                         key={videoSrc.url}
                         ref={video}
@@ -250,7 +284,7 @@ export function CutPreview({
                         playsInline
                         preload="auto"
                         aria-label="剪辑预览"
-                        style={{ opacity: gain, transform: `translate(${transform.x}%,${transform.y}%) scale(${transform.scale})` }}
+                        style={style}
                         onEnded={() => {
                             if (playing) onEnd();
                         }}
@@ -262,23 +296,24 @@ export function CutPreview({
                         <span role={videoSrc.error ? "alert" : "status"}>{videoSrc.error || "正在读取镜头…"}</span>
                     </div>
                 )}
-                {insetSrc.url && overlay && insetPosition && (
-                    <video
-                        className="cut-inset-video"
-                        ref={insetVideo}
-                        src={insetSrc.url}
-                        aria-label="画中画预览"
-                        playsInline
-                        muted
-                        preload="auto"
-                        style={{ visibility: insetVisible ? "visible" : "hidden", left: `${insetPosition.x * 100}%`, top: `${insetPosition.y * 100}%`, width: `${overlay.scale * 100}%`, height: `${overlay.scale * 100}%` }}
-                        onError={() => onError("无法解码画中画视频")}
-                    />
+                {insetSrc.url && overlay?.asset.still ? (
+                    <img className="cut-inset-video" src={insetSrc.url} alt="画中画预览" draggable={false} style={insetStyle} onError={() => onError("无法解码画中画图片")} />
+                ) : (
+                    insetSrc.url &&
+                    overlay &&
+                    insetPosition && <video className="cut-inset-video" ref={insetVideo} src={insetSrc.url} aria-label="画中画预览" playsInline muted preload="auto" style={insetStyle} onError={() => onError("无法解码画中画视频")} />
                 )}
                 {caption && <canvas ref={canvas} width={width} height={height} aria-label={caption} />}
+                {safeZone && height > width && (
+                    <div className="cut-safe-zone" aria-hidden>
+                        <span className="cut-safe-zone-top">顶部状态栏区</span>
+                        <span className="cut-safe-zone-right">互动栏</span>
+                        <span className="cut-safe-zone-bottom">底部标题与进度区（字幕请避开）</span>
+                    </div>
+                )}
             </div>
             {mixUrl ? (
-                <CutAudioMonitor url={mixUrl} duration={timelineDuration} startMs={0} offset={livePosition} headStore={headStore} volume={1} playing={playing} video={video} videoKey={videoSrc.url} onError={onError} />
+                <CutAudioMonitor url={mixUrl} duration={timelineDuration} startMs={0} offset={livePosition} headStore={headStore} volume={1} playing={playing} video={master} videoKey={videoSrc.url} onError={onError} />
             ) : (
                 <>
                     {music && (
@@ -291,7 +326,7 @@ export function CutPreview({
                             headStore={headStore}
                             volume={music.volume}
                             playing={playing}
-                            video={video}
+                            video={master}
                             videoKey={videoSrc.url}
                             onError={onError}
                         />
@@ -307,7 +342,7 @@ export function CutPreview({
                             headStore={headStore}
                             volume={layer.volume}
                             playing={playing}
-                            video={video}
+                            video={master}
                             videoKey={videoSrc.url}
                             onError={onError}
                         />
@@ -342,7 +377,7 @@ function CutAudioMonitor({
     headStore?: StoreApi<number>;
     volume: number;
     playing: boolean;
-    video: React.RefObject<HTMLVideoElement | null>;
+    video?: React.RefObject<HTMLVideoElement | null>;
     videoKey: string;
     onError: (text: string) => void;
 }) {
@@ -361,7 +396,7 @@ function CutAudioMonitor({
         const syncAt = (liveOffset: number) => {
             const gain = fade ? Math.max(0, Math.min(1, liveOffset / fade, (duration - liveOffset) / fade)) : 1;
             element.volume = volume * gain;
-            if (!playing || liveOffset < 0 || liveOffset >= duration || !video.current || video.current.paused || video.current.seeking) {
+            if (!playing || liveOffset < 0 || liveOffset >= duration || (video && (!video.current || video.current.paused || video.current.seeking))) {
                 if (!element.paused) element.pause();
                 return;
             }
@@ -373,7 +408,7 @@ function CutAudioMonitor({
         };
         const syncNow = () => syncAt(headStore ? headStore.getState() - startMs : offsetRef.current);
         syncNow();
-        const mainVideo = video.current;
+        const mainVideo = video?.current;
         mainVideo?.addEventListener("play", syncNow);
         mainVideo?.addEventListener("pause", syncNow);
         mainVideo?.addEventListener("seeking", syncNow);

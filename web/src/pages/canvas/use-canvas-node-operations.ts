@@ -181,6 +181,7 @@ export function useCanvasNodeOperations({
                 type !== CanvasNodeType.Text &&
                 type !== CanvasNodeType.Script &&
                 type !== CanvasNodeType.BatchTable &&
+                type !== CanvasNodeType.Cut &&
                 type !== CanvasNodeType.Audio &&
                 type !== CanvasNodeType.Frame &&
                 type !== CanvasNodeType.Drawing &&

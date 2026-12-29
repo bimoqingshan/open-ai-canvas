@@ -126,7 +126,10 @@ import { cinematicStoryboardColumns, createCanvasNode, getInputSummary, isHidden
 import { buildVideoRemakeDraft } from "@/lib/canvas/canvas-video-remake";
 import { findAvailableGenerationGroupPosition } from "@/lib/canvas/canvas-generation-layout";
 import { COLLAGE_MAX_IMAGES } from "@/lib/canvas/canvas-collage";
-import { IMAGE_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
+import { IMAGE_NODE_MAX_SIZE, VIDEO_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
+import { canvasCutKey } from "@/lib/canvas/canvas-cut";
+import { CanvasCutNode } from "@/components/canvas/canvas-cut-node";
+import { CanvasFullscreenLayer } from "@/components/canvas/canvas-fullscreen-layer";
 import { bindStoryboardKeyframes, storyboardKeyframeTime, storyboardRowsFromBatchTable } from "@/lib/canvas/canvas-batch-storyboard";
 import { stampCanvasNodeChanges, updateCanvasNode, updateCanvasNodes } from "@/lib/canvas/canvas-node-timestamps";
 import { canvasAssetHandoffAttempt, finalizeCanvasAssetHandoff, uninsertedCanvasAssetHandoffPayloads } from "@/lib/canvas/canvas-asset-handoff";
@@ -241,6 +244,7 @@ const CanvasDramaSidebar = lazy(() => import("@/components/canvas/canvas-drama-s
 const CanvasNodeAnglePanel = lazy(() => import("@/components/canvas/canvas-node-angle-dialog").then((module) => ({ default: module.CanvasNodeAnglePanel })));
 const CanvasNodeLightingPanel = lazy(() => import("@/components/canvas/canvas-node-lighting-dialog").then((module) => ({ default: module.CanvasNodeLightingPanel })));
 const CanvasScriptNodeContent = lazy(() => import("@/components/canvas/canvas-script-node").then((module) => ({ default: module.CanvasScriptNodeContent })));
+const CanvasCutEditor = lazy(() => import("./canvas-cut-editor"));
 const CanvasBatchTableNodeContent = lazy(() => import("@/components/canvas/canvas-batch-table-node").then((module) => ({ default: module.CanvasBatchTableNodeContent })));
 const CanvasAssetView = lazy(() => import("@/components/canvas/canvas-asset-view").then((module) => ({ default: module.CanvasAssetView })));
 
@@ -397,6 +401,7 @@ function CanvasViewportPage() {
     const [characterReferenceNodeId, setCharacterReferenceNodeId] = useState<string | null>(null);
     const [characterLibraryOpen, setCharacterLibraryOpen] = useState(false);
     const [characterLibraryPosition, setCharacterLibraryPosition] = useState<Position | undefined>();
+    const [cutNodeId, setCutNodeId] = useState<string | null>(null);
     const [drawingNodeId, setDrawingNodeId] = useState<string | null>(null);
     const [stylePickerOpen, setStylePickerOpen] = useState(false);
     // 姿势库：null 表示未打开，position 为右键菜单落点，缺省插到视口中心。
@@ -436,6 +441,7 @@ function CanvasViewportPage() {
     }, [agentFollowCamera]);
 
     useEffect(() => {
+        setCutNodeId(null);
         didInitialCenterRef.current = false;
         setNodeStackOrder([]);
     }, [projectId]);
@@ -1720,6 +1726,7 @@ function CanvasViewportPage() {
             return next ?? current;
         });
     }, [mentionReferencesByNodeId, setNodes]);
+    const cutNode = cutNodeId && projectLoaded && canvasView === "canvas" ? nodeById.get(cutNodeId) : undefined;
     const dialogNode = dialogNodeId ? nodeById.get(dialogNodeId) || null : null;
     const dialogDraftStage = dialogNode?.type === CanvasNodeType.Video ? dialogNode.metadata?.videoDraftStage : undefined;
     const hasVideoDraftActions = (dialogDraftStage === "draft_ready" || dialogDraftStage === "final_generating") && Boolean(dialogNode?.metadata?.videoDraftSourceTaskId);
@@ -2053,7 +2060,7 @@ function CanvasViewportPage() {
 
     useCanvasKeyboard({
         // 资产视图覆盖画布时，删除、粘贴、撤销等画布快捷键不能作用到看不见的节点上。
-        enabled: projectLoaded && canvasView === "canvas",
+        enabled: projectLoaded && canvasView === "canvas" && !cutNode,
         nodesRef,
         selectedNodeIdsRef,
         selectedConnectionIds,
@@ -2739,6 +2746,9 @@ function CanvasViewportPage() {
         }
         if (contentNode.metadata?.workflowKind === "story_input") {
             return <CanvasStoryInputNodeContent node={contentNode} onEdit={() => openStoryInput(contentNode.id)} />;
+        }
+        if (contentNode.type === CanvasNodeType.Cut) {
+            return <CanvasCutNode storageKey={canvasCutKey(canvasStorageScope, projectId, contentNode.id)} onOpen={() => setCutNodeId(contentNode.id)} />;
         }
         if (contentNode.type === CanvasNodeType.BatchTable) {
             return (
@@ -3652,12 +3662,14 @@ function CanvasViewportPage() {
     return (
         <CanvasNodeResizeMotionProvider key={projectId} nodes={candidateNodes}>
             <a
+                inert={Boolean(cutNode)}
                 href="#canvas-main"
                 className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[var(--z-toast)] focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:shadow-lg"
             >
                 跳转到画布主内容
             </a>
             <main
+                inert={Boolean(cutNode)}
                 id="canvas-main"
                 data-project-sidebar={!focusMode && drama.summary ? "" : undefined}
                 tabIndex={-1}
@@ -3935,6 +3947,7 @@ function CanvasViewportPage() {
                             !dialogNode.metadata?.fileUpload &&
                             dialogNode.type !== CanvasNodeType.Script &&
                             dialogNode.type !== CanvasNodeType.BatchTable &&
+                            dialogNode.type !== CanvasNodeType.Cut &&
                             dialogNode.type !== CanvasNodeType.Drawing &&
                             dialogNode.type !== CanvasNodeType.Panorama &&
                             !(dialogNode.metadata?.workflowKind === "character" && (dialogNode.metadata.characterAssetId || dialogNode.metadata.officialAssetId)) &&
@@ -4653,6 +4666,27 @@ function CanvasViewportPage() {
                     </div>
                 </CanvasOverlayLayerProvider>
             </main>
+            {cutNode && (
+                <CanvasFullscreenLayer title="在线剪辑" description="正在读取画布素材和本机剪辑稿。">
+                    <CanvasCutEditor
+                        key={canvasCutKey(canvasStorageScope, projectId, cutNode.id)}
+                        canvasId={projectId}
+                        nodeId={cutNode.id}
+                        title={cutNode.title === "在线剪辑" ? currentProject?.title || "画布" : cutNode.title}
+                        nodes={nodes}
+                        connections={connections}
+                        onClose={() => {
+                            setCutNodeId(null);
+                            void queryClient.invalidateQueries({ queryKey: ["canvas-cut", canvasCutKey(canvasStorageScope, projectId, cutNode.id)] });
+                        }}
+                        onAddToCanvas={async (file) => {
+                            const preferred = { x: cutNode.position.x + cutNode.width + 96, y: cutNode.position.y + (cutNode.height - VIDEO_NODE_MAX_SIZE.height) / 2 };
+                            const area = findAvailableGenerationGroupPosition(nodesRef.current, preferred, VIDEO_NODE_MAX_SIZE);
+                            return Boolean(await createFileNode(file, { x: area.x + VIDEO_NODE_MAX_SIZE.width / 2, y: area.y + VIDEO_NODE_MAX_SIZE.height / 2 }));
+                        }}
+                    />
+                </CanvasFullscreenLayer>
+            )}
         </CanvasNodeResizeMotionProvider>
     );
 }
