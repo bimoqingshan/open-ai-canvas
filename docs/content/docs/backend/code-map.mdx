@@ -83,6 +83,9 @@ description: 从产品功能快速定位主要代码入口
 
 ## 媒体资源与按需加载
 
+- `backend/internal/app/resource_store.go` 在上传和重试时读取原图文件头，`backend/internal/assets/access.go` 将已知尺寸附在访问结果中。前端在 `web/src/services/image-storage.ts` 和 `web/src/services/api/` 下的音视频处理逻辑识别媒体错误。
+- `web/src/lib/sha256.ts` 为画布结果写回提供统一的摘要计算，局域网 HTTP 页面没有 Web Crypto 时按需加载 `@noble/hashes`。
+
 - 远程 Blob：`web/src/services/resource-blob-cache.ts` 分开管理有界闲置缓存、持久化队列与活动 URL 租约；`hooks/use-cached-resource-url.ts` 对接画布图片/大图预览，`services/canvas-video-preview.ts` 在抽帧结束释放。上传预热由 `pages/canvas/use-canvas-upload.ts` 短暂借用。
 - 本地降级媒体：`services/local-media-object-urls.ts` 记录同 key 的当前/旧版本 URL，供 `file-storage.ts`、`image-storage.ts` 在明确删除/会话退出时统一回收；原件继续保存在 IndexedDB。
 - 媒体 Worker：`lib/canvas/canvas-video-merge.ts` 的 `runFFmpegTask` 为转码/合并/裁段/抽音轨统一串行作用域及空闲释放；`canvas-face-detection.ts` 管理识脸请求、取消、错误和空闲 Worker 回收。

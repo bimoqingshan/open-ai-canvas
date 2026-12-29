@@ -27,6 +27,14 @@ Selected post-change upstream references for this integration
   Empty model display groups                b670e9fdd
   Provider protocols and presets            4127b686f, c54b7787d, f85ce4a71,
                                             30deff0a1
+  Original image sizes and LAN recovery     81d9253b8, c0d54ee56
+  Drama import previews                     9db1d6e65
+  Billing lock order and tests              60a3292d9, d331eca9e
+  Text streaming and Xindu Responses        762665675
+
+Additional pre-change upstream sources include 934669839 (provider error handling),
+cf59e0225 (provider adapters), 81b86bce5, 3c7e3fa78, 3bea4f7c4 and d07bf9889
+(canvas), 7ab0e098c (media), 205e4e9a5 (referral codes) and 047b73c2c (drama).
 
 The 3D World Engine component, also referred to in this repository as the world engine or 3D previs stage, is copyrighted by 上海造梦星辰数字科技有限公司 and licensed under the MIT License.
 
