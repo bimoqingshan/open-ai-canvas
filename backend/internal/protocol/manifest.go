@@ -359,6 +359,11 @@ func ValidateManifest(manifest Manifest) error {
 				return fmt.Errorf("unsupported protocol scope %q", scope)
 			}
 		}
+		if provider.Voices != nil {
+			if err := validateVoiceOperations(provider); err != nil {
+				return fmt.Errorf("provider %q voices: %w", provider.ID, err)
+			}
+		}
 		if err := validateManifestOperation(provider.Create, false); err != nil {
 			return fmt.Errorf("provider %q create operation: %w", provider.ID, err)
 		}
@@ -567,6 +572,7 @@ func normalizeManifestForProvider(manifest *Manifest, index int) error {
 	manifest.Metadata.VideoModes = provider.VideoModes
 	manifest.Metadata.VideoOutputs = provider.VideoOutputs
 	manifest.Metadata.VideoDrafts = provider.VideoDrafts
+	manifest.Metadata.Voices = provider.Voices
 	manifest.Metadata.Create = operationSummary(provider.Create)
 	manifest.Metadata.Agent = operationSummaryPtr(provider.Agent)
 	manifest.Metadata.Poll = operationSummaryPtr(provider.Poll)

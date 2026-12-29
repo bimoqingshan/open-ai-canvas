@@ -420,6 +420,9 @@ func percentile(values []int64, quantile float64) int64 {
 }
 
 func capabilityFromTaskType(taskType string) string {
+	if taskType == voiceTaskType {
+		return "audio"
+	}
 	value := strings.ToLower(taskType)
 	for _, capability := range []string{"video", "image", "audio", "text"} {
 		if strings.Contains(value, capability) {

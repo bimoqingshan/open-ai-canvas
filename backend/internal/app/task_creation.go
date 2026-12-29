@@ -137,6 +137,9 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	var routed *RoutedModel
 	logicalModelID := strings.TrimSpace(req.LogicalModelID)
 	workflowProviderTask := taskInputUsesWorkflowProvider(normalizedInput)
+	if err := normalizeVoiceSelection(normalizedInput, ownerKey == userID && !workflowProviderTask); err != nil {
+		return nil, err
+	}
 	frontendEnabled := false
 	if workflowProviderTask {
 		config, _ := normalizedInput["config"].(map[string]any)
@@ -154,6 +157,9 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if !workflowProviderTask {
 		routed, normalizedInput, err = s.resolveTaskModelSelection(userID, normalizedInput, logicalModelID, taskType, req.Operation, frontendEnabled)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.validateVoiceSelection(userID, normalizedInput); err != nil {
 			return nil, err
 		}
 	}
@@ -711,6 +717,36 @@ func (s *Service) requireCustomChannelsForTaskInput(input map[string]any) error 
 	return s.RequireFeature(FeatureCustomChannels)
 }
 
+func (s *Service) loadSystemChannelSelectionModel(access *userGroupAccess, config map[string]any) (*model.ModelChannel, *model.ChannelModel, error) {
+	channelID := strings.TrimSpace(stringValue(config["channelId"]))
+	modelKey := strings.TrimPrefix(strings.TrimSpace(stringValue(config["model"])), "models/")
+
+	if channelID == "" || modelKey == "" {
+		return nil, nil, InvalidModelSelection("必须指定系统渠道和模型")
+	}
+	channel, err := s.repo.SystemChannel(channelID)
+	if err != nil {
+		return nil, nil, InvalidModelSelection("指定的渠道不存在")
+	}
+	if !channel.Enabled || channel.Scope != model.ChannelScopeSystem {
+		return nil, nil, InvalidModelSelection("指定的渠道不可用")
+	}
+	if err := access.requireChannel(channelID); err != nil {
+		return nil, nil, err
+	}
+	channelModel, err := s.repo.ChannelModelByKey(channelID, modelKey)
+	if err != nil {
+		return nil, nil, InvalidModelSelection("指定的模型不存在")
+	}
+	if !channelModel.Enabled {
+		return nil, nil, InvalidModelSelection("指定的模型已停用")
+	}
+	if channelModel.Protocol == "" {
+		return nil, nil, InvalidModelSelection("指定的模型未配置请求协议")
+	}
+	return channel, channelModel, nil
+}
+
 // resolveSystemChannelModelSelection 是系统渠道任务的 admission 边界。
 // 客户端只负责表达创作参数；模型协议、能力合同、价格档和上游模型标识必须从服务端记录重建，
 // 避免出现“按一个规格校验/计费，却按另一个规格执行”的跨阶段漂移。
@@ -720,33 +756,9 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 		return input, InvalidModelSelection("缺少模型配置")
 	}
 
-	channelID := strings.TrimSpace(stringValue(config["channelId"]))
-	modelKey := strings.TrimPrefix(strings.TrimSpace(stringValue(config["model"])), "models/")
-
-	if channelID == "" || modelKey == "" {
-		return input, InvalidModelSelection("必须指定系统渠道和模型")
-	}
-
-	channel, err := s.repo.SystemChannel(channelID)
+	channel, channelModel, err := s.loadSystemChannelSelectionModel(access, config)
 	if err != nil {
-		return input, InvalidModelSelection("指定的渠道不存在")
-	}
-	if !channel.Enabled || channel.Scope != model.ChannelScopeSystem {
-		return input, InvalidModelSelection("指定的渠道不可用")
-	}
-	if err := access.requireChannel(channelID); err != nil {
 		return input, err
-	}
-
-	channelModel, err := s.repo.ChannelModelByKey(channelID, modelKey)
-	if err != nil {
-		return input, InvalidModelSelection("指定的模型不存在")
-	}
-	if !channelModel.Enabled {
-		return input, InvalidModelSelection("指定的模型已停用")
-	}
-	if channelModel.Protocol == "" {
-		return input, InvalidModelSelection("指定的模型未配置请求协议")
 	}
 
 	nextConfig := make(map[string]any, len(config)+6)
@@ -913,6 +925,11 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 		return input, ModelPriceNotConfigured("指定的模型未配置当前规格的有效价格")
 	}
 
+	finalizeSystemChannelConfig(nextConfig, channel, channelModel, priceTier)
+	return input, nil
+}
+
+func finalizeSystemChannelConfig(nextConfig map[string]any, channel *model.ModelChannel, channelModel *model.ChannelModel, priceTier *model.ChannelModelPriceTier) {
 	nextConfig["channelId"] = channel.ID
 	nextConfig["model"] = channelModel.ModelKey
 	nextConfig["channelModelKey"] = channelModel.ModelKey
@@ -921,7 +938,6 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 	nextConfig["interfaceType"] = string(channelModel.Protocol)
 	nextConfig["protocolRelease"], nextConfig["priceRevision"], nextConfig["profileRevision"] = channelModel.ProtocolRelease, channelModel.PriceVersion, channelModel.CapabilityVersion
 	nextConfig["apiFormat"] = channelAPIFormatForProtocol(channel.APIFormat, channelModel.Protocol)
-	return input, nil
 }
 
 // applyChannelCapabilityDefaults 只采用管理员保存的能力默认值，且仅填补客户端未表达的参数。

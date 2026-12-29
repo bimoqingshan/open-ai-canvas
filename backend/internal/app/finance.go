@@ -22,7 +22,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const CreditScale int64 = 1_000_000
+const (
+	CreditScale                  int64 = 1_000_000
+	maxCreditBalanceMicrocredits int64 = 9_007_199_254_740_991
+)
 
 type WalletSummary struct {
 	Account model.CreditAccount       `json:"account"`

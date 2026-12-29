@@ -459,6 +459,9 @@ type (
 	VideoDurationConfig                    = app.VideoDurationConfig
 	VideoReferenceConfig                   = app.VideoReferenceConfig
 	VoiceProfileSummary                    = app.VoiceProfileSummary
+	VoiceSelection                         = app.VoiceSelection
+	VoiceRateRequest                       = app.VoiceRateRequest
+	VoiceCreateRequest                     = app.VoiceCreateRequest
 	WalletSummary                          = app.WalletSummary
 	WalletHistorySummary                   = app.WalletHistorySummary
 	WorkflowField                          = app.WorkflowField
