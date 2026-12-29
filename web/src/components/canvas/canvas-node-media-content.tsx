@@ -577,11 +577,7 @@ export function ImageContent({
     const imageContainerRef = useRef<HTMLDivElement>(null);
     const nearViewport = useNearViewport(imageContainerRef, renderLOD !== "shell");
     const resourceVariant = renderLOD === "full" && (node.metadata?.imageLayer || node.metadata?.imageLayerGroup) ? "original" : canvasImagePreviewVariant(node, viewportScale, effectiveCanvasImageDpr());
-    const { url, loading, failed: accessFailed, originalWidth, originalHeight, isThumbnail } = useNodeResourceUrl(node, nearViewport, resourceVariant);
-    const originalSize = {
-        width: originalWidth || (isThumbnail ? node.metadata?.naturalWidth : undefined),
-        height: originalHeight || (isThumbnail ? node.metadata?.naturalHeight : undefined),
-    };
+    const { url, loading, failed: accessFailed, originalWidth, originalHeight, actualVariant } = useNodeResourceUrl(node, nearViewport, resourceVariant);
     const importedFromLibTV = node.metadata?.importSource?.provider === "libtv";
     const { updateMediaNode } = useCanvasNodeActions();
     const measuredSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -596,20 +592,24 @@ export function ImageContent({
      * 存过 naturalWidth 的旧节点永远得不到修正（第一版就是这么写的，所以没生效）。
      * 手动拉过（manualSize）或自由比例（freeResize）的节点只补记尺寸、不动宽高。
      */
-    const fitToImage = (element: HTMLImageElement, sourceSize?: { width?: number; height?: number }) => {
+    const fitToImage = (element: HTMLImageElement, sourceSize?: { width?: number; height?: number; allowDecodedFallback?: boolean }) => {
         // LibTV 已提供原图尺寸和节点尺寸；960px 缩略图不能反向覆盖这些数据。
         if (importedFromLibTV) return;
-        if (isThumbnail && (!sourceSize?.width || !sourceSize.height)) return;
-        const naturalWidth = sourceSize?.width || element.naturalWidth;
-        const naturalHeight = sourceSize?.height || element.naturalHeight;
-        if (!naturalWidth || !naturalHeight) return;
+        let { width: naturalWidth = 0, height: naturalHeight = 0 } = sourceSize ?? {};
+        if (!(naturalWidth > 0 && naturalHeight > 0) && sourceSize?.allowDecodedFallback) {
+            naturalWidth = element.naturalWidth;
+            naturalHeight = element.naturalHeight;
+        }
+        if (!(naturalWidth > 0 && naturalHeight > 0)) return;
         if (measuredSizeRef.current?.width === naturalWidth && measuredSizeRef.current.height === naturalHeight) return;
         measuredSizeRef.current = { width: naturalWidth, height: naturalHeight };
         updateMediaNode?.(node.id, (current) => {
             const metadata = current.metadata;
             if (metadata?.storageKey !== node.metadata?.storageKey || metadata?.content !== node.metadata?.content) return current;
             const needsMetadata = metadata?.naturalWidth !== naturalWidth || metadata?.naturalHeight !== naturalHeight;
-            if (current.metadata?.freeResize || current.metadata?.manualSize || current.metadata?.locked) {
+            // 已经按原图比例排版的节点要保留显示大小，允许整数像素取整。
+            const matchesRatio = current.width > 0 && current.height > 0 && Math.abs(current.width * naturalHeight - current.height * naturalWidth) <= Math.max(naturalWidth, naturalHeight);
+            if (matchesRatio || metadata?.freeResize || metadata?.manualSize || metadata?.locked) {
                 return needsMetadata ? { ...current, metadata: { ...metadata, naturalWidth, naturalHeight } } : current;
             }
             // 独立素材使用有界预览框；解码回调不能重新把细长文字放大成超宽节点。
@@ -641,7 +641,8 @@ export function ImageContent({
                     src={url}
                     storageKey={node.metadata?.storageKey}
                     fallbackSrc={node.metadata?.content || ""}
-                    originalSize={originalSize}
+                    originalSize={{ width: originalWidth, height: originalHeight }}
+                    actualVariant={actualVariant}
                     boundedPreview={resourceVariant === "thumbnail" && canvasUsesBoundedImagePreview(node.metadata)}
                     alt={node.title}
                     fitToImage={fitToImage}
@@ -675,6 +676,7 @@ export function RetainedCanvasImage({
     fallbackSrc,
     originalSize,
     boundedPreview = false,
+    actualVariant,
     alt,
     fitToImage,
     className,
@@ -688,8 +690,9 @@ export function RetainedCanvasImage({
     fallbackSrc: string;
     originalSize: { width?: number; height?: number };
     boundedPreview?: boolean;
+    actualVariant?: "original" | "playback" | "thumbnail";
     alt?: string;
-    fitToImage: (image: HTMLImageElement, size?: { width?: number; height?: number }) => void;
+    fitToImage: (image: HTMLImageElement, size?: { width?: number; height?: number; allowDecodedFallback?: boolean }) => void;
     className: string;
     loading: boolean;
     /** 访问地址换取失败且没有回退地址。 */
@@ -711,8 +714,8 @@ export function RetainedCanvasImage({
     displayedRef.current = displayed;
     const originalWidth = originalSize.width;
     const originalHeight = originalSize.height;
-    const currentRef = useRef({ identity, src, storageKey, fallbackSrc, originalSize, fitToImage });
-    currentRef.current = { identity, src, storageKey, fallbackSrc, originalSize, fitToImage };
+    const currentRef = useRef({ identity, src, storageKey, fallbackSrc, originalSize, actualVariant, fitToImage });
+    currentRef.current = { identity, src, storageKey, fallbackSrc, originalSize, actualVariant, fitToImage };
     const currentDisplayedSrc = displayed?.identity === identity ? displayed.src : "";
     const rasterized = Boolean(currentDisplayedSrc && displayed?.rasterized);
     const retryCount = retry.identity === identity ? retry.count : 0;
@@ -752,7 +755,7 @@ export function RetainedCanvasImage({
         const slowTimer = window.setTimeout(() => setSlowIdentity(identity), IMAGE_SLOW_HINT_MS);
         const isCurrent = () => !controller.signal.aborted && currentRef.current.identity === identity && currentRef.current.src === target.src;
         const isAbort = (error: unknown) => controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError");
-        const show = (image: HTMLImageElement, url: string, size: { width?: number; height?: number }) => {
+        const show = (image: HTMLImageElement, url: string, size: { width?: number; height?: number; allowDecodedFallback?: boolean }) => {
             const canvas = previewCanvasRef.current;
             const longest = Math.max(image.naturalWidth, image.naturalHeight);
             let rasterized = false;
@@ -778,7 +781,7 @@ export function RetainedCanvasImage({
                 if (target.src && retryCount === 0) {
                     try {
                         const candidate = await attempt(target.src);
-                        if (isCurrent()) show(candidate, target.src, target.originalSize);
+                        if (isCurrent()) show(candidate, target.src, { ...target.originalSize, allowDecodedFallback: target.actualVariant === "original" || (!resourceKey && !target.actualVariant) });
                         return;
                     } catch (error) {
                         if (isAbort(error)) return;
@@ -787,7 +790,7 @@ export function RetainedCanvasImage({
                 }
                 if (!resourceKey) {
                     const candidate = await attempt(target.src);
-                    if (isCurrent()) show(candidate, target.src, target.originalSize);
+                    if (isCurrent()) show(candidate, target.src, { ...target.originalSize, allowDecodedFallback: target.actualVariant !== "thumbnail" });
                     return;
                 }
                 // 失败最常见的原因是缓存的签名地址过期或被 CDN 拒绝：强制重新签发原图地址再试一次，
@@ -796,7 +799,7 @@ export function RetainedCanvasImage({
                 const originalURL = resolveResourceAccessURL(access.url);
                 if (!originalURL) throw new Error("资源访问地址为空");
                 const original = await attempt(originalURL);
-                if (isCurrent()) show(original, originalURL, { width: access.originalWidth, height: access.originalHeight });
+                if (isCurrent()) show(original, originalURL, { width: access.originalWidth, height: access.originalHeight, allowDecodedFallback: access.actualVariant === "original" });
             } catch (error) {
                 if (isAbort(error) || !isCurrent()) return;
                 // 已显示过同一资源时保留旧画面；首次加载失败才进入可重试的失败态。
@@ -814,7 +817,7 @@ export function RetainedCanvasImage({
             window.clearTimeout(slowTimer);
             controller.abort();
         };
-    }, [boundedPreview, identity, originalHeight, originalWidth, retryCount, src, storageKey]);
+    }, [actualVariant, boundedPreview, identity, originalHeight, originalWidth, retryCount, src, storageKey]);
 
     const failed = !currentDisplayedSrc && !preparing && (failedIdentity === identity || (accessFailed && !loading));
     const surfaceStyle = { "--canvas-gen-ink": theme.node.text, "--canvas-gen-surface": theme.node.fill, "--canvas-image-muted": theme.node.muted } as CSSProperties;
@@ -913,7 +916,7 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
     const initialUrl = sessionBlobUrl || (eager && !resolveAccess && isLazyVisual && isHttpUrl ? sharedPreviewUrl || fallback : resolveAccess || isLazyVisual ? "" : fallback);
     const scope = getActiveUserScope();
     const identity = `${scope}:${node.id}:${storageKey || fallback}`;
-    const [resolved, setResolved] = useState<{ identity: string; url: string; loading: boolean; failed?: boolean; isThumbnail?: boolean; originalWidth?: number; originalHeight?: number }>(() => ({
+    const [resolved, setResolved] = useState<{ identity: string; url: string; loading: boolean; failed?: boolean; actualVariant?: "original" | "playback" | "thumbnail"; originalWidth?: number; originalHeight?: number }>(() => ({
         identity,
         url: initialUrl,
         loading: !initialUrl && resolveAccess && eager,
@@ -922,7 +925,7 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
 
     useEffect(() => {
         if (!resolveAccess) {
-            setResolved({ identity, url: isLazyVisual && !eager ? "" : sharedPreviewUrl || fallback, loading: false, isThumbnail: Boolean(sharedPreviewUrl) });
+            setResolved({ identity, url: isLazyVisual && !eager ? "" : sharedPreviewUrl || fallback, loading: false, actualVariant: sharedPreviewUrl || node.metadata?.previewContent ? "thumbnail" : "original" });
             return;
         }
         if (!eager) {
@@ -931,7 +934,7 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
         }
         const localUrl = sessionBlobUrl;
         if (localUrl && variant === "original") {
-            setResolved({ identity, url: localUrl, loading: false });
+            setResolved({ identity, url: localUrl, loading: false, actualVariant: "original" });
             return;
         }
         let cancelled = false;
@@ -963,7 +966,7 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
                     return;
                 }
                 const url = sharedPreviewUrl || (localUrl && access.actualVariant === "original" ? localUrl : resolveResourceAccessURL(access.url));
-                setResolved({ identity, url, loading: false, isThumbnail: Boolean(sharedPreviewUrl) || access.actualVariant === "thumbnail", originalWidth: access.originalWidth, originalHeight: access.originalHeight });
+                setResolved({ identity, url, loading: false, actualVariant: sharedPreviewUrl ? "thumbnail" : access.actualVariant, originalWidth: access.originalWidth, originalHeight: access.originalHeight });
                 // 首次访问会按需触发旧资源的缩略图生成，按服务端给出的刷新时间接手当前预览。
                 if (!waitForThumbnail && !refresh && access.fallbackReason === "thumbnail_processing" && delayMs !== null) {
                     refreshTimer = setTimeout(() => void load(true), delayMs);
@@ -973,7 +976,7 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
                 setResolved((previous) => {
                     if (previous.identity === identity && previous.url) return { ...previous, loading: false };
                     const url = sharedPreviewUrl || localUrl || fallback;
-                    return { identity, url, loading: false, failed: !url, isThumbnail: Boolean(sharedPreviewUrl) };
+                    return { identity, url, loading: false, failed: !url, actualVariant: sharedPreviewUrl ? "thumbnail" : localUrl ? "original" : undefined };
                 });
             }
         };
@@ -983,9 +986,9 @@ export function useNodeResourceUrl(node: CanvasNodeData, eager: boolean, variant
             controller.abort();
             if (refreshTimer) clearTimeout(refreshTimer);
         };
-    }, [eager, fallback, identity, isLazyVisual, resolveAccess, sharedImagePath, sharedPreviewUrl, storageKey, variant, sessionBlobUrl, waitForThumbnail]);
+    }, [eager, fallback, identity, isLazyVisual, node.metadata?.previewContent, resolveAccess, sharedImagePath, sharedPreviewUrl, storageKey, variant, sessionBlobUrl, waitForThumbnail]);
 
-    return { url: current.url, loading: current.loading, failed: Boolean(current.failed), originalWidth: current.originalWidth, originalHeight: current.originalHeight, isThumbnail: current.isThumbnail };
+    return { url: current.url, loading: current.loading, failed: Boolean(current.failed), originalWidth: current.originalWidth, originalHeight: current.originalHeight, actualVariant: current.actualVariant };
 }
 
 const sharedNearViewportCallbacks = new WeakMap<Element, () => void>();

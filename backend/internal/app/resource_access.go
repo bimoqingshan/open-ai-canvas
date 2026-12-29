@@ -277,7 +277,7 @@ func (s *Service) resolveResourceAccessWithDeps(resource *model.Resource, option
 			}
 			s.describePendingResourceThumbnail(resource, access)
 		}
-		return access, nil
+		return assets.AttachOriginalDimensions(access, resource), nil
 	}
 	var setting ossSettingValue
 	if resource.Provider != "local" {
