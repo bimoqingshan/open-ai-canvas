@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -36,10 +37,25 @@ func availabilityCacheCovers(cache map[publicModelAvailabilityKey]*PublicModelAv
 
 func copyRequestedAvailability(cache map[publicModelAvailabilityKey]*PublicModelAvailability, requested map[publicModelAvailabilityKey]struct{}) map[publicModelAvailabilityKey]*PublicModelAvailability {
 	result := make(map[publicModelAvailabilityKey]*PublicModelAvailability, len(requested))
+	// Compact sequence numbers for restricted catalogs so gaps never reveal
+	// the number of calls to models outside the user's group.
+	var visible []*PublicModelAvailabilityRun
 	for key := range requested {
 		if value, ok := cache[key]; ok {
+			if len(requested) < len(cache) && len(value.RecentRuns) > 0 {
+				item := *value
+				item.RecentRuns = append([]PublicModelAvailabilityRun(nil), value.RecentRuns...)
+				for i := range item.RecentRuns {
+					visible = append(visible, &item.RecentRuns[i])
+				}
+				value = &item
+			}
 			result[key] = value
 		}
+	}
+	sort.Slice(visible, func(i, j int) bool { return visible[i].Seq < visible[j].Seq })
+	for i, run := range visible {
+		run.Seq = int64(i)
 	}
 	return result
 }
@@ -78,14 +94,14 @@ func (s *Service) publicModelAvailabilityContext(ctx context.Context, channels [
 
 	// Fast path: 30s TTL cache hit covering all requested keys.
 	s.modelAvailabilityMu.RLock()
-	if s.modelAvailabilityCache != nil && time.Since(s.modelAvailabilityAt) < publicModelAvailabilityCacheTTL && availabilityCacheCovers(s.modelAvailabilityCache, requestedKnown) {
-		cached := copyRequestedAvailability(s.modelAvailabilityCache, requestedKnown)
-		s.modelAvailabilityMu.RUnlock()
-		return cached, nil
-	}
+	cache, at := s.modelAvailabilityCache, s.modelAvailabilityAt
 	s.modelAvailabilityMu.RUnlock()
+	age := now.Sub(at)
+	if age >= 0 && age < publicModelAvailabilityCacheTTL && !at.Before(dayStart) && availabilityCacheCovers(cache, requestedKnown) {
+		return copyRequestedAvailability(cache, requestedKnown), nil
+	}
 
-	result := s.modelAvailabilityRefresh.DoChan("public", func() (any, error) {
+	result := s.modelAvailabilityRefresh.DoChan(dayStart.Format(time.DateOnly), func() (any, error) {
 		queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 		repo := s.repo.WithContext(queryCtx)
@@ -187,23 +203,34 @@ func (s *Service) publicModelAvailabilityContext(ctx context.Context, channels [
 			trend[segment][key] = acc
 		}
 
-		recentMap := make(map[publicModelAvailabilityKey][]bool)
+		recentMap := make(map[publicModelAvailabilityKey][]PublicModelAvailabilityRun)
+		var seq int64
 		for _, row := range recentRows {
 			key := publicModelAvailabilityKey{channelID: row.ChannelID, modelKey: row.Model}
 			if _, ok := allKnown[key]; !ok {
 				continue
 			}
-			recentMap[key] = append(recentMap[key], row.Status == model.ApiCallStatusSucceeded)
+			recentMap[key] = append(recentMap[key], PublicModelAvailabilityRun{
+				Seq: seq, Success: row.Status == model.ApiCallStatusSucceeded,
+			})
+			seq++
 		}
 
 		fullResult := make(map[publicModelAvailabilityKey]*PublicModelAvailability, len(allKnown))
 		for key := range allKnown {
 			primary := last24[key]
-			results := make([]bool, len(recentMap[key]))
-			copy(results, recentMap[key])
+			runs := recentMap[key]
+			if runs == nil {
+				runs = []PublicModelAvailabilityRun{}
+			}
+			results := make([]bool, len(runs))
+			for i, run := range runs {
+				results[i] = run.Success
+			}
 			item := &PublicModelAvailability{
 				Trend7d:       make([]PublicModelAvailabilityDay, 0, 7),
 				RecentResults: results,
+				RecentRuns:    runs,
 				DataState:     publicAvailabilityState(sampleCount(primary), publicModelAvailabilityMinimumSamples),
 				ComputedAt:    now,
 			}
@@ -240,7 +267,7 @@ func (s *Service) publicModelAvailabilityContext(ctx context.Context, channels [
 		}
 		s.modelAvailabilityMu.Lock()
 		s.modelAvailabilityCache = fullResult
-		s.modelAvailabilityAt = time.Now()
+		s.modelAvailabilityAt = now
 		s.modelAvailabilityMu.Unlock()
 		return fullResult, nil
 	})

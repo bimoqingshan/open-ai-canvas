@@ -407,18 +407,20 @@ func (r *Repository) PublicModelAvailabilityWindowStats(filter PublicModelAvaila
 
 // PublicModelAvailabilityRecentResults fetches at most perModel most recent
 // create outcomes for each (channel_id, model) in chronological (oldest-first)
-// order using a SQL window function.
+// order across all returned channels, using the same tie-breaker as the window.
 func (r *Repository) PublicModelAvailabilityRecentResults(filter PublicModelAvailabilityFilter, perModel int) ([]PublicModelAvailabilityRecentRow, error) {
 	rows := []PublicModelAvailabilityRecentRow{}
 	if len(filter.ChannelIDs) == 0 || !filter.To.After(filter.From) || perModel <= 0 {
 		return rows, nil
 	}
-	orderExpr := "api_call_logs.created_at_epoch DESC, api_call_logs.created_at DESC, api_call_logs.id DESC"
-	if r.db.Dialector.Name() == "postgres" {
-		orderExpr = "api_call_logs.created_at DESC, api_call_logs.id DESC"
+	columns := []string{"created_at", "id"}
+	if r.db.Dialector.Name() != "postgres" {
+		columns = append([]string{"created_at_epoch"}, columns...)
 	}
+	sortFields := strings.Join(columns, ", ")
+	orderExpr := strings.Join(columns, " DESC, ") + " DESC"
 	subquery := whereTimeRange(r.db.Model(&model.ApiCallLog{}), "api_call_logs.created_at", filter.From, filter.To).
-		Select("api_call_logs.channel_id, api_call_logs.model, api_call_logs.status, ROW_NUMBER() OVER (PARTITION BY api_call_logs.channel_id, api_call_logs.model ORDER BY "+orderExpr+") AS rn").
+		Select("channel_id, model, status, "+sortFields+", ROW_NUMBER() OVER (PARTITION BY channel_id, model ORDER BY "+orderExpr+") AS rn").
 		Where("api_call_logs.channel_id IN ?", filter.ChannelIDs).
 		Where("api_call_logs.user_id <> ''").
 		Where("api_call_logs.model <> ''").
@@ -427,7 +429,7 @@ func (r *Repository) PublicModelAvailabilityRecentResults(filter PublicModelAvai
 	err := r.db.Table("(?) AS ranked", subquery).
 		Select("channel_id, model, status").
 		Where("rn <= ?", perModel).
-		Order("channel_id ASC, model ASC, rn DESC").
+		Order(sortFields).
 		Scan(&rows).Error
 	return rows, err
 }
