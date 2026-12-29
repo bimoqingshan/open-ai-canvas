@@ -321,6 +321,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     // 异步流程读写都走 outboxStoreRef，避免拿到旧闭包里的队列。
     const [outboxStore, setOutboxStore] = useState<{ conversationId: string; outbox: AgentOutbox } | null>(null);
     const outboxStoreRef = useRef(outboxStore);
+    const [outboxReadError, setOutboxReadError] = useState<{ conversationId: string; message: string } | null>(null);
+    const [outboxReadAttempt, setOutboxReadAttempt] = useState(0);
     // 队列还没读出时到达的「发送到 Agent」，读出后按顺序补进队列。
     const pendingEnqueueRef = useRef<{ conversationId: string; item: AgentOutboxItem }[]>([]);
     const [outboxEdit, setOutboxEdit] = useState<{ itemId: string; stash: string } | null>(null);
@@ -562,6 +564,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const running = Boolean(run?.cleanupPending) || run?.status === "running" || run?.status === "queued" || run?.status === "waiting_approval" || run?.status === "waiting_user";
     const outbox = outboxStore?.conversationId === activeConversationId ? outboxStore.outbox : EMPTY_AGENT_OUTBOX;
     const outboxReady = outboxStore?.conversationId === activeConversationId;
+    const unreadableOutbox = outboxReadError?.conversationId === activeConversationId;
     // 只订阅本画布的 Agent 活动。租约每次续期、保存确认都会通知；按整体版本号订阅会让面板跟着画布编辑反复重渲染。
     // agent() 在内容不变时返回同一个对象，useSyncExternalStore 据此跳过渲染。
     const canvasAgent = useSyncExternalStore(
@@ -1008,6 +1011,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         // 队列按账号隔离：换账号时丢掉内存里的旧队列，重新从新账号的本机存储读。
         outboxStoreRef.current = null;
         setOutboxStore(null);
+        setOutboxReadError(null);
         setOutboxEdit(null);
         setForceDispatchId(null);
         pendingEnqueueRef.current = [];
@@ -1413,14 +1417,11 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const conversationId = activeConversationId;
         if (outboxStoreRef.current?.conversationId === conversationId) return;
         let active = true;
-        void loadCloudAgentOutbox(conversationId, accountScope)
-            .then((stored) => restoreAgentOutbox(stored))
-            .catch((cause) => {
-                if (active && accountIsCurrent()) void appMessage.error(`本机排队记录无法读取，其中的消息不能恢复：${cause instanceof Error ? cause.message : String(cause)}`);
-                return EMPTY_AGENT_OUTBOX;
-            })
-            .then((restored) => {
+        void loadCloudAgentOutbox(conversationId, accountScope).then(
+            (stored) => {
                 if (!active || !accountIsCurrent() || currentScope.current !== conversationId) return;
+                setOutboxReadError(null);
+                const restored = restoreAgentOutbox(stored);
                 let next = restored;
                 const waiting = pendingEnqueueRef.current;
                 pendingEnqueueRef.current = waiting.filter((entry) => entry.conversationId !== conversationId);
@@ -1428,12 +1429,18 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 const store = { conversationId, outbox: next };
                 outboxStoreRef.current = store;
                 setOutboxStore(store);
-                if (next !== restored) void saveCloudAgentOutbox(conversationId, next, accountScope).catch(() => undefined);
-            });
+                if (next !== restored) saveOutbox(conversationId, next);
+            },
+            (cause) => {
+                if (!active || !accountIsCurrent() || currentScope.current !== conversationId) return;
+                // 读取失败时不建立可写队列，避免新消息覆盖仍可能恢复的旧记录。
+                setOutboxReadError({ conversationId, message: cause instanceof Error ? cause.message : String(cause) });
+            },
+        );
         return () => {
             active = false;
         };
-    }, [activeConversationId, historyHydrated, userId, accountScope]);
+    }, [activeConversationId, historyHydrated, userId, accountScope, outboxReadAttempt]);
 
     // 已离开队列的条目从队列移除：插话已被服务端接收、已作为新一轮提交，或待确认提交正持有它（刷新后的重复项）。
     const sentOutboxMessageIds = useMemo(() => {
@@ -1769,6 +1776,11 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     }, [run?.id, connectionStatus, conversationScope, accountScope, cloudMissing, streamFatalErrorRunId]);
 
     // ---- 本机发送队列：读写、入队、插话 ----
+    const saveOutbox = (conversationId: string, next: AgentOutbox) => {
+        void saveCloudAgentOutbox(conversationId, next, accountScope).catch((cause) => {
+            if (accountIsCurrent() && currentScope.current === conversationId) void appMessage.error(cause instanceof Error ? `排队消息没能保存到本机：${cause.message}` : "排队消息没能保存到本机");
+        });
+    };
     const updateOutbox = (conversationId: string, updater: (current: AgentOutbox) => AgentOutbox) => {
         const store = outboxStoreRef.current;
         if (!store || store.conversationId !== conversationId) return null;
@@ -1777,9 +1789,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const nextStore = { conversationId, outbox: next };
         outboxStoreRef.current = nextStore;
         setOutboxStore(nextStore);
-        void saveCloudAgentOutbox(conversationId, next, accountScope).catch((cause) => {
-            if (accountIsCurrent()) void appMessage.error(cause instanceof Error ? `排队消息没能保存到本机：${cause.message}` : "排队消息没能保存到本机");
-        });
+        saveOutbox(conversationId, next);
         return next;
     };
     const pauseOutbox = (reason: AgentOutboxPauseReason, detail?: string) => updateOutbox(conversationScope, (current) => pauseAgentOutbox(current, reason, detail));
@@ -1828,7 +1838,9 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const conversationId = conversationScope;
         const store = outboxStoreRef.current;
         if (!store || store.conversationId !== conversationId) {
+            if (!options.ignoreLimit && pendingEnqueueRef.current.filter((entry) => entry.conversationId === conversationId).length >= AGENT_OUTBOX_MAX_ITEMS) return false;
             pendingEnqueueRef.current = [...pendingEnqueueRef.current, { conversationId, item }];
+            if (outboxReadError?.conversationId === conversationId) void appMessage.warning("消息已暂存在内存中，请重新读取本机队列后再关闭页面");
             return true;
         }
         const next = updateOutbox(conversationId, (current) => enqueueAgentOutboxItem(current, item, options));
@@ -1942,7 +1954,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         }
         updateOutbox(conversationScope, (current) => {
             const inFlight = current.items.filter((entry) => entry.status === "interjecting" || entry.status === "dispatching");
-            return inFlight.length ? { version: 1, items: inFlight } : EMPTY_AGENT_OUTBOX;
+            return inFlight.length ? { ...current, items: inFlight } : EMPTY_AGENT_OUTBOX;
         });
     };
     // 队列项主按钮：运行中插进当前轮；空闲时立即发送（离开了入队时的画布则改在此页面发送；Agent 提问时作为回答）。
@@ -2728,7 +2740,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
               Boolean(canvasId && !cloudHistoryReady && !pendingNow?.request) ||
               Boolean(cloudOpeningId) ||
               Boolean(modelRestoreError && !pendingNow?.request)
-            : !historyHydrated || !pendingHydrated || !outboxReady || Boolean(cloudOpeningId) || (composerSubmitMode === "queue" && Boolean(modelRestoreError));
+            : !historyHydrated || !pendingHydrated || (!outboxReady && !unreadableOutbox) || Boolean(cloudOpeningId) || (composerSubmitMode === "queue" && Boolean(modelRestoreError));
     const outboxIsFull = agentOutboxFull(outbox);
     const interjectable = agentRunAcceptsInterjection(run) && connectionStatus === "connected" && !otherAgentRunning && !stopping;
 
@@ -3029,7 +3041,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             void submit(undefined, { composerExtras: extras });
             return;
         }
-        if (!outboxReady) return;
+        if (!outboxReady && !unreadableOutbox) return;
         const prefilled = resolveAgentPromptPrefill(draft, prefilledSubmissionRef.current);
         const matchesPrefill = Boolean(prefilled);
         const item = matchesPrefill ? outboxItemFromDraft(prefilled!.text, prefilled!, extras) : outboxItemFromDraft(draft, undefined, extras);
@@ -3042,7 +3054,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             if (matchesPrefill) prefilledSubmissionRef.current = null;
             consumeDraftAttachments();
         };
-        if (alternate) {
+        if (alternate && outboxReady) {
             const blocked = agentOutboxInterjectBlocker(item, outboxInterjectContext());
             if (!blocked) {
                 consumeDraft();
@@ -3502,6 +3514,20 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                     {modelRestoreError ? (
                                         <div className="px-5 py-2 text-xs" role="status" style={{ color: theme.node.muted }}>
                                             {modelRestoreError}
+                                        </div>
+                                    ) : null}
+                                    {unreadableOutbox ? (
+                                        <div role="alert" className="flex items-center justify-between gap-2 px-5 py-2 text-xs" style={{ color: "var(--status-warning)" }}>
+                                            <span>本机排队记录无法读取（{outboxReadError.message}）。新排队的消息仅暂存在内存中，请重新读取后再离开。</span>
+                                            <Button
+                                                size="small"
+                                                onClick={() => {
+                                                    setOutboxReadError(null);
+                                                    setOutboxReadAttempt((attempt) => attempt + 1);
+                                                }}
+                                            >
+                                                重新读取
+                                            </Button>
                                         </div>
                                     ) : null}
                                     <AgentChatComposer

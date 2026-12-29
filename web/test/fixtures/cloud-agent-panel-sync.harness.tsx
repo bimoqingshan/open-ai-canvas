@@ -4,6 +4,7 @@ import type { AgentEvent, AgentRun } from "@/services/api/agent";
 import type { CloudAgentConversation, CloudAgentPendingSubmission } from "@/services/cloud-agent-conversations";
 import type { TextThinkingConfig } from "@/lib/text-thinking";
 import type { AgentRequestTarget } from "@/lib/agent-page-context";
+import type { AgentOutbox } from "@/lib/canvas/agent-outbox";
 import type { AgentPrefillRequest } from "@/stores/use-global-agent-store";
 
 const dom = new Window({ url: "http://localhost/" });
@@ -236,7 +237,15 @@ mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({ Can
 mock.module("@/components/skills/skill-recommendations-modal", () => ({ SkillRecommendationsModal: () => null }));
 mock.module("@/components/canvas/canvas-cloud-agent-settings", () => ({ CanvasCloudAgentSettings: () => null, agentPermissionLabel: (mode: string) => mode }));
 mock.module("@/components/canvas/canvas-cloud-agent-composer", () => ({ AgentContextChip: () => null }));
-mock.module("@/services/cloud-agent-outbox", () => ({ loadCloudAgentOutbox: async () => null, saveCloudAgentOutbox: async () => {}, clearCloudAgentOutbox: async () => {} }));
+let loadOutbox: () => Promise<AgentOutbox | null> = async () => null;
+const savedOutboxes: AgentOutbox[] = [];
+mock.module("@/services/cloud-agent-outbox", () => ({
+    loadCloudAgentOutbox: () => loadOutbox(),
+    saveCloudAgentOutbox: async (_id: string, outbox: AgentOutbox) => {
+        savedOutboxes.push(outbox);
+    },
+    clearCloudAgentOutbox: async () => {},
+}));
 mock.module("@/components/canvas/canvas-cloud-agent-connectors", () => ({ AgentConnectorsBar: () => null }));
 mock.module("@/components/canvas/use-agent-panel-layout", () => ({ useAgentPanelLayout: () => ({ style: {}, pointerHandlers: {}, reset: silent, onResizeKeyDown: silent }) }));
 
@@ -468,6 +477,53 @@ test("草稿画布落库前跳过对话目录，首条消息先保存画布并�
         expect(sendInputs[0]?.profileRevision).toBe("profile");
         expect(generated).toBe(0);
     } finally {
+        await mounted.close();
+    }
+});
+
+test("读取队列失败保留旧记录，重新读取后按顺序补入暂存消息", async () => {
+    const initial = chat("outbox-error", makeRun("working", "running"));
+    savedOutboxes.length = 0;
+    loadOutbox = async () => {
+        throw new Error("读取失败");
+    };
+    const mounted = await mount(initial, [initial]);
+    try {
+        await act(async () => {
+            useGlobalAgentStore.getState().requestPrefill({ text: "来自画布", autoSubmit: true });
+            await settle();
+        });
+        await act(async () => composer.onPromptChange("用户消息"));
+        await act(async () => composer.onSubmit());
+        expect(savedOutboxes).toHaveLength(0);
+        const retry = [...document.querySelectorAll("button")].find((element) => element.textContent?.trim() === "重新读取");
+        expect(retry).toBeDefined();
+        loadOutbox = async () => ({
+            version: 1,
+            items: [
+                {
+                    id: "old",
+                    text: "之前排队",
+                    canvasId: "shared-canvas",
+                    focusNodeIds: [],
+                    focusNodeOmittedCount: 0,
+                    settings: { model: "text", permissionMode: "request_approval", reasoningMode: "default", skillIds: [], contextScope: [], maxCredits: "100", maxGenerationTasks: "0", maxVideoSeconds: "0" },
+                    status: "queued",
+                    createdAt: initial.updatedAt,
+                },
+            ],
+        });
+        await act(async () => {
+            retry!.click();
+            await settle();
+        });
+        expect(savedOutboxes).toHaveLength(1);
+        expect(savedOutboxes[0].items.map((item) => item.text)).toEqual(["之前排队", "来自画布", "用户消息"]);
+        expect(composer.tray.props.outbox.paused.reason).toBe("reloaded");
+        expect(document.body.textContent).not.toContain("本机排队记录无法读取");
+        expect(sendInputs).toHaveLength(0);
+    } finally {
+        loadOutbox = async () => null;
         await mounted.close();
     }
 });
