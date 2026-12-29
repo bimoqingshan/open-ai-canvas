@@ -3,6 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { canvasConnectionError } from "../src/lib/canvas/canvas-connection-policy";
 import { assertCanvasImageReferenceLimit, buildGenerationConfig, buildVideoDraftUpgradeConfig, canvasImageReferenceLimitError, resolveCanvasGenerationModel } from "../src/lib/canvas/canvas-project-generation";
 import { readNodeGenerationSpec, synchronizeGenerationSpec } from "../src/lib/canvas/generation-contract";
+import { RUNNINGHUB_PLUGIN_ID } from "../src/lib/plugins/builtin/workflows";
+import { prepareBackendGenerationTask } from "../src/services/api/generation-task";
+import { usePluginStore } from "../src/stores/use-plugin-store";
 import { defaultModelCapabilityConfig } from "../src/lib/model-capabilities";
 import {
     audioModelForConnectionInput,
@@ -64,16 +67,25 @@ function node(id: string, type: CanvasNodeType, generationMode?: "image" | "vide
 }
 
 describe("逻辑模型选择", () => {
-    test("仅普通视频节点缺少可用渠道时回退到已就绪的视频工作流", () => {
+    test("仅普通视频节点缺少可用渠道时回退到已就绪的视频工作流", async () => {
         const video = node("clip", CanvasNodeType.Video);
-        const runningHub = { ...defaultConfig.runningHub, enabled: true, apiKey: "test", workflowId: "movie", capability: "video" as const };
+        const runningHub = { ...defaultConfig.runningHub, enabled: true, apiKey: "test", workflowId: "movie", capability: "video" as const, workflows: [{ workflowId: "movie" }] };
         const config = { ...defaultConfig, runningHub };
         const fallback = buildGenerationConfig(config, video, "video");
         expect(fallback.taskWorkflowProvider).toBe("runninghub");
         expect(useConfigStore.getState().isAiConfigReady(fallback, fallback.model)).toBe(true);
+        const { runtimeStatuses } = usePluginStore.getState();
+        try {
+            usePluginStore.setState({ runtimeStatuses: { ...runtimeStatuses, [RUNNINGHUB_PLUGIN_ID]: "enabled" } });
+            const task = await prepareBackendGenerationTask({ mode: "video", prompt: "云海", config: fallback });
+            expect(task.provider).toBe("runninghub");
+            expect(task.input?.config).toMatchObject({ interfaceType: "runninghub-workflow-video", workflowId: "movie", channelId: "", headers: [] });
+        } finally {
+            usePluginStore.setState({ runtimeStatuses });
+        }
         expect(buildGenerationConfig({ ...policyConfig(), runningHub }, video, "video").taskWorkflowProvider).toBe("model");
         expect(buildGenerationConfig(config, node("photo", CanvasNodeType.Image), "image").taskWorkflowProvider).toBe("model");
-        for (const patch of [{ enabled: false }, { apiKey: " " }, { baseUrl: "" }, { workflowId: "" }, { capability: "image" as const }]) {
+        for (const patch of [{ enabled: false }, { apiKey: " " }, { baseUrl: "" }, { workflowId: "" }, { workflows: [] }, { capability: "image" as const }]) {
             expect(buildGenerationConfig({ ...config, runningHub: { ...runningHub, ...patch } }, video, "video").taskWorkflowProvider).toBe("model");
         }
     });

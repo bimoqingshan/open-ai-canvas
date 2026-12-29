@@ -383,10 +383,7 @@ export function buildVideoGenerationMetadata(
     if (startFrame && startFrame === endFrame) throw new Error("首帧和尾帧不能使用同一张图片");
     if (startFrame || endFrame) {
         const allowedFrameIds = new Set([startFrame, endFrame].filter((id): id is string => Boolean(id)));
-        const hasExtraMedia =
-            (context?.referenceImages || []).some((image) => !allowedFrameIds.has(image.id)) ||
-            Boolean(context?.referenceVideos?.length) ||
-            Boolean(context?.referenceAudios?.length);
+        const hasExtraMedia = (context?.referenceImages || []).some((image) => !allowedFrameIds.has(image.id)) || Boolean(context?.referenceVideos?.length) || Boolean(context?.referenceAudios?.length);
         if (hasExtraMedia) throw new Error("首尾帧模式仅允许提交首尾帧图片，请移除多余参考素材或切换到全能参考");
     }
     return {
@@ -481,16 +478,14 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     const preferredModel = storedModel || resolveCanvasGenerationModel(config, defaultModel, mode) || fallbackModel;
     // 仅在普通视频节点没有可用模型时使用已配置的视频工作流，保留配置节点显式选择的通道。
     const fallbackWorkflow = mode === "video" && node?.type === CanvasNodeType.Video && !preferredModel && !config.videoModels.length && isRunningHubConfigReady(config);
-    const workflowProvider = configNodeWorkflow || (fallbackWorkflow && config.runningHub.capability === "video") ? "runninghub" : "model";
-    // 图生图未明确选择尺寸时按参考图比例生成；随后的路由与默认值都把它当作节点选择。
+    const runningHubWorkflowId = (configNodeWorkflow && node?.metadata?.runningHubWorkflowId?.trim()) || config.runningHub.workflowId.trim();
+    const workflowKind = configNodeWorkflow ? node?.metadata?.runningHubWorkflowKind : config.runningHub.selectedKind;
+    const selectedRunningHubWorkflow = configNodeWorkflow || fallbackWorkflow ? config.runningHub.workflows.find((item) => item.workflowId.trim() === runningHubWorkflowId && (!workflowKind || (item.kind ?? "workflow") === workflowKind)) : undefined;
+    const runningHubCapability = normalizeRunningHubCapability(selectedRunningHubWorkflow?.capability, normalizeRunningHubCapability(config.runningHub.capability));
+    const workflowProvider = configNodeWorkflow || (fallbackWorkflow && selectedRunningHubWorkflow && runningHubCapability === "video") ? "runninghub" : "model";
+    // 图生图未明确选择尺寸时按参考图比例生成，随后的路由与默认值都把它当作节点选择。
     if (mode === "image" && workflowProvider === "model" && node) node = withReferenceImageSize(config, node, preferredModel, referenceImage);
-    // 先合并节点上的实时选择，再做兼容性匹配。否则路由只看到全局默认值，节点改过的时长、分辨率或布尔能力无法参与分流。
     const workflowParameters = node?.metadata?.workflowParameters || {};
-    const runningHubWorkflowId = node?.metadata?.runningHubWorkflowId?.trim() || config.runningHub.workflowId.trim();
-    const selectedRunningHubWorkflow =
-        workflowProvider === "runninghub"
-            ? config.runningHub.workflows.find((item) => item.workflowId.trim() === runningHubWorkflowId && (!node?.metadata?.runningHubWorkflowKind || (item.kind === "app" ? "app" : "workflow") === node.metadata.runningHubWorkflowKind))
-            : undefined;
     const selectedWorkflowFields = workflowProvider === "runninghub" ? (selectedRunningHubWorkflow?.fields?.length ? selectedRunningHubWorkflow.fields : workflowVideoFieldsFromJson(selectedRunningHubWorkflow?.workflowJson)) : [];
     const workflowOutputSize = workflowProvider === "model" ? "" : workflowOutputSizeValue(selectedWorkflowFields, workflowParameters);
     const workflowParameterValue = (source: string) => {
@@ -567,7 +562,6 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
               )
             : {};
     const modeCapability = mode === "video" || mode === "audio" ? mode : "image";
-    const runningHubCapability = normalizeRunningHubCapability(selectedRunningHubWorkflow?.capability, normalizeRunningHubCapability(config.runningHub.capability));
     const runningHub = {
         ...config.runningHub,
         enabled: workflowProvider === "runninghub" && config.runningHub.enabled,
@@ -577,9 +571,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         workflows:
             workflowProvider === "runninghub"
                 ? config.runningHub.workflows.map((item) =>
-                      item.workflowId.trim() === runningHubWorkflowId && (!node?.metadata?.runningHubWorkflowKind || (item.kind === "app" ? "app" : "workflow") === node.metadata.runningHubWorkflowKind)
-                          ? { ...item, fields: applyWorkflowParameterValues(item.fields?.length ? item.fields : (workflowVideoFieldsFromJson(item.workflowJson) as WorkflowFieldMapping[]), workflowParameters) }
-                          : item,
+                      item === selectedRunningHubWorkflow ? { ...item, fields: applyWorkflowParameterValues(item.fields?.length ? item.fields : (workflowVideoFieldsFromJson(item.workflowJson) as WorkflowFieldMapping[]), workflowParameters) } : item,
                   )
                 : config.runningHub.workflows,
     };
