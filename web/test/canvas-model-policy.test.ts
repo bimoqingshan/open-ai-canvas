@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { canvasConnectionError } from "../src/lib/canvas/canvas-connection-policy";
-import { assertCanvasImageReferenceLimit, buildGenerationConfig, canvasImageReferenceLimitError, resolveCanvasGenerationModel } from "../src/lib/canvas/canvas-project-generation";
+import { assertCanvasImageReferenceLimit, buildGenerationConfig, buildVideoDraftUpgradeConfig, canvasImageReferenceLimitError, resolveCanvasGenerationModel } from "../src/lib/canvas/canvas-project-generation";
 import { readNodeGenerationSpec, synchronizeGenerationSpec } from "../src/lib/canvas/generation-contract";
 import { defaultModelCapabilityConfig } from "../src/lib/model-capabilities";
 import {
@@ -15,7 +15,7 @@ import {
     resolveModelGenerationDefaults,
     resolveModelVideoBooleanOptions,
 } from "../src/lib/model-selection";
-import { defaultConfig, normalizeModelOptionValue, type AiConfig, type ModelChannel } from "../src/stores/use-config-store";
+import { defaultConfig, normalizeModelOptionValue, useConfigStore, type AiConfig, type ModelChannel } from "../src/stores/use-config-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../src/types/canvas";
 
 function policyConfig(): AiConfig {
@@ -64,6 +64,31 @@ function node(id: string, type: CanvasNodeType, generationMode?: "image" | "vide
 }
 
 describe("逻辑模型选择", () => {
+    test("仅普通视频节点缺少可用渠道时回退到已就绪的视频工作流", () => {
+        const video = node("clip", CanvasNodeType.Video);
+        const runningHub = { ...defaultConfig.runningHub, enabled: true, apiKey: "test", workflowId: "movie", capability: "video" as const };
+        const config = { ...defaultConfig, runningHub };
+        const fallback = buildGenerationConfig(config, video, "video");
+        expect(fallback.taskWorkflowProvider).toBe("runninghub");
+        expect(useConfigStore.getState().isAiConfigReady(fallback, fallback.model)).toBe(true);
+        expect(buildGenerationConfig({ ...policyConfig(), runningHub }, video, "video").taskWorkflowProvider).toBe("model");
+        expect(buildGenerationConfig(config, node("photo", CanvasNodeType.Image), "image").taskWorkflowProvider).toBe("model");
+        for (const patch of [{ enabled: false }, { apiKey: " " }, { baseUrl: "" }, { workflowId: "" }, { capability: "image" as const }]) {
+            expect(buildGenerationConfig({ ...config, runningHub: { ...runningHub, ...patch } }, video, "video").taskWorkflowProvider).toBe("model");
+        }
+    });
+
+    test("历史样片生成成片沿用产出模型，原模型不可用时不回退到下拉选项", () => {
+        const config = policyConfig();
+        const profile = config.channels[0].modelCosts![0].capabilityConfig!.video!;
+        profile.draft = { resolution: "480p", finalResolutions: ["1080p"] };
+        const video = node("clip", CanvasNodeType.Video);
+        video.metadata = { model: "relay::cinema-image", producedModel: "relay::cinema-text", videoDraftStage: "draft_ready", videoDraftSourceTaskId: "draft" };
+        expect(buildVideoDraftUpgradeConfig(config, video).model).toBe("relay::cinema-text");
+        video.metadata.producedModel = "relay::gone";
+        expect(() => buildVideoDraftUpgradeConfig(config, video)).toThrow("原样片模型不可用");
+    });
+
     test("generationSpec 的显式 false 保留，越界 0 时长适配模型默认而非陈旧镜像", () => {
         const config = policyConfig();
         config.videoSeconds = "9";
