@@ -61,11 +61,26 @@ const order: AdminPaymentOrder = {
     expiresAt: "2026-12-01T00:30:00Z",
 };
 
-test("支付订单直达和历史导航保留其他参数，按需读取订单和对账，输入停止后查询第一页", async () => {
+async function selectLastOption(label: string) {
+    const filter = document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+    await act(async () => filter.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true })));
+    // 下拉列表采用虚拟滚动，从首项向上切换到末项。
+    for (const [key, keyCode] of [
+        ["ArrowUp", 38],
+        ["Enter", 13],
+    ] as const) {
+        const event = new dom.KeyboardEvent("keydown", { bubbles: true, key });
+        Object.defineProperty(event, "keyCode", { value: keyCode });
+        await act(async () => filter.dispatchEvent(event));
+    }
+}
+
+test("支付订单直达和历史导航保留其他参数，按需读取订单和对账，筛选后查询第一页", async () => {
     const orders: unknown[] = [];
     const details: unknown[] = [];
     const run = { id: "run-1", providerId: order.providerId, billDate: "2026-12-01", status: "completed", totalItems: 1, errorItems: 1, matchItems: 0, recoveredItems: 0, startedAt: order.createdAt, completedAt: order.updatedAt };
-    let runs = 0;
+    const runs: unknown[] = [];
+    const slowFilter = Promise.withResolvers<void>();
     const get = spyOn(http, "get").mockImplementation(async (path, options) => {
         switch (path) {
             case "/admin/payments/providers":
@@ -78,7 +93,11 @@ test("支付订单直达和历史导航保留其他参数，按需读取订单�
                 orders.push(options?.params);
                 return { orders: [order], total: 1, page: 1, pageSize: 30 };
             case "/admin/payments/reconciliations":
-                runs++;
+                runs.push(options?.params);
+                if (options?.params?.status === "failed") {
+                    await slowFilter.promise;
+                    return { runs: [], total: 0, page: 1, pageSize: 30 };
+                }
                 return { runs: [run], total: 1, page: 1, pageSize: 30 };
             case "/admin/payments/reconciliations/run-1/items":
                 details.push(options?.params);
@@ -108,10 +127,10 @@ test("支付订单直达和历史导航保留其他参数，按需读取订单�
         );
         expect(selectedTab()).toBe("支付订单");
         expect(orders).toHaveLength(1);
-        expect(runs).toBe(0);
+        expect(runs).toHaveLength(0);
         await clickTab("支付对账");
         expect(router.state.location.search).toBe("?source=alert&tab=reconciliation");
-        expect(runs).toBe(1);
+        expect(runs).toHaveLength(1);
         await clickTab("支付渠道");
         expect(router.state.location.search).toBe("?source=alert");
         await act(async () => router.navigate(-1));
@@ -121,7 +140,7 @@ test("支付订单直达和历史导航保留其他参数，按需读取订单�
         await act(async () => router.navigate(-2));
         expect(selectedTab()).toBe("支付订单");
         expect(orders).toHaveLength(1);
-        expect(runs).toBe(1);
+        expect(runs).toHaveLength(1);
 
         const input = host.querySelector<HTMLInputElement>('[aria-label="搜索支付订单"]')!;
         const exportButton = host.querySelector<HTMLButtonElement>('[title^="导出筛选后的全部订单"] button')!;
@@ -150,21 +169,22 @@ test("支付订单直达和历史导航保留其他参数，按需读取订单�
         expect(selectedTab()).toBe("支付渠道");
 
         await clickTab("支付对账");
+        const runExport = host.querySelector<HTMLButtonElement>('[title^="导出筛选后的全部对账"] button')!;
+        await selectLastOption("对账执行状态");
+        expect(runs).toHaveLength(2);
+        expect(runs.at(-1)).toMatchObject({ page: 1, status: "failed" });
+        expect(runExport.disabled).toBe(true);
+        const resetRuns = [...runExport.closest(".admin-data-table")!.querySelectorAll<HTMLButtonElement>("button")].find((element) => element.textContent?.replace(/\s/g, "") === "重置");
+        await act(async () => resetRuns!.click());
+        expect(runs).toHaveLength(3);
+        expect(runs.at(-1)).toEqual({ page: 1, pageSize: 30 });
+        await act(async () => slowFilter.resolve());
+        expect(runExport.disabled).toBe(false);
         const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((element) => element.textContent?.replace(/\s/g, "") === "查看");
         await act(async () => view!.click());
         expect(document.body.textContent).toContain("请核对历史比例");
         expect(document.body.textContent).toContain("返佣待复核");
-        const filter = document.querySelector<HTMLElement>('[aria-label="对账结果"]')!;
-        await act(async () => filter.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true })));
-        // 下拉列表采用虚拟滚动，从首项向上切换到末项。
-        for (const [key, keyCode] of [
-            ["ArrowUp", 38],
-            ["Enter", 13],
-        ] as const) {
-            const event = new dom.KeyboardEvent("keydown", { bubbles: true, key });
-            Object.defineProperty(event, "keyCode", { value: keyCode });
-            await act(async () => filter.dispatchEvent(event));
-        }
+        await selectLastOption("对账结果");
         expect(details.at(-1)).toMatchObject({ page: 1, result: "referral_review" });
     } finally {
         await act(async () => root.unmount());

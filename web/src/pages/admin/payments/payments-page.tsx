@@ -176,7 +176,7 @@ export default function AdminPaymentsPage() {
     const [runDates, setRunDates] = useState<[Dayjs | null, Dayjs | null] | null>(null);
     const [appliedRuns, setAppliedRuns] = useState<PaymentReconciliationFilters>({});
     const [runsReady, setRunsReady] = useState(false);
-    const runRequest = useRef<AbortController | null>(null);
+    const runRequest = useRef<{ controller: AbortController; filters: PaymentReconciliationFilters } | null>(null);
     const [runningBill, setRunningBill] = useState(false);
     const [billProviderId, setBillProviderId] = useState("");
     const [billDate, setBillDate] = useState<Dayjs>(dayjs().subtract(1, "day"));
@@ -213,14 +213,23 @@ export default function AdminPaymentsPage() {
         setOrderTimeField("created");
         setOrderDates(null);
     };
-    const runFilters: PaymentReconciliationFilters = {
-        providerId: runProviderFilter === "all" ? undefined : runProviderFilter,
-        status: runStatusFilter === "all" ? undefined : runStatusFilter,
-        from: runDates?.[0]?.format("YYYY-MM-DD"),
-        to: runDates?.[1]?.format("YYYY-MM-DD"),
+    const runFilters = useMemo<PaymentReconciliationFilters>(
+        () => ({
+            providerId: runProviderFilter === "all" ? undefined : runProviderFilter,
+            status: runStatusFilter === "all" ? undefined : runStatusFilter,
+            from: runDates?.[0]?.format("YYYY-MM-DD"),
+            to: runDates?.[1]?.format("YYYY-MM-DD"),
+        }),
+        [runProviderFilter, runStatusFilter, runDates],
+    );
+    const hasRunFilters = Boolean(runFilters.providerId || runFilters.status || runFilters.from || runFilters.to);
+    const resetRunFilters = () => {
+        setRunProviderFilter("all");
+        setRunStatusFilter("all");
+        setRunDates(null);
     };
     const ordersDirty = orderFilters !== appliedOrders;
-    const runsDirty = runFilters.providerId !== appliedRuns.providerId || runFilters.status !== appliedRuns.status || runFilters.from !== appliedRuns.from || runFilters.to !== appliedRuns.to;
+    const runsDirty = runFilters !== appliedRuns;
 
     const loadBase = async () => {
         const requestSeq = ++baseRequestSeq.current;
@@ -267,10 +276,10 @@ export default function AdminPaymentsPage() {
         }
     };
 
-    const loadRuns = async (page = runPage, pageSize = runPageSize, filters = appliedRuns) => {
-        runRequest.current?.abort();
+    const loadRuns = async (page = runPage, pageSize = runPageSize, filters = runRequest.current?.filters ?? runFilters) => {
+        runRequest.current?.controller.abort();
         const controller = new AbortController();
-        runRequest.current = controller;
+        runRequest.current = { controller, filters };
         setRunsLoading(true);
         setRunsReady(false);
         try {
@@ -296,7 +305,7 @@ export default function AdminPaymentsPage() {
             mountedRef.current = false;
             orderRequest.current?.controller.abort();
             orderRequest.current = null;
-            runRequest.current?.abort();
+            runRequest.current?.controller.abort();
             runRequest.current = null;
             detailRequest.current?.abort();
         };
@@ -305,10 +314,10 @@ export default function AdminPaymentsPage() {
     useEffect(() => {
         if (activeTab === "orders" && keyword === debouncedKeyword && orderRequest.current?.filters !== orderFilters) {
             void loadOrders(1, orderPageSize, orderFilters);
-        } else if (activeTab === "reconciliation" && !runRequest.current) {
-            void loadRuns(1, runPageSize);
+        } else if (activeTab === "reconciliation" && runRequest.current?.filters !== runFilters) {
+            void loadRuns(1, runPageSize, runFilters);
         }
-    }, [activeTab, keyword, debouncedKeyword, orderFilters]);
+    }, [activeTab, keyword, debouncedKeyword, orderFilters, runFilters]);
 
     const refresh = async () => {
         if (activeTab === "orders") await loadOrders();
@@ -954,7 +963,7 @@ export default function AdminPaymentsPage() {
                                     toolbar={
                                         <Select
                                             className="w-52"
-                                            aria-label="对账支付渠道"
+                                            ariaLabel="对账支付渠道"
                                             value={runProviderFilter}
                                             onChange={setRunProviderFilter}
                                             options={[{ value: "all", label: "全部支付渠道" }, ...providers.map((provider) => ({ value: provider.id, label: provider.name }))]}
@@ -964,7 +973,7 @@ export default function AdminPaymentsPage() {
                                         <>
                                             <Select
                                                 className="w-36"
-                                                aria-label="对账执行状态"
+                                                ariaLabel="对账执行状态"
                                                 value={runStatusFilter}
                                                 onChange={setRunStatusFilter}
                                                 options={[
@@ -977,25 +986,21 @@ export default function AdminPaymentsPage() {
                                             <DatePicker.RangePicker value={runDates} onChange={setRunDates} placeholder={["账单开始日期", "账单结束日期"]} />
                                         </>
                                     }
+                                    toolbarActive={hasRunFilters}
+                                    onReset={resetRunFilters}
                                     trailing={
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            {runsDirty && <span className="text-xs text-foreground/45">请先筛选以应用条件</span>}
-                                            <Button loading={runsLoading} onClick={() => void loadRuns(1, runPageSize, runFilters)}>
-                                                筛选
-                                            </Button>
-                                            <span title="导出筛选后的全部对账汇总，含失败原因，最多 10000 行">
-                                                <AdminExportButton
-                                                    label="导出汇总 CSV"
-                                                    disabled={runsDirty || !runsReady || runsLoading || runTotal === 0}
-                                                    exportFile={() => exportAdminPaymentReconciliations(appliedRuns)}
-                                                    fileName={() => `支付对账汇总-${dayjs().format("YYYYMMDD-HHmmss")}.csv`}
-                                                />
-                                            </span>
-                                        </div>
+                                        <span title="导出筛选后的全部对账汇总，含失败原因，最多 10000 行">
+                                            <AdminExportButton
+                                                label="导出汇总 CSV"
+                                                disabled={runsDirty || !runsReady || runsLoading || runTotal === 0}
+                                                exportFile={() => exportAdminPaymentReconciliations(appliedRuns)}
+                                                fileName={() => `支付对账汇总-${dayjs().format("YYYYMMDD-HHmmss")}.csv`}
+                                            />
+                                        </span>
                                     }
-                                    table={{ rowKey: "id", loading: runsLoading, columns: runColumns, dataSource: runs, pagination: false, scroll: { x: 1000 } }}
-                                    empty={<AdminTableEmpty title="还没有对账记录" />}
-                                    footer={<PaginationBar alwaysShow current={runPage} pageSize={runPageSize} total={runTotal} onChange={(page, size) => void loadRuns(size !== runPageSize ? 1 : page, size)} />}
+                                    table={{ rowKey: "id", loading: runsLoading, columns: runColumns, dataSource: runsDirty ? [] : runs, pagination: false, scroll: { x: 1000 } }}
+                                    empty={<AdminTableEmpty filtered={hasRunFilters} title={runsDirty ? "对账记录未加载，请刷新重试" : hasRunFilters ? "没有符合筛选条件的对账记录" : "还没有对账记录"} />}
+                                    footer={<PaginationBar alwaysShow current={runsDirty ? 1 : runPage} pageSize={runPageSize} total={runsDirty ? 0 : runTotal} onChange={(page, size) => void loadRuns(size !== runPageSize ? 1 : page, size)} />}
                                 />
                             </div>
                         ),
