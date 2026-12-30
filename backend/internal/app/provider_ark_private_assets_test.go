@@ -158,6 +158,24 @@ func TestArkPrivateAssetResponseFieldReadsNestedAssetStatus(t *testing.T) {
 	}
 }
 
+func TestArkPrivateAssetResponseFieldSkipsMalformedIDs(t *testing.T) {
+	var response map[string]any
+	if err := json.Unmarshal([]byte(`{"AssetId":{},"GroupId":true,"Result":{"Asset":{"Id":" asset-nested "},"Group":{"GroupId":1234567890}}}`), &response); err != nil {
+		t.Fatal(err)
+	}
+	if got := arkPrivateAssetResponseField(response, "AssetId", "Id"); got != "asset-nested" {
+		t.Fatalf("未读取内层素材 ID：%q", got)
+	}
+	if got := arkPrivateAssetResponseField(response, "GroupId"); got != "1234567890" {
+		t.Fatalf("素材组 ID 应保留十进制整数：%q", got)
+	}
+	for _, invalid := range []any{nil, false, []any{"asset"}, map[string]any{"Id": "unexpected"}, 1.5, float64(1 << 53), "  "} {
+		if got := arkPrivateAssetResponseField(map[string]any{"Id": invalid}, "Id"); got != "" {
+			t.Errorf("不应将 %v 作为 ID 写入：%q", invalid, got)
+		}
+	}
+}
+
 func TestArkPrivateAssetResponseFieldReadsCreateGroupID(t *testing.T) {
 	response := map[string]interface{}{
 		"Result": map[string]interface{}{

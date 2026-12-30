@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -607,10 +609,31 @@ func arkPrivateAssetControlPlaneURL(site, region string) (string, error) {
 func arkPrivateAssetResponseField(response map[string]interface{}, keys ...string) string {
 	for _, source := range arkPrivateAssetResponseMaps(response) {
 		for _, key := range keys {
-			if value := strings.TrimSpace(fmt.Sprint(source[key])); value != "" && value != "<nil>" {
+			if value := arkPrivateAssetResponseText(source[key]); value != "" && value != "<nil>" {
 				return value
 			}
 		}
+	}
+	return ""
+}
+
+// doJSON 将数字解码为 float64。ID 必须能精确表示，且不能用科学计数法回传。
+func arkPrivateAssetResponseText(value any) string {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if math.Abs(v) < 1<<53 && v == math.Trunc(v) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+	case json.Number:
+		if id, err := v.Int64(); err == nil {
+			return strconv.FormatInt(id, 10)
+		}
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
 	}
 	return ""
 }
