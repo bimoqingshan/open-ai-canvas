@@ -206,7 +206,7 @@ function liveIndicators() {
 }
 
 // 这里只持有生产组件要求的受控值；开合与停靠使用真实全局 store/hook，输入区是真实编辑器。
-function SidebarFixture() {
+function SidebarFixture({ marketError, onRetry }: { marketError?: string; onRetry?: () => Promise<void> }) {
     const dock = useAgentPanelDock();
     const open = useGlobalAgentStore((state) => state.open);
     const [prompt, setPrompt] = useState("");
@@ -280,13 +280,14 @@ function SidebarFixture() {
                 category="all"
                 search=""
                 loading={false}
-                hasMore={false}
+                hasMore={Boolean(marketError)}
+                loadError={marketError}
                 onClose={() => setSkillsOpen(false)}
                 onCategoryChange={noop}
                 onSearch={noop}
                 onToggle={noop}
                 onInstall={async () => {}}
-                onLoadMore={async () => {}}
+                onLoadMore={onRetry ?? (async () => {})}
                 presets={skillsOpen ? <AgentSceneCapsules buckets={presetBuckets} installedIds={installedIds} theme={theme} onPick={(value) => chosenPresets.push(value.presetId)} onPickSkill={noop} /> : undefined}
             />
         </>
@@ -307,6 +308,21 @@ test("管理员空会话恢复原光球、居中欢迎文案和三个入口，�
     expect(button("发送").disabled).toBe(false);
     await click("发送");
     expect(sent).toEqual(["保留我的短片草稿"]);
+});
+
+test("技能市场加载失败时展示错误并允许手动重试", async () => {
+    let retries = 0;
+    const retry = async () => {
+        retries++;
+    };
+    await render(<SidebarFixture marketError="加载技能失败" onRetry={retry} />);
+    await click("选择技能，开始创作");
+    await eventually(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("加载技能失败"));
+    expect(retries).toBe(0);
+    const retryButton = document.querySelector<HTMLButtonElement>(".canvas-agent-skill-library-footer button")!;
+    expect(retryButton.textContent?.replace(/\s/g, "")).toBe("重试");
+    await act(async () => retryButton.click());
+    expect(retries).toBe(1);
 });
 
 test("普通用户欢迎页保留三个入口，可打开技能库且不丢失创作草稿", async () => {

@@ -344,8 +344,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const [skillSearch, setSkillSearch] = useState("");
     const [debouncedSkillSearch, setDebouncedSkillSearch] = useState("");
     const [skillsLoading, setSkillsLoading] = useState(false);
-    const [skillHasMore, setSkillHasMore] = useState(false);
-    const [skillPage, setSkillPage] = useState(1);
+    const [skillNextPage, setSkillNextPage] = useState<number | null>(null);
+    const [skillLoadError, setSkillLoadError] = useState("");
     const [skillCategories, setSkillCategories] = useState<SkillCategory[]>([]);
     const [libraryCategories, setLibraryCategories] = useState<SkillLibraryCategory[]>([]);
     const [skillTag, setSkillTag] = useState("all");
@@ -353,9 +353,6 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const [skillRecommendationsOpen, setSkillRecommendationsOpen] = useState(false);
     const curationState = useSkillCuration(skillsOpen);
     const [platformCategory, setPlatformCategory] = useState("");
-    const skillBrowseKey = JSON.stringify([userId, skillTag, debouncedSkillSearch, platformCategory, curationState.curation?.revision, curationState.curation?.enabled]);
-    const skillBrowseKeyRef = useRef(skillBrowseKey);
-    skillBrowseKeyRef.current = skillBrowseKey;
     useEffect(() => {
         if (curationState.curation?.enabled) setSkillTag("all");
     }, [curationState.curation?.enabled]);
@@ -547,7 +544,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             if (canvasSyncRef.current === sync) canvasSyncRef.current = null;
         };
     }, [runCanvasId]);
-    const skillPageRequestRef = useRef(false);
+    const skillPageRequestRef = useRef<AbortController | null>(null);
     const approvalRequestRef = useRef<string | null>(null);
     const pendingSubmission = useRef<CloudAgentPendingSubmission | null>(null);
     const submissionRequestRef = useRef(false);
@@ -908,36 +905,53 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         void appMessage.warning(`已取消 ${reconciled.removedSkillIds.length} 个已失效的技能：该技能已被删除或取消安装`);
     }, [appMessage, selectedSkillIds, skillCatalogReady, skills, canUseSkills]);
 
+    const loadSkillPage = useCallback(
+        async (page: number) => {
+            const controller = new AbortController();
+            skillPageRequestRef.current = controller;
+            setSkillsLoading(true);
+            setSkillLoadError("");
+            try {
+                const result = await listSkills(
+                    {
+                        scope: "public",
+                        ...curationQuery(curationState.curation, platformCategory),
+                        search: debouncedSkillSearch || undefined,
+                        tag: skillsOpen && skillTag !== "all" ? skillTag : undefined,
+                        page,
+                        pageSize: 20,
+                        sort: "popular",
+                    },
+                    controller.signal,
+                );
+                if (controller.signal.aborted) return;
+                setMarketSkills((current) => (page === 1 ? result.skills : [...current, ...result.skills.filter((skill) => !current.some((item) => item.skillId === skill.skillId))]));
+                setSkillCategories(result.categories);
+                setSkillNextPage(result.hasMore ? result.page + 1 : null);
+            } catch {
+                if (controller.signal.aborted) return;
+                setSkillNextPage(page);
+                setSkillLoadError(page === 1 ? "加载技能失败" : "加载更多技能失败");
+            } finally {
+                if (skillPageRequestRef.current === controller) {
+                    skillPageRequestRef.current = null;
+                    setSkillsLoading(false);
+                }
+            }
+        },
+        [curationState.curation, platformCategory, debouncedSkillSearch, skillsOpen, skillTag],
+    );
+
     useEffect(() => {
         if (!browsingSkills) return;
-        let active = true;
-        setSkillsLoading(true);
-        void listSkills({
-            scope: "public",
-            ...curationQuery(curationState.curation, platformCategory),
-            search: debouncedSkillSearch || undefined,
-            tag: skillsOpen && skillTag !== "all" ? skillTag : undefined,
-            pageSize: 20,
-            sort: "popular",
-        })
-            .then((result) => {
-                if (active) {
-                    setMarketSkills(result.skills);
-                    setSkillHasMore(result.hasMore);
-                    setSkillPage(result.page);
-                    setSkillCategories(result.categories);
-                }
-            })
-            .catch(() => {
-                if (active) setMarketSkills([]);
-            })
-            .finally(() => {
-                if (active) setSkillsLoading(false);
-            });
+        setMarketSkills([]);
+        setSkillNextPage(null);
+        void loadSkillPage(1);
         return () => {
-            active = false;
+            skillPageRequestRef.current?.abort();
+            skillPageRequestRef.current = null;
         };
-    }, [browsingSkills, skillsOpen, debouncedSkillSearch, skillTag, curationState.curation, platformCategory, userId]);
+    }, [browsingSkills, loadSkillPage, userId]);
 
     useEffect(() => {
         if (!browsingSkills) return;
@@ -955,30 +969,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     }, [browsingSkills, userId]);
 
     const loadMoreSkills = async () => {
-        if (!hasSkillLibraryAccess()) return;
-        const requestKey = skillBrowseKeyRef.current;
-        if (skillsLoading || skillPageRequestRef.current || !skillHasMore || skillSearch.trim() !== debouncedSkillSearch) return;
-        skillPageRequestRef.current = true;
-        setSkillsLoading(true);
-        try {
-            const result = await listSkills({
-                scope: "public",
-                ...curationQuery(curationState.curation, platformCategory),
-                search: debouncedSkillSearch || undefined,
-                tag: skillsOpen && skillTag !== "all" ? skillTag : undefined,
-                page: skillPage + 1,
-                pageSize: 20,
-                sort: "popular",
-            });
-            if (requestKey !== skillBrowseKeyRef.current) return;
-            setMarketSkills((current) => [...current, ...result.skills.filter((skill) => !current.some((item) => item.skillId === skill.skillId))]);
-            setSkillCategories(result.categories);
-            setSkillPage(result.page);
-            setSkillHasMore(result.hasMore);
-        } finally {
-            skillPageRequestRef.current = false;
-            if (requestKey === skillBrowseKeyRef.current) setSkillsLoading(false);
-        }
+        if (!browsingSkills || !hasSkillLibraryAccess() || skillPageRequestRef.current || skillNextPage === null || skillSearch.trim() !== debouncedSkillSearch) return;
+        await loadSkillPage(skillNextPage);
     };
 
     useEffect(() => {
@@ -3273,7 +3265,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                             selectedSkillIds={selectedSkillIds}
                                             skillSearch={skillSearch}
                                             skillsLoading={skillsLoading}
-                                            skillHasMore={skillHasMore}
+                                            skillHasMore={skillNextPage !== null}
+                                            skillLoadError={skillLoadError}
                                             maxCredits={maxCredits}
                                             maxGenerationTasks={maxGenerationTasks}
                                             maxVideoSeconds={maxVideoSeconds}
@@ -3661,7 +3654,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                         category={skillTag}
                         search={skillSearch}
                         loading={skillsLoading}
-                        hasMore={skillHasMore}
+                        hasMore={skillNextPage !== null}
+                        loadError={skillLoadError}
                         onClose={() => setSkillsOpen(false)}
                         onCategoryChange={setSkillTag}
                         onSearch={setSkillSearch}

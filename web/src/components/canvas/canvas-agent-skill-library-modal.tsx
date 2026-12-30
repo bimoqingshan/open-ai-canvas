@@ -26,6 +26,7 @@ type CanvasAgentSkillLibraryModalProps = {
     category: string;
     search: string;
     loading: boolean;
+    loadError?: string;
     hasMore: boolean;
     presets?: ReactNode;
     onClose: () => void;
@@ -50,6 +51,7 @@ export function CanvasAgentSkillLibraryModal({
     category,
     search,
     loading,
+    loadError,
     hasMore,
     presets,
     onClose,
@@ -116,7 +118,7 @@ export function CanvasAgentSkillLibraryModal({
 
     useEffect(() => {
         const target = loadMoreRef.current;
-        if (tab !== "market" || !target || !hasMore || loading || typeof IntersectionObserver === "undefined") return;
+        if (tab !== "market" || !target || !hasMore || loading || loadError || typeof IntersectionObserver === "undefined") return;
         const observer = new IntersectionObserver(
             (entries) => {
                 if (entries.some((entry) => entry.isIntersecting)) void onLoadMore();
@@ -125,7 +127,7 @@ export function CanvasAgentSkillLibraryModal({
         );
         observer.observe(target);
         return () => observer.disconnect();
-    }, [hasMore, loading, onLoadMore, tab, visibleSkills.length]);
+    }, [hasMore, loading, loadError, onLoadMore, tab, visibleSkills.length]);
 
     const categoryItems = useMemo(() => {
         const unique = new Map<string, SkillCategory>();
@@ -273,7 +275,7 @@ export function CanvasAgentSkillLibraryModal({
                         {!loading && visibleSkills.length === 0 ? (
                             <div className="canvas-agent-skill-library-state" style={{ color: theme.node.muted }}>
                                 <Blocks className="size-6" aria-hidden="true" />
-                                <span>{emptyText}</span>
+                                <span>{tab === "market" && loadError ? loadError : emptyText}</span>
                                 {tab !== "market" ? (
                                     <Button size="small" onClick={() => changeTab("market")}>
                                         {t("canvasA.skillLibrary.browseMarket")}
@@ -290,11 +292,13 @@ export function CanvasAgentSkillLibraryModal({
                                 ? t("canvasA.skillLibrary.footerPinned", { count: visibleSkills.length })
                                 : tab === "installed"
                                   ? t("canvasA.skillLibrary.footerInstalled", { count: visibleSkills.length })
-                                  : t("canvasA.skillLibrary.footerMarket", { count: marketSkills.length })}
+                                  : loadError && visibleSkills.length > 0
+                                    ? loadError
+                                    : t("canvasA.skillLibrary.footerMarket", { count: marketSkills.length })}
                         </span>
                         {tab === "market" && hasMore ? (
                             <Button size="small" disabled={loading} loading={loading} onClick={() => void onLoadMore()}>
-                                {loading ? t("canvasA.skillLibrary.loadingShort") : t("canvasA.toolPicker.loadMore")}
+                                {loading ? t("canvasA.skillLibrary.loadingShort") : loadError ? t("common.retry") : t("canvasA.toolPicker.loadMore")}
                             </Button>
                         ) : (
                             <span>{tab === "market" ? t("canvasA.skillLibrary.allLoaded") : t("canvasA.skillLibrary.pinLimit", { limit: AGENT_PINNED_SKILL_LIMIT })}</span>

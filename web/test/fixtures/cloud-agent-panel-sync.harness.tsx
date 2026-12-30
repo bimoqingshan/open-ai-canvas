@@ -62,6 +62,8 @@ let draftCanvasUntilPrepared = false;
 let canvasPrepared = false;
 const cloudCalls: string[] = [];
 const skillRequests: string[] = [];
+let marketRequest: ((page: number, signal: AbortSignal) => Promise<unknown>) | undefined;
+let skillModal: Record<string, any>;
 const refreshRequests: Array<{ observedConversationIds?: string[]; canvasId?: string }> = [];
 let generated = 0;
 let composer: Record<string, any>;
@@ -160,8 +162,9 @@ mock.module("@/services/api/skills", () => ({
         skillRequests.push("presets");
         return { presets: [] };
     },
-    listSkills: async ({ scope }: { scope: string }) => {
+    listSkills: async ({ scope, page = 1 }: { scope: string; page?: number }, signal: AbortSignal) => {
         skillRequests.push(scope);
+        if (scope === "public" && marketRequest) return marketRequest(page, signal);
         return { skills: [] };
     },
     listAddedSkills: async () => {
@@ -233,7 +236,12 @@ mock.module("@/components/canvas/canvas-cloud-agent-panel-parts", () => ({
         return <div>历史</div>;
     },
 }));
-mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({ CanvasAgentSkillLibraryModal: () => null }));
+mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({
+    CanvasAgentSkillLibraryModal: (props: Record<string, any>) => {
+        skillModal = props;
+        return null;
+    },
+}));
 mock.module("@/components/skills/skill-recommendations-modal", () => ({ SkillRecommendationsModal: () => null }));
 mock.module("@/components/canvas/canvas-cloud-agent-settings", () => ({ CanvasCloudAgentSettings: () => null, agentPermissionLabel: (mode: string) => mode }));
 mock.module("@/components/canvas/canvas-cloud-agent-composer", () => ({ AgentContextChip: () => null }));
@@ -397,6 +405,56 @@ test("普通聊天和窗口聚焦跳过技能查询，输入技能快捷键才�
         expect(skillRequests).toContain("presets");
         expect(skillRequests).toContain("created");
     } finally {
+        await mounted.close();
+    }
+});
+
+test("技能市场切换分类或关闭时取消请求，过期结果不覆盖新页，失败后可重试原页", async () => {
+    const mounted = await mount(chat("local", null), []);
+    const requests: { page: number; signal: AbortSignal; response: PromiseWithResolvers<unknown> }[] = [];
+    marketRequest = (page, signal) => {
+        const response = Promise.withResolvers<unknown>();
+        requests.push({ page, signal, response });
+        return response.promise;
+    };
+    const result = (page: number, ...ids: string[]) => ({ page, skills: ids.map((skillId) => ({ skillId })), categories: [], hasMore: true });
+    const more = () =>
+        act(async () => {
+            void skillModal.onLoadMore();
+        });
+    try {
+        await act(async () => controls.onSkillsOpenChange(true));
+        await act(async () => requests[0].response.resolve(result(1, "a")));
+        await more();
+        await act(async () => skillModal.onCategoryChange("scene"));
+        await act(async () => skillModal.onCategoryChange("all"));
+        expect(requests[1].signal.aborted).toBe(true);
+        expect(requests[2].signal.aborted).toBe(true);
+        await act(async () => {
+            requests[1].response.resolve(result(2, "stale"));
+            requests[2].response.reject(new Error("aborted"));
+        });
+        expect(skillModal.loading).toBe(true);
+        expect(skillModal.loadError).toBe("");
+        await act(async () => requests[3].response.reject(new Error("first page")));
+        expect(skillModal.marketSkills).toEqual([]);
+        expect(skillModal.loadError).toBeTruthy();
+        await more();
+        await act(async () => requests[4].response.resolve(result(1, "b")));
+        await more();
+        await act(async () => requests[5].response.reject(new Error("pagination")));
+        expect(skillModal.loadError).toBeTruthy();
+        expect(skillModal.marketSkills).toEqual([{ skillId: "b" }]);
+        await more();
+        await act(async () => requests[6].response.resolve(result(2, "b", "c")));
+        expect(skillModal.marketSkills).toEqual([{ skillId: "b" }, { skillId: "c" }]);
+        expect(skillModal.loadError).toBe("");
+        await more();
+        await act(async () => skillModal.onClose());
+        expect(requests[7].signal.aborted).toBe(true);
+        expect(requests.map(({ page }) => page)).toEqual([1, 2, 1, 1, 1, 2, 2, 3]);
+    } finally {
+        marketRequest = undefined;
         await mounted.close();
     }
 });

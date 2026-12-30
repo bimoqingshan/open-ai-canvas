@@ -47,6 +47,7 @@ type AgentSettingsProps = {
     skillSearch: string;
     skillsLoading: boolean;
     skillHasMore: boolean;
+    skillLoadError?: string;
     maxCredits: string;
     maxGenerationTasks: string;
     maxVideoSeconds: string;
@@ -271,14 +272,14 @@ function SkillsWorkspace({ props, theme, tab, onTabChange }: { props: AgentSetti
                         />
                     );
                 })}
-                {!props.skillsLoading && !source.length ? (
+                {!props.skillsLoading && !source.length && !(tab === "market" && props.skillLoadError) ? (
                     <div className="py-10 text-center text-xs" style={{ color: theme.node.muted }}>
                         {tab === "installed" && !query ? "还没有安装技能，可以先按行业安装推荐技能" : "没有匹配结果，试试其他关键词"}
                     </div>
                 ) : null}
                 {tab === "market" && props.skillHasMore ? (
                     <button type="button" className="my-3 w-full rounded-xl py-2 text-xs" style={{ background: theme.node.fill, color: theme.node.text }} onClick={() => void props.onLoadMoreSkills()} disabled={props.skillsLoading}>
-                        {props.skillsLoading ? "加载中…" : "加载更多"}
+                        {props.skillsLoading ? "加载中…" : props.skillLoadError ? `${props.skillLoadError}，点击重试` : "加载更多"}
                     </button>
                 ) : null}
             </div>
