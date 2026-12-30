@@ -62,6 +62,11 @@ func timestampCanvasFixture(t *testing.T) (*Service, func(func(node map[string]a
 
 func currentCanvasHash(t *testing.T, s *Service) string {
 	t.Helper()
+	return cloudAgentCanvasHash(currentCanvasDocument(t, s))
+}
+
+func currentCanvasDocument(t *testing.T, s *Service) map[string]any {
+	t.Helper()
 	canvas, err := s.repo.CanvasProjectForUser("user", "layout-canvas")
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +75,56 @@ func currentCanvasHash(t *testing.T, s *Service) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cloudAgentCanvasHash(doc)
+	return doc
+}
+
+func TestCloudAgentCanvasApplyOpsRechecksSnapshotAfterApproval(t *testing.T) {
+	s, mutate := timestampCanvasFixture(t)
+	policy := mustRuntimePolicy(t, s)
+	doc := currentCanvasDocument(t, s)
+	snapshot := cloudAgentCanvasHash(doc)
+	call := func(hash string, ops ...map[string]any) cloudAgentCall {
+		return previsMutationCall(t, "edit", "canvas_apply_ops", map[string]any{"snapshotHash": hash, "ops": ops})
+	}
+	add := map[string]any{"type": "add_node", "id": "note", "nodeType": "text"}
+	update := map[string]any{"type": "update_node", "id": "text-1", "patch": map[string]any{"title": "Agent 的修改"}}
+	connect := map[string]any{"type": "connect_nodes", "id": "edge", "fromNodeId": "text-1", "toNodeId": "text-2"}
+	mixed := call(snapshot, add, update)
+	if _, err := prepareCloudAgentCanvasMutation(s.repo, "user", "layout-canvas", mixed); err != nil {
+		t.Fatalf("修改前应能预览：%v", err)
+	}
+	mutate(func(node map[string]any) {
+		if node["id"] == "text-1" {
+			node["title"] = "用户刚修改的标题"
+		}
+	})
+	afterEdit := currentCanvasHash(t, s)
+	for _, stale := range []cloudAgentCall{
+		mixed,
+		call(cloudAgentNodeHash(doc, "text-1"), update),
+		call(snapshot, connect),
+		call(cloudAgentNodeHash(doc, "text-2"), connect),
+	} {
+		var conflict *cloudAgentFieldArgumentError
+		_, err := applyCloudAgentCanvas(s.repo, "user", "layout-canvas", stale, policy)
+		if !errors.As(err, &conflict) || conflict.Field != "snapshotHash" || conflict.Issue != "stale_snapshot" {
+			t.Errorf("旧快照应拒绝整批操作并要求重读画布，得到 %v", err)
+		}
+		if currentCanvasHash(t, s) != afterEdit {
+			t.Fatal("冲突写入不能覆盖用户编辑或部分新增节点")
+		}
+	}
+	if _, err := applyCloudAgentCanvas(s.repo, "user", "layout-canvas", call(snapshot, add), policy); err != nil {
+		t.Fatalf("仅新增节点应允许基于最新画布执行：%v", err)
+	}
+	update["id"] = "text-2"
+	if _, err := applyCloudAgentCanvas(s.repo, "user", "layout-canvas", call(cloudAgentNodeHash(doc, "text-2"), update), policy); err != nil {
+		t.Fatalf("未修改节点的独立快照应仍然有效：%v", err)
+	}
+	latest := currentCanvasDocument(t, s)
+	if cloudAgentNodeHash(latest, "note") == "" || cloudAgentNodeHash(latest, "text-2") == cloudAgentNodeHash(doc, "text-2") {
+		t.Fatal("新增和独立节点修改应均已写入")
+	}
 }
 
 // 前端合并 Agent 写入后会给节点补写 createdAt/updatedAt 并自动保存（点「同意」前还会强制保存一次），

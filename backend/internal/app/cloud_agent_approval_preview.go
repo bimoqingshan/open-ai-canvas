@@ -69,19 +69,17 @@ func prepareCloudAgentCanvasMutation(repo *repository.Repository, userID, canvas
 	}
 	beforeHash := cloudAgentCanvasHash(doc)
 	if beforeHash != args.SnapshotHash {
-		// The tool call describes concrete node/connection operations. Rebase that
-		// operation list onto the current document instead of rejecting it because
-		// an unrelated browser save advanced the canvas revision.
-		latest, latestErr := repo.CanvasProjectForUser(userID, canvasID)
-		if latestErr != nil {
-			return nil, latestErr
+		// 新增节点可沿用最新画布。单节点快照只能证明该节点未变，不能覆盖连线两端。
+		for _, op := range args.Ops {
+			switch op.Type {
+			case "update_node":
+				if cloudAgentNodeHash(doc, op.ID) != args.SnapshotHash {
+					return nil, cloudAgentFieldError("snapshotHash", "stale_snapshot", "画布或目标节点已变化，本次未写入。请重新读取画布后再修改")
+				}
+			case "connect_nodes":
+				return nil, cloudAgentFieldError("snapshotHash", "stale_snapshot", "连线需要最新的整张画布快照，本次未写入。请重新读取画布后再连线")
+			}
 		}
-		canvas = latest
-		doc, err = creationDocument(canvas.PayloadJSON)
-		if err != nil {
-			return nil, err
-		}
-		beforeHash = cloudAgentCanvasHash(doc)
 	}
 	items, err := applyCloudAgentCanvasPlan(doc, args.Ops)
 	if err != nil {
