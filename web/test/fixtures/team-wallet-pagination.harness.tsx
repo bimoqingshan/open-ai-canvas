@@ -29,6 +29,7 @@ const { App } = await import("antd");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createMemoryRouter, RouterProvider } = await import("react-router");
 const { TeamWorkspacePage } = await import("@/pages/teams/index");
+const { TeamMembersPane } = await import("@/pages/teams/members");
 const { TeamWalletPane } = await import("@/pages/teams/wallet");
 const { apiClient } = await import("@/services/api/request");
 const { useUserStore, defaultFeatureAvailability } = await import("@/stores/use-user-store");
@@ -41,9 +42,14 @@ test("team wallet sends ledger pagination and resets it when switching teams", a
     useUserStore.setState({ user, features: { ...defaultFeatureAvailability, teamsEnabled: true, creditsEnabled: true } });
     const requests: { teamId: string; params: unknown }[] = [];
     const nextTeamLedger = Promise.withResolvers<void>();
+    const candidate = { id: "candidate", username: "W".repeat(32), displayName: "M".repeat(40), status: "available" };
     apiClient.defaults.adapter = async (config) => {
         const [, teamId, endpoint] = config.url!.split("/").slice(1);
         let data: unknown = { id: teamId, name: teamId, role: "member", membershipId: "member", ownerUserId: "owner" };
+        if (teamId === "team-c") data = { id: teamId, name: teamId, role: "owner", membershipId: "owner", ownerUserId: user.id };
+        if (endpoint === "members") data = Array.from({ length: 20 }, (_, i) => ({ id: `member-${i}`, username: `name-${i}`, displayName: `成员 ${i}`, role: "member", userId: `user-${i}` }));
+        if (endpoint === "invitations") data = [];
+        if (endpoint === "invite-candidates") data = [candidate];
         if (endpoint === "wallet") data = { poolAvailableMicrocredits: 0 };
         if (config.url?.endsWith("/wallet/ledger")) {
             requests.push({ teamId, params: config.params });
@@ -59,9 +65,19 @@ test("team wallet sends ledger pagination and resets it when switching teams", a
         return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data } };
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const router = createMemoryRouter([{ path: "/teams/:teamId", element: <TeamWorkspacePage />, children: [{ path: "wallet", element: <TeamWalletPane /> }] }], {
-        initialEntries: ["/teams/team-a/wallet"],
-    });
+    const router = createMemoryRouter(
+        [
+            {
+                path: "/teams/:teamId",
+                element: <TeamWorkspacePage />,
+                children: [
+                    { path: "wallet", element: <TeamWalletPane /> },
+                    { path: "members", element: <TeamMembersPane /> },
+                ],
+            },
+        ],
+        { initialEntries: ["/teams/team-a/wallet"] },
+    );
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -111,6 +127,27 @@ test("team wallet sends ledger pagination and resets it when switching teams", a
         nextTeamLedger.resolve();
         await waitFor(() => Boolean(host.querySelector('[data-row-key="team-b-1-20"]')));
         expect(host.querySelector('[data-row-key="team-b-1-20"]')).not.toBeNull();
+
+        await act(async () => router.navigate("/teams/team-c/members"));
+        await waitFor(() => Boolean(host.querySelector('[data-row-key="member-19"]')));
+        const main = host.querySelector("main.app-workspace-scroll.overflow-y-auto");
+        expect(main?.querySelector('[data-row-key="member-19"]')).toBeTruthy();
+        expect(main?.querySelector('[aria-label="空间管理"]')?.textContent).toContain("转让所有权");
+        const invite = Array.from(main!.querySelectorAll("button")).find((button) => button.textContent?.includes("邀请成员"));
+        await act(async () => invite!.click());
+        await waitFor(() => Boolean(document.querySelector('input[aria-label="查找平台用户"]')));
+        const search = document.querySelector<HTMLInputElement>('input[aria-label="查找平台用户"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(search, candidate.username);
+            search.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await waitFor(() => document.body.textContent!.includes(candidate.displayName));
+        const name = Array.from(document.querySelectorAll("strong")).find((node) => node.textContent === candidate.displayName);
+        expect(name?.parentElement?.matches(".min-w-0.wrap-anywhere")).toBe(true);
+        const action = name?.parentElement?.nextElementSibling as HTMLButtonElement;
+        expect(action.matches("button.shrink-0")).toBe(true);
+        expect(action.disabled).toBe(false);
+        expect(action?.textContent?.replace(/\s/g, "")).toContain("邀请");
     } finally {
         nextTeamLedger.resolve();
         await act(async () => root.unmount());
