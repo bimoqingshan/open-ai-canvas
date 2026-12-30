@@ -2431,14 +2431,15 @@ func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) err
 		return &dramaTextOutputIssue{message: err.Error()}
 	}
 	prompt := production.CleanWrittenPrompt(text)
-	if utf8.RuneCountInString(prompt) < 50 {
-		return &dramaTextOutputIssue{message: "模型返回的视频提示词过短"}
+	if prompt == "" {
+		return &dramaTextOutputIssue{message: "模型没有返回可用的视频提示词"}
 	}
 	if payload.MaxChars <= 0 || payload.MaxChars > dramaMaxSegmentPromptRunes {
 		payload.MaxChars = dramaMaxSegmentPromptRunes
 	}
 	fields := map[string]any{"video_prompt": prompt, "prompt_seconds": payload.Seconds, "prompt_content_duration_ms": production.ConfirmedSegmentEditPoint(prompt, payload.ContentDurationMs)}
-	if chars := utf8.RuneCountInString(prompt); chars > payload.MaxChars {
+	chars := utf8.RuneCountInString(prompt)
+	if chars > payload.MaxChars {
 		if payload.Condensed < dramaPromptCondenseAttempts {
 			return r.condenseSegmentPrompt(job, payload, prompt, chars)
 		}
@@ -2466,6 +2467,9 @@ func (r *dramaRun) applySegmentPrompt(job *model.DramaJob, task *model.Task) err
 		if issue := production.SegmentDialogueIssue(segmentShots, prompt); issue != "" {
 			fields["prompt_status"] = model.DramaPromptConflict
 			fields["prompt_error"] = issue + "。新稿已保留，请核对后保存，或重新撰写本段。"
+		} else if chars < 50 {
+			fields["prompt_status"] = model.DramaPromptReview
+			fields["prompt_error"] = "模型返回的视频提示词较短，请核对后采用或重新撰写本段"
 		}
 	}
 	return r.saveSegmentPrompt(job, payload, fields)
