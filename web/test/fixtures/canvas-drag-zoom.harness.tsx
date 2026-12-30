@@ -858,6 +858,136 @@ test.each([
 const moving: CanvasNodeData = { id: "moving", type: CanvasNodeType.Text, title: "镜头", position: { x: 100, y: 100 }, width: 100, height: 100 };
 const frameNode: CanvasNodeData = { ...moving, id: "frame", type: CanvasNodeType.Frame, position: { x: 300, y: 50 }, width: 300, height: 300 };
 
+test.each(["节点", "框选"])("%s仅由发起指针结束，中断后撤回预览且可继续操作", async (kind) => {
+    const drag = kind === "节点";
+    const containerRef = { current: null as HTMLDivElement | null };
+    const historyPausedRef = { current: false };
+    const selectedNodeIdsRef = { current: new Set<string>() };
+    const nodesRef = {
+        current: [
+            { ...moving, metadata: { content: "已完成的分镜" } },
+            { ...frameNode, metadata: { folder: { assetFolderId: "one" } } },
+        ],
+    };
+    const writes: CanvasNodeData[][] = [];
+    const archived: string[] = [];
+    let controller!: ReturnType<typeof useCanvasSelectionController>;
+    function Harness() {
+        const viewportRef = useRef({ x: 0, y: 0, k: 1 });
+        controller = useCanvasSelectionController({
+            containerRef,
+            historyPausedRef,
+            selectedNodeIdsRef,
+            nodesRef,
+            viewportRef,
+            screenToCanvas: (x, y) => ({ x, y }),
+            setNodes: (next) => writes.push(typeof next === "function" ? next(nodesRef.current) : next),
+            onLinkedFolderDrop: (folder) => archived.push(folder.id),
+            setSelectedNodeIds: noop,
+            setSelectedConnectionId: noop,
+            cancelPendingConnectionCreate: noop,
+            onCanvasSelectionStart: noop,
+            onNodeInteractionStart: noop,
+            onNodeClick: noop,
+            onDeselect: noop,
+        });
+        return (
+            <CanvasViewport containerRef={containerRef} viewport={viewportRef.current} onViewportChange={noop} boxSelectEnabled onCanvasMouseDown={controller.handleCanvasMouseDown} onCanvasDeselect={controller.deselectCanvas}>
+                <div data-node-id="moving" onMouseDown={(event) => controller.handleNodeMouseDown(event, moving.id)} />
+            </CanvasViewport>
+        );
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(() => root.render(<Harness />));
+        const viewport = containerRef.current!;
+        const node = host.querySelector<HTMLElement>("[data-node-id]")!;
+        const start = drag ? node : viewport;
+        const from = { clientX: drag ? 140 : 70, clientY: drag ? 140 : 70 };
+        const to = { clientX: drag ? 443 : 210, clientY: 177 };
+        const pointer = (type: string, init: PointerEventInit = {}) => new dom.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "mouse", isPrimary: true, button: 0, ...to, ...init });
+        const begin = () => {
+            act(() => {
+                start.dispatchEvent(pointer("pointerdown", { ...from, buttons: 1 }));
+                if (drag) node.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, ...from }));
+                window.dispatchEvent(pointer("pointermove", { buttons: 1 }));
+                flushFrames();
+            });
+            expect(controller.isSelectionGestureActive()).toBe(true);
+            expect(historyPausedRef.current).toBe(drag);
+            if (drag) expect(node.style.translate).not.toBe("");
+            else expect(controller.selectionBox).not.toBeNull();
+        };
+        const release = () =>
+            act(() => {
+                window.dispatchEvent(pointer("pointerup"));
+                window.dispatchEvent(new dom.MouseEvent("mouseup", { button: 0, ...to }));
+            });
+        for (const interrupt of ["lostpointercapture", "pagehide", "pointercancel"]) {
+            begin();
+            const preview = node.style.translate;
+            act(() => {
+                window.dispatchEvent(new dom.MouseEvent("mouseup", { button: 1, buttons: 1, ...to }));
+                window.dispatchEvent(pointer("pointerup", { button: 2, buttons: 1 }));
+                window.dispatchEvent(pointer("pointermove", { pointerId: 12, clientX: 900, buttons: 1 }));
+                window.dispatchEvent(pointer("pointerup", { pointerId: 12 }));
+                window.dispatchEvent(touchPointer("pointercancel", { x: 0, y: 0 }, 3));
+                viewport.dispatchEvent(touchPointer("pointerdown", { x: 50, y: 50 }));
+                window.dispatchEvent(touchPointer("pointerup", { x: 50, y: 50 }));
+                node.dispatchEvent(pointer("lostpointercapture", { buttons: 1 }));
+                flushFrames();
+            });
+            expect(controller.isSelectionGestureActive()).toBe(true);
+            expect(writes).toHaveLength(0);
+            expect(archived).toEqual([]);
+            expect(selectedNodeIdsRef.current.has("moving")).toBe(drag);
+            if (drag) expect(node.style.translate).toBe(preview);
+            else expect(controller.selectionBox?.currentWorldX).toBe(210);
+            act(() => {
+                if (interrupt === "pagehide") window.dispatchEvent(new dom.Event("pagehide"));
+                else viewport.dispatchEvent(pointer(interrupt, { buttons: 1 }));
+            });
+            expect(controller.isSelectionGestureActive()).toBe(false);
+            expect(historyPausedRef.current).toBe(false);
+            expect(controller.selectionBox).toBeNull();
+            expect(node.style.translate).toBe("");
+            release();
+            expect(writes).toHaveLength(0);
+            expect(archived).toEqual([]);
+            if (!drag) expect(selectedNodeIdsRef.current.size).toBe(0);
+        }
+        begin();
+        // 框选会阻止兼容鼠标事件，Chrome 在左键先松开时只报告 pointermove。
+        act(() => {
+            window.dispatchEvent(pointer("pointermove", { button: 1, buttons: 5 }));
+            window.dispatchEvent(pointer("pointermove", { button: 0, buttons: 4 }));
+        });
+        expect(controller.isSelectionGestureActive()).toBe(false);
+        act(() => {
+            window.dispatchEvent(pointer("pointermove", { button: -1, buttons: 4, clientX: 10 }));
+            window.dispatchEvent(pointer("pointerup", { button: 1, clientX: 10 }));
+            viewport.dispatchEvent(pointer("lostpointercapture", { button: 1, clientX: 0, clientY: 0 }));
+        });
+        expect(writes).toHaveLength(drag ? 1 : 0);
+        expect(archived).toEqual(drag ? ["frame"] : []);
+        expect([...selectedNodeIdsRef.current]).toEqual(["moving"]);
+        expect(historyPausedRef.current).toBe(false);
+        // 已松手的失捕事件可能没有坐标，仍用最后一次有效位置，随后到达的 up 不重复归档。
+        begin();
+        act(() => viewport.dispatchEvent(pointer("lostpointercapture", { buttons: 0, clientX: 0, clientY: 0 })));
+        expect(controller.isSelectionGestureActive()).toBe(false);
+        release();
+        expect(archived).toEqual(drag ? ["frame", "frame"] : []);
+        expect([...selectedNodeIdsRef.current]).toEqual(["moving"]);
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
 async function dragDuringUpdate(start: CanvasNodeData[], updated: CanvasNodeData[], moveAgain = false) {
     const nodesRef = { current: start };
     const historyPausedRef = { current: false };

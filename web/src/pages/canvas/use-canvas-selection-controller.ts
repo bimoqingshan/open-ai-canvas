@@ -46,6 +46,7 @@ type DragState = {
     protectedIds: Set<string>;
     isDraggingNode: boolean;
     hasMoved: boolean;
+    historyWasPaused: boolean;
     openPanelOnClick: boolean;
     startX: number;
     startY: number;
@@ -58,11 +59,26 @@ type DragState = {
 
 type SelectionGestureState = { phase: "idle" } | { phase: "pending" | "selecting"; initialSelection: Set<string>; initialEdges?: ReadonlySet<string>; selection: SelectionBox };
 
+type GesturePointer = {
+    id: number | null;
+    type: string;
+    owner: Element;
+    clientX: number;
+    clientY: number;
+};
+
+function ownsPointer(pointer: GesturePointer, event: PointerEvent | MouseEvent) {
+    if ("pointerId" in event) return pointer.id === null ? event.pointerType === "mouse" : event.pointerId === pointer.id;
+    // 多键按下时 pointerup 只在最后一键松开时触发，左键先松开要用 mouseup 结算。
+    return pointer.type === "mouse" && (pointer.id === null || (event.type === "mouseup" && event.buttons !== 0));
+}
+
 const EMPTY_DRAG_STATE: DragState = {
     source: [],
     protectedIds: new Set(),
     isDraggingNode: false,
     hasMoved: false,
+    historyWasPaused: false,
     openPanelOnClick: true,
     startX: 0,
     startY: 0,
@@ -148,8 +164,8 @@ export function useCanvasSelectionController({
     const selectedConnectionIds = edgeSelection?.selectedIds;
     const nodeDraggingRef = useRef(false);
     const dragRef = useRef<DragState>({ ...EMPTY_DRAG_STATE });
-    const dragPointerIdRef = useRef<number | null>(null);
-    const dragPointerTargetRef = useRef<Element | null>(null);
+    const gesturePointerRef = useRef<GesturePointer | null>(null);
+    const pendingPointerRef = useRef<PointerEvent | null>(null);
     const frameDropIndexRef = useRef(buildCanvasFrameDropIndex([]));
     const draggedNodesRef = useRef<CanvasNodeData[]>([]);
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
@@ -205,13 +221,23 @@ export function useCanvasSelectionController({
         },
     });
 
+    const releaseGesturePointer = useCallback(() => {
+        const pointer = gesturePointerRef.current;
+        // 先清除归属，主动释放触发的 lostpointercapture 不能再次结算。
+        gesturePointerRef.current = null;
+        if (pointer && pointer.id !== null && pointer.owner.hasPointerCapture(pointer.id)) pointer.owner.releasePointerCapture(pointer.id);
+    }, []);
+
     const resetSelectionBox = useCallback(() => {
-        if (selectionGestureRef.current.phase !== "idle") finishEdgePan();
+        if (selectionGestureRef.current.phase !== "idle") {
+            releaseGesturePointer();
+            finishEdgePan();
+        }
         applyCanvasEdgeSelectionPreview(containerRef.current, null);
         selectionGestureRef.current = { phase: "idle" };
         applyCanvasNodeSelectionPreview(containerRef.current, null);
         setSelectionBox(null);
-    }, [containerRef, finishEdgePan]);
+    }, [containerRef, finishEdgePan, releaseGesturePointer]);
 
     const cancelSelectionBox = useCallback(() => {
         const gesture = selectionGestureRef.current;
@@ -236,10 +262,11 @@ export function useCanvasSelectionController({
 
     const handleCanvasMouseDown = useCallback(
         (event: ReactPointerEvent<HTMLDivElement>) => {
+            if (gesturePointerRef.current || event.button !== 0 || !event.isPrimary) return;
+            pendingPointerRef.current = null;
+            gesturePointerRef.current = { id: event.pointerId, type: event.pointerType, owner: event.currentTarget, clientX: event.clientX, clientY: event.clientY };
             cancelPendingConnectionCreate();
             onCanvasSelectionStart();
-            if (event.button !== 0) return;
-            if ("isPrimary" in event && !event.isPrimary) return;
             // 视口阻止了按下时的默认聚焦。点回空白处后，Tab 等快捷键应交还画布。
             event.currentTarget.closest<HTMLElement>("main#canvas-main")?.focus({ preventScroll: true });
             const world = screenToCanvas(event.clientX, event.clientY);
@@ -263,7 +290,7 @@ export function useCanvasSelectionController({
     const handleNodeMouseDown = useCallback(
         (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => {
             event.stopPropagation();
-            if (event.button !== 0) return;
+            if (gesturePointerRef.current || event.button !== 0) return;
             if ("isPrimary" in event && !event.isPrimary) return;
             // 下拉菜单、弹层等经 React Portal 渲染，事件沿组件树冒泡到节点外壳，但 DOM 不在节点内。
             // 不能把它当成节点拖动：拖动预览会改写样式并让锚定弹层提前关闭，菜单项点击随之失效。
@@ -325,14 +352,13 @@ export function useCanvasSelectionController({
             const initialSelectedNodes = currentNodes.filter((node) => dragIds.has(node.id) && !node.metadata?.locked).map((node) => ({ id: node.id, x: node.position.x, y: node.position.y }));
             if (!initialSelectedNodes.length) return;
 
-            if ("pointerId" in event && event.pointerType === "touch") {
+            // 鼠标和笔通过节点的 mousedown 进入，取回同一次按下的 pointerId。
+            const pointer = "pointerId" in event ? event : pendingPointerRef.current?.target === event.target ? pendingPointerRef.current : null;
+            pendingPointerRef.current = null;
+            gesturePointerRef.current = { id: pointer?.pointerId ?? null, type: pointer?.pointerType || "mouse", owner: event.currentTarget, clientX: event.clientX, clientY: event.clientY };
+            if (pointer?.pointerType === "touch") {
                 event.preventDefault();
-                event.currentTarget.setPointerCapture(event.pointerId);
-                dragPointerIdRef.current = event.pointerId;
-                dragPointerTargetRef.current = event.currentTarget;
-            } else {
-                dragPointerIdRef.current = null;
-                dragPointerTargetRef.current = null;
+                event.currentTarget.setPointerCapture(pointer.pointerId);
             }
 
             frameDropIndexRef.current = buildCanvasFrameDropIndex(currentNodes);
@@ -349,6 +375,7 @@ export function useCanvasSelectionController({
                 protectedIds,
                 isDraggingNode: true,
                 hasMoved: false,
+                historyWasPaused: historyPausedRef.current,
                 openPanelOnClick: !isMultiSelectClick,
                 startX: event.clientX,
                 startY: event.clientY,
@@ -368,18 +395,8 @@ export function useCanvasSelectionController({
         (clientX?: number, clientY?: number, cancelled = false) => {
             if (!dragRef.current.isDraggingNode) return;
             cancelled = cancelled || !refreshDrag();
+            releaseGesturePointer();
             finishEdgePan();
-            if (dragPointerIdRef.current !== null && dragPointerTargetRef.current) {
-                try {
-                    if (dragPointerTargetRef.current.hasPointerCapture(dragPointerIdRef.current)) {
-                        dragPointerTargetRef.current.releasePointerCapture(dragPointerIdRef.current);
-                    }
-                } catch {
-                    // 节点可能已在取消或卸载前移除
-                }
-            }
-            dragPointerIdRef.current = null;
-            dragPointerTargetRef.current = null;
             const shouldOpenPanelOnClick = dragRef.current.openPanelOnClick;
             const hasMoved = dragRef.current.hasMoved;
             const wasClick = !cancelled && shouldOpenPanelOnClick && !hasMoved && dragRef.current.draggedNodeIds.length === 1;
@@ -393,7 +410,7 @@ export function useCanvasSelectionController({
             const { x: dx, y: dy } = snapCanvasNodeDragOffset(alignedOffset, initialPositions[0], gridSize, snapToGrid);
 
             if (hasMoved) {
-                historyPausedRef.current = false;
+                historyPausedRef.current = dragRef.current.historyWasPaused;
                 nodeDraggingRef.current = false;
                 setIsNodeDragging(false);
                 setDragPreview(null);
@@ -430,14 +447,17 @@ export function useCanvasSelectionController({
                 if (clickedNode) onNodeClick(clickedNode);
             }
         },
-        [finishEdgePan, gridSize, historyPausedRef, nodesRef, onDragGestureEnd, onLinkedFolderDrop, onNodeClick, onNodeDragEnd, refreshDrag, screenToCanvas, setNodes, snapToGrid, viewportRef],
+        [finishEdgePan, gridSize, historyPausedRef, nodesRef, onDragGestureEnd, onLinkedFolderDrop, onNodeClick, onNodeDragEnd, refreshDrag, releaseGesturePointer, screenToCanvas, setNodes, snapToGrid, viewportRef],
     );
 
     const handleNodeDragMove = useCallback(
-        (event: MouseEvent | PointerEvent) => {
-            if (!dragRef.current.isDraggingNode) return;
-            if (dragPointerIdRef.current !== null && (!("pointerId" in event) || event.pointerId !== dragPointerIdRef.current)) return;
+        (event: MouseEvent | PointerEvent, pointer: GesturePointer) => {
             if (!dragRef.current.hasMoved && (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3)) {
+                const host = containerRef.current;
+                if (host && pointer.type === "mouse" && pointer.id !== null) {
+                    host.setPointerCapture(pointer.id);
+                    pointer.owner = host;
+                }
                 dragRef.current.hasMoved = true;
                 historyPausedRef.current = true;
                 nodeDraggingRef.current = true;
@@ -492,9 +512,11 @@ export function useCanvasSelectionController({
     );
 
     const handlePointerMove = useCallback(
-        (event: PointerEvent) => {
+        (event: MouseEvent | PointerEvent, pointer: GesturePointer) => {
+            pointer.clientX = event.clientX;
+            pointer.clientY = event.clientY;
             if (dragRef.current.isDraggingNode) {
-                handleNodeDragMove(event);
+                handleNodeDragMove(event, pointer);
                 return;
             }
             if (selectionGestureRef.current.phase !== "idle") scheduleMove(event);
@@ -515,9 +537,9 @@ export function useCanvasSelectionController({
     );
 
     // 重渲染只更新回调，不能拆掉进行中的手势监听并清除 iframe 保护层 / 待执行帧。
-    const gestureHandlersRef = useRef({ finishNodeDrag, finishSelection, cancelSelectionBox, handleNodeDragMove, handlePointerMove });
+    const gestureHandlersRef = useRef({ finishNodeDrag, finishSelection, cancelSelectionBox, handlePointerMove });
     useEffect(() => {
-        gestureHandlersRef.current = { finishNodeDrag, finishSelection, cancelSelectionBox, handleNodeDragMove, handlePointerMove };
+        gestureHandlersRef.current = { finishNodeDrag, finishSelection, cancelSelectionBox, handlePointerMove };
     });
 
     const isSelectionGestureActive = useCallback(() => dragRef.current.isDraggingNode || selectionGestureRef.current.phase !== "idle", []);
@@ -529,40 +551,82 @@ export function useCanvasSelectionController({
     }, [isSelectionGestureActive]);
 
     useEffect(() => {
-        const handleMouseUp = (event: MouseEvent) => {
-            if (dragPointerIdRef.current !== null) return;
-            gestureHandlersRef.current.finishNodeDrag(event.clientX, event.clientY);
+        const finish = (point: { clientX: number; clientY: number }) => {
+            const handlers = gestureHandlersRef.current;
+            if (dragRef.current.isDraggingNode) handlers.finishNodeDrag(point.clientX, point.clientY);
+            else handlers.finishSelection(point.clientX, point.clientY);
         };
-        const handlePointerUp = (event: PointerEvent) => {
-            if (dragPointerIdRef.current !== null && event.pointerId !== dragPointerIdRef.current) return;
-            gestureHandlersRef.current.finishNodeDrag(event.clientX, event.clientY);
-            gestureHandlersRef.current.finishSelection(event.clientX, event.clientY);
+        const cancel = () => {
+            pendingPointerRef.current = null;
+            cancelActiveGesture();
         };
-        const onMouseMove = (event: MouseEvent) => {
-            // 触摸拖拽由 pointermove 负责；鼠标同时触发 pointermove + mousemove 时，共用帧链合并为单帧一次计算。
-            if (dragPointerIdRef.current !== null) return;
-            gestureHandlersRef.current.handleNodeDragMove(event);
-        };
-        const onPointerMove = (event: PointerEvent) => gestureHandlersRef.current.handlePointerMove(event);
         const onPointerDown = (event: PointerEvent) => {
-            if (event.pointerType === "touch" && !event.isPrimary && dragPointerIdRef.current !== null) cancelActiveGesture();
+            if (!(event.target instanceof Node) || !containerRef.current?.contains(event.target)) return;
+            const pointer = gesturePointerRef.current;
+            if (pointer) {
+                // 第二根触指让位给视口捏合。其他设备不能同时启动平移并在抬起时清空选区。
+                if (pointer.type === "touch" && event.pointerType === "touch" && !event.isPrimary) cancel();
+                else if (!ownsPointer(pointer, event)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                return;
+            }
+            if (event.pointerType !== "touch" && event.button === 0 && event.isPrimary) pendingPointerRef.current = event;
         };
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mouseup", handleMouseUp);
-        window.addEventListener("pointermove", onPointerMove);
+        const onPointerMove = (event: MouseEvent | PointerEvent) => {
+            const pointer = gesturePointerRef.current;
+            if (!pointer || !ownsPointer(pointer, event)) return;
+            // 框选的 pointerdown 禁用了兼容 mouseup。多键按下时，左键先松开只派发 pointermove。
+            if (pointer.type === "mouse" && event.button === 0 && event.buttons !== 0 && !(event.buttons & 1)) {
+                finish(event);
+                return;
+            }
+            gestureHandlersRef.current.handlePointerMove(event, pointer);
+        };
+        const onPointerUp = (event: MouseEvent | PointerEvent) => {
+            if ("pointerId" in event && event.pointerId === pendingPointerRef.current?.pointerId) pendingPointerRef.current = null;
+            const pointer = gesturePointerRef.current;
+            if (pointer && event.button === 0 && ownsPointer(pointer, event)) finish(event);
+        };
+        const onPointerCancel = (event: PointerEvent) => {
+            if (event.pointerId === pendingPointerRef.current?.pointerId) pendingPointerRef.current = null;
+            const pointer = gesturePointerRef.current;
+            if (pointer && ownsPointer(pointer, event)) cancel();
+        };
+        const onLostCapture = (event: PointerEvent) => {
+            const pointer = gesturePointerRef.current;
+            if (!pointer || event.target !== pointer.owner || !ownsPointer(pointer, event)) return;
+            // 有些浏览器释放鼠标时先报告失捕，此事件坐标不可靠，只能用最后一次有效预览。
+            const moved = dragRef.current.hasMoved || selectionGestureRef.current.phase === "selecting";
+            if (moved && pointer.type === "mouse" && event.buttons === 0) finish(pointer);
+            else cancel();
+        };
+        const onVisibilityChange = () => {
+            if (document.hidden) cancel();
+        };
         window.addEventListener("pointerdown", onPointerDown, true);
-        window.addEventListener("pointerup", handlePointerUp);
-        window.addEventListener("pointercancel", cancelActiveGesture);
-        window.addEventListener("blur", cancelActiveGesture);
+        window.addEventListener("pointermove", onPointerMove, true);
+        window.addEventListener("mousemove", onPointerMove, true);
+        window.addEventListener("pointerup", onPointerUp, true);
+        window.addEventListener("mouseup", onPointerUp, true);
+        window.addEventListener("pointercancel", onPointerCancel, true);
+        window.addEventListener("lostpointercapture", onLostCapture, true);
+        window.addEventListener("blur", cancel);
+        window.addEventListener("pagehide", cancel);
+        document.addEventListener("visibilitychange", onVisibilityChange);
         return () => {
-            applyCanvasNodeDragPreview(containerRef.current, null);
-            window.removeEventListener("mousemove", onMouseMove);
-            window.removeEventListener("mouseup", handleMouseUp);
-            window.removeEventListener("pointermove", onPointerMove);
             window.removeEventListener("pointerdown", onPointerDown, true);
-            window.removeEventListener("pointerup", handlePointerUp);
-            window.removeEventListener("pointercancel", cancelActiveGesture);
-            window.removeEventListener("blur", cancelActiveGesture);
+            window.removeEventListener("pointermove", onPointerMove, true);
+            window.removeEventListener("mousemove", onPointerMove, true);
+            window.removeEventListener("pointerup", onPointerUp, true);
+            window.removeEventListener("mouseup", onPointerUp, true);
+            window.removeEventListener("pointercancel", onPointerCancel, true);
+            window.removeEventListener("lostpointercapture", onLostCapture, true);
+            window.removeEventListener("blur", cancel);
+            window.removeEventListener("pagehide", cancel);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            cancel();
         };
     }, [containerRef, cancelActiveGesture]);
 
