@@ -75,9 +75,19 @@ function layoutCentre(nodes: CanvasNodeData[], positions?: Map<string, Position>
 }
 
 function layoutPolar(nodes: CanvasNodeData[], mode: "fan" | "ring", connections: CanvasConnection[]) {
-    const ids = new Set(nodes.map((node) => node.id));
-    const targets = new Set(connections.filter((edge) => ids.has(edge.fromNodeId)).map((edge) => edge.toNodeId));
-    const [centre, ...others] = [...nodes].sort((a, b) => Number(targets.has(a.id)) - Number(targets.has(b.id)) || b.width * b.height - a.width * a.height || a.id.localeCompare(b.id));
+    const ordered = [...nodes].sort((a, b) => b.width * b.height - a.width * a.height || a.id.localeCompare(b.id));
+    const collapsedRoots = new Map<string, string>();
+    for (const node of nodes) {
+        if (!node.metadata?.isBatchRoot || node.metadata.imageBatchExpanded) continue;
+        for (const childId of node.metadata.batchChildIds || []) collapsedRoots.set(childId, node.id);
+    }
+    const edges = internalLayoutEdges(nodes, connections, collapsedRoots);
+    if (edges.length) {
+        // 同层保持原有面积顺序，环路也按这个稳定次序断开，重复排列不换中心。
+        const { layerById } = resolveLayoutLayers(ordered, edges);
+        ordered.sort((a, b) => layerById.get(a.id)! - layerById.get(b.id)!);
+    }
+    const [centre, ...others] = ordered;
     const positions = new Map([[centre.id, { x: -centre.width / 2, y: -centre.height / 2 }]]);
     const arc = mode === "fan" ? (Math.PI * 2) / 3 : Math.PI * 2;
     // 按外接圆直径确定每层容量，避免密集选区反复逐对试碰。
@@ -153,18 +163,17 @@ function layoutMediaLaneBlock(nodes: CanvasNodeData[]): LayoutBlock {
     return { positions, width, height: Math.max(0, top - LANE_GAP), anchor: layoutOrigin(nodes) };
 }
 
-/**
- * 单个连通分量的分层布局：DFS 断环 → 最长路径分层（依赖从左到右）→ 重心法排序减少交叉 →
- * 子节点纵向对齐到父节点中心。同列节点按顺序向下推开，列宽取本列最宽节点，因此块内不会重叠。
- */
-function layoutGraphBlock(nodes: CanvasNodeData[], edges: Array<[string, string]>): LayoutBlock {
-    const byId = new Map(nodes.map((node) => [node.id, node]));
-    const ordered = [...nodes].sort(byOriginalPosition);
-    const outbound = new Map(nodes.map((node) => [node.id, [] as string[]]));
-    edges.forEach(([from, to]) => outbound.get(from)!.push(to));
+/** DFS 断环后按最长路径分层，互不连通的分组各自从第 0 层开始。 */
+function resolveLayoutLayers(ordered: CanvasNodeData[], edges: Array<[string, string]>) {
+    const outbound = new Map(ordered.map((node) => [node.id, [] as string[]]));
+    const targets = new Set<string>();
+    edges.forEach(([from, to]) => {
+        outbound.get(from)!.push(to);
+        targets.add(to);
+    });
 
-    const dagOut = new Map(nodes.map((node) => [node.id, [] as string[]]));
-    const dagIn = new Map(nodes.map((node) => [node.id, [] as string[]]));
+    const dagOut = new Map(ordered.map((node) => [node.id, [] as string[]]));
+    const dagIn = new Map(ordered.map((node) => [node.id, [] as string[]]));
     const state = new Map<string, 1 | 2>();
     const visit = (id: string) => {
         state.set(id, 1);
@@ -177,7 +186,7 @@ function layoutGraphBlock(nodes: CanvasNodeData[], edges: Array<[string, string]
         state.set(id, 2);
     };
     ordered
-        .filter((node) => !edges.some(([, to]) => to === node.id))
+        .filter((node) => !targets.has(node.id))
         .forEach((node) => {
             if (!state.has(node.id)) visit(node.id);
         });
@@ -186,11 +195,11 @@ function layoutGraphBlock(nodes: CanvasNodeData[], edges: Array<[string, string]
     });
 
     const layerById = new Map<string, number>();
-    const pending = new Map(nodes.map((node) => [node.id, dagIn.get(node.id)!.length]));
+    const pending = new Map(ordered.map((node) => [node.id, dagIn.get(node.id)!.length]));
     const queue = ordered.filter((node) => !pending.get(node.id)).map((node) => node.id);
     queue.forEach((id) => layerById.set(id, 0));
-    while (queue.length) {
-        const id = queue.shift()!;
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+        const id = queue[cursor];
         for (const target of dagOut.get(id)!) {
             layerById.set(target, Math.max(layerById.get(target) ?? 0, layerById.get(id)! + 1));
             pending.set(target, pending.get(target)! - 1);
@@ -198,6 +207,14 @@ function layoutGraphBlock(nodes: CanvasNodeData[], edges: Array<[string, string]
         }
     }
 
+    return { layerById, dagIn, dagOut };
+}
+
+/** 分层后按重心法减少交叉，子节点纵向对齐到父节点中心。同列节点按顺序向下推开，列宽取本列最宽节点。 */
+function layoutGraphBlock(nodes: CanvasNodeData[], edges: Array<[string, string]>): LayoutBlock {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const ordered = [...nodes].sort(byOriginalPosition);
+    const { layerById, dagIn, dagOut } = resolveLayoutLayers(ordered, edges);
     const layerCount = Math.max(...layerById.values()) + 1;
     const layers: string[][] = Array.from({ length: layerCount }, () => []);
     ordered.forEach((node) => layers[layerById.get(node.id) ?? 0]!.push(node.id));
@@ -284,18 +301,24 @@ function packLayoutBlocks(blocks: LayoutBlock[], origin: Position, obstacles: La
     return result;
 }
 
-function layoutCanvasGraph(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: LayoutRect[]) {
-    if (!nodes.length) return new Map<string, Position>();
+function internalLayoutEdges(nodes: CanvasNodeData[], connections: CanvasConnection[], collapsedRoots?: ReadonlyMap<string, string>) {
     const ids = new Set(nodes.map((node) => node.id));
     const edgeKeys = new Set<string>();
     const edges: Array<[string, string]> = [];
     connections.forEach(({ fromNodeId, toNodeId }) => {
-        const key = `${fromNodeId}\u0000${toNodeId}`;
-        if (fromNodeId === toNodeId || !ids.has(fromNodeId) || !ids.has(toNodeId) || edgeKeys.has(key)) return;
+        const from = collapsedRoots?.get(fromNodeId) ?? fromNodeId;
+        const to = collapsedRoots?.get(toNodeId) ?? toNodeId;
+        const key = `${from}\u0000${to}`;
+        if (from === to || !ids.has(from) || !ids.has(to) || edgeKeys.has(key)) return;
         edgeKeys.add(key);
-        edges.push([fromNodeId, toNodeId]);
+        edges.push([from, to]);
     });
+    return edges;
+}
 
+function layoutCanvasGraph(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: LayoutRect[]) {
+    if (!nodes.length) return new Map<string, Position>();
+    const edges = internalLayoutEdges(nodes, connections);
     const parent = new Map(nodes.map((node) => [node.id, node.id]));
     const find = (id: string): string => {
         let root = id;

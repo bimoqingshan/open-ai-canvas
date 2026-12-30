@@ -60,6 +60,52 @@ describe("canvas media-aware layout", () => {
         });
     }
 
+    for (const mode of ["fan", "ring"] as const) {
+        test(`${mode} 按最长依赖分层，跨圈时中间节点比大尺寸成片更靠内`, () => {
+            const nodes = Array.from({ length: 9 }, (_, i) => node(String(i), CanvasNodeType.Image, 180 + i * 40));
+            const edges = nodes.slice(1).map((item, i) => ({ id: item.id, fromNodeId: nodes[i].id, toNodeId: item.id }));
+            edges.push(
+                { id: "shortcut", fromNodeId: "0", toNodeId: "8" },
+                { id: "cycle", fromNodeId: "7", toNodeId: "2" },
+                { id: "duplicate", fromNodeId: "0", toNodeId: "1" },
+                { id: "outside", fromNodeId: "other", toNodeId: "0" },
+                { id: "self", fromNodeId: "0", toNodeId: "0" },
+            );
+            const layout = layoutCanvasNodes(nodes, mode, edges);
+            const root = layout.get("0")!;
+            const radii = nodes.map((item) => {
+                const position = layout.get(item.id)!;
+                return Math.hypot(position.x + item.width / 2 - root.x - nodes[0].width / 2, position.y - root.y);
+            });
+            const innerLimit = mode === "fan" ? 3 : 6;
+            expect(radii[innerLimit + 1]).toBeGreaterThan(radii[innerLimit]);
+            expect(radii[8]).toBeGreaterThan(radii[1]);
+            expectNoOverlap(nodes, layout, 24);
+        });
+
+        test(`${mode} 折叠批图承接子图依赖，独立分组按各自深度排序`, () => {
+            const root = { ...node("batch", CanvasNodeType.Image, 600), metadata: { isBatchRoot: true, batchChildIds: ["child"] } };
+            const nodes = [root, node("source", CanvasNodeType.Text, 300), node("independent", CanvasNodeType.Text, 200), node("result", CanvasNodeType.Video, 800)];
+            const edges = [
+                { id: "incoming", fromNodeId: "source", toNodeId: "child" },
+                { id: "outgoing", fromNodeId: "child", toNodeId: "result" },
+            ];
+            const layout = layoutCanvasNodes(nodes, mode, edges);
+            expect(layout.size).toBe(4);
+            const source = layout.get("source")!;
+            const independent = layout.get("independent")!;
+            const result = layout.get("result")!;
+            if (mode === "ring") {
+                expect(independent.x + 100).toBeCloseTo(source.x + 150);
+                expect(independent.y).toBeLessThan(source.y);
+            } else {
+                expect(independent.x + 100).toBeGreaterThan(source.x + 150);
+                expect(result.x + 400).toBeLessThan(source.x + 150);
+            }
+            expectNoOverlap(nodes, layout, 24);
+        });
+    }
+
     test("无连线时按文本、图片、视频、音频分成纵向泳道", () => {
         const text = node("text", CanvasNodeType.Text, 300, 120);
         const image = node("image", CanvasNodeType.Image, 420, 260);
