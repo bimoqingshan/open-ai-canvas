@@ -61,6 +61,44 @@ func TestExtractAndRepairJSONHandlesCommonLLMFaults(t *testing.T) {
 	}
 }
 
+func TestParsePlanSelectsOnlyUnambiguousModelOutput(t *testing.T) {
+	batch := []Chapter{{Index: 1, Title: "渡口", Text: "渡船离岸。"}}
+	fence := func(body string) string { return "```json\n" + body + "\n```" }
+	plan := fence(`{"episodes":[{"title":"启程","chapters":[1]}]}`)
+	sample := "示例：\n" + fence(`{"example":true}`)
+	other := fence(`{"episodes":[{"title":"草稿","chapters":[1]}]}`)
+	for _, raw := range []string{
+		sample + "\n正式输出：\n" + plan,
+		"<think>先整理</think>\n" + plan + "\n格式示例：\n" + other,
+		"Example:\n" + other + "\n正式输出：\n" + fence(`{episodes:[{"title":"启程","chapters":[1],}],}`),
+	} {
+		got, err := ParsePlan(raw, batch)
+		if err != nil || len(got) != 1 || got[0].Title != "启程" || len(got[0].Chapters) != 1 || got[0].Chapters[0] != 1 {
+			t.Fatalf("wrong episode selection: %+v, %v", got, err)
+		}
+	}
+	for name, raw := range map[string]string{
+		"two plans":             other + "\n正式输出：\n" + plan,
+		"no formal output":      sample + "\n示例：\n" + other,
+		"unmarked object":       fence(`{"notes":true}`) + "\n" + plan,
+		"truncated plan":        sample + "\n" + fence(`{"episodes":[{"title":"启程","chapters":[1]}`),
+		"duplicate key":         sample + "\n" + fence(`{"episodes":[{"title":"旧","title":"新","chapters":[1]}]}`),
+		"unclosed final fence":  "示例：\n" + other + "\n```json\n" + `{"episodes":[`,
+		"unfenced extra object": sample + "\n" + plan + "\n" + `{"episodes":[]}`,
+		"wrong chapter":         sample + "\n" + fence(`{"episodes":[{"title":"未知","chapters":[9]}]}`),
+	} {
+		if got, err := ParsePlan(raw, batch); err == nil {
+			t.Errorf("%s: accepted %+v", name, got)
+		}
+	}
+	if _, err := ExtractJSONObject(sample + "\n" + plan); err == nil {
+		t.Fatal("multi-block selection must be specific to episode planning")
+	}
+	if _, err := ParseScript(sample + "\n" + fence(`{"shots":[{"action":"启程"}]}`)); err == nil {
+		t.Fatal("multi-block script should still be rejected")
+	}
+}
+
 func TestParseScriptRepairPreservesContentAndValidation(t *testing.T) {
 	shots, err := ParseScript("{shots：[{'scene':'甲','action':'起身'}{'scene':'乙'，'action':'推门',}],}")
 	if err != nil || len(shots) != 2 || shots[0].Action != "起身" || shots[1].Action != "推门" {

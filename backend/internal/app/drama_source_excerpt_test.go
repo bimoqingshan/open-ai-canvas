@@ -141,6 +141,30 @@ func TestDramaInvalidSourcePlanWaitsForExplicitRetry(t *testing.T) {
 	}
 }
 
+func TestDramaPlanWithExamplePersistsOnlyFormalResult(t *testing.T) {
+	service, upstream := newDramaTestService(t)
+	project := createTestDramaWithMedia(t, service, DramaReviewAuto, DramaMediaManual).Project.ID
+	runDramaTicks(t, service, project, 2)
+	job, err := service.repo.LatestDramaJob(project, model.DramaJobPlan, "")
+	if err != nil || job.Status != model.DramaJobRunning {
+		t.Fatalf("initial plan was not dispatched: %+v %v", job, err)
+	}
+	const text = "示例：\n```json\n" + `{"episodes":[{"chapters":[1],"title":"示例集"}]}` +
+		"\n```\n正式输出：\n```json\n" + `{"episodes":[{"chapters":[1,2,3],"title":"启程"}]}` + "\n```"
+	result, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upstream.db.Model(&model.Task{}).Where("id = ?", job.TaskID).Update("result_json", string(result)).Error; err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, service, project, 1)
+	episodes, err := service.repo.DramaEpisodes(project)
+	if err != nil || len(episodes) != 1 || episodes[0].Title != "启程" || len(decodeStringList(episodes[0].ChapterIDsJSON)) != 3 || upstream.byKind["plan"] != 1 {
+		t.Fatalf("expected one formal episode without another request, got %+v, calls=%d, err=%v", episodes, upstream.byKind["plan"], err)
+	}
+}
+
 func TestDramaTruncatedPlanResumesFromSmallerBatch(t *testing.T) {
 	service, upstream := newDramaTestService(t)
 	project := createTestDramaWithMedia(t, service, DramaReviewAuto, DramaMediaManual).Project.ID

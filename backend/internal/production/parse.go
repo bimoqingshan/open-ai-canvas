@@ -345,7 +345,7 @@ func normalizeBibleLooks(character BibleCharacter) BibleLooks {
 
 // ParsePlan 只接受本批章节内的序号，并补齐模型漏掉的章节，保证原文全部被覆盖。
 func ParsePlan(raw string, batch []Chapter) ([]PlannedEpisode, error) {
-	text, err := ExtractJSONObject(raw)
+	text, err := extractModelJSON(raw, modelPlan)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +455,7 @@ func ParseScriptWithDiagnostics(raw string) (ScriptParseResult, error) {
 		Episode json.RawMessage   `json:"episode"`
 		Cast    json.RawMessage   `json:"cast"`
 	}
-	object, err := extractModelJSON(raw, true)
+	object, err := extractModelJSON(raw, modelScript)
 	if err != nil {
 		return ScriptParseResult{}, err
 	}

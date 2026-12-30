@@ -10,21 +10,66 @@ import (
 var (
 	modelReasoning = regexp.MustCompile(`(?is)^\s*(?:<think>.*?</think>\s*)+`)
 	modelJSONFence = regexp.MustCompile("(?is)```(?:json|javascript|js)?\\s*(.*?)```")
+	planExample    = regexp.MustCompile(`(?i)(?:^|\n)\s*(?:格式示例|示例|example)\s*[:：]?\s*$`)
 	scriptIntro    = regexp.MustCompile(`^\[[0-9]+\]\s*\p{L}`)
+)
+
+type modelJSONMode uint8
+
+const (
+	modelObject modelJSONMode = iota
+	modelScript
+	modelPlan
 )
 
 // ExtractJSONObject 只修补模型输出。手写分镜导入仍使用原始 JSON，不改用户文本。
 func ExtractJSONObject(raw string) (string, error) {
-	return extractModelJSON(raw, false)
+	return extractModelJSON(raw, modelObject)
 }
 
-func extractModelJSON(raw string, allowShotArray bool) (string, error) {
+// 分集规划可能同时返回格式示例和正式结果。只跳过明确标注的示例，不凭代码块的位置猜选。
+func selectPlanBlock(raw string) (string, error) {
+	var plan string
+	for {
+		block := modelJSONFence.FindStringSubmatchIndex(raw)
+		if block == nil {
+			break
+		}
+		prefix := raw[:block[0]]
+		if strings.ContainsAny(prefix, "[{") {
+			return "", ErrNoJSON
+		}
+		if !planExample.MatchString(prefix) {
+			if plan != "" {
+				return "", ErrNoJSON
+			}
+			plan = strings.TrimSpace(raw[block[2]:block[3]])
+			if !strings.HasPrefix(plan, "{") || !strings.HasSuffix(plan, "}") {
+				return "", ErrNoJSON
+			}
+		}
+		raw = raw[block[1]:]
+	}
+	if plan == "" || strings.ContainsAny(raw, "[{") || strings.Contains(raw, "```") {
+		return "", ErrNoJSON
+	}
+	return plan, nil
+}
+
+func extractModelJSON(raw string, mode modelJSONMode) (string, error) {
 	raw = modelReasoning.ReplaceAllString(strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff"), "")
+	allowShotArray := mode == modelScript
 	if allowShotArray && scriptIntro.MatchString(raw) {
 		// “[1] 剧本 …” 开头的序号不属于镜头列表。
 		_, raw, _ = strings.Cut(raw, "]")
 	}
-	if !strings.HasPrefix(raw, "{") && !(allowShotArray && strings.HasPrefix(raw, "[")) {
+	if mode == modelPlan && !strings.HasPrefix(raw, "{") && strings.Count(raw, "```") > 2 {
+		plan, err := selectPlanBlock(raw)
+		if err != nil {
+			return "", err
+		}
+		raw = plan
+	} else if !strings.HasPrefix(raw, "{") && !(allowShotArray && strings.HasPrefix(raw, "[")) {
 		blocks := modelJSONFence.FindAllStringSubmatchIndex(raw, 2)
 		if len(blocks) > 1 {
 			return "", ErrNoJSON
