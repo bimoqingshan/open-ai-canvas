@@ -272,7 +272,7 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	if err := json.Unmarshal([]byte(canvasOut), &canvasJSON); err != nil {
 		t.Fatalf("invalid canvas list json: %v\n%s", err, canvasOut)
 	}
-	if list, ok := canvasJSON["items"].([]any); !ok || len(list) != 1 {
+	if list, ok := canvasJSON["items"].([]any); !ok || len(list) != 1 || len(canvasJSON) != 1 {
 		t.Fatalf("expected 1 canvas from CLI, got %#v", canvasJSON)
 	}
 
@@ -546,6 +546,113 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	if resRec.Code != http.StatusOK || resBody["error"] != nil {
 		t.Fatalf("mcp resources/read failed: %d %s", resRec.Code, resRec.Body.String())
 	}
+
+	readTool := func(name, args string) map[string]any {
+		t.Helper()
+		rec, response := callMCP(allScopesToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args))
+		result, ok := response["result"].(map[string]any)
+		if rec.Code != http.StatusOK || !ok || result["isError"] != false {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+		return result["structuredContent"].(map[string]any)
+	}
+
+	t.Run("canvas title search and pagination", func(t *testing.T) {
+		now := time.Now()
+		for _, project := range []model.CanvasProject{
+			{ID: "match-a", UserID: owner, Title: "Scene_分镜 1", UpdatedAt: now},
+			{ID: "match-b", UserID: owner, Title: "Scene_分镜 2", UpdatedAt: now, PayloadJSON: `{"nodes":[{"id":"n1"},{"id":"n2"}],"connections":[{"id":"edge1"}]}`},
+			{ID: "unrelated", UserID: owner, Title: "SceneX分镜", UpdatedAt: now},
+			{ID: "private", UserID: other, Title: "Scene_分镜", UpdatedAt: now},
+		} {
+			if err := db.Create(&project).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		const tool = "linghua_list_canvases"
+		if original := readTool(tool, `{}`); len(original) != 1 || original["items"] == nil {
+			t.Fatalf("no arguments must preserve the original response: %v", original)
+		}
+		first := readTool(tool, `{"q":"scene_分镜","pageSize":1}`)
+		items := first["items"].([]any)
+		if first["page"] != float64(1) || first["total"] != float64(2) || first["hasMore"] != true || len(items) != 1 || items[0].(map[string]any)["id"] != "match-a" {
+			t.Fatalf("MCP first page: %v", first)
+		}
+		out := runCLI("canvas", "list", "--q", "scene_分镜", "--page", "2", "--limit", "1", "--json")
+		var page struct {
+			Items                 []service.ExternalCLICanvasSummary
+			Page, PageSize, Total int
+			HasMore               bool
+		}
+		if err := json.Unmarshal([]byte(out), &page); err != nil || page.Page != 2 || page.PageSize != 1 || page.Total != 2 || page.HasMore || len(page.Items) != 1 {
+			t.Fatalf("CLI second page: %v %s", err, out)
+		}
+		if item := page.Items[0]; item.ID != "match-b" || item.NodeCount != 2 || item.EdgeCount != 1 || item.Name != "Scene_分镜 2" {
+			t.Fatalf("CLI canvas summary: %+v", item)
+		}
+		if empty := readTool(tool, `{"q":"no-match"}`); empty["pageSize"] != float64(20) || len(empty["items"].([]any)) != 0 {
+			t.Fatalf("MCP empty search: %v", empty)
+		}
+		for _, query := range []string{"page=0", "pageSize=-1", "page=invalid"} {
+			if rec, _ := doJSON(http.MethodGet, "/api/linghua/cli/canvases?"+query, "", allScopesToken, ""); rec.Code != http.StatusBadRequest {
+				t.Fatalf("invalid %s: %d", query, rec.Code)
+			}
+		}
+	})
+
+	t.Run("read episode by number and filter cast", func(t *testing.T) {
+		for _, value := range []any{
+			&model.DramaEpisode{ID: "by-number", ProjectID: dramaID, Number: 42, Title: "旧站台"},
+			&model.DramaEpisode{ID: "42-id", ProjectID: dramaID, Number: 43, Title: "新站台"},
+			&model.DramaEpisode{ID: "43", ProjectID: dramaID, Number: 44, Title: "数字 ID"},
+			&model.DramaCast{ID: "station", ProjectID: dramaID, Kind: "scene", Name: "站台"},
+			&model.DramaCast{ID: "ticket", ProjectID: dramaID, Kind: "prop", Name: "车票"},
+		} {
+			if err := db.Create(value).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		base := "/api/linghua/cli/dramas/" + dramaID
+		out := runCLI("drama", "episode", "get", dramaID, "42", "--json")
+		var detail struct{ Episode model.DramaEpisode }
+		if err := json.Unmarshal([]byte(out), &detail); err != nil || detail.Episode.ID != "by-number" || detail.Episode.Title != "旧站台" {
+			t.Fatalf("CLI episode: %v %s", err, out)
+		}
+		for ref, id := range map[string]string{"42": "by-number", "42-id": "42-id", "43": "43"} {
+			data := readTool("linghua_get_drama_episode", fmt.Sprintf(`{"dramaId":%q,"episodeId":%q}`, dramaID, ref))
+			if data["episode"].(map[string]any)["id"] != id {
+				t.Fatalf("MCP episode %s resolved incorrectly: %v", ref, data)
+			}
+		}
+		if rec, _ := doJSON(http.MethodPatch, base+"/episodes/42", "", allScopesToken, `{"title":"禁止按集号修改"}`); rec.Code < 400 {
+			t.Fatal("episode writes must still require an exact ID")
+		}
+		cast := runCLI("drama", "cast", "list", dramaID, "--kind", "scene", "--json")
+		var settings struct{ Cast []model.DramaCast }
+		if err := json.Unmarshal([]byte(cast), &settings); err != nil || len(settings.Cast) != 1 || settings.Cast[0].ID != "station" {
+			t.Fatalf("CLI scene filter: %v %s", err, cast)
+		}
+		for _, kind := range []string{"character", "scene", "prop"} {
+			data := readTool("linghua_list_drama_cast", fmt.Sprintf(`{"dramaId":%q,"kind":%q}`, dramaID, kind))
+			items := data["cast"].([]any)
+			if len(items) != 1 || items[0].(map[string]any)["kind"] != kind {
+				t.Fatalf("MCP %s filter: %v", kind, items)
+			}
+		}
+		if data := readTool("linghua_list_drama_cast", fmt.Sprintf(`{"dramaId":%q}`, dramaID)); len(data["cast"].([]any)) != 3 {
+			t.Fatalf("unfiltered cast: %v", data)
+		}
+		for path, status := range map[string]int{"/episodes/0": 400, "/episodes/99": 404, "/cast?kind=invalid": 400} {
+			if rec, _ := doJSON(http.MethodGet, base+path, "", allScopesToken, ""); rec.Code != status {
+				t.Fatalf("%s: expected %d, got %d", path, status, rec.Code)
+			}
+		}
+		for _, path := range []string{"/episodes/42", "/cast?kind=scene"} {
+			if rec, _ := doJSON(http.MethodGet, base+path, other, "", ""); rec.Code != http.StatusNotFound {
+				t.Fatalf("another account must not read %s: %d", path, rec.Code)
+			}
+		}
+	})
 }
 
 func TestExternalCLIAndMCPModelPricing(t *testing.T) {

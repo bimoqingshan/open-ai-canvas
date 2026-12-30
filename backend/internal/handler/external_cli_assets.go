@@ -142,7 +142,7 @@ func renderExternalSkillMarkdown(origin string, brandName string) string {
 	return fmt.Sprintf(`---
 name: linghua-tv
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 description: Operate %s creative workspace via the linghua CLI to list available AI models, generate images, videos, text, and audio, upload/download assets, inspect canvas projects, and pull platform skills. Use whenever the user asks to generate visual/video/audio media with %s, check credits/models, upload reference images, or inspect their %s assets, canvases, or skills.
 ---
 
@@ -235,7 +235,14 @@ linghua audio "欢迎来到灵画创作空间" --model <modelKey> --out ./output
 
 ### 5. Canvas Creation & Node Editing
 
+Find existing canvases by title. A search or page argument enables
+pagination (page 1, 20 items by default, up to 50). For MCP, use
+linghua_list_canvases with q, page and pageSize. Follow hasMore to fetch
+subsequent pages. Without arguments the original list returns only items.
+
 `+"```bash"+`
+linghua canvas list --q "分镜" --page 1 --limit 20 --json
+
 # Create a canvas and add/edit/connect nodes
 linghua canvas create "赛博短剧分镜板" --json
 linghua canvas add-node <canvasId> --type text --title "剧情大纲" --content "雨夜追逐开场" --json
@@ -277,12 +284,19 @@ linghua drama pause <dramaId> --json
 # Episodes, storyboard shots, and cast
 linghua drama episode add <dramaId> --title "第2集" --text "..." --json
 linghua drama episode get <dramaId> <episodeId> --json
+linghua drama episode get <dramaId> 2 --json
 linghua drama episode approve <dramaId> <episodeId> --json
 linghua drama shot edit <dramaId> <shotId> --dialogue "台词" --image-prompt "画面提示词" --json
 linghua drama cast list <dramaId> --json
+linghua drama cast list <dramaId> --kind scene --json
 linghua drama cast add <dramaId> --kind character --name "林夜" --appearance "黑衣短发" --json
 linghua drama cast set-image <dramaId> <castId> ./character.png --json
 `+"```"+`
+
+Only episode reads accept a 1-based number. In MCP, pass it as a string
+in episodeId for linghua_get_drama_episode. Use the returned episode.id
+for edits and approvals. Filter linghua_list_drama_cast by kind
+(character, scene or prop), or omit kind for all settings.
 
 ### 7. Workspace Assets & Platform Skills
 
@@ -352,7 +366,7 @@ Response envelope:
 | GET | `+"`/api/linghua/cli/assets?page=1&pageSize=20&kind=&q=`"+` | `+"`read`"+` | List user workspace assets |
 | POST | `+"`/api/linghua/cli/assets/upload`"+` | `+"`assets`"+` | Multipart upload (`+"`file`"+`, optional `+"`kind`"+`) returning `+"`resource.id`"+` |
 | GET | `+"`/api/linghua/cli/resources/:id/file`"+` | `+"`read`"+` | Download resource binary file |
-| GET | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | List user canvas projects |
+| GET | `+"`/api/linghua/cli/canvases?q=keyword&page=1&pageSize=20`"+` | `+"`canvas`"+` | Search titles. Any filter enables pagination with items, page, pageSize (max 50), total and hasMore. Omit parameters for the original list. |
 | POST | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | Create a canvas project with optional initial nodes/connections |
 | GET / DELETE | `+"`/api/linghua/cli/canvases/:id`"+` | `+"`canvas`"+` | Fetch (full by default, mode=summary or nodeId for partial reads) or delete a canvas |
 | POST | `+"`/api/linghua/cli/canvases/:id/batch`"+` | `+"`canvas`"+` | Apply 1–25 operations at expectedRevision. Supported types are create_node (node), update_node (nodeId, patch), delete_node (nodeId), create_connection (connection), delete_connection (connectionId) |
@@ -362,9 +376,15 @@ Response envelope:
 | GET / POST | `+"`/api/linghua/cli/dramas`"+` | `+"`drama`"+` | List or create short drama projects |
 | GET / DELETE | `+"`/api/linghua/cli/dramas/:id`"+` | `+"`drama`"+` | Get summary or delete a short drama project |
 | POST | `+"`/api/linghua/cli/dramas/:id/{start,pause,retry-failed}`"+` | `+"`drama`"+` | Control short drama production pipeline |
-| POST / GET / PATCH | `+"`/api/linghua/cli/dramas/:id/episodes`"+` | `+"`drama`"+` | Add, inspect, edit, or approve drama episodes |
+| GET | `+"`/api/linghua/cli/dramas/:id/episodes/:episodeId`"+` | `+"`drama`"+` | Read by exact ID or 1-based episode number. Use the returned episode.id for all writes. |
+| POST | `+"`/api/linghua/cli/dramas/:id/episodes`"+` | `+"`drama`"+` | Add a drama episode |
+| PATCH | `+"`/api/linghua/cli/dramas/:id/episodes/:episodeId`"+` | `+"`drama`"+` | Edit a drama episode by ID |
+| POST | `+"`/api/linghua/cli/dramas/:id/episodes/:episodeId/approve`"+` | `+"`drama`"+` | Approve a drama episode by ID |
 | POST / PATCH / DELETE | `+"`/api/linghua/cli/dramas/:id/shots/:shotId`"+` | `+"`drama`"+` | Add, edit, or delete drama storyboard shots |
-| GET / POST / PATCH | `+"`/api/linghua/cli/dramas/:id/cast`"+` | `+"`drama`"+` | Manage drama characters, scenes, props, and reference images |
+| GET | `+"`/api/linghua/cli/dramas/:id/cast?kind=scene`"+` | `+"`drama`"+` | List settings. The optional kind is character, scene or prop. |
+| POST | `+"`/api/linghua/cli/dramas/:id/cast`"+` | `+"`drama`"+` | Add a character, scene or prop |
+| PATCH | `+"`/api/linghua/cli/dramas/:id/cast/:castId`"+` | `+"`drama`"+` | Edit a character, scene or prop by ID |
+| PUT | `+"`/api/linghua/cli/dramas/:id/cast/:castId/image`"+` | `+"`drama`"+` | Set the reference image for a character, scene or prop |
 | GET | `+"`/api/linghua/cli/skills?scope=public&search=`"+` | `+"`skills`"+` | Search platform and personal skills |
 | GET | `+"`/api/linghua/cli/skills/:id`"+` | `+"`skills`"+` | Get skill metadata, file list, and SKILL.md content |
 | GET | `+"`/api/linghua/cli/skills/:id/bundle`"+` | `+"`skills`"+` | Download complete skill package files |

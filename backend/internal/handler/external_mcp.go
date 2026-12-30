@@ -543,8 +543,11 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		if err := requireScope(service.ExternalScopeCanvas); err != nil {
 			return nil, err
 		}
-		items, err := svc.ExternalCLICanvases(user)
-		return map[string]any{"items": items}, err
+		var args service.ExternalCLICanvasQuery
+		if err := decode(&args); err != nil {
+			return nil, err
+		}
+		return svc.ExternalCLIListCanvases(user, args)
 
 	case "linghua_get_canvas":
 		if err := requireScope(service.ExternalScopeCanvas); err != nil {
@@ -748,7 +751,7 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		if err := decode(&args); err != nil {
 			return nil, err
 		}
-		return svc.DramaEpisodeDetail(user.ID, args.DramaID, args.EpisodeID)
+		return svc.ExternalCLIDramaEpisodeDetail(user.ID, args.DramaID, args.EpisodeID)
 
 	case "linghua_approve_drama_episode":
 		if err := requireScope(service.ExternalScopeDrama); err != nil {
@@ -794,11 +797,12 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		}
 		var args struct {
 			DramaID string `json:"dramaId"`
+			Kind    string `json:"kind"`
 		}
 		if err := decode(&args); err != nil {
 			return nil, err
 		}
-		cast, err := svc.DramaCasts(user.ID, args.DramaID)
+		cast, err := svc.ExternalCLIDramaCasts(user.ID, args.DramaID, args.Kind)
 		return map[string]any{"cast": cast}, err
 
 	case "linghua_create_drama_cast":
@@ -1015,9 +1019,13 @@ func externalMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "linghua_list_canvases",
-			Description: "List user canvas projects with node and connection counts.",
-			InputSchema: mcpObjSchema(map[string]any{}),
-			scope:       service.ExternalScopeCanvas,
+			Description: "List canvases with node and connection counts. Omit all arguments for the original list. Supply q, page or pageSize to receive items, page, pageSize, total and hasMore.",
+			InputSchema: mcpObjSchema(map[string]any{
+				"q":        map[string]any{"type": "string", "description": "Search by canvas title."},
+				"page":     map[string]any{"type": "integer", "minimum": 1, "maximum": maxQueryPage, "description": "Defaults to 1."},
+				"pageSize": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Defaults to 20."},
+			}),
+			scope: service.ExternalScopeCanvas,
 		},
 		{
 			Name:        "linghua_get_canvas",
@@ -1173,7 +1181,7 @@ func externalMCPTools() []mcpToolDef {
 			Description: "Get short drama episode details including script, storyboard segments, and shots.",
 			InputSchema: mcpObjSchema(map[string]any{
 				"dramaId":   map[string]any{"type": "string"},
-				"episodeId": map[string]any{"type": "string"},
+				"episodeId": map[string]any{"type": "string", "description": "Exact episode ID or a 1-based episode number as a string. Use the returned episode.id for writes."},
 			}, "dramaId", "episodeId"),
 			scope: service.ExternalScopeDrama,
 		},
@@ -1209,6 +1217,7 @@ func externalMCPTools() []mcpToolDef {
 			Description: "List characters, scenes, and props (cast) for a short drama project.",
 			InputSchema: mcpObjSchema(map[string]any{
 				"dramaId": map[string]any{"type": "string"},
+				"kind":    map[string]any{"type": "string", "enum": []string{"character", "scene", "prop"}},
 			}, "dramaId"),
 			scope: service.ExternalScopeDrama,
 		},

@@ -20,6 +20,7 @@ type (
 	ExternalCLIGenerateRequest         = app.ExternalCLIGenerateRequest
 	ExternalCLITaskView                = app.ExternalCLITaskView
 	ExternalCLICanvasSummary           = app.ExternalCLICanvasSummary
+	ExternalCLICanvasQuery             = app.ExternalCLICanvasQuery
 	ExternalCLICanvasDetail            = app.ExternalCLICanvasDetail
 	ExternalCLICanvasBatchRequest      = app.ExternalCLICanvasBatchRequest
 	ExternalCLICanvasNodeInput         = app.ExternalCLICanvasNodeInput

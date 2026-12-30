@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const CLI_VERSION = "1.1.0";
+const CLI_VERSION = "1.2.0";
 const DEFAULT_ORIGIN = "__LINGHUA_DEFAULT_ORIGIN__";
 const CONFIG_DIR = path.join(os.homedir(), ".config", "linghua");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
@@ -634,10 +634,19 @@ async function handleCanvas(sub, positionals, flags) {
     const auth = resolveAuth(flags);
     const asJson = Boolean(flags.json);
     if (sub === "list" || !sub) {
-        const data = await apiRequest(auth, "/api/linghua/cli/canvases");
+        const params = new URLSearchParams();
+        if (flags.q === true) throw new Error("--q 需要画布标题关键词");
+        if (flags.q) params.set("q", flags.q);
+        if (flags.page !== undefined) params.set("page", flags.page);
+        if (flags.limit !== undefined) params.set("pageSize", flags.limit);
+        const query = params.toString();
+        const data = await apiRequest(auth, `/api/linghua/cli/canvases${query ? "?" + query : ""}`);
         printOutput(data, asJson, (resp) => {
+            if (resp.page !== undefined) {
+                process.stdout.write(`第 ${resp.page} 页 | 每页 ${resp.pageSize} 条 | 共 ${resp.total} 条${resp.hasMore ? " | 还有下一页" : ""}\n`);
+            }
             if (!resp.items?.length) {
-                process.stdout.write("暂无画布项目。\n");
+                process.stdout.write(resp.page !== undefined ? "本页无画布项目。\n" : "暂无画布项目。\n");
                 return;
             }
             for (const item of resp.items) {
@@ -922,10 +931,10 @@ async function handleDrama(sub, positionals, flags) {
             return;
         }
         if (action === "get") {
-            if (!dramaId || !episodeId) throw new Error("用法: linghua drama episode get <dramaId> <episodeId>");
+            if (!dramaId || !episodeId) throw new Error("用法: linghua drama episode get <dramaId> <episodeId或集号>");
             const data = await apiRequest(auth, `/api/linghua/cli/dramas/${encodeURIComponent(dramaId)}/episodes/${encodeURIComponent(episodeId)}`);
             printOutput(data, asJson, (resp) => {
-                process.stdout.write(`剧集: ${resp.episode?.title || episodeId} (${episodeId}) | 状态: ${resp.episode?.status || "-"}\n`);
+                process.stdout.write(`剧集: ${resp.episode?.title || episodeId} (${resp.episode.id}) | 状态: ${resp.episode?.status || "-"}\n`);
                 const shots = resp.shots || [];
                 if (shots.length) {
                     process.stdout.write(`镜头数: ${shots.length}\n`);
@@ -994,8 +1003,9 @@ async function handleDrama(sub, positionals, flags) {
     if (sub === "cast") {
         const [action, dramaId, castId, extraArg] = positionals;
         if (action === "list") {
-            if (!dramaId) throw new Error("用法: linghua drama cast list <dramaId>");
-            const data = await apiRequest(auth, `/api/linghua/cli/dramas/${encodeURIComponent(dramaId)}/cast`);
+            if (!dramaId) throw new Error("用法: linghua drama cast list <dramaId> [--kind character|scene|prop]");
+            const query = flags.kind ? `?kind=${encodeURIComponent(flags.kind)}` : "";
+            const data = await apiRequest(auth, `/api/linghua/cli/dramas/${encodeURIComponent(dramaId)}/cast${query}`);
             printOutput(data, asJson, (resp) => {
                 const items = resp.cast || [];
                 if (!items.length) {
@@ -1254,7 +1264,8 @@ function printHelp() {
   linghua asset list [--kind image|video|audio] [--q <词>]
   linghua asset upload <filePath> [--kind image|video|audio]
   linghua asset download <resourceId> --out <filePath>
-  linghua canvas list | create "<名称>" | delete <canvasId>
+  linghua canvas list [--q <标题关键词>] [--page <页码>] [--limit <每页条数，最多50>]
+  linghua canvas create "<名称>" | delete <canvasId>
   linghua canvas get <canvasId> [--mode summary|full 或 --node <nodeId>] [--out <file.json>]
   linghua canvas batch <canvasId> --file <batch.json>  文件包含 expectedRevision 和 1–25 项 operations
   linghua canvas add-node <canvasId> --type text|image|video|audio|script|frame [--title "..."] [--content "..."] [--prompt "..."] [--ref <file|resId>] [--from <nodeId>]
@@ -1268,9 +1279,10 @@ function printHelp() {
   linghua drama create "<名称>" [--text "<正文>" | --file <story.txt>] [--format novel|script|storyboard] [--start]
   linghua drama get <dramaId> | start <dramaId> | pause <dramaId> | retry <dramaId> | jobs <dramaId> | delete <dramaId>
   linghua drama episode add <dramaId> --title "<集名>" [--text "..." | --file <ep.txt>]
-  linghua drama episode get <dramaId> <episodeId> | approve <dramaId> <episodeId>
+  linghua drama episode get <dramaId> <episodeId或从1开始的集号> | approve <dramaId> <episodeId>
   linghua drama shot add <dramaId> <episodeId> | edit <dramaId> <shotId> [--speaker ...] [--dialogue ...] [--image-prompt ...] [--video-prompt ...] | delete <dramaId> <shotId>
-  linghua drama cast list <dramaId> | add <dramaId> --kind character|scene|prop --name "<名称>" | edit <dramaId> <castId> | set-image <dramaId> <castId> <file|resId>
+  linghua drama cast list <dramaId> [--kind character|scene|prop]
+  linghua drama cast add <dramaId> --kind character|scene|prop --name "<名称>" | edit <dramaId> <castId> | set-image <dramaId> <castId> <file|resId>
 
 技能同步:
   linghua skill list [--scope public|mine|added] [--q <词>]

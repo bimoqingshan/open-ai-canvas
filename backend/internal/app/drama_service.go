@@ -611,11 +611,18 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 }
 
 func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID string) (DramaEpisodeDetail, error) {
+	return s.dramaEpisodeDetail(userID, projectID, episodeID, 0)
+}
+
+func (s *Service) dramaEpisodeDetail(userID string, projectID string, episodeID string, fallbackNumber int) (DramaEpisodeDetail, error) {
 	project, productionRow, err := s.dramaForUser(userID, projectID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}
 	episode, err := s.repo.DramaEpisode(project.ID, episodeID)
+	if fallbackNumber > 0 && errors.Is(err, gorm.ErrRecordNotFound) {
+		episode, err = s.repo.DramaEpisodeByNumber(project.ID, fallbackNumber)
+	}
 	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}

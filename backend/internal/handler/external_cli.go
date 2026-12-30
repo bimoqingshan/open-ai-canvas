@@ -376,12 +376,17 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		items, err := svc.ExternalCLICanvases(user)
+		var query service.ExternalCLICanvasQuery
+		if err := c.ShouldBindQuery(&query); err != nil {
+			failService(c, service.BadAuthRequest("分页参数无效"))
+			return
+		}
+		result, err := svc.ExternalCLIListCanvases(user, query)
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		ok(c, gin.H{"items": items})
+		ok(c, result)
 	})
 
 	group.POST("/canvases", func(c *gin.Context) {
@@ -630,7 +635,7 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 		return svc.AddDramaEpisode(user.ID, c.Param("id"), req)
 	}))
 	dramaGroup.GET("/:id/episodes/:episodeId", dramaExternal(0, func(c *gin.Context, user *model.User) (any, error) {
-		return svc.DramaEpisodeDetail(user.ID, c.Param("id"), c.Param("episodeId"))
+		return svc.ExternalCLIDramaEpisodeDetail(user.ID, c.Param("id"), c.Param("episodeId"))
 	}))
 	dramaGroup.PATCH("/:id/episodes/:episodeId", dramaExternal(16<<10, func(c *gin.Context, user *model.User) (any, error) {
 		var req service.UpdateDramaEpisodeRequest
@@ -672,7 +677,7 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 		return gin.H{"deleted": true}, svc.DeleteDramaShot(user.ID, c.Param("id"), c.Param("shotId"))
 	}))
 	dramaGroup.GET("/:id/cast", dramaExternal(0, func(c *gin.Context, user *model.User) (any, error) {
-		cast, err := svc.DramaCasts(user.ID, c.Param("id"))
+		cast, err := svc.ExternalCLIDramaCasts(user.ID, c.Param("id"), c.Query("kind"))
 		return gin.H{"cast": cast}, err
 	}))
 	dramaGroup.POST("/:id/cast", dramaExternal(128<<10, func(c *gin.Context, user *model.User) (any, error) {

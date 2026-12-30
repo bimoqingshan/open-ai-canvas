@@ -365,8 +365,8 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                     code={`# 查看可用模型\nlinghua models --type image\n\n# 文生图并下载\nlinghua image "赛博雨夜街头，宽银幕电影感" \\\n  --model ${imageModel} --ratio 16:9 --out ./scene.png\n\n# 图生视频并等待下载\nlinghua video "镜头缓慢推进，微风拂过发丝" \\\n  --model ${videoModel} --ref ./scene.png \\\n  --duration 5 --quality 1080p --out ./clip.mp4`}
                                 />
                                 <CodeSnippet
-                                    label="创建画布与增删改节点 / 连线"
-                                    code={`# 1. 创建新画布\nlinghua canvas create "赛博短剧分镜板" --json\n\n# 2. 添加文本节点与图片节点并自动连线\nlinghua canvas add-node <canvasId> --type text --title "开场脚本" --content "雨夜追逐"\nlinghua canvas add-node <canvasId> --type image --title "分镜01" --ref ./scene.png --from <textNodeId>\n\n# 3. 编辑节点内容或坐标 / 删除节点\nlinghua canvas edit-node <canvasId> <nodeId> --title "分镜01-定稿" --x 520 --y 160\nlinghua canvas delete-node <canvasId> <nodeId>`}
+                                    label="搜索与创建画布、增删改节点 / 连线"
+                                    code={`# 按标题搜索已有画布\nlinghua canvas list --q "分镜" --page 1 --limit 20 --json\n\n# 1. 创建新画布\nlinghua canvas create "赛博短剧分镜板" --json\n\n# 2. 添加文本节点与图片节点并自动连线\nlinghua canvas add-node <canvasId> --type text --title "开场脚本" --content "雨夜追逐"\nlinghua canvas add-node <canvasId> --type image --title "分镜01" --ref ./scene.png --from <textNodeId>\n\n# 3. 编辑节点内容或坐标 / 删除节点\nlinghua canvas edit-node <canvasId> <nodeId> --title "分镜01-定稿" --x 520 --y 160\nlinghua canvas delete-node <canvasId> <nodeId>`}
                                 />
                                 <CodeSnippet
                                     label="读取画布摘要、单个节点与批量编辑"
@@ -374,7 +374,7 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                 />
                                 <CodeSnippet
                                     label="操作短剧项目（分集 · 分镜 · 角色 · 生产控制）"
-                                    code={`# 创建短剧（支持直接传本地小说/剧本文件）\nlinghua drama create "霓虹迷城" --file ./story.txt --format novel\n\n# 查看进度 / 启动 / 暂停 / 重试失败\nlinghua drama get <dramaId>\nlinghua drama start <dramaId>\nlinghua drama pause <dramaId>\n\n# 管理分集、镜头和角色设定\nlinghua drama episode add <dramaId> --title "第2集" --text "..."\nlinghua drama shot edit <dramaId> <shotId> --dialogue "台词" --image-prompt "画面描述"\nlinghua drama cast add <dramaId> --kind character --name "林夜" --appearance "黑衣短发"\nlinghua drama cast set-image <dramaId> <castId> ./hero.png`}
+                                    code={`# 创建短剧（支持直接传本地小说/剧本文件）\nlinghua drama create "霓虹迷城" --file ./story.txt --format novel\n\n# 查看进度 / 启动 / 暂停 / 重试失败\nlinghua drama get <dramaId>\nlinghua drama start <dramaId>\nlinghua drama pause <dramaId>\n\n# 按集号读取，编辑或审批时使用返回的 episode.id\nlinghua drama episode get <dramaId> 2 --json\n\n# 只看场景设定，也可传 character 或 prop\nlinghua drama cast list <dramaId> --kind scene --json\n\n# 管理分集、镜头和角色设定\nlinghua drama episode add <dramaId> --title "第2集" --text "..."\nlinghua drama shot edit <dramaId> <shotId> --dialogue "台词" --image-prompt "画面描述"\nlinghua drama cast add <dramaId> --kind character --name "林夜" --appearance "黑衣短发"\nlinghua drama cast set-image <dramaId> <castId> ./hero.png`}
                                 />
                                 <CodeSnippet
                                     label="素材上传下载与平台技能拉取"

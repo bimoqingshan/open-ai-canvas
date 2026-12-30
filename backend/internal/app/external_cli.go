@@ -715,6 +715,52 @@ func (s *Service) ExternalCLITask(user *model.User, id string) (*ExternalCLITask
 	return &view, nil
 }
 
+type ExternalCLICanvasQuery struct {
+	Query    string `form:"q" json:"q"`
+	Page     *int   `form:"page" json:"page"`
+	PageSize *int   `form:"pageSize" json:"pageSize"`
+}
+
+func (s *Service) ExternalCLIListCanvases(user *model.User, req ExternalCLICanvasQuery) (map[string]any, error) {
+	query := strings.TrimSpace(req.Query)
+	if query == "" && req.Page == nil && req.PageSize == nil {
+		items, err := s.ExternalCLICanvases(user)
+		return map[string]any{"items": items}, err
+	}
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	page, pageSize := 1, 20
+	if req.Page != nil {
+		page = *req.Page
+	}
+	if req.PageSize != nil {
+		pageSize = *req.PageSize
+	}
+	if page < 1 || page > 100000 || pageSize < 1 {
+		return nil, BadAuthRequest("分页参数无效")
+	}
+	result, err := s.UserCanvasProjectsPage(user.ID, page, pageSize, "", query, "updated")
+	if err != nil {
+		return nil, err
+	}
+	items := make([]ExternalCLICanvasSummary, 0, len(result.Projects))
+	for _, project := range result.Projects {
+		name := strings.TrimSpace(project.Title)
+		if name == "" {
+			name = "未命名画布"
+		}
+		items = append(items, ExternalCLICanvasSummary{
+			ID: project.ID, Name: name, NodeCount: project.NodeCount, EdgeCount: project.EdgeCount,
+			Revision: project.Revision, UpdatedAt: project.UpdatedAt,
+		})
+	}
+	return map[string]any{
+		"items": items, "page": result.Page, "pageSize": result.PageSize,
+		"total": result.Total, "hasMore": result.HasMore,
+	}, nil
+}
+
 func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSummary, error) {
 	if user == nil {
 		return nil, Unauthorized("请先登录")

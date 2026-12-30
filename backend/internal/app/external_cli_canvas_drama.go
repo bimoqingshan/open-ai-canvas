@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +78,32 @@ type ExternalCLICreateDramaRequest struct {
 	BudgetMicrocredits *int64              `json:"budgetMicrocredits,omitempty"`
 	Start              *bool               `json:"start,omitempty"`
 	Settings           *DramaSettings      `json:"settings,omitempty"`
+}
+
+// 集号随剧集增删而变化，只有只读查询可在精确 ID 未命中时按集号查找。
+func (s *Service) ExternalCLIDramaEpisodeDetail(userID, projectID, ref string) (DramaEpisodeDetail, error) {
+	ref = strings.TrimSpace(ref)
+	number, err := strconv.Atoi(ref)
+	if ref == "" || (err == nil && number < 1) {
+		return DramaEpisodeDetail{}, BadAuthRequest("请提供剧集 ID 或从 1 开始的集号")
+	}
+	if err != nil {
+		number = 0
+	}
+	detail, err := s.dramaEpisodeDetail(userID, projectID, ref, number)
+	return detail, dramaLookupError(err)
+}
+
+func (s *Service) ExternalCLIDramaCasts(userID, projectID, kind string) ([]model.DramaCast, error) {
+	kind = strings.TrimSpace(kind)
+	if kind != "" && !validDramaCastKind(kind) {
+		return nil, BadAuthRequest("设定类型必须为 character、scene 或 prop")
+	}
+	casts, err := s.DramaCasts(userID, projectID)
+	if err != nil || kind == "" {
+		return casts, err
+	}
+	return slices.DeleteFunc(casts, func(cast model.DramaCast) bool { return cast.Kind != kind }), nil
 }
 
 func (s *Service) ExternalCLICreateCanvas(user *model.User, req ExternalCLICreateCanvasRequest) (*ExternalCLICanvasMutationResult, error) {

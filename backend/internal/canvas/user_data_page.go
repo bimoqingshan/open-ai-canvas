@@ -46,6 +46,7 @@ type CanvasLibrarySummary struct {
 	CreatedAt    time.Time        `json:"createdAt"`
 	UpdatedAt    time.Time        `json:"updatedAt"`
 	NodeCount    int              `json:"nodeCount"`
+	EdgeCount    int              `json:"-"`
 	PreviewNodes []map[string]any `json:"previewNodes"`
 }
 
@@ -84,11 +85,11 @@ func (s *Service) UserCanvasProjectsPage(userID string, page int, pageSize int, 
 			}
 			result.Projects = append(result.Projects, CanvasLibrarySummary{
 				ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision,
-				CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: project.NodeCount, PreviewNodes: preview,
+				CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: project.NodeCount, EdgeCount: project.EdgeCount, PreviewNodes: preview,
 			})
 			continue
 		}
-		nodeCount, _, previewJSON := model.ComputeCanvasProjectSummaryWithEdges(project.PayloadJSON)
+		nodeCount, edgeCount, previewJSON := model.ComputeCanvasProjectSummaryWithEdges(project.PayloadJSON)
 		preview := make([]map[string]any, 0, 4)
 		if err := json.Unmarshal([]byte(previewJSON), &preview); err != nil {
 			log.Printf("canvas page skip corrupted payload id=%s user=%s: %v", project.ID, userID, err)
@@ -96,7 +97,7 @@ func (s *Service) UserCanvasProjectsPage(userID string, page int, pageSize int, 
 		}
 		result.Projects = append(result.Projects, CanvasLibrarySummary{
 			ID: project.ID, ProjectID: project.ProjectID, Title: project.Title, Revision: project.Revision,
-			CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: nodeCount, PreviewNodes: preview,
+			CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, NodeCount: nodeCount, EdgeCount: edgeCount, PreviewNodes: preview,
 		})
 	}
 	return result, nil

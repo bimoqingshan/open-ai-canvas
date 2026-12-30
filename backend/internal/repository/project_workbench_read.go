@@ -192,7 +192,7 @@ func (r *Repository) UserCanvasProjectsPage(userID string, page int, pageSize in
 		order = "node_count desc, updated_at desc, id asc"
 	}
 	err := base.Session(&gorm.Session{}).
-		Select("id, user_id, project_id, title, node_count, preview_nodes_json, revision, created_at, updated_at, CASE WHEN COALESCE(preview_nodes_json, '') = '' THEN payload_json ELSE '' END AS payload_json").
+		Select("id, user_id, project_id, title, node_count, edge_count, preview_nodes_json, revision, created_at, updated_at, CASE WHEN COALESCE(preview_nodes_json, '') = '' THEN payload_json ELSE '' END AS payload_json").
 		Order(order).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
