@@ -26,6 +26,10 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useMediaQuery } = await import("../../src/hooks/use-media-query");
 const { useAgentPanelLayout } = await import("../../src/components/canvas/use-agent-panel-layout");
+const { MemoryRouter } = await import("react-router");
+const { AgentLauncher } = await import("../../src/components/canvas/canvas-agent-launcher");
+const { canvasThemes } = await import("../../src/lib/canvas-theme");
+const { useAppearanceStore } = await import("../../src/stores/use-appearance-store");
 
 afterAll(() => {
     dom.happyDOM.abort();
@@ -36,10 +40,6 @@ afterAll(() => {
 });
 
 test("窄屏图片、视频、电商和解析页默认收起，临时切换不改桌面助手偏好", async () => {
-    const { MemoryRouter } = await import("react-router");
-    const { AgentLauncher } = await import("../../src/components/canvas/canvas-agent-launcher");
-    const { canvasThemes } = await import("../../src/lib/canvas-theme");
-    const { useAppearanceStore } = await import("../../src/stores/use-appearance-store");
     const key = "canvas:agent-launcher-collapsed:v1";
     const host = document.createElement("div");
     document.body.append(host);

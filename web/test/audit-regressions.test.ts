@@ -90,9 +90,11 @@ describe("Wave 1 frontend audit regressions", () => {
     test("uploadImage rejects non-ok HTTP fetch responses before creating a Blob", async () => {
         setActiveUserScope("user-test-upload");
         captureUserSession();
-        globalThis.fetch = (async () => new Response("not found", { status: 404 })) as unknown as typeof fetch;
+        const response = new Response("not found", { status: 404 });
+        globalThis.fetch = (async () => response) as unknown as typeof fetch;
 
-        await expect(uploadImage("https://example.com/missing.png")).rejects.toThrow("读取图片失败：HTTP 404");
+        await expect(uploadImage("https://example.com/missing.png")).rejects.toThrow("读取图片失败（HTTP 404）");
+        expect(response.bodyUsed).toBe(false);
     });
 
     test("resolveCanvasConnectionTarget honors spatialIndex and hiddenNodeIds", () => {

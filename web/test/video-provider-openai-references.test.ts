@@ -6,11 +6,28 @@ import { createVideoGenerationTask } from "../src/services/api/video";
 import { createModelChannel, defaultConfig, normalizeConfigSnapshot } from "../src/stores/use-config-store";
 
 const originalRequest = axios.request;
+const originalFileReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
 afterEach(() => {
     axios.request = originalRequest;
+    if (originalFileReader) Object.defineProperty(globalThis, "FileReader", originalFileReader);
+    else Reflect.deleteProperty(globalThis, "FileReader");
 });
 
 test("explicit newapi uses multipart for Seedance, preserves nine references and keeps the single-image field", async () => {
+    globalThis.FileReader = class {
+        result = "";
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        async readAsDataURL(blob: Blob) {
+            try {
+                this.result = `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
+            } catch {
+                this.onerror?.();
+                return;
+            }
+            this.onload?.();
+        }
+    } as unknown as typeof FileReader;
     const model = "seedance-2-5-flash-request-line-n";
     const capabilityConfig = defaultModelCapabilityConfig("newapi", model);
     expect(capabilityConfig.video!.references.maxImages).toBe(1);

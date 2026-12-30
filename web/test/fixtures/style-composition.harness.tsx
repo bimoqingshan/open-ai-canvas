@@ -44,7 +44,7 @@ const catalog: DramaModelCatalog = {
 // 本组只替换无关的模型、技能、参考图控件；真实创建页负责草稿回填、settings 构建和提交。
 mock.module("../../src/pages/projects/drama-model-picker", () => ({ useDramaModelCatalog: () => ({ data: catalog }), DramaModelPicker: () => null }));
 mock.module("../../src/pages/projects/asset-scheme", () => ({ useAssetSchemes: () => ({ data: undefined }), defaultAssetSettings: () => undefined, AssetSchemePicker: () => null }));
-mock.module("../../src/pages/projects/step-settings", () => ({ DramaAssetImageModels: () => null, DramaTextSteps: () => null, VideoResolutionField: () => null }));
+mock.module("../../src/pages/projects/step-settings", () => ({ DramaAssetImageModels: () => null, DramaTextSteps: () => null, DramaVideoStrategyFields: () => null, VideoResolutionField: () => null }));
 mock.module("../../src/pages/projects/storyboard-rules", () => ({ EpisodeDurationInput: () => null, StoryboardRules: () => null }));
 const { default: DramaCreatePage } = await import("../../src/pages/projects/create");
 const api = await import("../../src/services/api/drama");
