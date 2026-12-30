@@ -66,6 +66,7 @@ type Service struct {
 	taskDispatcherWake       chan struct{}
 	geminiCacheLockMu        sync.Mutex
 	agentSchedulerCursor     string
+	agentRootRecoveryCursor  string
 	agentConflictStreak      map[string]int
 	activeStorageTests       map[string]bool
 	characterTaskMu          keyedMutex

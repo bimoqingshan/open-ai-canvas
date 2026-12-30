@@ -27,6 +27,82 @@ func reliableAgentRoot(t *testing.T) (*Service, *gorm.DB, *CloudAgentRun) {
 	return s, db, root
 }
 
+func TestCloudAgentRootRecoverySkipsBrokenPageAndWraps(t *testing.T) {
+	s, db, _, _ := creationTestService(t)
+	root := func(key string) model.Task {
+		req := agentTestRequest()
+		req.IdempotencyKey = key
+		profile := cloudAgentProfileSnapshot{Revision: agentProfileRevision(nil), Hash: agentProfileHash("")}
+		_, policy, err := compileCloudAgentPolicies(req, defaultCanvasAppearance().AgentName, "", profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := cloudAgentState{Version: 1, Request: req, Profile: profile, Policy: policy}
+		return model.Task{ID: cloudAgentID("user", key), UserID: "user", ProjectID: req.CanvasID, Operation: cloudAgentOperation,
+			Status: model.TaskStatusRunning, InputJSON: cloudAgentJSON(map[string]any{"cloudAgent": state})}
+	}
+	head, tail := root("recovery-a"), root("recovery-b")
+	if head.ID > tail.ID {
+		head, tail = tail, head
+	}
+	tasks := make([]model.Task, 49)
+	for i := range tasks {
+		tasks[i] = model.Task{ID: fmt.Sprintf("000-broken-%02d", i), UserID: "user", Operation: cloudAgentOperation, Status: model.TaskStatusRunning}
+	}
+	repairedInput := head.InputJSON
+	head.InputJSON = "{}"
+	tasks = append(tasks, head, tail)
+	if err := db.CreateInBatches(&tasks, 10).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertRecovered := func(id string, want bool) {
+		t.Helper()
+		var count int64
+		if err := db.Model(&model.CloudAgentExecution{}).Where("id = ?", id).Count(&count).Error; err != nil || (count == 1) != want {
+			t.Fatalf("root %s: expected recovered=%t, count=%d, err=%v", id, want, count, err)
+		}
+	}
+	s.advanceCloudAgents()
+	assertRecovered(tail.ID, false)
+	if err := db.Model(&model.Task{}).Where("id = ?", head.ID).Update("input_json", repairedInput).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.advanceCloudAgents()
+	assertRecovered(tail.ID, true)
+	assertRecovered(head.ID, false)
+	s.advanceCloudAgents()
+	assertRecovered(head.ID, true)
+}
+
+func TestCloudAgentPiRecoveryContinuesAfterUnreadablePage(t *testing.T) {
+	s, db, root := reliableAgentRoot(t)
+	// 第一页均无法读取归档。生产 Pi 扫描应在同一轮继续处理下一页的取消收尾。
+	broken := make([]model.CloudAgentExecution, 50)
+	for i := range broken {
+		broken[i] = model.CloudAgentExecution{ID: fmt.Sprintf("000-unreadable-%02d", i), UserID: "user", Status: "running", HistoryCompacted: true, Revision: 1}
+	}
+	if err := db.Create(&broken).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.CloudAgentExecution{}).Where("id = ?", root.ID).Updates(map[string]any{"status": "cancelled", "cleanup_pending": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var before, after int64
+	if err := db.Model(&model.BillingOrder{}).Count(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.disablePiRuntime = false
+	s.recoverCloudAgentPiRunners()
+	s.piRunnerWg.Wait()
+	run, err := s.repo.CloudAgent("user", root.ID)
+	if err != nil || run.Status != "cancelled" || run.CleanupPending {
+		t.Fatalf("cancellation cleanup not recovered: run=%+v, err=%v", run, err)
+	}
+	if err := db.Model(&model.BillingOrder{}).Count(&after).Error; err != nil || after != before {
+		t.Fatalf("unexpected billing on cleanup: before=%d, after=%d, err=%v", before, after, err)
+	}
+}
+
 func TestCloudAgentReliabilitySchedulerHeadOfLine500(t *testing.T) {
 	s, db, _, _ := creationTestService(t)
 	now := time.Now().Add(-time.Hour)

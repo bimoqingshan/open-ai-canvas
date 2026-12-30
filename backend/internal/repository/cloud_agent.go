@@ -571,8 +571,15 @@ func (r *Repository) CloudAgentIDsWaitingApprovalForCanvas(userID, canvasID stri
 }
 
 func (r *Repository) CloudAgentRoots() ([]model.Task, error) {
+	return r.CloudAgentRootsAfter("")
+}
+
+const CloudAgentRootPageSize = 50
+
+func (r *Repository) CloudAgentRootsAfter(after string) ([]model.Task, error) {
 	var tasks []model.Task
-	err := r.db.Where("operation = ? AND agent_execution_ready = false AND NOT EXISTS (SELECT 1 FROM cloud_agent_executions WHERE cloud_agent_executions.id = tasks.id)", "cloud_agent").Order("created_at").Limit(50).Find(&tasks).Error
+	err := r.db.Where("operation = ? AND agent_execution_ready = false AND NOT EXISTS (SELECT 1 FROM cloud_agent_executions WHERE cloud_agent_executions.id = tasks.id)", "cloud_agent").
+		Where("id > ?", after).Order("id").Limit(CloudAgentRootPageSize).Find(&tasks).Error
 	return tasks, err
 }
 

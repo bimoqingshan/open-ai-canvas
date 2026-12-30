@@ -145,10 +145,15 @@ func (s *Service) advanceCloudAgentByID(userID, id string) error {
 func (s *Service) advanceCloudAgents() {
 	s.agentSchedulerMu.Lock()
 	defer s.agentSchedulerMu.Unlock()
-	roots, err := s.repo.CloudAgentRoots()
+	roots, err := s.repo.CloudAgentRootsAfter(s.agentRootRecoveryCursor)
 	if err != nil {
 		log.Printf("agent recovery: %v", err)
 		return
+	}
+	// 按扫描位置推进，避免坏记录挡住后页。扫到末尾后重新检查已修复的任务。
+	s.agentRootRecoveryCursor = ""
+	if len(roots) == repository.CloudAgentRootPageSize {
+		s.agentRootRecoveryCursor = roots[len(roots)-1].ID
 	}
 	for _, task := range roots {
 		_, state, e := s.cloudAgentTask(task.UserID, task.ID)
