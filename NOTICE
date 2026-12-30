@@ -36,6 +36,11 @@ Selected post-change upstream references for this integration
   S3 storage bindings                       c785d9bd0
   New API video delivery and MartLLM Chat   e36a31013, 449f3f1a4
   CLI and MCP media prompts and bindings     0b19b862d
+  Model search and Skill status              f4562b5c4, c774aad13
+  Memory revision approval                    934669839
+  Host updater backup and recovery            3c7e3fa78
+  Canvas gesture focus                        925a02f90
+  Keyframe fallback and reconciliation UI     cef5600a0, 6af28a9c3
   Canvas summaries and node lookup          f4562b5c4
   Drama fallback health and lock ordering   cef5600a0, ddf2fdad8
   Admin search and payment navigation        f3abdfec5, 6af28a9c3

@@ -82,6 +82,27 @@ description: 信封、错误码与 OpenAPI
 | `GET /linghua/community/my-works` | 返回本人投稿和审核状态。个人中心的发布列表显示通过审核的作品。 |
 
 游客提交个人操作返回 401，未公开作品或当前不可用的创作过程返回 404。个人活动列表隐藏已下架的作品和失效的创作过程。
+
+## 灵画 CLI 与 MCP 模型查询
+
+模型查询需要 `read` 权限，沿用当前账号的渠道可见范围与计价。搜索结果中 `id` 是查询详情用的目录 ID，生成时仍使用 `modelKey`。同名模型可用 `channelId` 区分。
+
+| 操作 | HTTP | MCP 工具与参数 |
+| --- | --- | --- |
+| 搜索 | `GET /api/linghua/cli/models?type=image&q=keyword&channelId=channel` | `linghua_list_models` 可选 `type`、`q` 和 `channelId` |
+| 详情 | `GET /api/linghua/cli/models/:id?channelId=channel` | `linghua_get_model` 必传 `modelId`，可选 `channelId` |
+
+`q` 在模型显示名、模型键和 ID 中忽略大小写匹配子串。省略筛选条件时返回原有目录。详情仅接受精确 ID，返回 `{ model }`，含能力配置、默认参数和价格档位等信息。无匹配项或渠道不符时返回 404。
+
+```bash
+linghua models --type image --q "关键词" --json
+linghua models get <id> --channel <channelId> --json
+linghua skill status --json
+linghua skill status --target codex --offline
+```
+
+`skill status` 默认检查用户目录下的 `.agents`、`.claude`、`.codex` 和 `.cursor` 中的 `skills/linghua-tv/SKILL.md`，只读比较站点内置版本和文件内容。结果区分未安装、缺少版本、过期、一致、本地更新和同版本内容不同。网络出错会明确报错，`--offline` 只读取本地安装信息。检查不会覆盖本地修改，也不检查项目目录或平台技能库。使用 `skill install-self` 时默认安装到 agents 和 claude，显式传 `--target all` 才会覆盖四处。
+
 ## 灵画 CLI 与 MCP 画布节点
 
 以下操作沿用个人画布的 `canvas` 权限。默认读取仍返回完整画布。需要精简上下文时，按下表选择读取范围。
@@ -1162,7 +1183,7 @@ operations 的结构化配额在提交事务内实时统计账号的素材/画�
 - `canvas_preflight` 是只读体检，参数与 `generate_media_batch` 相同：逐条检查节点能否提交、提示词、参考就绪与 `@图片N` 等标签是否有对应参考；带模型选择时再做无扣费准入，核对能力、报价与本轮剩余预算，返回失败/警告数与逐条问题。体检不创建任务、不预留积分。
 - `canvas_build_board`（写工具，需 `snapshotHash`）按分镜脚本一次搭制作看板：总控 Markdown、按类别分三列的资产占位图（`metadata.assetCategory`，放在资产背板内）、每个镜头行的关键帧与视频占位（提示词取 `imageGenerationPrompt` / `videoMotionPrompt`，缺省拼 `plotDescription` 等字段）、按幕分组的背板（`metadata.frame.color` 为语义色名），以及资产→关键帧、镜头行→关键帧/视频（写入行的 `imageNodeId` / `videoNodeId`）、关键帧→视频的连线，视频占位的首帧指向关键帧。布局由服务端确定性计算并放在现有内容右侧；节点 ID 由画布、分镜与行派生，重复调用只补缺失内容。整次搭建是一条可撤销的画布改动。
 - `ask_user` 给出一个问题与 2–6 个候选项（或最多 16 个表单字段，字段可带 `section` 分组）后结束本轮；`recordDecision=true` 时用户提交问卷后，前端在画布上新建「决策确认单」Markdown 节点，并在答案里带上 `decisionNodeId`。界面在输入框上方显示可点击的选项卡片；用户点选或输入后作为新一轮继续。运行中也可以用插话直接回答。Agent 普通回复末尾的编号选项（问句或“你可以：”之后列出 2–6 条短句）在本轮停下后也显示为卡片，点击即把该条作为用户回复发送；这是前端展示规则，不改变事件或运行合同，识别不出时保持原文。
-- 长期记忆：每个用户一份记忆文件，分「关于用户」和「工作笔记」。每轮开始时冻结快照，以 `agentContextSource: "agent_memory_doc"` 的 user 数据消息插在最后一条真实用户消息前，不进 system；用户这条消息含“记住、以后、下次、叫我”等说法时，快照末尾附一句提示。`memory_update` 一次最多 10 项 `add` / `replace` / `remove`，单条最多 400 字，全文默认 5000 字，每轮最多调用 8 次；同一调用 ID 重放不重复写。`auto` 模式立即生效并发出 `memory_updated` 事件（聊天里可撤销），`review` 模式写成待确认修订，`off` 不注入也不开放工具，`read_only` 运行不能写。旧的 `remember_lesson` / `recall_lessons` 已从工具表移除。
+- 长期记忆：每个用户一份记忆文件，分「关于用户」和「工作笔记」。每轮开始时冻结快照，以 `agentContextSource: "agent_memory_doc"` 的 user 数据消息插在最后一条真实用户消息前，不进 system；用户这条消息含“记住、以后、下次、叫我”等说法时，快照末尾附一句提示。`memory_update` 一次最多 10 项 `add` / `replace` / `remove`，单条最多 400 字，全文默认 5000 字，每轮最多调用 8 次；同一调用 ID 重放不重复写。`auto` 仅在全部实际变更都是新增时自动保存，含改写或删除的批次整体待确认。`review` 下所有变更都需确认。`memory_updated` 事件以 `applied` 或 `pending_review` 区分生效与待确认，已生效的修订可以撤销。`off` 不注入也不开放工具，`read_only` 运行不能写。旧的 `remember_lesson` / `recall_lessons` 已从工具表移除。
 - 技能市场：已安装技能都不适用时，`skill_market_search` 在用户未安装的公开技能里按关键词找最多 5 个候选（只返回名称、简介和分类，不能读正文）；`skill_recommend` 只能推荐本轮检索返回过、且用户尚未安装的技能（最多 3 个，每轮一次），发出 `skill_install_suggested` 事件由界面显示安装卡片。Agent 不能自行安装。
 - `canvas_list_node_types` 从服务端节点能力 registry 返回当前可用类型；可更新节点的 `updateFields` 同时包含字段类型、最大字符数和字段语义。模型不能从前端渲染器、技能或偏好文档推断额外能力。
 - `canvas_apply_ops` 必须带 `snapshotHash`，每批最多 20 项；`add_node` 可省略坐标：服务端按画布内容落位（优先贴合本批连线的对端，否则追加到同泳道之后并避让已有节点），不再落到原点重叠；`update_node` 的 patch 额外支持 `x`/`y`（坐标绝对值上限 1e6）用于微调单个节点。支持新增文本、Markdown、图片、视频、音频、分组与分镜表节点，以及 `connect_nodes` 引用连线。媒体占位节点的 `content` 是提示词，不是媒体 URL；只建节点不提交收费生成。`update_node` 的字段映射完全由能力 registry 决定：文本 / Markdown 可改标题和正文，图片 / 视频 / 音频可改标题和下一次生成使用的提示词草稿；媒体更新参数中的 `content` 写入 `metadata.composerContent`，不会覆盖媒体结果 `metadata.content`、已提交提示词 `metadata.prompt`、任务状态或引用状态。锁定节点、删除、任意元数据写入、自连接、重复边与不存在的端点仍被服务端拒绝。
@@ -1268,6 +1289,8 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 
 ### 支付对账筛选及 CSV 导出
 
+后台支付对账页在切换支付渠道、执行状态、账单日期或重置时从第一页重新查询。筛选切换会取消上次请求，新结果成功加载且有数据后，才可按相同条件导出汇总。
+
 已入账且账单匹配的积分充值订单，只有邀请关系、推广规则和推广人资格可追溯到入账时才自动补发漏发的返佣，结果记为 `recovered`。无法核实的记录记为 `referral_review`，计入异常。明细和 CSV 都支持 `result=referral_review`，可根据明细说明复核。
 
 `GET /api/admin/payments/reconciliations` 支持 `providerId`、`status`（`running` / `completed` / `failed`）、`from`、`to`（账单日期，包含起止日）、`page`、`pageSize`。任务有 `billImportedAt` 时表示本次账单已导入，可结合 `status` 判断是否仍有待核对明细。`GET /api/admin/payments/reconciliations/:id/items` 支持 `result`、`page`、`pageSize`。`result=abnormal` 选出已识别的差异，`unchecked` 单独筛选待核对项，未指定或 `all` 表示全部。具体结果还支持 `invalid_bill_record`、`matched`、`recovered`、`local_order_not_found`、`provider_record_missing`、`amount_mismatch`、`trade_no_mismatch`、`credit_failed`。
@@ -1301,7 +1324,7 @@ CSV 使用中文表头、UTF-8 BOM、CRLF；金额按整数分精确转换为两
 | `PATCH /api/agent/memory/settings` | `{ mode: "auto" \| "review" \| "off" }`；关闭后不注入、不开放写入工具，已有内容保留 |
 | `GET /api/agent/memory/revisions?status=&limit=` | `{ revisions }`，每项含 `id/actor/runId?/status/summary/baseRevision/revision/changes/canUndo/createdAt/decidedAt?/restoredAt?`；`status` 可选 `applied/pending/rejected` |
 | `POST /api/agent/memory/revisions/:revisionId/undo` | 撤销一条已生效的修订，撤销本身也留一条修订；相关条目之后又被改过时返回 409，不覆盖新内容 |
-| `POST /api/agent/memory/revisions/:revisionId/decide` | `{ decision: "approve" \| "reject" }` 处理需确认模式下的待定修改；采纳时在当前内容上重放原操作并重新校验，依赖的条目已变化返回 409 |
+| `POST /api/agent/memory/revisions/:revisionId/decide` | `{ decision: "approve" \| "reject" }` 处理 `auto` 和 `review` 下的待定修改；采纳时在当前内容上重放原操作并重新校验，依赖的条目已变化返回 409 |
 
 每个用户只保留最近 100 条已结束的修订；待确认修订最多 20 条，不参与裁剪。表结构见 [后端数据库](./backend-database)。
 

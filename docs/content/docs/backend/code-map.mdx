@@ -144,6 +144,7 @@ description: 从产品功能快速定位主要代码入口
 
 ## Agent 记忆、Pi 与 MCP
 
+- 灵画外部模型搜索和详情由 `backend/internal/app/external_cli.go` 读取当前用户目录，HTTP 和 MCP 入口分别在 `handler/external_cli.go`、`handler/external_mcp.go`。内置 Skill 的版本和说明在 `handler/external_cli_assets.go`，安装检查在 `handler/external_cli_script.mjs`。
 - `web/src/components/canvas/canvas-cloud-agent-panel.tsx` 处理发送队列的读取、暂存和重新读取。`web/src/services/cloud-agent-outbox.ts` 按账号和对话串行保存本机记录。
 - `backend/internal/app/cloud_agent_context_compaction.go` 在压缩失败时继承历史摘要并合并决策。`cloudAgentCheckpointOperations` 按任务最近状态重建操作历史和待办。
 - 用户工作回忆：`app/cloud_agent_memory_recall.go`、`repository/agent_memory_recall.go`；长期偏好沿用 `cloud_agent_memory_document*.go`。冻结注入在 `cloud_agent_skill_catalog.go`，按需检索工具为 `memory_search`。
@@ -341,7 +342,7 @@ description: 从产品功能快速定位主要代码入口
 | 参数结构与 schema | `internal/agent/tool/{read_args,schema}.go` 由 8 个读取参数类型生成 schema，实际解码使用同一类型；其余工具保留相邻契约。`app/cloud_agent_tools.go` 输出供应商 schema，golden 测试守工具顺序和字段语义 |
 | 画布事实与节点能力 | `internal/canvas/capability/` 注册能力，`app/cloud_agent_canvas_state.go` 提供分页/定向读取；`cloud_agent.go` 只给焦点节点有界摘要及一跳邻居。旧 CanvasIntelligence、平行 CanvasToolRegistry 与无执行器的标准工具代码已移除 |
 | 单一行为策略 | `internal/prompts/agent-system-policy.md` 为 v17 运行资源；`prompts/agent_policy.go` 只 embed 此文件，并派生媒体标识；`app/cloud_agent_policy.go` 编译能力、权限等事实。独立媒体策略文件已移除，`prompts/AGENTS.md` 仅是维护约定，不拼入模型输入 |
-| 长期记忆文件 | `app/cloud_agent_memory_document.go` 负责条目校验、快照文本、首次创建与旧经验导入；`cloud_agent_memory_document_write.go` 执行 `memory_update` 的整批操作（auto 直接生效、review 写待确认）；`cloud_agent_memory_document_api.go` 提供读取、保存、模式、修订、撤销与确认；`cloud_agent_tools_memory.go` 是工具处理器；`repository/agent_memory_document.go` 做 revision CAS 和修订裁剪；`handler/agent_memory_document.go` 接线。表结构见数据库 Schema 76 |
+| 长期记忆文件 | `app/cloud_agent_memory_document.go` 负责条目校验、快照文本、首次创建与旧经验导入；`cloud_agent_memory_document_write.go` 执行 `memory_update` 的整批操作（auto 仅自动新增、review 全部待确认）；`cloud_agent_memory_document_api.go` 提供读取、保存、模式、修订、撤销与确认；`cloud_agent_tools_memory.go` 是工具处理器；`repository/agent_memory_document.go` 做 revision CAS 和修订裁剪；`handler/agent_memory_document.go` 接线。表结构见数据库 Schema 76 |
 | 技能自动发现与市场推荐 | `app/cloud_agent_skill_catalog.go` 冻结本轮技能范围，生成有预算的目录与技能提示；`skills/skills_agent.go` / `repository/skills_agent.go` 读目录行、使用方式与读取次数；`skills/skills_recommendations.go` + `seed/recommendations.json` 是行业推荐；`app/cloud_agent_tools_memory.go` 内的 `skill_market_search` / `skill_recommend` 只返回候选和发出安装卡片事件 |
 | 旧版经验（保留） | `app/cloud_agent_lessons.go` 和 `repository/agent_lesson.go` 按用户分批扫描，供全量导出和导入去重使用。`cloud_agent_memory_compact.go` 和 `cloud_agent_memory_proposal*.go` 处理手动、周期压缩及提案审批。Agent 不再注入或直接写入旧经验 |
 | 前端记忆与技能 | `web/src/pages/settings/agent-memory-pane.tsx` 管理记忆文件、模式和修订；`services/api/agent-memory.ts` 是调用面；聊天里的记忆与安装卡片在 `components/canvas/canvas-cloud-agent-memory-cards.tsx`；行业推荐弹窗在 `components/skills/skill-recommendations-modal.tsx`；管理员只读查看在 `pages/admin/components/agent-memory-documents-panel.tsx` |
