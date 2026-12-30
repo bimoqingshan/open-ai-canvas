@@ -24,7 +24,7 @@ import {
 import { http } from "@/services/api/request";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { CliSkillGuideSection, CodeSnippet } from "./guide-section";
+import { CliSkillGuideSection, CodeSnippet, MCP_TOOL_COUNT } from "./guide-section";
 import "./cli-skill.css";
 
 const ALL_SCOPES: ExternalScope[] = ["read", "generate", "assets", "canvas", "drama", "skills"];
@@ -298,7 +298,7 @@ export default function CliSkillPage({ embedded = false }: { embedded?: boolean 
                         <span className="cli-skill-stat-value" title={downloads.mcpEndpoint}>
                             /api/linghua/mcp
                         </span>
-                        <span className="cli-skill-stat-meta">Streamable HTTP · 28 个工具 · 4 个资源</span>
+                        <span className="cli-skill-stat-meta">Streamable HTTP · {MCP_TOOL_COUNT} 个工具 · 4 个资源</span>
                     </div>
                 </section>
 

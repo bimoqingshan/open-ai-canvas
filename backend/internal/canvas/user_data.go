@@ -441,6 +441,10 @@ func (s *Service) ApplyUserCanvasOperations(userID, canvasID string, req CanvasO
 				return kernel.NotFound("画布不存在或已删除")
 			}
 			if !isCreate {
+				// 编辑器允许无冲突的字段合并。按指定版本执行的批量操作必须在持锁后重新核对快照。
+				if req.RequireBaseRevision && (req.BaseRevision == nil || *req.BaseRevision != existing.Revision) {
+					return canvasMutationError("canvas_field_conflict", "画布版本已变化，请重新读取画布后再提交")
+				}
 				for _, operation := range req.Operations {
 					if operation.Type == "create_canvas" {
 						return canvasOperationConflict("画布 %q 已存在，不能重复创建", canvasID)

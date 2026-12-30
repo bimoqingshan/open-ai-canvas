@@ -26,6 +26,7 @@ type CanvasOperationsRequest struct {
 	Operations            []CanvasOperation       `json:"operations"`
 	EditProofs            []model.CanvasEditProof `json:"editProofs,omitempty"`
 	TrustedServerMutation bool                    `json:"-"`
+	RequireBaseRevision   bool                    `json:"-"`
 }
 
 var (

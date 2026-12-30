@@ -52,7 +52,7 @@ const MCP_TOOL_GROUPS = [
     },
     {
         group: "画布与节点编辑 (canvas)",
-        tools: "linghua_list_canvases, linghua_get_canvas, linghua_create_canvas, linghua_add_canvas_node, linghua_update_canvas_node, linghua_delete_canvas_node, linghua_connect_canvas_nodes",
+        tools: "linghua_list_canvases, linghua_get_canvas, linghua_batch_canvas, linghua_create_canvas, linghua_add_canvas_node, linghua_update_canvas_node, linghua_delete_canvas_node, linghua_connect_canvas_nodes",
     },
     {
         group: "短剧项目与分镜 (drama)",
@@ -63,6 +63,8 @@ const MCP_TOOL_GROUPS = [
         tools: "linghua_list_skills, linghua_get_skill",
     },
 ];
+
+export const MCP_TOOL_COUNT = MCP_TOOL_GROUPS.reduce((total, group) => total + group.tools.split(",").length, 0);
 
 export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleImageModel, sampleVideoModel }: { origin: string; brandName: string; sampleToken?: string; sampleImageModel?: string; sampleVideoModel?: string }) {
     const [guideMode, setGuideMode] = useState<GuideMode>("mcp");
@@ -253,7 +255,7 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                             2
                         </span>
                         <div className="cli-skill-step-body">
-                            <h3>MCP Server 已开放的 28 个工具与 4 个资源</h3>
+                            <h3>MCP Server 已开放的 {MCP_TOOL_COUNT} 个工具与 4 个资源</h3>
                             <p className="cli-skill-step-desc">
                                 服务端会根据当前密钥的 <code>scopes</code> 动态过滤 <code>tools/list</code> 返回结果，只暴露已授权工具，节省上下文 Token 并保障最小权限。同时支持读取 <code>linghua://whoami</code>、<code>linghua://models</code>、
                                 <code>linghua://canvases</code>、<code>linghua://dramas</code> 资源。
@@ -360,6 +362,10 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                 <CodeSnippet
                                     label="创建画布与增删改节点 / 连线"
                                     code={`# 1. 创建新画布\nlinghua canvas create "赛博短剧分镜板" --json\n\n# 2. 添加文本节点与图片节点并自动连线\nlinghua canvas add-node <canvasId> --type text --title "开场脚本" --content "雨夜追逐"\nlinghua canvas add-node <canvasId> --type image --title "分镜01" --ref ./scene.png --from <textNodeId>\n\n# 3. 编辑节点内容或坐标 / 删除节点\nlinghua canvas edit-node <canvasId> <nodeId> --title "分镜01-定稿" --x 520 --y 160\nlinghua canvas delete-node <canvasId> <nodeId>`}
+                                />
+                                <CodeSnippet
+                                    label="读取画布摘要、单个节点与批量编辑"
+                                    code={`linghua canvas get <canvasId> --mode summary --json\nlinghua canvas get <canvasId> --node <nodeId> --json\n\n# 将下面的 JSON 保存为 batch.json，版本号替换成刚读取的 revision\n{"expectedRevision":3,"operations":[{"type":"create_node","node":{"type":"text","title":"下一镜"}}]}\nlinghua canvas batch <canvasId> --file batch.json --json`}
                                 />
                                 <CodeSnippet
                                     label="操作短剧项目（分集 · 分镜 · 角色 · 生产控制）"

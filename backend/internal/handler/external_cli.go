@@ -396,12 +396,31 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		canvas, err := svc.ExternalCLICanvasDetail(user, c.Param("id"))
+		canvas, err := svc.ExternalCLIReadCanvas(user, c.Param("id"), c.Query("mode"), c.Query("nodeId"))
 		if err != nil {
 			failService(c, err)
 			return
 		}
 		ok(c, gin.H{"canvas": canvas})
+	})
+
+	group.POST("/canvases/:id/batch", func(c *gin.Context) {
+		user, _, err := currentExternalCLIActor(c, svc, service.ExternalScopeCanvas)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		var req service.ExternalCLICanvasBatchRequest
+		if err := decodeStrictJSON(c, &req, 4<<20); err != nil {
+			failBind(c, err)
+			return
+		}
+		result, err := svc.ExternalCLIBatchCanvas(user, c.Param("id"), req)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, result)
 	})
 
 	group.DELETE("/canvases/:id", func(c *gin.Context) {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -91,68 +92,40 @@ func (s *Service) ExternalCLICreateCanvas(user *model.User, req ExternalCLICreat
 	}
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	titleRaw, _ := json.Marshal(title)
-	ops := []CanvasOperation{
-		{
-			Type:  "create_canvas",
-			ID:    canvasID,
-			Patch: map[string]json.RawMessage{"title": titleRaw},
-		},
+	create := CanvasOperation{
+		Type:  "create_canvas",
+		ID:    canvasID,
+		Patch: map[string]json.RawMessage{"title": titleRaw},
 	}
 
 	if len(req.Nodes)+len(req.Connections) > 499 {
 		return nil, BadAuthRequest("单次创建画布的节点与连线总数不能超过 499 个")
 	}
-	resourceIDs := make([]string, 0, len(req.Nodes))
-	for _, nodeInput := range req.Nodes {
-		if resID := strings.TrimSpace(nodeInput.ResourceID); resID != "" {
-			resourceIDs = append(resourceIDs, resID)
-		}
-	}
-	var preloadedResources map[string]model.Resource
-	if len(resourceIDs) > 0 {
-		resolved, resErr := s.repo.ResolvedResourcesForUserIDs(user.ID, resourceIDs)
-		if resErr != nil {
-			return nil, resErr
-		}
-		preloadedResources = make(map[string]model.Resource, len(resolved))
-		for id, row := range resolved {
-			if row != nil {
-				preloadedResources[id] = *row
-			}
-		}
-	}
+	media := make(map[string]map[string]any)
 	builtNodes := make([]map[string]any, 0, len(req.Nodes))
 	for index, nodeInput := range req.Nodes {
-		nodeObj, err := s.buildExternalCanvasNodeWithResources(user.ID, nodeInput, builtNodes, index, nowISO, preloadedResources)
+		nodeObj, err := buildExternalCanvasNode(nodeInput, builtNodes, index, nowISO)
 		if err != nil {
 			return nil, err
 		}
 		builtNodes = append(builtNodes, nodeObj)
-		nodeRaw, err := json.Marshal(nodeObj)
-		if err != nil {
-			return nil, err
+		if strings.TrimSpace(nodeInput.ResourceID) != "" {
+			media[stringValue(nodeObj["id"])] = nodeObj
 		}
-		ops = append(ops, CanvasOperation{Type: "create_node", Node: nodeRaw})
 	}
 
-	for _, connInput := range req.Connections {
-		connObj, err := buildExternalCanvasConnection(connInput)
+	connections := make([]map[string]any, 0, len(req.Connections))
+	for _, input := range req.Connections {
+		conn, err := buildExternalCanvasConnection(input)
 		if err != nil {
 			return nil, err
 		}
-		connRaw, err := json.Marshal(connObj)
-		if err != nil {
-			return nil, err
-		}
-		ops = append(ops, CanvasOperation{Type: "create_connection", Connection: connRaw})
+		connections = append(connections, conn)
 	}
-
-	opReq := CanvasOperationsRequest{
-		MutationID:            "external-cli-create-canvas:" + newID(),
-		Operations:            ops,
-		TrustedServerMutation: false,
-	}
-	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
+	summary, err := s.applyExternalCanvasOperations(user.ID, canvasID, media, func() (CanvasOperationsRequest, error) {
+		ops := canvas.DiffCanvasDocuments(nil, map[string]any{"nodes": builtNodes, "connections": connections})
+		return CanvasOperationsRequest{MutationID: "external-cli-create-canvas:" + newID(), Operations: append([]CanvasOperation{create}, ops...)}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -181,15 +154,14 @@ func (s *Service) ExternalCLIAddCanvasNode(user *model.User, canvasID string, in
 	}
 	existingNodes := extractCanvasObjects(doc["nodes"])
 	nowISO := time.Now().UTC().Format(time.RFC3339)
-	nodeObj, err := s.buildExternalCanvasNode(user.ID, input, existingNodes, len(existingNodes), nowISO)
+	nodeObj, err := buildExternalCanvasNode(input, existingNodes, len(existingNodes), nowISO)
 	if err != nil {
 		return nil, err
 	}
-	nodeRaw, err := json.Marshal(nodeObj)
-	if err != nil {
-		return nil, err
+	media := make(map[string]map[string]any)
+	if strings.TrimSpace(input.ResourceID) != "" {
+		media[stringValue(nodeObj["id"])] = nodeObj
 	}
-	ops := []CanvasOperation{{Type: "create_node", Node: nodeRaw}}
 	var createdConn map[string]any
 	if fromID := strings.TrimSpace(input.ConnectFromNodeID); fromID != "" {
 		if !canvasHasNodeID(existingNodes, fromID) {
@@ -202,17 +174,15 @@ func (s *Service) ExternalCLIAddCanvasNode(user *model.User, canvasID string, in
 		if connErr != nil {
 			return nil, connErr
 		}
-		connRaw, _ := json.Marshal(connObj)
-		ops = append(ops, CanvasOperation{Type: "create_connection", Connection: connRaw})
 		createdConn = connObj
 	}
-	opReq := CanvasOperationsRequest{
-		MutationID:            "external-cli-add-node:" + newID(),
-		BaseRevision:          &rev,
-		Operations:            ops,
-		TrustedServerMutation: false,
-	}
-	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
+	summary, err := s.applyExternalCanvasOperations(user.ID, canvasID, media, func() (CanvasOperationsRequest, error) {
+		after := map[string]any{"nodes": []map[string]any{nodeObj}}
+		if createdConn != nil {
+			after["connections"] = []map[string]any{createdConn}
+		}
+		return CanvasOperationsRequest{MutationID: "external-cli-add-node:" + newID(), BaseRevision: &rev, Operations: canvas.DiffCanvasDocuments(nil, after)}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -260,11 +230,38 @@ func (s *Service) ExternalCLIUpdateCanvasNode(user *model.User, canvasID string,
 	if current == nil {
 		return nil, NotFound("画布节点不存在：" + nodeID)
 	}
+	updated, err := updateExternalCanvasNode(current, req, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, err
+	}
+	media := make(map[string]map[string]any)
+	if req.ResourceID != nil && strings.TrimSpace(*req.ResourceID) != "" {
+		media[nodeID] = updated
+	}
+	summary, err := s.applyExternalCanvasOperations(user.ID, canvasID, media, func() (CanvasOperationsRequest, error) {
+		beforeDoc := map[string]any{"nodes": []map[string]any{current}}
+		afterDoc := map[string]any{"nodes": []map[string]any{updated}}
+		ops := canvas.DiffCanvasDocuments(beforeDoc, afterDoc)
+		if len(ops) == 0 {
+			return CanvasOperationsRequest{}, errExternalCanvasUnchanged
+		}
+		return CanvasOperationsRequest{MutationID: "external-cli-patch-node:" + newID(), BaseRevision: &rev, Operations: ops}, nil
+	})
+	if errors.Is(err, errExternalCanvasUnchanged) {
+		return &ExternalCLICanvasMutationResult{CanvasID: canvasID, Revision: rev, Node: updated}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ExternalCLICanvasMutationResult{CanvasID: canvasID, Revision: summary.Revision, Node: updated}, nil
+}
+
+func updateExternalCanvasNode(current map[string]any, req ExternalCLIUpdateCanvasNodeRequest, nowISO string) (map[string]any, error) {
 	updated, err := cloneMapJSON(current)
 	if err != nil {
 		return nil, err
 	}
-	updated["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
+	updated["updatedAt"] = nowISO
 	if req.Title != nil {
 		updated["title"] = strings.TrimSpace(*req.Title)
 	}
@@ -309,43 +306,23 @@ func (s *Service) ExternalCLIUpdateCanvasNode(user *model.User, canvasID string,
 		setExternalCanvasPrompt(stringValue(updated["type"]), meta, *req.Prompt)
 	}
 	if req.ResourceID != nil {
-		resID := strings.TrimSpace(*req.ResourceID)
-		if resID == "" {
-			delete(meta, "resourceId")
-			delete(meta, "storageKey")
-		} else {
-			if err := s.attachCanvasResourceMetadata(user.ID, stringValue(updated["type"]), resID, meta); err != nil {
-				return nil, err
-			}
+		for _, key := range []string{
+			"resourceId", "storageKey", "assetId", "assetVersionId", "imageUrl", "videoUrl", "audioUrl",
+			"width", "height", "naturalWidth", "naturalHeight", "bytes", "mimeType", "durationMs", "primaryImageId",
+			"previewContent", "videoPreview", "imageRotation", "hasAudio", "waveform", "waveformVersion",
+		} {
+			delete(meta, key)
+		}
+		if kind := stringValue(updated["type"]); kind == "image" || kind == "video" || kind == "audio" {
+			delete(meta, "content")
+			meta["status"] = "idle"
+		}
+		if resID := strings.TrimSpace(*req.ResourceID); resID != "" {
+			meta["resourceId"] = resID
 		}
 	}
 	updated["metadata"] = meta
-
-	beforeDoc := map[string]any{"nodes": []any{current}, "connections": []any{}}
-	afterDoc := map[string]any{"nodes": []any{updated}, "connections": []any{}}
-	ops := canvas.DiffCanvasDocuments(beforeDoc, afterDoc)
-	if len(ops) == 0 {
-		return &ExternalCLICanvasMutationResult{
-			CanvasID: canvasID,
-			Revision: rev,
-			Node:     updated,
-		}, nil
-	}
-	opReq := CanvasOperationsRequest{
-		MutationID:            "external-cli-patch-node:" + newID(),
-		BaseRevision:          &rev,
-		Operations:            ops,
-		TrustedServerMutation: false,
-	}
-	summary, err := s.ApplyUserCanvasOperations(user.ID, canvasID, opReq)
-	if err != nil {
-		return nil, err
-	}
-	return &ExternalCLICanvasMutationResult{
-		CanvasID: canvasID,
-		Revision: summary.Revision,
-		Node:     updated,
-	}, nil
+	return updated, nil
 }
 
 func (s *Service) ExternalCLIDeleteCanvasNode(user *model.User, canvasID string, nodeID string) (*ExternalCLICanvasMutationResult, error) {
@@ -522,11 +499,7 @@ func (s *Service) ExternalCLICreateDrama(user *model.User, input ExternalCLICrea
 }
 
 func (s *Service) readExternalCanvasDoc(userID, canvasID string) (map[string]any, int64, error) {
-	raw, err := s.UserCanvasProject(userID, canvasID)
-	if err != nil {
-		return nil, 0, err
-	}
-	meta, err := s.UserCanvasProjectMetadata(userID, canvasID)
+	raw, meta, err := s.UserCanvasProjectWithMetadata(userID, canvasID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -540,11 +513,7 @@ func (s *Service) readExternalCanvasDoc(userID, canvasID string) (map[string]any
 	return doc, meta.Revision, nil
 }
 
-func (s *Service) buildExternalCanvasNode(userID string, input ExternalCLICanvasNodeInput, existing []map[string]any, fallbackIndex int, nowISO string) (map[string]any, error) {
-	return s.buildExternalCanvasNodeWithResources(userID, input, existing, fallbackIndex, nowISO, nil)
-}
-
-func (s *Service) buildExternalCanvasNodeWithResources(userID string, input ExternalCLICanvasNodeInput, existing []map[string]any, fallbackIndex int, nowISO string, preloadedResources map[string]model.Resource) (map[string]any, error) {
+func buildExternalCanvasNode(input ExternalCLICanvasNodeInput, existing []map[string]any, fallbackIndex int, nowISO string) (map[string]any, error) {
 	nodeType := strings.ToLower(strings.TrimSpace(input.Type))
 	if nodeType == "" {
 		nodeType = "text"
@@ -587,9 +556,7 @@ func (s *Service) buildExternalCanvasNodeWithResources(userID string, input Exte
 		setExternalCanvasPrompt(nodeType, meta, input.Prompt)
 	}
 	if resID := strings.TrimSpace(input.ResourceID); resID != "" {
-		if err := s.attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resID, meta, preloadedResources); err != nil {
-			return nil, err
-		}
+		meta["resourceId"] = resID
 	}
 	node := map[string]any{
 		"id":        nodeID,
@@ -606,53 +573,6 @@ func (s *Service) buildExternalCanvasNodeWithResources(userID string, input Exte
 		node["parentId"] = parentID
 	}
 	return node, nil
-}
-
-func (s *Service) attachCanvasResourceMetadata(userID, nodeType, resourceID string, meta map[string]any) error {
-	return s.attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resourceID, meta, nil)
-}
-
-func (s *Service) attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resourceID string, meta map[string]any, preloadedResources map[string]model.Resource) error {
-	var res *model.Resource
-	if preloadedResources != nil {
-		if row, ok := preloadedResources[resourceID]; ok {
-			rowCopy := row
-			res = &rowCopy
-		} else {
-			return NotFound("绑定资源不存在或无权访问：" + resourceID)
-		}
-	} else {
-		loaded, err := s.Resource(userID, resourceID)
-		if err != nil {
-			return NotFound("绑定资源不存在或无权访问：" + resourceID)
-		}
-		res = loaded
-	}
-	if res.Status != model.ResourceStatusReady {
-		return BadAuthRequest("绑定资源尚未就绪：" + resourceID)
-	}
-	meta["resourceId"] = res.ID
-	meta["storageKey"] = "resource:" + res.ID
-	meta["status"] = "success"
-	if res.Width > 0 {
-		meta["width"] = res.Width
-	}
-	if res.Height > 0 {
-		meta["height"] = res.Height
-	}
-	if res.DurationMs > 0 {
-		meta["durationMs"] = res.DurationMs
-	}
-	fileURL := "/api/resources/" + res.ID + "/file"
-	switch nodeType {
-	case "image":
-		meta["imageUrl"] = fileURL
-	case "video":
-		meta["videoUrl"] = fileURL
-	case "audio":
-		meta["audioUrl"] = fileURL
-	}
-	return nil
 }
 
 func buildExternalCanvasConnection(input ExternalCLICanvasConnectionInput) (map[string]any, error) {

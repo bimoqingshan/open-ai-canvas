@@ -123,6 +123,10 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for missing canvas scope, got %d body=%s", rec.Code, rec.Body.String())
 	}
+	rec, _ = doJSON(http.MethodPost, "/api/linghua/cli/canvases/canvas-1/batch", "", readToken, `{}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("batch must require canvas scope, got %d", rec.Code)
+	}
 	rec, _ = doJSON(http.MethodPost, "/api/linghua/cli/generate", "", readToken, `{"type":"image","prompt":"hello"}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for missing generate scope, got %d body=%s", rec.Code, rec.Body.String())
@@ -296,12 +300,20 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	}
 	node1ID := node1Resp["node"].(map[string]any)["id"].(string)
 
-	node2Out := runCLI("canvas", "add-node", newCanvasID, "--type", "image", "--title", "画面01", "--prompt", "霓虹雨夜特写", "--from", node1ID, "--json")
+	image := model.Resource{ID: "cli-scene", UserID: owner, Status: model.ResourceStatusReady, Kind: "image", MimeType: "image/png", Provider: "local", ObjectKey: "scene.png", Width: 1024, Height: 576}
+	if err := db.Create(&image).Error; err != nil {
+		t.Fatal(err)
+	}
+	node2Out := runCLI("canvas", "add-node", newCanvasID, "--type", "image", "--title", "画面01", "--prompt", "霓虹雨夜特写", "--from", node1ID, "--ref", image.ID, "--json")
 	var node2Resp map[string]any
 	if err := json.Unmarshal([]byte(node2Out), &node2Resp); err != nil {
 		t.Fatalf("add-node 2 json invalid: %v\n%s", err, node2Out)
 	}
 	node2ID := node2Resp["node"].(map[string]any)["id"].(string)
+	assetID, _ := node2Resp["node"].(map[string]any)["metadata"].(map[string]any)["assetId"].(string)
+	if assetID == "" {
+		t.Fatal("CLI image reference was not bound to an asset")
+	}
 	if node2Resp["connection"] == nil {
 		t.Fatalf("expected auto connection from --from flag, got %#v", node2Resp)
 	}
@@ -317,6 +329,41 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 
 	if meta := editNodeResp["node"].(map[string]any)["metadata"].(map[string]any); meta["prompt"] != "霓虹雨夜远景" || meta["composerContent"] != meta["prompt"] {
 		t.Fatalf("CLI prompt mismatch: %+v", meta)
+	}
+
+	summaryOut := runCLI("canvas", "get", newCanvasID, "--mode", "summary", "--json")
+	var overview struct {
+		Canvas service.ExternalCLICanvasDetail `json:"canvas"`
+	}
+	if err := json.Unmarshal([]byte(summaryOut), &overview); err != nil || overview.Canvas.Mode != "summary" || len(overview.Canvas.Payload) != 0 || len(overview.Canvas.Nodes) != 2 {
+		t.Fatalf("unexpected CLI summary: %v %s", err, summaryOut)
+	}
+	revision := overview.Canvas.Revision
+	batchJSON := fmt.Sprintf(`{"expectedRevision":%d,"operations":[
+		{"type":"create_node","node":{"type":"text","id":"next-shot","title":"下一镜"}},
+		{"type":"create_connection","connection":{"fromNodeId":%q,"toNodeId":"next-shot"}}
+	]}`, revision, node2ID)
+	batchPath := filepath.Join(fakeHome, "batch.json")
+	if err := os.WriteFile(batchPath, []byte(batchJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	batchOut := runCLI("canvas", "batch", newCanvasID, "--file", batchPath, "--json")
+	var batch struct {
+		Revision  int64 `json:"revision"`
+		NodeCount int   `json:"nodeCount"`
+		EdgeCount int   `json:"edgeCount"`
+	}
+	if err := json.Unmarshal([]byte(batchOut), &batch); err != nil || batch.Revision != revision+1 || batch.NodeCount != 3 || batch.EdgeCount != 2 {
+		t.Fatalf("unexpected CLI batch: %v %s", err, batchOut)
+	}
+	batchURL := "/api/linghua/cli/canvases/" + newCanvasID + "/batch"
+	rec, env = doJSON(http.MethodPost, batchURL, "", fullToken, batchJSON)
+	if rec.Code != http.StatusConflict || env["reason"] != "canvas_field_conflict" {
+		t.Fatalf("stale batch should conflict: %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSON(http.MethodPost, batchURL, "", fullToken, strings.Replace(batchJSON, "title", "titel", 1))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown nested field should fail at entry: %d", rec.Code)
 	}
 
 	// 12. Short drama project creation, listing, and cast operations via real Node.js CLI + full token with drama scope.
@@ -379,14 +426,14 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		t.Fatalf("expected 202 for notification, got %d", notifRec.Code)
 	}
 
-	// tools/list reflects all scopes (28 tools)
+	// tools/list reflects all scopes.
 	listRec, listRes := callMCP(allScopesToken, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
 	if listRec.Code != http.StatusOK || listRes["error"] != nil {
 		t.Fatalf("mcp tools/list failed: %d %s", listRec.Code, listRec.Body.String())
 	}
 	mcpTools := listRes["result"].(map[string]any)["tools"].([]any)
-	if len(mcpTools) != 28 {
-		t.Fatalf("expected 28 MCP tools for all-scopes token, got %d", len(mcpTools))
+	if len(mcpTools) != 29 {
+		t.Fatalf("expected 29 MCP tools for all-scopes token, got %d", len(mcpTools))
 	}
 
 	// tools/list filters out unauthorized tools for narrower token (fullToken has no drama scope!)
@@ -397,6 +444,28 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	narrowTools := narrowRes["result"].(map[string]any)["tools"].([]any)
 	if len(narrowTools) >= len(mcpTools) {
 		t.Fatalf("expected narrower token without drama scope to see fewer tools: narrow=%d all=%d", len(narrowTools), len(mcpTools))
+	}
+
+	getRec, getRes := callMCP(allScopesToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"linghua_get_canvas","arguments":{"canvasId":%q,"nodeId":%q}}}`, newCanvasID, node2ID))
+	if getRec.Code != http.StatusOK || getRes["error"] != nil || getRes["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("MCP single node failed: %s", getRec.Body.String())
+	}
+	single := getRes["result"].(map[string]any)["structuredContent"].(map[string]any)["canvas"].(map[string]any)
+	if single["mode"] != "node" || single["payload"] != nil || single["node"].(map[string]any)["metadata"].(map[string]any)["assetId"] != assetID {
+		t.Fatalf("unexpected MCP node projection: %+v", single)
+	}
+	batchRec, batchRes := callMCP(allScopesToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"linghua_batch_canvas","arguments":{"canvasId":%q,"expectedRevision":%v,"operations":[{"type":"update_node","nodeId":"next-shot","patch":{"title":"定稿"}}]}}}`, newCanvasID, single["revision"]))
+	if batchRec.Code != http.StatusOK || batchRes["error"] != nil || batchRes["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("MCP batch failed: %s", batchRec.Body.String())
+	}
+	singleOut := runCLI("canvas", "get", newCanvasID, "--node", "next-shot", "--json")
+	var readback struct {
+		Canvas struct {
+			Node map[string]any `json:"node"`
+		} `json:"canvas"`
+	}
+	if err := json.Unmarshal([]byte(singleOut), &readback); err != nil || readback.Canvas.Node["title"] != "定稿" {
+		t.Fatalf("CLI could not read MCP change: %v %s", err, singleOut)
 	}
 
 	updateRec, updateRes := callMCP(allScopesToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"linghua_update_canvas_node","arguments":{"canvasId":%q,"nodeId":%q,"prompt":"雨后清晨"}}}`, newCanvasID, node2ID))

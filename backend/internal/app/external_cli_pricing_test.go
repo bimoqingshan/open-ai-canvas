@@ -264,12 +264,16 @@ func TestExternalCLIHydrateMediaInputSanitizationAndCanvasMetadata(t *testing.T)
 		t.Fatal("expected mismatched resource kind to be rejected")
 	}
 
-	// 2. attachCanvasResourceMetadata sets storageKey.
-	meta := map[string]any{}
-	if err := svc.attachCanvasResourceMetadata(user.ID, "image", readyImg.ID, meta); err != nil {
+	project, err := svc.ExternalCLICreateCanvas(user, ExternalCLICreateCanvasRequest{Title: "绑定媒体"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if meta["storageKey"] != "resource:"+readyImg.ID || meta["resourceId"] != readyImg.ID {
+	added, err := svc.ExternalCLIAddCanvasNode(user, project.CanvasID, ExternalCLICanvasNodeInput{Type: "image", ResourceID: readyImg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := added.Node["metadata"].(map[string]any)
+	if meta["storageKey"] != "resource:"+readyImg.ID || meta["resourceId"] != readyImg.ID || stringValue(meta["assetId"]) == "" {
 		t.Fatalf("meta = %#v, want storageKey=resource:%s", meta, readyImg.ID)
 	}
 

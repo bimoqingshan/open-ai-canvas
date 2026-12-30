@@ -21,6 +21,7 @@ type (
 	ExternalCLITaskView                = app.ExternalCLITaskView
 	ExternalCLICanvasSummary           = app.ExternalCLICanvasSummary
 	ExternalCLICanvasDetail            = app.ExternalCLICanvasDetail
+	ExternalCLICanvasBatchRequest      = app.ExternalCLICanvasBatchRequest
 	ExternalCLICanvasNodeInput         = app.ExternalCLICanvasNodeInput
 	ExternalCLICanvasConnectionInput   = app.ExternalCLICanvasConnectionInput
 	ExternalCLICreateCanvasRequest     = app.ExternalCLICreateCanvasRequest

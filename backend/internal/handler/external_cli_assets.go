@@ -237,7 +237,26 @@ linghua canvas add-node <canvasId> --type image --title "分镜01" --prompt "霓
 linghua canvas edit-node <canvasId> <nodeId> --title "分镜01-精修" --x 520 --y 160 --json
 linghua canvas connect <canvasId> <fromNodeId> <toNodeId> --json
 linghua canvas delete-node <canvasId> <nodeId> --json
+linghua canvas get <canvasId> --mode summary --json
+linghua canvas get <canvasId> --node <nodeId> --json
+linghua canvas batch <canvasId> --file batch.json --json
 `+"```"+`
+
+Read a summary before editing. Use its revision as expectedRevision in batch.json.
+For example, if the revision is 3, the file could contain the following changes.
+
+`+"```json"+`
+{"expectedRevision":3,"operations":[
+  {"type":"create_node","node":{"id":"shot01","type":"text","content":"开场"}},
+  {"type":"create_node","node":{"type":"image","prompt":"雨夜街头","connectFromNodeId":"shot01"}}
+]}
+`+"```"+`
+
+Each batch applies 1–25 operations together. On a revision conflict, read the
+latest canvas and review the changes before resubmitting. The MCP equivalents
+are linghua_get_canvas (mode or nodeId) and linghua_batch_canvas (canvasId,
+expectedRevision and operations). Use resourceId for an uploaded image, video
+or audio file. The server reuses or creates its library asset during the edit.
 
 ### 6. Short Drama Projects (Episodes, Shots, Cast & Pipeline)
 
@@ -323,7 +342,8 @@ Response envelope:
 | GET | `+"`/api/linghua/cli/resources/:id/file`"+` | `+"`read`"+` | Download resource binary file |
 | GET | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | List user canvas projects |
 | POST | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | Create a canvas project with optional initial nodes/connections |
-| GET / DELETE | `+"`/api/linghua/cli/canvases/:id`"+` | `+"`canvas`"+` | Fetch or delete canvas project |
+| GET / DELETE | `+"`/api/linghua/cli/canvases/:id`"+` | `+"`canvas`"+` | Fetch (full by default, mode=summary or nodeId for partial reads) or delete a canvas |
+| POST | `+"`/api/linghua/cli/canvases/:id/batch`"+` | `+"`canvas`"+` | Apply 1–25 operations at expectedRevision. Supported types are create_node (node), update_node (nodeId, patch), delete_node (nodeId), create_connection (connection), delete_connection (connectionId) |
 | POST | `+"`/api/linghua/cli/canvases/:id/nodes`"+` | `+"`canvas`"+` | Add a node (text/image/video/audio/script/frame) to canvas |
 | PATCH / DELETE | `+"`/api/linghua/cli/canvases/:id/nodes/:nodeId`"+` | `+"`canvas`"+` | Edit or delete a canvas node |
 | POST / DELETE | `+"`/api/linghua/cli/canvases/:id/connections`"+` | `+"`canvas`"+` | Connect or disconnect canvas nodes |

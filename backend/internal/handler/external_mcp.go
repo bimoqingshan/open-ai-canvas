@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -531,12 +533,29 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		}
 		var args struct {
 			CanvasID string `json:"canvasId"`
+			Mode     string `json:"mode"`
+			NodeID   string `json:"nodeId"`
 		}
 		if err := decode(&args); err != nil {
 			return nil, err
 		}
-		canvas, err := svc.ExternalCLICanvasDetail(user, args.CanvasID)
+		canvas, err := svc.ExternalCLIReadCanvas(user, args.CanvasID, args.Mode, args.NodeID)
 		return map[string]any{"canvas": canvas}, err
+
+	case "linghua_batch_canvas":
+		if err := requireScope(service.ExternalScopeCanvas); err != nil {
+			return nil, err
+		}
+		var args struct {
+			CanvasID string `json:"canvasId"`
+			service.ExternalCLICanvasBatchRequest
+		}
+		decoder := json.NewDecoder(bytes.NewReader(rawArgs))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&args); err != nil {
+			return nil, kernel.BadAuthRequest("画布批量编辑参数格式错误")
+		}
+		return svc.ExternalCLIBatchCanvas(user, args.CanvasID, args.ExternalCLICanvasBatchRequest)
 
 	case "linghua_create_canvas":
 		if err := requireScope(service.ExternalScopeCanvas); err != nil {
@@ -850,6 +869,39 @@ func mcpObjSchema(properties map[string]any, required ...string) map[string]any 
 	return schema
 }
 
+func mcpCanvasBatchSchema() map[string]any {
+	text := map[string]any{"type": "string"}
+	number := map[string]any{"type": "number"}
+	fields := map[string]any{
+		"title": text, "content": text, "prompt": text, "parentId": text, "resourceId": text,
+		"x": number, "y": number, "width": number, "height": number,
+		"metadata": map[string]any{"type": "object"},
+	}
+	node := maps.Clone(fields)
+	node["id"], node["type"], node["connectFromNodeId"] = text, text, text
+	connection := mcpObjSchema(map[string]any{
+		"id": text, "fromNodeId": text, "toNodeId": text, "relation": text,
+	}, "fromNodeId", "toNodeId")
+	operation := func(kind string, props map[string]any, required ...string) map[string]any {
+		props["type"] = map[string]any{"const": kind}
+		schema := mcpObjSchema(props, append([]string{"type"}, required...)...)
+		schema["additionalProperties"] = false
+		return schema
+	}
+	items := map[string]any{"oneOf": []map[string]any{
+		operation("create_node", map[string]any{"node": mcpObjSchema(node, "type")}, "node"),
+		operation("update_node", map[string]any{"nodeId": text, "patch": mcpObjSchema(fields)}, "nodeId", "patch"),
+		operation("delete_node", map[string]any{"nodeId": text}, "nodeId"),
+		operation("create_connection", map[string]any{"connection": connection}, "connection"),
+		operation("delete_connection", map[string]any{"connectionId": text}, "connectionId"),
+	}}
+	return mcpObjSchema(map[string]any{
+		"canvasId":         text,
+		"expectedRevision": map[string]any{"type": "integer", "minimum": 0},
+		"operations":       map[string]any{"type": "array", "minItems": 1, "maxItems": 25, "items": items},
+	}, "canvasId", "expectedRevision", "operations")
+}
+
 func externalMCPTools() []mcpToolDef {
 	return []mcpToolDef{
 		{
@@ -939,11 +991,19 @@ func externalMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "linghua_get_canvas",
-			Description: "Read a canvas project including all nodes and connections.",
+			Description: "Read a full canvas by default. Use mode=summary for up to 120 node summaries and 200 connections, or nodeId alone for one complete node. Use the returned revision for batch edits.",
 			InputSchema: mcpObjSchema(map[string]any{
 				"canvasId": map[string]any{"type": "string"},
+				"mode":     map[string]any{"type": "string", "enum": []string{"summary", "full"}},
+				"nodeId":   map[string]any{"type": "string"},
 			}, "canvasId"),
 			scope: service.ExternalScopeCanvas,
+		},
+		{
+			Name:        "linghua_batch_canvas",
+			Description: "Apply 1–25 ordered canvas operations atomically. Supply the revision returned by linghua_get_canvas. On conflict, read the canvas again before revising the changes.",
+			InputSchema: mcpCanvasBatchSchema(),
+			scope:       service.ExternalScopeCanvas,
 		},
 		{
 			Name:        "linghua_create_canvas",

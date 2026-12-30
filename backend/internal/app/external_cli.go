@@ -200,7 +200,17 @@ type ExternalCLICanvasDetail struct {
 	Revision  int64           `json:"revision"`
 	NodeCount int             `json:"nodeCount"`
 	EdgeCount int             `json:"edgeCount"`
-	Payload   json.RawMessage `json:"payload"`
+	Mode      string          `json:"mode,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	Node      json.RawMessage `json:"node,omitempty"`
+	*ExternalCLICanvasOverview
+}
+
+type ExternalCLICanvasOverview struct {
+	Nodes                []map[string]any  `json:"nodes"`
+	Connections          []json.RawMessage `json:"connections"`
+	TruncatedNodes       bool              `json:"truncatedNodes"`
+	TruncatedConnections bool              `json:"truncatedConnections"`
 }
 
 type ExternalCLISkillDetail struct {
@@ -751,44 +761,106 @@ func (s *Service) ExternalCLICanvases(user *model.User) ([]ExternalCLICanvasSumm
 }
 
 func (s *Service) ExternalCLICanvasDetail(user *model.User, id string) (*ExternalCLICanvasDetail, error) {
+	return s.ExternalCLIReadCanvas(user, id, "", "")
+}
+
+func (s *Service) externalCanvasSnapshot(user *model.User, id string, target any) (json.RawMessage, *model.CanvasProject, error) {
 	if user == nil {
-		return nil, Unauthorized("请先登录")
+		return nil, nil, Unauthorized("请先登录")
 	}
 	id = strings.TrimSpace(id)
-	raw, err := s.UserCanvasProject(user.ID, id)
-	if err != nil {
-		return nil, err
+	if id == "" {
+		return nil, nil, BadAuthRequest("缺少画布 ID")
 	}
-	meta, _ := s.UserCanvasProjectMetadata(user.ID, id)
+	raw, meta, err := s.UserCanvasProjectWithMetadata(user.ID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, NotFound("画布不存在或已删除")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return nil, nil, fmt.Errorf("解析画布数据失败：%w", err)
+	}
+	return raw, meta, nil
+}
+
+func (s *Service) ExternalCLIReadCanvas(user *model.User, id, mode, nodeID string) (*ExternalCLICanvasDetail, error) {
+	mode, nodeID = strings.TrimSpace(mode), strings.TrimSpace(nodeID)
+	if mode != "" && nodeID != "" {
+		return nil, BadAuthRequest("mode 与 nodeId 不能同时指定")
+	}
+	if mode != "" && mode != "full" && mode != "summary" {
+		return nil, BadAuthRequest("mode 仅支持 summary 或 full")
+	}
 	var doc struct {
-		ID          string            `json:"id"`
 		Name        string            `json:"name"`
-		Title       string            `json:"title"`
 		Nodes       []json.RawMessage `json:"nodes"`
 		Connections []json.RawMessage `json:"connections"`
 		Edges       []json.RawMessage `json:"edges"`
 	}
-	_ = json.Unmarshal(raw, &doc)
-	name := strings.TrimSpace(doc.Title)
-	if name == "" {
-		name = strings.TrimSpace(doc.Name)
+	raw, meta, err := s.externalCanvasSnapshot(user, id, &doc)
+	if err != nil {
+		return nil, err
 	}
-	edgeCount := len(doc.Connections)
-	if edgeCount == 0 {
-		edgeCount = len(doc.Edges)
+	if len(doc.Connections) == 0 && len(doc.Edges) > 0 {
+		doc.Connections = doc.Edges
 	}
-	var rev int64
-	if meta != nil {
-		rev = meta.Revision
-	}
-	return &ExternalCLICanvasDetail{
-		ID:        id,
-		Name:      name,
-		Revision:  rev,
+	detail := &ExternalCLICanvasDetail{
+		ID:        meta.ID,
+		Name:      firstNonEmpty(meta.Title, doc.Name),
+		Revision:  meta.Revision,
 		NodeCount: len(doc.Nodes),
-		EdgeCount: edgeCount,
-		Payload:   raw,
-	}, nil
+		EdgeCount: len(doc.Connections),
+		Mode:      mode,
+	}
+	if nodeID != "" {
+		for _, item := range doc.Nodes {
+			var node struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(item, &node); err != nil {
+				return nil, err
+			}
+			if node.ID == nodeID {
+				detail.Mode, detail.Node = "node", item
+				return detail, nil
+			}
+		}
+		return nil, NotFound("画布节点不存在：" + nodeID)
+	}
+	if mode != "summary" {
+		detail.Payload = raw
+		return detail, nil
+	}
+	const maxNodes, maxConnections = 120, 200
+	detail.ExternalCLICanvasOverview = &ExternalCLICanvasOverview{
+		Nodes:                make([]map[string]any, 0, min(detail.NodeCount, maxNodes)),
+		Connections:          append([]json.RawMessage{}, doc.Connections[:min(detail.EdgeCount, maxConnections)]...),
+		TruncatedNodes:       detail.NodeCount > maxNodes,
+		TruncatedConnections: detail.EdgeCount > maxConnections,
+	}
+	for _, item := range doc.Nodes[:min(detail.NodeCount, maxNodes)] {
+		var node map[string]any
+		if err := json.Unmarshal(item, &node); err != nil {
+			return nil, err
+		}
+		metadata, _ := node["metadata"].(map[string]any)
+		content, _ := metadata["content"].(string)
+		if canvasCapabilityRegistry.SupportsGenerationMode(stringValue(node["type"])) {
+			// 媒体的 content 是输出地址。摘要应显示用户的输入，完整节点保留原始字段。
+			content, _ = cloudAgentMediaPrompt(metadata)
+		}
+		brief := map[string]any{
+			"id": node["id"], "type": node["type"], "title": node["title"],
+			"position": node["position"], "content": truncateRunes(content, 240),
+		}
+		if resourceID := firstNonEmpty(canvasResourceID(stringValue(metadata["storageKey"])), validCanvasResourceID(stringValue(metadata["resourceId"]))); resourceID != "" {
+			brief["resourceId"] = resourceID
+		}
+		detail.Nodes = append(detail.Nodes, brief)
+	}
+	return detail, nil
 }
 
 func (s *Service) ExternalCLISkillDetail(user *model.User, id string) (*ExternalCLISkillDetail, error) {

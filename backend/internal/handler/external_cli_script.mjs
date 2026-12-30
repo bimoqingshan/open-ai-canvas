@@ -639,8 +639,12 @@ async function handleCanvas(sub, positionals, flags) {
     }
     if (sub === "get") {
         const id = positionals[0];
-        if (!id) throw new Error("用法: linghua canvas get <canvasId> [--out <file.json>]");
-        const data = await apiRequest(auth, `/api/linghua/cli/canvases/${encodeURIComponent(id)}`);
+        if (!id || flags.mode === true || flags.node === true) throw new Error("用法: linghua canvas get <canvasId> [--mode summary|full 或 --node <nodeId>] [--out <file.json>]");
+        const params = new URLSearchParams();
+        if (flags.mode) params.set("mode", flags.mode);
+        if (flags.node) params.set("nodeId", flags.node);
+        const query = params.toString() ? `?${params}` : "";
+        const data = await apiRequest(auth, `/api/linghua/cli/canvases/${encodeURIComponent(id)}${query}`);
         if (flags.out) {
             const resolved = path.resolve(String(flags.out));
             fs.mkdirSync(path.dirname(resolved), { recursive: true });
@@ -648,7 +652,22 @@ async function handleCanvas(sub, positionals, flags) {
         }
         printOutput(data, asJson, ({ canvas }) => {
             process.stdout.write(`画布: ${canvas.name} (${canvas.id})\n节点数: ${canvas.nodeCount} | 连线数: ${canvas.edgeCount} | Revision: ${canvas.revision}\n`);
+            if (canvas.node) process.stdout.write(JSON.stringify(canvas.node, null, 2) + "\n");
+            if (canvas.mode === "summary") {
+                for (const node of canvas.nodes) process.stdout.write(`${node.id} | ${node.type} | ${node.title || ""}\n`);
+                if (canvas.truncatedNodes || canvas.truncatedConnections) process.stdout.write("摘要已截断，使用 --mode full --json 查看全部数据。\n");
+            }
             if (flags.out) process.stdout.write(`已导出 JSON: ${path.resolve(String(flags.out))}\n`);
+        });
+        return;
+    }
+    if (sub === "batch") {
+        const id = positionals[0];
+        if (!id || typeof flags.file !== "string") throw new Error("用法: linghua canvas batch <canvasId> --file <batch.json> [--json]");
+        const body = JSON.parse(readOptionalTextInput(flags));
+        const data = await apiRequest(auth, `/api/linghua/cli/canvases/${encodeURIComponent(id)}/batch`, { method: "POST", jsonBody: body });
+        printOutput(data, asJson, (resp) => {
+            process.stdout.write(`已应用 ${resp.results.length} 项操作 | 节点数: ${resp.nodeCount} | 连线数: ${resp.edgeCount} | Revision: ${resp.revision}\n`);
         });
         return;
     }
@@ -1157,7 +1176,9 @@ function printHelp() {
   linghua asset list [--kind image|video|audio] [--q <词>]
   linghua asset upload <filePath> [--kind image|video|audio]
   linghua asset download <resourceId> --out <filePath>
-  linghua canvas list | create "<名称>" | get <canvasId> | delete <canvasId>
+  linghua canvas list | create "<名称>" | delete <canvasId>
+  linghua canvas get <canvasId> [--mode summary|full 或 --node <nodeId>] [--out <file.json>]
+  linghua canvas batch <canvasId> --file <batch.json>  文件包含 expectedRevision 和 1–25 项 operations
   linghua canvas add-node <canvasId> --type text|image|video|audio|script|frame [--title "..."] [--content "..."] [--prompt "..."] [--ref <file|resId>] [--from <nodeId>]
   linghua canvas edit-node <canvasId> <nodeId> [--title "..."] [--content "..."] [--prompt "..."] [--ref <file|resId>] [--x N] [--y N]
   linghua canvas delete-node <canvasId> <nodeId>
