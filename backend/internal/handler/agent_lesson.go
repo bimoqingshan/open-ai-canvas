@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"yingce/backend/internal/service"
@@ -22,7 +21,11 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		limit, _ := strconv.Atoi(c.Query("limit"))
+		limit, err := parseLimitQuery(c, 100, 500)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
 		memories, err := svc.UserAgentMemories(user.ID, strings.TrimSpace(c.Query("status")), limit)
 		if err != nil {
 			failService(c, err)
@@ -193,7 +196,11 @@ func RegisterAgentLessonAdminRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		limit, _ := strconv.Atoi(c.Query("limit"))
+		limit, err := parseLimitQuery(c, 100, 200)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
 		lessons, err := svc.AdminAgentLessons(
 			strings.TrimSpace(c.Query("status")),
 			strings.TrimSpace(c.Query("userId")),
