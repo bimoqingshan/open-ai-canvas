@@ -14,6 +14,7 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/payment"
+	"yingce/backend/internal/repository"
 )
 
 func (s *Service) startPaymentWorker(ctx context.Context) {
@@ -184,7 +185,7 @@ func (s *Service) queryPendingPaymentOrders(ctx context.Context) {
 	defer release()
 	orders, err := s.repo.PaymentOrdersNeedingQuery(time.Now().Add(-30*time.Second), 32)
 	if err != nil {
-		log.Printf("pending payment order query failed: %v", err)
+		log.Printf("pending payment order query failed: error_type=%T", err)
 		return
 	}
 	for index := range orders {
@@ -195,9 +196,31 @@ func (s *Service) queryPendingPaymentOrders(ctx context.Context) {
 		err := s.queryPaymentOrder(operationContext, &orders[index])
 		cancel()
 		if err != nil {
-			log.Printf("payment order compensation query failed: order=%s error_type=%T", orders[index].ID, err)
+			log.Printf("payment order compensation query failed: order=%s provider=%s error_type=%T reason=%s",
+				sanitizeDiagnosticIdentifier(orders[index].ID), sanitizeDiagnosticIdentifier(orders[index].ProviderID), err, paymentQueryFailureReason(err))
 		}
 	}
+}
+
+func paymentQueryFailureReason(err error) string {
+	// 渠道消息、底层网络错误和非规范错误码可能包含商户凭据。
+	var providerErr *payment.ProviderError
+	switch {
+	case errors.As(err, &providerErr):
+		if code := sanitizeDiagnosticIdentifier(providerErr.Code); code != "" {
+			return code
+		}
+		return "PROVIDER_ERROR"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "TIMEOUT"
+	case errors.Is(err, context.Canceled):
+		return "CANCELED"
+	case errors.Is(err, errPaymentProviderUnavailable):
+		return "PROVIDER_UNAVAILABLE"
+	case errors.Is(err, repository.ErrPaymentEvidenceMismatch):
+		return "EVIDENCE_MISMATCH"
+	}
+	return "QUERY_ERROR"
 }
 
 func safePaymentError(err error) string {

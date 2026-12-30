@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -211,11 +212,7 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 		// ambiguous prior attempt cannot turn into a duplicate order.
 		if pinnedProvider, _, pinnedValues, pinnedErr := s.paymentRuntimeForOrder(target); pinnedErr == nil {
 			if providerResult, queryErr := pinnedProvider.QueryOrder(ctx, pinnedValues, payment.QueryRequest{MerchantOrderNo: target.MerchantOrderNo}); queryErr == nil {
-				if strings.TrimSpace(providerResult.MerchantOrderNo) != target.MerchantOrderNo {
-					return nil, repository.ErrPaymentEvidenceMismatch
-				}
-				_ = s.repo.RecordPaymentQuery(target.ID, providerResult.ProviderStatus)
-				updated, applyErr := s.applyPaymentResult(target.ProviderID, providerResult)
+				updated, applyErr := s.applyPaymentQueryResult(target, providerResult)
 				if applyErr != nil {
 					return nil, applyErr
 				}
@@ -487,11 +484,7 @@ func (s *Service) RefreshPaymentCheckout(ctx context.Context, actor *model.User,
 	}
 	providerResult, queryErr := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
 	if queryErr == nil {
-		if strings.TrimSpace(providerResult.MerchantOrderNo) != order.MerchantOrderNo {
-			return nil, repository.ErrPaymentEvidenceMismatch
-		}
-		_ = s.repo.RecordPaymentQuery(order.ID, providerResult.ProviderStatus)
-		updated, applyErr := s.applyPaymentResult(order.ProviderID, providerResult)
+		updated, applyErr := s.applyPaymentQueryResult(order, providerResult)
 		if applyErr != nil {
 			return nil, applyErr
 		}
@@ -673,35 +666,47 @@ func isPaymentRuntimeMissingError(err error) bool {
 }
 
 func (s *Service) queryPaymentOrder(ctx context.Context, order *model.PaymentOrder) error {
-	provider, config, values, err := s.paymentRuntimeForOrder(order)
+	provider, _, values, err := s.paymentRuntimeForOrder(order)
 	if err != nil {
 		status := "RUNTIME_ERROR"
 		if isPaymentRuntimeMissingError(err) {
 			status = "PROVIDER_UNAVAILABLE"
 		}
-		_ = s.repo.RecordPaymentQuery(order.ID, status)
-		return err
+		return s.recordPaymentQuery(order, status, err)
 	}
-	_ = config
 	result, err := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
 	if errors.Is(err, payment.ErrOrderNotFound) {
-		_ = s.repo.RecordPaymentQuery(order.ID, "NOT_FOUND")
-		return nil
+		return s.recordPaymentQuery(order, "NOT_FOUND", nil)
 	}
 	if err != nil {
 		if isUnsupportedPaymentProviderError(err) {
-			_ = s.repo.RecordPaymentQuery(order.ID, "UNSUPPORTED")
-			return nil
+			return s.recordPaymentQuery(order, "UNSUPPORTED", nil)
 		}
-		_ = s.repo.RecordPaymentQuery(order.ID, "QUERY_ERROR")
-		return WrapAppError(http.StatusBadGateway, "支付渠道查单失败，请稍后重试", err)
+		return s.recordPaymentQuery(order, "QUERY_ERROR", WrapAppError(http.StatusBadGateway, "支付渠道查单失败，请稍后重试", err))
 	}
-	if strings.TrimSpace(result.MerchantOrderNo) != order.MerchantOrderNo {
-		return repository.ErrPaymentEvidenceMismatch
-	}
-	_ = s.repo.RecordPaymentQuery(order.ID, result.ProviderStatus)
-	_, err = s.applyPaymentResult(order.ProviderID, result)
+	_, err = s.applyPaymentQueryResult(order, result)
 	return err
+}
+
+func (s *Service) recordPaymentQuery(order *model.PaymentOrder, status string, queryErr error) error {
+	if err := s.repo.RecordPaymentQuery(order.ID, status); err != nil {
+		log.Printf("payment order query write failed: order_id=%s provider=%s error_type=%T", sanitizeDiagnosticIdentifier(order.ID), sanitizeDiagnosticIdentifier(order.ProviderID), err)
+		if queryErr == nil {
+			return WrapAppError(http.StatusInternalServerError, "保存支付查单记录失败，请稍后重试", err)
+		}
+	}
+	return queryErr
+}
+
+func (s *Service) applyPaymentQueryResult(order *model.PaymentOrder, result payment.Result) (*model.PaymentOrder, error) {
+	if strings.TrimSpace(result.MerchantOrderNo) != order.MerchantOrderNo {
+		return nil, repository.ErrPaymentEvidenceMismatch
+	}
+	// 已确认的支付或关单凭据由履约事务落库，查单时间写失败不能阻断入账或释放库存。
+	if err := s.recordPaymentQuery(order, result.ProviderStatus, nil); err != nil && !result.Paid && !result.Closed {
+		return nil, err
+	}
+	return s.applyPaymentResult(order.ProviderID, result)
 }
 
 func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrder) error {
@@ -716,11 +721,7 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 	queryUnsupported := false
 	result, queryErr := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
 	if queryErr == nil {
-		if strings.TrimSpace(result.MerchantOrderNo) != order.MerchantOrderNo {
-			return repository.ErrPaymentEvidenceMismatch
-		}
-		_ = s.repo.RecordPaymentQuery(order.ID, result.ProviderStatus)
-		if _, err := s.applyPaymentResult(order.ProviderID, result); err != nil {
+		if _, err := s.applyPaymentQueryResult(order, result); err != nil {
 			return err
 		}
 		if result.Paid || result.Closed {
@@ -730,7 +731,9 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 		queryNotFound = true
 	} else if isUnsupportedPaymentProviderError(queryErr) {
 		queryUnsupported = true
-		_ = s.repo.RecordPaymentQuery(order.ID, "UNSUPPORTED")
+		if err := s.recordPaymentQuery(order, "UNSUPPORTED", nil); err != nil {
+			return err
+		}
 	} else {
 		return WrapAppError(http.StatusBadGateway, "关单前查单失败，请稍后重试", queryErr)
 	}
@@ -761,11 +764,7 @@ func (s *Service) closePaymentOrder(ctx context.Context, order *model.PaymentOrd
 	if !queryUnsupported {
 		recheck, recheckErr := provider.QueryOrder(ctx, values, payment.QueryRequest{MerchantOrderNo: order.MerchantOrderNo})
 		if recheckErr == nil {
-			if strings.TrimSpace(recheck.MerchantOrderNo) != order.MerchantOrderNo {
-				return repository.ErrPaymentEvidenceMismatch
-			}
-			_ = s.repo.RecordPaymentQuery(order.ID, recheck.ProviderStatus)
-			if _, applyErr := s.applyPaymentResult(order.ProviderID, recheck); applyErr != nil {
+			if _, applyErr := s.applyPaymentQueryResult(order, recheck); applyErr != nil {
 				return applyErr
 			}
 			if recheck.Paid || recheck.Closed {
