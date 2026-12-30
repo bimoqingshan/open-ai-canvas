@@ -5,7 +5,9 @@ description: 信封、错误码与 OpenAPI
 
 # HTTP API 合同
 
-## 任务详情与画布分享的读取错误
+## 任务创建、详情与画布分享
+
+- `POST /api/tasks` 的服务端文本生成使用 `type=canvas_text`。个人任务传 `type=text` 时仅接受 `input.replay=true` 的回放存档。其他 `text` 请求在入队和预扣前返回 400，历史 `text` 任务也不能直接重试为生成任务。智能创作入口会将原有文本生成别名转换为 `canvas_text`。
 
 - `GET /api/tasks/{id}` 及团队工作区的同名路由在当前空间找不到任务时返回 404。查询失败时返回 500，前端在原轮询次数和超时限制内继续查询同一个任务，不重新提交生成请求。
 - `GET /api/canvas-projects/{id}/share` 在本人画布未分享、已关闭或已过期时返回 200 和 `data.share.enabled=false`。画布不存在或不属于当前用户时返回 404。读取画布、查询分享记录或解析分享状态失败时返回 500。
@@ -1162,7 +1164,7 @@ operations 的结构化配额在提交事务内实时统计账号的素材/画�
 - `DELETE /agent/conversations/:id` 删除当前用户这一整段对话的 Agent 历史。只允许删除已结束且已完成收尾的轮次，归档副本、事件、消息、Pi 会话和 Agent 撤销快照一并删除；任务、画布、素材和账务记录保留。活动或待收尾轮次返回 409，跨用户或不存在的对话返回 404。前端确认删除后同时清理本机对话、待确认提交和排队消息。
 - `POST /agent/conversations/:id/compact` 将对话中已结束轮次的热历史压缩为 gzip 冷归档，释放账号 Agent 热账本空间。操作幂等，返回 `data.freedBytes`；归档仍可用于历史读取，归档后的运行不再支持画布撤销。服务端写入达到额度时会优先整理超过一分钟的旧终态轮次，整理失败会如实返回存储错误。
 - 同一对话只允许从最新终态轮次接续。另一设备已经提交后续轮次时，旧父轮新请求返回 409，`reason: agent_conversation_stale_parent`，客户端先同步历史，不能自动重发。该检查与任务创建、积分预留同事务串行，覆盖新子轮尚未保存执行检查点的间隙；原请求的幂等回放仍先执行，画布独占和防重复生成规则保持。
-- `POST /agent/runs/:id/interjections` 向**正在运行**的轮次插入一句话，不新建轮次、不产生新的扣费身份。请求 `{ text, messageId }`，`text` 最多 4000 字符；同一 `messageId` 幂等。插话在下一次模型调用前注入；运行已结束返回 409 `agent_interjection_run_finished`，前端把这条留在本机队列首位作为下一轮发送；运行状态并发写冲突返回 409 `agent_run_state_busy`（可重试）。`DELETE /agent/runs/:id/interjections/:messageId` 撤回尚未送达的插话，已送达或本轮已结束返回 409 `agent_interjection_already_delivered`；服务端记住撤回过的 `messageId`，再次用它插话会按幂等忽略，所以前端把撤回的原文以新 ID 放回队列。步数耗尽或运行失败时发出 `user_interjection_dropped`，不会静默吞掉，也不会自动替用户开新一轮。
+- `POST /agent/runs/:id/interjections` 向**正在运行**的轮次插入一句话，不新建轮次、不产生新的扣费身份。请求 `{ text, messageId }`，`text` 最多 4000 字符；同一 `messageId` 幂等。每轮最多同时待送 10 条，先按 `messageId` 去重。队满时新消息返回 409 `agent_interjection_queue_full`，留在本机供编辑或手动重试。插话在下一次模型调用前注入；运行已结束返回 409 `agent_interjection_run_finished`，前端把这条留在本机队列首位作为下一轮发送；运行状态并发写冲突返回 409 `agent_run_state_busy`（可重试）。`DELETE /agent/runs/:id/interjections/:messageId` 撤回尚未送达的插话，已送达或本轮已结束返回 409 `agent_interjection_already_delivered`；服务端记住撤回过的 `messageId`，再次用它插话会按幂等忽略，所以前端把撤回的原文以新 ID 放回队列。步数耗尽或运行失败时发出 `user_interjection_dropped`，不会静默吞掉，也不会自动替用户开新一轮。
 - 请求字段包括 `canvasId`（空字符串为未绑定画布的对话）、`prompt`、受管 `logicalModelId` 或 `channelId` + `channelModelKey`、`permissionMode: "read_only" | "request_approval" | "auto"`、`reasoningMode`、`profileRevision`、`pinnedSkillIds`、`contextScope: [] | ["canvas"]`、`focusNodeIds`（最多 8 个）、`focusNodeOmittedCount`、`budget: { maxCredits, maxGenerationTasks, maxVideoSeconds, maxSteps }` 和 `idempotencyKey`。`pinnedSkillIds` 接受对话固定的技能和消息中 `@[skill:ID]` 点名的技能，合计最多 16 个，均须已安装且启用。其他允许自动使用的技能可按需检索。前端多选超过 8 个节点时保留前 8 个并报告省略数量。未绑定画布时上下文和焦点必须为空。旧字段 `skillIds`、密钥、自定义 URL、客户端历史和未知字段均被拒绝。
 - 同用户同幂等键及相同请求返回同一运行；不同请求复用键返回 409。失败后重试同一提交应保留键。上一轮未完成时禁止追加；已完成、失败、取消或已拒绝的终态轮次作为不可变历史读取，即使其冻结的策略或节点能力版本早于当前服务，也可用于创建采用当前执行合同的新一轮，父运行不会被改写。旧版合同下仍活动或待审批的运行不得恢复执行。历史只保留最近 10 轮用户目标；运行历史与跨轮摘要仍受独立的持久化 JSON 保护，超限先丢掉更早的可重读正文并保留结构化事实，单轮仍超出当前模型能力预算时才提示缩小范围或新建对话；历史结构损坏返回明确 409，不投影为通用 500。
 - 工作区和后台页面可传 `pageContext: { kind: "workspace", pageId }`。`workspace_read` 按当前账号返回页面目录、个人画布、个人消费与退款流水或脱敏存储诊断。`workspace_open` 与页面操作工具的 `requested` 表示请求已发出，浏览器在发起标签页单独报告实际结果。团队空间使用独立的成员与账务权限。
@@ -1438,6 +1440,7 @@ Agent 已不再注入、召回或写入下列经验条目，记忆设置页只�
 | 400 | 400 | `drama_budget_exhausted` | 关联短剧的精修画布上创建生成任务时，作品已达到预算上限（预算含画布精修花费）；在短剧设置里提高预算后再生成 |
 | 409 | 409 | `drama_segment_changed` | 把画布视频采用为剧情段视频时，段版本与 `expectedRevision` 不符或刚被并发修改；刷新单集详情后重新采用 |
 | 409 | 409 | `drama_episode_confirm_required` | `DELETE /dramas/:id/episodes/:episodeId` 删除的集生成过视频，`confirm` 缺失或与“第 N 集”不一致；`details.confirmText` 是当前应输入的文字，用户输入后带上重新提交 |
+| 409 | 409 | `agent_interjection_queue_full` | 本轮已有 10 条待送插话。新消息留在本机供手动重试，不自动转为下一轮。 |
 | 409 | 409 | `agent_interjection_run_finished` | 插话时本轮已结束；客户端把这条留在本机队列，作为下一轮发送 |
 | 409 | 409 | `agent_interjection_already_delivered` | 撤回插话时它已送达模型或本轮已结束，不能撤回 |
 | 409 | 409 | `agent_run_state_busy` | 插话或撤回时 Agent 运行状态被并发写入，多次重读仍冲突；`retryable: true`，可用同一 `messageId` 原样重试 |

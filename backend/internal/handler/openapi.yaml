@@ -4238,7 +4238,7 @@ paths:
     post:
       tags: [agent]
       summary: 向正在运行的 Agent 轮次插入一句话
-      description: 不新建轮次、不产生新的扣费身份。插话排进当前运行，在下一次模型调用前送达；同一 messageId 幂等。运行已结束返回 409（reason=agent_interjection_run_finished），客户端把这条留在本机队列作为下一轮发送。
+      description: 插话在下一次模型调用前送达，不新建轮次或扣费身份。每轮最多同时待送 10 条，同一 messageId 重发先检查回执，不重复占位。
       requestBody:
         required: true
         content:
@@ -4258,7 +4258,10 @@ paths:
         "200":
           description: 信封 data.accepted 与 data.pending
         "409":
-          description: reason=agent_interjection_run_finished 表示本轮已结束，改为下一轮发送；reason=agent_run_state_busy 表示运行状态并发写入冲突，可用同一 messageId 重试
+          description: |
+            reason=agent_interjection_queue_full 表示待送已满，未接收本条。客户端保留原文供手动重试。
+            reason=agent_interjection_run_finished 表示本轮已结束，改为下一轮发送。
+            reason=agent_run_state_busy 表示运行状态并发写入冲突，可用同一 messageId 重试。
   /agent/runs/{id}/interjections/{messageId}:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
@@ -7389,7 +7392,7 @@ components:
         idempotencyKey: { type: string, description: 团队提交必须提供的单次操作标识 }
         maxChargeMicrocredits: { type: integer, format: int64, minimum: 0, description: 团队提交时确认的报价上限 }
         projectId: { type: string }
-        type: { type: string }
+        type: { type: string, description: 服务端文本生成使用 canvas_text。个人任务的 text 仅用于 input.replay=true 的文本回放存档。 }
         operation: { type: string }
     RequestProtocolBinding:
       type: object

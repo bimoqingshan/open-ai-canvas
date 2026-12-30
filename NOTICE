@@ -54,9 +54,9 @@ Selected post-change upstream references for this integration
 
 Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
 51e5f98ea (dependency ordering for fan and ring layouts),
-934669839 (provider error handling,
-payments, plugin retries, video playback, task results, drama and Agent
-compaction), 759b4e197 (project activity checks, drama revisions and workbench
+934669839 (provider error handling, payments, plugin retries, video playback,
+task admission and results, drama, Agent compaction, interjections and previs
+node binding), 759b4e197 (project activity checks, drama revisions and workbench
 updates), b444217fb (canvas, skill market loading, model
 channels, Agent queues, drama import and e-commerce drafts), cf59e0225 (provider
 adapters), 3dcf8e6c5 (storage checks), 81b86bce5, 3c7e3fa78, 3bea4f7c4,

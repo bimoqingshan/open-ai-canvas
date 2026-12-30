@@ -7,6 +7,9 @@ description: 从产品功能快速定位主要代码入口
 
 ## 任务查询、视频回填与创作选项
 
+- `backend/internal/app/task_creation.go` 区分回放存档与服务端文本生成，`task_lifecycle.go` 阻止旧 `text` 任务重新入队，`creation.go` 转换智能创作的旧类型。`video_transcode.go` 在临时文件交付前核对 H.264 编码。
+- `backend/internal/production/json_repair.go` 仅为 `ParsePlan` 筛选模型返回的分集代码块，`parse.go` 继续校验章节范围和引用原文。
+- `backend/internal/app/cloud_agent_previs_mutation.go` 在绑定工作站前检查视频节点占用情况。`cloud_agent_interjection.go` 在消息去重后检查每轮待送条数。
 - `backend/internal/app/service.go` 和 `backend/internal/canvas/canvas_share.go` 区分记录不存在与读取异常。对应入口在 `backend/internal/handler/routes.go` 和 `canvas_share.go`。前端轮询见 `web/src/services/api/task-center.ts`。
 - `backend/internal/app/video_transcode.go` 负责转码完成后的租约检查、文件替换和状态写入。启动回填通过 `backend/internal/repository/repository_storage_resources.go` 的 `PlaybackPendingVideosAfter` 按创建时间和 ID 翻页。
 - `web/src/lib/canvas/canvas-viewport.ts` 定义手动缩放范围和图片取景上限。`web/src/pages/canvas/use-canvas-keyboard.ts` 处理长按重复事件、浏览器粘贴和专注模式退出顺序。
